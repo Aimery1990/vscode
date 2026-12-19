@@ -6,6 +6,7 @@ import { $ } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import Severity from '../../../../base/common/severity.js';
+import { showCopied } from '../../../browser/copyIconButton.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
@@ -102,7 +103,6 @@ export function renderOutputVariableChip(options: IOutputVariableChipOptions): H
 		e.stopPropagation();
 	};
 
-	let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
 	copyBtn.onclick = async e => {
 		e.preventDefault();
 		e.stopPropagation();
@@ -110,17 +110,11 @@ export function renderOutputVariableChip(options: IOutputVariableChipOptions): H
 			await options.clipboardService.writeText(reference);
 		} catch (err) {
 			options.notificationService.warn(`Could not copy ${reference}: ${err}`);
+			showCopied(copyBtn, false, { tooltip: `Could not copy ${reference}` });
 			return;
 		}
-		chip.classList.add('copied');
-		nameEl.textContent = `Copied ${reference}`;
-		if (feedbackTimer) {
-			clearTimeout(feedbackTimer);
-		}
-		feedbackTimer = setTimeout(() => {
-			chip.classList.remove('copied');
-			nameEl.textContent = name;
-		}, 1200);
+		// UI-178: the name stays; a small check icon and the tooltip "Copied {name}" for 2 s
+		showCopied(copyBtn, true, { tooltip: `Copied ${reference}` });
 	};
 
 	if (!edit || !editBtn) {

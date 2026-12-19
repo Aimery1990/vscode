@@ -87,7 +87,7 @@ import { accountFolderName, accountStorageKey } from '../../customModules/common
 import { ISelectionTicketPlace } from '../../quickNotes/common/selectionTicket.js';
 import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicket.js';
 import { RENDERED_MARKDOWN_CLASS } from '../../quickNotes/browser/selectionMarkdown.js';
-import { chatCopyButton, showCopied } from './chatCopyButton.js';
+import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 
 interface IAttachment {
 	name: string;
@@ -3384,7 +3384,7 @@ export class CenteredChatWidget extends Disposable {
 				const timeSpan = append(userFooter, $('.centered-chat-msg-time'));
 				timeSpan.textContent = msg.timestamp || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-				const copyBtn = append(userFooter, chatCopyButton('centered-chat-bubble-copy-btn', 'Copy your message'));
+				const copyBtn = append(userFooter, copyIconButton('centered-chat-bubble-copy-btn', 'Copy your message'));
 				copyBtn.onclick = (e) => {
 					e.stopPropagation();
 					this.copyToClipboard(msg.content, copyBtn);
@@ -3428,7 +3428,7 @@ export class CenteredChatWidget extends Disposable {
 				const timeSpan = append(aiFooter, $('.centered-chat-msg-time'));
 				timeSpan.textContent = msg.timestamp || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-				const copyBtn = append(aiFooter, chatCopyButton('centered-chat-bubble-copy-btn', 'Copy the whole AI answer'));
+				const copyBtn = append(aiFooter, copyIconButton('centered-chat-bubble-copy-btn', 'Copy the whole AI answer'));
 				copyBtn.onclick = (e) => {
 					e.stopPropagation();
 					// CI-175: the shortened tool texts are copied in full
@@ -3471,7 +3471,7 @@ export class CenteredChatWidget extends Disposable {
 			const pre = append(panel, $('.centered-chat-summary-text'));
 			pre.textContent = summaryText;
 			const panelFooter = append(panel, $('.centered-chat-summary-panel-footer'));
-			const copyBtn = append(panelFooter, chatCopyButton('centered-chat-bubble-copy-btn centered-chat-summary-copy-btn', 'Copy the whole summary'));
+			const copyBtn = append(panelFooter, copyIconButton('centered-chat-bubble-copy-btn centered-chat-summary-copy-btn', 'Copy the whole summary'));
 			copyBtn.onclick = e => {
 				e.stopPropagation();
 				this.copyToClipboard(summaryText, copyBtn);
@@ -3786,7 +3786,7 @@ export class CenteredChatWidget extends Disposable {
 		};
 	}
 
-	/** `button`: a {@link chatCopyButton} that shows the check icon after the copy (else a short notice). */
+	/** `button`: a {@link copyIconButton} that shows the check icon after the copy (else a short notice). */
 	private async copyToClipboard(text: string, button?: HTMLElement): Promise<void> {
 		try {
 			await this.clipboardService.writeText(text);
@@ -4885,7 +4885,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const payloadPre = append(promptBody, $('pre.centered-chat-prompt-pre'));
 		payloadPre.textContent = llmPayloadPrompt;
 
-		const copyFullPromptBtn = append(promptBody, chatCopyButton('centered-chat-copy-full-prompt-btn', 'Copy the complete prompt and system context'));
+		const copyFullPromptBtn = append(promptBody, copyIconButton('centered-chat-copy-full-prompt-btn', 'Copy the complete prompt and system context'));
 		copyFullPromptBtn.onclick = (e) => {
 			e.stopPropagation();
 			const fullTraceText = `=== SYSTEM PROMPT ===\n${dynamicSystemPrompt}\n\n=== USER PAYLOAD ===\n${llmPayloadPrompt}`;
@@ -4904,7 +4904,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const userTimeFormatted = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 		userTime.textContent = userTimeFormatted;
 
-		const userCopyBtn = append(userFooter, chatCopyButton('centered-chat-bubble-copy-btn', 'Copy your message'));
+		const userCopyBtn = append(userFooter, copyIconButton('centered-chat-bubble-copy-btn', 'Copy your message'));
 		userCopyBtn.onclick = (e) => {
 			e.stopPropagation();
 			this.copyToClipboard(llmPayloadPrompt, userCopyBtn);
@@ -5150,7 +5150,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const aiTimeFormatted = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 			aiTime.textContent = aiTimeFormatted;
 
-			const aiCopyBtn = append(aiFooter, chatCopyButton('centered-chat-bubble-copy-btn', 'Copy the whole AI answer'));
+			const aiCopyBtn = append(aiFooter, copyIconButton('centered-chat-bubble-copy-btn', 'Copy the whole AI answer'));
 			aiCopyBtn.onclick = (e) => {
 				e.stopPropagation();
 				this.copyToClipboard(expandFullTexts(fullResponseText, extras.fullTexts), aiCopyBtn);
@@ -6035,7 +6035,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			if (findDescendants(pre, el => el.classList.contains('centered-chat-copy-code-btn')).length > 0) {
 				return;
 			}
-			const copyBtn = chatCopyButton('centered-chat-copy-code-btn', 'Copy this block');
+			const copyBtn = copyIconButton('centered-chat-copy-code-btn', 'Copy this block');
 			copyBtn.onclick = (e) => {
 				e.stopPropagation();
 				const code = (findDescendants(pre, el => el.tagName === 'CODE')[0] as HTMLElement | undefined)?.innerText || pre.innerText;

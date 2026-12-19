@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import './media/accountSettings.css';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { $, addDisposableListener, append } from '../../../../base/browser/dom.js';
@@ -890,14 +891,13 @@ export class AccountManagementDialog extends Disposable {
 		resultBox.style.display = 'none';
 		const resultIcon = append(resultBox, renderIcon(Codicon.pass));
 		const resultText = append(resultBox, $('span.aas-result-text'));
-		const copyBtn = append(resultBox, settingsButton('Copy', 'secondary', { small: true }));
+		// UI-178: the copy icon only (check icon for 2 s after the copy)
+		const copyBtn = append(resultBox, copyIconButton('aas-result-copy', 'Copy the full result'));
 		let textToCopy = '';
 		copyBtn.onclick = () => {
-			this.clipboardService.writeText(textToCopy).then(() => {
-				setButtonLabel(copyBtn, 'Copied!');
-				setTimeout(() => setButtonLabel(copyBtn, 'Copy'), 2000);
-			}).catch(err => {
+			this.clipboardService.writeText(textToCopy).then(() => showCopied(copyBtn), err => {
 				console.error('Failed to copy text:', err);
+				showCopied(copyBtn, false);
 			});
 		};
 		const show = (success: boolean, text: string) => { textToCopy = showResult(resultBox, resultText, resultIcon, success, text); };

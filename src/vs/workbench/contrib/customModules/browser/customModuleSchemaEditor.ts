@@ -17,6 +17,7 @@ import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -3033,13 +3034,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}
 						const autoBadgeText = append(outputVarAutoBadge, $('span', {}, field.outputVariableManual ? 'Auto' : autoOnText));
 
-						const copyVarBtn = append(outVarInputWrap, $('button', {
-							type: 'button',
-							style: 'padding: 3px 7px; font-size: 10px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(255, 255, 255, 0.05); color: #cbd5e1; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;',
-							title: 'Copy the Variable Name to use in Python steps or prompts'
-						}));
-						append(copyVarBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy), { style: 'font-size: 10px;' }));
-						append(copyVarBtn, $('span', {}, 'Copy'));
+						// UI-178: the copy icon only (tooltip + aria-label), check icon for 2 s after a copy
+						const copyVarBtn = append(outVarInputWrap, copyIconButton('anyagent-copy-var-btn', 'Copy Variable Name'));
+						copyVarBtn.style.cssText = 'padding: 3px 5px; font-size: 10px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(255, 255, 255, 0.05); color: #cbd5e1; cursor: pointer; display: inline-flex; align-items: center;';
 
 						let updateAutoBadgeStyle = () => {
 							if (!outputVarAutoBadge) { return; }
@@ -3115,8 +3112,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							e.preventDefault();
 							e.stopPropagation();
 							const varToCopy = field.outputVariableName || generateUniqueOutputVariableName(field, fields);
-							this._clipboardService.writeText(varToCopy);
-							this.notificationService.status(`Copied Variable Name: ${varToCopy}`, { hideAfter: 3000 });
+							this._clipboardService.writeText(varToCopy).then(() => showCopied(copyVarBtn), () => showCopied(copyVarBtn, false));
 						};
 						if (isAccSettingsCard) {
 							// UI-79: "Output variable" field: name, "Auto", copy icon
@@ -3125,11 +3121,6 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							outputVarInput.style.cssText = 'flex: 1 1 160px;';
 							outputVarAutoBadge.classList.add('acc-btn', 'acc-btn-small', 'acc-auto-btn');
 							copyVarBtn.classList.add('acc-icon-btn', `${accSettingsPrefix}-copy-var`);
-							copyVarBtn.setAttribute('aria-label', 'Copy Variable Name');
-							const copyText = copyVarBtn.lastElementChild;
-							if (copyText) {
-								copyText.classList.add(ACC_HIDDEN_CLASS);
-							}
 							identityPanel?.appendChild(accField('Variable Name', $('div.acc-row', undefined, outputVarInput, outputVarAutoBadge, copyVarBtn)));
 						}
 					}
@@ -4242,10 +4233,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						style: 'display: flex; gap: 5px; align-items: center; flex-wrap: wrap; margin-left: auto;'
 					}));
 
-					const copyBtn = append(contentHeaderRight, $('button.monaco-button', {
-						style: 'background: transparent; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 4px; padding: 2px 8px; font-size: 10.5px; opacity: 0.8; cursor: pointer; color: inherit; white-space: nowrap;'
-					}));
-					copyBtn.innerText = 'Copy';
+					const copyBtn = append(contentHeaderRight, copyIconButton('monaco-button', 'Copy the page text'));
+					copyBtn.style.cssText = 'background: transparent; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 4px; padding: 2px 5px; font-size: 10.5px; opacity: 0.8; cursor: pointer; color: inherit; white-space: nowrap; display: inline-flex; align-items: center;';
 
 					const clearBtn = append(contentHeaderRight, $('button.monaco-button', {
 						style: 'background: transparent; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 4px; padding: 2px 8px; font-size: 10.5px; opacity: 0.8; cursor: pointer; color: inherit; white-space: nowrap;'
@@ -4270,8 +4259,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					copyBtn.onclick = () => {
 						const text = contentDisplay.textContent || '';
 						if (text && !text.startsWith('No webpage content')) {
-							this._clipboardService.writeText(text);
-							this.notificationService.status('Web content copied to clipboard.', { hideAfter: 3000 });
+							this._clipboardService.writeText(text).then(() => showCopied(copyBtn), () => showCopied(copyBtn, false));
 						}
 					};
 
@@ -4970,10 +4958,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}
 					};
 					updateParamExecStatus();
-					const paramExecCopyBtn = append(paramExecRight, $('button.acc-settings-btn', {
-						type: 'button',
-						style: 'padding: 1px 6px; font-size: 10px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: inherit; cursor: pointer;'
-					}, 'Copy'));
+					const paramExecCopyBtn = append(paramExecRight, copyIconButton('acc-settings-btn', 'Copy the inputs log'));
+					paramExecCopyBtn.style.cssText = 'padding: 1px 4px; font-size: 10px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: inherit; cursor: pointer; display: inline-flex; align-items: center;';
 					const paramExecClearBtn = append(paramExecRight, $('button.acc-settings-btn', {
 						type: 'button',
 						style: 'padding: 1px 6px; font-size: 10px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: inherit; cursor: pointer;'
@@ -4985,8 +4971,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					paramExecCopyBtn.onclick = () => {
 						const txt = (field as IRuntimeCustomField).lastExecutionLog || paramExecPre.textContent || '';
 						if (txt) {
-							this._clipboardService.writeText(txt);
-							this.notificationService.status('Inputs execution log copied to clipboard.', { hideAfter: 3000 });
+							this._clipboardService.writeText(txt).then(() => showCopied(paramExecCopyBtn), () => showCopied(paramExecCopyBtn, false));
 						}
 					};
 					paramExecClearBtn.onclick = async () => {
@@ -7126,13 +7111,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto;'
 					}));
 
-					const copyDisplayTextBtn = append(displayHeaderActions, $('button.monaco-button', {
-						type: 'button',
-						style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 10px; border-radius: 4px; background: rgba(0, 122, 204, 0.16); border: 1px solid rgba(56, 189, 248, 0.35); color: #7dd3fc; cursor: pointer;',
-						title: 'Copy all reading content to clipboard'
-					})) as HTMLButtonElement;
-					const copyDisplayIcon = append(copyDisplayTextBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy), { style: 'font-size: 11px;' }));
-					const copyDisplayLabel = append(copyDisplayTextBtn, $('span', {}, 'Copy'));
+					const copyDisplayTextBtn = append(displayHeaderActions, copyIconButton('monaco-button', 'Copy all reading content'));
+					copyDisplayTextBtn.style.cssText = 'display: inline-flex; align-items: center; padding: 2px 5px; font-size: 10px; border-radius: 4px; background: rgba(0, 122, 204, 0.16); border: 1px solid rgba(56, 189, 248, 0.35); color: #7dd3fc; cursor: pointer;';
 
 					let isSchemaDisplayUnlocked = !field.ttsDisplayText;
 
@@ -7163,18 +7143,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					ttsDisplayTextarea.readOnly = !isSchemaDisplayUnlocked;
 					ttsDisplayTextarea.onfocus = () => { lastFocusedTtsInput = 'display'; };
 
-					copyDisplayTextBtn.onclick = async () => {
-						await this._clipboardService.writeText(ttsDisplayTextarea.value || '');
-						copyDisplayLabel.textContent = 'Copied!';
-						copyDisplayIcon.className = ThemeIcon.asClassName(Codicon.check);
-						copyDisplayTextBtn.style.color = '#4ade80';
-						copyDisplayTextBtn.style.borderColor = 'rgba(74, 222, 128, 0.5)';
-						setTimeout(() => {
-							copyDisplayLabel.textContent = 'Copy';
-							copyDisplayIcon.className = ThemeIcon.asClassName(Codicon.copy);
-							copyDisplayTextBtn.style.color = '#7dd3fc';
-							copyDisplayTextBtn.style.borderColor = 'rgba(56, 189, 248, 0.35)';
-						}, 1500);
+					copyDisplayTextBtn.onclick = () => {
+						this._clipboardService.writeText(ttsDisplayTextarea.value || '').then(() => showCopied(copyDisplayTextBtn), () => showCopied(copyDisplayTextBtn, false));
 					};
 
 					editDisplayTextBtn.onclick = async () => {
@@ -7779,14 +7749,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						? (lastInCount === 0 ? '(no inputs)' : JSON.stringify(lastInObj, null, 2))
 						: '[Ready to execute] Resolved Sub-Workflow inputs will appear here after execution.';
 					if (hasLastIn) {
-						const copyInBtn = append(lastInHeader, $('button', {
-							type: 'button',
-							style: 'padding: 1px 7px; font-size: 10px; border-radius: 3px; cursor: pointer; background: rgba(192, 132, 252, 0.14); border: 1px solid rgba(192, 132, 252, 0.35); color: #f3e8ff;'
-						}, 'Copy')) as HTMLButtonElement;
-						copyInBtn.onclick = async () => {
-							await this._clipboardService.writeText(lastInText);
-							copyInBtn.textContent = 'Copied';
-							setTimeout(() => { copyInBtn.textContent = 'Copy'; }, 1200);
+						const copyInBtn = append(lastInHeader, copyIconButton('anyagent-copy-last-input', 'Copy the last input'));
+						copyInBtn.style.cssText = 'display: inline-flex; align-items: center; padding: 1px 4px; font-size: 10px; border-radius: 3px; cursor: pointer; background: rgba(192, 132, 252, 0.14); border: 1px solid rgba(192, 132, 252, 0.35); color: #f3e8ff;';
+						copyInBtn.onclick = () => {
+							this._clipboardService.writeText(lastInText).then(() => showCopied(copyInBtn), () => showCopied(copyInBtn, false));
 						};
 					}
 					append(lastInCard, $('pre', {
@@ -7810,14 +7776,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						? (lastOutVal === null ? 'None' : (typeof lastOutVal === 'string' ? lastOutVal : JSON.stringify(lastOutVal, null, 2)))
 						: ((field as IRuntimeCustomField).lastExecutionLog || '[Ready to execute] Sub-Workflow output will appear here after execution.');
 					if (lastOutVal !== undefined) {
-						const copyOutBtn = append(lastExecHeader, $('button', {
-							type: 'button',
-							style: 'padding: 1px 7px; font-size: 10px; border-radius: 3px; cursor: pointer; background: rgba(34, 211, 238, 0.14); border: 1px solid rgba(34, 211, 238, 0.35); color: #cffafe;'
-						}, 'Copy')) as HTMLButtonElement;
-						copyOutBtn.onclick = async () => {
-							await this._clipboardService.writeText(lastExecText);
-							copyOutBtn.textContent = 'Copied';
-							setTimeout(() => { copyOutBtn.textContent = 'Copy'; }, 1200);
+						const copyOutBtn = append(lastExecHeader, copyIconButton('anyagent-copy-last-output', 'Copy the last output'));
+						copyOutBtn.style.cssText = 'display: inline-flex; align-items: center; padding: 1px 4px; font-size: 10px; border-radius: 3px; cursor: pointer; background: rgba(34, 211, 238, 0.14); border: 1px solid rgba(34, 211, 238, 0.35); color: #cffafe;';
+						copyOutBtn.onclick = () => {
+							this._clipboardService.writeText(lastExecText).then(() => showCopied(copyOutBtn), () => showCopied(copyOutBtn, false));
 						};
 					}
 					append(lastExecCard, $('pre', {
@@ -9719,10 +9681,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						}
 					};
 					updateOutExecStatus();
-					const outExecCopyBtn = append(outExecRight, $('button.acc-settings-btn', {
-						type: 'button',
-						style: 'padding: 1px 6px; font-size: 10px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: inherit; cursor: pointer;'
-					}, 'Copy'));
+					const outExecCopyBtn = append(outExecRight, copyIconButton('acc-settings-btn', 'Copy the output log'));
+					outExecCopyBtn.style.cssText = 'padding: 1px 4px; font-size: 10px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: inherit; cursor: pointer; display: inline-flex; align-items: center;';
 					const outExecClearBtn = append(outExecRight, $('button.acc-settings-btn', {
 						type: 'button',
 						style: 'padding: 1px 6px; font-size: 10px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: inherit; cursor: pointer;'
@@ -9734,8 +9694,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					outExecCopyBtn.onclick = () => {
 						const txt = (field as IRuntimeCustomField).lastExecutionLog || outExecPre.textContent || '';
 						if (txt) {
-							this._clipboardService.writeText(txt);
-							this.notificationService.status('Output execution log copied to clipboard.', { hideAfter: 3000 });
+							this._clipboardService.writeText(txt).then(() => showCopied(outExecCopyBtn), () => showCopied(outExecCopyBtn, false));
 						}
 					};
 					outExecClearBtn.onclick = async () => {
@@ -10636,15 +10595,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const logsStatusBadge = append(logsHeaderRight, $('span.python-logs-status-badge', {
 						style: 'font-size: 10px; opacity: 0.9; font-family: var(--vscode-editor-font-family, monospace);'
 					}, '[Ready to execute]'));
-					const copyLogsCardBtn = append(logsHeaderRight, $('button', {
-						type: 'button',
-						title: 'Copy complete Console Logs',
-						style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.06); color: #cbd5e1; cursor: pointer;'
-					})) as HTMLButtonElement;
-					const copyLogsCardIcon = append(copyLogsCardBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy), { style: 'font-size: 11px;' }));
-					const copyLogsCardLabel = append(copyLogsCardBtn, $(`span.${ACC_HIDDEN_CLASS}`, {}, 'Copy Logs'));
-					copyLogsCardBtn.classList.add('acc-icon-btn', 'acc-icon-btn-small');
-					copyLogsCardBtn.setAttribute('aria-label', 'Copy console logs');
+					const copyLogsCardBtn = append(logsHeaderRight, copyIconButton('acc-icon-btn acc-icon-btn-small', 'Copy the console logs'));
+					copyLogsCardBtn.style.cssText = 'display: inline-flex; align-items: center; padding: 2px 5px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.06); color: #cbd5e1; cursor: pointer;';
 					if ((field as IRuntimeCustomField).lastExecutionStatus === 'success') {
 						logsStatusBadge.textContent = `Completed in ${(field as IRuntimeCustomField).lastExecutionDurationMs ?? 0}ms (exit ${(field as IRuntimeCustomField).lastExecutionExitCode ?? 0})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
 						logsStatusBadge.style.color = '#4ade80';
@@ -10671,18 +10623,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							this.notificationService.warn('No console logs to copy.');
 							return;
 						}
-						await this._clipboardService.writeText(String(rawLogs));
-						copyLogsCardIcon.className = ThemeIcon.asClassName(Codicon.check);
-						copyLogsCardBtn.style.color = '#4ade80';
-						copyLogsCardLabel.textContent = 'Copied!';
-						this.notificationService.status('Complete Console Logs copied to clipboard.', { hideAfter: 3000 });
-						setTimeout(() => {
-							if (copyLogsCardBtn.isConnected) {
-								copyLogsCardIcon.className = ThemeIcon.asClassName(Codicon.copy);
-								copyLogsCardBtn.style.color = '#cbd5e1';
-								copyLogsCardLabel.textContent = 'Copy Logs';
-							}
-						}, 1500);
+						this._clipboardService.writeText(String(rawLogs)).then(() => showCopied(copyLogsCardBtn), () => showCopied(copyLogsCardBtn, false));
 					};
 
 					// 2. Return Value (OUTPUT) Section
@@ -10703,15 +10644,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					append(resultHeaderRight, $('span', {
 						style: 'font-size: 9.5px; opacity: 0.7; color: #38bdf8;'
 					}, 'Payload for Output Manifest & Downstream Primitives'));
-					const copyResultCardBtn = append(resultHeaderRight, $('button.python-copy-result-card-btn', {
-						type: 'button',
-						title: 'Copy pure Return Value (OUTPUT) raw data only',
-						style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 10.5px; font-weight: 600; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.14); color: #7dd3fc; cursor: pointer;'
-					})) as HTMLButtonElement;
-					const copyResultCardIcon = append(copyResultCardBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy), { style: 'font-size: 11px;' }));
-					const copyResultCardLabel = append(copyResultCardBtn, $(`span.${ACC_HIDDEN_CLASS}`, {}, 'Copy Output'));
-					copyResultCardBtn.classList.add('acc-icon-btn', 'acc-icon-btn-small');
-					copyResultCardBtn.setAttribute('aria-label', 'Copy return value');
+					const copyResultCardBtn = append(resultHeaderRight, copyIconButton('python-copy-result-card-btn acc-icon-btn acc-icon-btn-small', 'Copy the return value'));
+					copyResultCardBtn.style.cssText = 'display: inline-flex; align-items: center; padding: 2px 5px; font-size: 10.5px; font-weight: 600; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.14); color: #7dd3fc; cursor: pointer;';
 					const resultDisplayBox = append(resultCard, $('pre.python-debug-result-display', {
 						'data-selectable-box': 'true',
 						style: 'margin: 0; padding: 4px 6px; font-size: 11px; line-height: 1.45; font-family: var(--vscode-editor-font-family, monospace); color: #e0f2fe; min-height: 40px; max-height: 180px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; cursor: text;'
@@ -10728,20 +10662,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							this.notificationService.warn('No Python Output to copy.');
 							return;
 						}
-						await this._clipboardService.writeText(rawResult);
-						copyResultCardIcon.className = ThemeIcon.asClassName(Codicon.check);
-						copyResultCardBtn.style.color = '#4ade80';
-						copyResultCardBtn.style.borderColor = 'rgba(74, 222, 128, 0.5)';
-						copyResultCardLabel.textContent = 'Copied!';
-						this.notificationService.status('Complete Python Output copied to clipboard.', { hideAfter: 3000 });
-						setTimeout(() => {
-							if (copyResultCardBtn.isConnected) {
-								copyResultCardIcon.className = ThemeIcon.asClassName(Codicon.copy);
-								copyResultCardBtn.style.color = '#7dd3fc';
-								copyResultCardBtn.style.borderColor = 'rgba(56, 189, 248, 0.45)';
-								copyResultCardLabel.textContent = 'Copy Output';
-							}
-						}, 1500);
+						this._clipboardService.writeText(rawResult).then(() => showCopied(copyResultCardBtn), () => showCopied(copyResultCardBtn, false));
 					};
 
 					const updateViewMode = (mode: 'all' | 'logs' | 'result') => {
@@ -11589,13 +11510,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							style: 'padding: 2px 8px; font-size: 10px; cursor: pointer; border-radius: 3px; border: 1px solid transparent; background: transparent; color: #94a3b8;'
 						}, 'Downstream Variables Guide')) as HTMLButtonElement;
 
-						const copyHttpRespBtn = append(subTabRow, $('button', {
-							type: 'button',
-							title: 'Copy complete HTTP response to clipboard',
-							style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(6, 182, 212, 0.35); background: rgba(6, 182, 212, 0.1); color: #22d3ee; cursor: pointer; margin-left: auto;'
-						})) as HTMLButtonElement;
-						const copyHttpRespIcon = append(copyHttpRespBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy), { style: 'font-size: 11px;' }));
-						const copyHttpRespLabel = append(copyHttpRespBtn, $('span', {}, 'Copy'));
+						const copyHttpRespBtn = append(subTabRow, copyIconButton('anyagent-copy-http-response', 'Copy the HTTP response'));
+						copyHttpRespBtn.style.cssText = 'display: inline-flex; align-items: center; padding: 2px 5px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(6, 182, 212, 0.35); background: rgba(6, 182, 212, 0.1); color: #22d3ee; cursor: pointer; margin-left: auto;';
 						copyHttpRespBtn.onclick = async (e) => {
 							e.preventDefault();
 							e.stopPropagation();
@@ -11611,18 +11527,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								this.notificationService.warn('No HTTP response content to copy.');
 								return;
 							}
-							await this._clipboardService.writeText(textToCopy);
-							copyHttpRespIcon.className = ThemeIcon.asClassName(Codicon.check);
-							copyHttpRespBtn.style.color = '#4ade80';
-							copyHttpRespLabel.textContent = 'Copied!';
-							this.notificationService.status(respSubTab === 'headers' ? 'HTTP response headers copied to clipboard.' : 'Complete HTTP response copied to clipboard.', { hideAfter: 3000 });
-							setTimeout(() => {
-								if (copyHttpRespBtn.isConnected) {
-									copyHttpRespIcon.className = ThemeIcon.asClassName(Codicon.copy);
-									copyHttpRespBtn.style.color = '#22d3ee';
-									copyHttpRespLabel.textContent = 'Copy';
-								}
-							}, 1500);
+							this._clipboardService.writeText(textToCopy).then(() => showCopied(copyHttpRespBtn), () => showCopied(copyHttpRespBtn, false));
 						};
 
 						const subContentBox = append(responsePanel, $('div', {
@@ -11974,13 +11879,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;'
 					}));
 
-					const copyTableMdBtn = append(gridActions, $('button.monaco-button', {
-						type: 'button',
-						style: 'padding: 3px 8px; font-size: 10.5px; border-radius: 4px; background: rgba(255, 255, 255, 0.06); color: inherit; border: 1px solid rgba(255, 255, 255, 0.15); cursor: pointer; display: inline-flex; align-items: center; gap: 4px;',
-						title: 'Copy table as Markdown'
-					}));
-					append(copyTableMdBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy), { style: 'font-size: 11px;' }));
-					append(copyTableMdBtn, $('span', {}, 'Copy MD'));
+					const copyTableMdBtn = append(gridActions, copyIconButton('monaco-button', 'Copy the table as Markdown'));
+					copyTableMdBtn.style.cssText = 'padding: 3px 5px; font-size: 10.5px; border-radius: 4px; background: rgba(255, 255, 255, 0.06); color: inherit; border: 1px solid rgba(255, 255, 255, 0.15); cursor: pointer; display: inline-flex; align-items: center;';
 
 					// Paginated Query Toolbar inside Grid Section
 					const paginationBar = append(gridSection, $('div', {
@@ -12384,8 +12284,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const header = `| ${colNames.join(' | ')} |`;
 						const sep = `| ${colNames.map(() => '---').join(' | ')} |`;
 						const body = rows.map(r => `| ${colNames.map(cn => String(r[cn] ?? '').replace(/\|/g, '\\|')).join(' | ')} |`);
-						await this._clipboardService.writeText([header, sep, ...body].join('\n'));
-						this.notificationService.status('Table Markdown copied to clipboard.', { hideAfter: 3000 });
+						this._clipboardService.writeText([header, sep, ...body].join('\n')).then(() => showCopied(copyTableMdBtn), () => showCopied(copyTableMdBtn, false));
 					};
 
 					renderColumnsBuilder();
@@ -14179,10 +14078,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const testSqlBtnIcon = append(testSqlBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.play), { style: 'font-size: 11px;' }));
 					const testSqlBtnText = append(testSqlBtn, $('span', {}, 'Test'));
 
-					const copySqlOutputBtn = append(sqlOutputActions, $('button.monaco-button', {
-						type: 'button',
-						style: 'padding: 3px 8px; width: auto; font-size: 11px; border-radius: 4px; background: rgba(255,255,255,0.06); color: var(--vscode-foreground); border: 1px solid var(--vscode-widget-border, rgba(255,255,255,0.12)); cursor: pointer;'
-					}, 'Copy'));
+					const copySqlOutputBtn = append(sqlOutputActions, copyIconButton('monaco-button', 'Copy the SQL output'));
+					copySqlOutputBtn.style.cssText = 'padding: 3px 5px; width: auto; font-size: 11px; border-radius: 4px; background: rgba(255,255,255,0.06); color: var(--vscode-foreground); border: 1px solid var(--vscode-widget-border, rgba(255,255,255,0.12)); cursor: pointer; display: inline-flex; align-items: center;';
 
 					const clearSqlOutputBtn = append(sqlOutputActions, $('button.monaco-button', {
 						type: 'button',
@@ -14233,8 +14130,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							this.notificationService.warn('Nothing to copy from SQL Execution Output.');
 							return;
 						}
-						await this._clipboardService.writeText(currentOut);
-						this.notificationService.status('SQL execution output copied to clipboard.', { hideAfter: 3000 });
+						this._clipboardService.writeText(currentOut).then(() => showCopied(copySqlOutputBtn), () => showCopied(copySqlOutputBtn, false));
 					};
 
 					clearSqlOutputBtn.onclick = async () => {
@@ -14456,28 +14352,12 @@ export class CustomModuleSchemaEditor extends EditorPane {
 										style: 'padding: 2px 7px; font-size: 10px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.14); cursor: pointer;'
 									}, 'Next \u203A')) as HTMLButtonElement;
 
-									const copyQueryJsonBtn = append(qControlsRight, $('button.monaco-button', {
-										type: 'button',
-										title: 'Copy all query result rows as JSON',
-										style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 10px; font-weight: 500; border-radius: 4px; background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); cursor: pointer;'
-									})) as HTMLButtonElement;
-									const copyQueryJsonIcon = append(copyQueryJsonBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy), { style: 'font-size: 10.5px;' }));
-									const copyQueryJsonLabel = append(copyQueryJsonBtn, $('span', {}, 'Copy JSON'));
-									copyQueryJsonBtn.onclick = async (e) => {
+									const copyQueryJsonBtn = append(qControlsRight, copyIconButton('monaco-button', 'Copy all result rows as JSON'));
+									copyQueryJsonBtn.style.cssText = 'display: inline-flex; align-items: center; padding: 2px 5px; font-size: 10px; font-weight: 500; border-radius: 4px; background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); cursor: pointer;';
+									copyQueryJsonBtn.onclick = (e) => {
 										e.preventDefault();
 										e.stopPropagation();
-										await this._clipboardService.writeText(JSON.stringify(allQueryRows || [], null, 2));
-										copyQueryJsonIcon.className = ThemeIcon.asClassName(Codicon.check);
-										copyQueryJsonBtn.style.color = '#4ade80';
-										copyQueryJsonLabel.textContent = 'Copied!';
-										this.notificationService.status(`Copied all ${(allQueryRows || []).length} query result row(s) as JSON.`, { hideAfter: 3000 });
-										setTimeout(() => {
-											if (copyQueryJsonBtn.isConnected) {
-												copyQueryJsonIcon.className = ThemeIcon.asClassName(Codicon.copy);
-												copyQueryJsonBtn.style.color = '#7dd3fc';
-												copyQueryJsonLabel.textContent = 'Copy JSON';
-											}
-										}, 1500);
+										this._clipboardService.writeText(JSON.stringify(allQueryRows || [], null, 2)).then(() => showCopied(copyQueryJsonBtn), () => showCopied(copyQueryJsonBtn, false));
 									};
 
 									const applyQueryToGridBtn = append(qControlsRight, $('button.monaco-button', {
@@ -16334,13 +16214,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							}
 						};
 					}
-					const wfExecCopyBtn = append(wfExecRight, $('button', {
-						type: 'button',
-						title: 'Copy complete execution result',
-						style: 'display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; font-size: 10px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: inherit; cursor: pointer;'
-					})) as HTMLButtonElement;
-					const wfExecCopyIcon = append(wfExecCopyBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy), { style: 'font-size: 10.5px;' }));
-					const wfExecCopyLabel = append(wfExecCopyBtn, $('span', {}, 'Copy'));
+					const wfExecCopyBtn = append(wfExecRight, copyIconButton('anyagent-copy-exec-result', 'Copy the execution result'));
+					wfExecCopyBtn.style.cssText = 'display: inline-flex; align-items: center; padding: 1px 4px; font-size: 10px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: inherit; cursor: pointer;';
 					const wfExecClearBtn = append(wfExecRight, $('button', {
 						type: 'button',
 						style: 'padding: 1px 6px; font-size: 10px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: inherit; cursor: pointer;'
@@ -16383,18 +16258,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							this.notificationService.warn('No execution result to copy.');
 							return;
 						}
-						await this._clipboardService.writeText(txt);
-						wfExecCopyIcon.className = ThemeIcon.asClassName(Codicon.check);
-						wfExecCopyBtn.style.color = '#4ade80';
-						wfExecCopyLabel.textContent = 'Copied!';
-						this.notificationService.status('Complete execution result copied to clipboard.', { hideAfter: 3000 });
-						setTimeout(() => {
-							if (wfExecCopyBtn.isConnected) {
-								wfExecCopyIcon.className = ThemeIcon.asClassName(Codicon.copy);
-								wfExecCopyBtn.style.color = '';
-								wfExecCopyLabel.textContent = 'Copy';
-							}
-						}, 1500);
+						this._clipboardService.writeText(txt).then(() => showCopied(wfExecCopyBtn), () => showCopied(wfExecCopyBtn, false));
 					};
 					wfExecClearBtn.onclick = async () => {
 						delete (field as IRuntimeCustomField).lastExecutionLog;
@@ -17773,13 +17637,8 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 		));
 
 		const headerRight = append(header, $('div', { style: 'display: flex; align-items: center; gap: 8px;' }));
-		const copyAllBtn = append(headerRight, $('button.monaco-button', {
-			type: 'button',
-			style: 'display: inline-flex; align-items: center; gap: 5px; padding: 5px 11px; font-size: 11px; font-weight: 600; border-radius: 5px; cursor: pointer; background: rgba(59, 130, 246, 0.2); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.4); transition: all 0.15s ease;'
-		}));
-		const copyIconEl = append(copyAllBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy), { style: 'font-size: 12px;' }));
-		const copyLabelEl = append(copyAllBtn, $('span', {}, 'Copy Full Prompt'));
-		let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+		const copyAllBtn = append(headerRight, copyIconButton('monaco-button', 'Copy the full prompt'));
+		copyAllBtn.style.cssText = 'display: inline-flex; align-items: center; padding: 5px 7px; font-size: 11px; font-weight: 600; border-radius: 5px; cursor: pointer; background: rgba(59, 130, 246, 0.2); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.4); transition: all 0.15s ease;';
 		let activeCopyToast: HTMLElement | undefined;
 		const showModalCopyToast = (msg: string, isError: boolean = false) => {
 			activeCopyToast?.remove();
@@ -17789,10 +17648,6 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 			setTimeout(() => { toast.remove(); }, isError ? 3500 : 2200);
 		};
 		copyAllBtn.onclick = async () => {
-			if (copyResetTimer) {
-				clearTimeout(copyResetTimer);
-				copyResetTimer = null;
-			}
 			try {
 				if (this._clipboardService) {
 					await this._clipboardService.writeText(fullInterpolated);
@@ -17801,31 +17656,12 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 				} else {
 					throw new Error('Clipboard API is unavailable');
 				}
-				copyIconEl.className = ThemeIcon.asClassName(Codicon.check);
-				copyLabelEl.textContent = 'Copied!';
-				copyAllBtn.style.background = 'rgba(16, 185, 129, 0.25)';
-				copyAllBtn.style.color = '#34d399';
-				copyAllBtn.style.borderColor = 'rgba(52, 211, 153, 0.55)';
-				showModalCopyToast(`✓ Copied full prompt (${fullInterpolated.length.toLocaleString()} chars)`, false);
-				this.notificationService.status(`Copied full prompt (${fullInterpolated.length.toLocaleString()} chars).`, { hideAfter: 3000 });
+				showCopied(copyAllBtn);
 			} catch (err) {
 				const reason = (err as Error | undefined)?.message || String(err || 'Unknown clipboard error');
-				copyIconEl.className = ThemeIcon.asClassName(Codicon.error);
-				copyLabelEl.textContent = 'Copy Failed';
-				copyAllBtn.style.background = 'rgba(239, 68, 68, 0.25)';
-				copyAllBtn.style.color = '#f87171';
-				copyAllBtn.style.borderColor = 'rgba(248, 113, 113, 0.55)';
-				showModalCopyToast(`\u2717 Copy failed: ${reason}`, true);
+				showCopied(copyAllBtn, false);
+				showModalCopyToast(`Could not copy the full prompt. Original error: ${reason}`, true);
 				this.notificationService.error(`Failed to copy full prompt: ${reason}`);
-			} finally {
-				copyResetTimer = setTimeout(() => {
-					copyIconEl.className = ThemeIcon.asClassName(Codicon.copy);
-					copyLabelEl.textContent = 'Copy Full Prompt';
-					copyAllBtn.style.background = 'rgba(59, 130, 246, 0.2)';
-					copyAllBtn.style.color = '#60a5fa';
-					copyAllBtn.style.borderColor = 'rgba(59, 130, 246, 0.4)';
-					copyResetTimer = null;
-				}, 2200);
 			}
 		};
 

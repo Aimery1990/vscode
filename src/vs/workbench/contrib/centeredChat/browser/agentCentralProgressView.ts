@@ -5,7 +5,7 @@
 import { $, append } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { chatCopyButton, showCopied } from './chatCopyButton.js';
+import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { AgentCentralProgress, AgentStepRowState, clockTime, formatDuration, IAgentStepRow } from '../common/agentCentralProgress.js';
 
 const STATE_ICON: Record<AgentStepRowState, ThemeIcon> = {
@@ -162,7 +162,7 @@ export class AgentCentralProgressView {
 	/** UI-169: the row's Copy (copies the complete original text of the step; never opens or closes anything). */
 	private drawCopyButton(rowEl: HTMLElement, index: number, label: string): void {
 		const rowCopy = this.rowCopy!;
-		const btn = append(rowEl, chatCopyButton('centered-chat-progress-copy', `Copy the full text of this step: ${label}`));
+		const btn = append(rowEl, copyIconButton('centered-chat-progress-copy', `Copy the full text of this step: ${label}`));
 		btn.onmousedown = e => e.stopPropagation();
 		btn.onclick = async e => {
 			e.preventDefault();

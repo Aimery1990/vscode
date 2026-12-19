@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { FULL_COPY_HINT, shortenForDisplay } from '../../customModules/common/fullCopyText.js';
 import { sshTargetLabel } from '../../customModules/common/credentialVault.js';
 import './media/workflowEditor.css';
@@ -3640,37 +3641,17 @@ export class WorkflowEditor extends EditorPane {
 		const actionsArea = append(header, $('.history-detail-actions'));
 
 		// 1. One-Click Copy Complete Build Report (Human-readable plain text/markdown)
-		const copyReportBtn = append(actionsArea, $('button.history-action-btn'));
-		append(copyReportBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy)));
-		append(copyReportBtn, $('span')).textContent = 'Copy Report';
-		copyReportBtn.title = 'Copy complete human-readable build log, all component traces, and variable snapshots to clipboard';
+		const copyReportBtn = append(actionsArea, copyIconButton('history-action-btn history-copy-report-btn', 'Copy the complete build report (build log, all component traces and variable snapshots)'));
 		copyReportBtn.onclick = async () => {
 			const report = this._generateBuildReport(run);
-			const ok = await this._copyTextToClipboard(report, 'build report');
-			if (ok) {
-				clearNode(copyReportBtn);
-				append(copyReportBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.check)));
-				append(copyReportBtn, $('span')).textContent = 'Copied Report!';
-				copyReportBtn.style.color = '#10b981';
-				setTimeout(() => {
-					if (copyReportBtn.isConnected) {
-						clearNode(copyReportBtn);
-						append(copyReportBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy)));
-						append(copyReportBtn, $('span')).textContent = 'Copy Report';
-						copyReportBtn.style.color = '';
-					}
-				}, 2000);
-			}
+			showCopied(copyReportBtn, await this._copyTextToClipboard(report, 'build report'));
 		};
 
-		// 2. Copy Run JSON
-		const copyJsonBtn = append(actionsArea, $('button.history-action-btn'));
-		append(copyJsonBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.json)));
-		append(copyJsonBtn, $('span')).textContent = 'Copy JSON';
-		copyJsonBtn.title = 'Copy structured JSON representation of this run';
+		// 2. Copy Run JSON (UI-178: the copy icon only; the tooltip says it is the JSON)
+		const copyJsonBtn = append(actionsArea, copyIconButton('history-action-btn history-copy-json-btn', 'Copy this run as JSON'));
 		copyJsonBtn.onclick = async () => {
 			const jsonStr = JSON.stringify(run, null, 2);
-			await this._copyTextToClipboard(jsonStr, 'run JSON');
+			showCopied(copyJsonBtn, await this._copyTextToClipboard(jsonStr, 'run JSON'));
 		};
 
 		// 2. Sections Container
@@ -4040,29 +4021,15 @@ export class WorkflowEditor extends EditorPane {
 
 		const d = step.details || {};
 
+		// UI-178: the copy icon only; the tooltip says what it copies (always the full text)
 		const attachTraceCopyBtn = (titleRow: HTMLElement, btnLabel: string, getText: () => string, _toastMsg: string) => {
-			const copyBtn = append(titleRow, $('button.trace-mini-copy-btn', { type: 'button', title: `Copy full ${btnLabel.toLowerCase()}` })) as HTMLButtonElement;
-			const copyIcon = append(copyBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy)));
-			const copyTxt = append(copyBtn, $('span'));
-			copyTxt.textContent = btnLabel;
+			const what = btnLabel.replace(/^copy\s*/i, '').toLowerCase() || 'value';
+			const copyBtn = append(titleRow, copyIconButton('trace-mini-copy-btn', `Copy the full ${what}`));
 			copyBtn.onclick = async (e) => {
 				e.preventDefault();
 				e.stopPropagation();
 				// UI-125: report success only when the clipboard really holds the full text.
-				const ok = await this._copyTextToClipboard(getText(), btnLabel.replace(/^copy\s+/i, '').toLowerCase() || 'trace');
-				if (!ok) {
-					return;
-				}
-				copyIcon.className = ThemeIcon.asClassName(Codicon.check);
-				copyBtn.style.color = '#4ade80';
-				copyTxt.textContent = 'Copied!';
-				setTimeout(() => {
-					if (copyBtn.isConnected) {
-						copyIcon.className = ThemeIcon.asClassName(Codicon.copy);
-						copyBtn.style.color = '';
-						copyTxt.textContent = btnLabel;
-					}
-				}, 1500);
+				showCopied(copyBtn, await this._copyTextToClipboard(getText(), what === 'value' ? 'trace' : what));
 			};
 		};
 
@@ -6234,16 +6201,11 @@ export class WorkflowEditor extends EditorPane {
 			: metadataValue ? (metadataLabel ? metadataLabel.toLowerCase() : 'setting')
 				: varName ? 'variable name' : 'code';
 		if (configCopyText) {
-			const copyBtn = append(actionsWrap, $('button.python-step-popover-btn.python-step-popover-copy-config'));
-			copyBtn.type = 'button';
-			copyBtn.title = `Copy this capsule's ${configCopyWhat} to the clipboard`;
-			const copyIcon = append(copyBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy)));
-			const copyLabelText = `Copy ${configCopyWhat}`;
-			const copyLabel = append(copyBtn, $('span', {}, copyLabelText));
+			// UI-178: the copy icon only; the tooltip says which setting it copies
+			const copyBtn = append(actionsWrap, copyIconButton('python-step-popover-btn python-step-popover-copy-config', `Copy ${configCopyWhat}`));
 			copyBtn.onclick = async (e) => {
 				e.stopPropagation();
-				const ok = await this._copyTextToClipboard(configCopyText, configCopyWhat);
-				this._flashCopyButtonResult(copyBtn, copyIcon, copyLabel, copyLabelText, ok);
+				showCopied(copyBtn, await this._copyTextToClipboard(configCopyText, configCopyWhat));
 			};
 		}
 
@@ -6521,39 +6483,14 @@ export class WorkflowEditor extends EditorPane {
 		return copyFullTextToClipboard(this._clipboardService, this._notificationService, text, what);
 	}
 
-	/** Brief check / error feedback on a copy button, then back to its normal look. */
-	private _flashCopyButtonResult(btn: HTMLElement, iconEl: HTMLElement, labelEl: HTMLElement | undefined, normalLabel: string, ok: boolean): void {
-		iconEl.className = ThemeIcon.asClassName(ok ? Codicon.check : Codicon.error);
-		btn.classList.toggle('copy-ok', ok);
-		btn.classList.toggle('copy-failed', !ok);
-		if (labelEl) {
-			labelEl.textContent = ok ? 'Copied' : 'Copy failed';
-		}
-		setTimeout(() => {
-			if (!btn.isConnected) {
-				return;
-			}
-			iconEl.className = ThemeIcon.asClassName(Codicon.copy);
-			btn.classList.remove('copy-ok', 'copy-failed');
-			if (labelEl) {
-				labelEl.textContent = normalLabel;
-			}
-		}, 1500);
-	}
-
-	/** "Copy value" button that copies the full value (not the shortened text shown in the popover). */
+	/** "Copy value" button (UI-178: the copy icon only) that copies the full value (not the shortened text shown in the popover). */
 	private _appendCopyValueButton(container: HTMLElement, getText: () => string, what: string): HTMLButtonElement {
-		const btn = append(container, $('button.python-step-popover-btn.python-step-popover-copy-value')) as HTMLButtonElement;
-		btn.type = 'button';
-		btn.title = `Copy the full ${what} to the clipboard`;
-		const icon = append(btn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy)));
-		const label = append(btn, $('span', {}, 'Copy value'));
+		const btn = append(container, copyIconButton('python-step-popover-btn python-step-popover-copy-value', 'Copy value'));
 		btn.onmousedown = (e) => e.stopPropagation();
 		btn.onclick = async (e) => {
 			e.preventDefault();
 			e.stopPropagation();
-			const ok = await this._copyTextToClipboard(getText(), what);
-			this._flashCopyButtonResult(btn, icon, label, 'Copy value', ok);
+			showCopied(btn, await this._copyTextToClipboard(getText(), what));
 		};
 		return btn;
 	}

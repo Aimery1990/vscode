@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, addDisposableListener, append, clearNode, EventType, getActiveDocument, getActiveElement, getWindow, isHTMLInputElement } from '../../../../base/browser/dom.js';
+import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
@@ -4362,11 +4363,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 			style: 'font-size: 11px; padding: 4px 8px; border-radius: 4px; display: none; align-items: center; gap: 6px; flex: 1; word-break: break-word;'
 		}));
 
-		const copyDiagnosticBtn = append(gitActionRow, $('button.btn-secondary', {
-			style: 'display: none; align-items: center; gap: 4px; padding: 3px 8px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15);'
-		}));
-		append(copyDiagnosticBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy)));
-		append(copyDiagnosticBtn, $('span', {}, 'Copy Diagnostics'));
+		// UI-178: the copy icon only (tooltip + aria-label), a check for 2 s after the copy
+		const copyDiagnosticBtn = append(gitActionRow, copyIconButton('btn-secondary', 'Copy the Git diagnostics'));
+		copyDiagnosticBtn.style.cssText = 'display: none; align-items: center; padding: 3px 6px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15);';
 
 		let lastGitDiagnosticText = '';
 
@@ -4473,7 +4472,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		copyDiagnosticBtn.onclick = () => {
 			if (lastGitDiagnosticText) {
-				this.clipboardService.writeText(lastGitDiagnosticText);
+				this.clipboardService.writeText(lastGitDiagnosticText).then(() => showCopied(copyDiagnosticBtn), () => showCopied(copyDiagnosticBtn, false));
 				this.notificationService.status('Copied Git diagnostic information to clipboard.', { hideAfter: 3000 });
 			}
 		};
@@ -5146,11 +5145,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 			style: 'font-size: 11px; padding: 4px 8px; border-radius: 4px; display: none; align-items: center; gap: 6px; flex: 1; word-break: break-word;'
 		}));
 
-		const copyDiagnosticBtn = append(gitActionRow, $('button.btn-secondary', {
-			style: 'display: none; align-items: center; gap: 4px; padding: 3px 8px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15);'
-		}));
-		append(copyDiagnosticBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy)));
-		append(copyDiagnosticBtn, $('span', {}, 'Copy Diagnostics'));
+		// UI-178: the copy icon only (tooltip + aria-label), a check for 2 s after the copy
+		const copyDiagnosticBtn = append(gitActionRow, copyIconButton('btn-secondary', 'Copy the Git diagnostics'));
+		copyDiagnosticBtn.style.cssText = 'display: none; align-items: center; padding: 3px 6px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15);';
 
 		let lastGitDiagnosticText = '';
 
@@ -5255,7 +5252,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		copyDiagnosticBtn.onclick = () => {
 			if (lastGitDiagnosticText) {
-				this.clipboardService.writeText(lastGitDiagnosticText);
+				this.clipboardService.writeText(lastGitDiagnosticText).then(() => showCopied(copyDiagnosticBtn), () => showCopied(copyDiagnosticBtn, false));
 				this.notificationService.status('Copied Git diagnostic information to clipboard.', { hideAfter: 3000 });
 			}
 		};

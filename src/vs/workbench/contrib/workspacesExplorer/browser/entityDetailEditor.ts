@@ -146,6 +146,7 @@ import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubl
 import { ACC_ADOPT_PRIMARY_CLASS, accAdoptCardChrome, accAdoptTypeInfo } from '../../customModules/browser/componentCardAdopt.js';
 import { formatPromptCount, formatPromptTargetLine, PROMPT_OUTPUT_PLACEHOLDER, PROMPT_SETTINGS_TITLE } from '../../customModules/common/aiPromptDisplay.js';
 import { FULL_COPY_HINT, shortenForDisplay } from '../../customModules/common/fullCopyText.js';
+import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { accInputSettingsTitle, accInputTypeLabel, dateKindOf, formatCount, fromNativeDateValue, isAccInputComponentType, isDateRangeType, joinRangeValue, nativeDateInputType, parseMultiselectValue, serializeMultiselectValue, splitRangeValue, toNativeDateValue } from '../../customModules/common/inputComponentDisplay.js';
 import { ACC_STYLED_SETTINGS_TYPES, accSettingsTitle, componentTypeLabel } from '../../customModules/common/accStyledComponents.js';
 import { BROWSER_CREDENTIALS_TABLE_TEXT, BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, effectiveBrowserVariables, IBrowserCredentialLike, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
@@ -238,6 +239,18 @@ function textOf(value: unknown): string {
 }
 
 /**
+ * UI-178: a copy button is the copy icon only (tooltip + aria-label say what it copies; a check icon for 2 s after the
+ * copy via {@link showCopied}). `attrs` adds data-* attributes / inline style.
+ */
+function copyIconBtn(className: string, tooltip: string, attrs?: Record<string, string>): HTMLButtonElement {
+	const btn = copyIconButton(className, tooltip);
+	for (const [k, v] of Object.entries(attrs ?? {})) {
+		btn.setAttribute(k, v);
+	}
+	return btn;
+}
+
+/**
  * Elements of the editor that are reached again after they were built, by role (named after the class / id the element
  * carries). Builders tag such elements with `part()` when they create them; a box (the page, a card, an input box, ...)
  * built with `withParts()` records the tagged elements inside it, and `partsOf(box)` returns them. For a single role the
@@ -307,8 +320,6 @@ interface IEditorParts {
 	/** CI-153: "Shown shortened. Copy gets the full text." under the output box */
 	promptOutputHint?: HTMLElement;
 	promptPreinjectedTextarea?: HTMLTextAreaElement;
-	copyGitUrlLabel?: HTMLElement;
-	wfValueCopyLabel?: HTMLElement;
 	wfValueRaw?: HTMLTextAreaElement;
 	/** The textarea of a prompt input box (user input or pre-injected prompt). */
 	promptBoxTextarea?: HTMLTextAreaElement;
@@ -419,7 +430,6 @@ interface IEditorParts {
 	ttsAutoplayCheckbox?: HTMLInputElement;
 	ttsCachedBadge?: HTMLElement;
 	ttsClearTextBtn?: HTMLButtonElement;
-	ttsCopyBtnLabel?: HTMLElement;
 	ttsCopyTextBtn?: HTMLButtonElement;
 	ttsCredSelect?: HTMLSelectElement;
 	ttsDeleteAudioBtn?: HTMLButtonElement;
@@ -3084,7 +3094,7 @@ export class EntityDetailEditor extends EditorPane {
 			...accSectionHeader('Extracted content', {
 				titleExtras: [status],
 				aside: [
-					accIconButton(Codicon.copy, 'Copy content', { 'data-field-key': fieldKey }, 'browser-copy-content-btn'),
+					copyIconBtn('acc-icon-btn browser-copy-content-btn', 'Copy content', { 'data-field-key': fieldKey }),
 					accIconButton(Codicon.eraser, 'Clear content', { 'data-field-key': fieldKey }, 'browser-clear-content-btn')
 				]
 			}),
@@ -4669,12 +4679,7 @@ export class EntityDetailEditor extends EditorPane {
 				e.stopPropagation();
 				const valueBoxParts = partsOf(valueCopyBtn.closest('.wf-value-box'));
 				const raw = valueBoxParts.wfValueRaw;
-				await this._clipboardService.writeText(raw?.value ?? '');
-				const labelEl = valueBoxParts.wfValueCopyLabel;
-				if (labelEl) {
-					labelEl.textContent = 'Copied';
-					setTimeout(() => { labelEl.textContent = 'Copy'; }, 1200);
-				}
+				await this._clipboardService.writeText(raw?.value ?? '').then(() => showCopied(valueCopyBtn), () => showCopied(valueCopyBtn, false));
 				return;
 			}
 
@@ -4807,7 +4812,7 @@ export class EntityDetailEditor extends EditorPane {
 				const contentEl = partsOf(card).browserContentDisplay;
 				const text = contentEl?.textContent || '';
 				if (text && !text.includes('No webpage content extracted yet.')) {
-					await this._clipboardService.writeText(text);
+					await this._clipboardService.writeText(text).then(() => showCopied(copyContentBtn), () => showCopied(copyContentBtn, false));
 					this._notificationService.status('Webpage content copied to clipboard.', { hideAfter: 3000 });
 				}
 				return;
@@ -4951,10 +4956,7 @@ export class EntityDetailEditor extends EditorPane {
 				e.stopPropagation();
 				const gitUrl = copyGitBtn.getAttribute('data-git-url');
 				if (gitUrl) {
-					this._clipboardService.writeText(gitUrl);
-					const span = partsOf(copyGitBtn).copyGitUrlLabel;
-					if (span) { span.textContent = 'Copied!'; }
-					setTimeout(() => { if (span) { span.textContent = 'Copy'; } }, 1500);
+					this._clipboardService.writeText(gitUrl).then(() => showCopied(copyGitBtn), () => showCopied(copyGitBtn, false));
 					this._notificationService.status('Copied Git repository URL to clipboard.', { hideAfter: 3000 });
 				}
 				return;
@@ -5607,12 +5609,7 @@ export class EntityDetailEditor extends EditorPane {
 					: (resDisplay?.textContent || '');
 				if (text) {
 					await this._clipboardService.writeText(text);
-					const prevContent = Array.from(copyPyResBtn.childNodes);
-					reset(copyPyResBtn,
-						part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })),
-						$('span', { style: 'color: #4ade80;' }, 'Copied!')
-					);
-					setTimeout(() => { if (copyPyResBtn.isConnected) { reset(copyPyResBtn, ...prevContent); } }, 1500);
+					showCopied(copyPyResBtn);
 					this._notificationService.status('Complete Python Return Value (Output) copied to clipboard.', { hideAfter: 3000 });
 				} else {
 					this._notificationService.warn('No return value to copy.');
@@ -5681,12 +5678,7 @@ export class EntityDetailEditor extends EditorPane {
 				const text = rawTa?.value || '';
 				if (text) {
 					await this._clipboardService.writeText(text);
-					const prevContent = Array.from(copyOutputItemBtn.childNodes);
-					// UI-80: an icon-only copy button shows a check mark (no text)
-					reset(copyOutputItemBtn, ...(copyOutputItemBtn.classList.contains('acc-icon-btn')
-						? [part('codicon', $('span.codicon.codicon-check', { 'aria-hidden': 'true' }))]
-						: [part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })), ' ', $('span', { style: 'color: #4ade80;' }, 'Copied!')]));
-					setTimeout(() => { if (copyOutputItemBtn.isConnected) { reset(copyOutputItemBtn, ...prevContent); } }, 1500);
+					showCopied(copyOutputItemBtn);
 					this._notificationService.status(`Output '${specKey}' copied to clipboard.`, { hideAfter: 3000 });
 				} else {
 					this._notificationService.warn('No content to copy.');
@@ -5755,12 +5747,7 @@ export class EntityDetailEditor extends EditorPane {
 					});
 					const jsonStr = JSON.stringify(allOutputs, null, 2);
 					await this._clipboardService.writeText(jsonStr);
-					const prevContent = Array.from(copyAllOutputBtn.childNodes);
-					// UI-80: an icon-only copy button shows a check mark (no text)
-					reset(copyAllOutputBtn, ...(copyAllOutputBtn.classList.contains('acc-icon-btn')
-						? [part('codicon', $('span.codicon.codicon-check', { 'aria-hidden': 'true' }))]
-						: [part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })), ' ', $('span', { style: 'color: #4ade80;' }, 'Copied!')]));
-					setTimeout(() => { if (copyAllOutputBtn.isConnected) { reset(copyAllOutputBtn, ...prevContent); } }, 1500);
+					showCopied(copyAllOutputBtn);
 					this._notificationService.status('All output items copied as JSON.', { hideAfter: 3000 });
 				}
 				return;
@@ -5805,16 +5792,7 @@ export class EntityDetailEditor extends EditorPane {
 				}
 				if (textToCopy) {
 					await this._clipboardService.writeText(textToCopy);
-					const originalContent = Array.from(copyCustomFieldBtn.childNodes);
-					// UI-80: an icon-only copy button shows a check mark (no text)
-					reset(copyCustomFieldBtn, ...(copyCustomFieldBtn.classList.contains('acc-icon-btn')
-						? [part('codicon', $('span.codicon.codicon-check', { 'aria-hidden': 'true' }))]
-						: [part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 11px; color: #4ade80;' })), $('span', { style: 'color: #4ade80;' }, 'Copied!')]));
-					setTimeout(() => {
-						if (copyCustomFieldBtn.isConnected) {
-							reset(copyCustomFieldBtn, ...originalContent);
-						}
-					}, 1500);
+					showCopied(copyCustomFieldBtn);
 					this._notificationService.status(`Copied full content of "${fieldKey}" to clipboard.`, { hideAfter: 3000 });
 				} else {
 					this._notificationService.warn('No content to copy.');
@@ -5832,12 +5810,7 @@ export class EntityDetailEditor extends EditorPane {
 				const text = rawTa?.value || '';
 				if (text) {
 					await this._clipboardService.writeText(text);
-					const prevContent = Array.from(copyResultBtn.childNodes);
-					// UI-80: an icon-only copy button shows a check mark (no text)
-					reset(copyResultBtn, ...(copyResultBtn.classList.contains('acc-icon-btn')
-						? [part('codicon', $('span.codicon.codicon-check', { 'aria-hidden': 'true' }))]
-						: [part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })), ' ', $('span', { style: 'color: #4ade80;' }, 'Copied!')]));
-					setTimeout(() => { if (copyResultBtn.isConnected) { reset(copyResultBtn, ...prevContent); } }, 1500);
+					showCopied(copyResultBtn);
 					this._notificationService.status('Result content copied to clipboard.', { hideAfter: 3000 });
 				} else {
 					this._notificationService.warn('No content to copy.');
@@ -8199,10 +8172,7 @@ export class EntityDetailEditor extends EditorPane {
 								),
 								$('div', { style: 'display: flex; align-items: center; gap: 8px; margin-left: auto;' },
 									$('span', { style: 'font-size: 9.5px; opacity: 0.65; color: #38bdf8;' }, 'Consumed by Output Manifest & Downstream Primitives'),
-									$<HTMLButtonElement>('button.python-copy-result-btn', { type: 'button', title: 'Copy complete Return Value (Output)', style: 'display: inline-flex; align-items: center; gap: 4px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 4px; padding: 2px 7px; font-size: 10.5px; cursor: pointer; color: #7dd3fc;' },
-										part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 10.5px;' })),
-										$('span', undefined, 'Copy')
-									)
+									copyIconBtn('python-copy-result-btn', 'Copy the complete Return Value (Output)', { style: 'display: inline-flex; align-items: center; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 4px; padding: 2px 5px; font-size: 10.5px; cursor: pointer; color: #7dd3fc;' })
 								)
 							),
 							part(['pythonResultDisplay', 'pres'], $('pre.python-result-display', { style: 'margin: 0; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: #e0f2fe; max-height: 180px; overflow-y: auto;' },
@@ -13203,9 +13173,7 @@ ${rawErr}
 								' chars'
 							)
 						),
-						part('inspectorCopyChunkBtns', $<HTMLButtonElement>('button.inspector-copy-chunk-btn', { type: 'button', 'data-copy-kind': 'ref', 'data-copy-index': `${idx}`, style: 'background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); border-radius: 4px; padding: 2px 8px; font-size: 10px; color: inherit; cursor: pointer;' },
-							'Copy Value'
-						))
+						part('inspectorCopyChunkBtns', copyIconBtn('inspector-copy-chunk-btn', `Copy the value of ${textOf(rv.token)}`, { 'data-copy-kind': 'ref', 'data-copy-index': `${idx}`, style: 'background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); border-radius: 4px; padding: 2px 5px; font-size: 10px; color: inherit; cursor: pointer;' }))
 					),
 					part('pres', $('pre', { style: 'margin: 0; padding: 10px 12px; max-height: 220px; overflow-y: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: #e2e8f0;' },
 						rv.resolvedValue ? textOf(rv.resolvedValue) : $('span', { style: 'opacity: 0.45; font-style: italic;' }, '(Empty value)')
@@ -13239,10 +13207,7 @@ ${rawErr}
 									)
 								] : [])
 							),
-							part('inspectorCopyChunkBtns', $<HTMLButtonElement>('button.inspector-copy-chunk-btn', { type: 'button', 'data-copy-kind': 'user', 'data-copy-index': `${idx}`, style: 'background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); border-radius: 4px; padding: 2px 8px; font-size: 10px; color: inherit; cursor: pointer;' },
-								'Copy #',
-								String(idx + 1)
-							))
+							part('inspectorCopyChunkBtns', copyIconBtn('inspector-copy-chunk-btn', `Copy User Input #${idx + 1}`, { 'data-copy-kind': 'user', 'data-copy-index': `${idx}`, style: 'background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); border-radius: 4px; padding: 2px 5px; font-size: 10px; color: inherit; cursor: pointer;' }))
 						),
 						part('pres', $('pre', { style: 'margin: 0; padding: 10px 12px; max-height: 210px; overflow-y: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: #e2e8f0;' },
 							textOf(segInterp)
@@ -13263,9 +13228,7 @@ ${rawErr}
 							$('span', { style: 'font-size: 12px; font-weight: 600; color: #93c5fd;' }, 'Pre-Injected Prompt (Template Instruction)'),
 							$('span', { style: 'font-size: 10.5px; opacity: 0.72;' }, '(', preInterp.length.toLocaleString(), ' chars)')
 						),
-						part('inspectorCopyChunkBtns', $<HTMLButtonElement>('button.inspector-copy-chunk-btn', { type: 'button', 'data-copy-kind': 'pre', style: 'background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.16); border-radius: 4px; padding: 3px 9px; font-size: 10.5px; color: inherit; cursor: pointer;' },
-							'Copy System Instruction'
-						))
+						part('inspectorCopyChunkBtns', copyIconBtn('inspector-copy-chunk-btn', 'Copy the system instruction', { 'data-copy-kind': 'pre', style: 'background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.16); border-radius: 4px; padding: 3px 6px; font-size: 10.5px; color: inherit; cursor: pointer;' }))
 					),
 					$('div', { style: 'padding: 12px 14px;' },
 						preInterp.trim() ? part('pres', $('pre', { style: 'margin: 0; max-height: 240px; overflow-y: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; color: #e2e8f0;' },
@@ -13318,9 +13281,7 @@ ${rawErr}
 								' tokens)'
 							)
 						),
-						part('inspectorCopyChunkBtns', $<HTMLButtonElement>('button.inspector-copy-chunk-btn', { type: 'button', 'data-copy-kind': 'full', style: 'background: rgba(168, 85, 247, 0.22); border: 1px solid rgba(192, 132, 252, 0.4); border-radius: 4px; padding: 3px 10px; font-size: 10.5px; font-weight: 600; color: #e9d5ff; cursor: pointer;' },
-							'Copy Full Prompt'
-						))
+						part('inspectorCopyChunkBtns', copyIconBtn('inspector-copy-chunk-btn', 'Copy the full prompt', { 'data-copy-kind': 'full', style: 'background: rgba(168, 85, 247, 0.22); border: 1px solid rgba(192, 132, 252, 0.4); border-radius: 4px; padding: 3px 6px; font-size: 10.5px; color: #e9d5ff; cursor: pointer;' }))
 					),
 					$('div', { style: 'padding: 12px 14px;' },
 						part('pres', $('pre', { style: 'margin: 0; max-height: 360px; overflow-y: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; color: #f1f5f9; background: rgba(0, 0, 0, 0.3); padding: 12px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.08);' },
@@ -13385,10 +13346,7 @@ ${rawErr}
 							part('codicon', $('span.codicon.codicon-go-to-file', { style: 'font-size: 12px;' })),
 							$('span', undefined, 'Open in Editor Tab')
 						)),
-						part('inspectorCopyChunkBtns', $<HTMLButtonElement>('button.inspector-copy-chunk-btn', { type: 'button', 'data-copy-kind': 'full', style: 'display: inline-flex; align-items: center; gap: 5px; padding: 5px 11px; font-size: 11px; font-weight: 600; border-radius: 5px; cursor: pointer; background: rgba(59, 130, 246, 0.2); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.4);', title: 'Copy the complete final prompt sent to AI' },
-							part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 12px;' })),
-							$('span', undefined, 'Copy Full Prompt')
-						)),
+						part('inspectorCopyChunkBtns', copyIconBtn('inspector-copy-chunk-btn', 'Copy the complete final prompt sent to AI', { 'data-copy-kind': 'full', style: 'display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; font-size: 12px; border-radius: 6px; cursor: pointer; background: rgba(59, 130, 246, 0.2); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.4);' })),
 						part('inspectorCloseBtn', $<HTMLButtonElement>('button.inspector-close-btn', { type: 'button', style: 'display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 6px; cursor: pointer; background: rgba(255, 255, 255, 0.06); color: inherit; border: 1px solid rgba(255, 255, 255, 0.14);', title: 'Close (Esc)' },
 							part('codicon', $('span.codicon.codicon-close', { style: 'font-size: 14px;' }))
 						))
@@ -13482,7 +13440,7 @@ ${rawErr}
 						textToCopy = userSegsInterp[idx] || '';
 						label = `User Input #${idx + 1}`;
 					}
-					this._clipboardService.writeText(textToCopy);
+					this._clipboardService.writeText(textToCopy).then(() => showCopied(btn), () => showCopied(btn, false));
 					this._notificationService.status(`Copied ${label} to clipboard (${textToCopy.length.toLocaleString()} chars).`, { hideAfter: 3000 });
 				};
 			});
@@ -14618,19 +14576,7 @@ ${rawErr}
 					e.preventDefault();
 					e.stopPropagation();
 					const valToCopy = textInput.value || '';
-					await this._clipboardService.writeText(valToCopy);
-					const labelSpan = partsOf(copyTextBtn).ttsCopyBtnLabel as HTMLElement | null;
-					const iconSpan = partsOf(copyTextBtn).codicon as HTMLElement | null;
-					if (labelSpan) { labelSpan.textContent = 'Copied!'; }
-					if (iconSpan) { iconSpan.className = 'codicon codicon-check'; }
-					copyTextBtn.style.color = '#4ade80';
-					copyTextBtn.style.borderColor = 'rgba(74, 222, 128, 0.5)';
-					setTimeout(() => {
-						if (labelSpan) { labelSpan.textContent = 'Copy'; }
-						if (iconSpan) { iconSpan.className = 'codicon codicon-copy'; }
-						copyTextBtn.style.color = '#7dd3fc';
-						copyTextBtn.style.borderColor = 'rgba(56, 189, 248, 0.35)';
-					}, 1500);
+					await this._clipboardService.writeText(valToCopy).then(() => showCopied(copyTextBtn), () => showCopied(copyTextBtn, false));
 				};
 			}
 
@@ -16749,16 +16695,11 @@ ${rawErr}
 			deleteSelectedBtn.title = 'Mark the ticked rows for deletion. They are deleted from the database when you click "Save changes" (you are asked first).';
 			gridBtns.appendChild(deleteSelectedBtn);
 
-			const copyMdBtn = document.createElement('button');
-			copyMdBtn.type = 'button';
-			copyMdBtn.style.cssText = 'padding: 3px 8px; font-size: 10.5px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15); cursor: pointer;';
-			copyMdBtn.textContent = 'Copy MD';
+			// UI-178: copy icons; the tooltip says the format
+			const copyMdBtn = copyIconBtn('anyagent-table-copy-md', 'Copy the table as Markdown', { style: 'padding: 3px 6px; font-size: 10.5px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15); cursor: pointer;' });
 			gridBtns.appendChild(copyMdBtn);
 
-			const copyJsonBtn = document.createElement('button');
-			copyJsonBtn.type = 'button';
-			copyJsonBtn.style.cssText = 'padding: 3px 8px; font-size: 10.5px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15); cursor: pointer;';
-			copyJsonBtn.textContent = 'Copy JSON';
+			const copyJsonBtn = copyIconBtn('anyagent-table-copy-json', 'Copy the table rows as JSON', { style: 'padding: 3px 6px; font-size: 10.5px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15); cursor: pointer;' });
 			gridBtns.appendChild(copyJsonBtn);
 
 			// Paginated Query Toolbar inside Grid Section
@@ -17483,12 +17424,12 @@ ${rawErr}
 				const header = `| ${colNames.join(' | ')} |`;
 				const sep = `| ${colNames.map(() => '---').join(' | ')} |`;
 				const body = rows.map(r => `| ${colNames.map(cn => String(r?.[cn] ?? '').replace(/\|/g, '\\|')).join(' | ')} |`);
-				await this._clipboardService.writeText([header, sep, ...body].join('\n'));
+				await this._clipboardService.writeText([header, sep, ...body].join('\n')).then(() => showCopied(copyMdBtn), () => showCopied(copyMdBtn, false));
 				this._notificationService.status('Table Markdown copied to clipboard.', { hideAfter: 3000 });
 			};
 
 			copyJsonBtn.onclick = async () => {
-				await this._clipboardService.writeText(JSON.stringify(rows, null, 2));
+				await this._clipboardService.writeText(JSON.stringify(rows, null, 2)).then(() => showCopied(copyJsonBtn), () => showCopied(copyJsonBtn, false));
 				this._notificationService.status('Table JSON rows copied to clipboard.', { hideAfter: 3000 });
 			};
 
@@ -19342,11 +19283,7 @@ ${rawErr}
 			testSqlBtn.title = 'Interpolate {Field Label} references and execute this SQL statement against SQLite';
 			sqlOutputActions.appendChild(testSqlBtn);
 
-			const copySqlOutBtn = document.createElement('button');
-			copySqlOutBtn.type = 'button';
-			copySqlOutBtn.title = 'Copy complete SQL execution output';
-			copySqlOutBtn.style.cssText = 'display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; width: auto; font-size: 11px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.12); cursor: pointer;';
-			reset(copySqlOutBtn, part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 11px;' })), $('span', undefined, 'Copy'));
+			const copySqlOutBtn = copyIconBtn('sql-copy-output-btn', 'Copy the complete SQL execution output', { style: 'display: inline-flex; align-items: center; padding: 3px 6px; width: auto; font-size: 11px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.12); cursor: pointer;' });
 			sqlOutputActions.appendChild(copySqlOutBtn);
 
 			const clearSqlOutBtn = document.createElement('button');
@@ -19390,12 +19327,7 @@ ${rawErr}
 					return;
 				}
 				await this._clipboardService.writeText(out);
-				const prevContent = Array.from(copySqlOutBtn.childNodes);
-				reset(copySqlOutBtn,
-					part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 11px; color: #4ade80;' })),
-					$('span', { style: 'color: #4ade80;' }, 'Copied!')
-				);
-				setTimeout(() => { if (copySqlOutBtn.isConnected) { reset(copySqlOutBtn, ...prevContent); } }, 1500);
+				showCopied(copySqlOutBtn);
 				this._notificationService.status('SQL execution output copied to clipboard.', { hideAfter: 3000 });
 			};
 
@@ -19634,21 +19566,12 @@ ${rawErr}
 									qRightControls.appendChild(nextBtn);
 								}
 
-								const copyQueryJsonBtn = document.createElement('button');
-								copyQueryJsonBtn.type = 'button';
-								copyQueryJsonBtn.title = 'Copy all query result rows as JSON';
-								copyQueryJsonBtn.style.cssText = 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 10px; font-weight: 500; border-radius: 4px; background: rgba(56,189,248,0.14); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.35); cursor: pointer;';
-								reset(copyQueryJsonBtn, part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 10.5px;' })), $('span', undefined, 'Copy JSON'));
+								const copyQueryJsonBtn = copyIconBtn('sql-query-copy-json-btn', 'Copy all query result rows as JSON', { style: 'display: inline-flex; align-items: center; padding: 2px 6px; font-size: 10.5px; border-radius: 4px; background: rgba(56,189,248,0.14); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.35); cursor: pointer;' });
 								copyQueryJsonBtn.onclick = async (e) => {
 									e.preventDefault();
 									e.stopPropagation();
 									await this._clipboardService.writeText(JSON.stringify(allQueryRows || [], null, 2));
-									const prevContent = Array.from(copyQueryJsonBtn.childNodes);
-									reset(copyQueryJsonBtn,
-										part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })),
-										$('span', { style: 'color: #4ade80;' }, 'Copied!')
-									);
-									setTimeout(() => { if (copyQueryJsonBtn.isConnected) { reset(copyQueryJsonBtn, ...prevContent); } }, 1500);
+									showCopied(copyQueryJsonBtn);
 									this._notificationService.status(`Copied all ${(allQueryRows || []).length} query result row(s) as JSON.`, { hideAfter: 3000 });
 								};
 								qRightControls.appendChild(copyQueryJsonBtn);
@@ -21130,7 +21053,6 @@ ${rawErr}
 			copySshOutBtn.type = 'button';
 			copySshOutBtn.style.cssText = 'padding: 3px 8px; width: auto; font-size: 11px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.12); cursor: pointer;';
 			copySshOutBtn.title = 'Copy current JSON Output to clipboard';
-			copySshOutBtn.textContent = 'Copy';
 			copySshOutBtn.className = 'acc-icon-btn acc-output-copy ssh-copy-output-btn';
 			copySshOutBtn.style.cssText = '';
 			copySshOutBtn.setAttribute('aria-label', 'Copy output');
@@ -22519,10 +22441,7 @@ ${rawErr}
 								),
 								$('div', { style: 'display: flex; align-items: center; gap: 8px; margin-left: auto;' },
 									$('span', { style: 'font-size: 9.5px; opacity: 0.65; color: #38bdf8;' }, 'Consumed by Output Manifest & Downstream Primitives'),
-									$<HTMLButtonElement>('button.python-copy-result-btn', { type: 'button', title: 'Copy complete Return Value (Output)', style: 'display: inline-flex; align-items: center; gap: 4px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 4px; padding: 2px 7px; font-size: 10.5px; cursor: pointer; color: #7dd3fc;' },
-										part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 10.5px;' })),
-										$('span', undefined, 'Copy')
-									)
+									copyIconBtn('python-copy-result-btn', 'Copy the complete Return Value (Output)', { style: 'display: inline-flex; align-items: center; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 4px; padding: 2px 5px; font-size: 10.5px; cursor: pointer; color: #7dd3fc;' })
 								)
 							),
 							part(['pythonResultDisplay', 'pres'], $('pre.python-result-display', { style: 'margin: 0; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: #e0f2fe; max-height: 180px; overflow-y: auto;' }))
@@ -23859,10 +23778,7 @@ ${rawErr}
 			$('div.wf-value-head', undefined,
 				$('span', undefined, textOf(caption)),
 				...(value === undefined ? [] : [
-					$<HTMLButtonElement>('button.wf-value-copy-btn', { type: 'button', title: 'Copy the full value' },
-						part('codicon', $('span.codicon.codicon-copy')),
-						part('wfValueCopyLabel', $('span', undefined, 'Copy'))
-					)
+					copyIconBtn('wf-value-copy-btn', 'Copy the full value')
 				])
 			),
 			...body
@@ -25419,10 +25335,7 @@ ${rawErr}
 												),
 												$('div', { style: 'display: flex; align-items: center; gap: 8px; margin-left: auto;' },
 													$('span', { style: 'font-size: 9.5px; opacity: 0.65; color: #38bdf8;' }, 'Consumed by Output Manifest & Downstream Primitives'),
-													$<HTMLButtonElement>('button.python-copy-result-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Copy complete Return Value (Output)', style: 'display: inline-flex; align-items: center; gap: 4px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 4px; padding: 2px 7px; font-size: 10.5px; cursor: pointer; color: #7dd3fc;' },
-														part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 10.5px;' })),
-														$('span', undefined, 'Copy')
-													)
+													copyIconBtn('python-copy-result-btn', 'Copy the complete Return Value (Output)', { 'data-field-key': textOf(rawKey), style: 'display: inline-flex; align-items: center; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 4px; padding: 2px 5px; font-size: 10.5px; cursor: pointer; color: #7dd3fc;' })
 												)
 											),
 											part(['pythonResultDisplay', 'pres'], $('pre.python-result-display', { style: 'margin: 0; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: #e0f2fe; max-height: 180px; overflow-y: auto;' },
@@ -25577,9 +25490,7 @@ ${rawErr}
 									))
 								),
 								$('div', { style: 'display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto;' },
-									$<HTMLButtonElement>('button.browser-copy-content-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'background: transparent; border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 2px 7px; font-size: 10.5px; opacity: 0.75; cursor: pointer; color: inherit;' },
-										'Copy Text'
-									),
+									copyIconBtn('browser-copy-content-btn', 'Copy the extracted text', { 'data-field-key': textOf(rawKey), style: 'background: transparent; border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 2px 5px; font-size: 10.5px; opacity: 0.75; cursor: pointer; color: inherit;' }),
 									$<HTMLButtonElement>('button.browser-clear-content-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'background: transparent; border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 2px 7px; font-size: 10.5px; opacity: 0.75; cursor: pointer; color: inherit;' },
 										'Clear'
 									)
@@ -26163,10 +26074,7 @@ ${rawErr}
 										)
 									),
 									$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
-										part('ttsCopyTextBtn', withParts(() => $<HTMLButtonElement>('button.tts-copy-text-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: rgba(0, 122, 204, 0.16); border: 1px solid rgba(56, 189, 248, 0.35); color: #7dd3fc;', title: 'Copy all reading content to clipboard' },
-											part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 11px;' })),
-											part('ttsCopyBtnLabel', $('span.tts-copy-btn-label', undefined, 'Copy'))
-										))),
+										part('ttsCopyTextBtn', copyIconBtn('tts-copy-text-btn', 'Copy all reading content', { 'data-field-key': textOf(rawKey), style: 'display: inline-flex; align-items: center; padding: 2px 6px; font-size: 11px; border-radius: 4px; cursor: pointer; background: rgba(0, 122, 204, 0.16); border: 1px solid rgba(56, 189, 248, 0.35); color: #7dd3fc;' })),
 										part('ttsEditTextBtn', withParts(() => $<HTMLButtonElement>('button.tts-edit-text-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.18); color: inherit;', title: 'Click Edit to unlock and modify or clear reading content (auto-saves changes)' },
 											part(['ttsEditBtnIcon', 'codicon'], $('span.tts-edit-btn-icon.codicon.codicon-edit', { style: 'font-size: 11px;' })),
 											part('ttsEditBtnLabel', $('span.tts-edit-btn-label', undefined, 'Edit'))
@@ -26865,7 +26773,7 @@ ${rawErr}
 											$<HTMLOptionElement>('option', { value: 'table', selected: itemFormat === 'table' ? true : undefined }, 'Table'),
 											$<HTMLOptionElement>('option', { value: 'json', selected: itemFormat === 'json' ? true : undefined }, 'JSON')
 										)),
-										accIconButton(Codicon.copy, 'Copy output content', { 'data-field-key': textOf(rawKey), 'data-spec-key': textOf(spec.fieldKey) }, 'output-item-copy-btn')
+										copyIconBtn('acc-icon-btn output-item-copy-btn', 'Copy output content', { 'data-field-key': textOf(rawKey), 'data-spec-key': textOf(spec.fieldKey) })
 									)
 								),
 								part('outputItemRawContent', $<HTMLTextAreaElement>('textarea.output-item-raw-content', { 'data-field-key': textOf(rawKey), 'data-spec-key': textOf(spec.fieldKey), style: 'display: none;' },
@@ -26895,7 +26803,7 @@ ${rawErr}
 										$<HTMLOptionElement>('option', { value: 'table', selected: singleResultFormat === 'table' ? true : undefined }, 'Table'),
 										$<HTMLOptionElement>('option', { value: 'json', selected: singleResultFormat === 'json' ? true : undefined }, 'JSON')
 									)),
-									accIconButton(Codicon.copy, 'Copy result text', { 'data-field-key': textOf(rawKey) }, 'result-copy-btn'),
+									copyIconBtn('acc-icon-btn result-copy-btn', 'Copy result text', { 'data-field-key': textOf(rawKey) }),
 									accButton('From AI Prompt', 'secondary', { small: true, icon: Codicon.sync, className: 'result-sync-prompt-btn', attrs: { 'data-field-key': textOf(rawKey), title: 'Sync the latest output from the AI Prompt' } })
 								)
 							),
@@ -26914,7 +26822,7 @@ ${rawErr}
 						...accSectionHeader('Outputs', {
 							aside: [
 								accButton('Sync all', 'secondary', { small: true, icon: Codicon.sync, className: 'output-sync-all-btn', attrs: { 'data-field-key': textOf(rawKey), title: 'Sync outputs from the ticket\'s components' } }),
-								accIconButton(Codicon.copy, 'Copy all output data as JSON', { 'data-field-key': textOf(rawKey) }, 'output-copy-all-btn'),
+								copyIconBtn('acc-icon-btn output-copy-all-btn', 'Copy all output data as JSON', { 'data-field-key': textOf(rawKey) }),
 								accIconButton(Codicon.desktopDownload, outputHasData ? OUTPUT_DOWNLOAD_TOOLTIP : OUTPUT_DOWNLOAD_EMPTY_TOOLTIP, {
 									'data-field-key': textOf(rawKey),
 									'aria-label': OUTPUT_DOWNLOAD_TOOLTIP,
@@ -27023,7 +26931,7 @@ ${rawErr}
 					const canCopyText = isMultiline || isJson || fType === 'http_request' || (typeof v === 'string' && v.length > 40);
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': fType },
 						...accInputCardTop(textCardType, k, rawKey, { stepBadges: stepBadge(), menu: hasSettingsMenu, hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, isMultiline ? 'textarea' : 'text', k, textOf(String(v || '')))] }),
-						...accSectionHeader('Value', { aside: canCopyText ? [accIconButton(Codicon.copy, 'Copy full content', { 'data-field-key': textOf(rawKey) }, 'custom-field-copy-btn')] : [] }),
+						...accSectionHeader('Value', { aside: canCopyText ? [copyIconBtn('acc-icon-btn custom-field-copy-btn', 'Copy full content', { 'data-field-key': textOf(rawKey) })] : [] }),
 						part(['customFieldView', 'customFieldViews', 'descContentBox', 'descContentBoxes'], $(`div.custom-field-view.acc-value-box${isMultiline || isJson ? '.acc-value-multiline' : ''}`, { 'data-field-key': textOf(rawKey), 'data-multiline': (isMultiline ? 'true' : 'false'), title: 'Click to edit' },
 							...displayContent
 						))
@@ -27524,12 +27432,7 @@ ${rawErr}
 									'GIT REPOSITORY'
 								),
 								...(data.gitRemoteUrl ? [
-									withParts(() => $<HTMLButtonElement>('button.copy-git-url-btn', { type: 'button', 'data-git-url': textOf(data.gitRemoteUrl), title: 'Copy Git URL to clipboard', style: 'background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); cursor: pointer; color: var(--vscode-descriptionForeground); display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 4px; font-size: 10.5px; transition: all 0.15s ease;' },
-										$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
-											$.SVG('path', { 'fill-rule': 'evenodd', 'clip-rule': 'evenodd', d: 'M4 4h5v2H4V4zm0 3h5v1H4V7zm0 2h3v1H4V9zm7.5-6H11V2H4v1H2.5A1.5 1.5 0 0 0 1 4.5v9A1.5 1.5 0 0 0 2.5 15h9a1.5 1.5 0 0 0 1.5-1.5V11h1a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1h-2.5zM12 4.5V10h-1V4.5a.5.5 0 0 1 .5-.5h.5zm-9.5 0a.5.5 0 0 1 .5-.5H10a.5.5 0 0 1 .5.5v9a.5.5 0 0 1-.5.5H2.5a.5.5 0 0 1-.5-.5v-9zm12-.5h-.5v6h.5V4z' })
-										),
-										part('copyGitUrlLabel', $('span', undefined, 'Copy'))
-									))
+									copyIconBtn('copy-git-url-btn', 'Copy the Git URL', { 'data-git-url': textOf(data.gitRemoteUrl), style: 'background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); cursor: pointer; color: var(--vscode-descriptionForeground); display: inline-flex; align-items: center; padding: 2px 5px; border-radius: 4px; font-size: 10.5px; transition: all 0.15s ease;' })
 								] : [])
 							),
 							$('div.git-url-box', { title: textOf(data.gitRemoteUrl || 'Inherited'), style: 'background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.08); border-radius: 5px; padding: 5px 8px; font-size: 11px; font-family: var(--vscode-editor-font-family, monospace); color: var(--vscode-editor-foreground); display: flex; align-items: center; overflow: hidden;' },

@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { chatCopyButton, showCopied } from './chatCopyButton.js';
+import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import './media/agentMemory.css';
 import { $, addDisposableListener, append, clearNode } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -468,7 +468,7 @@ export class AgentMemoryPanel extends Disposable {
 		};
 		button(Codicon.edit, 'Edit', 'agent-memory-edit', () => { this.editing = key; this.refresh(); });
 		// UI-177: the copy icon only (the whole memory file)
-		const copyBtn = append(actions, chatCopyButton('centered-chat-header-btn agent-memory-copy', `Copy memory ${m.name}`));
+		const copyBtn = append(actions, copyIconButton('centered-chat-header-btn agent-memory-copy', `Copy memory ${m.name}`));
 		this.renderDisposables.add(addDisposableListener(copyBtn, 'click', async e => {
 			e.stopPropagation();
 			const raw = await store.readRaw(m.name).catch(() => undefined);
