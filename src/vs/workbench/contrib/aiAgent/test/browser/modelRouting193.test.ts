@@ -80,6 +80,7 @@ suite('CI-193 model routing', () => {
 			'agent.notes': 'qwen3.7-flash',
 			'agent.check': 'qwen3.7-flash',
 			'agent.permissionHint': 'qwen3.7-flash',
+			'prompt.tableCopy': 'qwen3.7-flash',
 			'chat.compaction': 'qwen3.7-flash',
 			'memory.cleanup': 'qwen3.7-flash',
 			'ticket.summary': 'qwen3.7-flash',

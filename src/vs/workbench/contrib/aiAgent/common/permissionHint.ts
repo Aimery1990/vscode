@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { stringHash } from '../../../../base/common/hash.js';
+import { clearJudgeMemory, IAiJudgeStore, readJudgeVerdict, writeJudgeVerdict } from './aiJudgeCache.js';
 import { IAiAgentNeed } from './aiAgentNeeds.js';
 import { AI_AGENT_PERMISSIONS, AiAgentPermissionId } from './aiAgentToolGroups.js';
 
@@ -12,6 +13,8 @@ import { AI_AGENT_PERMISSIONS, AiAgentPermissionId } from './aiAgentToolGroups.j
  * things that need permissions that are not ticked. The result is cached by the text (goal, rules, unticked
  * permissions), so it is not asked again on every render. It is a hint only: it never blocks a save or a run.
  */
+
+export const PERMISSION_HINT_CHECK = 'permissionHint';
 
 export const PERMISSION_HINT_SYSTEM_PROMPT = [
 	'You check the settings of an AI agent. Judge by meaning, not by words.',
@@ -70,21 +73,25 @@ export function parsePermissionHint(text: string, unticked: readonly AiAgentPerm
 	return { needs, reason: typeof o.reason === 'string' ? o.reason.trim() : '' };
 }
 
-/** Hints already judged in this window (by permissionHintKey). */
-const cache = new Map<string, IPermissionHint>();
-
-export function cachedPermissionHint(key: string): IPermissionHint | undefined {
-	return cache.get(key);
+/** Hints already judged (by permissionHintKey): memory, and the account storage when the host gives it (aiJudgeCache.ts). */
+export function cachedPermissionHint(key: string, store?: IAiJudgeStore): IPermissionHint | undefined {
+	const raw = readJudgeVerdict(PERMISSION_HINT_CHECK, key, store);
+	if (!raw) {
+		return undefined;
+	}
+	try {
+		const v = JSON.parse(raw) as IPermissionHint;
+		return Array.isArray(v.needs) ? v : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
-export function storePermissionHint(key: string, hint: IPermissionHint): void {
-	if (cache.size > 200) {
-		cache.delete(cache.keys().next().value!);
-	}
-	cache.set(key, hint);
+export function storePermissionHint(key: string, hint: IPermissionHint, store?: IAiJudgeStore): void {
+	writeJudgeVerdict(PERMISSION_HINT_CHECK, key, JSON.stringify(hint), store);
 }
 
 /** Tests only. */
 export function clearPermissionHintCache(): void {
-	cache.clear();
+	clearJudgeMemory();
 }

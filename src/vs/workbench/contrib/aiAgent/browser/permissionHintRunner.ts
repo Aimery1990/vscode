@@ -7,6 +7,8 @@ import { IAgentCredentialService } from '../../agentsManager/common/agentsManage
 import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, normalizePermissions, DEFAULT_AI_AGENT_PERMISSIONS } from '../common/aiAgentToolGroups.js';
 import { cachedPermissionHint, IPermissionHint, parsePermissionHint, PERMISSION_HINT_SYSTEM_PROMPT, permissionHintKey, permissionHintRequest, storePermissionHint } from '../common/permissionHint.js';
 import { createLlmAdapter } from './agentLoopEngine.js';
+import { IAiJudgeStore } from '../common/aiJudgeCache.js';
+import { storageJudgeStore } from './aiJudgeStore.js';
 import { agentRoutingFor, inputPriceReader } from './agentModelRouting.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
@@ -38,6 +40,8 @@ export interface IPermissionHintDeps {
 	readonly credentials: IAgentCredentialService;
 	readonly transport: ILlmTransport;
 	readonly priceOf?: (model: string) => number | undefined;
+	/** CI-196: where verdicts are saved (the account storage); undefined: memory only. */
+	readonly store?: IAiJudgeStore;
 }
 
 /** The permissions a card does not have (what the check may name). */
@@ -47,8 +51,8 @@ export function untickedPermissions(tools: unknown): AiAgentPermissionId[] {
 }
 
 /** The cached hint of a card (undefined: not checked yet for this text). */
-export function cachedHintFor(card: Pick<IPermissionHintCard, 'goal' | 'rules' | 'tools'>): IPermissionHint | undefined {
-	return card.goal.trim() ? cachedPermissionHint(permissionHintKey(card.goal, card.rules, untickedPermissions(card.tools))) : undefined;
+export function cachedHintFor(card: Pick<IPermissionHintCard, 'goal' | 'rules' | 'tools'>, store?: IAiJudgeStore): IPermissionHint | undefined {
+	return card.goal.trim() ? cachedPermissionHint(permissionHintKey(card.goal, card.rules, untickedPermissions(card.tools)), store) : undefined;
 }
 
 const inflight = new Map<string, Promise<IPermissionHint | undefined>>();
@@ -60,7 +64,7 @@ export function checkPermissionHint(deps: IPermissionHintDeps, card: IPermission
 		return Promise.resolve(undefined);
 	}
 	const key = permissionHintKey(card.goal, card.rules, unticked);
-	const hit = cachedPermissionHint(key);
+	const hit = cachedPermissionHint(key, deps.store);
 	if (hit) {
 		return Promise.resolve(hit);
 	}
@@ -80,7 +84,7 @@ export function checkPermissionHint(deps: IPermissionHintDeps, card: IPermission
 				return undefined;
 			}
 			const hint: IPermissionHint = { needs: parsed.needs, reason: parsed.reason, model: provider.model };
-			storePermissionHint(key, hint);
+			storePermissionHint(key, hint, deps.store);
 			return hint;
 		} catch {
 			// the check failed (no key, network ...): no hint this time
@@ -102,7 +106,8 @@ export function permissionHintHost(instantiationService: IInstantiationService):
 		} catch {
 			transport = accessor.get(IRequestService);
 		}
-		return { credentials: accessor.get(IAgentCredentialService), transport, priceOf: inputPriceReader(accessor.get(IStorageService)) };
+		const storage = accessor.get(IStorageService);
+		return { credentials: accessor.get(IAgentCredentialService), transport, priceOf: inputPriceReader(storage), store: storageJudgeStore(storage) };
 	});
-	return { cached: card => cachedHintFor(card), check: card => checkPermissionHint(deps, card) };
+	return { cached: card => cachedHintFor(card, deps.store), check: card => checkPermissionHint(deps, card) };
 }

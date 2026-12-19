@@ -84,7 +84,11 @@ import { SHELL_CONFIG_KEYS, pickShellConfig, shellMainOutput } from '../common/s
 import { createPythonTimeLimitRow } from './pythonTimeLimitView.js';
 import { describePythonTimeLimit, pythonScriptNeedsHostRpc, resolvePythonTimeLimit } from '../../workflowsManager/common/pythonScriptLimit.js';
 import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, renderShellConfirmBar, renderShellResultView, shellConfirmationMarker, shellMarkerAfterUiEdit } from './shellComponentView.js';
-import { inputPriceReader } from '../../aiAgent/browser/agentModelRouting.js';
+import { inputPriceReader, isAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
+import { judgeTableCopy } from '../../aiAgent/browser/tableCopyRunner.js';
+import { storageJudgeStore } from '../../aiAgent/browser/aiJudgeStore.js';
+import { tableCopyNote } from '../../aiAgent/common/tableCopyCheck.js';
+import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.js';
 import { aiAgentModelChoiceOf, IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from './aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
@@ -17908,11 +17912,13 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 		rawPrompt: string,
 		currentField: ICustomField,
 		allFields?: ICustomField[],
-		forceFallback: boolean = false
+		forceFallback: boolean = false,
+		found?: { ref?: string; rows?: number; columns?: string[] }
 	): string | undefined {
 		if (!rawPrompt) { return undefined; }
-		// CI-196 (ANYAG-0856): the prompt's words never decide to skip the model (the word patterns were removed); the
-		// table is read directly only as the fallback after the model's own error / cut answer
+		// CI-196 (ANYAG-0856): the prompt's words never decide to skip the model (the word patterns were removed): the
+		// copy is made after the model's own error / cut answer, or when the table copy check judged by meaning that the
+		// prompt only asks for the rows (tableCopyRunner.ts)
 		if (!forceFallback) {
 			return undefined;
 		}
@@ -17938,6 +17944,11 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 		}
 
 		if (!matchedTableField) { return undefined; }
+		if (found) {
+			found.ref = matchedTableField.label || matchedTableField.id;
+			found.rows = 0;
+			found.columns = [];
+		}
 		const sqlOut = (matchedTableField.debugSqlOutput || '').trim();
 		if (/^Status:\s*FAILED\b/i.test(sqlOut)) {
 			return '[]';
@@ -17967,6 +17978,10 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 			}
 		}
 
+		if (found) {
+			found.rows = tableRows.length;
+			found.columns = tableRows[0] && typeof tableRows[0] === 'object' && !Array.isArray(tableRows[0]) ? Object.keys(tableRows[0] as object) : [];
+		}
 		if (tableRows.length === 0) {
 			return '[]';
 		}
@@ -18077,17 +18092,31 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 
 		const startTime = Date.now();
 		try {
-			const directTableJson = this._tryExtractJsonRecordsFromSchemaTable(rawPrompt, field, allFields, false);
-			if (directTableJson !== undefined) {
-				const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
-				field.debugPromptOutput = directTableJson;
-				this._showPromptOutput(outputEl, hintEl, directTableJson);
-				this._syncDraft();
-				statusEl.textContent = `Done (${elapsedSec}s)`;
-				statusEl.style.color = '#34d399';
-				await this._persistCurrentModule();
-				return;
+			// CI-196: rows copied exactly when the prompt only asks for them (judged by meaning, cached; a visible note)
+			const found: { ref?: string; rows?: number; columns?: string[] } = {};
+			const tableJson = this._tryExtractJsonRecordsFromSchemaTable(rawPrompt, field, allFields, true, found);
+			if (tableJson !== undefined && found.ref) {
+				const judged = await this._instantiationService.invokeFunction(accessor => {
+					const storage = accessor.get(IStorageService);
+					let transport: ILlmTransport;
+					try { transport = new RequestChannelClient(accessor.get(IMainProcessService).getChannel('request')); } catch { transport = accessor.get(IRequestService); }
+					return judgeTableCopy({ credentials: accessor.get(IAgentCredentialService), transport, priceOf: inputPriceReader(storage), store: storageJudgeStore(storage), auto: isAutoModelOn(storage) }, { prompt: rawPrompt, table: found.ref!, columns: found.columns ?? [], credentialId: field.targetCredentialId, providerId: field.targetProvider, modelId: field.targetModel });
+				}).catch(() => undefined);
+				if (judged?.copy) {
+					const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
+					const note = tableCopyNote(found.ref, found.rows ?? 0, judged.model, judged.reason);
+					field.debugPromptOutput = tableJson;
+					this._showPromptOutput(outputEl, hintEl, tableJson);
+					this._syncDraft();
+					statusEl.textContent = `Done (${elapsedSec}s) · rows copied, no model call`;
+					statusEl.title = note;
+					statusEl.style.color = '#34d399';
+					this.notificationService.info(note);
+					await this._persistCurrentModule();
+					return;
+				}
 			}
+			statusEl.title = '';
 
 			const credService = this._instantiationService.invokeFunction(accessor => {
 				try { return accessor.get(IAgentCredentialService); } catch { return undefined; }

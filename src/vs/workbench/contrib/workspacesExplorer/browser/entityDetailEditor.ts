@@ -87,7 +87,11 @@ import { effectiveScheduleConfig, IScheduleComponentConfig, normalizeScheduleTic
 import { renderScheduleConfigForm, renderScheduleStatusView } from '../../customModules/browser/scheduleComponentView.js';
 import { readTicketFileResolved, ticketFolderOfFile } from './ticketFieldFiles.js';
 import { ticketFieldValueForFile } from '../common/ticketFieldReferences.js';
-import { inputPriceReader } from '../../aiAgent/browser/agentModelRouting.js';
+import { inputPriceReader, isAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
+import { judgeTableCopy } from '../../aiAgent/browser/tableCopyRunner.js';
+import { storageJudgeStore } from '../../aiAgent/browser/aiJudgeStore.js';
+import { tableCopyNote } from '../../aiAgent/common/tableCopyCheck.js';
+import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.js';
 import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
@@ -13479,7 +13483,7 @@ ${rawErr}
 		mainWindow.document.body.appendChild(overlay);
 	}
 
-	private async _savePromptDataFromCard(card: HTMLElement, fieldKey: string, outputOverride?: string): Promise<Record<string, unknown>> {
+	private async _savePromptDataFromCard(card: HTMLElement, fieldKey: string, outputOverride?: string, note?: string): Promise<Record<string, unknown>> {
 		const textarea = partsOf(card).promptInstructionTextarea as HTMLTextAreaElement | null;
 		const providerSelect = partsOf(card).promptProviderSelect as HTMLSelectElement | null;
 		const modelSelect = partsOf(card).promptModelSelect as HTMLInputElement | HTMLSelectElement | null;
@@ -13530,6 +13534,11 @@ ${rawErr}
 			output,
 			lastExecuted
 		};
+		// CI-196: the note of an answer made by copying table rows (kept until the next run)
+		const keptNote = note ?? (outputOverride === undefined ? card.getAttribute('data-prompt-note') || undefined : undefined);
+		if (keptNote) {
+			promptData.note = keptNote;
+		}
 		if (typeof preInjectedLocked === 'boolean') {
 			promptData.preInjectedLocked = preInjectedLocked;
 		}
@@ -13543,6 +13552,30 @@ ${rawErr}
 		await this._savePromptPrimitiveData(fieldKey, promptData);
 		return promptData;
 	}
+
+	/** CI-196: shows (or removes) the note above an AI Prompt card's output, e.g. rows copied with no model call. */
+	private _showPromptNote(card: HTMLElement, note: string | undefined): void {
+		const raw = partsOf(card).promptRawOutput as HTMLElement | null;
+		// the note drawn with the card (render) or by an earlier run of this card
+		const old = this._promptNotes.get(card) ?? (raw?.previousElementSibling?.classList.contains('prompt-output-note') ? raw.previousElementSibling : undefined);
+		if (note) {
+			card.setAttribute('data-prompt-note', note);
+		} else {
+			card.removeAttribute('data-prompt-note');
+		}
+		if (old) {
+			old.remove();
+		}
+		if (note && raw?.parentElement) {
+			const box = $('div.prompt-output-note', { role: 'note', style: 'display: flex; gap: 6px; align-items: flex-start; font-size: 11.5px; opacity: 0.9; overflow-wrap: anywhere;' }, $(`span${ThemeIcon.asCSSSelector(Codicon.info)}`, { 'aria-hidden': 'true', style: 'flex: none; margin-top: 1px;' }), $('span', undefined, note));
+			raw.parentElement.insertBefore(box, raw);
+			this._promptNotes.set(card, box);
+		} else {
+			this._promptNotes.delete(card);
+		}
+	}
+
+	private readonly _promptNotes = new WeakMap<HTMLElement, Element>();
 
 	private _inFlightPromptRuns = new Map<string, { modelId: string; startedAt: number }>();
 
@@ -13603,23 +13636,14 @@ ${rawErr}
 		return [s];
 	}
 
-	private _tryExtractJsonRecordsFromTicketTable(rawPrompt: string, forceExtract: boolean = false): string | undefined {
+	private _tryExtractJsonRecordsFromTicketTable(rawPrompt: string, forceExtract: boolean = false, found?: { ref?: string; rows?: number; columns?: string[] }): string | undefined {
 		if (!rawPrompt) {
 			return undefined;
 		}
-		const lowerPrompt = rawPrompt.toLowerCase();
-		const isJsonArrayRequest = (
-			lowerPrompt.includes('json array') ||
-			lowerPrompt.includes('valid json') ||
-			lowerPrompt.includes('json list')
-		) && (
-				lowerPrompt.includes('database query result') ||
-				lowerPrompt.includes('every returned record') ||
-				lowerPrompt.includes('do not omit any rows') ||
-				lowerPrompt.includes('convert each row into one json object') ||
-				forceExtract
-			);
-		if (!isJsonArrayRequest && !forceExtract) {
+		// CI-196 (ANYAG-0856): the prompt's words never decide to skip the model (the word list was removed): the copy is
+		// made after the model's own error / cut answer, or when the table copy check judged by meaning that the prompt
+		// only asks for the rows (_judgedTableCopy)
+		if (!forceExtract) {
 			return undefined;
 		}
 
@@ -13646,9 +13670,15 @@ ${rawErr}
 					const parsed = typeof mVal === 'string' ? JSON.parse(mVal) : mVal;
 					if (Array.isArray(parsed) && parsed.length > 0) {
 						sourceRows = parsed;
-						break;
 					} else if (parsed && typeof parsed === 'object' && Array.isArray(parsed.rows) && parsed.rows.length > 0) {
 						sourceRows = parsed.rows;
+					}
+					if (sourceRows) {
+						if (found) {
+							found.ref = matchingField?.label || refName;
+							found.rows = sourceRows.length;
+							found.columns = sourceRows[0] && typeof sourceRows[0] === 'object' && !Array.isArray(sourceRows[0]) ? Object.keys(sourceRows[0] as object) : [];
+						}
 						break;
 					}
 				} catch { }
@@ -13656,9 +13686,6 @@ ${rawErr}
 		}
 
 		if (!sourceRows || sourceRows.length === 0) {
-			return undefined;
-		}
-		if (!forceExtract && sourceRows.length <= 15) {
 			return undefined;
 		}
 
@@ -13736,8 +13763,18 @@ ${rawErr}
 			modelId = customModelInput.value.trim() || resolveDefaultModelId(modelCardProvider, 'gpt-4o');
 		}
 
-		// Fast-path deterministic extraction when parsing large SQLite query results into a JSON array
-		const directTableJson = this._tryExtractJsonRecordsFromTicketTable(combinedRawPrompt, false);
+		// CI-196: the rows are copied exactly (no model call) when the prompt only asks for them as JSON: judged by
+		// meaning (cached by the prompt text), shown as a note on the card
+		const tableFound: { ref?: string; rows?: number; columns?: string[] } = {};
+		const tableJson = this._tryExtractJsonRecordsFromTicketTable(combinedRawPrompt, true, tableFound);
+		const tableJudged = tableJson && tableFound.ref ? await this._instantiationService.invokeFunction(accessor => {
+			const storage = accessor.get(IStorageService);
+			let transport: ILlmTransport;
+			try { transport = new RequestChannelClient(accessor.get(IMainProcessService).getChannel('request')); } catch { transport = accessor.get(IRequestService); }
+			return judgeTableCopy({ credentials: accessor.get(IAgentCredentialService), transport, priceOf: inputPriceReader(storage), store: storageJudgeStore(storage), auto: isAutoModelOn(storage) }, { prompt: combinedRawPrompt, table: tableFound.ref!, columns: tableFound.columns ?? [], providerId: modelCardProvider, modelId });
+		}).catch(() => undefined) : undefined;
+		const directTableJson = tableJudged?.copy ? tableJson : undefined;
+		const tableNote = directTableJson && tableFound.ref ? tableCopyNote(tableFound.ref, tableFound.rows ?? 0, tableJudged!.model, tableJudged!.reason) : undefined;
 		if (directTableJson) {
 			const liveCard = this._findLivePromptCard(fieldKey, card);
 			liveCard.setAttribute('data-last-sent-payload', sentSnapshotJson);
@@ -13751,10 +13788,12 @@ ${rawErr}
 				this._setPromptCardOutput(liveCard, directTableJson, true);
 			}
 			if (liveStatus) {
-				liveStatus.textContent = `Completed at ${new Date().toLocaleTimeString()} (${directTableJson.length.toLocaleString()} chars — 100% records preserved)`;
+				liveStatus.textContent = `Completed at ${new Date().toLocaleTimeString()} (rows copied, no model call)`;
+				liveStatus.title = tableNote ?? '';
 				liveStatus.style.color = '#34d399';
 			}
-			await this._savePromptDataFromCard(liveCard, fieldKey, directTableJson);
+			this._showPromptNote(liveCard, tableNote);
+			await this._savePromptDataFromCard(liveCard, fieldKey, directTableJson, tableNote);
 			await this._autoUpdateOutputPrimitives(directTableJson, fieldKey);
 			return;
 		}
@@ -13810,6 +13849,8 @@ ${rawErr}
 			mainWindow.clearInterval(elapsedTimer);
 
 			const liveCard = this._findLivePromptCard(fieldKey, card);
+			// CI-196: the model answered: an earlier "rows copied" note no longer applies
+			this._showPromptNote(liveCard, undefined);
 			liveCard.setAttribute('data-last-sent-payload', sentSnapshotJson);
 			const liveStatus = partsOf(liveCard).promptStatusText as HTMLElement | null;
 			const liveRawTa = partsOf(liveCard).promptRawOutput as HTMLTextAreaElement | null;
@@ -25536,6 +25577,7 @@ ${rawErr}
 					let userCustomizedTarget = false;
 					let promptOutput = '';
 					let lastExecutedText = '';
+					let promptNote = ''; // CI-196: e.g. rows copied from a table with no model call
 					let lastSentPayloadJson = '';
 
 					if (v) {
@@ -25569,6 +25611,7 @@ ${rawErr}
 									}
 									if (pObj.output) { promptOutput = typeof pObj.output === 'string' ? pObj.output : JSON.stringify(pObj.output); }
 									if (pObj.lastExecuted) { lastExecutedText = String(pObj.lastExecuted); }
+									if (typeof pObj.note === 'string') { promptNote = pObj.note; }
 									if (pObj.lastSentPayload && typeof pObj.lastSentPayload === 'object') {
 										try { lastSentPayloadJson = JSON.stringify(pObj.lastSentPayload); } catch { }
 									}
@@ -25607,6 +25650,7 @@ ${rawErr}
 							}
 							if (obj.output) { promptOutput = typeof obj.output === 'string' ? obj.output : JSON.stringify(obj.output); }
 							if (obj.lastExecuted) { lastExecutedText = String(obj.lastExecuted); }
+							if (typeof obj.note === 'string') { promptNote = obj.note; }
 							if (obj.lastSentPayload && typeof obj.lastSentPayload === 'object') {
 								try { lastSentPayloadJson = JSON.stringify(obj.lastSentPayload); } catch { }
 							}
@@ -25794,7 +25838,7 @@ ${rawErr}
 					const promptTargetLine = part('promptTargetLine', $('span.acc-card-target.prompt-target-line', undefined, textOf(formatPromptTargetLine(promptProvider, promptModel))));
 					const promptSubline = accCardSubline(promptTargetLine);
 					part('promptVarSlot', promptSubline.varSlot);
-					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-use-workspace-memory': isCardMemoryOn(fieldItem.useWorkspaceMemory, 'ai_prompt') ? 'true' : 'false', 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson) },
+					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-use-workspace-memory': isCardMemoryOn(fieldItem.useWorkspaceMemory, 'ai_prompt') ? 'true' : 'false', 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson), ...(promptNote ? { 'data-prompt-note': textOf(promptNote) } : {}) },
 						part('sectionTitle', withParts(() => accCardHeader({
 							icon: AI_PROMPT_ICON,
 							title: k,
@@ -25841,6 +25885,8 @@ ${rawErr}
 										accIconButton(Codicon.eraser, 'Clear output', { 'data-field-key': textOf(rawKey) }, 'prompt-clear-output-btn')
 									]
 								}),
+								// CI-196: a visible note when the rows were copied from a table (no model call)
+								...(promptNote ? [$('div.prompt-output-note', { role: 'note', style: 'display: flex; gap: 6px; align-items: flex-start; font-size: 11.5px; opacity: 0.9; overflow-wrap: anywhere;' }, $(`span${ThemeIcon.asCSSSelector(Codicon.info)}`, { 'aria-hidden': 'true', style: 'flex: none; margin-top: 1px;' }), $('span', undefined, textOf(promptNote)))] : []),
 								part('promptRawOutput', $<HTMLTextAreaElement>('textarea.prompt-raw-output', { 'data-field-key': textOf(rawKey), style: 'display: none;' }, textOf(promptOutput))),
 								part(['promptOutputDisplay', 'descContentBox', 'descContentBoxes'], $('div.prompt-output-display.desc-content-box.acc-output', undefined,
 									promptOutput ? textOf(this._formatPromptOutputPreviewText(promptOutput)) : accOutputPlaceholder(PROMPT_OUTPUT_PLACEHOLDER)

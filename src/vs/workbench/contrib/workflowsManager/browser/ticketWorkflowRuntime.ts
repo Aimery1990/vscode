@@ -77,8 +77,11 @@ import { env as processEnv } from '../../../../base/common/process.js';
 import { IHumanDecisionContext, IHumanDecisionService, normalizeDecisionButtons, publishButtonGroupOutputs, resolveWaitingPrompt } from '../common/humanDecision.js';
 import { IShellComponentConfig, ShellPlanResult, buildShellPlan, buildShellTicketValue, effectiveShellConfig, getShellConfirmationKey, isShellConfigConfirmed, isShellTicketValue, normalizeShellTicketValue, pickShellConfig, publishShellOutputs, runShellPlan, shellFailureResult, shellMainOutput, shellNeedsConfirmationMessage, shellTicketValueOutputText, shellCredentialKey, shellCredentialRefs, SHELL_MAX_OUTPUT_BYTES } from '../../customModules/common/shellComponent.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
-import { inputPriceReader } from '../../aiAgent/browser/agentModelRouting.js';
+import { inputPriceReader, isAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
 import { checkPermissionHint } from '../../aiAgent/browser/permissionHintRunner.js';
+import { judgeTableCopy } from '../../aiAgent/browser/tableCopyRunner.js';
+import { storageJudgeStore } from '../../aiAgent/browser/aiJudgeStore.js';
+import { tableCopyNote } from '../../aiAgent/common/tableCopyCheck.js';
 import { GIT_COMPONENT_TIMEOUT_MS, IGitComponentConfig, buildGitPlan, buildGitTicketValue, effectiveGitConfig, gitCommandOf, gitFailureResult, gitLegacyAddAllNotice, gitMainOutput, gitTicketValueOutputText, isGitReferenceOnly, isGitTicketValue, normalizeGitTicketValue, pickGitConfig, publishGitOutputs, runGitPlan } from '../../customModules/common/gitComponent.js';
 import { outputVariableNameOf, publishOutputVariableAliases, resolveOutputVariableNames } from '../../customModules/common/outputVariable.js';
 import { dataComponentOutput } from '../../customModules/common/componentOutput.js';
@@ -2478,10 +2481,11 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 							this.logService.info(`[TicketWorkflowRuntime] Executing AI Prompt with model '${promptModel}' (provider: ${promptProvider || 'auto'})...`);
 							let aiResponse = '';
-							const directTableJson = this._tryExtractJsonRecordsFromTablePrompt(rawPrompt, contextVariables, customMetadata, false);
-							if (directTableJson !== undefined) {
-								this.logService.info(`[TicketWorkflowRuntime] Deterministically extracted full JSON array from referenced table for prompt '${fieldLabel}' (${directTableJson.length} chars).`);
-								aiResponse = directTableJson;
+							// CI-196: rows copied exactly when the prompt only asks for them (judged by meaning, visible note)
+							const tableCopy = await this._aiPromptTableCopy(rawPrompt, contextVariables, customMetadata, { credentialId: field.targetCredentialId, providerId: promptProvider, modelId: promptModel });
+							if (tableCopy) {
+								this.logService.info(`[TicketWorkflowRuntime] AI Prompt '${fieldLabel}': ${tableCopy.note}`);
+								aiResponse = tableCopy.json;
 							} else {
 								this._assertPromptVariablesResolved(fieldLabel, rawPrompt, interpolatedPrompt);
 								try {
@@ -2511,6 +2515,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								targetModel: promptModel,
 								targetProvider: promptProvider,
 								output: stepOutput,
+								...(tableCopy ? { note: tableCopy.note } : {}),
 								lastExecuted: nowIso,
 								executedAt: nowIso,
 								lastSentPayload: {
@@ -2528,7 +2533,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								sentPrompt: interpolatedPrompt,
 								model: promptModel,
 								provider: promptProvider || 'auto',
-								response: stepOutput
+								response: stepOutput,
+								...(tableCopy ? { note: tableCopy.note, modelCalled: false } : {})
 							};
 
 							if (typeof stepOutput === 'string' && (stepOutput.startsWith('[AI Execution Error') || stepOutput.startsWith('[AI Service Error') || stepOutput.startsWith('[AI Execution Notice'))) {
@@ -4422,9 +4428,11 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					const promptModel = field.targetModel || resolveDefaultModelId(field.targetProvider, 'gemini-2.5-flash');
 					const promptProvider = field.targetProvider || (field.targetModel ? undefined : getGlobalDefaultModel()?.providerId);
 					let rawAiResp = '';
-					const directTableJson = this._tryExtractJsonRecordsFromTablePrompt(rawPrompt, contextVariables, undefined, false);
-					if (directTableJson !== undefined) {
-						rawAiResp = directTableJson;
+					// CI-196: rows copied exactly when the prompt only asks for them (judged by meaning, visible note)
+					const nodeTableCopy = await this._aiPromptTableCopy(rawPrompt, contextVariables, undefined, { credentialId: field.targetCredentialId, providerId: promptProvider, modelId: promptModel });
+					if (nodeTableCopy) {
+						this.logService.info(`[TicketWorkflowRuntime] AI Prompt '${fieldLabel}': ${nodeTableCopy.note}`);
+						rawAiResp = nodeTableCopy.json;
 					} else {
 						this._assertPromptVariablesResolved(fieldLabel, rawPrompt, interpolatedPrompt);
 						// CI-163: "Use workspace memory" on: the memory index of the workspace the node runs in
@@ -4458,9 +4466,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					// CI-153: keep the full reply (the boxes shorten it for display; Copy copies all of it)
 					field.debugPromptOutput = formattedResp;
 					delete field.lastSentPrompt;
-					field.lastExecutionLog = formattedResp;
+					// CI-196: a table copy says so in the node's log (no model call)
+					field.lastExecutionLog = nodeTableCopy ? `Note: ${nodeTableCopy.note}\n\n${formattedResp}` : formattedResp;
 					field.lastExecutionOutput = stepOutput;
-					stepDetails = { model: promptModel, provider: promptProvider, prompt: interpolatedPrompt, response: stepOutput };
+					stepDetails = { model: promptModel, provider: promptProvider, prompt: interpolatedPrompt, response: stepOutput, ...(nodeTableCopy ? { note: nodeTableCopy.note, modelCalled: false } : {}) };
 					if (typeof rawAiResp === 'string' && (rawAiResp.startsWith('[AI Execution Error') || rawAiResp.startsWith('[AI Service Error'))) {
 						stepDetails.error = rawAiResp;
 						throw new Error(rawAiResp);
@@ -6947,15 +6956,40 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		return [s];
 	}
 
+	/**
+	 * CI-196 (ANYAG-0856): an AI Prompt card that refers to a table / query result and only asks for its rows as a JSON
+	 * array gets them copied exactly with no model call. Whether the prompt asks only that is judged by meaning
+	 * (tableCopyRunner.ts, cached by the prompt text); undefined: the card asks its model as usual. The note goes on the
+	 * card's result.
+	 */
+	private async _aiPromptTableCopy(rawPrompt: string, contextVariables: Record<string, unknown>, customMetadata: Record<string, string> | undefined, card: { credentialId?: string; providerId?: string; modelId?: string }): Promise<{ json: string; note: string } | undefined> {
+		const found: { ref?: string; rows?: number; columns?: string[] } = {};
+		const json = this._tryExtractJsonRecordsFromTablePrompt(rawPrompt, contextVariables, customMetadata, true, found);
+		if (json === undefined || !found.ref) {
+			return undefined;
+		}
+		const judged = await this.instantiationService.invokeFunction(accessor => {
+			let storage: IStorageService | undefined;
+			try { storage = accessor.get(IStorageService); } catch { storage = undefined; }
+			return judgeTableCopy({ credentials: accessor.get(IAgentCredentialService), transport: this._aiAgentTransport(), priceOf: inputPriceReader(storage), store: storageJudgeStore(storage), auto: storage ? isAutoModelOn(storage) : true }, { prompt: rawPrompt, table: found.ref!, columns: found.columns ?? [], ...card });
+		}).catch(() => undefined);
+		if (!judged?.copy) {
+			return undefined;
+		}
+		return { json, note: tableCopyNote(found.ref, found.rows ?? 0, judged.model, judged.reason) };
+	}
+
 	private _tryExtractJsonRecordsFromTablePrompt(
 		rawPrompt: string,
 		contextVariables: Record<string, unknown>,
 		customMetadata?: Record<string, string>,
-		forceFallback: boolean = false
+		forceFallback: boolean = false,
+		found?: { ref?: string; rows?: number; columns?: string[] }
 	): string | undefined {
 		if (!rawPrompt) { return undefined; }
-		// CI-196 (ANYAG-0856): the prompt's words never decide to skip the model (the word patterns were removed); the
-		// table is read directly only as the fallback after the model's own error / cut answer
+		// CI-196 (ANYAG-0856): the prompt's words never decide to skip the model (the word patterns were removed): the
+		// copy is made when the model's error / cut answer needs it (forceFallback), or when the table copy check judged
+		// by meaning that the prompt only asks for the rows (_aiPromptTableCopy)
 		if (!forceFallback) {
 			return undefined;
 		}
@@ -6992,6 +7026,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				}
 			}
 
+			if (found) {
+				found.ref = rawKey;
+			}
 			if (Array.isArray(parsedCand)) {
 				foundTableRef = true;
 				foundTableRows = parsedCand;
@@ -7016,6 +7053,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		}
 
 		if (!foundTableRef) { return undefined; }
+		if (found) {
+			found.rows = foundTableSuccess && Array.isArray(foundTableRows) ? foundTableRows.length : 0;
+			found.columns = Array.isArray(foundTableRows) && isWorkflowRecord(foundTableRows[0]) ? Object.keys(foundTableRows[0]) : [];
+		}
 		if (!foundTableSuccess || !Array.isArray(foundTableRows) || foundTableRows.length === 0) {
 			return '[]';
 		}
