@@ -26,6 +26,12 @@ export interface IAgentToolEntry {
 	/** CI-192: permissions the tool needs besides one of `permissions` (all of them), e.g. project notes: Change memory and Read files. */
 	readonly alsoNeeds?: readonly AiAgentPermissionId[];
 	readonly use: string;
+	/**
+	 * CI-200: the tool works on the folders of "Folders the agent may use" (files, commands, the project map, the look-up
+	 * helper, components): it checks its paths against those folders itself, so the AI Agent card's "own workspace only"
+	 * rule (aiAgentGuard.ts) does not apply to it. Every other tool acts on tickets / workflows / templates of a workspace.
+	 */
+	readonly onAllowedFolders?: true;
 }
 
 export const AGENT_TOOLS: readonly IAgentToolEntry[] = [
@@ -78,13 +84,13 @@ export const AGENT_TOOLS: readonly IAgentToolEntry[] = [
 	// CI-188: files and commands (the same tools as the AI Agent card's Files / Commands; given only when the setting allows)
 
 	// CI-188: files and commands
-	...CODING_TOOL_DEFS.map(t => ({ id: t.id, permissions: t.permissions as readonly AiAgentPermissionId[], use: t.use })),
+	...CODING_TOOL_DEFS.map(t => ({ id: t.id, permissions: t.permissions as readonly AiAgentPermissionId[], use: t.use, onAllowedFolders: true as const })),
 	// CI-193: the look-up helper on the Fast model (only given when the model is chosen automatically)
-	{ id: EXPLORE_TOOL_DEF.id, permissions: EXPLORE_TOOL_DEF.permissions, use: EXPLORE_TOOL_DEF.use },
+	{ id: EXPLORE_TOOL_DEF.id, permissions: EXPLORE_TOOL_DEF.permissions, use: EXPLORE_TOOL_DEF.use, onAllowedFolders: true },
 	// CI-192: the project map (folders, outlines, symbols) and the project notes
-	...PROJECT_MAP_TOOL_DEFS.map(t => ({ id: t.id, permissions: t.permissions as readonly AiAgentPermissionId[], ...(t.alsoNeeds ? { alsoNeeds: t.alsoNeeds as readonly AiAgentPermissionId[] } : {}), use: t.use })),
+	...PROJECT_MAP_TOOL_DEFS.map(t => ({ id: t.id, permissions: t.permissions as readonly AiAgentPermissionId[], ...(t.alsoNeeds ? { alsoNeeds: t.alsoNeeds as readonly AiAgentPermissionId[] } : {}), use: t.use, onAllowedFolders: true as const })),
 	// CI-189: every component as a tool
-	...COMPONENT_TOOL_DEFS.map(t => ({ id: t.id, permissions: t.permissions as readonly AiAgentPermissionId[], use: t.use })),
+	...COMPONENT_TOOL_DEFS.map(t => ({ id: t.id, permissions: t.permissions as readonly AiAgentPermissionId[], use: t.use, onAllowedFolders: true as const })),
 ];
 
 /**
@@ -99,6 +105,14 @@ export const AGENT_TOOL_IDS: readonly string[] = AGENT_TOOLS.map(t => t.id);
 
 export function agentToolEntry(id: string): IAgentToolEntry | undefined {
 	return AGENT_TOOLS.find(t => t.id === id);
+}
+
+/**
+ * CI-200 (ANYAG-0869): whether a tool works on the allowed folders ("Folders the agent may use") and checks its paths
+ * against them itself (codingToolsService / projectMapService / the component runner), instead of the workspace rules.
+ */
+export function worksOnAllowedFolders(id: string): boolean {
+	return agentToolEntry(id)?.onAllowedFolders === true;
 }
 
 /** CI-192: whether `permissions` give the tool: one of its permissions and all of its `alsoNeeds`. */

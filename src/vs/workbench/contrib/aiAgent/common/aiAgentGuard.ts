@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AiAgentScope } from './aiAgentConfig.js';
-import { isCodingTool } from './codingTools.js';
+import { worksOnAllowedFolders } from './agentToolRegistry.js';
 import { allowedToolIds, AiAgentPermissionId, notAllowedToolText, permissionsOfTool, TEMPLATE_WRITE_TOOL } from './aiAgentToolGroups.js';
 
 /*
@@ -55,8 +55,10 @@ export async function checkAiAgentToolCall(ctx: IAiAgentGuardContext, toolId: st
 	if (!allowedToolIds(ctx.permissions).has(toolId)) {
 		return notAllowedToolText(toolId);
 	}
-	if (isCodingTool(toolId)) {
-		// CI-188: file and command tools check their paths against the allowed folders themselves (codingTools.ts)
+	if (worksOnAllowedFolders(toolId)) {
+		// CI-188 / CI-200: file, command, project map, look-up and component tools work on "Folders the agent may use"
+		// and check their paths against those folders themselves (the same check as anyagent_read_file); the
+		// own-workspace rule below is for tickets, workflows and templates only
 		return undefined;
 	}
 	// CI-167: reading stays in its own workspace too (change tools keep their own workspace check below)
@@ -364,10 +366,13 @@ async function scopeProblem(ctx: IAiAgentGuardContext, toolId: string, args: Rec
 			parents.push(...(texts(args.parent_ticket).length ? texts(args.parent_ticket) : ['/']));
 			break;
 		case 'CREATE_TICKETS': {
-			if (ctx.scope === 'workspace') {
-				return undefined;
-			}
 			const target = texts(args.target_path)[0] || '';
+			if (ctx.scope === 'workspace') {
+				// CI-200: an absolute target_path must be inside its own workspace folder too (like workspace_uri above)
+				const abs = plainPath(target);
+				const root = ctx.workspaceFolder?.replace(/[/\\]+$/, '');
+				return abs && root && !isInside(abs, root) ? `Not run: this AI Agent may only change tickets of its own workspace${ctx.workspaceCode ? ` (${ctx.workspaceCode})` : ''}, not '${target}'.` : undefined;
+			}
 			const folder = target.startsWith('/') ? target : (ctx.workspaceFolder ? `${ctx.workspaceFolder.replace(/[/\\]+$/, '')}/${target}` : target);
 			if (ctx.scope === 'ticket' || !ctx.ticketFolder || !isInside(folder, ctx.ticketFolder)) {
 				return outside(`creating a ticket at '${target || '/'}'`);

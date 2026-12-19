@@ -56,7 +56,7 @@ export const PROJECT_NOTE_LIMITS = { titleChars: 120, textChars: 2000, overviewN
 export const PROJECT_MAP_TOOL_DEFS: readonly IProjectMapToolDef[] = [
 	{
 		id: PROJECT_MAP_TOOL, displayName: 'Project Map', permissions: ['files.read'], changes: false,
-		description: 'Shows a part of the project map AnyAgent keeps for an allowed folder (in the workspace: .agents/projects/<project>/maps/<copy>/): the folders and files under path with file counts, languages and line counts, and (with_symbols) each file\'s outline: classes, functions, methods with their line ranges. Reads no file contents. Long results come in pages.',
+		description: 'Shows a part of the project map AnyAgent keeps for an allowed folder (one file in the workspace: .agents/cache/code_map_<folder name>.json; what the AI learns about the code is kept in the workspace memory): the folders and files under path with file counts, languages and line counts, and (with_symbols) each file\'s outline: classes, functions, methods with their line ranges. Reads no file contents. Long results come in pages.',
 		use: 'See what is in a folder of the project: files, sizes, and each file\'s classes / functions with line ranges.',
 		inputSchema: {
 			type: 'object',
