@@ -32,6 +32,7 @@ import { readCanvasLock } from './workflowCanvasLock.js';
 import { IIoContractCanvas, ioContractBlocksRun, resolveWorkflowIoContract } from './workflowIoContract.js';
 import { ILinkLabelPlacementLink, isManualLabelPosition, placeLinkLabels, WfPort } from './workflowLinkLabels.js';
 import { routeLinks } from './workflowLinkRouting.js';
+import { parseJsonValueText } from '../../aiAgent/common/toolArgs.js';
 import { ALWAYS_LINK_CONDITIONS, checkLinkCondition, FAILED_LINK_CONDITIONS, linkConditionErrorSentence } from './workflowLinkCondition.js';
 import { workflowVariableKeys } from './workflowTemplateInputs.js';
 import { isRunFoldersOn, RUN_FOLDERS_AI_SETTING, RUN_FOLDERS_SETTING_KEY } from './workflowRunFolder.js';
@@ -2108,6 +2109,11 @@ export function applyWorkflowEdits(raw: unknown, operations: unknown, options: I
 	}
 }
 
+/** CI-196: the error of "operations" sent as text that is not valid JSON (where it breaks, one short example). */
+export function operationsTextError(read: { readonly error: string; readonly at?: number; readonly near?: string }): string {
+	return `Nothing was changed: "operations" is not valid JSON (${read.error}${read.near ? `; near: ${read.near}` : ''}). Send "operations" as a JSON list, not a string; every value must be plain JSON (no + between strings). Example: [{"op": "add_node", "id": "spec", "title": "Write Spec"}, {"op": "add_link", "from": "start", "to": "spec"}]`;
+}
+
 function applyWorkflowEditsWith(raw: unknown, operations: unknown, options: IWorkflowEditOptions): IWorkflowEditResult {
 	let counter = 0;
 	const stamp = Date.now().toString(36);
@@ -2117,6 +2123,15 @@ function applyWorkflowEditsWith(raw: unknown, operations: unknown, options: IWor
 	const createdCards: { node: string; card: string; title: string; variable?: string }[] = [];
 	const created = { nodes: createdNodes, links: createdLinks, cards: createdCards };
 	const done: string[] = [];
+	if (typeof operations === 'string') {
+		// CI-196 (ANYAG-0856): "operations" sent as JSON text (also double-escaped) is read as the list; text that is not
+		// valid JSON says where it breaks, with one short correct example
+		const read = parseJsonValueText(operations);
+		if (!read.ok) {
+			return { ok: false, error: operationsTextError(read), done, created, placed: [], moved: [] };
+		}
+		operations = read.value;
+	}
 	if (!Array.isArray(operations) || operations.length === 0) {
 		return { ok: false, error: '"operations" must be a non-empty list, e.g. [{"op": "add_node", "id": "fetch", "title": "Fetch data"}].', done, created, placed: [], moved: [] };
 	}

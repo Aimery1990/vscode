@@ -18,7 +18,8 @@ import { IWorkflowIOContract } from '../../common/workflowExecutionModel.js';
 import { isWorkflowTicketType } from '../../common/workflowTicketRun.js';
 import { applySubWorkflowMetadataToTicketMd, buildSubWorkflowTicketMetadata, getSubWorkflowDefinitionUri, normalizeSubWorkflowDefinition, serializeSubWorkflowDefinition } from '../../common/subWorkflowTicket.js';
 import { workflowModelCards } from '../../common/workflowModelCards.js';
-import { aiWorkflowCardTypes, applyWorkflowEdits, checkWorkflowGraph, describeWorkflowForAi, emptyWorkflowCanvas, IAiWorkflowWarning, IWorkflowPermissionGrant, WHAT_I_ADDED_HEADING, WORKFLOW_BUILD_GUIDE, WORKFLOW_EDIT_OPS } from '../../common/workflowAiCanvas.js';
+import { parseJsonValueText } from '../../../aiAgent/common/toolArgs.js';
+import { aiWorkflowCardTypes, applyWorkflowEdits, operationsTextError, checkWorkflowGraph, describeWorkflowForAi, emptyWorkflowCanvas, IAiWorkflowWarning, IWorkflowPermissionGrant, WHAT_I_ADDED_HEADING, WORKFLOW_BUILD_GUIDE, WORKFLOW_EDIT_OPS } from '../../common/workflowAiCanvas.js';
 import { SubWorkflowCallGraphRoot } from '../../common/subWorkflowCallGraph.js';
 import { buildWorkflowContextForAi, IWorkflowContextCredentialNames } from '../../common/workflowAiContext.js';
 import { guardCanvasWrite, reportBlockedCanvasWrite } from '../workflowCanvasLockGuard.js';
@@ -433,7 +434,16 @@ export class EditWorkflowTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const params = invocation.parameters as Record<string, unknown> | undefined;
+			let params = invocation.parameters as Record<string, unknown> | undefined;
+			if (typeof params?.operations === 'string') {
+				// CI-196 (ANYAG-0856): operations sent as JSON text (also double-escaped) are read as the list; text that is not
+				// valid JSON is refused with where it breaks and one short example
+				const read = parseJsonValueText(params.operations);
+				if (!read.ok) {
+					return toolError(operationsTextError(read));
+				}
+				params = { ...params, operations: read.value };
+			}
 			const target = await resolveWorkflowTarget(this.deps.resolver, params);
 			if (typeof target === 'string') {
 				return toolError(target);
