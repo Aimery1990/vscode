@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { env as processEnv } from '../../../../base/common/process.js';
+import { IProjectNote } from '../../../../platform/projectMap/common/projectNotes.js';
 import { OUTLINE_LANGUAGES } from '../../../../platform/projectMap/common/projectOutline.js';
 import { findSecretInMemory } from '../../centeredChat/common/agentMemory.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -49,7 +50,7 @@ export const PROJECT_NOTE_LIMITS = { titleChars: 120, textChars: 2000, overviewN
 export const PROJECT_MAP_TOOL_DEFS: readonly IProjectMapToolDef[] = [
 	{
 		id: PROJECT_MAP_TOOL, displayName: 'Project Map', permissions: ['files.read'], changes: false,
-		description: 'Shows a part of the project map AnyAgent keeps for an allowed folder: the folders and files under path with file counts, languages and line counts, and (with_symbols) each file\'s outline: classes, functions, methods with their line ranges. Reads no file contents. Long results come in pages.',
+		description: 'Shows a part of the project map AnyAgent keeps for an allowed folder (in the workspace: .agents/projects/<project>/maps/<copy>/): the folders and files under path with file counts, languages and line counts, and (with_symbols) each file\'s outline: classes, functions, methods with their line ranges. Reads no file contents. Long results come in pages.',
 		use: 'See what is in a folder of the project: files, sizes, and each file\'s classes / functions with line ranges.',
 		inputSchema: {
 			type: 'object',
@@ -89,7 +90,7 @@ export const PROJECT_MAP_TOOL_DEFS: readonly IProjectMapToolDef[] = [
 	},
 	{
 		id: SAVE_PROJECT_NOTE_TOOL, displayName: 'Save Project Note', permissions: ['memory.change'], alsoNeeds: ['files.read'], changes: true,
-		description: `Saves a short note about how the project in an allowed folder works (where things are, how to build and test, traps) to the project notes of that folder. Later runs in that folder get the notes at their start. With id: replaces that note; with id and delete: true: removes it. Title at most ${PROJECT_NOTE_LIMITS.titleChars} characters, text at most ${PROJECT_NOTE_LIMITS.textChars}. Passwords, keys and tokens are refused.`,
+		description: `Saves a short note about how the project in an allowed folder works (where things are, how to build and test, traps) to the project notes of that project, kept in the workspace this run belongs to (<workspace>/.agents/projects/<project>/notes/notes.md). The notes are shared by every copy of the project (git worktrees, sandbox copies of the same repository); later runs on any copy get them at their start. With id: replaces that note; with id and delete: true: removes it. Title at most ${PROJECT_NOTE_LIMITS.titleChars} characters, text at most ${PROJECT_NOTE_LIMITS.textChars}. Passwords, keys and tokens are refused. Without a workspace (no ticket, nothing open in Agent Central) nothing is saved.`,
 		use: 'Save (or update / delete by id) a short note about how the project works, for later runs.',
 		inputSchema: {
 			type: 'object',
@@ -148,64 +149,12 @@ export function notesBudget(folderBudget: number): number {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Project notes (a Markdown file per folder, kept next to the map)
+// Project notes (CI-198: one Markdown file per project, <workspace>/.agents/projects/<project>/notes/notes.md)
 // ---------------------------------------------------------------------------------------------------------------------
 
-export const PROJECT_NOTES_FILE = 'notes.md';
-
-export interface IProjectNote {
-	readonly id: string;
-	readonly title: string;
-	readonly text: string;
-	/** YYYY-MM-DD ('' for a note a person wrote by hand). */
-	readonly saved: string;
-}
-
-function notesHeader(folder: string): string {
-	return `# Project notes: ${folder}\n\nShort notes about how this project works. The AI saves them (${SAVE_PROJECT_NOTE_TOOL}) and gets them at the start of every run in this folder. You can edit this file: one note per "## " heading. Do not put passwords or keys here.\n`;
-}
-
-/** The notes of a notes file (a "## " heading starts a note; the comment line under it holds its id and date). */
-export function parseProjectNotes(content: string): IProjectNote[] {
-	const notes: { id: string; title: string; lines: string[]; saved: string }[] = [];
-	let cur: { id: string; title: string; lines: string[]; saved: string } | undefined;
-	for (const line of content.split(/\r?\n/)) {
-		const h = /^##\s+(.+?)\s*$/.exec(line);
-		if (h) {
-			cur = { id: '', title: h[1], lines: [], saved: '' };
-			notes.push(cur);
-			continue;
-		}
-		if (!cur) {
-			continue;
-		}
-		const meta = /^<!--\s*note\s+([A-Za-z0-9_-]+)(?:,\s*saved\s+(\d{4}-\d{2}-\d{2}))?\s*-->\s*$/.exec(line);
-		if (meta && !cur.id && cur.lines.every(l => !l.trim())) {
-			cur.id = meta[1];
-			cur.saved = meta[2] ?? '';
-			continue;
-		}
-		cur.lines.push(line);
-	}
-	// notes a person added by hand get the next free id
-	const used = new Set(notes.map(n => n.id).filter(Boolean));
-	let next = 1;
-	return notes.map(n => {
-		let id = n.id;
-		if (!id) {
-			while (used.has(`n${next}`)) {
-				next++;
-			}
-			id = `n${next}`;
-			used.add(id);
-		}
-		return { id, title: n.title, text: n.lines.join('\n').trim(), saved: n.saved };
-	});
-}
-
-export function formatProjectNotes(folder: string, notes: readonly IProjectNote[]): string {
-	return `${notesHeader(folder)}${notes.map(n => `\n## ${n.title}\n<!-- note ${n.id}${n.saved ? `, saved ${n.saved}` : ''} -->\n${n.text}\n`).join('')}`;
-}
+// CI-198: the notes file itself (parse / format) is in platform/projectMap/common/projectNotes.ts
+export { formatProjectNotes, parseProjectNotes, PROJECT_NOTES_FILE } from '../../../../platform/projectMap/common/projectNotes.js';
+export type { IProjectNote } from '../../../../platform/projectMap/common/projectNotes.js';
 
 export type NoteChange =
 	| { readonly ok: true; readonly notes: IProjectNote[]; readonly action: 'added' | 'updated' | 'deleted'; readonly note: IProjectNote }
@@ -298,13 +247,31 @@ export interface IProjectMapFormHost {
 	/** Opens the readable map; returns a plain sentence when it cannot. */
 	openMap(folder: string): Promise<string | undefined>;
 	openNotes(folder: string): Promise<string | undefined>;
+	/** CI-198: where the map and the notes of the folder are kept (the plain sentence of the settings). */
+	place(folder: string): Promise<IProjectMapPlaceInfo>;
+	/** CI-198: shows the project's folder in Finder / Explorer; returns a plain sentence when it cannot. */
+	revealPlace(folder: string): Promise<string | undefined>;
 }
 
-/** The name of a folder's map folder: a readable part and a hash of the full path. */
-export function projectMapFolderName(folder: string, hash: (text: string) => string): string {
-	const clean = folder.replace(/[/\\]+$/, '');
-	const base = clean.slice(Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\')) + 1).replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 40) || 'folder';
-	return `${base}-${hash(`anyagent-project-map:v1:${clean}`).slice(0, 16)}`;
+/** CI-198: where a folder's map and notes are kept, as the settings show it. */
+export interface IProjectMapPlaceInfo {
+	/** `<workspace>/.agents/projects/<project>` (undefined: nothing is kept on disk). */
+	readonly projectDir?: string;
+	/** The copy's map folder name (maps/<copyLabel>/). */
+	readonly copyLabel?: string;
+	/** Other copies of the same project (their folders). */
+	readonly otherCopies?: readonly string[];
+	/** Why nothing is kept on disk (no workspace, signed out, not the desktop app). */
+	readonly problem?: string;
+}
+
+/** CI-198: the sentence under "Folders the agent may use" that says where the map and the notes are kept. */
+export function projectPlaceLine(p: IProjectMapPlaceInfo): string {
+	if (!p.projectDir) {
+		return p.problem ?? 'The map is kept in memory only and project notes are not saved.';
+	}
+	const shared = p.otherCopies && p.otherCopies.length ? ` Notes are shared with ${p.otherCopies.length} other ${p.otherCopies.length === 1 ? 'copy' : 'copies'} of this project.` : '';
+	return `Map and notes are kept in this workspace: ${p.projectDir} (notes in notes/, the map of this copy in maps/${p.copyLabel ?? ''}/).${shared}`;
 }
 
 /** "2 min ago", "3 hours ago", "just now" for the settings line. */

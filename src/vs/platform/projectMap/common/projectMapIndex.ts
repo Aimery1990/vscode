@@ -225,7 +225,8 @@ export async function buildProjectIndex(fs: IIndexFs, folder: string, o: IBuildO
 		for (const e of entries) {
 			const child = rel ? `${rel}/${e.name}` : e.name;
 			if (e.kind === 'dir') {
-				if (NEVER_MAPPED_FOLDERS.has(e.name) || isIgnored(layers, child, true)) {
+				// CI-198: a workspace's .agents/projects holds the maps themselves (never mapped again)
+				if (NEVER_MAPPED_FOLDERS.has(e.name) || isIgnored(layers, child, true) || (e.name === 'projects' && (rel === '.agents' || rel.endsWith('/.agents')))) {
 					skipped.push(`${child}/`);
 				} else {
 					jobs.push(walk(child, layers));

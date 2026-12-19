@@ -4,12 +4,16 @@
 
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { IProjectMapStats, ISubtreeRequest, ISubtreeResult, ISymbolHit } from './projectMapIndex.js';
+import { ILegacyMigration, IProjectPlace } from './workspaceProjects.js';
 
 /*
  * CI-192 (ANYAG-0848): builds and keeps the project maps (projectMapIndex.ts). It runs in the shared process, where
  * Node's file system is at hand, so a folder of many thousand files is mapped without holding up a window. A map is
  * kept in memory and, when `cacheDir` is given, on disk: index.json (the map), meta.json (its numbers) and map.md (the
  * readable summary). Every call first brings the map up to date when it is older than `maxAgeMs`.
+ * CI-198 (ANYAG-0861): the cacheDir is `<workspace>/.agents/projects/<project>/maps/<copy>/` (workspaceProjects.ts):
+ * `place` finds it (and the project notes) for a folder in a workspace; `migrateLegacy` moves the notes of the old
+ * account-level `project_maps` folders into the workspaces.
  */
 
 export const IProjectMapNodeService = createDecorator<IProjectMapNodeService>('anyagentProjectMapNodeService');
@@ -27,7 +31,7 @@ export const PROJECT_MAP_MAX_AGE_MS = 20000;
 export interface IProjectMapRequest {
 	/** The folder to map (native path). */
 	readonly folder: string;
-	/** Where the map is kept on disk (the account's own folder); undefined: only in memory. */
+	/** Where the map is kept on disk (CI-198: maps/<copy>/ of the project in the workspace); undefined: only in memory. */
 	readonly cacheDir?: string;
 	/** Regular expression sources (case-insensitive): a file name / a folder name that likely holds secrets (never read). */
 	readonly secretFile: string;
@@ -53,4 +57,24 @@ export interface IProjectMapNodeService {
 	findSymbol(request: IProjectMapRequest, query: { readonly name: string; readonly kind?: string; readonly references?: boolean }): Promise<ISymbolSearchResult>;
 	/** Writes the readable summary (map.md) and returns its path (undefined without a cacheDir). */
 	writeSummary(request: IProjectMapRequest): Promise<string | undefined>;
+	/** CI-198: where the map and the notes of `folder` are kept in `workspace` (made when missing; see workspaceProjects.ts). */
+	place(request: IProjectPlaceRequest): Promise<IProjectPlace>;
+	/** CI-198: moves the notes of the old account-level project_maps folder into the workspaces and removes it. */
+	migrateLegacy(request: ILegacyMigrationRequest): Promise<ILegacyMigration>;
+}
+
+export interface IProjectPlaceRequest {
+	/** The copy of the code (native path, real path). */
+	readonly folder: string;
+	/** The AnyAgent workspace folder that keeps the project's data. */
+	readonly workspace: string;
+	/** The old account-level project_maps folder: notes kept there for this project are moved in now. */
+	readonly legacyDir?: string;
+}
+
+export interface ILegacyMigrationRequest {
+	/** The old account-level project_maps folder. */
+	readonly legacyDir: string;
+	/** The account's workspace folders: an old folder inside one of them goes to it. */
+	readonly workspaces: readonly string[];
 }

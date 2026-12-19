@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -13,7 +14,7 @@ import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
 import { activeToolGrants, aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
-import { IProjectMapFormHost, IProjectMapStatus, projectMapStatusLine } from '../../aiAgent/common/projectMapTools.js';
+import { IProjectMapFormHost, IProjectMapStatus, projectMapStatusLine, projectPlaceLine } from '../../aiAgent/common/projectMapTools.js';
 import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
 import { renderRunLog } from './componentOutputView.js';
 import { COMPLETION_CHECK } from '../../aiAgent/common/completionCheck.js';
@@ -144,7 +145,12 @@ function renderProjectMapLine(parent: HTMLElement, folder: string, host: IProjec
 	const open = append(actions, accButton('Open map', 'secondary', { small: true, className: 'ai-agent-project-map-open', attrs: { title: 'Open the map as a readable file: what the AI is given about this folder', 'data-role': 'ai-agent-project-map-open' } })) as HTMLButtonElement;
 	const notes = append(actions, $('span.ai-agent-project-notes-count', { 'data-role': 'ai-agent-project-notes-count', style: `${HINT_STYLE} opacity: 0.85; margin-left: 10px; white-space: nowrap;` }, 'Project notes (0)'));
 	const openNotes = append(actions, accButton('Open notes', 'secondary', { small: true, className: 'ai-agent-project-notes-open', attrs: { title: 'Open the notes the AI saved about this project (a normal file you can edit)', 'data-role': 'ai-agent-project-notes-open' } })) as HTMLButtonElement;
-	const problem = append(box, $('div.ai-agent-project-map-problem', { role: 'alert', style: `${HINT_STYLE} display: none; grid-column: 2; grid-row: 3; color: var(--vscode-errorForeground); overflow-wrap: anywhere;` }));
+	// CI-198: where the map and the notes are kept (inside the workspace), with Reveal in Finder / Explorer
+	const placeRow = append(box, $('div.ai-agent-project-map-place', { 'data-role': 'ai-agent-project-map-place', style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; grid-column: 2; grid-row: 3;' }));
+	const placeText = append(placeRow, $('span.ai-agent-project-map-place-text', { 'data-role': 'ai-agent-project-map-place-text', style: `${HINT_STYLE} opacity: 0.85; min-width: 0; overflow-wrap: anywhere; flex: 1 1 220px;` }, 'Where the map and notes are kept: checking...'));
+	const reveal = append(placeRow, accButton(isMacintosh ? 'Reveal in Finder' : isWindows ? 'Reveal in File Explorer' : 'Open Containing Folder', 'secondary', { small: true, className: 'ai-agent-project-map-reveal', attrs: { title: 'Show the folder of this project\'s map and notes', 'data-role': 'ai-agent-project-map-reveal' } })) as HTMLButtonElement;
+	reveal.style.display = 'none';
+	const problem = append(box, $('div.ai-agent-project-map-problem', { role: 'alert', style: `${HINT_STYLE} display: none; grid-column: 2; grid-row: 4; color: var(--vscode-errorForeground); overflow-wrap: anywhere;` }));
 	const say = (text: string | undefined) => { problem.textContent = text ?? ''; problem.style.display = text ? 'block' : 'none'; };
 	const show = (s: IProjectMapStatus) => {
 		status.textContent = s.state === 'ready' ? projectMapStatusLine(s, Date.now()) : s.state === 'unavailable' ? 'Project map: not available here' : 'Project map: not built yet';
@@ -172,9 +178,20 @@ function renderProjectMapLine(parent: HTMLElement, folder: string, host: IProjec
 		rebuild.disabled = true;
 		guarded(async () => show(await host.rebuild(folder)));
 	};
+	const showPlace = () => guarded(async () => {
+		const p = await host.place(folder);
+		placeText.textContent = projectPlaceLine(p);
+		placeRow.setAttribute('data-kept', p.projectDir ? 'workspace' : 'memory');
+		if (p.projectDir) {
+			placeRow.setAttribute('data-project-dir', p.projectDir);
+		}
+		reveal.style.display = p.projectDir ? '' : 'none';
+	});
+	reveal.onclick = ev => { ev.preventDefault(); guarded(async () => say(await host.revealPlace(folder))); };
 	open.onclick = ev => { ev.preventDefault(); guarded(async () => say(await host.openMap(folder))); };
 	openNotes.onclick = ev => { ev.preventDefault(); guarded(async () => { say(await host.openNotes(folder)); show(await host.status(folder)); }); };
 	refresh();
+	showPlace();
 }
 
 /** Renders the settings form; `onChange` gets the new settings and the changed key after every edit. */

@@ -4479,8 +4479,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							cardChoices, modelChoices, defaultModelLabel, inWorkflowNode: this.input instanceof CustomModuleSchemaEditorInput && !!this.input.isFlowchartNodeMode, cardTitle: field.label || field.id,
 							// CI-188: "Folders the agent may use": the system folder picker
 							pickFolder: async () => (await this._fileDialogService.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, title: 'Choose a folder the agent may use', openLabel: 'Add folder' }))?.[0]?.fsPath,
-							// CI-192: the project map of each folder
-							projectMap: this._instantiationService.invokeFunction(accessor => accessor.get(IProjectMapService)),
+							// CI-192: the project map of each folder (CI-198: a template has no workspace: nothing is kept on disk)
+							projectMap: this._instantiationService.invokeFunction(accessor => accessor.get(IProjectMapService)).forWorkspace(undefined),
 							// CI-196: the permission hint, judged by meaning
 							permissionHint: permissionHintHost(this._instantiationService)
 						});

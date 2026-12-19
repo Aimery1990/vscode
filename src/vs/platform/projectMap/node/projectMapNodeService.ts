@@ -3,10 +3,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as fs from 'fs';
-import { join, sep } from '../../../base/common/path.js';
+import { dirname, join, sep } from '../../../base/common/path.js';
 import { ILogService } from '../../log/common/log.js';
 import { buildOverview, buildProjectIndex, findSymbols, IIndexFs, IProjectIndex, IProjectMapStats, ISubtreeRequest, ISubtreeResult, PROJECT_MAP_VERSION, sameFiles, statsOf, subtreeText, summaryMarkdown } from '../common/projectMapIndex.js';
-import { IProjectMapNodeService, IProjectMapRequest, ISymbolSearchResult, PROJECT_MAP_INDEX_FILE, PROJECT_MAP_MAX_AGE_MS, PROJECT_MAP_META_FILE, PROJECT_MAP_SUMMARY_FILE } from '../common/projectMapService.js';
+import { ILegacyMigrationRequest, IProjectMapNodeService, IProjectMapRequest, IProjectPlaceRequest, ISymbolSearchResult, PROJECT_MAP_INDEX_FILE, PROJECT_MAP_MAX_AGE_MS, PROJECT_MAP_META_FILE, PROJECT_MAP_SUMMARY_FILE } from '../common/projectMapService.js';
+import { identifyProject, ILegacyMigration, IProjectFs, IProjectIdentity, IProjectPlace, migrateLegacyProjectMaps, placeProject, workspaceContaining } from '../common/workspaceProjects.js';
 
 /*
  * CI-192 (ANYAG-0848): the project maps in the shared process (see common/projectMapService.ts). Only reads inside the
@@ -34,6 +35,42 @@ export const nodeIndexFs: IIndexFs = {
 		} catch {
 			return undefined;
 		}
+	}
+};
+
+/** CI-198: Node's file system as workspaceProjects.ts needs it. */
+export const nodeProjectFs: IProjectFs = {
+	async readText(path) {
+		try {
+			return await fs.promises.readFile(path, 'utf8');
+		} catch {
+			return undefined;
+		}
+	},
+	async writeText(path, text) {
+		await fs.promises.mkdir(dirname(path), { recursive: true });
+		const tmp = `${path}.${process.pid}-${Math.random().toString(36).slice(2)}.tmp`;
+		await fs.promises.writeFile(tmp, text);
+		await fs.promises.rename(tmp, path);
+	},
+	async list(dir) {
+		try {
+			const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+			return entries.map(e => ({ name: e.name, kind: e.isDirectory() ? 'dir' as const : e.isFile() ? 'file' as const : 'other' as const }));
+		} catch {
+			return [];
+		}
+	},
+	async exists(path) {
+		try {
+			await fs.promises.lstat(path);
+			return true;
+		} catch {
+			return false;
+		}
+	},
+	async remove(path) {
+		await fs.promises.rm(path, { recursive: true, force: true });
 	}
 };
 
@@ -95,6 +132,8 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 
 	private readonly held = new Map<string, IHeldMap>();
 	private readonly running = new Map<string, Promise<IHeldMap>>();
+	/** CI-198: the project of a folder, for a minute (read from its .git files). */
+	private readonly identities = new Map<string, { readonly identity: IProjectIdentity; readonly at: number }>();
 
 	constructor(@ILogService private readonly logService: ILogService) { }
 
@@ -271,5 +310,47 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		await fs.promises.mkdir(request.cacheDir, { recursive: true });
 		await fs.promises.writeFile(path, summaryMarkdown(map.index, map.stats));
 		return path;
+	}
+
+	private async identify(folder: string): Promise<IProjectIdentity> {
+		const known = this.identities.get(folder);
+		if (known && Date.now() - known.at < 60000) {
+			return known.identity;
+		}
+		const identity = await identifyProject(nodeProjectFs, folder);
+		this.identities.set(folder, { identity, at: Date.now() });
+		return identity;
+	}
+
+	async place(request: IProjectPlaceRequest): Promise<IProjectPlace> {
+		const identity = await this.identify(request.folder);
+		const place = await placeProject(nodeProjectFs, request.workspace, request.folder, identity, new Date());
+		if (request.legacyDir && await nodeProjectFs.exists(request.legacyDir)) {
+			// notes saved before CI-198 for this project (this folder, or another copy of it) move in now
+			const sameProject = async (folder: string) => folder === request.folder || (await this.identify(folder)).keys.some(k => identity.keys.includes(k));
+			try {
+				const r = await migrateLegacyProjectMaps(nodeProjectFs, request.legacyDir, async f => await sameProject(f) ? request.workspace : undefined, async () => place);
+				for (const m of r.moved) {
+					this.logService.info(`[ProjectMap] Moved ${m.notes} project notes of ${m.folder} from ${m.from} to ${m.to}`);
+				}
+			} catch (err) {
+				this.logService.warn(`[ProjectMap] Old project notes could not be moved: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		}
+		return place;
+	}
+
+	async migrateLegacy(request: ILegacyMigrationRequest): Promise<ILegacyMigration> {
+		const r = await migrateLegacyProjectMaps(nodeProjectFs, request.legacyDir, async f => workspaceContaining(f, request.workspaces), async (f, ws) => placeProject(nodeProjectFs, ws, f, await this.identify(f), new Date()));
+		for (const m of r.moved) {
+			this.logService.info(`[ProjectMap] Moved ${m.notes} project notes of ${m.folder} from ${m.from} to ${m.to}`);
+		}
+		for (const k of r.kept) {
+			this.logService.info(`[ProjectMap] Kept the old project notes in ${k.dir} (folder ${k.folder ?? 'unknown'}): no workspace has used that folder yet; they move into the first workspace that does.`);
+		}
+		if (r.removed.length) {
+			this.logService.info(`[ProjectMap] Removed ${r.removed.length} old project map folders (caches; maps are now kept in the workspaces).`);
+		}
+		return r;
 	}
 }

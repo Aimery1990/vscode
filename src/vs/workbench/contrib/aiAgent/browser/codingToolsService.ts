@@ -76,7 +76,7 @@ export interface ICodingToolsService {
 	/** Agent Central's context: the open workspace folders, `extraFolders` (e.g. the focused workspace) and its added folders, with centralPermissions(). */
 	centralContext(extraFolders?: readonly string[], workspaceFolder?: string): Promise<ICodingToolContext>;
 	/** CI-192: the PROJECT OVERVIEW block of a system prompt for the folders of `ctx` ('' when there is none). */
-	projectOverview(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions'>): Promise<string>;
+	projectOverview(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>): Promise<string>;
 }
 
 export const CENTRAL_WHERE_TO_ADD = 'Settings > "Agent Central: Coding Folders"';
@@ -176,7 +176,7 @@ export class CodingToolsService implements ICodingToolsService {
 		return { allowedFolders: folders, protectedFolders: await this.protectedFolders(), permissions: this.centralPermissions(), who: 'Agent Central', whereToAdd: CENTRAL_WHERE_TO_ADD, whereToAddPermission: centralWhereToAddPermission, refusalAdvice: CENTRAL_REFUSAL_ADVICE, workspaceFolder: workspaceFolder ?? extraFolders[0] ?? folders[0] };
 	}
 
-	async projectOverview(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions'>): Promise<string> {
+	async projectOverview(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>): Promise<string> {
 		try {
 			return await this.instantiationService.invokeFunction(a => a.get(IProjectMapService)).overview(ctx);
 		} catch {

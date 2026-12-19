@@ -17,14 +17,16 @@ import { InMemoryFileSystemProvider } from '../../../../../platform/files/common
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { buildOverview, buildProjectIndex, findSymbols, IIndexFs, IProjectIndex, statsOf, subtreeText } from '../../../../../platform/projectMap/common/projectMapIndex.js';
-import { IProjectMapNodeService, IProjectMapRequest } from '../../../../../platform/projectMap/common/projectMapService.js';
+import { ILegacyMigrationRequest, IProjectMapNodeService, IProjectMapRequest, IProjectPlaceRequest } from '../../../../../platform/projectMap/common/projectMapService.js';
+import { identifyProject, IProjectFs, migrateLegacyProjectMaps, normalizeRemote, placeProject, workspaceContaining } from '../../../../../platform/projectMap/common/workspaceProjects.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
+import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 import { AGENT_CENTRAL_TOOL_IDS } from '../../../centeredChat/common/agentCentralTools.js';
-import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount, sha256Hex } from '../../../customModules/common/anyagentAccountData.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../../customModules/common/anyagentAccountData.js';
 import { buildAiAgentSystemPrompt } from '../../browser/aiAgentCardRunner.js';
 import { CodingToolsService } from '../../browser/codingToolsService.js';
 import { IProjectMapService, ProjectMapService } from '../../browser/projectMapService.js';
@@ -35,8 +37,19 @@ import { codingGuidance, ICodingToolContext, SECRET_PATH_PATTERNS } from '../../
 import { EXPLORE_OPTIONAL_TOOLS, exploreSystemPrompt, exploreToolSubset } from '../../common/exploreTool.js';
 import {
 	agoWords, changeProjectNotes, FILE_OUTLINE_TOOL, FIND_SYMBOL_TOOL, formatProjectNotes, IProjectNote, notesBudget, notesOverviewBlock, overviewBudgetPerFolder, OVERVIEW_TOTAL_CHARS, parseProjectNotes,
-	PROJECT_MAP_TOOL, PROJECT_MAP_TOOL_IDS, projectMapFolderName, projectMapGuidance, projectMapStatusLine, SAVE_PROJECT_NOTE_TOOL
+	PROJECT_MAP_TOOL, PROJECT_MAP_TOOL_IDS, projectMapGuidance, projectMapStatusLine, projectPlaceLine, SAVE_PROJECT_NOTE_TOOL
 } from '../../common/projectMapTools.js';
+
+/** CI-198: the files of the test as workspaceProjects.ts needs them. */
+export function fileServiceProjectFs(files: IFileService): IProjectFs {
+	return {
+		readText: async path => { try { return (await files.readFile(URI.file(path))).value.toString(); } catch { return undefined; } },
+		writeText: async (path, text) => { await files.writeFile(URI.file(path), VSBuffer.fromString(text)); },
+		list: async dir => { try { return ((await files.resolve(URI.file(dir))).children ?? []).map(c => ({ name: c.name, kind: c.isDirectory ? 'dir' as const : 'file' as const })); } catch { return []; } },
+		exists: path => files.exists(URI.file(path)),
+		remove: async path => { if (await files.exists(URI.file(path))) { await files.del(URI.file(path), { recursive: true }); } }
+	};
+}
 
 /*
  * CI-192: the project map as the AI Agent card and Agent Central use it: one tool list (parity), the permission each
@@ -148,9 +161,8 @@ suite('CI-192 project map tools and notes', () => {
 		assert.strictEqual(projectMapStatusLine({ files: 17604, outlined: 9812, builtAt: now - 120000 }, now), 'Project map: 17,604 files, 9,812 with outlines, updated 2 min ago');
 		assert.strictEqual(projectMapStatusLine(undefined, now), 'Project map: not built yet');
 		assert.deepStrictEqual([agoWords(now - 5000, now), agoWords(now - 3600000, now), agoWords(now - 3 * 3600000, now), agoWords(now - 72 * 3600000, now)], ['just now', '1 hour ago', '3 hours ago', '3 days ago']);
-		const name = projectMapFolderName('/Users/me/My Project/', () => 'abcdef0123456789ffff');
-		assert.strictEqual(name, 'My_Project-abcdef0123456789');
-		assert.strictEqual(projectMapFolderName('/Users/me/My Project', () => 'abcdef0123456789ffff'), name);
+		assert.strictEqual(projectPlaceLine({ projectDir: '/ws/.agents/projects/shop', copyLabel: 'shop', otherCopies: ['/wt/shop-fix'] }), 'Map and notes are kept in this workspace: /ws/.agents/projects/shop (notes in notes/, the map of this copy in maps/shop/). Notes are shared with 1 other copy of this project.');
+		assert.strictEqual(projectPlaceLine({ problem: 'Not kept on disk.' }), 'Not kept on disk.');
 	});
 
 	// ---------------------------------------------------------------------------------------------------------------
@@ -195,6 +207,20 @@ suite('CI-192 project map tools and notes', () => {
 			await this.files.writeFile(URI.file(`${request.cacheDir}/map.md`), VSBuffer.fromString('# Project map'));
 			return `${request.cacheDir}/map.md`;
 		}
+		// CI-198: the same placement code as the shared process, over the files of the test
+		async place(request: IProjectPlaceRequest) {
+			const fs = fileServiceProjectFs(this.files);
+			const identity = await identifyProject(fs, request.folder);
+			const place = await placeProject(fs, request.workspace, request.folder, identity, new Date());
+			if (request.legacyDir) {
+				await migrateLegacyProjectMaps(fs, request.legacyDir, async f => f === request.folder || (await identifyProject(fs, f)).keys.some(k => identity.keys.includes(k)) ? request.workspace : undefined, async () => place);
+			}
+			return place;
+		}
+		async migrateLegacy(request: ILegacyMigrationRequest) {
+			const fs = fileServiceProjectFs(this.files);
+			return migrateLegacyProjectMaps(fs, request.legacyDir, async f => workspaceContaining(f, request.workspaces), async (f, ws) => placeProject(fs, ws, f, await identifyProject(fs, f), new Date()));
+		}
 	}
 
 	const BIG = Array.from({ length: 300 }, (_, i) => `export function helper${i}(items: number[]): number {\n\tlet total = 0;\n\tfor (const n of items) {\n\t\ttotal += n * ${i};\n\t}\n\treturn total;\n}\n`).join('\n');
@@ -210,6 +236,8 @@ suite('CI-192 project map tools and notes', () => {
 		await write('/p/src/big.ts', BIG);
 		await write('/p/src/notes.txt', 'plain text\n');
 		await write('/other/x.ts', 'export function outside() { }\n');
+		// CI-198: the AnyAgent workspace the runs belong to
+		await write('/ws/.agents/sequences.json', '{}');
 		if (signedIn) {
 			setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa');
 		} else {
@@ -227,10 +255,11 @@ suite('CI-192 project map tools and notes', () => {
 		inst.stub(IConfigurationService, new TestConfigurationService());
 		inst.stub(IWorkspaceContextService, { getWorkspace: () => ({ folders: [] }) } as unknown as IWorkspaceContextService);
 		inst.stub(IEnvironmentService, { userRoamingDataHome: URI.file('/home/u/appdata/User') } as unknown as IEnvironmentService);
+		inst.stub(IWorkspacesExplorerService, { getWorkspaces: async () => [{ uri: URI.file('/ws') }] } as unknown as IWorkspacesExplorerService);
 		const map = inst.createInstance(ProjectMapService);
 		inst.stub(IProjectMapService, map);
 		const coding = inst.createInstance(CodingToolsService);
-		const ctx: ICodingToolContext = { allowedFolders: ['/p'], protectedFolders: ['/home/u/.anyagent/accounts'], permissions: ['files.read', 'memory.change'], who: 'this AI Agent', whereToAdd: 'the card\'s settings > "Folders the agent may use"' };
+		const ctx: ICodingToolContext = { allowedFolders: ['/p'], protectedFolders: ['/home/u/.anyagent/accounts'], permissions: ['files.read', 'memory.change'], who: 'this AI Agent', whereToAdd: 'the card\'s settings > "Folders the agent may use"', workspaceFolder: '/ws' };
 		const run = async (tool: string, args: Record<string, unknown>, c: ICodingToolContext = ctx): Promise<Record<string, unknown>> => {
 			const r = await coding.run(tool, args, c, CancellationToken.None);
 			return { ...JSON.parse(r.text) as Record<string, unknown>, isError: r.isError };
@@ -251,9 +280,9 @@ suite('CI-192 project map tools and notes', () => {
 		assert.ok(!first.includes('abcdef123456'), 'no secret file content');
 		assert.ok(first.length <= OVERVIEW_TOTAL_CHARS + 200);
 		assert.strictEqual(await t.coding.projectOverview(t.ctx), first);
-		// the map is kept in the account's folder; the secret rules of the file tools go with the request
+		// CI-198: the map is kept in the workspace (projects/<project>/maps/<copy>); the secret rules of the file tools go with the request
 		const request = t.node.requests[0];
-		assert.match(request.cacheDir!, /^\/home\/u\/\.anyagent\/accounts\/aaaaaaaaaaaaaaaa\/project_maps\/p-[0-9a-f]{16}$/);
+		assert.strictEqual(request.cacheDir, '/ws/.agents/projects/p/maps/p');
 		assert.deepStrictEqual([request.secretFile, request.secretFolder], [SECRET_PATH_PATTERNS.file, SECRET_PATH_PATTERNS.folder]);
 		// a note saved now is in the next overview
 		const saved = await t.run(SAVE_PROJECT_NOTE_TOOL, { title: 'Cart', text: 'Cart lives in src/cart.ts; total() is not implemented yet.' });
@@ -329,40 +358,197 @@ suite('CI-192 project map tools and notes', () => {
 		assert.strictEqual(missing.outline, 'class Cart  1-6\n  method add  2-4\nfunction total  8-10');
 	});
 
-	test('project notes: saved to the account folder, updated and deleted by id, masked, refused when signed out', async () => {
+	test('project notes: saved in the workspace, updated and deleted by id, masked, refused when signed out', async () => {
 		const t = await setup();
 		await t.run(SAVE_PROJECT_NOTE_TOOL, { title: 'Build', text: 'npm run compile, then scripts/test.sh.' });
 		const second = await t.run(SAVE_PROJECT_NOTE_TOOL, { title: 'Layout', text: 'UI code is under src/ui.' });
 		assert.strictEqual(second.id, 'n2');
-		const notesUri = URI.file(`/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/project_maps/${projectMapFolderName('/p', sha256Hex)}/notes.md`);
+		const notesUri = URI.file('/ws/.agents/projects/p/notes/notes.md');
 		const text = (await t.files.readFile(notesUri)).value.toString();
 		assert.match(text, /## Build\n<!-- note n1, saved \d{4}-\d{2}-\d{2} -->\nnpm run compile, then scripts\/test\.sh\.\n\n## Layout\n<!-- note n2, saved/);
 		const updated = await t.run(SAVE_PROJECT_NOTE_TOOL, { id: 'n1', text: 'npm run transpile-client, then scripts/test.sh.' });
 		assert.deepStrictEqual([updated.action, updated.title, updated.notes_in_folder], ['updated', 'Build', 2]);
 		const deleted = await t.run(SAVE_PROJECT_NOTE_TOOL, { id: 'n2', delete: true });
 		assert.deepStrictEqual([deleted.action, deleted.notes_in_folder], ['deleted', 1]);
-		assert.deepStrictEqual((await t.map.notes('/p')).map(n => [n.id, n.text]), [['n1', 'npm run transpile-client, then scripts/test.sh.']]);
+		assert.deepStrictEqual((await t.map.notes('/p', '/ws')).map(n => [n.id, n.text]), [['n1', 'npm run transpile-client, then scripts/test.sh.']]);
 		const secret = await t.run(SAVE_PROJECT_NOTE_TOOL, { title: 'Key', text: 'the token is ghp_abcdefghijklmnopqrstuvwx1234' });
 		assert.ok(secret.success === false && /Not saved: the note looks like it contains a GitHub token/.test(String(secret.error)));
 		assert.ok(!(await t.files.readFile(notesUri)).value.toString().includes('ghp_'));
 		assert.match(String((await t.run(SAVE_PROJECT_NOTE_TOOL, { folder: '/other', title: 'a', text: 'b' })).error), /outside the folders/);
 		// what the settings show, and the two files a person can open
-		await t.map.status('/p', true);
-		const status = await t.map.status('/p');
+		const host = t.map.forWorkspace('/ws');
+		await host.status('/p', true);
+		const status = await host.status('/p');
 		assert.deepStrictEqual([status.state, status.files, status.outlined, status.notes], ['ready', 6, 3, 1]);
-		assert.strictEqual(await t.map.openNotes('/p'), undefined);
-		assert.strictEqual(await t.map.openMap('/p'), undefined);
-		assert.deepStrictEqual(t.opened.map(p => p.split('/').pop()), ['notes.md', 'map.md']);
+		assert.strictEqual(await host.openNotes('/p'), undefined);
+		assert.strictEqual(await host.openMap('/p'), undefined);
+		assert.deepStrictEqual(t.opened, ['/ws/.agents/projects/p/notes/notes.md', '/ws/.agents/projects/p/maps/p/map.md']);
+		assert.deepStrictEqual(await host.place('/p'), { projectDir: '/ws/.agents/projects/p', copyLabel: 'p', otherCopies: [] });
 		const builds = t.node.builds;
-		assert.strictEqual((await t.map.rebuild('/p')).state, 'ready');
+		assert.strictEqual((await host.rebuild('/p')).state, 'ready');
 		assert.strictEqual(t.node.builds, builds + 1);
 
 		const out = await setup(false);
 		const refused = await out.run(SAVE_PROJECT_NOTE_TOOL, { title: 'a', text: 'b' });
 		assert.ok(refused.success === false && /nobody is signed in/.test(String(refused.error)));
 		assert.strictEqual(out.node.requests.every(r => r.cacheDir === undefined), true, 'signed out: nothing is kept on disk');
-		assert.match(String(await out.map.openNotes('/p')), /Sign in to use them/);
-		assert.strictEqual((await out.map.status('/p')).state, 'none');
+		assert.match(String(await out.map.openNotes('/p', '/ws')), /nobody is signed in/);
+		assert.strictEqual((await out.map.status('/p', '/ws')).state, 'none');
 		assert.match(await out.coding.projectOverview(out.ctx), /PROJECT OVERVIEW: \/p/, 'signed out, the overview is still built (in memory)');
+	});
+
+	// ---------------------------------------------------------------------------------------------------------------
+	// CI-198 (ANYAG-0861): the AI's data about code projects lives in the workspace, one project per Git repository
+	// ---------------------------------------------------------------------------------------------------------------
+
+	/** A repository /repo/shop (remote on GitHub) with a git worktree /wt/shop-fix, a clone /copies/shop, a plain folder. */
+	async function gitLayout(write: (path: string, text: string) => Promise<unknown>) {
+		await write('/repo/shop/.git/HEAD', 'ref: refs/heads/main\n');
+		await write('/repo/shop/.git/config', '[core]\n\tbare = false\n[remote "origin"]\n\turl = git@github.com:Me/Shop.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n');
+		await write('/repo/shop/src/cart.ts', 'export class Cart { }\n');
+		await write('/repo/shop/.git/worktrees/shop-fix/commondir', '../..\n');
+		await write('/repo/shop/.git/worktrees/shop-fix/HEAD', 'ref: refs/heads/fix\n');
+		await write('/wt/shop-fix/.git', 'gitdir: /repo/shop/.git/worktrees/shop-fix\n');
+		await write('/wt/shop-fix/src/cart.ts', 'export class Cart { fixed = true; }\n');
+		await write('/copies/shop/.git/config', '[remote "origin"]\n\turl = https://me:secret-pw@github.com/me/shop\n');
+		await write('/copies/shop/src/cart.ts', 'export class Cart { }\n');
+		await write('/plain/notes.txt', 'no git here\n');
+	}
+
+	test('CI-198 identity: worktrees and clones of one repository are one project; a folder outside Git is its own', async () => {
+		const t = await setup();
+		await gitLayout(t.write);
+		const fs = fileServiceProjectFs(t.files);
+		const main = await identifyProject(fs, '/repo/shop');
+		const worktree = await identifyProject(fs, '/wt/shop-fix');
+		const clone = await identifyProject(fs, '/copies/shop');
+		assert.deepStrictEqual(main, { kind: 'git', keys: ['git-remote:github.com/me/shop', 'git-dir:/repo/shop/.git'], name: 'shop', checkout: '/repo/shop' });
+		assert.deepStrictEqual(worktree.keys, main.keys, 'a worktree: the same repository (common git folder and remote)');
+		assert.strictEqual(worktree.name, 'shop');
+		assert.ok(clone.keys.includes('git-remote:github.com/me/shop') && !JSON.stringify(clone).includes('secret-pw'), 'a clone: the same remote, never the password of the URL');
+		assert.deepStrictEqual(await identifyProject(fs, '/plain'), { kind: 'folder', keys: ['folder:/plain'], name: 'plain' });
+		const sub = await identifyProject(fs, '/wt/shop-fix/src');
+		assert.deepStrictEqual([sub.name, sub.keys[0]], ['src', 'git-remote:github.com/me/shop#src'], 'a folder inside a repository: that part of it');
+		assert.strictEqual(normalizeRemote('https://user:tok@GitHub.com/Me/Shop.git/'), 'github.com/me/shop');
+		assert.strictEqual(normalizeRemote('ssh://git@host:2222/team/app.git'), 'host:2222/team/app');
+	});
+
+	test('CI-198 layout: maps per copy and notes shared by the copies, inside the workspace; nothing in the account folder', async () => {
+		const t = await setup();
+		await gitLayout(t.write);
+		const copyA: ICodingToolContext = { ...t.ctx, allowedFolders: ['/repo/shop'] };
+		const copyB: ICodingToolContext = { ...t.ctx, allowedFolders: ['/wt/shop-fix'] };
+		const saved = await t.run(SAVE_PROJECT_NOTE_TOOL, { title: 'Tests', text: 'Run npm test in the project folder.' }, copyA);
+		assert.deepStrictEqual([saved.success, saved.project, saved.notes_file], [true, 'shop', '/ws/.agents/projects/shop/notes/notes.md']);
+		const overviewB = await t.coding.projectOverview(copyB);
+		assert.match(overviewB, /PROJECT OVERVIEW: \/wt\/shop-fix/);
+		assert.match(overviewB, /\] Tests: Run npm test in the project folder\./, 'the note saved from copy A is in the overview of copy B');
+		await t.coding.projectOverview(copyA);
+		const requests = t.node.requests.map(r => r.cacheDir);
+		assert.ok(requests.includes('/ws/.agents/projects/shop/maps/shop') && requests.includes('/ws/.agents/projects/shop/maps/shop-fix'), requests.join(', '));
+		const record = JSON.parse((await t.files.readFile(URI.file('/ws/.agents/projects/shop/project.json'))).value.toString());
+		assert.deepStrictEqual([record.name, record.kind, record.keys], ['shop', 'git', ['git-remote:github.com/me/shop', 'git-dir:/repo/shop/.git']]);
+		assert.deepStrictEqual(record.copies.map((c: { label: string }) => c.label).sort(), ['shop', 'shop-fix']);
+		assert.ok(record.copies.every((c: { lastUsed: string }) => /^\d{4}-\d{2}-\d{2}T/.test(c.lastUsed)));
+		// a person opening .agents/projects reads what it is; the maps are not committed
+		assert.match((await t.files.readFile(URI.file('/ws/.agents/projects/README.md'))).value.toString(), /^# Code projects \(kept by AnyAgent\)/);
+		assert.strictEqual((await t.files.readFile(URI.file('/ws/.agents/projects/.gitignore'))).value.toString().split('\n')[1], '*/maps/');
+		assert.strictEqual(await t.files.exists(URI.file('/home/u/.anyagent')), false, 'nothing is written in the account folder');
+		// the settings of the copy say where and name the other copy
+		assert.deepStrictEqual(await t.map.forWorkspace('/ws').place('/wt/shop-fix'), { projectDir: '/ws/.agents/projects/shop', copyLabel: 'shop-fix', otherCopies: ['/repo/shop'] });
+	});
+
+	test('CI-198 names: readable, a clash gets the parent folder name (never a hash); copies whose folder is gone are dropped with their maps', async () => {
+		const t = await setup();
+		await gitLayout(t.write);
+		await t.write('/a/app/x.txt', 'a');
+		await t.write('/b/app/x.txt', 'b');
+		const fs = fileServiceProjectFs(t.files);
+		const now = new Date(Date.UTC(2026, 11, 19));
+		const one = await placeProject(fs, '/ws', '/a/app', await identifyProject(fs, '/a/app'), now);
+		const two = await placeProject(fs, '/ws', '/b/app', await identifyProject(fs, '/b/app'), now);
+		assert.deepStrictEqual([one.name, two.name], ['app', 'app-b']);
+		assert.strictEqual((await placeProject(fs, '/ws', '/a/app', await identifyProject(fs, '/a/app'), now)).name, 'app', 'found again by its identity');
+		const main = await placeProject(fs, '/ws', '/repo/shop', await identifyProject(fs, '/repo/shop'), now);
+		const clone = await placeProject(fs, '/ws', '/copies/shop', await identifyProject(fs, '/copies/shop'), now);
+		assert.deepStrictEqual([main.projectDir, clone.projectDir, main.copyLabel, clone.copyLabel], ['/ws/.agents/projects/shop', '/ws/.agents/projects/shop', 'shop', 'shop-copies']);
+		const fix = await placeProject(fs, '/ws', '/wt/shop-fix', await identifyProject(fs, '/wt/shop-fix'), now);
+		await t.write(`${fix.mapDir}/index.json`, '{}');
+		await t.write('/ws/.agents/projects/shop/maps/left-by-hand/index.json', '{}');
+		await t.files.del(URI.file('/wt/shop-fix'), { recursive: true });
+		const after = await placeProject(fs, '/ws', '/repo/shop', await identifyProject(fs, '/repo/shop'), now);
+		assert.deepStrictEqual(after.removedCopies, ['/wt/shop-fix']);
+		assert.deepStrictEqual(after.copies.map(c => c.label), ['shop', 'shop-copies']);
+		assert.strictEqual(await t.files.exists(URI.file('/ws/.agents/projects/shop/maps/shop-fix')), false, 'the map of the gone copy is removed');
+		assert.strictEqual(await t.files.exists(URI.file('/ws/.agents/projects/shop/maps/left-by-hand')), false, 'a map folder no copy owns is removed');
+		const names = (await t.files.resolve(URI.file('/ws/.agents/projects'))).children!.map(c => c.name).sort();
+		assert.deepStrictEqual(names, ['.gitignore', 'README.md', 'app', 'app-b', 'shop']);
+	});
+
+	test('CI-198 migration: old notes move into the workspace (twice is safe), old maps are dropped, unknown ones wait', async () => {
+		const t = await setup();
+		await gitLayout(t.write);
+		const old = '/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/project_maps';
+		const notes = (folder: string, ...titles: string[]) => formatProjectNotes(folder, titles.map((title, i) => ({ id: `n${i + 1}`, title, text: `About ${title}.`, saved: '2026-12-18' })));
+		await t.write(`${old}/Demo-5a64fea06aaf329f/meta.json`, JSON.stringify({ folder: '/ws' }));
+		await t.write(`${old}/Demo-5a64fea06aaf329f/notes.md`, notes('/ws', 'Tickets'));
+		await t.write(`${old}/Demo-5a64fea06aaf329f/index.json`, '{}');
+		await t.write(`${old}/shop-0123456789abcdef/meta.json`, JSON.stringify({ folder: '/repo/shop' }));
+		await t.write(`${old}/shop-0123456789abcdef/notes.md`, notes('/repo/shop', 'Build', 'Layout'));
+		await t.write(`${old}/cache-only-aaaaaaaaaaaaaaaa/index.json`, '{}');
+		await t.write(`${old}/gone-bbbbbbbbbbbbbbbb/notes.md`, notes('/nowhere/gone', 'Old'));
+		await t.write('/repo/shop/keep.txt', 'a user file');
+		// the first use in the workspace: notes of a folder inside it move, cache-only folders go, the others wait
+		await t.coding.projectOverview(t.ctx);
+		assert.deepStrictEqual((await t.map.notes('/ws', '/ws')).map(n => n.title), ['Tickets']);
+		const left = async () => (await t.files.resolve(URI.file(old))).children!.map(c => c.name).sort();
+		assert.deepStrictEqual(await left(), ['gone-bbbbbbbbbbbbbbbb', 'shop-0123456789abcdef']);
+		// a run on the repository in this workspace takes its notes in
+		await t.coding.projectOverview({ ...t.ctx, allowedFolders: ['/wt/shop-fix'] });
+		assert.deepStrictEqual((await t.map.notes('/repo/shop', '/ws')).map(n => [n.id, n.title]), [['n1', 'Build'], ['n2', 'Layout']]);
+		assert.deepStrictEqual(await left(), ['gone-bbbbbbbbbbbbbbbb'], 'the folder nobody uses keeps its notes');
+		// running again changes nothing and adds no copies of the notes
+		const again = await t.node.migrateLegacy({ legacyDir: old, workspaces: ['/ws'] });
+		assert.deepStrictEqual([again.moved.length, again.removed.length, again.kept.map(k => k.folder)], [0, 0, ['/nowhere/gone']]);
+		await t.write(`${old}/shop-again/meta.json`, JSON.stringify({ folder: '/repo/shop' }));
+		await t.write(`${old}/shop-again/notes.md`, notes('/repo/shop', 'Build', 'Layout'));
+		await t.coding.projectOverview({ ...t.ctx, allowedFolders: ['/repo/shop'] });
+		const fs = fileServiceProjectFs(t.files);
+		await t.node.place({ folder: '/repo/shop', workspace: '/ws', legacyDir: old });
+		assert.deepStrictEqual((await t.map.notes('/repo/shop', '/ws')).map(n => n.title), ['Build', 'Layout'], 'no note twice');
+		assert.strictEqual(await fs.readText('/repo/shop/keep.txt'), 'a user file', 'user files are never touched');
+		// when the last old folder goes, the old project_maps folder goes too
+		await t.write('/nowhere/gone/x.txt', 'the folder is back, inside a workspace now');
+		await t.node.migrateLegacy({ legacyDir: old, workspaces: ['/ws', '/nowhere'] });
+		assert.strictEqual(await t.files.exists(URI.file(old)), false);
+	});
+
+	test('CI-198 no workspace: the map only in memory, notes refused with a plain sentence, nothing written', async () => {
+		const t = await setup();
+		const none: ICodingToolContext = { ...t.ctx, workspaceFolder: undefined };
+		assert.match(await t.coding.projectOverview(none), /PROJECT OVERVIEW: \/p/);
+		const refused = await t.run(SAVE_PROJECT_NOTE_TOOL, { title: 'a', text: 'b' }, none);
+		assert.ok(refused.success === false && /Not saved: project notes are kept in the AnyAgent workspace of the run\. Not kept on disk: this run belongs to no AnyAgent workspace/.test(String(refused.error)), String(refused.error));
+		// a folder that is not an AnyAgent workspace (no .agents settings, not in the list) counts as none
+		const notWs = await t.run(SAVE_PROJECT_NOTE_TOOL, { title: 'a', text: 'b' }, { ...t.ctx, workspaceFolder: '/other' });
+		assert.ok(notWs.success === false && /belongs to no AnyAgent workspace/.test(String(notWs.error)));
+		assert.ok(t.node.requests.every(r => r.cacheDir === undefined));
+		assert.strictEqual(await t.files.exists(URI.file('/ws/.agents/projects')), false);
+		assert.strictEqual(await t.files.exists(URI.file('/other/.agents')), false);
+		const place = await t.map.forWorkspace(undefined).place('/p');
+		assert.ok(place.projectDir === undefined && /kept in memory only/.test(projectPlaceLine(place)));
+	});
+
+	test('CI-198 a workspace mapped as a folder leaves out its own .agents/projects', async () => {
+		const t = await setup();
+		await t.write('/ws/README.md', '# Workspace\n');
+		await t.write('/ws/.agents/projects/shop/maps/shop/map.md', '# big map');
+		await t.write('/ws/.agents/projects/shop/notes/notes.md', '# notes');
+		await t.write('/ws/.agents/memory/a.md', 'memory');
+		const text = await t.map.overview({ allowedFolders: ['/ws'], permissions: ['files.read'], workspaceFolder: '/ws' });
+		assert.match(text, /PROJECT OVERVIEW: \/ws/);
+		const index = t.node.held.get('/ws')!;
+		assert.ok(index.files.every(f => !f.p.startsWith('.agents/projects/')), index.files.map(f => f.p).join(', '));
+		assert.ok(index.files.some(f => f.p === '.agents/memory/a.md'));
 	});
 });
