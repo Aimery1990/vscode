@@ -12,7 +12,8 @@ import { IAiAgentCardRunInput, runAiAgentCard } from '../../browser/aiAgentCardR
 import { aiAgentLiveRuns } from '../../browser/aiAgentLiveRuns.js';
 import { resolveAgentModel } from '../../browser/aiAgentModel.js';
 import { FakeLlmTransport, ScriptedReply } from './fakeLlmTransport.js';
-import { buildCardMemoryBlock, CARD_MEMORY_HEADING } from '../../common/cardWorkspaceMemory.js';
+import { aiAgentReadsMemory } from '../../common/cardWorkspaceMemory.js';
+import { buildMemoryPromptBlock } from '../../../centeredChat/common/agentMemory.js';
 
 /*
  * CI-140: one AI Agent card run with a scripted model and fake tools: the model sees only the allowed tools, a call to
@@ -78,18 +79,20 @@ suite('CI-140 AI Agent card run', () => {
 		assert.strictEqual(record.model, 'fake-model');
 	});
 
-	test('CI-194: a card that never set "Use workspace memory" sends the memory list in its first request; explicit false sends none', async () => {
-		const index = '# Memory\n\n- [report-day](report-day.md) — Weekly reports go out on Friday';
-		// the runtime adds the block only when the resolved setting is on (ticketWorkflowRuntime: config.useWorkspaceMemory ? block : undefined)
+	test('CI-197: Read memory ticked (also on an old card without the switch) sends the memory list in its first request; unticked sends none', async () => {
+		const block = buildMemoryPromptBlock(true, [{ label: 'Workspace memory', scope: 'workspace', folder: '/ws/.agents/memory', memories: [{ name: 'report-day', description: 'Weekly reports go out on Friday', updated: '' }] }], undefined, { canChange: false });
+		// the runtime adds the block only when Read memory is ticked (ticketWorkflowRuntime: aiAgentReadsMemory(config.agentTools))
 		const firstSystem = async (cardConfig: IAiAgentConfig) => {
 			const resolved = effectiveAiAgentConfig({}, { targetCredentialId: 'c-fake', targetModel: 'fake-model', ...cardConfig });
-			const { transport } = await runCard(cardConfig, [{ text: 'answer' }], undefined, { memoryBlock: resolved.useWorkspaceMemory ? buildCardMemoryBlock(index) : undefined });
+			const { transport } = await runCard(cardConfig, [{ text: 'answer' }], undefined, { memoryBlock: aiAgentReadsMemory(resolved.agentTools) ? block : undefined });
 			return (transport.requests[0].body.messages as { content: string }[])[0].content;
 		};
 		const unset = await firstSystem({ agentGoal: 'g', agentTools: ['tickets.read'] });
-		assert.ok(unset.includes(CARD_MEMORY_HEADING) && unset.includes('report-day'), 'never set -> memory list sent');
+		assert.ok(unset.includes('LONG-TERM MEMORY') && unset.includes('report-day'), 'old list, switch never set -> Read ticked -> memory list sent');
 		const off = await firstSystem({ agentGoal: 'g', agentTools: ['tickets.read'], useWorkspaceMemory: false });
-		assert.ok(!off.includes(CARD_MEMORY_HEADING) && !off.includes('report-day'), 'explicit false -> no memory list');
+		assert.ok(!off.includes('LONG-TERM MEMORY') && !off.includes('report-day'), 'old switch false -> Read not ticked -> no memory list');
+		const unticked = await firstSystem({ agentGoal: 'g', agentTools: ['tickets.read'], agentToolsVersion: 2 });
+		assert.ok(!unticked.includes('report-day'), 'Read unticked after CI-197 -> no memory list');
 	});
 
 	test('a disallowed tool is not run; the step says Not allowed; the model is told', async () => {

@@ -18,7 +18,8 @@ import {
 
 /*
  * CI-161: the three long-term memory tools of Agent Central (ANYAG-0705 list, ANYAG-0706 read, ANYAG-0707 write).
- * They are Agent Central tools only: no AI Agent card permission includes them (workflow cards never use memory).
+ * CI-189 / CI-197: an AI Agent card gets list, read and the chat search with "Read memory" (ticked by default) and
+ * write with "Change memory".
  */
 
 function ok(data: unknown, message: string): IToolResult {

@@ -586,7 +586,25 @@ export interface IMemoryPromptScope {
  * The long-term memory block of the Agent Central system prompt: the rules and the index of each scope (at most
  * {@link MEMORY_INDEX_MAX_LINES} lines each). With memory off: one line saying so, no index.
  */
-export function buildMemoryPromptBlock(enabled: boolean, scopes: readonly IMemoryPromptScope[], workspaceNote?: string): string {
+/**
+ * CI-197 (ANYAG-0860): what the AI that gets the block may do with memories. Agent Central: everything (the default). An
+ * AI Agent card: read (its "Read memory" tick); write only with "Change memory" ticked.
+ */
+export interface IMemoryPromptOptions {
+	/** The AI has the write tool (anyagent_memory_write). Default true. */
+	readonly canChange?: boolean;
+}
+
+/** CI-197: the memories of each scope with their full text, as the prompt blocks are built from them. */
+export interface IMemoryPromptScopes {
+	/** The user's "Use memory" switch of Agent Central (off: no memories are given to any AI). */
+	readonly enabled: boolean;
+	readonly scopes: readonly (IMemoryPromptScope & { readonly memories: readonly IMemoryRecord[] })[];
+	/** How to name the workspace to the memory tools, or why there is no Workspace memory. */
+	readonly note?: string;
+}
+
+export function buildMemoryPromptBlock(enabled: boolean, scopes: readonly IMemoryPromptScope[], workspaceNote?: string, options: IMemoryPromptOptions = {}): string {
 	if (!enabled) {
 		return `=== LONG-TERM MEMORY (OFF) ===
 The user turned off "Use memory" (Agent Central → Memory). Do not read or save memories. If the user asks you to remember or forget something, say that memory is off and that they can turn on "Use memory" in Agent Central → Memory.`;
@@ -598,6 +616,16 @@ The user turned off "Use memory" (Agent Central → Memory). Do not read or save
 	}
 	if (workspaceNote) {
 		parts.push(workspaceNote);
+	}
+	if (options.canChange === false) {
+		// CI-197: an AI Agent card with "Read memory" but not "Change memory"
+		return `=== LONG-TERM MEMORY (read only) ===
+Memories are short notes kept between conversations. User memory: the user's own preferences, used in every workspace. Workspace memory: the conventions, terms and decisions of one workspace. Below are the indexes (one line per memory: - [name](file) — description). They may be outdated: when one disagrees with the ticket, the card values or the instructions, follow those.
+1. When a memory looks relevant to your goal, read its full text with ${MEMORY_READ_TOOL_ID} (scope + name) before you rely on it.
+2. When the goal refers to an earlier chat, search the saved chats with ${CHAT_HISTORY_SEARCH_TOOL_ID} (keywords).
+3. You cannot add, change or delete memories (this card does not have "Change memory").
+
+${parts.join('\n\n')}`;
 	}
 	return `=== LONG-TERM MEMORY ===
 Memories are short notes kept between conversations. User memory: the user's own preferences, used in every workspace. Workspace memory: the conventions, terms and decisions of one workspace. Below are the indexes (one line per memory: - [name](file) — description).
@@ -643,8 +671,13 @@ export interface IAgentMemoryService {
 	store(scope: MemoryScope, workspaceId?: string): Promise<{ ok: true; store: MemoryFolderStore; workspace?: IMemoryWorkspaceTarget } | { ok: false; error: string }>;
 	/** Adds / updates / deletes a memory; `chat` (the chat the request came from) becomes its source. */
 	write(scope: MemoryScope, req: IMemoryWriteRequest, workspaceId?: string, chat?: IMemoryChatSource): Promise<MemoryWriteResult>;
-	/** The long-term memory block of the Agent Central system prompt (see {@link buildMemoryPromptBlock}). */
-	buildPromptBlock(workspaceId?: string): Promise<string>;
+	/**
+	 * The long-term memory block of the Agent Central system prompt (see {@link buildMemoryPromptBlock}). CI-197: an AI
+	 * Agent card with "Read memory" ticked gets the same block (`options.canChange` false without "Change memory").
+	 */
+	buildPromptBlock(workspaceId?: string, options?: IMemoryPromptOptions): Promise<string>;
+	/** CI-197: the memories of the User and the Workspace scope with their full text (the AI Prompt card's "Use memory"). */
+	loadPromptScopes(workspaceId?: string): Promise<IMemoryPromptScopes>;
 	/** Agent Central tells which chat a tool call comes from (so a written memory gets that chat as source). */
 	setChatSourceForCall(callId: string, source: IMemoryChatSource | undefined): void;
 	chatSourceForCall(callId: string): IMemoryChatSource | undefined;

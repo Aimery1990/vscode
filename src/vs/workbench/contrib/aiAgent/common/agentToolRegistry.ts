@@ -89,7 +89,7 @@ export const AGENT_TOOLS: readonly IAgentToolEntry[] = [
 
 /**
  * CI-189: tools one side has and the other has not, with the reason (the parity test allows only these). Both are empty:
- * the card has every tool Central has (the memory tools under its "Memory" row, off by default), and the two tools only
+ * the card has every tool Central has (the memory tools under its "Memory" row: Read memory ticked by default since CI-197, Change memory off), and the two tools only
  * a card run has (submit_final_answer, report_goal_not_reached) are not AnyAgent tools but the card's way to end a run.
  */
 export const CENTRAL_ONLY_TOOLS: readonly { readonly id: string; readonly reason: string }[] = [];

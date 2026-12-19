@@ -114,10 +114,10 @@ const PERMISSION_DEFS: readonly Omit<IAiAgentPermission, 'tools'>[] = [
 		id: 'commands.run', subject: 'commands', action: 'run', label: 'Run commands', changes: true, scoped: false,
 		help: 'The agent can run command lines (build, tests, git ...) in the folders it may use. Commands run with your own permissions on this computer.'
 	},
-	// CI-189 (ANYAG-0837): what only Agent Central could do before; all off by default
+	// CI-189 (ANYAG-0837): what only Agent Central could do before; off by default except Read memory (CI-197)
 	{
 		id: 'memory.read', subject: 'memory', action: 'read', label: 'Read memory', changes: false, scoped: false,
-		help: 'The agent can read the long-term memories (yours and this workspace\'s) and search your earlier Agent Central chats.'
+		help: 'The agent gets the list of your saved memories and this workspace\'s in its instructions, can read any of them in full, and can search your earlier Agent Central chats. Not ticked: no memory at all.'
 	},
 	{
 		id: 'memory.change', subject: 'memory', action: 'change', label: 'Change memory', changes: true, scoped: false,
@@ -145,8 +145,10 @@ export const AI_AGENT_PERMISSION_IDS: readonly AiAgentPermissionId[] = AI_AGENT_
 /**
  * CI-171 (ANYAG-0753): a new AI Agent card may read tickets and templates, create tickets and run tickets and workflows.
  * A card that stores no agentTools gets this default too (the user's decision: it widens what such older cards may do).
+ * CI-197 (ANYAG-0860): and read memory (the one memory control of the card; the old "Use workspace memory" switch was on
+ * by default). Change memory stays off.
  */
-export const DEFAULT_AI_AGENT_PERMISSIONS: readonly AiAgentPermissionId[] = ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read'];
+export const DEFAULT_AI_AGENT_PERMISSIONS: readonly AiAgentPermissionId[] = ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read', 'memory.read'];
 
 /** The grid of the settings: rows and columns (a cell without a permission stays empty). */
 export const AI_AGENT_GRID_ROWS: readonly { readonly subject: AiAgentSubject; readonly label: string }[] = [

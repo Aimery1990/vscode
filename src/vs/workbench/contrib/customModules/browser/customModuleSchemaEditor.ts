@@ -4467,6 +4467,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								const val = next[key];
 								Reflect.set(field, key, val === '' ? undefined : val);
 							}
+							// CI-197: the old memory switch is only kept until the ticks are changed (setTicks clears it)
+							if (field.useWorkspaceMemory === undefined) {
+								delete field.useWorkspaceMemory;
+							}
 							this._syncDraft();
 							// UI-150: auto-saved like the other settings (CI-87); typing in the goal saves once it pauses
 							if (agentSaveTimer) { clearTimeout(agentSaveTimer); }
@@ -5291,10 +5295,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						return ft !== 'output' && fl !== 'output';
 					});
 
-					// CI-163: "Use workspace memory" (default off): the workspace's memory list is sent before the prompt
+					// CI-163 / CI-197: "Use memory" (default off): the full text of the saved memories is sent before the prompt
 					const memoryRow = append(promptSchemaBox, accPanel('prompt-settings-memory'));
 					const memoryToggle = accToggle({
-						checked: isCardMemoryOn(field.useWorkspaceMemory, 'ai_prompt'),
+						checked: isCardMemoryOn(field.useWorkspaceMemory),
 						ariaLabel: CARD_MEMORY_LABEL,
 						title: CARD_MEMORY_HELP,
 						className: 'prompt-settings-memory-toggle',
@@ -5304,7 +5308,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							this._persistCurrentModule().catch(() => { });
 						}
 					});
-					for (const el of accSectionHeader('Workspace memory', { aside: [accToggleRow(CARD_MEMORY_LABEL, memoryToggle)], subtitle: CARD_MEMORY_HELP })) {
+					for (const el of accSectionHeader('Memory', { aside: [accToggleRow(CARD_MEMORY_LABEL, memoryToggle)], subtitle: CARD_MEMORY_HELP })) {
 						append(memoryRow, el);
 					}
 

@@ -63,7 +63,8 @@ import { ILanguageModelToolsService } from '../../chat/common/tools/languageMode
 import { aiAgentAllowedFolders, buildAiAgentTicketValue, effectiveAiAgentConfig, failedAiAgentRunRecord, hasCredentialReference, IAiAgentRunRecord, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
 import { aiAgentStepDetails, IAiAgentCardDeps, runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
 import { AI_AGENT_NODE_RUNS_DIR, compactAiAgentRecordForNode, nodeFullRunFileName, nodeFullRunFileText } from '../../aiAgent/common/aiAgentOutput.js';
-import { isCardMemoryOn, loadCardMemoryBlock, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
+import { aiAgentReadsMemory, buildCardMemoryText, ICardMemoryText, isCardMemoryOn, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
+import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from './aiAgentRunTools.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
@@ -2481,6 +2482,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 							this.logService.info(`[TicketWorkflowRuntime] Executing AI Prompt with model '${promptModel}' (provider: ${promptProvider || 'auto'})...`);
 							let aiResponse = '';
+							let promptMemory: ICardMemoryText | undefined;
 							// CI-196: rows copied exactly when the prompt only asks for them (judged by meaning, visible note)
 							const tableCopy = await this._aiPromptTableCopy(rawPrompt, contextVariables, customMetadata, { credentialId: field.targetCredentialId, providerId: promptProvider, modelId: promptModel });
 							if (tableCopy) {
@@ -2489,9 +2491,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							} else {
 								this._assertPromptVariablesResolved(fieldLabel, rawPrompt, interpolatedPrompt);
 								try {
-									// CI-163: "Use workspace memory" on: the workspace memory index before the prompt
-									const promptMemory = isCardMemoryOn(field.useWorkspaceMemory, 'ai_prompt') ? await this._cardMemoryBlock(ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri) : undefined;
-									aiResponse = await this._executePrompt(promptModel, withCardMemory(interpolatedPrompt, promptMemory), promptProvider, field.targetCredentialId);
+									// CI-163 / CI-197: "Use memory" on: the full text of the saved memories before the prompt
+									promptMemory = isCardMemoryOn(field.useWorkspaceMemory) ? await this._promptCardMemory(ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri) : undefined;
+									aiResponse = await this._executePrompt(promptModel, withCardMemory(interpolatedPrompt, promptMemory?.block), promptProvider, field.targetCredentialId);
 								} catch (promptErr) {
 									this.logService.warn(`[TicketWorkflowRuntime] AI Prompt call failed, checking for existing output:`, promptErr);
 								}
@@ -2515,7 +2517,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								targetModel: promptModel,
 								targetProvider: promptProvider,
 								output: stepOutput,
-								...(tableCopy ? { note: tableCopy.note } : {}),
+								...(tableCopy ? { note: tableCopy.note } : promptMemory?.note ? { note: promptMemory.note } : {}),
 								lastExecuted: nowIso,
 								executedAt: nowIso,
 								lastSentPayload: {
@@ -2534,7 +2536,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								model: promptModel,
 								provider: promptProvider || 'auto',
 								response: stepOutput,
-								...(tableCopy ? { note: tableCopy.note, modelCalled: false } : {})
+								...(tableCopy ? { note: tableCopy.note, modelCalled: false } : promptMemory?.note ? { note: promptMemory.note } : {})
 							};
 
 							if (typeof stepOutput === 'string' && (stepOutput.startsWith('[AI Execution Error') || stepOutput.startsWith('[AI Service Error') || stepOutput.startsWith('[AI Execution Notice'))) {
@@ -4428,6 +4430,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					const promptModel = field.targetModel || resolveDefaultModelId(field.targetProvider, 'gemini-2.5-flash');
 					const promptProvider = field.targetProvider || (field.targetModel ? undefined : getGlobalDefaultModel()?.providerId);
 					let rawAiResp = '';
+					let nodeMemory: ICardMemoryText | undefined;
 					// CI-196: rows copied exactly when the prompt only asks for them (judged by meaning, visible note)
 					const nodeTableCopy = await this._aiPromptTableCopy(rawPrompt, contextVariables, undefined, { credentialId: field.targetCredentialId, providerId: promptProvider, modelId: promptModel });
 					if (nodeTableCopy) {
@@ -4435,9 +4438,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						rawAiResp = nodeTableCopy.json;
 					} else {
 						this._assertPromptVariablesResolved(fieldLabel, rawPrompt, interpolatedPrompt);
-						// CI-163: "Use workspace memory" on: the memory index of the workspace the node runs in
-						const nodeMemory = isCardMemoryOn(field.useWorkspaceMemory, 'ai_prompt') ? await this._cardMemoryBlock(wsUri) : undefined;
-						rawAiResp = await this._executePrompt(promptModel, withCardMemory(interpolatedPrompt, nodeMemory), promptProvider, field.targetCredentialId);
+						// CI-163 / CI-197: "Use memory" on: the full text of the saved memories (the node's workspace)
+						nodeMemory = isCardMemoryOn(field.useWorkspaceMemory) ? await this._promptCardMemory(wsUri) : undefined;
+						rawAiResp = await this._executePrompt(promptModel, withCardMemory(interpolatedPrompt, nodeMemory?.block), promptProvider, field.targetCredentialId);
 						if (!rawAiResp || /"error"\s*:\s*"[^"]*(?:rows|records|preview|omitted|batches)/i.test(rawAiResp) || rawAiResp.startsWith('[AI ')) {
 							const fallbackTableJson = this._tryExtractJsonRecordsFromTablePrompt(rawPrompt, contextVariables, undefined, true);
 							if (fallbackTableJson !== undefined) {
@@ -4467,9 +4470,11 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					field.debugPromptOutput = formattedResp;
 					delete field.lastSentPrompt;
 					// CI-196: a table copy says so in the node's log (no model call)
-					field.lastExecutionLog = nodeTableCopy ? `Note: ${nodeTableCopy.note}\n\n${formattedResp}` : formattedResp;
+					// CI-197: so does memory that was not sent in full
+					const nodeNote = nodeTableCopy?.note ?? nodeMemory?.note;
+					field.lastExecutionLog = nodeNote ? `Note: ${nodeNote}\n\n${formattedResp}` : formattedResp;
 					field.lastExecutionOutput = stepOutput;
-					stepDetails = { model: promptModel, provider: promptProvider, prompt: interpolatedPrompt, response: stepOutput, ...(nodeTableCopy ? { note: nodeTableCopy.note, modelCalled: false } : {}) };
+					stepDetails = { model: promptModel, provider: promptProvider, prompt: interpolatedPrompt, response: stepOutput, ...(nodeTableCopy ? { note: nodeTableCopy.note, modelCalled: false } : nodeMemory?.note ? { note: nodeMemory.note } : {}) };
 					if (typeof rawAiResp === 'string' && (rawAiResp.startsWith('[AI Execution Error') || rawAiResp.startsWith('[AI Service Error'))) {
 						stepDetails.error = rawAiResp;
 						throw new Error(rawAiResp);
@@ -6769,7 +6774,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				goal,
 				instructions,
 				contextCards,
-				memoryBlock: config.useWorkspaceMemory ? await this._cardMemoryBlock(where.ticket?.folder ?? wsUri) : undefined,
+				// CI-197: "Read memory" ticked: the memory list of the user and the workspace (the Agent Central block)
+				memoryBlock: aiAgentReadsMemory(config.agentTools) ? await this._aiAgentMemoryBlock(config.agentTools, wsCode, wsUri) : undefined,
 				chainTicketIds: callChainTicketIds(frames),
 				agentFramesOnChain: callChainAiAgentKeys(frames),
 				token: cts.token,
@@ -6810,30 +6816,44 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	}
 
 	/**
-	 * CI-163: the workspace memory block of an AI Agent / AI Prompt card with "Use workspace memory" on: the index of the
-	 * memory of the workspace that contains `near` (a ticket folder or the workspace). No folder: the "no memories" block.
+	 * CI-197: the memory block of an AI Agent card with "Read memory" ticked: the block Agent Central gets (the indexes of
+	 * the User memory and of the card's workspace), read only unless "Change memory" is ticked too. Undefined when it
+	 * cannot be built (the card runs without it).
 	 */
-	private async _cardMemoryBlock(near: URI | undefined): Promise<string> {
-		let root: URI | undefined;
-		if (near) {
-			try {
-				root = await this.workspacesExplorerService.findWorkspaceRootUri(near);
-			} catch {
-				root = near;
-			}
+	private async _aiAgentMemoryBlock(tools: readonly string[], wsCode: string | undefined, wsUri: URI | undefined): Promise<string | undefined> {
+		try {
+			const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
+			const block = await memory.buildPromptBlock(wsCode || wsUri?.fsPath, { canChange: tools.includes('memory.change') });
+			this.logService.info(`[TicketWorkflowRuntime] Read memory: the AI Agent card gets the memory list of ${wsCode || wsUri?.fsPath || 'the current workspace'}.`);
+			return block;
+		} catch (err) {
+			this.logService.warn(`[TicketWorkflowRuntime] Could not build the memory list of an AI Agent card: ${err instanceof Error ? err.message : String(err)}`);
+			return undefined;
 		}
-		if (!root) {
-			return loadCardMemoryBlock(async () => undefined, URI.file('/'));
-		}
-		const block = await loadCardMemoryBlock(async uri => {
-			try {
-				return (await this.fileService.readFile(uri)).value.toString();
-			} catch {
-				return undefined;
+	}
+
+	/**
+	 * CI-197: the AI Prompt card's "Use memory": the full text of the user's memories and those of the workspace that
+	 * contains `near` (a ticket folder or the workspace), capped, with the note the card shows.
+	 */
+	private async _promptCardMemory(near: URI | undefined): Promise<ICardMemoryText | undefined> {
+		try {
+			let root: URI | undefined;
+			if (near) {
+				try {
+					root = await this.workspacesExplorerService.findWorkspaceRootUri(near);
+				} catch {
+					root = near;
+				}
 			}
-		}, root);
-		this.logService.info(`[TicketWorkflowRuntime] Use workspace memory: the card gets the memory index of ${root.fsPath}.`);
-		return block;
+			const folder = root && /\.code-workspace$/i.test(root.path) ? URI.joinPath(root, '..') : root;
+			const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
+			const text = buildCardMemoryText(await memory.loadPromptScopes(folder?.fsPath));
+			this.logService.info(`[TicketWorkflowRuntime] Use memory: the AI Prompt card gets ${text.full} memories in full${text.listed ? ` and ${text.listed} as names only` : ''}.`);
+			return text;
+		} catch (err) {
+			return { note: `Memory was not sent: it could not be read. Original error: ${err instanceof Error ? err.message : String(err)}`, full: 0, listed: 0 };
+		}
 	}
 
 	/**

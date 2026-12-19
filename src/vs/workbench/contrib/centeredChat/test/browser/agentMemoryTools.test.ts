@@ -42,6 +42,7 @@ suite('CI-161 memory tools', () => {
 			store: async scope => ({ ok: true, store: stores[scope], workspace: scope === 'workspace' ? { folder: URI.file('/ws'), name: 'WS', code: 'WS' } : undefined }),
 			write: (scope, req, _ws, chat) => stores[scope].write(chat ? { ...req, source: formatChatSource(chat) } : req),
 			buildPromptBlock: async () => '',
+			loadPromptScopes: async () => ({ enabled: true, scopes: [] }),
 			setChatSourceForCall: (id, s) => { if (s) { sources.set(id, s); } else { sources.delete(id); } },
 			chatSourceForCall: id => sources.get(id),
 			noteChangeForCall: (id, c) => { changes.set(id, c); },

@@ -2,79 +2,103 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { dirname } from '../../../../base/common/resources.js';
-import { URI } from '../../../../base/common/uri.js';
-import { MEMORY_INDEX_FILE, MEMORY_INDEX_MAX_LINES, WORKSPACE_MEMORY_SUBPATH } from '../../centeredChat/common/agentMemory.js';
+import { IMemoryPromptScopes, IMemoryRecord, memoryIndexLine, sortMemories } from '../../centeredChat/common/agentMemory.js';
 
 /*
- * CI-163 (ANYAG-0704): the "Use workspace memory" switch of the AI Agent and AI Prompt cards. CI-194 (ANYAG-0852): on by
- * default for the AI Agent card (a card that never set it counts as on; an explicit false stays off); the AI Prompt card
- * stays off by default. On: the card's prompt gets the index of its
- * workspace's memory (`<workspace>/.agents/memory/MEMORY.md`, one line per memory) with a line saying it may be outdated.
- * Read only: the cards never get the memory tools.
+ * Memory of the workflow cards.
+ *
+ * AI Agent card (CI-197 / ANYAG-0860): one control, the "Read memory" tick of "Tools the agent may use" (ticked by
+ * default). Ticked: the system prompt gets the memory list of the user and of the workspace (the same block Agent
+ * Central gets, built by IAgentMemoryService.buildPromptBlock) and the agent has the tools to read any memory in full.
+ * Not ticked: no list and no memory tools. The old "Use workspace memory" switch (CI-163, CI-194) is gone; a card saved
+ * with it keeps working (aiAgentConfig.ts effectiveAiAgentConfig turns it into the Read tick).
+ *
+ * AI Prompt card (one model call, no tools): the "Use memory" switch (off by default). On: the full text of the user's
+ * and the workspace's memories (the same memories Agent Central uses) goes before the prompt, at most
+ * CARD_MEMORY_TEXT_LIMIT characters; memories that do not fit are sent as name and description only, and the card says so.
  */
 
-/** The card setting (template field property; for the AI Agent also a ticket value). */
+/** The AI Prompt card setting (template field property). The AI Agent card reads an old value of it (see above). */
 export const CARD_MEMORY_SETTING = 'useWorkspaceMemory';
-export const CARD_MEMORY_LABEL = 'Use workspace memory';
-/** The label a card with the switch on shows on the ticket page. */
-export const CARD_MEMORY_USED_LABEL = 'Uses workspace memory';
-export const CARD_MEMORY_HELP = 'Give the AI this workspace\'s saved memories list (read only; it may be out of date). Off: the card works without memory.';
+export const CARD_MEMORY_LABEL = 'Use memory';
+/** The label an AI Prompt card with the switch on shows on the ticket page. */
+export const CARD_MEMORY_USED_LABEL = 'Uses memory';
+export const CARD_MEMORY_HELP = 'Send the full text of your saved memories and this workspace\'s with the prompt (read only; they may be out of date). Off: the card works without memory.';
 
-export const CARD_MEMORY_HEADING = '=== WORKSPACE MEMORY (read only) ===';
+export const CARD_MEMORY_HEADING = '=== SAVED MEMORIES (read only) ===';
+/** The most characters of memory text an AI Prompt card sends. */
+export const CARD_MEMORY_TEXT_LIMIT = 20000;
 
-/** The card types with the switch: `ai_agent` (on by default, CI-194) and `ai_prompt` (off by default). */
-export type CardMemoryCardType = 'ai_agent' | 'ai_prompt';
+/** The AI Prompt card's switch: only an explicit true / "true" is on (off by default). */
+export function isCardMemoryOn(value: unknown): boolean {
+	return value === true || (typeof value === 'string' && value.trim().toLowerCase() === 'true');
+}
 
-/** CI-194: what a card that never set the switch gets. */
-export function cardMemoryDefault(cardType: CardMemoryCardType): boolean {
-	return cardType === 'ai_agent';
+/** CI-197: the AI Agent card reads memory (the list in its prompt and the read tools) when "Read memory" is ticked. */
+export function aiAgentReadsMemory(permissions: readonly string[]): boolean {
+	return permissions.includes('memory.read');
+}
+
+/** What the AI Prompt card sends: the block before the prompt (undefined: nothing) and the note the card shows. */
+export interface ICardMemoryText {
+	readonly block?: string;
+	/** A plain sentence for the card's output area (some memories were not sent in full, or memory is off). */
+	readonly note?: string;
+	/** Memories sent in full. */
+	readonly full: number;
+	/** Memories sent as name and description only. */
+	readonly listed: number;
+}
+
+function memoryEntry(m: Pick<IMemoryRecord, 'name' | 'description' | 'type' | 'updated' | 'body'>): string {
+	const meta = [m.type, m.updated ? `updated ${m.updated}` : ''].filter(Boolean).join(', ');
+	return `--- ${m.name}${meta ? ` (${meta})` : ''}: ${m.description.trim() || '(no description)'}\n${m.body.trim() || '(no text)'}`;
 }
 
 /**
- * Whether the switch is on. An explicit true / "true" is on and an explicit false / "false" is off; anything else (not
- * set) is the card type's default: on for the AI Agent, off for the AI Prompt.
+ * CI-197: the AI Prompt card's memory block: each scope's memories (newest first) with their full text while the
+ * total stays within `limit` characters; the rest as index lines (name and description). No memories: no block.
  */
-export function isCardMemoryOn(value: unknown, cardType: CardMemoryCardType = 'ai_prompt'): boolean {
-	const text = typeof value === 'string' ? value.trim().toLowerCase() : undefined;
-	if (value === true || text === 'true') {
-		return true;
+export function buildCardMemoryText(loaded: IMemoryPromptScopes, limit = CARD_MEMORY_TEXT_LIMIT): ICardMemoryText {
+	if (!loaded.enabled) {
+		return { note: 'Memory was not sent: "Use memory" is off in Agent Central (Memory button).', full: 0, listed: 0 };
 	}
-	if (value === false || text === 'false') {
-		return false;
+	let used = 0;
+	let full = 0;
+	const rest: string[] = [];
+	const parts: string[] = [];
+	for (const scope of loaded.scopes) {
+		const texts: string[] = [];
+		for (const m of sortMemories(scope.memories)) {
+			const entry = memoryEntry(m);
+			if (used + entry.length <= limit) {
+				texts.push(entry);
+				used += entry.length;
+				full++;
+			} else {
+				rest.push(`${memoryIndexLine(m)} (${scope.scope})`);
+			}
+		}
+		if (texts.length) {
+			parts.push(`${scope.label}:\n${texts.join('\n\n')}`);
+		}
 	}
-	return cardMemoryDefault(cardType);
-}
-
-/** `<workspace>/.agents/memory/MEMORY.md` (a `.code-workspace` file stands for its folder). */
-export function workspaceMemoryIndexUri(workspaceRoot: URI): URI {
-	const folder = /\.code-workspace$/i.test(workspaceRoot.path) ? dirname(workspaceRoot) : workspaceRoot;
-	return URI.joinPath(folder, ...WORKSPACE_MEMORY_SUBPATH, MEMORY_INDEX_FILE);
-}
-
-/**
- * The block added to the card's prompt: the index lines of MEMORY.md (its heading and help lines left out, at most 200
- * memory lines) and a line saying the memories may be outdated. `indexText` undefined: there is no memory file.
- */
-export function buildCardMemoryBlock(indexText: string | undefined): string {
-	const lines = (indexText ?? '').split(/\r?\n/).map(l => l.trimEnd()).filter(l => /^\s*[-*]\s+/.test(l));
-	const shown = lines.length > MEMORY_INDEX_MAX_LINES ? [...lines.slice(0, MEMORY_INDEX_MAX_LINES - 1), `- (${lines.length - MEMORY_INDEX_MAX_LINES + 1} more memories are not listed here.)`] : lines;
-	return [
+	if (full === 0 && rest.length === 0) {
+		return { full: 0, listed: 0 };
+	}
+	if (rest.length) {
+		parts.push(`Not sent in full (too long), name and description only:\n${rest.join('\n')}`);
+	}
+	const block = [
 		CARD_MEMORY_HEADING,
-		'The saved memories of this workspace (one line each: name and what it says). They may be outdated: when one disagrees with the ticket, the card values or the instructions, follow those. You cannot read, add or change memories here.',
-		shown.length > 0 ? shown.join('\n') : '(This workspace has no saved memories.)'
-	].join('\n');
-}
-
-/** Reads the workspace's memory index and builds the block; a missing file gives the "no saved memories" block. */
-export async function loadCardMemoryBlock(readText: (uri: URI) => Promise<string | undefined>, workspaceRoot: URI): Promise<string> {
-	let text: string | undefined;
-	try {
-		text = await readText(workspaceMemoryIndexUri(workspaceRoot));
-	} catch {
-		text = undefined;
-	}
-	return buildCardMemoryBlock(text);
+		'Saved memories: User memory holds the user\'s own preferences, Workspace memory the conventions and decisions of this workspace. They may be outdated: when one disagrees with the prompt, follow the prompt.',
+		...parts
+	].join('\n\n');
+	const total = full + rest.length;
+	const note = rest.length
+		? `Memory: ${full} of ${total} memories were sent in full; the other ${rest.length} did not fit in ${limit.toLocaleString('en-US')} characters, so only their names and descriptions were sent.`
+		: undefined;
+	return { block, ...(note ? { note } : {}), full, listed: rest.length };
 }
 
 /** The AI Prompt card's prompt with the memory block before it (switch on), or the prompt as it is (off). */

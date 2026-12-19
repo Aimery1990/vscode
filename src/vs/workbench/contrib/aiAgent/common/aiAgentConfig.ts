@@ -6,7 +6,6 @@ import { AGENT_EFFORTS, AgentEffort, AgentStopReason, describeStopReason, IAgent
 import { IAiAgentChange } from './aiAgentChanges.js';
 import { IAiAgentProgress, IAiAgentRoundTotals, pickAiAgentProgress, pickTotals } from './aiAgentProgress.js';
 import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, normalizePermissions } from './aiAgentToolGroups.js';
-import { isCardMemoryOn } from './cardWorkspaceMemory.js';
 
 /*
  * CI-140: settings, defaults, limits and the stored result of the AI Agent card (`ai_agent`). The template keeps the
@@ -80,8 +79,11 @@ export function traceTextLimit(usedChars: number): number {
 export const AI_AGENT_CONFIG_KEYS = [
 	'agentGoal', 'agentInstructions', 'agentContextCards', 'targetProvider', 'targetModel', 'targetCredentialId',
 	'agentEffort', 'agentTools', 'agentScope', 'agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens', 'agentAnswerFormat', 'agentAnswerSchema',
-	// CI-163: "Use workspace memory" (CI-194: default on)
+	// CI-163 / CI-194: the old "Use workspace memory" switch. CI-197: no longer shown or written; a card that has it keeps
+	// it (read only) until its ticks are changed, and effectiveAiAgentConfig turns it into the "Read memory" tick
 	'useWorkspaceMemory',
+	// CI-197: 2 = the ticks were saved after CI-197 ("Read memory" is the one memory control; the old switch is not read)
+	'agentToolsVersion',
 	// CI-169: which permissions the AI that built the workflow ticked, and why (shown under "Tools the agent may use")
 	'agentToolsGrantedBy',
 	// CI-170: the limits the AI that built the workflow set, and why (shown under "Limits")
@@ -112,8 +114,13 @@ export interface IAiAgentConfig {
 	agentMaxTokens?: number;
 	agentAnswerFormat?: AiAgentAnswerFormat;
 	agentAnswerSchema?: string;
-	/** CI-163: the prompt gets the workspace's memory index (read only). CI-194: default on; only an explicit false is off. */
+	/**
+	 * CI-163 / CI-194: the old "Use workspace memory" switch (only read; CI-197: never written for AI Agent cards).
+	 * effectiveAiAgentConfig turns it into the "Read memory" tick of a card saved before CI-197.
+	 */
 	useWorkspaceMemory?: boolean;
+	/** CI-197: AI_AGENT_TOOLS_VERSION when agentTools was saved after CI-197 (then the old switch is not read). */
+	agentToolsVersion?: number;
 	/** CI-169: the permissions the AI that built the workflow ticked, and why (a record for people; never a permission itself). */
 	agentToolsGrantedBy?: IAiAgentToolGrant[];
 	/** CI-170: the limits the AI that built the workflow set, and why (a record for people). */
@@ -383,7 +390,6 @@ export interface IResolvedAiAgentConfig {
 	readonly agentMaxTokens?: number;
 	readonly agentAnswerFormat: AiAgentAnswerFormat;
 	readonly agentAnswerSchema: string;
-	readonly useWorkspaceMemory: boolean;
 	readonly agentFolders: readonly string[];
 	readonly agentUseWorkspaceFolder: boolean;
 	readonly agentKeepEnv: readonly string[];
@@ -523,6 +529,8 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	if (format) { out.agentAnswerFormat = format; }
 	if (str(source.agentAnswerSchema) !== undefined) { out.agentAnswerSchema = str(source.agentAnswerSchema); }
 	if (typeof source.useWorkspaceMemory === 'boolean' || source.useWorkspaceMemory === 'true' || source.useWorkspaceMemory === 'false') { out.useWorkspaceMemory = source.useWorkspaceMemory === true || source.useWorkspaceMemory === 'true'; }
+	const version = num(source.agentToolsVersion);
+	if (version !== undefined) { out.agentToolsVersion = version; }
 	const grants = normalizeToolGrants(source.agentToolsGrantedBy);
 	if (grants.length > 0) { out.agentToolsGrantedBy = grants; }
 	const limits = normalizeLimitsRecord(source.limitsSetBy);
@@ -541,6 +549,100 @@ function clampLimit(value: number | undefined, fallback: number, range: { min: n
 	return v <= AI_AGENT_NO_LIMIT ? undefined : Math.min(range.max, Math.max(range.min, v));
 }
 
+/** CI-197: the version of agentTools saved after "Read memory" became the one memory control. */
+export const AI_AGENT_TOOLS_VERSION = 2;
+
+function withMemoryRead(tools: readonly AiAgentPermissionId[], on: boolean): AiAgentPermissionId[] {
+	const set = new Set<AiAgentPermissionId>(tools);
+	if (on) { set.add('memory.read'); } else { set.delete('memory.read'); }
+	return AI_AGENT_PERMISSION_IDS.filter(id => set.has(id));
+}
+
+/**
+ * CI-197: one settings source's own permission list: a list saved after CI-197 as it is; a list saved before it gets
+ * "Read memory" unless the old "Use workspace memory" switch was explicitly off (the switch was on by default, CI-194).
+ * Undefined: the source has no list.
+ */
+function ownTicks(c: IAiAgentConfig): AiAgentPermissionId[] | undefined {
+	if (!c.agentTools) {
+		return undefined;
+	}
+	if ((c.agentToolsVersion ?? 0) >= AI_AGENT_TOOLS_VERSION || c.useWorkspaceMemory === false) {
+		return [...c.agentTools];
+	}
+	return withMemoryRead(c.agentTools, true);
+}
+
+/**
+ * CI-197: the permissions a card has (the ticks shown and used): the ticket's own list, else the template's, else the
+ * defaults (with Read memory). An old switch of the ticket (no list of its own) or of the template (no list) still turns
+ * Read memory on or off, as the switch did before.
+ */
+export function aiAgentTicks(template: IAiAgentConfig, ticket: IAiAgentConfig): AiAgentPermissionId[] {
+	const own = ownTicks(ticket);
+	if (own) {
+		return own;
+	}
+	const fromTemplate = ownTicks(template);
+	let tools = fromTemplate ?? [...AI_AGENT_DEFAULTS.agentTools];
+	if (!fromTemplate && template.useWorkspaceMemory !== undefined) {
+		tools = withMemoryRead(tools, template.useWorkspaceMemory);
+	}
+	if (ticket.useWorkspaceMemory !== undefined) {
+		tools = withMemoryRead(tools, ticket.useWorkspaceMemory);
+	}
+	return tools;
+}
+
+/**
+ * CI-197: after an AI wrote AI Agent card settings (`card`, the stored card with `patch` applied; anyagent_edit_workflow,
+ * anyagent_generate_custom_module, a ticket value): the old switch is turned into the Read memory tick and removed, and a
+ * list is saved as a CI-197 list. A list the patch gives is kept as given (the patch's switch, if any, still sets Read);
+ * a list stored before CI-197 is first given its Read tick from the old switch. `card` is changed in place.
+ */
+export function settleAiAgentMemoryTicks(card: Record<string, unknown>, patch: Readonly<Record<string, unknown>> = card): void {
+	const patchSwitch = pickAiAgentConfig({ useWorkspaceMemory: patch.useWorkspaceMemory }).useWorkspaceMemory;
+	const stored = pickAiAgentConfig(card);
+	let tools: AiAgentPermissionId[] | undefined;
+	if (patch.agentTools !== undefined && patch.agentTools !== null) {
+		tools = normalizePermissions(card.agentTools);
+	} else if (stored.agentTools !== undefined || stored.useWorkspaceMemory !== undefined) {
+		tools = aiAgentTicks(stored, {});
+	}
+	if (patchSwitch !== undefined) {
+		tools = withMemoryRead(tools ?? [...AI_AGENT_DEFAULTS.agentTools], patchSwitch);
+	}
+	delete card.useWorkspaceMemory;
+	if (tools) {
+		card.agentTools = tools;
+		card.agentToolsVersion = AI_AGENT_TOOLS_VERSION;
+	}
+}
+
+/**
+ * CI-197: a ticket value an AI writes to an AI Agent card (JSON object or its text): with its own agentTools, the old
+ * switch is turned into the Read memory tick and the list is saved as a CI-197 list. Without agentTools it is returned
+ * as it is (an old switch there still turns Read memory on or off over the template's ticks, see aiAgentTicks).
+ */
+export function settleAiAgentMemoryInValue(value: unknown): unknown {
+	let obj: Record<string, unknown> | undefined;
+	if (isRecord(value)) {
+		obj = { ...value };
+	} else if (typeof value === 'string' && value.trim().startsWith('{')) {
+		try {
+			const parsed = JSON.parse(value);
+			obj = isRecord(parsed) ? parsed : undefined;
+		} catch {
+			obj = undefined;
+		}
+	}
+	if (!obj || obj.agentTools === undefined || obj.agentTools === null || !Array.isArray(obj.agentTools)) {
+		return value;
+	}
+	settleAiAgentMemoryTicks(obj);
+	return typeof value === 'string' ? JSON.stringify(obj) : obj;
+}
+
 /** The settings a run uses: the ticket's own settings win over the template's; then the defaults. */
 export function effectiveAiAgentConfig(template: IAiAgentConfig, ticket: IAiAgentConfig): IResolvedAiAgentConfig {
 	const pick = <K extends keyof IAiAgentConfig>(key: K): IAiAgentConfig[K] => {
@@ -548,7 +650,8 @@ export function effectiveAiAgentConfig(template: IAiAgentConfig, ticket: IAiAgen
 		const isEmpty = own === undefined || (typeof own === 'string' && own.trim() === '');
 		return isEmpty ? template[key] : own;
 	};
-	const tools = pick('agentTools') ?? [...AI_AGENT_DEFAULTS.agentTools];
+	// CI-197: "Read memory" is the one memory control; a card saved before it gets the tick from the old switch
+	const tools = aiAgentTicks(template, ticket);
 	// CI-188: Files / Commands ticked: higher limits are allowed
 	const ranges = aiAgentLimitsFor(tools);
 	// a ticket that chose another model keeps its own provider / model / credential together
@@ -568,8 +671,6 @@ export function effectiveAiAgentConfig(template: IAiAgentConfig, ticket: IAiAgen
 		agentMaxTokens: clampLimit(pick('agentMaxTokens'), AI_AGENT_DEFAULTS.agentMaxTokens, ranges.agentMaxTokens),
 		agentAnswerFormat: pick('agentAnswerFormat') ?? AI_AGENT_DEFAULTS.agentAnswerFormat,
 		agentAnswerSchema: pick('agentAnswerSchema') ?? '',
-		// CI-194: on unless the card (or its template) turned it off
-		useWorkspaceMemory: isCardMemoryOn(pick('useWorkspaceMemory'), 'ai_agent'),
 		// CI-188: a ticket that lists its own folders uses them (not added to the template's)
 		agentFolders: pick('agentFolders') ?? [],
 		agentUseWorkspaceFolder: pick('agentUseWorkspaceFolder') ?? true,

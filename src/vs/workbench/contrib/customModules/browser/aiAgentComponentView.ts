@@ -7,12 +7,11 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { AGENT_EFFORTS, AgentEffort, describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { isEffortKnownUnsupported } from '../../aiAgent/common/agentEffort.js';
-import { AI_AGENT_DEFAULTS, AI_AGENT_LIMIT_KEYS, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_DEFAULTS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
-import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL, isCardMemoryOn } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { activeToolGrants, aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
 import { IProjectMapFormHost, IProjectMapStatus, projectMapStatusLine } from '../../aiAgent/common/projectMapTools.js';
 import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
@@ -183,6 +182,14 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	const config: IAiAgentConfig = { ...initial };
 	const fb = options.fallback ?? {};
 	const ro = !!options.readOnly;
+	// CI-197: the ticks shown and used (a card saved before CI-197 gets "Read memory" from its old memory switch)
+	const ticks = (): AiAgentPermissionId[] => aiAgentTicks(fb, config);
+	// CI-197: ticks set on the card are saved as a CI-197 list; the old memory switch is dropped
+	const setTicks = (list: readonly AiAgentPermissionId[]) => {
+		config.agentTools = [...list];
+		config.agentToolsVersion = AI_AGENT_TOOLS_VERSION;
+		config.useWorkspaceMemory = undefined;
+	};
 	const root = append(parent, $('div.ai-agent-config-form', { style: 'display: flex; flex-direction: column; gap: 10px;' }));
 	// CI-167: the permission warning (goal / rules need a permission that is not ticked); placed under the tools below
 	let refreshPermissionWarning = () => { };
@@ -194,7 +201,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	const hintCard = (): IPermissionHintCard => ({
 		goal: String(config.agentGoal ?? fb.agentGoal ?? ''),
 		rules: String(config.agentInstructions ?? fb.agentInstructions ?? ''),
-		tools: config.agentTools ?? fb.agentTools,
+		tools: ticks(),
 		credentialId: config.targetCredentialId ?? fb.targetCredentialId,
 		providerId: config.targetProvider ?? fb.targetProvider,
 		modelId: config.targetModel ?? fb.targetModel,
@@ -372,7 +379,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	// 6. Tools the agent may use (CI-143: an inline collapsible section, collapsed by default: one header row with the
 	// chevron, the title and a summary line; open: the permission grid in place below it)
 	const toolsBox = append(root, $('div.ai-agent-field.ai-agent-tools', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
-	const permissions = (): AiAgentPermissionId[] => [...(config.agentTools ?? fb.agentTools ?? AI_AGENT_DEFAULTS.agentTools)];
+	const permissions = ticks;
 	const toggle = append(toolsBox, $('button.ai-agent-tools-toggle', { type: 'button', 'aria-expanded': 'false', style: 'display: flex; align-items: center; gap: 6px; width: 100%; padding: 2px 0; border: none; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; min-width: 0;' }));
 	const chevron = append(toggle, $(`span.ai-agent-tools-chevron${ThemeIcon.asCSSSelector(Codicon.chevronRight)}`, { 'aria-hidden': 'true', style: 'font-size: 14px; flex: none;' }));
 	append(toggle, $('span.ai-agent-tools-title', { style: 'font-size: 12px; font-weight: 600; white-space: nowrap; flex: none;' }, 'Tools the agent may use'));
@@ -415,10 +422,10 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	const tick = (id: AiAgentPermissionId, on: boolean) => {
 		const set = new Set(permissions());
 		if (on) { set.add(id); } else { set.delete(id); }
-		config.agentTools = AI_AGENT_PERMISSIONS.filter(p => set.has(p.id)).map(p => p.id);
+		setTicks(AI_AGENT_PERMISSIONS.filter(p => set.has(p.id)).map(p => p.id));
 		if (!on && (config.agentToolsGrantedBy ?? fb.agentToolsGrantedBy)?.some(g => g.permission === id)) {
 			// CI-169: unticked by a person: the record of who ticked it goes away
-			const left = activeToolGrants(config.agentToolsGrantedBy ?? fb.agentToolsGrantedBy, config.agentTools);
+			const left = activeToolGrants(config.agentToolsGrantedBy ?? fb.agentToolsGrantedBy, permissions());
 			config.agentToolsGrantedBy = left.length ? left : undefined;
 		}
 		refresh();
@@ -569,7 +576,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		const problem = aiAgentPermissionProblem({
 			agentGoal: config.agentGoal ?? fb.agentGoal,
 			agentInstructions: config.agentInstructions ?? fb.agentInstructions,
-			agentTools: config.agentTools ?? fb.agentTools,
+			agentTools: ticks(),
 			agentScope: config.agentScope ?? fb.agentScope
 		}, !!options.inWorkflowNode, options.cardTitle || 'AI Agent', undefined, options.permissionHint?.cached(hintCard()));
 		clearNode(permWarning);
@@ -605,7 +612,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			fix.style.padding = '3px 10px';
 			fix.onclick = ev => {
 				ev.preventDefault();
-				config.agentTools = [...problem.fixTools];
+				setTicks(problem.fixTools);
 				refresh();
 				emit('agentTools');
 				if (problem.scopeFix) {
@@ -743,20 +750,6 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		schemaBox.style.display = current === 'json' ? 'flex' : 'none';
 	}
 	updateFormat();
-
-	// 9. CI-163: "Use workspace memory" (CI-194: default on; the ticket's own choice wins over the template's)
-	const memoryBox = append(root, $('div.ai-agent-field.ai-agent-memory-field', { style: 'display: flex; flex-direction: column; gap: 3px;' }));
-	const memoryOn = () => isCardMemoryOn(config.useWorkspaceMemory ?? fb.useWorkspaceMemory, 'ai_agent');
-	const memoryToggle = accToggle({
-		checked: memoryOn(),
-		ariaLabel: CARD_MEMORY_LABEL,
-		title: CARD_MEMORY_HELP,
-		className: 'ai-agent-memory-toggle',
-		disabled: ro,
-		onChange: on => { config.useWorkspaceMemory = on; emit('useWorkspaceMemory'); }
-	});
-	append(memoryBox, accToggleRow(CARD_MEMORY_LABEL, memoryToggle, 'default', 'ai-agent-memory-row'));
-	append(memoryBox, $('div.ai-agent-memory-help', { style: HINT_STYLE }, CARD_MEMORY_HELP));
 }
 
 /** What the run view shows: a run going on (live) or the last stored run. */

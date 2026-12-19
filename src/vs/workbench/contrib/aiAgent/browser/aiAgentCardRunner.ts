@@ -122,7 +122,7 @@ export interface IAiAgentCardRunInput {
 	readonly instructions: string;
 	/** The values of the cards the agent is shown (secrets already masked). */
 	readonly contextCards: readonly { readonly label: string; readonly value: string }[];
-	/** CI-163: "Use workspace memory" is on: the workspace memory block (cardWorkspaceMemory.ts); undefined when off. */
+	/** CI-197: "Read memory" is ticked: the memory list of the user and the workspace (the Agent Central block); undefined when not. */
 	readonly memoryBlock?: string;
 	readonly chainTicketIds: readonly string[];
 	/** Keys of the AI Agent cards running this one (outermost first). */
@@ -215,7 +215,7 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 		lines.push('Final answer format: plain text (Markdown allowed). Keep it to what the goal asks for.');
 	}
 	if (input.memoryBlock) {
-		// CI-163: only with "Use workspace memory" on; read only (no memory tools)
+		// CI-197: only with "Read memory" ticked (the read tools come with it; writing needs "Change memory")
 		lines.push(input.memoryBlock);
 	}
 	if (input.instructions.trim()) {

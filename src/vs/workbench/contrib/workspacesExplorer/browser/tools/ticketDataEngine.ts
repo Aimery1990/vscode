@@ -38,7 +38,7 @@ import { expandHomePath, getAnyAgentGlobalFolders, getRetiredGlobalWorkspaceCode
 import { decodeTicketDescription, readTicketBlockValue, readTicketReadmeDescription, replaceTicketBlockValue, replaceTicketReadmeDescription } from '../../common/ticketDescription.js';
 import { normalizeItemLinesValue } from '../../common/textItems.js';
 import { checkRunnableCardValue, isRunnableCardValueType } from '../../../customModules/common/ticketCardValues.js';
-import { floorAiAgentCardValue, IAiLimitAdjustment } from '../../../aiAgent/common/aiAgentConfig.js';
+import { floorAiAgentCardValue, IAiLimitAdjustment, settleAiAgentMemoryInValue } from '../../../aiAgent/common/aiAgentConfig.js';
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { assertNoParentPath, assertNoUpdateStatusFromDependencies, computeTicketPath, parseTicketIdList, readInvalidRelationIds, ROOT_TICKET_PATH, TICKET_RELATION_FIELDS, TicketRelationField } from '../../common/ticketRelations.js';
@@ -3914,7 +3914,8 @@ export function checkCustomFieldValue(field: Pick<ICustomField, 'label' | 'id' |
 	if (field.type === 'ai_agent') {
 		const floored = floorAiAgentCardValue(value, limits?.stored);
 		limits?.adjusted.push(...floored.adjusted.map(a => ({ card: String(field.label || field.id), ...a })));
-		return checkRunnableCardValue(String(field.type), floored.value, name);
+		// CI-197: agentTools written by the AI are saved as a CI-197 list (an old useWorkspaceMemory becomes the Read tick)
+		return settleAiAgentMemoryInValue(checkRunnableCardValue(String(field.type), floored.value, name));
 	}
 	// ANYAG-0384: a runnable card's JSON (unknown keys / wrong types used to be stored and ignored)
 	if (isRunnableCardValueType(field.type)) {

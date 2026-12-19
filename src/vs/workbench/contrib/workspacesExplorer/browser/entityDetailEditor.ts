@@ -101,7 +101,8 @@ import { OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { TicketDataEngine } from './tools/ticketDataEngine.js';
 import { AI_AGENT_CONFIG_KEYS, AI_AGENT_DEFAULTS, buildAiAgentTicketValue, IAiAgentConfig, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
-import { CARD_MEMORY_HELP, CARD_MEMORY_USED_LABEL, isCardMemoryOn, loadCardMemoryBlock, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
+import { buildCardMemoryText, CARD_MEMORY_HELP, CARD_MEMORY_USED_LABEL, ICardMemoryText, isCardMemoryOn, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
+import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { ITicketSummaryService } from '../common/ticketSummary.js';
 import { ITicketSummarySection, renderTicketSummarySection } from './ticketSummarySection.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
@@ -1258,7 +1259,7 @@ interface IVersionPick extends IQuickPickItem {
 	readonly template: ICustomModule;
 }
 
-/** CI-163: the small label of an AI Agent / AI Prompt card with "Use workspace memory" on. */
+/** CI-163 / CI-197: the small label of an AI Prompt card with "Use memory" on. */
 function cardMemoryLabel(): HTMLElement {
 	const pill = accPill(CARD_MEMORY_USED_LABEL, 'neutral', Codicon.book, { title: CARD_MEMORY_HELP });
 	pill.classList.add('card-memory-label');
@@ -13553,6 +13554,22 @@ ${rawErr}
 		return promptData;
 	}
 
+	/**
+	 * CI-197: the AI Prompt card's "Use memory": the full text of the user's and the ticket's workspace's memories (the
+	 * memories Agent Central uses), capped, with the note the card shows. Undefined when it cannot be read (the prompt is
+	 * sent without memory).
+	 */
+	private async _promptCardMemory(entityUri: URI): Promise<ICardMemoryText | undefined> {
+		try {
+			const root = await this._workspacesExplorerService.findWorkspaceRootUri(entityUri);
+			const memory = this._instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
+			const folder = root && /\.code-workspace$/i.test(root.path) ? URI.joinPath(root, '..') : root;
+			return buildCardMemoryText(await memory.loadPromptScopes(folder?.fsPath));
+		} catch (err) {
+			return { note: `Memory was not sent: it could not be read. Original error: ${err instanceof Error ? err.message : String(err)}`, full: 0, listed: 0 };
+		}
+	}
+
 	/** CI-196: shows (or removes) the note above an AI Prompt card's output, e.g. rows copied with no model call. */
 	private _showPromptNote(card: HTMLElement, note: string | undefined): void {
 		const raw = partsOf(card).promptRawOutput as HTMLElement | null;
@@ -13839,18 +13856,18 @@ ${rawErr}
 			const providerSelect = partsOf(card).promptProviderSelect as HTMLSelectElement | null;
 			const promptDefaultModel = getGlobalDefaultModel();
 			const targetProviderId = card.getAttribute('data-target-provider') || providerSelect?.value.trim() || (promptDefaultModel && modelId === promptDefaultModel.modelId ? promptDefaultModel.providerId : undefined);
-			// CI-163: "Use workspace memory" on (card setting): the workspace memory index before the prompt
-			const memoryBlock = card.getAttribute('data-use-workspace-memory') === 'true' && this._entityUri
-				? await loadCardMemoryBlock(async uri => { try { return (await this._fileService.readFile(uri)).value.toString(); } catch { return undefined; } }, await this._workspacesExplorerService.findWorkspaceRootUri(this._entityUri))
+			// CI-163 / CI-197: "Use memory" on (card setting): the full text of the saved memories before the prompt
+			const memory = card.getAttribute('data-use-workspace-memory') === 'true' && this._entityUri
+				? await this._promptCardMemory(this._entityUri)
 				: undefined;
-			const res = await credService.executePrompt(modelId, withCardMemory(interpolatedPrompt, memoryBlock), undefined, targetProviderId);
+			const res = await credService.executePrompt(modelId, withCardMemory(interpolatedPrompt, memory?.block), undefined, targetProviderId);
 
 			this._inFlightPromptRuns.delete(fieldKey);
 			mainWindow.clearInterval(elapsedTimer);
 
 			const liveCard = this._findLivePromptCard(fieldKey, card);
-			// CI-196: the model answered: an earlier "rows copied" note no longer applies
-			this._showPromptNote(liveCard, undefined);
+			// CI-196: the model answered: an earlier "rows copied" note no longer applies. CI-197: the memory note does
+			this._showPromptNote(liveCard, memory?.note);
 			liveCard.setAttribute('data-last-sent-payload', sentSnapshotJson);
 			const liveStatus = partsOf(liveCard).promptStatusText as HTMLElement | null;
 			const liveRawTa = partsOf(liveCard).promptRawOutput as HTMLTextAreaElement | null;
@@ -13874,7 +13891,7 @@ ${rawErr}
 					liveStatus.textContent = `Completed at ${new Date().toLocaleTimeString()} (${finalOutText.length.toLocaleString()} chars)`;
 					liveStatus.style.color = '#34d399';
 				}
-				await this._savePromptDataFromCard(liveCard, fieldKey, finalOutText);
+				await this._savePromptDataFromCard(liveCard, fieldKey, finalOutText, memory?.note);
 				await this._autoUpdateOutputPrimitives(finalOutText, fieldKey);
 			} else {
 				const fallbackJson = this._tryExtractJsonRecordsFromTicketTable(combinedRawPrompt, true);
@@ -13889,7 +13906,7 @@ ${rawErr}
 						liveStatus.textContent = `Completed at ${new Date().toLocaleTimeString()} (${fallbackJson.length.toLocaleString()} chars)`;
 						liveStatus.style.color = '#34d399';
 					}
-					await this._savePromptDataFromCard(liveCard, fieldKey, fallbackJson);
+					await this._savePromptDataFromCard(liveCard, fieldKey, fallbackJson, memory?.note);
 					await this._autoUpdateOutputPrimitives(fallbackJson, fieldKey);
 					return;
 				}
@@ -20022,15 +20039,6 @@ ${rawErr}
 				}
 			};
 
-			// CI-163: "Use workspace memory" on: a visible label (the settings below may be collapsed)
-			const memoryLabelSlot = append(mount, $('div.card-memory-label-slot'));
-			const showMemoryLabel = () => {
-				clearNode(memoryLabelSlot);
-				if (isCardMemoryOn(ticketConfig.useWorkspaceMemory ?? templateConfig.useWorkspaceMemory, 'ai_agent')) {
-					append(memoryLabelSlot, cardMemoryLabel());
-				}
-			};
-			showMemoryLabel();
 			// Settings (collapsed once the card has a goal)
 			const settings = append(mount, $('details.ai-agent-settings', { ...((ticketConfig.agentGoal || templateConfig.agentGoal) ? {} : { open: '' }) })) as HTMLDetailsElement;
 			append(settings, $('summary', { style: 'cursor: pointer; font-size: 12px; font-weight: 600; padding: 2px 0;' }, AI_AGENT_SETTINGS_TITLE));
@@ -20059,7 +20067,6 @@ ${rawErr}
 						}
 					}
 					ticketConfig = own;
-					showMemoryLabel();
 					if (saveTimer) { clearTimeout(saveTimer); }
 					saveTimer = setTimeout(() => { saveTimer = undefined; persist(); }, 350);
 				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId, pickFolder: () => this._pickAgentFolder(), workspaceFolder: agentWorkspaceFolder, projectMap: this._agentProjectMap(), permissionHint: permissionHintHost(this._instantiationService) });
@@ -24362,7 +24369,7 @@ ${rawErr}
 			defaultFormat?: string;
 			defaultContent?: string;
 			promptPreInjectedVisible?: boolean;
-			/** CI-163: "Use workspace memory" of an AI Prompt card. */
+			/** CI-163 / CI-197: "Use memory" of an AI Prompt card. */
 			useWorkspaceMemory?: boolean;
 			promptUserInputVisible?: boolean;
 			defaultUserPrompt?: string;
@@ -25838,7 +25845,7 @@ ${rawErr}
 					const promptTargetLine = part('promptTargetLine', $('span.acc-card-target.prompt-target-line', undefined, textOf(formatPromptTargetLine(promptProvider, promptModel))));
 					const promptSubline = accCardSubline(promptTargetLine);
 					part('promptVarSlot', promptSubline.varSlot);
-					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-use-workspace-memory': isCardMemoryOn(fieldItem.useWorkspaceMemory, 'ai_prompt') ? 'true' : 'false', 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson), ...(promptNote ? { 'data-prompt-note': textOf(promptNote) } : {}) },
+					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-use-workspace-memory': isCardMemoryOn(fieldItem.useWorkspaceMemory) ? 'true' : 'false', 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson), ...(promptNote ? { 'data-prompt-note': textOf(promptNote) } : {}) },
 						part('sectionTitle', withParts(() => accCardHeader({
 							icon: AI_PROMPT_ICON,
 							title: k,
@@ -25858,8 +25865,8 @@ ${rawErr}
 						}))),
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.prompt-card-body', { style: 'display: flex; flex-direction: column; gap: 12px; min-width: 0;' },
 							promptSubline.element,
-							// CI-163: "Use workspace memory" on: a visible label
-							...(isCardMemoryOn(fieldItem.useWorkspaceMemory, 'ai_prompt') ? [$('div.card-memory-label-slot', undefined, cardMemoryLabel())] : []),
+							// CI-163 / CI-197: "Use memory" on: a visible label
+							...(isCardMemoryOn(fieldItem.useWorkspaceMemory) ? [$('div.card-memory-label-slot', undefined, cardMemoryLabel())] : []),
 							accDivider(),
 							part('promptTargetSelectorRow', $(`div.prompt-target-selector-row.${ACC_HIDDEN_CLASS}`, undefined, targetSelectorRow)),
 							...(preInjectedBlock ? [preInjectedBlock] : []),
