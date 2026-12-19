@@ -65,6 +65,7 @@ function setup(opts: { engineRuns?: IWorkflowExecutionRun[]; loaded?: IWorkflowE
 		},
 		history: {
 			getHistory: async () => opts.records ?? [],
+			getTicketHistory: async () => opts.records ?? [],
 			getRunDetails: async id => opts.details?.[id],
 			isLive: id => (opts.live ?? []).includes(id)
 		},

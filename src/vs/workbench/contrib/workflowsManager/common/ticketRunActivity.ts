@@ -115,14 +115,17 @@ export interface ITicketRunActivityService {
 	/** The run ended (records the outcome and its details). */
 	endRun(runId: string, info: ITicketRunEndInfo): void;
 
-	/** The kept runs (oldest first). */
+	/** The kept runs of every ticket that ran (oldest first per ticket). */
 	getHistory(): Promise<readonly ITicketRunRecord[]>;
-	getRunDetails(recordId: string): Promise<ITicketRunDetails | undefined>;
+	/** CI-199: the kept runs of one ticket (read from its own `.agents/run_history.json`). */
+	getTicketHistory(ticketUri: URI | string): Promise<readonly ITicketRunRecord[]>;
+	/** What happened in a run (`ticketUri`, when known, saves looking the run up). */
+	getRunDetails(recordId: string, ticketUri?: URI | string): Promise<ITicketRunDetails | undefined>;
 	/** Deletes the finished runs (records and detail files); runs in progress are kept. Returns how many were deleted. */
 	clearHistory(): Promise<number>;
 	/** Resolves when every history write issued so far is done (tests, CLI exit). */
 	whenIdle(): Promise<void>;
-	/** The history folder (`<global folder>/run_history`). */
+	/** CI-199: the account folder with `tickets_with_runs.json` (the runs themselves are in each ticket's `.agents/run_history.json`). */
 	readonly historyFolder: URI;
 }
 

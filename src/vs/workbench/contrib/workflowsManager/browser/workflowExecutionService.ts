@@ -83,6 +83,7 @@ import {
 	hasWorkflowProperty
 } from '../common/workflowExecutionModel.js';
 import { whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
+import { parseRunTicketList, RUN_TICKET_LIST_FILE_NAME } from '../common/ticketRunHistory.js';
 import { isActiveRunStatus, markStaleRunInterrupted, settleUnfinishedNodes, stoppedByParentMessage, subWorkflowStoppedByUserMessage } from '../common/workflowRunStop.js';
 import { markStepFinished, markStepRunning, resetStepStates } from '../common/capsuleRunState.js';
 import { detectBackEdges, isBackEdge, mustDrainBeforeStart, reachableFrom } from '../common/workflowScheduling.js';
@@ -2397,8 +2398,9 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 	/**
 	 * CI-103: at start-up no run of this session exists yet, so every run or Sub-Workflow run saved as running / paused /
-	 * waiting in a runs file — the run history (`<global folder>/workflow_history/*_runs.json`) and each workflow's own
-	 * `.agents/workflow_runs.json` it names — belongs to a session that ended: it is marked stopped with reason
+	 * waiting in a runs file — each workflow ticket's own `.agents/workflow_runs.json` (CI-199: the tickets of the
+	 * account's `tickets_with_runs.json`; before CI-199 also the copies in `<account>/workflow_history/*_runs.json`) —
+	 * belongs to a session that ended: it is marked stopped with reason
 	 * `interrupted` and saved back, so it is never shown as running forever.
 	 * The files are AnyAgent data, so the pass waits until writes are allowed (the signed-in account is confirmed);
 	 * before, its writes were refused ("Not signed in yet") and the stale run stayed "running" (CI-103 follow-up).
@@ -2407,10 +2409,6 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		const sessionStartedAt = Date.now();
 		await whenAnyAgentWriteAllowed();
 		const historyDir = this._getAnyAgentGlobalFolders().workflowHistory;
-		if (!(await this.fileService.exists(historyDir))) {
-			return;
-		}
-		const stat = await this.fileService.resolve(historyDir);
 		const workflowUris = new Set<string>();
 		const fixFile = async (fileUri: URI): Promise<void> => {
 			const content = (await this.fileService.readFile(fileUri)).value.toString();
@@ -2445,12 +2443,24 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				this.logService.warn(`[WorkflowExecution] Could not check ${fileUri.toString()} for interrupted runs:`, err);
 			}
 		};
-		for (const child of stat.children || []) {
-			if (!child.isDirectory && child.name.endsWith('_runs.json')) {
-				await check(child.resource);
+		if (await this.fileService.exists(historyDir)) {
+			// before CI-199 moved them into the tickets
+			for (const child of (await this.fileService.resolve(historyDir)).children || []) {
+				if (!child.isDirectory && child.name.endsWith('_runs.json')) {
+					await check(child.resource);
+				}
 			}
 		}
 		const primaries = new Set<string>();
+		try {
+			// CI-199: the tickets that ran (the account's list); a workflow ticket keeps its runs in .agents/workflow_runs.json
+			const list = parseRunTicketList((await this.fileService.readFile(URI.joinPath(this._getAnyAgentGlobalFolders().root, RUN_TICKET_LIST_FILE_NAME))).value.toString());
+			for (const ticket of Object.keys(list.tickets)) {
+				primaries.add(URI.joinPath(URI.parse(ticket), '.agents', 'workflow_runs.json').toString());
+			}
+		} catch {
+			// no list yet
+		}
 		for (const uri of workflowUris) {
 			try {
 				primaries.add(this._getWorkflowRunsFileUri(uri).toString());
@@ -2545,6 +2555,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		}
 	}
 
+	/** Before CI-199: the second copy of a workflow's runs in the account folder (read only until it is moved into the ticket). */
 	private _getGlobalBackupRunsFileUri(workflowUriStr: string): URI {
 		const safeKey = workflowUriStr.replace(/[^a-zA-Z0-9_-]/g, '_');
 		return URI.joinPath(this._getAnyAgentGlobalFolders().workflowHistory, `${safeKey}_runs.json`);
@@ -3036,17 +3047,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			this.logService.warn(`[WorkflowExecution] Failed to write runs to ${primaryFileUri.toString()}:`, err);
 		}
 
-		// 2. Global backup location (<AnyAgent global folder>/workflow_history/<safeKey>_runs.json)
-		const backupFileUri = this._getGlobalBackupRunsFileUri(uriStr);
-		try {
-			const backupParentDir = URI.joinPath(backupFileUri, '..');
-			if (!(await this.fileService.exists(backupParentDir))) {
-				await this.fileService.createFolder(backupParentDir);
-			}
-			await this.fileService.writeFile(backupFileUri, buffer);
-		} catch {
-			// ignore backup write failure
-		}
+		// CI-199: no second copy in the account folder any more (the workflow ticket's own file is the history)
 	}
 
 

@@ -1556,7 +1556,7 @@ export class EntityDetailEditor extends EditorPane {
 		try {
 			const key = ticketRunKey(this._entityUri);
 			let best: { id: string; diff: number } | undefined;
-			for (const r of await activity.getHistory()) {
+			for (const r of await activity.getTicketHistory(key)) {
 				// the record of THAT run: it started before last_run.json was written and ended after (the record is
 				// closed after the ticket's files); an earlier run of the ticket ended before this one started
 				const start = Date.parse(r.startedAt);
@@ -1567,7 +1567,7 @@ export class EntityDetailEditor extends EditorPane {
 					best = { id: r.id, diff };
 				}
 			}
-			const details = best ? await activity.getRunDetails(best.id) : undefined;
+			const details = best ? await activity.getRunDetails(best.id, key) : undefined;
 			steps = details?.steps?.map(s => ({
 				fieldId: '',
 				fieldLabel: s.label,

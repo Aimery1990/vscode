@@ -8,21 +8,34 @@ import { Sequencer } from '../../../../base/common/async.js';
  * UI-51: the run history behind the "Records" view, like a CI job's build history: every run of a ticket or a workflow
  * is its own record, numbered per ticket (#1, #2, …), kept even when the same ticket runs several times in a row.
  *
- * Storage (in the AnyAgent global folder, `~/.anyagent` by default, next to `workflow_history`):
- * - `run_history/index.json`: the light index ({@link IRunHistoryIndex}): one {@link ITicketRunRecord} per run plus
- *   the per-ticket run counters;
- * - `run_history/runs/<record id>.json`: what happened in that run ({@link ITicketRunDetails}): per step status,
- *   duration, output and log tail (each shortened to {@link RUN_DETAIL_TEXT_LIMIT} characters), Check results, the
- *   status before / after, workflow node runs.
- * Kept: the last {@link RUN_HISTORY_MAX_RUNS} runs or {@link RUN_HISTORY_MAX_AGE_DAYS} days, whichever is smaller; the
- * detail file of a dropped record is deleted with it. Writes of one process are serialized ({@link TicketRunHistoryStore}),
- * every change re-reads the index first so another window or the CLI loses nothing but a truly simultaneous write.
+ * CI-199 (ANYAG-0865): the runs of a ticket are kept IN THE TICKET, one file:
+ * - `<ticket>/.agents/run_history.json` ({@link ITicketRunFile}): the ticket's runs, oldest first, each record with what
+ *   happened in it ({@link ITicketRunDetails}: per step status, duration, output and log tail, each shortened to
+ *   {@link RUN_DETAIL_TEXT_LIMIT} characters, Check results, the status before / after, workflow node runs), and the
+ *   last #n handed out. Deleting the ticket deletes its runs.
+ * - `<AnyAgent folder>/accounts/<account>/tickets_with_runs.json` ({@link IRunTicketList}): only WHICH tickets have runs
+ *   (their folders and when they last ran), so the Records view can show the runs of every workspace without searching
+ *   them. A ticket whose file is gone (the ticket was deleted) leaves the list the next time it is written.
+ * Kept per ticket: the last {@link RUN_HISTORY_MAX_RUNS} runs or {@link RUN_HISTORY_MAX_AGE_DAYS} days, whichever is
+ * smaller; the details only for its last {@link RUN_HISTORY_MAX_DETAILED} runs (older runs keep their record).
+ * Writes of one process are serialized ({@link TicketRunHistoryStore}); every change re-reads the ticket's file first,
+ * so another window or the CLI loses nothing but a truly simultaneous write.
+ * Before CI-199 the runs were in `accounts/<account>/run_history/index.json` + `runs/<record id>.json`
+ * (moved into the tickets once: ticketRunHistoryMove.ts).
  */
 
+/** Before CI-199: the account's run history folder (`accounts/<account>/run_history/index.json` + `runs/`). */
 export const RUN_HISTORY_FOLDER_NAME = 'run_history';
 export const RUN_HISTORY_INDEX_FILE_NAME = 'index.json';
 export const RUN_HISTORY_DETAILS_FOLDER_NAME = 'runs';
-export const RUN_HISTORY_MAX_RUNS = 500;
+/** CI-199: the runs of a ticket, `<ticket>/.agents/run_history.json`. */
+export const TICKET_RUN_HISTORY_FILE_NAME = 'run_history.json';
+/** CI-199: the account's list of tickets that have runs, `accounts/<account>/tickets_with_runs.json`. */
+export const RUN_TICKET_LIST_FILE_NAME = 'tickets_with_runs.json';
+/** Per ticket. */
+export const RUN_HISTORY_MAX_RUNS = 50;
+/** Per ticket: the runs whose details (steps, outputs) are kept. */
+export const RUN_HISTORY_MAX_DETAILED = 20;
 export const RUN_HISTORY_MAX_AGE_DAYS = 30;
 export const RUN_HISTORY_MAX_AGE_MS = RUN_HISTORY_MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
 /** Step outputs, errors and log tails are shortened to this many characters in a run's details. */
@@ -31,7 +44,7 @@ export const RUN_DETAIL_TEXT_LIMIT = 4096;
 export const RUN_HISTORY_STALE_RUNNING_MS = 6 * 60 * 60 * 1000;
 
 /** The help line of the view (empty state and tooltip): what is kept. */
-export const RUN_HISTORY_RETENTION_TEXT = `Keeps the last ${RUN_HISTORY_MAX_RUNS} runs or ${RUN_HISTORY_MAX_AGE_DAYS} days, whichever is smaller.`;
+export const RUN_HISTORY_RETENTION_TEXT = `Each ticket keeps its runs in its own folder (.agents/run_history.json): the last ${RUN_HISTORY_MAX_RUNS} runs or ${RUN_HISTORY_MAX_AGE_DAYS} days, whichever is smaller, with the steps of the last ${RUN_HISTORY_MAX_DETAILED}.`;
 export const RUN_DETAIL_TRUNCATION_TEXT = 'Outputs longer than 4 KB are shortened.';
 
 export type TicketRunOutcome = 'running' | 'waiting' | 'succeeded' | 'failed' | 'stopped';
@@ -205,7 +218,7 @@ function timeOf(iso: string | undefined): number {
 }
 
 /** Newest first (by start time; the later record first on a tie). */
-export function sortRunsNewestFirst(runs: readonly ITicketRunRecord[]): ITicketRunRecord[] {
+export function sortRunsNewestFirst<T extends ITicketRunRecord>(runs: readonly T[]): T[] {
 	return runs.map((r, i) => ({ r, i })).sort((a, b) => (timeOf(b.r.startedAt) - timeOf(a.r.startedAt)) || (b.i - a.i)).map(x => x.r);
 }
 
@@ -213,7 +226,7 @@ export function sortRunsNewestFirst(runs: readonly ITicketRunRecord[]): ITicketR
  * The runs kept: started within the last {@link RUN_HISTORY_MAX_AGE_DAYS} days, at most {@link RUN_HISTORY_MAX_RUNS}
  * (the newest), whichever is smaller. Returns the kept runs (in their stored order) and the dropped ones.
  */
-export function capRunHistory(runs: readonly ITicketRunRecord[], now: number, maxRuns = RUN_HISTORY_MAX_RUNS, maxAgeMs = RUN_HISTORY_MAX_AGE_MS): { kept: ITicketRunRecord[]; dropped: ITicketRunRecord[] } {
+export function capRunHistory<T extends ITicketRunRecord>(runs: readonly T[], now: number, maxRuns = RUN_HISTORY_MAX_RUNS, maxAgeMs = RUN_HISTORY_MAX_AGE_MS): { kept: T[]; dropped: T[] } {
 	const fresh = new Set(sortRunsNewestFirst(runs.filter(r => now - timeOf(r.startedAt) <= maxAgeMs)).slice(0, maxRuns).map(r => r.id));
 	return { kept: runs.filter(r => fresh.has(r.id)), dropped: runs.filter(r => !fresh.has(r.id)) };
 }
@@ -297,112 +310,237 @@ export function runStepDetailsFromResults(steps: readonly IRunStepResultLike[] |
 	});
 }
 
-// ---- the store -------------------------------------------------------------------------------------------------------
+// ---- the store (CI-199: one file per ticket) --------------------------------------------------------------------------
 
-/** File access of the store (the app: IFileService; tests: memory). Detail ids are record ids. */
+/** One run in a ticket's file: its record and (for the latest runs) what happened in it. */
+export interface ITicketRunEntry extends ITicketRunRecord {
+	readonly details?: Omit<ITicketRunDetails, 'recordId'>;
+}
+
+/** `<ticket>/.agents/run_history.json` */
+export interface ITicketRunFile {
+	readonly about: string;
+	readonly version: 1;
+	/** Highest #n handed out for this ticket (numbers keep increasing after old runs are dropped). */
+	readonly lastRunNumber: number;
+	/** Oldest first. */
+	readonly runs: readonly ITicketRunEntry[];
+}
+
+/** `accounts/<account>/tickets_with_runs.json`: ticket folder (URI string) -> where and when it last ran. */
+export interface IRunTicketList {
+	readonly about: string;
+	readonly version: 1;
+	readonly tickets: { readonly [ticketPath: string]: { readonly workspace?: string; readonly lastRunAt: string } };
+}
+
+export const TICKET_RUN_FILE_ABOUT = 'AnyAgent: the runs of this ticket (Run history / Records view). Deleting this file deletes them.';
+export const RUN_TICKET_LIST_ABOUT = 'AnyAgent: which tickets have runs (each ticket keeps its runs in its own .agents/run_history.json). Rebuilt as tickets run; safe to delete (the Records view then shows tickets again once they run).';
+
+export function emptyTicketRunFile(): ITicketRunFile {
+	return { about: TICKET_RUN_FILE_ABOUT, version: 1, lastRunNumber: 0, runs: [] };
+}
+
+/** Reads a ticket's run file; a missing or broken file is an empty one. */
+export function parseTicketRunFile(text: string | undefined): ITicketRunFile {
+	if (!text) {
+		return emptyTicketRunFile();
+	}
+	try {
+		const raw = JSON.parse(text) as Record<string, unknown>;
+		const runs: ITicketRunEntry[] = [];
+		for (const r of Array.isArray(raw?.runs) ? raw.runs : []) {
+			const rec = parseRecord(r);
+			if (rec) {
+				const d = (r as { details?: unknown }).details;
+				runs.push(d && typeof d === 'object' && !Array.isArray(d) ? { ...rec, details: d as ITicketRunEntry['details'] } : rec);
+			}
+		}
+		const last = typeof raw?.lastRunNumber === 'number' && Number.isFinite(raw.lastRunNumber) ? raw.lastRunNumber : 0;
+		return { about: TICKET_RUN_FILE_ABOUT, version: 1, lastRunNumber: Math.max(last, ...runs.map(r => r.runNumber ?? 0)), runs };
+	} catch {
+		return emptyTicketRunFile();
+	}
+}
+
+export function formatTicketRunFile(file: ITicketRunFile): string {
+	return JSON.stringify({ about: TICKET_RUN_FILE_ABOUT, version: 1, lastRunNumber: file.lastRunNumber, runs: file.runs }, undefined, '\t') + '\n';
+}
+
+export function parseRunTicketList(text: string | undefined): IRunTicketList {
+	try {
+		const raw = text ? JSON.parse(text) as Record<string, unknown> : undefined;
+		const tickets: { [k: string]: { workspace?: string; lastRunAt: string } } = {};
+		if (raw?.tickets && typeof raw.tickets === 'object' && !Array.isArray(raw.tickets)) {
+			for (const [k, v] of Object.entries(raw.tickets as Record<string, unknown>)) {
+				const e = v as { workspace?: unknown; lastRunAt?: unknown } | undefined;
+				if (e && typeof e.lastRunAt === 'string') {
+					tickets[k] = { ...(typeof e.workspace === 'string' && e.workspace ? { workspace: e.workspace } : {}), lastRunAt: e.lastRunAt };
+				}
+			}
+		}
+		return { about: RUN_TICKET_LIST_ABOUT, version: 1, tickets };
+	} catch {
+		return { about: RUN_TICKET_LIST_ABOUT, version: 1, tickets: {} };
+	}
+}
+
+export function formatRunTicketList(list: IRunTicketList): string {
+	return JSON.stringify({ about: RUN_TICKET_LIST_ABOUT, version: 1, tickets: list.tickets }, undefined, '\t') + '\n';
+}
+
+/** The runs of a ticket kept: {@link capRunHistory} per ticket, and the details of its last {@link RUN_HISTORY_MAX_DETAILED} runs only. */
+export function capTicketRuns(runs: readonly ITicketRunEntry[], now: number): { kept: ITicketRunEntry[]; dropped: ITicketRunEntry[] } {
+	const { kept, dropped } = capRunHistory(runs, now);
+	const detailed = new Set(sortRunsNewestFirst(kept).slice(0, RUN_HISTORY_MAX_DETAILED).map(r => r.id));
+	return { kept: kept.map(r => r.details && !detailed.has(r.id) ? withoutDetails(r) : r), dropped };
+}
+
+function withoutDetails(r: ITicketRunEntry): ITicketRunRecord {
+	const { details: _details, ...rec } = r;
+	return rec;
+}
+
+/** File access of the store (the app: IFileService; tests: memory). `ticketPath` is the ticket folder (URI string). */
 export interface IRunHistoryIO {
-	readIndex(): Promise<string | undefined>;
-	writeIndex(text: string): Promise<void>;
-	readDetails(id: string): Promise<string | undefined>;
-	writeDetails(id: string, text: string): Promise<void>;
-	deleteDetails(id: string): Promise<void>;
+	/** `<ticket>/.agents/run_history.json` (undefined: missing). */
+	readTicket(ticketPath: string): Promise<string | undefined>;
+	/** Writes it; false when the ticket folder does not exist (nothing is written for a ticket that is gone). */
+	writeTicket(ticketPath: string, text: string): Promise<boolean>;
+	readList(): Promise<string | undefined>;
+	writeList(text: string): Promise<void>;
 }
 
 export type TicketRunRecordPatch = { -readonly [K in keyof ITicketRunRecord]?: ITicketRunRecord[K] };
 
 /**
  * The run history store. Every change runs one after the other (no lost update between two runs of this process) and
- * re-reads the index first (changes from another window / the CLI are kept).
+ * re-reads the ticket's file first (changes from another window / the CLI are kept).
  */
 export class TicketRunHistoryStore {
 	private readonly _sequencer = new Sequencer();
+	/** Record id -> ticket folder (from appends and reads). */
+	private readonly _ticketOf = new Map<string, string>();
 
 	constructor(private readonly _io: IRunHistoryIO, private readonly _now: () => number = () => Date.now()) { }
 
 	/** Adds a run; gives it the ticket's next #n (unless it has one). Returns the stored record. */
 	append(record: ITicketRunRecord, details?: ITicketRunDetails): Promise<ITicketRunRecord> {
-		return this._mutate(async index => {
-			const counters = { ...index.counters };
+		this._ticketOf.set(record.id, record.ticketPath);
+		return this._mutate(record.ticketPath, async file => {
 			let stored = record;
 			if (record.runNumber === undefined) {
-				const previous = Math.max(counters[record.ticketPath] ?? 0, ...index.runs.filter(r => r.ticketPath === record.ticketPath).map(r => r.runNumber ?? 0));
+				const previous = Math.max(file.lastRunNumber, ...file.runs.map(r => r.runNumber ?? 0));
 				stored = { ...record, runNumber: previous + 1 };
 			}
-			counters[record.ticketPath] = Math.max(counters[record.ticketPath] ?? 0, stored.runNumber ?? 0);
-			if (details) {
-				await this._writeDetails({ ...details, recordId: stored.id });
-			}
-			return { index: { version: 1, runs: [...index.runs.filter(r => r.id !== stored.id), stored], counters }, result: stored };
+			const entry: ITicketRunEntry = details ? { ...stored, details: detailsBody(details) } : stored;
+			return { file: { ...file, lastRunNumber: Math.max(file.lastRunNumber, stored.runNumber ?? 0), runs: [...file.runs.filter(r => r.id !== stored.id), entry] }, result: stored };
 		});
 	}
 
-	/** Changes a run (no-op when it is gone); `details` replaces its detail file. Returns the record, if any. */
-	update(id: string, patch: TicketRunRecordPatch, details?: ITicketRunDetails): Promise<ITicketRunRecord | undefined> {
-		return this._mutate(async index => {
-			const at = index.runs.findIndex(r => r.id === id);
+	/** Changes a run (no-op when it is gone); `details` replaces its details. Returns the record, if any. */
+	async update(id: string, patch: TicketRunRecordPatch, details?: ITicketRunDetails): Promise<ITicketRunRecord | undefined> {
+		const ticketPath = this._ticketOf.get(id) ?? (await this._findTicket(id));
+		if (!ticketPath) {
+			return undefined;
+		}
+		return this._mutate(ticketPath, async file => {
+			const at = file.runs.findIndex(r => r.id === id);
 			if (at < 0) {
-				return { index: undefined, result: undefined };
+				return { file: undefined, result: undefined };
 			}
-			const updated: ITicketRunRecord = { ...index.runs[at], ...patch, id };
-			if (details) {
-				await this._writeDetails({ ...details, recordId: id });
-			}
-			const runs = [...index.runs];
+			const updated: ITicketRunEntry = { ...file.runs[at], ...patch, id, ...(details ? { details: detailsBody(details) } : {}) };
+			const runs = [...file.runs];
 			runs[at] = updated;
-			return { index: { ...index, runs }, result: updated };
+			return { file: { ...file, runs }, result: withoutDetails(updated) };
 		});
 	}
 
 	/**
-	 * Deletes every finished record and its detail file. Runs in progress are kept (they end later); the counters are
-	 * kept, so #n keeps increasing. Returns how many records were deleted.
+	 * Deletes every finished record (with its details) of every ticket in the list. Runs in progress are kept (they end
+	 * later); the #n counters are kept. Returns how many records were deleted.
 	 */
-	clear(): Promise<number> {
-		return this._mutate(async index => {
-			const removed = index.runs.filter(r => !isRunInProgress(r));
-			for (const r of removed) {
-				await this._io.deleteDetails(r.id).catch(() => undefined);
+	async clear(): Promise<number> {
+		let removed = 0;
+		for (const ticketPath of Object.keys(parseRunTicketList(await this._io.readList()).tickets)) {
+			removed += await this._mutate(ticketPath, async file => {
+				const gone = file.runs.filter(r => !isRunInProgress(r)).length;
+				return { file: gone ? { ...file, runs: file.runs.filter(r => isRunInProgress(r)) } : undefined, result: gone };
+			});
+		}
+		return removed;
+	}
+
+	/** The kept runs of every ticket in the list (oldest first per ticket). */
+	list(): Promise<ITicketRunRecord[]> {
+		return this._sequencer.queue(async () => {
+			const out: ITicketRunRecord[] = [];
+			const tickets = Object.keys(parseRunTicketList(await this._io.readList()).tickets);
+			const files = await Promise.all(tickets.map(t => this._io.readTicket(t).catch(() => undefined)));
+			for (const text of files) {
+				for (const r of parseTicketRunFile(text).runs) {
+					this._ticketOf.set(r.id, r.ticketPath);
+					out.push(withoutDetails(r));
+				}
 			}
-			return { index: { ...index, runs: index.runs.filter(r => isRunInProgress(r)) }, result: removed.length };
+			return out;
 		});
 	}
 
-	/** The kept runs, in stored order (oldest first). */
-	list(): Promise<ITicketRunRecord[]> {
-		return this._sequencer.queue(async () => [...parseRunHistoryIndex(await this._io.readIndex()).runs]);
+	/** The kept runs of one ticket (oldest first). */
+	listTicket(ticketPath: string): Promise<ITicketRunRecord[]> {
+		return this._sequencer.queue(async () => parseTicketRunFile(await this._io.readTicket(ticketPath).catch(() => undefined)).runs.map(r => {
+			this._ticketOf.set(r.id, r.ticketPath);
+			return withoutDetails(r);
+		}));
 	}
 
-	async details(id: string): Promise<ITicketRunDetails | undefined> {
-		const text = await this._io.readDetails(id).catch(() => undefined);
-		if (!text) {
+	async details(id: string, ticketPath?: string): Promise<ITicketRunDetails | undefined> {
+		const where = ticketPath ?? this._ticketOf.get(id) ?? (await this._findTicket(id));
+		if (!where) {
 			return undefined;
 		}
-		try {
-			const raw = JSON.parse(text) as ITicketRunDetails;
-			return raw && typeof raw === 'object' ? raw : undefined;
-		} catch {
-			return undefined;
-		}
+		const entry = parseTicketRunFile(await this._io.readTicket(where).catch(() => undefined)).runs.find(r => r.id === id);
+		return entry?.details ? { ...entry.details, recordId: id } : undefined;
 	}
 
-	private async _writeDetails(details: ITicketRunDetails): Promise<void> {
-		await this._io.writeDetails(details.recordId, JSON.stringify(details, undefined, '\t') + '\n');
+	private async _findTicket(id: string): Promise<string | undefined> {
+		await this.list();
+		return this._ticketOf.get(id);
 	}
 
-	private _mutate<T>(fn: (index: IRunHistoryIndex) => Promise<{ index: IRunHistoryIndex | undefined; result: T }>): Promise<T> {
+	private _mutate<T>(ticketPath: string, fn: (file: ITicketRunFile) => Promise<{ file: ITicketRunFile | undefined; result: T }>): Promise<T> {
 		return this._sequencer.queue(async () => {
-			const current = parseRunHistoryIndex(await this._io.readIndex());
-			const { index, result } = await fn(current);
-			if (index) {
-				const { kept, dropped } = capRunHistory(index.runs, this._now());
-				await this._io.writeIndex(formatRunHistoryIndex({ ...index, runs: kept }));
-				for (const r of dropped) {
-					await this._io.deleteDetails(r.id).catch(() => undefined);
+			const current = parseTicketRunFile(await this._io.readTicket(ticketPath));
+			const { file, result } = await fn(current);
+			if (file) {
+				const { kept } = capTicketRuns(file.runs, this._now());
+				const written = await this._io.writeTicket(ticketPath, formatTicketRunFile({ ...file, runs: kept }));
+				// the list of tickets with runs (the Records view reads it); a ticket that is gone leaves it
+				const list = parseRunTicketList(await this._io.readList());
+				const tickets = { ...list.tickets };
+				const last = kept.length ? sortRunsNewestFirst(kept)[0] : undefined;
+				if (written && last) {
+					tickets[ticketPath] = { ...(last.workspace ? { workspace: last.workspace } : {}), lastRunAt: last.endedAt ?? last.startedAt };
+				} else {
+					delete tickets[ticketPath];
 				}
+				const now = this._now();
+				for (const [k, v] of Object.entries(tickets)) {
+					if (now - timeOf(v.lastRunAt) > RUN_HISTORY_MAX_AGE_MS) {
+						delete tickets[k];
+					}
+				}
+				await this._io.writeList(formatRunTicketList({ ...list, tickets }));
 			}
 			return result;
 		});
 	}
+}
+
+function detailsBody(details: ITicketRunDetails): Omit<ITicketRunDetails, 'recordId'> {
+	const { recordId: _id, ...body } = details;
+	return body;
 }
 
 // ---- grouping and words ----------------------------------------------------------------------------------------------
