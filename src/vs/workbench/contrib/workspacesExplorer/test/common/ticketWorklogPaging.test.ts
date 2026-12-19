@@ -37,11 +37,36 @@ suite('ticketWorklogPaging (UI-41)', () => {
 	});
 
 	test('worklogHeaderTimeKey reads the heading formats in use', () => {
-		assert.strictEqual(worklogHeaderTimeKey('2026-11-28 05:33:26 -05:00'), 20261128053326);
-		assert.strictEqual(worklogHeaderTimeKey('2026-11-28 13:27'), 20261128132700);
-		assert.strictEqual(worklogHeaderTimeKey('20261128 1327 - Workflow Execution'), 20261128132700);
-		assert.strictEqual(worklogHeaderTimeKey('2026-11-28'), 20261128000000);
+		// UI-176: milliseconds; a time zone is converted, so old (offset) and new (local) headings compare correctly
+		assert.strictEqual(worklogHeaderTimeKey('2026-11-28 05:33:26 -05:00'), Date.UTC(2026, 10, 28, 10, 33, 26));
+		assert.strictEqual(worklogHeaderTimeKey('2026-11-28 13:27'), new Date(2026, 10, 28, 13, 27).getTime());
+		assert.strictEqual(worklogHeaderTimeKey('20261128 1327 - Workflow Execution'), new Date(2026, 10, 28, 13, 27).getTime());
+		assert.strictEqual(worklogHeaderTimeKey('2026-11-28 13:27:05 · Field changes'), new Date(2026, 10, 28, 13, 27, 5).getTime());
+		assert.strictEqual(worklogHeaderTimeKey('2026-11-28'), new Date(2026, 10, 28).getTime());
 		assert.strictEqual(worklogHeaderTimeKey('Template Preview'), undefined);
+	});
+
+	test('UI-176: newest first with old and new heading forms mixed in one log', () => {
+		const local = (h: number, mi: number, s?: number) => {
+			const d = new Date(2026, 11, 18, h, mi, s ?? 0);
+			const p = (n: number) => String(n).padStart(2, '0');
+			return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}${s === undefined ? '' : `:${p(d.getSeconds())}`}`;
+		};
+		// the zoned heading is 17:50:00 local, written with the local offset of that moment
+		const at = new Date(2026, 11, 18, 17, 50, 0);
+		const off = -at.getTimezoneOffset();
+		const zone = `${off >= 0 ? '+' : '-'}${String(Math.floor(Math.abs(off) / 60)).padStart(2, '0')}:${String(Math.abs(off) % 60).padStart(2, '0')}`;
+		const entries = [
+			{ header: '20261218 1745 - Workflow Execution', body: 'a' },
+			{ header: `${local(17, 50, 0)} ${zone} · Field changes`, body: 'b' },
+			{ header: `${local(17, 52)} Note`, body: 'c' },
+			{ header: '2026-12-18T17:53:00', body: 'd' },
+			{ header: `${local(17, 55, 16)} · Workflow Execution`, body: 'e' },
+		];
+		assert.strictEqual(detectWorklogOrder(entries.map(e => e.header)), 'oldestFirst');
+		assert.deepStrictEqual(worklogEntriesNewestFirst(entries).map(e => e.body), ['e', 'd', 'c', 'b', 'a']);
+		const keys = entries.map(e => worklogHeaderTimeKey(e.header)!);
+		assert.deepStrictEqual([...keys].sort((x, y) => x - y), keys);
 	});
 
 	test('detectWorklogOrder: appended logs are oldest first, prepended ones newest first, unknown = oldest first', () => {

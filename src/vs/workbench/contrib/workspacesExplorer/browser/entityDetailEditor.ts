@@ -55,6 +55,7 @@ import { TICKET_PAGE_LIGHT_THEME_CSS } from '../common/ticketPageLightTheme.js';
 import { decideAttachment, decideMultiline, decideSwitch, listSubFieldKind, TYPE_GUESSED_LABEL, TYPE_GUESSED_TOOLTIP } from '../common/fieldKindFallback.js';
 import { buildOutputDownloadJson, hasOutputDownloadData, IOutputDownloadEntry, OUTPUT_DOWNLOAD_EMPTY_TOOLTIP, OUTPUT_DOWNLOAD_TOOLTIP, outputDownloadFileName } from '../common/outputDownload.js';
 import { clampWorklogShownCount, IWorklogDisplayEntry, nextWorklogShownCount, parseWorklogEntries, WORKLOG_INITIAL_COUNT, worklogEntriesNewestFirst, worklogShowOlderLabel, worklogWindow } from '../common/ticketWorklogPaging.js';
+import { formatWorklogHeadingForDisplay, worklogHeading } from '../common/worklogTime.js';
 import { dirname, basename, isEqual } from '../../../../base/common/resources.js';
 import { IAgentCredential, IAgentCredentialService, isOpenAICompatibleProvider, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
@@ -3958,7 +3959,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._statusInfo = buildTicketStatusInfo(mod.statuses);
 
 		const allTickets = await this._loadAllAvailableTickets();
-		const workLogContent = this._previewWorkLog || `## ${new Date().toISOString().split('T')[0]} ${new Date().toTimeString().split(' ')[0].substring(0, 5)}\n\n### Template Preview Initialized\n\n- **Template**: \`${mod.name || mod.id}\`\n- **Fields Configured**: ${Array.isArray(mod.fields) ? mod.fields.length : 0}\n- **Status Stages**: ${Array.isArray(mod.statuses) ? mod.statuses.map(s => s.label || s.id).join(' -> ') : 'Default'}\n`;
+		const workLogContent = this._previewWorkLog || `## ${worklogHeading(new Date(), 'Template Preview Initialized')}\n\n- **Template**: \`${mod.name || mod.id}\`\n- **Fields Configured**: ${Array.isArray(mod.fields) ? mod.fields.length : 0}\n- **Status Stages**: ${Array.isArray(mod.statuses) ? mod.statuses.map(s => s.label || s.id).join(' -> ') : 'Default'}\n`;
 
 		const scrollKey = this._getScrollStateKey();
 		if (this._currentScrollKey === scrollKey && this._container.clientHeight > 0 && !this._isRestoringScroll) {
@@ -10791,14 +10792,8 @@ export class EntityDetailEditor extends EditorPane {
 
 	private _addLogToContent(content: string, newLogText: string): string {
 		const lines = content.split(/\r?\n/);
-		const now = new Date();
-		const dateStr = now.toISOString().split('T')[0];
-		const timeStr = now.toTimeString().split(' ')[0].substring(0, 5);
-
 		const logBlock = [
-			`## ${dateStr} ${timeStr}`,
-			'',
-			'### AI Execution Log',
+			`## ${worklogHeading(new Date(), 'AI Execution Log')}`,
 			'',
 			newLogText,
 			''
@@ -24085,7 +24080,8 @@ ${rawErr}
 
 	/** One Work Log timeline item (long entries get a preview plus a "Show Full Log" toggle). */
 	private _renderWorklogItem(entry: IWorklogDisplayEntry): HTMLElement {
-		const header = entry.header;
+		// UI-176: one time format for every entry (old headings are shown converted; the file is not changed)
+		const header = formatWorklogHeadingForDisplay(entry.header);
 		const body = entry.body;
 		const bodyLines = body ? body.split('\n') : [];
 		const isLongWorkLog = body.length > 360 || bodyLines.length > 6;
