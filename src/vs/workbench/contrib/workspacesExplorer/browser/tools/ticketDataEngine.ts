@@ -250,6 +250,8 @@ export interface ITicketWriteMode {
 	 * item per line ({@link normalizeItemLinesValue}); the result lists the normalized inputs in `text_normalized`.
 	 */
 	readonly normalizeAiText?: boolean;
+	/** UI-177: who made the change, for the work log's "Update By" (default `AI Agent`); `User` for a user's own action. */
+	readonly updateBy?: 'User' | 'AI Agent';
 }
 
 export interface IDeleteTicketToolOptions {
@@ -1746,7 +1748,7 @@ export class TicketDataEngine {
 		// 5. Append initial worklog record
 		const newPaths = await this._checkFolderForTicketPaths(result.uri);
 		if (newPaths && options.worklog_record) {
-			await this.appendWorklog(newPaths.worklogMdUri, options.worklog_record);
+			await this.appendWorklog(newPaths.worklogMdUri, options.worklog_record, mode.updateBy);
 		}
 
 		// 6. Link To through the shared logic: both sides written (the targets get the new ticket in Linked By)
@@ -2946,16 +2948,16 @@ export class TicketDataEngine {
 	/**
 	 * Append standard worklog record into independent Worklogs storage and update worklog.md summary
 	 */
-	public async appendWorklog(worklogUri: URI, record: IWorklogRecord): Promise<void> {
+	public async appendWorklog(worklogUri: URI, record: IWorklogRecord, updateBy?: 'User' | 'AI Agent'): Promise<void> {
 		try {
-			await this.appendWorklogStrict(worklogUri, record);
+			await this.appendWorklogStrict(worklogUri, record, updateBy);
 		} catch (err) {
 			console.error('Failed to append worklog via TicketWorklogStorage:', err);
 		}
 	}
 
 	/** CI-136: {@link appendWorklog} that throws when the record could not be written (the caller reports it). */
-	public async appendWorklogStrict(worklogUri: URI, record: IWorklogRecord): Promise<void> {
+	public async appendWorklogStrict(worklogUri: URI, record: IWorklogRecord, updateBy: 'User' | 'AI Agent' = 'AI Agent'): Promise<void> {
 		const storage = new TicketWorklogStorage(this.fileService);
 		await storage.saveWorklog(dirname(worklogUri), {
 			user_request: record.user_request,
@@ -2963,7 +2965,7 @@ export class TicketDataEngine {
 			update_details: record.update_details,
 			update_conclusion: record.update_conclusion,
 			commit: record.commit ?? undefined,
-			update_by: 'AI Agent'
+			update_by: updateBy
 		});
 	}
 

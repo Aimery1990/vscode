@@ -5,6 +5,7 @@
 import { $, append } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
+import { chatCopyButton, showCopied } from './chatCopyButton.js';
 import { AgentCentralProgress, AgentStepRowState, clockTime, formatDuration, IAgentStepRow } from '../common/agentCentralProgress.js';
 
 const STATE_ICON: Record<AgentStepRowState, ThemeIcon> = {
@@ -32,8 +33,6 @@ export interface IAgentProgressRowCopy {
 	write(text: string): Promise<void>;
 }
 
-/** UI-169: how long a row's Copy says "Copied" */
-const COPIED_MS = 2000;
 
 function iconEl(icon: ThemeIcon, spin = false): HTMLElement {
 	const el = $('span' + ThemeIcon.asCSSSelector(icon));
@@ -163,11 +162,7 @@ export class AgentCentralProgressView {
 	/** UI-169: the row's Copy (copies the complete original text of the step; never opens or closes anything). */
 	private drawCopyButton(rowEl: HTMLElement, index: number, label: string): void {
 		const rowCopy = this.rowCopy!;
-		const btn = append(rowEl, $<HTMLButtonElement>('button.centered-chat-progress-copy', { type: 'button', title: 'Copy', 'aria-label': `Copy the full text of this step: ${label}` }));
-		const icon = append(btn, iconEl(Codicon.copy));
-		const text = append(btn, $('span.centered-chat-progress-copy-label'));
-		text.textContent = 'Copy';
-		let timer: ReturnType<typeof setTimeout> | undefined;
+		const btn = append(rowEl, chatCopyButton('centered-chat-progress-copy', `Copy the full text of this step: ${label}`));
 		btn.onmousedown = e => e.stopPropagation();
 		btn.onclick = async e => {
 			e.preventDefault();
@@ -178,19 +173,7 @@ export class AgentCentralProgressView {
 			} catch {
 				ok = false;
 			}
-			icon.className = ThemeIcon.asClassName(ok ? Codicon.check : Codicon.error);
-			text.textContent = ok ? 'Copied' : 'Copy failed';
-			btn.title = ok ? 'Copied' : 'Copy failed';
-			btn.classList.add('copied');
-			if (timer) {
-				clearTimeout(timer);
-			}
-			timer = setTimeout(() => {
-				icon.className = ThemeIcon.asClassName(Codicon.copy);
-				text.textContent = 'Copy';
-				btn.title = 'Copy';
-				btn.classList.remove('copied');
-			}, COPIED_MS);
+			showCopied(btn, ok);
 		};
 	}
 

@@ -2236,7 +2236,7 @@ Streaming & Markdown Output Styles
 	font-variant-numeric: tabular-nums;
 }
 
-/* UI-169 (ANYAG-0807): each step row has a Copy at its end (the complete original text of the step; same look as the website's row Copy). Icon only; after a click it says "Copied" for 2 seconds. */
+/* UI-169 (ANYAG-0807): each step row has a Copy at its end (the complete original text of the step; same look as the website's row Copy). Icon only; after a click the check icon for 2 seconds (UI-177: no words). */
 .centered-chat-progress-copy {
 	flex: 0 0 auto;
 	display: inline-flex;
@@ -2279,14 +2279,6 @@ Streaming & Markdown Output Styles
 
 .centered-chat-progress-copy .codicon {
 	font-size: 12px;
-}
-
-.centered-chat-progress-copy-label {
-	display: none;
-}
-
-.centered-chat-progress-copy.copied .centered-chat-progress-copy-label {
-	display: inline;
 }
 
 .centered-chat-progress-thinking {

@@ -61,6 +61,7 @@ export interface IQuickNotesConversionService {
 	/**
 	 * UI-177: the one way a ticket is made from a text (a note, a selection in an AI chat or card output): a ticket of
 	 * `ticketType` under `parent` (a ticket folder or a workspace root) with the title and the description as given.
+	 * It is the user's action: its work log entry says "Update By: User".
 	 */
 	createTicketFromText(options: ITextTicketOptions): Promise<ITextTicketResult>;
 }
@@ -369,7 +370,7 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 				update_conclusion: `Ticket created from ${options.sourceLabel}.`,
 				commit: null
 			}
-		});
+		}, { updateBy: 'User' }); // UI-177: the user made it (Quick Note conversion, Make ticket...)
 		return { ticketId: res.ticket_id, folder: URI.file(res.folder_path), status: res.status, statusWarning: res.status_warning || undefined };
 	}
 

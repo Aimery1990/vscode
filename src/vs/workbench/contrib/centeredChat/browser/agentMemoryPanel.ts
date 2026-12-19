@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { chatCopyButton, showCopied } from './chatCopyButton.js';
 import './media/agentMemory.css';
 import { $, addDisposableListener, append, clearNode } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -466,12 +467,18 @@ export class AgentMemoryPanel extends Disposable {
 			return text;
 		};
 		button(Codicon.edit, 'Edit', 'agent-memory-edit', () => { this.editing = key; this.refresh(); });
-		const copyLabel = button(Codicon.copy, 'Copy', 'agent-memory-copy', async () => {
+		// UI-177: the copy icon only (the whole memory file)
+		const copyBtn = append(actions, chatCopyButton('centered-chat-header-btn agent-memory-copy', `Copy memory ${m.name}`));
+		this.renderDisposables.add(addDisposableListener(copyBtn, 'click', async e => {
+			e.stopPropagation();
 			const raw = await store.readRaw(m.name).catch(() => undefined);
-			await this.clipboardService.writeText(raw ?? m.body);
-			copyLabel.textContent = 'Copied';
-			setTimeout(() => { copyLabel.textContent = 'Copy'; }, 2000);
-		});
+			try {
+				await this.clipboardService.writeText(raw ?? m.body);
+				showCopied(copyBtn);
+			} catch {
+				showCopied(copyBtn, false);
+			}
+		}));
 		button(Codicon.trash, 'Delete', 'agent-memory-delete', () => {
 			// the confirmation stays inside the panel (a window dialog would open behind the floating Agent Central)
 			actions.style.display = 'none';
