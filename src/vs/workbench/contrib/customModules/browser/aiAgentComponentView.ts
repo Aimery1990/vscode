@@ -6,6 +6,7 @@ import { IPermissionRequest } from '../../aiAgent/common/permissionRequest.js';
 import { permissionRequests, renderPermissionRequest } from '../../aiAgent/browser/permissionRequests.js';
 import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { $, append, clearNode } from '../../../../base/browser/dom.js';
+import { copyIconButton as sharedCopyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { AGENT_EFFORTS, AgentEffort, describeStopReason } from '../../aiAgent/common/agentLoop.js';
@@ -14,7 +15,7 @@ import { AI_AGENT_DEFAULTS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgent
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
-import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
+import { accButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
 import { activeToolGrants, aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
 import { IProjectMapFormHost, IProjectMapStatus, projectMapStatusLine, projectPlaceLine } from '../../aiAgent/common/projectMapTools.js';
 import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
@@ -973,7 +974,8 @@ interface ICopyContext {
 }
 
 function copyIconButton(ctx: ICopyContext, key: string, label: string, title: string, className: string, small: boolean, text: () => string | Promise<string>): HTMLButtonElement {
-	const btn = accIconButton(Codicon.copy, label, { title, 'data-copy-key': key }, `${className} ai-agent-copy-icon${small ? ' acc-icon-btn-small' : ''}`);
+	// UI-178: the shared copy icon button; `persist` keeps the check across the redraws of a running card
+	const btn = sharedCopyIconButton(`acc-icon-btn ${className} ai-agent-copy-icon${small ? ' acc-icon-btn-small' : ''}`, title, { ariaLabel: label, persist: { scope: ctx.scope, key }, attrs: { 'data-copy-key': key } });
 	btn.onmousedown = ev => ev.stopPropagation();
 	btn.onclick = ev => {
 		ev.preventDefault();
@@ -984,13 +986,8 @@ function copyIconButton(ctx: ICopyContext, key: string, label: string, title: st
 		} else {
 			void t.then(v => ctx.onCopy(v));
 		}
-		markCopied(ctx.scope, key);
-		showCopied(btn, COPIED_MS);
+		showCopied(btn);
 	};
-	const left = (copiedUntil.get(ctx.scope)?.get(key) ?? 0) - Date.now();
-	if (left > 0) {
-		showCopied(btn, left);
-	}
 	return btn;
 }
 
@@ -1026,42 +1023,6 @@ export function aiAgentRunCopyText(state: IAiAgentRunViewState): string | Promis
 /** UI-174: how many entries a list of "What the agent changed" shows before "Show all N". */
 const CHANGES_SHOWN = 5;
 
-/** UI-173: how long a copy button shows "Copied" (the check icon). */
-const COPIED_MS = 2000;
-
-/** UI-175: per card (the run view's parent) and copy button: until when it shows the check, across re-renders. */
-const copiedUntil = new WeakMap<HTMLElement, Map<string, number>>();
-
-function markCopied(scope: HTMLElement, key: string): void {
-	let m = copiedUntil.get(scope);
-	if (!m) {
-		m = new Map();
-		copiedUntil.set(scope, m);
-	}
-	m.set(key, Date.now() + COPIED_MS);
-}
-
-/** UI-173 / UI-175: a copy button shows the check icon for `ms`, then the copy icon again (no words either way). */
-function showCopied(btn: HTMLButtonElement, ms: number): void {
-	const icon = btn.firstElementChild;
-	if (icon) {
-		icon.className = ThemeIcon.asClassName(Codicon.check);
-	}
-	btn.classList.add('copied');
-	btn.setAttribute('data-copied', 'true');
-	const prev = Number(btn.dataset.copyTimer);
-	if (prev) {
-		clearTimeout(prev);
-	}
-	btn.dataset.copyTimer = String(setTimeout(() => {
-		if (icon) {
-			icon.className = ThemeIcon.asClassName(Codicon.copy);
-		}
-		btn.classList.remove('copied');
-		btn.removeAttribute('data-copied');
-		delete btn.dataset.copyTimer;
-	}, ms));
-}
 
 function stepTitle(t: IAiAgentTraceEntry): { text: string; blocked: boolean } {
 	if (t.sub?.tool === COMPLETION_CHECK) {

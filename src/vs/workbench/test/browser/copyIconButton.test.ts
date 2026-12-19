@@ -62,4 +62,22 @@ suite('UI-177 / UI-178 copy buttons are icons (shared helper)', () => {
 		assert.strictEqual(chip.title, 'Variable Name of this card');
 		assert.ok(!chip.classList.contains('copied'));
 	});
+
+	test('persist: a button drawn again within the 2 s keeps the check (same scope + key), then the copy icon', () => {
+		const scope = {};
+		const b1 = copyIconButton('x', 'Copy all steps', { persist: { scope, key: 'all' }, ariaLabel: 'Copy all' });
+		assert.strictEqual(b1.getAttribute('aria-label'), 'Copy all');
+		assert.strictEqual(b1.title, 'Copy all steps');
+		showCopied(b1);
+		clock.tick(1300);
+		const b2 = copyIconButton('x', 'Copy all steps', { persist: { scope, key: 'all' } });
+		assert.ok(icon(b2).includes('codicon-check'), 'redrawn button keeps the check');
+		const other = copyIconButton('x', 'Copy answer', { persist: { scope, key: 'answer' } });
+		assert.ok(icon(other).includes('codicon-copy'), 'another key is not affected');
+		clock.tick(700);
+		assert.ok(icon(b2).includes('codicon-copy'));
+		assert.strictEqual(b2.title, 'Copy all steps');
+		const b3 = copyIconButton('x', 'Copy all steps', { persist: { scope, key: 'all' } });
+		assert.ok(icon(b3).includes('codicon-copy'), 'after 2 s a new drawing shows the copy icon');
+	});
 });
