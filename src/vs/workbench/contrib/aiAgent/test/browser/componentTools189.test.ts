@@ -91,7 +91,10 @@ suite('CI-189 components as tools, one tool list', () => {
 		store.add(setComponentRunHost({ runComponent: async r => { seen.push(r); return { status: 'success', output: 'ran', durationMs: 3, log: 'ok' }; } }));
 		const run = (args: Record<string, unknown>, perms: string[]) => { const c = ctx(perms); return runComponent(args, c, guard(c), CancellationToken.None); };
 		const err = async (args: Record<string, unknown>, perms: string[]) => String(JSON.parse((await run(args, perms)).text).error);
-		assert.match(await err({ type: 'shell', config: { shellScript: 'ls' } }, ['components.run']), /"Run commands" is not allowed/);
+		assert.match(await err({ type: 'shell', config: { shellScript: 'npm test' } }, ['components.run']), /"Run commands" is not allowed/);
+		// CI-202: a Shell run that only reads files is missing "Read files", not "Run commands"
+		const readOnly = JSON.parse((await run({ type: 'shell', config: { shellScript: 'ls' } }, ['components.run'])).text);
+		assert.deepStrictEqual([readOnly.missing_permission, /Read files/.test(readOnly.error), /Run commands" is not allowed/.test(readOnly.error)], ['files.read', true, false]);
 		assert.match(await err({ type: 'shell', config: { shellScript: 'ls', shellCwd: '/outside' } }, ['components.run', 'commands.run']), /outside the folders this AI Agent may use/);
 		const ok = await run({ type: 'shell', config: { shellScript: 'ls', shellCwd: 'sub' }, inputs: { n: 1 } }, ['components.run', 'commands.run']);
 		assert.strictEqual(JSON.parse(ok.text).success, true);

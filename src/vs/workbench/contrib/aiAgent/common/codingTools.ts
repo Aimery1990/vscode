@@ -510,11 +510,15 @@ export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]
 		ctx.permissions.includes('commands.run') ? 'run commands' : ''
 	].filter(Boolean);
 	const lines = [
-		`FILES AND COMMANDS: you may ${can.join(', ')} only inside these folders (paths outside them are refused):`,
+		can.length
+			? `FILES AND COMMANDS: you may ${can.join(', ')} only inside these folders (paths outside them are refused):`
+			: 'FILES AND COMMANDS: you may not use files or run commands yet (every call needs the user\'s permission). Folders:',
 		...(ctx.allowedFolders.length ? ctx.allowedFolders.map((f, i) => `${i + 1}. ${f}`) : ['(none: no folder is allowed yet)']),
 		'Relative paths are taken from the first folder. Files that likely hold secrets (.env, keys, credentials) are always refused: do not try to read them another way.',
 		'Work like a careful developer: look first (list, search, read the files you will change), make small exact edits with anyagent_edit_file (anyagent_write_file for new files or full rewrites)' + (ctx.permissions.includes('commands.run') ? ', then build and run the tests with anyagent_run_command, read the errors, fix them and run again until they pass.' : '.'),
-		'Never claim a file was changed or a test passed unless a tool result in this run shows it.'
+		'Never claim a file was changed or a test passed unless a tool result in this run shows it.',
+		// CI-202 (ANYAG-0873): reading never goes through Shell / Python; a missing permission is asked for, not worked around
+		'Read, list and search files only with anyagent_read_file, anyagent_list_files and anyagent_search_files (they need "Read files"); never with Shell, Python or other components.'
 	];
 	if (ctx.permissions.includes('files.read') && projectMapEnabled()) {
 		// CI-192: start from the project map, not from text searches

@@ -112,7 +112,7 @@ const PERMISSION_DEFS: readonly Omit<IAiAgentPermission, 'tools'>[] = [
 	},
 	{
 		id: 'commands.run', subject: 'commands', action: 'run', label: 'Run commands', changes: true, scoped: false,
-		help: 'The agent can run command lines (build, tests, git ...) in the folders it may use. Commands run with your own permissions on this computer.'
+		help: 'The agent can run command lines (build, tests, git ...) in the folders it may use. Commands run with your own permissions on this computer. Not needed to read files (that is Read files).'
 	},
 	// CI-189 (ANYAG-0837): what only Agent Central could do before; off by default except Read memory (CI-197)
 	{

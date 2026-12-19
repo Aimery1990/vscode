@@ -21,9 +21,10 @@ import { RequestChannelClient } from '../../../../platform/request/common/reques
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { ILanguageModelToolsService, IToolResult } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_CODING_MAX_STEPS, AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
-import { AGENT_CODING_COMPACTION, codingGuidance, codingToolDef, codingToolsFor, isCodingTool } from '../../aiAgent/common/codingTools.js';
-import { permissionRefusal, refusalResultFor } from '../../aiAgent/common/aiAgentAccessRefusal.js';
-import { permissionById } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool } from '../../aiAgent/common/codingTools.js';
+import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
+import { ASK_PERMISSION_GUIDANCE, buildPermissionRequest, permissionAnswerWords, runAskingPermission } from '../../aiAgent/common/permissionRequest.js';
+import { permissionRequests, renderPermissionRequest } from '../../aiAgent/browser/permissionRequests.js';
 import { AGENT_WORK_GUIDE, isComponentTool } from '../../aiAgent/common/componentTools.js';
 import { isProjectMapTool } from '../../aiAgent/common/projectMapTools.js';
 import { agentToolEntry, toolAllowedBy } from '../../aiAgent/common/agentToolRegistry.js';
@@ -372,6 +373,8 @@ interface IAnswerExtras {
 	readonly fullTexts: IChatFullText[];
 	/** CI-172: the fake-claim guard of this answer (its finishAnswer gives the answer as shown and saved) */
 	readonly claimGuard?: AgentCentralClaimGuard;
+	/** CI-202: where this answer shows a permission request while it waits for the user (desktop answers only) */
+	readonly permissionHost?: HTMLElement;
 }
 
 export interface IChatSessionRecord {
@@ -4476,11 +4479,12 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-189: the short "how to work in AnyAgent" guide (the same as an AI Agent card's)
 		prompt += `\n\n${AGENT_WORK_GUIDE}`;
 		// CI-188: files and commands (the "Agent Central: Files and Commands" setting)
-		if (this.centralCodingTools().length > 0) {
+		{
 			try {
 				const ctx = await this.centralCodingContext();
 				if (ctx) {
-					prompt += `\n\n${codingGuidance(ctx)}`;
+					// CI-202: a missing permission or folder is asked for in the chat (never worked around)
+					prompt += `\n\n${codingGuidance(ctx)}\n${ASK_PERMISSION_GUIDANCE}`;
 					// CI-192: the project overview of Agent Central's folders (the same block an AI Agent card gets)
 					const overview = await this.instantiationService.invokeFunction(a => a.get(ICodingToolsService)).projectOverview(ctx);
 					if (overview) {
@@ -5038,7 +5042,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 		};
 
-		const extras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard() };
+		// CI-202: a permission request of this answer shows under its text while the answer waits for the click
+		const permissionHost = append(aiMsg, $('.centered-chat-permission-requests'));
+		const extras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard(), permissionHost };
 		try {
 			// CI-160: summarize the earlier messages first when the chat has grown long (only then the user waits for it)
 			let summarizing: HTMLElement | undefined;
@@ -5200,7 +5206,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const memory = usesMemory ? this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService)) : undefined;
 		memory?.setChatSourceForCall(callId, memorySource);
 		try {
-			const result = isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token) : await this.centralRunTicket(toolId, args, token) ?? await this.languageModelToolsService.invokeTool(
+			const result = isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, extras?.permissionHost && chatSessionId ? { host: extras.permissionHost, sessionId: chatSessionId, onToken } : undefined) : await this.centralRunTicket(toolId, args, token) ?? await this.languageModelToolsService.invokeTool(
 				{ callId, toolId, parameters: args, context: undefined },
 				async (t) => Math.ceil(t.length / 4),
 				token
@@ -5436,7 +5442,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const permissions = web ? [] : this.centralPermissions();
 		const allowed = tools.filter(t => {
 			const entry = agentToolEntry(t.id);
-			return !entry || toolAllowedBy(entry, permissions) || (web && isAgentCentralWebTool(t.id));
+			// CI-202: every file and command tool is given on the computer; a call its settings do not allow asks the user
+			return !entry || toolAllowedBy(entry, permissions) || (web && isAgentCentralWebTool(t.id)) || (!web && isCodingTool(t.id));
 		});
 		return web ? allowed.filter(t => isAgentCentralWebTool(t.id) && !isCodingTool(t.id) && !isComponentTool(t.id)) : allowed;
 	}
@@ -5493,16 +5500,27 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	/** CI-188: a file / command tool call of Agent Central, with its folders (the focused workspace too). CI-189: components too. */
-	private async runCentralCodingTool(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<IToolResult> {
+	private async runCentralCodingTool(toolId: string, args: Record<string, unknown>, token: CancellationToken, ask?: { readonly host: HTMLElement; readonly sessionId: string; readonly onToken: (t: string) => void }): Promise<IToolResult> {
 		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
-		const ctx = await this.centralCodingContext();
-		if (isCodingTool(toolId) && !this.centralCodingTools().includes(toolId)) {
-			const error = 'Not run: Agent Central may not use this tool. Turn on "Agent Central: Files and Commands" in Settings (read: read files; full: also change files and run commands).';
-			// CI-190: what is missing, where to turn it on, and to stop and tell the user (never change the setting itself)
-			const permission = codingToolDef(toolId)?.permissions[0] ?? 'files.read';
-			return { content: [{ kind: 'text', value: refusalResultFor(ctx, permissionRefusal(ctx, permission, permissionById(permission)?.label, error)) }], toolResultError: error };
-		}
-		const r = await service.run(toolId, args, ctx, token);
+		// CI-202 (ANYAG-0873): a call refused for a missing permission or folder asks the user in the chat and, on Allow,
+		// runs again (the answer goes on without a new message); the user's click is the only approval
+		const r = await runAskingPermission({
+			tool: toolId, args,
+			context: () => this.centralCodingContext(),
+			run: ctx => service.run(toolId, args, ctx, token),
+			parse: parseAccessRefusal,
+			request: async refusal => ask ? buildPermissionRequest({
+				id: generateUuid(), key: `central:${ask.sessionId}`, asker: 'central', who: 'Agent Central', refusal, tool: toolId, args,
+				folder: refusal.kind === 'folder' ? await service.suggestFolder(refusal.missing) : undefined
+			}) : undefined,
+			ask: request => {
+				const view = renderPermissionRequest(ask!.host, request, a => permissionRequests.answer(request.id, a));
+				view.scrollIntoView({ block: 'nearest' });
+				return permissionRequests.ask(request, token).finally(() => view.remove());
+			},
+			persist: (request, a) => service.applyCentralAnswer(request, a),
+			onAnswer: (request, a) => ask?.onToken(`>\n> **Permission:** ${request.action} (needs ${request.kind === 'folder' ? `the folder ${request.missing}` : `"${request.label}"`}): ${permissionAnswerWords(a)}.\n`)
+		});
 		let error: string | undefined;
 		if (r.isError) {
 			try { error = String(JSON.parse(r.text).error ?? 'The tool failed.'); } catch { error = 'The tool failed.'; }

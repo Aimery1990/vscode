@@ -43,9 +43,10 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 				localize('anyagentAgentCentralCoding.read', "Agent Central can list, read and search files in its folders."),
 				localize('anyagentAgentCentralCoding.full', "Agent Central can also create, change and delete files and run commands in its folders, without asking. Commands run with your own permissions on this computer.")
 			],
-			default: 'off',
+			// CI-202 (ANYAG-0873): reading the user's own files in its folders is on by default; changes and commands stay off
+			default: 'read',
 			scope: ConfigurationScope.APPLICATION,
-			description: localize('anyagentAgentCentralCoding.mode', "What Agent Central may do with files and commands. Its folders: the open workspace folders, the workspace of the ticket it is focused on, and the folders under \"Agent Central: Coding Folders\". Files that likely hold secrets (.env, keys) are never used.")
+			description: localize('anyagentAgentCentralCoding.mode', "What Agent Central may do with files and commands without asking. When it needs more, it asks you in the chat (Allow once, Always allow or Don't allow). Its folders: the open workspace folders, the workspace of the ticket it is focused on, and the folders under \"Agent Central: Coding Folders\". Files that likely hold secrets (.env, keys) are never used.")
 		},
 		[CENTRAL_CODING_FOLDERS_SETTING]: {
 			type: 'array',

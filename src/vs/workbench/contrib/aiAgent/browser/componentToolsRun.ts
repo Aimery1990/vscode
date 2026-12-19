@@ -9,7 +9,7 @@ import { validateComponentConfig } from '../../customModules/common/componentCon
 import { ICodingToolContext, IPathRefusal, IResolvedPath } from '../common/codingTools.js';
 import { permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { permissionById } from '../common/aiAgentToolGroups.js';
-import { componentRunPolicy, componentRunProblem, GET_COMPONENT_SPEC_TOOL, LIST_COMPONENTS_TOOL, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
+import { componentRunMissingPermission, componentRunPolicy, componentRunProblem, GET_COMPONENT_SPEC_TOOL, LIST_COMPONENTS_TOOL, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
 
 /*
  * CI-189 (ANYAG-0837): the work of anyagent_list_components / get_component_spec / run_component. A component runs
@@ -119,8 +119,8 @@ export async function runComponent(args: Record<string, unknown>, ctx: ICodingTo
 	const problem = componentRunProblem(type, config, ctx.permissions, ctx.who);
 	if (problem) {
 		// CI-190: a permission that is not ticked: what is missing, where to add it and to stop
-		const policy0 = componentRunPolicy(type, config);
-		const missing = policy0.runnable ? ['components.run', ...policy0.needs].find(id => !ctx.permissions.includes(id)) : undefined;
+		// CI-202: a Shell / Python run that only reads files is missing "Read files", not "Run commands"
+		const missing = componentRunMissingPermission(type, config, ctx.permissions);
 		return missing ? { text: refusalResultFor(ctx, permissionRefusal(ctx, missing, permissionById(missing)?.label, problem)), isError: true } : fail(problem);
 	}
 	const errors = validateComponentConfig(type, config, { writableRoles: ['config'], checkRequired: true, aiWrite: true });

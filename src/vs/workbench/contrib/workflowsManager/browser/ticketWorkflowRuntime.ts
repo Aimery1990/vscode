@@ -60,13 +60,16 @@ import { buildDynamicListContextValue } from '../common/dynamicListValue.js';
 import { publishStoredComponentResults, ticketRunDescription, ticketRunOriginOf, ticketRunTitle } from '../common/ticketRunContext.js';
 import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain } from '../common/subWorkflowCallGraph.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
-import { aiAgentAllowedFolders, buildAiAgentTicketValue, effectiveAiAgentConfig, failedAiAgentRunRecord, hasCredentialReference, IAiAgentRunRecord, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_TOOLS_VERSION, aiAgentAllowedFolders, buildAiAgentTicketValue, effectiveAiAgentConfig, failedAiAgentRunRecord, hasCredentialReference, IAiAgentRunRecord, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
 import { aiAgentStepDetails, IAiAgentCardDeps, runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
 import { AI_AGENT_NODE_RUNS_DIR, compactAiAgentRecordForNode, nodeFullRunFileName, nodeFullRunFileText } from '../../aiAgent/common/aiAgentOutput.js';
 import { aiAgentReadsMemory, buildCardMemoryText, ICardMemoryText, isCardMemoryOn, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { instructionFilesBlock, readInstructionFiles } from '../../aiAgent/common/instructionFiles.js';
 import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { askCardPermission } from '../../aiAgent/browser/permissionRequests.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { AiAgentPermissionId } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from './aiAgentRunTools.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -6705,9 +6708,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		}
 		// CI-188: the file and command tools with the card's "Folders the agent may use"; CI-189: and the component tools
 		let coding: IAiAgentCardDeps['coding'];
+		let persistGrant: IAiAgentCardDeps['persistGrant'];
 		try {
 			const codingService = this.instantiationService.invokeFunction(accessor => accessor.get(ICodingToolsService));
-			const context: ICodingToolContext = {
+			let context: ICodingToolContext = {
 				allowedFolders: aiAgentAllowedFolders(config, wsFolder),
 				protectedFolders: await codingService.protectedFolders(),
 				permissions: config.agentTools,
@@ -6720,11 +6724,23 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				workspaceFolder: wsFolder
 			};
 			coding = {
-				context,
-				run: (toolId, args, token) => codingService.run(toolId, args, context, token),
+				get context() { return context; },
+				run: (toolId, args, token, ctx) => codingService.run(toolId, args, ctx ?? context, token),
 				overview: () => codingService.projectOverview(context),
+				suggestFolder: folder => codingService.suggestFolder(folder),
 				// CI-201: the paths and names of the final answer and the documents it wrote are looked up (no model call)
 				checkReferences: query => codingService.checkReferences(context, query)
+			};
+			// CI-202 (ANYAG-0873): "Always allow" ticks the permission / adds the folder on the card (saved with the run's value)
+			persistGrant = request => {
+				if (request.kind === 'folder') {
+					ticketConfig.agentFolders = [...new Set([...(ticketConfig.agentFolders ?? config.agentFolders ?? []), request.missing])];
+					context = { ...context, allowedFolders: [...new Set([...context.allowedFolders, request.missing])] };
+				} else {
+					ticketConfig.agentTools = [...new Set([...(ticketConfig.agentTools ?? config.agentTools), request.missing as AiAgentPermissionId])];
+					ticketConfig.agentToolsVersion = AI_AGENT_TOOLS_VERSION;
+					context = { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
+				}
 			};
 		} catch (err) {
 			this.logService.warn(`[TicketWorkflowRuntime] AI Agent '${fieldLabel}': the file, command and component tools are not available: ${err instanceof Error ? err.message : String(err)}`);
@@ -6740,6 +6756,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				credentials: services.credentials,
 				tools: services.tools,
 				coding,
+				// CI-202: a refused call asks the user (on the card and as a notification) and waits
+				askPermission: (request, token) => askCardPermission(this.instantiationService.invokeFunction(a => a.get(INotificationService)), request, token),
+				persistGrant,
 				// CI-196: the final answer is checked by meaning; helper models stay cheaper than the picked model
 				checkCompletion: true,
 				priceOf,

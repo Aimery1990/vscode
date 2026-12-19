@@ -10,7 +10,7 @@ import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { env as processEnv } from '../../../../base/common/process.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { IFileService, IFileStat } from '../../../../platform/files/common/files.js';
 import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
@@ -22,6 +22,7 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
 import { AI_AGENT_PERMISSION_IDS, CODING_PERMISSIONS, permissionById } from '../common/aiAgentToolGroups.js';
 import { CENTRAL_REFUSAL_ADVICE, permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { isComponentTool } from '../common/componentTools.js';
+import { centralSettingForPermission, IPermissionAnswer, IPermissionRequest, nearestProjectFolder } from '../common/permissionRequest.js';
 import { runComponentToolById } from './componentToolsRun.js';
 import { formatOutline, outlineOf } from '../../../../platform/projectMap/common/projectOutline.js';
 import { symbolsNamed } from '../../../../platform/projectMap/common/projectMapIndex.js';
@@ -43,7 +44,7 @@ import {
 
 export const ICodingToolsService = createDecorator<ICodingToolsService>('anyagentCodingToolsService');
 
-/** Agent Central: "Files and commands" (off: the tools are not given to it). */
+/** Agent Central: "Files and commands" (CI-202: default read; off: no file access; full: also changes and commands). */
 export const CENTRAL_CODING_SETTING = 'anyagent.agentCentral.filesAndCommands';
 /** Agent Central: folders it may use besides the open workspace folders. */
 export const CENTRAL_CODING_FOLDERS_SETTING = 'anyagent.agentCentral.codingFolders';
@@ -52,6 +53,11 @@ export const CENTRAL_SSH_SETTING = 'anyagent.agentCentral.sshComponents';
 /** CI-189: Agent Central may run Browser components and HTTP requests that send data. Default off. */
 export const CENTRAL_WEB_SETTING = 'anyagent.agentCentral.webRequests';
 export type CentralCodingMode = 'off' | 'read' | 'full';
+
+/** CI-202: the mode of a setting value: "off" and "full" as set; anything else (not set, unknown) is the default "read". */
+export function centralModeOf(v: unknown): CentralCodingMode {
+	return v === 'off' || v === 'full' ? v : 'read';
+}
 
 /** What one tool call did (the caller records the file / command change). */
 export interface ICodingToolRun {
@@ -80,6 +86,10 @@ export interface ICodingToolsService {
 	projectOverview(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>): Promise<string>;
 	/** CI-201: the reference check of an AI's paths and names in the folders of `ctx` (undefined: no map, e.g. no Read files). */
 	checkReferences(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>, query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined>;
+	/** CI-202: the folder to offer for a refused path's folder: its git project root, else the folder itself. */
+	suggestFolder(folder: string): Promise<string>;
+	/** CI-202: stores Agent Central's "Always allow" / "Allow all" of a permission request (the user's click only). */
+	applyCentralAnswer(request: IPermissionRequest, answer: IPermissionAnswer): Promise<void>;
 }
 
 export const CENTRAL_WHERE_TO_ADD = 'Settings > "Agent Central: Coding Folders"';
@@ -148,8 +158,8 @@ export class CodingToolsService implements ICodingToolsService {
 	) { }
 
 	centralMode(): CentralCodingMode {
-		const v = this.configurationService.getValue<string>(CENTRAL_CODING_SETTING);
-		return v === 'read' || v === 'full' ? v : 'off';
+		// CI-202 (ANYAG-0873): reading files is the default (only an explicit "off" turns it off)
+		return centralModeOf(this.configurationService.getValue<unknown>(CENTRAL_CODING_SETTING));
 	}
 
 	centralPermissions(): string[] {
@@ -177,6 +187,51 @@ export class CodingToolsService implements ICodingToolsService {
 		extraFolders.forEach(add);
 		(Array.isArray(added) ? added : []).forEach(f => add(String(f ?? '')));
 		return { allowedFolders: folders, protectedFolders: await this.protectedFolders(), permissions: this.centralPermissions(), who: 'Agent Central', whereToAdd: CENTRAL_WHERE_TO_ADD, whereToAddPermission: centralWhereToAddPermission, refusalAdvice: CENTRAL_REFUSAL_ADVICE, workspaceFolder: workspaceFolder ?? extraFolders[0] ?? folders[0] };
+	}
+
+	async suggestFolder(folder: string): Promise<string> {
+		let home: string | undefined;
+		try {
+			home = (await this.instantiationService.invokeFunction(a => a.get(IPathService)).userHome({ preferLocal: true })).fsPath;
+		} catch {
+			home = processEnv['HOME'] || processEnv['USERPROFILE'];
+		}
+		return nearestProjectFolder(folder, dir => this.fileService.exists(URI.file(this.path.join(dir, '.git'))), home, this.path.sep);
+	}
+
+	async applyCentralAnswer(request: IPermissionRequest, answer: IPermissionAnswer): Promise<void> {
+		const set = (key: string, value: unknown) => this.configurationService.updateValue(key, value, ConfigurationTarget.USER);
+		if (answer.answer === 'all') {
+			await set(CENTRAL_CODING_SETTING, 'full');
+			if (answer.ssh) {
+				await set(CENTRAL_SSH_SETTING, true);
+			}
+			if (answer.web) {
+				await set(CENTRAL_WEB_SETTING, true);
+			}
+		}
+		if (answer.answer !== 'always' && answer.answer !== 'all') {
+			return;
+		}
+		if (request.kind === 'folder') {
+			const had = this.configurationService.getValue<unknown>(CENTRAL_CODING_FOLDERS_SETTING);
+			const list = (Array.isArray(had) ? had : []).map(f => String(f ?? '')).filter(Boolean);
+			if (!list.includes(request.missing)) {
+				await set(CENTRAL_CODING_FOLDERS_SETTING, [...list, request.missing]);
+			}
+			return;
+		}
+		if (answer.answer === 'always') {
+			const s = centralSettingForPermission(request.missing);
+			if (s?.key === 'filesAndCommands') {
+				// never lower: "full" stays full when reading is allowed
+				if (!(s.value === 'read' && this.centralMode() === 'full')) {
+					await set(CENTRAL_CODING_SETTING, s.value);
+				}
+			} else if (s) {
+				await set(s.key === 'sshComponents' ? CENTRAL_SSH_SETTING : CENTRAL_WEB_SETTING, true);
+			}
+		}
 	}
 
 	async projectOverview(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>): Promise<string> {

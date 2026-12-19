@@ -111,11 +111,70 @@ const PERMISSION_WORDS: Readonly<Record<string, string>> = {
 	'tickets.create': '"Create tickets"', 'tickets.run': '"Run tickets and workflows"', 'tickets.read': '"Read tickets"'
 };
 
+/** CI-202: shell commands that only look at files (list, read, search); nothing else in the script. */
+const READ_ONLY_SHELL_COMMANDS = new Set(['cat', 'head', 'tail', 'less', 'more', 'ls', 'find', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'file', 'stat', 'tree', 'nl', 'du', 'pwd', 'echo', 'cd', 'type', 'dir', 'get-content', 'gc', 'get-childitem', 'gci', 'select-string']);
+
+/**
+ * CI-202 (ANYAG-0873): whether a Shell or Python component evidently only reads, lists or searches files (e.g. `cat
+ * /a/b.md`, `ls src`, `open(p).read()`). Reading files needs "Read files" and the file tools, never "Run commands": the
+ * refusal of such a run names "Read files" (or the file tools when it is ticked), so the user is not told to allow commands.
+ */
+export function componentReadsFilesOnly(type: string, config: Readonly<Record<string, unknown>>): boolean {
+	const t = String(type || '').trim().toLowerCase();
+	if (t === 'shell') {
+		const script = String(config.shellScript ?? '').trim();
+		if (!script || /[>`]|\$\(/.test(script.replace(/2>\s*\/dev\/null|2>&1/g, ''))) {
+			return false;
+		}
+		const parts = script.split(/\n|;|&&|\|\||\|/).map(s => s.trim()).filter(s => s && !s.startsWith('#'));
+		return parts.length > 0 && parts.every(s => {
+			const words = s.split(/\s+/);
+			const cmd = (words[0] ?? '').toLowerCase();
+			if (cmd === 'sed') {
+				return words.includes('-n') && !words.some(w => w.startsWith('-i'));
+			}
+			if (cmd === 'find') {
+				return !words.some(w => /^-(exec|execdir|delete|ok|fprint)/.test(w));
+			}
+			return READ_ONLY_SHELL_COMMANDS.has(cmd);
+		});
+	}
+	if (t === 'python') {
+		const code = String(config.pythonCode ?? config.pythonScript ?? '');
+		const reads = /\bopen\s*\(|\.read_text\s*\(|\.read_bytes\s*\(|\bos\.listdir\s*\(|\bos\.walk\s*\(|\bglob\.glob\s*\(|\.iterdir\s*\(|\.rglob\s*\(/.test(code);
+		const writes = /\bopen\s*\([^)]*['"][^'"]*[wax+][^'"]*['"]|\.write(_text|_bytes)?\s*\(|\bsubprocess\b|\bos\.(system|popen|remove|unlink|rename|replace|makedirs|mkdir|rmdir)\b|\bshutil\b|\brequests\b|\burllib\b|\bsocket\b/.test(code);
+		return reads && !writes;
+	}
+	return false;
+}
+
+/**
+ * CI-202: the permission a refused component run is missing, as the refusal names it: "Read files" for a Shell / Python
+ * run that only reads files (none when Read files is ticked: the file tools are the way, nothing is missing), else the
+ * first permission that is not ticked. Undefined: it is allowed, or nothing to add.
+ */
+export function componentRunMissingPermission(type: string, config: Readonly<Record<string, unknown>>, permissions: readonly string[]): string | undefined {
+	const p = componentRunPolicy(type, config);
+	if (!p.runnable) {
+		return undefined;
+	}
+	if (permissions.includes('components.run') && !permissions.includes('commands.run') && p.needs.includes('commands.run') && componentReadsFilesOnly(type, config)) {
+		return permissions.includes('files.read') ? undefined : 'files.read';
+	}
+	return ['components.run', ...p.needs].find(id => !permissions.includes(id));
+}
+
 /** The refusal of a run, or undefined when `permissions` allow it. */
 export function componentRunProblem(type: string, config: Readonly<Record<string, unknown>>, permissions: readonly string[], who: string): string | undefined {
 	const p = componentRunPolicy(type, config);
 	if (!p.runnable) {
 		return `Not run: the ${type} component cannot run directly: ${p.why}.`;
+	}
+	if (permissions.includes('components.run') && !permissions.includes('commands.run') && p.needs.includes('commands.run') && componentReadsFilesOnly(type, config)) {
+		// CI-202: reading files never needs "Run commands": name "Read files" / the file tools, not commands
+		return permissions.includes('files.read')
+			? `Not run: ${who} may not read files with the ${type} component, and does not need to: use anyagent_read_file, anyagent_list_files or anyagent_search_files to read, list or search files ("Run commands" is not allowed and is not needed for reading).`
+			: `Not run: ${who} may not read files. Reading a file needs "Read files" (then anyagent_read_file, anyagent_list_files and anyagent_search_files), not the ${type} component and not "Run commands". Do not use Shell, Python or other components to read files.`;
 	}
 	const missing = ['components.run', ...p.needs].filter(id => !permissions.includes(id));
 	if (missing.length) {

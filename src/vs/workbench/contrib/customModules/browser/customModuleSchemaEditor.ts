@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicket.js';
+import { permissionRequests, renderPermissionRequest } from '../../aiAgent/browser/permissionRequests.js';
 import { componentTypeTag } from '../common/componentRegistry.js';
 import { effectiveTableAutoWriteDb, TABLE_AUTO_WRITE_DB_HINT, TABLE_AUTO_WRITE_DB_LABEL, tableAutoWriteDbStateText } from '../common/tableDbWrite.js';
 import { BUILT_IN_TEMPLATE_CATEGORY, getBuiltInTemplateDeleteMessage, isBuiltInTemplate } from '../common/builtInTemplates.js';
@@ -4508,6 +4509,21 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						this._clipboardService.writeText(text);
 						this.notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
 					});
+					// CI-202: a run of this node that waits for the user's permission shows its request here too
+					const nodeId = this.input instanceof CustomModuleSchemaEditorInput && isFlowchartNodeMode ? this.input.nodeId : undefined;
+					if (nodeId) {
+						const suffix = `#${nodeId}#${field.id || field.label}`;
+						const requestMount = agentOutPanel.insertBefore($('div.ai-agent-node-permission'), agentOutPanel.firstChild);
+						const drawRequest = () => {
+							requestMount.textContent = '';
+							const waiting = permissionRequests.all().find(r => r.asker === 'card' && r.key.startsWith('workflow:') && r.key.endsWith(suffix));
+							if (waiting) {
+								renderPermissionRequest(requestMount, waiting, a => permissionRequests.answer(waiting.id, a));
+							}
+						};
+						drawRequest();
+						const listener = permissionRequests.onDidChange(() => requestMount.isConnected ? drawRequest() : listener.dispose());
+					}
 					void (async () => {
 						try {
 							const credService = this._instantiationService.invokeFunction(accessor => accessor.get(IAgentCredentialService));

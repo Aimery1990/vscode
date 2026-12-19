@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { IPermissionRequest } from '../../aiAgent/common/permissionRequest.js';
+import { permissionRequests, renderPermissionRequest } from '../../aiAgent/browser/permissionRequests.js';
 import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -770,6 +772,8 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 /** What the run view shows: a run going on (live) or the last stored run. */
 export interface IAiAgentRunViewState {
 	readonly running: boolean;
+	/** CI-202: the permission request the running run waits on (shown with its buttons; status "Waiting for your permission"). */
+	readonly permissionRequest?: IPermissionRequest;
 	readonly step?: number;
 	readonly maxSteps: number;
 	readonly toolCalls?: number;
@@ -1129,7 +1133,9 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 
 	// 1. Answer (the AI Prompt card's output section)
 	let statusPill: HTMLElement;
-	if (state.running) {
+	if (state.running && state.permissionRequest) {
+		statusPill = accPill('Waiting for your permission', 'warning', Codicon.shield, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'waiting' });
+	} else if (state.running) {
 		statusPill = accPill('Running', 'accent', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'running' });
 	} else if (rec) {
 		// CI-168: Succeeded / Failed / Goal not reached / Stopped at limit / Stopped
@@ -1161,6 +1167,11 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 	}
 	if (rec && !done) {
 		renderRunError(section, rec);
+	}
+	if (state.running && state.permissionRequest) {
+		// CI-202: the run waits for the user's answer (the same request view as Agent Central)
+		const request = state.permissionRequest;
+		renderPermissionRequest(section, request, a => permissionRequests.answer(request.id, a));
 	}
 	const answerWrap = append(section, $('div.ai-agent-answer-wrap', { style: 'position: relative; min-width: 0;' }));
 	const box = append(answerWrap, $(`div.acc-output.ai-agent-answer${answer.json ? '.ai-agent-answer-json' : ''}`));

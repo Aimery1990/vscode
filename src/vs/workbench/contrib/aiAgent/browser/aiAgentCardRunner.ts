@@ -21,6 +21,7 @@ import { ICodingToolRun } from './codingToolsService.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, withOwnWorkspace } from '../common/aiAgentGuard.js';
 import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
 import { AI_AGENT_PERMISSIONS, allowedToolIds, isTemplateChangeTool, notAllowedToolText, permissionsChangeThings, permissionsOfTool } from '../common/aiAgentToolGroups.js';
+import { buildPermissionRequest, IPermissionAnswer, IPermissionRequest, permissionAnswerWords, runAskingPermission } from '../common/permissionRequest.js';
 import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE, IAccessRefusal, parseAccessRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { aiAgentLiveRuns } from './aiAgentLiveRuns.js';
@@ -82,13 +83,24 @@ export interface IAiAgentCardDeps {
 	/** CI-196: the estimated input price of a model (the saved price table), so helper models stay cheaper than the picked one. */
 	readonly priceOf?: (model: string) => number | undefined;
 	readonly coding?: {
+		/** The card's context now (CI-202: Always allow changes it during the run). */
 		readonly context: ICodingToolContext;
-		run(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<ICodingToolRun>;
+		/** CI-202: `ctx`: the context of this one call (Allow once); default `context`. */
+		run(toolId: string, args: Record<string, unknown>, token: CancellationToken, ctx?: ICodingToolContext): Promise<ICodingToolRun>;
 		/** CI-192: the PROJECT OVERVIEW of the card's folders for the system prompt. */
 		overview?(): Promise<string>;
+		/** CI-202: the folder to offer for a refused path (its git project root, else the folder itself). */
+		suggestFolder?(folder: string): Promise<string>;
 		/** CI-201: looks up the paths and names of the final answer (and the documents the run wrote) in the folders' project map; no model call. */
 		checkReferences?(query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined>;
 	};
+	/**
+	 * CI-202 (ANYAG-0873): a call refused for a missing permission or folder asks the user (the card shows the request,
+	 * status "Waiting for your permission") and waits; the run's time limit still counts. Undefined: refused as before.
+	 */
+	readonly askPermission?: (request: IPermissionRequest, token: CancellationToken) => Promise<IPermissionAnswer>;
+	/** CI-202: "Always allow": tick the permission / add the folder on the card (saved with the run). */
+	readonly persistGrant?: (request: IPermissionRequest) => Promise<void> | void;
 }
 
 /** CI-191: the notice of a run that answered early because it was close to a limit (its progress is saved). */
@@ -414,7 +426,36 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				return { text: JSON.stringify({ success: false, error: `${call.name} cannot run here (files and commands are only available in the desktop app).` }), isError: true };
 			}
 			sentParameters.set(call.id, call.args);
-			const r = await deps.coding.run(call.name, call.args, token);
+			const coding = deps.coding;
+			const ask = deps.askPermission;
+			// CI-202: a refused call asks the user and, on Allow, runs again; Don't allow: the agent goes on without it
+			const r: Partial<ICodingToolRun> & { text: string; isError: boolean } = ask ? await runAskingPermission({
+				tool: call.name, args: call.args,
+				context: () => coding.context,
+				run: ctx => coding.run(call.name, call.args, token, ctx),
+				parse: parseAccessRefusal,
+				request: async refusal => buildPermissionRequest({
+					id: generateUuid(), key: input.cardKey, asker: 'card', who: `AI Agent "${input.cardLabel || 'AI Agent'}"`, refusal, tool: call.name, args: call.args,
+					folder: refusal.kind === 'folder' && coding.suggestFolder ? await coding.suggestFolder(refusal.missing) : undefined
+				}),
+				ask: async request => {
+					live.permissionRequest = request;
+					input.onProgress?.(`Step ${live.step} · Waiting for your permission`);
+					changed();
+					try {
+						return await ask(request, token);
+					} finally {
+						live.permissionRequest = undefined;
+						changed();
+					}
+				},
+				persist: async request => { await deps.persistGrant?.(request); },
+				onAnswer: (request, a) => {
+					const note = `Permission: ${request.action} (needs ${request.kind === 'folder' ? `the folder ${request.missing}` : `"${request.label}"`}): ${permissionAnswerWords(a)}.`;
+					live.notices.push(note);
+					trace.push({ step: live.step, kind: 'notice', text: note });
+				}
+			}) : await coding.run(call.name, call.args, token);
 			if (r.file) {
 				if (!filesBefore.has(r.file.path)) {
 					filesBefore.set(r.file.path, r.file.before);
