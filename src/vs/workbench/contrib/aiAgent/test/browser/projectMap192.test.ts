@@ -18,6 +18,7 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { buildOverview, buildProjectIndex, findSymbols, IIndexFs, IProjectIndex, statsOf, subtreeText } from '../../../../../platform/projectMap/common/projectMapIndex.js';
 import { IProjectMapNodeService, IProjectMapRequest, IProjectPlaceRequest } from '../../../../../platform/projectMap/common/projectMapService.js';
+import { IReferenceQuery, resolveReferences } from '../../../../../platform/projectMap/common/projectReferences.js';
 import { codeMapFileName, codeMapFileStart, folderOfCodeMap, placeCodeMap } from '../../../../../platform/projectMap/common/workspaceCodeMaps.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
@@ -163,6 +164,8 @@ suite('CI-192 project map tools and notes', () => {
 			return { hits: r.hits.map(h => ({ ...h, text: `line ${h.line}` })), total: r.total, ...(query.references ? { references: ['src/use.ts:3: uses it'] } : {}) };
 		}
 		async summary(request: IProjectMapRequest) { return `# Project map of ${request.folder}`; }
+		// CI-201: the map part of the reference check (no text search here)
+		async checkReferences(request: IProjectMapRequest, query: IReferenceQuery) { return resolveReferences(await this.get(request), query); }
 		// CI-199: the same placement code as the shared process, over the files of the test
 		async place(request: IProjectPlaceRequest) {
 			return placeCodeMap(fileServiceProjectFs(this.files), request.workspace, request.folder, new Date());

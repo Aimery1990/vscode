@@ -18,6 +18,7 @@ import { IProjectMapFormHost, IProjectMapStatus, projectMapStatusLine, projectPl
 import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
 import { renderRunLog } from './componentOutputView.js';
 import { COMPLETION_CHECK } from '../../aiAgent/common/completionCheck.js';
+import { REFERENCE_CHECK } from '../../aiAgent/common/referenceCheck.js';
 import { IPermissionHint } from '../../aiAgent/common/permissionHint.js';
 import { IPermissionHintCard } from '../../aiAgent/browser/permissionHintRunner.js';
 import { createModelPickerField } from './modelPickerField.js';
@@ -1063,6 +1064,10 @@ function stepTitle(t: IAiAgentTraceEntry): { text: string; blocked: boolean } {
 		// CI-196: the completion check: its verdict in the title, the model as a pill
 		return { text: `Completion check ${t.sub.step}: ${(t.text || '').split('\n')[0].slice(0, 160)}`, blocked: false };
 	}
+	if (t.sub?.tool === REFERENCE_CHECK) {
+		// CI-201: the reference check: its counts in the title ("37 checked, 2 not found (sent back)")
+		return { text: `Reference check ${t.sub.step}: ${(t.text || '').split('\n')[0].slice(0, 160)}`, blocked: false };
+	}
 	if (t.sub) {
 		// CI-193: a helper's step: the row shows the model as a pill, the title what it did
 		const what = t.kind === 'tool' ? `Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}` : t.kind === 'notice' ? `Note: ${t.text}` : `Said: ${(t.text || '').replace(/\s+/g, ' ').slice(0, 120)}`;
@@ -1211,12 +1216,18 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 				item.classList.add('ai-agent-sub-step');
 				item.setAttribute('data-sub-model', t.sub.model);
 				item.style.marginLeft = '18px';
-				const isCheck = t.sub.tool === COMPLETION_CHECK;
+				const isRef = t.sub.tool === REFERENCE_CHECK;
+				const isCheck = t.sub.tool === COMPLETION_CHECK || isRef;
 				if (isCheck) {
 					item.classList.add('ai-agent-check-step');
 					item.style.marginLeft = '0';
 				}
-				const pill = append(summary, accPill(t.sub.model, isCheck ? (t.isError ? 'warning' : 'neutral') : 'neutral', isCheck ? Codicon.checklist : Codicon.search, { title: isCheck ? `${subStepLabel(t.sub)}: the answer was checked against the goal by the model ${t.sub.model}` : `${subStepLabel(t.sub)}: this step was made by the Fast model ${t.sub.model}` }));
+				if (isRef) {
+					// CI-201: the reference check (no model): "Not found" in the warning color when something was missing
+					item.classList.add('ai-agent-reference-check-step');
+				}
+				const refMissing = isRef && / [1-9]\d* not found/.test((t.text || '').split('\n')[0]);
+				const pill = append(summary, accPill(isRef ? 'No model' : t.sub.model, isCheck ? (t.isError || refMissing ? 'warning' : 'neutral') : 'neutral', isRef ? Codicon.references : isCheck ? Codicon.checklist : Codicon.search, { title: isRef ? `${subStepLabel(t.sub)}: the file paths and code names of the answer and of the documents the agent wrote were looked up in the project map of its folders` : isCheck ? `${subStepLabel(t.sub)}: the answer was checked against the goal by the model ${t.sub.model}` : `${subStepLabel(t.sub)}: this step was made by the Fast model ${t.sub.model}` }));
 				pill.classList.add('ai-agent-sub-step-model');
 				pill.style.flex = 'none';
 			}
@@ -1237,11 +1248,11 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 			}));
 			const body = append(item, $('div', { style: 'display: flex; flex-direction: column; gap: 4px; padding: 4px 0 6px 14px;' }));
 			if (t.args) {
-				append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === COMPLETION_CHECK ? 'Sent to the check' : 'Arguments'));
+				append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === COMPLETION_CHECK ? 'Sent to the check' : t.sub?.tool === REFERENCE_CHECK ? 'Checked' : 'Arguments'));
 				append(body, $('pre', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow: auto;` }, t.args));
 			}
 			if (t.text) {
-				append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === COMPLETION_CHECK ? `Verdict${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.kind === 'blocked' ? 'Why the call was not run' : t.kind === 'tool' ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : 'Text'));
+				append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === REFERENCE_CHECK ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.sub?.tool === COMPLETION_CHECK ? `Verdict${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.kind === 'blocked' ? 'Why the call was not run' : t.kind === 'tool' ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : 'Text'));
 				append(body, $('pre', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 240px; overflow: auto;` }, t.text));
 			}
 		}

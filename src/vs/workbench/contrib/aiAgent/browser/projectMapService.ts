@@ -12,6 +12,7 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { IProjectMapStats } from '../../../../platform/projectMap/common/projectMapIndex.js';
 import { IProjectMapNodeService, IProjectMapRequest } from '../../../../platform/projectMap/common/projectMapService.js';
 import { ICodeMapPlace, IProjectFs, WORKSPACE_CACHE_SUBPATH } from '../../../../platform/projectMap/common/workspaceCodeMaps.js';
+import { IPathRefQuery, IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
@@ -85,6 +86,11 @@ export interface IProjectMapService {
 	enabled(): boolean;
 	/** The PROJECT OVERVIEW block of a system prompt for the folders of `ctx` ('' when it has none to give). */
 	overview(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>): Promise<string>;
+	/**
+	 * CI-201: whether the paths and names an AI wrote exist in the folders of `ctx` (each folder's map; no model call).
+	 * Absolute paths are looked up in the folder they are in (outside every folder: not checked). Undefined: no map.
+	 */
+	checkReferences(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>, query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined>;
 	/** Runs one of the map tools; `resolve` is the caller's folder guard. */
 	runTool(toolId: string, args: Record<string, unknown>, ctx: ICodingToolContext, resolve: PathResolver): Promise<IProjectMapToolRun>;
 	/** CI-198: the settings of a card whose ticket is in `workspace` (undefined: no workspace, nothing kept on disk; a function: asked on each use). */
@@ -324,6 +330,51 @@ export class ProjectMapService implements IProjectMapService {
 		// CI-199: what earlier runs learned about the code is in the memory list (Workspace memories of type "project")
 		const learned = 'Facts earlier runs learned about this code are Workspace memories of type "project" (in the memory list, when you can read memory).';
 		return maskSecretsInTextForWeb(`${head}\n${blocks.join('\n\n')}\n${learned}`);
+	}
+
+	// ----- CI-201: the reference check -----
+
+	async checkReferences(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>, query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined> {
+		const node = this.enabled() && ctx.permissions.includes('files.read') ? this.node() : undefined;
+		const folders = [...new Set(ctx.allowedFolders.map(f => f.trim().replace(/[/\\]+$/, '')).filter(Boolean))].slice(0, OVERVIEW_MAX_FOLDERS);
+		if (!node || folders.length === 0) {
+			return undefined;
+		}
+		const isAbs = (p: string) => p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p);
+		const answers: IReferenceAnswer[] = [];
+		for (const folder of folders) {
+			try {
+				const request = await this.request(folder, ctx.workspaceFolder);
+				const roots = [...new Set([folder, request.folder].map(f => f.replace(/\\/g, '/')))];
+				// an absolute path is looked up (relative) in the folder it is in; elsewhere it is not checked here
+				const local = new Map<string, string>();
+				const paths: IPathRefQuery[] = [];
+				for (const q of query.paths) {
+					if (!isAbs(q.path)) {
+						paths.push(q);
+						continue;
+					}
+					const norm = q.path.replace(/\\/g, '/');
+					const root = roots.find(r => norm.startsWith(`${r}/`));
+					if (root) {
+						const rel = norm.slice(root.length + 1);
+						local.set(rel, q.path);
+						paths.push({ ...q, path: rel });
+					}
+				}
+				const a = await node.checkReferences(request, { paths, names: query.names });
+				answers.push({ ...a, paths: a.paths.map(p => local.has(p.path) && isAbs(local.get(p.path)!) ? { ...p, path: local.get(p.path)! } : p) });
+			} catch (err) {
+				this.logService.warn(`[ProjectMap] Reference check in ${folder} failed: ${errText(err)}`);
+			}
+		}
+		// absolute paths outside every folder: not checked
+		for (const q of query.paths) {
+			if (isAbs(q.path) && !answers.some(a => a.paths.some(p => p.path === q.path))) {
+				answers.push({ folder: '', paths: [{ path: q.path, ...(q.line !== undefined ? { line: q.line } : {}), state: 'unchecked' }], names: [] });
+			}
+		}
+		return answers.length ? answers : undefined;
 	}
 
 	// ----- the tools -----

@@ -27,6 +27,7 @@ import { formatOutline, outlineOf } from '../../../../platform/projectMap/common
 import { symbolsNamed } from '../../../../platform/projectMap/common/projectMapIndex.js';
 import { FILE_OUTLINE_TOOL, isProjectMapTool, projectMapEnabled } from '../common/projectMapTools.js';
 import { IProjectMapService } from './projectMapService.js';
+import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import {
 	applyExactEdit, CODING_LIMITS, codingToolDef, commandNamesSecretFile, commandTimeoutSec, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
 	ICodingToolContext, IResolvedPath, isLikelySecretPath, LIST_FILES_TOOL, looksBinary, numberedLines, READ_FILE_TOOL, resolveAllowedPath, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL,
@@ -77,6 +78,8 @@ export interface ICodingToolsService {
 	centralContext(extraFolders?: readonly string[], workspaceFolder?: string): Promise<ICodingToolContext>;
 	/** CI-192: the PROJECT OVERVIEW block of a system prompt for the folders of `ctx` ('' when there is none). */
 	projectOverview(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>): Promise<string>;
+	/** CI-201: the reference check of an AI's paths and names in the folders of `ctx` (undefined: no map, e.g. no Read files). */
+	checkReferences(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>, query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined>;
 }
 
 export const CENTRAL_WHERE_TO_ADD = 'Settings > "Agent Central: Coding Folders"';
@@ -181,6 +184,14 @@ export class CodingToolsService implements ICodingToolsService {
 			return await this.instantiationService.invokeFunction(a => a.get(IProjectMapService)).overview(ctx);
 		} catch {
 			return '';
+		}
+	}
+
+	async checkReferences(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>, query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined> {
+		try {
+			return await this.instantiationService.invokeFunction(a => a.get(IProjectMapService)).checkReferences(ctx, query);
+		} catch {
+			return undefined;
 		}
 	}
 

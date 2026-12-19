@@ -34,6 +34,8 @@ import { ILlmTransport } from './llmProviders/llmHttp.js';
 import { COMPLETION_CHECK, COMPLETION_RECHECKS, completionContinueMessage, completionMissingNotice, completionSkippedNotice, completionStepText, runActivityList } from '../common/completionCheck.js';
 import { toolsUsedOfTrace } from '../common/aiAgentOutput.js';
 import { runCompletionCheck } from './completionCheckRunner.js';
+import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
+import { codeWordsOf, extractReferences, IRefSource, isCheckedDocument, judgeReferences, mergeReferenceAnswers, REFERENCE_CHECK, REFERENCE_CHECK_BY, REFERENCE_RECHECKS, referenceCheckMessage, referenceQuery, referenceStepArgs, referenceStepSummary, referenceStepText, referenceUnverifiedNotice } from '../common/referenceCheck.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE, AI_CALLER_PARAM } from '../../workflowsManager/common/humanDecision.js';
 import { withAiAgentTemplatePermission } from '../../workflowsManager/common/workflowTemplateInputs.js';
@@ -79,7 +81,14 @@ export interface IAiAgentCardDeps {
 	readonly checkCompletion?: boolean;
 	/** CI-196: the estimated input price of a model (the saved price table), so helper models stay cheaper than the picked one. */
 	readonly priceOf?: (model: string) => number | undefined;
-	readonly coding?: { readonly context: ICodingToolContext; run(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<ICodingToolRun>; /** CI-192: the PROJECT OVERVIEW of the card's folders for the system prompt. */ overview?(): Promise<string> };
+	readonly coding?: {
+		readonly context: ICodingToolContext;
+		run(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<ICodingToolRun>;
+		/** CI-192: the PROJECT OVERVIEW of the card's folders for the system prompt. */
+		overview?(): Promise<string>;
+		/** CI-201: looks up the paths and names of the final answer (and the documents the run wrote) in the folders' project map; no model call. */
+		checkReferences?(query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined>;
+	};
 }
 
 /** CI-191: the notice of a run that answered early because it was close to a limit (its progress is saved). */
@@ -394,6 +403,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const changed = () => aiAgentLiveRuns.changed(input.cardKey);
 		/** CI-188: each file's content before this run first touched it (undefined: it did not exist). */
 		const filesBefore = new Map<string, string | undefined>();
+		/** CI-201: each file's content after this run's last change (undefined: deleted). */
+		const filesAfter = new Map<string, string | undefined>();
 		let commandCount = 0;
 		let componentCount = 0;
 		const firstFolder = deps.coding?.context.allowedFolders[0]?.replace(/[/\\]+$/, '');
@@ -409,6 +420,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					filesBefore.set(r.file.path, r.file.before);
 				}
 				const before = filesBefore.get(r.file.path);
+				filesAfter.set(r.file.path, r.file.after);
 				const item = fileChangeItem(r.file.path, before, r.file.after, call.name, unifiedDiff(shownPath(r.file.path), before, r.file.after), shownPath(r.file.path));
 				live.changes = setFileChange(live.changes, r.file.path, item);
 			}
@@ -426,7 +438,78 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const checkNotices: string[] = [];
 		/** The check's trace entries of a submit_final_answer call (shown after that call's own entry). */
 		const checkStepsOf = new Map<string, IAiAgentTraceEntry[]>();
+		/** CI-201: the step entries of a check: after the submit_final_answer call that gave the answer, else now. */
+		const addCheckEntries = (entries: IAiAgentTraceEntry[], callId: string | undefined) => {
+			if (callId) {
+				checkStepsOf.set(callId, [...(checkStepsOf.get(callId) ?? []), ...entries]);
+			} else {
+				trace.push(...entries);
+				changed();
+			}
+		};
+		// CI-201: the reference check (no model call) of each final answer and the documents the run wrote; at most
+		// REFERENCE_RECHECKS times back to work. Names from the goal, rules and card values and the tool names are not checked.
+		let refChecks = 0;
+		let refSentBack = 0;
+		const refIgnored = new Set<string>([...tools.map(t => t.name), ...AGENT_TOOLS.map(t => t.id), ...codeWordsOf([input.goal, input.instructions, ...input.contextCards.map(x => x.value)].join('\n'))]);
+		const checkReferences = async (answerText: string, budget: IAgentToolBudget | undefined, token: CancellationToken, callId?: string): Promise<IAgentAnswerReply | undefined> => {
+			const lookUp = deps.coding?.checkReferences;
+			if (!lookUp || !c.agentTools.includes('files.read') || notReached !== undefined || token.isCancellationRequested) {
+				return undefined;
+			}
+			const sources: IRefSource[] = [{ name: 'the final answer', text: answerText }];
+			for (const [p, text] of filesAfter) {
+				if (text !== undefined && isCheckedDocument(p)) {
+					sources.push({ name: shownPath(p), text });
+				}
+			}
+			const refs = extractReferences(sources, { names: refIgnored, created: filesAfter.keys() });
+			if (refs.length === 0) {
+				return undefined;
+			}
+			const started = Date.now();
+			let answers: IReferenceAnswer[] | undefined;
+			try {
+				answers = await lookUp(referenceQuery(refs));
+			} catch {
+				answers = undefined;
+			}
+			if (!answers) {
+				return undefined;
+			}
+			const result = judgeReferences(refs, mergeReferenceAnswers(answers), sources.map(x => x.name));
+			const n = ++refChecks;
+			const canGoOn = refSentBack < REFERENCE_RECHECKS && (budget?.stepsLeft === undefined || budget.stepsLeft >= 1) && (budget?.tokensLeft === undefined || budget.tokensLeft > 0);
+			const goesOn = result.missing.length > 0 && canGoOn;
+			const entries: IAiAgentTraceEntry[] = [];
+			if (goesOn && !callId && live.text.trim()) {
+				// the answer that was sent back stays in the steps (it is not the final answer)
+				entries.push({ step: live.step, kind: 'text', text: keep(live.text.trim()) });
+				live.text = '';
+			}
+			entries.push({ step: live.step, kind: 'text', args: keep(referenceStepArgs(result, deps.coding?.context.allowedFolders ?? [])), text: keep(referenceStepText(result, goesOn)), durationMs: Date.now() - started, sub: { tool: REFERENCE_CHECK, model: REFERENCE_CHECK_BY, step: n } });
+			input.onProgress?.(`Step ${live.step} · reference check: ${referenceStepSummary(result, goesOn)}`);
+			if (result.missing.length > 0 && !goesOn) {
+				const note = referenceUnverifiedNotice(result);
+				if (!checkNotices.includes(note)) {
+					checkNotices.push(note);
+					live.notices.push(note);
+					entries.push({ step: live.step, kind: 'notice', text: note });
+				}
+			}
+			addCheckEntries(entries, callId);
+			if (goesOn) {
+				refSentBack++;
+				return { retry: referenceCheckMessage(result) };
+			}
+			return undefined;
+		};
 		const checkAnswer = async (answerText: string, budget: IAgentToolBudget | undefined, token: CancellationToken, callId?: string): Promise<IAgentAnswerReply> => {
+			// CI-201: first the references (free); a run sent back for them is not judged by the model this time
+			const refs = await checkReferences(answerText, budget, token, callId);
+			if (refs?.retry) {
+				return refs;
+			}
 			if (!deps.checkCompletion || notReached !== undefined || !answerText.trim() || token.isCancellationRequested) {
 				return {};
 			}
@@ -460,12 +543,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				live.notices.push(note);
 				entries.push({ step: live.step, kind: 'notice', text: note });
 			}
-			if (callId) {
-				checkStepsOf.set(callId, entries);
-			} else {
-				trace.push(...entries);
-				changed();
-			}
+			addCheckEntries(entries, callId);
 			if (goesOn) {
 				sentBack++;
 				return { retry: completionContinueMessage(run.verdict!), ...(subUsage ? { subUsage } : {}) };

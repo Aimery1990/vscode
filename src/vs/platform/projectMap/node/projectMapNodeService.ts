@@ -8,6 +8,7 @@ import { ILogService } from '../../log/common/log.js';
 import { buildOverview, buildProjectIndex, findSymbols, IIndexFs, IProjectIndex, IProjectMapStats, ISubtreeRequest, ISubtreeResult, PROJECT_MAP_VERSION, sameFiles, statsOf, subtreeText, summaryMarkdown } from '../common/projectMapIndex.js';
 import { IProjectMapNodeService, IProjectMapRequest, IProjectPlaceRequest, ISymbolSearchResult, PROJECT_MAP_MAX_AGE_MS } from '../common/projectMapService.js';
 import { codeMapFileStart, ICodeMapPlace, IProjectFs, placeCodeMap } from '../common/workspaceCodeMaps.js';
+import { closestSymbol, INameRefAnswer, IPathRefAnswer, IReferenceAnswer, IReferenceQuery, REFERENCE_LIMITS, resolveReferences, symbolPlaces, wordLine } from '../common/projectReferences.js';
 
 /*
  * CI-192 (ANYAG-0848): the project maps in the shared process (see common/projectMapService.ts). Only reads inside the
@@ -315,6 +316,75 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 	async summary(request: IProjectMapRequest): Promise<string> {
 		const map = await this.get(request);
 		return summaryMarkdown(map.index, map.stats);
+	}
+
+	async checkReferences(request: IProjectMapRequest, query: IReferenceQuery): Promise<IReferenceAnswer> {
+		// CI-201: a map at most a few seconds old (the AI may have just written the files it names)
+		const map = await this.get(request, { maxAgeMs: 3000 });
+		const symbols = symbolPlaces(map.index);
+		const first = resolveReferences(map.index, query, symbols);
+		// names that are no symbol, and the file name of a missing path with nothing close: a bounded search of the texts
+		const words = new Set<string>(first.names.filter(n => n.state === 'unchecked').map(n => n.name));
+		const stemOf = (p: string) => p.slice(p.lastIndexOf('/') + 1).replace(/\.[^.]+$/, '');
+		// a file name that is a code name (camelCase / snake_case) and appears in the code: the path is about this
+		// project even when its folder is not there ("customModules/browser/componentPalette.ts")
+		const codeStem = (p: string) => /[a-z0-9][A-Z]|[A-Za-z]_[A-Za-z]/.test(stemOf(p)) && stemOf(p).length >= 6;
+		for (const p of first.paths) {
+			if ((p.state === 'missing' && !p.suggestion && stemOf(p.path).length >= 4) || (p.state === 'unchecked' && p.path.includes('/') && codeStem(p.path))) {
+				words.add(stemOf(p.path));
+			}
+		}
+		const seen = new Map<string, string>();
+		let complete = true;
+		if (words.size > 0) {
+			const deadline = Date.now() + REFERENCE_LIMITS.searchMs;
+			// generated files (minified libraries ...) are searched too: an API named in a plan may only be there; documents
+			// are not (the plan itself, or another note, names the wrong thing too)
+			const files = map.index.files.filter(f => f.l !== undefined && f.f !== 's' && f.f !== 'b' && f.f !== 'L' && !/\.(?:md|markdown|txt|rst)$/i.test(f.p));
+			complete = !map.index.truncated && files.length <= REFERENCE_LIMITS.searchFiles;
+			const max = Math.min(files.length, REFERENCE_LIMITS.searchFiles);
+			for (let i = 0; i < max && seen.size < words.size; i += 24) {
+				if (Date.now() > deadline) {
+					complete = false;
+					break;
+				}
+				const batch = files.slice(i, i + 24);
+				const texts = await Promise.all(batch.map(f => readTextFile(join(map.index.folder, ...f.p.split('/')))));
+				for (let j = 0; j < batch.length; j++) {
+					const text = texts[j];
+					if (!text) {
+						continue;
+					}
+					for (const w of words) {
+						if (!seen.has(w)) {
+							const line = wordLine(text, w);
+							if (line > 0) {
+								seen.set(w, `${batch[j].p}:${line}`);
+							}
+						}
+					}
+				}
+			}
+		}
+		const names: INameRefAnswer[] = first.names.map(n => {
+			if (n.state !== 'unchecked') {
+				return n;
+			}
+			const where = seen.get(n.name);
+			if (where) {
+				return { name: n.name, state: 'found', where };
+			}
+			if (!complete) {
+				return n;
+			}
+			const suggestion = closestSymbol(symbols, n.name);
+			return { name: n.name, state: 'missing', ...(suggestion ? { suggestion } : {}) };
+		});
+		const paths: IPathRefAnswer[] = first.paths.map(p => {
+			const where = (p.state === 'missing' && !p.suggestion) || (p.state === 'unchecked' && p.path.includes('/') && codeStem(p.path)) ? seen.get(stemOf(p.path)) : undefined;
+			return where ? { ...p, state: 'missing', suggestion: `${where.replace(/:\d+$/, '')}, which has ${stemOf(p.path)} (line ${where.slice(where.lastIndexOf(':') + 1)})` } : p;
+		});
+		return { folder: map.index.folder, paths, names };
 	}
 
 	async place(request: IProjectPlaceRequest): Promise<ICodeMapPlace> {

@@ -6719,7 +6719,13 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				refusalAdvice: CARD_REFUSAL_ADVICE,
 				workspaceFolder: wsFolder
 			};
-			coding = { context, run: (toolId, args, token) => codingService.run(toolId, args, context, token), overview: () => codingService.projectOverview(context) };
+			coding = {
+				context,
+				run: (toolId, args, token) => codingService.run(toolId, args, context, token),
+				overview: () => codingService.projectOverview(context),
+				// CI-201: the paths and names of the final answer and the documents it wrote are looked up (no model call)
+				checkReferences: query => codingService.checkReferences(context, query)
+			};
 		} catch (err) {
 			this.logService.warn(`[TicketWorkflowRuntime] AI Agent '${fieldLabel}': the file, command and component tools are not available: ${err instanceof Error ? err.message : String(err)}`);
 		}

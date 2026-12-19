@@ -5,6 +5,7 @@
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { IProjectMapStats, ISubtreeRequest, ISubtreeResult, ISymbolHit } from './projectMapIndex.js';
 import { ICodeMapPlace } from './workspaceCodeMaps.js';
+import { IReferenceAnswer, IReferenceQuery } from './projectReferences.js';
 
 /*
  * CI-192 (ANYAG-0848): builds and keeps the project maps (projectMapIndex.ts). It runs in the shared process, where
@@ -54,6 +55,8 @@ export interface IProjectMapNodeService {
 	summary(request: IProjectMapRequest): Promise<string>;
 	/** CI-199: the map file of `folder` in `workspace` (reserved when missing; see workspaceCodeMaps.ts). */
 	place(request: IProjectPlaceRequest): Promise<ICodeMapPlace>;
+	/** CI-201: whether the paths and names an AI wrote exist in the folder (map + a bounded text search; no model). */
+	checkReferences(request: IProjectMapRequest, query: IReferenceQuery): Promise<IReferenceAnswer>;
 }
 
 export interface IProjectPlaceRequest {
