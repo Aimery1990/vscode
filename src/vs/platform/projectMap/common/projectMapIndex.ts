@@ -93,8 +93,8 @@ export interface IProjectMapStats {
 	readonly read: number;
 	readonly head?: string;
 	readonly truncated: boolean;
-	/** Where the map is kept (undefined: only in memory). */
-	readonly cacheDir?: string;
+	/** CI-199: the map file (`<workspace>/.agents/cache/code_map_<name>.json`; undefined: only in memory). */
+	readonly mapFile?: string;
 }
 
 /** The file access the indexer needs (node: fs; tests: memory). Paths are absolute, joined with `sep`. */
@@ -225,8 +225,8 @@ export async function buildProjectIndex(fs: IIndexFs, folder: string, o: IBuildO
 		for (const e of entries) {
 			const child = rel ? `${rel}/${e.name}` : e.name;
 			if (e.kind === 'dir') {
-				// CI-198: a workspace's .agents/projects holds the maps themselves (never mapped again)
-				if (NEVER_MAPPED_FOLDERS.has(e.name) || isIgnored(layers, child, true) || (e.name === 'projects' && (rel === '.agents' || rel.endsWith('/.agents')))) {
+				// CI-198 / CI-199: a workspace's .agents/cache (the code maps) and .agents/projects (CI-198) are never mapped again
+				if (NEVER_MAPPED_FOLDERS.has(e.name) || isIgnored(layers, child, true) || ((e.name === 'projects' || e.name === 'cache') && (rel === '.agents' || rel.endsWith('/.agents')))) {
 					skipped.push(`${child}/`);
 				} else {
 					jobs.push(walk(child, layers));
@@ -294,7 +294,7 @@ export function sameFiles(a: IProjectIndex, b: IProjectIndex): boolean {
 	return true;
 }
 
-export function statsOf(index: IProjectIndex, reused = 0, read = 0, cacheDir?: string): IProjectMapStats {
+export function statsOf(index: IProjectIndex, reused = 0, read = 0, mapFile?: string): IProjectMapStats {
 	let outlined = 0;
 	let symbols = 0;
 	let lines = 0;
@@ -305,7 +305,7 @@ export function statsOf(index: IProjectIndex, reused = 0, read = 0, cacheDir?: s
 			symbols += f.y.length;
 		}
 	}
-	return { folder: index.folder, files: index.files.length, outlined, symbols, lines, builtAt: index.builtAt, buildMs: index.buildMs, reused, read, ...(index.head ? { head: index.head } : {}), truncated: !!index.truncated, ...(cacheDir ? { cacheDir } : {}) };
+	return { folder: index.folder, files: index.files.length, outlined, symbols, lines, builtAt: index.builtAt, buildMs: index.buildMs, reused, read, ...(index.head ? { head: index.head } : {}), truncated: !!index.truncated, ...(mapFile ? { mapFile } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

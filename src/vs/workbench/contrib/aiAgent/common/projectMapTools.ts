@@ -3,9 +3,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { env as processEnv } from '../../../../base/common/process.js';
-import { IProjectNote } from '../../../../platform/projectMap/common/projectNotes.js';
+import { join } from '../../../../base/common/path.js';
+import { parseProjectNotes } from '../../../../platform/projectMap/common/projectNotes.js';
 import { OUTLINE_LANGUAGES } from '../../../../platform/projectMap/common/projectOutline.js';
-import { findSecretInMemory } from '../../centeredChat/common/agentMemory.js';
+import { CI198_PROJECTS_SUBPATH, IProjectFs } from '../../../../platform/projectMap/common/workspaceCodeMaps.js';
+import { findSecretInMemory, IMemoryWriteRequest, MemoryFolderStore, normalizeMemoryName, secretRefusal } from '../../centeredChat/common/agentMemory.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 
 /*
@@ -15,7 +17,11 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
  * where a symbol is defined, a file's outline) instead of searching text line by line. The map itself is built with no
  * model call (platform/projectMap). ONE implementation for the AI Agent card and Agent Central (browser/
  * projectMapService.ts runs the tools); this file holds the pure parts: the tool definitions, the guidance text, the
- * budget of the overview and the project notes file.
+ * budget of the overview, and (CI-199) what the AI learns about code as workspace memories.
+ * CI-199 (ANYAG-0865): the map of a code folder is one file in the workspace, `.agents/cache/code_map_<name>.json`
+ * (platform/projectMap/common/workspaceCodeMaps.ts); a note the AI saves about code is a normal Workspace memory of type
+ * "project" (`.agents/memory/code-<folder>-<title>.md`), so every copy of the code in the workspace shares it and the
+ * AI gets it through the normal memory list (no second copy in the overview).
  */
 
 export const PROJECT_MAP_TOOL = 'anyagent_project_map';
@@ -90,16 +96,16 @@ export const PROJECT_MAP_TOOL_DEFS: readonly IProjectMapToolDef[] = [
 	},
 	{
 		id: SAVE_PROJECT_NOTE_TOOL, displayName: 'Save Project Note', permissions: ['memory.change'], alsoNeeds: ['files.read'], changes: true,
-		description: `Saves a short note about how the project in an allowed folder works (where things are, how to build and test, traps) to the project notes of that project, kept in the workspace this run belongs to (<workspace>/.agents/projects/<project>/notes/notes.md). The notes are shared by every copy of the project (git worktrees, sandbox copies of the same repository); later runs on any copy get them at their start. With id: replaces that note; with id and delete: true: removes it. Title at most ${PROJECT_NOTE_LIMITS.titleChars} characters, text at most ${PROJECT_NOTE_LIMITS.textChars}. Passwords, keys and tokens are refused. Without a workspace (no ticket, nothing open in Agent Central) nothing is saved.`,
-		use: 'Save (or update / delete by id) a short note about how the project works, for later runs.',
+		description: `Saves a short fact about how the code in an allowed folder works (where things are, how to build and test, traps) as a Workspace memory of type "project" in the workspace this run belongs to (<workspace>/.agents/memory/code-<folder name>-<title>.md, listed in MEMORY.md). Every run in this workspace gets it in its memory list, for every copy of the code. With name: replaces that memory; with name and delete: true: removes it. Title at most ${PROJECT_NOTE_LIMITS.titleChars} characters, text at most ${PROJECT_NOTE_LIMITS.textChars}. Passwords, keys and tokens are refused. Without a workspace (no ticket, nothing open in Agent Central), or with "Use memory" turned off, nothing is saved.`,
+		use: 'Save (or replace / delete by name) a short fact about how the code works, as a Workspace memory for later runs.',
 		inputSchema: {
 			type: 'object',
 			properties: {
-				title: { type: 'string', description: 'What the note is about, in a few words.' },
-				text: { type: 'string', description: 'The note: facts a later run needs (paths, commands, how parts connect). No secrets.' },
+				title: { type: 'string', description: 'What the fact is about, in a few words (it becomes the memory\'s description and part of its name).' },
+				text: { type: 'string', description: 'The fact: what a later run needs (paths, commands, how parts connect). No secrets.' },
 				folder: { type: 'string', description: FOLDER_DESC },
-				id: { type: 'string', description: 'The id of an existing note (e.g. "n3") to replace or delete.' },
-				delete: { type: 'boolean', description: 'true with id: remove that note.' }
+				name: { type: 'string', description: 'The name of an existing memory (e.g. "code-shop-build-and-test") to replace or delete.' },
+				delete: { type: 'boolean', description: 'true with name: remove that memory.' }
 			}
 		}
 	}
@@ -123,7 +129,7 @@ export function projectMapGuidance(permissions: readonly string[]): string {
 		'Read a whole function, class or file in one call (anyagent_read_file with symbol, or the line range from an outline), not a few dozen lines at a time, and ask for independent reads in the same step.'
 	];
 	if (permissions.includes('memory.change')) {
-		lines.push(`Before your final answer, and when you are told to wrap up, save what you learned about how the project works that a later run would need with ${SAVE_PROJECT_NOTE_TOOL}: short, one topic per note, no secrets.`);
+		lines.push(`Before your final answer, and when you are told to wrap up, save what you learned about how the project works that a later run would need with ${SAVE_PROJECT_NOTE_TOOL} (it becomes a Workspace memory of type "project"): short, one topic per note, no secrets; update the matching memory (name) instead of adding a second one.`);
 	}
 	return lines.join('\n');
 }
@@ -143,39 +149,34 @@ export function overviewBudgetPerFolder(folders: number): number {
 	return Math.floor(OVERVIEW_TOTAL_CHARS / n);
 }
 
-/** Characters of a folder's budget that its project notes may use. */
-export function notesBudget(folderBudget: number): number {
-	return Math.min(4000, Math.floor(folderBudget * 0.25));
+// ---------------------------------------------------------------------------------------------------------------------
+// CI-199: what the AI learns about code is a Workspace memory of type "project"
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** The memory name of a fact about the code folder `folderName`: `code-<folder>-<title>` (at most 60 characters). */
+export function projectNoteMemoryName(folderName: string, title: string): string {
+	return normalizeMemoryName(`code-${folderName}-${title}`);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Project notes (CI-198: one Markdown file per project, <workspace>/.agents/projects/<project>/notes/notes.md)
-// ---------------------------------------------------------------------------------------------------------------------
+/** The memory text: which code folder(s) it is about, then the fact. */
+export function projectNoteMemoryBody(folders: readonly string[], text: string): string {
+	return `Code folder: ${folders.join(', ')}\n\n${text.trim()}`;
+}
 
-// CI-198: the notes file itself (parse / format) is in platform/projectMap/common/projectNotes.ts
-export { formatProjectNotes, parseProjectNotes, PROJECT_NOTES_FILE } from '../../../../platform/projectMap/common/projectNotes.js';
-export type { IProjectNote } from '../../../../platform/projectMap/common/projectNotes.js';
+export type ProjectNoteRequest = { readonly ok: true; readonly request: IMemoryWriteRequest } | { readonly ok: false; readonly error: string };
 
-export type NoteChange =
-	| { readonly ok: true; readonly notes: IProjectNote[]; readonly action: 'added' | 'updated' | 'deleted'; readonly note: IProjectNote }
-	| { readonly ok: false; readonly error: string };
-
-/** Adds a note, or replaces / removes the one with `id`. Refuses text that looks like a secret; masks what slips through. */
-export function changeProjectNotes(notes: readonly IProjectNote[], args: { readonly title?: unknown; readonly text?: unknown; readonly id?: unknown; readonly delete?: unknown }, today: string): NoteChange {
-	const id = typeof args.id === 'string' ? args.id.trim() : '';
-	const existing = id ? notes.find(n => n.id === id) : undefined;
-	if (id && !existing) {
-		return { ok: false, error: `There is no project note with id "${id}". The notes of this folder: ${notes.length ? notes.map(n => `${n.id} "${n.title}"`).join(', ') : 'none yet'}.` };
-	}
+/**
+ * The memory write of anyagent_save_project_note: add (a new name from the folder and the title), replace (name given)
+ * or delete (name and delete). Long texts are refused; the secret check is the memory store's own.
+ */
+export function projectNoteWrite(args: { readonly title?: unknown; readonly text?: unknown; readonly name?: unknown; readonly id?: unknown; readonly delete?: unknown }, folder: string, folderName: string, source: string): ProjectNoteRequest {
+	const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : typeof args.id === 'string' ? args.id.trim() : '';
 	if (args.delete === true || args.delete === 'true') {
-		if (!existing) {
-			return { ok: false, error: 'To delete a project note give its id.' };
-		}
-		return { ok: true, notes: notes.filter(n => n.id !== id), action: 'deleted', note: existing };
+		return name ? { ok: true, request: { action: 'delete', name } } : { ok: false, error: 'To delete a project note give the name of its memory.' };
 	}
-	const title = (typeof args.title === 'string' ? args.title : existing?.title ?? '').replace(/\s+/g, ' ').replace(/^#+\s*/, '').trim();
-	const text = (typeof args.text === 'string' ? args.text : existing?.text ?? '').replace(/\r\n/g, '\n').trim();
-	if (!title || !text) {
+	const title = (typeof args.title === 'string' ? args.title : '').replace(/\s+/g, ' ').replace(/^#+\s*/, '').trim();
+	const text = (typeof args.text === 'string' ? args.text : '').replace(/\r\n/g, '\n').trim();
+	if (!text || (!title && !name)) {
 		return { ok: false, error: 'A project note needs a "title" and a "text".' };
 	}
 	if (title.length > PROJECT_NOTE_LIMITS.titleChars || text.length > PROJECT_NOTE_LIMITS.textChars) {
@@ -183,49 +184,98 @@ export function changeProjectNotes(notes: readonly IProjectNote[], args: { reado
 	}
 	const secret = findSecretInMemory(`${title}\n${text}`);
 	if (secret) {
-		return { ok: false, error: `Not saved: the note looks like it contains ${secret}. Passwords, API keys and tokens are never kept in project notes.` };
+		return { ok: false, error: secretRefusal(secret) };
 	}
-	// a heading inside the text would start another note
-	const safe = maskSecretsInTextForWeb(text).split('\n').map(l => /^##\s/.test(l) ? `#${l}` : l).join('\n');
-	if (existing) {
-		const note: IProjectNote = { id: existing.id, title, text: safe, saved: today };
-		return { ok: true, notes: notes.map(n => n.id === id ? note : n), action: 'updated', note };
-	}
-	let k = notes.length + 1;
-	while (notes.some(n => n.id === `n${k}`)) {
-		k++;
-	}
-	const note: IProjectNote = { id: `n${k}`, title, text: safe, saved: today };
-	return { ok: true, notes: [...notes, note], action: 'added', note };
+	return {
+		ok: true,
+		request: {
+			action: name ? 'update' : 'add',
+			name: name || projectNoteMemoryName(folderName, title),
+			...(title ? { description: title } : {}),
+			type: 'project',
+			body: projectNoteMemoryBody([folder], maskSecretsInTextForWeb(text)),
+			source,
+			trustedParts: [folder]
+		}
+	};
+}
+
+export interface ICi198Migration {
+	/** Notes written as Workspace memories now. */
+	readonly added: readonly string[];
+	/** Notes that were memories already (same name and text): not added twice. */
+	readonly already: number;
+	/** Why `.agents/projects` was kept (a note could not be written); undefined: it was removed (or was not there). */
+	readonly kept?: string;
+	readonly removed: boolean;
 }
 
 /**
- * The notes block of a folder's overview, newest first, at most `budget` characters. Notes that do not fit are named
- * by title only; nothing when there are no notes.
+ * CI-199: CI-198 kept what the AI learned about code in `<workspace>/.agents/projects/<project>/notes/notes.md` (and maps
+ * there). Each note becomes a Workspace memory of type "project" (a memory with the same name and text is not added
+ * twice; another memory with the same name gets "-2"); the maps are dropped (they are rebuilt in `.agents/cache`).
+ * `.agents/projects` (only that folder) is removed once every note is a memory, so running it again changes nothing.
  */
-export function notesOverviewBlock(notes: readonly IProjectNote[], budget: number, notesPath?: string): string {
-	if (notes.length === 0) {
-		return '';
+export async function migrateCi198Projects(fs: IProjectFs, workspace: string, store: MemoryFolderStore): Promise<ICi198Migration> {
+	const projectsDir = join(workspace, ...CI198_PROJECTS_SUBPATH);
+	if (!(await fs.exists(projectsDir))) {
+		return { added: [], already: 0, removed: false };
 	}
-	const ordered = notes.map((n, i) => ({ n, i })).sort((a, b) => (a.n.saved < b.n.saved ? 1 : a.n.saved > b.n.saved ? -1 : b.i - a.i)).map(x => x.n);
-	const head = `Project notes from earlier runs (${notes.length}; trust them, but check a fact before you rely on it):`;
-	const lines: string[] = [head];
-	let used = head.length;
-	let left = 0;
-	for (const n of ordered) {
-		const body = maskSecretsInTextForWeb(n.text).replace(/\s*\n\s*/g, ' ');
-		const line = `- [${n.id}${n.saved ? ` ${n.saved}` : ''}] ${n.title}: ${body.length > PROJECT_NOTE_LIMITS.overviewNoteChars ? `${body.slice(0, PROJECT_NOTE_LIMITS.overviewNoteChars - 3)}...` : body}`;
-		if (used + line.length + 1 > budget - 90) {
-			left++;
+	const added: string[] = [];
+	let already = 0;
+	let kept: string | undefined;
+	for (const e of await fs.list(projectsDir)) {
+		if (e.kind !== 'dir') {
 			continue;
 		}
-		lines.push(line);
-		used += line.length + 1;
+		const dir = join(projectsDir, e.name);
+		const notes = parseProjectNotes((await fs.readText(join(dir, 'notes', 'notes.md'))) ?? '');
+		let folders: string[] = [];
+		try {
+			const record = JSON.parse((await fs.readText(join(dir, 'project.json'))) ?? '{}') as { copies?: { folder?: unknown }[] };
+			folders = (record.copies ?? []).map(c => c?.folder).filter((f): f is string => typeof f === 'string' && !!f);
+		} catch {
+			folders = [];
+		}
+		for (const n of notes) {
+			const body = projectNoteMemoryBody(folders.length ? folders : [e.name], n.text);
+			const base = projectNoteMemoryName(e.name, n.title);
+			let name = base;
+			let same = false;
+			for (let k = 2; ; k++) {
+				const existing = await store.read(name);
+				if (!existing) {
+					break;
+				}
+				if (existing.body.trim() === body.trim()) {
+					same = true;
+					break;
+				}
+				name = normalizeMemoryName(`${base.slice(0, 56)}-${k}`);
+			}
+			if (same) {
+				already++;
+				continue;
+			}
+			const r = await store.write({ action: 'add', name, description: n.title, type: 'project', body, source: `Moved from the project notes of "${e.name}" (.agents/projects, CI-198)`, trustedParts: folders });
+			if (r.ok) {
+				added.push(name);
+			} else {
+				kept = `the note "${n.title}" of ${e.name} could not be saved as a memory: ${r.error}`;
+			}
+		}
 	}
-	if (left > 0) {
-		lines.push(`- (${left} more notes${notesPath ? ' are kept by AnyAgent and' : ''} did not fit here)`);
+	if (kept) {
+		// the maps are caches either way
+		for (const e of await fs.list(projectsDir)) {
+			if (e.kind === 'dir') {
+				await fs.remove(join(projectsDir, e.name, 'maps'));
+			}
+		}
+		return { added, already, kept, removed: false };
 	}
-	return lines.join('\n');
+	await fs.remove(projectsDir);
+	return { added, already, removed: true };
 }
 
 /** What the settings show for a folder's map (browser/projectMapService.ts gives it). */
@@ -235,43 +285,38 @@ export interface IProjectMapStatus {
 	readonly files: number;
 	readonly outlined: number;
 	readonly builtAt: number;
-	readonly notes: number;
 	/** Why the map is not there (state unavailable, or a failed build). */
 	readonly problem?: string;
 }
 
-/** The project map as the settings of an AI Agent card use it (status line, Rebuild map, Open map, Open notes). */
+/** The project map as the settings of an AI Agent card use it (status line, Rebuild map, Open map, where it is kept). */
 export interface IProjectMapFormHost {
 	status(folder: string, build?: boolean): Promise<IProjectMapStatus>;
 	rebuild(folder: string): Promise<IProjectMapStatus>;
 	/** Opens the readable map; returns a plain sentence when it cannot. */
 	openMap(folder: string): Promise<string | undefined>;
-	openNotes(folder: string): Promise<string | undefined>;
-	/** CI-198: where the map and the notes of the folder are kept (the plain sentence of the settings). */
+	/** CI-199: where the map file is kept and where learned facts go (the plain sentence of the settings). */
 	place(folder: string): Promise<IProjectMapPlaceInfo>;
-	/** CI-198: shows the project's folder in Finder / Explorer; returns a plain sentence when it cannot. */
+	/** CI-199: shows the map file in Finder / Explorer; returns a plain sentence when it cannot. */
 	revealPlace(folder: string): Promise<string | undefined>;
 }
 
-/** CI-198: where a folder's map and notes are kept, as the settings show it. */
+/** CI-199: where a folder's map is kept and where what the AI learns goes, as the settings show it. */
 export interface IProjectMapPlaceInfo {
-	/** `<workspace>/.agents/projects/<project>` (undefined: nothing is kept on disk). */
-	readonly projectDir?: string;
-	/** The copy's map folder name (maps/<copyLabel>/). */
-	readonly copyLabel?: string;
-	/** Other copies of the same project (their folders). */
-	readonly otherCopies?: readonly string[];
+	/** `<workspace>/.agents/cache/code_map_<name>.json` (undefined: nothing is kept on disk). */
+	readonly mapFile?: string;
+	/** `<workspace>/.agents/memory` */
+	readonly memoryFolder?: string;
 	/** Why nothing is kept on disk (no workspace, signed out, not the desktop app). */
 	readonly problem?: string;
 }
 
-/** CI-198: the sentence under "Folders the agent may use" that says where the map and the notes are kept. */
+/** CI-199: the sentence under "Folders the agent may use": the map file, and that learned facts are workspace memories. */
 export function projectPlaceLine(p: IProjectMapPlaceInfo): string {
-	if (!p.projectDir) {
-		return p.problem ?? 'The map is kept in memory only and project notes are not saved.';
+	if (!p.mapFile) {
+		return p.problem ?? 'The map is kept in memory only and learned facts are not saved.';
 	}
-	const shared = p.otherCopies && p.otherCopies.length ? ` Notes are shared with ${p.otherCopies.length} other ${p.otherCopies.length === 1 ? 'copy' : 'copies'} of this project.` : '';
-	return `Map and notes are kept in this workspace: ${p.projectDir} (notes in notes/, the map of this copy in maps/${p.copyLabel ?? ''}/).${shared}`;
+	return `Map file: ${p.mapFile} (safe to delete, it is built again). What the AI learns about this code is kept in this workspace's memory${p.memoryFolder ? ` (${p.memoryFolder})` : ''}.`;
 }
 
 /** "2 min ago", "3 hours ago", "just now" for the settings line. */

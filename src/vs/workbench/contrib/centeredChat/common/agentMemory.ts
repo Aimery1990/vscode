@@ -23,10 +23,11 @@ import { createDecorator } from '../../../../platform/instantiation/common/insta
  */
 
 export type MemoryScope = 'user' | 'workspace';
-export type MemoryType = 'preference' | 'correction' | 'decision' | 'fact';
+/** CI-199: `project` = what the AI learned about a code folder of the workspace (how it is built, where things are). */
+export type MemoryType = 'preference' | 'correction' | 'decision' | 'fact' | 'project';
 
 export const MEMORY_SCOPES: readonly MemoryScope[] = ['user', 'workspace'];
-export const MEMORY_TYPES: readonly MemoryType[] = ['preference', 'correction', 'decision', 'fact'];
+export const MEMORY_TYPES: readonly MemoryType[] = ['preference', 'correction', 'decision', 'fact', 'project'];
 export const MEMORY_INDEX_FILE = 'MEMORY.md';
 /** At most this many lines of one scope's index go into the system prompt. */
 export const MEMORY_INDEX_MAX_LINES = 200;
@@ -398,6 +399,11 @@ export interface IMemoryWriteRequest {
 	readonly body?: string;
 	/** What the AI or the panel gives as source; replaced by the chat when the write comes from a chat. */
 	readonly source?: string;
+	/**
+	 * CI-199: text AnyAgent itself put into the memory (e.g. the code folder's path) that the secret check leaves out (a
+	 * long folder path can look like a random key).
+	 */
+	readonly trustedParts?: readonly string[];
 }
 
 export type MemoryWriteResult =
@@ -522,7 +528,11 @@ export class MemoryFolderStore {
 		if (body.length > MEMORY_BODY_MAX_CHARS) {
 			return { ok: false, error: `The memory text is too long (${body.length} characters; at most ${MEMORY_BODY_MAX_CHARS}). Keep a memory to a short note.` };
 		}
-		const secret = findSecretInMemory(`${name}\n${description}\n${body}`);
+		let checked = `${name}\n${description}\n${body}`;
+		for (const part of req.trustedParts ?? []) {
+			checked = part ? checked.split(part).join(' ') : checked;
+		}
+		const secret = findSecretInMemory(checked);
 		if (secret) {
 			return { ok: false, error: secretRefusal(secret) };
 		}
@@ -630,7 +640,7 @@ ${parts.join('\n\n')}`;
 	return `=== LONG-TERM MEMORY ===
 Memories are short notes kept between conversations. User memory: the user's own preferences, used in every workspace. Workspace memory: the conventions, terms and decisions of one workspace. Below are the indexes (one line per memory: - [name](file) — description).
 1. When a memory looks relevant to the request, read its full text with ${MEMORY_READ_TOOL_ID} (scope + name) before you rely on it.
-2. When the user says "remember ...", "from now on ...", "always ..." or similar, save it with ${MEMORY_WRITE_TOOL_ID} (action "add"; scope "user" for the user's own preferences, "workspace" for this workspace's conventions; a short name like "reply-in-english", a one-line description, a type: preference, correction, decision or fact). Then tell the user what was saved and where (User or Workspace memory, and the file).
+2. When the user says "remember ...", "from now on ...", "always ..." or similar, save it with ${MEMORY_WRITE_TOOL_ID} (action "add"; scope "user" for the user's own preferences, "workspace" for this workspace's conventions; a short name like "reply-in-english", a one-line description, a type: preference, correction, decision, fact, or project for what you learned about a code folder). Then tell the user what was saved and where (User or Workspace memory, and the file).
 3. When the user says "forget ..." or "don't remember ...", delete the matching memory with ${MEMORY_WRITE_TOOL_ID} (action "delete") and tell the user which memory was deleted.
 4. Before adding, check the indexes: when a memory about the same thing exists, update it (action "update" with its name) instead of adding a second one.
 5. Never save passwords, API keys or tokens (they are refused).
@@ -659,6 +669,8 @@ export interface IAgentMemoryService {
 	readonly onDidChange: Event<void>;
 	/** The "Use memory" switch (on by default). */
 	isEnabled(): boolean;
+	/** CI-199: a memory was written by other code (the project map's note tool): the Memory panel shows it. */
+	notifyChanged(): void;
 	setEnabled(enabled: boolean): void;
 	/** The User memory folder. */
 	userFolder(): URI;

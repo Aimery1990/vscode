@@ -14,6 +14,9 @@ import { CountTokensCallback, ILanguageModelToolsService, IPreparedToolInvocatio
 import { CODING_TOOL_DEFS } from '../common/codingTools.js';
 import { COMPONENT_TOOL_DEFS } from '../common/componentTools.js';
 import { PROJECT_MAP_TOOL_DEFS, projectMapEnabled } from '../common/projectMapTools.js';
+import { whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
+import { whenAnyAgentAccountFolderReady } from '../../customModules/common/anyagentAccountData.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
 import { IProjectMapService, ProjectMapService } from './projectMapService.js';
 import { CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, CodingToolsService, ICodingToolsService } from './codingToolsService.js';
 
@@ -111,3 +114,22 @@ export class CodingToolsContribution extends Disposable implements IWorkbenchCon
 }
 
 registerWorkbenchContribution2(CodingToolsContribution.ID, CodingToolsContribution, WorkbenchPhase.BlockRestore);
+
+/**
+ * CI-199 (ANYAG-0865): once per window, after the signed-in account is settled, CI-198's `<workspace>/.agents/projects/`
+ * of the account's workspaces is moved into their Workspace memory (the maps are rebuilt in `.agents/cache`).
+ */
+export class WorkspaceCodeKnowledgeMoveContribution extends Disposable implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.anyagentWorkspaceCodeKnowledgeMove';
+
+	constructor(@IProjectMapService projectMap: IProjectMapService, @ILogService logService: ILogService) {
+		super();
+		void (async () => {
+			await whenAnyAgentWriteAllowed();
+			await whenAnyAgentAccountFolderReady();
+			await projectMap.migrateWorkspaces();
+		})().catch(err => logService.warn('[ProjectMap] moving .agents/projects into memory failed', err));
+	}
+}
+
+registerWorkbenchContribution2(WorkspaceCodeKnowledgeMoveContribution.ID, WorkspaceCodeKnowledgeMoveContribution, WorkbenchPhase.Eventually);

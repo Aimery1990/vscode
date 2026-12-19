@@ -35,6 +35,7 @@ suite('CI-161 memory tools', () => {
 			map,
 			onDidChange: Event.None,
 			isEnabled: () => enabled,
+			notifyChanged: () => { },
 			setEnabled: v => { enabled = v; },
 			setOn: v => { enabled = v; },
 			userFolder: () => stores.user.folder,

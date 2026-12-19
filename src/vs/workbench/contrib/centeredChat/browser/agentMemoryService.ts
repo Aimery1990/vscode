@@ -20,6 +20,42 @@ import {
 	MemoryWorkspaceResolution, MemoryWriteResult, USER_MEMORY_SUBFOLDER, WORKSPACE_MEMORY_SUBPATH
 } from '../common/agentMemory.js';
 
+/** The memory files through the file service (CI-199: also used to keep what the AI learns about code as memories). */
+export function fileServiceMemoryAccess(fs: IFileService): IMemoryFileAccess {
+	return {
+		async readText(file) {
+			try {
+				return (await fs.readFile(file)).value.toString();
+			} catch (err) {
+				if (err instanceof FileOperationError && err.fileOperationResult === FileOperationResult.FILE_NOT_FOUND) {
+					return undefined;
+				}
+				if (!(await fs.exists(file))) {
+					return undefined;
+				}
+				throw err;
+			}
+		},
+		async writeText(file, text) {
+			await fs.createFolder(dirname(file)).catch(() => { /* exists */ });
+			await fs.writeFile(file, VSBuffer.fromString(text));
+		},
+		async delete(file) {
+			if (await fs.exists(file)) {
+				await fs.del(file, { useTrash: false });
+			}
+		},
+		async listFileNames(folder) {
+			try {
+				const stat = await fs.resolve(folder);
+				return (stat.children ?? []).filter(c => !c.isDirectory).map(c => c.name);
+			} catch {
+				return [];
+			}
+		}
+	};
+}
+
 /**
  * CI-161 (ANYAG-0702): the long-term memory of Agent Central on this computer. The User folder is
  * `<AnyAgent global folder>/memory` (default `~/.anyagent/memory`); the env var ANYAGENT_MEMORY_USER_ROOT or the hidden
@@ -42,40 +78,12 @@ export class AgentMemoryService extends Disposable implements IAgentMemoryServic
 		@IWorkspacesExplorerService private readonly workspacesExplorerService: IWorkspacesExplorerService,
 	) {
 		super();
-		const fs = this.fileService;
-		this.files = {
-			async readText(file) {
-				try {
-					return (await fs.readFile(file)).value.toString();
-				} catch (err) {
-					if (err instanceof FileOperationError && err.fileOperationResult === FileOperationResult.FILE_NOT_FOUND) {
-						return undefined;
-					}
-					if (!(await fs.exists(file))) {
-						return undefined;
-					}
-					throw err;
-				}
-			},
-			async writeText(file, text) {
-				await fs.createFolder(dirname(file)).catch(() => { /* exists */ });
-				await fs.writeFile(file, VSBuffer.fromString(text));
-			},
-			async delete(file) {
-				if (await fs.exists(file)) {
-					await fs.del(file, { useTrash: false });
-				}
-			},
-			async listFileNames(folder) {
-				try {
-					const stat = await fs.resolve(folder);
-					return (stat.children ?? []).filter(c => !c.isDirectory).map(c => c.name);
-				} catch {
-					return [];
-				}
-			}
-		};
+		this.files = fileServiceMemoryAccess(this.fileService);
 		this._register(this.storageService.onDidChangeValue(StorageScope.APPLICATION, MEMORY_ENABLED_STORAGE_KEY, this._store)(() => this._onDidChange.fire()));
+	}
+
+	notifyChanged(): void {
+		this._onDidChange.fire();
 	}
 
 	isEnabled(): boolean {

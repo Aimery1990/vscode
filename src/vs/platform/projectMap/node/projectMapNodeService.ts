@@ -6,12 +6,13 @@ import * as fs from 'fs';
 import { dirname, join, sep } from '../../../base/common/path.js';
 import { ILogService } from '../../log/common/log.js';
 import { buildOverview, buildProjectIndex, findSymbols, IIndexFs, IProjectIndex, IProjectMapStats, ISubtreeRequest, ISubtreeResult, PROJECT_MAP_VERSION, sameFiles, statsOf, subtreeText, summaryMarkdown } from '../common/projectMapIndex.js';
-import { ILegacyMigrationRequest, IProjectMapNodeService, IProjectMapRequest, IProjectPlaceRequest, ISymbolSearchResult, PROJECT_MAP_INDEX_FILE, PROJECT_MAP_MAX_AGE_MS, PROJECT_MAP_META_FILE, PROJECT_MAP_SUMMARY_FILE } from '../common/projectMapService.js';
-import { identifyProject, ILegacyMigration, IProjectFs, IProjectIdentity, IProjectPlace, migrateLegacyProjectMaps, placeProject, workspaceContaining } from '../common/workspaceProjects.js';
+import { IProjectMapNodeService, IProjectMapRequest, IProjectPlaceRequest, ISymbolSearchResult, PROJECT_MAP_MAX_AGE_MS } from '../common/projectMapService.js';
+import { codeMapFileStart, ICodeMapPlace, IProjectFs, placeCodeMap } from '../common/workspaceCodeMaps.js';
 
 /*
  * CI-192 (ANYAG-0848): the project maps in the shared process (see common/projectMapService.ts). Only reads inside the
- * mapped folder; writes only into the given cacheDir. Symbolic links are not followed, so a map never leaves its folder.
+ * mapped folder; writes only the given map file (CI-199: `<workspace>/.agents/cache/code_map_<name>.json`). Symbolic
+ * links are not followed, so a map never leaves its folder.
  */
 
 /** Node's file system as the indexer needs it. */
@@ -38,7 +39,7 @@ export const nodeIndexFs: IIndexFs = {
 	}
 };
 
-/** CI-198: Node's file system as workspaceProjects.ts needs it. */
+/** CI-199: Node's file system as workspaceCodeMaps.ts needs it. */
 export const nodeProjectFs: IProjectFs = {
 	async readText(path) {
 		try {
@@ -46,6 +47,30 @@ export const nodeProjectFs: IProjectFs = {
 		} catch {
 			return undefined;
 		}
+	},
+	async readHead(path, bytes) {
+		let handle: fs.promises.FileHandle | undefined;
+		try {
+			handle = await fs.promises.open(path, 'r');
+			const buf = Buffer.alloc(bytes);
+			const { bytesRead } = await handle.read(buf, 0, bytes, 0);
+			return buf.subarray(0, bytesRead).toString('utf8');
+		} catch {
+			return undefined;
+		} finally {
+			await handle?.close().catch(() => undefined);
+		}
+	},
+	async mtime(path) {
+		try {
+			return (await fs.promises.stat(path)).mtimeMs;
+		} catch {
+			return undefined;
+		}
+	},
+	async touch(path) {
+		const now = new Date();
+		await fs.promises.utimes(path, now, now).catch(() => undefined);
 	},
 	async writeText(path, text) {
 		await fs.promises.mkdir(dirname(path), { recursive: true });
@@ -132,8 +157,6 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 
 	private readonly held = new Map<string, IHeldMap>();
 	private readonly running = new Map<string, Promise<IHeldMap>>();
-	/** CI-198: the project of a folder, for a minute (read from its .git files). */
-	private readonly identities = new Map<string, { readonly identity: IProjectIdentity; readonly at: number }>();
 
 	constructor(@ILogService private readonly logService: ILogService) { }
 
@@ -159,19 +182,12 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		if (mem) {
 			return mem;
 		}
-		if (!request.cacheDir) {
+		const index = (await readMapFile(request))?.index;
+		if (!index || index.version !== PROJECT_MAP_VERSION || index.folder !== request.folder.replace(/[/\\]+$/, '') || !Array.isArray(index.files)) {
 			return undefined;
 		}
-		try {
-			const index = JSON.parse(await fs.promises.readFile(join(request.cacheDir, PROJECT_MAP_INDEX_FILE), 'utf8')) as IProjectIndex;
-			if (index.version !== PROJECT_MAP_VERSION || index.folder !== request.folder.replace(/[/\\]+$/, '') || !Array.isArray(index.files)) {
-				return undefined;
-			}
-			// the map on disk is used as the previous map: its age is not known to be fresh
-			return { index, stats: statsOf(index, 0, 0, request.cacheDir), checkedAt: 0 };
-		} catch {
-			return undefined;
-		}
+		// the map on disk is used as the previous map: its age is not known to be fresh
+		return { index, stats: statsOf(index, 0, 0, request.mapFile), checkedAt: 0 };
 	}
 
 	private hold(folder: string, map: IHeldMap): void {
@@ -205,18 +221,20 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		const before = force ? undefined : await this.load(request);
 		const head = await gitHeadOf(request.folder);
 		const { index, reused, read } = await buildProjectIndex(nodeIndexFs, request.folder, { previous: before?.index, isSecret: this.secretTest(request), now: Date.now(), head });
-		const map: IHeldMap = { index, stats: statsOf(index, reused, read, request.cacheDir), checkedAt: Date.now() };
+		const map: IHeldMap = { index, stats: statsOf(index, reused, read, request.mapFile), checkedAt: Date.now() };
 		this.hold(request.folder, map);
-		if (request.cacheDir) {
+		if (request.mapFile) {
 			try {
-				await fs.promises.mkdir(request.cacheDir, { recursive: true });
-				const unchanged = !!before && sameFiles(before.index, index) && fs.existsSync(join(request.cacheDir, PROJECT_MAP_INDEX_FILE));
+				// CI-199: one file: the folder first (its name is found from the first bytes), the numbers, then the map
+				const unchanged = !!before && sameFiles(before.index, index) && !!(await readMapFile(request))?.index;
 				if (!unchanged) {
-					const tmp = join(request.cacheDir, `${PROJECT_MAP_INDEX_FILE}.tmp`);
-					await fs.promises.writeFile(tmp, JSON.stringify(index));
-					await fs.promises.rename(tmp, join(request.cacheDir, PROJECT_MAP_INDEX_FILE));
+					await fs.promises.mkdir(dirname(request.mapFile), { recursive: true });
+					const tmp = `${request.mapFile}.${process.pid}.tmp`;
+					await fs.promises.writeFile(tmp, `${codeMapFileStart(request.folder.replace(/[/\\]+$/, ''))},"stats":${JSON.stringify(map.stats)},"index":${JSON.stringify(index)}}\n`);
+					await fs.promises.rename(tmp, request.mapFile);
+				} else {
+					await nodeProjectFs.touch(request.mapFile);
 				}
-				await fs.promises.writeFile(join(request.cacheDir, PROJECT_MAP_META_FILE), JSON.stringify(map.stats, undefined, 2));
 			} catch (err) {
 				this.logService.warn(`[ProjectMap] The map of ${request.folder} could not be saved: ${err instanceof Error ? err.message : String(err)}`);
 			}
@@ -234,15 +252,8 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		if (mem) {
 			return mem.stats;
 		}
-		if (!request.cacheDir) {
-			return undefined;
-		}
-		try {
-			const stats = JSON.parse(await fs.promises.readFile(join(request.cacheDir, PROJECT_MAP_META_FILE), 'utf8')) as IProjectMapStats;
-			return typeof stats.files === 'number' && typeof stats.builtAt === 'number' ? stats : undefined;
-		} catch {
-			return undefined;
-		}
+		const stats = (await readMapFile(request))?.stats;
+		return stats && typeof stats.files === 'number' && typeof stats.builtAt === 'number' ? { ...stats, ...(request.mapFile ? { mapFile: request.mapFile } : {}) } : undefined;
 	}
 
 	async overview(request: IProjectMapRequest, budgetChars: number): Promise<{ readonly text: string; readonly stats: IProjectMapStats }> {
@@ -301,56 +312,29 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		return { hits, total: found.total, references };
 	}
 
-	async writeSummary(request: IProjectMapRequest): Promise<string | undefined> {
-		if (!request.cacheDir) {
-			return undefined;
-		}
+	async summary(request: IProjectMapRequest): Promise<string> {
 		const map = await this.get(request);
-		const path = join(request.cacheDir, PROJECT_MAP_SUMMARY_FILE);
-		await fs.promises.mkdir(request.cacheDir, { recursive: true });
-		await fs.promises.writeFile(path, summaryMarkdown(map.index, map.stats));
-		return path;
+		return summaryMarkdown(map.index, map.stats);
 	}
 
-	private async identify(folder: string): Promise<IProjectIdentity> {
-		const known = this.identities.get(folder);
-		if (known && Date.now() - known.at < 60000) {
-			return known.identity;
-		}
-		const identity = await identifyProject(nodeProjectFs, folder);
-		this.identities.set(folder, { identity, at: Date.now() });
-		return identity;
-	}
-
-	async place(request: IProjectPlaceRequest): Promise<IProjectPlace> {
-		const identity = await this.identify(request.folder);
-		const place = await placeProject(nodeProjectFs, request.workspace, request.folder, identity, new Date());
-		if (request.legacyDir && await nodeProjectFs.exists(request.legacyDir)) {
-			// notes saved before CI-198 for this project (this folder, or another copy of it) move in now
-			const sameProject = async (folder: string) => folder === request.folder || (await this.identify(folder)).keys.some(k => identity.keys.includes(k));
-			try {
-				const r = await migrateLegacyProjectMaps(nodeProjectFs, request.legacyDir, async f => await sameProject(f) ? request.workspace : undefined, async () => place);
-				for (const m of r.moved) {
-					this.logService.info(`[ProjectMap] Moved ${m.notes} project notes of ${m.folder} from ${m.from} to ${m.to}`);
-				}
-			} catch (err) {
-				this.logService.warn(`[ProjectMap] Old project notes could not be moved: ${err instanceof Error ? err.message : String(err)}`);
-			}
+	async place(request: IProjectPlaceRequest): Promise<ICodeMapPlace> {
+		const place = await placeCodeMap(nodeProjectFs, request.workspace, request.folder, new Date());
+		for (const file of place.removed) {
+			this.logService.info(`[ProjectMap] Removed the map ${file}: its folder is gone or it was not used for a long time (it is built again when needed).`);
 		}
 		return place;
 	}
+}
 
-	async migrateLegacy(request: ILegacyMigrationRequest): Promise<ILegacyMigration> {
-		const r = await migrateLegacyProjectMaps(nodeProjectFs, request.legacyDir, async f => workspaceContaining(f, request.workspaces), async (f, ws) => placeProject(nodeProjectFs, ws, f, await this.identify(f), new Date()));
-		for (const m of r.moved) {
-			this.logService.info(`[ProjectMap] Moved ${m.notes} project notes of ${m.folder} from ${m.from} to ${m.to}`);
-		}
-		for (const k of r.kept) {
-			this.logService.info(`[ProjectMap] Kept the old project notes in ${k.dir} (folder ${k.folder ?? 'unknown'}): no workspace has used that folder yet; they move into the first workspace that does.`);
-		}
-		if (r.removed.length) {
-			this.logService.info(`[ProjectMap] Removed ${r.removed.length} old project map folders (caches; maps are now kept in the workspaces).`);
-		}
-		return r;
+/** CI-199: the map file of a request (undefined: none, a placeholder, or not readable). */
+async function readMapFile(request: IProjectMapRequest): Promise<{ readonly index?: IProjectIndex; readonly stats?: IProjectMapStats } | undefined> {
+	if (!request.mapFile) {
+		return undefined;
+	}
+	try {
+		const data = JSON.parse(await fs.promises.readFile(request.mapFile, 'utf8')) as { index?: IProjectIndex; stats?: IProjectMapStats };
+		return data && typeof data === 'object' ? data : undefined;
+	} catch {
+		return undefined;
 	}
 }

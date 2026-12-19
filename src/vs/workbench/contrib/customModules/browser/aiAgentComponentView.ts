@@ -83,7 +83,7 @@ export interface IAiAgentConfigFormOptions {
 	readonly pickFolder?: () => Promise<string | undefined>;
 	/** CI-188: the workspace folder of the ticket, shown in "Folders the agent may use". */
 	readonly workspaceFolder?: string;
-	/** CI-192: the project map of each folder (the status line, Rebuild map, Open map, Open notes); undefined: not shown. */
+	/** CI-192: the project map of each folder (the status line, Rebuild map, Open map, where it is kept); undefined: not shown. */
 	readonly projectMap?: IProjectMapFormHost;
 	/** CI-196: the permission hint judged by meaning (cached; checked again when the goal, rules or permissions change). */
 	readonly permissionHint?: IAiAgentPermissionHintHost;
@@ -132,8 +132,9 @@ function changesMark(): HTMLElement {
 
 /**
  * CI-192: what AnyAgent knows about a folder the agent may use, under the folder: "Project map: 17,604 files, 9,812 with
- * outlines, updated 2 min ago" with Rebuild map / Open map, and "Project notes (3)" with Open notes. The map is built
- * when the line is first shown and there is none yet.
+ * outlines, updated 2 min ago" with Rebuild map / Open map. The map is built when the line is first shown and there is
+ * none yet. CI-199: under it, the map file (`<workspace>/.agents/cache/code_map_<name>.json`) and that learned facts are
+ * kept in the workspace's memory, with Reveal in Finder.
  */
 function renderProjectMapLine(parent: HTMLElement, folder: string, host: IProjectMapFormHost): void {
 	// the icon, then: the status line, under it the buttons and the notes count (they wrap as one group in a narrow card)
@@ -143,19 +144,16 @@ function renderProjectMapLine(parent: HTMLElement, folder: string, host: IProjec
 	const actions = append(box, $('div.ai-agent-project-map-actions', { style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; grid-column: 2; grid-row: 2;' }));
 	const rebuild = append(actions, accButton('Rebuild map', 'secondary', { small: true, className: 'ai-agent-project-map-rebuild', attrs: { title: `Read every file of ${folder} again and build its map anew`, 'data-role': 'ai-agent-project-map-rebuild' } })) as HTMLButtonElement;
 	const open = append(actions, accButton('Open map', 'secondary', { small: true, className: 'ai-agent-project-map-open', attrs: { title: 'Open the map as a readable file: what the AI is given about this folder', 'data-role': 'ai-agent-project-map-open' } })) as HTMLButtonElement;
-	const notes = append(actions, $('span.ai-agent-project-notes-count', { 'data-role': 'ai-agent-project-notes-count', style: `${HINT_STYLE} opacity: 0.85; margin-left: 10px; white-space: nowrap;` }, 'Project notes (0)'));
-	const openNotes = append(actions, accButton('Open notes', 'secondary', { small: true, className: 'ai-agent-project-notes-open', attrs: { title: 'Open the notes the AI saved about this project (a normal file you can edit)', 'data-role': 'ai-agent-project-notes-open' } })) as HTMLButtonElement;
-	// CI-198: where the map and the notes are kept (inside the workspace), with Reveal in Finder / Explorer
+	// CI-198 / CI-199: where the map file is kept (inside the workspace) and where learned facts go, with Reveal in Finder / Explorer
 	const placeRow = append(box, $('div.ai-agent-project-map-place', { 'data-role': 'ai-agent-project-map-place', style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; grid-column: 2; grid-row: 3;' }));
-	const placeText = append(placeRow, $('span.ai-agent-project-map-place-text', { 'data-role': 'ai-agent-project-map-place-text', style: `${HINT_STYLE} opacity: 0.85; min-width: 0; overflow-wrap: anywhere; flex: 1 1 220px;` }, 'Where the map and notes are kept: checking...'));
-	const reveal = append(placeRow, accButton(isMacintosh ? 'Reveal in Finder' : isWindows ? 'Reveal in File Explorer' : 'Open Containing Folder', 'secondary', { small: true, className: 'ai-agent-project-map-reveal', attrs: { title: 'Show the folder of this project\'s map and notes', 'data-role': 'ai-agent-project-map-reveal' } })) as HTMLButtonElement;
+	const placeText = append(placeRow, $('span.ai-agent-project-map-place-text', { 'data-role': 'ai-agent-project-map-place-text', style: `${HINT_STYLE} opacity: 0.85; min-width: 0; overflow-wrap: anywhere; flex: 1 1 220px;` }, 'Where the map is kept: checking...'));
+	const reveal = append(placeRow, accButton(isMacintosh ? 'Reveal in Finder' : isWindows ? 'Reveal in File Explorer' : 'Open Containing Folder', 'secondary', { small: true, className: 'ai-agent-project-map-reveal', attrs: { title: 'Show the map file in its folder', 'data-role': 'ai-agent-project-map-reveal' } })) as HTMLButtonElement;
 	reveal.style.display = 'none';
 	const problem = append(box, $('div.ai-agent-project-map-problem', { role: 'alert', style: `${HINT_STYLE} display: none; grid-column: 2; grid-row: 4; color: var(--vscode-errorForeground); overflow-wrap: anywhere;` }));
 	const say = (text: string | undefined) => { problem.textContent = text ?? ''; problem.style.display = text ? 'block' : 'none'; };
 	const show = (s: IProjectMapStatus) => {
 		status.textContent = s.state === 'ready' ? projectMapStatusLine(s, Date.now()) : s.state === 'unavailable' ? 'Project map: not available here' : 'Project map: not built yet';
 		box.setAttribute('data-state', s.state);
-		notes.textContent = `Project notes (${s.notes})`;
 		rebuild.disabled = s.state === 'unavailable';
 		open.disabled = s.state !== 'ready';
 		say(s.problem);
@@ -181,15 +179,14 @@ function renderProjectMapLine(parent: HTMLElement, folder: string, host: IProjec
 	const showPlace = () => guarded(async () => {
 		const p = await host.place(folder);
 		placeText.textContent = projectPlaceLine(p);
-		placeRow.setAttribute('data-kept', p.projectDir ? 'workspace' : 'memory');
-		if (p.projectDir) {
-			placeRow.setAttribute('data-project-dir', p.projectDir);
+		placeRow.setAttribute('data-kept', p.mapFile ? 'workspace' : 'memory');
+		if (p.mapFile) {
+			placeRow.setAttribute('data-map-file', p.mapFile);
 		}
-		reveal.style.display = p.projectDir ? '' : 'none';
+		reveal.style.display = p.mapFile ? '' : 'none';
 	});
 	reveal.onclick = ev => { ev.preventDefault(); guarded(async () => say(await host.revealPlace(folder))); };
 	open.onclick = ev => { ev.preventDefault(); guarded(async () => say(await host.openMap(folder))); };
-	openNotes.onclick = ev => { ev.preventDefault(); guarded(async () => { say(await host.openNotes(folder)); show(await host.status(folder)); }); };
 	refresh();
 	showPlace();
 }
