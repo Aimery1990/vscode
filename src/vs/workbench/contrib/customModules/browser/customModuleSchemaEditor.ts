@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicket.js';
 import { componentTypeTag } from '../common/componentRegistry.js';
 import { effectiveTableAutoWriteDb, TABLE_AUTO_WRITE_DB_HINT, TABLE_AUTO_WRITE_DB_LABEL, tableAutoWriteDbStateText } from '../common/tableDbWrite.js';
 import { BUILT_IN_TEMPLATE_CATEGORY, getBuiltInTemplateDeleteMessage, isBuiltInTemplate } from '../common/builtInTemplates.js';
@@ -4489,6 +4490,13 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					// CI-168: the Output area (the same view as the ticket card): the node's last run, or how to get one
 					const agentOutPanel = append(fieldCard, accPanel('ai-agent-node-output acc-settings-test'));
 					agentOutPanel.setAttribute('data-output-place', isFlowchartNodeMode ? 'node' : 'template');
+					// UI-177: right-click on selected answer / step text: Copy, Make ticket... (at the root of the workspace)
+					const agentCardTitle = field.label || field.id;
+					const schemaInput = this.input instanceof CustomModuleSchemaEditorInput ? this.input : undefined;
+					this._instantiationService.invokeFunction(accessor => accessor.get(ISelectionTicketService)).attach(agentOutPanel, () => ({
+						label: `the AI Agent card "${agentCardTitle}" of ${isFlowchartNodeMode ? 'a workflow node' : `the template ${schemaInput?.getName() ?? ''}`.trim()}`,
+						workspaceRoot: schemaInput?.workspaceUri?.toString()
+					}));
 					const nodeAgentRun = isFlowchartNodeMode ? aiAgentRunOfNode(field as IRuntimeCustomField) : undefined;
 					renderAiAgentRunView(agentOutPanel, {
 						running: false, maxSteps: Number(field.agentMaxSteps) || 20, trace: [], notices: [],

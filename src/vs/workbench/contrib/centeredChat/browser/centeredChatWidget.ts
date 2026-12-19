@@ -83,6 +83,9 @@ import { decodeBase64 } from '../../../../base/common/buffer.js';
 import { CHAT_IMAGES_FOLDER_NAME, chatImageMissingText, chatImageNotKeptText, deleteChatImages, IChatImageRecord, IChatImageToKeep, parseChatImageRecords, readChatImage, saveChatImages } from '../common/agentCentralChatImages.js';
 import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
 import { accountFolderName, accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
+import { ISelectionTicketPlace } from '../../quickNotes/common/selectionTicket.js';
+import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicket.js';
+import { RENDERED_MARKDOWN_CLASS } from '../../quickNotes/browser/selectionMarkdown.js';
 
 interface IAttachment {
 	name: string;
@@ -587,7 +590,8 @@ export class CenteredChatWidget extends Disposable {
 		@IWorkspacesExplorerService private readonly workspacesExplorerService: IWorkspacesExplorerService,
 		@IFileDialogService private readonly fileDialogService: IFileDialogService,
 		@IFileService private readonly fileService: IFileService,
-		@IUserDataProfileService private readonly userDataProfileService: IUserDataProfileService
+		@IUserDataProfileService private readonly userDataProfileService: IUserDataProfileService,
+		@ISelectionTicketService private readonly selectionTicketService: ISelectionTicketService
 	) {
 		super();
 		this.ticketDataEngine = this.instantiationService.createInstance(TicketDataEngine);
@@ -821,6 +825,44 @@ export class CenteredChatWidget extends Disposable {
 			targetDocument.addEventListener('click', closeListener);
 		}, 10);
 		this.activeBreadcrumbDropdown = menu;
+	}
+
+	/**
+	 * UI-177: where text selected in this chat comes from, for "Make ticket...": the ticket the conversation is about
+	 * (CI-53 focus), else the tab chip of the docked view, else the chat's own ticket; else the chat's workspace.
+	 */
+	private async selectionTicketPlace(): Promise<ISelectionTicketPlace> {
+		const session = this.sessions.find(x => x.id === this.currentSessionId);
+		const name = session ? (session.customTitle || session.title || '').trim() : '';
+		const label = `Agent Central chat${name && name !== 'New Conversation' ? ` "${name}"` : ''}`;
+		const tab = this.dockedHost ? this.focusTracker?.tab : undefined;
+		const asUri = (raw: string | undefined) => raw ? (raw.includes('://') ? URI.parse(raw) : URI.file(raw)) : undefined;
+		let ticketId: string | undefined;
+		let workspaceId: string | undefined;
+		let folder: URI | undefined;
+		if (this.ticketFocus) {
+			({ ticketId, workspaceId } = this.ticketFocus);
+			folder = asUri(this.ticketFocusEntityUri);
+		} else if (tab) {
+			({ ticketId, workspaceId } = tab);
+			folder = asUri(tab.folder);
+		} else {
+			ticketId = session?.ticketId || this.activeContextLocator?.ticketId;
+			workspaceId = session?.workspaceId || this.activeContextLocator?.workspaceId;
+			folder = asUri(this.activeContextLocator?.entityUri);
+		}
+		try {
+			const wsUri = await this.ticketDataEngine.findWorkspaceUri(workspaceId, ticketId);
+			if (!folder && wsUri && ticketId) {
+				folder = (await this.ticketDataEngine.resolveTicketPaths(wsUri, ticketId))?.folderUri;
+			}
+			if (folder && ticketId) {
+				return { label, ticketFolder: folder.toString(), ticketId };
+			}
+			return { label, workspaceRoot: workspaceId && wsUri ? wsUri.toString() : undefined };
+		} catch {
+			return folder && ticketId ? { label, ticketFolder: folder.toString(), ticketId } : { label };
+		}
 	}
 
 	/** CI-53: the conversation is about this ticket from now on (also for follow-up messages). */
@@ -2677,6 +2719,8 @@ export class CenteredChatWidget extends Disposable {
 		// Messages Body
 		this.messagesContainer = append(this.element, $('.centered-chat-popup-messages'));
 		const messagesEl = this.messagesContainer;
+		// UI-177: right-click on selected text of a message (user or AI): Copy, Make ticket...
+		this.viewDisposables.add(this.selectionTicketService.attach(messagesEl, () => this.selectionTicketPlace()));
 		this.viewDisposables.add(addDisposableListener(messagesEl, 'scroll', () => {
 			// UI-131: only while on screen (a hidden view reads 0 for everything)
 			if (messagesEl.clientHeight > 0) {
@@ -3359,6 +3403,7 @@ export class CenteredChatWidget extends Disposable {
 					aiMsg.appendChild(new AgentCentralProgressView(savedProgress, this.stepRowCopy(savedProgress, () => msg.content, () => msg.fullTexts)).element);
 				}
 				const aiContent = append(aiMsg, $('.centered-chat-ai-markdown-content'));
+				aiContent.classList.add(RENDERED_MARKDOWN_CLASS); // UI-177: a selection in it becomes Markdown again
 				const mdString = new MarkdownString(msg.content || '...');
 				mdString.isTrusted = true;
 				const rendered = renderMarkdown(mdString, { fillInIncompleteTokens: true });
@@ -4948,6 +4993,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		let endReason: AgentStopReason = 'done';
 
 		const aiContent = append(aiMsg, $('.centered-chat-ai-markdown-content'));
+		aiContent.classList.add(RENDERED_MARKDOWN_CLASS); // UI-177: a selection in it becomes Markdown again
 		const typingCursor = append(aiContent, $('span.centered-chat-typing-cursor'));
 		typingCursor.textContent = '\u258A';
 

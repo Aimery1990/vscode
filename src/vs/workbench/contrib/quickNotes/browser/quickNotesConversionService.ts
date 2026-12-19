@@ -58,6 +58,36 @@ export interface IQuickNotesConversionService {
 	createNoteFromTicket(ticketUri: URI): Promise<IQuickNoteItem | undefined>;
 	/** Shows the ticket (Workspaces tree) or opens the file a note is linked to. */
 	openLink(link: IQuickNoteLink): Promise<void>;
+	/**
+	 * UI-177: the one way a ticket is made from a text (a note, a selection in an AI chat or card output): a ticket of
+	 * `ticketType` under `parent` (a ticket folder or a workspace root) with the title and the description as given.
+	 */
+	createTicketFromText(options: ITextTicketOptions): Promise<ITextTicketResult>;
+}
+
+/** UI-177: what {@link IQuickNotesConversionService.createTicketFromText} creates. */
+export interface ITextTicketOptions {
+	/** A ticket folder (the new ticket becomes its child) or a workspace root. */
+	readonly parent: URI;
+	readonly ticketType: string;
+	readonly title: string;
+	/** Kept as it is (Markdown included). */
+	readonly description: string;
+	/** The template default when not given. */
+	readonly status?: string;
+	/** For the work log: what the user did, e.g. "Make a ticket from text selected in Agent Central chat." */
+	readonly userRequest: string;
+	/** For the work log: where the text came from, e.g. "a Quick Note". */
+	readonly sourceLabel: string;
+	/** For the work log: the parent's name, e.g. "DEMOW-0116" or "Workspace Demo". */
+	readonly parentLabel: string;
+}
+
+export interface ITextTicketResult {
+	readonly ticketId: string;
+	readonly folder: URI;
+	readonly status: string;
+	readonly statusWarning?: string;
 }
 
 /** Ticket types a note is never converted into (they need more than a title and description). */
@@ -307,9 +337,24 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 	}
 
 	private async createTicket(note: IQuickNoteItem, ticketType: string, status: string | undefined, title: string, location: IQuickNoteConvertLocation): Promise<IQuickNoteLink | undefined> {
-		const root = await this.workspaceRootOf(location.ticketParent);
-		const rel = isEqual(root, location.ticketParent) ? '' : relativePath(root, location.ticketParent) ?? '';
-		const description = note.content.trim();
+		const res = await this.createTicketFromText({
+			parent: location.ticketParent,
+			ticketType,
+			title,
+			description: note.content.trim(),
+			status,
+			userRequest: 'Convert a Quick Note into a ticket (dropped on the Workspaces tree).',
+			sourceLabel: 'a Quick Note',
+			parentLabel: location.ticketParentLabel
+		});
+		this.notificationService.info(`Created ${res.ticketId} '${title}' (${res.status}) in ${location.ticketParentLabel}.${res.statusWarning ? ` ${res.statusWarning}` : ''}`);
+		return { kind: 'ticket', uri: res.folder.toString(), label: res.ticketId };
+	}
+
+	async createTicketFromText(options: ITextTicketOptions): Promise<ITextTicketResult> {
+		const root = await this.workspaceRootOf(options.parent);
+		const rel = isEqual(root, options.parent) ? '' : relativePath(root, options.parent) ?? '';
+		const { ticketType, title, description, status } = options;
 		const res = await this.ticketEngine.createTicket({
 			workspace_id: root.fsPath,
 			parent_ticket: rel || '/',
@@ -318,16 +363,14 @@ export class QuickNotesConversionService implements IQuickNotesConversionService
 			description,
 			status,
 			worklog_record: {
-				user_request: 'Convert a Quick Note into a ticket (dropped on the Workspaces tree).',
-				update_summary: `Created ${ticketType} '${title}' from a Quick Note.`,
-				update_details: `- Title: ${title}\n- Status: ${status ?? '(template default)'}\n- Parent: ${location.ticketParentLabel}\n- Description: the note text (${description.length} characters)`,
-				update_conclusion: 'Ticket created from the Quick Note; the note keeps a link to it.',
+				user_request: options.userRequest,
+				update_summary: `Created ${ticketType} '${title}' from ${options.sourceLabel}.`,
+				update_details: `- Title: ${title}\n- Status: ${status ?? '(template default)'}\n- Parent: ${options.parentLabel}\n- Description: the text of ${options.sourceLabel} (${description.length} characters)`,
+				update_conclusion: `Ticket created from ${options.sourceLabel}.`,
 				commit: null
 			}
 		});
-		const folder = URI.file(res.folder_path);
-		this.notificationService.info(`Created ${res.ticket_id} '${title}' (${res.status}) in ${location.ticketParentLabel}.${res.status_warning ? ` ${res.status_warning}` : ''}`);
-		return { kind: 'ticket', uri: folder.toString(), label: res.ticket_id };
+		return { ticketId: res.ticket_id, folder: URI.file(res.folder_path), status: res.status, statusWarning: res.status_warning || undefined };
 	}
 
 	private async createFile(note: IQuickNoteItem, format: 'md' | 'txt', title: string, location: IQuickNoteConvertLocation): Promise<IQuickNoteLink | undefined> {

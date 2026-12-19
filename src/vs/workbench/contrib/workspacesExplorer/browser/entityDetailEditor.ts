@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicket.js';
 import { $, addDisposableListener, append, clearNode, Dimension, DisposableResizeObserver, EventType, getActiveElement, getWindow, h, isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement, isSVGElement, reset } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
@@ -7223,6 +7224,31 @@ export class EntityDetailEditor extends EditorPane {
 		if (added.length > 0) {
 			await this._saveAttachmentList(fieldKey, addAttachmentEntries(list, added));
 		}
+	}
+
+	/**
+	 * UI-177: right-click on text selected in `el` (an AI card output): Copy and "Make ticket...". The new ticket is a
+	 * child of this ticket; on a template preview (no ticket) it goes to the current workspace.
+	 */
+	private _offerMakeTicket(el: HTMLElement, cardKind: string): void {
+		let service: ISelectionTicketService;
+		try {
+			service = this._instantiationService.invokeFunction(accessor => accessor.get(ISelectionTicketService));
+		} catch {
+			return;
+		}
+		// the listener lives as long as the element (cards are drawn again with new elements)
+		service.attach(el, () => {
+			const cardEl = el.closest('[data-field-label]') ?? el.closest('[data-field-key]');
+			const cardTitle = cardEl?.getAttribute('data-field-label') || cardEl?.getAttribute('data-field-key') || '';
+			const card = `the ${cardKind} card${cardTitle ? ` "${cardTitle}"` : ''}`;
+			const ticket = !this._isPreviewMode ? this._entityUri : undefined;
+			if (!ticket) {
+				return { label: card };
+			}
+			const ticketId = basename(ticket);
+			return { label: `${card} on ${ticketId}`, ticketFolder: ticket.toString(), ticketId };
+		});
 	}
 
 	private _agentCredentialService(): IAgentCredentialService | undefined {
@@ -20092,6 +20118,8 @@ ${rawErr}
 			}
 			append(mount, accDivider());
 			const runMount = append(mount, $('div.ai-agent-run-mount'));
+			// UI-177: right-click on selected answer / step text: Copy, Make ticket... (a child of this ticket)
+			this._offerMakeTicket(runMount, 'AI Agent');
 			const copy = (text: string) => {
 				this._clipboardService.writeText(text);
 				this._notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
@@ -25900,6 +25928,11 @@ ${rawErr}
 						))
 					)));
 					this._observePromptTargetLine(promptCard);
+					// UI-177: right-click on selected output text: Copy, Make ticket... (a child of this ticket)
+					const promptOutputEl = partsOf(promptCard).promptOutputDisplay;
+					if (promptOutputEl) {
+						this._offerMakeTicket(promptOutputEl, 'AI Prompt');
+					}
 					cardRuntimeState(promptCard).promptChips = promptChips;
 					customFieldsContent.push(promptCard);
 				} else if (fType === 'tts') {
