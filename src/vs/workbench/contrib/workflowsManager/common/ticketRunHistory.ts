@@ -16,8 +16,9 @@ import { Sequencer } from '../../../../base/common/async.js';
  * - `<AnyAgent folder>/accounts/<account>/tickets_with_runs.json` ({@link IRunTicketList}): only WHICH tickets have runs
  *   (their folders and when they last ran), so the Records view can show the runs of every workspace without searching
  *   them. A ticket whose file is gone (the ticket was deleted) leaves the list the next time it is written.
- * Kept per ticket: the last {@link RUN_HISTORY_MAX_RUNS} runs or {@link RUN_HISTORY_MAX_AGE_DAYS} days, whichever is
- * smaller; the details only for its last {@link RUN_HISTORY_MAX_DETAILED} runs (older runs keep their record).
+ * Kept per ticket: its last {@link RUN_HISTORY_MAX_RUNS} runs, however old (no time limit; before CI-199 the whole
+ * account kept 500 runs and 30 days, so one ticket never had more than 500); the step details only for its last
+ * {@link RUN_HISTORY_MAX_DETAILED} runs (older runs keep their summary record).
  * Writes of one process are serialized ({@link TicketRunHistoryStore}); every change re-reads the ticket's file first,
  * so another window or the CLI loses nothing but a truly simultaneous write.
  * Before CI-199 the runs were in `accounts/<account>/run_history/index.json` + `runs/<record id>.json`
@@ -32,19 +33,17 @@ export const RUN_HISTORY_DETAILS_FOLDER_NAME = 'runs';
 export const TICKET_RUN_HISTORY_FILE_NAME = 'run_history.json';
 /** CI-199: the account's list of tickets that have runs, `accounts/<account>/tickets_with_runs.json`. */
 export const RUN_TICKET_LIST_FILE_NAME = 'tickets_with_runs.json';
-/** Per ticket. */
-export const RUN_HISTORY_MAX_RUNS = 50;
+/** Per ticket (CI-199; before: 500 for the whole account). No time limit. */
+export const RUN_HISTORY_MAX_RUNS = 500;
 /** Per ticket: the runs whose details (steps, outputs) are kept. */
 export const RUN_HISTORY_MAX_DETAILED = 20;
-export const RUN_HISTORY_MAX_AGE_DAYS = 30;
-export const RUN_HISTORY_MAX_AGE_MS = RUN_HISTORY_MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
 /** Step outputs, errors and log tails are shortened to this many characters in a run's details. */
 export const RUN_DETAIL_TEXT_LIMIT = 4096;
 /** A record still "running" in the file that no window here runs, older than this, was interrupted (app closed). */
 export const RUN_HISTORY_STALE_RUNNING_MS = 6 * 60 * 60 * 1000;
 
 /** The help line of the view (empty state and tooltip): what is kept. */
-export const RUN_HISTORY_RETENTION_TEXT = `Each ticket keeps its runs in its own folder (.agents/run_history.json): the last ${RUN_HISTORY_MAX_RUNS} runs or ${RUN_HISTORY_MAX_AGE_DAYS} days, whichever is smaller, with the steps of the last ${RUN_HISTORY_MAX_DETAILED}.`;
+export const RUN_HISTORY_RETENTION_TEXT = `Each ticket keeps its runs in its own .agents/run_history.json file: its last ${RUN_HISTORY_MAX_RUNS} runs, with the steps of the last ${RUN_HISTORY_MAX_DETAILED}.`;
 export const RUN_DETAIL_TRUNCATION_TEXT = 'Outputs longer than 4 KB are shortened.';
 
 export type TicketRunOutcome = 'running' | 'waiting' | 'succeeded' | 'failed' | 'stopped';
@@ -223,11 +222,11 @@ export function sortRunsNewestFirst<T extends ITicketRunRecord>(runs: readonly T
 }
 
 /**
- * The runs kept: started within the last {@link RUN_HISTORY_MAX_AGE_DAYS} days, at most {@link RUN_HISTORY_MAX_RUNS}
- * (the newest), whichever is smaller. Returns the kept runs (in their stored order) and the dropped ones.
+ * The runs kept: the newest {@link RUN_HISTORY_MAX_RUNS}, however old (CI-199: no time limit). Returns the kept runs (in
+ * their stored order) and the dropped ones.
  */
-export function capRunHistory<T extends ITicketRunRecord>(runs: readonly T[], now: number, maxRuns = RUN_HISTORY_MAX_RUNS, maxAgeMs = RUN_HISTORY_MAX_AGE_MS): { kept: T[]; dropped: T[] } {
-	const fresh = new Set(sortRunsNewestFirst(runs.filter(r => now - timeOf(r.startedAt) <= maxAgeMs)).slice(0, maxRuns).map(r => r.id));
+export function capRunHistory<T extends ITicketRunRecord>(runs: readonly T[], _now: number, maxRuns = RUN_HISTORY_MAX_RUNS): { kept: T[]; dropped: T[] } {
+	const fresh = new Set(sortRunsNewestFirst(runs).slice(0, maxRuns).map(r => r.id));
 	return { kept: runs.filter(r => fresh.has(r.id)), dropped: runs.filter(r => !fresh.has(r.id)) };
 }
 
@@ -524,12 +523,6 @@ export class TicketRunHistoryStore {
 					tickets[ticketPath] = { ...(last.workspace ? { workspace: last.workspace } : {}), lastRunAt: last.endedAt ?? last.startedAt };
 				} else {
 					delete tickets[ticketPath];
-				}
-				const now = this._now();
-				for (const [k, v] of Object.entries(tickets)) {
-					if (now - timeOf(v.lastRunAt) > RUN_HISTORY_MAX_AGE_MS) {
-						delete tickets[k];
-					}
 				}
 				await this._io.writeList(formatRunTicketList({ ...list, tickets }));
 			}

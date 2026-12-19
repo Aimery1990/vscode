@@ -86,4 +86,20 @@ suite('CI-199 run history and workflow history move into the tickets', () => {
 		assert.strictEqual(parseTicketRunFile(await t.read(URI.joinPath(ticketA, '.agents', 'run_history.json'))).runs.length, 2);
 		assert.ok(!(await t.fs.exists(URI.joinPath(account, 'run_history'))));
 	});
+
+	test('no run of an existing ticket is dropped: a run of a year ago and 300 runs of one ticket all arrive and stay after the next run', async () => {
+		const t = setup();
+		await t.write(URI.joinPath(ticketA, '.agents', 'ticket.md'), '# A');
+		const yearAgo = { ...rec('run_year_ago', ticketA, 1), startedAt: '2025-12-01T10:00:00.000Z', endedAt: '2025-12-01T10:01:00.000Z' };
+		const many = Array.from({ length: 300 }, (_, i) => ({ ...rec(`run_${i}`, ticketA, i + 2), startedAt: new Date(Date.UTC(2026, 10, 1) + i * 60000).toISOString() }));
+		const runs = [yearAgo, ...many];
+		await t.write(URI.joinPath(account, 'run_history', 'index.json'), JSON.stringify({ version: 1, runs, counters: {} }));
+		const r = await moveRunHistoryIntoTickets(t.fs, base, account, now);
+		assert.deepStrictEqual([r.moved, r.problem], [301, undefined]);
+		const history = new TicketRunHistoryStore(new FileRunHistoryIO(t.fs, () => account), () => now.getTime());
+		await history.append({ id: 'run_new', kind: 'ticket', ticketPath: ticketA.toString(), ticketId: 'WS-0001', startedAt: now.toISOString(), outcome: 'succeeded' });
+		const ids = (await history.listTicket(ticketA.toString())).map(x => x.id);
+		assert.strictEqual(ids.length, 302);
+		assert.ok(ids.includes('run_year_ago'));
+	});
 });

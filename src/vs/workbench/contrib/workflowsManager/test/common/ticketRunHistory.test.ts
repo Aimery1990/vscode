@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import {
 	capRunHistory, describeRunRecordChecks, describeRunRecordOutcome, formatRelativeRunTime, formatRunDuration, groupRunHistory, IRunHistoryIO, ITicketRunRecord,
-	parseRunHistoryIndex, parseRunTicketList, parseTicketRunFile, RUN_DETAIL_TEXT_LIMIT, RUN_HISTORY_MAX_AGE_MS, RUN_HISTORY_MAX_DETAILED, RUN_HISTORY_MAX_RUNS, RUN_HISTORY_STALE_RUNNING_MS, runStepDetailsFromResults, TicketRunHistoryStore, truncateRunText
+	parseRunHistoryIndex, parseRunTicketList, parseTicketRunFile, RUN_DETAIL_TEXT_LIMIT, RUN_HISTORY_MAX_DETAILED, RUN_HISTORY_MAX_RUNS, RUN_HISTORY_STALE_RUNNING_MS, runStepDetailsFromResults, TicketRunHistoryStore, truncateRunText
 } from '../../common/ticketRunHistory.js';
 
 /** Memory IO (CI-199: one file per ticket + the list); reads and writes yield to the event loop (so concurrent callers really interleave without the queue). */
@@ -63,21 +63,21 @@ suite('UI-51 run history store', () => {
 		assert.strictEqual((await store.list()).length, 1);
 	});
 
-	test('cap per ticket: the last 50 runs or 30 days, whichever is smaller; details for the last 20 only', async () => {
-		const now = T0 + RUN_HISTORY_MAX_AGE_MS + 60000;
-		const runs = [rec('old', 'A', T0), ...Array.from({ length: RUN_HISTORY_MAX_RUNS + 5 }, (_, i) => rec(`r${i}`, `T${i % 7}`, now - (RUN_HISTORY_MAX_RUNS + 5 - i) * 1000))];
+	test('cap per ticket: the last 500 runs however old (no time limit); details for the last 20 only', async () => {
+		assert.strictEqual(RUN_HISTORY_MAX_RUNS, 500, 'what the whole account kept before CI-199');
+		const now = T0 + 400 * 24 * 3600 * 1000;
+		const runs = [rec('old', 'A', T0), ...Array.from({ length: RUN_HISTORY_MAX_RUNS + 4 }, (_, i) => rec(`r${i}`, 'A', now - (RUN_HISTORY_MAX_RUNS + 4 - i) * 1000))];
 		const { kept, dropped } = capRunHistory(runs, now);
 		assert.strictEqual(kept.length, RUN_HISTORY_MAX_RUNS);
-		assert.ok(dropped.some(r => r.id === 'old'), 'older than 30 days');
-		assert.deepStrictEqual(dropped.map(r => r.id).sort(), ['old', 'r0', 'r1', 'r2', 'r3', 'r4'].sort());
+		assert.deepStrictEqual(dropped.map(r => r.id).sort(), ['old', 'r0', 'r1', 'r2', 'r3'].sort(), 'only the oldest beyond 500');
 
 		const io = new MemoryIO();
 		const store = new TicketRunHistoryStore(io, () => now);
 		await store.append(rec('old', 'A', T0), { recordId: 'old', statusBefore: 'Todo' });
-		assert.strictEqual((await store.list()).length, 0, 'a run older than 30 days is dropped at once');
-		assert.strictEqual(io.file('A').runs.length, 0, 'with its details');
+		assert.deepStrictEqual((await store.list()).map(r => r.id), ['old'], 'a run of a year ago is kept (no time limit)');
 		await store.append(rec('fresh', 'A', now - 1000));
-		assert.strictEqual((await store.list())[0].runNumber, 2, 'numbers keep increasing after old runs are dropped');
+		assert.deepStrictEqual((await store.list()).map(r => r.runNumber), [1, 2]);
+		assert.ok(Object.keys(parseRunTicketList(io.list).tickets).includes('file:///ws/A'), 'a ticket that last ran long ago stays in the list');
 		for (let i = 0; i < RUN_HISTORY_MAX_DETAILED + 3; i++) {
 			await store.append(rec(`d${i}`, 'B', now - 100 + i), { recordId: `d${i}`, statusBefore: 'Todo' });
 		}
