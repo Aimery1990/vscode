@@ -12,6 +12,7 @@ import { allowedToolIds } from '../../common/aiAgentToolGroups.js';
 import { changesFromToolResult } from '../../common/aiAgentChanges.js';
 import { EDIT_COMPONENTS_TOOL, VALIDATE_COMPONENT_CONFIG_TOOL } from '../../common/componentTools.js';
 import { validateComponent } from '../../browser/componentToolsRun.js';
+import { applyWorkflowEdits } from '../../../workflowsManager/common/workflowAiCanvas.js';
 
 /*
  * CI-31 / CI-111 (ANYAG-0882): the generic component tools that were missing: check a component's settings
@@ -105,6 +106,16 @@ suite('CI-31 generic component tools', () => {
 		assert.strictEqual(await checkAiAgentToolCall(ctx(), EDIT_COMPONENTS_TOOL, { ticket_id: 'DEMO-0002', operations: add }), undefined);
 		assert.match((await checkAiAgentToolCall(ctx(), EDIT_COMPONENTS_TOOL, { ticket_id: 'DEMO-0009', operations: add }))!, /outside this AI Agent's change scope/);
 		assert.match((await checkAiAgentToolCall(ctx(), EDIT_COMPONENTS_TOOL, { ticket_id: 'DEMO-0001', operations: [{ action: 'remove', card: 'ai agent' }] }))!, /cannot change or remove its own card/);
+	});
+
+	test('workflow cards: a type under another name is read; a card without a type says which keys it gave; the tools say which is for what', () => {
+		const canvas = () => ({ nodes: [{ id: 'start', type: 'circle', label: 'Start', x: 0, y: 0, width: 64, height: 64 }], links: [] });
+		const ok = applyWorkflowEdits(canvas(), [{ op: 'add_node', id: 'a', title: 'A', cards: [{ card_type: 'python', title: 'Calc', settings: { pythonCode: 'OUTPUT = 1' } }] }]);
+		assert.ok(ok.ok, ok.error);
+		const bad = applyWorkflowEdits(canvas(), [{ op: 'add_node', id: 'a', title: 'A', cards: [{ action: 'add', kind: 'python', title: 'Calc' }] }]);
+		assert.ok(!bad.ok);
+		assert.match(bad.error!, /this card has no 'type'; it gave: action, kind, title\)\. Each card is \{type, title, settings\}/);
+		assert.match(agentToolEntry(EDIT_COMPONENTS_TOOL)!.use, /Not for workflow nodes \(use anyagent_edit_workflow\)/);
 	});
 
 	test('the card lists what the call changed', () => {

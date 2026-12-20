@@ -49,7 +49,7 @@ export class EditComponentsTool implements IToolImpl {
 			id: EDIT_COMPONENTS_TOOL,
 			displayName: 'Edit Components',
 			userDescription: 'Add, change or remove cards of a template or a Freestyle ticket',
-			modelDescription: 'Add, change or remove cards (components) of ONE template (template_id) or ONE Freestyle ticket (ticket_id), without sending the whole card list; all operations or none. '
+			modelDescription: 'Add, change or remove cards (components) of ONE template (template_id) or ONE Freestyle ticket (ticket_id), without sending the whole card list; all operations or none. NOT for the cards of a workflow node: those are changed with anyagent_edit_workflow (its cards are {type, title, settings}). '
 				+ 'operations: [{"action": "add", "type": "shell", "title": "Count", "settings": {"shellScript": "wc -l a.txt"}, "variable_name": "count", "index": 0}, {"action": "update", "card": "<id or title>", "settings": {...}}, {"action": "remove", "card": "<id or title>"}]. '
 				+ 'settings are the component\'s settings (anyagent_get_component_spec); an update changes only the settings it sends; index is the position after the Title card (default: last); the Title card cannot be changed. '
 				+ 'A template is saved through anyagent_generate_custom_module (same checks; a {variable} its cards use but no card defines is added to its Inputs card) and the result has its change report; it changes every new ticket of the template. '

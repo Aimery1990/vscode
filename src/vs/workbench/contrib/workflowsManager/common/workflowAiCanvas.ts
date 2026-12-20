@@ -1193,6 +1193,13 @@ export function cardOpAliases(op: Json): Json {
 	if (out.title === undefined && typeof out.label === 'string') {
 		out.title = out.label;
 	}
+	// ANYAG-0882: the card type under another name the model used ("card_type", "component_type", {component: {type}})
+	if (out.type === undefined || out.type === '') {
+		const alias = out.card_type ?? out.component_type ?? out.componentType ?? (isRecord(out.component) ? out.component.type : undefined);
+		if (typeof alias === 'string' && alias.trim()) {
+			out.type = alias;
+		}
+	}
 	// the builder often filled in a model of its own (targetProvider "openai", targetModel "gpt-4o") that the user has
 	// no credential for, and the run failed; the card keeps the user's own model unless the user named one (user_said)
 	if (isRecord(out.settings) && (out.settings.targetProvider !== undefined || out.settings.targetModel !== undefined) && !userNamedModel(out.user_said, out.settings)) {
@@ -1211,7 +1218,9 @@ function addCard(node: Json, opIn: Json, newId: (p: string) => string, i: number
 	}
 	const type = String(op.type ?? '').trim().toLowerCase();
 	if (!aiWorkflowCardTypes().includes(type)) {
-		throw new EditError(`card type '${String(op.type ?? '')}' cannot go into a workflow node. Use one of: ${aiWorkflowCardTypes().join(', ')}.`);
+		// ANYAG-0882: a card without a type says which keys it had (the model put the type under another name)
+		const given = op.type === undefined || op.type === '' ? ` (this card has no 'type'; it gave: ${Object.keys(opIn).filter(k => k !== 'op').join(', ') || 'nothing'})` : '';
+		throw new EditError(`card type '${String(op.type ?? '')}' cannot go into a workflow node${given}. Each card is {type, title, settings}; use one of: ${aiWorkflowCardTypes().join(', ')}.`);
 	}
 	const title = String(op.title ?? '').trim() || (getComponentSpec(type)?.displayName ?? type);
 	if (cardTitleTaken(node, title)) {
@@ -2518,7 +2527,7 @@ export const WHAT_I_ADDED_HEADING = 'What I added that you didn\'t mention';
  * build_guide when the AI starts building; the always-sent text stays short so a small model keeps to it.
  */
 export const WORKFLOW_BUILD_GUIDANCE = [
-	'BUILDING A WORKFLOW FROM A DESCRIPTION (anyagent_get_workflow_context, anyagent_get_workflow, anyagent_edit_workflow):',
+	'BUILDING A WORKFLOW FROM A DESCRIPTION (read it with anyagent_get_workflow_context and anyagent_get_workflow; build or change its nodes, links, conditions and cards ONLY with anyagent_edit_workflow, never with anyagent_edit_components, which is for template and Freestyle ticket cards):',
 	'1. Where: on the workflow canvas the user is looking at. When no workflow is open (e.g. the focus is the workspace root or a ticket that is not a workflow), or the open one already holds a different flow, first create a workflow ticket (anyagent_create_ticket, ticket_type "workflow"), then build in it.',
 	'2. Gather once: anyagent_get_workflow_context (its build_guide has the full building rules: follow them), anyagent_get_workflow, and anyagent_list_custom_modules for the templates. Do not read the same thing again. A locked canvas: tell the user to unlock it.',
 	'3. Plan the steps, the decisions (a condition on each link), loops (a counter and an exit), the inputs (an Inputs card in the first step) and the result (ONE Output card, in ONE last step where the branches meet).',

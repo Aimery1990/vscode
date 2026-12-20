@@ -143,7 +143,8 @@ export class AgentCentralProgressView {
 		entry.sig = sig;
 		const el = entry.el;
 		el.textContent = '';
-		el.className = `centered-chat-progress-row ${row.kind} ${row.state}`;
+		// CI-205: a row with its own whole text (the reference check) wraps its label (up to 2 lines) instead of being cut
+		el.className = `centered-chat-progress-row ${row.kind} ${row.state}${row.detail ? ' wrap' : ''}`;
 		el.dataset.state = row.state;
 		el.dataset.kind = row.kind;
 		if (row.tool) {
