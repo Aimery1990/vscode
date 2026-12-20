@@ -19,6 +19,9 @@ export const PROCESS_EXEC_DEFAULT_TIMEOUT_MS = 120_000;
 /** Default bytes kept per output stream. */
 export const PROCESS_EXEC_DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 
+/** CI-189: after a stopped command's own process ended, the rest of its process group gets this long, then SIGKILL. */
+const STOPPED_GROUP_GRACE_MS = 300;
+
 export interface IRunningProcessCommand {
 	readonly result: Promise<IGitExecResult>;
 	/** Stops the command (and its child processes). */
@@ -225,6 +228,15 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 						resolve(fail(spawnError!));
 					}
 				}, 200);
+			});
+			proc.on('exit', () => {
+				// CI-189: a stopped command whose own process has ended: a child that ignored SIGTERM still holds stdout /
+				// stderr open, so 'close' (and the result) would wait for the SIGKILL 2 s later. What is left of the group
+				// gets a short grace for its own clean-up, then is killed: Stop answers quickly and leaves nothing behind.
+				if (killRequested && !isWindows && proc?.pid) {
+					const pid = proc.pid;
+					setTimeout(() => { try { process.kill(-pid, 'SIGKILL'); } catch { /* the group is gone */ } }, STOPPED_GROUP_GRACE_MS);
+				}
 			});
 			proc.on('close', (code, signal) => {
 				if (settled) {
