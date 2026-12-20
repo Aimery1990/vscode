@@ -13,7 +13,8 @@ import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentUsage, IA
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
-import { CODING_TOOL_DEFS, codingGuidance, ICodingToolContext, isCodingTool, unifiedDiff } from '../common/codingTools.js';
+import { CODING_TOOL_DEFS, codingGuidance, ICodingToolContext, isCodingTool, READ_FILE_TOOL, unifiedDiff } from '../common/codingTools.js';
+import { FROM_FILE_TOOLS, isFromFileError, resolveFromFileArgs } from '../common/fromFile.js';
 import { isProjectMapTool } from '../common/projectMapTools.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, tokensTowardLimit } from '../common/agentLongRun.js';
 import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
@@ -717,8 +718,26 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				// CI-188: files and commands run with this card's allowed folders; CI-189: components too
 				return runCoding(call, token);
 			}
+			let callArgs = call.args;
+			if (FROM_FILE_TOOLS.includes(call.name)) {
+				// ANYAG-0882: {"from_file": ...} values are copied from the file with this card's read rules (Read files,
+				// its folders; a missing one is asked for), never retyped by the model
+				const resolved = await resolveFromFileArgs(call.args, async path => {
+					const r = await runCoding({ id: `${call.id}/from_file`, name: READ_FILE_TOOL, args: { path, whole_text: true } }, token);
+					try {
+						const j = JSON.parse(r.text);
+						return j.success === true && typeof j.text === 'string' ? { text: j.text } : { error: String(j.error ?? 'not read') };
+					} catch {
+						return { error: r.text.slice(0, 300) };
+					}
+				});
+				if (isFromFileError(resolved)) {
+					return { text: JSON.stringify({ success: false, error: resolved.error }), isError: true };
+				}
+				callArgs = resolved.args;
+			}
 			// CI-167: its own workspace when the model left it out (without "Use other workspaces")
-			let parameters = withOwnWorkspace(callCtx, call.name, call.args, schemaProps.get(call.name) ?? []);
+			let parameters = withOwnWorkspace(callCtx, call.name, callArgs, schemaProps.get(call.name) ?? []);
 			if (call.name === 'anyagent_resume_workflow_step') {
 				// CI-145: a button press is written to the Work Log as this agent's
 				parameters = { ...parameters, [AI_CALLER_PARAM]: `AI Agent "${input.cardLabel || 'AI Agent'}"` };

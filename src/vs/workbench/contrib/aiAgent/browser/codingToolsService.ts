@@ -481,6 +481,10 @@ export class CodingToolsService implements ICodingToolsService {
 		if (isError(r)) {
 			return fail(`Not read: "${String(args.path)}": ${r.error}`);
 		}
+		if (args.whole_text === true) {
+			// ANYAG-0882: a {"from_file": ...} value of another tool: the whole text, verbatim (the same read rules)
+			return ok({ path: g.real, text: r.text });
+		}
 		const mapOn = projectMapEnabled();
 		const symbol = mapOn ? str(args.symbol)?.trim() : undefined;
 		if (symbol) {

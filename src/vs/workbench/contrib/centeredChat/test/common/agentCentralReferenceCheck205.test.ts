@@ -70,14 +70,14 @@ suite('CI-205 Agent Central reference check', () => {
 		assert.match(r1!.retry!, /1\. your answer line 1: `src\/real\/realThng\.ts` - no such file\. Did you mean src\/real\/realThing\.ts\?/);
 		assert.match(r1!.retry!, /2\. your answer line 1: `loadOthers\(\)` - no code named loadOthers/);
 		assert.strictEqual(s.rows.length, 1);
-		assert.strictEqual(s.rows[0].label, 'Reference check 1 (no model): 3 checked, 2 not found (sent back)');
-		assert.match(s.rows[0].full, /Checked:\nTexts: your answer\nFolders: \/p\n[\s\S]*Not found:\n1\. [\s\S]*Found:\n1\. `realThing`/);
+		assert.strictEqual(s.rows[0].label, 'Reference check 1: 2 not found, sent back');
+		assert.match(s.rows[0].full, /^Reference check 1 \(no model\): 3 checked, 2 not found \(sent back\)\n\nChecked:\nTexts: your answer\nFolders: \/p\n[\s\S]*Not found:\n1\. [\s\S]*Found:\n1\. `realThing`/);
 		assert.match(s.shown(), /\*\(AnyAgent check: 2 code references were not found in the project: `src\/real\/realThng\.ts` \(did you mean src\/real\/realThing\.ts\?\), `loadOthers\(\)`.*The AI corrects them\.\)\*/);
 		assert.strictEqual(withoutCheckLines(s.shown()).trim(), '', 'the history leaves the line out');
 
 		const r2 = await s.check('The loader is in `src/real/realThing.ts`; call `loadOther()`.', { stepsLeft: 4 }, CancellationToken.None);
 		assert.strictEqual(r2, undefined);
-		assert.deepStrictEqual(s.rows.map(r => r.label), ['Reference check 1 (no model): 3 checked, 2 not found (sent back)', 'Reference check 2 (no model): 2 checked, all found']);
+		assert.deepStrictEqual(s.rows.map(r => r.label), ['Reference check 1: 2 not found, sent back', 'Reference check 2: all found']);
 		assert.strictEqual(s.calls.length, 2);
 	});
 
@@ -85,7 +85,7 @@ suite('CI-205 Agent Central reference check', () => {
 		const s = setup();
 		const r = await s.check('See `src/real/other.ts:7` and `loadOther()`.', { stepsLeft: 5 }, CancellationToken.None);
 		assert.strictEqual(r, undefined);
-		assert.deepStrictEqual(s.rows.map(x => x.label), ['Reference check 1 (no model): 2 checked, all found']);
+		assert.deepStrictEqual(s.rows.map(x => x.label), ['Reference check 1: all found']);
 		assert.strictEqual(s.shown(), '');
 	});
 
@@ -111,7 +111,7 @@ suite('CI-205 Agent Central reference check', () => {
 		assert.ok((await s.check(bad, { stepsLeft: 9 }, CancellationToken.None))?.retry);
 		assert.ok((await s.check(bad, { stepsLeft: 8 }, CancellationToken.None))?.retry);
 		assert.strictEqual(await s.check(bad, { stepsLeft: 7 }, CancellationToken.None), undefined);
-		assert.strictEqual(s.rows[2].label, 'Reference check 3 (no model): 1 checked, 1 not found (not fixed, see the note)');
+		assert.strictEqual(s.rows[2].label, 'Reference check 3: 1 not found');
 		assert.match(s.shown(), /\*\(AnyAgent check: not verified: this code reference was still not found in the project: `src\/real\/missingFile\.ts`/);
 
 		const t = setup();
@@ -121,9 +121,9 @@ suite('CI-205 Agent Central reference check', () => {
 
 	test('the step row: its Copy copies the whole text of the check (computer and AnyAgent Web)', () => {
 		const p = new AgentCentralProgress(0, () => 100, 0);
-		p.addReferenceRow('Reference check 1 (no model): 2 checked, all found', 'Reference check 1 (no model): 2 checked, all found\n\nChecked:\nFolders: /p\nEND-205', 3);
+		p.addReferenceRow('Reference check 1: all found', 'Reference check 1 (no model): 2 checked, all found\n\nChecked:\nFolders: /p\nEND-205', 3);
 		const web = p.toWeb();
-		assert.strictEqual(web.rows[0].label, 'Reference check 1 (no model): 2 checked, all found');
+		assert.strictEqual(web.rows[0].label, 'Reference check 1: all found');
 		assert.ok(web.rows[0].full_text?.endsWith('END-205'));
 		assert.ok(progressRowCopyTexts(web, '', undefined)[0].endsWith('END-205'));
 		// saved with the answer: the reopened chat's Copy still has the whole text

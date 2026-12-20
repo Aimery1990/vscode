@@ -28,6 +28,11 @@ export interface IComponentEditOp {
 	readonly variable_name?: string;
 	/** add: the position among the cards after Title (0 = first); default: last. */
 	readonly index?: number;
+	/** add: put the new card right after / before this card (id or title). */
+	readonly after?: string;
+	readonly before?: string;
+	/** The user's own words that allow high-risk settings (AI Agent permissions, lower limits); not stored. */
+	readonly user_said?: string;
 }
 
 export interface IComponentEditResult {
@@ -51,6 +56,11 @@ function isFixedCard(f: ICustomField): boolean {
 
 function describe(f: ICustomField): string {
 	return `${f.label} (${f.id}, ${f.type})`;
+}
+
+/** The card an operation names (id or title), or why not. */
+export function findCardOf(fields: readonly ICustomField[], ref: string): ICustomField | string {
+	return findCard(fields, ref);
 }
 
 function findCard(fields: readonly ICustomField[], ref: string): ICustomField | string {
@@ -90,7 +100,10 @@ export function parseComponentEditOps(raw: unknown): IComponentEditOp[] | { read
 			...(typeof o.title === 'string' ? { title: o.title } : {}),
 			...(o.settings ? { settings: o.settings as Record<string, unknown> } : {}),
 			...(typeof o.variable_name === 'string' ? { variable_name: o.variable_name } : {}),
-			...(typeof o.index === 'number' ? { index: o.index } : {})
+			...(typeof o.index === 'number' ? { index: o.index } : {}),
+			...(typeof o.after === 'string' && o.after.trim() ? { after: o.after } : {}),
+			...(typeof o.before === 'string' && o.before.trim() ? { before: o.before } : {}),
+			...(typeof o.user_said === 'string' && o.user_said.trim() ? { user_said: o.user_said } : {})
 		});
 	}
 	return ops;
@@ -132,7 +145,15 @@ export function applyComponentEdits(fields: readonly ICustomField[], ops: readon
 			// the position among the cards after Title
 			const firstFree = out.findIndex(f => !isFixedCard(f));
 			const base = firstFree < 0 ? out.length : firstFree;
-			const at = op.index === undefined ? out.length : Math.max(base, Math.min(out.length, base + Math.floor(op.index)));
+			let at = op.index === undefined ? out.length : Math.max(base, Math.min(out.length, base + Math.floor(op.index)));
+			const near = op.after ?? op.before;
+			if (near) {
+				const ref = findCard(out, near);
+				if (typeof ref === 'string') {
+					return { error: `${n}: ${op.after ? 'after' : 'before'}: ${ref}.` };
+				}
+				at = Math.max(base, out.indexOf(ref) + (op.after ? 1 : 0));
+			}
 			out = [...out.slice(0, at), field, ...out.slice(at)];
 			added.push(describe(field));
 			addedIds.add(id);

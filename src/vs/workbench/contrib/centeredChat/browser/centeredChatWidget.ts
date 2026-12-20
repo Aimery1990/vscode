@@ -21,7 +21,7 @@ import { RequestChannelClient } from '../../../../platform/request/common/reques
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { ILanguageModelToolsService, IToolResult } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_CODING_MAX_STEPS, AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
-import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool } from '../../aiAgent/common/codingTools.js';
+import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool, READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
 import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, deniedResultText, IPermissionAnswer, IPermissionRequest, IShellConfirmAsk, needsWords, permissionAnswerWords, runAskingPermission, toolApprovalRequest, unansweredResultText } from '../../aiAgent/common/permissionRequest.js';
 import { runAskingToolApproval, withoutToolApproval } from '../../aiAgent/common/toolApproval.js';
@@ -63,6 +63,7 @@ import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText } fr
 import { runCompletionCheck } from '../../aiAgent/browser/completionCheckRunner.js';
 import { createCentralReferenceCheck } from '../common/agentCentralReferenceCheck.js';
 import { codeWordsOf } from '../../aiAgent/common/referenceCheck.js';
+import { FROM_FILE_TOOLS, isFromFileError, resolveFromFileArgs } from '../../aiAgent/common/fromFile.js';
 import { formatToolResultForChat, prepareToolResultForModel } from '../../aiAgent/common/toolResultFit.js';
 import { fallbackModelFor } from '../../aiAgent/browser/aiAgentModel.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -5206,6 +5207,31 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		memory?.setChatSourceForCall(callId, memorySource);
 		try {
 			const ask = extras?.permissionHost && chatSessionId ? { host: extras.permissionHost, sessionId: chatSessionId, onToken } : undefined;
+			if (!web && FROM_FILE_TOOLS.includes(toolId)) {
+				// ANYAG-0882: {"from_file": ...} values are copied from the file (read with Agent Central's read rules: Read files,
+				// its folders, the permission request when they are missing), never retyped by the model
+				const resolved = await resolveFromFileArgs(args, async path => {
+					const r = await this.runCentralCodingTool(READ_FILE_TOOL, { path, whole_text: true }, token, ask);
+					const text = r.content?.map(c => c.kind === 'text' ? c.value : '').join('') ?? '';
+					try {
+						const j = JSON.parse(text);
+						return j.success === true && typeof j.text === 'string' ? { text: j.text } : { error: String(j.error ?? r.toolResultError ?? 'not read') };
+					} catch {
+						return { error: typeof r.toolResultError === 'string' ? r.toolResultError : 'not read' };
+					}
+				});
+				if (isFromFileError(resolved)) {
+					if (outcome) {
+						outcome.failed = true;
+					}
+					onToken(`>\n> **Tool Failed:** ${resolved.error}\n\n`);
+					return JSON.stringify({ success: false, error: resolved.error });
+				}
+				if (resolved.files.length) {
+					onToken(`>\n> **Copied from:** ${resolved.files.join(', ')}\n`);
+				}
+				args = resolved.args;
+			}
 			const result = isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, ask) : await this.runCentralAskingTool(callId, toolId, args, token, ask, extras?.userWords);
 			const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
 			const error = result.toolResultError ? (typeof result.toolResultError === 'string' ? result.toolResultError : 'The tool failed.') : undefined;
@@ -5695,7 +5721,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			if (checkSentBack < COMPLETION_RECHECKS && (budget.stepsLeft === undefined || budget.stepsLeft >= 1)) {
 				checkSentBack++;
 				onToken(`\n\n${centralCheckGoesOnLine(run.verdict)}\n\n`);
-				return { retry: completionContinueMessage(run.verdict), ...subUsage };
+				return { retry: completionContinueMessage(run.verdict, true), ...subUsage };
 			}
 			onToken(`\n\n${centralCheckMissingLine(run.verdict)}`);
 			return subUsage;

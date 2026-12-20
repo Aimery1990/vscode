@@ -2237,17 +2237,25 @@ Streaming & Markdown Output Styles
 	overflow-wrap: anywhere;
 }
 
-/* CI-205: the reference check row: its summary wraps to at most 2 lines (the row's Copy has the whole check) */
+/*
+ * CI-205: the reference check row: its summary gets a line of its own under the time and icon (the whole row width),
+ * wrapping instead of being cut in a narrow side bar (the row's Copy has the whole check)
+ */
 .centered-chat-progress-row.wrap {
-	align-items: flex-start;
+	flex-wrap: wrap;
+	row-gap: 0;
 }
 
 .centered-chat-progress-row.wrap .centered-chat-progress-label {
+	order: 10;
+	flex: 1 0 100%;
+	padding-left: 18px;
 	white-space: normal;
-	overflow-wrap: anywhere;
-	display: -webkit-box;
-	-webkit-line-clamp: 2;
-	-webkit-box-orient: vertical;
+	overflow-wrap: break-word;
+}
+
+.centered-chat-progress-row.wrap .centered-chat-progress-duration {
+	margin-left: auto;
 }
 
 .centered-chat-progress-duration {

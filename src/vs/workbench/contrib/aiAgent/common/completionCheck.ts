@@ -95,8 +95,10 @@ export function parseCompletionVerdict(text: string): ICompletionVerdict | strin
 }
 
 /** The message that sends the agent back to work. */
-export function completionContinueMessage(v: ICompletionVerdict): string {
-	return `Not done yet. A check of your answer against the goal found this missing: ${v.missing || v.reason || 'part of the goal'}${v.reason && v.missing ? ` (${v.reason})` : ''}. Do it now with your tools, then give your final answer again. If you cannot do it, call report_goal_not_reached with the reason.`;
+export function completionContinueMessage(v: ICompletionVerdict, chat = false): string {
+	// ANYAG-0882: Agent Central has no report_goal_not_reached (a card's way to end a run): it says so in its answer
+	const cannot = chat ? 'If no tool can do it, say plainly in your answer what is missing and why.' : 'If you cannot do it, call report_goal_not_reached with the reason.';
+	return `Not done yet. A check of your answer against the goal found this missing: ${v.missing || v.reason || 'part of the goal'}${v.reason && v.missing ? ` (${v.reason})` : ''}. Do it now with your tools, then give your final answer again. ${cannot}`;
 }
 
 /** The notice of an answer accepted although the check still found something missing. */

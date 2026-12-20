@@ -428,7 +428,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			append(grantsBox, $('div.ai-agent-tools-default-line', undefined, `Ticked by default: ${defaults.map(labelOf).join(', ')}`));
 		}
 		for (const g of grants) {
-			append(grantsBox, $('div.ai-agent-tools-granted-line', { 'data-permission': g.permission, title: `${g.by}${g.at ? `, ${g.at}` : ''}` }, `Ticked by the AI that built this workflow: ${labelOf(g.permission)} - ${g.because}`));
+			append(grantsBox, $('div.ai-agent-tools-granted-line', { 'data-permission': g.permission, title: `${g.by}${g.at ? `, ${g.at}` : ''}` }, `Ticked by ${/workflow builder/i.test(g.by) ? 'the AI that built this workflow' : 'an AI'}: ${labelOf(g.permission)} - ${g.because}`));
 		}
 		if (others.length) {
 			append(grantsBox, $('div.ai-agent-tools-other-line', undefined, `Ticked on this card: ${others.map(labelOf).join(', ')}`));

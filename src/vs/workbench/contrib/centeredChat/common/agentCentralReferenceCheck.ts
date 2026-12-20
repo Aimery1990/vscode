@@ -34,8 +34,17 @@ export interface ICentralReferenceCheckDeps {
 	now?(): number;
 }
 
-/** The step row of check n: "Reference check 1 (no model): 3 checked, 1 not found (sent back)". */
+/**
+ * The step row of check n, short so it fits the side bar: "Reference check 1: 1 not found, sent back". The row's
+ * Copy (its whole text) starts with the full summary ("(no model): 3 checked, ...").
+ */
 export function centralReferenceRowLabel(n: number, result: IReferenceCheckResult, sentBack: boolean): string {
+	const m = result.missing.length;
+	return `Reference check ${n}: ${m ? `${m} not found${sentBack ? ', sent back' : ''}` : 'all found'}`;
+}
+
+/** The first line of the row's whole text: "Reference check 1 (no model): 3 checked, 1 not found (sent back)". */
+export function centralReferenceFullHead(n: number, result: IReferenceCheckResult, sentBack: boolean): string {
 	return `Reference check ${n} (${REFERENCE_CHECK_BY}): ${referenceStepSummary(result, sentBack)}`;
 }
 
@@ -88,7 +97,7 @@ export function createCentralReferenceCheck(deps: ICentralReferenceCheckDeps): (
 		const n = ++checks;
 		const goesOn = result.missing.length > 0 && sentBack < REFERENCE_RECHECKS && (budget?.stepsLeft === undefined || budget.stepsLeft >= 1) && (budget?.tokensLeft === undefined || budget.tokensLeft > 0);
 		const label = centralReferenceRowLabel(n, result, goesOn);
-		deps.onRow(label, [label, '', 'Checked:', referenceStepArgs(result, deps.folders()), '', 'Result:', referenceStepText(result, goesOn)].join('\n'), Math.max(0, now() - started));
+		deps.onRow(label, [centralReferenceFullHead(n, result, goesOn), '', 'Checked:', referenceStepArgs(result, deps.folders()), '', 'Result:', referenceStepText(result, goesOn)].join('\n'), Math.max(0, now() - started));
 		if (result.missing.length === 0) {
 			return undefined;
 		}

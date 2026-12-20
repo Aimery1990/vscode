@@ -13,6 +13,7 @@ import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { TicketDataEngine } from './ticketDataEngine.js';
 import { EditComponentsTool } from './componentEditTool.js';
 import { ICustomModulesService } from '../../../customModules/common/customModules.js';
+import { IAgentCredentialService } from '../../../agentsManager/common/agentsManager.js';
 import { AddExistingWorkspaceTool, CreateWorkspaceTool, IWorkspaceToolServices, ListWorkspacesTool } from './workspaceTools.js';
 import { CheckTicketRelationsTool, CreateTicketTool, DeleteTicketTool, GetTicketDataTool, GetTicketHistoryTool, ManageAttachmentsTool, ManageLinksTool, MoveTicketTool, OperateTicketTableTool, QueryWorkspaceTreeTool, UpdateTicketTool } from './ticketTools.js';
 
@@ -28,6 +29,7 @@ export class TicketToolsContribution extends Disposable implements IWorkbenchCon
 		@IPathService pathService: IPathService,
 		@IViewsService viewsService: IViewsService,
 		@ICustomModulesService customModulesService: ICustomModulesService,
+		@IAgentCredentialService credentialService: IAgentCredentialService,
 	) {
 		super();
 
@@ -58,7 +60,19 @@ export class TicketToolsContribution extends Disposable implements IWorkbenchCon
 		this._register(toolsService.registerTool(checkRelationsTool.getToolData(), checkRelationsTool));
 		this._register(toolsService.registerTool(attachmentsTool.getToolData(), attachmentsTool));
 		// CI-31: add / change / remove one card of a template or a Freestyle ticket
-		const editComponentsTool = new EditComponentsTool(engine, fileService, customModulesService, toolsService);
+		const editComponentsTool = new EditComponentsTool(engine, fileService, customModulesService, toolsService, async model => {
+			const creds = await credentialService.getCredentials();
+			const has = creds.find(c => (c.cachedModels ?? []).includes(model) || c.fastModel === model);
+			if (has) {
+				return { providerId: has.providerId, credentialId: has.id };
+			}
+			const d = credentialService.getDefaultModel();
+			if (d) {
+				return { providerId: d.providerId, ...(d.credentialId ? { credentialId: d.credentialId } : {}) };
+			}
+			// no Default Model: the only key there is
+			return creds.length === 1 ? { providerId: creds[0].providerId, credentialId: creds[0].id } : undefined;
+		});
 		this._register(toolsService.registerTool(editComponentsTool.getToolData(), editComponentsTool));
 
 		// CI-113: create a workspace / add an existing one; it shows up in the Workspaces pane right away

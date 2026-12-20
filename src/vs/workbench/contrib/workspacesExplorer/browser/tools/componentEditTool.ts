@@ -8,7 +8,12 @@ import { generateUuid } from '../../../../../base/common/uuid.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { CountTokensCallback, ILanguageModelToolsService, IToolData, IToolImpl, IToolInvocation, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
 import { EDIT_COMPONENTS_TOOL } from '../../../aiAgent/common/componentTools.js';
-import { applyComponentEdits, IComponentEditOp, IComponentEditResult, isComponentEditError, parseComponentEditOps } from '../../../customModules/common/componentEdits.js';
+import { applyComponentEdits, findCardOf, IComponentEditOp, IComponentEditResult, isComponentEditError, parseComponentEditOps } from '../../../customModules/common/componentEdits.js';
+import { ICustomField } from '../../../entityPersistence/common/entityPersistence.js';
+import { AI_AGENT_SETTING_NAMES, aiAgentSettingsFromAi } from '../../../aiAgent/common/aiAgentCardSettings.js';
+import { AI_AGENT_CONFIG_KEYS, aiAgentTicks, floorAiSetAgentLimits, IAiLimitAdjustment, parseAiAgentTicketValue, pickAiAgentConfig } from '../../../aiAgent/common/aiAgentConfig.js';
+import { grantAiAgentPermissions, IAiAgentGrantResult } from '../../../aiAgent/common/aiAgentNeeds.js';
+import { AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS } from '../../../aiAgent/common/aiAgentToolGroups.js';
 import { ICustomModulesService } from '../../../customModules/common/customModules.js';
 import { createDefaultFreestyleSchema, isFreestyleTicketType, readFreestyleSchema, writeFreestyleSchema } from '../../../customModules/common/freestyleTicket.js';
 import { TicketDataEngine } from './ticketDataEngine.js';
@@ -30,6 +35,12 @@ function failure(error: string): IToolResult {
 	return { content: [{ kind: 'text', value: JSON.stringify({ success: false, error }, undefined, 2) }], toolResultError: error, toolResultMessage: `Error: ${error}` };
 }
 
+function configRecord(c: object): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	Object.assign(out, c);
+	return out;
+}
+
 function errText(err: unknown): string {
 	const m = (err as { message?: unknown } | undefined)?.message;
 	return m ? String(m) : String(err);
@@ -41,7 +52,9 @@ export class EditComponentsTool implements IToolImpl {
 		private readonly engine: TicketDataEngine,
 		private readonly fileService: IFileService,
 		private readonly customModulesService: ICustomModulesService,
-		private readonly toolsService: ILanguageModelToolsService
+		private readonly toolsService: ILanguageModelToolsService,
+		/** The provider (and credential) of a model named without one: a key that lists the model, else the Default Model's. */
+		private readonly providerOf?: (model: string) => Promise<{ providerId: string; credentialId?: string } | undefined>
 	) { }
 
 	getToolData(): IToolData {
@@ -50,10 +63,12 @@ export class EditComponentsTool implements IToolImpl {
 			displayName: 'Edit Components',
 			userDescription: 'Add, change or remove cards of a template or a Freestyle ticket',
 			modelDescription: 'Add, change or remove cards (components) of ONE template (template_id) or ONE Freestyle ticket (ticket_id), without sending the whole card list; all operations or none. NOT for the cards of a workflow node: those are changed with anyagent_edit_workflow (its cards are {type, title, settings}). '
-				+ 'operations: [{"action": "add", "type": "shell", "title": "Count", "settings": {"shellScript": "wc -l a.txt"}, "variable_name": "count", "index": 0}, {"action": "update", "card": "<id or title>", "settings": {...}}, {"action": "remove", "card": "<id or title>"}]. '
-				+ 'settings are the component\'s settings (anyagent_get_component_spec); an update changes only the settings it sends; index is the position after the Title card (default: last); the Title card cannot be changed. '
-				+ 'A template is saved through anyagent_generate_custom_module (same checks; a {variable} its cards use but no card defines is added to its Inputs card) and the result has its change report; it changes every new ticket of the template. '
-				+ 'A ticket made from a template has its template\'s cards: change the template instead (the error names it).',
+				+ 'operations: [{"action": "add", "type": "ai_agent", "title": "Reader Agent", "after": "<id or title of a card>", "settings": {...}}, {"action": "update", "card": "<id or title>", "settings": {...}}, {"action": "remove", "card": "<id or title>"}]. '
+				+ 'settings are the component\'s settings (anyagent_get_component_spec); an update changes only the settings it sends; a new card goes after / before a named card, at index (after Title), or last; the Title card cannot be changed; to give a card another title, add a new card and remove the old one. '
+				+ `An AI Agent card takes: ${AI_AGENT_SETTING_NAMES}. High-risk permissions and lower limits need "user_said" (the user's own words) on the operation, else they are not set and the result says to ask the user. `
+				+ 'A LONG TEXT is never retyped: give the value as {"from_file": "<path>", "from_heading": "## Goal", "to_heading": "## Rules"} and it is copied verbatim from that file (the section between the headings; without headings the whole file). '
+				+ 'A template is saved through anyagent_generate_custom_module (same checks; a {variable} its cards use but no card defines is added to its Inputs card) and changes every new ticket of it. On a ticket made from a template only the settings of its AI Agent cards can be changed here (its other cards are the template\'s: the error names the template). '
+				+ 'When the user means "this card" / "the selected card", use the card_field_id of the Focus context as card.',
 			source: ToolDataSource.Internal,
 			icon: Codicon.symbolClass,
 			inputSchema: {
@@ -65,7 +80,7 @@ export class EditComponentsTool implements IToolImpl {
 					storage_scope: { type: 'string', enum: ['global', 'workspace'], description: 'Template only, optional: \'workspace\' changes the workspace\'s own copy of the template (as in anyagent_generate_custom_module).' },
 					operations: {
 						type: 'array',
-						description: 'The changes, applied in order: {action: add | update | remove, card (update / remove: id or title), type + title (add), settings, variable_name, index (add)}.',
+						description: 'The changes, applied in order: {action: add | update | remove, card (update / remove: id or title), type + title (add), settings, variable_name, after / before / index (add), user_said}.',
 						items: { type: 'object' }
 					}
 				},
@@ -93,7 +108,72 @@ export class EditComponentsTool implements IToolImpl {
 		}
 	}
 
-	private async editTicket(ticketId: string, workspaceId: string | undefined, ops: readonly IComponentEditOp[]): Promise<IToolResult> {
+	/**
+	 * The AI Agent settings of the operations in stored names (plain names are mapped; unknown ones are an error), on
+	 * the ops of AI Agent cards (an added one by its type, a changed one by the card it names, also one added before).
+	 */
+	private mapAgentOps(fields: readonly ICustomField[], ops: readonly IComponentEditOp[]): IComponentEditOp[] | { error: string } {
+		const added: { title: string; type: string }[] = [];
+		const out: IComponentEditOp[] = [];
+		for (const [i, op] of ops.entries()) {
+			let type = op.action === 'add' ? op.type : undefined;
+			if (op.action === 'update' && op.card) {
+				const hit = findCardOf(fields, op.card);
+				type = typeof hit === 'string' ? added.find(a => a.title.toLowerCase() === op.card!.trim().toLowerCase())?.type : hit.type;
+			}
+			if (op.action === 'add') {
+				added.push({ title: op.title?.trim() || '', type: op.type ?? '' });
+			}
+			if (type !== 'ai_agent' || !op.settings) {
+				out.push(op);
+				continue;
+			}
+			const m = aiAgentSettingsFromAi(op.settings);
+			if (isComponentEditError(m)) {
+				return { error: `operation ${i + 1} (${op.action}): ${m.error}.` };
+			}
+			out.push({ ...op, settings: m.settings });
+		}
+		return out;
+	}
+
+	/** A model named without its provider gets the provider (and key) that has it, so the card shows and uses it. */
+	private async withProvider(ops: readonly IComponentEditOp[]): Promise<IComponentEditOp[]> {
+		const out: IComponentEditOp[] = [];
+		for (const op of ops) {
+			const s = op.settings as Record<string, unknown> | undefined;
+			if (s && typeof s.targetModel === 'string' && s.targetModel && s.targetProvider === undefined && s.targetCredentialId === undefined && this.providerOf) {
+				const p = await this.providerOf(s.targetModel).catch(() => undefined);
+				out.push(p ? { ...op, settings: { ...s, targetProvider: p.providerId, ...(p.credentialId ? { targetCredentialId: p.credentialId } : {}) } } : op);
+			} else {
+				out.push(op);
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * The rules for what an AI may set on an AI Agent card (the same as anyagent_edit_workflow): high-risk permissions
+	 * only with the user's words (else not ticked and reported, the AI asks the user), lower limits only with the user's
+	 * words. `settings` is changed in place. CI-203 (not merged into this branch) turns "not ticked" into a permission
+	 * request in the chat; until then the result tells the AI to ask the user.
+	 */
+	private agentRules(settings: Record<string, unknown>, before: { config: Record<string, unknown>; ticks: readonly AiAgentPermissionId[] }, userSaid: string | undefined, card: string): { grant?: IAiAgentGrantResult; limits: IAiLimitAdjustment[] } {
+		let grant: IAiAgentGrantResult | undefined;
+		if (settings.agentTools !== undefined) {
+			const probe: Record<string, unknown> = { ...before.config, ...settings };
+			grant = grantAiAgentPermissions(probe, { inWorkflowNode: false, before: before.ticks, userSaid, by: 'AI (anyagent_edit_components)' });
+			settings.agentTools = probe.agentTools;
+			if (probe.agentToolsGrantedBy !== undefined) {
+				settings.agentToolsGrantedBy = probe.agentToolsGrantedBy;
+			}
+			grant = { ...grant, notGranted: grant.notGranted.map(g => ({ ...g, card })) };
+		}
+		const limits = floorAiSetAgentLimits(settings, Object.keys(settings), { userSaid, before: before.config, howToKeep: 'give user_said on the operation, quoting the user' }).adjusted;
+		return { grant, limits };
+	}
+
+	private async editTicket(ticketId: string, workspaceId: string | undefined, rawOps: readonly IComponentEditOp[]): Promise<IToolResult> {
 		const wsUri = await this.engine.findWorkspaceUri(workspaceId, ticketId);
 		if (!wsUri) {
 			return failure(`Workspace '${workspaceId ?? ''}' not found. Nothing was changed.`);
@@ -102,22 +182,107 @@ export class EditComponentsTool implements IToolImpl {
 		if (!paths) {
 			return failure(`Ticket '${ticketId}' not found. Nothing was changed.`);
 		}
-		if (!isFreestyleTicketType(paths.ticketType)) {
-			return failure(`Ticket ${paths.ticketId} is made from the template '${paths.ticketType}', so its cards are the template's: change them with template_id '${paths.ticketType}' (this changes every new ticket of that template). Nothing was changed.`);
+		const freestyle = isFreestyleTicketType(paths.ticketType);
+		let schema = freestyle ? await readFreestyleSchema(this.fileService, paths.folderUri) ?? createDefaultFreestyleSchema() : undefined;
+		if (!freestyle) {
+			// a ticket of a template: only the settings of its AI Agent cards (they are the ticket's own values)
+			const mod = (await this.customModulesService.getCustomModules(wsUri)).find(m => (m.id || '').toLowerCase() === paths.ticketType.toLowerCase());
+			const onlyAgentSettings = !!mod && rawOps.every(op => op.action === 'update' && !!op.card && (h => typeof h !== 'string' && h.type === 'ai_agent')(findCardOf(mod.fields || [], op.card)));
+			if (!onlyAgentSettings) {
+				return failure(`Ticket ${paths.ticketId} is made from the template '${paths.ticketType}', so its cards are the template's: change them with template_id '${paths.ticketType}' (this changes every new ticket of that template). Only the settings of its AI Agent cards can be changed on the ticket itself. Nothing was changed.`);
+			}
+			schema = mod;
 		}
-		const schema = await readFreestyleSchema(this.fileService, paths.folderUri) ?? createDefaultFreestyleSchema();
-		const r = applyComponentEdits(schema.fields || [], ops);
+		const fieldsBefore = schema!.fields || [];
+		const mapped = this.mapAgentOps(fieldsBefore, rawOps);
+		if (isComponentEditError(mapped)) {
+			return failure(`${mapped.error} Nothing was changed.`);
+		}
+		const r = applyComponentEdits(fieldsBefore, await this.withProvider(mapped));
 		if (isComponentEditError(r)) {
 			return failure(`${r.error} Nothing was changed.`);
 		}
-		await writeFreestyleSchema(this.fileService, paths.folderUri, { ...schema, fields: r.fields });
+		// AI Agent settings are the ticket's own values (a set ticket value wins over the card's structure): they go there
+		const values: { label: string; value: Record<string, unknown> }[] = [];
+		const grants: IAiAgentGrantResult[] = [];
+		const limits: IAiLimitAdjustment[] = [];
+		const keys = new Set<string>(AI_AGENT_CONFIG_KEYS);
+		const fields = r.fields.map(f => ({ ...f }));
+		for (const f of fields) {
+			const sent = r.updates.get(f.id);
+			if (f.type !== 'ai_agent' || !sent) {
+				continue;
+			}
+			const agentSettings: Record<string, unknown> = {};
+			for (const k of Object.keys(sent)) {
+				if (keys.has(k)) {
+					agentSettings[k] = sent[k];
+					if (freestyle) {
+						delete (f as unknown as Record<string, unknown>)[k];
+					}
+				}
+			}
+			if (!Object.keys(agentSettings).length) {
+				continue;
+			}
+			let stored: Record<string, unknown> = {};
+			if (!r.addedIds.has(f.id)) {
+				try { stored = parseAiAgentTicketValue(await this.engine.getTicketData(paths.workspaceId, paths.ticketId, `/Custom/${f.label}`)) ?? {}; } catch { stored = {}; }
+			}
+			const original = fieldsBefore.find(x => x.id === f.id) as unknown as Record<string, unknown> | undefined;
+			const beforeConfig: Record<string, unknown> = { ...(original ? pickAiAgentConfig(original) : {}), ...pickAiAgentConfig(stored) };
+			const beforeTicks = r.addedIds.has(f.id) ? [...DEFAULT_AI_AGENT_PERMISSIONS] : aiAgentTicks(pickAiAgentConfig(original ?? {}), pickAiAgentConfig(stored));
+			const userSaid = rawOps.find(o => o.user_said && ((o.card && typeof findCardOf(r.fields, o.card) !== 'string' && (findCardOf(r.fields, o.card) as ICustomField).id === f.id) || (o.action === 'add' && (o.title?.trim() || '') === f.label)))?.user_said;
+			const rules = this.agentRules(agentSettings, { config: beforeConfig, ticks: beforeTicks }, userSaid, f.label);
+			if (rules.grant) { grants.push(rules.grant); }
+			limits.push(...rules.limits);
+			values.push({ label: f.label, value: { ...stored, ...agentSettings } });
+		}
+		if (freestyle) {
+			await writeFreestyleSchema(this.fileService, paths.folderUri, { ...schema!, fields });
+		}
+		for (const v of values) {
+			await this.engine.updateTicket({
+				workspace_id: paths.workspaceId, ticket_id: paths.ticketId, updates: { [`/Custom/${v.label}`]: v.value },
+				worklog_record: { user_request: 'Set up an AI Agent card', update_summary: `Settings of the card "${v.label}" set by anyagent_edit_components`, update_details: Object.keys(v.value).filter(k => keys.has(k)).map(k => `${k} set`).join('\n'), update_conclusion: 'AI Agent card settings saved' }
+			}, { normalizeAiText: false, updateBy: 'AI Agent' });
+		}
+		const after = values.length ? await this.cardSettings(paths.workspaceId, paths.ticketId, values.map(v => v.label)) : undefined;
 		return result({
 			ticket_id: paths.ticketId, ...this.report(r),
-			cards: r.fields.map(f => `${f.label} (${f.id}, ${f.type})`)
-		}, `Changed the cards of Freestyle ticket ${paths.ticketId}.`);
+			cards: fields.map(f => `${f.label} (${f.id}, ${f.type})`),
+			...(after ? { ai_agent_settings: after } : {}),
+			...this.rulesReport(grants, limits)
+		}, `Changed the cards of ${freestyle ? 'Freestyle ' : ''}ticket ${paths.ticketId}.`);
 	}
 
-	private async editTemplate(templateId: string, workspaceId: string | undefined, storageScope: unknown, ops: readonly IComponentEditOp[], token: CancellationToken): Promise<IToolResult> {
+	/** What the AI Agent cards now hold (read back from the ticket; long texts shortened). */
+	private async cardSettings(ws: string, ticket: string, labels: readonly string[]): Promise<Record<string, unknown>> {
+		const out: Record<string, unknown> = {};
+		for (const label of labels) {
+			try {
+				const v = parseAiAgentTicketValue(await this.engine.getTicketData(ws, ticket, `/Custom/${label}`)) ?? {};
+				out[label] = Object.fromEntries(Object.entries(pickAiAgentConfig(v)).map(([k, x]) => [k, typeof x === 'string' && x.length > 160 ? `${x.slice(0, 160)}... (${x.length} characters)` : x]));
+			} catch { /* not readable */ }
+		}
+		return out;
+	}
+
+	private rulesReport(grants: readonly IAiAgentGrantResult[], limits: readonly IAiLimitAdjustment[]): Record<string, unknown> {
+		const granted = grants.flatMap(g => g.granted);
+		const notGranted = grants.flatMap(g => g.notGranted);
+		return {
+			...(granted.length ? { permissions_granted: granted } : {}),
+			...(notGranted.length ? {
+				permissions_not_granted: notGranted,
+				// CI-203 hook: once merged, this becomes a permission request in the chat; until then the AI asks the user
+				stop_and_ask_the_user: `These high-risk permissions were NOT ticked because the user has not allowed them in their own words: ${notGranted.map(g => `"${g.label}"${(g as { card?: string }).card ? ` on "${(g as { card?: string }).card}"` : ''}`).join(', ')}. Ask the user; when they say yes, call again with the same settings and "user_said" quoting them.`
+			} : {}),
+			...(limits.length ? { limits_adjusted: limits } : {})
+		};
+	}
+
+	private async editTemplate(templateId: string, workspaceId: string | undefined, storageScope: unknown, rawOps: readonly IComponentEditOp[], token: CancellationToken): Promise<IToolResult> {
 		const wsUri = workspaceId ? await this.engine.findWorkspaceUri(workspaceId) : undefined;
 		if (workspaceId && !wsUri) {
 			return failure(`Workspace '${workspaceId}' not found. Nothing was changed.`);
@@ -128,9 +293,26 @@ export class EditComponentsTool implements IToolImpl {
 		if (!mod) {
 			return failure(`Template '${templateId}' was not found. Known templates: ${modules.map(m => m.id).join(', ') || '(none)'}. Nothing was changed.`);
 		}
-		const r = applyComponentEdits(mod.fields || [], ops);
+		const mapped = this.mapAgentOps(mod.fields || [], rawOps);
+		if (isComponentEditError(mapped)) {
+			return failure(`${mapped.error} Nothing was changed.`);
+		}
+		const r = applyComponentEdits(mod.fields || [], await this.withProvider(mapped));
 		if (isComponentEditError(r)) {
 			return failure(`${r.error} Nothing was changed.`);
+		}
+		const grants: IAiAgentGrantResult[] = [];
+		const limits: IAiLimitAdjustment[] = [];
+		for (const f of r.fields) {
+			const sent = r.updates.get(f.id) as Record<string, unknown> | undefined;
+			if (f.type !== 'ai_agent' || !sent) {
+				continue;
+			}
+			const original = (mod.fields || []).find(x => x.id === f.id) as unknown as Record<string, unknown> | undefined;
+			const userSaid = rawOps.find(o => o.user_said && (o.card ? (h => typeof h !== 'string' && h.id === f.id)(findCardOf(r.fields, o.card)) : (o.title?.trim() || '') === f.label))?.user_said;
+			const rules = this.agentRules(sent, { config: original ? configRecord(pickAiAgentConfig(original)) : {}, ticks: r.addedIds.has(f.id) ? [...DEFAULT_AI_AGENT_PERMISSIONS] : aiAgentTicks(pickAiAgentConfig(original ?? {}), {}) }, userSaid, f.label);
+			if (rules.grant) { grants.push(rules.grant); }
+			limits.push(...rules.limits);
 		}
 		// the template tool keeps a listed card's saved settings and changes only what is sent; cards not listed are removed
 		const fields = r.fields.filter(f => (f.id || '').toLowerCase() !== 'title').map(f => {
@@ -147,7 +329,7 @@ export class EditComponentsTool implements IToolImpl {
 		if (out.toolResultError) {
 			return failure(`The template was not saved: ${out.toolResultError}`);
 		}
-		return result({ template_id: mod.id, ...this.report(r), template_result: saved }, `Changed the cards of template ${mod.id}.`);
+		return result({ template_id: mod.id, ...this.report(r), template_result: saved, ...this.rulesReport(grants, limits) }, `Changed the cards of template ${mod.id}.`);
 	}
 
 	private report(r: IComponentEditResult): Record<string, unknown> {

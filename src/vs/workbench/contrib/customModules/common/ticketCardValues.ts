@@ -192,10 +192,14 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			agentAnswerFormat: { kind: 'enum', values: ['text', 'json'] },
 			agentAnswerSchema: { kind: 'text', note: 'json only: the JSON Schema text the answer must match (checked)' },
 			useWorkspaceMemory: { kind: 'boolean', note: 'old setting, do not use: memory is memory.read in agentTools (true ticks it, false unticks it)' },
-			agentAutoModel: { kind: 'boolean', note: '"Choose the model automatically by task": true (default) sends look-ups and notes to the key\'s Fast model; false: everything uses the card\'s model' }
+			agentAutoModel: { kind: 'boolean', note: '"Choose the model automatically by task": true (default) sends look-ups and notes to the key\'s Fast model; false: everything uses the card\'s model' },
+			// ANYAG-0882: the card reads these from the ticket value too (they used to be refused here)
+			agentFolders: { kind: 'textList', note: 'folders (full paths) the file and command tools may use besides the workspace folder' },
+			agentUseWorkspaceFolder: { kind: 'boolean', note: 'the workspace folder is one of its folders (default true)' },
+			agentKeepEnv: { kind: 'textList', note: 'environment variable names passed to commands although they look like secrets' }
 		},
 		runKeys: [...AI_AGENT_RUN_KEYS],
-		recordKeys: ['limitsSetBy', 'agentToolsVersion'],
+		recordKeys: ['limitsSetBy', 'agentToolsVersion', 'agentToolsGrantedBy'],
 		checkAll: value => aiAgentConfigProblems(value)
 	},
 	python: {

@@ -243,6 +243,8 @@ export function buildFocusContextPrompt(tab: IAgentTabFocus | undefined, sel: IA
 		lines.push('- "this card", "this component", "this field", "it" and "the selection" mean that card.');
 		lines.push(scope);
 		lines.push(`- Use the card's own tools and name the card: change its value with anyagent_update_ticket updates {'/Custom/${c.title}': ...}${ticketArg ? ` (ticket_id '${ticketArg}')` : ''}; run only it with anyagent_run_ticket only_card '${c.title}'; a Data Table card with anyagent_operate_ticket_table table_field '${c.title}'; an Attachment card with anyagent_manage_attachments. Read its current value first with anyagent_get_ticket_data field_path '/Custom/${c.title}'.`);
+		// ANYAG-0882: the card itself (an AI Agent card's goal, rules, tools, model, limits; its place) and a new card next to it
+		lines.push(`- To set up this card (an AI Agent card's goal, rules, tools, folders, model, limits) or add a card after it: anyagent_edit_components${ticketArg ? ` ticket_id '${ticketArg}'` : ''} with card '${c.fieldId}' (update) or after '${c.fieldId}' (add).`);
 	} else if (sel.kind === 'board' && sel.tickets?.length) {
 		lines.push(`Selected on the Board: ${sel.tickets.map(t => `${t.id}${t.title ? ` "${t.title}"` : ''}`).join(', ')}.`);
 		lines.push('- "this ticket", "it" and "the selection" mean the selected ticket(s), not the board\'s own ticket.');
