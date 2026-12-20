@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { isMarkerNode } from '../common/workflowFlowShape.js';
 import { FULL_COPY_HINT } from '../../customModules/common/fullCopyText.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { guardCanvasWrite } from './workflowCanvasLockGuard.js';
@@ -596,8 +597,9 @@ export class WorkflowToPythonConverter {
 		const currentInDegree = new Map<string, number>(inDegree);
 		const sequence: Array<{ kind: 'node'; node: ISyncFlowchartNode } | { kind: 'connection'; link: ISyncFlowchartLink }> = [];
 
+		// CI-117: a Start node is a circle with no cards that nothing links to (its title is not read)
 		const isStartNode = (n: ISyncFlowchartNode): boolean =>
-			n.type === 'circle' && n.label.trim().toLowerCase() === 'start';
+			isMarkerNode(n) && (inDegree.get(n.id) || 0) === 0;
 		const isConnected = (n: ISyncFlowchartNode): boolean =>
 			(outgoingByNode.get(n.id)?.length || 0) > 0 || (inDegree.get(n.id) || 0) > 0;
 

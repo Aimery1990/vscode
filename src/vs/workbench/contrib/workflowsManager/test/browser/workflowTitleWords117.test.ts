@@ -20,6 +20,11 @@ import { aiPressRefusal, IHumanDecisionRequest, IHumanDecisionService, normalize
 import type { ITicketRunActivityService } from '../../common/ticketRunActivity.js';
 import type { IWorkflowExecutionRun, IWorkflowNodeExecutionState } from '../../common/workflowExecutionModel.js';
 import { hasOutgoingLink, isMarkerNode, pickEntryNode } from '../../common/workflowFlowShape.js';
+import { ioContractBlocksRun, resolveWorkflowIoContract } from '../../common/workflowIoContract.js';
+import { checkWorkflowGraph, isEndNode, isStartNode } from '../../common/workflowAiCanvas.js';
+import { addSubWorkflowInputs } from '../../common/subWorkflowExtract.js';
+import { canvasSelectionOf } from '../../browser/agentCanvasSelection.js';
+import { NODE_BADGE_OFFSET_ABOVE, nodeBadgeGoesBelow, nodeBadgeOffsetAbove } from '../../common/workflowNodeBadgePlacement.js';
 import type { ITicketWorkflowRuntimeService } from '../../browser/ticketWorkflowRuntime.js';
 import { WorkflowExecutionService } from '../../browser/workflowExecutionService.js';
 
@@ -151,5 +156,65 @@ suite('CI-117 node titles never change how a run goes', () => {
 				assert.strictEqual((await p.promise)?.label, 'Reject');
 			}
 		}
+	});
+	test('the Workflow I/O contract reads links and cards, not titles (a title cannot decide whether a run may start)', () => {
+		const inputs = { id: 's1', component: { id: 'p', type: 'parameters', parameters: [{ name: 'city' }] } };
+		const output = { id: 's2', component: { id: 'o', type: 'output', outputSpecs: [{ label: 'Report', varName: 'report' }] } };
+		const flow = (startLabel: string, endLabel: string) => ({
+			nodes: [
+				{ id: 's', type: 'circle', label: startLabel },
+				{ id: 'in', type: 'round-rect', label: 'Ask', pipeline: [inputs] },
+				{ id: 'out', type: 'round-rect', label: 'Report', pipeline: [output] },
+				{ id: 'e', type: 'circle', label: endLabel }
+			],
+			links: [{ from: 's', to: 'in' }, { from: 'in', to: 'out' }, { from: 'out', to: 'e' }]
+		});
+		const a = resolveWorkflowIoContract(flow('Start', 'End'));
+		const b = resolveWorkflowIoContract(flow('Human review', 'Go on'));
+		for (const c of [a, b]) {
+			assert.strictEqual(c.isValid, true, c.errors.join(' '));
+			assert.strictEqual(c.inputNodeId, 'in');
+			assert.strictEqual(c.outputNodeId, 'out');
+		}
+		// a node titled "Stop" in the middle no longer hides the nodes after it
+		const mid = flow('Start', 'End');
+		mid.nodes.splice(1, 0, { id: 'stop', type: 'round-rect', label: 'Stop' });
+		mid.links = [{ from: 's', to: 'stop' }, { from: 'stop', to: 'in' }, { from: 'in', to: 'out' }, { from: 'out', to: 'e' }];
+		const m = resolveWorkflowIoContract(mid);
+		assert.strictEqual(m.outputNodeId, 'out', m.errors.join(' '));
+		assert.strictEqual(ioContractBlocksRun(mid), false);
+		// a lone circle titled "End" with no links is not a second entry
+		const lone = flow('Start', 'End');
+		lone.nodes.push({ id: 'x', type: 'circle', label: 'End' });
+		assert.strictEqual(ioContractBlocksRun(lone), false, resolveWorkflowIoContract(lone).errors.join(' '));
+	});
+
+	test('the AI builder, sub-workflow extract and canvas selection read start / end from shape and links', () => {
+		const links = [{ from: 's', to: 'a' }, { from: 'a', to: 'e' }];
+		assert.strictEqual(isStartNode({ id: 's', type: 'circle' }, links), true, 'any title');
+		assert.strictEqual(isStartNode({ id: 's', type: 'circle', pipeline: [{}] }, links), false, 'a circle with cards is a step');
+		assert.strictEqual(isEndNode({ id: 'e', type: 'circle' }, links), true);
+		assert.strictEqual(isEndNode({ id: 'a', type: 'round-rect' }, links), false, 'a step titled End is a step');
+		const warnings = checkWorkflowGraph({ nodes: [{ id: 's', type: 'circle', label: 'Begin here', x: 0, y: 0 }, { id: 'a', type: 'round-rect', label: 'Stop', x: 0, y: 0 }, { id: 'e', type: 'circle', label: 'Done', x: 0, y: 0 }], links: [{ id: 'l1', ...links[0] }, { id: 'l2', ...links[1] }] } as never);
+		assert.deepStrictEqual(warnings.map(w => w.problem), [], JSON.stringify(warnings));
+		const sel = canvasSelectionOf([{ id: 's', type: 'circle', label: 'Finish' }, { id: 'e', type: 'circle', label: 'Start' }], [{ id: 'l', from: 's', to: 'e' }], ['s', 'e'], []);
+		assert.deepStrictEqual(sel?.nodes?.map(x => x.shape), ['start', 'end']);
+		let k = 0;
+		const res = addSubWorkflowInputs(
+			[{ id: 'go', type: 'circle', label: 'Go', x: 0, y: 0, width: 64, height: 64 }, { id: 'a', type: 'round-rect', label: 'A', x: 0, y: 100, width: 200, height: 80 }] as never[],
+			[{ id: 'l', from: 'go', to: 'a' }] as never[],
+			[{ name: 'city', usedIn: [], byTitle: false }] as never[],
+			{ newId: (p: string) => `${p}${++k}`, node: (f: object, label: string, pipeline: unknown[]) => ({ id: `n${++k}`, ...f, label, pipeline }), link: (from: string, to: string) => ({ id: `l${++k}`, from, to }) } as never
+		);
+		assert.ok(res.created, 'a new Inputs node');
+		assert.ok((res.links as { from: string; to: string }[]).some(l => l.from === 'go' && l.to === res.inputsNodeId), 'placed after the plain circle (titled "Go")');
+	});
+
+	test('a tall waiting card sits fully above its node (never over the title), or below when the top row is in the way', () => {
+		assert.strictEqual(nodeBadgeOffsetAbove(undefined), NODE_BADGE_OFFSET_ABOVE);
+		assert.strictEqual(nodeBadgeOffsetAbove(20), NODE_BADGE_OFFSET_ABOVE);
+		assert.strictEqual(nodeBadgeOffsetAbove(70), 78);
+		assert.strictEqual(nodeBadgeGoesBelow(200, 1, 100), false, 'one-line badge fits');
+		assert.strictEqual(nodeBadgeGoesBelow(160, 1, 100, 70), true, 'the 70px card would reach the top row');
 	});
 });

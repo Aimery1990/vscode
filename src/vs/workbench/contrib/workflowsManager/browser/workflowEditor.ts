@@ -8816,7 +8816,9 @@ export class WorkflowEditor extends EditorPane {
 			if (!nodeEl) {
 				continue;
 			}
-			badge.classList.toggle('badge-below', nodeBadgeGoesBelow(nodeEl.getBoundingClientRect().top, this._zoomLevel, topRowBottom));
+			// CI-117: a tall waiting card is measured, so it never reaches into the top row nor over its node
+			const height = badge.offsetHeight;
+			badge.classList.toggle('badge-below', nodeBadgeGoesBelow(nodeEl.getBoundingClientRect().top, this._zoomLevel, topRowBottom, height));
 		}
 	}
 
@@ -12020,18 +12022,17 @@ export class WorkflowEditor extends EditorPane {
 						}
 						const btnRow = append(decisionCard, $('div', { style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 4px;' }));
 						for (const option of humanPrompt.options) {
-							const optBtn = append(btnRow, $('button', { type: 'button', title: `Choose '${option}' and continue`, style: 'font-size: 10.5px; padding: 1px 8px; border-radius: 4px; border: 1px solid rgba(251, 191, 36, 0.6); background: rgba(251, 191, 36, 0.15); color: inherit; cursor: pointer;' }, option));
+							const optBtn = append(btnRow, $('button.node-decision-option', { type: 'button', title: `Choose '${option}' and continue` }, option));
 							optBtn.onmousedown = (e) => e.stopPropagation();
 							optBtn.onclick = (e) => {
 								e.stopPropagation();
 								this._workflowExecutionService.resumeWorkflow(activeRun!.runId, { label: option, by: 'User' });
 							};
 						}
-						const stopBtn = append(btnRow, $('button', {
+						const stopBtn = append(btnRow, $('button.node-decision-stop', {
 							type: 'button',
 							title: 'Stop this run: ends the whole workflow run without choosing a button',
-							'aria-label': 'Stop this run',
-							style: 'display: inline-flex; align-items: center; gap: 3px; font-size: 10.5px; padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(239, 68, 68, 0.6); background: rgba(239, 68, 68, 0.12); color: #f87171; cursor: pointer; margin-left: auto;'
+							'aria-label': 'Stop this run'
 						}, $('span.codicon.codicon-debug-stop', { style: 'font-size: 11px;' }), 'Stop this run'));
 						stopBtn.onmousedown = (e) => e.stopPropagation();
 						stopBtn.onclick = (e) => {

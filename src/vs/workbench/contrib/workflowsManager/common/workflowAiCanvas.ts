@@ -19,6 +19,7 @@
  * conditions. Nothing here reads or writes files.
  */
 
+import { isMarkerNode } from './workflowFlowShape.js';
 import { getComponentSpec, getAiConfigProps, IComponentConfigProp } from '../../customModules/common/componentRegistry.js';
 import { coerceComponentConfigValue, validateComponentConfig } from '../../customModules/common/componentConfigSchema.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
@@ -73,15 +74,28 @@ export function isFailLinkLabel(label: unknown): boolean {
 	return typeof label === 'string' && label.trim().toLowerCase() === 'fail';
 }
 
-/** The node titles the run engine treats as the end of a run. */
+/** Titles that make a node added WITHOUT a shape a circle (a drawing default only; runs never read titles, CI-117). */
 const END_TITLES = new Set(['end', 'stop', 'exit', 'finish', 'quit']);
 
-export function isStartNode(n: { type?: unknown; label?: unknown }): boolean {
-	return n.type === 'circle' && String(n.label ?? '').trim().toLowerCase() === 'start';
+type ShapeLink = { readonly from?: unknown; readonly to?: unknown };
+const isMarkerCircle = (n: { type?: unknown; pipeline?: unknown; imports?: unknown }): boolean =>
+	isMarkerNode({ id: '', type: String(n.type ?? ''), pipeline: Array.isArray(n.pipeline) ? n.pipeline : undefined, imports: Array.isArray(n.imports) ? n.imports : undefined });
+
+/**
+ * CI-117: the Start node by shape only (its title is not read): a circle with no cards that nothing links to and that
+ * links on (or is the only node).
+ */
+export function isStartNode(n: { id?: unknown; type?: unknown; pipeline?: unknown; imports?: unknown }, links: readonly ShapeLink[], nodeCount = 2): boolean {
+	if (!isMarkerCircle(n)) {
+		return false;
+	}
+	const id = String(n.id);
+	return !links.some(l => String(l.to) === id) && (nodeCount === 1 || links.some(l => String(l.from) === id));
 }
 
-export function isEndNode(n: { type?: unknown; label?: unknown }): boolean {
-	return END_TITLES.has(String(n.label ?? '').trim().toLowerCase());
+/** CI-117: an End node by shape only: a circle with no cards and no outgoing link (its title is not read). */
+export function isEndNode(n: { id?: unknown; type?: unknown; pipeline?: unknown; imports?: unknown }, links: readonly ShapeLink[]): boolean {
+	return isMarkerCircle(n) && !links.some(l => String(l.from) === String(n.id));
 }
 
 /** CI-145: whether a node holds an enabled Action Buttons card (the only thing that makes a run wait for a person). */
@@ -90,9 +104,9 @@ function hasButtonCard(n: Json): boolean {
 }
 
 /** The plain shape name the AI reads (start / end / step / decision / rect / circle). */
-function aiShapeName(n: Json): string {
+function aiShapeName(n: Json, links: readonly ShapeLink[], nodeCount: number): string {
 	switch (n.type) {
-		case 'circle': return isStartNode(n) ? 'start' : isEndNode(n) ? 'end' : 'circle';
+		case 'circle': return isStartNode(n, links, nodeCount) ? 'start' : isEndNode(n, links) ? 'end' : 'circle';
 		case 'diamond': return 'decision';
 		case 'rect': return 'rect';
 		default: return 'step';
@@ -278,7 +292,7 @@ export function describeWorkflowForAi(raw: unknown, kind: 'workflow' | 'sub_work
 		return {
 			id: String(n.id),
 			title,
-			shape: aiShapeName(n),
+			shape: aiShapeName(n, data.links, data.nodes.length),
 			...(str(n.description)?.trim() ? { description: str(n.description) } : {}),
 			position: { x: Math.round(Number(n.x)), y: Math.round(Number(n.y)) },
 			size: { width: Math.round(Number(n.width)), height: Math.round(Number(n.height)) },
@@ -290,7 +304,7 @@ export function describeWorkflowForAi(raw: unknown, kind: 'workflow' | 'sub_work
 		};
 	});
 	const links: IAiWorkflowLink[] = data.links.map(l => ({ id: String(l.id), from: String(l.from), to: String(l.to), ...(str(l.label) ? { condition: str(l.label) } : {}) }));
-	const start = data.nodes.find(isStartNode);
+	const start = data.nodes.find(n => isStartNode(n, data.links, data.nodes.length));
 	return {
 		kind,
 		locked: lock.locked,
@@ -375,9 +389,9 @@ export function checkWorkflowGraph(raw: unknown): IAiWorkflowWarning[] {
 	if (data.nodes.length === 0) {
 		return warnings;
 	}
-	const starts = data.nodes.filter(isStartNode);
+	const starts = data.nodes.filter(n => isStartNode(n, data.links, data.nodes.length));
 	if (starts.length === 0) {
-		warnings.push({ problem: 'no_start', message: 'There is no Start node (a circle titled "Start"). A run then starts at the first node. Add one and link it to the first step.' });
+		warnings.push({ problem: 'no_start', message: 'There is no Start node (a circle with no cards that links to the first step; its title does not matter). A run then starts at the nodes no link points to. Add one and link it to the first step.' });
 	} else if (starts.length > 1) {
 		warnings.push({ problem: 'several_starts', message: `There are ${starts.length} Start nodes (${starts.map(s => String(s.id)).join(', ')}); a run uses only one of them. Keep one.` });
 	}
@@ -396,13 +410,13 @@ export function checkWorkflowGraph(raw: unknown): IAiWorkflowWarning[] {
 	}
 	for (const n of data.nodes) {
 		const id = String(n.id);
-		if (!seen.has(id) && !isStartNode(n)) {
+		if (!seen.has(id) && !isStartNode(n, data.links, data.nodes.length)) {
 			warnings.push({ problem: 'unreachable', node: id, message: `Node ${title(id)} can never run: no path from Start leads to it. Link a node to it, or remove it.` });
 		}
 	}
 	for (const n of data.nodes) {
 		const id = String(n.id);
-		if (!(out.get(id)?.length) && !isEndNode(n) && !(isStartNode(n) && data.nodes.length === 1)) {
+		if (!(out.get(id)?.length) && !isEndNode(n, data.links) && data.nodes.length !== 1) {
 			warnings.push({ problem: 'dead_end', node: id, message: `Node ${title(id)} has no outgoing link, so the run stops there. Link it to the next step or to an End node.` });
 		}
 	}
@@ -1189,7 +1203,7 @@ export function cardOpAliases(op: Json): Json {
 function addCard(node: Json, opIn: Json, newId: (p: string) => string, i: number): { card: string; title: string; variable?: string; model?: string } {
 	const op = cardOpAliases(opIn);
 	if (node.type === 'circle') {
-		throw new EditError(`node ${String(node.id)} is a ${isStartNode(node) ? 'Start' : 'circle'} node; put cards into a step node.`);
+		throw new EditError(`node ${String(node.id)} is a circle node; put cards into a step node.`);
 	}
 	const type = String(op.type ?? '').trim().toLowerCase();
 	if (!aiWorkflowCardTypes().includes(type)) {
@@ -1414,7 +1428,7 @@ function findNodes(data: { nodes: Json[] }, raw: unknown, min: number, what = 'n
 function flowOrder(data: { nodes: Json[]; links: Json[] }, nodes: readonly Json[]): Json[] {
 	const rank = new Map<string, number>();
 	// from Start (a node nothing links to, e.g. a fresh copy, is not "first"); without a Start: the nodes nothing links to
-	const starts = data.nodes.filter(isStartNode);
+	const starts = data.nodes.filter(n => isStartNode(n, data.links, data.nodes.length));
 	const roots = starts.length ? starts : data.nodes.filter(n => !data.links.some(l => String(l.to) === String(n.id)));
 	const queue = roots.map(n => String(n.id));
 	queue.forEach((id, k) => rank.set(id, k));
@@ -1748,7 +1762,7 @@ function insertNode(ctx: ISelectionOpContext, op: Json): void {
 function duplicateNodes(ctx: ISelectionOpContext, op: Json): void {
 	const { data, newId } = ctx;
 	const picked = findNodes(data, op.nodes, 1);
-	if (picked.some(isStartNode)) {
+	if (picked.some(n => isStartNode(n, data.links, data.nodes.length))) {
 		throw new EditError('the Start node cannot be duplicated (a workflow has one Start).');
 	}
 	let dx: number;
@@ -1968,7 +1982,7 @@ function addLoop(ctx: ISelectionOpContext, op: Json): void {
 	const { data, newId } = ctx;
 	const start = findNode(data, op.start, 'start');
 	const end = findNode(data, op.end, 'end');
-	if (isStartNode(start) || end.type === 'circle') {
+	if (isStartNode(start, data.links, data.nodes.length) || end.type === 'circle') {
 		throw new EditError('a loop goes from a step back to an earlier step (not the Start / End node).');
 	}
 	const v = String(op.variable ?? 'attempt').replace(/^@/, '').trim();

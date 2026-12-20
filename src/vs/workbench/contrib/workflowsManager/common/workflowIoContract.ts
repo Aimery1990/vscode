@@ -4,6 +4,7 @@
 
 import { generateSmartPythonVarName } from '../../entityPersistence/common/entityPersistence.js';
 import { IWorkflowInputParamDef, IWorkflowIOContract, IWorkflowOutputDef } from './workflowExecutionModel.js';
+import { hasOutgoingLink, isMarkerNode } from './workflowFlowShape.js';
 
 /*
  * CI-146 (ANYAG-0632): the Workflow I/O contract (the one Input node and the one Output node of a workflow), moved here
@@ -35,13 +36,6 @@ export interface IIoContractNode {
 export interface IIoContractCanvas {
 	nodes: IIoContractNode[];
 	links?: { from: string; to: string }[];
-}
-
-/** A node the run engine treats as the end of a run (its title is End, Stop, Exit, Finish or Quit). */
-export function isRunEndNode(node: { type?: string; label?: string }): boolean {
-	const label = (node.label || '').trim().toLowerCase();
-	return (node.type === 'circle' && (label === 'end' || label === 'stop' || label === 'exit' || label === 'finish')) ||
-		label === 'end' || label === 'stop' || label === 'finish' || label === 'exit' || label === 'quit';
 }
 
 /** Whether the workflow has an Inputs or Output card (then a contract error stops a full run before it starts). */
@@ -82,24 +76,25 @@ export function resolveWorkflowIoContract(data: IIoContractCanvas): IWorkflowIOC
 		nodeById.set(n.id, n);
 	}
 
-	const isPureStartCircle = (n: IIoContractNode): boolean => {
-		const hasParamComp = (n.pipeline || []).some(s => s?.component?.type === 'parameters');
-		return !hasParamComp && n.type === 'circle' && /^\s*(start|begin|entry)\s*$/i.test(n.label || '');
-	};
-	const isPureEndCircle = (n: IIoContractNode): boolean => {
-		const hasOutputComp = (n.pipeline || []).some(s => {
-			const t = s?.component?.type;
-			return t === 'output';
-		});
-		return !hasOutputComp && isRunEndNode(n);
-	};
+	// CI-117: start and end come from the shape of the flow, never from a title ("Start", "End", "Stop" ... are not
+	// read). A start marker is a circle with no cards and no incoming link; an end marker a circle with no cards and no
+	// outgoing link.
+	const incomingTargetIds = new Set(links.map(l => l.to));
+	const isPureStartCircle = (n: IIoContractNode): boolean => isMarkerNode(n) && !incomingTargetIds.has(n.id) && hasOutgoingLink(n, links);
+	const isPureEndCircle = (n: IIoContractNode): boolean => isMarkerNode(n) && !hasOutgoingLink(n, links);
 
 	// 1. Resolve Unique Input Node (first execution node of the workflow)
 	let inputNode: IIoContractNode | undefined;
 	let inputError: string | undefined;
 
-	const incomingTargetIds = new Set(links.map(l => l.to));
-	const rootCandidates = nodes.filter(n => !incomingTargetIds.has(n.id) && n.type !== 'diamond' && !isRunEndNode(n));
+	// the same rule as the run engine (pickEntryNode): nodes with no incoming link; several: drop the ones with no outgoing link
+	let rootCandidates = nodes.filter(n => !incomingTargetIds.has(n.id) && n.type !== 'diamond');
+	if (rootCandidates.length > 1) {
+		const leading = rootCandidates.filter(n => hasOutgoingLink(n, links));
+		if (leading.length > 0) {
+			rootCandidates = leading;
+		}
+	}
 
 	let rootNode: IIoContractNode | undefined;
 	if (rootCandidates.length === 1) {
@@ -169,11 +164,11 @@ export function resolveWorkflowIoContract(data: IIoContractCanvas): IWorkflowIOC
 		}
 	}
 
-	// 2. Resolve Unique Output Node (last executable node of the workflow; anything placed AFTER End is ignored)
+	// 2. Resolve Unique Output Node (last executable node of the workflow)
 	let outputNode: IIoContractNode | undefined;
 	let outputError: string | undefined;
 
-	// Compute reachable executable subgraph starting from root(s), strictly stopping at End nodes
+	// Compute reachable executable subgraph starting from root(s) (CI-117: a run follows every link, whatever a node's title)
 	const executableNodeIds = new Set<string>();
 	const bfsQueue: string[] = rootNode ? [rootNode.id] : rootCandidates.map(n => n.id);
 	for (const seedId of bfsQueue) {
@@ -182,8 +177,7 @@ export function resolveWorkflowIoContract(data: IIoContractCanvas): IWorkflowIOC
 	while (bfsQueue.length > 0) {
 		const currId = bfsQueue.shift()!;
 		const currNode = nodeById.get(currId);
-		if (!currNode || isRunEndNode(currNode)) {
-			// Stop traversal at End node — nodes placed after End are never executed
+		if (!currNode) {
 			continue;
 		}
 		for (const l of links) {

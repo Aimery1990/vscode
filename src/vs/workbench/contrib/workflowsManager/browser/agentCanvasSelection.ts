@@ -23,12 +23,13 @@ export interface ICanvasSelectionLinkLike {
 	readonly label?: string;
 }
 
-function shapeName(n: ICanvasSelectionNodeLike): string {
+/** CI-117: by shape and links only (titles are not read): a circle nothing links to is the start, any other circle an end. */
+function shapeName(n: ICanvasSelectionNodeLike, links: readonly ICanvasSelectionLinkLike[]): string {
 	if (n.type === 'diamond') {
 		return 'decision';
 	}
 	if (n.type === 'circle') {
-		return (n.label || '').trim().toLowerCase() === 'start' ? 'start' : 'end';
+		return links.some(l => l.to === n.id) ? 'end' : 'start';
 	}
 	return 'step';
 }
@@ -45,7 +46,7 @@ export function canvasSelectionOf(nodes: readonly ICanvasSelectionNodeLike[], li
 		if (n) {
 			const cards = (n.pipeline ?? []).map(s => (s.component?.label || '').trim()).filter(Boolean);
 			selNodes.push({
-				id: n.id, title: (n.label || '').trim(), shape: shapeName(n),
+				id: n.id, title: (n.label || '').trim(), shape: shapeName(n, links),
 				...(n.width && n.height ? { width: Math.round(n.width), height: Math.round(n.height) } : {}),
 				...(cards.length ? { cards } : {})
 			});

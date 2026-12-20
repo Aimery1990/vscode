@@ -618,6 +618,55 @@
 	transform: translateX(-50%) scale(1.05);
 }
 
+/* CI-117: the Action Buttons waiting card is taller than one line: it sits fully above its node (see nodeBadgeOffsetAbove). */
+/* It never covers the node's title. Fixed colors, readable in dark and light. */
+.node-human-approval-card.node-human-decision-card {
+	top: auto;
+	bottom: calc(100% + 8px);
+	font-weight: 600;
+}
+.node-human-approval-card.node-human-decision-card:hover {
+	background: #f59e0b;
+	transform: translateX(-50%);
+}
+.node-human-approval-card.node-human-decision-card.badge-below {
+	top: calc(100% + 8px);
+	bottom: auto;
+}
+.node-human-decision-card .node-decision-option {
+	font-size: 10.5px;
+	font-weight: 600;
+	padding: 1px 8px;
+	border-radius: 4px;
+	border: 1px solid rgba(15, 23, 42, 0.45);
+	background: #fffbeb;
+	color: #0f172a;
+	cursor: pointer;
+}
+.node-human-decision-card .node-decision-option:hover {
+	background: #ffffff;
+}
+.node-human-decision-card .node-decision-stop {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	font-size: 10.5px;
+	font-weight: 600;
+	padding: 1px 6px;
+	border-radius: 4px;
+	border: 1px solid #7f1d1d;
+	background: #b91c1c;
+	color: #ffffff;
+	cursor: pointer;
+	margin-left: auto;
+}
+.node-human-decision-card .node-decision-stop .codicon {
+	color: #ffffff !important;
+}
+.node-human-decision-card .node-decision-stop:hover {
+	background: #991b1b;
+}
+
 /* UI-157: a badge that would sit under the canvas's floating top row goes below the node (set by _placeNodeBadges) */
 .node-error-badge.badge-below,
 .node-human-approval-card.badge-below {

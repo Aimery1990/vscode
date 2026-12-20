@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { isMarkerNode } from './workflowFlowShape.js';
 import { ICustomField, generateSmartPythonVarName } from '../../entityPersistence/common/entityPersistence.js';
 import { IComponentNames, IWorkflowForReferences, findWorkflowNameReferences } from '../../customModules/common/componentNames.js';
 import { getComponentSpec } from '../../customModules/common/componentRegistry.js';
@@ -677,7 +678,8 @@ export function addSubWorkflowInputs<N extends IExtractNodeLike, L extends IExtr
 	}
 
 	// 2. a new Inputs node before the entry node(s)
-	const isStartCircle = (n: N) => (n as IExtractNodeLike & { type?: string }).type === 'circle' && /^\s*(start|begin|entry)\s*$/i.test(n.label || '') && !paramsStepOf(n);
+	// CI-117: a plain Start circle is a circle with no cards (its title is not read)
+	const isStartCircle = (n: N) => isMarkerNode({ id: n.id, type: (n as IExtractNodeLike & { type?: string }).type, pipeline: Array.isArray(n.pipeline) ? n.pipeline : undefined });
 	const start = roots.length === 1 && isStartCircle(roots[0]) ? roots[0] : undefined;
 	const frame = getNodesFrame(outNodes) ?? { x: SUB_WORKFLOW_CANVAS_ORIGIN.x, y: SUB_WORKFLOW_CANVAS_ORIGIN.y, width: 0, height: 0 };
 	const horizontal = frame.width >= frame.height;
