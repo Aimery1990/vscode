@@ -12014,6 +12014,9 @@ export class WorkflowEditor extends EditorPane {
 						if (humanPrompt.allowAiPress) {
 							// CI-145: the card's "Let the AI press these buttons" is on
 							append(decisionCard, $('span', { style: 'font-size: 10px; opacity: 0.75;', title: 'The card\'s setting "Let the AI press these buttons" is on: the AI may press one for you (written to the Work Log).' }, 'The AI may press these buttons'));
+						} else {
+							// CI-117: off (the default): only a person can go on
+							append(decisionCard, $('span.node-decision-person-only', { style: 'font-size: 10px; opacity: 0.75;', title: 'The card\'s setting "Let the AI press these buttons" is off: the AI cannot press them; a person must.' }, 'Waiting for a person (the AI may not press these buttons)'));
 						}
 						const btnRow = append(decisionCard, $('div', { style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 4px;' }));
 						for (const option of humanPrompt.options) {
@@ -12036,16 +12039,13 @@ export class WorkflowEditor extends EditorPane {
 							this._workflowExecutionService.stopWorkflow(activeRun!.runId);
 						};
 					} else {
-						// Human Approval Interactive Card
-						const humanCard = append(nodeEl, $('.node-human-approval-card'));
+						// CI-117: no one-click "Approve" here any more (it belonged to the removed title-word approval). A run
+						// waits only at an Action Buttons card, whose own buttons are shown above; this note only says it waits.
+						const humanCard = append(nodeEl, $('.node-human-approval-card', { style: 'cursor: default;' }));
 						this._nodeRunBadgeEls.push(humanCard);
-						humanCard.textContent = 'Waiting Approval [Approve]';
-						humanCard.title = 'Click to approve and continue workflow execution';
+						humanCard.textContent = humanPrompt?.waitingText || 'Waiting for a person';
+						humanCard.title = 'This step waits for a person to press one of its Action Buttons.';
 						humanCard.onmousedown = (e) => e.stopPropagation();
-						humanCard.onclick = (e) => {
-							e.stopPropagation();
-							this._workflowExecutionService.resumeWorkflow(activeRun!.runId, { approved: true, action: 'approved', timestamp: Date.now() });
-						};
 					}
 				}
 			}

@@ -12,7 +12,8 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
-import { ioContractBlocksRun, isRunEndNode, resolveWorkflowIoContract } from '../common/workflowIoContract.js';
+import { ioContractBlocksRun, resolveWorkflowIoContract } from '../common/workflowIoContract.js';
+import { hasOutgoingLink, isMarkerNode, pickEntryNode } from '../common/workflowFlowShape.js';
 import { linkConditionRunError } from '../common/workflowLinkCondition.js';
 import { isFailLinkLabel } from '../common/workflowAiCanvas.js';
 import { ICustomField, ICustomModule, IEntityPersistenceService, generateSmartPythonVarName, normalizeLegacyFieldTypes, normalizeHttpTicketValue, isHttpTicketValue, isSshTicketValue, sshTicketValueOutputText } from '../../entityPersistence/common/entityPersistence.js';
@@ -3950,9 +3951,6 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 									this._notifyRunChanged(run);
 								}
 
-								if (this._isEndNode(node)) {
-									return [];
-								}
 								const selectedOutgoingLinks = data.links.filter(l => l.from === node.id && selectedNodeSet!.has(l.to));
 								if (selectedOutgoingLinks.length === 0) {
 									return [];
@@ -4220,8 +4218,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							return;
 						}
 
-						// Check if end node
-						if (this._isEndNode(node)) {
+						// CI-117: a branch ends at a node with no outgoing link; the node's title (End / Stop / Finish) is not read
+						if (!hasOutgoingLink(node, data.links)) {
 							this._emitLog(run, 'info', `Reached end node: '${node.label}'. Execution branch completed.`);
 							pathStep.operations.push({
 								type: 'general',
@@ -4777,13 +4775,15 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		state: IWorkflowNodeExecutionState,
 		pathStep?: IWorkflowPathStep
 	): Promise<void> {
-		// 1. Start Node
-		if (node.type === 'circle' && (node.label.toLowerCase() === 'start' || !node.label)) {
-			state.output = { message: 'Workflow started' };
+		// 1. CI-117: a circle with no cards and nothing imported only marks a place (start / end) and passes on at once.
+		// Its title is never read: a circle titled "Start" with cards runs its cards like any other node.
+		if (isMarkerNode(node)) {
+			const isFirst = !(run.executionPath ?? []).some(p => p.nodeId !== node.id);
+			state.output = { message: isFirst ? 'Workflow started' : `Passed '${node.label || 'marker'}'` };
 			pathStep?.operations.push({
 				type: 'general',
-				label: `Start Node: '${node.label || 'Start'}'`,
-				details: { message: 'Workflow execution initiated' }
+				label: isFirst ? `Start Node: '${node.label || 'Start'}'` : `Marker: '${node.label || 'circle'}'`,
+				details: { message: isFirst ? 'Workflow execution initiated' : 'A circle with no cards passes on' }
 			});
 			return;
 		}
@@ -6699,43 +6699,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	}
 
 	private _findEntryNode(data: IFlowchartData, entryNodeId?: string): IFlowchartNode | undefined {
-		if (entryNodeId) {
-			const node = data.nodes.find(n => n.id === entryNodeId);
-			if (node) { return node; }
-		}
-
-		// Find all candidate entry nodes (0 incoming links and not an End/diamond node)
-		const targetIds = new Set(data.links.map(l => l.to));
-		const entryCandidates = data.nodes.filter(n => !targetIds.has(n.id) && n.type !== 'diamond' && !this._isEndNode(n));
-		if (entryCandidates.length === 1) {
-			return entryCandidates[0];
-		}
-		if (entryCandidates.length > 1) {
-			// If multiple entry nodes exist and one was recently clicked/selected by the user, prefer that one
-			const byClickTime = [...entryCandidates]
-				.filter(n => typeof n._lastClickTime === 'number' && n._lastClickTime > 0)
-				.sort((a, b) => (b._lastClickTime || 0) - (a._lastClickTime || 0));
-			if (byClickTime.length > 0) {
-				return byClickTime[0];
-			}
-			const startCircles = entryCandidates.filter(n => n.type === 'circle' && /start|debug/i.test(n.label || ''));
-			if (startCircles.length === 1) {
-				return startCircles[0];
-			}
-			return entryCandidates[0];
-		}
-
-		// Fallback: look for circle Start node
-		const startCircle = data.nodes.find(n =>
-			n.type === 'circle' && n.label.toLowerCase() === 'start'
-		);
-		if (startCircle) { return startCircle; }
-
-		return data.nodes[0];
-	}
-
-	private _isEndNode(node: IFlowchartNode): boolean {
-		return isRunEndNode(node);
+		// CI-117: chosen from the shape of the flow; titles such as "Start" / "Debug" / "End" are not read
+		return pickEntryNode(data.nodes, data.links, entryNodeId);
 	}
 
 	private async _loadFlowchartData(uriStr: string, options?: IWorkflowEngineOptions): Promise<IFlowchartData | undefined> {
