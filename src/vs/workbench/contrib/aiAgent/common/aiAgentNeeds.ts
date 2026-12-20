@@ -385,7 +385,7 @@ export function grantAiAgentPermissions(card: Record<string, unknown>, options: 
 		if (before.has(id)) {
 			continue;
 		}
-		const because = (isLowRiskPermission(id) ? reasonFor(id) : undefined) ?? (youSaid || reasonFor(id) || 'the AI that built this workflow ticked it (it gave no reason)');
+		const because = (isLowRiskPermission(id) ? reasonFor(id) : undefined) ?? (youSaid || reasonFor(id) || AI_GAVE_NO_REASON);
 		granted.push({ permission: id, label: label(id), because });
 		const i = records.findIndex(g => g.permission === id);
 		const record: IAiAgentToolGrant = { permission: id, by, because, at };
@@ -463,7 +463,9 @@ export function describeToolSources(ticked: readonly AiAgentPermissionId[], gran
 	}
 	for (const g of groups.values()) {
 		const detail = [...g.details].filter(Boolean).join('; ');
-		lines.push({ kind: 'ai', text: `Ticked by ${g.who}${g.because ? ` because ${g.because}` : ''}: ${g.ids.map(labelOf).join(', ')}`, permissions: g.ids, ...(detail ? { detail } : {}) });
+		// the recorded "the AI ... ticked it (it gave no reason)" reads as "Ticked by the AI ... (it gave no reason)"
+		const reason = g.because === AI_GAVE_NO_REASON ? ' (it gave no reason)' : g.because ? ` because ${g.because}` : '';
+		lines.push({ kind: 'ai', text: `Ticked by ${g.who}${reason}: ${g.ids.map(labelOf).join(', ')}`, permissions: g.ids, ...(detail ? { detail } : {}) });
 	}
 	const others = ticked.filter(id => !defaults.includes(id) && !active.some(g => g.permission === id));
 	if (others.length) {
@@ -471,6 +473,9 @@ export function describeToolSources(ticked: readonly AiAgentPermissionId[], gran
 	}
 	return lines;
 }
+
+/** CI-169: the reason recorded for a permission the building AI ticked without the user's words or another reason. */
+export const AI_GAVE_NO_REASON = 'the AI that built this workflow ticked it (it gave no reason)';
 
 /** CI-169: the grant records still in force (their permission is ticked), for the card. */
 export function activeToolGrants(grants: unknown, tools: readonly AiAgentPermissionId[]): IAiAgentToolGrant[] {

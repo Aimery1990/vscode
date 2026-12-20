@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { buildAiAgentSystemPrompt } from '../../../aiAgent/browser/aiAgentCardRunner.js';
 import { effectiveAiAgentConfig, IAiAgentConfig, pickAiAgentConfig } from '../../../aiAgent/common/aiAgentConfig.js';
 import { aiAgentValueForGoal, unresolvedCardTitles } from '../../../aiAgent/common/aiAgentGoalValues.js';
-import { describeToolSources, toolGrantByText, toolGrantTimeText } from '../../../aiAgent/common/aiAgentNeeds.js';
+import { AI_GAVE_NO_REASON, describeToolSources, toolGrantByText, toolGrantTimeText } from '../../../aiAgent/common/aiAgentNeeds.js';
 import { renderAiAgentConfigForm, renderInsertChips } from '../../browser/aiAgentComponentView.js';
 
 /*
@@ -132,6 +132,9 @@ suite('UI-183 AI Agent panel: Rules chips, details behind info buttons', () => {
 		assert.strictEqual(toolGrantByText('AI (workflow builder)'), 'the AI that built this workflow');
 		assert.strictEqual(toolGrantTimeText('not a time'), 'not a time');
 		assert.ok(lines.some(l => l.kind === 'card' && l.permissions.includes('web.request')), JSON.stringify(texts));
+		// a tick the building AI gave no reason for reads plainly (not "because the AI ... ticked it")
+		const noReason = describeToolSources(['tickets.change'] as never, [{ permission: 'tickets.change', by: 'AI (workflow builder)', because: AI_GAVE_NO_REASON, at: '' }]);
+		assert.strictEqual(noReason.find(l => l.kind === 'ai')?.text, 'Ticked by the AI that built this workflow (it gave no reason): Change tickets');
 		// a grant whose permission is no longer ticked is not shown
 		assert.ok(!describeToolSources(['tickets.read'] as never, grants).some(l => l.kind === 'ai'));
 	});
