@@ -15,10 +15,46 @@ import { IPathService } from '../../../services/path/common/pathService.js';
 import { expandHomePath, getAnyAgentGlobalFolders, isAcceptableGlobalPath } from '../../customModules/common/anyagentGlobalPaths.js';
 import { IWorkspaceItem, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import {
-	buildMemoryPromptBlock, formatChatSource, IAgentMemoryService, IMemoryChange, IMemoryChatSource, IMemoryFileAccess, IMemoryPromptScope, IMemoryWorkspaceTarget,
+	buildMemoryPromptBlock, formatChatSource, IAgentMemoryService, IMemoryChange, IMemoryChatSource, IMemoryFileAccess, IMemoryPromptOptions, IMemoryPromptScope, IMemoryPromptScopes, IMemoryRecord, IMemoryWorkspaceTarget,
 	IMemoryWriteRequest, MEMORY_ENABLED_STORAGE_KEY, MEMORY_USER_ROOT_ENV, MEMORY_USER_ROOT_STORAGE_KEY, MemoryFolderStore, MemoryScope,
 	MemoryWorkspaceResolution, MemoryWriteResult, USER_MEMORY_SUBFOLDER, WORKSPACE_MEMORY_SUBPATH
 } from '../common/agentMemory.js';
+
+/** The memory files through the file service (CI-199: also used to keep what the AI learns about code as memories). */
+export function fileServiceMemoryAccess(fs: IFileService): IMemoryFileAccess {
+	return {
+		async readText(file) {
+			try {
+				return (await fs.readFile(file)).value.toString();
+			} catch (err) {
+				if (err instanceof FileOperationError && err.fileOperationResult === FileOperationResult.FILE_NOT_FOUND) {
+					return undefined;
+				}
+				if (!(await fs.exists(file))) {
+					return undefined;
+				}
+				throw err;
+			}
+		},
+		async writeText(file, text) {
+			await fs.createFolder(dirname(file)).catch(() => { /* exists */ });
+			await fs.writeFile(file, VSBuffer.fromString(text));
+		},
+		async delete(file) {
+			if (await fs.exists(file)) {
+				await fs.del(file, { useTrash: false });
+			}
+		},
+		async listFileNames(folder) {
+			try {
+				const stat = await fs.resolve(folder);
+				return (stat.children ?? []).filter(c => !c.isDirectory).map(c => c.name);
+			} catch {
+				return [];
+			}
+		}
+	};
+}
 
 /**
  * CI-161 (ANYAG-0702): the long-term memory of Agent Central on this computer. The User folder is
@@ -42,40 +78,12 @@ export class AgentMemoryService extends Disposable implements IAgentMemoryServic
 		@IWorkspacesExplorerService private readonly workspacesExplorerService: IWorkspacesExplorerService,
 	) {
 		super();
-		const fs = this.fileService;
-		this.files = {
-			async readText(file) {
-				try {
-					return (await fs.readFile(file)).value.toString();
-				} catch (err) {
-					if (err instanceof FileOperationError && err.fileOperationResult === FileOperationResult.FILE_NOT_FOUND) {
-						return undefined;
-					}
-					if (!(await fs.exists(file))) {
-						return undefined;
-					}
-					throw err;
-				}
-			},
-			async writeText(file, text) {
-				await fs.createFolder(dirname(file)).catch(() => { /* exists */ });
-				await fs.writeFile(file, VSBuffer.fromString(text));
-			},
-			async delete(file) {
-				if (await fs.exists(file)) {
-					await fs.del(file, { useTrash: false });
-				}
-			},
-			async listFileNames(folder) {
-				try {
-					const stat = await fs.resolve(folder);
-					return (stat.children ?? []).filter(c => !c.isDirectory).map(c => c.name);
-				} catch {
-					return [];
-				}
-			}
-		};
+		this.files = fileServiceMemoryAccess(this.fileService);
 		this._register(this.storageService.onDidChangeValue(StorageScope.APPLICATION, MEMORY_ENABLED_STORAGE_KEY, this._store)(() => this._onDidChange.fire()));
+	}
+
+	notifyChanged(): void {
+		this._onDidChange.fire();
 	}
 
 	isEnabled(): boolean {
@@ -152,11 +160,16 @@ export class AgentMemoryService extends Disposable implements IAgentMemoryServic
 		return result;
 	}
 
-	async buildPromptBlock(workspaceId?: string): Promise<string> {
+	async buildPromptBlock(workspaceId?: string, options?: IMemoryPromptOptions): Promise<string> {
+		const loaded = await this.loadPromptScopes(workspaceId);
+		return loaded.enabled ? buildMemoryPromptBlock(true, loaded.scopes, loaded.note, options) : buildMemoryPromptBlock(false, []);
+	}
+
+	async loadPromptScopes(workspaceId?: string): Promise<IMemoryPromptScopes> {
 		if (!this.isEnabled()) {
-			return buildMemoryPromptBlock(false, []);
+			return { enabled: false, scopes: [] };
 		}
-		const scopes: IMemoryPromptScope[] = [];
+		const scopes: (IMemoryPromptScope & { memories: IMemoryRecord[] })[] = [];
 		const user = new MemoryFolderStore('user', this.userFolder(), this.files);
 		scopes.push({ label: 'User memory', scope: 'user', folder: user.folder.fsPath, memories: await user.list() });
 		let note: string | undefined;
@@ -174,7 +187,7 @@ export class AgentMemoryService extends Disposable implements IAgentMemoryServic
 		} else if (!ws.ok) {
 			note = `Workspace memory: ${ws.error}`;
 		}
-		return buildMemoryPromptBlock(true, scopes, note);
+		return { enabled: true, scopes, note };
 	}
 
 	setChatSourceForCall(callId: string, source: IMemoryChatSource | undefined): void {

@@ -13,6 +13,7 @@ import { IWorkflowItem, ISavedWorkflowRecord, IWorkflowsManagerService } from '.
 import { IEntityPersistenceService } from '../../entityPersistence/common/entityPersistence.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { WorkflowEditorInput } from './workflowEditorInput.js';
+import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
 
 const SAVED_WORKFLOWS_STORAGE_KEY = 'workflowsManager.savedWorkflows';
 const REMOVED_WORKFLOWS_STORAGE_KEY = 'workflowsManager.removedWorkflows';
@@ -83,14 +84,13 @@ export class WorkflowsManagerService extends Disposable implements IWorkflowsMan
 		this._invalidateCacheAndFire();
 	}
 
+	/** CI-186: per signed-in account (anyagentAccountData.ts). */
 	private get savedWorkflowsKey(): string {
-		const email = this.workspacesExplorerService.getActiveUserEmail();
-		return `${SAVED_WORKFLOWS_STORAGE_KEY}:${email || 'unauthenticated'}`;
+		return accountStorageKey(SAVED_WORKFLOWS_STORAGE_KEY, this.storageService);
 	}
 
 	private get removedWorkflowsKey(): string {
-		const email = this.workspacesExplorerService.getActiveUserEmail();
-		return `${REMOVED_WORKFLOWS_STORAGE_KEY}:${email || 'unauthenticated'}`;
+		return accountStorageKey(REMOVED_WORKFLOWS_STORAGE_KEY, this.storageService);
 	}
 
 	private normalizeUriString(uri: URI | string): string {

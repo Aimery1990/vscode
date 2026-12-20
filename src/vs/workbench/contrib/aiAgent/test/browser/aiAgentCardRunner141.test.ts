@@ -147,7 +147,8 @@ suite('CI-141 AI Agent card: new tool groups, changes, answer check, JSON Schema
 		assert.match(JSON.stringify(fixed.transport.requests[1].body.messages), /Your answer was not accepted: The answer is not valid JSON/);
 		const never = await runCard({ agentAnswerFormat: 'json', agentAnswerSchema: schema, agentMaxSteps: 3 }, () => ({ tools: [{ name: 'submit_final_answer', args: { answer: { closed: 1 } } }] }));
 		assert.strictEqual(never.record.stopReason, 'max_steps');
-		assert.strictEqual(never.record.error, 'Stopped at step limit: the answer is still not valid (answer must have "open").');
+		// CI-191: the plain sentence first, then the original reason
+		assert.match(never.record.error!, /\n\nOriginal error: Stopped at step limit: the answer is still not valid \(answer must have "open"\)\.$/);
 		assert.strictEqual(never.transport.requests.length, 3);
 		const badSchema = await runCard({ agentAnswerFormat: 'json', agentAnswerSchema: '{oops' }, [{ text: '{}' }]);
 		assert.match(badSchema.record.error!, /JSON Schema is not valid JSON.*Fix "JSON Schema"/);

@@ -246,8 +246,14 @@ suite('ticketChangeLog', () => {
 			planTicketFieldChange({ field: 'status', label: 'Status', source: 'ticket.md', oldValue: 'Todo', newValue: 'Done' }, { kind: 'Workflow', name: 'Daily' }, AT).record,
 			planTicketFieldChange({ field: 'ticket_prompt', label: 'Ticket Prompt', source: 'instruction.md', oldValue: 'use ```code```', newValue: '`x`' }, { kind: 'Workflow', name: 'Daily' }, AT).record,
 		];
-		const text = renderTicketChangeEntry(records, toTicketChangeActor({ kind: 'Workflow', name: 'Daily' }), '2026-11-27 10:00:00 -05:00');
-		assert.ok(text.markdown.startsWith('## 2026-11-27 10:00:00 -05:00 · Field changes'));
+		const text = renderTicketChangeEntry(records, toTicketChangeActor({ kind: 'Workflow', name: 'Daily' }), '2026-11-27 10:00:00');
+		// UI-176: local time with seconds, no time zone
+		assert.ok(text.markdown.startsWith('## 2026-11-27 10:00:00 · Field changes'));
+		assert.ok(text.markdown.includes('- **Update Datetime**: 2026-11-27 10:00:00\n'));
+		const zoned = renderTicketChangeEntry(records, toTicketChangeActor({ kind: 'Workflow' }), '2026-11-27 15:00:00 +00:00').markdown;
+		const local = new Date(Date.UTC(2026, 10, 27, 15, 0, 0));
+		const p = (n: number) => String(n).padStart(2, '0');
+		assert.ok(zoned.startsWith(`## ${local.getFullYear()}-${p(local.getMonth() + 1)}-${p(local.getDate())} ${p(local.getHours())}:00:00 · Field changes`), zoned.split('\n')[0]);
 		assert.ok(text.markdown.includes('- **Update By**: Workflow'));
 		assert.ok(text.markdown.includes('- **Actor Name**: Daily'));
 		assert.ok(text.markdown.includes('- **Status**: `Todo` → `Done`'));

@@ -12,6 +12,7 @@ import { CredentialVaultService } from '../../browser/credentialVaultService.js'
 import { buildCredentialListForAi, ListCredentialsTool } from '../../browser/tools/credentialTools.js';
 import { hideSecretValuesForAi } from '../../browser/tools/customModuleTools.js';
 import { CREDENTIAL_MASK, formatCredentialRef } from '../../common/credentialVault.js';
+import { deriveAccountKey, resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../common/anyagentAccountData.js';
 import { ICustomField } from '../../../entityPersistence/common/entityPersistence.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 
@@ -32,6 +33,9 @@ function identity(email: string): IAnyAgentIdentityService {
 suite('CI-34 CredentialVaultService (mocked secret storage)', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	// CI-186: the window's account is the signed-in test account
+	setup(() => setCurrentAnyAgentAccount(deriveAccountKey('me@test.dev')));
+	teardown(() => resetCurrentAnyAgentAccountForTests());
 
 	function create() {
 		const storage = store.add(new InMemoryStorageService());
@@ -54,7 +58,8 @@ suite('CI-34 CredentialVaultService (mocked secret storage)', () => {
 		assert.strictEqual(entry.items[1].secret, true);
 		assert.strictEqual(entry.items[1].value, undefined, 'a secret item has no value in its metadata');
 		const keys = await secrets.keys();
-		assert.deepStrictEqual(keys, [`anyagent.credentialVault:me@test.dev:${entry.id}:${entry.items[1].id}`]);
+		assert.deepStrictEqual(keys, [`anyagent.credentialVault:acct:${deriveAccountKey('me@test.dev')}:${entry.id}:${entry.items[1].id}`]);
+		assert.ok(!keys[0].includes('me@test.dev'), 'CI-186: no e-mail in the secret key');
 		assert.ok(!profileText(storage).includes(FAKE_TOKEN), 'profile storage never holds the secret');
 		assert.ok(profileText(storage).includes('aimery.link API'));
 		assert.ok(!JSON.stringify(await vault.getEntries()).includes(FAKE_TOKEN));

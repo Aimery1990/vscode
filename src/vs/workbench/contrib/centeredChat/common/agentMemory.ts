@@ -23,10 +23,11 @@ import { createDecorator } from '../../../../platform/instantiation/common/insta
  */
 
 export type MemoryScope = 'user' | 'workspace';
-export type MemoryType = 'preference' | 'correction' | 'decision' | 'fact';
+/** CI-199: `project` = what the AI learned about a code folder of the workspace (how it is built, where things are). */
+export type MemoryType = 'preference' | 'correction' | 'decision' | 'fact' | 'project';
 
 export const MEMORY_SCOPES: readonly MemoryScope[] = ['user', 'workspace'];
-export const MEMORY_TYPES: readonly MemoryType[] = ['preference', 'correction', 'decision', 'fact'];
+export const MEMORY_TYPES: readonly MemoryType[] = ['preference', 'correction', 'decision', 'fact', 'project'];
 export const MEMORY_INDEX_FILE = 'MEMORY.md';
 /** At most this many lines of one scope's index go into the system prompt. */
 export const MEMORY_INDEX_MAX_LINES = 200;
@@ -398,6 +399,11 @@ export interface IMemoryWriteRequest {
 	readonly body?: string;
 	/** What the AI or the panel gives as source; replaced by the chat when the write comes from a chat. */
 	readonly source?: string;
+	/**
+	 * CI-199: text AnyAgent itself put into the memory (e.g. the code folder's path) that the secret check leaves out (a
+	 * long folder path can look like a random key).
+	 */
+	readonly trustedParts?: readonly string[];
 }
 
 export type MemoryWriteResult =
@@ -522,7 +528,11 @@ export class MemoryFolderStore {
 		if (body.length > MEMORY_BODY_MAX_CHARS) {
 			return { ok: false, error: `The memory text is too long (${body.length} characters; at most ${MEMORY_BODY_MAX_CHARS}). Keep a memory to a short note.` };
 		}
-		const secret = findSecretInMemory(`${name}\n${description}\n${body}`);
+		let checked = `${name}\n${description}\n${body}`;
+		for (const part of req.trustedParts ?? []) {
+			checked = part ? checked.split(part).join(' ') : checked;
+		}
+		const secret = findSecretInMemory(checked);
 		if (secret) {
 			return { ok: false, error: secretRefusal(secret) };
 		}
@@ -586,7 +596,25 @@ export interface IMemoryPromptScope {
  * The long-term memory block of the Agent Central system prompt: the rules and the index of each scope (at most
  * {@link MEMORY_INDEX_MAX_LINES} lines each). With memory off: one line saying so, no index.
  */
-export function buildMemoryPromptBlock(enabled: boolean, scopes: readonly IMemoryPromptScope[], workspaceNote?: string): string {
+/**
+ * CI-197 (ANYAG-0860): what the AI that gets the block may do with memories. Agent Central: everything (the default). An
+ * AI Agent card: read (its "Read memory" tick); write only with "Change memory" ticked.
+ */
+export interface IMemoryPromptOptions {
+	/** The AI has the write tool (anyagent_memory_write). Default true. */
+	readonly canChange?: boolean;
+}
+
+/** CI-197: the memories of each scope with their full text, as the prompt blocks are built from them. */
+export interface IMemoryPromptScopes {
+	/** The user's "Use memory" switch of Agent Central (off: no memories are given to any AI). */
+	readonly enabled: boolean;
+	readonly scopes: readonly (IMemoryPromptScope & { readonly memories: readonly IMemoryRecord[] })[];
+	/** How to name the workspace to the memory tools, or why there is no Workspace memory. */
+	readonly note?: string;
+}
+
+export function buildMemoryPromptBlock(enabled: boolean, scopes: readonly IMemoryPromptScope[], workspaceNote?: string, options: IMemoryPromptOptions = {}): string {
 	if (!enabled) {
 		return `=== LONG-TERM MEMORY (OFF) ===
 The user turned off "Use memory" (Agent Central → Memory). Do not read or save memories. If the user asks you to remember or forget something, say that memory is off and that they can turn on "Use memory" in Agent Central → Memory.`;
@@ -599,10 +627,20 @@ The user turned off "Use memory" (Agent Central → Memory). Do not read or save
 	if (workspaceNote) {
 		parts.push(workspaceNote);
 	}
+	if (options.canChange === false) {
+		// CI-197: an AI Agent card with "Read memory" but not "Change memory"
+		return `=== LONG-TERM MEMORY (read only) ===
+Memories are short notes kept between conversations. User memory: the user's own preferences, used in every workspace. Workspace memory: the conventions, terms and decisions of one workspace. Below are the indexes (one line per memory: - [name](file) — description). They may be outdated: when one disagrees with the ticket, the card values or the instructions, follow those.
+1. When a memory looks relevant to your goal, read its full text with ${MEMORY_READ_TOOL_ID} (scope + name) before you rely on it.
+2. When the goal refers to an earlier chat, search the saved chats with ${CHAT_HISTORY_SEARCH_TOOL_ID} (keywords).
+3. You cannot add, change or delete memories (this card does not have "Change memory").
+
+${parts.join('\n\n')}`;
+	}
 	return `=== LONG-TERM MEMORY ===
 Memories are short notes kept between conversations. User memory: the user's own preferences, used in every workspace. Workspace memory: the conventions, terms and decisions of one workspace. Below are the indexes (one line per memory: - [name](file) — description).
 1. When a memory looks relevant to the request, read its full text with ${MEMORY_READ_TOOL_ID} (scope + name) before you rely on it.
-2. When the user says "remember ...", "from now on ...", "always ..." or similar, save it with ${MEMORY_WRITE_TOOL_ID} (action "add"; scope "user" for the user's own preferences, "workspace" for this workspace's conventions; a short name like "reply-in-english", a one-line description, a type: preference, correction, decision or fact). Then tell the user what was saved and where (User or Workspace memory, and the file).
+2. When the user says "remember ...", "from now on ...", "always ..." or similar, save it with ${MEMORY_WRITE_TOOL_ID} (action "add"; scope "user" for the user's own preferences, "workspace" for this workspace's conventions; a short name like "reply-in-english", a one-line description, a type: preference, correction, decision, fact, or project for what you learned about a code folder). Then tell the user what was saved and where (User or Workspace memory, and the file).
 3. When the user says "forget ..." or "don't remember ...", delete the matching memory with ${MEMORY_WRITE_TOOL_ID} (action "delete") and tell the user which memory was deleted.
 4. Before adding, check the indexes: when a memory about the same thing exists, update it (action "update" with its name) instead of adding a second one.
 5. Never save passwords, API keys or tokens (they are refused).
@@ -631,6 +669,8 @@ export interface IAgentMemoryService {
 	readonly onDidChange: Event<void>;
 	/** The "Use memory" switch (on by default). */
 	isEnabled(): boolean;
+	/** CI-199: a memory was written by other code (the project map's note tool): the Memory panel shows it. */
+	notifyChanged(): void;
 	setEnabled(enabled: boolean): void;
 	/** The User memory folder. */
 	userFolder(): URI;
@@ -643,8 +683,13 @@ export interface IAgentMemoryService {
 	store(scope: MemoryScope, workspaceId?: string): Promise<{ ok: true; store: MemoryFolderStore; workspace?: IMemoryWorkspaceTarget } | { ok: false; error: string }>;
 	/** Adds / updates / deletes a memory; `chat` (the chat the request came from) becomes its source. */
 	write(scope: MemoryScope, req: IMemoryWriteRequest, workspaceId?: string, chat?: IMemoryChatSource): Promise<MemoryWriteResult>;
-	/** The long-term memory block of the Agent Central system prompt (see {@link buildMemoryPromptBlock}). */
-	buildPromptBlock(workspaceId?: string): Promise<string>;
+	/**
+	 * The long-term memory block of the Agent Central system prompt (see {@link buildMemoryPromptBlock}). CI-197: an AI
+	 * Agent card with "Read memory" ticked gets the same block (`options.canChange` false without "Change memory").
+	 */
+	buildPromptBlock(workspaceId?: string, options?: IMemoryPromptOptions): Promise<string>;
+	/** CI-197: the memories of the User and the Workspace scope with their full text (the AI Prompt card's "Use memory"). */
+	loadPromptScopes(workspaceId?: string): Promise<IMemoryPromptScopes>;
 	/** Agent Central tells which chat a tool call comes from (so a written memory gets that chat as source). */
 	setChatSourceForCall(callId: string, source: IMemoryChatSource | undefined): void;
 	chatSourceForCall(callId: string): IMemoryChatSource | undefined;

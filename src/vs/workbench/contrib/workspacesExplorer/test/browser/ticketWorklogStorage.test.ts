@@ -12,6 +12,8 @@ import { FileService } from '../../../../../platform/files/common/fileService.js
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { TicketWorklogStorage } from '../../browser/ticketWorklogStorage.js';
+import { recordTicketFieldChanges } from '../../browser/ticketChangeRecorder.js';
+import { formatWorklogHeadingForDisplay } from '../../common/worklogTime.js';
 
 suite('TicketWorklogStorage.saveWorklog (CI-98)', () => {
 	const disposables = new DisposableStore();
@@ -58,5 +60,30 @@ suite('TicketWorklogStorage.saveWorklog (CI-98)', () => {
 			await storage.saveWorklog(ticket, { raw_content: `## e${i}\n\nbody ${i}`, update_by: 'User' }, { customDate: new Date(at) });
 		}
 		assert.strictEqual((await entryFiles()).length, 12);
+	});
+
+	test('UI-176: new entries are written as `YYYY-MM-DD HH:mm:ss · title`; old headings are shown converted, the file is not changed', async () => {
+		const md = URI.joinPath(ticket, '.agents', 'worklog.md');
+		const old = '# Work Log - WS-0001\n\n## Overview\n\n- **Ticket ID**: WS-0001\n\n---\n\n## 20261218 1755 - Workflow Execution\n\n- **Summary**: a\n\n## 2026-12-18 17:56:16 -05:00 · Field changes\n\n- **Summary**: b\n\n## 2026-12-18 17:57 Note\n\n- **Summary**: c\n';
+		await fileService.writeFile(md, VSBuffer.fromString(old));
+		const storage = new TicketWorklogStorage(fileService);
+		const run = await storage.saveWorklog(ticket, { execution_status: 'Completed', output_summary: 'ok', update_by: 'Workflow Execution' }, { customDate: new Date(2026, 11, 18, 18, 1, 2) });
+		assert.strictEqual(run.meta.displayHeader, '2026-12-18 18:01:02 · Workflow Execution');
+		const ai = await storage.saveWorklog(ticket, { update_summary: 'did it', update_by: 'AI Agent' }, { customDate: new Date(2026, 11, 18, 18, 1, 3) });
+		assert.strictEqual(ai.meta.displayHeader, '2026-12-18 18:01:03 · Update by AI Agent');
+		assert.ok(ai.bodyText.includes('- **Update Datetime**: 2026-12-18 18:01:03\n'), ai.bodyText);
+		await recordTicketFieldChanges(fileService, URI.joinPath(ticket, '.agents'), [{ field: 'status', label: 'Status', source: 'ticket.md', oldValue: 'Todo', newValue: 'Done' }], { kind: 'User' }, new Date(2026, 11, 18, 18, 1, 4));
+		const text = (await fileService.readFile(md)).value.toString();
+		assert.ok(text.startsWith(old.trimEnd()), 'old lines are byte-identical');
+		const headings = text.split('\n').filter(l => l.startsWith('## ') && l !== '## Overview').map(l => l.slice(3));
+		assert.deepStrictEqual(headings.slice(3), ['2026-12-18 18:01:02 · Workflow Execution', '2026-12-18 18:01:03 · Update by AI Agent', '2026-12-18 18:01:04 · Field changes']);
+		for (const h of headings) {
+			assert.match(formatWorklogHeadingForDisplay(h), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})? · /, h);
+		}
+		// the change entry's summary block links its log file (ticketChangeLog finds the entry by it)
+		const changeFile = (await entryFiles()).pop()!;
+		assert.ok(text.includes(`## 2026-12-18 18:01:04 · Field changes\n\n- **Log File**: [${changeFile}]`), text);
+		const metas = await storage.listWorklogMetas(ticket);
+		assert.deepStrictEqual(metas.map(m => m.displayHeader), ['2026-12-18 18:01:04 · Field changes', '2026-12-18 18:01:03 · Update by AI Agent', '2026-12-18 18:01:02 · Workflow Execution']);
 	});
 });

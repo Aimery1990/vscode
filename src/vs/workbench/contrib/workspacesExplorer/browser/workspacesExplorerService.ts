@@ -19,7 +19,7 @@ import { readTicketLabels, readTicketStatus, setTicketLabelsLine, setTicketStatu
 import { buildTemplateStatusUnion, buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITemplateStatusSource, ITemplateStatusUnion, ITicketStatusInfo } from '../common/templateStatuses.js';
 import { templateSourceOf } from '../../customModules/common/templateVersions.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
-import { IWorkspacesService, isRecentFolder, isRecentWorkspace } from '../../../../platform/workspaces/common/workspaces.js';
+import { IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { FileOperation, IFileService } from '../../../../platform/files/common/files.js';
 import { computeExternalWatchRoots, MANAGED_WORKSPACE_WATCH_EXCLUDES } from '../common/workspaceWatchRoots.js';
@@ -48,7 +48,8 @@ import { ITerminalService } from '../../terminal/browser/terminal.js';
 import { IDebugService } from '../../debug/common/debug.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { toFolderAccessError } from '../../customModules/common/anyagentGlobalPaths.js';
-import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
+import { assertAnyAgentWriteAllowed, IAnyAgentIdentityService, isUnknownOwner, normalizeAccountIdentifier, readOwnerAccount } from '../../accountManagement/common/anyagentIdentity.js';
+import { accountStorageKey, hasCurrentAnyAgentAccount } from '../../customModules/common/anyagentAccountData.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { firstInOrder } from '../common/workspacesTreeLoading.js';
 
@@ -335,7 +336,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		@IDebugService private readonly debugService: IDebugService,
 		@ICommandService private readonly commandService: ICommandService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
-		@IExtensionService private readonly extensionService: IExtensionService
+		@IExtensionService private readonly extensionService: IExtensionService,
+		@IAnyAgentIdentityService private readonly identityService: IAnyAgentIdentityService
 	) {
 		super();
 		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, undefined, this._store)(e => {
@@ -492,12 +494,13 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		}
 	}
 
+	/** CI-186: the list belongs to the signed-in account of this window (see anyagentAccountData.ts). */
 	private get savedWorkspacesKey(): string {
-		return `${SAVED_WORKSPACES_STORAGE_KEY}:${this.activeUserEmail || 'unauthenticated'}`;
+		return accountStorageKey(SAVED_WORKSPACES_STORAGE_KEY, this.storageService);
 	}
 
 	private get removedWorkspacesKey(): string {
-		return `${REMOVED_WORKSPACES_STORAGE_KEY}:${this.activeUserEmail || 'unauthenticated'}`;
+		return accountStorageKey(REMOVED_WORKSPACES_STORAGE_KEY, this.storageService);
 	}
 
 	private normalizeUriString(uri: URI | string): string {
@@ -565,16 +568,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 	}
 
 	private getSavedWorkspaceUris(): string[] {
-		let raw = this.storageService.get(this.savedWorkspacesKey, StorageScope.PROFILE, '');
-		if (!raw && this.activeUserEmail) {
-			// Check legacy account key format
-			const legacyKey = `${SAVED_WORKSPACES_STORAGE_KEY}:google:Aimery Wei (${this.activeUserEmail})`;
-			const legacyRaw = this.storageService.get(legacyKey, StorageScope.PROFILE, '');
-			if (legacyRaw) {
-				raw = legacyRaw;
-				this.storageService.store(this.savedWorkspacesKey, raw, StorageScope.PROFILE, StorageTarget.USER);
-			}
-		}
+		// CI-186: values the old app kept per e-mail are copied to the account key at sign-in (anyagentAccountMigration.ts)
+		const raw = this.storageService.get(this.savedWorkspacesKey, StorageScope.PROFILE, '');
 		try {
 			return (JSON.parse(raw || '[]') as string[]).map(u => this.normalizeUriString(u));
 		} catch {
@@ -594,15 +589,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 	}
 
 	private getRemovedWorkspaceUris(): string[] {
-		let raw = this.storageService.get(this.removedWorkspacesKey, StorageScope.PROFILE, '');
-		if (!raw && this.activeUserEmail) {
-			const legacyKey = `${REMOVED_WORKSPACES_STORAGE_KEY}:google:Aimery Wei (${this.activeUserEmail})`;
-			const legacyRaw = this.storageService.get(legacyKey, StorageScope.PROFILE, '');
-			if (legacyRaw) {
-				raw = legacyRaw;
-				this.storageService.store(this.removedWorkspacesKey, raw, StorageScope.PROFILE, StorageTarget.USER);
-			}
-		}
+		const raw = this.storageService.get(this.removedWorkspacesKey, StorageScope.PROFILE, '');
 		try {
 			return (JSON.parse(raw || '[]') as string[]).map(u => this.normalizeUriString(u));
 		} catch {
@@ -627,6 +614,12 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 
 	async getWorkspaces(options?: { includeMissing?: boolean }): Promise<IWorkspaceItem[]> {
 		await this.activeUserInitPromise;
+
+		// CI-186: signed out, no account's workspaces are shown
+		if (!hasCurrentAnyAgentAccount(this.storageService)) {
+			this._syncExternalWatchers([]);
+			return [];
+		}
 
 		const currentWorkspace = this.workspaceContextService.getWorkspace();
 		const currentFolderUris = new Set(currentWorkspace.folders.map(f => this.normalizeUriString(f.uri)));
@@ -701,9 +694,12 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			}
 		};
 
-		// 1. Process current workspace folders
+		// 1. Process current workspace folders. CI-186: the window's open folder is shared by whoever signs in, so it is
+		// listed only when it is this account's: in its list, or a workspace whose Owner Account is this account
 		for (const folder of currentWorkspace.folders) {
-			await processUri(folder.uri);
+			if (savedUris.includes(this.normalizeUriString(folder.uri)) || await this._isOwnedByActiveAccount(folder.uri)) {
+				await processUri(folder.uri);
+			}
 		}
 
 		// 2. Process user-saved workspaces
@@ -713,21 +709,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			}
 		}
 
-		// 3. Process recent workspaces
-		try {
-			const recents = await this.workspacesService.getRecentlyOpened();
-			for (const r of recents.workspaces) {
-				const uri = isRecentFolder(r) ? r.folderUri : isRecentWorkspace(r) ? r.workspace.configPath : undefined;
-				if (uri) {
-					const normUriStr = this.normalizeUriString(uri);
-					if (!currentFolderUris.has(normUriStr) && !savedUris.includes(normUriStr)) {
-						await processUri(uri, true);
-					}
-				}
-			}
-		} catch {
-			// ignore
-		}
+		// 3. CI-186: recently opened folders are NOT listed any more: that list belongs to the computer (every account
+		// that signs in sees it), so it showed one account's workspaces to another. Workspaces are added explicitly.
 
 		// Clean up non-existent saved URIs
 		if (invalidSavedUris.length > 0) {
@@ -751,6 +734,31 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			return [...finalItems, ...[...this._missingWorkspaces].filter(([key]) => !listed.has(key)).map(([, item]) => ({ ...item }))];
 		}
 		return finalItems;
+	}
+
+	/** CI-187: the Owner Account of a new workspace / ticket: the confirmed signed-in account (normalized e-mail). */
+	private ownerForNewItems(): string {
+		return this.identityService.identity?.email || this.activeUserEmail || 'unauthenticated';
+	}
+
+	/** CI-186: true when the folder is a workspace whose Owner Account is the signed-in account (read only). */
+	private async _isOwnedByActiveAccount(folder: URI): Promise<boolean> {
+		const base = folder.path.endsWith('.code-workspace') ? dirname(folder) : folder;
+		const me = this.identityService.identity?.email || this.activeUserEmail;
+		if (!me) {
+			return false;
+		}
+		for (const segments of [['.agents', 'ticket.md'], ['ticket.md']]) {
+			try {
+				const owner = readOwnerAccount((await readFileRange(this.fileService, URI.joinPath(base, ...segments), { length: 32768 })).value.toString());
+				if (owner) {
+					return !isUnknownOwner(owner) && normalizeAccountIdentifier(owner) === normalizeAccountIdentifier(me);
+				}
+			} catch {
+				// missing: try the next file
+			}
+		}
+		return false;
 	}
 
 	async addWorkspace(uri: URI, name?: string): Promise<void> {
@@ -992,7 +1000,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			title: options.title || options.name,
 			entityType: 'workspace',
 			entityCode: wsCode,
-			ownerAccount: this.activeUserEmail || 'unauthenticated',
+			ownerAccount: this.ownerForNewItems(), // CI-187: the confirmed signed-in account
 			createdAt: '',
 			description: options.description || `Workspace for ${options.name}`,
 			status: options.status || 'open',
@@ -2564,7 +2572,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			assignedAgentId: options.assignedAgentId,
 			assignedAgentName: options.assignedAgentName,
 			agentRulePrompt: options.agentRulePrompt,
-			ownerAccount: this.activeUserEmail || 'unauthenticated',
+			ownerAccount: this.ownerForNewItems(), // CI-187: the confirmed signed-in account
 			description: description || (subWorkflowDraft ? buildSubWorkflowTicketDescription(subWorkflowDraft) : (options.title ? options.title : `${parentType} ${type}`)),
 			belongsToWorkspaceUri: workspaceRootUri.toString(),
 			typeDefinition: (options.typeDefinition && options.typeDefinition !== 'Built-in (System)' && options.typeDefinition !== 'None') ? options.typeDefinition : undefined,

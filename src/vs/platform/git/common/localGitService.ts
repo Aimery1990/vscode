@@ -21,6 +21,10 @@ export interface IGitExecOptions {
 	readonly env?: Readonly<Record<string, string>>;
 	/** Bytes kept per stream (stdout / stderr); the rest is dropped and the stream marked truncated. */
 	readonly maxOutputBytes?: number;
+	/** CI-188: keep the start AND the end of a long output (half of maxOutputBytes each) instead of only the start. */
+	readonly keepTail?: boolean;
+	/** CI-188: remove inherited variables whose names look like secrets (secretEnv.ts), except the names in `keep`. */
+	readonly removeSecretEnv?: { readonly keep?: readonly string[] };
 }
 
 /** Result of {@link ILocalGitService.exec}. Never rejects for a failing git command: the exit code tells. */
@@ -34,6 +38,9 @@ export interface IGitExecResult {
 	readonly cancelled?: boolean;
 	readonly stdoutTruncated?: boolean;
 	readonly stderrTruncated?: boolean;
+	/** CI-188: bytes each stream produced in all (also the ones not kept). */
+	readonly stdoutBytes?: number;
+	readonly stderrBytes?: number;
 	/** Why git could not be started or was stopped. */
 	readonly error?: string;
 }
@@ -52,6 +59,15 @@ export interface IShellExecRequest {
 	readonly env?: Readonly<Record<string, string>>;
 	readonly timeoutMs?: number;
 	readonly maxOutputBytes?: number;
+	/** CI-188: see IGitExecOptions.keepTail. */
+	readonly keepTail?: boolean;
+	/** CI-188: see IGitExecOptions.removeSecretEnv. */
+	readonly removeSecretEnv?: { readonly keep?: readonly string[] };
+	/**
+	 * CI-188: run with this computer's own shell: `shell` on macOS / Linux, cmd.exe on Windows (where `shell` is not
+	 * used). Without it Windows is refused (the Shell card runs zsh / bash / sh only).
+	 */
+	readonly platformShell?: boolean;
 }
 
 /**

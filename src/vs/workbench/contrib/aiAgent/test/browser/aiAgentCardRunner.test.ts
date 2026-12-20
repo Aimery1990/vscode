@@ -12,6 +12,8 @@ import { IAiAgentCardRunInput, runAiAgentCard } from '../../browser/aiAgentCardR
 import { aiAgentLiveRuns } from '../../browser/aiAgentLiveRuns.js';
 import { resolveAgentModel } from '../../browser/aiAgentModel.js';
 import { FakeLlmTransport, ScriptedReply } from './fakeLlmTransport.js';
+import { aiAgentReadsMemory } from '../../common/cardWorkspaceMemory.js';
+import { buildMemoryPromptBlock } from '../../../centeredChat/common/agentMemory.js';
 
 /*
  * CI-140: one AI Agent card run with a scripted model and fake tools: the model sees only the allowed tools, a call to
@@ -77,6 +79,22 @@ suite('CI-140 AI Agent card run', () => {
 		assert.strictEqual(record.model, 'fake-model');
 	});
 
+	test('CI-197: Read memory ticked (also on an old card without the switch) sends the memory list in its first request; unticked sends none', async () => {
+		const block = buildMemoryPromptBlock(true, [{ label: 'Workspace memory', scope: 'workspace', folder: '/ws/.agents/memory', memories: [{ name: 'report-day', description: 'Weekly reports go out on Friday', updated: '' }] }], undefined, { canChange: false });
+		// the runtime adds the block only when Read memory is ticked (ticketWorkflowRuntime: aiAgentReadsMemory(config.agentTools))
+		const firstSystem = async (cardConfig: IAiAgentConfig) => {
+			const resolved = effectiveAiAgentConfig({}, { targetCredentialId: 'c-fake', targetModel: 'fake-model', ...cardConfig });
+			const { transport } = await runCard(cardConfig, [{ text: 'answer' }], undefined, { memoryBlock: aiAgentReadsMemory(resolved.agentTools) ? block : undefined });
+			return (transport.requests[0].body.messages as { content: string }[])[0].content;
+		};
+		const unset = await firstSystem({ agentGoal: 'g', agentTools: ['tickets.read'] });
+		assert.ok(unset.includes('LONG-TERM MEMORY') && unset.includes('report-day'), 'old list, switch never set -> Read ticked -> memory list sent');
+		const off = await firstSystem({ agentGoal: 'g', agentTools: ['tickets.read'], useWorkspaceMemory: false });
+		assert.ok(!off.includes('LONG-TERM MEMORY') && !off.includes('report-day'), 'old switch false -> Read not ticked -> no memory list');
+		const unticked = await firstSystem({ agentGoal: 'g', agentTools: ['tickets.read'], agentToolsVersion: 2 });
+		assert.ok(!unticked.includes('report-day'), 'Read unticked after CI-197 -> no memory list');
+	});
+
 	test('a disallowed tool is not run; the step says Not allowed; the model is told', async () => {
 		const { record, invoked, transport } = await runCard({ agentGoal: 'g' }, [
 			{ tools: [{ name: 'anyagent_delete_ticket', args: { ticket_id: 'ANYAG-0002' } }] },
@@ -112,8 +130,9 @@ suite('CI-140 AI Agent card run', () => {
 		const loop: ScriptedReply = { text: 'half done', tools: [{ name: 'anyagent_get_ticket_data', args: {} }] };
 		const { record } = await runCard({ agentGoal: 'g', agentMaxSteps: 2 }, [loop, loop, loop]);
 		assert.strictEqual(record.stopReason, 'max_steps');
-		assert.strictEqual(record.output, 'half done');
-		assert.strictEqual(record.error, 'Stopped at step limit');
+		// CI-191: the partial answer, then "What was done" written from the steps; the sentence first, the raw reason below
+		assert.match(String(record.output), /^half done\n\n---\n\nWhat was done \(written by AnyAgent from the steps/);
+		assert.match(record.error!, /^The agent used all its steps before it finished\. [^\n]*\n\nOriginal error: Stopped at step limit$/);
 	});
 
 	test('JSON answer: parsed into an object; not JSON: the card fails', async () => {

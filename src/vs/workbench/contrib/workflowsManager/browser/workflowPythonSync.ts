@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { FULL_COPY_HINT } from '../../customModules/common/fullCopyText.js';
+import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { guardCanvasWrite } from './workflowCanvasLockGuard.js';
 import { isWorkflowLockedError } from '../common/workflowCanvasLock.js';
 import { $, append, clearNode, getWindow } from '../../../../base/browser/dom.js';
@@ -3033,14 +3034,11 @@ export class WorkflowPythonEditorBridge {
 		collapseBtn.textContent = isCollapsed ? '+' : '\u2013';
 		collapseBtn.title = isCollapsed ? 'Expand card (\u5C55\u5F00)' : 'Collapse card (\u6298\u53E0)';
 
-		const copyBtn = append(cardActions, $('button.workflow-display-btn-action'));
-		copyBtn.textContent = 'Copy';
-		copyBtn.title = 'Copy entire card value';
+		// UI-178: the copy icon only (check icon after the copy)
+		const copyBtn = append(cardActions, copyIconButton('workflow-display-btn-action', 'Copy the whole card value'));
 		copyBtn.onclick = async (e) => {
 			e.stopPropagation();
-			const ok = await copyText(card.formattedText);
-			copyBtn.textContent = ok ? 'Copied!' : 'Failed';
-			setTimeout(() => { if (copyBtn.isConnected) { copyBtn.textContent = 'Copy'; } }, 1500);
+			showCopied(copyBtn, await copyText(card.formattedText));
 		};
 
 		const dismissBtn = append(cardActions, $('button.workflow-display-btn-action'));
@@ -3256,14 +3254,10 @@ export class WorkflowPythonEditorBridge {
 
 				// Right Action: Item Copy
 				const rightGroup = append(stripHeader, $('.workflow-output-section-right'));
-				const itemCopyBtn = append(rightGroup, $('button.workflow-display-btn-action.output-item-copy'));
-				itemCopyBtn.textContent = 'Copy';
-				itemCopyBtn.title = 'Copy this output content';
+				const itemCopyBtn = append(rightGroup, copyIconButton('workflow-display-btn-action output-item-copy', 'Copy this output'));
 				itemCopyBtn.onclick = async (e) => {
 					e.stopPropagation();
-					const ok = await copyText(item.content);
-					itemCopyBtn.textContent = ok ? 'Copied!' : 'Failed';
-					setTimeout(() => { if (itemCopyBtn.isConnected) { itemCopyBtn.textContent = 'Copy'; } }, 1500);
+					showCopied(itemCopyBtn, await copyText(item.content));
 				};
 
 				// Strip Content Body
@@ -3337,14 +3331,10 @@ export class WorkflowPythonEditorBridge {
 					}
 				};
 
-				const copyFullBtn = append(actionsBox, $('button.workflow-truncation-btn'));
-				copyFullBtn.textContent = 'Copy Full';
-				copyFullBtn.title = 'Copy complete un-truncated raw data';
+				const copyFullBtn = append(actionsBox, copyIconButton('workflow-truncation-btn', 'Copy the complete value (not shortened)'));
 				copyFullBtn.onclick = async (e) => {
 					e.stopPropagation();
-					const ok = await copyText(card.formattedText);
-					copyFullBtn.textContent = ok ? 'Copied Full!' : 'Failed';
-					setTimeout(() => { if (copyFullBtn.isConnected) { copyFullBtn.textContent = 'Copy Full'; } }, 1500);
+					showCopied(copyFullBtn, await copyText(card.formattedText));
 				};
 			} else {
 				bodyEl.textContent = card.formattedText;

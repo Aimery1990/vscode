@@ -7,22 +7,28 @@
  * (rows Tickets and Templates, columns Read / Create / Change / Delete / Run) plus "Add workspaces". The card stores the
  * ticked permission IDs in `agentTools` (a flat string list, e.g. ["tickets.read", "templates.read"]).
  *
- * Every Agent Central tool (centeredChat/common/agentCentralTools.ts) is in at least one permission (the tests check
- * it), except the CI-161 long-term memory tools (AGENT_CENTRAL_ONLY_TOOL_IDS): workflow cards never use memory. Only anyagent_generate_custom_module is in two (templates.create and templates.change): which one a call needs
- * depends on whether the template exists (aiAgentGuard.ts). The model is given only the tools of the ticked
- * permissions and every call is checked again before it runs. A registered tool in no permission is never given to a
- * card (Agent Central still gets it).
+ * CI-189: the tools of each permission come from the one tool list (agentToolRegistry.ts), which Agent Central uses
+ * too: the card and Central have the same tools; the card is limited by the permissions ticked on its grid. A tool may
+ * be in two permissions (anyagent_generate_custom_module: create or change a template, decided by whether it exists;
+ * anyagent_write_file: create or change a file; the component catalog: Read templates or Run components). The model is
+ * given only the tools of the ticked permissions and every call is checked again before it runs.
  *
  * There is no "Run" for templates: no AnyAgent tool runs a template (a ticket made from a template is run with
  * tickets.run), so the grid leaves that cell empty.
  */
 
-export type AiAgentSubject = 'tickets' | 'templates' | 'workspaces';
+import { AGENT_TOOLS } from './agentToolRegistry.js';
+
+export type AiAgentSubject = 'tickets' | 'templates' | 'workspaces' | 'files' | 'commands' | 'memory' | 'components' | 'ssh' | 'web';
 export type AiAgentAction = 'read' | 'create' | 'change' | 'delete' | 'run' | 'add';
 export type AiAgentPermissionId =
 	| 'tickets.read' | 'tickets.create' | 'tickets.change' | 'tickets.delete' | 'tickets.run'
 	| 'templates.read' | 'templates.create' | 'templates.change' | 'templates.delete'
-	| 'workspaces.read' | 'workspaces.add';
+	| 'workspaces.read' | 'workspaces.add'
+	// CI-188: write code (files of the allowed folders, commands)
+	| 'files.read' | 'files.create' | 'files.change' | 'files.delete' | 'commands.run'
+	// CI-189: the same abilities as Agent Central: memory, components as tools, SSH, web requests
+	| 'memory.read' | 'memory.change' | 'components.run' | 'ssh.run' | 'web.request';
 
 export interface IAiAgentPermission {
 	readonly id: AiAgentPermissionId;
@@ -41,78 +47,130 @@ export interface IAiAgentPermission {
 
 export const TEMPLATE_WRITE_TOOL = 'anyagent_generate_custom_module';
 
-export const AI_AGENT_PERMISSIONS: readonly IAiAgentPermission[] = [
+const PERMISSION_DEFS: readonly Omit<IAiAgentPermission, 'tools'>[] = [
 	{
 		id: 'tickets.read', subject: 'tickets', action: 'read', label: 'Read tickets', changes: false, scoped: false,
-		help: 'The agent can look at tickets, their history, the workspace tree, workflow canvases and workflow runs of its own workspace. It changes nothing.',
-		tools: ['anyagent_get_ticket_data', 'anyagent_get_ticket_history', 'anyagent_query_workspace_tree', 'anyagent_check_ticket_relations', 'GET_TICKET', 'GET_TICKETS', 'GET_OUTPUTS', 'anyagent_get_workflow_state', 'anyagent_get_workflow', 'anyagent_get_workflow_context', 'anyagent_read_run_log']
+		help: 'The agent can look at tickets, their history, the workspace tree, workflow canvases and workflow runs of its own workspace. It changes nothing.'
 	},
 	{
 		id: 'tickets.create', subject: 'tickets', action: 'create', label: 'Create tickets', changes: true, scoped: true,
-		help: 'The agent can create new tickets, only inside the change scope.',
-		tools: ['anyagent_create_ticket', 'CREATE_TICKETS']
+		help: 'The agent can create new tickets, only inside the change scope.'
 	},
 	{
 		id: 'tickets.change', subject: 'tickets', action: 'change', label: 'Change tickets', changes: true, scoped: true,
-		help: 'The agent can change ticket fields, links, attachments, table rows and workflow canvases, and move tickets, only inside the change scope.',
-		tools: ['anyagent_update_ticket', 'anyagent_manage_links', 'anyagent_manage_attachments', 'anyagent_operate_ticket_table', 'anyagent_move_ticket', 'anyagent_edit_workflow']
+		help: 'The agent can change ticket fields, links, attachments, table rows and workflow canvases, and move tickets, only inside the change scope.'
 	},
 	{
 		id: 'tickets.delete', subject: 'tickets', action: 'delete', label: 'Delete tickets', changes: true, scoped: true,
-		help: 'The agent can remove tickets, only inside the change scope. It never removes its own ticket or a ticket above it.',
-		tools: ['anyagent_delete_ticket']
+		help: 'The agent can remove tickets, only inside the change scope. It never removes its own ticket or a ticket above it.'
 	},
 	{
 		id: 'tickets.run', subject: 'tickets', action: 'run', label: 'Run tickets and workflows', changes: true, scoped: true,
-		help: 'The agent can run tickets and workflows inside the change scope, and continue or stop the workflow runs it started. Runs can have real effects.',
-		tools: ['anyagent_run_ticket', 'anyagent_execute_workflow', 'anyagent_resume_workflow_step', 'anyagent_stop_workflow']
+		help: 'The agent can run tickets and workflows inside the change scope, and continue or stop the workflow runs it started. Runs can have real effects.'
 	},
 	{
 		id: 'templates.read', subject: 'templates', action: 'read', label: 'Read templates', changes: false, scoped: false,
-		help: 'The agent can look at templates, component types and credential names (never their values). It changes nothing.',
-		tools: ['anyagent_list_custom_modules', 'GET_PRIMITIVES_CATALOG', 'anyagent_list_credentials']
+		help: 'The agent can look at templates, component types and credential names (never their values). It changes nothing.'
 	},
 	{
 		id: 'templates.create', subject: 'templates', action: 'create', label: 'Create templates', changes: true, scoped: false,
-		help: 'The agent can create new templates in its own workspace.',
-		tools: [TEMPLATE_WRITE_TOOL]
+		help: 'The agent can create new templates in its own workspace.'
 	},
 	{
 		id: 'templates.change', subject: 'templates', action: 'change', label: 'Change templates', changes: true, scoped: false,
-		help: 'The agent can change, turn off or turn on templates of its own workspace.',
-		tools: [TEMPLATE_WRITE_TOOL, 'anyagent_toggle_custom_module_status']
+		help: 'The agent can change, turn off or turn on templates of its own workspace.'
 	},
 	{
 		id: 'templates.delete', subject: 'templates', action: 'delete', label: 'Delete templates', changes: true, scoped: false,
-		help: 'The agent can delete templates of its own workspace.',
-		tools: ['anyagent_delete_custom_module']
+		help: 'The agent can delete templates of its own workspace.'
 	},
 	{
 		// CI-167: without it the agent stays in its own workspace (aiAgentGuard.ts otherWorkspaceProblem)
 		id: 'workspaces.read', subject: 'workspaces', action: 'read', label: 'Use other workspaces', changes: false, scoped: false,
-		help: 'The agent can list all workspaces and read tickets and templates of other workspaces. Off: it only sees its own workspace. Changes always stay in its own workspace.',
-		tools: ['anyagent_list_workspaces']
+		help: 'The agent can list all workspaces and read tickets and templates of other workspaces. Off: it only sees its own workspace. Changes always stay in its own workspace.'
 	},
 	{
 		id: 'workspaces.add', subject: 'workspaces', action: 'add', label: 'Add workspaces', changes: true, scoped: false,
-		help: 'The agent can create a new workspace, or add an existing workspace folder to the Workspaces pane.',
-		tools: ['anyagent_create_workspace', 'anyagent_add_existing_workspace']
+		help: 'The agent can create a new workspace, or add an existing workspace folder to the Workspaces pane.'
+	},
+	// CI-188 (ANYAG-0829): files of the allowed folders ("Folders the agent may use") and commands; CI-202: Read files on by default, the rest off
+	{
+		id: 'files.read', subject: 'files', action: 'read', label: 'Read files', changes: false, scoped: false,
+		help: 'The agent can list, read and search the files in the folders it may use. Files that likely hold secrets (.env, keys) are never read.'
+	},
+	{
+		id: 'files.create', subject: 'files', action: 'create', label: 'Create files', changes: true, scoped: false,
+		help: 'The agent can create new files (and folders) in the folders it may use.'
+	},
+	{
+		id: 'files.change', subject: 'files', action: 'change', label: 'Change files', changes: true, scoped: false,
+		help: 'The agent can change files that exist in the folders it may use.'
+	},
+	{
+		id: 'files.delete', subject: 'files', action: 'delete', label: 'Delete files', changes: true, scoped: false,
+		help: 'The agent can delete files and empty folders in the folders it may use.'
+	},
+	{
+		id: 'commands.run', subject: 'commands', action: 'run', label: 'Run commands', changes: true, scoped: false,
+		help: 'The agent can run command lines (build, tests, git ...) in the folders it may use. Commands run with your own permissions on this computer. Not needed to read files (that is Read files).'
+	},
+	// CI-189 (ANYAG-0837): what only Agent Central could do before; off by default except Read memory (CI-197)
+	{
+		id: 'memory.read', subject: 'memory', action: 'read', label: 'Read memory', changes: false, scoped: false,
+		help: 'The agent gets the list of your saved memories and this workspace\'s in its instructions, can read any of them in full, and can search your earlier Agent Central chats. Not ticked: no memory at all.'
+	},
+	{
+		id: 'memory.change', subject: 'memory', action: 'change', label: 'Change memory', changes: true, scoped: false,
+		help: 'The agent can add, change or delete long-term memories. Passwords, keys and tokens are refused.'
+	},
+	{
+		id: 'components.run', subject: 'components', action: 'run', label: 'Run components', changes: true, scoped: false,
+		help: 'The agent can run one component (card) directly, without a ticket: AI Prompt, HTTP GET, Get Tickets ... Shell, Python and Git also need "Run commands"; SSH needs "Remote computers (SSH)"; Browser and HTTP requests that send data need "Web requests".'
+	},
+	{
+		id: 'ssh.run', subject: 'ssh', action: 'run', label: 'Remote computers (SSH)', changes: true, scoped: false,
+		help: 'The agent can run SSH components: commands on other computers, with the logins of the credentials you name.'
+	},
+	{
+		id: 'web.request', subject: 'web', action: 'run', label: 'Web requests', changes: true, scoped: false,
+		help: 'The agent can run Browser components and HTTP requests that send data (POST, PUT, PATCH, DELETE), which can change things on web servers.'
 	}
 ];
+
+/** CI-189: every permission with its tools, taken from the one tool list (agentToolRegistry.ts). */
+export const AI_AGENT_PERMISSIONS: readonly IAiAgentPermission[] = PERMISSION_DEFS.map(p => ({ ...p, tools: AGENT_TOOLS.filter(t => t.permissions.includes(p.id)).map(t => t.id) }));
 
 export const AI_AGENT_PERMISSION_IDS: readonly AiAgentPermissionId[] = AI_AGENT_PERMISSIONS.map(p => p.id);
 
 /**
  * CI-171 (ANYAG-0753): a new AI Agent card may read tickets and templates, create tickets and run tickets and workflows.
  * A card that stores no agentTools gets this default too (the user's decision: it widens what such older cards may do).
+ * CI-197 (ANYAG-0860): and read memory (the one memory control of the card; the old "Use workspace memory" switch was on
+ * by default). Change memory stays off.
+ * CI-202 (ANYAG-0873): and read files (list, read, search in "Folders the agent may use"; secret files never).
  */
-export const DEFAULT_AI_AGENT_PERMISSIONS: readonly AiAgentPermissionId[] = ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read'];
+export const DEFAULT_AI_AGENT_PERMISSIONS: readonly AiAgentPermissionId[] = ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read', 'files.read', 'memory.read'];
 
 /** The grid of the settings: rows and columns (a cell without a permission stays empty). */
 export const AI_AGENT_GRID_ROWS: readonly { readonly subject: AiAgentSubject; readonly label: string }[] = [
 	{ subject: 'tickets', label: 'Tickets' },
-	{ subject: 'templates', label: 'Templates' }
+	{ subject: 'templates', label: 'Templates' },
+	// CI-188
+	{ subject: 'files', label: 'Files' },
+	{ subject: 'commands', label: 'Commands' },
+	// CI-189
+	{ subject: 'memory', label: 'Memory' },
+	{ subject: 'components', label: 'Components' },
+	{ subject: 'ssh', label: 'Remote computers (SSH)' },
+	{ subject: 'web', label: 'Web requests' }
 ];
+
+/** CI-188: the permissions that let the agent write code (files, commands): they raise the limits (aiAgentLimitsFor). */
+export const CODING_PERMISSIONS: readonly AiAgentPermissionId[] = ['files.read', 'files.create', 'files.change', 'files.delete', 'commands.run'];
+
+export function hasCodingPermission(permissions: readonly string[]): boolean {
+	return CODING_PERMISSIONS.some(p => permissions.includes(p));
+}
 export const AI_AGENT_GRID_COLUMNS: readonly { readonly action: AiAgentAction; readonly label: string; readonly changes: boolean }[] = [
 	{ action: 'read', label: 'Read', changes: false },
 	{ action: 'create', label: 'Create', changes: true },
@@ -147,6 +205,12 @@ export function allowedToolIds(permissions: readonly AiAgentPermissionId[]): Set
 	for (const p of AI_AGENT_PERMISSIONS) {
 		if (permissions.includes(p.id)) {
 			p.tools.forEach(t => ids.add(t));
+		}
+	}
+	// CI-192: a tool that needs a second permission too (project notes: Change memory and Read files)
+	for (const t of AGENT_TOOLS) {
+		if (t.alsoNeeds && ids.has(t.id) && !t.alsoNeeds.every(p => permissions.includes(p))) {
+			ids.delete(t.id);
 		}
 	}
 	return ids;

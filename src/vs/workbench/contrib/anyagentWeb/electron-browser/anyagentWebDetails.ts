@@ -18,6 +18,7 @@ import { buildCustomModulesVisualMap, CustomModulesVisualMap, resolveTicketTypeV
 import { collectFailingDescendants, countFailing, describeFailingFraction, describeProblemsBelow, describeTicketFailure, listProblemTickets, PROBLEM_LIST_CAP, PROBLEM_LIST_HINT } from '../../workspacesExplorer/common/ticketFailure.js';
 import { countSubtree, describeChildCountPill, ITicketSubtreeFolder, ITicketSubtreeNode, ITicketSubtreeSummary } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
 import { parseWorklogEntries, worklogEntriesNewestFirst } from '../../workspacesExplorer/common/ticketWorklogPaging.js';
+import { formatWorklogHeadingForDisplay } from '../../workspacesExplorer/common/worklogTime.js';
 import { maskCardValuesForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { parseTicketSummary, TICKET_SUMMARY_FILE } from '../../workspacesExplorer/common/ticketSummary.js';
 import { EntityDetailEditor } from '../../workspacesExplorer/browser/entityDetailEditor.js';
@@ -262,7 +263,7 @@ export class AnyAgentWebDetails {
 				.map(e => {
 					// masked before it is cut, so a cut never leaves part of a token
 					const body = maskSecretsInTextForWeb(e.body);
-					return { header: maskSecretsInTextForWeb(e.header), body: body.length > WORKLOG_MAX_BODY ? `${body.slice(0, WORKLOG_MAX_BODY)}…` : body };
+					return { header: maskSecretsInTextForWeb(formatWorklogHeadingForDisplay(e.header)), body: body.length > WORKLOG_MAX_BODY ? `${body.slice(0, WORKLOG_MAX_BODY)}…` : body };
 				});
 			return;
 		}

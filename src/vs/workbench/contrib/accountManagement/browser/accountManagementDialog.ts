@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import './media/accountSettings.css';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { $, addDisposableListener, append } from '../../../../base/browser/dom.js';
@@ -12,13 +13,14 @@ import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
+import { accountStorageKey, currentAccountFolderPart } from '../../customModules/common/anyagentAccountData.js';
 import { ANYAGENT_GLOBAL_DATA_PATH_KEY, ANYAGENT_GLOBAL_ENTITY_COMPONENT_PATH_KEY, ANYAGENT_GLOBAL_ENTITY_TYPE_PATH_KEY, AnyAgentGlobalSubfolder, DEFAULT_ANYAGENT_GLOBAL_DATA_PATH, expandHomePath, getFolderNotAccessibleMessage, isFolderPermissionError, resolveAnyAgentGlobalPaths, validateGlobalPathInput } from '../../customModules/common/anyagentGlobalPaths.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { AccountSignInModal } from './accountSignInModal.js';
-import { ALIYUN_MODEL_STUDIO_REGIONS, ALIYUN_PROVIDER_ID, IAgentCredentialService, IAgentModelReference, isNonChatModelId, isOpenAICompatibleProvider } from '../../agentsManager/common/agentsManager.js';
+import { ALIYUN_MODEL_STUDIO_REGIONS, ALIYUN_PROVIDER_ID, IAgentCredential, IAgentCredentialService, IAgentModelReference, isNonChatModelId, isOpenAICompatibleProvider } from '../../agentsManager/common/agentsManager.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { TICKET_SUMMARY_AUTO_HELP, TICKET_SUMMARY_AUTO_LABEL, TICKET_SUMMARY_AUTO_STORAGE_KEY } from '../../workspacesExplorer/common/ticketSummary.js';
@@ -29,6 +31,9 @@ import { IRequestService } from '../../../../platform/request/common/request.js'
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { CredentialsSettingsTab } from './credentialsSettingsTab.js';
 import { formatContextLength, formatPerMillion, getModelPriceCatalog, IModelPriceCatalog, lookupModelPrice } from '../../agentsManager/browser/modelPricing.js';
+import { defaultModelIdOf, inputPriceReader, isAutoModelOn, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
+import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, FAST_MODEL_HELP, FAST_MODEL_LABEL, routingNoOpReason, STRONG_MODEL_HELP, STRONG_MODEL_LABEL, TIER_DEFAULT_RULES, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
+import { createModelPickerField } from '../../customModules/browser/modelPickerField.js';
 import { accButton, accField, accIconButton, accPill, accSelectWrap } from '../../customModules/browser/componentCardStyles.js';
 
 export type AccountPanelTab = 'Account' | 'General' | 'Permissions' | 'Credentials' | 'Appearance' | 'Models' | 'VoiceModels' | 'Customizations';
@@ -448,6 +453,75 @@ export class AccountManagementDialog extends Disposable {
 		append(row, $('div.aas-control', undefined, accSelectWrap(select)));
 	}
 
+	/** CI-193: the app-wide switch "Choose the model automatically by task" (default on). */
+	private renderAutoModelCard(page: HTMLElement, container: HTMLElement, targetDocument: Document): void {
+		const card = append(page, $('div.aas-card.aas-auto-model-card'));
+		const row = append(card, $('div.aas-row'));
+		append(row, $('div.aas-row-main', undefined,
+			$('div.aas-name.aas-name-sm', undefined, AUTO_MODEL_LABEL),
+			$('div.aas-desc', undefined, `${AUTO_MODEL_HELP} Used by Agent Central, ticket summaries and Quick Notes; each AI Agent card has its own switch.`),
+			$('div.aas-desc', undefined, `${FAST_MODEL_HELP} ${STRONG_MODEL_HELP} Both are set per key below.`)
+		));
+		const on = isAutoModelOn(this._storageService);
+		const label = append(append(row, $('div.aas-row-actions')), $(`label.aas-check${on ? '.aas-check-on' : ''}`));
+		const box = append(label, $<HTMLInputElement>('input.aas-auto-model', { type: 'checkbox', 'aria-label': AUTO_MODEL_LABEL }));
+		box.checked = on;
+		append(label, $('span', undefined, on ? 'On' : 'Off'));
+		box.onchange = async () => {
+			setAutoModelOn(this._storageService, box.checked);
+			this.notificationService.status(box.checked ? 'The model is chosen automatically by task.' : 'Every task uses the one selected model.', { hideAfter: 3000 });
+			await this.renderContent(container, targetDocument);
+		};
+	}
+
+	/**
+	 * CI-193: "Fast model" and "Strong model" of one key: a model picker each (every chat model of the key), the default
+	 * by rule when the user did not choose, "Use default" to go back to it, and the rules of the defaults.
+	 */
+	private renderTierModels(credCard: HTMLElement, cred: IAgentCredential, container: HTMLElement, targetDocument: Document): void {
+		const models = (cred.cachedModels || []).filter(m => !isNonChatModelId(m));
+		if (models.length === 0) {
+			return;
+		}
+		const tiers = tierModelsOf(cred, defaultModelIdOf(cred, this.agentCredentialService.getDefaultModel()));
+		append(credCard, $('div.aas-divider'));
+		append(credCard, $('div.aas-caption', undefined, 'Models by Task'));
+		const box = append(credCard, $('div.aas-list.aas-tier-models', { 'data-credential-tiers': cred.name }));
+		const tierRow = (tier: 'fast' | 'strong', label: string, help: string, value: string | undefined, isDefault: boolean, byRule: string | undefined) => {
+			const row = append(box, $('div.aas-row.aas-tier-row', { 'data-tier': tier, 'data-model': value ?? '', 'data-default': String(isDefault) }));
+			append(row, $('div.aas-row-main', undefined,
+				$('div.aas-name.aas-name-sm', undefined, label),
+				$('div.aas-desc', undefined, help),
+				$('div.aas-desc.aas-tier-default', undefined, isDefault ? (value ? `Chosen by the rules below: ${value}.` : 'The rules below found no cheaper model in this key.') : `Chosen by you. The rules below would choose: ${byRule ?? 'none'}.`)
+			));
+			const control = append(row, $('div.aas-control.aas-tier-control', { style: 'display: flex; align-items: center; gap: 8px; min-width: 240px;' }));
+			const save = async (model: string | undefined) => {
+				await this.agentCredentialService.updateCredential({ ...cred, [tier === 'fast' ? 'fastModel' : 'strongModel']: model });
+				this.notificationService.status(model ? `${label} of '${cred.name}' set to ${model}.` : `${label} of '${cred.name}' is chosen by the rules again.`, { hideAfter: 3000 });
+				await this.renderContent(container, targetDocument);
+			};
+			const picker = createModelPickerField(control, { className: `aas-tier-picker-${tier}`, ariaLabel: `${label} of ${cred.name}`, onPick: model => { void save(model); } });
+			picker.update({ models, value, placeholder: 'No cheaper model', disabled: false });
+			if (!isDefault) {
+				const reset = append(control, settingsButton('Use default', 'secondary', { small: true }));
+				reset.classList.add('aas-tier-reset');
+				reset.title = `Let the rules choose the ${label} again`;
+				reset.onclick = () => { void save(undefined); };
+			}
+		};
+		tierRow('fast', FAST_MODEL_LABEL, FAST_MODEL_HELP, tiers.fast, tiers.fastIsDefault, tiers.defaults.fast);
+		tierRow('strong', STRONG_MODEL_LABEL, `${STRONG_MODEL_HELP} A model picked on a card or in Agent Central is used for this work instead.`, tiers.strong, tiers.strongIsDefault, tiers.defaults.strong);
+		const noOp = routingNoOpReason({ auto: isAutoModelOn(this._storageService), selectedModel: tiers.strong ?? '', tiers, models, priceOf: inputPriceReader(this._storageService) });
+		if (noOp) {
+			append(box, $('div.aas-desc.aas-tier-noop', { role: 'note', style: 'padding: 8px 16px 0;' }, noOp));
+		}
+		const rules = append(box, $<HTMLDetailsElement>('details.aas-tier-rules', { style: 'padding: 8px 16px 10px;' }));
+		append(rules, $('summary.aas-desc', { style: 'cursor: pointer;' }, 'How the defaults are chosen'));
+		for (const line of TIER_DEFAULT_RULES) {
+			append(rules, $('div.aas-desc', undefined, line));
+		}
+	}
+
 	/** CI-163: "Make ticket summaries automatically" (uses the Default Model; on by default). */
 	private renderTicketSummaryCard(page: HTMLElement): void {
 		const card = append(page, $('div.aas-card.aas-ticket-summary-card'));
@@ -591,6 +665,7 @@ export class AccountManagementDialog extends Disposable {
 
 		await this.loadPriceCatalog();
 		await this.renderDefaultModelCard(page, container, targetDocument);
+		this.renderAutoModelCard(page, container, targetDocument);
 		this.renderTicketSummaryCard(page);
 		this.renderPriceDisclaimer(page, container, targetDocument);
 
@@ -671,6 +746,9 @@ export class AccountManagementDialog extends Disposable {
 					await this.renderContent(container, targetDocument);
 				}
 			};
+
+			// CI-193: the Fast and the Strong model of this key
+			this.renderTierModels(credCard, cred, container, targetDocument);
 
 			append(credCard, $('div.aas-divider'));
 			append(credCard, $('div.aas-caption', undefined, 'Available Models · Estimated Prices (USD)'));
@@ -813,14 +891,13 @@ export class AccountManagementDialog extends Disposable {
 		resultBox.style.display = 'none';
 		const resultIcon = append(resultBox, renderIcon(Codicon.pass));
 		const resultText = append(resultBox, $('span.aas-result-text'));
-		const copyBtn = append(resultBox, settingsButton('Copy', 'secondary', { small: true }));
+		// UI-178: the copy icon only (check icon for 2 s after the copy)
+		const copyBtn = append(resultBox, copyIconButton('aas-result-copy', 'Copy the full result'));
 		let textToCopy = '';
 		copyBtn.onclick = () => {
-			this.clipboardService.writeText(textToCopy).then(() => {
-				setButtonLabel(copyBtn, 'Copied!');
-				setTimeout(() => setButtonLabel(copyBtn, 'Copy'), 2000);
-			}).catch(err => {
+			this.clipboardService.writeText(textToCopy).then(() => showCopied(copyBtn), err => {
 				console.error('Failed to copy text:', err);
+				showCopied(copyBtn, false);
 			});
 		};
 		const show = (success: boolean, text: string) => { textToCopy = showResult(resultBox, resultText, resultIcon, success, text); };
@@ -1444,14 +1521,18 @@ export class AccountManagementDialog extends Disposable {
 		};
 
 		const rootRow = createPathRow('AnyAgent Global Folder', ANYAGENT_GLOBAL_DATA_PATH_KEY, `Default: ${DEFAULT_ANYAGENT_GLOBAL_DATA_PATH}`, 'Choose the AnyAgent global folder');
-		const typeRow = createPathRow('Global Custom Modules (Templates) Storage Path', ANYAGENT_GLOBAL_ENTITY_TYPE_PATH_KEY, `Default: <global folder>/${AnyAgentGlobalSubfolder.EntityType}`, 'Choose the global templates folder');
-		const componentRow = createPathRow('Global Components Storage Path', ANYAGENT_GLOBAL_ENTITY_COMPONENT_PATH_KEY, `Default: <global folder>/${AnyAgentGlobalSubfolder.EntityComponent}`, 'Choose the global components folder');
+		// CI-186: the AnyAgent folder is shared by the computer; the template / component folders belong to the signed-in account
+		const typeKey = accountStorageKey(ANYAGENT_GLOBAL_ENTITY_TYPE_PATH_KEY, this._storageService);
+		const componentKey = accountStorageKey(ANYAGENT_GLOBAL_ENTITY_COMPONENT_PATH_KEY, this._storageService);
+		const typeRow = createPathRow('Global Custom Modules (Templates) Storage Path', typeKey, `Default: <global folder>/${AnyAgentGlobalSubfolder.EntityType}`, 'Choose the global templates folder');
+		const componentRow = createPathRow('Global Components Storage Path', componentKey, `Default: <global folder>/${AnyAgentGlobalSubfolder.EntityComponent}`, 'Choose the global components folder');
 
-		const resolveFromInputs = () => resolveAnyAgentGlobalPaths({
-			globalDataPath: rootRow.input.value,
-			entityTypePath: typeRow.input.value,
-			entityComponentPath: componentRow.input.value
-		}, homePath);
+		const resolveFromInputs = () => {
+			const base = resolveAnyAgentGlobalPaths({ globalDataPath: rootRow.input.value }, homePath).root;
+			const accountRoot = `${base.replace(/[\\/]+$/, '')}/${AnyAgentGlobalSubfolder.Accounts}/${currentAccountFolderPart(this._storageService)}`;
+			const paths = resolveAnyAgentGlobalPaths({ globalDataPath: accountRoot, entityTypePath: typeRow.input.value, entityComponentPath: componentRow.input.value }, homePath);
+			return { ...paths, root: base, accountRoot };
+		};
 		const updateHints = () => {
 			const paths = resolveFromInputs();
 			const hintFor = (row: IPathRow, effective: string, extra?: string) => {
@@ -1459,7 +1540,7 @@ export class AccountManagementDialog extends Disposable {
 				row.hint.classList.toggle('aas-text-danger', !!error);
 				row.hint.textContent = error ?? `In use: ${effective}${extra ? ` ${extra}` : ''}`;
 			};
-			hintFor(rootRow, paths.root, `(run history goes to ${AnyAgentGlobalSubfolder.WorkflowHistory}/)`);
+			hintFor(rootRow, paths.root, `(your account's own data is in ${paths.accountRoot})`);
 			hintFor(typeRow, paths.entityType);
 			hintFor(componentRow, paths.entityComponent);
 		};
@@ -1468,7 +1549,7 @@ export class AccountManagementDialog extends Disposable {
 		const btnRow = append(formCard, $('div.aas-form-actions'));
 		const saveBtn = append(btnRow, settingsButton('Save Changes', 'primary'));
 		store.add(addDisposableListener(saveBtn, 'click', async () => {
-			const rows: Array<[IPathRow, string]> = [[rootRow, ANYAGENT_GLOBAL_DATA_PATH_KEY], [typeRow, ANYAGENT_GLOBAL_ENTITY_TYPE_PATH_KEY], [componentRow, ANYAGENT_GLOBAL_ENTITY_COMPONENT_PATH_KEY]];
+			const rows: Array<[IPathRow, string]> = [[rootRow, ANYAGENT_GLOBAL_DATA_PATH_KEY], [typeRow, typeKey], [componentRow, componentKey]];
 			for (const [row] of rows) {
 				const error = validateGlobalPathInput(row.input.value);
 				if (error) {

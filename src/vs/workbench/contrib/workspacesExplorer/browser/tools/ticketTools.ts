@@ -207,11 +207,16 @@ export class CreateTicketTool implements IToolImpl {
 					},
 					ticket_type: {
 						type: 'string',
-						description: 'Entity type matching an existing type definition (e.g. \'job\', \'task\', \'note\', \'resume\', \'education\'). Freestyle tickets cannot be created by tools (only manually in the UI). \'sub_workflow\' creates a reusable sub-workflow: parent_ticket must be a workflow ticket (or inside one); pass its definition in sub_workflow_definition.'
+						description: 'Entity type matching an existing type definition (e.g. \'job\', \'task\', \'note\', \'resume\', \'education\'). \'freestyle\' (CI-189): a Freestyle ticket whose cards you give in \'cards\' (no template needed). \'sub_workflow\' creates a reusable sub-workflow: parent_ticket must be a workflow ticket (or inside one); pass its definition in sub_workflow_definition.'
 					},
 					title: {
 						type: 'string',
 						description: 'Mandatory business title for README.md.'
+					},
+					cards: {
+						type: 'array',
+						description: 'ticket_type \'freestyle\' only (CI-189): the cards of the new ticket, in run order: [{"type": "shell", "title": "Count", "settings": {"shellScript": "wc -l a.txt"}, "variable_name": "count"}, {"type": "python", "title": "Double", "settings": {"pythonCode": "OUTPUT = int(str(count).split()[0]) * 2"}}]. settings = the component\'s settings (anyagent_get_component_spec); a later card uses an earlier card\'s output as {variable_name}. Run it with anyagent_run_ticket.',
+						items: { type: 'object' }
 					},
 					sub_workflow_definition: {
 						type: 'object',

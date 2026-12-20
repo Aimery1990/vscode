@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicket.js';
 import { $, addDisposableListener, append, clearNode, Dimension, DisposableResizeObserver, EventType, getActiveElement, getWindow, h, isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement, isSVGElement, reset } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
@@ -55,6 +56,7 @@ import { TICKET_PAGE_LIGHT_THEME_CSS } from '../common/ticketPageLightTheme.js';
 import { decideAttachment, decideMultiline, decideSwitch, listSubFieldKind, TYPE_GUESSED_LABEL, TYPE_GUESSED_TOOLTIP } from '../common/fieldKindFallback.js';
 import { buildOutputDownloadJson, hasOutputDownloadData, IOutputDownloadEntry, OUTPUT_DOWNLOAD_EMPTY_TOOLTIP, OUTPUT_DOWNLOAD_TOOLTIP, outputDownloadFileName } from '../common/outputDownload.js';
 import { clampWorklogShownCount, IWorklogDisplayEntry, nextWorklogShownCount, parseWorklogEntries, WORKLOG_INITIAL_COUNT, worklogEntriesNewestFirst, worklogShowOlderLabel, worklogWindow } from '../common/ticketWorklogPaging.js';
+import { formatWorklogHeadingForDisplay, worklogHeading } from '../common/worklogTime.js';
 import { dirname, basename, isEqual } from '../../../../base/common/resources.js';
 import { IAgentCredential, IAgentCredentialService, isOpenAICompatibleProvider, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
@@ -87,14 +89,22 @@ import { effectiveScheduleConfig, IScheduleComponentConfig, normalizeScheduleTic
 import { renderScheduleConfigForm, renderScheduleStatusView } from '../../customModules/browser/scheduleComponentView.js';
 import { readTicketFileResolved, ticketFolderOfFile } from './ticketFieldFiles.js';
 import { ticketFieldValueForFile } from '../common/ticketFieldReferences.js';
-import { AI_AGENT_SETTINGS_TITLE, IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
+import { inputPriceReader, isAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
+import { judgeTableCopy } from '../../aiAgent/browser/tableCopyRunner.js';
+import { storageJudgeStore } from '../../aiAgent/browser/aiJudgeStore.js';
+import { tableCopyNote } from '../../aiAgent/common/tableCopyCheck.js';
+import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
+import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.js';
+import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
+import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { buildComponentOutputModel } from '../../customModules/common/componentOutputModel.js';
 import { renderComponentOutputView } from '../../customModules/browser/componentOutputView.js';
 import { OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { TicketDataEngine } from './tools/ticketDataEngine.js';
 import { AI_AGENT_CONFIG_KEYS, AI_AGENT_DEFAULTS, buildAiAgentTicketValue, IAiAgentConfig, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
-import { CARD_MEMORY_HELP, CARD_MEMORY_USED_LABEL, isCardMemoryOn, loadCardMemoryBlock, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
+import { buildCardMemoryText, CARD_MEMORY_HELP, CARD_MEMORY_USED_LABEL, ICardMemoryText, isCardMemoryOn, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
+import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { ITicketSummaryService } from '../common/ticketSummary.js';
 import { ITicketSummarySection, renderTicketSummarySection } from './ticketSummarySection.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
@@ -136,6 +146,7 @@ import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubl
 import { ACC_ADOPT_PRIMARY_CLASS, accAdoptCardChrome, accAdoptTypeInfo } from '../../customModules/browser/componentCardAdopt.js';
 import { formatPromptCount, formatPromptTargetLine, PROMPT_OUTPUT_PLACEHOLDER, PROMPT_SETTINGS_TITLE } from '../../customModules/common/aiPromptDisplay.js';
 import { FULL_COPY_HINT, shortenForDisplay } from '../../customModules/common/fullCopyText.js';
+import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { accInputSettingsTitle, accInputTypeLabel, dateKindOf, formatCount, fromNativeDateValue, isAccInputComponentType, isDateRangeType, joinRangeValue, nativeDateInputType, parseMultiselectValue, serializeMultiselectValue, splitRangeValue, toNativeDateValue } from '../../customModules/common/inputComponentDisplay.js';
 import { ACC_STYLED_SETTINGS_TYPES, accSettingsTitle, componentTypeLabel } from '../../customModules/common/accStyledComponents.js';
 import { BROWSER_CREDENTIALS_TABLE_TEXT, BROWSER_VARIABLES_TOOLTIP, browserSecretVariableNames, browserVariableNames, browserVariableRowProblems, browserVariableRows, browserVariablesFromRows, effectiveBrowserVariables, IBrowserCredentialLike, looksLikeSecretVariableName, maskSecrets, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
@@ -228,6 +239,18 @@ function textOf(value: unknown): string {
 }
 
 /**
+ * UI-178: a copy button is the copy icon only (tooltip + aria-label say what it copies; a check icon for 2 s after the
+ * copy via {@link showCopied}). `attrs` adds data-* attributes / inline style.
+ */
+function copyIconBtn(className: string, tooltip: string, attrs?: Record<string, string>): HTMLButtonElement {
+	const btn = copyIconButton(className, tooltip);
+	for (const [k, v] of Object.entries(attrs ?? {})) {
+		btn.setAttribute(k, v);
+	}
+	return btn;
+}
+
+/**
  * Elements of the editor that are reached again after they were built, by role (named after the class / id the element
  * carries). Builders tag such elements with `part()` when they create them; a box (the page, a card, an input box, ...)
  * built with `withParts()` records the tagged elements inside it, and `partsOf(box)` returns them. For a single role the
@@ -297,8 +320,6 @@ interface IEditorParts {
 	/** CI-153: "Shown shortened. Copy gets the full text." under the output box */
 	promptOutputHint?: HTMLElement;
 	promptPreinjectedTextarea?: HTMLTextAreaElement;
-	copyGitUrlLabel?: HTMLElement;
-	wfValueCopyLabel?: HTMLElement;
 	wfValueRaw?: HTMLTextAreaElement;
 	/** The textarea of a prompt input box (user input or pre-injected prompt). */
 	promptBoxTextarea?: HTMLTextAreaElement;
@@ -409,7 +430,6 @@ interface IEditorParts {
 	ttsAutoplayCheckbox?: HTMLInputElement;
 	ttsCachedBadge?: HTMLElement;
 	ttsClearTextBtn?: HTMLButtonElement;
-	ttsCopyBtnLabel?: HTMLElement;
 	ttsCopyTextBtn?: HTMLButtonElement;
 	ttsCredSelect?: HTMLSelectElement;
 	ttsDeleteAudioBtn?: HTMLButtonElement;
@@ -1251,7 +1271,7 @@ interface IVersionPick extends IQuickPickItem {
 	readonly template: ICustomModule;
 }
 
-/** CI-163: the small label of an AI Agent / AI Prompt card with "Use workspace memory" on. */
+/** CI-163 / CI-197: the small label of an AI Prompt card with "Use memory" on. */
 function cardMemoryLabel(): HTMLElement {
 	const pill = accPill(CARD_MEMORY_USED_LABEL, 'neutral', Codicon.book, { title: CARD_MEMORY_HELP });
 	pill.classList.add('card-memory-label');
@@ -1548,7 +1568,7 @@ export class EntityDetailEditor extends EditorPane {
 		try {
 			const key = ticketRunKey(this._entityUri);
 			let best: { id: string; diff: number } | undefined;
-			for (const r of await activity.getHistory()) {
+			for (const r of await activity.getTicketHistory(key)) {
 				// the record of THAT run: it started before last_run.json was written and ended after (the record is
 				// closed after the ticket's files); an earlier run of the ticket ended before this one started
 				const start = Date.parse(r.startedAt);
@@ -1559,7 +1579,7 @@ export class EntityDetailEditor extends EditorPane {
 					best = { id: r.id, diff };
 				}
 			}
-			const details = best ? await activity.getRunDetails(best.id) : undefined;
+			const details = best ? await activity.getRunDetails(best.id, key) : undefined;
 			steps = details?.steps?.map(s => ({
 				fieldId: '',
 				fieldLabel: s.label,
@@ -3074,7 +3094,7 @@ export class EntityDetailEditor extends EditorPane {
 			...accSectionHeader('Extracted content', {
 				titleExtras: [status],
 				aside: [
-					accIconButton(Codicon.copy, 'Copy content', { 'data-field-key': fieldKey }, 'browser-copy-content-btn'),
+					copyIconBtn('acc-icon-btn browser-copy-content-btn', 'Copy content', { 'data-field-key': fieldKey }),
 					accIconButton(Codicon.eraser, 'Clear content', { 'data-field-key': fieldKey }, 'browser-clear-content-btn')
 				]
 			}),
@@ -3950,7 +3970,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._statusInfo = buildTicketStatusInfo(mod.statuses);
 
 		const allTickets = await this._loadAllAvailableTickets();
-		const workLogContent = this._previewWorkLog || `## ${new Date().toISOString().split('T')[0]} ${new Date().toTimeString().split(' ')[0].substring(0, 5)}\n\n### Template Preview Initialized\n\n- **Template**: \`${mod.name || mod.id}\`\n- **Fields Configured**: ${Array.isArray(mod.fields) ? mod.fields.length : 0}\n- **Status Stages**: ${Array.isArray(mod.statuses) ? mod.statuses.map(s => s.label || s.id).join(' -> ') : 'Default'}\n`;
+		const workLogContent = this._previewWorkLog || `## ${worklogHeading(new Date(), 'Template Preview Initialized')}\n\n- **Template**: \`${mod.name || mod.id}\`\n- **Fields Configured**: ${Array.isArray(mod.fields) ? mod.fields.length : 0}\n- **Status Stages**: ${Array.isArray(mod.statuses) ? mod.statuses.map(s => s.label || s.id).join(' -> ') : 'Default'}\n`;
 
 		const scrollKey = this._getScrollStateKey();
 		if (this._currentScrollKey === scrollKey && this._container.clientHeight > 0 && !this._isRestoringScroll) {
@@ -4659,12 +4679,7 @@ export class EntityDetailEditor extends EditorPane {
 				e.stopPropagation();
 				const valueBoxParts = partsOf(valueCopyBtn.closest('.wf-value-box'));
 				const raw = valueBoxParts.wfValueRaw;
-				await this._clipboardService.writeText(raw?.value ?? '');
-				const labelEl = valueBoxParts.wfValueCopyLabel;
-				if (labelEl) {
-					labelEl.textContent = 'Copied';
-					setTimeout(() => { labelEl.textContent = 'Copy'; }, 1200);
-				}
+				await this._clipboardService.writeText(raw?.value ?? '').then(() => showCopied(valueCopyBtn), () => showCopied(valueCopyBtn, false));
 				return;
 			}
 
@@ -4797,7 +4812,7 @@ export class EntityDetailEditor extends EditorPane {
 				const contentEl = partsOf(card).browserContentDisplay;
 				const text = contentEl?.textContent || '';
 				if (text && !text.includes('No webpage content extracted yet.')) {
-					await this._clipboardService.writeText(text);
+					await this._clipboardService.writeText(text).then(() => showCopied(copyContentBtn), () => showCopied(copyContentBtn, false));
 					this._notificationService.status('Webpage content copied to clipboard.', { hideAfter: 3000 });
 				}
 				return;
@@ -4941,10 +4956,7 @@ export class EntityDetailEditor extends EditorPane {
 				e.stopPropagation();
 				const gitUrl = copyGitBtn.getAttribute('data-git-url');
 				if (gitUrl) {
-					this._clipboardService.writeText(gitUrl);
-					const span = partsOf(copyGitBtn).copyGitUrlLabel;
-					if (span) { span.textContent = 'Copied!'; }
-					setTimeout(() => { if (span) { span.textContent = 'Copy'; } }, 1500);
+					this._clipboardService.writeText(gitUrl).then(() => showCopied(copyGitBtn), () => showCopied(copyGitBtn, false));
 					this._notificationService.status('Copied Git repository URL to clipboard.', { hideAfter: 3000 });
 				}
 				return;
@@ -5597,12 +5609,7 @@ export class EntityDetailEditor extends EditorPane {
 					: (resDisplay?.textContent || '');
 				if (text) {
 					await this._clipboardService.writeText(text);
-					const prevContent = Array.from(copyPyResBtn.childNodes);
-					reset(copyPyResBtn,
-						part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })),
-						$('span', { style: 'color: #4ade80;' }, 'Copied!')
-					);
-					setTimeout(() => { if (copyPyResBtn.isConnected) { reset(copyPyResBtn, ...prevContent); } }, 1500);
+					showCopied(copyPyResBtn);
 					this._notificationService.status('Complete Python Return Value (Output) copied to clipboard.', { hideAfter: 3000 });
 				} else {
 					this._notificationService.warn('No return value to copy.');
@@ -5671,12 +5678,7 @@ export class EntityDetailEditor extends EditorPane {
 				const text = rawTa?.value || '';
 				if (text) {
 					await this._clipboardService.writeText(text);
-					const prevContent = Array.from(copyOutputItemBtn.childNodes);
-					// UI-80: an icon-only copy button shows a check mark (no text)
-					reset(copyOutputItemBtn, ...(copyOutputItemBtn.classList.contains('acc-icon-btn')
-						? [part('codicon', $('span.codicon.codicon-check', { 'aria-hidden': 'true' }))]
-						: [part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })), ' ', $('span', { style: 'color: #4ade80;' }, 'Copied!')]));
-					setTimeout(() => { if (copyOutputItemBtn.isConnected) { reset(copyOutputItemBtn, ...prevContent); } }, 1500);
+					showCopied(copyOutputItemBtn);
 					this._notificationService.status(`Output '${specKey}' copied to clipboard.`, { hideAfter: 3000 });
 				} else {
 					this._notificationService.warn('No content to copy.');
@@ -5745,12 +5747,7 @@ export class EntityDetailEditor extends EditorPane {
 					});
 					const jsonStr = JSON.stringify(allOutputs, null, 2);
 					await this._clipboardService.writeText(jsonStr);
-					const prevContent = Array.from(copyAllOutputBtn.childNodes);
-					// UI-80: an icon-only copy button shows a check mark (no text)
-					reset(copyAllOutputBtn, ...(copyAllOutputBtn.classList.contains('acc-icon-btn')
-						? [part('codicon', $('span.codicon.codicon-check', { 'aria-hidden': 'true' }))]
-						: [part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })), ' ', $('span', { style: 'color: #4ade80;' }, 'Copied!')]));
-					setTimeout(() => { if (copyAllOutputBtn.isConnected) { reset(copyAllOutputBtn, ...prevContent); } }, 1500);
+					showCopied(copyAllOutputBtn);
 					this._notificationService.status('All output items copied as JSON.', { hideAfter: 3000 });
 				}
 				return;
@@ -5795,16 +5792,7 @@ export class EntityDetailEditor extends EditorPane {
 				}
 				if (textToCopy) {
 					await this._clipboardService.writeText(textToCopy);
-					const originalContent = Array.from(copyCustomFieldBtn.childNodes);
-					// UI-80: an icon-only copy button shows a check mark (no text)
-					reset(copyCustomFieldBtn, ...(copyCustomFieldBtn.classList.contains('acc-icon-btn')
-						? [part('codicon', $('span.codicon.codicon-check', { 'aria-hidden': 'true' }))]
-						: [part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 11px; color: #4ade80;' })), $('span', { style: 'color: #4ade80;' }, 'Copied!')]));
-					setTimeout(() => {
-						if (copyCustomFieldBtn.isConnected) {
-							reset(copyCustomFieldBtn, ...originalContent);
-						}
-					}, 1500);
+					showCopied(copyCustomFieldBtn);
 					this._notificationService.status(`Copied full content of "${fieldKey}" to clipboard.`, { hideAfter: 3000 });
 				} else {
 					this._notificationService.warn('No content to copy.');
@@ -5822,12 +5810,7 @@ export class EntityDetailEditor extends EditorPane {
 				const text = rawTa?.value || '';
 				if (text) {
 					await this._clipboardService.writeText(text);
-					const prevContent = Array.from(copyResultBtn.childNodes);
-					// UI-80: an icon-only copy button shows a check mark (no text)
-					reset(copyResultBtn, ...(copyResultBtn.classList.contains('acc-icon-btn')
-						? [part('codicon', $('span.codicon.codicon-check', { 'aria-hidden': 'true' }))]
-						: [part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })), ' ', $('span', { style: 'color: #4ade80;' }, 'Copied!')]));
-					setTimeout(() => { if (copyResultBtn.isConnected) { reset(copyResultBtn, ...prevContent); } }, 1500);
+					showCopied(copyResultBtn);
 					this._notificationService.status('Result content copied to clipboard.', { hideAfter: 3000 });
 				} else {
 					this._notificationService.warn('No content to copy.');
@@ -7216,6 +7199,31 @@ export class EntityDetailEditor extends EditorPane {
 		}
 	}
 
+	/**
+	 * UI-177: right-click on text selected in `el` (an AI card output): Copy and "Make ticket...". The new ticket is a
+	 * child of this ticket; on a template preview (no ticket) it goes to the current workspace.
+	 */
+	private _offerMakeTicket(el: HTMLElement, cardKind: string): void {
+		let service: ISelectionTicketService;
+		try {
+			service = this._instantiationService.invokeFunction(accessor => accessor.get(ISelectionTicketService));
+		} catch {
+			return;
+		}
+		// the listener lives as long as the element (cards are drawn again with new elements)
+		service.attach(el, () => {
+			const cardEl = el.closest('[data-field-label]') ?? el.closest('[data-field-key]');
+			const cardTitle = cardEl?.getAttribute('data-field-label') || cardEl?.getAttribute('data-field-key') || '';
+			const card = `the ${cardKind} card${cardTitle ? ` "${cardTitle}"` : ''}`;
+			const ticket = !this._isPreviewMode ? this._entityUri : undefined;
+			if (!ticket) {
+				return { label: card };
+			}
+			const ticketId = basename(ticket);
+			return { label: `${card} on ${ticketId}`, ticketFolder: ticket.toString(), ticketId };
+		});
+	}
+
 	private _agentCredentialService(): IAgentCredentialService | undefined {
 		return this._instantiationService.invokeFunction(accessor => {
 			try { return accessor.get(IAgentCredentialService); } catch { return undefined; }
@@ -8164,10 +8172,7 @@ export class EntityDetailEditor extends EditorPane {
 								),
 								$('div', { style: 'display: flex; align-items: center; gap: 8px; margin-left: auto;' },
 									$('span', { style: 'font-size: 9.5px; opacity: 0.65; color: #38bdf8;' }, 'Consumed by Output Manifest & Downstream Primitives'),
-									$<HTMLButtonElement>('button.python-copy-result-btn', { type: 'button', title: 'Copy complete Return Value (Output)', style: 'display: inline-flex; align-items: center; gap: 4px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 4px; padding: 2px 7px; font-size: 10.5px; cursor: pointer; color: #7dd3fc;' },
-										part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 10.5px;' })),
-										$('span', undefined, 'Copy')
-									)
+									copyIconBtn('python-copy-result-btn', 'Copy the complete Return Value (Output)', { style: 'display: inline-flex; align-items: center; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 4px; padding: 2px 5px; font-size: 10.5px; cursor: pointer; color: #7dd3fc;' })
 								)
 							),
 							part(['pythonResultDisplay', 'pres'], $('pre.python-result-display', { style: 'margin: 0; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: #e0f2fe; max-height: 180px; overflow-y: auto;' },
@@ -10783,14 +10788,8 @@ export class EntityDetailEditor extends EditorPane {
 
 	private _addLogToContent(content: string, newLogText: string): string {
 		const lines = content.split(/\r?\n/);
-		const now = new Date();
-		const dateStr = now.toISOString().split('T')[0];
-		const timeStr = now.toTimeString().split(' ')[0].substring(0, 5);
-
 		const logBlock = [
-			`## ${dateStr} ${timeStr}`,
-			'',
-			'### AI Execution Log',
+			`## ${worklogHeading(new Date(), 'AI Execution Log')}`,
 			'',
 			newLogText,
 			''
@@ -13174,9 +13173,7 @@ ${rawErr}
 								' chars'
 							)
 						),
-						part('inspectorCopyChunkBtns', $<HTMLButtonElement>('button.inspector-copy-chunk-btn', { type: 'button', 'data-copy-kind': 'ref', 'data-copy-index': `${idx}`, style: 'background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); border-radius: 4px; padding: 2px 8px; font-size: 10px; color: inherit; cursor: pointer;' },
-							'Copy Value'
-						))
+						part('inspectorCopyChunkBtns', copyIconBtn('inspector-copy-chunk-btn', `Copy the value of ${textOf(rv.token)}`, { 'data-copy-kind': 'ref', 'data-copy-index': `${idx}`, style: 'background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); border-radius: 4px; padding: 2px 5px; font-size: 10px; color: inherit; cursor: pointer;' }))
 					),
 					part('pres', $('pre', { style: 'margin: 0; padding: 10px 12px; max-height: 220px; overflow-y: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: #e2e8f0;' },
 						rv.resolvedValue ? textOf(rv.resolvedValue) : $('span', { style: 'opacity: 0.45; font-style: italic;' }, '(Empty value)')
@@ -13210,10 +13207,7 @@ ${rawErr}
 									)
 								] : [])
 							),
-							part('inspectorCopyChunkBtns', $<HTMLButtonElement>('button.inspector-copy-chunk-btn', { type: 'button', 'data-copy-kind': 'user', 'data-copy-index': `${idx}`, style: 'background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); border-radius: 4px; padding: 2px 8px; font-size: 10px; color: inherit; cursor: pointer;' },
-								'Copy #',
-								String(idx + 1)
-							))
+							part('inspectorCopyChunkBtns', copyIconBtn('inspector-copy-chunk-btn', `Copy User Input #${idx + 1}`, { 'data-copy-kind': 'user', 'data-copy-index': `${idx}`, style: 'background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); border-radius: 4px; padding: 2px 5px; font-size: 10px; color: inherit; cursor: pointer;' }))
 						),
 						part('pres', $('pre', { style: 'margin: 0; padding: 10px 12px; max-height: 210px; overflow-y: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: #e2e8f0;' },
 							textOf(segInterp)
@@ -13234,9 +13228,7 @@ ${rawErr}
 							$('span', { style: 'font-size: 12px; font-weight: 600; color: #93c5fd;' }, 'Pre-Injected Prompt (Template Instruction)'),
 							$('span', { style: 'font-size: 10.5px; opacity: 0.72;' }, '(', preInterp.length.toLocaleString(), ' chars)')
 						),
-						part('inspectorCopyChunkBtns', $<HTMLButtonElement>('button.inspector-copy-chunk-btn', { type: 'button', 'data-copy-kind': 'pre', style: 'background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.16); border-radius: 4px; padding: 3px 9px; font-size: 10.5px; color: inherit; cursor: pointer;' },
-							'Copy System Instruction'
-						))
+						part('inspectorCopyChunkBtns', copyIconBtn('inspector-copy-chunk-btn', 'Copy the system instruction', { 'data-copy-kind': 'pre', style: 'background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.16); border-radius: 4px; padding: 3px 6px; font-size: 10.5px; color: inherit; cursor: pointer;' }))
 					),
 					$('div', { style: 'padding: 12px 14px;' },
 						preInterp.trim() ? part('pres', $('pre', { style: 'margin: 0; max-height: 240px; overflow-y: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; color: #e2e8f0;' },
@@ -13289,9 +13281,7 @@ ${rawErr}
 								' tokens)'
 							)
 						),
-						part('inspectorCopyChunkBtns', $<HTMLButtonElement>('button.inspector-copy-chunk-btn', { type: 'button', 'data-copy-kind': 'full', style: 'background: rgba(168, 85, 247, 0.22); border: 1px solid rgba(192, 132, 252, 0.4); border-radius: 4px; padding: 3px 10px; font-size: 10.5px; font-weight: 600; color: #e9d5ff; cursor: pointer;' },
-							'Copy Full Prompt'
-						))
+						part('inspectorCopyChunkBtns', copyIconBtn('inspector-copy-chunk-btn', 'Copy the full prompt', { 'data-copy-kind': 'full', style: 'background: rgba(168, 85, 247, 0.22); border: 1px solid rgba(192, 132, 252, 0.4); border-radius: 4px; padding: 3px 6px; font-size: 10.5px; color: #e9d5ff; cursor: pointer;' }))
 					),
 					$('div', { style: 'padding: 12px 14px;' },
 						part('pres', $('pre', { style: 'margin: 0; max-height: 360px; overflow-y: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; color: #f1f5f9; background: rgba(0, 0, 0, 0.3); padding: 12px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.08);' },
@@ -13356,10 +13346,7 @@ ${rawErr}
 							part('codicon', $('span.codicon.codicon-go-to-file', { style: 'font-size: 12px;' })),
 							$('span', undefined, 'Open in Editor Tab')
 						)),
-						part('inspectorCopyChunkBtns', $<HTMLButtonElement>('button.inspector-copy-chunk-btn', { type: 'button', 'data-copy-kind': 'full', style: 'display: inline-flex; align-items: center; gap: 5px; padding: 5px 11px; font-size: 11px; font-weight: 600; border-radius: 5px; cursor: pointer; background: rgba(59, 130, 246, 0.2); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.4);', title: 'Copy the complete final prompt sent to AI' },
-							part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 12px;' })),
-							$('span', undefined, 'Copy Full Prompt')
-						)),
+						part('inspectorCopyChunkBtns', copyIconBtn('inspector-copy-chunk-btn', 'Copy the complete final prompt sent to AI', { 'data-copy-kind': 'full', style: 'display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; font-size: 12px; border-radius: 6px; cursor: pointer; background: rgba(59, 130, 246, 0.2); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.4);' })),
 						part('inspectorCloseBtn', $<HTMLButtonElement>('button.inspector-close-btn', { type: 'button', style: 'display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 6px; cursor: pointer; background: rgba(255, 255, 255, 0.06); color: inherit; border: 1px solid rgba(255, 255, 255, 0.14);', title: 'Close (Esc)' },
 							part('codicon', $('span.codicon.codicon-close', { style: 'font-size: 14px;' }))
 						))
@@ -13453,7 +13440,7 @@ ${rawErr}
 						textToCopy = userSegsInterp[idx] || '';
 						label = `User Input #${idx + 1}`;
 					}
-					this._clipboardService.writeText(textToCopy);
+					this._clipboardService.writeText(textToCopy).then(() => showCopied(btn), () => showCopied(btn, false));
 					this._notificationService.status(`Copied ${label} to clipboard (${textToCopy.length.toLocaleString()} chars).`, { hideAfter: 3000 });
 				};
 			});
@@ -13476,7 +13463,7 @@ ${rawErr}
 		mainWindow.document.body.appendChild(overlay);
 	}
 
-	private async _savePromptDataFromCard(card: HTMLElement, fieldKey: string, outputOverride?: string): Promise<Record<string, unknown>> {
+	private async _savePromptDataFromCard(card: HTMLElement, fieldKey: string, outputOverride?: string, note?: string): Promise<Record<string, unknown>> {
 		const textarea = partsOf(card).promptInstructionTextarea as HTMLTextAreaElement | null;
 		const providerSelect = partsOf(card).promptProviderSelect as HTMLSelectElement | null;
 		const modelSelect = partsOf(card).promptModelSelect as HTMLInputElement | HTMLSelectElement | null;
@@ -13527,6 +13514,11 @@ ${rawErr}
 			output,
 			lastExecuted
 		};
+		// CI-196: the note of an answer made by copying table rows (kept until the next run)
+		const keptNote = note ?? (outputOverride === undefined ? card.getAttribute('data-prompt-note') || undefined : undefined);
+		if (keptNote) {
+			promptData.note = keptNote;
+		}
 		if (typeof preInjectedLocked === 'boolean') {
 			promptData.preInjectedLocked = preInjectedLocked;
 		}
@@ -13540,6 +13532,46 @@ ${rawErr}
 		await this._savePromptPrimitiveData(fieldKey, promptData);
 		return promptData;
 	}
+
+	/**
+	 * CI-197: the AI Prompt card's "Use memory": the full text of the user's and the ticket's workspace's memories (the
+	 * memories Agent Central uses), capped, with the note the card shows. Undefined when it cannot be read (the prompt is
+	 * sent without memory).
+	 */
+	private async _promptCardMemory(entityUri: URI): Promise<ICardMemoryText | undefined> {
+		try {
+			const root = await this._workspacesExplorerService.findWorkspaceRootUri(entityUri);
+			const memory = this._instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
+			const folder = root && /\.code-workspace$/i.test(root.path) ? URI.joinPath(root, '..') : root;
+			return buildCardMemoryText(await memory.loadPromptScopes(folder?.fsPath));
+		} catch (err) {
+			return { note: `Memory was not sent: it could not be read. Original error: ${err instanceof Error ? err.message : String(err)}`, full: 0, listed: 0 };
+		}
+	}
+
+	/** CI-196: shows (or removes) the note above an AI Prompt card's output, e.g. rows copied with no model call. */
+	private _showPromptNote(card: HTMLElement, note: string | undefined): void {
+		const raw = partsOf(card).promptRawOutput as HTMLElement | null;
+		// the note drawn with the card (render) or by an earlier run of this card
+		const old = this._promptNotes.get(card) ?? (raw?.previousElementSibling?.classList.contains('prompt-output-note') ? raw.previousElementSibling : undefined);
+		if (note) {
+			card.setAttribute('data-prompt-note', note);
+		} else {
+			card.removeAttribute('data-prompt-note');
+		}
+		if (old) {
+			old.remove();
+		}
+		if (note && raw?.parentElement) {
+			const box = $('div.prompt-output-note', { role: 'note', style: 'display: flex; gap: 6px; align-items: flex-start; font-size: 11.5px; opacity: 0.9; overflow-wrap: anywhere;' }, $(`span${ThemeIcon.asCSSSelector(Codicon.info)}`, { 'aria-hidden': 'true', style: 'flex: none; margin-top: 1px;' }), $('span', undefined, note));
+			raw.parentElement.insertBefore(box, raw);
+			this._promptNotes.set(card, box);
+		} else {
+			this._promptNotes.delete(card);
+		}
+	}
+
+	private readonly _promptNotes = new WeakMap<HTMLElement, Element>();
 
 	private _inFlightPromptRuns = new Map<string, { modelId: string; startedAt: number }>();
 
@@ -13600,23 +13632,14 @@ ${rawErr}
 		return [s];
 	}
 
-	private _tryExtractJsonRecordsFromTicketTable(rawPrompt: string, forceExtract: boolean = false): string | undefined {
+	private _tryExtractJsonRecordsFromTicketTable(rawPrompt: string, forceExtract: boolean = false, found?: { ref?: string; rows?: number; columns?: string[] }): string | undefined {
 		if (!rawPrompt) {
 			return undefined;
 		}
-		const lowerPrompt = rawPrompt.toLowerCase();
-		const isJsonArrayRequest = (
-			lowerPrompt.includes('json array') ||
-			lowerPrompt.includes('valid json') ||
-			lowerPrompt.includes('json list')
-		) && (
-				lowerPrompt.includes('database query result') ||
-				lowerPrompt.includes('every returned record') ||
-				lowerPrompt.includes('do not omit any rows') ||
-				lowerPrompt.includes('convert each row into one json object') ||
-				forceExtract
-			);
-		if (!isJsonArrayRequest && !forceExtract) {
+		// CI-196 (ANYAG-0856): the prompt's words never decide to skip the model (the word list was removed): the copy is
+		// made after the model's own error / cut answer, or when the table copy check judged by meaning that the prompt
+		// only asks for the rows (_judgedTableCopy)
+		if (!forceExtract) {
 			return undefined;
 		}
 
@@ -13643,9 +13666,15 @@ ${rawErr}
 					const parsed = typeof mVal === 'string' ? JSON.parse(mVal) : mVal;
 					if (Array.isArray(parsed) && parsed.length > 0) {
 						sourceRows = parsed;
-						break;
 					} else if (parsed && typeof parsed === 'object' && Array.isArray(parsed.rows) && parsed.rows.length > 0) {
 						sourceRows = parsed.rows;
+					}
+					if (sourceRows) {
+						if (found) {
+							found.ref = matchingField?.label || refName;
+							found.rows = sourceRows.length;
+							found.columns = sourceRows[0] && typeof sourceRows[0] === 'object' && !Array.isArray(sourceRows[0]) ? Object.keys(sourceRows[0] as object) : [];
+						}
 						break;
 					}
 				} catch { }
@@ -13653,9 +13682,6 @@ ${rawErr}
 		}
 
 		if (!sourceRows || sourceRows.length === 0) {
-			return undefined;
-		}
-		if (!forceExtract && sourceRows.length <= 15) {
 			return undefined;
 		}
 
@@ -13733,8 +13759,18 @@ ${rawErr}
 			modelId = customModelInput.value.trim() || resolveDefaultModelId(modelCardProvider, 'gpt-4o');
 		}
 
-		// Fast-path deterministic extraction when parsing large SQLite query results into a JSON array
-		const directTableJson = this._tryExtractJsonRecordsFromTicketTable(combinedRawPrompt, false);
+		// CI-196: the rows are copied exactly (no model call) when the prompt only asks for them as JSON: judged by
+		// meaning (cached by the prompt text), shown as a note on the card
+		const tableFound: { ref?: string; rows?: number; columns?: string[] } = {};
+		const tableJson = this._tryExtractJsonRecordsFromTicketTable(combinedRawPrompt, true, tableFound);
+		const tableJudged = tableJson && tableFound.ref ? await this._instantiationService.invokeFunction(accessor => {
+			const storage = accessor.get(IStorageService);
+			let transport: ILlmTransport;
+			try { transport = new RequestChannelClient(accessor.get(IMainProcessService).getChannel('request')); } catch { transport = accessor.get(IRequestService); }
+			return judgeTableCopy({ credentials: accessor.get(IAgentCredentialService), transport, priceOf: inputPriceReader(storage), store: storageJudgeStore(storage), auto: isAutoModelOn(storage) }, { prompt: combinedRawPrompt, table: tableFound.ref!, columns: tableFound.columns ?? [], providerId: modelCardProvider, modelId });
+		}).catch(() => undefined) : undefined;
+		const directTableJson = tableJudged?.copy ? tableJson : undefined;
+		const tableNote = directTableJson && tableFound.ref ? tableCopyNote(tableFound.ref, tableFound.rows ?? 0, tableJudged!.model, tableJudged!.reason) : undefined;
 		if (directTableJson) {
 			const liveCard = this._findLivePromptCard(fieldKey, card);
 			liveCard.setAttribute('data-last-sent-payload', sentSnapshotJson);
@@ -13748,10 +13784,12 @@ ${rawErr}
 				this._setPromptCardOutput(liveCard, directTableJson, true);
 			}
 			if (liveStatus) {
-				liveStatus.textContent = `Completed at ${new Date().toLocaleTimeString()} (${directTableJson.length.toLocaleString()} chars — 100% records preserved)`;
+				liveStatus.textContent = `Completed at ${new Date().toLocaleTimeString()} (rows copied, no model call)`;
+				liveStatus.title = tableNote ?? '';
 				liveStatus.style.color = '#34d399';
 			}
-			await this._savePromptDataFromCard(liveCard, fieldKey, directTableJson);
+			this._showPromptNote(liveCard, tableNote);
+			await this._savePromptDataFromCard(liveCard, fieldKey, directTableJson, tableNote);
 			await this._autoUpdateOutputPrimitives(directTableJson, fieldKey);
 			return;
 		}
@@ -13797,16 +13835,18 @@ ${rawErr}
 			const providerSelect = partsOf(card).promptProviderSelect as HTMLSelectElement | null;
 			const promptDefaultModel = getGlobalDefaultModel();
 			const targetProviderId = card.getAttribute('data-target-provider') || providerSelect?.value.trim() || (promptDefaultModel && modelId === promptDefaultModel.modelId ? promptDefaultModel.providerId : undefined);
-			// CI-163: "Use workspace memory" on (card setting): the workspace memory index before the prompt
-			const memoryBlock = card.getAttribute('data-use-workspace-memory') === 'true' && this._entityUri
-				? await loadCardMemoryBlock(async uri => { try { return (await this._fileService.readFile(uri)).value.toString(); } catch { return undefined; } }, await this._workspacesExplorerService.findWorkspaceRootUri(this._entityUri))
+			// CI-163 / CI-197: "Use memory" on (card setting): the full text of the saved memories before the prompt
+			const memory = card.getAttribute('data-use-workspace-memory') === 'true' && this._entityUri
+				? await this._promptCardMemory(this._entityUri)
 				: undefined;
-			const res = await credService.executePrompt(modelId, withCardMemory(interpolatedPrompt, memoryBlock), undefined, targetProviderId);
+			const res = await credService.executePrompt(modelId, withCardMemory(interpolatedPrompt, memory?.block), undefined, targetProviderId);
 
 			this._inFlightPromptRuns.delete(fieldKey);
 			mainWindow.clearInterval(elapsedTimer);
 
 			const liveCard = this._findLivePromptCard(fieldKey, card);
+			// CI-196: the model answered: an earlier "rows copied" note no longer applies. CI-197: the memory note does
+			this._showPromptNote(liveCard, memory?.note);
 			liveCard.setAttribute('data-last-sent-payload', sentSnapshotJson);
 			const liveStatus = partsOf(liveCard).promptStatusText as HTMLElement | null;
 			const liveRawTa = partsOf(liveCard).promptRawOutput as HTMLTextAreaElement | null;
@@ -13830,7 +13870,7 @@ ${rawErr}
 					liveStatus.textContent = `Completed at ${new Date().toLocaleTimeString()} (${finalOutText.length.toLocaleString()} chars)`;
 					liveStatus.style.color = '#34d399';
 				}
-				await this._savePromptDataFromCard(liveCard, fieldKey, finalOutText);
+				await this._savePromptDataFromCard(liveCard, fieldKey, finalOutText, memory?.note);
 				await this._autoUpdateOutputPrimitives(finalOutText, fieldKey);
 			} else {
 				const fallbackJson = this._tryExtractJsonRecordsFromTicketTable(combinedRawPrompt, true);
@@ -13845,7 +13885,7 @@ ${rawErr}
 						liveStatus.textContent = `Completed at ${new Date().toLocaleTimeString()} (${fallbackJson.length.toLocaleString()} chars)`;
 						liveStatus.style.color = '#34d399';
 					}
-					await this._savePromptDataFromCard(liveCard, fieldKey, fallbackJson);
+					await this._savePromptDataFromCard(liveCard, fieldKey, fallbackJson, memory?.note);
 					await this._autoUpdateOutputPrimitives(fallbackJson, fieldKey);
 					return;
 				}
@@ -14536,19 +14576,7 @@ ${rawErr}
 					e.preventDefault();
 					e.stopPropagation();
 					const valToCopy = textInput.value || '';
-					await this._clipboardService.writeText(valToCopy);
-					const labelSpan = partsOf(copyTextBtn).ttsCopyBtnLabel as HTMLElement | null;
-					const iconSpan = partsOf(copyTextBtn).codicon as HTMLElement | null;
-					if (labelSpan) { labelSpan.textContent = 'Copied!'; }
-					if (iconSpan) { iconSpan.className = 'codicon codicon-check'; }
-					copyTextBtn.style.color = '#4ade80';
-					copyTextBtn.style.borderColor = 'rgba(74, 222, 128, 0.5)';
-					setTimeout(() => {
-						if (labelSpan) { labelSpan.textContent = 'Copy'; }
-						if (iconSpan) { iconSpan.className = 'codicon codicon-copy'; }
-						copyTextBtn.style.color = '#7dd3fc';
-						copyTextBtn.style.borderColor = 'rgba(56, 189, 248, 0.35)';
-					}, 1500);
+					await this._clipboardService.writeText(valToCopy).then(() => showCopied(copyTextBtn), () => showCopied(copyTextBtn, false));
 				};
 			}
 
@@ -16667,16 +16695,11 @@ ${rawErr}
 			deleteSelectedBtn.title = 'Mark the ticked rows for deletion. They are deleted from the database when you click "Save changes" (you are asked first).';
 			gridBtns.appendChild(deleteSelectedBtn);
 
-			const copyMdBtn = document.createElement('button');
-			copyMdBtn.type = 'button';
-			copyMdBtn.style.cssText = 'padding: 3px 8px; font-size: 10.5px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15); cursor: pointer;';
-			copyMdBtn.textContent = 'Copy MD';
+			// UI-178: copy icons; the tooltip says the format
+			const copyMdBtn = copyIconBtn('anyagent-table-copy-md', 'Copy the table as Markdown', { style: 'padding: 3px 6px; font-size: 10.5px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15); cursor: pointer;' });
 			gridBtns.appendChild(copyMdBtn);
 
-			const copyJsonBtn = document.createElement('button');
-			copyJsonBtn.type = 'button';
-			copyJsonBtn.style.cssText = 'padding: 3px 8px; font-size: 10.5px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15); cursor: pointer;';
-			copyJsonBtn.textContent = 'Copy JSON';
+			const copyJsonBtn = copyIconBtn('anyagent-table-copy-json', 'Copy the table rows as JSON', { style: 'padding: 3px 6px; font-size: 10.5px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15); cursor: pointer;' });
 			gridBtns.appendChild(copyJsonBtn);
 
 			// Paginated Query Toolbar inside Grid Section
@@ -17401,12 +17424,12 @@ ${rawErr}
 				const header = `| ${colNames.join(' | ')} |`;
 				const sep = `| ${colNames.map(() => '---').join(' | ')} |`;
 				const body = rows.map(r => `| ${colNames.map(cn => String(r?.[cn] ?? '').replace(/\|/g, '\\|')).join(' | ')} |`);
-				await this._clipboardService.writeText([header, sep, ...body].join('\n'));
+				await this._clipboardService.writeText([header, sep, ...body].join('\n')).then(() => showCopied(copyMdBtn), () => showCopied(copyMdBtn, false));
 				this._notificationService.status('Table Markdown copied to clipboard.', { hideAfter: 3000 });
 			};
 
 			copyJsonBtn.onclick = async () => {
-				await this._clipboardService.writeText(JSON.stringify(rows, null, 2));
+				await this._clipboardService.writeText(JSON.stringify(rows, null, 2)).then(() => showCopied(copyJsonBtn), () => showCopied(copyJsonBtn, false));
 				this._notificationService.status('Table JSON rows copied to clipboard.', { hideAfter: 3000 });
 			};
 
@@ -19260,11 +19283,7 @@ ${rawErr}
 			testSqlBtn.title = 'Interpolate {Field Label} references and execute this SQL statement against SQLite';
 			sqlOutputActions.appendChild(testSqlBtn);
 
-			const copySqlOutBtn = document.createElement('button');
-			copySqlOutBtn.type = 'button';
-			copySqlOutBtn.title = 'Copy complete SQL execution output';
-			copySqlOutBtn.style.cssText = 'display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; width: auto; font-size: 11px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.12); cursor: pointer;';
-			reset(copySqlOutBtn, part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 11px;' })), $('span', undefined, 'Copy'));
+			const copySqlOutBtn = copyIconBtn('sql-copy-output-btn', 'Copy the complete SQL execution output', { style: 'display: inline-flex; align-items: center; padding: 3px 6px; width: auto; font-size: 11px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.12); cursor: pointer;' });
 			sqlOutputActions.appendChild(copySqlOutBtn);
 
 			const clearSqlOutBtn = document.createElement('button');
@@ -19308,12 +19327,7 @@ ${rawErr}
 					return;
 				}
 				await this._clipboardService.writeText(out);
-				const prevContent = Array.from(copySqlOutBtn.childNodes);
-				reset(copySqlOutBtn,
-					part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 11px; color: #4ade80;' })),
-					$('span', { style: 'color: #4ade80;' }, 'Copied!')
-				);
-				setTimeout(() => { if (copySqlOutBtn.isConnected) { reset(copySqlOutBtn, ...prevContent); } }, 1500);
+				showCopied(copySqlOutBtn);
 				this._notificationService.status('SQL execution output copied to clipboard.', { hideAfter: 3000 });
 			};
 
@@ -19552,21 +19566,12 @@ ${rawErr}
 									qRightControls.appendChild(nextBtn);
 								}
 
-								const copyQueryJsonBtn = document.createElement('button');
-								copyQueryJsonBtn.type = 'button';
-								copyQueryJsonBtn.title = 'Copy all query result rows as JSON';
-								copyQueryJsonBtn.style.cssText = 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 10px; font-weight: 500; border-radius: 4px; background: rgba(56,189,248,0.14); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.35); cursor: pointer;';
-								reset(copyQueryJsonBtn, part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 10.5px;' })), $('span', undefined, 'Copy JSON'));
+								const copyQueryJsonBtn = copyIconBtn('sql-query-copy-json-btn', 'Copy all query result rows as JSON', { style: 'display: inline-flex; align-items: center; padding: 2px 6px; font-size: 10.5px; border-radius: 4px; background: rgba(56,189,248,0.14); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.35); cursor: pointer;' });
 								copyQueryJsonBtn.onclick = async (e) => {
 									e.preventDefault();
 									e.stopPropagation();
 									await this._clipboardService.writeText(JSON.stringify(allQueryRows || [], null, 2));
-									const prevContent = Array.from(copyQueryJsonBtn.childNodes);
-									reset(copyQueryJsonBtn,
-										part('codicon', $('span.codicon.codicon-check', { style: 'font-size: 10.5px; color: #4ade80;' })),
-										$('span', { style: 'color: #4ade80;' }, 'Copied!')
-									);
-									setTimeout(() => { if (copyQueryJsonBtn.isConnected) { reset(copyQueryJsonBtn, ...prevContent); } }, 1500);
+									showCopied(copyQueryJsonBtn);
 									this._notificationService.status(`Copied all ${(allQueryRows || []).length} query result row(s) as JSON.`, { hideAfter: 3000 });
 								};
 								qRightControls.appendChild(copyQueryJsonBtn);
@@ -19917,9 +19922,34 @@ ${rawErr}
 				case 'workspace':
 					await this._editorService.openEditor(new EntityDetailEditorInput(URI.file(change.target), change.title || change.id), { pinned: true });
 					return;
+				case 'file':
+					// CI-188: a file the agent created or changed
+					await this._editorService.openEditor({ resource: URI.file(change.target), options: { pinned: true } });
+					return;
+				case 'command':
+					return;
 			}
 		} catch (err) {
 			this._notificationService.warn(`Could not open ${change.id}: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	/** CI-192: the project map of the folders an AI Agent card may use (undefined: the lines are not shown). */
+	private _agentProjectMap(): IProjectMapService | undefined {
+		try {
+			return this._instantiationService.invokeFunction(accessor => accessor.get(IProjectMapService));
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** CI-188: a folder for "Folders the agent may use" (the system folder picker). */
+	private async _pickAgentFolder(): Promise<string | undefined> {
+		try {
+			const picked = await this._fileDialogService.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, title: 'Choose a folder the agent may use', openLabel: 'Add folder' });
+			return picked?.[0]?.fsPath;
+		} catch {
+			return undefined;
 		}
 	}
 
@@ -19953,15 +19983,6 @@ ${rawErr}
 				}
 			};
 
-			// CI-163: "Use workspace memory" on: a visible label (the settings below may be collapsed)
-			const memoryLabelSlot = append(mount, $('div.card-memory-label-slot'));
-			const showMemoryLabel = () => {
-				clearNode(memoryLabelSlot);
-				if (ticketConfig.useWorkspaceMemory ?? templateConfig.useWorkspaceMemory ?? false) {
-					append(memoryLabelSlot, cardMemoryLabel());
-				}
-			};
-			showMemoryLabel();
 			// Settings (collapsed once the card has a goal)
 			const settings = append(mount, $('details.ai-agent-settings', { ...((ticketConfig.agentGoal || templateConfig.agentGoal) ? {} : { open: '' }) })) as HTMLDetailsElement;
 			append(settings, $('summary', { style: 'cursor: pointer; font-size: 12px; font-weight: 600; padding: 2px 0;' }, AI_AGENT_SETTINGS_TITLE));
@@ -19975,6 +19996,10 @@ ${rawErr}
 				}
 			};
 			this._mediaCleanupFns.push(flushSave);
+			let agentWorkspaceFolder: string | undefined;
+			if (entityUri) {
+				void this._workspacesExplorerService?.findWorkspaceRootUri(entityUri).then(root => { agentWorkspaceFolder = root?.fsPath; }, () => undefined);
+			}
 			const renderForm = (modelChoices: readonly IAiAgentModelChoice[], defaultModelLabel: string | undefined) => {
 				clearNode(formBox);
 				renderAiAgentConfigForm(formBox, ticketConfig, next => {
@@ -19986,10 +20011,9 @@ ${rawErr}
 						}
 					}
 					ticketConfig = own;
-					showMemoryLabel();
 					if (saveTimer) { clearTimeout(saveTimer); }
 					saveTimer = setTimeout(() => { saveTimer = undefined; persist(); }, 350);
-				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId });
+				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId, pickFolder: () => this._pickAgentFolder(), workspaceFolder: agentWorkspaceFolder, projectMap: this._agentProjectMap()?.forWorkspace(async () => entityUri ? (await this._workspacesExplorerService?.findWorkspaceRootUri(entityUri))?.fsPath : undefined), permissionHint: permissionHintHost(this._instantiationService) });
 			};
 			renderForm([], undefined);
 			void (async () => {
@@ -20000,7 +20024,7 @@ ${rawErr}
 				try {
 					const creds = (await credService.getCredentials()).filter(c => c.isEnabled !== false);
 					const def = credService.getDefaultModel();
-					renderForm(creds.map(c => ({ credentialId: c.id, name: c.name, providerId: c.providerId, models: c.cachedModels ?? [] })), def ? `Default model (${def.modelId})` : undefined);
+					renderForm(creds.map(c => aiAgentModelChoiceOf(c, def, inputPriceReader(this._storageService))), def ? `Default model (${def.modelId})` : undefined);
 				} catch {
 					// the form stays with the default model only
 				}
@@ -20009,29 +20033,39 @@ ${rawErr}
 			append(mount, accDivider());
 			const actions = append(mount, $('div.acc-row', { style: 'display: flex; align-items: center; gap: 8px;' }));
 			const runBtn = append(actions, accButton('Run', 'primary', { icon: Codicon.play, className: 'ai-agent-run-btn', attrs: { title: 'Run this AI Agent now (only this card)', 'aria-label': 'Run AI Agent' } })) as HTMLButtonElement;
+			// CI-191: a stopped run saved its progress: Continue goes on from it with a new budget (Run starts over)
+			const continueBtn = append(actions, accButton('Continue', 'secondary', { icon: Codicon.debugContinue, className: 'ai-agent-continue-btn', attrs: { title: 'Go on from where the last run stopped, with a new budget of steps, tokens and time. Run starts over.', 'aria-label': 'Continue AI Agent' } })) as HTMLButtonElement;
 			const stopBtn = append(actions, accButton('Stop', 'secondary', { icon: Codicon.debugStop, className: 'ai-agent-stop-btn', attrs: { title: 'Stop this AI Agent', 'aria-label': 'Stop AI Agent' } })) as HTMLButtonElement;
 			if (this._isPreviewMode && !this._isCardPreview) { // UI-165: not in a Market preview
 				append(actions, $('span', { style: 'font-size: 11px; opacity: 0.6;' }, 'Node view: edit the settings in the node\'s component editor.'));
 			}
 			append(mount, accDivider());
 			const runMount = append(mount, $('div.ai-agent-run-mount'));
+			// UI-177: right-click on selected answer / step text: Copy, Make ticket... (a child of this ticket)
+			this._offerMakeTicket(runMount, 'AI Agent');
 			const copy = (text: string) => {
 				this._clipboardService.writeText(text);
 				this._notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
 			};
-			const showRun = () => {
+			/** The run view state now (UI-175: the copy buttons of a running card read it when clicked). */
+			const runViewState = (): IAiAgentRunViewState => {
 				const live = key ? aiAgentLiveRuns.get(key) : undefined;
 				const running = !!live && !live.result;
 				if (live?.result) {
 					record = live.result;
 				}
-				runBtn.disabled = running || this._isPreviewMode;
-				stopBtn.style.display = running ? '' : 'none';
 				const maxSteps = live?.maxSteps ?? (ticketConfig.agentMaxSteps ?? templateConfig.agentMaxSteps ?? AI_AGENT_DEFAULTS.agentMaxSteps);
-				renderAiAgentRunView(runMount, running && live ? {
-					running: true, step: live.step, maxSteps, toolCalls: live.toolCalls, tokens: live.tokens, startedAt: live.startedAt,
-					trace: live.trace, notices: live.notices, streamingText: live.text, changes: live.changes
-				} : { running: false, maxSteps, trace: [], notices: [], record, emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel }, copy, change => { void this._openAiAgentChange(change); });
+				return running && live ? {
+					running: true, step: live.step, maxSteps, toolCalls: live.toolCalls, tokens: live.tokens, cached: live.cached, round: live.round, startedAt: live.startedAt,
+					trace: [...live.trace], notices: [...live.notices], streamingText: live.text, changes: live.changes, title: fieldLabel, permissionRequest: live.permissionRequest
+				} : { running: false, maxSteps, trace: [], notices: [], record, emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel };
+			};
+			const showRun = () => {
+				const state = runViewState();
+				runBtn.disabled = state.running || this._isPreviewMode;
+				continueBtn.style.display = !state.running && record?.progress && !this._isPreviewMode ? '' : 'none';
+				stopBtn.style.display = state.running ? '' : 'none';
+				renderAiAgentRunView(runMount, { ...state, current: runViewState }, copy, change => { void this._openAiAgentChange(change); });
 			};
 			showRun();
 			if (key) {
@@ -20054,7 +20088,7 @@ ${rawErr}
 					aiAgentLiveRuns.stop(key);
 				}
 			};
-			runBtn.onclick = async e => {
+			const startRun = async (e: MouseEvent, continueRun: boolean) => {
 				e.preventDefault();
 				e.stopPropagation();
 				const runtime = this._instantiationService.invokeFunction(accessor => {
@@ -20066,11 +20100,12 @@ ${rawErr}
 				}
 				flushSave();
 				runBtn.disabled = true;
+				continueBtn.style.display = 'none';
 				try {
 					// the value just typed must be on disk before the run reads the ticket
 					await this._persistCustomFieldQuietly(fieldKey, card.getAttribute('data-ai-agent-json') || '{}');
 					const wsRootUri = await this._workspacesExplorerService?.findWorkspaceRootUri(entityUri);
-					const result = await runtime.runTicket({ workspaceUri: wsRootUri || ticketFolder, ticketIdOrPath: ticketFolder.toString(), onlyFieldId: fieldId || fieldLabel, runBy: 'User' });
+					const result = await runtime.runTicket({ workspaceUri: wsRootUri || ticketFolder, ticketIdOrPath: ticketFolder.toString(), onlyFieldId: fieldId || fieldLabel, runBy: 'User', ...(continueRun ? { aiAgentContinue: true } : {}) });
 					const step = result.stepResults.find(r => r.fieldType === 'ai_agent');
 					this._markCardOwnRun(card, result.success, step?.durationMs ?? result.durationMs, result.success ? undefined : (step?.error || result.error));
 					if (!result.success) {
@@ -20080,6 +20115,8 @@ ${rawErr}
 					showRun();
 				}
 			};
+			runBtn.onclick = e => { void startRun(e, false); };
+			continueBtn.onclick = e => { void startRun(e, true); };
 		}
 	}
 
@@ -21016,7 +21053,6 @@ ${rawErr}
 			copySshOutBtn.type = 'button';
 			copySshOutBtn.style.cssText = 'padding: 3px 8px; width: auto; font-size: 11px; border-radius: 4px; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.12); cursor: pointer;';
 			copySshOutBtn.title = 'Copy current JSON Output to clipboard';
-			copySshOutBtn.textContent = 'Copy';
 			copySshOutBtn.className = 'acc-icon-btn acc-output-copy ssh-copy-output-btn';
 			copySshOutBtn.style.cssText = '';
 			copySshOutBtn.setAttribute('aria-label', 'Copy output');
@@ -22405,10 +22441,7 @@ ${rawErr}
 								),
 								$('div', { style: 'display: flex; align-items: center; gap: 8px; margin-left: auto;' },
 									$('span', { style: 'font-size: 9.5px; opacity: 0.65; color: #38bdf8;' }, 'Consumed by Output Manifest & Downstream Primitives'),
-									$<HTMLButtonElement>('button.python-copy-result-btn', { type: 'button', title: 'Copy complete Return Value (Output)', style: 'display: inline-flex; align-items: center; gap: 4px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 4px; padding: 2px 7px; font-size: 10.5px; cursor: pointer; color: #7dd3fc;' },
-										part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 10.5px;' })),
-										$('span', undefined, 'Copy')
-									)
+									copyIconBtn('python-copy-result-btn', 'Copy the complete Return Value (Output)', { style: 'display: inline-flex; align-items: center; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 4px; padding: 2px 5px; font-size: 10.5px; cursor: pointer; color: #7dd3fc;' })
 								)
 							),
 							part(['pythonResultDisplay', 'pres'], $('pre.python-result-display', { style: 'margin: 0; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: #e0f2fe; max-height: 180px; overflow-y: auto;' }))
@@ -23745,10 +23778,7 @@ ${rawErr}
 			$('div.wf-value-head', undefined,
 				$('span', undefined, textOf(caption)),
 				...(value === undefined ? [] : [
-					$<HTMLButtonElement>('button.wf-value-copy-btn', { type: 'button', title: 'Copy the full value' },
-						part('codicon', $('span.codicon.codicon-copy')),
-						part('wfValueCopyLabel', $('span', undefined, 'Copy'))
-					)
+					copyIconBtn('wf-value-copy-btn', 'Copy the full value')
 				])
 			),
 			...body
@@ -23994,7 +24024,8 @@ ${rawErr}
 
 	/** One Work Log timeline item (long entries get a preview plus a "Show Full Log" toggle). */
 	private _renderWorklogItem(entry: IWorklogDisplayEntry): HTMLElement {
-		const header = entry.header;
+		// UI-176: one time format for every entry (old headings are shown converted; the file is not changed)
+		const header = formatWorklogHeadingForDisplay(entry.header);
 		const body = entry.body;
 		const bodyLines = body ? body.split('\n') : [];
 		const isLongWorkLog = body.length > 360 || bodyLines.length > 6;
@@ -24278,7 +24309,7 @@ ${rawErr}
 			defaultFormat?: string;
 			defaultContent?: string;
 			promptPreInjectedVisible?: boolean;
-			/** CI-163: "Use workspace memory" of an AI Prompt card. */
+			/** CI-163 / CI-197: "Use memory" of an AI Prompt card. */
 			useWorkspaceMemory?: boolean;
 			promptUserInputVisible?: boolean;
 			defaultUserPrompt?: string;
@@ -25304,10 +25335,7 @@ ${rawErr}
 												),
 												$('div', { style: 'display: flex; align-items: center; gap: 8px; margin-left: auto;' },
 													$('span', { style: 'font-size: 9.5px; opacity: 0.65; color: #38bdf8;' }, 'Consumed by Output Manifest & Downstream Primitives'),
-													$<HTMLButtonElement>('button.python-copy-result-btn', { type: 'button', 'data-field-key': textOf(rawKey), title: 'Copy complete Return Value (Output)', style: 'display: inline-flex; align-items: center; gap: 4px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 4px; padding: 2px 7px; font-size: 10.5px; cursor: pointer; color: #7dd3fc;' },
-														part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 10.5px;' })),
-														$('span', undefined, 'Copy')
-													)
+													copyIconBtn('python-copy-result-btn', 'Copy the complete Return Value (Output)', { 'data-field-key': textOf(rawKey), style: 'display: inline-flex; align-items: center; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 4px; padding: 2px 5px; font-size: 10.5px; cursor: pointer; color: #7dd3fc;' })
 												)
 											),
 											part(['pythonResultDisplay', 'pres'], $('pre.python-result-display', { style: 'margin: 0; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: #e0f2fe; max-height: 180px; overflow-y: auto;' },
@@ -25462,9 +25490,7 @@ ${rawErr}
 									))
 								),
 								$('div', { style: 'display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto;' },
-									$<HTMLButtonElement>('button.browser-copy-content-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'background: transparent; border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 2px 7px; font-size: 10.5px; opacity: 0.75; cursor: pointer; color: inherit;' },
-										'Copy Text'
-									),
+									copyIconBtn('browser-copy-content-btn', 'Copy the extracted text', { 'data-field-key': textOf(rawKey), style: 'background: transparent; border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 2px 5px; font-size: 10.5px; opacity: 0.75; cursor: pointer; color: inherit;' }),
 									$<HTMLButtonElement>('button.browser-clear-content-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'background: transparent; border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 2px 7px; font-size: 10.5px; opacity: 0.75; cursor: pointer; color: inherit;' },
 										'Clear'
 									)
@@ -25493,6 +25519,7 @@ ${rawErr}
 					let userCustomizedTarget = false;
 					let promptOutput = '';
 					let lastExecutedText = '';
+					let promptNote = ''; // CI-196: e.g. rows copied from a table with no model call
 					let lastSentPayloadJson = '';
 
 					if (v) {
@@ -25526,6 +25553,7 @@ ${rawErr}
 									}
 									if (pObj.output) { promptOutput = typeof pObj.output === 'string' ? pObj.output : JSON.stringify(pObj.output); }
 									if (pObj.lastExecuted) { lastExecutedText = String(pObj.lastExecuted); }
+									if (typeof pObj.note === 'string') { promptNote = pObj.note; }
 									if (pObj.lastSentPayload && typeof pObj.lastSentPayload === 'object') {
 										try { lastSentPayloadJson = JSON.stringify(pObj.lastSentPayload); } catch { }
 									}
@@ -25564,6 +25592,7 @@ ${rawErr}
 							}
 							if (obj.output) { promptOutput = typeof obj.output === 'string' ? obj.output : JSON.stringify(obj.output); }
 							if (obj.lastExecuted) { lastExecutedText = String(obj.lastExecuted); }
+							if (typeof obj.note === 'string') { promptNote = obj.note; }
 							if (obj.lastSentPayload && typeof obj.lastSentPayload === 'object') {
 								try { lastSentPayloadJson = JSON.stringify(obj.lastSentPayload); } catch { }
 							}
@@ -25751,7 +25780,7 @@ ${rawErr}
 					const promptTargetLine = part('promptTargetLine', $('span.acc-card-target.prompt-target-line', undefined, textOf(formatPromptTargetLine(promptProvider, promptModel))));
 					const promptSubline = accCardSubline(promptTargetLine);
 					part('promptVarSlot', promptSubline.varSlot);
-					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-use-workspace-memory': isCardMemoryOn(fieldItem.useWorkspaceMemory) ? 'true' : 'false', 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson) },
+					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-use-workspace-memory': isCardMemoryOn(fieldItem.useWorkspaceMemory) ? 'true' : 'false', 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson), ...(promptNote ? { 'data-prompt-note': textOf(promptNote) } : {}) },
 						part('sectionTitle', withParts(() => accCardHeader({
 							icon: AI_PROMPT_ICON,
 							title: k,
@@ -25771,7 +25800,7 @@ ${rawErr}
 						}))),
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view.prompt-card-body', { style: 'display: flex; flex-direction: column; gap: 12px; min-width: 0;' },
 							promptSubline.element,
-							// CI-163: "Use workspace memory" on: a visible label
+							// CI-163 / CI-197: "Use memory" on: a visible label
 							...(isCardMemoryOn(fieldItem.useWorkspaceMemory) ? [$('div.card-memory-label-slot', undefined, cardMemoryLabel())] : []),
 							accDivider(),
 							part('promptTargetSelectorRow', $(`div.prompt-target-selector-row.${ACC_HIDDEN_CLASS}`, undefined, targetSelectorRow)),
@@ -25798,6 +25827,8 @@ ${rawErr}
 										accIconButton(Codicon.eraser, 'Clear output', { 'data-field-key': textOf(rawKey) }, 'prompt-clear-output-btn')
 									]
 								}),
+								// CI-196: a visible note when the rows were copied from a table (no model call)
+								...(promptNote ? [$('div.prompt-output-note', { role: 'note', style: 'display: flex; gap: 6px; align-items: flex-start; font-size: 11.5px; opacity: 0.9; overflow-wrap: anywhere;' }, $(`span${ThemeIcon.asCSSSelector(Codicon.info)}`, { 'aria-hidden': 'true', style: 'flex: none; margin-top: 1px;' }), $('span', undefined, textOf(promptNote)))] : []),
 								part('promptRawOutput', $<HTMLTextAreaElement>('textarea.prompt-raw-output', { 'data-field-key': textOf(rawKey), style: 'display: none;' }, textOf(promptOutput))),
 								part(['promptOutputDisplay', 'descContentBox', 'descContentBoxes'], $('div.prompt-output-display.desc-content-box.acc-output', undefined,
 									promptOutput ? textOf(this._formatPromptOutputPreviewText(promptOutput)) : accOutputPlaceholder(PROMPT_OUTPUT_PLACEHOLDER)
@@ -25808,6 +25839,11 @@ ${rawErr}
 						))
 					)));
 					this._observePromptTargetLine(promptCard);
+					// UI-177: right-click on selected output text: Copy, Make ticket... (a child of this ticket)
+					const promptOutputEl = partsOf(promptCard).promptOutputDisplay;
+					if (promptOutputEl) {
+						this._offerMakeTicket(promptOutputEl, 'AI Prompt');
+					}
 					cardRuntimeState(promptCard).promptChips = promptChips;
 					customFieldsContent.push(promptCard);
 				} else if (fType === 'tts') {
@@ -26038,10 +26074,7 @@ ${rawErr}
 										)
 									),
 									$('div', { style: 'display: flex; align-items: center; gap: 6px;' },
-										part('ttsCopyTextBtn', withParts(() => $<HTMLButtonElement>('button.tts-copy-text-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: rgba(0, 122, 204, 0.16); border: 1px solid rgba(56, 189, 248, 0.35); color: #7dd3fc;', title: 'Copy all reading content to clipboard' },
-											part('codicon', $('span.codicon.codicon-copy', { style: 'font-size: 11px;' })),
-											part('ttsCopyBtnLabel', $('span.tts-copy-btn-label', undefined, 'Copy'))
-										))),
+										part('ttsCopyTextBtn', copyIconBtn('tts-copy-text-btn', 'Copy all reading content', { 'data-field-key': textOf(rawKey), style: 'display: inline-flex; align-items: center; padding: 2px 6px; font-size: 11px; border-radius: 4px; cursor: pointer; background: rgba(0, 122, 204, 0.16); border: 1px solid rgba(56, 189, 248, 0.35); color: #7dd3fc;' })),
 										part('ttsEditTextBtn', withParts(() => $<HTMLButtonElement>('button.tts-edit-text-btn', { type: 'button', 'data-field-key': textOf(rawKey), style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.18); color: inherit;', title: 'Click Edit to unlock and modify or clear reading content (auto-saves changes)' },
 											part(['ttsEditBtnIcon', 'codicon'], $('span.tts-edit-btn-icon.codicon.codicon-edit', { style: 'font-size: 11px;' })),
 											part('ttsEditBtnLabel', $('span.tts-edit-btn-label', undefined, 'Edit'))
@@ -26740,7 +26773,7 @@ ${rawErr}
 											$<HTMLOptionElement>('option', { value: 'table', selected: itemFormat === 'table' ? true : undefined }, 'Table'),
 											$<HTMLOptionElement>('option', { value: 'json', selected: itemFormat === 'json' ? true : undefined }, 'JSON')
 										)),
-										accIconButton(Codicon.copy, 'Copy output content', { 'data-field-key': textOf(rawKey), 'data-spec-key': textOf(spec.fieldKey) }, 'output-item-copy-btn')
+										copyIconBtn('acc-icon-btn output-item-copy-btn', 'Copy output content', { 'data-field-key': textOf(rawKey), 'data-spec-key': textOf(spec.fieldKey) })
 									)
 								),
 								part('outputItemRawContent', $<HTMLTextAreaElement>('textarea.output-item-raw-content', { 'data-field-key': textOf(rawKey), 'data-spec-key': textOf(spec.fieldKey), style: 'display: none;' },
@@ -26770,7 +26803,7 @@ ${rawErr}
 										$<HTMLOptionElement>('option', { value: 'table', selected: singleResultFormat === 'table' ? true : undefined }, 'Table'),
 										$<HTMLOptionElement>('option', { value: 'json', selected: singleResultFormat === 'json' ? true : undefined }, 'JSON')
 									)),
-									accIconButton(Codicon.copy, 'Copy result text', { 'data-field-key': textOf(rawKey) }, 'result-copy-btn'),
+									copyIconBtn('acc-icon-btn result-copy-btn', 'Copy result text', { 'data-field-key': textOf(rawKey) }),
 									accButton('From AI Prompt', 'secondary', { small: true, icon: Codicon.sync, className: 'result-sync-prompt-btn', attrs: { 'data-field-key': textOf(rawKey), title: 'Sync the latest output from the AI Prompt' } })
 								)
 							),
@@ -26789,7 +26822,7 @@ ${rawErr}
 						...accSectionHeader('Outputs', {
 							aside: [
 								accButton('Sync all', 'secondary', { small: true, icon: Codicon.sync, className: 'output-sync-all-btn', attrs: { 'data-field-key': textOf(rawKey), title: 'Sync outputs from the ticket\'s components' } }),
-								accIconButton(Codicon.copy, 'Copy all output data as JSON', { 'data-field-key': textOf(rawKey) }, 'output-copy-all-btn'),
+								copyIconBtn('acc-icon-btn output-copy-all-btn', 'Copy all output data as JSON', { 'data-field-key': textOf(rawKey) }),
 								accIconButton(Codicon.desktopDownload, outputHasData ? OUTPUT_DOWNLOAD_TOOLTIP : OUTPUT_DOWNLOAD_EMPTY_TOOLTIP, {
 									'data-field-key': textOf(rawKey),
 									'aria-label': OUTPUT_DOWNLOAD_TOOLTIP,
@@ -26898,7 +26931,7 @@ ${rawErr}
 					const canCopyText = isMultiline || isJson || fType === 'http_request' || (typeof v === 'string' && v.length > 40);
 					customFieldsContent.push(part('sectionCards', withParts(() => $('div', { class: `section-card custom-property-card ${ACC_CARD_CLASS} acc-input-card${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': fType },
 						...accInputCardTop(textCardType, k, rawKey, { stepBadges: stepBadge(), menu: hasSettingsMenu, hidden: [accHiddenAiEditBtn(`/Custom/${rawKey}`, isMultiline ? 'textarea' : 'text', k, textOf(String(v || '')))] }),
-						...accSectionHeader('Value', { aside: canCopyText ? [accIconButton(Codicon.copy, 'Copy full content', { 'data-field-key': textOf(rawKey) }, 'custom-field-copy-btn')] : [] }),
+						...accSectionHeader('Value', { aside: canCopyText ? [copyIconBtn('acc-icon-btn custom-field-copy-btn', 'Copy full content', { 'data-field-key': textOf(rawKey) })] : [] }),
 						part(['customFieldView', 'customFieldViews', 'descContentBox', 'descContentBoxes'], $(`div.custom-field-view.acc-value-box${isMultiline || isJson ? '.acc-value-multiline' : ''}`, { 'data-field-key': textOf(rawKey), 'data-multiline': (isMultiline ? 'true' : 'false'), title: 'Click to edit' },
 							...displayContent
 						))
@@ -27399,12 +27432,7 @@ ${rawErr}
 									'GIT REPOSITORY'
 								),
 								...(data.gitRemoteUrl ? [
-									withParts(() => $<HTMLButtonElement>('button.copy-git-url-btn', { type: 'button', 'data-git-url': textOf(data.gitRemoteUrl), title: 'Copy Git URL to clipboard', style: 'background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); cursor: pointer; color: var(--vscode-descriptionForeground); display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 4px; font-size: 10.5px; transition: all 0.15s ease;' },
-										$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },
-											$.SVG('path', { 'fill-rule': 'evenodd', 'clip-rule': 'evenodd', d: 'M4 4h5v2H4V4zm0 3h5v1H4V7zm0 2h3v1H4V9zm7.5-6H11V2H4v1H2.5A1.5 1.5 0 0 0 1 4.5v9A1.5 1.5 0 0 0 2.5 15h9a1.5 1.5 0 0 0 1.5-1.5V11h1a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1h-2.5zM12 4.5V10h-1V4.5a.5.5 0 0 1 .5-.5h.5zm-9.5 0a.5.5 0 0 1 .5-.5H10a.5.5 0 0 1 .5.5v9a.5.5 0 0 1-.5.5H2.5a.5.5 0 0 1-.5-.5v-9zm12-.5h-.5v6h.5V4z' })
-										),
-										part('copyGitUrlLabel', $('span', undefined, 'Copy'))
-									))
+									copyIconBtn('copy-git-url-btn', 'Copy the Git URL', { 'data-git-url': textOf(data.gitRemoteUrl), style: 'background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); cursor: pointer; color: var(--vscode-descriptionForeground); display: inline-flex; align-items: center; padding: 2px 5px; border-radius: 4px; font-size: 10.5px; transition: all 0.15s ease;' })
 								] : [])
 							),
 							$('div.git-url-box', { title: textOf(data.gitRemoteUrl || 'Inherited'), style: 'background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.08); border-radius: 5px; padding: 5px 8px; font-size: 11px; font-family: var(--vscode-editor-font-family, monospace); color: var(--vscode-editor-foreground); display: flex; align-items: center; overflow: hidden;' },

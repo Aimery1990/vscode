@@ -175,7 +175,7 @@ export const MEMORY_CLEANUP_SYSTEM_PROMPT = `You tidy up the long-term memory of
 2. Delete memories that are outdated or contradicted by a newer one.
 Only suggest changes that are clearly right; keep everything that still matters. Never put passwords, keys or tokens in a memory.
 Reply with a JSON array only (no other text). Each item is one of:
-{"action": "merge", "names": ["name-a", "name-b"], "into": "kept-name", "description": "one line", "type": "preference|correction|decision|fact", "body": "the merged text", "reason": "why, in plain words"}
+{"action": "merge", "names": ["name-a", "name-b"], "into": "kept-name", "description": "one line", "type": "preference|correction|decision|fact|project", "body": "the merged text", "reason": "why, in plain words"}
 {"action": "delete", "name": "name-c", "reason": "why, in plain words"}
 "names" and "name" must be names from the list. "into" may be one of "names" or a new short name (lower case words joined by -). Reply [] when nothing should change.`;
 

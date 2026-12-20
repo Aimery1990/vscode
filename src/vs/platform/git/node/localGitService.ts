@@ -16,6 +16,8 @@ export class LocalGitService implements ILocalGitService {
 
 	private _runningProcesses = new Map<string, cp.ChildProcess>();
 	private _runningCommands = new Map<string, IRunningGitCommand>();
+	/** CI-189: operations cancelled before they started (the cancel overtook the start): killed as soon as they start. */
+	private _cancelledEarly = new Set<string>();
 
 	constructor(
 		@ILogService private readonly _logService: ILogService,
@@ -157,6 +159,9 @@ export class LocalGitService implements ILocalGitService {
 		this._logService.trace(`[LocalGitService] exec git ${args.join(' ')}${options?.cwd ? ` (cwd: ${options.cwd})` : ''}`);
 		const running = startGitCommand(args, options);
 		this._runningCommands.set(operationId, running);
+		if (this._cancelledEarly.delete(operationId)) {
+			running.kill();
+		}
 		try {
 			return await running.result;
 		} finally {
@@ -168,6 +173,9 @@ export class LocalGitService implements ILocalGitService {
 		this._logService.trace(`[LocalGitService] exec ${request.shell} -c <script ${request.script.length} chars>${request.cwd ? ` (cwd: ${request.cwd})` : ''}`);
 		const running = startShellCommand(request);
 		this._runningCommands.set(operationId, running);
+		if (this._cancelledEarly.delete(operationId)) {
+			running.kill();
+		}
 		try {
 			return await running.result;
 		} finally {
@@ -180,6 +188,10 @@ export class LocalGitService implements ILocalGitService {
 		if (command) {
 			this._runningCommands.delete(operationId);
 			command.kill();
+		} else if (!this._runningProcesses.has(operationId)) {
+			// CI-189: not started yet: kill it when it starts (kept briefly, so an unknown id does not stay forever)
+			this._cancelledEarly.add(operationId);
+			setTimeout(() => this._cancelledEarly.delete(operationId), 60000);
 		}
 		const proc = this._runningProcesses.get(operationId);
 		if (proc) {

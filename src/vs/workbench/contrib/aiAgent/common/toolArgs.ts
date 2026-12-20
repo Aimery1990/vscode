@@ -319,6 +319,32 @@ function schemaTypes(schema: unknown): string[] {
  * (operations: "[{...}]") is replaced by the parsed value. Only when the schema does not also allow a string and the
  * string parses (with the safe repairs) to exactly that type. Returns the same object when nothing changed.
  */
+/**
+ * CI-196 (ANYAG-0856): a list / object sent as JSON text, also double-escaped (a JSON string that holds the JSON text,
+ * e.g. "\"[{...}]\""), with the CI-175 repairs (```json fence, trailing commas). Not valid: the parser's error, the
+ * character position and the text around it (so the model sees exactly where it went wrong).
+ */
+export function parseJsonValueText(text: string): { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: string; readonly at?: number; readonly near?: string } {
+	let cur: unknown = text;
+	for (let round = 0; round < 3 && typeof cur === 'string'; round++) {
+		const t = cur.trim();
+		if (round > 0 && !/^(\[|\{|```|")/.test(t)) {
+			break;
+		}
+		try {
+			cur = parseWithRepairs(t, []);
+		} catch (e) {
+			const message = e instanceof Error ? e.message : String(e);
+			const pos = /position (\d+)/.exec(message);
+			// the position in the text as sent (the first round's leading blanks were trimmed)
+			const lead = round === 0 ? text.length - text.trimStart().length : 0;
+			const at = pos ? Number(pos[1]) + lead : undefined;
+			return { ok: false, error: message.replace(/\s*\(line \d+ column \d+\)\s*$/, '').replace(/position \d+/, `position ${at}`), ...(at !== undefined ? { at, near: `${at - lead > 40 ? '...' : ''}${t.slice(Math.max(0, at - lead - 40), at - lead)} <HERE> ${t.slice(at - lead, at - lead + 30)}${at - lead + 30 < t.length ? '...' : ''}` } : {}) };
+		}
+	}
+	return { ok: true, value: cur };
+}
+
 export function coerceArgsToSchema(args: Record<string, unknown>, inputSchema: unknown): { readonly args: Record<string, unknown>; readonly repairs: readonly string[] } {
 	const props = inputSchema && typeof inputSchema === 'object' ? (inputSchema as { properties?: unknown }).properties : undefined;
 	if (!props || typeof props !== 'object') {
@@ -337,15 +363,15 @@ export function coerceArgsToSchema(args: Record<string, unknown>, inputSchema: u
 			continue;
 		}
 		const trimmed = value.trim();
-		if (!/^(\[|\{|```)/.test(trimmed)) {
+		// CI-196: also a double-escaped value (a JSON string holding the JSON text)
+		if (!/^(\[|\{|```|")/.test(trimmed)) {
 			continue;
 		}
-		let parsed: unknown;
-		try {
-			parsed = parseWithRepairs(trimmed, []);
-		} catch {
+		const read = parseJsonValueText(trimmed);
+		if (!read.ok) {
 			continue;
 		}
+		const parsed = read.value;
 		const ok = Array.isArray(parsed) ? wantsArray : (!!parsed && typeof parsed === 'object' && wantsObject);
 		if (ok) {
 			out ??= { ...args };
