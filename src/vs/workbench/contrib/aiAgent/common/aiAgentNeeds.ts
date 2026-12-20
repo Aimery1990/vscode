@@ -404,6 +404,47 @@ export function grantAiAgentPermissions(card: Record<string, unknown>, options: 
 	return { granted, ...(scopeSet ? { scopeSet } : {}), notGranted };
 }
 
+/** UI-183: one line of "where the ticks came from" (the info popup of "Tools the agent may use"). */
+export interface IToolSourceLine {
+	readonly kind: 'default' | 'ai' | 'card';
+	readonly text: string;
+	readonly permissions: readonly AiAgentPermissionId[];
+	/** Who ticked them and when (an AI's ticks), e.g. "AI (workflow builder), 2026-12-20T10:00:00Z". */
+	readonly detail?: string;
+}
+
+/**
+ * UI-183 (ANYAG-0899): where the ticked permissions came from, one line per source (CI-171's lines, shorter): the
+ * defaults; each reason an AI gave, said once, with all the permissions it ticked for that reason ("Ticked by an AI
+ * because you said "...": Change tickets, Create files"); then the ones ticked on this card. Only ticked permissions.
+ */
+export function describeToolSources(ticked: readonly AiAgentPermissionId[], grants: unknown, labelOf: (id: AiAgentPermissionId) => string = id => permissionById(id)?.label ?? id): IToolSourceLine[] {
+	const active = activeToolGrants(grants, ticked);
+	const lines: IToolSourceLine[] = [];
+	const defaults = DEFAULT_AI_AGENT_PERMISSIONS.filter(id => ticked.includes(id) && !active.some(g => g.permission === id));
+	if (defaults.length) {
+		lines.push({ kind: 'default', text: `Ticked by default: ${defaults.map(labelOf).join(', ')}`, permissions: defaults });
+	}
+	const groups = new Map<string, { who: string; because: string; ids: AiAgentPermissionId[]; details: Set<string> }>();
+	for (const g of active) {
+		const who = /workflow builder/i.test(g.by) ? 'the AI that built this workflow' : 'an AI';
+		const because = g.because.trim();
+		const key = `${who}\u0000${because}`;
+		const group = groups.get(key) ?? { who, because, ids: [], details: new Set<string>() };
+		group.ids.push(g.permission);
+		group.details.add(`${g.by}${g.at ? `, ${g.at}` : ''}`);
+		groups.set(key, group);
+	}
+	for (const g of groups.values()) {
+		lines.push({ kind: 'ai', text: `Ticked by ${g.who}${g.because ? ` because ${g.because}` : ''}: ${g.ids.map(labelOf).join(', ')}`, permissions: g.ids, detail: [...g.details].join('; ') });
+	}
+	const others = ticked.filter(id => !defaults.includes(id) && !active.some(g => g.permission === id));
+	if (others.length) {
+		lines.push({ kind: 'card', text: `Ticked on this card: ${others.map(labelOf).join(', ')}`, permissions: others });
+	}
+	return lines;
+}
+
 /** CI-169: the grant records still in force (their permission is ticked), for the card. */
 export function activeToolGrants(grants: unknown, tools: readonly AiAgentPermissionId[]): IAiAgentToolGrant[] {
 	return normalizeToolGrants(grants).filter(g => tools.includes(g.permission));

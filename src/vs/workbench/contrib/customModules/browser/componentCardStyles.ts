@@ -31,6 +31,7 @@
  *   accOutputBox(placeholder) / accOutputPlaceholder(text)  output area and its italic empty state
  *   accShortenedHint() / setShortenedText(box, full, hint)  CI-153: shortened box text + "Copy gets the full text" hint
  *   accShowMenu(anchor, items)                          small popup menu (the card's "..." menu)
+ *   accInfoButton(label, lines)                         UI-183: "i" button next to a title; a click shows the details in a popup
  * Dialog frame
  *   accDialogFrame({ icon, title, headerExtras, body, footerStart, footerEnd })
  * Hidden-but-kept parts use ACC_HIDDEN_CLASS ('acc-hidden').
@@ -313,23 +314,68 @@ export interface IAccMenuItem {
 /** Shows a small popup menu under `anchor` (closed by a pick, Escape, a click elsewhere or a scroll). */
 let openMenuClose: (() => void) | undefined;
 
-export function accShowMenu(anchor: HTMLElement, items: readonly IAccMenuItem[]): void {
+/**
+ * Puts `popup` (already filled) next to `anchor`: inside the workbench element (UI-81: there the theme color variables
+ * are defined), under the anchor (above it when there is no room below), kept inside the window. Closed by Escape, a
+ * click elsewhere, a scroll elsewhere or the window losing focus; `close` (returned) closes it too. Shared by the popup
+ * menu and the info popup (UI-183).
+ */
+function showAnchoredPopup(anchor: HTMLElement, popup: HTMLElement, onClose: (byEscape: boolean) => void, alignLeft = false): () => void {
 	const doc = anchor.ownerDocument;
+	const store = new DisposableStore();
+	let closed = false;
+	const close = (byEscape = false) => {
+		if (closed) {
+			return;
+		}
+		closed = true;
+		store.dispose();
+		popup.remove();
+		onClose(byEscape);
+	};
+	const host = anchor.closest('.monaco-workbench') ?? doc.body;
+	host.appendChild(popup);
+	const rect = anchor.getBoundingClientRect();
+	const win = getWindow(anchor);
+	const popupRect = popup.getBoundingClientRect();
+	const left = Math.max(4, Math.min(alignLeft ? rect.left : rect.right - popupRect.width, win.innerWidth - popupRect.width - 4));
+	const top = rect.bottom + 4 + popupRect.height > win.innerHeight ? Math.max(4, rect.top - popupRect.height - 4) : rect.bottom + 4;
+	popup.style.left = `${left}px`;
+	popup.style.top = `${top}px`;
+	// registered after this click finished, so the click that opened the popup does not close it
+	win.setTimeout(() => {
+		if (!popup.isConnected) {
+			return;
+		}
+		store.add(addDisposableListener(doc, 'mousedown', e => {
+			if (!popup.contains(e.target as Node) && !anchor.contains(e.target as Node)) {
+				close();
+			}
+		}, true));
+		store.add(addDisposableListener(doc, 'keydown', e => {
+			if (e.key === 'Escape') {
+				e.stopPropagation();
+				close(true);
+			}
+		}, true));
+		store.add(addDisposableListener(win, 'blur', () => close()));
+		store.add(addDisposableListener(doc, 'wheel', e => {
+			if (!popup.contains(e.target as Node)) {
+				close();
+			}
+		}, true));
+	}, 0);
+	return () => close();
+}
+
+export function accShowMenu(anchor: HTMLElement, items: readonly IAccMenuItem[]): void {
 	openMenuClose?.();
 	if (!items.length) {
 		return;
 	}
-	const store = new DisposableStore();
 	const menu = $('div.acc-menu', { role: 'menu' });
-	const close = () => {
-		store.dispose();
-		menu.remove();
-		if (openMenuClose === close) {
-			openMenuClose = undefined;
-		}
-	};
-	openMenuClose = close;
 	let firstItem: HTMLButtonElement | undefined;
+	let close = () => { };
 	for (const item of items) {
 		if (item.separatorBefore && menu.childElementCount > 0) {
 			append(menu, $('div.acc-menu-separator', { role: 'separator' }));
@@ -353,41 +399,66 @@ export function accShowMenu(anchor: HTMLElement, items: readonly IAccMenuItem[])
 			item.run();
 		};
 	}
-	// UI-81: inside the workbench element, where the theme color variables (--vscode-menu-*) are defined; on the body
-	// they are undefined and the menu was transparent with black text
-	const host = anchor.closest('.monaco-workbench') ?? doc.body;
-	host.appendChild(menu);
-	const rect = anchor.getBoundingClientRect();
-	const win = getWindow(anchor);
-	const menuRect = menu.getBoundingClientRect();
-	const left = Math.max(4, Math.min(rect.right - menuRect.width, win.innerWidth - menuRect.width - 4));
-	const top = rect.bottom + 4 + menuRect.height > win.innerHeight ? Math.max(4, rect.top - menuRect.height - 4) : rect.bottom + 4;
-	menu.style.left = `${left}px`;
-	menu.style.top = `${top}px`;
+	close = showAnchoredPopup(anchor, menu, () => {
+		if (openMenuClose === close) {
+			openMenuClose = undefined;
+		}
+	});
+	openMenuClose = close;
 	firstItem?.focus();
-	// registered after this click finished, so the click that opened the menu does not close it
-	win.setTimeout(() => {
-		if (!menu.isConnected) {
+}
+
+/** UI-183: one line of an info popup: plain text, or a short heading with its lines. */
+export type AccInfoLine = string | { readonly heading: string; readonly lines: readonly string[] };
+
+let openInfoClose: (() => void) | undefined;
+
+/**
+ * UI-183: a small "i" button (codicon `info`, aria-label) next to a section title. A click (or Enter / Space) shows the
+ * section's details in a small popup in the popup-menu style, one line per item; a second click, Escape or a click
+ * elsewhere closes it (Escape gives the focus back to the button). `lines` is asked on every open, so the popup always
+ * shows the current state. For explanations that need not be on screen all the time.
+ */
+export function accInfoButton(ariaLabel: string, lines: () => readonly AccInfoLine[], attrs?: Attrs): HTMLButtonElement {
+	const btn = $<HTMLButtonElement>('button.acc-info-btn', { type: 'button', title: ariaLabel, 'aria-label': ariaLabel, 'aria-expanded': 'false', 'aria-haspopup': 'dialog', ...attrs }, iconEl(Codicon.info));
+	let close: (() => void) | undefined;
+	btn.onmousedown = e => e.stopPropagation();
+	btn.onclick = e => {
+		e.preventDefault();
+		e.stopPropagation();
+		if (close) {
+			close();
 			return;
 		}
-		store.add(addDisposableListener(doc, 'mousedown', e => {
-			if (!menu.contains(e.target as Node)) {
-				close();
+		openInfoClose?.();
+		const popup = $('div.acc-info-popup', { role: 'dialog', 'aria-label': ariaLabel, tabindex: '-1' });
+		for (const line of lines()) {
+			if (typeof line === 'string') {
+				append(popup, $('div.acc-info-line', undefined, line));
+			} else {
+				const group = append(popup, $('div.acc-info-group'));
+				append(group, $('div.acc-info-heading', undefined, line.heading));
+				for (const l of line.lines) {
+					append(group, $('div.acc-info-line', undefined, l));
+				}
 			}
-		}, true));
-		store.add(addDisposableListener(doc, 'keydown', e => {
-			if (e.key === 'Escape') {
-				e.stopPropagation();
-				close();
+		}
+		btn.setAttribute('aria-expanded', 'true');
+		const thisClose = showAnchoredPopup(btn, popup, byEscape => {
+			btn.setAttribute('aria-expanded', 'false');
+			if (byEscape) {
+				btn.focus();
 			}
-		}, true));
-		store.add(addDisposableListener(win, 'blur', close));
-		store.add(addDisposableListener(doc, 'wheel', e => {
-			if (!menu.contains(e.target as Node)) {
-				close();
+			close = undefined;
+			if (openInfoClose === thisClose) {
+				openInfoClose = undefined;
 			}
-		}, true));
-	}, 0);
+		}, true);
+		close = thisClose;
+		openInfoClose = thisClose;
+		popup.focus();
+	};
+	return btn;
 }
 
 export interface IAccDialogFrameOptions {

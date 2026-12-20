@@ -1600,3 +1600,69 @@ button.acc-select {
 .monaco-workbench.hc-light .python-schema-config .python-code-display [style*="color: rgba(255, 255, 255, 0.3)"] {
 	color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground)) !important;
 }
+
+/* ---------------- UI-183: info button and its popup (details that need not be on screen all the time) ---------------- */
+.acc-info-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	box-sizing: border-box;
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	border: none;
+	border-radius: var(--acc-radius-sm, 3px);
+	background: transparent;
+	color: var(--vscode-descriptionForeground, inherit);
+	cursor: pointer;
+	vertical-align: middle;
+}
+.acc-info-btn:hover,
+.acc-info-btn[aria-expanded="true"] {
+	color: var(--vscode-foreground);
+	background: var(--acc-hover, rgba(128, 128, 128, 0.18));
+}
+.acc-info-btn:focus-visible {
+	outline: 1px solid var(--acc-focus, var(--vscode-focusBorder));
+	outline-offset: 1px;
+}
+.acc-info-btn .codicon {
+	font-size: 13px;
+}
+.acc-info-popup {
+	position: fixed;
+	z-index: 2600;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	box-sizing: border-box;
+	max-width: min(440px, calc(100vw - 8px));
+	padding: 8px 10px;
+	border-radius: var(--acc-radius, 6px);
+	background-color: var(--vscode-menu-background, var(--vscode-editorWidget-background, #252526));
+	color: var(--vscode-menu-foreground, var(--vscode-foreground, #cccccc));
+	border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
+	box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+	font-family: var(--vscode-font-family);
+	font-size: 12px;
+	line-height: 1.45;
+	overflow-wrap: anywhere;
+	white-space: normal;
+}
+.acc-info-popup:focus {
+	outline: none;
+}
+.acc-info-group {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.acc-info-group + .acc-info-line,
+.acc-info-line + .acc-info-group,
+.acc-info-group + .acc-info-group {
+	margin-top: 4px;
+}
+.acc-info-heading {
+	font-weight: 600;
+}
