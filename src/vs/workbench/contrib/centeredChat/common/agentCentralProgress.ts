@@ -104,6 +104,8 @@ export interface IAgentStepRow {
 	label?: string;
 	/** CI-175: tool rows that were not run: why, in plain words ("The AI's tool request was not valid JSON (…)"). */
 	reason?: string;
+	/** CI-205: a row with no tool call (the reference check): its whole text, what the row's Copy copies. */
+	readonly detail?: string;
 }
 
 /** What is saved with a finished answer (short keys: it is stored with every answer of every chat). */
@@ -122,13 +124,13 @@ export interface IAgentProgressRecord {
 	readonly e?: 1;
 	/** stop reason when it was not 'done' */
 	readonly r?: AgentStopReason;
-	/** rows: [ms after start, 'm' model | 't' tool, words, state, ms it took, tool id] */
+	/** rows: [ms after start, 'm' model | 't' tool, words, state, ms it took, tool id ('' none), CI-205: whole text of a row with no tool] */
 	readonly rows?: readonly IAgentProgressRecordRow[];
 	/** CI-193: tokens per model name: [input, output, cached] */
 	readonly m?: Readonly<Record<string, readonly [number, number, number]>>;
 }
 
-export type IAgentProgressRecordRow = readonly [number, 'm' | 't', string, AgentStepRowState, number, string?];
+export type IAgentProgressRecordRow = readonly [number, 'm' | 't', string, AgentStepRowState, number, string?, string?];
 
 /** At most this many rows are saved with an answer (the summary keeps the real counts). */
 export const AGENT_PROGRESS_MAX_SAVED_ROWS = 120;
@@ -433,6 +435,14 @@ export class AgentCentralProgress {
 		this.rows.push({ kind: 'tool', step: this.step, at: Math.max(0, this.elapsedAt() - ms), state: failed ? 'failed' : 'ok', ms, label: `Completion check (${model}): ${what}` });
 	}
 
+	/** CI-205: a finished reference check of the answer (no model call): its label and its whole text (the row's Copy). */
+	addReferenceRow(label: string, detail: string, ms: number): void {
+		if (this.done) {
+			return;
+		}
+		this.rows.push({ kind: 'tool', step: this.step, at: Math.max(0, this.elapsedAt() - ms), state: 'ok', ms, label, detail });
+	}
+
 	rowLabel(row: IAgentStepRow): string {
 		const last = this.rows[this.rows.length - 1];
 		return stepRowLabel(row, row === last || (row.kind === 'model' && row.step === this.step) ? this.activity : undefined);
@@ -441,9 +451,12 @@ export class AgentCentralProgress {
 	/** The record saved with the finished answer. */
 	toRecord(): IAgentProgressRecord {
 		const rows: IAgentProgressRecordRow[] = this.rows.slice(0, AGENT_PROGRESS_MAX_SAVED_ROWS).map(r => {
-			const row: [number, 'm' | 't', string, AgentStepRowState, number, string?] = [Math.round(r.at), r.kind === 'model' ? 'm' : 't', this.rowLabel(r), r.state, Math.round(r.ms ?? 0)];
-			if (r.tool) {
-				row.push(r.tool);
+			const row: [number, 'm' | 't', string, AgentStepRowState, number, string?, string?] = [Math.round(r.at), r.kind === 'model' ? 'm' : 't', this.rowLabel(r), r.state, Math.round(r.ms ?? 0)];
+			if (r.tool || r.detail) {
+				row.push(r.tool ?? '');
+			}
+			if (r.detail) {
+				row.push(r.detail);
 			}
 			return row;
 		});
@@ -472,7 +485,7 @@ export class AgentCentralProgress {
 			if (!Array.isArray(row) || typeof row[2] !== 'string') {
 				continue;
 			}
-			p.rows.push({ kind: row[1] === 't' ? 'tool' : 'model', step: 0, at: Number(row[0]) || 0, label: row[2], state: row[3] || 'ok', ms: Number(row[4]) || 0, ...(typeof row[5] === 'string' ? { tool: row[5] } : {}) });
+			p.rows.push({ kind: row[1] === 't' ? 'tool' : 'model', step: 0, at: Number(row[0]) || 0, label: row[2], state: row[3] || 'ok', ms: Number(row[4]) || 0, ...(typeof row[5] === 'string' && row[5] ? { tool: row[5] } : {}), ...(typeof row[6] === 'string' && row[6] ? { detail: row[6] } : {}) });
 		}
 		if (r.m && typeof r.m === 'object') {
 			const byModel: Record<string, IAgentUsage> = {};
@@ -504,7 +517,8 @@ export class AgentCentralProgress {
 				label: this.rowLabel(r),
 				...(r.tool ? { tool: r.tool } : {}),
 				state: r.state,
-				duration: r.state === 'running' ? '' : formatDuration(r.ms ?? 0, true)
+				duration: r.state === 'running' ? '' : formatDuration(r.ms ?? 0, true),
+				...(r.detail && r.detail !== this.rowLabel(r) ? { full_text: r.detail } : {})
 			})),
 			summary: this.done ? this.summary() : '',
 			...(this.modelsText() ? { models: this.modelsText() } : {})

@@ -463,7 +463,8 @@ export function webProgressWithFullTexts(progress: IWebChatProgress, content: st
 	let next = 0;
 	const rows = progress.rows.map(r => {
 		if (r.kind !== 'tool' || r.state === 'blocked' || !r.tool) {
-			return r;
+			// CI-205: a row with its own whole text (the reference check): made safe like the tool texts
+			return r.full_text ? { ...r, full_text: webFullText(safe(r.full_text)) } : r;
 		}
 		let j = next;
 		while (j < blocks.length && blocks[j].tool !== r.tool) {

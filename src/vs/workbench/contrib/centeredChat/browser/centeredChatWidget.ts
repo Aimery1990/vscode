@@ -60,6 +60,8 @@ import { AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE
 import { centralCheckContext, centralCheckGoesOnLine, centralCheckMissingLine } from '../common/agentCentralCompletionCheck.js';
 import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText } from '../../aiAgent/common/completionCheck.js';
 import { runCompletionCheck } from '../../aiAgent/browser/completionCheckRunner.js';
+import { createCentralReferenceCheck } from '../common/agentCentralReferenceCheck.js';
+import { codeWordsOf } from '../../aiAgent/common/referenceCheck.js';
 import { formatToolResultForChat, prepareToolResultForModel } from '../../aiAgent/common/toolResultFit.js';
 import { fallbackModelFor } from '../../aiAgent/browser/aiAgentModel.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -5705,6 +5707,21 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			onToken(`\n\n${centralCheckMissingLine(run.verdict)}`);
 			return subUsage;
 		};
+		// CI-205: the reference check of the AI Agent card (CI-201): the answer's paths and code names are looked up in the
+		// project maps of Agent Central's folders (no model call); wrong ones go back to the AI (at most twice). Not on the web.
+		let refFolders: readonly string[] = [];
+		const checkReferences = web ? undefined : createCentralReferenceCheck({
+			lookUp: async query => {
+				const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
+				const ctx = await this.centralCodingContext();
+				refFolders = ctx.allowedFolders;
+				return service.checkReferences(ctx, query);
+			},
+			folders: () => refFolders,
+			ignore: [...allTools.map(t => t.name), ...codeWordsOf([prompt, ...(options.history ?? []).filter(m => m.role === 'user').map(m => m.text)].join('\n'))],
+			onRow: (label, full, ms) => { options.progress?.addReferenceRow(label, full, ms); options.onProgress?.(); },
+			onToken
+		});
 		const userNotes: string[] = [];
 		const modelCards: IToolModelCards[] = [];
 		let step = 0;
@@ -5750,6 +5767,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				if (nudge) {
 					onToken(`\n\n${FAKE_CLAIM_NUDGE_SHOWN}\n\n`);
 					return nudge;
+				}
+				// CI-205: first the references (free); an answer sent back for them is not judged by the model this time
+				const refs = await checkReferences?.(text, budget, token);
+				if (refs?.retry) {
+					return refs;
 				}
 				return checkAnswer(text, budget, token);
 			},
