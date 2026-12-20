@@ -417,3 +417,22 @@ export function attachmentPathsOf(tool: string, args: Readonly<Record<string, un
 	}
 	return [];
 }
+
+/**
+ * CI-203: the short sentence of a request for a notification (no full paths: a long one pushes the buttons off the
+ * screen): absolute paths become "<name> in folder <its folder's name>"; the full request stays in "Details".
+ * E.g. 'AI Agent "Node Reader" wants to read n.md in folder outsidenode (outside its folders).'
+ */
+export function shortRequestSentence(r: Pick<IPermissionRequest, 'who' | 'action' | 'kind' | 'label'>): string {
+	const shorten = (t: string) => t.replace(/(^|[\s:])((?:[A-Za-z]:)?[\\/][^\s"'(),;]+)/g, (_m, pre: string, p: string) => {
+		const parts = p.split(/[\\/]+/).filter(Boolean);
+		return parts.length < 2 ? `${pre}${p}` : `${pre}${parts[parts.length - 1]} in folder ${parts[parts.length - 2]}`;
+	});
+	const action = shorten(r.action.charAt(0).toLowerCase() + r.action.slice(1));
+	const why = r.kind === 'folder' ? 'outside its folders'
+		: r.kind === 'permission' ? `needs "${r.label ?? 'a permission'}"`
+			: r.kind === 'scope' ? 'outside the tickets it may change'
+				: r.kind === 'confirm' ? 'a person must confirm the script'
+					: 'needs your OK';
+	return `${r.who} wants to ${cut(action, 140)} (${why}).`;
+}

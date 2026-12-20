@@ -9,7 +9,7 @@ import { Emitter, Event } from '../../../../base/common/event.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { INotificationHandle, INotificationService, NotificationPriority, Severity } from '../../../../platform/notification/common/notification.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { IPermissionAnswer, IPermissionRequest } from '../common/permissionRequest.js';
+import { IPermissionAnswer, IPermissionRequest, shortRequestSentence } from '../common/permissionRequest.js';
 
 /*
  * CI-202 (ANYAG-0873): the permission requests waiting for the user in this window (Agent Central chats and AI Agent
@@ -178,10 +178,12 @@ export function askCardPermission(notifications: INotificationService | undefine
 		}
 		const seen = isRequestVisible(request.id) && mainWindow.document.hasFocus();
 		if (!seen && !handle && !dismissed) {
-			handle = notifications.prompt(Severity.Warning, `${request.sentence} The run waits for your answer.`, [
+			// CI-203: one short sentence (no full paths) so the buttons stay on screen; the full request is in "Details"
+			handle = notifications.prompt(Severity.Warning, `${shortRequestSentence(request)} The run waits for your answer.`, [
 				{ label: request.onceLabel ?? 'Allow once', run: answer({ answer: 'once' }) },
 				...(request.alwaysLabel ? [{ label: 'Always allow', run: answer({ answer: 'always' }) }] : []),
-				{ label: request.denyLabel ?? 'Don\'t allow', run: answer({ answer: 'deny' }) }
+				{ label: request.denyLabel ?? 'Don\'t allow', run: answer({ answer: 'deny' }) },
+				{ label: 'Details', keepOpen: true, run: () => notifications.info(`${request.sentence}${request.kind === 'folder' || request.kind === 'permission' || request.kind === 'scope' ? ` Always allow: ${request.alwaysLabel}.` : ''} The call: ${request.tool} ${request.args}`) }
 			], { sticky: true, priority: NotificationPriority.URGENT });
 			const h = handle;
 			const closed = h.onDidClose(() => {

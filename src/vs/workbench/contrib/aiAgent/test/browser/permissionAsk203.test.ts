@@ -14,7 +14,7 @@ import { checkAiAgentToolCall, effectiveGuardScope, guardGrantsNeeded, IAiAgentG
 import { grantAiAgentPermissions } from '../../common/aiAgentNeeds.js';
 import { AiAgentPermissionId } from '../../common/aiAgentToolGroups.js';
 import { ICodingToolContext, IPathRefusal, resolveAllowedPath } from '../../common/codingTools.js';
-import { attachmentPathsOf, buildOnceRequest, buildShellConfirmRequest, IPermissionAnswer, IPermissionRequest, IShellConfirmAsk, runAskingPermission, buildPermissionRequest } from '../../common/permissionRequest.js';
+import { attachmentPathsOf, shortRequestSentence, buildOnceRequest, buildShellConfirmRequest, IPermissionAnswer, IPermissionRequest, IShellConfirmAsk, runAskingPermission, buildPermissionRequest } from '../../common/permissionRequest.js';
 import { CAN_ASK_USER, canAskUser, issueToolApproval, runAskingToolApproval, takeToolApproval, toolApprovalNeededResult, USER_APPROVAL_PARAM, withoutToolApproval } from '../../common/toolApproval.js';
 import { guardGrantRequest, runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
 import { renderPermissionRequest } from '../../browser/permissionRequests.js';
@@ -132,6 +132,13 @@ suite('CI-203 / CI-204 ask and go on (no dead ends)', () => {
 		for (const t of ['Summarize SYN-0004', 'Rename the ticket', '', undefined]) {
 			assert.ok(!userAskedToDelete(t), String(t));
 		}
+	});
+
+	test('the notification sentence is short: file and folder names only, the full paths stay in Details', () => {
+		const r = buildPermissionRequest({ id: 'n', key: 'k', asker: 'card', who: 'AI Agent "Node Reader"', refusal: { kind: 'folder', missing: '/private/var/folders/89/T/c203-x/outsidenode', whereToAdd: 'x', error: 'e' }, tool: 'anyagent_read_file', args: { path: '/private/var/folders/89/T/c203-x/outsidenode/n.md' } });
+		assert.strictEqual(shortRequestSentence(r), 'AI Agent "Node Reader" wants to read n.md in folder outsidenode (outside its folders).');
+		const p = buildPermissionRequest({ id: 'p', key: 'k', asker: 'card', who: 'AI Agent "A"', refusal: { kind: 'permission', missing: 'commands.run', label: 'Run commands', whereToAdd: 'x', error: 'e' }, tool: 'anyagent_run_command', args: { command: 'npm test' } });
+		assert.strictEqual(shortRequestSentence(p), 'AI Agent "A" wants to run the command: npm test (needs "Run commands").');
 	});
 
 	test('CI-204: the attachment paths of a call', () => {
