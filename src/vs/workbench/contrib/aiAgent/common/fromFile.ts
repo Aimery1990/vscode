@@ -55,7 +55,7 @@ const sameHeading = (line: string, heading: string) => line.trim().replace(/\s+/
 /**
  * The section of `text` below the line `from` (the heading line itself is not included) up to the line `to` (not
  * included); without `to`: up to the next heading of the same or a higher level; without `from`: the whole text.
- * Blank lines at both ends are dropped; nothing else is changed.
+ * Blank lines at both ends and a closing rule line (---) are dropped; nothing else is changed.
  */
 export function textSection(text: string, from?: string, to?: string): { text: string } | { error: string } {
 	const lines = text.split(/\r?\n/);
@@ -85,7 +85,8 @@ export function textSection(text: string, from?: string, to?: string): { text: s
 	while (part.length && !part[0].trim()) {
 		part.shift();
 	}
-	while (part.length && !part[part.length - 1].trim()) {
+	// blank lines and a closing rule ("---", "***", "___" before the next heading) are not part of the section
+	while (part.length && (!part[part.length - 1].trim() || /^\s*([-*_])\s*\1\s*\1[\s\-*_]*$/.test(part[part.length - 1]))) {
 		part.pop();
 	}
 	return { text: part.join('\n') };

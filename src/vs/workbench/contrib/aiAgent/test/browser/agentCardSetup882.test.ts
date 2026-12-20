@@ -28,6 +28,9 @@ suite('ANYAG-0882 setting up an AI Agent card', () => {
 		assert.deepStrictEqual(textSection(DOC, '## Goal', '## Rules'), { text: 'Build the Reader card.\n1. Read the design.\n\n### Details\nkeep this' });
 		assert.deepStrictEqual(textSection(DOC, '## Rules'), { text: '- Only phase 1.' });
 		assert.deepStrictEqual(textSection('a\n\nb\n'), { text: 'a\n\nb' });
+		// CI-206: a closing rule before the next heading is not part of the section (the real prompt document has one)
+		// allow-any-unicode-next-line
+		assert.deepStrictEqual(textSection('## Goal\n\nx\n\n失败不丢人，照实写。\n\n---\n\n## Rules\n- r', '## Goal', '## Rules'), { text: 'x\n\n失败不丢人，照实写。' });
 		assert.match((textSection(DOC, '## Plan') as { error: string }).error, /"## Plan" is not in the file\. Its headings: # Reader component \| ## Goal \| ### Details \| ## Rules \| ## Notes/);
 	});
 
