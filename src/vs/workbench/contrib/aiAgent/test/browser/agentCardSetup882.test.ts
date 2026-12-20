@@ -10,7 +10,8 @@ import { aiAgentSettingsFromAi } from '../../common/aiAgentCardSettings.js';
 import { effectiveAiAgentConfig, shownAiAgentConfig } from '../../common/aiAgentConfig.js';
 import { completionContinueMessage } from '../../common/completionCheck.js';
 import { AGENT_WORK_GUIDE } from '../../common/componentTools.js';
-import { fromFileRefs, isFromFileError, resolveFromFileArgs, textSection } from '../../common/fromFile.js';
+import { isFromFileError, resolveFromFileArgs, textSection } from '../../common/fromFile.js';
+import { copyRefsIn } from '../../common/copyValue.js';
 import { parseToolArguments, toolArgsErrorForModel } from '../../common/toolArgs.js';
 import { buildFocusContextPrompt } from '../../../centeredChat/common/agentFocusContext.js';
 
@@ -36,7 +37,7 @@ suite('ANYAG-0882 setting up an AI Agent card', () => {
 
 	test('resolveFromFileArgs: values (also inside JSON text) are replaced verbatim; a read error stops the call', async () => {
 		const args = { ticket_id: 'X-1', operations: [{ action: 'update', card: 'ai_agent_1', settings: { goal: { from_file: '/p/doc.md', from_heading: '## Goal', to_heading: '## Rules' }, rules: { from_file: '/p/doc.md', from_heading: '## Rules' } } }], updates: { '/Custom/A': JSON.stringify({ agentGoal: { from_file: '/p/doc.md', from_heading: '## Rules' } }) } };
-		assert.strictEqual(fromFileRefs(args).length, 3);
+		assert.strictEqual(copyRefsIn(args).length, 3);
 		const reads: string[] = [];
 		const r = await resolveFromFileArgs(args, async p => { reads.push(p); return { text: DOC }; });
 		assert.ok(!isFromFileError(r));
@@ -47,7 +48,7 @@ suite('ANYAG-0882 setting up an AI Agent card', () => {
 		assert.strictEqual(s.rules, '- Only phase 1.');
 		assert.strictEqual(JSON.parse((r.args.updates as Record<string, string>)['/Custom/A']).agentGoal, '- Only phase 1.');
 		const bad = await resolveFromFileArgs(args, async () => ({ error: 'outside the folders' }));
-		assert.match((bad as { error: string }).error, /^Not run: from_file "\/p\/doc\.md" could not be read: outside the folders/);
+		assert.match((bad as { error: string }).error, /^Not run: copy from the file "\/p\/doc\.md" \(at operations\[0\]\.settings\.goal\) could not be read: outside the folders/);
 		assert.deepStrictEqual(await resolveFromFileArgs({ a: 1 }, async () => ({ text: '' })), { args: { a: 1 }, files: [] });
 	});
 
@@ -81,7 +82,7 @@ suite('ANYAG-0882 setting up an AI Agent card', () => {
 		const p = parseToolArguments('{"ticket_id": "X", "updates": {"/Custom/A": "very long', true);
 		assert.ok(p.problem);
 		const msg = toolArgsErrorForModel('anyagent_update_ticket', p.problem!);
-		assert.match(msg, /too long for one reply\. Do not give up and do not retype long texts: take a long text from its file \(\{"from_file"/);
+		assert.match(msg, /too long for one reply\. Do not give up and do not retype long texts: pass a long text with copy instead \(\{"copy": \{"file"/);
 		assert.match(msg, /or split the change into several smaller calls/);
 		const v = { done: false, missing: 'the card', reason: '' };
 		assert.ok(!completionContinueMessage(v, true).includes('report_goal_not_reached'));

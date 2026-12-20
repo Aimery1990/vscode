@@ -29,7 +29,7 @@ import { DELETE_TICKET_TOOL, userAskedToDelete } from '../common/agentCentralDel
 import { permissionRequests, renderPermissionRequest } from '../../aiAgent/browser/permissionRequests.js';
 import { AGENT_WORK_GUIDE, isComponentTool } from '../../aiAgent/common/componentTools.js';
 import { isProjectMapTool } from '../../aiAgent/common/projectMapTools.js';
-import { agentToolEntry, toolAllowedBy } from '../../aiAgent/common/agentToolRegistry.js';
+import { agentToolEntry, toolAllowedBy, writesText } from '../../aiAgent/common/agentToolRegistry.js';
 import { AI_AGENT_PERMISSIONS, DEFAULT_AI_AGENT_PERMISSIONS } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from '../../workflowsManager/browser/aiAgentRunTools.js';
 import { createSubWorkflowCallChain } from '../../workflowsManager/common/subWorkflowCallGraph.js';
@@ -63,7 +63,8 @@ import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText } fr
 import { runCompletionCheck } from '../../aiAgent/browser/completionCheckRunner.js';
 import { createCentralReferenceCheck } from '../common/agentCentralReferenceCheck.js';
 import { codeWordsOf } from '../../aiAgent/common/referenceCheck.js';
-import { FROM_FILE_TOOLS, isFromFileError, resolveFromFileArgs } from '../../aiAgent/common/fromFile.js';
+import { chatMessageText, COPY_GUIDE, COPY_LONG_TEXT_CHARS, CopyRead, CopySource, copiedWords, ICopySeenText, isCopyError, prepareCopyArgs, withCopyNotes } from '../../aiAgent/common/copyValue.js';
+import { TicketCopySourceReader } from '../../workspacesExplorer/browser/tools/copySourceReader.js';
 import { formatToolResultForChat, prepareToolResultForModel } from '../../aiAgent/common/toolResultFit.js';
 import { fallbackModelFor } from '../../aiAgent/browser/aiAgentModel.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -588,6 +589,10 @@ export class CenteredChatWidget extends Disposable {
 
 	private isZenMode = false;
 	private readonly ticketDataEngine: TicketDataEngine;
+	/** CI-208: reads the ticket sources of copy values */
+	private copySourceReader: TicketCopySourceReader | undefined;
+	/** CI-208: the files the AI read in each chat (by chat id) */
+	private readonly copyReadFiles = new Map<string, Set<string>>();
 
 	constructor(
 		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
@@ -4476,6 +4481,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 		// CI-189: the short "how to work in AnyAgent" guide (the same as an AI Agent card's)
 		prompt += `\n\n${AGENT_WORK_GUIDE}`;
+		// CI-208: long texts that exist somewhere are copied, never retyped
+		prompt += `\n\n${COPY_GUIDE}`;
 		// CI-188: files and commands (the "Agent Central: Files and Commands" setting)
 		{
 			try {
@@ -5207,35 +5214,40 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		memory?.setChatSourceForCall(callId, memorySource);
 		try {
 			const ask = extras?.permissionHost && chatSessionId ? { host: extras.permissionHost, sessionId: chatSessionId, onToken } : undefined;
-			if (!web && FROM_FILE_TOOLS.includes(toolId)) {
-				// ANYAG-0882: {"from_file": ...} values are copied from the file (read with Agent Central's read rules: Read files,
-				// its folders, the permission request when they are missing), never retyped by the model
-				const resolved = await resolveFromFileArgs(args, async path => {
-					const r = await this.runCentralCodingTool(READ_FILE_TOOL, { path, whole_text: true }, token, ask);
-					const text = r.content?.map(c => c.kind === 'text' ? c.value : '').join('') ?? '';
-					try {
-						const j = JSON.parse(text);
-						return j.success === true && typeof j.text === 'string' ? { text: j.text } : { error: String(j.error ?? r.toolResultError ?? 'not read') };
-					} catch {
-						return { error: typeof r.toolResultError === 'string' ? r.toolResultError : 'not read' };
-					}
-				});
-				if (isFromFileError(resolved)) {
+			let copyNotes: readonly string[] = [];
+			if (!web && writesText(toolId)) {
+				// CI-208 (ANYAG-0892): {"copy": ...} values (and {"from_file": ...}) are pasted verbatim, read with Agent Central's
+				// own rules (files: Read files, its folders, the permission request when they are missing); a long retyped text
+				// that is a text the AI saw in this chat is replaced by the exact text
+				const prepared = await prepareCopyArgs(args, { read: src => this.readCopySource(src, token, ask, chatSessionId), seen: () => this.copySeenTexts(chatSessionId, token) });
+				if (isCopyError(prepared)) {
 					if (outcome) {
 						outcome.failed = true;
 					}
-					onToken(`>\n> **Tool Failed:** ${resolved.error}\n\n`);
-					return JSON.stringify({ success: false, error: resolved.error });
+					onToken(`>\n> **Tool Failed:** ${prepared.error}\n\n`);
+					return JSON.stringify({ success: false, error: prepared.error });
 				}
-				if (resolved.files.length) {
-					onToken(`>\n> **Copied from:** ${resolved.files.join(', ')}\n`);
+				if (prepared.copied.length) {
+					onToken(`>\n> **Copied:** ${copiedWords(prepared.copied)}\n`);
 				}
-				args = resolved.args;
+				if (prepared.replaced.length) {
+					onToken(`>\n> **Replaced retyped text with an exact copy:** ${prepared.replaced.map(r => `${r.at} (${r.chars} characters, from ${r.label})`).join('; ')}\n`);
+				}
+				copyNotes = prepared.notes;
+				args = prepared.args;
 			}
 			const result = isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, ask) : await this.runCentralAskingTool(callId, toolId, args, token, ask, extras?.userWords);
 			const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
 			const error = result.toolResultError ? (typeof result.toolResultError === 'string' ? result.toolResultError : 'The tool failed.') : undefined;
 			let resultContent = result.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') || toolMsg || (error ? `Error: ${error}` : 'Success');
+			// CI-208: the model reads why its text was replaced (or that copy would have been exact)
+			resultContent = withCopyNotes(resultContent, copyNotes);
+			if (!error && toolId === READ_FILE_TOOL && typeof args.path === 'string' && chatSessionId) {
+				// CI-208: a file the AI read in this chat (the safety net compares long retyped texts with it)
+				const seen = this.copyReadFiles.get(chatSessionId) ?? new Set<string>();
+				seen.add(args.path);
+				this.copyReadFiles.set(chatSessionId, seen);
+			}
 			// CI-169: sentences the tool meant for the user are shown under the answer even when the model leaves them out
 			if (!error && onUserNotes) {
 				const notes = userNotesFromToolResult(resultContent);
@@ -5528,6 +5540,52 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				this.element?.classList.remove('has-permission-request');
 			}
 		});
+	}
+
+	/**
+	 * CI-208: reads one source of a {"copy": ...} value with Agent Central's own rules: a file with the file tool (Read
+	 * files, its folders; the permission request when missing), a ticket's field / card setting / attachment when its
+	 * settings allow reading tickets, a message of this chat.
+	 */
+	private async readCopySource(src: CopySource, token: CancellationToken, ask: { readonly host: HTMLElement; readonly sessionId: string; readonly onToken: (t: string) => void } | undefined, chatSessionId: string | undefined): Promise<CopyRead> {
+		if (src.kind === 'file') {
+			const r = await this.runCentralCodingTool(READ_FILE_TOOL, { path: src.path, whole_text: true }, token, ask);
+			const text = r.content?.map(c => c.kind === 'text' ? c.value : '').join('') ?? '';
+			try {
+				const j = JSON.parse(text);
+				return j.success === true && typeof j.text === 'string' ? { text: j.text } : { error: String(j.error ?? r.toolResultError ?? 'not read') };
+			} catch {
+				return { error: typeof r.toolResultError === 'string' ? r.toolResultError : 'not read' };
+			}
+		}
+		if (src.kind === 'chat_message') {
+			const session = chatSessionId ? this.sessions.find(x => x.id === chatSessionId) : undefined;
+			return session ? chatMessageText(session.messages, src.message) : { error: 'this answer has no chat to copy from' };
+		}
+		const entry = agentToolEntry('anyagent_get_ticket_data');
+		if (entry && !toolAllowedBy(entry, this.centralPermissions())) {
+			return { error: 'Agent Central may not read tickets (its settings: "Read tickets" is off)' };
+		}
+		this.copySourceReader ??= new TicketCopySourceReader(this.ticketDataEngine, this.fileService);
+		return this.copySourceReader.read(src);
+	}
+
+	/** CI-208: the texts the AI saw in this chat: the user's messages and the files it read (read again, never asking). */
+	private async copySeenTexts(chatSessionId: string | undefined, token: CancellationToken): Promise<ICopySeenText[]> {
+		const out: ICopySeenText[] = [];
+		const session = chatSessionId ? this.sessions.find(x => x.id === chatSessionId) : undefined;
+		session?.messages.forEach((m, i) => {
+			if (m.role === 'user' && m.content.length > COPY_LONG_TEXT_CHARS) {
+				out.push({ label: `the user's message ${i + 1} of this chat`, text: m.content, copy: { chat_message: i + 1 } });
+			}
+		});
+		for (const path of chatSessionId ? this.copyReadFiles.get(chatSessionId) ?? [] : []) {
+			const r = await this.readCopySource({ kind: 'file', path }, token, undefined, chatSessionId);
+			if (!isCopyError(r)) {
+				out.push({ label: `the file "${path}"`, text: r.text, copy: { file: path } });
+			}
+		}
+		return out;
 	}
 
 	/**

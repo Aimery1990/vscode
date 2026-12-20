@@ -418,7 +418,7 @@ export function toolArgsErrorForModel(toolName: string, problem: IToolArgsProble
 		lines.push(`At character ${fmt(problem.position + 1)}: ${textAround(problem.raw, problem.position)}`);
 	}
 	if (problem.cutOff) {
-		lines.push(`Your output was cut off before the JSON ended: it was too long for one reply. Do not give up and do not retype long texts: take a long text from its file ({"from_file": "<path>", "from_heading": "## Goal", "to_heading": "## Rules"} as the value, in anyagent_edit_components or anyagent_update_ticket), or split the change into several smaller calls (for example under ${TOOL_ARGS_SMALLER_BATCH_HINT} operations or items per call).`);
+		lines.push(`Your output was cut off before the JSON ended: it was too long for one reply. Do not give up and do not retype long texts: pass a long text with copy instead ({"copy": {"file": "<path>", "from_heading": "## Goal"}} as the value, or {"copy": {"ticket_id": ..., "field": ...}} / {"chat_message": "last_user"} ...: it is pasted verbatim, in any tool that writes text), or split the change into several smaller calls (for example under ${TOOL_ARGS_SMALLER_BATCH_HINT} operations or items per call).`);
 	} else {
 		lines.push('Fix the JSON and call the tool again.');
 	}

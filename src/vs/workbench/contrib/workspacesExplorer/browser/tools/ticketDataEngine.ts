@@ -1454,6 +1454,23 @@ export class TicketDataEngine {
 		}
 	}
 
+	/**
+	 * CI-208: the cards of a ticket as its page shows them (a Freestyle ticket's own structure, else its template or its
+	 * template snapshot) and its folder, for a copy of a card's setting or an attachment.
+	 */
+	public async readTicketCards(workspaceId: string | undefined, ticketId: string): Promise<{ fields: ICustomField[]; folderUri: URI; ticketId: string; workspaceId: string }> {
+		const wsUri = await this.findWorkspaceUri(workspaceId, ticketId);
+		if (!wsUri) {
+			throw new Error(`Workspace '${workspaceId ?? ''}' not found.`);
+		}
+		const paths = await this.resolveTicketPaths(wsUri, ticketId);
+		if (!paths) {
+			throw new Error(`Ticket '${ticketId}' not found in workspace '${workspaceId || basename(wsUri)}'.`);
+		}
+		const fields = getTemplateFields(await this._readTicketSchema(paths.folderUri, wsUri, paths.ticketType));
+		return { fields, folderUri: paths.folderUri, ticketId: paths.ticketId, workspaceId: paths.workspaceId };
+	}
+
 	/** CI-163: makes the ticket's summary now (anyagent_get_ticket_data refresh_summary: true). */
 	public async refreshTicketSummary(workspaceId: string, ticketId: string): Promise<TicketSummaryRefreshResult> {
 		const service = this._summaryService();

@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { COPY_VALUE_WORDS } from '../../../aiAgent/common/copyValue.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
@@ -74,7 +75,7 @@ export class EditComponentsTool implements IToolImpl {
 				+ 'operations: [{"action": "add", "type": "ai_agent", "title": "Reader Agent", "after": "<id or title of a card>", "settings": {...}}, {"action": "update", "card": "<id or title>", "settings": {...}}, {"action": "remove", "card": "<id or title>"}]. '
 				+ 'settings are the component\'s settings (anyagent_get_component_spec); an update changes only the settings it sends; a new card goes after / before a named card, at index (after Title), or last; the Title card cannot be changed; to give a card another title, add a new card and remove the old one. '
 				+ `An AI Agent card takes: ${AI_AGENT_SETTING_NAMES}. When the user's message names the permissions or limits, ALWAYS pass "user_said" quoting those words of the user: they are then set at once, with no question. Without the user's words, high-risk permissions and lower limits are asked for in the chat (Allow / Don't allow) before saving. `
-				+ 'A LONG TEXT is never retyped: give the value as {"from_file": "<path>", "from_heading": "## Goal", "to_heading": "## Rules"} and it is copied verbatim from that file (the section between the headings; without headings the whole file). '
+				+ `${COPY_VALUE_WORDS} `
 				+ 'A template is saved through anyagent_generate_custom_module (same checks; a {variable} its cards use but no card defines is added to its Inputs card) and changes every new ticket of it. On a ticket made from a template only the settings of its AI Agent cards can be changed here (its other cards are the template\'s: the error names the template). '
 				+ 'When the user means "this card" / "the selected card", use the card_field_id of the Focus context as card.',
 			source: ToolDataSource.Internal,
@@ -89,7 +90,7 @@ export class EditComponentsTool implements IToolImpl {
 					storage_scope: { type: 'string', enum: ['global', 'workspace'], description: 'Template only, optional: \'workspace\' changes the workspace\'s own copy of the template (as in anyagent_generate_custom_module).' },
 					operations: {
 						type: 'array',
-						description: 'The changes, applied in order: {action: add | update | remove, card (update / remove: id or title), type + title (add), settings, variable_name, after / before / index (add), user_said}. A long text value (an AI Agent goal or rules from a document): {"from_file": "<path>", "from_heading": "## Goal", "to_heading": "## Rules"}, never retyped.',
+						description: 'The changes, applied in order: {action: add | update | remove, card (update / remove: id or title), type + title (add), settings, variable_name, after / before / index (add), user_said}. A long text value (an AI Agent goal or rules from a document): {"copy": {"file": "<path>", "from_heading": "## Goal"}}, never retyped.',
 						items: { type: 'object' }
 					}
 				},
@@ -324,7 +325,7 @@ export class EditComponentsTool implements IToolImpl {
 			ticket_id: paths.ticketId, ...this.report(r),
 			cards: fields.map(f => `${f.label} (${f.id}, ${f.type})`),
 			...(after ? { ai_agent_settings: after } : {}),
-			...(noGoal.length ? { missing_goal: `The AI Agent card(s) ${noGoal.map(l => `"${l}"`).join(', ')} have no goal yet: set it now (update with settings.goal; a goal from a document: {"from_file": ..., "from_heading": ...}).` } : {}),
+			...(noGoal.length ? { missing_goal: `The AI Agent card(s) ${noGoal.map(l => `"${l}"`).join(', ')} have no goal yet: set it now (update with settings.goal; a goal from a document: {"copy": {"file": ..., "from_heading": ...}}).` } : {}),
 			...this.rulesReport(grants, limits, approval)
 		}, `Changed the cards of ${freestyle ? 'Freestyle ' : ''}ticket ${paths.ticketId}.`);
 	}

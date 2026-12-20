@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import type { CopyRead, TicketCopySource } from '../../aiAgent/common/copyValue.js';
 import { IComponentRunRequest, IComponentRunResult } from '../../aiAgent/browser/componentToolsRun.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { ICodingToolContext } from '../../aiAgent/common/codingTools.js';
@@ -6629,6 +6630,16 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	/** CI-140: tests replace the model transport (a scripted fake); otherwise the main-process request service. */
 	aiAgentTransportForTests: ILlmTransport | undefined;
 
+	/** CI-208: reads a ticket's field / card setting / attachment for an AI Agent card's {"copy": ...} value. */
+	private _copyReader: Promise<{ read(source: TicketCopySource): Promise<CopyRead> }> | undefined;
+	private _copySourceReader(): Promise<{ read(source: TicketCopySource): Promise<CopyRead> }> {
+		this._copyReader ??= (async () => {
+			const [{ TicketDataEngine }, { TicketCopySourceReader }] = await Promise.all([import('../../workspacesExplorer/browser/tools/ticketDataEngine.js'), import('../../workspacesExplorer/browser/tools/copySourceReader.js')]);
+			return new TicketCopySourceReader(this.instantiationService.createInstance(TicketDataEngine), this.fileService);
+		})();
+		return this._copyReader;
+	}
+
 	private _aiAgentTransport(): ILlmTransport {
 		if (this.aiAgentTransportForTests) {
 			return this.aiAgentTransportForTests;
@@ -6814,6 +6825,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				// CI-202: loaded on first use, so the runtime still loads without a window (headless ticket runs)
 				askPermission: async (request, token) => (await import('../../aiAgent/browser/permissionRequests.js')).askCardPermission(this.instantiationService.invokeFunction(a => a.get(INotificationService)), request, token),
 				persistGrant,
+				// CI-208: the ticket sources of {"copy": ...} values (loaded on first use: the engine imports this runtime)
+				copySources: { read: async source => (await this._copySourceReader()).read(source) },
 				// CI-196: the final answer is checked by meaning; helper models stay cheaper than the picked model
 				checkCompletion: true,
 				priceOf,

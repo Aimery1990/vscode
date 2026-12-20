@@ -29,6 +29,12 @@ const ALIASES: Readonly<Record<string, string>> = {
 const KNOWN = new Set(['agentGoal', 'agentInstructions', 'agentContextCards', 'targetProvider', 'targetModel', 'targetCredentialId', 'agentEffort', 'agentTools', 'agentScope', 'agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens', 'agentAnswerFormat', 'agentAnswerSchema', 'agentFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv', 'agentAutoModel', 'outputVariableName', 'disabled', 'ignoreError']);
 const LIMITS = new Set(['agentMaxSteps', 'agentMaxTokens', 'agentTimeLimitSec']);
 
+/** CI-208: the stored name of an AI Agent setting named in plain words ("goal" -> agentGoal); unknown names unchanged. */
+export function aiAgentStoredSettingName(name: string): string {
+	const n = name.trim();
+	return ALIASES[n.toLowerCase().replace(/[\s-]+/g, '_')] ?? n;
+}
+
 /** The plain names an AI may use (for the tool description). */
 export const AI_AGENT_SETTING_NAMES = 'goal, rules, tools (permission IDs or their labels, e.g. "Read files"), folders, model, provider, thinking (default / low / medium / high), auto_model, max_steps, max_tokens, time_limit_sec ("No limit" or 0 = no limit), answer_format (text / json), scope';
 

@@ -5,7 +5,7 @@
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
-import { AGENT_TOOLS } from '../common/agentToolRegistry.js';
+import { AGENT_TOOLS, writesText } from '../common/agentToolRegistry.js';
 import { AGENT_WORK_GUIDE, isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
 import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -14,7 +14,7 @@ import { toolArgsProblemSummary } from '../common/toolArgs.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
 import { CODING_TOOL_DEFS, codingGuidance, ICodingToolContext, isCodingTool, READ_FILE_TOOL, unifiedDiff } from '../common/codingTools.js';
-import { FROM_FILE_TOOLS, isFromFileError, resolveFromFileArgs } from '../common/fromFile.js';
+import { chatMessageText, COPY_GUIDE, CopyRead, copiedWords, ICopySeenText, isCopyError, prepareCopyArgs, TicketCopySource, withCopyNotes } from '../common/copyValue.js';
 import { isProjectMapTool } from '../common/projectMapTools.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, tokensTowardLimit } from '../common/agentLongRun.js';
 import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
@@ -103,6 +103,8 @@ export interface IAiAgentCardDeps {
 	 * status "Waiting for your permission") and waits; the run's time limit still counts. Undefined: refused as before.
 	 */
 	readonly askPermission?: (request: IPermissionRequest, token: CancellationToken) => Promise<IPermissionAnswer>;
+	/** CI-208: reads the ticket sources of {"copy": ...} values (a field, a card's setting, an attachment) after the checks. */
+	readonly copySources?: { read(source: TicketCopySource): Promise<CopyRead> };
 	/** CI-202: "Always allow": tick the permission / add the folder on the card (saved with the run). */
 	readonly persistGrant?: (request: IPermissionRequest) => Promise<void> | void;
 }
@@ -167,6 +169,9 @@ const SCOPE_WORDS: Readonly<Record<AiAgentScope, string>> = {
 	workspace: 'any ticket of this workspace'
 };
 
+/** CI-208: the read whose checks a copy from a ticket passes. */
+const GET_TICKET_DATA_TOOL = 'anyagent_get_ticket_data';
+
 /** CI-177: the card's agent takes the shortest way (one tool call / script instead of many reasoning turns). */
 export const AI_AGENT_SHORTEST_WAY = 'Take the shortest way: prefer one tool call or script over many reasoning turns, and stop as soon as the goal is met.';
 
@@ -212,6 +217,10 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 	if (toolIds.length > 0) {
 		// CI-189: the same short guide Agent Central gets (run directly, a Freestyle ticket, or a template / workflow)
 		lines.push(AGENT_WORK_GUIDE);
+	}
+	if (toolIds.some(writesText)) {
+		// CI-208: long texts that exist somewhere are copied, never retyped
+		lines.push(COPY_GUIDE);
 	}
 	if (toolIds.some(isCodingTool)) {
 		// CI-188: how to write code with the file and command tools, and in which folders
@@ -488,6 +497,10 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				ask: request => askOnCard(request, token),
 				persist: async request => { await deps.persistGrant?.(request); }
 			}) : await coding.run(call.name, call.args, token);
+			if (call.name === READ_FILE_TOOL && !r.isError && typeof call.args.path === 'string' && !/\/(copy\d+|seen)$/.test(call.id)) {
+				// CI-208: a file the AI read (the safety net compares long retyped texts with it)
+				readFiles.add(call.args.path);
+			}
 			if (r.file) {
 				if (!filesBefore.has(r.file.path)) {
 					filesBefore.set(r.file.path, r.file.before);
@@ -640,6 +653,123 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			return outcome;
 		};
+		/**
+		 * The checks of one call before it runs (CI-190 permissions, CI-203 grants asked one by one): the context it runs
+		 * with, or the outcome that stops it. CI-208: also the check of a copy's ticket read.
+		 */
+		const guardCall = async (call: IAgentToolCall, token: CancellationToken): Promise<{ ok: true; callCtx: IAiAgentGuardContext } | { ok: false; outcome: IAgentToolOutcome }> => {
+			let refused = await checkAiAgentToolCall(guardCtx, call.name, call.args);
+			// the context this call runs with (CI-202: Allow once widens it for this call only)
+			let callCtx = guardCtx;
+			if (refused && deps.askPermission && refused === notAllowedToolText(call.name) && (isCodingTool(call.name) || call.name === RUN_COMPONENT_TOOL)) {
+				// CI-202: files, commands and components check the permission the call needs themselves (from its
+				// arguments: changing an existing file is "Change files") and ask the user for it
+				refused = undefined;
+			}
+			// CI-203 (ANYAG-0879): every grant the call needs is asked one by one (a permission, "Whole workspace", this call in
+			// another workspace, a workflow run it did not start); on Allow this same call runs
+			const grants = refused && deps.askPermission ? await guardGrantsNeeded(guardCtx, call.name, call.args) : undefined;
+			if (refused && grants && deps.askPermission) {
+				const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
+				for (const grant of grants) {
+					const request = guardGrantRequest(grant, { id: generateUuid(), key: input.cardKey, who, tool: call.name, args: call.args, error: refused, workspace: input.workspace?.code });
+					const a = await askOnCard(request, token);
+					if (a.answer === 'deny' || a.answer === 'cancelled') {
+						return { ok: false, outcome: { text: a.answer === 'deny' ? deniedResultText(request) : unansweredResultText(request), isError: true } };
+					}
+					if (a.answer === 'always' && (grant.kind === 'permission' || grant.kind === 'scope')) {
+						await deps.persistGrant?.(request);
+						guardCtx = withGuardGrant(guardCtx, grant);
+					}
+					callCtx = withGuardGrant(callCtx, grant);
+				}
+				refused = await checkAiAgentToolCall(callCtx, call.name, call.args);
+			}
+			if (refused) {
+				// CI-190: a tool whose permission is not ticked: what is missing, where to tick it, and to stop
+				const perm = refused === notAllowedToolText(call.name) ? permissionsOfTool(call.name)[0] : undefined;
+				const text = perm ? refusalResultFor({ whereToAdd: CARD_PERMISSIONS_WHERE, refusalAdvice: CARD_REFUSAL_ADVICE }, { kind: 'permission', missing: perm.id, label: perm.label, whereToAdd: CARD_PERMISSIONS_WHERE, error: refused }) : refused;
+				return { ok: false, outcome: { text, blocked: refused, isError: true } };
+			}
+			return { ok: true, callCtx };
+		};
+		/** CI-208: the files this run read (the safety net compares long retyped texts with them). */
+		const readFiles = new Set<string>();
+		const readCopyFile = async (path: string, token: CancellationToken, id: string): Promise<CopyRead> => {
+			const r = await runCoding({ id, name: READ_FILE_TOOL, args: { path, whole_text: true } }, token);
+			try {
+				const j = JSON.parse(r.text);
+				return j.success === true && typeof j.text === 'string' ? { text: j.text } : { error: String(j.error ?? 'not read') };
+			} catch {
+				return { error: r.text.slice(0, 300) };
+			}
+		};
+		/**
+		 * CI-208 (ANYAG-0892): {"copy": ...} values of a tool that writes text are pasted verbatim, each source read with this
+		 * card's own rules (a file: Read files and its folders, asked for when missing; a ticket: the checks of
+		 * anyagent_get_ticket_data, other workspaces asked for); a long retyped text the AI saw is replaced by the exact text.
+		 */
+		const prepareCopy = async (call: IAgentToolCall, token: CancellationToken): Promise<{ ok: true; call: IAgentToolCall; notes: readonly string[] } | { ok: false; outcome: IAgentToolOutcome }> => {
+			if (!writesText(call.name)) {
+				return { ok: true, call, notes: [] };
+			}
+			let n = 0;
+			const prepared = await prepareCopyArgs(call.args, {
+				read: async src => {
+					const id = `${call.id}/copy${++n}`;
+					if (src.kind === 'file') {
+						return readCopyFile(src.path, token, id);
+					}
+					if (src.kind === 'chat_message') {
+						// a card run has one message: its task (the goal and the card values it was given)
+						return chatMessageText([{ role: 'user', content: baseUserMessage }], src.message);
+					}
+					const readArgs = withOwnWorkspace(guardCtx, GET_TICKET_DATA_TOOL, { ticket_id: src.ticket_id, ...(src.workspace_id ? { workspace_id: src.workspace_id } : {}) }, schemaProps.get(GET_TICKET_DATA_TOOL) ?? ['workspace_id', 'ticket_id']);
+					const g = await guardCall({ id, name: GET_TICKET_DATA_TOOL, args: readArgs }, token);
+					if (!g.ok) {
+						let why = g.outcome.text;
+						try { why = String(JSON.parse(why).error ?? why); } catch { /* plain text */ }
+						return { error: `this card may not read ticket ${src.ticket_id}: ${why}` };
+					}
+					if (!deps.copySources) {
+						return { error: 'tickets cannot be copied from here' };
+					}
+					const ws = typeof readArgs.workspace_id === 'string' ? readArgs.workspace_id : undefined;
+					return deps.copySources.read({ ...src, ...(ws ? { workspace_id: ws } : {}) });
+				},
+				seen: async () => {
+					const out: ICopySeenText[] = [];
+					const own = input.ticket?.id;
+					if (own) {
+						out.push({ label: 'this card\'s Goal', text: input.goal, copy: { ticket_id: own, card: input.cardLabel, setting: 'goal' } });
+						if (input.instructions) {
+							out.push({ label: 'this card\'s Rules', text: input.instructions, copy: { ticket_id: own, card: input.cardLabel, setting: 'rules' } });
+						}
+						for (const c of input.contextCards) {
+							out.push({ label: `the card value "${c.label}"`, text: c.value, copy: { ticket_id: own, field: c.label } });
+						}
+					}
+					for (const path of readFiles) {
+						const r = await readCopyFile(path, token, `${call.id}/seen`);
+						if (!isCopyError(r)) {
+							out.push({ label: `the file "${path}"`, text: r.text, copy: { file: path } });
+						}
+					}
+					return out;
+				}
+			});
+			if (isCopyError(prepared)) {
+				return { ok: false, outcome: { text: JSON.stringify({ success: false, error: prepared.error }), isError: true } };
+			}
+			const said = [...(prepared.copied.length ? [`Copied ${copiedWords(prepared.copied)}`] : []), ...prepared.replaced.map(r => `Replaced a retyped text at ${r.at} with an exact copy of ${r.label} (${r.chars} characters)`)];
+			if (said.length) {
+				const note = `${said.join('. ')}.`;
+				live.notices.push(note);
+				trace.push({ step: live.step, kind: 'notice', text: note });
+				changed();
+			}
+			return { ok: true, call: { ...call, args: prepared.args }, notes: prepared.notes };
+		};
 		const invokeToolOnce = async (call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome> => {
 			if (json && call.name === SUBMIT_FINAL_ANSWER_TOOL) {
 				if (!Object.prototype.hasOwnProperty.call(call.args, 'answer')) {
@@ -662,39 +792,17 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				notReached = typeof call.args.reason === 'string' && call.args.reason.trim() ? call.args.reason.trim() : 'no reason was given';
 				return { text: 'Noted: the card will show that the goal was not reached.', final: true };
 			}
-			let refused = await checkAiAgentToolCall(guardCtx, call.name, call.args);
-			// the context this call runs with (CI-202: Allow once widens it for this call only)
-			let callCtx = guardCtx;
-			if (refused && deps.askPermission && refused === notAllowedToolText(call.name) && (isCodingTool(call.name) || call.name === RUN_COMPONENT_TOOL)) {
-				// CI-202: files, commands and components check the permission the call needs themselves (from its
-				// arguments: changing an existing file is "Change files") and ask the user for it
-				refused = undefined;
+			const g = await guardCall(call, token);
+			if (!g.ok) {
+				return g.outcome;
 			}
-			// CI-203 (ANYAG-0879): every grant the call needs is asked one by one (a permission, "Whole workspace", this call in
-			// another workspace, a workflow run it did not start); on Allow this same call runs
-			const grants = refused && deps.askPermission ? await guardGrantsNeeded(guardCtx, call.name, call.args) : undefined;
-			if (refused && grants && deps.askPermission) {
-				const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
-				for (const grant of grants) {
-					const request = guardGrantRequest(grant, { id: generateUuid(), key: input.cardKey, who, tool: call.name, args: call.args, error: refused, workspace: input.workspace?.code });
-					const a = await askOnCard(request, token);
-					if (a.answer === 'deny' || a.answer === 'cancelled') {
-						return { text: a.answer === 'deny' ? deniedResultText(request) : unansweredResultText(request), isError: true };
-					}
-					if (a.answer === 'always' && (grant.kind === 'permission' || grant.kind === 'scope')) {
-						await deps.persistGrant?.(request);
-						guardCtx = withGuardGrant(guardCtx, grant);
-					}
-					callCtx = withGuardGrant(callCtx, grant);
-				}
-				refused = await checkAiAgentToolCall(callCtx, call.name, call.args);
+			const callCtx = g.callCtx;
+			const prepared = await prepareCopy(call, token);
+			if (!prepared.ok) {
+				return prepared.outcome;
 			}
-			if (refused) {
-				// CI-190: a tool whose permission is not ticked: what is missing, where to tick it, and to stop
-				const perm = refused === notAllowedToolText(call.name) ? permissionsOfTool(call.name)[0] : undefined;
-				const text = perm ? refusalResultFor({ whereToAdd: CARD_PERMISSIONS_WHERE, refusalAdvice: CARD_REFUSAL_ADVICE }, { kind: 'permission', missing: perm.id, label: perm.label, whereToAdd: CARD_PERMISSIONS_WHERE, error: refused }) : refused;
-				return { text, blocked: refused, isError: true };
-			}
+			call = prepared.call;
+			const copyNotes = prepared.notes;
 			if (call.name === EXPLORE_TOOL) {
 				// CI-193: a helper on the Fast model looks it up with this card's own read tools (each of its calls goes
 				// through the same checks as the card's own calls, so it can never do more than the card)
@@ -716,26 +824,10 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			if (isCodingTool(call.name) || isComponentTool(call.name) || isProjectMapTool(call.name)) {
 				// CI-188: files and commands run with this card's allowed folders; CI-189: components too
-				return runCoding(call, token);
+				const out = await runCoding(call, token);
+				return copyNotes.length ? { ...out, text: withCopyNotes(out.text, copyNotes) } : out;
 			}
-			let callArgs = call.args;
-			if (FROM_FILE_TOOLS.includes(call.name)) {
-				// ANYAG-0882: {"from_file": ...} values are copied from the file with this card's read rules (Read files,
-				// its folders; a missing one is asked for), never retyped by the model
-				const resolved = await resolveFromFileArgs(call.args, async path => {
-					const r = await runCoding({ id: `${call.id}/from_file`, name: READ_FILE_TOOL, args: { path, whole_text: true } }, token);
-					try {
-						const j = JSON.parse(r.text);
-						return j.success === true && typeof j.text === 'string' ? { text: j.text } : { error: String(j.error ?? 'not read') };
-					} catch {
-						return { error: r.text.slice(0, 300) };
-					}
-				});
-				if (isFromFileError(resolved)) {
-					return { text: JSON.stringify({ success: false, error: resolved.error }), isError: true };
-				}
-				callArgs = resolved.args;
-			}
+			const callArgs = call.args;
 			// CI-167: its own workspace when the model left it out (without "Use other workspaces")
 			let parameters = withOwnWorkspace(callCtx, call.name, callArgs, schemaProps.get(call.name) ?? []);
 			if (call.name === 'anyagent_resume_workflow_step') {
@@ -798,7 +890,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 						}
 					}
 				}
-				return { text: maskToolText(text), isError };
+				return { text: withCopyNotes(maskToolText(text), copyNotes), isError };
 			} catch (err) {
 				return { text: `Tool execution error: ${maskToolText(err instanceof Error ? err.message : String(err))}`, isError: true };
 			}
