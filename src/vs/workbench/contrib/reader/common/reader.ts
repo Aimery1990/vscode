@@ -1,0 +1,243 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/**
+ * Shared helpers of the Reader (document) component (UI-178).
+ *
+ * Everything here is plain data: no services, no DOM. It is used by the card in the ticket
+ * page (`entityDetailEditor.ts`), by the Reader widget and by the unit tests, so a change
+ * in behaviour shows up in `reader/test/common/reader.test.ts` first.
+ */
+
+/** The document kinds the Reader can open. */
+export type ReaderKind = 'pdf' | 'markdown' | 'text' | 'unknown';
+
+/** One reading aloud result kept on the card: an audio file of the ticket plus the text it speaks. */
+export interface IReaderAudioClip {
+	/** File name inside `attachments/reader-audio/` (for example `20260114-0930-a-quick.wav`). */
+	readonly fileName: string;
+	/** The text that was spoken; the Reader shows it next to the audio so the user can practise listening. */
+	readonly text: string;
+	/** Where the audio came from: the imported document name. */
+	readonly source?: string;
+	/** `Date.now()` of the moment the audio was made. */
+	readonly createdAt?: number;
+}
+
+/** What one Reader card stores in the ticket value (JSON text). */
+export interface IReaderCardValue {
+	/** Path of the document: absolute, or relative to the ticket folder. */
+	readonly filePath?: string;
+	/** Name shown in the card header. */
+	readonly fileName?: string;
+	readonly kind?: ReaderKind;
+	/** 1-based page the reader last showed (PDF only). */
+	readonly page?: number;
+	/** Zoom in percent (PDF only). */
+	readonly zoom?: number;
+	/** Reading aloud results of this card. */
+	readonly audioClips?: readonly IReaderAudioClip[];
+}
+
+/** Folder (inside the ticket's `attachments/`) where the Reader puts reading aloud audio. */
+export const READER_AUDIO_FOLDER = 'reader-audio';
+
+/** Folder prefix used for the audio path written into a Note child ticket. */
+export const READER_AUDIO_PREFIX = `attachments/${READER_AUDIO_FOLDER}/`;
+
+/** Longest selection taken into an "Ask AI" prompt before it is cut. */
+export const READER_MAX_QUOTE = 2000;
+
+/** Longest selection turned into a ticket / note title. */
+export const READER_MAX_TITLE = 60;
+
+/**
+ * The Reader kind of a file name. Unknown names still open as text: a document the Reader cannot
+ * classify is better shown as raw text than refused.
+ */
+export function readerKindForFileName(fileName: string | undefined | null): ReaderKind {
+	const name = (fileName ?? '').toLowerCase();
+	const dot = name.lastIndexOf('.');
+	const ext = dot >= 0 ? name.slice(dot + 1) : '';
+	switch (ext) {
+		case 'pdf': return 'pdf';
+		case 'md': case 'markdown': return 'markdown';
+		case 'txt': return 'text';
+		default: return 'unknown';
+	}
+}
+
+/** One line that says where a selection came from, for example `(Source: chapter1.pdf, page 3)`. */
+export function readerSourceLabel(fileName: string | undefined | null, page?: number): string {
+	const name = (fileName ?? '').trim();
+	if (!name) {
+		return '';
+	}
+	const pageNumber = typeof page === 'number' && page > 0 ? Math.floor(page) : 0;
+	return pageNumber > 0 ? `(Source: ${name}, page ${pageNumber})` : `(Source: ${name})`;
+}
+
+/**
+ * The text put into the chat by "Ask AI": the selection as a Markdown quote, then the source line,
+ * then an empty line for the user's own question. Nothing is sent automatically: the user decides
+ * what to ask about the quote.
+ */
+export function buildAskAiPrompt(selectedText: string, fileName?: string, page?: number): string {
+	const quote = quoteSelection(selectedText);
+	const source = readerSourceLabel(fileName, page);
+	const parts: string[] = [];
+	if (quote) {
+		parts.push(quote);
+	}
+	if (source) {
+		parts.push(source);
+	}
+	parts.push('');
+	return parts.join('\n');
+}
+
+/** A selection as a Markdown quote, cut to {@link READER_MAX_QUOTE} characters with an ellipsis. */
+export function quoteSelection(selectedText: string): string {
+	const text = (selectedText ?? '').replace(/\r\n/g, '\n').trim();
+	if (!text) {
+		return '';
+	}
+	const cut = text.length > READER_MAX_QUOTE ? `${text.slice(0, READER_MAX_QUOTE)}...` : text;
+	return cut.split('\n').map(line => `> ${line}`.trimEnd()).join('\n');
+}
+
+/**
+ * Title of the Note child ticket (or of a ticket made from a selection): the first line of the
+ * selection, cut to {@link READER_MAX_TITLE} characters, with an ellipsis when it was cut.
+ */
+export function makeNoteTitle(selectedText: string): string {
+	const text = (selectedText ?? '').replace(/\s+/g, ' ').trim();
+	if (!text) {
+		return 'Untitled note';
+	}
+	if (text.length <= READER_MAX_TITLE) {
+		return text;
+	}
+	return `${text.slice(0, READER_MAX_TITLE - 1).trimEnd()}…`;
+}
+
+/**
+ * Name of a reading aloud audio file: `<yyyyMMdd-HHmmss>-<slug>.wav`. The slug keeps the file name
+ * readable and free of characters that break a path.
+ */
+export function readerAudioFileName(selectedText: string, now = Date.now()): string {
+	return `${readerTimestamp(now)}-${audioSlug(selectedText)}.wav`;
+}
+
+/** Path of a reading aloud audio file relative to the ticket folder. */
+export function readerAudioRelativePath(fileName: string): string {
+	const name = (fileName ?? '').replace(/^[/\\]+/, '').split(/[\\/]/).pop() ?? '';
+	return `${READER_AUDIO_PREFIX}${name}`;
+}
+
+/** `20260114-093005` of a timestamp (local time). */
+export function readerTimestamp(now = Date.now()): string {
+	const date = new Date(now);
+	const pad = (value: number) => `${value}`.padStart(2, '0');
+	return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+/** First words of a selection as a file-name safe slug (at most 40 characters). */
+export function audioSlug(selectedText: string): string {
+	const words = (selectedText ?? '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '-').replace(/^-+|-+$/g, '');
+	if (!words) {
+		return 'audio';
+	}
+	return words.length <= 40 ? words : `${words.slice(0, 40).replace(/-+$/, '')}`;
+}
+
+/**
+ * A Reader card value as stored in a ticket: it is kept as JSON text, so a hand-written or
+ * half-written value must not break the card. Anything that is not a plain object gives the
+ * empty value back.
+ */
+export function parseReaderCardValue(raw: unknown): IReaderCardValue {
+	if (!raw) {
+		return {};
+	}
+	let parsed: unknown = raw;
+	if (typeof raw === 'string') {
+		const text = raw.trim();
+		if (!text) {
+			return {};
+		}
+		try {
+			parsed = JSON.parse(text);
+		} catch {
+			return {};
+		}
+	}
+	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+		return {};
+	}
+	const source = parsed as Record<string, unknown>;
+	const value: IReaderCardValue = {
+		filePath: typeof source['filePath'] === 'string' ? source['filePath'] : undefined,
+		fileName: typeof source['fileName'] === 'string' ? source['fileName'] : undefined,
+		kind: readerKindOf(source['kind']),
+		page: positiveInteger(source['page']),
+		zoom: positiveInteger(source['zoom']),
+		audioClips: parseAudioClips(source['audioClips']),
+	};
+	return value;
+}
+
+/** The card value as it is written back to the ticket: JSON text without the empty keys. */
+export function stringifyReaderCardValue(value: IReaderCardValue | undefined): string {
+	const source = value ?? {};
+	const result: Record<string, unknown> = {};
+	if (source.filePath) {
+		result['filePath'] = source.filePath;
+	}
+	if (source.fileName) {
+		result['fileName'] = source.fileName;
+	}
+	if (source.kind && source.kind !== 'unknown') {
+		result['kind'] = source.kind;
+	}
+	if (source.page && source.page > 0) {
+		result['page'] = source.page;
+	}
+	if (source.zoom && source.zoom > 0) {
+		result['zoom'] = source.zoom;
+	}
+	if (source.audioClips?.length) {
+		result['audioClips'] = source.audioClips.map(clip => ({
+			fileName: clip.fileName,
+			text: clip.text,
+			...(clip.source ? { source: clip.source } : {}),
+			...(typeof clip.createdAt === 'number' ? { createdAt: clip.createdAt } : {}),
+		}));
+	}
+	return JSON.stringify(result);
+}
+
+function readerKindOf(raw: unknown): ReaderKind | undefined {
+	return raw === 'pdf' || raw === 'markdown' || raw === 'text' ? raw : undefined;
+}
+
+function positiveInteger(raw: unknown): number | undefined {
+	return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : undefined;
+}
+
+function parseAudioClips(raw: unknown): readonly IReaderAudioClip[] | undefined {
+	if (!Array.isArray(raw)) {
+		return undefined;
+	}
+	const clips = raw
+		.filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+		.map(item => ({
+			fileName: typeof item['fileName'] === 'string' ? item['fileName'] : '',
+			text: typeof item['text'] === 'string' ? item['text'] : '',
+			source: typeof item['source'] === 'string' ? item['source'] : undefined,
+			createdAt: positiveInteger(item['createdAt']),
+		}))
+		.filter(clip => !!clip.fileName);
+	return clips.length ? clips : undefined;
+}

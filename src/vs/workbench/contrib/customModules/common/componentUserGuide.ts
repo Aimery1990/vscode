@@ -434,6 +434,24 @@ export const COMPONENT_USER_GUIDES: Partial<Record<CustomFieldType, IComponentUs
 		],
 		features: ['Documents, images and any other file.', 'Kept next to the ticket on this computer.']
 	},
+	reader: {
+		about: 'A reading room: your study material on the left, your notes and the AI chat on the right. Read a PDF, Markdown or text file, select a passage and ask the AI about it, save a note, listen to it, or turn it into a ticket.',
+		howToUse: [
+			'Add the card to a ticket (Freestyle tickets are the usual choice).',
+			'Pick a PDF, Markdown (.md) or text (.txt) file on the card, or drag the file onto it. The file is copied into the ticket\'s attachments.',
+			'Select a passage in the document and right-click: Ask AI, Make note, Read aloud or Make ticket.',
+			'Your notes are Note tickets under this ticket, so they stay with it.',
+			'Select text in the notes or in the chat and right-click to turn it into a note or a ticket.'
+		],
+		features: [
+			'PDF pages with selectable text, Markdown and plain text.',
+			'Ask AI takes the selected text into the chat as a quote.',
+			'Make note creates a Note ticket under this ticket.',
+			'Read aloud uses the default voice you set up in Settings, and keeps the text and the audio on that note.',
+			'Make ticket creates a ticket of any type of this workspace from the selected text.'
+		],
+		sample: { readerFileName: 'chapter-1.pdf', readerKind: 'pdf' }
+	},
 	button_group: {
 		about: 'Buttons such as Approve and Reject. A run that reaches them waits until a person clicks one.',
 		howToUse: [

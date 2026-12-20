@@ -1954,6 +1954,58 @@ export const COMPONENT_SPECS = {
 		templatePalette: { defaultName: 'Attachment' }
 	},
 
+	reader: {
+		type: 'reader',
+		displayName: 'Reader (Document)',
+		icon: Codicon.book,
+		category: 'data',
+		usableIn: ['ticket'],
+		ai: 'exposed',
+		purpose: 'Read a document (PDF / Markdown / text) with notes, AI chat and read-aloud side by side.',
+		description: 'A study reader for one document. Import a PDF, Markdown (.md) or plain text (.txt) file: it is copied into the ticket attachments/ folder and shown on the left (PDF page by page with selectable text; Markdown rendered; text as-is). On the right you see the reading notes of this ticket (Note child tickets) and the Agent Central chat. Select text on the left (or inside a note / the chat) and use the context menu: Ask AI (quote it into the chat), Make note (create a Note child ticket from the quote), Read aloud (synthesize speech with your default voice; the audio file is saved under attachments/reader-audio/ and paired with its text), or Make ticket... (create a ticket of any template type from the quote). Ticket only.',
+		runtime: 'Passes the stored reader value (selected file, page, zoom) to later steps; the card itself is a UI reader and does not download anything.',
+		props: [
+			{ name: 'readerFilePath', kind: 'string', role: 'state', description: 'Selected document file path (in the ticket attachments/ folder).' },
+			{ name: 'readerFileName', kind: 'string', role: 'state', description: 'Selected document file name.' },
+			{ name: 'readerKind', kind: 'string', role: 'state', description: 'Document kind: pdf | markdown | text.' },
+			{ name: 'readerPage', kind: 'number', role: 'state', description: 'Current PDF page (1-based).' },
+			{ name: 'readerZoom', kind: 'number', role: 'state', description: 'Zoom factor for the PDF view (default 1).' },
+			{ name: 'readerAudioClips', kind: 'objectArray', role: 'state', description: 'Generated read-aloud clips: [{path, text, at?, noteTicketId?}] (audio file path and its text).' }
+		],
+		outputs: [
+			{ name: '{var}', type: 'object', when: 'both', description: 'the stored reader value (selected file, page, zoom, audio clips)' },
+			{ name: '{Label}', type: 'object', when: 'both', description: 'same value in Python, by the card title' }
+		],
+		example: { id: 'study_reader', label: 'Study Reader', type: 'reader', readerFilePath: 'attachments/chapter-1.pdf', readerFileName: 'chapter-1.pdf', readerKind: 'pdf', readerPage: 1, readerZoom: 1 },
+		notes: [
+			'Not available in workflow nodes.',
+			'Notes are Note child tickets of the current ticket; read-aloud audio files are saved under attachments/reader-audio/ of the current ticket.',
+			'Read aloud uses the default voice model configured in Settings (the same one the TTS Audio component uses).'
+		],
+		help: {
+			badge: 'Assets & Media',
+			summary: 'A two-column study reader: the document (PDF / Markdown / text) on the left, the ticket notes and the Agent Central chat on the right, with a text-selection menu (Ask AI, Make note, Read aloud, Make ticket).',
+			designerConfig: [
+				{ name: 'Document', desc: 'Import the document on the ticket: the file is copied into the ticket attachments/ folder and can be switched from the file dropdown.' },
+				{ name: 'Notes & Chat', desc: 'Reading notes are Note child tickets of this ticket; the chat panel is Agent Central with the selected text quoted in.' },
+				{ name: 'Read Aloud', desc: 'Speech is synthesized with the configured default voice model; the audio file is saved under attachments/reader-audio/ and listed with its text.' }
+			],
+			headline: 'How RUN_TICKETS Executes Reader',
+			steps: [
+				{ step: '1. Stored Value', detail: 'Reads the stored reader value: the selected file (readerFilePath / readerFileName), kind, current page, zoom and generated audio clips.' },
+				{ step: '2. Done Status', detail: 'The card is marked Done like any input and publishes the value for later steps.' }
+			],
+			variableResolution: '{output_var} in the ticket or workflow; TICKET_CONTEXT["<Title>"] or output_var in Python',
+			downstreamPassing: 'Later steps can read the selected file path and the list of read-aloud clips from the card output.',
+			syntaxExamples: ['{output_var}', 'TICKET_CONTEXT["<Title>"]'],
+			tips: [
+				'Select text on the left and right-click to quote it into the chat, save it as a note, read it aloud, or turn it into a ticket of any template type.',
+				'Everything the reader produces (notes, new tickets, audio files) stays under the current ticket: notes and tickets as children, audio under attachments/reader-audio/.'
+			]
+		},
+		templatePalette: { defaultName: 'Reader' }
+	},
+
 	button_group: {
 		type: 'button_group',
 		displayName: 'Action Buttons (Approval Gate)',
@@ -2153,7 +2205,7 @@ export const TEMPLATE_PALETTE_ORDER: readonly ComponentType[] = [
 	'parameters', 'prompt', 'ai_agent', 'tts', 'media_player', 'voice_note', 'browser', 'git', 'shell', 'check', 'schedule', 'python', 'http_request', 'table', 'output',
 	'create_tickets', 'run_tickets', 'get_outputs', 'display', 'sub_workflow', 'ssh',
 	'text', 'textarea', 'number', 'select', 'multiselect', 'switch', 'date', 'time', 'datetime', 'date_range', 'time_range', 'datetime_range',
-	'dynamic_list', 'attachment', 'button_group', 'quiz'
+	'dynamic_list', 'attachment', 'button_group', 'quiz', 'reader'
 ];
 
 /** Components of the workflow editor "Node Components" palette; shown alphabetically by label (UI-72). Every entry needs `nodePalette`. */
