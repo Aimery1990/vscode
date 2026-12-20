@@ -1018,13 +1018,13 @@ function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((c
 	append(row, $(`span${ThemeIcon.asCSSSelector(CHANGE_ICONS[c.kind])}`, { 'aria-hidden': 'true', style: 'opacity: 0.75; flex: none;' }));
 	if (c.kind === 'component') {
 		// CI-189: a component the agent ran directly: its title and type, status and time
-		append(row, $('span.ai-agent-component-text', { style: 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;' }, c.title ?? ''));
+		append(row, $('span.ai-agent-component-text', { style: 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto;' }, c.title ?? ''));
 		append(row, $('span.ai-agent-change-what', { 'data-status': c.what ?? '', style: `${HINT_STYLE} white-space: nowrap; flex: none;` }, c.what ?? ''));
 		return item;
 	}
 	if (c.kind === 'command') {
 		const failed = c.exitCode !== 0;
-		append(row, $('span.ai-agent-command-text', { title: `${c.title ?? ''}\nin ${c.target}`, style: `${MONO} font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;` }, `$ ${c.title ?? ''}`));
+		append(row, $('span.ai-agent-command-text', { title: `${c.title ?? ''}\nin ${c.target}`, style: `${MONO} font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto;` }, `$ ${c.title ?? ''}`));
 		append(row, $('span.ai-agent-command-exit', { 'data-exit-code': String(c.exitCode ?? ''), style: `${HINT_STYLE} white-space: nowrap; flex: none;${failed ? ' color: var(--vscode-editorWarning-foreground, #d7ba7d);' : ''}` }, `exit ${c.exitCode ?? '?'}${c.what && c.what !== 'succeeded' ? ` · ${c.what}` : ''}`));
 		if (copy) {
 			append(row, copyIconButton(copy, `command:${c.id}`, 'Copy command', 'Copy command (the whole command line)', 'ai-agent-copy-command', true, () => c.title ?? ''));
@@ -1034,7 +1034,8 @@ function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((c
 	// the path inside the agent's folder; the full path in the tooltip
 	const label = c.title || c.target || c.id;
 	const full = c.target || c.id;
-	const pathStyle = `${MONO} font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;`;
+	// UI-184: the path takes the free width so the counts and buttons of every row line up on the right
+	const pathStyle = `${MONO} font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto;`;
 	if (onOpen && c.kind !== 'file_deleted') {
 		const link = append(row, $('a.ai-agent-change-open', { role: 'button', tabindex: '0', title: `${OPEN_TITLES.file}: ${full}`, style: `${pathStyle} cursor: pointer; color: var(--vscode-textLink-foreground); text-decoration: none;` }, label));
 		const open = (ev: Event) => { ev.preventDefault(); ev.stopPropagation(); onOpen(c); };
@@ -1044,7 +1045,7 @@ function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((c
 		append(row, $('span', { title: full, style: pathStyle }, label));
 	}
 	if (c.what) {
-		append(row, $('span.ai-agent-change-what', { style: `${HINT_STYLE} white-space: nowrap; flex: none;` }, c.what));
+		append(row, $('span.ai-agent-change-what', { style: `${HINT_STYLE} white-space: nowrap; flex: none; min-width: 52px; text-align: right; font-variant-numeric: tabular-nums;` }, c.what));
 	}
 	if (c.diff) {
 		const toggle = append(row, accButton('Show diff', 'secondary', { small: true, className: 'ai-agent-show-diff' })) as HTMLButtonElement;
