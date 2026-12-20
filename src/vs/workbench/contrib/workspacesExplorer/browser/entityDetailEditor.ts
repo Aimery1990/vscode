@@ -12859,9 +12859,7 @@ ${rawErr}
 			gemini: [
 				{ id: 'gemini-2.5-flash', label: 'Google Gemini 2.5 Flash' },
 				{ id: 'gemini-2.5-pro', label: 'Google Gemini 2.5 Pro' },
-				{ id: 'gemini-2.0-flash', label: 'Google Gemini 2.0 Flash' },
-				{ id: 'gemini-1.5-pro', label: 'Google Gemini 1.5 Pro' },
-				{ id: 'gemini-1.5-flash', label: 'Google Gemini 1.5 Flash' },
+				{ id: 'gemini-2.5-flash-lite', label: 'Google Gemini 2.5 Flash-Lite' },
 				{ id: 'custom', label: 'Custom Model ID...' }
 			],
 			anthropic: [
@@ -14071,7 +14069,7 @@ ${rawErr}
 					if (!models.some(m => m.id === nextModel) || this._isModelFromAnotherProvider(nextModel, nextProv)) {
 						// Pick smart default for provider
 						const preferred = nextProv === 'gemini'
-							? ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash', 'gemini-1.5-flash']
+							? ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite']
 							: nextProv === 'anthropic'
 								? ['claude-sonnet-4-5', 'claude-3-5-sonnet-20241022', 'claude-3-5-sonnet']
 								: ['gpt-4o', 'gpt-4o-mini', 'gpt-5'];

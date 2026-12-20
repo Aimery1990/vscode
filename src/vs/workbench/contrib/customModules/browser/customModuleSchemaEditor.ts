@@ -5069,7 +5069,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 							const fallbackModelsMap: Record<string, string[]> = {
 								openai: ['gpt-4o', 'gpt-4o-mini', 'o3-mini', 'gpt-4-turbo', 'gpt-3.5-turbo'],
-								gemini: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash', 'gemini-1.5-pro', 'gemini-1.5-flash'],
+								gemini: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite'],
 								anthropic: ['claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022', 'claude-3-opus-20240229'],
 								ollama: ['llama3.1', 'qwen2.5-coder', 'mistral', 'deepseek-r1'],
 								'custom-openai': ['gpt-4o'],
@@ -5238,7 +5238,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								field.targetProvider = providerSelect.value;
 								const models = getModelsForProvider(field.targetProvider);
 								const preferred = field.targetProvider === 'gemini'
-									? ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash', 'gemini-1.5-flash']
+									? ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite']
 									: field.targetProvider === 'anthropic'
 										? ['claude-sonnet-4-5', 'claude-3-5-sonnet-20241022', 'claude-3-5-sonnet']
 										: ['gpt-4o', 'gpt-4o-mini', 'gpt-5'];

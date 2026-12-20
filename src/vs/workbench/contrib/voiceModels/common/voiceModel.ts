@@ -51,8 +51,8 @@ export const VOICE_PROVIDER_CATALOG: readonly IVoiceProviderOption[] = [
 		label: 'Google Gemini',
 		credentialProviderIds: ['gemini', 'google'],
 		models: [
-			{ id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', description: 'Fast multimodal model that understands audio.', recommended: true },
-			{ id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite', description: 'Cheapest Gemini option.' },
+			{ id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite', description: 'Cheapest Gemini option. Good for everyday dictation.', recommended: true },
+			{ id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', description: 'Fast multimodal model that understands audio.' },
 			{ id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', description: 'Most capable Gemini, slower and more expensive.' }
 		]
 	},
@@ -63,6 +63,39 @@ export const VOICE_PROVIDER_CATALOG: readonly IVoiceProviderOption[] = [
 		models: []
 	}
 ];
+
+/**
+ * UI-180: Gemini model ids Google retired (gemini-1.5-*, gemini-2.0-*). Saved voice models using one are moved to
+ * {@link RETIRED_GEMINI_REPLACEMENT_MODEL_ID} on load.
+ */
+export function isRetiredGeminiModelId(modelId: string | undefined): boolean {
+	return !!modelId && /^(models\/)?gemini-(1\.5|2\.0)(-|$)/i.test(modelId.trim());
+}
+
+/** UI-180: the model that replaces a retired Gemini voice model (cheapest current Gemini, same Google key). */
+export const RETIRED_GEMINI_REPLACEMENT_MODEL_ID = 'gemini-2.5-flash-lite';
+
+/** UI-180: the plain sentence shown first when the provider says the voice model does not exist any more. */
+export const VOICE_MODEL_UNAVAILABLE_MESSAGE = 'This voice model is no longer available. Choose another one in Voice models.';
+
+/** UI-180: true when a provider error says the model is unknown, retired or not supported (Gemini 404, OpenAI model_not_found, ...). */
+export function isVoiceModelUnavailableError(raw: string | undefined): boolean {
+	if (!raw) {
+		return false;
+	}
+	return /is not found for API version|not supported for generateContent|model_not_found|ModelNotFound|model[^.\n]{0,80}\b(not found|does not exist|is not supported|has been (deprecated|retired|discontinued)|is no longer available)/i.test(raw);
+}
+
+/**
+ * UI-180: an error for the user. When the model is no longer available the plain sentence comes first and the
+ * original error is kept below it, unchanged; any other error is returned as it is. Calling it twice changes nothing.
+ */
+export function describeVoiceModelError(raw: string): string {
+	if (raw.startsWith(VOICE_MODEL_UNAVAILABLE_MESSAGE) || !isVoiceModelUnavailableError(raw)) {
+		return raw;
+	}
+	return `${VOICE_MODEL_UNAVAILABLE_MESSAGE}\nOriginal error: ${raw}`;
+}
 
 export function getVoiceProviderOption(provider: string | undefined): IVoiceProviderOption | undefined {
 	return VOICE_PROVIDER_CATALOG.find(p => p.id === provider);

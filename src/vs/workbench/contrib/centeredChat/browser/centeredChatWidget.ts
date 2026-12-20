@@ -62,7 +62,7 @@ import { formatToolResultForChat, prepareToolResultForModel } from '../../aiAgen
 import { fallbackModelFor } from '../../aiAgent/browser/aiAgentModel.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { IVoiceModelService } from '../../../contrib/voiceModels/common/voiceModel.js';
+import { IVoiceModelService, VOICE_MODEL_UNAVAILABLE_MESSAGE } from '../../../contrib/voiceModels/common/voiceModel.js';
 import { IWorkspacesExplorerService } from '../../../contrib/workspacesExplorer/common/workspacesExplorer.js';
 import { TicketDataEngine } from '../../../contrib/workspacesExplorer/browser/tools/ticketDataEngine.js';
 import { withTicketAttachmentChange } from '../../../contrib/workspacesExplorer/browser/ticketAttachmentIntegrity.js';
@@ -3967,9 +3967,7 @@ export class CenteredChatWidget extends Disposable {
 			return [
 				'gemini-2.5-flash',
 				'gemini-2.5-pro',
-				'gemini-2.0-flash',
-				'gemini-1.5-pro',
-				'gemini-1.5-flash'
+				'gemini-2.5-flash-lite'
 			];
 		} else if (cred.providerId === 'anthropic') {
 			return [
@@ -6181,7 +6179,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				this.attachVoiceRecording(recording);
 				const reason = !result.error
 					? 'No speech was recognized in the recording.'
-					: text ? result.error : `Could not transcribe the recording: ${result.error}`;
+					: text || result.error.startsWith(VOICE_MODEL_UNAVAILABLE_MESSAGE) ? result.error : `Could not transcribe the recording: ${result.error}`;
 				this.showVoiceNotice(recording, reason);
 			}
 		} catch (err) {

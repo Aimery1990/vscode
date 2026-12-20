@@ -443,7 +443,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 
 		let testModel = '';
 		if (cred.providerId === 'gemini') {
-			testModel = 'gemini-1.5-flash';
+			testModel = 'gemini-2.5-flash-lite';
 		} else if (cred.providerId === 'openai') {
 			testModel = 'gpt-4o-mini';
 		} else if (cred.providerId === 'anthropic') {
@@ -518,7 +518,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		const sanitizedModel = (modelId || '').replace(/[\u2013\u2014\u2015\u2212\uFF0D]/g, '-').trim();
 
 		if (actualProvider === 'gemini') {
-			const cleanModel = sanitizedModel || 'gemini-1.5-flash';
+			const cleanModel = sanitizedModel || 'gemini-2.5-flash';
 			const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${apiKey}`;
 			const body = JSON.stringify({
 				contents: [{
@@ -1128,7 +1128,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				if (sanitizedModel && sanitizedModel.toLowerCase().includes('gemini')) {
 					candidateModels.push(sanitizedModel.replace(/^models\//, ''));
 				}
-				for (const fallbackModel of ['gemini-2.5-flash-preview-tts', 'gemini-2.0-flash', 'gemini-2.0-flash-exp']) {
+				for (const fallbackModel of ['gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts']) {
 					if (!candidateModels.includes(fallbackModel)) {
 						candidateModels.push(fallbackModel);
 					}

@@ -11,7 +11,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { ALIYUN_PROVIDER_ID, getDefaultBaseUrl, IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
-import { getVoiceProviderOption, IResolvedTimedModel, ITimedTranscribeOptions, ITimedTranscribeResult, ITranscribeAudioOptions, IVoiceModel, IVoiceModelService, ITranscribeResult, VOICE_PROVIDER_CATALOG, VoiceModelProvider } from '../common/voiceModel.js';
+import { describeVoiceModelError, getVoiceProviderOption, isRetiredGeminiModelId, RETIRED_GEMINI_REPLACEMENT_MODEL_ID, IResolvedTimedModel, ITimedTranscribeOptions, ITimedTranscribeResult, ITranscribeAudioOptions, IVoiceModel, IVoiceModelService, ITranscribeResult, VOICE_PROVIDER_CATALOG, VoiceModelProvider } from '../common/voiceModel.js';
 import { needsSegmentedTranscription, planTranscriptionSegments, SURELY_SHORT_BYTES, transcribeSegments } from '../common/longAudioTranscription.js';
 import { ASR_SAMPLE_RATE } from '../common/wavAudio.js';
 import { decodeAudioTo16kMono } from './subtitleExtractor.js';
@@ -46,25 +46,38 @@ const STORAGE_KEY_ACTIVE_ID = 'workbench.voiceModels.activeId';
 /** Ids of built-in models the user deleted; they are not re-added on load. */
 const STORAGE_KEY_REMOVED_BUILTINS = 'workbench.voiceModels.removedBuiltIns';
 
+/** UI-180: the built-in model that is active on first run (cheapest current Gemini). */
+const DEFAULT_ACTIVE_ID = 'gemini-2.5-flash-lite-voice';
+
 const DEFAULT_MODELS: IVoiceModel[] = [
 	{
-		id: 'gemini-1.5-flash-voice',
-		name: 'Google Gemini 1.5 Flash (Audio STT)',
+		id: DEFAULT_ACTIVE_ID,
+		name: 'Google Gemini 2.5 Flash-Lite',
 		provider: 'gemini',
-		modelId: 'gemini-1.5-flash',
+		modelId: 'gemini-2.5-flash-lite',
 		isBuiltIn: true,
 		isDefault: true,
 		createdAt: 1718000000000,
 		connectionStatus: 'unverified'
 	},
 	{
-		id: 'gemini-2.0-flash-voice',
-		name: 'Google Gemini 2.0 Flash (Audio STT)',
+		id: 'gemini-2.5-flash-voice',
+		name: 'Google Gemini 2.5 Flash',
 		provider: 'gemini',
-		modelId: 'gemini-2.0-flash',
+		modelId: 'gemini-2.5-flash',
 		isBuiltIn: true,
 		isDefault: false,
 		createdAt: 1718000000001,
+		connectionStatus: 'unverified'
+	},
+	{
+		id: 'aliyun-qwen3-asr-flash-us-voice',
+		name: 'Alibaba Cloud Qwen3 ASR Flash (US region)',
+		provider: 'aliyun',
+		modelId: 'qwen3-asr-flash-us',
+		isBuiltIn: true,
+		isDefault: false,
+		createdAt: 1718000000003,
 		connectionStatus: 'unverified'
 	},
 	{
@@ -78,6 +91,97 @@ const DEFAULT_MODELS: IVoiceModel[] = [
 		connectionStatus: 'unverified'
 	}
 ];
+
+/** UI-180: retired built-ins (Google shut these Gemini models down) and the built-in that replaces each one. */
+const RETIRED_BUILTIN_REPLACEMENTS: Readonly<Record<string, string>> = {
+	'gemini-1.5-flash-voice': DEFAULT_ACTIVE_ID,
+	'gemini-2.0-flash-voice': 'gemini-2.5-flash-voice'
+};
+
+/** UI-180: "Gemini 1.5 Flash", "gemini-2.0-flash-lite", ... in a model name become the replacement model's name. */
+function migratedGeminiName(name: string): string {
+	return name.replace(/gemini[\s-]*(1\.5|2\.0)([\s-]*(flash|pro)(-?(lite|8b|exp|\d+))*)?/ig, 'Gemini 2.5 Flash-Lite');
+}
+
+export interface IVoiceModelMigration {
+	readonly models: IVoiceModel[];
+	readonly removedBuiltIns: Set<string>;
+	/** The active id after migration (unchanged unless it pointed to a retired built-in). */
+	readonly activeId: string | undefined;
+	readonly changed: boolean;
+}
+
+/**
+ * UI-180: moves saved voice models off retired Gemini ids and merges in the current built-ins.
+ * - A retired built-in is dropped; its replacement built-in is added like any built-in. If the user had deleted
+ *   the retired built-in, its replacement counts as deleted too.
+ * - A user-added model with a retired Gemini id keeps its id and settings; its model id becomes Gemini 2.5 Flash-Lite.
+ * - A built-in is not added again when a model with the same provider and model id is already saved (no duplicates).
+ * - An active retired built-in becomes the Gemini 2.5 Flash-Lite model. Running it again changes nothing.
+ */
+export function migrateVoiceModels(saved: readonly IVoiceModel[], removedBuiltInsIn: ReadonlySet<string>, savedActive: string | undefined): IVoiceModelMigration {
+	let changed = false;
+	const removedBuiltIns = new Set(removedBuiltInsIn);
+	for (const [oldId, newId] of Object.entries(RETIRED_BUILTIN_REPLACEMENTS)) {
+		if (removedBuiltIns.has(oldId) && !removedBuiltIns.has(newId)) {
+			removedBuiltIns.add(newId);
+			changed = true;
+		}
+	}
+
+	let activeWasRetired = false;
+	const models: IVoiceModel[] = [];
+	for (const m of saved) {
+		if (Object.prototype.hasOwnProperty.call(RETIRED_BUILTIN_REPLACEMENTS, m.id)) {
+			changed = true;
+			activeWasRetired ||= m.id === savedActive;
+			continue;
+		}
+		if (m.provider === 'gemini' && isRetiredGeminiModelId(m.modelId)) {
+			changed = true;
+			models.push({
+				...m,
+				name: migratedGeminiName(m.name),
+				modelId: RETIRED_GEMINI_REPLACEMENT_MODEL_ID,
+				connectionStatus: 'unverified',
+				connectionMessage: undefined,
+				lastVerifiedAt: undefined
+			});
+			continue;
+		}
+		models.push(m);
+	}
+	if (savedActive && Object.prototype.hasOwnProperty.call(RETIRED_BUILTIN_REPLACEMENTS, savedActive)) {
+		activeWasRetired = true;
+	}
+
+	for (const def of DEFAULT_MODELS) {
+		if (removedBuiltIns.has(def.id) || models.some(m => m.id === def.id || (m.provider === def.provider && m.modelId === def.modelId))) {
+			continue;
+		}
+		models.push({ ...def, isDefault: false });
+		// a new built-in added to an existing list is a change only when the list already existed
+		changed ||= saved.length > 0;
+	}
+
+	let activeId = savedActive;
+	if (activeWasRetired) {
+		const target = models.find(m => m.id === DEFAULT_ACTIVE_ID)
+			?? models.find(m => m.provider === 'gemini' && m.modelId === RETIRED_GEMINI_REPLACEMENT_MODEL_ID)
+			?? models.find(m => m.isDefault)
+			?? models[0];
+		activeId = target?.id;
+		changed = true;
+	}
+	if (changed && activeId) {
+		for (let i = 0; i < models.length; i++) {
+			if (!!models[i].isDefault !== (models[i].id === activeId)) {
+				models[i] = { ...models[i], isDefault: models[i].id === activeId };
+			}
+		}
+	}
+	return { models, removedBuiltIns, activeId, changed };
+}
 
 export class VoiceModelService extends Disposable implements IVoiceModelService {
 	declare readonly _serviceBrand: undefined;
@@ -128,30 +232,32 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 		}
 
 		const removedBuiltIns = this._getRemovedBuiltIns();
-		const builtIns = DEFAULT_MODELS.filter(def => !removedBuiltIns.has(def.id));
 
 		if (savedModels.length === 0 && removedBuiltIns.size === 0) {
-			this._models = [...builtIns];
-			this._activeModelId = 'gemini-1.5-flash-voice';
+			this._models = DEFAULT_MODELS.map(def => ({ ...def }));
+			this._activeModelId = DEFAULT_ACTIVE_ID;
 			// CI-187: the defaults are only written for a signed-in account (nothing is stored for "signed out")
 			if (hasCurrentAnyAgentAccount(this.storageService)) {
 				this._saveModels();
 			}
+			return;
+		}
+
+		// UI-180: retired Gemini models move to Gemini 2.5; built-ins are added unless the user deleted them
+		const savedActive = this.storageService.get(accountStorageKey(STORAGE_KEY_ACTIVE_ID, this.storageService), StorageScope.PROFILE);
+		const migration = migrateVoiceModels(savedModels, removedBuiltIns, savedActive);
+		this._models = migration.models;
+		if (migration.activeId && this._models.some(m => m.id === migration.activeId)) {
+			this._activeModelId = migration.activeId;
 		} else {
-			// Ensure built-in models exist (unless the user deleted them)
-			for (const def of builtIns) {
-				if (!savedModels.some(m => m.id === def.id)) {
-					savedModels.push({ ...def });
-				}
+			const defActive = this._models.find(m => m.isDefault) || this._models[0];
+			this._activeModelId = defActive?.id || '';
+		}
+		if (migration.changed && hasCurrentAnyAgentAccount(this.storageService)) {
+			if (migration.removedBuiltIns.size !== removedBuiltIns.size) {
+				this.storageService.store(accountStorageKey(STORAGE_KEY_REMOVED_BUILTINS, this.storageService), JSON.stringify([...migration.removedBuiltIns]), StorageScope.PROFILE, StorageTarget.USER);
 			}
-			this._models = savedModels;
-			const savedActive = this.storageService.get(accountStorageKey(STORAGE_KEY_ACTIVE_ID, this.storageService), StorageScope.PROFILE);
-			if (savedActive && this._models.some(m => m.id === savedActive)) {
-				this._activeModelId = savedActive;
-			} else {
-				const defActive = this._models.find(m => m.isDefault) || this._models[0];
-				this._activeModelId = defActive?.id || '';
-			}
+			this._saveModels();
 		}
 	}
 
@@ -346,6 +452,17 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 	}
 
 	async testVoiceModel(model: IVoiceModel): Promise<{ success: boolean; message: string }> {
+		const res = await this._testVoiceModel(model);
+		if (res.success || res.message === describeVoiceModelError(res.message)) {
+			return res;
+		}
+		// UI-180: the same plain sentence + original error as a failed transcription
+		const message = describeVoiceModelError(res.message);
+		await this._updateModelStatus(model.id, 'error', message);
+		return { success: false, message };
+	}
+
+	private async _testVoiceModel(model: IVoiceModel): Promise<{ success: boolean; message: string }> {
 		const apiKey = await this.resolveApiKey(model);
 		if (!apiKey && model.provider !== 'custom') {
 			const res = {
@@ -358,7 +475,7 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 
 		try {
 			if (model.provider === 'gemini') {
-				const cleanModel = model.modelId || 'gemini-1.5-flash';
+				const cleanModel = model.modelId || RETIRED_GEMINI_REPLACEMENT_MODEL_ID;
 				const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${apiKey}`;
 				const body = JSON.stringify({
 					contents: [{
@@ -483,6 +600,12 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 	}
 
 	async transcribeAudio(audioBlob: Blob, options: ITranscribeAudioOptions = {}): Promise<ITranscribeResult> {
+		const result = await this._transcribeAudio(audioBlob, options);
+		// UI-180: "model not found / retired" gets a plain sentence first; the original error stays below it
+		return result.error ? { ...result, error: describeVoiceModelError(result.error) } : result;
+	}
+
+	private async _transcribeAudio(audioBlob: Blob, options: ITranscribeAudioOptions): Promise<ITranscribeResult> {
 		const activeModel = await this.getActiveVoiceModel();
 		if (!activeModel) {
 			return { text: '', error: 'No voice model configured. Please configure a Voice Model in Settings.' };
@@ -546,7 +669,7 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 		const arrayBuffer = await audioBlob.arrayBuffer();
 		const base64Audio = this._arrayBufferToBase64(arrayBuffer);
 		const mimeType = audioBlob.type || 'audio/webm';
-		const cleanModel = model.modelId || 'gemini-1.5-flash';
+		const cleanModel = model.modelId || RETIRED_GEMINI_REPLACEMENT_MODEL_ID;
 
 		const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${apiKey}`;
 

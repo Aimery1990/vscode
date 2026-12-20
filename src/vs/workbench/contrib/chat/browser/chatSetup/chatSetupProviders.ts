@@ -490,7 +490,7 @@ export class SetupAgent extends Disposable implements IChatAgentImplementation {
 		languageModelToolsService: ILanguageModelToolsService,
 		requestService: IRequestService
 	): Promise<void> {
-		const cleanModel = cred.cachedModels?.[0] || (cred.providerId === 'gemini' ? 'gemini-1.5-flash' : cred.providerId === 'openai' ? 'gpt-4o' : 'claude-3-5-sonnet-20241022');
+		const cleanModel = cred.cachedModels?.[0] || (cred.providerId === 'gemini' ? 'gemini-2.5-flash' : cred.providerId === 'openai' ? 'gpt-4o' : 'claude-3-5-sonnet-20241022');
 		if (cred.providerId === 'gemini') {
 			const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:streamGenerateContent?key=${apiKey}&alt=sse`;
 			const response = await requestService.request({

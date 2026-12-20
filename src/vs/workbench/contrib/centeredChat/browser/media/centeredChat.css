@@ -1577,7 +1577,8 @@ Streaming & Markdown Output Styles
 .centered-chat-voice-notice-text {
 	flex: 1 1 auto;
 	min-width: 0;
-	white-space: normal;
+	/* UI-180: the plain sentence and the original error sit on their own lines */
+	white-space: pre-line;
 	overflow-wrap: anywhere;
 }
 
