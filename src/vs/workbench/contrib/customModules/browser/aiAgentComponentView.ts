@@ -15,7 +15,7 @@ import { AI_AGENT_DEFAULTS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgent
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
-import { accButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
+import { accButton, accChip, accChipRow, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
 import { activeToolGrants, aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
 import { IProjectMapFormHost, IProjectMapStatus, projectMapStatusLine, projectPlaceLine } from '../../aiAgent/common/projectMapTools.js';
 import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
@@ -246,24 +246,17 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	goal.readOnly = ro;
 	goal.oninput = () => { config.agentGoal = goal.value; emit('agentGoal'); };
 	goal.onchange = () => askPermissionHint();
-	// CI-209: "Use a card's result": one button per earlier card puts {card title} into the goal (where the cursor was,
-	// or on a new line at the end); the run fills in that card's current value (secrets hidden). This replaced the
-	// "Cards the agent can read" ticks: {card title} is the one way to give the agent a card's value.
+	// CI-209: the same "+ {Title}" insert chips as the AI Prompt card, right under the goal: Title, Description and the
+	// cards before this one; 4 shown, "+N More..." for the rest. A click puts the reference where the cursor was (or at
+	// the end); the run fills in that card's current value (secrets hidden).
 	let goalSelection: { start: number; end: number } | undefined;
 	const rememberSelection = () => { goalSelection = { start: goal.selectionStart, end: goal.selectionEnd }; };
 	for (const ev of ['focus', 'select', 'keyup', 'mouseup', 'input']) {
 		goal.addEventListener(ev, rememberSelection);
 	}
-	const refBox = append(goalBox, $('div.ai-agent-card-refs', { 'data-role': 'ai-agent-card-refs', style: 'display: flex; flex-direction: column; gap: 3px; margin-top: 4px;' }));
-	append(refBox, $('label', { style: LABEL_STYLE }, 'Use a card\'s result'));
-	append(refBox, $('div', { style: HINT_STYLE }, 'Click a card to put its result into the goal as {card name}. The AI gets that card\'s current value when it runs. Secrets are hidden.'));
-	const refList = append(refBox, $('div.ai-agent-card-ref-list', { style: 'display: flex; flex-wrap: wrap; gap: 4px 6px;' }));
-	const cardTitles = [...new Set((options.cardChoices ?? []).map(t => t.trim()).filter(Boolean))];
-	if (cardTitles.length === 0) {
-		append(refList, $('span.ai-agent-card-ref-none', { style: HINT_STYLE }, 'There are no earlier cards on this ticket.'));
-	}
-	for (const title of cardTitles) {
-		const btn = append(refList, accButton(title, 'secondary', { small: true, icon: Codicon.symbolVariable, className: 'ai-agent-card-ref', attrs: { 'data-card': title, title: `Put {${title}} into the goal` } })) as HTMLButtonElement;
+	const refTitles = [...new Set(['Title', 'Description', ...(options.cardChoices ?? []).map(t => t.trim()).filter(Boolean)])];
+	const chip = (title: string) => {
+		const btn = accChip(`+ {${title}}`, { 'data-card': title, title: `Insert {${title}}` }, 'ai-agent-card-ref');
 		btn.disabled = ro;
 		// keep the goal's cursor (a click would otherwise move the focus first)
 		btn.onmousedown = ev => ev.preventDefault();
@@ -283,7 +276,25 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			goal.setSelectionRange(caret, caret);
 			rememberSelection();
 		};
+		return btn;
+	};
+	const MAX_VISIBLE_CHIPS = 4;
+	const hiddenTitles = refTitles.slice(MAX_VISIBLE_CHIPS);
+	const hiddenGroup = $('span.ai-agent-card-ref-hidden', { style: 'display: none;' }, ...hiddenTitles.map(chip));
+	const chipNodes: Node[] = refTitles.slice(0, MAX_VISIBLE_CHIPS).map(chip);
+	if (hiddenTitles.length > 0) {
+		const more = accChip(`+${hiddenTitles.length} More...`, { title: 'Show / hide more referenceable fields' }, 'acc-chip-more');
+		more.onclick = ev => {
+			ev.preventDefault();
+			const show = hiddenGroup.style.display === 'none';
+			hiddenGroup.style.display = show ? 'contents' : 'none';
+			more.textContent = show ? 'Less' : `+${hiddenTitles.length} More...`;
+		};
+		chipNodes.push(hiddenGroup, more);
 	}
+	const refRow = append(goalBox, accChipRow(chipNodes, 'ai-agent-card-refs'));
+	refRow.setAttribute('data-role', 'ai-agent-card-refs');
+	refRow.style.marginTop = '4px';
 
 	// 2. Rules
 	const rulesBox = field(root, 'Rules (optional)');
