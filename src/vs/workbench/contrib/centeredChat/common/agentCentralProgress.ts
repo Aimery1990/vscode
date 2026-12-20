@@ -61,6 +61,8 @@ export const AGENT_CENTRAL_TOOL_PLAIN_NAMES: Readonly<Record<string, string>> = 
 	anyagent_run_command: 'Running a command',
 	anyagent_list_components: 'Listing the components',
 	anyagent_get_component_spec: 'Reading a component\'s settings',
+	anyagent_validate_component_config: 'Checking a component\'s settings',
+	anyagent_edit_components: 'Changing the cards',
 	anyagent_run_component: 'Running a component',
 	anyagent_memory_list: 'Listing the memories',
 	anyagent_memory_read: 'Reading a memory',

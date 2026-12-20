@@ -9,7 +9,7 @@ import { validateComponentConfig } from '../../customModules/common/componentCon
 import { ICodingToolContext, IPathRefusal, IResolvedPath } from '../common/codingTools.js';
 import { permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { permissionById } from '../common/aiAgentToolGroups.js';
-import { componentRunMissingPermission, componentRunNeeds, componentRunPolicy, componentRunProblem, GET_COMPONENT_SPEC_TOOL, LIST_COMPONENTS_TOOL, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
+import { componentRunMissingPermission, componentRunNeeds, componentRunPolicy, componentRunProblem, GET_COMPONENT_SPEC_TOOL, LIST_COMPONENTS_TOOL, RUN_COMPONENT_TOOL, VALIDATE_COMPONENT_CONFIG_TOOL } from '../common/componentTools.js';
 
 /*
  * CI-189 (ANYAG-0837): the work of anyagent_list_components / get_component_spec / run_component. A component runs
@@ -105,6 +105,23 @@ export function componentSpec(type: unknown): IComponentToolOutcome {
 	});
 }
 
+/** CI-31: validate_component_config: the settings checked like a card the AI writes (nothing runs or is saved). */
+export function validateComponent(args: Record<string, unknown>): IComponentToolOutcome {
+	const type = typeof args.type === 'string' ? args.type.trim().toLowerCase() : '';
+	const spec = getComponentSpec(type);
+	if (!spec || spec.ai !== 'exposed') {
+		return fail(`Unknown component type '${String(args.type ?? '')}'. anyagent_list_components lists them.`);
+	}
+	if (!args.config || typeof args.config !== 'object' || Array.isArray(args.config)) {
+		return fail('\'config\' must be an object of the component\'s settings, e.g. {"shellScript": "ls"}.');
+	}
+	const errors = validateComponentConfig(type, args.config as Record<string, unknown>, { writableRoles: ['config'], checkRequired: args.check_required !== false, aiWrite: true });
+	return ok({
+		type, valid: errors.length === 0,
+		...(errors.length ? { problems: errors.map(e => e.message), hint: 'anyagent_get_component_spec lists the settings of this type.' } : {})
+	});
+}
+
 /**
  * run_component: checks the type, the permissions, the settings and the folders, then runs it through the host.
  * `guard` resolves a folder inside the allowed folders (codingToolsService).
@@ -182,6 +199,7 @@ export function runComponentToolById(toolId: string, args: Record<string, unknow
 	switch (toolId) {
 		case LIST_COMPONENTS_TOOL: return listComponents(ctx.permissions);
 		case GET_COMPONENT_SPEC_TOOL: return componentSpec(args.type);
+		case VALIDATE_COMPONENT_CONFIG_TOOL: return validateComponent(args);
 		case RUN_COMPONENT_TOOL: return runComponent(args, ctx, guard, token);
 		default: return fail(`${toolId} is not a component tool.`);
 	}

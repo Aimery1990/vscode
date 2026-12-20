@@ -11,6 +11,8 @@ import { IPathService } from '../../../../services/path/common/pathService.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { TicketDataEngine } from './ticketDataEngine.js';
+import { EditComponentsTool } from './componentEditTool.js';
+import { ICustomModulesService } from '../../../customModules/common/customModules.js';
 import { AddExistingWorkspaceTool, CreateWorkspaceTool, IWorkspaceToolServices, ListWorkspacesTool } from './workspaceTools.js';
 import { CheckTicketRelationsTool, CreateTicketTool, DeleteTicketTool, GetTicketDataTool, GetTicketHistoryTool, ManageAttachmentsTool, ManageLinksTool, MoveTicketTool, OperateTicketTableTool, QueryWorkspaceTreeTool, UpdateTicketTool } from './ticketTools.js';
 
@@ -25,6 +27,7 @@ export class TicketToolsContribution extends Disposable implements IWorkbenchCon
 		@IFileService fileService: IFileService,
 		@IPathService pathService: IPathService,
 		@IViewsService viewsService: IViewsService,
+		@ICustomModulesService customModulesService: ICustomModulesService,
 	) {
 		super();
 
@@ -54,6 +57,9 @@ export class TicketToolsContribution extends Disposable implements IWorkbenchCon
 		this._register(toolsService.registerTool(moveTool.getToolData(), moveTool));
 		this._register(toolsService.registerTool(checkRelationsTool.getToolData(), checkRelationsTool));
 		this._register(toolsService.registerTool(attachmentsTool.getToolData(), attachmentsTool));
+		// CI-31: add / change / remove one card of a template or a Freestyle ticket
+		const editComponentsTool = new EditComponentsTool(engine, fileService, customModulesService, toolsService);
+		this._register(toolsService.registerTool(editComponentsTool.getToolData(), editComponentsTool));
 
 		// CI-113: create a workspace / add an existing one; it shows up in the Workspaces pane right away
 		const workspaceServices: IWorkspaceToolServices = { workspacesExplorerService, fileService, pathService, viewsService };

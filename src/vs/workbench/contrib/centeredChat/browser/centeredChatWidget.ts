@@ -30,6 +30,7 @@ import { permissionRequests, renderPermissionRequest } from '../../aiAgent/brows
 import { AGENT_WORK_GUIDE, isComponentTool } from '../../aiAgent/common/componentTools.js';
 import { isProjectMapTool } from '../../aiAgent/common/projectMapTools.js';
 import { agentToolEntry, toolAllowedBy } from '../../aiAgent/common/agentToolRegistry.js';
+import { AI_AGENT_PERMISSIONS, DEFAULT_AI_AGENT_PERMISSIONS } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from '../../workflowsManager/browser/aiAgentRunTools.js';
 import { createSubWorkflowCallChain } from '../../workflowsManager/common/subWorkflowCallGraph.js';
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
@@ -4355,18 +4356,11 @@ When the user gives you a request or when structured context is provided (such a
 
 ${AGENT_CENTRAL_REAL_TOOLS_RULE}
 
-AVAILABLE ANYAGENT TOOLS (every AnyAgent AI tool; if one below is not in your tool list, this build does not have it: never pretend to call it):
+AVAILABLE ANYAGENT TOOLS (each tool's own description has the details; if one below is not in your tool list, this build does not have it: never pretend to call it):
 ${describeAgentCentralToolsForPrompt()}
-
-WHICH TOOL FOR WHAT:
-- Workspaces, tickets, links and templates: the anyagent_* ticket and template tools (they take workspace_id = code, root ticket ID or name).
-- Rows of a Data Table card: anyagent_operate_ticket_table.
-- Files in a ticket's Attachment card: anyagent_manage_attachments.
-- Workflow runs: anyagent_execute_workflow to start, anyagent_get_workflow_state to watch, anyagent_resume_workflow_step to continue a paused run or press an Action Buttons card the run waits at, anyagent_stop_workflow to stop. Only start or stop a run when the user asks.
+Only start or stop a workflow run when the user asks.
 
 ${AI_BUTTON_PRESS_RULE}
-- Workflow canvases: anyagent_get_workflow_context (what is around it) and anyagent_get_workflow (the canvas) to read, anyagent_edit_workflow to build or change nodes, links, conditions and cards. A run of a workflow ticket through anyagent_run_ticket returns its runId for anyagent_get_workflow_state / anyagent_stop_workflow.
-- CREATE_TICKETS, GET_TICKET, GET_TICKETS, GET_OUTPUTS, GET_PRIMITIVES_CATALOG: the same functions Python steps use. They need no running workflow, but they take workspace_uri = the absolute workspace folder path (from anyagent_list_workspaces), not a code or name.
 
 ${WORKFLOW_BUILD_GUIDANCE}
 
@@ -4388,7 +4382,6 @@ Whenever performing any mutating tool call (create, update, delete, manage_links
 TICKET IDS AND TICKET PATHS:
 A ticket is named by its ticket ID (e.g. "FNDJ1-0001") or by its Ticket Path (its folder path from the workspace root, e.g. "FNDJ1-0006/FNDJ1-0001"). A ticket's parent is the ticket folder that contains it; nothing else records parent / child relations, and the tools have no 'parent_path' parameter.
 - When the same ticket ID exists in more than one folder (a tool error lists their Ticket Paths), or when you act on a child from a parent's 'children' list, pass the Ticket Path as 'ticket_id' (e.g. ticket_id: "FNDJ1-0006/FNDJ1-0001").
-- To create a ticket, pass the ID or Ticket Path of the ticket to create under as 'parent_ticket' of anyagent_create_ticket ('/' for the workspace root).
 - To give a ticket a new parent, use anyagent_move_ticket (target_parent_id); Ticket Path, Parent Path and Sub Tickets are never written with anyagent_update_ticket.
 
 When user input looks like:
@@ -4425,8 +4418,8 @@ Whenever text you write contains several items (numbered steps 1. 2. 3., bullets
 
 CUSTOM MODULES (TICKET TEMPLATES):
 When the user asks for a new template, form, entity type or approval flow (e.g. expense reimbursement, contract review, a V-model document), create it with 'anyagent_generate_custom_module':
-1. module_id (kebab-case or snake_case), module_name, a fitting color, type_definition (what it is and why it is used), type_prompt (how an AI processes its tickets) and fields: cards chosen from the Base Primitives (text, textarea, select / multiselect with options, switch, date / time ranges, dynamic_list for repeated items, attachment, table ...). auto_open is true by default (the Schema Designer opens).
-2. AI cards: 'prompt' (AI Prompt) gives ONE model answer, no tools; 'ai_agent' (AI Agent) works on its own over several steps with the AnyAgent tools its agentTools permissions give (tickets.read, tickets.create, tickets.run, templates.read are the default of a new card; also tickets.change, tickets.delete, templates.create, templates.change, templates.delete, workspaces.add, and to write code files.read, files.create, files.change, files.delete, commands.run with agentFolders = the project folder; ticked permissions act without asking). Run just one card with anyagent_run_ticket only_card and read its result with anyagent_get_ticket_data. ${PREFER_FIXED_CARDS_TEMPLATE_RULE}
+1. module_id (kebab-case or snake_case), module_name, a fitting color, type_definition (what it is and why it is used), type_prompt (how an AI processes its tickets) and fields: cards chosen from the component types (anyagent_list_components; anyagent_get_component_spec for one). auto_open is true by default (the Schema Designer opens). To add, change or remove a single card later, use anyagent_edit_components.
+2. AI cards: 'prompt' (AI Prompt) gives ONE model answer, no tools; 'ai_agent' (AI Agent) works on its own over several steps with the AnyAgent tools its agentTools permissions give (${AI_AGENT_PERMISSIONS.map(p => p.id).join(', ')}; a new card has ${DEFAULT_AI_AGENT_PERMISSIONS.join(', ')}; the file and command permissions work in agentFolders; ticked permissions act without asking). Run just one card with anyagent_run_ticket only_card and read its result with anyagent_get_ticket_data. ${PREFER_FIXED_CARDS_TEMPLATE_RULE}
 3. INPUTS AND OUTPUT: a template is like a function. Give every NEW template an Inputs card (type 'parameters': the values a ticket of it needs, each a {variable}) and an Output card (type 'output': its result, e.g. {"label": "spec", "fieldKey": "<main card id>"} plus {"label": "success", "sourceExpression": "True"}). Leave one out only with a reason in 'no_inputs_reason' / 'no_output_reason'; otherwise they are added for you (default_cards and tell_the_user say so: tell the user).
 4. Changing only the '/Type Definition' or '/Type Prompt' of a template (e.g. via [Pre-Injected Template Instruction]): keep type_definition to 1 or 2 sentences and type_prompt directional, without field names, SQLite column names or {Variable} tokens; call 'anyagent_generate_custom_module' with module_id, the new text and 'auto_open': false, and omit 'fields' so every card is kept.
 

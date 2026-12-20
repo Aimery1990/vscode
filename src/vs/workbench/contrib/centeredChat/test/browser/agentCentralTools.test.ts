@@ -7,6 +7,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IToolData, ToolDataSource } from '../../../chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_TOOL_IDS, describeAgentCentralToolsForPrompt, getAgentCentralToolIds, IAgentCentralToolSource } from '../../common/agentCentralTools.js';
 import { CenteredChatWidget } from '../../browser/centeredChatWidget.js';
+import { AGENT_TOOLS } from '../../../aiAgent/common/agentToolRegistry.js';
+import { AI_AGENT_PERMISSIONS, DEFAULT_AI_AGENT_PERMISSIONS } from '../../../aiAgent/common/aiAgentToolGroups.js';
 
 /*
  * CI-136: Agent Central gets every AnyAgent AI tool from ONE list (the same for Anthropic, OpenAI and Gemini); a
@@ -19,7 +21,7 @@ suite('CI-136 Agent Central tool list', () => {
 		'anyagent_list_workspaces', 'anyagent_create_workspace', 'anyagent_add_existing_workspace',
 		'anyagent_get_ticket_data', 'anyagent_get_ticket_history', 'anyagent_query_workspace_tree', 'anyagent_create_ticket',
 		'anyagent_update_ticket', 'anyagent_delete_ticket', 'anyagent_move_ticket', 'anyagent_manage_links',
-		'anyagent_check_ticket_relations', 'anyagent_run_ticket', 'anyagent_operate_ticket_table', 'anyagent_manage_attachments',
+		'anyagent_check_ticket_relations', 'anyagent_run_ticket', 'anyagent_operate_ticket_table', 'anyagent_edit_components', 'anyagent_manage_attachments',
 		'anyagent_list_custom_modules', 'anyagent_generate_custom_module', 'anyagent_toggle_custom_module_status',
 		'anyagent_delete_custom_module', 'anyagent_list_credentials',
 		'anyagent_get_workflow_context', 'anyagent_get_workflow', 'anyagent_edit_workflow',
@@ -33,7 +35,7 @@ suite('CI-136 Agent Central tool list', () => {
 		// CI-192: the project map and the project notes (with the file tools)
 		'anyagent_project_map', 'anyagent_find_symbol', 'anyagent_file_outline', 'anyagent_save_project_note',
 		// CI-189: components as tools
-		'anyagent_list_components', 'anyagent_get_component_spec', 'anyagent_run_component'
+		'anyagent_list_components', 'anyagent_get_component_spec', 'anyagent_validate_component_config', 'anyagent_run_component'
 	];
 	/** CI-188: described by their own block of the system prompt (only when the setting gives them), not in the tool lines. */
 	const CODING = ['anyagent_list_files', 'anyagent_read_file', 'anyagent_search_files', 'anyagent_write_file', 'anyagent_edit_file', 'anyagent_delete_file', 'anyagent_run_command', 'anyagent_explore', 'anyagent_project_map', 'anyagent_find_symbol', 'anyagent_file_outline', 'anyagent_save_project_note'];
@@ -44,9 +46,9 @@ suite('CI-136 Agent Central tool list', () => {
 		return { getTool: id => map.get(id), getAllToolsIncludingDisabled: () => map.values() };
 	};
 
-	test('the list has all 52 AnyAgent tools, each once', () => {
+	test('the list has all 54 AnyAgent tools, each once', () => {
 		assert.deepStrictEqual([...AGENT_CENTRAL_TOOL_IDS].sort(), [...EXPECTED].sort());
-		assert.strictEqual(new Set(AGENT_CENTRAL_TOOL_IDS).size, 52);
+		assert.strictEqual(new Set(AGENT_CENTRAL_TOOL_IDS).size, 54);
 	});
 
 	test('every registered listed tool is given; an unregistered one is skipped; another anyagent_* tool is added; other tools are not', () => {
@@ -56,7 +58,7 @@ suite('CI-136 Agent Central tool list', () => {
 		assert.deepStrictEqual(getAgentCentralToolIds(source([])), []);
 	});
 
-	test('the system prompt names every tool and says when to use the table, attachment and workflow tools', () => {
+	test('CI-22: the system prompt names every tool once, with the registry\'s words only (no hand-written tool or permission lists)', () => {
 		const prompt = (CenteredChatWidget as unknown as { readonly ANYAGENT_SYSTEM_PROMPT: string }).ANYAGENT_SYSTEM_PROMPT;
 		for (const id of EXPECTED.filter(id => !CODING.includes(id))) {
 			assert.ok(prompt.includes(`- ${id}: `), id);
@@ -65,13 +67,20 @@ suite('CI-136 Agent Central tool list', () => {
 			assert.ok(!prompt.includes(`- ${id}: `), id);
 		}
 		assert.ok(prompt.includes(describeAgentCentralToolsForPrompt()));
-		assert.match(prompt, /Rows of a Data Table card: anyagent_operate_ticket_table/);
-		assert.match(prompt, /Files in a ticket's Attachment card: anyagent_manage_attachments/);
-		assert.match(prompt, /Workflow runs: anyagent_execute_workflow to start, anyagent_get_workflow_state to watch, anyagent_resume_workflow_step .*anyagent_stop_workflow to stop/);
-		assert.match(prompt, /They need no running workflow, but they take workspace_uri = the absolute workspace folder path/);
+		// each tool line is the registry's `use`, and no other line describes the same tool by hand
+		for (const t of AGENT_TOOLS.filter(t => !CODING.includes(t.id))) {
+			assert.ok(prompt.includes(`- ${t.id}: ${t.use}`), t.id);
+		}
+		assert.ok(!/WHICH TOOL FOR WHAT/.test(prompt));
+		assert.ok(!/Rows of a Data Table card: anyagent_operate_ticket_table/.test(prompt));
+		assert.ok(!/text, textarea, select \/ multiselect with options/.test(prompt), 'no hand-written component list');
+		// the permissions of an AI Agent card come from the permission list
+		assert.ok(prompt.includes(AI_AGENT_PERMISSIONS.map(p => p.id).join(', ')));
+		assert.ok(prompt.includes(`a new card has ${DEFAULT_AI_AGENT_PERMISSIONS.join(', ')}`));
 		// CI-144: building a workflow from a description
-		assert.match(prompt, /Workflow canvases: anyagent_get_workflow_context .* anyagent_edit_workflow to build or change/);
 		assert.match(prompt, /BUILDING A WORKFLOW FROM A DESCRIPTION/);
 		assert.match(prompt, /What I added that you didn't mention/);
+		// shorter than before CI-22 (about 22 900 characters then, 21 626 after)
+		assert.ok(prompt.length < 22000, `${prompt.length}`);
 	});
 });

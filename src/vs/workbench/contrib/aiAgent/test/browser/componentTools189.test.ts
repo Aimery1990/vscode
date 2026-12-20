@@ -38,7 +38,7 @@ suite('CI-189 components as tools, one tool list', () => {
 			assert.ok(cardTools.has(id), `${id} is available to a card`);
 		}
 		assert.deepStrictEqual([...allowedToolIds(['memory.read'])].sort(), ['anyagent_memory_list', 'anyagent_memory_read', 'anyagent_search_chat_history']);
-		assert.deepStrictEqual([...allowedToolIds(['components.run'])].sort(), ['anyagent_get_component_spec', 'anyagent_list_components', 'anyagent_run_component']);
+		assert.deepStrictEqual([...allowedToolIds(['components.run'])].sort(), ['anyagent_get_component_spec', 'anyagent_list_components', 'anyagent_run_component', 'anyagent_validate_component_config']);
 		// CI-202: Read tickets also gives anyagent_run_component (for the read-only components)
 		assert.ok(allowedToolIds(['tickets.read']).has('anyagent_run_component'));
 	});

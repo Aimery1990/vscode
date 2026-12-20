@@ -29,7 +29,7 @@ suite('CI-140 AI Agent rules', () => {
 			// CI-188: anyagent_write_file is in Create files and Change files (a new file vs an existing one)
 			// CI-189: the component catalog tools are in Read templates and Run components
 			// CI-202: anyagent_run_component is in Run components and Read tickets (read-only components)
-			const expected = AGENT_CENTRAL_ONLY_TOOL_IDS.includes(id) ? 0 : ['anyagent_generate_custom_module', 'anyagent_write_file', 'anyagent_list_components', 'anyagent_get_component_spec', 'anyagent_run_component'].includes(id) ? 2 : 1;
+			const expected = AGENT_CENTRAL_ONLY_TOOL_IDS.includes(id) ? 0 : ['anyagent_generate_custom_module', 'anyagent_write_file', 'anyagent_list_components', 'anyagent_get_component_spec', 'anyagent_validate_component_config', 'anyagent_run_component', 'anyagent_edit_components'].includes(id) ? 2 : 1;
 			assert.strictEqual(perms.length, expected, `${id} is in ${perms.length} permissions`);
 		}
 		// CI-189: no Central-only tools any more (the card has the memory tools under "Memory")

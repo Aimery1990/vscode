@@ -16,7 +16,8 @@ suite('Agent Central system prompt: tickets are named by ID or Ticket Path, no p
 		assert.ok(!/'parent_path':|parent_path:/.test(prompt), 'parent_path is never taught as a parameter');
 		assert.match(prompt, /the tools have no 'parent_path' parameter/);
 		assert.match(prompt, /pass the Ticket Path as 'ticket_id' \(e\.g\. ticket_id: "FNDJ1-0006\/FNDJ1-0001"\)/);
-		assert.match(prompt, /as 'parent_ticket' of anyagent_create_ticket \('\/' for the workspace root\)/);
+		// CI-22 / CI-111: said once, in the tool's own line from the tool list
+		assert.match(prompt, /- anyagent_create_ticket: Create a ticket of any type .* as a child of a given ticket \(parent_ticket: its ID or Ticket Path\) or at the workspace root \('\/'\)/);
 		assert.match(prompt, /use anyagent_move_ticket \(target_parent_id\)/);
 	});
 });

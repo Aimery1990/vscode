@@ -4,6 +4,7 @@
 
 import { AiAgentScope } from './aiAgentConfig.js';
 import { worksOnAllowedFolders } from './agentToolRegistry.js';
+import { EDIT_COMPONENTS_TOOL } from './componentTools.js';
 import { allowedToolIds, AiAgentPermissionId, notAllowedToolText, permissionsOfTool, TEMPLATE_WRITE_TOOL } from './aiAgentToolGroups.js';
 
 /*
@@ -85,6 +86,17 @@ export async function checkAiAgentToolCall(ctx: IAiAgentGuardContext, toolId: st
 	const template = await templateWriteProblem(ctx, toolId, args);
 	if (template) {
 		return template;
+	}
+	if (toolId === EDIT_COMPONENTS_TOOL) {
+		// CI-31: a template's cards need "Change templates" (its own workspace only); a Freestyle ticket's need "Change
+		// tickets" inside the change scope
+		if (texts(args.template_id).length) {
+			return ctx.permissions.includes('templates.change') ? workspaceArgProblem(ctx, args, 'templates') : 'Not run: changing a template\'s cards needs "Change templates", which is not ticked on the card.';
+		}
+		if (!ctx.permissions.includes('tickets.change')) {
+			return 'Not run: changing a ticket\'s cards needs "Change tickets", which is not ticked on the card.';
+		}
+		return await ownCardEditProblem(ctx, args) ?? scopeProblem(ctx, toolId, args);
 	}
 	const perm = permissionsOfTool(toolId)[0];
 	if (!perm?.changes) {
@@ -314,6 +326,22 @@ function ownCardWriteProblem(ctx: IAiAgentGuardContext, toolId: string, args: Re
 	return hit ? `Not run: an AI Agent cannot change its own card ("${ctx.cardLabel}"); its result is written when the run ends.` : undefined;
 }
 
+/** CI-31: an AI Agent never changes or removes its own card through anyagent_edit_components. */
+async function ownCardEditProblem(ctx: IAiAgentGuardContext, args: Record<string, unknown>): Promise<string | undefined> {
+	const target = texts(args.ticket_id)[0];
+	if (!target || !ctx.ticketFolder) {
+		return undefined;
+	}
+	const folder = await ctx.resolveTicketFolder(target);
+	if (!folder || folder.replace(/[/\\]+$/, '') !== ctx.ticketFolder.replace(/[/\\]+$/, '')) {
+		return undefined;
+	}
+	const label = ctx.cardLabel.trim().toLowerCase();
+	const ops = Array.isArray(args.operations) ? args.operations : [];
+	const hit = ops.some(o => o && typeof o === 'object' && typeof (o as { card?: unknown }).card === 'string' && ((o as { card: string }).card.trim().toLowerCase() === label));
+	return hit ? `Not run: an AI Agent cannot change or remove its own card ("${ctx.cardLabel}").` : undefined;
+}
+
 function isInside(folder: string, root: string): boolean {
 	const f = folder.replace(/[/\\]+$/, '');
 	const r = root.replace(/[/\\]+$/, '');
@@ -356,6 +384,7 @@ async function scopeProblem(ctx: IAiAgentGuardContext, toolId: string, args: Rec
 		case 'anyagent_edit_workflow':
 		case 'anyagent_manage_attachments':
 		case 'anyagent_operate_ticket_table':
+		case EDIT_COMPONENTS_TOOL:
 		case 'anyagent_delete_ticket':
 		case 'anyagent_run_ticket':
 			changed.push(...texts(args.ticket_id));

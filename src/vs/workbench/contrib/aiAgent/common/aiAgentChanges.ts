@@ -201,6 +201,17 @@ export function changesFromToolResult(tool: string, args: Readonly<Record<string
 			const id = str(mod.id) ?? str(args.module_id);
 			return id ? [{ kind: 'template', id, open: 'template', target: id, tool, ...(str(mod.name) ? { title: str(mod.name) } : {}), what: str(r.action) ?? 'changed' }] : [];
 		}
+		case 'anyagent_edit_components': {
+			// CI-31: cards of a template or of a Freestyle ticket
+			const n = [r.added, r.changed, r.removed].reduce<number>((a, l) => a + (Array.isArray(l) ? l.length : 0), 0);
+			const what = `cards (${n} change${n === 1 ? '' : 's'})`;
+			const tpl = str(r.template_id) ?? str(args.template_id);
+			if (tpl) {
+				return [{ kind: 'template', id: tpl, open: 'template', target: tpl, tool, what }];
+			}
+			const id = str(r.ticket_id) ?? str(args.ticket_id);
+			return id ? [ticket('changed', id, tool, undefined, what)] : [];
+		}
 		case 'anyagent_toggle_custom_module_status': {
 			const id = str(r.module_id) ?? str(args.module_id);
 			const action = String(args.action ?? '').toLowerCase();

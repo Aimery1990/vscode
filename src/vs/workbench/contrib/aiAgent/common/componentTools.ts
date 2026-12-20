@@ -15,6 +15,10 @@
 export const LIST_COMPONENTS_TOOL = 'anyagent_list_components';
 export const GET_COMPONENT_SPEC_TOOL = 'anyagent_get_component_spec';
 export const RUN_COMPONENT_TOOL = 'anyagent_run_component';
+/** CI-31 (ANYAG-0882): checks a component's settings without running or saving anything. */
+export const VALIDATE_COMPONENT_CONFIG_TOOL = 'anyagent_validate_component_config';
+/** CI-31 (ANYAG-0882): adds / changes / removes one card of a template or a Freestyle ticket (a ticket / template tool). */
+export const EDIT_COMPONENTS_TOOL = 'anyagent_edit_components';
 
 export interface IComponentToolDef {
 	readonly id: string;
@@ -37,6 +41,21 @@ export const COMPONENT_TOOL_DEFS: readonly IComponentToolDef[] = [
 		description: 'Returns one component type\'s settings (name, kind, default, description), its outputs, an example and its notes, as used on cards, in templates and in anyagent_run_component.',
 		use: 'Read one component type\'s settings, outputs and example before you use it.',
 		inputSchema: { type: 'object', properties: { type: { type: 'string', description: 'The component type, e.g. "shell", "http_request", "python".' } }, required: ['type'] }
+	},
+	{
+		// CI-31: the check anyagent_run_component, anyagent_edit_components and the template tool make, on its own
+		id: VALIDATE_COMPONENT_CONFIG_TOOL, displayName: 'Validate Component Config', permissions: ['templates.read', 'components.run'],
+		description: 'Checks one component\'s settings (config) against its type without running or saving anything: unknown settings, wrong value kinds, values outside the allowed list, plain-text secrets, and (with check_required) missing required settings. Returns valid: true, or valid: false with one problem per line. Use it before you put a card into a template or ticket when you are not sure of its settings.',
+		use: 'Check one component\'s settings (unknown or wrong settings, missing required ones) without running or saving it.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				type: { type: 'string', description: 'The component type, e.g. "shell".' },
+				config: { type: 'object', description: 'The settings to check, e.g. {"shellScript": "ls"}.' },
+				check_required: { type: 'boolean', description: 'Also report required settings that are missing (as anyagent_run_component does). Default true.' }
+			},
+			required: ['type', 'config']
+		}
 	},
 	{
 		// CI-202: also with "Read tickets": the read-only components (Get Ticket(s), Get Outputs, AI Prompt, HTTP GET) need no "Run components"
