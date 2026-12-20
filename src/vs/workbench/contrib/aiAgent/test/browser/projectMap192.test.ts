@@ -19,6 +19,7 @@ import { ILogService, NullLogService } from '../../../../../platform/log/common/
 import { buildOverview, buildProjectIndex, findSymbols, IIndexFs, IProjectIndex, statsOf, subtreeText } from '../../../../../platform/projectMap/common/projectMapIndex.js';
 import { IProjectMapNodeService, IProjectMapRequest, IProjectPlaceRequest } from '../../../../../platform/projectMap/common/projectMapService.js';
 import { IReferenceQuery, resolveReferences } from '../../../../../platform/projectMap/common/projectReferences.js';
+import { excludeIndexFromGit, folderIndexFile, gitExcludeLine } from '../../../../../platform/projectMap/common/folderIndexPlace.js';
 import { codeMapFileName, codeMapFileStart, folderOfCodeMap, placeCodeMap } from '../../../../../platform/projectMap/common/workspaceCodeMaps.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
@@ -119,11 +120,12 @@ suite('CI-192 project map tools and notes', () => {
 
 	test('the settings line and the folder of a map', () => {
 		const now = 1000000000;
-		assert.strictEqual(projectMapStatusLine({ files: 17604, outlined: 9812, builtAt: now - 120000 }, now), 'Project map: 17,604 files, 9,812 with outlines, updated 2 min ago');
-		assert.strictEqual(projectMapStatusLine(undefined, now), 'Project map: not built yet');
+		assert.strictEqual(projectMapStatusLine({ files: 17604, outlined: 9812, builtAt: now - 120000 }, now), 'Index: 17,604 files, 9,812 with outlines, updated 2 min ago');
+		assert.strictEqual(projectMapStatusLine(undefined, now), 'Index: not made yet');
 		assert.deepStrictEqual([agoWords(now - 5000, now), agoWords(now - 3600000, now), agoWords(now - 3 * 3600000, now), agoWords(now - 72 * 3600000, now)], ['just now', '1 hour ago', '3 hours ago', '3 days ago']);
-		assert.strictEqual(projectPlaceLine({ mapFile: '/ws/.agents/cache/code_map_shop.json', memoryFolder: '/ws/.agents/memory' }), 'Map file: /ws/.agents/cache/code_map_shop.json (safe to delete, it is built again). What the AI learns about this code is kept in this workspace\'s memory (/ws/.agents/memory).');
-		assert.strictEqual(projectPlaceLine({ problem: 'Not kept on disk.' }), 'Not kept on disk.');
+		// UI-181: the index is the folder's own; the line says where it is saved, nothing when it is not on disk
+		assert.strictEqual(projectPlaceLine({ mapFile: '/shop/.anyagent/index/code_index.json', inFolder: true, savedIn: '/shop/.anyagent' }), 'Saved in /shop/.anyagent');
+		assert.strictEqual(projectPlaceLine({ problem: 'The project map is only available in the AnyAgent desktop app.' }), '');
 	});
 
 	// ---------------------------------------------------------------------------------------------------------------
@@ -166,6 +168,11 @@ suite('CI-192 project map tools and notes', () => {
 		async summary(request: IProjectMapRequest) { return `# Project map of ${request.folder}`; }
 		// CI-201: the map part of the reference check (no text search here)
 		async checkReferences(request: IProjectMapRequest, query: IReferenceQuery) { return resolveReferences(await this.get(request), query); }
+		// UI-181: the same placement code as the shared process (the folder's own hidden folder, Git exclude)
+		async folderPlace(request: { folder: string }) {
+			const gitExcluded = await excludeIndexFromGit(fileServiceProjectFs(this.files), request.folder);
+			return { mapFile: folderIndexFile(request.folder), inFolder: true, ...(gitExcluded ? { gitExcluded } : {}) };
+		}
 		// CI-199: the same placement code as the shared process, over the files of the test
 		async place(request: IProjectPlaceRequest) {
 			return placeCodeMap(fileServiceProjectFs(this.files), request.workspace, request.folder, new Date());
@@ -232,9 +239,9 @@ suite('CI-192 project map tools and notes', () => {
 		assert.ok(!first.includes('abcdef123456'), 'no secret file content');
 		assert.ok(first.length <= OVERVIEW_TOTAL_CHARS + 200);
 		assert.strictEqual(await t.coding.projectOverview(t.ctx), first);
-		// CI-199: the map is one file in the workspace's cache; the secret rules of the file tools go with the request
+		// UI-181: the index is one file in the folder's own hidden folder; the secret rules of the file tools go with the request
 		const request = t.node.requests[0];
-		assert.strictEqual(request.mapFile, '/ws/.agents/cache/code_map_p.json');
+		assert.strictEqual(request.mapFile, '/p/.anyagent/index/code_index.json');
 		assert.deepStrictEqual([request.secretFile, request.secretFolder], [SECRET_PATH_PATTERNS.file, SECRET_PATH_PATTERNS.folder]);
 		// CI-199: a fact saved now is a Workspace memory (the memory list gives it to the AI), not a second copy in the overview
 		const saved = await t.run(SAVE_PROJECT_NOTE_TOOL, { title: 'Cart', text: 'Cart lives in src/cart.ts; total() is not implemented yet.' });
@@ -335,15 +342,15 @@ suite('CI-192 project map tools and notes', () => {
 		await host.status('/p', true);
 		const status = await host.status('/p');
 		assert.deepStrictEqual([status.state, status.files, status.outlined], ['ready', 6, 3]);
-		assert.deepStrictEqual(await host.place('/p'), { mapFile: '/ws/.agents/cache/code_map_p.json', memoryFolder: '/ws/.agents/memory' });
+		assert.deepStrictEqual(await host.place('/p'), { mapFile: '/p/.anyagent/index/code_index.json', inFolder: true, savedIn: '/p/.anyagent', memoryFolder: '/ws/.agents/memory' });
 		const builds = t.node.builds;
 		assert.strictEqual((await host.rebuild('/p')).state, 'ready');
 		assert.strictEqual(t.node.builds, builds + 1);
 
 		const out = await setup(false);
 		const refused = await out.run(SAVE_PROJECT_NOTE_TOOL, { title: 'a', text: 'b' });
-		assert.ok(refused.success === false && /nobody is signed in/.test(String(refused.error)));
-		assert.strictEqual(out.node.requests.every(r => r.mapFile === undefined), true, 'signed out: nothing is kept on disk');
+		assert.ok(refused.success === false && /nobody is signed in/i.test(String(refused.error)));
+		assert.strictEqual(out.node.requests.every(r => r.mapFile === '/p/.anyagent/index/code_index.json'), true, 'signed out: the folder\'s index is still the folder\'s own (only notes need an account)');
 		assert.strictEqual((await out.map.status('/p', '/ws')).state, 'none');
 		assert.match(await out.coding.projectOverview(out.ctx), /PROJECT OVERVIEW: \/p/, 'signed out, the overview is still built (in memory)');
 	});
@@ -437,19 +444,39 @@ suite('CI-192 project map tools and notes', () => {
 		assert.strictEqual(await t.files.exists(URI.file('/ws/.agents/projects')), false);
 	});
 
-	test('CI-199 no workspace: the map only in memory, notes refused with a plain sentence, nothing written', async () => {
+	test('CI-199 / UI-181 no workspace: the index is still the folder\'s own, notes refused with a plain sentence, nothing written in a workspace', async () => {
 		const t = await setup();
 		const none: ICodingToolContext = { ...t.ctx, workspaceFolder: undefined };
 		assert.match(await t.coding.projectOverview(none), /PROJECT OVERVIEW: \/p/);
 		const refused = await t.run(SAVE_PROJECT_NOTE_TOOL, { title: 'a', text: 'b' }, none);
-		assert.ok(refused.success === false && /Not saved: what the AI learns about code is kept in the Workspace memory of the run's AnyAgent workspace\. Not kept on disk: this run belongs to no AnyAgent workspace/.test(String(refused.error)), String(refused.error));
+		assert.ok(refused.success === false && /Not saved: what the AI learns about code is kept in the Workspace memory of the run's AnyAgent workspace\. This run belongs to no AnyAgent workspace/.test(String(refused.error)), String(refused.error));
 		const notWs = await t.run(SAVE_PROJECT_NOTE_TOOL, { title: 'a', text: 'b' }, { ...t.ctx, workspaceFolder: '/other' });
 		assert.ok(notWs.success === false && /belongs to no AnyAgent workspace/.test(String(notWs.error)));
-		assert.ok(t.node.requests.every(r => r.mapFile === undefined));
+		assert.ok(t.node.requests.every(r => r.mapFile === '/p/.anyagent/index/code_index.json'), 'UI-181: the index is the folder\'s own, with or without a workspace');
 		assert.strictEqual(await t.files.exists(URI.file('/ws/.agents/cache')), false);
 		assert.strictEqual(await t.files.exists(URI.file('/other/.agents')), false);
 		const place = await t.map.forWorkspace(undefined).place('/p');
-		assert.ok(place.mapFile === undefined && /kept in memory only/.test(projectPlaceLine(place)));
+		assert.ok(place.mapFile === '/p/.anyagent/index/code_index.json' && projectPlaceLine(place) === 'Saved in /p/.anyagent' && place.memoryFolder === undefined, JSON.stringify(place));
+	});
+
+	test('UI-181 the index is the folder\'s own: an older workspace map seeds it, Git keeps it out; notes stay Workspace memories', async () => {
+		const t = await setup();
+		await t.write('/ws/.agents/cache/code_map_p.json', `${codeMapFileStart('/p')},"stats":{"files":1},"index":{}}\n`);
+		await t.write('/ws/.agents/cache/code_map_q.json', `${codeMapFileStart('/q')}}\n`);
+		await t.coding.projectOverview(t.ctx);
+		const r = t.node.requests[0];
+		assert.deepStrictEqual([r.mapFile, r.seedFile], ['/p/.anyagent/index/code_index.json', '/ws/.agents/cache/code_map_p.json']);
+		// a repository: its own .git/info/exclude gets the index folder (never a .gitignore)
+		await t.write('/repo/.git/HEAD', 'ref: refs/heads/main\n');
+		await t.write('/repo/sub/x.ts', 'export const x = 1;\n');
+		await t.map.overview({ allowedFolders: ['/repo/sub'], permissions: ['files.read'], workspaceFolder: '/ws' });
+		assert.strictEqual((await t.files.readFile(URI.file('/repo/.git/info/exclude'))).value.toString().trim().split('\n').pop(), gitExcludeLine('/repo', '/repo/sub'));
+		assert.strictEqual(await t.files.exists(URI.file('/repo/.gitignore')), false);
+		assert.strictEqual(await t.files.exists(URI.file('/repo/sub/.gitignore')), false);
+		assert.strictEqual(folderIndexFile('/repo/sub'), '/repo/sub/.anyagent/index/code_index.json');
+		// learned facts: still Workspace memories of the run's workspace
+		const saved = await t.run(SAVE_PROJECT_NOTE_TOOL, { title: 'Cart', text: 'Cart lives in src/cart.ts.' });
+		assert.strictEqual(saved.file, '/ws/.agents/memory/code-p-cart.md');
 	});
 
 	test('CI-199 a workspace mapped as a folder leaves out its own .agents/cache and .agents/projects', async () => {

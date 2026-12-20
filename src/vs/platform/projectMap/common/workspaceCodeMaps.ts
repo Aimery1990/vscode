@@ -150,3 +150,25 @@ export async function placeCodeMap(fs: IProjectFs, workspace: string, folder: st
 	}
 	return { workspace: ws, cacheDir, mapFile: join(cacheDir, name), name: name.slice(CODE_MAP_PREFIX.length, -CODE_MAP_SUFFIX.length), removed };
 }
+
+/**
+ * UI-181 (ANYAG-0896): the CI-199 map file of `folder` in `workspace` when there is one with a map in it (nothing is
+ * made or removed): it seeds the folder's own index once (folderIndexPlace.ts).
+ */
+export async function findCodeMap(fs: IProjectFs, workspace: string, folder: string): Promise<string | undefined> {
+	const cacheDir = join(clean(workspace), ...WORKSPACE_CACHE_SUBPATH);
+	const me = clean(folder);
+	for (const e of await fs.list(cacheDir)) {
+		if (e.kind !== 'file' || !e.name.startsWith(CODE_MAP_PREFIX) || !e.name.endsWith(CODE_MAP_SUFFIX)) {
+			continue;
+		}
+		const file = join(cacheDir, e.name);
+		const head = await fs.readHead(file, 4096);
+		const owner = folderOfCodeMap(head);
+		if (owner && clean(owner) === me) {
+			// a placeholder is only the start and "}" (no map in it yet)
+			return /"stats"\s*:/.test(head ?? '') ? file : undefined;
+		}
+	}
+	return undefined;
+}

@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { IIgnoreLayer, isBinaryName, isGeneratedName, isIgnored, NEVER_MAPPED_FOLDERS, parseIgnoreFile } from './projectIgnore.js';
+import { FOLDER_INDEX_DIR, IIgnoreLayer, isBinaryName, isGeneratedName, isIgnored, NEVER_MAPPED_FOLDERS, parseIgnoreFile } from './projectIgnore.js';
 import { countLines, formatOutline, hasOutlineRules, languageOf, looksGenerated, outlineOf, OutlineSymbol } from './projectOutline.js';
 
 /*
@@ -224,6 +224,10 @@ export async function buildProjectIndex(fs: IIndexFs, folder: string, o: IBuildO
 		const jobs: Promise<void>[] = [];
 		for (const e of entries) {
 			const child = rel ? `${rel}/${e.name}` : e.name;
+			if (e.kind === 'dir' && e.name === FOLDER_INDEX_DIR) {
+				// UI-181: the folder's own index (`<folder>/.anyagent`) is never indexed (nor listed as left out)
+				continue;
+			}
 			if (e.kind === 'dir') {
 				// CI-198 / CI-199: a workspace's .agents/cache (the code maps) and .agents/projects (CI-198) are never mapped again
 				if (NEVER_MAPPED_FOLDERS.has(e.name) || isIgnored(layers, child, true) || ((e.name === 'projects' || e.name === 'cache') && (rel === '.agents' || rel.endsWith('/.agents')))) {

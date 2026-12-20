@@ -17,7 +17,7 @@ import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { accButton, accChip, accChipRow, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
 import { activeToolGrants, aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
-import { IProjectMapFormHost, IProjectMapStatus, projectMapStatusLine, projectPlaceLine } from '../../aiAgent/common/projectMapTools.js';
+import { IProjectMapFormHost, IProjectMapStatus, PROJECT_MAP_EXPLAINED, projectMapPanelLine, projectPlaceLine } from '../../aiAgent/common/projectMapTools.js';
 import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
 import { renderRunLog } from './componentOutputView.js';
 import { COMPLETION_CHECK } from '../../aiAgent/common/completionCheck.js';
@@ -135,28 +135,29 @@ function changesMark(): HTMLElement {
 }
 
 /**
- * CI-192: what AnyAgent knows about a folder the agent may use, under the folder: "Project map: 17,604 files, 9,812 with
- * outlines, updated 2 min ago" with Rebuild map / Open map. The map is built when the line is first shown and there is
- * none yet. CI-199: under it, the map file (`<workspace>/.agents/cache/code_map_<name>.json`) and that learned facts are
- * kept in the workspace's memory, with Reveal in Finder.
+ * CI-192: what AnyAgent knows about a folder the agent may use. UI-181 (ANYAG-0896): called its "index" for people
+ * ("Index: 17,604 files, 9,812 with outlines, updated 2 min ago", Rebuild index / Open index), shown only inside the
+ * collapsed "Details" of the folders (ordinary users see just the folder and Remove), the folder named above it. The
+ * line only reads the index's status and never makes one (a run makes it when it needs it, or Rebuild index). Under it:
+ * "Saved in <folder>/.anyagent" (the index is the folder's own, shared by every workspace) with Reveal in Finder.
  */
 function renderProjectMapLine(parent: HTMLElement, folder: string, host: IProjectMapFormHost): void {
-	// the icon, then: the status line, under it the buttons and the notes count (they wrap as one group in a narrow card)
-	const box = append(parent, $('div.ai-agent-project-map', { 'data-role': 'ai-agent-project-map', 'data-folder': folder, style: 'display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 6px; row-gap: 4px; align-items: center; margin: 2px 0 6px 22px; min-width: 0;' }));
-	append(box, $(`span${ThemeIcon.asCSSSelector(Codicon.listTree)}`, { 'aria-hidden': 'true', style: 'opacity: 0.75; font-size: 13px; grid-column: 1; grid-row: 1;' }));
-	const status = append(box, $('span.ai-agent-project-map-status', { 'data-role': 'ai-agent-project-map-status', role: 'status', style: `${HINT_STYLE} opacity: 0.85; min-width: 0; overflow-wrap: anywhere; grid-column: 2; grid-row: 1;` }, 'Project map: checking...'));
-	const actions = append(box, $('div.ai-agent-project-map-actions', { style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; grid-column: 2; grid-row: 2;' }));
-	const rebuild = append(actions, accButton('Rebuild map', 'secondary', { small: true, className: 'ai-agent-project-map-rebuild', attrs: { title: `Read every file of ${folder} again and build its map anew`, 'data-role': 'ai-agent-project-map-rebuild' } })) as HTMLButtonElement;
-	const open = append(actions, accButton('Open map', 'secondary', { small: true, className: 'ai-agent-project-map-open', attrs: { title: 'Open the map as a readable file: what the AI is given about this folder', 'data-role': 'ai-agent-project-map-open' } })) as HTMLButtonElement;
-	// CI-198 / CI-199: where the map file is kept (inside the workspace) and where learned facts go, with Reveal in Finder / Explorer
-	const placeRow = append(box, $('div.ai-agent-project-map-place', { 'data-role': 'ai-agent-project-map-place', style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; grid-column: 2; grid-row: 3;' }));
-	const placeText = append(placeRow, $('span.ai-agent-project-map-place-text', { 'data-role': 'ai-agent-project-map-place-text', style: `${HINT_STYLE} opacity: 0.85; min-width: 0; overflow-wrap: anywhere; flex: 1 1 220px;` }, 'Where the map is kept: checking...'));
-	const reveal = append(placeRow, accButton(isMacintosh ? 'Reveal in Finder' : isWindows ? 'Reveal in File Explorer' : 'Open Containing Folder', 'secondary', { small: true, className: 'ai-agent-project-map-reveal', attrs: { title: 'Show the map file in its folder', 'data-role': 'ai-agent-project-map-reveal' } })) as HTMLButtonElement;
-	reveal.style.display = 'none';
-	const problem = append(box, $('div.ai-agent-project-map-problem', { role: 'alert', style: `${HINT_STYLE} display: none; grid-column: 2; grid-row: 4; color: var(--vscode-errorForeground); overflow-wrap: anywhere;` }));
+	const box = append(parent, $('div.ai-agent-project-map', { 'data-role': 'ai-agent-project-map', 'data-folder': folder, style: 'display: flex; flex-direction: column; gap: 4px; min-width: 0;' }));
+	const head = append(box, $('div.ai-agent-project-map-folder', { style: 'display: flex; align-items: center; gap: 6px; min-width: 0;' }));
+	append(head, $(`span${ThemeIcon.asCSSSelector(Codicon.folder)}`, { 'aria-hidden': 'true', style: 'opacity: 0.75; flex: none;' }));
+	append(head, $('span.ai-agent-project-map-folder-path', { title: folder, style: `${MONO} font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;` }, folder));
+	const status = append(box, $('span.ai-agent-project-map-status', { 'data-role': 'ai-agent-project-map-status', role: 'status', style: `${HINT_STYLE} opacity: 0.85; min-width: 0; overflow-wrap: anywhere; padding-left: 22px;` }, 'Index: checking...'));
+	const actions = append(box, $('div.ai-agent-project-map-actions', { style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; padding-left: 22px;' }));
+	const rebuild = append(actions, accButton('Rebuild index', 'secondary', { small: true, className: 'ai-agent-project-map-rebuild', attrs: { title: `Read every file of ${folder} again and make its index anew`, 'data-role': 'ai-agent-project-map-rebuild' } })) as HTMLButtonElement;
+	const open = append(actions, accButton('Open index', 'secondary', { small: true, className: 'ai-agent-project-map-open', attrs: { title: 'Open the index as a readable file: what the AI is given about this folder', 'data-role': 'ai-agent-project-map-open' } })) as HTMLButtonElement;
+	// CI-198 / CI-199: where the map file is kept (inside the workspace), with Reveal in Finder / Explorer; hidden when not on disk
+	const placeRow = append(box, $('div.ai-agent-project-map-place', { 'data-role': 'ai-agent-project-map-place', style: 'display: none; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; padding-left: 22px;' }));
+	const placeText = append(placeRow, $('span.ai-agent-project-map-place-text', { 'data-role': 'ai-agent-project-map-place-text', style: `${HINT_STYLE} opacity: 0.85; min-width: 0; overflow-wrap: anywhere; flex: 1 1 220px;` }));
+	const reveal = append(placeRow, accButton(isMacintosh ? 'Reveal in Finder' : isWindows ? 'Reveal in File Explorer' : 'Open Containing Folder', 'secondary', { small: true, className: 'ai-agent-project-map-reveal', attrs: { title: 'Show the index file in its folder', 'data-role': 'ai-agent-project-map-reveal' } })) as HTMLButtonElement;
+	const problem = append(box, $('div.ai-agent-project-map-problem', { role: 'alert', style: `${HINT_STYLE} display: none; padding-left: 22px; color: var(--vscode-errorForeground); overflow-wrap: anywhere;` }));
 	const say = (text: string | undefined) => { problem.textContent = text ?? ''; problem.style.display = text ? 'block' : 'none'; };
 	const show = (s: IProjectMapStatus) => {
-		status.textContent = s.state === 'ready' ? projectMapStatusLine(s, Date.now()) : s.state === 'unavailable' ? 'Project map: not available here' : 'Project map: not built yet';
+		status.textContent = projectMapPanelLine(s, Date.now());
 		box.setAttribute('data-state', s.state);
 		rebuild.disabled = s.state === 'unavailable';
 		open.disabled = s.state !== 'ready';
@@ -165,33 +166,28 @@ function renderProjectMapLine(parent: HTMLElement, folder: string, host: IProjec
 	const guarded = (work: () => Promise<void>) => {
 		work().catch(err => say(`That did not work. Original error: ${err instanceof Error ? err.message : String(err)}`));
 	};
-	const refresh = () => guarded(async () => {
-		const first = await host.status(folder);
-		if (first.state !== 'none' || first.problem) {
-			show(first);
-			return;
+	const showPlace = () => guarded(async () => {
+		const p = await host.place(folder);
+		placeRow.setAttribute('data-kept', p.mapFile ? (p.inFolder ? 'folder' : 'app-data') : 'none');
+		if (p.mapFile) {
+			placeRow.setAttribute('data-map-file', p.mapFile);
+			placeText.textContent = projectPlaceLine(p);
+			placeRow.style.display = 'flex';
+		} else {
+			placeRow.removeAttribute('data-map-file');
+			placeText.textContent = '';
+			placeRow.style.display = 'none';
 		}
-		status.textContent = 'Project map: building...';
-		show(await host.status(folder, true));
 	});
 	rebuild.onclick = ev => {
 		ev.preventDefault();
-		status.textContent = 'Project map: building...';
+		status.textContent = 'Index: making...';
 		rebuild.disabled = true;
-		guarded(async () => show(await host.rebuild(folder)));
+		guarded(async () => { show(await host.rebuild(folder)); showPlace(); });
 	};
-	const showPlace = () => guarded(async () => {
-		const p = await host.place(folder);
-		placeText.textContent = projectPlaceLine(p);
-		placeRow.setAttribute('data-kept', p.mapFile ? 'workspace' : 'memory');
-		if (p.mapFile) {
-			placeRow.setAttribute('data-map-file', p.mapFile);
-		}
-		reveal.style.display = p.mapFile ? '' : 'none';
-	});
 	reveal.onclick = ev => { ev.preventDefault(); guarded(async () => say(await host.revealPlace(folder))); };
 	open.onclick = ev => { ev.preventDefault(); guarded(async () => say(await host.openMap(folder))); };
-	refresh();
+	guarded(async () => show(await host.status(folder)));
 	showPlace();
 }
 
@@ -557,18 +553,12 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	const wsFolderOption = checkOption(foldersBox, 'ai-agent-folders-workspace', 'The workspace folder of the ticket', options.workspaceFolder ?? 'The folder of the workspace the ticket is in.', { 'data-role': 'ai-agent-folders-workspace' });
 	wsFolderOption.checkbox.checked = useWs();
 	wsFolderOption.checkbox.disabled = ro;
-	// CI-192: the project map of the workspace folder (shown while the folder is ticked)
-	const wsMapBox = append(foldersBox, $('div.ai-agent-project-map-workspace'));
-	const renderWsMap = () => {
-		clearNode(wsMapBox);
-		if (options.projectMap && options.workspaceFolder && wsFolderOption.checkbox.checked) {
-			renderProjectMapLine(wsMapBox, options.workspaceFolder, options.projectMap);
-		}
-	};
-	wsFolderOption.checkbox.onchange = () => { config.agentUseWorkspaceFolder = wsFolderOption.checkbox.checked; emit('agentUseWorkspaceFolder'); renderWsMap(); };
-	renderWsMap();
+	wsFolderOption.checkbox.onchange = () => { config.agentUseWorkspaceFolder = wsFolderOption.checkbox.checked; emit('agentUseWorkspaceFolder'); renderMapDetails(); };
 	const folderList = append(foldersBox, $('div.ai-agent-folder-list', { style: 'display: flex; flex-direction: column; gap: 3px;' }));
 	const folders = () => [...(config.agentFolders ?? fb.agentFolders ?? [])];
+	// UI-181 (ANYAG-0896): a folder row is the folder and Remove only; the project map (CI-192) is behind one small
+	// "Details" toggle under the list, collapsed by default (made when first opened; it never builds a map by itself)
+	let renderMapDetails = () => { };
 	const renderFolders = () => {
 		clearNode(folderList);
 		for (const f of folders()) {
@@ -579,11 +569,8 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 				const remove = append(row, accButton('Remove', 'secondary', { small: true, className: 'ai-agent-folder-remove', attrs: { title: `Remove ${f} from the folders the agent may use` } })) as HTMLButtonElement;
 				remove.onclick = ev => { ev.preventDefault(); config.agentFolders = folders().filter(x => x !== f); renderFolders(); emit('agentFolders'); };
 			}
-			if (options.projectMap) {
-				// CI-192: what AnyAgent knows about the folder
-				renderProjectMapLine(folderList, f, options.projectMap);
-			}
 		}
+		renderMapDetails();
 	};
 	const addFolder = (path: string) => {
 		const p = path.trim();
@@ -597,16 +584,42 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			emit('agentFolders');
 		}
 	};
-	if (!ro) {
+	// UI-181: one way to add a folder: the folder picker (AI tools still set folders by path)
+	if (!ro && options.pickFolder) {
 		const addRow = append(foldersBox, $('div.ai-agent-folder-add', { style: 'display: flex; gap: 6px; align-items: center; flex-wrap: wrap;' }));
-		const pathInput = append(addRow, $('input.acc-input.ai-agent-folder-input', { type: 'text', spellcheck: 'false', placeholder: 'Full folder path, e.g. /Users/me/projects/app', 'aria-label': 'Folder path', style: 'flex: 1 1 220px; min-width: 0;' })) as HTMLInputElement;
-		const add = append(addRow, accButton('Add folder', 'secondary', { small: true, className: 'ai-agent-folder-add-btn', attrs: { title: 'Add the typed folder' } })) as HTMLButtonElement;
-		add.onclick = ev => { ev.preventDefault(); addFolder(pathInput.value); pathInput.value = ''; };
-		pathInput.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); addFolder(pathInput.value); pathInput.value = ''; } };
-		if (options.pickFolder) {
-			const pick = append(addRow, accButton('Choose folder...', 'secondary', { small: true, icon: Codicon.folderOpened, className: 'ai-agent-folder-pick-btn', attrs: { title: 'Choose a folder on this computer' } })) as HTMLButtonElement;
-			pick.onclick = async ev => { ev.preventDefault(); const f = await options.pickFolder!(); if (f) { addFolder(f); } };
-		}
+		const pick = append(addRow, accButton('Choose folder...', 'secondary', { small: true, icon: Codicon.folderOpened, className: 'ai-agent-folder-pick-btn', attrs: { title: 'Choose a folder on this computer' } })) as HTMLButtonElement;
+		pick.onclick = async ev => { ev.preventDefault(); const f = await options.pickFolder!(); if (f) { addFolder(f); } };
+	}
+	if (options.projectMap) {
+		const host = options.projectMap;
+		const mapBox = append(foldersBox, $('div.ai-agent-map-details', { 'data-role': 'ai-agent-map-details', style: 'display: none; flex-direction: column; gap: 4px; min-width: 0;' }));
+		const mapToggle = append(mapBox, $('button.ai-agent-map-details-toggle', { type: 'button', 'aria-expanded': 'false', 'data-role': 'ai-agent-map-details-toggle', title: 'Show the index the AI keeps of the files in these folders', style: `${HINT_STYLE} display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; padding: 0; border: none; background: transparent; color: inherit; cursor: pointer;` }));
+		const mapChevron = append(mapToggle, $(`span${ThemeIcon.asCSSSelector(Codicon.chevronRight)}`, { 'aria-hidden': 'true', style: 'font-size: 12px;' }));
+		append(mapToggle, $('span', undefined, 'Details'));
+		const mapPanel = append(mapBox, $('div.ai-agent-map-details-panel', { 'data-role': 'ai-agent-map-details-panel', style: 'display: none; flex-direction: column; gap: 8px; padding: 2px 0 2px 16px; min-width: 0;' }));
+		let mapOpen = false;
+		/** The folders the details are about: the workspace folder (while ticked), then the added folders. */
+		const mapFolders = () => [...new Set([...(options.workspaceFolder && wsFolderOption.checkbox.checked ? [options.workspaceFolder] : []), ...folders()])];
+		renderMapDetails = () => {
+			const list = mapFolders();
+			mapBox.style.display = list.length ? 'flex' : 'none';
+			clearNode(mapPanel);
+			if (!mapOpen || !list.length) {
+				return;
+			}
+			append(mapPanel, $('div.ai-agent-map-details-text', { 'data-role': 'ai-agent-map-details-text', style: HINT_STYLE }, PROJECT_MAP_EXPLAINED));
+			for (const f of list) {
+				renderProjectMapLine(mapPanel, f, host);
+			}
+		};
+		mapToggle.onclick = ev => {
+			ev.preventDefault();
+			mapOpen = !mapOpen;
+			mapToggle.setAttribute('aria-expanded', String(mapOpen));
+			mapChevron.className = ThemeIcon.asClassName(mapOpen ? Codicon.chevronDown : Codicon.chevronRight);
+			mapPanel.style.display = mapOpen ? 'flex' : 'none';
+			renderMapDetails();
+		};
 	}
 	const envBox = append(foldersBox, $('div.ai-agent-keep-env', { style: 'display: flex; flex-direction: column; gap: 2px; margin-top: 4px;' }));
 	append(envBox, $('div', { style: HINT_STYLE }, 'Commands get your environment variables, except the ones whose names look like secrets (TOKEN, PASSWORD, API_KEY ...). To pass some of those on, list their names (comma separated):'));

@@ -107,6 +107,9 @@ export function isIgnored(layers: readonly IIgnoreLayer[], rel: string, isDir: b
 	return ignored;
 }
 
+/** UI-181 (ANYAG-0896): the hidden folder at a folder's root that holds its index (`<folder>/.anyagent/index/`); never indexed. */
+export const FOLDER_INDEX_DIR = '.anyagent';
+
 /** Folders never mapped: version control, dependencies, build output, caches. */
 export const NEVER_MAPPED_FOLDERS: ReadonlySet<string> = new Set([
 	'.git', '.hg', '.svn', 'node_modules', 'bower_components', 'out', 'dist', '.build', '__pycache__', '.venv', 'venv', '.tox', '.mypy_cache', '.pytest_cache', '.ruff_cache',

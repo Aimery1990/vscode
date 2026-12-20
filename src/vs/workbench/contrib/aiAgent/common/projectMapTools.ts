@@ -18,7 +18,9 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
  * model call (platform/projectMap). ONE implementation for the AI Agent card and Agent Central (browser/
  * projectMapService.ts runs the tools); this file holds the pure parts: the tool definitions, the guidance text, the
  * budget of the overview, and (CI-199) what the AI learns about code as workspace memories.
- * CI-199 (ANYAG-0865): the map of a code folder is one file in the workspace, `.agents/cache/code_map_<name>.json`
+ * UI-181 (ANYAG-0896): the map ("index" for people) of a code folder is one file in the folder itself,
+ * `<folder>/.anyagent/index/code_index.json` (platform/projectMap/common/folderIndexPlace.ts); before, CI-199 kept it in the workspace,
+ * `.agents/cache/code_map_<name>.json`
  * (platform/projectMap/common/workspaceCodeMaps.ts); a note the AI saves about code is a normal Workspace memory of type
  * "project" (`.agents/memory/code-<folder>-<title>.md`), so every copy of the code in the workspace shares it and the
  * AI gets it through the normal memory list (no second copy in the overview).
@@ -56,7 +58,7 @@ export const PROJECT_NOTE_LIMITS = { titleChars: 120, textChars: 2000, overviewN
 export const PROJECT_MAP_TOOL_DEFS: readonly IProjectMapToolDef[] = [
 	{
 		id: PROJECT_MAP_TOOL, displayName: 'Project Map', permissions: ['files.read'], changes: false,
-		description: 'Shows a part of the project map AnyAgent keeps for an allowed folder (one file in the workspace: .agents/cache/code_map_<folder name>.json; what the AI learns about the code is kept in the workspace memory): the folders and files under path with file counts, languages and line counts, and (with_symbols) each file\'s outline: classes, functions, methods with their line ranges. Reads no file contents. Long results come in pages.',
+		description: 'Shows a part of the project map AnyAgent keeps for an allowed folder (one index file inside the folder itself: <folder>/.anyagent/index/code_index.json, shared by every workspace; what the AI learns about the code is kept in the workspace memory): the folders and files under path with file counts, languages and line counts, and (with_symbols) each file\'s outline: classes, functions, methods with their line ranges. Reads no file contents. Long results come in pages.',
 		use: 'See what is in a folder of the project: files, sizes, and each file\'s classes / functions with line ranges.',
 		inputSchema: {
 			type: 'object',
@@ -303,20 +305,21 @@ export interface IProjectMapFormHost {
 
 /** CI-199: where a folder's map is kept and where what the AI learns goes, as the settings show it. */
 export interface IProjectMapPlaceInfo {
-	/** `<workspace>/.agents/cache/code_map_<name>.json` (undefined: nothing is kept on disk). */
+	/** UI-181: the index file: `<folder>/.anyagent/index/code_index.json` (or in AnyAgent's own data folder). */
 	readonly mapFile?: string;
-	/** `<workspace>/.agents/memory` */
+	/** UI-181: true when the index is inside the folder itself. */
+	readonly inFolder?: boolean;
+	/** UI-181: the folder named in "Saved in ...": `<folder>/.anyagent`, or the data folder that holds the index. */
+	readonly savedIn?: string;
+	/** `<workspace>/.agents/memory` (where learned facts go; undefined: no workspace) */
 	readonly memoryFolder?: string;
-	/** Why nothing is kept on disk (no workspace, signed out, not the desktop app). */
+	/** Why there is no index file (not the desktop app, turned off). */
 	readonly problem?: string;
 }
 
-/** CI-199: the sentence under "Folders the agent may use": the map file, and that learned facts are workspace memories. */
+/** UI-181: the line under a folder's index in "Details": where it is saved ('' when it is not on disk). */
 export function projectPlaceLine(p: IProjectMapPlaceInfo): string {
-	if (!p.mapFile) {
-		return p.problem ?? 'The map is kept in memory only and learned facts are not saved.';
-	}
-	return `Map file: ${p.mapFile} (safe to delete, it is built again). What the AI learns about this code is kept in this workspace's memory${p.memoryFolder ? ` (${p.memoryFolder})` : ''}.`;
+	return p.mapFile ? `Saved in ${p.savedIn ?? p.mapFile}` : '';
 }
 
 /** "2 min ago", "3 hours ago", "just now" for the settings line. */
@@ -336,7 +339,24 @@ export function agoWords(then: number, now: number): string {
 	return `${Math.round(h / 24)} days ago`;
 }
 
-/** The line of the card settings, e.g. "Project map: 17,604 files, 9,812 with outlines, updated 2 min ago". */
+/**
+ * UI-181 (ANYAG-0896): the one plain sentence inside the collapsed "Details" of "Folders the agent may use" (the map is
+ * explained there, not shown on each folder row).
+ */
+export const PROJECT_MAP_EXPLAINED = 'The AI keeps an index of the files in each folder and what is in them, so it finds things faster. It is made and kept up to date by itself when the agent runs.';
+
+/**
+ * UI-181: the status line inside "Details": the map's numbers, or that it is made the first time the agent runs (the
+ * panel never builds a map just to show this line; a run builds it, or Rebuild map).
+ */
+export function projectMapPanelLine(s: IProjectMapStatus, now: number): string {
+	if (s.state === 'ready') {
+		return projectMapStatusLine(s, now);
+	}
+	return s.state === 'unavailable' ? 'Index: not available here' : 'Index: not made yet. It is made the first time the agent runs.';
+}
+
+/** The line of the card settings, e.g. "Index: 17,604 files, 9,812 with outlines, updated 2 min ago" (UI-181: "Index", not "Project map"). */
 export function projectMapStatusLine(s: { readonly files: number; readonly outlined: number; readonly builtAt: number } | undefined, now: number): string {
-	return s ? `Project map: ${s.files.toLocaleString('en-US')} ${s.files === 1 ? 'file' : 'files'}, ${s.outlined.toLocaleString('en-US')} with outlines, updated ${agoWords(s.builtAt, now)}` : 'Project map: not built yet';
+	return s ? `Index: ${s.files.toLocaleString('en-US')} ${s.files === 1 ? 'file' : 'files'}, ${s.outlined.toLocaleString('en-US')} with outlines, updated ${agoWords(s.builtAt, now)}` : 'Index: not made yet';
 }

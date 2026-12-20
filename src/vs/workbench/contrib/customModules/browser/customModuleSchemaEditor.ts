@@ -675,6 +675,22 @@ export class CustomModuleSchemaEditor extends EditorPane {
 	 */
 	private _persistChain: Promise<void> = Promise.resolve();
 
+	/**
+	 * UI-181 (ANYAG-0896): the AnyAgent workspace folder of this designer for the project map of an AI Agent card (the
+	 * workspace of the Freestyle ticket / template / workflow it is open for); undefined for a global template.
+	 */
+	private async _agentMapWorkspace(): Promise<string | undefined> {
+		const uri = this._workspaceUri || (this.input instanceof CustomModuleSchemaEditorInput ? this.input.workspaceUri : undefined);
+		if (!uri || uri.scheme !== 'file') {
+			return undefined;
+		}
+		try {
+			return (await this._instantiationService.invokeFunction(accessor => accessor.get(IWorkspacesExplorerService)).findWorkspaceRootUri(uri)).fsPath;
+		} catch {
+			return uri.fsPath;
+		}
+	}
+
 	private _persistCurrentModule(options?: { explicit?: boolean }): Promise<void> {
 		// CI-87: one save at a time (an auto-save from a field's change event and the click on "Save Module Schema" come
 		// together; run in parallel they would both read the old file and the explicit save could be overwritten)
@@ -4472,8 +4488,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							cardChoices, modelChoices, defaultModelLabel, inWorkflowNode: this.input instanceof CustomModuleSchemaEditorInput && !!this.input.isFlowchartNodeMode, cardTitle: field.label || field.id,
 							// CI-188: "Folders the agent may use": the system folder picker
 							pickFolder: async () => (await this._fileDialogService.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, title: 'Choose a folder the agent may use', openLabel: 'Add folder' }))?.[0]?.fsPath,
-							// CI-192: the project map of each folder (CI-198: a template has no workspace: nothing is kept on disk)
-							projectMap: this._instantiationService.invokeFunction(accessor => accessor.get(IProjectMapService)).forWorkspace(undefined),
+							// CI-192: the project map of each folder. UI-181 (ANYAG-0896): kept in the workspace the designer is open for
+							// (a Freestyle ticket's "Component settings..." dialog, a workspace template, a workflow node), like a run of the card
+							projectMap: this._instantiationService.invokeFunction(accessor => accessor.get(IProjectMapService)).forWorkspace(() => this._agentMapWorkspace()),
 							// CI-196: the permission hint, judged by meaning
 							permissionHint: permissionHintHost(this._instantiationService)
 						});

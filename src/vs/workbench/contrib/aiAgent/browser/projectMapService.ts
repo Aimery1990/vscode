@@ -11,7 +11,8 @@ import { createDecorator, IInstantiationService } from '../../../../platform/ins
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IProjectMapStats } from '../../../../platform/projectMap/common/projectMapIndex.js';
 import { IProjectMapNodeService, IProjectMapRequest } from '../../../../platform/projectMap/common/projectMapService.js';
-import { ICodeMapPlace, IProjectFs, WORKSPACE_CACHE_SUBPATH } from '../../../../platform/projectMap/common/workspaceCodeMaps.js';
+import { findCodeMap, IProjectFs } from '../../../../platform/projectMap/common/workspaceCodeMaps.js';
+import { IFolderIndexPlace } from '../../../../platform/projectMap/common/folderIndexPlace.js';
 import { IPathRefQuery, IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
@@ -20,6 +21,7 @@ import { IModelService } from '../../../../editor/common/services/model.js';
 import { ITextModelService } from '../../../../editor/common/services/resolverService.js';
 import { IAgentMemoryService, MemoryFolderStore, WORKSPACE_MEMORY_SUBPATH } from '../../centeredChat/common/agentMemory.js';
 import { fileServiceMemoryAccess } from '../../centeredChat/browser/agentMemoryService.js';
+import { FOLDER_INDEX_DIR } from '../../../../platform/projectMap/common/projectIgnore.js';
 import { formatOutline, outlineOf } from '../../../../platform/projectMap/common/projectOutline.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
@@ -109,10 +111,13 @@ export interface IProjectMapService {
 	migrateWorkspaces(): Promise<void>;
 }
 
-/** The map request of a folder and, when kept on disk, its place in the workspace. */
+/** The map request of a folder (UI-181: its index is kept in the folder) and the workspace whose memory keeps learned facts. */
 interface IFolderRequest extends IProjectMapRequest {
-	readonly place?: ICodeMapPlace;
-	/** Why nothing is kept on disk. */
+	/** True: the index is in `<folder>/.anyagent/index`; false: in AnyAgent's own data folder (or only in memory). */
+	readonly inFolder?: boolean;
+	/** The AnyAgent workspace of the run (its memory keeps the project notes); undefined: none. */
+	readonly notesWorkspace?: string;
+	/** Why no project notes can be saved. */
 	readonly why?: string;
 }
 
@@ -139,8 +144,8 @@ function isRefusal(v: IResolvedPath | IPathRefusal): v is IPathRefusal {
 
 const NOT_AVAILABLE = 'The project map is only available in the AnyAgent desktop app.';
 const TURNED_OFF = 'The project map is turned off (ANYAGENT_PROJECT_MAP=off).';
-const NO_WORKSPACE = 'Not kept on disk: this run belongs to no AnyAgent workspace, so the map is kept in memory only and learned facts are not saved. Run the card from a ticket, or open a workspace in Agent Central.';
-const SIGNED_OUT = 'Not kept on disk: nobody is signed in to AnyAgent, so the map is kept in memory only and learned facts are not saved.';
+const NO_WORKSPACE = 'This run belongs to no AnyAgent workspace, so learned facts are not saved. Run the card from a ticket, or open a workspace in Agent Central.';
+const SIGNED_OUT = 'Nobody is signed in to AnyAgent, so learned facts are not saved.';
 
 export class ProjectMapService implements IProjectMapService {
 	declare readonly _serviceBrand: undefined;
@@ -176,8 +181,8 @@ export class ProjectMapService implements IProjectMapService {
 		}
 	}
 
-	private readonly places = new Map<string, { readonly place: ICodeMapPlace; readonly at: number }>();
-	private readonly placing = new Map<string, Promise<ICodeMapPlace>>();
+	private readonly places = new Map<string, { readonly place: IFolderIndexPlace; readonly at: number }>();
+	private readonly placing = new Map<string, Promise<IFolderIndexPlace>>();
 	/** CI-199: CI-198's `.agents/projects` moved into memory, once per workspace and window. */
 	private readonly migrated = new Map<string, Promise<ICi198Migration | undefined>>();
 	private summaries: DisposableStore | undefined;
@@ -268,28 +273,32 @@ export class ProjectMapService implements IProjectMapService {
 		if (!node) {
 			return { ...base, why: NOT_AVAILABLE };
 		}
-		if (!hasCurrentAnyAgentAccount(this.storageService)) {
-			return { ...base, why: SIGNED_OUT };
-		}
-		const ws = await this.workspaceOf(workspace);
-		if (!ws) {
-			return { ...base, why: NO_WORKSPACE };
-		}
-		await this.migrateWorkspace(ws);
-		const key = `${ws}\n${real}`;
-		const known = this.places.get(key);
+		// UI-181 (ANYAG-0896): the index is the folder's own (`<folder>/.anyagent/index`), shared by every workspace
+		const known = this.places.get(real);
 		let place = known && Date.now() - known.at < PLACE_TTL_MS ? known.place : undefined;
 		if (!place) {
 			// one lookup at a time per folder (the settings line and a run may ask together)
-			let job = this.placing.get(key);
+			let job = this.placing.get(real);
 			if (!job) {
-				job = node.place({ folder: real, workspace: ws }).finally(() => this.placing.delete(key));
-				this.placing.set(key, job);
+				job = node.folderPlace({ folder: real }).finally(() => this.placing.delete(real));
+				this.placing.set(real, job);
 			}
 			place = await job;
-			this.places.set(key, { place, at: Date.now() });
+			this.places.set(real, { place, at: Date.now() });
 		}
-		return { ...base, mapFile: place.mapFile, place };
+		const indexed = { ...base, mapFile: place.mapFile, inFolder: place.inFolder };
+		// project notes are Workspace memories (CI-199): they need a signed-in account and the run's workspace
+		if (!hasCurrentAnyAgentAccount(this.storageService)) {
+			return { ...indexed, why: SIGNED_OUT };
+		}
+		const ws = await this.workspaceOf(workspace);
+		if (!ws) {
+			return { ...indexed, why: NO_WORKSPACE };
+		}
+		await this.migrateWorkspace(ws);
+		// a map the workspace kept before (CI-199) seeds the folder's index once
+		const seedFile = await findCodeMap(fileServiceProjectFs(this.fileService), ws, real).catch(() => undefined);
+		return { ...indexed, notesWorkspace: ws, ...(seedFile ? { seedFile } : {}) };
 	}
 
 	// ----- the overview -----
@@ -544,7 +553,7 @@ export class ProjectMapService implements IProjectMapService {
 			return at;
 		}
 		const request = await this.request(at.root, ctx.workspaceFolder);
-		if (!request.place) {
+		if (!request.notesWorkspace) {
 			return fail(`Not saved: what the AI learns about code is kept in the Workspace memory of the run's AnyAgent workspace. ${request.why ?? NO_WORKSPACE}`);
 		}
 		const memory = this.memoryService();
@@ -555,7 +564,7 @@ export class ProjectMapService implements IProjectMapService {
 		if (!write.ok) {
 			return fail(write.error);
 		}
-		const store = this.memoryStore(request.place.workspace);
+		const store = this.memoryStore(request.notesWorkspace);
 		const r = await store.write(write.request);
 		if (!r.ok) {
 			return fail(r.error, r.closeNames?.length ? { close_names: r.closeNames } : undefined);
@@ -596,7 +605,7 @@ export class ProjectMapService implements IProjectMapService {
 		try {
 			return this.statusOf(request, await node.stats(request) ?? (build ? await node.refresh(request) : undefined));
 		} catch (err) {
-			return this.statusOf(request, undefined, `The map could not be built. Original error: ${errText(err)}`);
+			return this.statusOf(request, undefined, `The index could not be made. Original error: ${errText(err)}`);
 		}
 	}
 
@@ -609,7 +618,7 @@ export class ProjectMapService implements IProjectMapService {
 		try {
 			return this.statusOf(request, await node.refresh(request, { force: true }));
 		} catch (err) {
-			return this.statusOf(request, undefined, `The map could not be built. Original error: ${errText(err)}`);
+			return this.statusOf(request, undefined, `The index could not be made. Original error: ${errText(err)}`);
 		}
 	}
 
@@ -626,7 +635,7 @@ export class ProjectMapService implements IProjectMapService {
 			};
 			this.summaries.add(this.instantiationService.invokeFunction(a => a.get(ITextModelService)).registerTextModelContentProvider(CODE_MAP_SUMMARY_SCHEME, provider));
 		}
-		const uri = URI.from({ scheme: CODE_MAP_SUMMARY_SCHEME, path: `${folder.replace(/\\/g, '/').replace(/^\/*/, '/')}/code map.md` });
+		const uri = URI.from({ scheme: CODE_MAP_SUMMARY_SCHEME, path: `${folder.replace(/\\/g, '/').replace(/^\/*/, '/')}/code index.md` });
 		this.summaryTexts.set(uri.toString(), text);
 		const model = this.instantiationService.invokeFunction(a => a.get(IModelService)).getModel(uri);
 		model?.setValue(text);
@@ -644,7 +653,7 @@ export class ProjectMapService implements IProjectMapService {
 			await this.instantiationService.invokeFunction(a => a.get(IEditorService)).openEditor({ resource: this.summaryUri(request.folder, text), options: { pinned: true } });
 			return undefined;
 		} catch (err) {
-			return `The map could not be opened. Original error: ${errText(err)}`;
+			return `The index could not be opened. Original error: ${errText(err)}`;
 		}
 	}
 
@@ -654,22 +663,27 @@ export class ProjectMapService implements IProjectMapService {
 		}
 		try {
 			const request = await this.request(folder, workspace);
-			if (!request.place) {
-				return { problem: request.why ?? NO_WORKSPACE };
+			if (!request.mapFile) {
+				return { problem: request.why ?? NOT_AVAILABLE };
 			}
-			return { mapFile: request.place.mapFile, memoryFolder: this.path.join(request.place.workspace, ...WORKSPACE_MEMORY_SUBPATH) };
+			return {
+				mapFile: request.mapFile,
+				inFolder: !!request.inFolder,
+				savedIn: request.inFolder ? this.path.join(request.folder, FOLDER_INDEX_DIR) : this.path.dirname(request.mapFile),
+				...(request.notesWorkspace ? { memoryFolder: this.path.join(request.notesWorkspace, ...WORKSPACE_MEMORY_SUBPATH) } : {})
+			};
 		} catch (err) {
-			return { problem: `Where the map is kept could not be found. Original error: ${errText(err)}` };
+			return { problem: `Where the index is kept could not be found. Original error: ${errText(err)}` };
 		}
 	}
 
 	async revealPlace(folder: string, workspace: WorkspaceArg): Promise<string | undefined> {
 		try {
 			const request = await this.request(folder, workspace);
-			if (!request.place) {
-				return request.why ?? NO_WORKSPACE;
+			if (!request.mapFile) {
+				return request.why ?? NOT_AVAILABLE;
 			}
-			const target = (await this.fileService.exists(URI.file(request.place.mapFile))) ? request.place.mapFile : this.path.join(request.place.workspace, ...WORKSPACE_CACHE_SUBPATH);
+			const target = (await this.fileService.exists(URI.file(request.mapFile))) ? request.mapFile : this.path.dirname(request.mapFile);
 			await this.instantiationService.invokeFunction(a => a.get(ICommandService)).executeCommand('revealFileInOS', URI.file(target));
 			return undefined;
 		} catch (err) {

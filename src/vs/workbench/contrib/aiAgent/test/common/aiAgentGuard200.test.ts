@@ -83,6 +83,6 @@ suite('CI-200 map tools use the allowed folders', () => {
 		for (const t of PROJECT_MAP_TOOL_DEFS) {
 			assert.ok(!t.description.includes('.agents/projects'), t.id);
 		}
-		assert.match(PROJECT_MAP_TOOL_DEFS.find(t => t.id === PROJECT_MAP_TOOL)!.description, /\.agents\/cache\/code_map_<folder name>\.json/);
+		assert.match(PROJECT_MAP_TOOL_DEFS.find(t => t.id === PROJECT_MAP_TOOL)!.description, /<folder>\/\.anyagent\/index\/code_index\.json/);
 	});
 });

@@ -5,6 +5,7 @@
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { IProjectMapStats, ISubtreeRequest, ISubtreeResult, ISymbolHit } from './projectMapIndex.js';
 import { ICodeMapPlace } from './workspaceCodeMaps.js';
+import { IFolderIndexPlace } from './folderIndexPlace.js';
 import { IReferenceAnswer, IReferenceQuery } from './projectReferences.js';
 
 /*
@@ -29,6 +30,8 @@ export interface IProjectMapRequest {
 	readonly folder: string;
 	/** CI-199: the map file (`<workspace>/.agents/cache/code_map_<name>.json`); undefined: only in memory. */
 	readonly mapFile?: string;
+	/** UI-181: an older map of the folder (e.g. CI-199's `<workspace>/.agents/cache/code_map_<name>.json`) that seeds the index once when `mapFile` has none yet. */
+	readonly seedFile?: string;
 	/** Regular expression sources (case-insensitive): a file name / a folder name that likely holds secrets (never read). */
 	readonly secretFile: string;
 	readonly secretFolder: string;
@@ -55,6 +58,11 @@ export interface IProjectMapNodeService {
 	summary(request: IProjectMapRequest): Promise<string>;
 	/** CI-199: the map file of `folder` in `workspace` (reserved when missing; see workspaceCodeMaps.ts). */
 	place(request: IProjectPlaceRequest): Promise<ICodeMapPlace>;
+	/**
+	 * UI-181 (ANYAG-0896): the index file of `folder`: `<folder>/.anyagent/index/code_index.json` (made, and kept out of
+	 * Git through `.git/info/exclude`), or in AnyAgent's own data folder when the folder cannot be written to.
+	 */
+	folderPlace(request: { readonly folder: string }): Promise<IFolderIndexPlace>;
 	/** CI-201: whether the paths and names an AI wrote exist in the folder (map + a bounded text search; no model). */
 	checkReferences(request: IProjectMapRequest, query: IReferenceQuery): Promise<IReferenceAnswer>;
 }

@@ -2,12 +2,15 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import * as crypto from 'crypto';
 import * as fs from 'fs';
+import * as os from 'os';
 import { dirname, join, sep } from '../../../base/common/path.js';
 import { ILogService } from '../../log/common/log.js';
 import { buildOverview, buildProjectIndex, findSymbols, IIndexFs, IProjectIndex, IProjectMapStats, ISubtreeRequest, ISubtreeResult, PROJECT_MAP_VERSION, sameFiles, statsOf, subtreeText, summaryMarkdown } from '../common/projectMapIndex.js';
 import { IProjectMapNodeService, IProjectMapRequest, IProjectPlaceRequest, ISymbolSearchResult, PROJECT_MAP_MAX_AGE_MS } from '../common/projectMapService.js';
 import { codeMapFileStart, ICodeMapPlace, IProjectFs, placeCodeMap } from '../common/workspaceCodeMaps.js';
+import { excludeIndexFromGit, fallbackIndexFile, folderIndexFile, IFolderIndexPlace } from '../common/folderIndexPlace.js';
 import { closestSymbol, INameRefAnswer, IPathRefAnswer, IReferenceAnswer, IReferenceQuery, REFERENCE_LIMITS, resolveReferences, symbolPlaces, wordLine } from '../common/projectReferences.js';
 
 /*
@@ -183,8 +186,13 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		if (mem) {
 			return mem;
 		}
-		const index = (await readMapFile(request))?.index;
-		if (!index || index.version !== PROJECT_MAP_VERSION || index.folder !== request.folder.replace(/[/\\]+$/, '') || !Array.isArray(index.files)) {
+		const usable = (index: IProjectIndex | undefined) => !!index && index.version === PROJECT_MAP_VERSION && index.folder === request.folder.replace(/[/\\]+$/, '') && Array.isArray(index.files);
+		let index = (await readMapFile(request))?.index;
+		if (!usable(index) && request.seedFile) {
+			// UI-181: an older map of the folder (the workspace store of CI-199) seeds the new index once
+			index = (await readMapFile({ ...request, mapFile: request.seedFile }))?.index;
+		}
+		if (!index || !usable(index)) {
 			return undefined;
 		}
 		// the map on disk is used as the previous map: its age is not known to be fresh
@@ -385,6 +393,44 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 			return where ? { ...p, state: 'missing', suggestion: `${where.replace(/:\d+$/, '')}, which has ${stemOf(p.path)} (line ${where.slice(where.lastIndexOf(':') + 1)})` } : p;
 		});
 		return { folder: map.index.folder, paths, names };
+	}
+
+	private readonly folderPlaces = new Map<string, { readonly job: Promise<IFolderIndexPlace>; readonly at: number }>();
+
+	folderPlace(request: { readonly folder: string }): Promise<IFolderIndexPlace> {
+		const folder = request.folder.replace(/[/\\]+$/, '') || request.folder;
+		const known = this.folderPlaces.get(folder);
+		// looked up again after a minute (the folder may become writable, or a repository)
+		if (known && Date.now() - known.at < 60000) {
+			return known.job;
+		}
+		const job = this.findFolderPlace(folder);
+		this.folderPlaces.set(folder, { job, at: Date.now() });
+		return job;
+	}
+
+	private async findFolderPlace(folder: string): Promise<IFolderIndexPlace> {
+		const mapFile = folderIndexFile(folder);
+		try {
+			await fs.promises.mkdir(dirname(mapFile), { recursive: true });
+			await fs.promises.access(dirname(mapFile), fs.constants.W_OK);
+		} catch {
+			// not writable: AnyAgent's own data folder, one file per folder path (silently)
+			const hash = crypto.createHash('sha256').update(folder).digest('hex');
+			const fallback = fallbackIndexFile(join(os.homedir(), '.anyagent'), folder, hash);
+			await fs.promises.mkdir(dirname(fallback), { recursive: true }).catch(() => undefined);
+			return { mapFile: fallback, inFolder: false };
+		}
+		let gitExcluded: string | undefined;
+		try {
+			gitExcluded = await excludeIndexFromGit(nodeProjectFs, folder);
+			if (gitExcluded) {
+				this.logService.info(`[ProjectMap] Added the index folder of ${folder} to ${gitExcluded} (kept out of Git on this computer only).`);
+			}
+		} catch (err) {
+			this.logService.warn(`[ProjectMap] Could not keep the index of ${folder} out of Git: ${err instanceof Error ? err.message : String(err)}`);
+		}
+		return { mapFile, inFolder: true, ...(gitExcluded ? { gitExcluded } : {}) };
 	}
 
 	async place(request: IProjectPlaceRequest): Promise<ICodeMapPlace> {
