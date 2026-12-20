@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { buildAiAgentSystemPrompt } from '../../../aiAgent/browser/aiAgentCardRunner.js';
 import { effectiveAiAgentConfig, IAiAgentConfig, pickAiAgentConfig } from '../../../aiAgent/common/aiAgentConfig.js';
 import { aiAgentValueForGoal, unresolvedCardTitles } from '../../../aiAgent/common/aiAgentGoalValues.js';
-import { describeToolSources } from '../../../aiAgent/common/aiAgentNeeds.js';
+import { describeToolSources, toolGrantByText, toolGrantTimeText } from '../../../aiAgent/common/aiAgentNeeds.js';
 import { renderAiAgentConfigForm, renderInsertChips } from '../../browser/aiAgentComponentView.js';
 
 /*
@@ -123,7 +123,14 @@ suite('UI-183 AI Agent panel: Rules chips, details behind info buttons', () => {
 		assert.strictEqual(texts.join('\n').split(QUOTE).length - 1, 1, 'the quote is shown once');
 		assert.strictEqual(ai[1].text, 'Ticked by the AI that built this workflow because the goal says "read the log": Read files');
 		assert.ok(!lines[0].permissions.includes('files.read' as never), 'a default an AI ticked is named once, with the AI');
-		assert.ok(ai[0].detail?.includes('AI (Agent Central), 2026-12-20T10:00:00Z'));
+		// who and when for people: local time like the rest of the UI, never the raw ISO time
+		const local = new Date('2026-12-20T10:00:00Z');
+		const hhmm = `${String(local.getHours()).padStart(2, '0')}:${String(local.getMinutes()).padStart(2, '0')}`;
+		assert.strictEqual(ai[0].detail, `by the AI in Agent Central, Dec ${local.getDate()}, ${hhmm}`);
+		assert.ok(!lines.some(l => (l.detail ?? '').includes('T10:00:00Z')), 'no raw ISO time');
+		assert.ok(ai[1].detail && !ai[1].detail.startsWith('by '), 'the workflow builder is not named twice');
+		assert.strictEqual(toolGrantByText('AI (workflow builder)'), 'the AI that built this workflow');
+		assert.strictEqual(toolGrantTimeText('not a time'), 'not a time');
 		assert.ok(lines.some(l => l.kind === 'card' && l.permissions.includes('web.request')), JSON.stringify(texts));
 		// a grant whose permission is no longer ticked is not shown
 		assert.ok(!describeToolSources(['tickets.read'] as never, grants).some(l => l.kind === 'ai'));

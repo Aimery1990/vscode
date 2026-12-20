@@ -409,8 +409,32 @@ export interface IToolSourceLine {
 	readonly kind: 'default' | 'ai' | 'card';
 	readonly text: string;
 	readonly permissions: readonly AiAgentPermissionId[];
-	/** Who ticked them and when (an AI's ticks), e.g. "AI (workflow builder), 2026-12-20T10:00:00Z". */
+	/** Who ticked them and when (an AI's ticks, local time), e.g. "by the AI in Agent Central, Dec 20, 10:00". */
 	readonly detail?: string;
+}
+
+/** UI-183: who ticked a permission, for people: "AI (Agent Central)" -> "the AI in Agent Central". */
+export function toolGrantByText(by: string): string {
+	const b = by.trim();
+	if (/workflow builder/i.test(b)) {
+		return 'the AI that built this workflow';
+	}
+	const m = /^AI\s*\((.+)\)$/i.exec(b);
+	return m ? `the AI in ${m[1].trim()}` : b || 'an AI';
+}
+
+/** UI-183: when, in local time like the rest of the UI ("Dec 20, 10:00"); the text as given when it is no time. */
+export function toolGrantTimeText(at: string | undefined): string {
+	if (!at) {
+		return '';
+	}
+	const d = new Date(at);
+	if (isNaN(d.getTime())) {
+		return at;
+	}
+	const p = (n: number) => String(n).padStart(2, '0');
+	const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+	return `${months[d.getMonth()]} ${d.getDate()}, ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 /**
@@ -432,11 +456,14 @@ export function describeToolSources(ticked: readonly AiAgentPermissionId[], gran
 		const key = `${who}\u0000${because}`;
 		const group = groups.get(key) ?? { who, because, ids: [], details: new Set<string>() };
 		group.ids.push(g.permission);
-		group.details.add(`${g.by}${g.at ? `, ${g.at}` : ''}`);
+		// who (when the line does not say it already) and when, in local time
+		const byText = toolGrantByText(g.by);
+		group.details.add([byText === who ? '' : `by ${byText}`, toolGrantTimeText(g.at)].filter(Boolean).join(', '));
 		groups.set(key, group);
 	}
 	for (const g of groups.values()) {
-		lines.push({ kind: 'ai', text: `Ticked by ${g.who}${g.because ? ` because ${g.because}` : ''}: ${g.ids.map(labelOf).join(', ')}`, permissions: g.ids, detail: [...g.details].join('; ') });
+		const detail = [...g.details].filter(Boolean).join('; ');
+		lines.push({ kind: 'ai', text: `Ticked by ${g.who}${g.because ? ` because ${g.because}` : ''}: ${g.ids.map(labelOf).join(', ')}`, permissions: g.ids, ...(detail ? { detail } : {}) });
 	}
 	const others = ticked.filter(id => !defaults.includes(id) && !active.some(g => g.permission === id));
 	if (others.length) {
