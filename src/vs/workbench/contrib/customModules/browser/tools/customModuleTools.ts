@@ -23,7 +23,7 @@ import { formatShellEnvRows, parseShellEnvRows, shouldHintCredential } from '../
 import { getBuiltInTemplateDeleteMessage, isBuiltInTemplate, isBuiltInTemplateId } from '../../common/builtInTemplates.js';
 import { ITEM_LINES_RULE, normalizeItemLinesValue } from '../../../workspacesExplorer/common/textItems.js';
 import { compactBlobsForAi, ICompactReport } from '../../../aiAgent/common/toolResultFit.js';
-import { AI_AGENT_LIMIT_KEYS, floorAiSetAgentLimits, IAiLimitAdjustment, NO_LIMITS_REASON } from '../../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_LIMIT_KEYS, floorAiSetAgentLimits, IAiLimitAdjustment, NO_LIMITS_REASON, settleAiAgentMemoryTicks } from '../../../aiAgent/common/aiAgentConfig.js';
 import { ITemplateSource, setTemplateSource, templateSourceOf } from '../../common/templateVersions.js';
 import { addDefaultTemplateCards, IDefaultCardsResult, missingDefaultCards, missingDefaultCardsSentence } from '../../common/templateDefaultCards.js';
 import { ensureComponentsInstalled, installedComponentsSentence, marketInstalledState } from '../../../market/common/marketInstalled.js';
@@ -1104,6 +1104,8 @@ export class GenerateCustomModuleTool implements IToolImpl {
 						// CI-176: AI Agent limits below the defaults are raised to them unless user_said quotes the user
 						if (fieldType === 'ai_agent') {
 							floorTemplateAgentLimits(cleanField, merged, f, existingFieldMatch, limitsAdjusted);
+							// CI-197: an old useWorkspaceMemory becomes the Read memory tick; a list given here is saved as it is
+							settleAiAgentMemoryTicks(cleanField as unknown as Record<string, unknown>, merged);
 						}
 					}
 

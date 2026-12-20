@@ -10,6 +10,7 @@ import { AuthenticationSession, AuthenticationSessionAccount, IAuthenticationSer
 import { LatestPassRunner } from '../../../services/authentication/common/latestPass.js';
 import { IQuickNoteAttachment, IQuickNoteConversion, IQuickNoteItem, IQuickNoteLink, IQuickNotesService, QuickNoteStatus } from '../common/quickNotes.js';
 import { migrateStoredQuickNotes, parseQuickNoteConversion, readDefaultConversion, readRememberPromptSuppressed, writeDefaultConversion, writeRememberPromptSuppressed } from '../common/quickNotesConversion.js';
+import { accountStorageKey, SIGNED_OUT_ACCOUNT, storageKeyForAccount } from '../../customModules/common/anyagentAccountData.js';
 
 const STORAGE_KEY_PREFIX = 'anyagent.quickNotes.items';
 const KEEP_VOICE_AUDIO_STORAGE_KEY = 'anyagent.quickNotes.keepVoiceAudio';
@@ -50,21 +51,24 @@ export class QuickNotesService extends Disposable implements IQuickNotesService 
 		void this.updateActiveUser();
 	}
 
-	private getStorageKey(userEmail?: string): string {
-		const id = (userEmail !== undefined ? userEmail : this.activeUserEmail) || 'unauthenticated';
-		return `${STORAGE_KEY_PREFIX}:${id}`;
+	/**
+	 * CI-186: the notes of the signed-in account of this window (anyagentAccountData.ts); `signedOutBucket` = the notes
+	 * kept while nobody was signed in.
+	 */
+	private getStorageKey(signedOutBucket = false): string {
+		return signedOutBucket ? storageKeyForAccount(STORAGE_KEY_PREFIX, SIGNED_OUT_ACCOUNT) : accountStorageKey(STORAGE_KEY_PREFIX, this.storageService);
 	}
 
-	private loadFromStorage(userEmail?: string): IQuickNoteItem[] {
+	private loadFromStorage(signedOutBucket = false): IQuickNoteItem[] {
 		try {
-			const raw = this.storageService.get(this.getStorageKey(userEmail), StorageScope.PROFILE);
+			const raw = this.storageService.get(this.getStorageKey(signedOutBucket), StorageScope.PROFILE);
 			if (!raw) {
 				return [];
 			}
 			// UI-88: statuses normalized ("Doing" -> "In Progress"); a migrated list is written back once
 			const { notes, changed } = migrateStoredQuickNotes(JSON.parse(raw));
 			if (changed) {
-				this.storageService.store(this.getStorageKey(userEmail), JSON.stringify(notes), StorageScope.PROFILE, StorageTarget.USER);
+				this.storageService.store(this.getStorageKey(signedOutBucket), JSON.stringify(notes), StorageScope.PROFILE, StorageTarget.USER);
 			}
 			return notes;
 		} catch {
@@ -145,18 +149,18 @@ export class QuickNotesService extends Disposable implements IQuickNotesService 
 				this.preInitCreatedNoteIds.clear();
 
 				this.activeUserEmail = newUserIdentifier;
-				const storedNotes = this.loadFromStorage(newUserIdentifier);
+				const storedNotes = this.loadFromStorage();
 
 				// Clean up any stale empty notes left in the unauthenticated bucket so they never resurrect
 				if (newUserIdentifier) {
-					const unauthNotes = this.loadFromStorage('');
+					const unauthNotes = this.loadFromStorage(true);
 					const nonEmptyUnauth = unauthNotes.filter(n => n.content.trim().length > 0 || (n.attachments && n.attachments.length > 0));
 					if (nonEmptyUnauth.length !== unauthNotes.length) {
 						if (nonEmptyUnauth.length === 0) {
-							this.storageService.remove(this.getStorageKey(''), StorageScope.PROFILE);
+							this.storageService.remove(this.getStorageKey(true), StorageScope.PROFILE);
 						} else {
 							this.storageService.store(
-								this.getStorageKey(''),
+								this.getStorageKey(true),
 								JSON.stringify(nonEmptyUnauth),
 								StorageScope.PROFILE,
 								StorageTarget.USER

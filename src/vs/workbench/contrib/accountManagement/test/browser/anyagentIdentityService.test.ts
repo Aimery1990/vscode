@@ -23,6 +23,7 @@ import { IExtensionService } from '../../../../services/extensions/common/extens
 import { IPathService } from '../../../../services/path/common/pathService.js';
 import { AnyAgentIdentityService } from '../../browser/anyagentIdentityService.js';
 import { ANYAGENT_AUTOTEST_IDENTITY_ENV, isAnyAgentWriteAllowed, NOT_SIGNED_IN_WRITE_MESSAGE } from '../../common/anyagentIdentity.js';
+import { deriveAccountKey, resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../../customModules/common/anyagentAccountData.js';
 
 async function rejectsNotSignedIn(promise: Promise<unknown>, what: string): Promise<void> {
 	await assert.rejects(promise, (err: Error) => err.message === NOT_SIGNED_IN_WRITE_MESSAGE, what);
@@ -96,6 +97,7 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 	});
 	teardown(() => {
 		disposables.clear();
+		resetCurrentAnyAgentAccountForTests();
 	});
 	ensureNoDisposablesAreLeakedInTestSuite();
 
@@ -103,7 +105,7 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 		const auth = {
 			get declaredProviders() { return declared; },
 			isAuthenticationProviderRegistered: (id: string) => declared.some(p => p.id === id),
-			getSessions: (id: string) => id === 'google' ? sessions.p : Promise.resolve([]),
+			getSessions: (id: string) => id === 'google' ? sessions.p : id === 'microsoft-sovereign-cloud' ? new Promise(() => { /* never answers */ }) : Promise.resolve([]),
 			onDidChangeSessions: onDidChangeSessions.event,
 			onDidRegisterAuthenticationProvider: Event.None,
 			onDidUnregisterAuthenticationProvider: Event.None,
@@ -170,8 +172,29 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 		assert.strictEqual(identity?.email, 'alice@x.com');
 		assert.strictEqual(identity?.providerId, 'google');
 		assert.strictEqual(isAnyAgentWriteAllowed(), true);
+		// CI-187: the window still shows nobody's data (it reloads for alice): her data is not written yet
+		await rejectsNotSignedIn(fileService.writeFile(file('/ws/T-1/.agents/ticket.md'), VSBuffer.fromString('changed')), 'window not switched yet');
+		setCurrentAnyAgentAccount(deriveAccountKey('alice@x.com'));
 		await fileService.writeFile(file('/ws/T-1/.agents/ticket.md'), VSBuffer.fromString('changed'));
 		assert.strictEqual((await fileService.readFile(file('/ws/T-1/.agents/ticket.md'))).value.toString(), 'changed');
+	});
+
+	test('CI-187: while the window switches accounts only the new account\'s own folder is written; never "signed out"', async () => {
+		const service = createService();
+		extensionsRegistered.complete(true);
+		sessions.complete([ALICE_SESSION]);
+		await service.whenSignedIn();
+		const alice = deriveAccountKey('alice@x.com')!;
+		const bob = deriveAccountKey('bob@x.com')!;
+		setCurrentAnyAgentAccount(bob); // the window still holds bob's data
+		await rejectsNotSignedIn(fileService.writeFile(file('/ws/T-1/.agents/ticket.md'), VSBuffer.fromString('x')), 'old account ticket');
+		await rejectsNotSignedIn(fileService.writeFile(file(`/home/u/.anyagent/accounts/${bob}/run_history/index.json`), VSBuffer.fromString('x')), 'old account folder');
+		await fileService.writeFile(file(`/home/u/.anyagent/accounts/${alice}/account.json`), VSBuffer.fromString('{}'));
+		await fileService.writeFile(file('/home/u/.anyagent/legacy_owner.json'), VSBuffer.fromString('{}'));
+		await fileService.writeFile(file('/ws/T-1/notes.txt'), VSBuffer.fromString('other files are free'));
+		setCurrentAnyAgentAccount(alice);
+		await fileService.writeFile(file('/ws/T-1/.agents/ticket.md'), VSBuffer.fromString('x'));
+		await rejectsNotSignedIn(fileService.writeFile(file('/home/u/.anyagent/accounts/signed-out/entity_type/a.yaml'), VSBuffer.fromString('x')), 'signed-out folder');
 	});
 
 	test('no account: stays resolving until the extensions are registered, then signed out (writes still refused)', async () => {
@@ -221,6 +244,16 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 		sessions.complete([ALICE_SESSION]);
 		assert.strictEqual((await signedIn).email, 'alice@x.com');
 		assert.strictEqual(service.identityState, 'signedIn');
+	});
+
+	test('CI-187: a declared provider that is not an account provider and never answers does not hold back "signed out"', async () => {
+		declared = [{ id: 'google', label: 'Google' }, { id: 'microsoft-sovereign-cloud', label: 'Sovereign' }];
+		const service = createService();
+		const signedOut = Event.toPromise(Event.filter(service.onDidChangeIdentity, e => e.state === 'signedOut'));
+		sessions.complete([]);
+		extensionsRegistered.complete(true);
+		await signedOut; // the never-answering provider is not asked (it would time out and keep the state "resolving")
+		assert.strictEqual(service.identityState, 'signedOut');
 	});
 
 	test('the write guard is removed with the service', async () => {

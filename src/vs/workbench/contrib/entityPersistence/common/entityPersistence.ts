@@ -799,8 +799,22 @@ export interface ICustomField {
 	/** text | json */
 	agentAnswerFormat?: string;
 	agentAnswerSchema?: string;
-	/** CI-163: AI Agent / AI Prompt card: the prompt gets the workspace's memory index (read only). Default off. */
+	/** CI-188: AI Agent: folders its file and command tools may use besides the workspace folder. */
+	agentFolders?: string[];
+	/** CI-188: AI Agent: the ticket's workspace folder is one of them (default true). */
+	agentUseWorkspaceFolder?: boolean;
+	/** CI-188: AI Agent: secret-looking environment variables passed to its commands anyway. */
+	agentKeepEnv?: string[];
+	/** CI-193: AI Agent: "Choose the model automatically by task" (default true). */
+	agentAutoModel?: boolean;
+	/**
+	 * AI Prompt card: "Use memory" (default off; CI-197: the full text of the saved memories is sent before the prompt).
+	 * AI Agent card: the old "Use workspace memory" switch (CI-163 / CI-194), only read: CI-197 turns it into the "Read
+	 * memory" tick of a card saved before CI-197 and never writes it.
+	 */
 	useWorkspaceMemory?: boolean;
+	/** CI-197: AI Agent: 2 when agentTools was saved after "Read memory" became the one memory control. */
+	agentToolsVersion?: number;
 	promptPreInjectedVisible?: boolean;
 	promptUserInputVisible?: boolean;
 	defaultUserPrompt?: string;

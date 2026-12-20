@@ -102,6 +102,18 @@ export function resolveShellExecutable(shell: LocalShellType): string {
 
 /** Starts the script; the result promise never rejects. */
 export function startShellCommand(request: IShellExecRequest): IRunningProcessCommand {
+	if (process.platform === 'win32' && request.platformShell) {
+		// CI-188: the AI Agent's commands on Windows run with cmd.exe (the tree is killed with taskkill)
+		const comspec = process.env['ComSpec'] || 'cmd.exe';
+		return startProcessCommand({
+			executable: comspec,
+			args: ['/d', '/s', '/c', request.script],
+			label: 'cmd',
+			baseEnv: SHELL_NON_INTERACTIVE_ENV,
+			removeEnv: REMOVED_ENV,
+			notFoundMessage: 'cmd.exe was not found on this computer.'
+		}, { cwd: request.cwd, env: request.env, timeoutMs: request.timeoutMs, maxOutputBytes: request.maxOutputBytes, keepTail: request.keepTail, removeSecretEnv: request.removeSecretEnv });
+	}
 	if (!Object.prototype.hasOwnProperty.call(SHELL_CANDIDATES, request.shell)) {
 		return { result: Promise.resolve<IGitExecResult>({ exitCode: -1, stdout: '', stderr: '', durationMs: 0, timedOut: false, error: `Unknown shell '${request.shell}' (use zsh, bash or sh).` }), kill: () => { } };
 	}
@@ -116,7 +128,7 @@ export function startShellCommand(request: IShellExecRequest): IRunningProcessCo
 		baseEnv: SHELL_NON_INTERACTIVE_ENV,
 		removeEnv: REMOVED_ENV,
 		notFoundMessage: shellNotFoundMessage(request.shell, process.platform)
-	}, { cwd: request.cwd, env: request.env, timeoutMs: request.timeoutMs, maxOutputBytes: request.maxOutputBytes });
+	}, { cwd: request.cwd, env: request.env, timeoutMs: request.timeoutMs, maxOutputBytes: request.maxOutputBytes, keepTail: request.keepTail, removeSecretEnv: request.removeSecretEnv });
 }
 
 /** Runs the script and waits for the result (never rejects). */

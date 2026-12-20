@@ -6,6 +6,7 @@ import { LcsDiff } from '../../../../base/common/diff/diff.js';
 import { StringSHA1 } from '../../../../base/common/hash.js';
 import { normalizeTicketLabels } from './ticketLabels.js';
 import { isLongTicketText } from './ticketFieldStore.js';
+import { formatWorklogHeadingForDisplay, WORKLOG_HEADING_SEPARATOR } from './worklogTime.js';
 
 /*
  * Ticket field change log (CI-50): pure logic.
@@ -1011,11 +1012,13 @@ export interface ITicketChangeEntryText {
  */
 export function renderTicketChangeEntry(records: readonly ITicketChangeRecord[], actor: ITicketChangeActor, startedAt: string, lastChangeAt?: string): ITicketChangeEntryText {
 	const lines: string[] = [];
-	lines.push(`## ${startedAt} · Field changes`);
+	// UI-176: the times people see are local `YYYY-MM-DD HH:mm:ss` (startedAt may carry a time zone)
+	const shownStart = formatWorklogHeadingForDisplay(startedAt);
+	lines.push(`## ${shownStart}${WORKLOG_HEADING_SEPARATOR}Field changes`);
 	lines.push('');
-	lines.push(`- **Update Datetime**: ${startedAt}`);
+	lines.push(`- **Update Datetime**: ${shownStart}`);
 	if (lastChangeAt && lastChangeAt !== startedAt) {
-		lines.push(`- **Last Change**: ${lastChangeAt}`);
+		lines.push(`- **Last Change**: ${formatWorklogHeadingForDisplay(lastChangeAt)}`);
 	}
 	lines.push(`- **Update By**: ${actor.kind}`);
 	if (actor.name) {

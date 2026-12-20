@@ -1,0 +1,252 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
+import { AgentStopReason, IAgentLoopProgress, redactSecret } from './agentLoop.js';
+import { CACHED_INPUT_WEIGHT } from './agentLongRun.js';
+import { IAiAgentChange } from './aiAgentChanges.js';
+import { DELETE_FILE_TOOL, EDIT_FILE_TOOL, LIST_FILES_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL } from './codingTools.js';
+
+/*
+ * CI-191 (ANYAG-0842): an AI Agent card run that stopped before it finished (a limit, Stop or an error) keeps its
+ * progress in the card value: the running notes and its last steps as text (secrets masked). "Continue" starts the
+ * next round from it with a fresh budget; "Run" starts over. The card also shows "What was done", written from the
+ * steps (files read, commands run, files written), so a stopped run never shows only "Token limit reached".
+ */
+
+/** Steps, tool calls, tokens and time of one round or of all rounds of a task. */
+export interface IAiAgentRoundTotals {
+	readonly steps: number;
+	readonly toolCalls: number;
+	readonly input: number;
+	readonly output: number;
+	readonly cached: number;
+	readonly durationMs: number;
+}
+
+/** What a stopped run saves so "Continue" can go on from it. */
+export interface IAiAgentProgress {
+	readonly version: 1;
+	/** Rounds done so far (1 after the first run). */
+	readonly rounds: number;
+	/** The text the next round starts from: notes, last steps, partial answer and what was done (secrets masked). */
+	readonly text: string;
+	/** The running notes alone (the next round's first fold merges them). */
+	readonly notes?: string;
+	/** The totals of all rounds so far. */
+	readonly totals: IAiAgentRoundTotals;
+	readonly savedAt: string;
+}
+
+/** The progress text is at most this long (it is saved in the card value and sent to the model on Continue). */
+export const AI_AGENT_PROGRESS_MAX_CHARS = 40000;
+
+export const ZERO_TOTALS: IAiAgentRoundTotals = { steps: 0, toolCalls: 0, input: 0, output: 0, cached: 0, durationMs: 0 };
+
+export function addTotals(a: IAiAgentRoundTotals, b: IAiAgentRoundTotals): IAiAgentRoundTotals {
+	return { steps: a.steps + b.steps, toolCalls: a.toolCalls + b.toolCalls, input: a.input + b.input, output: a.output + b.output, cached: a.cached + b.cached, durationMs: a.durationMs + b.durationMs };
+}
+
+function num(v: unknown): number {
+	return typeof v === 'number' && isFinite(v) && v >= 0 ? v : 0;
+}
+
+export function pickTotals(v: unknown): IAiAgentRoundTotals | undefined {
+	if (!v || typeof v !== 'object' || Array.isArray(v)) {
+		return undefined;
+	}
+	const o = v as Record<string, unknown>;
+	return { steps: num(o.steps), toolCalls: num(o.toolCalls), input: num(o.input), output: num(o.output), cached: num(o.cached), durationMs: num(o.durationMs) };
+}
+
+/** The saved progress of a card value (undefined: none, or not usable). */
+export function pickAiAgentProgress(v: unknown): IAiAgentProgress | undefined {
+	if (!v || typeof v !== 'object' || Array.isArray(v)) {
+		return undefined;
+	}
+	const o = v as Record<string, unknown>;
+	if (o.version !== 1 || typeof o.text !== 'string' || !o.text.trim()) {
+		return undefined;
+	}
+	return {
+		version: 1,
+		rounds: Math.max(1, Math.floor(num(o.rounds)) || 1),
+		text: o.text,
+		...(typeof o.notes === 'string' && o.notes.trim() ? { notes: o.notes } : {}),
+		totals: pickTotals(o.totals) ?? ZERO_TOTALS,
+		savedAt: typeof o.savedAt === 'string' ? o.savedAt : ''
+	};
+}
+
+/** One line of the trace the summary reads (IAiAgentTraceEntry). */
+interface ITraceLike {
+	readonly kind: string;
+	readonly tool?: string;
+	readonly args?: string;
+	readonly isError?: boolean;
+}
+
+function argOf(args: string | undefined, key: string): string | undefined {
+	if (!args) {
+		return undefined;
+	}
+	try {
+		const v = (JSON.parse(args) as Record<string, unknown>)[key];
+		return typeof v === 'string' && v.trim() ? v.trim() : undefined;
+	} catch {
+		const m = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`).exec(args);
+		return m?.[1];
+	}
+}
+
+function listOf(items: readonly string[], shown: number, quote = false): string {
+	const unique = [...new Set(items)];
+	const words = unique.slice(0, shown).map(i => quote ? `"${i.length > 80 ? `${i.slice(0, 77)}...` : i}"` : (i.length > 120 ? `${i.slice(0, 117)}...` : i));
+	return `${words.join(quote ? ', ' : '; ')}${unique.length > shown ? ` and ${unique.length - shown} more` : ''}`;
+}
+
+/**
+ * "What was done", written from the steps of a run (not by the model): files read, commands run, searches, files
+ * written, other tools. Numbered, one item per line.
+ */
+export function whatWasDone(trace: readonly ITraceLike[], changes: readonly IAiAgentChange[], folder?: string): string {
+	// paths inside the agent's first folder are shown relative to it (shorter)
+	const base = folder?.replace(/[/\\]+$/, '');
+	const short = (p: string) => base && (p.startsWith(`${base}/`) || p.startsWith(`${base}\\`)) ? p.slice(base.length + 1) : p;
+	const read: string[] = [];
+	const commands: string[] = [];
+	const searches: string[] = [];
+	const listed: string[] = [];
+	const other = new Map<string, number>();
+	let failed = 0;
+	for (const t of trace) {
+		if (t.kind !== 'tool' || !t.tool) {
+			continue;
+		}
+		if (t.isError) {
+			failed++;
+		}
+		switch (t.tool) {
+			case READ_FILE_TOOL: read.push(short(argOf(t.args, 'path') ?? '(a file)')); break;
+			case RUN_COMMAND_TOOL: commands.push(argOf(t.args, 'command') ?? '(a command)'); break;
+			case SEARCH_FILES_TOOL: searches.push(argOf(t.args, 'query') ?? ''); break;
+			case LIST_FILES_TOOL: listed.push(short(argOf(t.args, 'folder') ?? '.')); break;
+			// the files written are listed from the changes
+			case WRITE_FILE_TOOL: case EDIT_FILE_TOOL: case DELETE_FILE_TOOL: break;
+			default: other.set(t.tool, (other.get(t.tool) ?? 0) + 1);
+		}
+	}
+	const files = changes.filter(c => c.kind === 'file_created' || c.kind === 'file_changed' || c.kind === 'file_deleted');
+	const items: string[] = [];
+	if (read.length) {
+		items.push(`Read ${read.length} file${read.length === 1 ? '' : 's'}: ${listOf(read, 12)}.`);
+	}
+	if (commands.length) {
+		items.push(`Ran ${commands.length} command${commands.length === 1 ? '' : 's'}, for example: ${listOf(commands.slice(-8), 8)}.`);
+	}
+	if (searches.length) {
+		items.push(`Searched ${searches.length} time${searches.length === 1 ? '' : 's'} for: ${listOf(searches.filter(Boolean), 8, true)}.`);
+	}
+	if (listed.length) {
+		items.push(`Listed the files of ${listOf(listed, 6)}.`);
+	}
+	if (files.length) {
+		items.push(`Wrote or changed ${files.length} file${files.length === 1 ? '' : 's'}: ${files.map(f => `${f.title || f.id} (${f.kind === 'file_created' ? 'created' : f.kind === 'file_deleted' ? 'deleted' : 'changed'})`).join(', ')}.`);
+	} else if (read.length || commands.length) {
+		items.push('Wrote no files.');
+	}
+	const others = changes.filter(c => !files.includes(c) && c.kind !== 'command' && c.kind !== 'component');
+	if (others.length) {
+		items.push(`Changed ${others.length} other thing${others.length === 1 ? '' : 's'}: ${others.slice(0, 6).map(c => `${c.id}${c.what ? ` (${c.what})` : ''}`).join(', ')}${others.length > 6 ? ` and ${others.length - 6} more` : ''}.`);
+	}
+	if (other.size) {
+		items.push(`Other tools: ${[...other.entries()].map(([id, n]) => n > 1 ? `${id} x${n}` : id).join(', ')}.`);
+	}
+	if (failed) {
+		items.push(`${failed} tool call${failed === 1 ? '' : 's'} failed.`);
+	}
+	return items.length ? items.map((it, i) => `${i + 1}. ${it}`).join('\n') : '1. No tool was used.';
+}
+
+/** The heading of the "What was done" part of a stopped run's answer. */
+export const WHAT_WAS_DONE_TITLE = 'What was done (written by AnyAgent from the steps, because the run stopped before it finished):';
+
+/** A stopped run's answer: the partial answer (if any), then "What was done". */
+export function partialAnswerWithSummary(partial: string, summary: string): string {
+	const p = partial.trim();
+	return `${p ? `${p}\n\n---\n\n` : ''}${WHAT_WAS_DONE_TITLE}\n${summary}`;
+}
+
+/** Masks secrets (and the API key) in a text that is saved or sent again. */
+function clean(text: string, apiKey: string | undefined): string {
+	return maskSecretsInTextForWeb(redactSecret(text, apiKey));
+}
+
+/** The progress a stopped run saves. */
+export function buildAiAgentProgress(input: {
+	readonly loop?: IAgentLoopProgress;
+	readonly partialAnswer: string;
+	readonly whatWasDone: string;
+	readonly rounds: number;
+	readonly totals: IAiAgentRoundTotals;
+	readonly apiKey?: string;
+	readonly earlier?: IAiAgentProgress;
+}): IAiAgentProgress {
+	const parts: string[] = [];
+	const notes = input.loop?.notes ?? input.earlier?.notes;
+	if (notes) {
+		parts.push(`=== NOTES ===\n${notes.trim()}`);
+	} else if (input.earlier && !input.loop?.notes) {
+		// no fold in this round: the earlier rounds' progress stays (shortened), then this round's steps
+		parts.push(`=== EARLIER ROUNDS ===\n${input.earlier.text.slice(0, Math.floor(AI_AGENT_PROGRESS_MAX_CHARS / 3))}`);
+	}
+	parts.push(`=== WHAT WAS DONE IN ROUND ${input.rounds} ===\n${input.whatWasDone}`);
+	if (input.loop?.recent.trim()) {
+		parts.push(`=== LAST STEPS OF ROUND ${input.rounds} (older tool output shortened) ===\n${input.loop.recent.trim()}`);
+	}
+	if (input.partialAnswer.trim()) {
+		parts.push(`=== YOUR LAST ANSWER (unfinished) ===\n${input.partialAnswer.trim().slice(0, 6000)}`);
+	}
+	let text = clean(parts.join('\n\n'), input.apiKey);
+	if (text.length > AI_AGENT_PROGRESS_MAX_CHARS) {
+		text = `${text.slice(0, AI_AGENT_PROGRESS_MAX_CHARS)}\n[... progress cut here ...]`;
+	}
+	return { version: 1, rounds: input.rounds, text, ...(notes ? { notes: clean(notes, input.apiKey) } : {}), totals: input.totals, savedAt: new Date().toISOString() };
+}
+
+/** The first user message of a Continue round: the task, then the saved progress. */
+export function buildContinueMessage(userMessage: string, progress: IAiAgentProgress): string {
+	return [
+		userMessage.trim(),
+		'',
+		`=== YOUR PROGRESS FROM ${progress.rounds === 1 ? 'THE EARLIER RUN' : `THE EARLIER ${progress.rounds} ROUNDS`} (it stopped before it finished) ===`,
+		'You already worked on this task; the run stopped at a limit or was stopped. Continue from where you stopped: do not redo the work listed below, and re-run a tool only if you need its exact output again. When you are done, give your final answer for the whole task (not only for this round).',
+		'',
+		progress.text
+	].join('\n');
+}
+
+const LIMIT_SENTENCES: Readonly<Record<Exclude<AgentStopReason, 'done'>, string>> = {
+	max_steps: 'The agent used all its steps before it finished.',
+	timeout: 'The run reached its time limit before it finished.',
+	token_budget: 'The run used up its token limit before it finished.',
+	cancelled: 'The run was stopped before it finished.',
+	error: 'The run failed before it finished.'
+};
+
+/**
+ * The error of a stopped run with saved progress: the plain sentence (which limit, what was saved, what to do), then
+ * "Original error:" with the raw reason.
+ */
+export function stoppedRunError(stopReason: Exclude<AgentStopReason, 'done'>, original: string, saved: boolean): string {
+	const what = saved
+		? ' Its partial answer and what was done are below, and its progress was saved: press Continue to go on from there with a new budget, or Run to start over.'
+		: ' Its partial answer and what was done are below.';
+	return `${LIMIT_SENTENCES[stopReason]}${what}\n\nOriginal error: ${original}`;
+}
+
+/** "Token limit reached: 20,005,403 of 20,000,000 tokens counted (cached input counts as one fifth)." */
+export function tokenLimitDetail(counted: number, limit: number, cached: number): string {
+	return `Token limit reached: ${counted.toLocaleString('en-US')} of ${limit.toLocaleString('en-US')} tokens counted${cached ? ` (cached input counts as ${CACHED_INPUT_WEIGHT === 0.2 ? 'one fifth' : String(CACHED_INPUT_WEIGHT)})` : ''}.`;
+}

@@ -33,6 +33,7 @@ import { templateVersionOf } from '../common/templateSnapshot.js';
 import { assertAnyAgentWriteAllowed, isAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 import { getBuiltInCategoryMessage, getBuiltInTemplateDeleteMessage, isBuiltInTemplateCategory, isBuiltInTemplateId, isRetiredTemplateId, materializeBuiltInTemplates } from '../common/builtInTemplates.js';
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
+import { accountStorageKey } from '../common/anyagentAccountData.js';
 
 /** Moved to `common/templateYaml.ts` (CI-84); re-exported for existing callers. */
 export { stringifyYaml };
@@ -677,7 +678,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 	}
 
 	async getCategories(): Promise<string[]> {
-		const raw = this.storageService.get('customModules.categories', StorageScope.PROFILE, '[]');
+		const raw = this.storageService.get(accountStorageKey('customModules.categories', this.storageService), StorageScope.PROFILE, '[]');
 		let stored: string[] = [];
 		try {
 			stored = JSON.parse(raw);
@@ -708,7 +709,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		const categories = await this.getCategories();
 		if (!categories.includes(trimmed)) {
 			categories.push(trimmed);
-			this.storageService.store('customModules.categories', JSON.stringify(categories), StorageScope.PROFILE, StorageTarget.USER);
+			this.storageService.store(accountStorageKey('customModules.categories', this.storageService), JSON.stringify(categories), StorageScope.PROFILE, StorageTarget.USER);
 			this._onDidChangeModules.fire();
 		}
 	}
@@ -718,7 +719,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		if (!trimmed) { return; }
 		let categories = await this.getCategories();
 		categories = categories.filter(c => c !== trimmed);
-		this.storageService.store('customModules.categories', JSON.stringify(categories), StorageScope.PROFILE, StorageTarget.USER);
+		this.storageService.store(accountStorageKey('customModules.categories', this.storageService), JSON.stringify(categories), StorageScope.PROFILE, StorageTarget.USER);
 
 		const modules = await this.getCustomModules();
 		let changed = false;
@@ -749,7 +750,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		if (!categories.includes(n)) {
 			categories.push(n);
 		}
-		this.storageService.store('customModules.categories', JSON.stringify(categories), StorageScope.PROFILE, StorageTarget.USER);
+		this.storageService.store(accountStorageKey('customModules.categories', this.storageService), JSON.stringify(categories), StorageScope.PROFILE, StorageTarget.USER);
 
 		const modules = await this.getCustomModules();
 		let changed = false;

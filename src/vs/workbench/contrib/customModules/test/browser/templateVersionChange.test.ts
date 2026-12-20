@@ -30,6 +30,7 @@ import {
 } from '../../common/templateSnapshot.js';
 import { describeAvailableVersion, globalTemplateHistoryDir, listAvailableTemplateVersions, listTemplateHistoryDir, versionChangeDirection } from '../../common/templateVersions.js';
 import { stringifyYaml } from '../../common/templateYaml.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../common/anyagentAccountData.js';
 
 const V1: ICustomField[] = [
 	{ id: 'title', label: 'Title', type: 'text' },
@@ -62,6 +63,9 @@ class ScriptedDialog {
 }
 
 suite('change a ticket to any template version (CI-85)', () => {
+	// CI-186: AnyAgent global data lives in the signed-in account's folder (accounts/<key>)
+	setup(() => setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa'));
+	teardown(() => resetCurrentAnyAgentAccountForTests());
 	const disposables = new DisposableStore();
 	let fileService: FileService;
 	const ws = URI.file('/ws');
@@ -146,7 +150,7 @@ suite('change a ticket to any template version (CI-85)', () => {
 	});
 
 	test('every version is available: global saves keep the previous version; workspace copy and histories listed', async () => {
-		const globalDir = URI.file('/home/u/.anyagent/entity_type');
+		const globalDir = URI.file('/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type');
 		const globalFile = URI.joinPath(globalDir, 'ci85-case.yaml');
 		await fileService.writeFile(globalFile, VSBuffer.fromString(stringifyYaml(tpl(V1, 1)) + '\n'));
 		const svc = disposables.add(new CustomModulesService(
@@ -164,7 +168,7 @@ suite('change a ticket to any template version (CI-85)', () => {
 		await save(V2); // no-op: nothing kept
 		await save([...V2, { id: 'due', label: 'Due', type: 'date' }]);
 		const history = await listTemplateHistoryDir(fileService, globalTemplateHistoryDir(globalDir, 'ci85-case'), 'ci85-case');
-		assert.strictEqual(globalTemplateHistoryDir(globalDir, 'ci85-case').path, '/home/u/.anyagent/entity_type_history/ci85-case');
+		assert.strictEqual(globalTemplateHistoryDir(globalDir, 'ci85-case').path, '/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type_history/ci85-case');
 		assert.deepStrictEqual(history.map(h => h.version), [2, 1]);
 		// no workspace copy: the global template and its history
 		const fromGlobal = await listAvailableTemplateVersions(fileService, globalDir, ticket, 'ci85-case');

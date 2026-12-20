@@ -27,12 +27,13 @@ import { generateSmartPythonVarName, normalizeLegacyFieldTypes } from '../../ent
 import { maskCardValueObjectForAi } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { aiAgentPermissionProblem, grantAiAgentPermissions, IAiAgentGrantItem } from '../../aiAgent/common/aiAgentNeeds.js';
 import { DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
-import { AI_AGENT_LIMIT_KEYS, floorAiSetAgentLimits, IAiLimitAdjustment, NO_LIMITS_REASON } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_LIMIT_KEYS, aiAgentTicks, floorAiSetAgentLimits, IAiLimitAdjustment, NO_LIMITS_REASON, pickAiAgentConfig, settleAiAgentMemoryTicks } from '../../aiAgent/common/aiAgentConfig.js';
 import { readCanvasLock } from './workflowCanvasLock.js';
 import { IIoContractCanvas, ioContractBlocksRun, resolveWorkflowIoContract } from './workflowIoContract.js';
 import { ILinkLabelPlacementLink, isManualLabelPosition, placeLinkLabels, WfPort } from './workflowLinkLabels.js';
 import { routeLinks } from './workflowLinkRouting.js';
-import { ALWAYS_LINK_CONDITIONS, checkLinkCondition, FAILED_LINK_CONDITIONS, goOnConditionToAlways, linkConditionErrorSentence } from './workflowLinkCondition.js';
+import { parseJsonValueText } from '../../aiAgent/common/toolArgs.js';
+import { ALWAYS_LINK_CONDITIONS, checkLinkCondition, FAILED_LINK_CONDITIONS, linkConditionErrorSentence } from './workflowLinkCondition.js';
 import { workflowVariableKeys } from './workflowTemplateInputs.js';
 import { isRunFoldersOn, RUN_FOLDERS_AI_SETTING, RUN_FOLDERS_SETTING_KEY } from './workflowRunFolder.js';
 
@@ -63,29 +64,6 @@ export const AI_NODE_SHAPES: Readonly<Record<string, WorkflowNodeShape>> = {
 	decision: 'diamond', diamond: 'diamond'
 };
 
-/**
- * CI-145 / CI-146: phrases in a node's title or description that clearly say a PERSON must act at that step. They
- * never make a run wait (only an Action Buttons card does); the AI is warned when such a step has no Action Buttons
- * card, because runs then go straight through it. CI-146: bare words ("approval", "review" ...) are not enough any
- * more: they appeared in decision nodes ("route on flagged_count ... wait for approval") and in steps that only
- * mention an approval ("email the summary after approval"), and the model rewrote good descriptions to dodge them.
- */
-const PERSON_ACT_WHO = '(?:the |a |an |your |my )?(?:user|person|human|manager|owner|reviewer|approver|operator|someone|admin|boss|team lead)';
-export const PERSON_STEP_PATTERNS: readonly RegExp[] = [
-	// "wait for the manager", "waits for your approval", "wait for a person to confirm"
-	new RegExp(`\\bwait(?:s|ing)? (?:here )?for (?:${PERSON_ACT_WHO}|(?:the |a |your |my )?(?:approval|sign[- ]?off|confirmation|review|decision))\\b`, 'i'),
-	// "ask the user to approve", "asks the manager to confirm"
-	new RegExp(`\\bask(?:s|ing)? ${PERSON_ACT_WHO} to (?:approve|confirm|review|check|decide|sign)`, 'i'),
-	// "the manager approves", "a person must confirm", "user should review"
-	new RegExp(`\\b${PERSON_ACT_WHO} (?:must |should |will |has to |needs to |can )?(?:approves?|confirms?|reviews?|signs? off|decides?|clicks?|presses?)\\b`, 'i'),
-	// "manual approval", "human review", "manager's sign-off", "approval by the manager"
-	new RegExp(`\\b(?:manual|human|manager'?s?|person'?s?|user'?s?) (?:approval|review|sign[- ]?off|confirmation)\\b`, 'i'),
-	new RegExp(`\\b(?:approval|sign[- ]?off|confirmation) (?:by|from) ${PERSON_ACT_WHO}\\b`, 'i'),
-	// a title that is the person's task: "Get approval", "Request sign-off", "Approve orders", "Approval"
-	/^\s*(?:get|ask for|request|wait for|await|obtain|collect)\s+(?:\w+\s+)?(?:approval|sign[- ]?off|confirmation|review)\b/i,
-	/^\s*(?:approve|approval)\b/i
-];
-
 /** Link conditions that always pass / pass only when the node before failed or was rejected (`_evaluateCondition`). */
 export const ALWAYS_CONDITIONS: readonly string[] = ALWAYS_LINK_CONDITIONS;
 export const FAILED_CONDITIONS: readonly string[] = FAILED_LINK_CONDITIONS;
@@ -106,31 +84,9 @@ export function isEndNode(n: { type?: unknown; label?: unknown }): boolean {
 	return END_TITLES.has(String(n.label ?? '').trim().toLowerCase());
 }
 
-/**
- * CI-146: the phrase of a node that says a person must act there ("" when none). The title is checked on its own (a
- * title like "Get approval" is the step's task), the description for the clear phrases of PERSON_STEP_PATTERNS.
- */
-export function personStepPhrase(title: string, description = ''): string {
-	for (const [i, re] of PERSON_STEP_PATTERNS.entries()) {
-		const titleOnly = i >= PERSON_STEP_PATTERNS.length - 2;
-		const m = re.exec(title) ?? (titleOnly ? null : re.exec(description));
-		if (m) {
-			return m[0].trim();
-		}
-	}
-	return '';
-}
-
 /** CI-145: whether a node holds an enabled Action Buttons card (the only thing that makes a run wait for a person). */
 function hasButtonCard(n: Json): boolean {
 	return (Array.isArray(n.pipeline) ? n.pipeline : []).some(step => isRecord(step) && step.disabled !== true && isRecord(step.component) && step.component.disabled !== true && String(step.component.type || '') === 'button_group');
-}
-
-/** CI-145: a node that runs a ticket or a Sub-Workflow may hold its buttons there (not visible on this canvas). */
-function runsOtherTickets(n: Json): boolean {
-	const pipeline = (Array.isArray(n.pipeline) ? n.pipeline : []).filter(isRecord);
-	return pipeline.some(step => step.type === 'run_ticket' || (isRecord(step.component) && ['sub_workflow', 'run_tickets'].includes(String(step.component.type || ''))))
-		|| (Array.isArray(n.imports) && n.imports.length > 0);
 }
 
 /** The plain shape name the AI reads (start / end / step / decision / rect / circle). */
@@ -469,21 +425,14 @@ export function checkWorkflowGraph(raw: unknown): IAiWorkflowWarning[] {
 			warnings.push({ problem: 'loop_without_condition', node: loop[0], message: `The loop ${names} has no condition on its links: the way back and the way out both run every time, so it never stops. Put a condition on the link back (e.g. "i < 3") and the opposite one on the way out (e.g. "i >= 3").` });
 		}
 	}
-	const skeleton = !data.nodes.some(n => Array.isArray(n.pipeline) && n.pipeline.length > 0);
 	for (const n of data.nodes) {
 		const id = String(n.id);
 		const outs = data.links.filter(l => String(l.from) === id && byId.has(String(l.to)));
 		if (n.type === 'diamond' && outs.length >= 2 && outs.every(l => !String(l.label ?? '').trim())) {
 			warnings.push({ problem: 'decision_without_conditions', node: id, message: `Decision ${title(id)} has ${outs.length} outgoing links without conditions: all of them run at the same time. Write a condition on each link.` });
 		}
-		// CI-146: not on a skeleton (no card anywhere yet: a step may only describe what a person will do), not on a
-		// decision (it routes on a value), and only for a clear phrase (personStepPhrase), never a bare word
-		if (!skeleton && n.type !== 'circle' && n.type !== 'diamond' && !hasButtonCard(n) && !runsOtherTickets(n)) {
-			const phrase = personStepPhrase(String(n.label ?? ''), String(n.description ?? ''));
-			if (phrase) {
-				warnings.push({ problem: 'person_step_without_buttons', node: id, message: `Node ${title(id)} says a person should act ("${phrase}") but has no Action Buttons card, so runs do NOT stop there: a title or description never makes a run wait. If a person should approve or confirm here, add an Action Buttons card (type button_group, e.g. buttons Approve / Reject) and branch on its variable; otherwise reword the title or description.` });
-			}
-		}
+		// CI-196 (ANYAG-0856): the CI-146 "a person should act here" warning that read phrases of titles and descriptions
+		// was removed (word lists); the build guide tells the AI that only an Action Buttons card makes a run wait
 	}
 	// cards: required settings, one output variable per name in the whole workflow
 	const varOwner = new Map<string, string>();
@@ -678,7 +627,7 @@ function agentLimitsOf(comp: Json): Record<string, unknown> {
 }
 
 /** The AI Agent settings whose change makes anyagent_edit_workflow look at the card's permissions again (CI-169). */
-const AGENT_PERMISSION_INPUTS = ['agentGoal', 'agentInstructions', 'agentTools', 'agentScope'];
+const AGENT_PERMISSION_INPUTS = ['agentGoal', 'agentInstructions', 'agentTools', 'agentScope', 'useWorkspaceMemory'];
 
 /**
  * CI-169: after an AI Agent card was added or changed: tick the low-risk permissions its goal needs, keep the AI's own
@@ -692,6 +641,8 @@ function grantCardPermissions(node: Json, comp: Json, op: Json, before: readonly
 		}
 		return;
 	}
+	// CI-197: a list stored before CI-197 first gets its Read memory tick from the old switch
+	settleAiAgentMemoryTicks(comp, {});
 	const r = grantAiAgentPermissions(comp, { inWorkflowNode: true, before: normalizePermissions(before), userSaid });
 	const where = { node: String(node.id), card: String(comp.label || comp.id) };
 	for (const g of r.granted) {
@@ -976,6 +927,10 @@ function applySettings(comp: Json, type: string, settings: unknown, newId: (p: s
 	}
 	if (plain.wfTicketType !== undefined) {
 		normalizeCardTicketType(comp, type);
+	}
+	if (type === 'ai_agent') {
+		// CI-197: an old "useWorkspaceMemory" becomes the Read memory tick; a list given here is saved as it is
+		settleAiAgentMemoryTicks(comp, plain);
 	}
 }
 
@@ -2160,6 +2115,11 @@ export function applyWorkflowEdits(raw: unknown, operations: unknown, options: I
 	}
 }
 
+/** CI-196: the error of "operations" sent as text that is not valid JSON (where it breaks, one short example). */
+export function operationsTextError(read: { readonly error: string; readonly at?: number; readonly near?: string }): string {
+	return `Nothing was changed: "operations" is not valid JSON (${read.error}${read.near ? `; near: ${read.near}` : ''}). Send "operations" as a JSON list, not a string; every value must be plain JSON (no + between strings). Example: [{"op": "add_node", "id": "spec", "title": "Write Spec"}, {"op": "add_link", "from": "start", "to": "spec"}]`;
+}
+
 function applyWorkflowEditsWith(raw: unknown, operations: unknown, options: IWorkflowEditOptions): IWorkflowEditResult {
 	let counter = 0;
 	const stamp = Date.now().toString(36);
@@ -2169,6 +2129,15 @@ function applyWorkflowEditsWith(raw: unknown, operations: unknown, options: IWor
 	const createdCards: { node: string; card: string; title: string; variable?: string }[] = [];
 	const created = { nodes: createdNodes, links: createdLinks, cards: createdCards };
 	const done: string[] = [];
+	if (typeof operations === 'string') {
+		// CI-196 (ANYAG-0856): "operations" sent as JSON text (also double-escaped) is read as the list; text that is not
+		// valid JSON says where it breaks, with one short correct example
+		const read = parseJsonValueText(operations);
+		if (!read.ok) {
+			return { ok: false, error: operationsTextError(read), done, created, placed: [], moved: [] };
+		}
+		operations = read.value;
+	}
 	if (!Array.isArray(operations) || operations.length === 0) {
 		return { ok: false, error: '"operations" must be a non-empty list, e.g. [{"op": "add_node", "id": "fetch", "title": "Fetch data"}].', done, created, placed: [], moved: [] };
 	}
@@ -2418,7 +2387,8 @@ function applyWorkflowEditsWith(raw: unknown, operations: unknown, options: IWor
 					const type = String(comp.type);
 					const changed: string[] = [];
 					const limitsBefore = agentLimitsOf(comp);
-					const toolsBefore = comp.agentTools === undefined || comp.agentTools === null ? [...DEFAULT_AI_AGENT_PERMISSIONS] : normalizePermissions(comp.agentTools);
+					// CI-197: as the card shows them (a card saved before CI-197 gets Read memory from its old switch)
+					const toolsBefore = aiAgentTicks(pickAiAgentConfig(comp), {});
 					if (op.title !== undefined) {
 						const t = String(op.title).trim();
 						if (!t) {
@@ -2490,32 +2460,13 @@ function applyWorkflowEditsWith(raw: unknown, operations: unknown, options: IWor
 			return { ok: false, error: `Operation ${i + 1} (${isRecord(op) ? String(op.op ?? '?') : '?'}): ${msg} Nothing was changed.`, done: [], created: { nodes: {}, links: [], cards: [] }, placed: [], moved: [] };
 		}
 	}
-	const conditionsFixed = fixGoOnConditions(data, labelled);
-	conditionsFixed.forEach(f => done.push(`link ${f.link}: condition "${f.was}" stored as "${f.now}" (a run cannot work out "${f.was}")`));
+	// CI-196: a condition the run cannot work out is never rewritten from its words; the bad_condition warning sends it
+	// back to the AI, which fixes it by what it meant
+	const conditionsFixed: { link: string; was: string; now: string }[] = [];
 	const placed = placeNewNodes(data, pending);
 	const moved = separateOverlappingNodes(data, touched);
 	placeEditedLinkLabels(data, labelled);
 	return { ok: true, data, done, created, placed, moved, ...(conditionsFixed.length ? { conditionsFixed } : {}) };
-}
-
-/** CI-174: a condition this call wrote that only says "go on" ("Proceed") is stored as "always" (a run would stop with NameError). */
-function fixGoOnConditions(data: { nodes: Json[]; links: Json[] }, labelled: ReadonlySet<string>): { link: string; was: string; now: string }[] {
-	const fixed: { link: string; was: string; now: string }[] = [];
-	let known: Set<string> | undefined;
-	for (const l of data.links) {
-		const was = String(l.label ?? '').trim();
-		if (!was || !labelled.has(String(l.id))) {
-			continue;
-		}
-		known ??= workflowVariableKeys(data);
-		const now = goOnConditionToAlways(was, known);
-		if (now && now !== was) {
-			l.label = now;
-			l.condition = now;
-			fixed.push({ link: String(l.id), was, now });
-		}
-	}
-	return fixed;
 }
 
 /** A new canvas for a workflow ticket that has no canvas file yet: a Start node only. */
@@ -2566,8 +2517,8 @@ export const WORKFLOW_BUILD_GUIDE = [
 	'WHAT GOES INTO A STEP: for each step judge whether it is better done as a TICKET (a Create Tickets card that creates a ticket from a template, or a Run Tickets card that runs one) or as cards directly in the node (AI Prompt to write text, Python, HTTP Request, Shell, Get Tickets ...). When neither is clearly better, prefer tickets: a ticket leaves a trace and holds its result after the run.',
 	'DOCUMENTS FROM A TEMPLATE: an AI Prompt card writes the text ({"type": "prompt", "title": "Write Spec", "variable": "spec_text", "settings": {"defaultContent": "Write the requirement spec of {project}"}}), then a Create Tickets card in the same step creates the ticket: {"type": "create_tickets", "title": "Create Spec Ticket", "settings": {"wfTicketType": "<template id>", "wfTicketTitle": "...", "wfTicketParams": {"<template input>": "{spec_text}"}}}. When no existing template fits, create one first with anyagent_generate_custom_module (with an Inputs card for the values a ticket needs and an Output card for its result), then use its id. A ticket made this way must run on its own: after each save, the {variables} its template\'s runnable cards use but do not define are added to that template\'s Inputs (templates_updated / tell_the_user say so); give their values in wfTicketParams or as workflow variables of the same name.',
 	PREFER_FIXED_CARDS_GUIDE,
-	'AI AGENT CARDS (type ai_agent): only for steps that need open-ended multi-step judgement, or when the user asks for one. It gets only the tools of its permissions: settings agentTools (a new card has ["tickets.read", "tickets.create", "tickets.run", "templates.read"]) and agentScope (in a workflow node, without agentScope it works on the whole workspace). Decide what each card must read, create, change, delete or run and set agentTools in the same add_card / add_node / update_card. When the user\'s message asks for or allows an action ("create templates or tickets as needed", "delete ..."), tick that permission and give "user_said" with their words quoted. Low-risk needs (tickets.change, templates.create, templates.change) are ticked for you with the reason (permissions_granted). Deleting tickets or templates without the user\'s words: not ticked (permissions_not_granted): ask the user. Other workspaces or adding workspaces without the user\'s words: STOP and ask the user before you go on (stop_and_ask_the_user).',
-	'LIMITS: set limits that fit each task: agentMaxSteps (default 40), agentTimeLimitSec (default 1200), agentMaxTokens (default 800000) on AI Agent cards; shellTimeoutSec, pythonTimeoutSec, httpTimeoutMs on other cards; give "limits_reason" on that card. Estimate the card\'s work (files, tool calls, test runs) and set steps / time / tokens with room to spare; say the estimate in limits_reason (e.g. "8 tickets x 4 tool calls = 32 steps, so 60; the test run takes about 15 min, so 1800 s"). The defaults are the least an AI Agent card gets (lower only with user_said quoting the user). The aim is a usable result, not a run that ends with nothing produced.',
+	'AI AGENT CARDS (type ai_agent): only for steps that need open-ended multi-step judgement, or when the user asks for one. It gets only the tools of its permissions: settings agentTools (a new card has ["tickets.read", "tickets.create", "tickets.run", "templates.read", "memory.read"]; memory.read gives it the saved memories list and the tools to read them, leave it out for a card that must not use memory) and agentScope (in a workflow node, without agentScope it works on the whole workspace). Decide what each card must read, create, change, delete or run and set agentTools in the same add_card / add_node / update_card. When the user\'s message asks for or allows an action ("create templates or tickets as needed", "delete ..."), tick that permission and give "user_said" with their words quoted. Low-risk needs (tickets.change, templates.create, templates.change) are ticked for you with the reason (permissions_granted). Deleting tickets or templates without the user\'s words: not ticked (permissions_not_granted): ask the user. Other workspaces or adding workspaces without the user\'s words: STOP and ask the user before you go on (stop_and_ask_the_user). A card that writes code needs files.read, files.create, files.change (files.delete) and commands.run (high-risk: only with user_said) and agentFolders = the project folder; running components directly needs components.run (+ commands.run / ssh.run / web.request by type).',
+	'LIMITS: on AI Agent cards set agentTimeLimitSec to fit the task (default 1200 s, up to 86400) and leave agentMaxSteps and agentMaxTokens out: they have no limit by default (a step or token limit only stops the run before it is done). A step or token number, a time below 1200 or a time of 0 (no limit) only with user_said quoting the user. On other cards set shellTimeoutSec, pythonTimeoutSec, httpTimeoutMs. Give "limits_reason" on that card with your estimate (e.g. "the test run takes about 15 min, so 1800 s"). The aim is a usable result, not a run that ends with nothing produced.',
 	'CARD SETTINGS TO GET RIGHT: Inputs (parameters) {"parameters": [{"name": "project", "default_value": "My Site"}]}; Output (output) {"outputSpecs": [{"name": "summary", "value": "{summary_text}"}]}; Display (display) wfDisplayValue is a Python expression: show text with an f-string, e.g. f"Created {spec_ticket}", never plain words. A later node reads a card\'s result as {variable}. AI Prompt and AI Agent cards: leave targetProvider / targetModel out (the card then uses the user\'s own model); on an AI Agent card they are kept only when user_said quotes the user naming that model (a person can pick another model on the card).',
 	'COVER WHAT THE USER DID NOT SAY, where it fits: a failure branch (a link with condition "fail" to a step that reports the error), a check for empty input, retries with a limit (counter + "attempt < 3" back / "attempt >= 3" out), an exit for every loop, a person approving risky or irreversible steps (an Action Buttons card: {"buttons": [{"label": "Approve"}, {"label": "Reject"}], "waitingPrompt": "..."} and links @review == \'Approve\'), timeouts on long steps, telling the user the result at the end, and steps that are safe to run again. Whether the AI may press Action Buttons is the user\'s setting on the card ("Let the AI press these buttons", default off); you cannot turn it on.',
 	`IN THE ANSWER, under "${WHAT_I_ADDED_HEADING}": every AI Prompt / AI Agent card you used and why a fixed card could not do it, every permission ticked on an AI Agent card (permissions_granted: card, permission, why) and every limit you set (limits_set, with why); permissions_not_granted go in a separate sentence that asks the user.`

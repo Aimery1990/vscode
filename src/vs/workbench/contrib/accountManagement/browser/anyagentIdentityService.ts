@@ -17,7 +17,9 @@ import { AuthenticationSession, IAuthenticationService } from '../../../services
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
-import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
+import { accountFolderNameOf, ANYAGENT_ACCOUNTS_SUBFOLDER, deriveAccountKey, getCurrentAnyAgentAccountKey, LEGACY_CLAIMED_FILE, NOT_SIGNED_IN_FOLDER, OLD_SIGNED_OUT_FOLDER, setCurrentAnyAgentAccount, wasAnyAgentAccountReadBeforeSet } from '../../customModules/common/anyagentAccountData.js';
+import { LEGACY_OWNER_FILE } from '../common/anyagentAccountMigration.js';
+import { getAnyAgentBaseFolder, getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { allowsAnyAgentAutotestHooks, ANYAGENT_AUTOTEST_IDENTITY_ENV, AnyAgentIdentityState, AnyAgentIdentityStateMachine, IAnyAgentIdentityChange, IAnyAgentIdentityService, IIdentityPassResult, IResolvedIdentity, isAnyAgentDataPath, normalizeAccountIdentifier, NotSignedInError, setAnyAgentWriteGateSource } from '../common/anyagentIdentity.js';
 
 /** The providers the per-user services look at, in their order (first account found wins). */
@@ -62,6 +64,11 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 		const testIdentity = allowsAnyAgentAutotestHooks(environmentService, productService) ? processEnv[ANYAGENT_AUTOTEST_IDENTITY_ENV]?.trim() : undefined;
 		if (testIdentity) {
 			this._machine.pin({ email: normalizeAccountIdentifier(testIdentity), accountLabel: testIdentity, providerId: 'autotest', isTestIdentity: true });
+			// CI-186: the test identity is known right away; when no store has read the account yet, this window uses it
+			// without a reload (the account switch contribution saves it as the last account)
+			if (!wasAnyAgentAccountReadBeforeSet()) {
+				setCurrentAnyAgentAccount(deriveAccountKey(this._machine.identity?.email), accountFolderNameOf(this._machine.identity?.email));
+			}
 			this._logService.warn(`[AnyAgentIdentity] Signed in as the automated-test identity '${testIdentity}' (${ANYAGENT_AUTOTEST_IDENTITY_ENV}, source builds only).`);
 			return;
 		}
@@ -120,7 +127,8 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 	private _fire(): void {
 		const state = this._machine.state;
 		const identity = this._machine.identity;
-		this._logService.info(`[AnyAgentIdentity] ${state}${identity ? ` as ${identity.email} (${identity.providerId})` : ''}`);
+		// CI-186: never the e-mail in the log; the account key names the account
+		this._logService.info(`[AnyAgentIdentity] ${state}${identity ? ` as account ${deriveAccountKey(identity.email) ?? '?'} (${identity.providerId})` : ''}`);
 		this._onDidChangeIdentity.fire({ state, identity });
 	}
 
@@ -157,9 +165,12 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 
 	private async _runPass(): Promise<IIdentityPassResult> {
 		const declared = this._authenticationService.declaredProviders.map(p => p.id);
-		const ids = Array.from(new Set([...KNOWN_PROVIDERS, ...declared]))
-			.filter(id => declared.includes(id) || this._authenticationService.isAuthenticationProviderRegistered(id));
+		// CI-187: only the providers an AnyAgent account comes from. Other declared providers (e.g. the Microsoft
+		// extension's 'microsoft-sovereign-cloud', which never answers unless configured) used to keep every signed-out
+		// start "not certain" until the 30 s timeout: no sign-in screen for 30 s after a start or a sign-out.
+		const ids = KNOWN_PROVIDERS.filter(id => declared.includes(id) || this._authenticationService.isAuthenticationProviderRegistered(id));
 		let conclusive = this._extensionsRegistered;
+		const unanswered: string[] = [];
 		const results = await Promise.all(ids.map(async providerId => {
 			let timeoutId: ReturnType<typeof setTimeout> | undefined;
 			try {
@@ -167,16 +178,22 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 				const sessions = await Promise.race([this._authenticationService.getSessions(providerId, undefined, undefined, true), timeout]);
 				if (!sessions) {
 					conclusive = false;
+					unanswered.push(`${providerId} (no answer in ${PROVIDER_TIMEOUT_MS / 1000}s)`);
 					return undefined;
 				}
 				return sessions.length > 0 ? { providerId, session: sessions[0] } : undefined;
-			} catch {
+			} catch (err) {
 				conclusive = false;
+				unanswered.push(`${providerId} (${err instanceof Error ? err.message.slice(0, 120) : 'error'})`);
 				return undefined;
 			} finally {
 				clearTimeout(timeoutId);
 			}
 		}));
+		if (unanswered.length && this._machine.state === 'resolving') {
+			// CI-187: why "signed out" is not certain yet (provider ids only); until then no sign-in screen is shown
+			this._logService.info(`[AnyAgentIdentity] not certain yet: ${unanswered.join(', ')}`);
+		}
 		const found = results.find((r): r is { providerId: string; session: AuthenticationSession } => !!r);
 		if (!found) {
 			return { identity: undefined, conclusive };
@@ -191,7 +208,8 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 		try {
 			const home = this._pathService.userHome({ preferLocal: true });
 			const folders = getAnyAgentGlobalFolders(this._storageService, home);
-			return [folders.root, folders.entityType, folders.entityComponent, folders.workflowHistory, folders.workflows].map(u => u.path);
+			// CI-186: the whole AnyAgent folder (every account's folder and the data from before accounts were separated)
+			return [getAnyAgentBaseFolder(this._storageService, home), folders.root, folders.entityType, folders.entityComponent, folders.workflowHistory, folders.workflows].map(u => u.path);
 		} catch {
 			return [];
 		}
@@ -203,7 +221,7 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 	 */
 	private _guardWrite(resource: URI, operation: FileWriteOperation): void | Promise<void> {
 		if (this._machine.state === 'signedIn') {
-			return;
+			return this._guardSignedInWrite(resource, operation);
 		}
 		if (resource.scheme !== Schemas.file && resource.scheme !== Schemas.vscodeRemote) {
 			return;
@@ -220,8 +238,44 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 		}
 	}
 
-	private _refuse(resource: URI, operation: FileWriteOperation): never {
-		this._logService.info(`[AnyAgentIdentity] Refused ${operation} of ${resource.toString()}: ${this._machine.state === 'resolving' ? 'the signed-in account is not confirmed yet' : 'not signed in'}.`);
+	/**
+	 * CI-187: signed in, but the window still shows another account (the switch is reloading it) or nobody: AnyAgent data
+	 * writes are refused, except the new account's own folder (where its data is being set up) and the files that record
+	 * the decision about the earlier data. Nothing is ever written for "signed out".
+	 */
+	private _guardSignedInWrite(resource: URI, operation: FileWriteOperation): void {
+		if (resource.scheme !== Schemas.file && resource.scheme !== Schemas.vscodeRemote) {
+			return;
+		}
+		let base: string;
+		try {
+			base = getAnyAgentBaseFolder(this._storageService, this._pathService.userHome({ preferLocal: true })).path.replace(/\/+$/, '');
+		} catch {
+			return;
+		}
+		const path = resource.path;
+		const inside = (folder: string) => path === folder || path.startsWith(folder + '/');
+		// CI-199: the signed-out folder may be renamed (accounts/signed-out -> accounts/not_signed_in), never written
+		if ((inside(`${base}/${ANYAGENT_ACCOUNTS_SUBFOLDER}/${NOT_SIGNED_IN_FOLDER}`) || inside(`${base}/${ANYAGENT_ACCOUNTS_SUBFOLDER}/${OLD_SIGNED_OUT_FOLDER}`)) && operation !== 'move' && operation !== 'delete') {
+			this._refuse(resource, operation, 'nothing is stored for "signed out"');
+		}
+		const mine = deriveAccountKey(this._machine.identity?.email);
+		const windowAccount = getCurrentAnyAgentAccountKey(this._storageService);
+		if (!mine || mine === windowAccount || !isAnyAgentDataPath(path, [base])) {
+			return;
+		}
+		const mineFolder = accountFolderNameOf(this._machine.identity?.email);
+		const allowed = inside(`${base}/${ANYAGENT_ACCOUNTS_SUBFOLDER}/${mine}`)
+			|| (!!mineFolder && inside(`${base}/${ANYAGENT_ACCOUNTS_SUBFOLDER}/${mineFolder}`))
+			|| path.startsWith(`${base}/${ANYAGENT_ACCOUNTS_SUBFOLDER}/.claim-${mine}-`)
+			|| path === `${base}/${LEGACY_CLAIMED_FILE}` || path === `${base}/${LEGACY_OWNER_FILE}`;
+		if (!allowed) {
+			this._refuse(resource, operation, 'the window is switching to another account');
+		}
+	}
+
+	private _refuse(resource: URI, operation: FileWriteOperation, why?: string): never {
+		this._logService.info(`[AnyAgentIdentity] Refused ${operation} of ${resource.toString()}: ${why ?? (this._machine.state === 'resolving' ? 'the signed-in account is not confirmed yet' : 'not signed in')}.`);
 		throw new NotSignedInError();
 	}
 }

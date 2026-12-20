@@ -15,43 +15,49 @@ import { IPathService } from '../../../services/path/common/pathService.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { ILiveTicketRun, ITicketRunActivityService, ITicketRunBeginInfo, ITicketRunEndInfo, ITicketRunStateChange, ticketRunKey, workflowTicketFolder } from '../common/ticketRunActivity.js';
-import { IRunHistoryIO, IRunNodeDetail, ITicketRunDetails, ITicketRunRecord, RUN_HISTORY_DETAILS_FOLDER_NAME, RUN_HISTORY_FOLDER_NAME, RUN_HISTORY_INDEX_FILE_NAME, runValueText, TicketRunHistoryStore, truncateRunText } from '../common/ticketRunHistory.js';
+import { IRunHistoryIO, IRunNodeDetail, ITicketRunDetails, ITicketRunRecord, RUN_TICKET_LIST_FILE_NAME, runValueText, TICKET_RUN_HISTORY_FILE_NAME, TicketRunHistoryStore, truncateRunText } from '../common/ticketRunHistory.js';
 import { IWorkflowExecutionRun } from '../common/workflowExecutionModel.js';
 
-/** The run history files through IFileService (atomic writes of the index). */
-class FileRunHistoryIO implements IRunHistoryIO {
+/** CI-199: `<ticket>/.agents/run_history.json` of a ticket folder (URI string). */
+export function ticketRunHistoryFile(ticketPath: string): URI {
+	return URI.joinPath(URI.parse(ticketPath), '.agents', TICKET_RUN_HISTORY_FILE_NAME);
+}
+
+/** The run history files through IFileService (CI-199: one file per ticket, and the account's list of those tickets). */
+export class FileRunHistoryIO implements IRunHistoryIO {
 	constructor(private readonly _fileService: IFileService, private readonly _folder: () => URI) { }
 
-	private get _index(): URI { return URI.joinPath(this._folder(), RUN_HISTORY_INDEX_FILE_NAME); }
-	private _details(id: string): URI { return URI.joinPath(this._folder(), RUN_HISTORY_DETAILS_FOLDER_NAME, `${id.replace(/[^A-Za-z0-9_.-]/g, '_')}.json`); }
+	private get _list(): URI { return URI.joinPath(this._folder(), RUN_TICKET_LIST_FILE_NAME); }
 
-	async readIndex(): Promise<string | undefined> {
+	private async _read(uri: URI): Promise<string | undefined> {
 		try {
-			return (await this._fileService.readFile(this._index)).value.toString();
+			return (await this._fileService.readFile(uri)).value.toString();
 		} catch {
 			return undefined;
 		}
 	}
-	async writeIndex(text: string): Promise<void> {
-		const index = this._index;
-		// atomic (temp file + rename) where the file system supports it: a reader never sees half an index
-		const atomic = this._fileService.hasCapability(index, FileSystemProviderCapabilities.FileAtomicWrite);
-		await this._fileService.writeFile(index, VSBuffer.fromString(text), atomic ? { atomic: { postfix: '.tmp' } } : undefined);
+
+	private async _write(uri: URI, text: string): Promise<void> {
+		// atomic (temp file + rename) where the file system supports it: a reader never sees half a file
+		const atomic = this._fileService.hasCapability(uri, FileSystemProviderCapabilities.FileAtomicWrite);
+		await this._fileService.writeFile(uri, VSBuffer.fromString(text), atomic ? { atomic: { postfix: '.tmp' } } : undefined);
 	}
-	async readDetails(id: string): Promise<string | undefined> {
-		try {
-			return (await this._fileService.readFile(this._details(id))).value.toString();
-		} catch {
-			return undefined;
+
+	readTicket(ticketPath: string): Promise<string | undefined> {
+		return this._read(ticketRunHistoryFile(ticketPath));
+	}
+	async writeTicket(ticketPath: string, text: string): Promise<boolean> {
+		if (!(await this._fileService.exists(URI.parse(ticketPath)))) {
+			return false; // the ticket is gone: its runs went with it
 		}
+		await this._write(ticketRunHistoryFile(ticketPath), text);
+		return true;
 	}
-	async writeDetails(id: string, text: string): Promise<void> {
-		await this._fileService.writeFile(this._details(id), VSBuffer.fromString(text));
+	readList(): Promise<string | undefined> {
+		return this._read(this._list);
 	}
-	async deleteDetails(id: string): Promise<void> {
-		try {
-			await this._fileService.del(this._details(id));
-		} catch { /* already gone */ }
+	writeList(text: string): Promise<void> {
+		return this._write(this._list, text);
 	}
 }
 
@@ -90,14 +96,15 @@ export class TicketRunActivityService extends Disposable implements ITicketRunAc
 		this._history = new TicketRunHistoryStore(new FileRunHistoryIO(_fileService, () => this.historyFolder));
 	}
 
+	/** CI-199: the account folder holding the list of tickets with runs (`tickets_with_runs.json`); the runs are in the tickets. */
 	get historyFolder(): URI {
 		if (this._folderOverride) {
 			return this._folderOverride;
 		}
-		return URI.joinPath(getAnyAgentGlobalFolders(this._storageService, this._pathService.userHome({ preferLocal: true })).root, RUN_HISTORY_FOLDER_NAME);
+		return getAnyAgentGlobalFolders(this._storageService, this._pathService.userHome({ preferLocal: true })).root;
 	}
 
-	/** CLI / tests: record into another folder. */
+	/** CLI / tests: keep the list of tickets with runs in another folder. */
 	setHistoryFolder(folder: URI | undefined): void {
 		this._folderOverride = folder;
 	}
@@ -111,7 +118,7 @@ export class TicketRunActivityService extends Disposable implements ITicketRunAc
 			const folder = this.historyFolder;
 			this._register(this._fileService.watch(folder));
 			this._register(this._fileService.onDidFilesChange(e => {
-				if (e.affects(URI.joinPath(folder, RUN_HISTORY_INDEX_FILE_NAME))) {
+				if (e.affects(URI.joinPath(folder, RUN_TICKET_LIST_FILE_NAME))) {
 					this._historyChanged.schedule();
 				}
 			}));
@@ -123,6 +130,11 @@ export class TicketRunActivityService extends Disposable implements ITicketRunAc
 	private _track<T>(p: Promise<T>, what: string): void {
 		const done = p.then(() => this._historyChanged.schedule(), err => this._logService.warn(`[RunHistory] could not ${what}`, err));
 		this._pending = Promise.all([this._pending, done]);
+	}
+
+	/** CI-199: the history files changed outside the store (the move into the tickets): the views read them again. */
+	historyChanged(): void {
+		this._historyChanged.schedule();
 	}
 
 	whenIdle(): Promise<void> {
@@ -240,8 +252,12 @@ export class TicketRunActivityService extends Disposable implements ITicketRunAc
 		return this._history.list();
 	}
 
-	getRunDetails(recordId: string): Promise<ITicketRunDetails | undefined> {
-		return this._history.details(recordId);
+	getTicketHistory(ticketUri: URI | string): Promise<readonly ITicketRunRecord[]> {
+		return this._history.listTicket(ticketRunKey(ticketUri));
+	}
+
+	getRunDetails(recordId: string, ticketUri?: URI | string): Promise<ITicketRunDetails | undefined> {
+		return this._history.details(recordId, ticketUri ? ticketRunKey(ticketUri) : undefined);
 	}
 
 	async clearHistory(): Promise<number> {

@@ -20,16 +20,20 @@ import { IEditorService } from '../../../../services/editor/common/editorService
 import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { CustomModulesService } from '../../browser/customModulesService.js';
 import { DELETED_GLOBAL_TEMPLATES_FILE, deletedTemplateStatus, globalDeletedTemplateNotice, GLOBAL_DELETED_TEMPLATE_TOOLTIP, listAvailableTemplateLabels, readDeletedGlobalTemplates } from '../../common/deletedTemplates.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../common/anyagentAccountData.js';
 
 /*
  * UI-95 (ANYAG-0389): deleting a global template records it; the new-ticket picker then marks a workspace copy still in
  * use (red dot) and does not offer a template whose workspace copy is gone too. A workspace-only template is never marked.
  */
 suite('UI-95 templates deleted from the global templates', () => {
+	// CI-186: AnyAgent global data lives in the signed-in account's folder (accounts/<key>)
+	setup(() => setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa'));
+	teardown(() => resetCurrentAnyAgentAccountForTests());
 	const disposables = new DisposableStore();
 	let fileService: FileService;
 	let svc: CustomModulesService;
-	const globalDir = URI.file('/home/u/.anyagent/entity_type');
+	const globalDir = URI.file('/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type');
 	const wsA = URI.file('/w/alpha');
 	const wsB = URI.file('/w/beta');
 	const yaml = (id: string, name: string) => VSBuffer.fromString(`id: ${id}\nname: ${name}\n`);

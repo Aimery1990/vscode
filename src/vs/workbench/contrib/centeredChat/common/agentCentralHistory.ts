@@ -4,6 +4,7 @@
 
 import { IAgentHistoryMessage } from '../../aiAgent/common/agentLoop.js';
 import { FAKE_CLAIM_NUDGE_SHOWN, FAKE_CLAIM_WARNING } from './agentCentralClaimGuard.js';
+import { withoutCheckLines } from './agentCentralCompletionCheck.js';
 
 /*
  * CI-146 (ANYAG-0632): what Agent Central sends its model from the earlier turns of the chat, so a follow-up like
@@ -172,7 +173,7 @@ export function buildAgentCentralHistory(messages: readonly { readonly role: 'us
 			// CI-172: the tool record goes into a note of the app on the next user turn, not into the assistant's words
 			const split = splitToolBlocks(m.content);
 			const guarded = split.text.includes(FAKE_CLAIM_WARNING);
-			raw = split.text.split('\n').filter(l => !l.includes(FAKE_CLAIM_WARNING) && !l.includes(FAKE_CLAIM_NUDGE_SHOWN)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+			raw = withoutCheckLines(split.text).split('\n').filter(l => !l.includes(FAKE_CLAIM_WARNING) && !l.includes(FAKE_CLAIM_NUDGE_SHOWN)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
 			const notes = [split.tools.length ? toolUseNote(split.tools) : '', guarded ? NO_TOOL_CLAIM_NOTE : ''].filter(Boolean);
 			note = notes.length ? notes.join('\n') : undefined;
 			if (!raw && note) {

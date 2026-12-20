@@ -30,6 +30,7 @@ import { ITerminalInstance, ITerminalService } from '../../terminal/browser/term
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { getAnyAgentGlobalFolders, IAnyAgentGlobalFolders, toFolderAccessError } from '../../customModules/common/anyagentGlobalPaths.js';
+import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
 import { Sequencer } from '../../../../base/common/async.js';
 import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { SUB_WORKFLOW_TICKET_TYPE, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
@@ -82,6 +83,7 @@ import {
 	hasWorkflowProperty
 } from '../common/workflowExecutionModel.js';
 import { whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
+import { parseRunTicketList, RUN_TICKET_LIST_FILE_NAME } from '../common/ticketRunHistory.js';
 import { isActiveRunStatus, markStaleRunInterrupted, settleUnfinishedNodes, stoppedByParentMessage, subWorkflowStoppedByUserMessage } from '../common/workflowRunStop.js';
 import { markStepFinished, markStepRunning, resetStepStates } from '../common/capsuleRunState.js';
 import { detectBackEdges, isBackEdge, mustDrainBeforeStart, reachableFrom } from '../common/workflowScheduling.js';
@@ -1491,7 +1493,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		}
 		this._latestSubWorkflowRunsLoaded = true;
 		try {
-			const raw = this.storageService.get(WorkflowExecutionService.SUB_WORKFLOW_LATEST_RUNS_STORAGE_KEY, StorageScope.PROFILE);
+			const raw = this.storageService.get(accountStorageKey(WorkflowExecutionService.SUB_WORKFLOW_LATEST_RUNS_STORAGE_KEY, this.storageService), StorageScope.PROFILE);
 			if (!raw) {
 				return;
 			}
@@ -1588,7 +1590,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				};
 			}
 			this.storageService.store(
-				WorkflowExecutionService.SUB_WORKFLOW_LATEST_RUNS_STORAGE_KEY,
+				accountStorageKey(WorkflowExecutionService.SUB_WORKFLOW_LATEST_RUNS_STORAGE_KEY, this.storageService),
 				JSON.stringify(persistObj),
 				StorageScope.PROFILE,
 				StorageTarget.USER
@@ -1908,7 +1910,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	private _readLegacySubWorkflowLibrary(): ISubWorkflowDefinition[] {
 		let raw: string | undefined;
 		try {
-			raw = this.storageService.get(SUB_WORKFLOWS_STORAGE_KEY, StorageScope.PROFILE);
+			raw = this.storageService.get(accountStorageKey(SUB_WORKFLOWS_STORAGE_KEY, this.storageService), StorageScope.PROFILE);
 		} catch {
 			raw = undefined;
 		}
@@ -1918,7 +1920,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	/** Writes one legacy (not migrated) definition back into the profile-storage library, keeping every other entry. */
 	private _storeLegacySubWorkflow(def: ISubWorkflowDefinition): void {
 		try {
-			const parsed: unknown = JSON.parse(this.storageService.get(SUB_WORKFLOWS_STORAGE_KEY, StorageScope.PROFILE) || '[]');
+			const parsed: unknown = JSON.parse(this.storageService.get(accountStorageKey(SUB_WORKFLOWS_STORAGE_KEY, this.storageService), StorageScope.PROFILE) || '[]');
 			const list: unknown[] = Array.isArray(parsed) ? parsed : [];
 			const idx = list.findIndex(item => !!item && typeof item === 'object' && (item as { id?: unknown }).id === def.id);
 			const stored: ISubWorkflowDefinition = JSON.parse(JSON.stringify(def));
@@ -1928,16 +1930,16 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			} else {
 				list.unshift(stored);
 			}
-			this.storageService.store(SUB_WORKFLOWS_STORAGE_KEY, JSON.stringify(list), StorageScope.PROFILE, StorageTarget.USER);
+			this.storageService.store(accountStorageKey(SUB_WORKFLOWS_STORAGE_KEY, this.storageService), JSON.stringify(list), StorageScope.PROFILE, StorageTarget.USER);
 		} catch { }
 	}
 
 	private _removeLegacySubWorkflow(id: string): void {
 		try {
-			const parsed: unknown = JSON.parse(this.storageService.get(SUB_WORKFLOWS_STORAGE_KEY, StorageScope.PROFILE) || '[]');
+			const parsed: unknown = JSON.parse(this.storageService.get(accountStorageKey(SUB_WORKFLOWS_STORAGE_KEY, this.storageService), StorageScope.PROFILE) || '[]');
 			const list: unknown[] = Array.isArray(parsed) ? parsed : [];
 			const next = list.filter(item => !(item && typeof item === 'object' && (item as { id?: unknown }).id === id));
-			this.storageService.store(SUB_WORKFLOWS_STORAGE_KEY, JSON.stringify(next), StorageScope.PROFILE, StorageTarget.USER);
+			this.storageService.store(accountStorageKey(SUB_WORKFLOWS_STORAGE_KEY, this.storageService), JSON.stringify(next), StorageScope.PROFILE, StorageTarget.USER);
 		} catch { }
 	}
 
@@ -2398,8 +2400,9 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 	/**
 	 * CI-103: at start-up no run of this session exists yet, so every run or Sub-Workflow run saved as running / paused /
-	 * waiting in a runs file — the run history (`<global folder>/workflow_history/*_runs.json`) and each workflow's own
-	 * `.agents/workflow_runs.json` it names — belongs to a session that ended: it is marked stopped with reason
+	 * waiting in a runs file — each workflow ticket's own `.agents/workflow_runs.json` (CI-199: the tickets of the
+	 * account's `tickets_with_runs.json`; before CI-199 also the copies in `<account>/workflow_history/*_runs.json`) —
+	 * belongs to a session that ended: it is marked stopped with reason
 	 * `interrupted` and saved back, so it is never shown as running forever.
 	 * The files are AnyAgent data, so the pass waits until writes are allowed (the signed-in account is confirmed);
 	 * before, its writes were refused ("Not signed in yet") and the stale run stayed "running" (CI-103 follow-up).
@@ -2408,10 +2411,6 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		const sessionStartedAt = Date.now();
 		await whenAnyAgentWriteAllowed();
 		const historyDir = this._getAnyAgentGlobalFolders().workflowHistory;
-		if (!(await this.fileService.exists(historyDir))) {
-			return;
-		}
-		const stat = await this.fileService.resolve(historyDir);
 		const workflowUris = new Set<string>();
 		const fixFile = async (fileUri: URI): Promise<void> => {
 			const content = (await this.fileService.readFile(fileUri)).value.toString();
@@ -2446,12 +2445,24 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				this.logService.warn(`[WorkflowExecution] Could not check ${fileUri.toString()} for interrupted runs:`, err);
 			}
 		};
-		for (const child of stat.children || []) {
-			if (!child.isDirectory && child.name.endsWith('_runs.json')) {
-				await check(child.resource);
+		if (await this.fileService.exists(historyDir)) {
+			// before CI-199 moved them into the tickets
+			for (const child of (await this.fileService.resolve(historyDir)).children || []) {
+				if (!child.isDirectory && child.name.endsWith('_runs.json')) {
+					await check(child.resource);
+				}
 			}
 		}
 		const primaries = new Set<string>();
+		try {
+			// CI-199: the tickets that ran (the account's list); a workflow ticket keeps its runs in .agents/workflow_runs.json
+			const list = parseRunTicketList((await this.fileService.readFile(URI.joinPath(this._getAnyAgentGlobalFolders().root, RUN_TICKET_LIST_FILE_NAME))).value.toString());
+			for (const ticket of Object.keys(list.tickets)) {
+				primaries.add(URI.joinPath(URI.parse(ticket), '.agents', 'workflow_runs.json').toString());
+			}
+		} catch {
+			// no list yet
+		}
 		for (const uri of workflowUris) {
 			try {
 				primaries.add(this._getWorkflowRunsFileUri(uri).toString());
@@ -2545,6 +2556,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		}
 	}
 
+	/** Before CI-199: the second copy of a workflow's runs in the account folder (read only until it is moved into the ticket). */
 	private _getGlobalBackupRunsFileUri(workflowUriStr: string): URI {
 		const safeKey = workflowUriStr.replace(/[^a-zA-Z0-9_-]/g, '_');
 		return URI.joinPath(this._getAnyAgentGlobalFolders().workflowHistory, `${safeKey}_runs.json`);
@@ -2624,7 +2636,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				}
 			}
 			if (!this._activeRunsByWorkflow.has(uriStr)) {
-				const sorted = this.getRunsForWorkflow(uriStr);
+				// CI-185: a run the user Reset away is not shown on the canvas again after a restart
+				const sorted = this._runsNotReset(uriStr);
 				if (sorted.length > 0) {
 					this._activeRunsByWorkflow.set(uriStr, sorted[0].runId);
 				}
@@ -2862,21 +2875,6 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		} catch { }
 	}
 
-	private async _clearWorkflowVarsDir(workflowUriStr: string): Promise<void> {
-		try {
-			const varsDirUri = this._getWorkflowVarsDirUri(workflowUriStr);
-			if (await this.fileService.exists(varsDirUri)) {
-				await this.fileService.del(varsDirUri, { recursive: true });
-			}
-			const prefix = varsDirUri.toString();
-			for (const key of Array.from(this._spilledVarSignatures.keys())) {
-				if (key.startsWith(prefix)) {
-					this._spilledVarSignatures.delete(key);
-				}
-			}
-		} catch { }
-	}
-
 	async persistRunsForWorkflow(workflowUri: URI | string): Promise<void> {
 		const uriStr = typeof workflowUri === 'string' ? workflowUri : workflowUri.toString();
 		const allRuns = this.getRunsForWorkflow(uriStr);
@@ -2969,6 +2967,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			// CI-153: log messages are kept in full (the log view shortens long lines; Copy copies them in full)
 			const cleanLogs = (r.logs || []).slice(-500);
 			return {
+				// CI-185: resetAt first, so the 4 KB head read of workflow_runs.json (parseWorkflowRunsHead) sees it
+				...(r.resetAt ? { resetAt: r.resetAt } : {}),
 				...r,
 				contextVariables: cleanVars,
 				nodeStates: cleanNodeStates,
@@ -2984,6 +2984,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			this.logService.warn(`[WorkflowExecution] JSON.stringify failed on ${runs.length} runs, attempting safe fallback while preserving contextVariables:`, strErr);
 			try {
 				const minimalRuns = runs.slice(0, 3).map(r => ({
+					...(r.resetAt ? { resetAt: r.resetAt } : {}),
 					runId: r.runId,
 					runNumber: r.runNumber,
 					workflowUri: r.workflowUri,
@@ -3010,6 +3011,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		if (jsonStr.length > 6 * 1024 * 1024) {
 			this.logService.warn(`[WorkflowExecution] Serialized runs size is ${(jsonStr.length / 1024 / 1024).toFixed(2)} MB, trimming heavy logs/history while preserving contextVariables.`);
 			const minimalRuns = runs.slice(0, 3).map(r => ({
+				...(r.resetAt ? { resetAt: r.resetAt } : {}),
 				runId: r.runId,
 				runNumber: r.runNumber,
 				workflowUri: r.workflowUri,
@@ -3046,17 +3048,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			this.logService.warn(`[WorkflowExecution] Failed to write runs to ${primaryFileUri.toString()}:`, err);
 		}
 
-		// 2. Global backup location (<AnyAgent global folder>/workflow_history/<safeKey>_runs.json)
-		const backupFileUri = this._getGlobalBackupRunsFileUri(uriStr);
-		try {
-			const backupParentDir = URI.joinPath(backupFileUri, '..');
-			if (!(await this.fileService.exists(backupParentDir))) {
-				await this.fileService.createFolder(backupParentDir);
-			}
-			await this.fileService.writeFile(backupFileUri, buffer);
-		} catch {
-			// ignore backup write failure
-		}
+		// CI-199: no second copy in the account folder any more (the workflow ticket's own file is the history)
 	}
 
 
@@ -3163,20 +3155,32 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		}
 	}
 
+	/**
+	 * Deletes Run History (the "Clear All Run History" button) and saves it to disk, so the runs do not come back after a
+	 * restart. CI-185: this is the only `clearRuns` (an older copy without the save used to win, being defined later).
+	 */
 	clearRuns(workflowUri?: URI | string): void {
-		if (workflowUri) {
-			const uriStr = typeof workflowUri === 'string' ? workflowUri : workflowUri.toString();
+		const uriStrs = workflowUri
+			? [typeof workflowUri === 'string' ? workflowUri : workflowUri.toString()]
+			: Array.from(new Set(Array.from(this._runs.values()).map(r => r.workflowUri).filter(Boolean)));
+		for (const uriStr of uriStrs) {
 			for (const [id, r] of this._runs.entries()) {
 				if (r.workflowUri === uriStr) {
 					this._runs.delete(id);
 				}
 			}
 			this._activeRunsByWorkflow.delete(uriStr);
-			this.persistRunsForWorkflow(uriStr);
-		} else {
+			void this.persistRunsForWorkflow(uriStr);
+		}
+		if (!workflowUri) {
 			this._runs.clear();
 			this._activeRunsByWorkflow.clear();
 		}
+	}
+
+	/** CI-185: the runs of a workflow the user has not Reset away (newest first); Run History still lists all runs. */
+	private _runsNotReset(workflowUriStr: string): IWorkflowExecutionRun[] {
+		return this.getRunsForWorkflow(workflowUriStr).filter(r => !r.resetAt);
 	}
 
 	getDisplayCards(workflowUri: URI | string): IWorkflowDisplayCard[] {
@@ -3202,21 +3206,12 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		}
 	}
 
-	clearRuns(workflowUri?: URI | string): void {
-		if (workflowUri) {
-			const uriStr = typeof workflowUri === 'string' ? workflowUri : workflowUri.toString();
-			for (const [id, run] of this._runs.entries()) {
-				if (run.workflowUri === uriStr) {
-					this._runs.delete(id);
-				}
-			}
-			this._activeRunsByWorkflow.delete(uriStr);
-		} else {
-			this._runs.clear();
-			this._activeRunsByWorkflow.clear();
-		}
-	}
-
+	/**
+	 * Reset (whole workflow): stops an active run, clears the Live Display cards and puts the canvas back to idle.
+	 * CI-185: saved run history is kept. Every run is marked `resetAt` and saved, so after a restart the canvas stays
+	 * idle, a later partial run starts clean and the ticket is no longer marked failed by an old run. Deleting history
+	 * is only done by the Run History delete buttons (`deleteRun` / `clearRuns`).
+	 */
 	resetWorkflow(workflowUri: URI | string): void {
 		const uriStr = typeof workflowUri === 'string' ? workflowUri : workflowUri.toString();
 		const activeRunId = this._activeRunsByWorkflow.get(uriStr);
@@ -3230,9 +3225,14 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				stepResolve();
 			}
 		}
-		this.clearRuns(uriStr);
+		const resetAt = Date.now();
+		for (const r of this.getRunsForWorkflow(uriStr)) {
+			if (!r.resetAt) {
+				r.resetAt = resetAt;
+			}
+		}
+		this._activeRunsByWorkflow.delete(uriStr);
 		this.clearDisplayCards(uriStr);
-		void this._clearWorkflowVarsDir(uriStr);
 		void this.persistRunsForWorkflow(uriStr);
 
 		const idleRun: IWorkflowExecutionRun = {
@@ -3266,7 +3266,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		const activeRunId = this._activeRunsByWorkflow.get(uriStr);
 		let targetRun = activeRunId ? this._runs.get(activeRunId) : undefined;
 		if (!targetRun) {
-			const runs = this.getRunsForWorkflow(uriStr);
+			const runs = this._runsNotReset(uriStr);
 			if (runs.length > 0) {
 				targetRun = runs[0];
 				this._activeRunsByWorkflow.set(uriStr, targetRun.runId);
@@ -3362,7 +3362,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 		// If running a selective node/subset or from a mid-workflow node and no variables found in active run, inherit from latest prior run that has data
 		if (isPartialRun) {
-			const priorRunsList = this.getRunsForWorkflow(uriStr);
+			// CI-185: never continue from runs made before a Reset
+			const priorRunsList = this._runsNotReset(uriStr);
 			if (!priorStateSource && priorRunsList.length > 0) {
 				priorStateSource = priorRunsList[0];
 			}

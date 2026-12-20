@@ -24,6 +24,7 @@ import {
 	MARKET_SUBFOLDER, MarketFirstRunOrigin, MarketInstallSource, marketInstalledState, parseInstalledFile, serializeInstalledFile, setMarketInstaller, withInstalled, withNewDefaultComponents, withoutInstalled
 } from '../common/marketInstalled.js';
 import { IMarketComponentUsage, IMarketInstallService } from '../common/marketInstallService.js';
+import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
 
 /** How long the first run waits for the Workspaces list before it counts the computer as an existing user. */
 const WORKSPACES_WAIT_MS = 8000;
@@ -216,7 +217,7 @@ export class MarketInstallService extends Disposable implements IMarketInstallSe
 		};
 		const userTemplates = (await children(folders.entityType)).filter(c => !c.isDirectory && /\.ya?ml$/i.test(c.name) && !builtIn.has(c.name.replace(/\.ya?ml$/i, '').toLowerCase())).length;
 		const globalWorkflows = (await children(folders.workflows)).filter(c => !c.name.startsWith('.')).length;
-		const hasChats = parseSavedSessions(this.storageService.get(AGENT_CENTRAL_SESSIONS_STORAGE_KEY, StorageScope.PROFILE, '[]')).length > 0;
+		const hasChats = parseSavedSessions(this.storageService.get(accountStorageKey(AGENT_CENTRAL_SESSIONS_STORAGE_KEY, this.storageService), StorageScope.PROFILE, '[]')).length > 0;
 		return { workspaces, userTemplates, globalWorkflows, hasChats };
 	}
 

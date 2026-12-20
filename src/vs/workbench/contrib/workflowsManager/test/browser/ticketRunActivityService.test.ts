@@ -26,12 +26,16 @@ suite('UI-50 live run state service', () => {
 	const ticket = URI.from({ scheme: Schemas.inMemory, path: '/ws/ANYAG-0202' });
 	const ws = URI.from({ scheme: Schemas.inMemory, path: '/ws' });
 
-	setup(() => {
+	setup(async () => {
 		fileService = disposables.add(new FileService(new NullLogService()));
 		disposables.add(fileService.registerProvider(Schemas.inMemory, disposables.add(new InMemoryFileSystemProvider())));
 		const pathService = { userHome: () => home } as unknown as IPathService;
 		service = disposables.add(new TicketRunActivityService(fileService, pathService, disposables.add(new InMemoryStorageService()), new NullLogService()));
-		service.setHistoryFolder(URI.joinPath(home, '.anyagent', 'run_history'));
+		service.setHistoryFolder(URI.joinPath(home, '.anyagent', 'accounts', 'someone@example.com'));
+		// CI-199: the runs are kept in the tickets (a ticket folder that does not exist gets nothing)
+		for (const t of [ticket, URI.joinPath(ws, 'ANYAG-0300'), URI.joinPath(ws, 'ANYAG-0301')]) {
+			await fileService.createFolder(t);
+		}
 	});
 	teardown(() => disposables.clear());
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -67,7 +71,11 @@ suite('UI-50 live run state service', () => {
 		assert.strictEqual(details?.statusBefore, 'Blocked');
 		assert.strictEqual(details?.statusAfter, 'Done');
 		assert.strictEqual(details?.steps?.[0].output, 'ok');
-		assert.ok(await fileService.exists(URI.joinPath(home, '.anyagent', 'run_history', 'index.json')));
+		// CI-199: in the ticket's own .agents/run_history.json; the account folder lists the ticket
+		assert.ok(await fileService.exists(URI.joinPath(ticket, '.agents', 'run_history.json')));
+		assert.ok((await fileService.readFile(URI.joinPath(home, '.anyagent', 'accounts', 'someone@example.com', 'tickets_with_runs.json'))).value.toString().includes(ticketRunKey(ticket)));
+		assert.deepStrictEqual((await service.getTicketHistory(ticket)).map(r => r.id), [id]);
+		assert.ok(!(await fileService.exists(URI.joinPath(home, '.anyagent', 'run_history'))), 'nothing in the old account-level folder');
 	});
 
 	test('nothing about the run is written into ticket.md', async () => {

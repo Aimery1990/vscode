@@ -256,7 +256,8 @@ suite('CI-144 AI builds workflow canvases', () => {
 		// (CI-146: only once the flow has cards, and only for a clear phrase such as "Get approval")
 		const card = (id: string) => ({ pipeline: [{ id: `s_${id}`, type: 'component', component: { id: `c_${id}`, type: 'python', label: `Code ${id}`, pythonCode: 'OUTPUT = 1' } }] });
 		const pause = checkWorkflowGraph({ nodes: [base[0], n('p', 'Prepare', 'round-rect', card('p')), n('r', 'Get approval'), base[2]], links: [{ id: '1', from: 's', to: 'p' }, { id: '0', from: 'p', to: 'r' }, { id: '2', from: 'r', to: 'e' }] });
-		assert.match(pause.find(x => x.problem === 'person_step_without_buttons')!.message, /says a person should act \("Get approval"\) but has no Action Buttons card, so runs do NOT stop there/);
+		// CI-196: no warning guessed from the title words any more
+		assert.ok(!pause.some(x => x.problem === 'person_step_without_buttons'));
 		assert.ok(w({ nodes: [base[0], n('d', 'Ok?', 'diamond'), n('a', 'A'), base[2]], links: [{ id: '1', from: 's', to: 'd' }, { id: '2', from: 'd', to: 'a' }, { id: '3', from: 'd', to: 'e' }, { id: '4', from: 'a', to: 'e' }] }).includes('decision_without_conditions'));
 		const missing = checkWorkflowGraph({ nodes: [base[0], n('a', 'A', 'round-rect', { pipeline: [{ id: 's1', type: 'component', component: { id: 'c1', type: 'shell', label: 'Run' } }] }), base[2]], links: [{ id: '1', from: 's', to: 'a' }, { id: '2', from: 'a', to: 'e' }] });
 		assert.match(missing.find(x => x.problem === 'missing_setting')!.message, /Card 'Run' in node 'A' \(a\) has no shellScript yet/);
@@ -268,7 +269,7 @@ suite('CI-144 AI builds workflow canvases', () => {
 		const withButtons = checkWorkflowGraph({ nodes: [base[0], n('r', 'Manager review', 'round-rect', { pipeline: [{ id: 's1', type: 'component', component: { id: 'c1', type: 'button_group', label: 'Review', buttons: [{ id: 'b1', label: 'Approve' }] } }] }), base[2]], links: [{ id: '1', from: 's', to: 'r' }, { id: '2', from: 'r', to: 'e' }] });
 		assert.ok(!withButtons.some(x => x.problem === 'person_step_without_buttons'), 'no warning when the step has buttons');
 		const described = checkWorkflowGraph({ nodes: [base[0], n('x', 'Send', 'round-rect', { description: 'The manager must approve the invoice first', ...card('x') }), base[2]], links: [{ id: '1', from: 's', to: 'x' }, { id: '2', from: 'x', to: 'e' }] });
-		assert.ok(described.some(x => x.problem === 'person_step_without_buttons'), 'the description counts too');
+		assert.ok(!described.some(x => x.problem === 'person_step_without_buttons'), 'CI-196: descriptions are not read for words');
 	});
 
 	test('CI-145: the AI cannot turn on "Let the AI press these buttons"; an approval step gets an Action Buttons card', async () => {

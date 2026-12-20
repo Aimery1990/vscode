@@ -15,7 +15,22 @@ import { createDecorator } from '../../instantiation/common/instantiation.js';
 export const ANYAGENT_WEB_CHANNEL = 'anyagentWeb';
 
 /** Where the website runs (the stored address `anyagentWeb.serverUrl` wins, for local testing). */
-export const DEFAULT_ANYAGENT_WEB_SERVER_URL = 'https://aimery.link/anyagent';
+export const DEFAULT_ANYAGENT_WEB_SERVER_URL = 'https://urbay.ai/anyagent';
+
+/** The default address before CI-184 (2026-12-17). A stored value equal to it moves to the new default. */
+export const LEGACY_DEFAULT_ANYAGENT_WEB_SERVER_URL = 'https://aimery.link/anyagent';
+
+/**
+ * CI-184: the server address to use for a stored value. Nothing stored, or the old default (any case, with or without a
+ * trailing `/`), gives the current default; any other (custom) address is kept as it is.
+ */
+export function effectiveAnyAgentWebServerUrl(stored: string | undefined): string {
+	const value = (stored ?? '').trim();
+	if (!value || value.replace(/\/+$/, '').toLowerCase() === LEGACY_DEFAULT_ANYAGENT_WEB_SERVER_URL) {
+		return DEFAULT_ANYAGENT_WEB_SERVER_URL;
+	}
+	return value;
+}
 
 /** The largest message the connection receives or sends. */
 export const ANYAGENT_WEB_MAX_MESSAGE_BYTES = 5 * 1024 * 1024;
@@ -128,7 +143,7 @@ export interface IAnyAgentWebService {
 
 export interface IAnyAgentWebServerAddress {
 	readonly ok: true;
-	/** The address to show and remember, e.g. `https://aimery.link/anyagent`. */
+	/** The address to show and remember, e.g. `https://urbay.ai/anyagent`. */
 	readonly serverUrl: string;
 	/** `POST {name, appVersion}` here to ask to be connected. */
 	readonly requestUrl: string;
@@ -143,8 +158,8 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
 /**
  * Checks a server address and derives the connect and socket addresses from it:
- * `https://aimery.link/anyagent` -> `https://aimery.link/anyagent/api/device-requests` (+ `/poll`) and
- * `wss://aimery.link/anyagent/ws/device`. `http://` is only allowed for this computer (local testing), so the device
+ * `https://urbay.ai/anyagent` -> `https://urbay.ai/anyagent/api/device-requests` (+ `/poll`) and
+ * `wss://urbay.ai/anyagent/ws/device`. `http://` is only allowed for this computer (local testing), so the device
  * token never travels unencrypted. Returns a plain-words error otherwise.
  */
 export function parseAnyAgentWebServerUrl(input: string): IAnyAgentWebServerAddress | { readonly ok: false; readonly error: string } {
@@ -156,7 +171,7 @@ export function parseAnyAgentWebServerUrl(input: string): IAnyAgentWebServerAddr
 	try {
 		url = new URL(text);
 	} catch {
-		return { ok: false, error: 'This is not a web address. Example: https://aimery.link/anyagent' };
+		return { ok: false, error: 'This is not a web address. Example: https://urbay.ai/anyagent' };
 	}
 	if (url.protocol !== 'https:' && url.protocol !== 'http:') {
 		return { ok: false, error: 'The address must start with https://' };

@@ -16,6 +16,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { aliyunCredentialBaseUrl, pickQwenTtsCredential, QwenTtsHttp, qwenTtsCredentialError, synthesizeQwenSpeech, wrapPcmInWav } from '../common/qwenTts.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
+import { accountSecretKey, accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
 
 /**
  * Loose shapes of the provider REST payloads this service reads and writes.
@@ -174,7 +175,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 	}
 
 	private get defaultModelStorageKey(): string {
-		return `workbench.agentsManager.defaultModel:${this.activeUserEmail || 'unauthenticated'}`;
+		return accountStorageKey('workbench.agentsManager.defaultModel', this.storageService); // CI-186
 	}
 
 	private _loadDefaultModel(): void {
@@ -216,26 +217,17 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 	}
 
 	private get credentialsStorageKey(): string {
-		return `workbench.agentsManager.credentials:${this.activeUserEmail || 'unauthenticated'}`;
+		return accountStorageKey('workbench.agentsManager.credentials', this.storageService); // CI-186
+	}
+
+	/** CI-186: the secret of an AI key, kept per signed-in account. */
+	private _secretKey(id: string): string {
+		return `${accountSecretKey('credential', this.storageService)}:${id}`;
 	}
 
 	private _loadCredentials(): void {
-		let raw = this.storageService.get(this.credentialsStorageKey, StorageScope.PROFILE);
-		if (!raw && this.activeUserEmail) {
-			const legacyKey = `workbench.agentsManager.credentials:google:Aimery Wei (${this.activeUserEmail})`;
-			let legacyRaw = this.storageService.get(legacyKey, StorageScope.PROFILE);
-			if (!legacyRaw) {
-				const allKeys = this.storageService.keys(StorageScope.PROFILE, StorageTarget.USER);
-				const matchedKey = allKeys.find(k => k.startsWith('workbench.agentsManager.credentials:') && k.includes(this.activeUserEmail));
-				if (matchedKey) {
-					legacyRaw = this.storageService.get(matchedKey, StorageScope.PROFILE);
-				}
-			}
-			if (legacyRaw) {
-				raw = legacyRaw;
-				this.storageService.store(this.credentialsStorageKey, raw, StorageScope.PROFILE, StorageTarget.USER);
-			}
-		}
+		// CI-186: the lists the old app kept per e-mail are copied to the account key at sign-in (anyagentAccountMigration.ts)
+		const raw = this.storageService.get(this.credentialsStorageKey, StorageScope.PROFILE);
 		if (raw) {
 			try {
 				this._credentials = JSON.parse(raw) as IAgentCredential[];
@@ -279,8 +271,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		this._saveCredentials();
 
 		// Save the secret API Key securely in SecretStorage
-		const secretKey = `credential:${this.activeUserEmail || 'unauthenticated'}:${id}`;
-		await this.secretStorageService.set(secretKey, apiKey);
+		await this.secretStorageService.set(this._secretKey(id), apiKey);
 
 		// Immediately trigger background refresh to test connection & cache models
 		this.refreshCredential(id).catch(err => {
@@ -309,8 +300,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 			this._saveCredentials();
 
 			// Delete the secret securely
-			const secretKey = `credential:${this.activeUserEmail || 'unauthenticated'}:${id}`;
-			await this.secretStorageService.delete(secretKey);
+			await this.secretStorageService.delete(this._secretKey(id));
 
 			this._onDidChangeCredentials.fire();
 		}
@@ -323,16 +313,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 
 	async getApiKey(id: string): Promise<string | undefined> {
 		await this.initializationPromise;
-		const secretKey = `credential:${this.activeUserEmail || 'unauthenticated'}:${id}`;
-		let key = await this.secretStorageService.get(secretKey);
-		if (!key && this.activeUserEmail) {
-			const legacySecretKey = `credential:google:Aimery Wei (${this.activeUserEmail}):${id}`;
-			key = await this.secretStorageService.get(legacySecretKey);
-			if (key) {
-				await this.secretStorageService.set(secretKey, key);
-			}
-		}
-		return key;
+		return this.secretStorageService.get(this._secretKey(id));
 	}
 
 	async fetchModels(providerId: string, apiKey: string, customUrl?: string): Promise<string[]> {

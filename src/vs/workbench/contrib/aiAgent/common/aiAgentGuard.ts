@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AiAgentScope } from './aiAgentConfig.js';
+import { worksOnAllowedFolders } from './agentToolRegistry.js';
 import { allowedToolIds, AiAgentPermissionId, notAllowedToolText, permissionsOfTool, TEMPLATE_WRITE_TOOL } from './aiAgentToolGroups.js';
 
 /*
@@ -53,6 +54,12 @@ export async function checkAiAgentToolCall(ctx: IAiAgentGuardContext, toolId: st
 	}
 	if (!allowedToolIds(ctx.permissions).has(toolId)) {
 		return notAllowedToolText(toolId);
+	}
+	if (worksOnAllowedFolders(toolId)) {
+		// CI-188 / CI-200: file, command, project map, look-up and component tools work on "Folders the agent may use"
+		// and check their paths against those folders themselves (the same check as anyagent_read_file); the
+		// own-workspace rule below is for tickets, workflows and templates only
+		return undefined;
 	}
 	// CI-167: reading stays in its own workspace too (change tools keep their own workspace check below)
 	const other = permissionsOfTool(toolId).some(p => p.changes) ? undefined : otherWorkspaceProblem(ctx, toolId, args);
@@ -125,7 +132,7 @@ export function otherWorkspaceProblem(ctx: IAiAgentGuardContext, toolId: string,
 	if (ctx.permissions.includes('workspaces.read') || NOT_IN_A_WORKSPACE_TOOLS.has(toolId) || (!ctx.workspaceCode && !ctx.workspaceFolder)) {
 		return undefined;
 	}
-	const refuse = (what: string) => `Not run: this AI Agent works only in its own workspace${ctx.workspaceCode ? ` (${ctx.workspaceCode.replace(/-0000$/i, '')})` : ''}, and ${what} is in another workspace. Leave workspace_id out (your own workspace is used) or tick "Use other workspaces" on the card.`;
+	const refuse = (what: string) => `Not run: this AI Agent works only in its own workspace${ctx.workspaceCode ? ` (${ctx.workspaceCode.replace(/-0000$/i, '')})` : ''}, and ${what} is in another workspace. Leave workspace_id out (your own workspace is used); another workspace needs "Use other workspaces".`;
 	const ws = workspaceArgProblem(ctx, args, 'tickets');
 	if (ws) {
 		return refuse(`'${texts(args.workspace_id)[0] ?? texts(args.workspace_uri)[0]}'`);
@@ -342,7 +349,7 @@ async function scopeProblem(ctx: IAiAgentGuardContext, toolId: string, args: Rec
 		return wsProblem;
 	}
 	if (ctx.scope !== 'workspace' && !ctx.ticketFolder) {
-		return `Not run: this AI Agent runs in a workflow node, which has no ticket, so "${SCOPE_WORDS[ctx.scope]}" allows no changes. Set the change scope to "Whole workspace" to let it change tickets.`;
+		return `Not run: this AI Agent runs in a workflow node, which has no ticket, so "${SCOPE_WORDS[ctx.scope]}" allows no changes (changing tickets here needs "Tickets the agent may change" set to "Whole workspace").`;
 	}
 	/** Tickets the call changes (by ID / path) and tickets it creates children under. */
 	const changed: string[] = [];
@@ -378,10 +385,13 @@ async function scopeProblem(ctx: IAiAgentGuardContext, toolId: string, args: Rec
 			parents.push(...(texts(args.parent_ticket).length ? texts(args.parent_ticket) : ['/']));
 			break;
 		case 'CREATE_TICKETS': {
-			if (ctx.scope === 'workspace') {
-				return undefined;
-			}
 			const target = texts(args.target_path)[0] || '';
+			if (ctx.scope === 'workspace') {
+				// CI-200: an absolute target_path must be inside its own workspace folder too (like workspace_uri above)
+				const abs = plainPath(target);
+				const root = ctx.workspaceFolder?.replace(/[/\\]+$/, '');
+				return abs && root && !isInside(abs, root) ? `Not run: this AI Agent may only change tickets of its own workspace${ctx.workspaceCode ? ` (${ctx.workspaceCode})` : ''}, not '${target}'.` : undefined;
+			}
 			const folder = plainPath(target) ?? (ctx.workspaceFolder ? `${ctx.workspaceFolder.replace(/[/\\]+$/, '')}/${target}` : target);
 			if (ctx.scope === 'ticket' || !ctx.ticketFolder || !isInside(folder, ctx.ticketFolder)) {
 				return outside(`creating a ticket at '${target || '/'}'`);
@@ -446,4 +456,35 @@ export function aiAgentStartProblem(cardKey: string, running: ReadonlySet<string
 		return `AI Agent cards nest too deep (more than ${MAX_AI_AGENT_NESTING} inside each other): ${[...agentFramesOnChain, cardKey].map(shortCardKey).join(' -> ')}. The run was stopped.`;
 	}
 	return undefined;
+}
+
+/** CI-202 (ANYAG-0873): what one refused call needs to run: a permission, or the change scope "Whole workspace". */
+export type GuardGrant = { readonly kind: 'permission'; readonly permission: AiAgentPermissionId } | { readonly kind: 'scope' };
+
+/**
+ * CI-202: the smallest single grant that lets a call the guard refused run (the permission the call itself needs, judged
+ * with its arguments, e.g. "Change templates" for an existing template), or undefined when none does (running itself
+ * again, deleting its own ticket ...: never asked for).
+ */
+export async function smallestGuardGrant(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): Promise<GuardGrant | undefined> {
+	const candidates: AiAgentPermissionId[] = [];
+	for (const id of [...permissionsOfTool(toolId).map(p => p.id), 'workspaces.read', 'templates.create', 'templates.change'] as AiAgentPermissionId[]) {
+		if (!ctx.permissions.includes(id) && !candidates.includes(id)) {
+			candidates.push(id);
+		}
+	}
+	for (const permission of candidates) {
+		if (!(await checkAiAgentToolCall({ ...ctx, permissions: [...ctx.permissions, permission] }, toolId, args))) {
+			return { kind: 'permission', permission };
+		}
+	}
+	if (ctx.scope !== 'workspace' && !(await checkAiAgentToolCall({ ...ctx, scope: 'workspace' }, toolId, args))) {
+		return { kind: 'scope' };
+	}
+	return undefined;
+}
+
+/** CI-202: the context with a grant (for one call, or for the rest of the run after Always allow). */
+export function withGuardGrant<T extends IAiAgentGuardContext>(ctx: T, g: GuardGrant): T {
+	return g.kind === 'scope' ? { ...ctx, scope: 'workspace' } : { ...ctx, permissions: [...new Set([...ctx.permissions, g.permission])] };
 }

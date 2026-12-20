@@ -2,20 +2,30 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { IPermissionRequest } from '../../aiAgent/common/permissionRequest.js';
+import { permissionRequests, renderPermissionRequest } from '../../aiAgent/browser/permissionRequests.js';
+import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { $, append, clearNode } from '../../../../base/browser/dom.js';
+import { copyIconButton as sharedCopyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { AGENT_EFFORTS, AgentEffort, describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { isEffortKnownUnsupported } from '../../aiAgent/common/agentEffort.js';
-import { AI_AGENT_DEFAULTS, AI_AGENT_LIMIT_KEYS, AI_AGENT_LIMITS, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
-import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
-import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
+import { AI_AGENT_DEFAULTS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
-import { accButton, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
-import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL } from '../../aiAgent/common/cardWorkspaceMemory.js';
+import { accButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
 import { activeToolGrants, aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
-import { aiAgentRunStatus, formatAiAgentLog, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
+import { IProjectMapFormHost, IProjectMapStatus, projectMapStatusLine, projectPlaceLine } from '../../aiAgent/common/projectMapTools.js';
+import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
 import { renderRunLog } from './componentOutputView.js';
+import { COMPLETION_CHECK } from '../../aiAgent/common/completionCheck.js';
+import { REFERENCE_CHECK } from '../../aiAgent/common/referenceCheck.js';
+import { IPermissionHint } from '../../aiAgent/common/permissionHint.js';
+import { IPermissionHintCard } from '../../aiAgent/browser/permissionHintRunner.js';
+import { createModelPickerField } from './modelPickerField.js';
+import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, routingStatusLine, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
 
 /*
  * CI-140: DOM of the AI Agent component, shared by the template designer and the ticket card:
@@ -43,6 +53,21 @@ export interface IAiAgentModelChoice {
 	readonly name: string;
 	readonly providerId: string;
 	readonly models: readonly string[];
+	/** CI-193: the key's Fast model (the user's choice in Settings > AI LLM Providers, else the default by rule). */
+	readonly fastModel?: string;
+	/** CI-193: the Default Model's ID when it belongs to this key (the model of a card set to "Default model"). */
+	readonly defaultModelId?: string;
+	/** CI-193: the key's Strong model (the model of a card that picked this key but no model, while the switch is on). */
+	readonly strongModel?: string;
+	/** CI-196: the estimated input price of a model of this key (from the saved price table), when known. */
+	readonly priceOf?: (model: string) => number | undefined;
+}
+
+/** CI-193: the model choice of a key for the settings form, with its Fast model. */
+export function aiAgentModelChoiceOf(cred: { readonly id: string; readonly name: string; readonly providerId: string; readonly cachedModels?: string[]; readonly fastModel?: string; readonly strongModel?: string }, defaultModel: { readonly providerId: string; readonly modelId: string; readonly credentialId?: string } | undefined, priceOf?: (model: string) => number | undefined): IAiAgentModelChoice {
+	const defaultModelId = defaultModel && defaultModel.providerId === cred.providerId && (!defaultModel.credentialId || defaultModel.credentialId === cred.id) ? defaultModel.modelId : undefined;
+	const tiers = tierModelsOf(cred, defaultModelId);
+	return { credentialId: cred.id, name: cred.name, providerId: cred.providerId, models: cred.cachedModels ?? [], ...(tiers.fast ? { fastModel: tiers.fast } : {}), ...(tiers.strong ? { strongModel: tiers.strong } : {}), ...(defaultModelId ? { defaultModelId } : {}), ...(priceOf ? { priceOf } : {}) };
 }
 
 export interface IAiAgentConfigFormOptions {
@@ -58,6 +83,20 @@ export interface IAiAgentConfigFormOptions {
 	readonly inWorkflowNode?: boolean;
 	/** CI-167: the card's title (named in the permission warning). */
 	readonly cardTitle?: string;
+	/** CI-188: opens a folder picker for "Folders the agent may use" (undefined: the path is typed only). */
+	readonly pickFolder?: () => Promise<string | undefined>;
+	/** CI-188: the workspace folder of the ticket, shown in "Folders the agent may use". */
+	readonly workspaceFolder?: string;
+	/** CI-192: the project map of each folder (the status line, Rebuild map, Open map, where it is kept); undefined: not shown. */
+	readonly projectMap?: IProjectMapFormHost;
+	/** CI-196: the permission hint judged by meaning (cached; checked again when the goal, rules or permissions change). */
+	readonly permissionHint?: IAiAgentPermissionHintHost;
+}
+
+/** CI-196: what the form needs to show the permission hint. */
+export interface IAiAgentPermissionHintHost {
+	cached(card: IPermissionHintCard): IPermissionHint | undefined;
+	check(card: IPermissionHintCard): Promise<IPermissionHint | undefined>;
 }
 
 function field(parent: HTMLElement, label: string, hint?: string): HTMLElement {
@@ -95,16 +134,109 @@ function changesMark(): HTMLElement {
 	return $(`span.ai-agent-changes-mark${ThemeIcon.asCSSSelector(Codicon.circleSmallFilled)}`, { title: 'Changes things', 'aria-label': 'changes things', style: 'font-size: 12px; color: var(--vscode-editorWarning-foreground, #d7ba7d); vertical-align: middle;' });
 }
 
+/**
+ * CI-192: what AnyAgent knows about a folder the agent may use, under the folder: "Project map: 17,604 files, 9,812 with
+ * outlines, updated 2 min ago" with Rebuild map / Open map. The map is built when the line is first shown and there is
+ * none yet. CI-199: under it, the map file (`<workspace>/.agents/cache/code_map_<name>.json`) and that learned facts are
+ * kept in the workspace's memory, with Reveal in Finder.
+ */
+function renderProjectMapLine(parent: HTMLElement, folder: string, host: IProjectMapFormHost): void {
+	// the icon, then: the status line, under it the buttons and the notes count (they wrap as one group in a narrow card)
+	const box = append(parent, $('div.ai-agent-project-map', { 'data-role': 'ai-agent-project-map', 'data-folder': folder, style: 'display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 6px; row-gap: 4px; align-items: center; margin: 2px 0 6px 22px; min-width: 0;' }));
+	append(box, $(`span${ThemeIcon.asCSSSelector(Codicon.listTree)}`, { 'aria-hidden': 'true', style: 'opacity: 0.75; font-size: 13px; grid-column: 1; grid-row: 1;' }));
+	const status = append(box, $('span.ai-agent-project-map-status', { 'data-role': 'ai-agent-project-map-status', role: 'status', style: `${HINT_STYLE} opacity: 0.85; min-width: 0; overflow-wrap: anywhere; grid-column: 2; grid-row: 1;` }, 'Project map: checking...'));
+	const actions = append(box, $('div.ai-agent-project-map-actions', { style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; grid-column: 2; grid-row: 2;' }));
+	const rebuild = append(actions, accButton('Rebuild map', 'secondary', { small: true, className: 'ai-agent-project-map-rebuild', attrs: { title: `Read every file of ${folder} again and build its map anew`, 'data-role': 'ai-agent-project-map-rebuild' } })) as HTMLButtonElement;
+	const open = append(actions, accButton('Open map', 'secondary', { small: true, className: 'ai-agent-project-map-open', attrs: { title: 'Open the map as a readable file: what the AI is given about this folder', 'data-role': 'ai-agent-project-map-open' } })) as HTMLButtonElement;
+	// CI-198 / CI-199: where the map file is kept (inside the workspace) and where learned facts go, with Reveal in Finder / Explorer
+	const placeRow = append(box, $('div.ai-agent-project-map-place', { 'data-role': 'ai-agent-project-map-place', style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; grid-column: 2; grid-row: 3;' }));
+	const placeText = append(placeRow, $('span.ai-agent-project-map-place-text', { 'data-role': 'ai-agent-project-map-place-text', style: `${HINT_STYLE} opacity: 0.85; min-width: 0; overflow-wrap: anywhere; flex: 1 1 220px;` }, 'Where the map is kept: checking...'));
+	const reveal = append(placeRow, accButton(isMacintosh ? 'Reveal in Finder' : isWindows ? 'Reveal in File Explorer' : 'Open Containing Folder', 'secondary', { small: true, className: 'ai-agent-project-map-reveal', attrs: { title: 'Show the map file in its folder', 'data-role': 'ai-agent-project-map-reveal' } })) as HTMLButtonElement;
+	reveal.style.display = 'none';
+	const problem = append(box, $('div.ai-agent-project-map-problem', { role: 'alert', style: `${HINT_STYLE} display: none; grid-column: 2; grid-row: 4; color: var(--vscode-errorForeground); overflow-wrap: anywhere;` }));
+	const say = (text: string | undefined) => { problem.textContent = text ?? ''; problem.style.display = text ? 'block' : 'none'; };
+	const show = (s: IProjectMapStatus) => {
+		status.textContent = s.state === 'ready' ? projectMapStatusLine(s, Date.now()) : s.state === 'unavailable' ? 'Project map: not available here' : 'Project map: not built yet';
+		box.setAttribute('data-state', s.state);
+		rebuild.disabled = s.state === 'unavailable';
+		open.disabled = s.state !== 'ready';
+		say(s.problem);
+	};
+	const guarded = (work: () => Promise<void>) => {
+		work().catch(err => say(`That did not work. Original error: ${err instanceof Error ? err.message : String(err)}`));
+	};
+	const refresh = () => guarded(async () => {
+		const first = await host.status(folder);
+		if (first.state !== 'none' || first.problem) {
+			show(first);
+			return;
+		}
+		status.textContent = 'Project map: building...';
+		show(await host.status(folder, true));
+	});
+	rebuild.onclick = ev => {
+		ev.preventDefault();
+		status.textContent = 'Project map: building...';
+		rebuild.disabled = true;
+		guarded(async () => show(await host.rebuild(folder)));
+	};
+	const showPlace = () => guarded(async () => {
+		const p = await host.place(folder);
+		placeText.textContent = projectPlaceLine(p);
+		placeRow.setAttribute('data-kept', p.mapFile ? 'workspace' : 'memory');
+		if (p.mapFile) {
+			placeRow.setAttribute('data-map-file', p.mapFile);
+		}
+		reveal.style.display = p.mapFile ? '' : 'none';
+	});
+	reveal.onclick = ev => { ev.preventDefault(); guarded(async () => say(await host.revealPlace(folder))); };
+	open.onclick = ev => { ev.preventDefault(); guarded(async () => say(await host.openMap(folder))); };
+	refresh();
+	showPlace();
+}
+
 /** Renders the settings form; `onChange` gets the new settings and the changed key after every edit. */
 export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentConfig, onChange: (config: IAiAgentConfig, changed: AiAgentConfigKey) => void, options: IAiAgentConfigFormOptions = {}): void {
 	const config: IAiAgentConfig = { ...initial };
 	const fb = options.fallback ?? {};
 	const ro = !!options.readOnly;
+	// CI-197: the ticks shown and used (a card saved before CI-197 gets "Read memory" from its old memory switch)
+	const ticks = (): AiAgentPermissionId[] => aiAgentTicks(fb, config);
+	// CI-197: ticks set on the card are saved as a CI-197 list; the old memory switch is dropped
+	const setTicks = (list: readonly AiAgentPermissionId[]) => {
+		config.agentTools = [...list];
+		config.agentToolsVersion = AI_AGENT_TOOLS_VERSION;
+		config.useWorkspaceMemory = undefined;
+	};
 	const root = append(parent, $('div.ai-agent-config-form', { style: 'display: flex; flex-direction: column; gap: 10px;' }));
 	// CI-167: the permission warning (goal / rules need a permission that is not ticked); placed under the tools below
 	let refreshPermissionWarning = () => { };
 	let refreshLimitsLine = () => { };
-	const emit = (key: AiAgentConfigKey) => { onChange({ ...config }, key); refreshPermissionWarning(); refreshLimitsLine(); };
+	const emit = (key: AiAgentConfigKey) => { onChange({ ...config }, key); refreshPermissionWarning(); refreshLimitsLine(); if (key === 'agentTools') { askPermissionHint(); } };
+	// CI-196: the permission hint is judged by meaning when the goal, rules or permissions are saved (changed), never on
+	// every key press; the result is cached by the text
+	let hintTimer: ReturnType<typeof setTimeout> | undefined;
+	const hintCard = (): IPermissionHintCard => ({
+		goal: String(config.agentGoal ?? fb.agentGoal ?? ''),
+		rules: String(config.agentInstructions ?? fb.agentInstructions ?? ''),
+		tools: ticks(),
+		credentialId: config.targetCredentialId ?? fb.targetCredentialId,
+		providerId: config.targetProvider ?? fb.targetProvider,
+		modelId: config.targetModel ?? fb.targetModel,
+		auto: config.agentAutoModel ?? fb.agentAutoModel ?? true
+	});
+	const askPermissionHint = () => {
+		if (!options.permissionHint || ro) {
+			return;
+		}
+		if (hintTimer) {
+			clearTimeout(hintTimer);
+		}
+		hintTimer = setTimeout(() => {
+			hintTimer = undefined;
+			options.permissionHint!.check(hintCard()).then(() => refreshPermissionWarning(), () => { /* a hint never blocks anything */ });
+		}, 600);
+	};
 
 	// 1. Goal
 	const goalBox = field(root, 'Goal');
@@ -113,6 +245,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	goal.placeholder = fb.agentGoal ? `${fb.agentGoal}\n(template)` : 'What should the agent do, and when is it done? You can use {variables}.';
 	goal.readOnly = ro;
 	goal.oninput = () => { config.agentGoal = goal.value; emit('agentGoal'); };
+	goal.onchange = () => askPermissionHint();
 
 	// 2. Rules
 	const rulesBox = field(root, 'Rules (optional)');
@@ -121,6 +254,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	rules.placeholder = fb.agentInstructions ? `${fb.agentInstructions} (template)` : 'How the agent should work, e.g. "Only look at tickets with status In Progress."';
 	rules.readOnly = ro;
 	rules.oninput = () => { config.agentInstructions = rules.value; emit('agentInstructions'); };
+	rules.onchange = () => askPermissionHint();
 
 	// 3. Cards the agent can read
 	const cardsBox = field(root, 'Cards the agent can read', 'The agent gets the current values of these cards together with the goal. Secrets are hidden.');
@@ -152,18 +286,26 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	for (const c of options.modelChoices ?? []) {
 		append(credSelect, $('option', { value: c.credentialId }, `${c.name} (${c.providerId})`));
 	}
-	const modelInput = append(modelRow, $('input.acc-input.ai-agent-model-input', { type: 'text', style: 'flex: 1 1 180px; width: auto;', 'aria-label': 'Model ID', list: '' })) as HTMLInputElement;
-	const datalist = append(modelRow, $('datalist')) as HTMLDataListElement;
-	datalist.id = `ai-agent-models-${Math.random().toString(36).slice(2, 9)}`;
-	modelInput.setAttribute('list', datalist.id);
-	const fillModels = () => {
-		clearNode(datalist);
-		const choice = (options.modelChoices ?? []).find(c => c.credentialId === credSelect.value);
-		for (const m of choice?.models ?? []) {
-			append(datalist, $('option', { value: m }));
+	// UI-172: a picker that lists every model of the chosen credential (the old `<input list>` only showed the models
+	// matching the text already in the box, i.e. only the current model)
+	const modelPicker = createModelPickerField(modelRow, {
+		className: 'ai-agent-model-picker',
+		ariaLabel: 'Model ID',
+		onPick: model => {
+			config.targetModel = model;
+			updateEffort();
+			emit('targetModel');
+			refreshAutoModel();
 		}
-		modelInput.disabled = ro || !credSelect.value;
-		modelInput.placeholder = credSelect.value ? 'Model ID (empty: the first model of this credential)' : (fb.targetModel ? `${fb.targetModel} (template)` : 'Uses the default model');
+	});
+	const fillModels = () => {
+		const choice = (options.modelChoices ?? []).find(c => c.credentialId === credSelect.value);
+		modelPicker.update({
+			models: choice?.models ?? [],
+			value: credSelect.value ? config.targetModel : undefined,
+			placeholder: credSelect.value ? 'The first model of this credential' : (fb.targetModel ? `${fb.targetModel} (template)` : 'Uses the default model'),
+			disabled: ro || !credSelect.value
+		});
 	};
 	credSelect.value = config.targetCredentialId ?? '';
 	if (credSelect.value !== (config.targetCredentialId ?? '')) {
@@ -171,7 +313,6 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		append(credSelect, $('option', { value: config.targetCredentialId ?? '' }, `Missing credential (${config.targetCredentialId})`));
 		credSelect.value = config.targetCredentialId ?? '';
 	}
-	modelInput.value = config.targetModel ?? '';
 	credSelect.disabled = ro;
 	fillModels();
 	credSelect.onchange = () => {
@@ -180,20 +321,49 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		config.targetProvider = choice?.providerId;
 		if (!choice) {
 			config.targetModel = undefined;
-			modelInput.value = '';
-		} else if (!modelInput.value || !choice.models.includes(modelInput.value)) {
+		} else if (!config.targetModel || !choice.models.includes(config.targetModel)) {
 			config.targetModel = choice.models[0];
-			modelInput.value = choice.models[0] ?? '';
 		}
 		fillModels();
 		updateEffort();
 		emit('targetCredentialId');
+		refreshAutoModel();
 	};
-	modelInput.onchange = () => {
-		config.targetModel = modelInput.value.trim() || undefined;
-		updateEffort();
-		emit('targetModel');
-	};
+
+	// 4b. CI-193: "Choose the model automatically by task" (default on), with one line on which model does what now
+	const autoOn = () => config.agentAutoModel ?? fb.agentAutoModel ?? true;
+	const autoToggle = accToggle({
+		checked: autoOn(),
+		ariaLabel: AUTO_MODEL_LABEL,
+		title: AUTO_MODEL_HELP,
+		className: 'ai-agent-auto-model-toggle',
+		disabled: ro,
+		onChange: on => { config.agentAutoModel = on; emit('agentAutoModel'); refreshAutoModel(); }
+	});
+	append(modelBox, accToggleRow(AUTO_MODEL_LABEL, autoToggle, 'default', 'ai-agent-auto-model-row'));
+	append(modelBox, $('div.ai-agent-auto-model-help', { style: HINT_STYLE }, AUTO_MODEL_HELP));
+	const autoStatus = append(modelBox, $('div.ai-agent-auto-model-status', { style: `${HINT_STYLE} overflow-wrap: anywhere;` }));
+	function refreshAutoModel(): void {
+		const choices = options.modelChoices ?? [];
+		const credId = config.targetCredentialId ?? fb.targetCredentialId;
+		const provider = config.targetProvider ?? fb.targetProvider;
+		// the key that runs: the card's credential; else the provider's key (the Default Model's first); else the Default Model's key
+		const choice = credId ? choices.find(c => c.credentialId === credId)
+			: provider ? (choices.find(c => c.providerId === provider && c.defaultModelId) ?? choices.find(c => c.providerId === provider))
+				: choices.find(c => c.defaultModelId);
+		// no model picked: (switch on) the key's Strong model, as the run does (CI-195: not a small Default Model), else the Default Model of the key, else its first model
+		const picked = config.targetModel ?? fb.targetModel;
+		const selected = picked ?? (autoOn() ? choice?.strongModel : undefined) ?? choice?.defaultModelId ?? (credId || provider ? choice?.models[0] : undefined) ?? '';
+		if (!choice) {
+			autoStatus.textContent = autoOn() ? 'The Fast model comes from the key of the model that runs (Settings > AI LLM Providers).' : '';
+			autoStatus.removeAttribute('data-fast-model');
+			return;
+		}
+		autoStatus.textContent = routingStatusLine({ auto: autoOn(), selectedModel: selected, tiers: { fast: choice.fastModel }, models: choice.models, ...(choice.priceOf ? { priceOf: choice.priceOf } : {}) });
+		autoStatus.setAttribute('data-fast-model', choice.fastModel ?? '');
+		autoStatus.setAttribute('data-selected-model', selected);
+	}
+	refreshAutoModel();
 
 	// 5. Thinking strength (CI-143: the app's select, like Model and the change scope)
 	const effortBox = field(root, 'Thinking strength');
@@ -227,7 +397,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	// 6. Tools the agent may use (CI-143: an inline collapsible section, collapsed by default: one header row with the
 	// chevron, the title and a summary line; open: the permission grid in place below it)
 	const toolsBox = append(root, $('div.ai-agent-field.ai-agent-tools', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
-	const permissions = (): AiAgentPermissionId[] => [...(config.agentTools ?? fb.agentTools ?? AI_AGENT_DEFAULTS.agentTools)];
+	const permissions = ticks;
 	const toggle = append(toolsBox, $('button.ai-agent-tools-toggle', { type: 'button', 'aria-expanded': 'false', style: 'display: flex; align-items: center; gap: 6px; width: 100%; padding: 2px 0; border: none; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; min-width: 0;' }));
 	const chevron = append(toggle, $(`span.ai-agent-tools-chevron${ThemeIcon.asCSSSelector(Codicon.chevronRight)}`, { 'aria-hidden': 'true', style: 'font-size: 14px; flex: none;' }));
 	append(toggle, $('span.ai-agent-tools-title', { style: 'font-size: 12px; font-weight: 600; white-space: nowrap; flex: none;' }, 'Tools the agent may use'));
@@ -270,15 +440,17 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	const tick = (id: AiAgentPermissionId, on: boolean) => {
 		const set = new Set(permissions());
 		if (on) { set.add(id); } else { set.delete(id); }
-		config.agentTools = AI_AGENT_PERMISSIONS.filter(p => set.has(p.id)).map(p => p.id);
+		setTicks(AI_AGENT_PERMISSIONS.filter(p => set.has(p.id)).map(p => p.id));
 		if (!on && (config.agentToolsGrantedBy ?? fb.agentToolsGrantedBy)?.some(g => g.permission === id)) {
 			// CI-169: unticked by a person: the record of who ticked it goes away
-			const left = activeToolGrants(config.agentToolsGrantedBy ?? fb.agentToolsGrantedBy, config.agentTools);
+			const left = activeToolGrants(config.agentToolsGrantedBy ?? fb.agentToolsGrantedBy, permissions());
 			config.agentToolsGrantedBy = left.length ? left : undefined;
 		}
 		refresh();
 		emit('agentTools');
+		refreshCoding();
 	};
+	let refreshCoding = () => { };
 	const table = append(panel, $('table.ai-agent-tools-grid', { role: 'grid', style: 'border-collapse: collapse; font-size: 12px; width: 100%; max-width: 420px;' }));
 	const headRow = append(append(table, $('thead')), $('tr'));
 	append(headRow, $('th', { style: 'text-align: left; font-weight: 400; padding: 2px 6px 4px 0;' }));
@@ -327,7 +499,9 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		$('div', undefined, changesMark(), ' Changes things. Ticked tools run without asking.'),
 		$('div', undefined, '1. Tickets: create, change, delete and run only inside the change scope below.'),
 		$('div', undefined, '2. Templates: only the templates of the agent\'s own workspace. No tool can run a template.'),
-		$('div', undefined, '3. If the agent runs a ticket that has its own AI Agent card, that one may not start a third. A ticket can have any number of AI Agent cards.')));
+		$('div', undefined, '3. If the agent runs a ticket that has its own AI Agent card, that one may not start a third. A ticket can have any number of AI Agent cards.'),
+		$('div', undefined, '4. Files and Commands: only inside "Folders the agent may use" below. Files that likely hold secrets (.env, keys) are never used. Commands run with your own permissions on this computer.'),
+		$('div', undefined, '5. Components: run one card directly, without a ticket. Shell, Python and Git also need Commands; SSH needs Remote computers (SSH); Browser and HTTP requests that send data need Web requests.')));
 	refresh();
 
 	const scopeBox = field(root, 'Tickets the agent may change', 'Limits creating, changing, deleting and running tickets. Reading is not limited. Templates and workspaces are not tickets, so this does not limit them.');
@@ -340,6 +514,77 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	scopeSelect.disabled = ro;
 	scopeSelect.onchange = () => { config.agentScope = scopeSelect.value as AiAgentScope; emit('agentScope'); };
 
+	// CI-188: "Folders the agent may use" (shown when Files or Commands is ticked)
+	const foldersBox = field(root, 'Folders the agent may use', 'Files and commands work only inside these folders. Commands run with your own permissions on this computer, so tick "Run commands" only for goals you trust.');
+	foldersBox.classList.add('ai-agent-folders-field');
+	foldersBox.setAttribute('data-role', 'ai-agent-folders');
+	const useWs = () => config.agentUseWorkspaceFolder ?? fb.agentUseWorkspaceFolder ?? true;
+	const wsFolderOption = checkOption(foldersBox, 'ai-agent-folders-workspace', 'The workspace folder of the ticket', options.workspaceFolder ?? 'The folder of the workspace the ticket is in.', { 'data-role': 'ai-agent-folders-workspace' });
+	wsFolderOption.checkbox.checked = useWs();
+	wsFolderOption.checkbox.disabled = ro;
+	// CI-192: the project map of the workspace folder (shown while the folder is ticked)
+	const wsMapBox = append(foldersBox, $('div.ai-agent-project-map-workspace'));
+	const renderWsMap = () => {
+		clearNode(wsMapBox);
+		if (options.projectMap && options.workspaceFolder && wsFolderOption.checkbox.checked) {
+			renderProjectMapLine(wsMapBox, options.workspaceFolder, options.projectMap);
+		}
+	};
+	wsFolderOption.checkbox.onchange = () => { config.agentUseWorkspaceFolder = wsFolderOption.checkbox.checked; emit('agentUseWorkspaceFolder'); renderWsMap(); };
+	renderWsMap();
+	const folderList = append(foldersBox, $('div.ai-agent-folder-list', { style: 'display: flex; flex-direction: column; gap: 3px;' }));
+	const folders = () => [...(config.agentFolders ?? fb.agentFolders ?? [])];
+	const renderFolders = () => {
+		clearNode(folderList);
+		for (const f of folders()) {
+			const row = append(folderList, $('div.ai-agent-folder-row', { 'data-folder': f, style: 'display: flex; align-items: center; gap: 6px; min-width: 0;' }));
+			append(row, $(`span${ThemeIcon.asCSSSelector(Codicon.folder)}`, { 'aria-hidden': 'true', style: 'opacity: 0.75; flex: none;' }));
+			append(row, $('span.ai-agent-folder-path', { title: f, style: `${MONO} font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto;` }, f));
+			if (!ro) {
+				const remove = append(row, accButton('Remove', 'secondary', { small: true, className: 'ai-agent-folder-remove', attrs: { title: `Remove ${f} from the folders the agent may use` } })) as HTMLButtonElement;
+				remove.onclick = ev => { ev.preventDefault(); config.agentFolders = folders().filter(x => x !== f); renderFolders(); emit('agentFolders'); };
+			}
+			if (options.projectMap) {
+				// CI-192: what AnyAgent knows about the folder
+				renderProjectMapLine(folderList, f, options.projectMap);
+			}
+		}
+	};
+	const addFolder = (path: string) => {
+		const p = path.trim();
+		if (!p) {
+			return;
+		}
+		const list = folders();
+		if (!list.includes(p)) {
+			config.agentFolders = [...list, p];
+			renderFolders();
+			emit('agentFolders');
+		}
+	};
+	if (!ro) {
+		const addRow = append(foldersBox, $('div.ai-agent-folder-add', { style: 'display: flex; gap: 6px; align-items: center; flex-wrap: wrap;' }));
+		const pathInput = append(addRow, $('input.acc-input.ai-agent-folder-input', { type: 'text', spellcheck: 'false', placeholder: 'Full folder path, e.g. /Users/me/projects/app', 'aria-label': 'Folder path', style: 'flex: 1 1 220px; min-width: 0;' })) as HTMLInputElement;
+		const add = append(addRow, accButton('Add folder', 'secondary', { small: true, className: 'ai-agent-folder-add-btn', attrs: { title: 'Add the typed folder' } })) as HTMLButtonElement;
+		add.onclick = ev => { ev.preventDefault(); addFolder(pathInput.value); pathInput.value = ''; };
+		pathInput.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); addFolder(pathInput.value); pathInput.value = ''; } };
+		if (options.pickFolder) {
+			const pick = append(addRow, accButton('Choose folder...', 'secondary', { small: true, icon: Codicon.folderOpened, className: 'ai-agent-folder-pick-btn', attrs: { title: 'Choose a folder on this computer' } })) as HTMLButtonElement;
+			pick.onclick = async ev => { ev.preventDefault(); const f = await options.pickFolder!(); if (f) { addFolder(f); } };
+		}
+	}
+	const envBox = append(foldersBox, $('div.ai-agent-keep-env', { style: 'display: flex; flex-direction: column; gap: 2px; margin-top: 4px;' }));
+	append(envBox, $('div', { style: HINT_STYLE }, 'Commands get your environment variables, except the ones whose names look like secrets (TOKEN, PASSWORD, API_KEY ...). To pass some of those on, list their names (comma separated):'));
+	const envInput = append(envBox, $('input.acc-input.ai-agent-keep-env-input', { type: 'text', spellcheck: 'false', placeholder: 'e.g. NPM_TOKEN', 'aria-label': 'Secret-looking variables passed to commands' })) as HTMLInputElement;
+	envInput.value = (config.agentKeepEnv ?? fb.agentKeepEnv ?? []).join(', ');
+	envInput.readOnly = ro;
+	envInput.onchange = () => { const names = envInput.value.split(/[,\s]+/).map(n => n.trim()).filter(Boolean); config.agentKeepEnv = names.length ? names : undefined; emit('agentKeepEnv'); };
+	renderFolders();
+	refreshCoding = () => {
+		foldersBox.style.display = hasCodingPermission(permissions()) || permissions().includes('components.run') ? 'flex' : 'none';
+		refreshLimitRanges();
+	};
+
 	// CI-167: the same problem anyagent_edit_workflow reports (agent_missing_permission), on the card. UI-150: for people:
 	// the warning icon and a short title on the first row, then the body over the full width (what is wrong, the
 	// numbered steps, a tip, the one-click fix); long words wrap, nothing runs out of the box. No JSON here: the AI gets
@@ -349,9 +594,9 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		const problem = aiAgentPermissionProblem({
 			agentGoal: config.agentGoal ?? fb.agentGoal,
 			agentInstructions: config.agentInstructions ?? fb.agentInstructions,
-			agentTools: config.agentTools ?? fb.agentTools,
+			agentTools: ticks(),
 			agentScope: config.agentScope ?? fb.agentScope
-		}, !!options.inWorkflowNode, options.cardTitle || 'AI Agent');
+		}, !!options.inWorkflowNode, options.cardTitle || 'AI Agent', undefined, options.permissionHint?.cached(hintCard()));
 		clearNode(permWarning);
 		permWarning.style.display = problem ? 'flex' : 'none';
 		if (!problem) {
@@ -385,7 +630,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			fix.style.padding = '3px 10px';
 			fix.onclick = ev => {
 				ev.preventDefault();
-				config.agentTools = [...problem.fixTools];
+				setTicks(problem.fixTools);
 				refresh();
 				emit('agentTools');
 				if (problem.scopeFix) {
@@ -400,37 +645,87 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	refreshPermissionWarning();
 
 	// 7. Limits
-	const limitsBox = field(root, 'Limits', 'When a limit is reached, the run stops and the card fails. The partial answer is kept.');
+	// CI-191: each limit is the user's choice and can be "No limit" (steps and tokens have none by default)
+	const limitsBox = field(root, 'Limits', 'Each limit can be "No limit". Close to a limit the AI is told to finish and give its result so far. When a limit is reached, the run stops, keeps its partial answer and saves its progress, so Continue can go on from there. With no limits, the run goes on until the goal is done or you press Stop.');
 	const limitsRow = append(limitsBox, $('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap;' }));
+	// CI-188: the ranges grow when Files or Commands is ticked
+	const ranges = () => aiAgentLimitsFor(permissions());
+	const limitInputs: { key: 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens'; input: HTMLInputElement }[] = [];
+	/** CI-191: the number a limit gets when "No limit" is unticked and nothing else gives one. */
+	const SUGGESTED_LIMIT: Readonly<Record<'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens', number>> = { agentMaxSteps: 100, agentTimeLimitSec: 1200, agentMaxTokens: 2000000 };
 	const limit = (key: 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens', label: string) => {
-		const r = AI_AGENT_LIMITS[key];
-		const box = append(limitsRow, $('label', { style: 'display: flex; flex-direction: column; gap: 2px; flex: 1 1 110px; font-size: 11px;' }, label));
-		const input = append(box, $('input.acc-input', { type: 'number', style: 'width: 100%;', min: String(r.min), max: String(r.max), 'data-limit': key, title: `${r.min} to ${r.max}` })) as HTMLInputElement;
+		const r0 = ranges()[key];
+		const box = append(limitsRow, $('div.ai-agent-limit', { 'data-limit-box': key, style: 'display: flex; flex-direction: column; gap: 2px; flex: 1 1 130px; font-size: 11px; min-width: 0;' }));
+		append(box, $('span', undefined, label));
+		const input = append(box, $('input.acc-input', { type: 'number', style: 'width: 100%;', min: String(r0.min), ...(r0.max !== AI_AGENT_NO_MAX ? { max: String(r0.max) } : {}), 'data-limit': key, title: rangeWords(r0), 'aria-label': label })) as HTMLInputElement;
+		const noLimitRow = append(box, $('label.ai-agent-no-limit', { style: 'display: flex; align-items: center; gap: 4px; cursor: pointer; opacity: 0.9;' }));
+		const noLimit = append(noLimitRow, $('input', { type: 'checkbox', 'data-no-limit': key, style: 'width: 13px; height: 13px; margin: 0; accent-color: var(--vscode-button-background);' })) as HTMLInputElement;
+		append(noLimitRow, $('span', undefined, 'No limit'));
+		limitInputs.push({ key, input });
 		const problem = append(box, $('span.ai-agent-limit-problem', { style: 'font-size: 11px; color: var(--vscode-errorForeground); display: none;' }));
-		input.value = config[key] !== undefined ? String(config[key]) : '';
-		input.placeholder = String(fb[key] ?? AI_AGENT_DEFAULTS[key]);
+		/** The value without this card's own one (the template's, else the default); 0 = No limit. */
+		const inherited = () => fb[key] ?? AI_AGENT_DEFAULTS[key];
+		const show = () => {
+			const effective = config[key] ?? inherited();
+			const unlimited = effective === AI_AGENT_NO_LIMIT;
+			noLimit.checked = unlimited;
+			input.disabled = ro || unlimited;
+			input.value = !unlimited && config[key] !== undefined ? String(config[key]) : '';
+			input.placeholder = unlimited || inherited() === AI_AGENT_NO_LIMIT ? 'No limit' : String(inherited());
+		};
+		show();
 		input.readOnly = ro;
+		noLimit.disabled = ro;
+		noLimit.onchange = () => {
+			problem.style.display = 'none';
+			if (noLimit.checked) {
+				config[key] = AI_AGENT_NO_LIMIT;
+			} else {
+				// a number again: the template's / default number, else a suggestion to change
+				config[key] = inherited() !== AI_AGENT_NO_LIMIT ? undefined : SUGGESTED_LIMIT[key];
+			}
+			show();
+			if (!noLimit.checked) {
+				input.focus();
+			}
+			emit(key);
+		};
 		input.onchange = () => {
 			const n = Number(input.value);
 			problem.style.display = 'none';
+			const r = ranges()[key];
 			if (input.value.trim() === '' || !Number.isFinite(n)) {
 				config[key] = undefined;
 			} else {
 				const v = Math.min(r.max, Math.max(r.min, Math.round(n)));
 				if (v !== Math.round(n)) {
 					// CI-143: out of range: set to the nearest allowed value and say so
-					problem.textContent = `Allowed: ${r.min} to ${r.max}. Set to ${v}.`;
+					problem.textContent = `Allowed: ${rangeWords(r)}. Set to ${v}.`;
 					problem.style.display = 'block';
 				}
 				config[key] = v;
-				input.value = String(v);
 			}
+			show();
 			emit(key);
 		};
 	};
-	limit('agentMaxSteps', `Max steps (${AI_AGENT_LIMITS.agentMaxSteps.min}-${AI_AGENT_LIMITS.agentMaxSteps.max})`);
+	limit('agentMaxSteps', 'Max steps');
 	limit('agentTimeLimitSec', 'Time limit (seconds)');
 	limit('agentMaxTokens', 'Token limit');
+	// CI-188: the allowed ranges (higher with Files or Commands)
+	const rangeLine = append(limitsBox, $('div.ai-agent-limit-ranges', { 'data-role': 'ai-agent-limit-ranges', style: HINT_STYLE }));
+	const refreshLimitRanges = () => {
+		const r = ranges();
+		for (const li of limitInputs) {
+			li.input.min = String(r[li.key].min);
+			if (r[li.key].max !== AI_AGENT_NO_MAX) {
+				li.input.max = String(r[li.key].max);
+			}
+			li.input.title = rangeWords(r[li.key]);
+		}
+		// CI-191: limits are the user's choice: only a minimum (and at most 24 hours for the time)
+		rangeLine.textContent = `When set: at least ${r.agentMaxSteps.min} step, ${r.agentTimeLimitSec.min} seconds, ${r.agentMaxTokens.min} tokens; time at most 24 hours.`;
+	};
 	// CI-170: the limits the AI that built the workflow set, with why (while the values are still the ones it set)
 	const limitsLine = append(limitsBox, $('div.ai-agent-limits-set-by', { 'data-role': 'ai-agent-limits-set-by', style: `${HINT_STYLE} overflow-wrap: anywhere;` }));
 	refreshLimitsLine = () => {
@@ -440,6 +735,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		limitsLine.style.display = limitsLine.textContent ? 'block' : 'none';
 	};
 	refreshLimitsLine();
+	refreshCoding();
 
 	// 8. Answer format (CI-143: the app's select)
 	const formatBox = field(root, 'Answer format');
@@ -472,25 +768,13 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		schemaBox.style.display = current === 'json' ? 'flex' : 'none';
 	}
 	updateFormat();
-
-	// 9. CI-163: "Use workspace memory" (default off; the ticket's own choice wins over the template's)
-	const memoryBox = append(root, $('div.ai-agent-field.ai-agent-memory-field', { style: 'display: flex; flex-direction: column; gap: 3px;' }));
-	const memoryOn = () => config.useWorkspaceMemory ?? fb.useWorkspaceMemory ?? false;
-	const memoryToggle = accToggle({
-		checked: memoryOn(),
-		ariaLabel: CARD_MEMORY_LABEL,
-		title: CARD_MEMORY_HELP,
-		className: 'ai-agent-memory-toggle',
-		disabled: ro,
-		onChange: on => { config.useWorkspaceMemory = on; emit('useWorkspaceMemory'); }
-	});
-	append(memoryBox, accToggleRow(CARD_MEMORY_LABEL, memoryToggle, 'default', 'ai-agent-memory-row'));
-	append(memoryBox, $('div.ai-agent-memory-help', { style: HINT_STYLE }, CARD_MEMORY_HELP));
 }
 
 /** What the run view shows: a run going on (live) or the last stored run. */
 export interface IAiAgentRunViewState {
 	readonly running: boolean;
+	/** CI-202: the permission request the running run waits on (shown with its buttons; status "Waiting for your permission"). */
+	readonly permissionRequest?: IPermissionRequest;
 	readonly step?: number;
 	readonly maxSteps: number;
 	readonly toolCalls?: number;
@@ -510,6 +794,19 @@ export interface IAiAgentRunViewState {
 	readonly emptyHint?: string;
 	/** CI-168: the card title (first line of Copy log). */
 	readonly title?: string;
+	/**
+	 * UI-173: a workflow node: the full record of the shown run (its file), or the node record with a note that it was
+	 * trimmed. Copy and Copy all steps use it, so they copy the full steps although the node keeps shortened ones.
+	 */
+	readonly loadFull?: () => Promise<{ readonly record: IAiAgentRunRecord; readonly note?: string }>;
+	/** CI-191: a running run: the cached part of its input tokens so far, and its round (2 and up: Continue). */
+	readonly cached?: number;
+	readonly round?: number;
+	/**
+	 * UI-175: the state now (a running card: the live run). The copy buttons read it when clicked, so a running card's
+	 * "Copy all steps" copies every step produced up to the click, not the steps of the last re-render.
+	 */
+	readonly current?: () => IAiAgentRunViewState;
 }
 
 const CHANGE_ICONS: Readonly<Record<AiAgentChangeKind, ThemeIcon>> = {
@@ -518,18 +815,25 @@ const CHANGE_ICONS: Readonly<Record<AiAgentChangeKind, ThemeIcon>> = {
 	removed: Codicon.trash,
 	template: Codicon.symbolClass,
 	ran: Codicon.play,
-	workspace: Codicon.folder
+	workspace: Codicon.folder,
+	file_created: Codicon.newFile,
+	file_changed: Codicon.diff,
+	file_deleted: Codicon.trash,
+	command: Codicon.terminal,
+	component: Codicon.symbolMisc
 };
 
 const OPEN_TITLES: Readonly<Record<IAiAgentChange['open'], string>> = {
 	ticket: 'Open the ticket',
 	template: 'Open the template',
 	workflow: 'Open the workflow',
-	workspace: 'Open the workspace'
+	workspace: 'Open the workspace',
+	file: 'Open the file',
+	command: ''
 };
 
 /** CI-141: "What the agent changed": the changes of the successful tool calls, grouped; each item opens what it names. */
-function renderChanges(root: HTMLElement, changes: readonly IAiAgentChange[], running: boolean, onOpen: ((change: IAiAgentChange) => void) | undefined): void {
+function renderChanges(root: HTMLElement, changes: readonly IAiAgentChange[], running: boolean, onOpen: ((change: IAiAgentChange) => void) | undefined, copy?: ICopyContext, moreOpen?: Set<string>): void {
 	const box = append(root, $('div.ai-agent-changes', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
 	const head = append(box, $('div', { style: 'display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;' }));
 	append(head, $('span', { style: LABEL_STYLE }, 'What the agent changed'));
@@ -545,7 +849,12 @@ function renderChanges(root: HTMLElement, changes: readonly IAiAgentChange[], ru
 		}
 		const section = append(box, $('div.ai-agent-change-group', { 'data-kind': group.kind, style: 'display: flex; flex-direction: column; gap: 2px;' }));
 		append(section, $('div', { style: 'font-size: 11.5px; opacity: 0.85;' }, `${group.label} (${items.length})`));
+		const rows: HTMLElement[] = [];
 		for (const c of items) {
+			if (isFileChange(c.kind) || c.kind === 'command' || c.kind === 'component') {
+				rows.push(renderCodingChange(section, c, onOpen, copy));
+				continue;
+			}
 			const row = append(section, $('div.ai-agent-change', { 'data-kind': c.kind, 'data-id': c.id, style: 'display: flex; align-items: center; gap: 6px; font-size: 12px; padding-left: 8px; min-width: 0;' }));
 			append(row, $(`span${ThemeIcon.asCSSSelector(CHANGE_ICONS[c.kind])}`, { 'aria-hidden': 'true', style: 'opacity: 0.75;' }));
 			const label = `${c.id}${c.title ? ` · ${c.title}` : ''}`;
@@ -560,11 +869,175 @@ function renderChanges(root: HTMLElement, changes: readonly IAiAgentChange[], ru
 			if (c.what) {
 				append(row, $('span.ai-agent-change-what', { style: `${HINT_STYLE} white-space: nowrap;` }, c.what));
 			}
+			rows.push(row);
+		}
+		if (rows.length > CHANGES_SHOWN) {
+			// UI-174: a long list shows its first entries; "Show all N" shows the rest (per-row Copy stays on every row)
+			const hidden = rows.slice(CHANGES_SHOWN);
+			for (const r of hidden) {
+				r.style.display = 'none';
+			}
+			const more = append(section, accButton(`Show all ${rows.length}`, 'secondary', { small: true, className: 'ai-agent-changes-more', attrs: { 'aria-expanded': 'false' } })) as HTMLButtonElement;
+			more.style.alignSelf = 'flex-start';
+			more.style.marginLeft = '8px';
+			const label = more.lastElementChild!;
+			const show = (open: boolean) => {
+				for (const r of hidden) {
+					r.style.display = open ? '' : 'none';
+				}
+				more.setAttribute('aria-expanded', String(open));
+				label.textContent = open ? 'Show fewer' : `Show all ${rows.length}`;
+				// UI-175: a running card keeps the list open across its re-renders
+				if (open) { moreOpen?.add(group.kind); } else { moreOpen?.delete(group.kind); }
+			};
+			if (moreOpen?.has(group.kind)) {
+				show(true);
+			}
+			more.onclick = ev => {
+				ev.preventDefault();
+				ev.stopPropagation();
+				show(more.getAttribute('aria-expanded') !== 'true');
+			};
 		}
 	}
 }
 
+/**
+ * CI-188: a file the agent created / changed / deleted (its path opens the file; "Show diff" shows the diff from before
+ * the run, "Copy diff" copies all of it), or a command it ran with its exit code.
+ */
+function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((change: IAiAgentChange) => void) | undefined, copy: ICopyContext | undefined): HTMLElement {
+	const item = append(section, $('div.ai-agent-change.ai-agent-coding-change', { 'data-kind': c.kind, 'data-id': c.id, style: 'display: flex; flex-direction: column; gap: 2px; padding-left: 8px; min-width: 0;' }));
+	const row = append(item, $('div', { style: 'display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0;' }));
+	append(row, $(`span${ThemeIcon.asCSSSelector(CHANGE_ICONS[c.kind])}`, { 'aria-hidden': 'true', style: 'opacity: 0.75; flex: none;' }));
+	if (c.kind === 'component') {
+		// CI-189: a component the agent ran directly: its title and type, status and time
+		append(row, $('span.ai-agent-component-text', { style: 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;' }, c.title ?? ''));
+		append(row, $('span.ai-agent-change-what', { 'data-status': c.what ?? '', style: `${HINT_STYLE} white-space: nowrap; flex: none;` }, c.what ?? ''));
+		return item;
+	}
+	if (c.kind === 'command') {
+		const failed = c.exitCode !== 0;
+		append(row, $('span.ai-agent-command-text', { title: `${c.title ?? ''}\nin ${c.target}`, style: `${MONO} font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;` }, `$ ${c.title ?? ''}`));
+		append(row, $('span.ai-agent-command-exit', { 'data-exit-code': String(c.exitCode ?? ''), style: `${HINT_STYLE} white-space: nowrap; flex: none;${failed ? ' color: var(--vscode-editorWarning-foreground, #d7ba7d);' : ''}` }, `exit ${c.exitCode ?? '?'}${c.what && c.what !== 'succeeded' ? ` · ${c.what}` : ''}`));
+		if (copy) {
+			append(row, copyIconButton(copy, `command:${c.id}`, 'Copy command', 'Copy command (the whole command line)', 'ai-agent-copy-command', true, () => c.title ?? ''));
+		}
+		return item;
+	}
+	// the path inside the agent's folder; the full path in the tooltip
+	const label = c.title || c.target || c.id;
+	const full = c.target || c.id;
+	const pathStyle = `${MONO} font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;`;
+	if (onOpen && c.kind !== 'file_deleted') {
+		const link = append(row, $('a.ai-agent-change-open', { role: 'button', tabindex: '0', title: `${OPEN_TITLES.file}: ${full}`, style: `${pathStyle} cursor: pointer; color: var(--vscode-textLink-foreground); text-decoration: none;` }, label));
+		const open = (ev: Event) => { ev.preventDefault(); ev.stopPropagation(); onOpen(c); };
+		link.onclick = open;
+		link.onkeydown = ev => { if (ev.key === 'Enter' || ev.key === ' ') { open(ev); } };
+	} else {
+		append(row, $('span', { title: full, style: pathStyle }, label));
+	}
+	if (c.what) {
+		append(row, $('span.ai-agent-change-what', { style: `${HINT_STYLE} white-space: nowrap; flex: none;` }, c.what));
+	}
+	if (c.diff) {
+		const toggle = append(row, accButton('Show diff', 'secondary', { small: true, className: 'ai-agent-show-diff' })) as HTMLButtonElement;
+		toggle.style.flex = 'none';
+		const pre = append(item, $('pre.ai-agent-diff', { style: `${MONO} display: none; font-size: 11px; white-space: pre; margin: 2px 0 4px; max-height: 320px; overflow: auto; padding: 4px 6px; border-radius: 4px; background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.1));` }));
+		for (const line of c.diff.split('\n')) {
+			const color = line.startsWith('+') && !line.startsWith('+++') ? 'var(--vscode-gitDecoration-addedResourceForeground, #81b88b)' : line.startsWith('-') && !line.startsWith('---') ? 'var(--vscode-gitDecoration-deletedResourceForeground, #c74e39)' : line.startsWith('@@') ? 'var(--vscode-textLink-foreground)' : '';
+			append(pre, $('div', { style: color ? `color: ${color};` : '' }, line || ' '));
+		}
+		toggle.onclick = ev => {
+			ev.preventDefault();
+			ev.stopPropagation();
+			const open = pre.style.display === 'none';
+			pre.style.display = open ? 'block' : 'none';
+			toggle.textContent = open ? 'Hide diff' : 'Show diff';
+		};
+		if (copy) {
+			// UI-175: an icon button like every copy button of the card (the tooltip says what it copies)
+			append(row, copyIconButton(copy, `diff:${c.id}`, 'Copy diff', 'Copy diff (the whole diff from before the run)', 'ai-agent-copy-diff', true, () => c.diff!));
+		}
+	}
+	return item;
+}
+
+/**
+ * UI-175 (ANYAG-0853): a copy button of the run view: the copy icon only (no words), the tooltip and aria-label say what it
+ * copies; after a click the icon is a check for 2 s ("Copied"). `ctx.scope` keeps that check across the re-renders of a
+ * running card (the button is drawn again each second); `key` names the button within the card.
+ */
+interface ICopyContext {
+	readonly scope: HTMLElement;
+	readonly onCopy: (text: string) => void;
+}
+
+function copyIconButton(ctx: ICopyContext, key: string, label: string, title: string, className: string, small: boolean, text: () => string | Promise<string>): HTMLButtonElement {
+	// UI-178: the shared copy icon button; `persist` keeps the check across the redraws of a running card
+	const btn = sharedCopyIconButton(`acc-icon-btn ${className} ai-agent-copy-icon${small ? ' acc-icon-btn-small' : ''}`, title, { ariaLabel: label, persist: { scope: ctx.scope, key }, attrs: { 'data-copy-key': key } });
+	btn.onmousedown = ev => ev.stopPropagation();
+	btn.onclick = ev => {
+		ev.preventDefault();
+		ev.stopPropagation();
+		const t = text();
+		if (typeof t === 'string') {
+			ctx.onCopy(t);
+		} else {
+			void t.then(v => ctx.onCopy(v));
+		}
+		showCopied(btn);
+	};
+	return btn;
+}
+
+/**
+ * UI-174 / UI-175: "Copy all steps": the whole run (formatAiAgentLog: header, answer, error, notes, what changed, every
+ * step in full; a workflow node reads its full-run file first). While the run goes on it copies the steps so far
+ * (formatAiAgentLiveLog), read at click time from `state.current`, so it never copies an old snapshot.
+ */
+function copyRunButton(ctx: ICopyContext, state: IAiAgentRunViewState, key: string, className: string, title: string): HTMLButtonElement {
+	return copyIconButton(ctx, key, 'Copy all steps', title, className, false, () => aiAgentRunCopyText(state));
+}
+
+/** UI-175: the text of "Copy all steps" now: the run so far while it goes on, else the whole stored run. */
+export function aiAgentRunCopyText(state: IAiAgentRunViewState): string | Promise<string> {
+	const s = state.current?.() ?? state;
+	const title = s.title ?? state.title;
+	if (s.running) {
+		return formatAiAgentLiveLog({
+			step: s.step ?? 0, maxSteps: s.maxSteps, toolCalls: s.toolCalls ?? s.trace.filter(t => (t.kind === 'tool' || t.kind === 'blocked') && !t.sub).length,
+			tokens: s.tokens ?? 0, durationMs: Date.now() - (s.startedAt ?? Date.now()), trace: s.trace, notices: s.notices, text: s.streamingText, changes: s.changes
+		}, title);
+	}
+	const rec = s.record;
+	if (!rec) {
+		return '';
+	}
+	if (s.loadFull && rec.trace.length) {
+		return s.loadFull().then(full => formatAiAgentLog(full.record, title, full.note));
+	}
+	return formatAiAgentLog(rec, title, undefined, s.logText);
+}
+
+/** UI-174: how many entries a list of "What the agent changed" shows before "Show all N". */
+const CHANGES_SHOWN = 5;
+
+
 function stepTitle(t: IAiAgentTraceEntry): { text: string; blocked: boolean } {
+	if (t.sub?.tool === COMPLETION_CHECK) {
+		// CI-196: the completion check: its verdict in the title, the model as a pill
+		return { text: `Completion check ${t.sub.step}: ${(t.text || '').split('\n')[0].slice(0, 160)}`, blocked: false };
+	}
+	if (t.sub?.tool === REFERENCE_CHECK) {
+		// CI-201: the reference check: its counts in the title ("37 checked, 2 not found (sent back)")
+		return { text: `Reference check ${t.sub.step}: ${(t.text || '').split('\n')[0].slice(0, 160)}`, blocked: false };
+	}
+	if (t.sub) {
+		// CI-193: a helper's step: the row shows the model as a pill, the title what it did
+		const what = t.kind === 'tool' ? `Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}` : t.kind === 'notice' ? `Note: ${t.text}` : `Said: ${(t.text || '').replace(/\s+/g, ' ').slice(0, 120)}`;
+		return { text: `Helper step ${t.sub.step} · ${what}`, blocked: false };
+	}
 	switch (t.kind) {
 		case 'tool': return { text: `Step ${t.step} · Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}`, blocked: false };
 		case 'blocked': return { text: `Step ${t.step} · Not allowed: ${t.tool}`, blocked: true };
@@ -606,15 +1079,24 @@ function renderRunError(parent: HTMLElement, rec: IAiAgentRunRecord): void {
  * the original error); then the notices, what the agent changed and the steps (collapsed).
  */
 export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunViewState, onCopy: (text: string) => void, onOpen?: (change: IAiAgentChange) => void): void {
+	// UI-175: a running card is drawn again each second; a mouse press inside it holds that until the press ends, so a
+	// click on a button (Copy all steps) is never lost to a button drawn again between press and release
+	if (holdWhilePressed(parent, () => renderAiAgentRunView(parent, state, onCopy, onOpen))) {
+		return;
+	}
+	const kept = openStateOf(parent, state.running);
 	clearNode(parent);
-	const root = append(parent, $('div.ai-agent-run-view', { style: 'display: flex; flex-direction: column; gap: 10px; min-width: 0;' }));
+	const root = append(parent, $('div.ai-agent-run-view', { 'data-running': String(state.running), style: 'display: flex; flex-direction: column; gap: 10px; min-width: 0;' }));
+	const copyCtx: ICopyContext = { scope: parent, onCopy };
 	const rec = state.running ? undefined : state.record;
 	const answer = state.running ? { text: state.streamingText || '', json: false } : formatAiAgentAnswer(rec?.output);
 	const done = rec?.stopReason === 'done';
 
 	// 1. Answer (the AI Prompt card's output section)
 	let statusPill: HTMLElement;
-	if (state.running) {
+	if (state.running && state.permissionRequest) {
+		statusPill = accPill('Waiting for your permission', 'warning', Codicon.shield, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'waiting' });
+	} else if (state.running) {
 		statusPill = accPill('Running', 'accent', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'running' });
 	} else if (rec) {
 		// CI-168: Succeeded / Failed / Goal not reached / Stopped at limit / Stopped
@@ -623,13 +1105,9 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 	} else {
 		statusPill = accPill('Ready', 'neutral', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'none' });
 	}
-	const aside: HTMLElement[] = [];
-	if (!state.running && answer.text) {
-		const copy = accIconButton(Codicon.copy, 'Copy answer', undefined, 'ai-agent-copy-answer');
-		copy.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(answer.text); };
-		aside.push(copy);
-	}
-	const section = append(root, accSection('acc-output-section ai-agent-answer-box', ...accSectionHeader(state.running ? 'Answer (writing)' : (rec && !done && answer.text ? 'Partial answer' : 'Answer'), { titleExtras: [statusPill], aside })));
+	// UI-175 (user): no copy buttons in this header; "Copy answer" sits inside the answer box, "Copy all steps" on the
+	// Steps header only
+	const section = append(root, accSection('acc-output-section ai-agent-answer-box', ...accSectionHeader(state.running ? 'Answer (writing)' : (rec && !done && answer.text ? 'Partial answer' : 'Answer'), { titleExtras: [statusPill] })));
 	section.setAttribute('data-answer-format', answer.json ? 'json' : 'text');
 	if (state.running || rec) {
 		const statusText = state.running
@@ -640,6 +1118,8 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 			append(statusRow, $(`span${ThemeIcon.asCSSSelector(Codicon.loading)}.codicon-modifier-spin`, { 'aria-hidden': 'true' }));
 		}
 		append(statusRow, $('span.ai-agent-status-text', undefined, statusText));
+		// CI-191: tokens with the cached part, the rounds of a continued task and the saved progress
+		renderUsageAndProgress(section, state, rec);
 		// CI-168: the tools the run used
 		const tools = state.running ? toolsUsedOfTrace(state.trace) : (rec!.trace.length ? toolsUsedOfTrace(rec!.trace) : (state.toolsUsed ?? []));
 		if (tools.length) {
@@ -649,9 +1129,21 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 	if (rec && !done) {
 		renderRunError(section, rec);
 	}
-	const box = append(section, $(`div.acc-output.ai-agent-answer${answer.json ? '.ai-agent-answer-json' : ''}`));
+	if (state.running && state.permissionRequest) {
+		// CI-202: the run waits for the user's answer (the same request view as Agent Central)
+		const request = state.permissionRequest;
+		renderPermissionRequest(section, request, a => permissionRequests.answer(request.id, a));
+	}
+	const answerWrap = append(section, $('div.ai-agent-answer-wrap', { style: 'position: relative; min-width: 0;' }));
+	const box = append(answerWrap, $(`div.acc-output.ai-agent-answer${answer.json ? '.ai-agent-answer-json' : ''}`));
 	if (answer.text) {
 		box.textContent = answer.text;
+		if (!state.running) {
+			// UI-175: the answer's copy icon in the top right corner of the answer box (it stays there when the box scrolls)
+			box.style.setProperty('padding-right', '34px', 'important');
+			const copy = append(answerWrap, copyIconButton(copyCtx, 'answer', 'Copy answer', 'Copy answer', 'ai-agent-copy-answer', true, () => answer.text));
+			copy.style.cssText += 'position: absolute; top: 6px; right: 6px;';
+		}
 	} else if (state.running) {
 		append(box, accOutputPlaceholder('The agent is working. The answer appears here when it is done.'));
 	} else if (rec) {
@@ -669,41 +1161,178 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 			$(`span${ThemeIcon.asCSSSelector(answerWarning ? Codicon.warning : Codicon.info)}`, { 'aria-hidden': 'true' }), $('span', undefined, n)));
 	}
 	// 3. what the agent changed
-	renderChanges(root, state.running ? (state.changes ?? []) : (rec?.changes ?? []), state.running, onOpen);
+	renderChanges(root, state.running ? (state.changes ?? []) : (rec?.changes ?? []), state.running, onOpen, copyCtx, kept.more);
 	// 4. steps (collapsed list; each step expands)
 	const trace = state.running ? state.trace : (rec?.trace ?? []);
 	if (trace.length > 0) {
-		const steps = append(root, $('details.ai-agent-steps', { ...(state.running ? { open: '' } : {}) })) as HTMLDetailsElement;
-		const callCount = trace.filter(t => t.kind === 'tool' || t.kind === 'blocked').length;
+		const steps = append(root, $('details.ai-agent-steps', { ...((kept.steps ?? state.running) ? { open: '' } : {}) })) as HTMLDetailsElement;
+		steps.addEventListener('toggle', () => { kept.steps = steps.open; });
+		const callCount = trace.filter(t => (t.kind === 'tool' || t.kind === 'blocked') && !t.sub).length;
 		const stepsSummary = append(steps, $('summary', { style: 'cursor: pointer; font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 8px;' }, $('span', undefined, `Steps (${callCount} tool call${callCount === 1 ? '' : 's'})`)));
-		if (rec) {
-			// CI-168: Copy log copies the whole step log (every step with its arguments and result)
-			const copyLog = append(stepsSummary, accButton('Copy log', 'secondary', { small: true, icon: Codicon.copy, className: 'ai-agent-copy-log' })) as HTMLButtonElement;
-			copyLog.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(state.logText && !rec.trace.length ? state.logText : formatAiAgentLog(rec, state.title)); };
-		}
+		// CI-168 / UI-173 / UI-174: "Copy all steps" (the whole run); clicking it never opens or closes the list.
+		// UI-175: the only copy-all button of the card, also while the run goes on (every step so far, read at the click)
+		append(stepsSummary, copyRunButton(copyCtx, state, 'steps', 'ai-agent-copy-log ai-agent-copy-all-steps', state.running
+			? 'Copy all steps (so far)'
+			: 'Copy all steps'));
 		const list = append(steps, $('div.ai-agent-step-list', { style: 'display: flex; flex-direction: column; gap: 3px; margin-top: 4px;' }));
-		for (const t of trace) {
+		for (const [index, t] of trace.entries()) {
 			const head = stepTitle(t);
-			const item = append(list, $('details.ai-agent-step', { 'data-kind': t.kind })) as HTMLDetailsElement;
+			const item = append(list, $('details.ai-agent-step', { 'data-kind': t.kind, ...(kept.rows.has(index) ? { open: '' } : {}) })) as HTMLDetailsElement;
+			item.addEventListener('toggle', () => { if (item.open) { kept.rows.add(index); } else { kept.rows.delete(index); } });
 			const summary = append(item, $('summary', { style: 'cursor: pointer; font-size: 12px; display: flex; gap: 6px; align-items: center;' }));
 			if (head.blocked) {
 				append(summary, accPill('Not allowed', 'warning', Codicon.circleSlash));
 			}
-			append(summary, $('span.ai-agent-step-title', { style: `overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;${t.kind === 'thinking' ? ' opacity: 0.7;' : ''}` }, head.text));
+			if (t.sub) {
+				// CI-193: nested under the step that called the helper, labelled with the model that made it
+				item.classList.add('ai-agent-sub-step');
+				item.setAttribute('data-sub-model', t.sub.model);
+				item.style.marginLeft = '18px';
+				const isRef = t.sub.tool === REFERENCE_CHECK;
+				const isCheck = t.sub.tool === COMPLETION_CHECK || isRef;
+				if (isCheck) {
+					item.classList.add('ai-agent-check-step');
+					item.style.marginLeft = '0';
+				}
+				if (isRef) {
+					// CI-201: the reference check (no model): "Not found" in the warning color when something was missing
+					item.classList.add('ai-agent-reference-check-step');
+				}
+				const refMissing = isRef && / [1-9]\d* not found/.test((t.text || '').split('\n')[0]);
+				const pill = append(summary, accPill(isRef ? 'No model' : t.sub.model, isCheck ? (t.isError || refMissing ? 'warning' : 'neutral') : 'neutral', isRef ? Codicon.references : isCheck ? Codicon.checklist : Codicon.search, { title: isRef ? `${subStepLabel(t.sub)}: the file paths and code names of the answer and of the documents the agent wrote were looked up in the project map of its folders` : isCheck ? `${subStepLabel(t.sub)}: the answer was checked against the goal by the model ${t.sub.model}` : `${subStepLabel(t.sub)}: this step was made by the Fast model ${t.sub.model}` }));
+				pill.classList.add('ai-agent-sub-step-model');
+				pill.style.flex = 'none';
+			}
+			append(summary, $('span.ai-agent-step-title', { style: `flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;${t.kind === 'thinking' ? ' opacity: 0.7;' : ''}` }, head.text));
+			// UI-173: each step row has a copy button: the step's complete text (arguments and full result), never the
+			// shortened title. UI-175: a small icon button, so the title keeps the width
+			append(summary, copyIconButton(copyCtx, `step:${index}`, 'Copy this step', 'Copy this step', 'ai-agent-step-copy', true, () => {
+				if (state.loadFull && !state.running) {
+					// UI-173: the same step of the full record (a node keeps the last steps; they line up from the end)
+					const shown = trace.length;
+					return state.loadFull().then(full => {
+						const at = full.record.trace.length - shown + index;
+						const step = full.record.trace[at] ?? t;
+						return full.note && isTrimmedStep(step) ? `${formatAiAgentStep(step)}\n\n${full.note}` : formatAiAgentStep(step);
+					});
+				}
+				return formatAiAgentStep(t);
+			}));
 			const body = append(item, $('div', { style: 'display: flex; flex-direction: column; gap: 4px; padding: 4px 0 6px 14px;' }));
 			if (t.args) {
-				append(body, $('div', { style: LABEL_STYLE }, 'Arguments'));
+				append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === COMPLETION_CHECK ? 'Sent to the check' : t.sub?.tool === REFERENCE_CHECK ? 'Checked' : 'Arguments'));
 				append(body, $('pre', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow: auto;` }, t.args));
 			}
 			if (t.text) {
-				append(body, $('div', { style: LABEL_STYLE }, t.kind === 'blocked' ? 'Why the call was not run' : t.kind === 'tool' ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : 'Text'));
+				append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === REFERENCE_CHECK ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.sub?.tool === COMPLETION_CHECK ? `Verdict${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.kind === 'blocked' ? 'Why the call was not run' : t.kind === 'tool' ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : 'Text'));
 				append(body, $('pre', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 240px; overflow: auto;` }, t.text));
-				const copy = append(body, accButton('Copy', 'secondary', { small: true, icon: Codicon.copy })) as HTMLButtonElement;
-				copy.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); onCopy(t.text || ''); };
 			}
 		}
 	} else if (rec && state.logText) {
 		// CI-168: a workflow node run from before CI-168 kept only its step log text
 		renderRunLog(root, state.logText, onCopy, 'ai-agent');
+	}
+}
+
+/** UI-175: what the user opened in a running card (the step list, step rows, "Show all N" lists), kept across re-renders. */
+interface IOpenState {
+	running: boolean;
+	steps?: boolean;
+	readonly rows: Set<number>;
+	readonly more: Set<string>;
+}
+const openStates = new WeakMap<HTMLElement, IOpenState>();
+
+/** UI-175: the open state of `parent`'s run view: kept while the card stays running, new otherwise. */
+function openStateOf(parent: HTMLElement, running: boolean): IOpenState {
+	const old = openStates.get(parent);
+	if (old && old.running && running) {
+		return old;
+	}
+	const fresh: IOpenState = { running, rows: new Set(), more: new Set() };
+	openStates.set(parent, fresh);
+	return fresh;
+}
+
+/** UI-175: per run view parent: whether a mouse press is going on in it, and the drawing held until it ends. */
+const pressState = new WeakMap<HTMLElement, { pressed: boolean; pending?: () => void }>();
+
+function holdWhilePressed(parent: HTMLElement, redraw: () => void): boolean {
+	let st = pressState.get(parent);
+	if (!st) {
+		const created: { pressed: boolean; pending?: () => void } = { pressed: false };
+		st = created;
+		pressState.set(parent, created);
+		parent.addEventListener('pointerdown', () => {
+			created.pressed = true;
+			const win = parent.ownerDocument.defaultView;
+			let safety: ReturnType<typeof setTimeout> | undefined = undefined;
+			const release = () => {
+				win?.removeEventListener('pointerup', release, true);
+				win?.removeEventListener('pointercancel', release, true);
+				if (safety !== undefined) {
+					clearTimeout(safety);
+				}
+				// after the click of this press
+				setTimeout(() => {
+					created.pressed = false;
+					const pending = created.pending;
+					created.pending = undefined;
+					pending?.();
+				}, 0);
+			};
+			win?.addEventListener('pointerup', release, true);
+			win?.addEventListener('pointercancel', release, true);
+			// never hold longer than 3 s (a press that ends outside the window)
+			safety = setTimeout(release, 3000);
+		}, true);
+	}
+	if (st.pressed) {
+		st.pending = redraw;
+		return true;
+	}
+	return false;
+}
+
+/** CI-191: "10 to 86400" or "at least 1" (steps and tokens have no upper bound). */
+function rangeWords(r: { readonly min: number; readonly max: number }): string {
+	return r.max === AI_AGENT_NO_MAX ? `at least ${r.min}` : `${r.min} to ${r.max}`;
+}
+
+/** CI-191: "1,234,567" */
+function fullNumber(n: number): string {
+	return Math.round(n).toLocaleString('en-US');
+}
+
+/**
+ * CI-191: under the status line: the tokens of the run with the cached part and what counted toward the limit; for a
+ * continued task the round and the totals of all rounds; when the run saved its progress, what Continue does.
+ */
+function renderUsageAndProgress(section: HTMLElement, state: IAiAgentRunViewState, rec: IAiAgentRunRecord | undefined): void {
+	const lines = append(section, $('div.ai-agent-usage', { style: `${HINT_STYLE} display: flex; flex-direction: column; gap: 2px;` }));
+	if (state.running) {
+		if (state.round || state.cached) {
+			append(lines, $('div.ai-agent-usage-line', undefined, `${state.round ? `Round ${state.round} (continued). ` : ''}${state.cached ? `Cached input so far: ${fullNumber(state.cached)} tokens.` : ''}`.trim()));
+		}
+		return;
+	}
+	if (!rec) {
+		return;
+	}
+	const usage = aiAgentUsageLines(rec);
+	if (usage.tokens) {
+		append(lines, $('div.ai-agent-usage-line', { 'data-cached': String(rec.usage.cached ?? 0) }, usage.tokens));
+	}
+	if (usage.models) {
+		// CI-193: the tokens of each model (the selected model; the Fast model of look-ups and notes)
+		append(lines, $('div.ai-agent-usage-models', { style: 'overflow-wrap: anywhere;' }, usage.models));
+	}
+	if (usage.rounds) {
+		append(lines, $('div.ai-agent-rounds-line', { 'data-round': String(rec.round) }, usage.rounds));
+	}
+	if (usage.progress) {
+		append(lines, $('div.ai-agent-progress-saved', { style: 'display: flex; gap: 6px; align-items: center; color: var(--vscode-foreground);' },
+			$(`span${ThemeIcon.asCSSSelector(Codicon.save)}`, { 'aria-hidden': 'true' }),
+			$('span', undefined, usage.progress)));
 	}
 }

@@ -23,6 +23,7 @@ import {
 	backupTemplateToDir, dismissHintTooltip, globalTemplateHistoryDir, isTemplateHintDismissed, listAvailableTemplateVersions, ticketVersionHintState, ticketVersionPicks, workspaceCopyUri, writeWorkspaceTemplateCopy
 } from '../../common/templateVersions.js';
 import { stringifyYaml } from '../../common/templateYaml.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../common/anyagentAccountData.js';
 
 const ID = 'ci99-case';
 const F = (n: number): ICustomField[] => Array.from({ length: n + 1 }, (_, i) => ({ id: `f${i}`, label: `Field ${i}`, type: 'text' as const }));
@@ -30,9 +31,12 @@ const tpl = (version: number): ICustomModule => ({ id: ID, name: 'CI99 Case', co
 const hashOf = (version: number) => hashTemplateFields(normalizeTemplateFields(tpl(version)));
 
 suite('a ticket only sees its workspace\'s template versions (CI-99)', () => {
+	// CI-186: AnyAgent global data lives in the signed-in account's folder (accounts/<key>)
+	setup(() => setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa'));
+	teardown(() => resetCurrentAnyAgentAccountForTests());
 	const disposables = new DisposableStore();
 	let fileService: FileService;
-	const globalDir = URI.file('/home/u/.anyagent/entity_type');
+	const globalDir = URI.file('/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type');
 	const ws = URI.file('/ws');
 	const ticket = URI.joinPath(ws, 'WS-0001');
 	const write = (uri: URI, mod: ICustomModule) => fileService.writeFile(uri, VSBuffer.fromString(stringifyYaml(mod) + '\n'));

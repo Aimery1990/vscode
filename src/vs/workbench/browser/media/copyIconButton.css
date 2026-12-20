@@ -1,0 +1,14 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/* UI-178: the shared copy icon button. After a copy the icon is a check (passed colour) or an error icon for 2 s. */
+.copy-icon-btn.copied > .copy-icon.codicon-check,
+.copied > .copy-icon-added.codicon-check {
+	color: var(--vscode-testing-iconPassed, #4ade80);
+}
+
+.copy-icon-btn.copied > .copy-icon.codicon-error,
+.copied > .copy-icon-added.codicon-error {
+	color: var(--vscode-errorForeground, #f87171);
+}

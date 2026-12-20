@@ -145,6 +145,8 @@ import { PlaywrightChannel } from '../../../platform/browserView/node/playwright
 import { AgentNetworkFilterService } from '../../../platform/networkFilter/common/networkFilterService.js';
 import { ILocalGitService } from '../../../platform/git/common/localGitService.js';
 import { LocalGitService } from '../../../platform/git/node/localGitService.js';
+import { IProjectMapNodeService, PROJECT_MAP_CHANNEL } from '../../../platform/projectMap/common/projectMapService.js';
+import { ProjectMapNodeService } from '../../../platform/projectMap/node/projectMapNodeService.js';
 
 class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 
@@ -418,6 +420,9 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 		// Local Git
 		services.set(ILocalGitService, new SyncDescriptor(LocalGitService, undefined, false /* proxied to other processes */));
 
+		// AnyAgent project maps (CI-192)
+		services.set(IProjectMapNodeService, new SyncDescriptor(ProjectMapNodeService, undefined, false /* proxied to other processes */));
+
 		// SSH Remote Agent Host
 		services.set(ISSHRemoteAgentHostMainService, new SyncDescriptor(SSHRemoteAgentHostMainService, undefined, true));
 
@@ -505,6 +510,9 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 		// Local Git
 		const localGitChannel = ProxyChannel.fromService(accessor.get(ILocalGitService), this._store);
 		this.server.registerChannel('localGit', localGitChannel);
+
+		// AnyAgent project maps (CI-192)
+		this.server.registerChannel(PROJECT_MAP_CHANNEL, ProxyChannel.fromService(accessor.get(IProjectMapNodeService), this._store));
 
 		// SSH Remote Agent Host
 		const sshRemoteAgentHostChannel = ProxyChannel.fromService(accessor.get(ISSHRemoteAgentHostMainService), this._store);

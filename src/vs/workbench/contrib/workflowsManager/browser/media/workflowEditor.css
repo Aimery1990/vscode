@@ -4401,12 +4401,17 @@ Node Execution Pipeline & Sequence Inspector Panel
 	gap: 8px;
 }
 
-.python-step-popover-btn.copy-ok {
+.python-step-popover-btn.copy-icon-btn {
+	padding: 2px 4px;
+}
+
+/* UI-178: after a copy the copy icon is a check (an error icon on failure) for 2 s */
+.python-step-popover-btn.copied {
 	color: #4ade80;
 	border-color: rgba(74, 222, 128, 0.45);
 }
 
-.python-step-popover-btn.copy-failed {
+.python-step-popover-btn.copied:has(> .codicon-error) {
 	color: #f87171;
 	border-color: rgba(248, 113, 113, 0.45);
 }

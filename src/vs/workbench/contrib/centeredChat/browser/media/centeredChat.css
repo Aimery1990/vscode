@@ -2236,7 +2236,7 @@ Streaming & Markdown Output Styles
 	font-variant-numeric: tabular-nums;
 }
 
-/* UI-169 (ANYAG-0807): each step row has a Copy at its end (the complete original text of the step; same look as the website's row Copy). Icon only; after a click it says "Copied" for 2 seconds. */
+/* UI-169 (ANYAG-0807): each step row has a Copy at its end (the complete original text of the step; same look as the website's row Copy). Icon only; after a click the check icon for 2 seconds (UI-177: no words). */
 .centered-chat-progress-copy {
 	flex: 0 0 auto;
 	display: inline-flex;
@@ -2279,14 +2279,6 @@ Streaming & Markdown Output Styles
 
 .centered-chat-progress-copy .codicon {
 	font-size: 12px;
-}
-
-.centered-chat-progress-copy-label {
-	display: none;
-}
-
-.centered-chat-progress-copy.copied .centered-chat-progress-copy-label {
-	display: inline;
 }
 
 .centered-chat-progress-thinking {
@@ -2478,4 +2470,57 @@ Streaming & Markdown Output Styles
 	font-size: 11px;
 	margin: 2px 0 6px;
 	color: var(--vscode-descriptionForeground);
+}
+
+/* CI-193: the tokens of each model, under the summary line of a finished answer */
+.centered-chat-progress-models {
+	padding: 0 6px 2px 24px;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
+
+/* CI-193: "Choose the model automatically by task" in the model area */
+.centered-chat-auto-model-mark {
+	flex: none;
+	padding: 0 5px;
+	border-radius: 8px;
+	font-size: 10px;
+	line-height: 15px;
+	background: var(--vscode-badge-background);
+	color: var(--vscode-badge-foreground);
+}
+
+.centered-chat-model-picker-btn.auto-model > .codicon-hubot {
+	display: none;
+}
+
+.centered-chat-auto-model {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	padding: 8px 10px;
+	border-top: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.3));
+	font-size: 11px;
+}
+
+.centered-chat-auto-model-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--vscode-foreground);
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.centered-chat-auto-model-check {
+	margin: 0;
+	accent-color: var(--vscode-button-background);
+}
+
+.centered-chat-auto-model-status {
+	color: var(--vscode-descriptionForeground);
+	line-height: 1.4;
+	overflow-wrap: anywhere;
 }

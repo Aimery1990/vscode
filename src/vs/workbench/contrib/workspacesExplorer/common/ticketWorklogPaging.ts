@@ -8,13 +8,16 @@
  * which slice to render. They only decide what the page shows: the log file and every other reader stay unchanged.
  */
 
+import { parseWorklogHeadingTime } from './worklogTime.js';
+
 /** Entries shown when the page opens. */
 export const WORKLOG_INITIAL_COUNT = 5;
 /** Entries added per click on "Show older entries". */
 export const WORKLOG_PAGE_STEP = 10;
 
 export interface IWorklogDisplayEntry {
-	/** The `## ` heading text (usually a timestamp, e.g. `2026-11-28 13:04:06 -05:00 · Field changes`). */
+	/** The `## ` heading text as in the file (usually a time, e.g. `2026-11-28 13:04:06 · Field changes`; old entries may
+	 * use other forms): show it through `formatWorklogHeadingForDisplay` (UI-176). */
 	readonly header: string;
 	/** The entry's markdown body, trimmed. */
 	readonly body: string;
@@ -53,16 +56,12 @@ export function parseWorklogEntries(workLog: string): IWorklogDisplayEntry[] {
 }
 
 /**
- * Sortable time key of an entry heading (`YYYY-MM-DD HH:mm[:ss]`, `YYYYMMDD HHmm`, ...), or `undefined` when the
- * heading does not start with a date. The time zone suffix is ignored (keys only compare entries of one log).
+ * Sortable time key of an entry heading (any form `parseWorklogHeadingTime` reads: `YYYY-MM-DD HH:mm[:ss]`,
+ * `YYYYMMDD HHmm`, ISO, with or without a time zone), in milliseconds, or `undefined` when the heading does not start
+ * with a date. UI-176: a time zone is taken into account, so old (`-05:00`) and new (local) headings sort together.
  */
 export function worklogHeaderTimeKey(header: string): number | undefined {
-	const m = /^(\d{4})-?(\d{2})-?(\d{2})(?:[ T]+(\d{2}):?(\d{2})(?::?(\d{2}))?)?/.exec(header.trim());
-	if (!m) {
-		return undefined;
-	}
-	const [, y, mo, d, h = '00', mi = '00', s = '00'] = m;
-	return Number(`${y}${mo}${d}${h}${mi}${s}`);
+	return parseWorklogHeadingTime(header)?.date.getTime();
 }
 
 export type WorklogOrder = 'newestFirst' | 'oldestFirst';

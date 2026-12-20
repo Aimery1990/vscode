@@ -973,11 +973,17 @@
 .anyagent-output-var-chip .anyagent-output-var-chip-edit:hover {
 	opacity: 1;
 }
-.anyagent-output-var-chip.copied {
+/* UI-178: after a click the name stays; a small check icon (error icon on failure) shows for 2 s */
+.anyagent-output-var-chip:has(> .anyagent-output-var-chip-copy.copied) {
 	border-color: var(--vscode-testing-iconPassed, var(--vscode-focusBorder));
 }
-.anyagent-output-var-chip.copied .anyagent-output-var-chip-name {
+.anyagent-output-var-chip .anyagent-output-var-chip-copy > .copy-icon {
+	flex: 0 0 auto;
+	font-size: 11px;
 	color: var(--vscode-testing-iconPassed, inherit);
+}
+.anyagent-output-var-chip .anyagent-output-var-chip-copy > .copy-icon.codicon-error {
+	color: var(--vscode-errorForeground, #f87171);
 }
 .anyagent-output-var-chip.editing {
 	border-color: var(--vscode-focusBorder);

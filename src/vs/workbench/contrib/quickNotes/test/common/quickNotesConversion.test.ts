@@ -4,9 +4,10 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../../workspacesExplorer/common/templateStatuses.js';
 import { IStatusOption } from '../../../workspacesExplorer/common/ticketStatusPicker.js';
+import { deriveAccountKey, resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../../customModules/common/anyagentAccountData.js';
 import {
 	buildNoteFileContent, builtInDefaultTicketType, cleanGeneratedTitle, defaultNoteConversion, pickDefaultTicketStatus, cleanPolishedText, describeConversion, fallbackTitleFromContent, fileBaseNameFromTitle,
 	migrateStoredQuickNotes, normalizeQuickNoteStatus, QUICK_NOTE_STATUS_LABELS, QUICK_NOTE_STATUSES, parseQuickNoteConversion, pickTicketStatusForNote, readDefaultConversion,
@@ -132,23 +133,36 @@ suite('UI-88 Quick Notes conversion', () => {
 	});
 
 	suite('preferences', () => {
-		test('the default conversion is stored per user and validated', () => {
+		// CI-186: stored per signed-in account (the window's account key), never under the e-mail
+		const A = deriveAccountKey('a@x.com')!;
+		const B = deriveAccountKey('b@x.com')!;
+		teardown(() => resetCurrentAnyAgentAccountForTests());
+
+		test('the default conversion is stored per account and validated', () => {
 			const storage = store.add(new InMemoryStorageService());
+			setCurrentAnyAgentAccount(A);
 			assert.strictEqual(readDefaultConversion(storage, 'a@x.com'), undefined);
 			writeDefaultConversion(storage, 'a@x.com', { kind: 'ticket', ticketType: 'task', status: 'In Progress' });
-			writeDefaultConversion(storage, '', { kind: 'file', format: 'txt' });
 			assert.deepStrictEqual(readDefaultConversion(storage, 'a@x.com'), { kind: 'ticket', ticketType: 'task', status: 'In Progress' });
+			assert.ok(storage.get(`anyagent.quickNotes.defaultConversion:acct:${A}`, StorageScope.PROFILE));
+			assert.ok(!storage.keys(StorageScope.PROFILE, StorageTarget.USER).some(k => k.includes('a@x.com')), 'no e-mail in a key');
+			setCurrentAnyAgentAccount(undefined);
+			writeDefaultConversion(storage, '', { kind: 'file', format: 'txt' });
 			assert.deepStrictEqual(readDefaultConversion(storage, ''), { kind: 'file', format: 'txt' });
+			setCurrentAnyAgentAccount(B);
 			assert.strictEqual(readDefaultConversion(storage, 'b@x.com'), undefined);
+			setCurrentAnyAgentAccount(A);
 			writeDefaultConversion(storage, 'a@x.com', undefined);
 			assert.strictEqual(readDefaultConversion(storage, 'a@x.com'), undefined);
 		});
 
-		test('"Don\'t Ask Again" is stored per user', () => {
+		test('"Don\'t Ask Again" is stored per account', () => {
 			const storage = store.add(new InMemoryStorageService());
+			setCurrentAnyAgentAccount(A);
 			assert.strictEqual(readRememberPromptSuppressed(storage, 'a'), false);
 			writeRememberPromptSuppressed(storage, 'a', true);
 			assert.strictEqual(readRememberPromptSuppressed(storage, 'a'), true);
+			setCurrentAnyAgentAccount(B);
 			assert.strictEqual(readRememberPromptSuppressed(storage, 'b'), false);
 		});
 

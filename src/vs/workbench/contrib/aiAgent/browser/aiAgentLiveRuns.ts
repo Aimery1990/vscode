@@ -6,6 +6,7 @@ import { CancellationTokenSource } from '../../../../base/common/cancellation.js
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { IAiAgentChange } from '../common/aiAgentChanges.js';
 import { IAiAgentRunRecord, IAiAgentTraceEntry } from '../common/aiAgentConfig.js';
+import { IPermissionRequest } from '../common/permissionRequest.js';
 
 /*
  * CI-140: the AI Agent cards running in this window, whatever started them (the card's Run, a ticket run, a workflow
@@ -20,12 +21,18 @@ export interface IAiAgentLiveRun {
 	step: number;
 	toolCalls: number;
 	tokens: number;
+	/** CI-191: the cached part of the input tokens so far (undefined: none reported). */
+	cached?: number;
+	/** CI-191: the round of this run (2 and up: Continue). */
+	round?: number;
 	/** The answer text of the current step, as it streams. */
 	text: string;
 	readonly trace: IAiAgentTraceEntry[];
 	readonly notices: string[];
 	/** CI-141: what the run changed so far (successful tool results only). */
 	changes: readonly IAiAgentChange[];
+	/** CI-202: the permission request the run waits on (shown on the card with its buttons). */
+	permissionRequest?: IPermissionRequest;
 	/** Set when the run ended (kept until the next run of the card starts). */
 	result?: IAiAgentRunRecord;
 	readonly cts: CancellationTokenSource;
