@@ -22,7 +22,7 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
 import { AI_AGENT_PERMISSION_IDS, CODING_PERMISSIONS, permissionById } from '../common/aiAgentToolGroups.js';
 import { CENTRAL_REFUSAL_ADVICE, permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { isComponentTool } from '../common/componentTools.js';
-import { centralSettingForPermission, IPermissionAnswer, IPermissionRequest, nearestProjectFolder } from '../common/permissionRequest.js';
+import { attachmentPathsOf, centralSettingForPermission, IPermissionAnswer, IPermissionRequest, nearestProjectFolder } from '../common/permissionRequest.js';
 import { runComponentToolById } from './componentToolsRun.js';
 import { formatOutline, outlineOf } from '../../../../platform/projectMap/common/projectOutline.js';
 import { symbolsNamed } from '../../../../platform/projectMap/common/projectMapIndex.js';
@@ -93,6 +93,12 @@ export interface ICodingToolsService {
 	suggestFolder(folder: string): Promise<string>;
 	/** CI-202: stores Agent Central's "Always allow" / "Allow all" of a permission request (the user's click only). */
 	applyCentralAnswer(request: IPermissionRequest, answer: IPermissionAnswer): Promise<void>;
+	/**
+	 * CI-204 (ANYAG-0880): the files a call copies into a ticket (anyagent_create_ticket attachments,
+	 * anyagent_manage_attachments add source_path) must be inside `ctx`'s folders (checked against the folders now) and not
+	 * likely secret files. Undefined: all fine; else the refusal (a folder refusal the host asks the user about).
+	 */
+	checkAttachments(toolId: string, args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun | undefined>;
 }
 
 /** CI-202: Agent Central asks for a missing folder / permission in the chat (no Settings to open by hand). */
@@ -239,6 +245,36 @@ export class CodingToolsService implements ICodingToolsService {
 				await set(s.key === 'sshComponents' ? CENTRAL_SSH_SETTING : CENTRAL_WEB_SETTING, true);
 			}
 		}
+	}
+
+	async checkAttachments(toolId: string, args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun | undefined> {
+		const paths = attachmentPathsOf(toolId, args);
+		if (paths.length === 0) {
+			return undefined;
+		}
+		let home: string | undefined;
+		for (const raw of paths) {
+			let p = raw.replace(/^file:\/\//, '');
+			try { p = decodeURIComponent(p); } catch { /* keep */ }
+			if (p === '~' || p.startsWith('~/') || p.startsWith('~\\')) {
+				if (home === undefined) {
+					try {
+						home = (await this.instantiationService.invokeFunction(a => a.get(IPathService)).userHome({ preferLocal: true })).fsPath;
+					} catch {
+						home = processEnv['HOME'] || processEnv['USERPROFILE'] || '';
+					}
+				}
+				p = this.path.join(home || '/', p.slice(1));
+			}
+			if (!this.path.isAbsolute(p)) {
+				continue; // the tool itself refuses a path that is not absolute
+			}
+			const r = await resolveAllowedPath(this.path, ctx, p, x => this.realpath(x), 'path');
+			if (isError(r)) {
+				return r.refusal ? { text: refusalResultFor(ctx, r.refusal, { allowed_folders: ctx.allowedFolders, attachment: raw }), isError: true } : fail(r.error, { allowed_folders: ctx.allowedFolders, attachment: raw });
+			}
+		}
+		return undefined;
 	}
 
 	async projectOverview(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>): Promise<string> {

@@ -18,10 +18,11 @@ import { isProjectMapTool } from '../common/projectMapTools.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, tokensTowardLimit } from '../common/agentLongRun.js';
 import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
 import { ICodingToolRun } from './codingToolsService.js';
-import { aiAgentStartProblem, checkAiAgentToolCall, IAiAgentGuardContext, smallestGuardGrant, withGuardGrant, withOwnWorkspace } from '../common/aiAgentGuard.js';
+import { runAskingToolApproval } from '../common/toolApproval.js';
+import { aiAgentStartProblem, checkAiAgentToolCall, GuardGrant, guardGrantsNeeded, IAiAgentGuardContext, withGuardGrant, withOwnWorkspace } from '../common/aiAgentGuard.js';
 import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
 import { AI_AGENT_PERMISSIONS, allowedToolIds, permissionById, isTemplateChangeTool, notAllowedToolText, permissionsChangeThings, permissionsOfTool } from '../common/aiAgentToolGroups.js';
-import { ASK_PERMISSION_GUIDANCE, buildPermissionRequest, buildScopeRequest, deniedResultText, IPermissionAnswer, IPermissionRequest, needsWords, permissionAnswerWords, runAskingPermission, unansweredResultText } from '../common/permissionRequest.js';
+import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, IShellConfirmAsk, deniedResultText, IPermissionAnswer, IPermissionRequest, needsWords, permissionAnswerWords, runAskingPermission, unansweredResultText } from '../common/permissionRequest.js';
 import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE, IAccessRefusal, parseAccessRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { aiAgentLiveRuns } from './aiAgentLiveRuns.js';
@@ -70,7 +71,7 @@ export interface IAiAgentCardDeps {
 	 * CI-141: runs anyagent_run_ticket / anyagent_execute_workflow with this agent on the call chain (so the runs it
 	 * starts know who started them: recursion and nesting guard). Undefined for other tools (they go to `tools`).
 	 */
-	invokeWithCallChain?(toolId: string, parameters: Record<string, unknown>, token: CancellationToken): Promise<IToolResult> | undefined;
+	invokeWithCallChain?(toolId: string, parameters: Record<string, unknown>, token: CancellationToken, askShellConfirm?: (shell: IShellConfirmAsk) => Promise<IPermissionAnswer>): Promise<IToolResult> | undefined;
 	/**
 	 * CI-188: runs the file and command tools with this card's allowed folders (codingToolsService.ts). Undefined: they
 	 * cannot run here (a call says so).
@@ -93,6 +94,8 @@ export interface IAiAgentCardDeps {
 		suggestFolder?(folder: string): Promise<string>;
 		/** CI-201: looks up the paths and names of the final answer (and the documents the run wrote) in the folders' project map; no model call. */
 		checkReferences?(query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined>;
+		/** CI-204: the refusal of a call's attachment paths outside `ctx`'s folders (or a secret file); undefined: all fine. */
+		checkAttachments?(toolId: string, args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun | undefined>;
 	};
 	/**
 	 * CI-202 (ANYAG-0873): a call refused for a missing permission or folder asks the user (the card shows the request,
@@ -282,6 +285,26 @@ function toolResultText(result: IToolResult): { text: string; isError: boolean }
 
 function emptyRecord(stopReason: AgentStopReason, error: string, startedAt: number, model?: string, provider?: string): IAiAgentRunRecord {
 	return { output: '', trace: [], usage: { input: 0, output: 0, total: 0 }, stopReason, notices: [], lastExecuted: new Date().toISOString(), steps: 0, toolCalls: 0, durationMs: Date.now() - startedAt, model, provider, error };
+}
+
+/**
+ * CI-203 (ANYAG-0879): the permission request of one grant a refused card call needs (see guardGrantsNeeded): a
+ * permission and the change scope have Always allow (ticked on the card); another workspace and a workflow run the agent
+ * did not start are for this one call only.
+ */
+export function guardGrantRequest(grant: GuardGrant, o: { readonly id: string; readonly key: string; readonly who: string; readonly tool: string; readonly args: Record<string, unknown>; readonly error: string; readonly workspace?: string }): IPermissionRequest {
+	switch (grant.kind) {
+		case 'scope':
+			return buildScopeRequest({ id: o.id, key: o.key, who: o.who, tool: o.tool, args: o.args, error: o.error });
+		case 'otherWorkspace': {
+			const own = o.workspace ? ` (${o.workspace.replace(/-0000$/i, '')})` : '';
+			return buildOnceRequest({ id: o.id, key: o.key, asker: 'card', who: o.who, tool: o.tool, args: o.args, why: `This is in another workspace, not the one this card works in${own}, so it needs your OK for this one call. (${o.error})`, needs: 'your OK to work in another workspace (this call only)' });
+		}
+		case 'otherRun':
+			return buildOnceRequest({ id: o.id, key: o.key, asker: 'card', who: o.who, tool: o.tool, args: o.args, action: `${o.tool === 'anyagent_stop_workflow' ? 'Stop' : 'Continue'} the workflow run ${typeof o.args.run_id === 'string' ? o.args.run_id : ''}`.trim(), why: `This run was not started by this agent, so it needs your OK for this one call. (${o.error})`, needs: 'your OK to act on a workflow run it did not start (this call only)' });
+		default:
+			return buildPermissionRequest({ id: o.id, key: o.key, asker: 'card', who: o.who, tool: o.tool, args: o.args, refusal: { kind: 'permission', missing: grant.permission, label: permissionById(grant.permission)?.label, whereToAdd: CARD_PERMISSIONS_WHERE, error: o.error } });
+	}
 }
 
 /**
@@ -646,23 +669,24 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				// arguments: changing an existing file is "Change files") and ask the user for it
 				refused = undefined;
 			}
-			const grant = refused && deps.askPermission ? await smallestGuardGrant(guardCtx, call.name, call.args) : undefined;
-			if (refused && grant && deps.askPermission) {
-				// CI-202 (ANYAG-0873): ask the user, then run this same call (or go on without it)
+			// CI-203 (ANYAG-0879): every grant the call needs is asked one by one (a permission, "Whole workspace", this call in
+			// another workspace, a workflow run it did not start); on Allow this same call runs
+			const grants = refused && deps.askPermission ? await guardGrantsNeeded(guardCtx, call.name, call.args) : undefined;
+			if (refused && grants && deps.askPermission) {
 				const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
-				const request = grant.kind === 'scope'
-					? buildScopeRequest({ id: generateUuid(), key: input.cardKey, who, tool: call.name, args: call.args, error: refused })
-					: buildPermissionRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: call.args, refusal: { kind: 'permission', missing: grant.permission, label: permissionById(grant.permission)?.label, whereToAdd: CARD_PERMISSIONS_WHERE, error: refused } });
-				const a = await askOnCard(request, token);
-				if (a.answer === 'deny' || a.answer === 'cancelled') {
-					return { text: a.answer === 'deny' ? deniedResultText(request) : unansweredResultText(request), isError: true };
+				for (const grant of grants) {
+					const request = guardGrantRequest(grant, { id: generateUuid(), key: input.cardKey, who, tool: call.name, args: call.args, error: refused, workspace: input.workspace?.code });
+					const a = await askOnCard(request, token);
+					if (a.answer === 'deny' || a.answer === 'cancelled') {
+						return { text: a.answer === 'deny' ? deniedResultText(request) : unansweredResultText(request), isError: true };
+					}
+					if (a.answer === 'always' && (grant.kind === 'permission' || grant.kind === 'scope')) {
+						await deps.persistGrant?.(request);
+						guardCtx = withGuardGrant(guardCtx, grant);
+					}
+					callCtx = withGuardGrant(callCtx, grant);
 				}
-				if (a.answer === 'always') {
-					await deps.persistGrant?.(request);
-					guardCtx = withGuardGrant(guardCtx, grant);
-				}
-				callCtx = withGuardGrant(guardCtx, grant);
-				refused = undefined;
+				refused = await checkAiAgentToolCall(callCtx, call.name, call.args);
 			}
 			if (refused) {
 				// CI-190: a tool whose permission is not ticked: what is missing, where to tick it, and to stop
@@ -707,9 +731,35 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			try {
 				sentParameters.set(call.id, parameters);
-				const invocation = { callId: call.id || generateUuid(), toolId: call.name, parameters, context: undefined };
-				const result = await (deps.invokeWithCallChain?.(call.name, parameters, token) ?? deps.tools.invokeTool(invocation, async t => Math.ceil(t.length / 4), token));
-				const { text, isError } = toolResultText(result);
+				const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
+				// CI-203 (B5): an AI-written Shell script in a ticket this agent runs asks a person's Confirm on the card
+				const askShell = deps.askPermission ? async (shell: IShellConfirmAsk) => askOnCard(buildShellConfirmRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, shell }), token) : undefined;
+				const invokeOnce = async (params: Record<string, unknown>) => {
+					const invocation = { callId: call.id || generateUuid(), toolId: call.name, parameters: params, context: undefined };
+					return toolResultText(await (deps.invokeWithCallChain?.(call.name, params, token, askShell) ?? deps.tools.invokeTool(invocation, async t => Math.ceil(t.length / 4), token)));
+				};
+				// CI-203 (D3 / D5): a tool that needs the user's OK (unlock a canvas, high-risk card permissions) asks on the card
+				// and the same call goes on
+				const invokeAsking = (params: Record<string, unknown>) => deps.askPermission ? runAskingToolApproval({
+					args: params, run: invokeOnce,
+					ask: async need => {
+						const a = await askOnCard(toolApprovalRequest(need, { id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: params }), token);
+						return a.answer === 'cancelled' ? 'cancelled' : a.answer === 'deny' ? 'deny' : 'allow';
+					}
+				}) : invokeOnce(params);
+				const coding = deps.coding;
+				// CI-204 (ANYAG-0880): files to attach only from the folders this card may use; outside: ask (Allow once / add
+				// the folder / Don't allow), then the same call
+				const { text, isError } = coding?.checkAttachments && deps.askPermission && attachmentPathsOf(call.name, parameters).length > 0 ? await runAskingPermission({
+					tool: call.name, args: parameters,
+					context: () => coding.context,
+					run: async ctx => (await coding.checkAttachments!(call.name, parameters, ctx)) ?? invokeAsking(parameters),
+					parse: parseAccessRefusal,
+					// the file's own folder is offered (not a wider project folder)
+					request: async refusal => refusal.kind === 'folder' ? buildPermissionRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who, refusal, tool: call.name, args: parameters }) : undefined,
+					ask: request => askOnCard(request, token),
+					persist: async request => { await deps.persistGrant?.(request); }
+				}) : await invokeAsking(parameters);
 				for (const id of ticketIdsInText(`${JSON.stringify(parameters)}\n${text}`)) {
 					touchedIds.add(id.toUpperCase());
 				}

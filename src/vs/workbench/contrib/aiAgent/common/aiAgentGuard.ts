@@ -40,10 +40,26 @@ export interface IAiAgentGuardContext {
 	resolveTicketFolder(ref: string): Promise<string | undefined>;
 	/** CI-143: whether a template (module ID) exists for this workspace (undefined: cannot tell). */
 	templateExists?(moduleId: string): Promise<boolean | undefined>;
+	/** CI-203: the user allowed this call to work in another workspace (a permission request answer, one call). */
+	readonly otherWorkspaceAllowed?: boolean;
+	/** CI-203: the user allowed this call to continue / stop a workflow run the agent did not start (one call). */
+	readonly otherRunAllowed?: boolean;
+}
+
+/**
+ * CI-203 (ANYAG-0879, B3): a card in a workflow node has no ticket of its own, so "this ticket" / "this ticket and its
+ * children" would allow no change at all: there it works on the whole workspace (like a ticket card on its ticket);
+ * anything beyond (another workspace ...) asks.
+ */
+export function effectiveGuardScope(ctx: Pick<IAiAgentGuardContext, 'scope' | 'ticketFolder'>): AiAgentScope {
+	return ctx.ticketFolder ? ctx.scope : 'workspace';
 }
 
 /** Undefined: the call may run. Otherwise the text the model gets (the call is not run). */
 export async function checkAiAgentToolCall(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): Promise<string | undefined> {
+	if (effectiveGuardScope(ctx) !== ctx.scope) {
+		ctx = { ...ctx, scope: effectiveGuardScope(ctx) };
+	}
 	const recursion = await recursionProblem(ctx, toolId, args);
 	if (recursion) {
 		return recursion;
@@ -110,7 +126,7 @@ function plainPath(raw: string): string | undefined {
  * its workspace is not known, then nothing is limited here).
  */
 export function otherWorkspaceProblem(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): string | undefined {
-	if (ctx.permissions.includes('workspaces.read') || NOT_IN_A_WORKSPACE_TOOLS.has(toolId) || (!ctx.workspaceCode && !ctx.workspaceFolder)) {
+	if (ctx.permissions.includes('workspaces.read') || ctx.otherWorkspaceAllowed || NOT_IN_A_WORKSPACE_TOOLS.has(toolId) || (!ctx.workspaceCode && !ctx.workspaceFolder)) {
 		return undefined;
 	}
 	const refuse = (what: string) => `Not run: this AI Agent works only in its own workspace${ctx.workspaceCode ? ` (${ctx.workspaceCode.replace(/-0000$/i, '')})` : ''}, and ${what} is in another workspace. Leave workspace_id out (your own workspace is used); another workspace needs "Use other workspaces".`;
@@ -306,7 +322,7 @@ function isInside(folder: string, root: string): boolean {
 
 function workspaceArgProblem(ctx: IAiAgentGuardContext, args: Record<string, unknown>, what = 'tickets'): string | undefined {
 	const raw = texts(args.workspace_id)[0] ?? texts(args.workspace_uri)[0];
-	if (!raw || raw === '/' || raw.toLowerCase() === 'current' || (!ctx.workspaceCode && !ctx.workspaceFolder)) {
+	if (!raw || raw === '/' || raw.toLowerCase() === 'current' || ctx.otherWorkspaceAllowed || (!ctx.workspaceCode && !ctx.workspaceFolder)) {
 		return undefined;
 	}
 	const v = raw.replace(/^file:\/\//, '').replace(/[/\\]+$/, '');
@@ -323,7 +339,7 @@ async function scopeProblem(ctx: IAiAgentGuardContext, toolId: string, args: Rec
 	if (toolId === 'anyagent_resume_workflow_step' || toolId === 'anyagent_stop_workflow') {
 		// CI-141: a workflow run is no ticket: only the runs this agent started itself
 		const runId = texts(args.run_id)[0] ?? '';
-		return ctx.startedWorkflowRunIds?.has(runId) ? undefined : `Not run: this AI Agent may only continue or stop workflow runs it started itself in this run${runId ? ` (run '${runId}' was not started by it)` : ''}.`;
+		return ctx.startedWorkflowRunIds?.has(runId) || ctx.otherRunAllowed ? undefined : `Not run: this AI Agent may only continue or stop workflow runs it started itself in this run${runId ? ` (run '${runId}' was not started by it)` : ''}.`;
 	}
 	const wsProblem = workspaceArgProblem(ctx, args);
 	if (wsProblem) {
@@ -371,7 +387,7 @@ async function scopeProblem(ctx: IAiAgentGuardContext, toolId: string, args: Rec
 				// CI-200: an absolute target_path must be inside its own workspace folder too (like workspace_uri above)
 				const abs = plainPath(target);
 				const root = ctx.workspaceFolder?.replace(/[/\\]+$/, '');
-				return abs && root && !isInside(abs, root) ? `Not run: this AI Agent may only change tickets of its own workspace${ctx.workspaceCode ? ` (${ctx.workspaceCode})` : ''}, not '${target}'.` : undefined;
+				return abs && root && !isInside(abs, root) && !ctx.otherWorkspaceAllowed ? `Not run: this AI Agent may only change tickets of its own workspace${ctx.workspaceCode ? ` (${ctx.workspaceCode})` : ''}, not '${target}'.` : undefined;
 			}
 			const folder = target.startsWith('/') ? target : (ctx.workspaceFolder ? `${ctx.workspaceFolder.replace(/[/\\]+$/, '')}/${target}` : target);
 			if (ctx.scope === 'ticket' || !ctx.ticketFolder || !isInside(folder, ctx.ticketFolder)) {
@@ -440,7 +456,9 @@ export function aiAgentStartProblem(cardKey: string, running: ReadonlySet<string
 }
 
 /** CI-202 (ANYAG-0873): what one refused call needs to run: a permission, or the change scope "Whole workspace". */
-export type GuardGrant = { readonly kind: 'permission'; readonly permission: AiAgentPermissionId } | { readonly kind: 'scope' };
+export type GuardGrant = { readonly kind: 'permission'; readonly permission: AiAgentPermissionId } | { readonly kind: 'scope' }
+	/** CI-203: this one call may work in another workspace / continue or stop a workflow run the agent did not start. */
+	| { readonly kind: 'otherWorkspace' } | { readonly kind: 'otherRun' };
 
 /**
  * CI-202: the smallest single grant that lets a call the guard refused run (the permission the call itself needs, judged
@@ -467,5 +485,56 @@ export async function smallestGuardGrant(ctx: IAiAgentGuardContext, toolId: stri
 
 /** CI-202: the context with a grant (for one call, or for the rest of the run after Always allow). */
 export function withGuardGrant<T extends IAiAgentGuardContext>(ctx: T, g: GuardGrant): T {
-	return g.kind === 'scope' ? { ...ctx, scope: 'workspace' } : { ...ctx, permissions: [...new Set([...ctx.permissions, g.permission])] };
+	switch (g.kind) {
+		case 'scope': return { ...ctx, scope: 'workspace' };
+		case 'otherWorkspace': return { ...ctx, otherWorkspaceAllowed: true };
+		case 'otherRun': return { ...ctx, otherRunAllowed: true };
+		default: return { ...ctx, permissions: [...new Set([...ctx.permissions, g.permission])] };
+	}
+}
+
+/**
+ * CI-203 (ANYAG-0879, B4): the grants (at most 3, the fewest that do) that let a refused call run, each asked one by
+ * one: a permission, the change scope "Whole workspace", this call in another workspace, this call on a workflow run
+ * the agent did not start. Undefined when nothing does (running itself again, deleting its own ticket ...: never asked).
+ */
+export async function guardGrantsNeeded(ctx: IAiAgentGuardContext, toolId: string, args: Record<string, unknown>): Promise<GuardGrant[] | undefined> {
+	const candidates: GuardGrant[] = [];
+	for (const id of [...permissionsOfTool(toolId).map(p => p.id), 'workspaces.read', 'templates.create', 'templates.change'] as AiAgentPermissionId[]) {
+		if (!ctx.permissions.includes(id) && !candidates.some(c => c.kind === 'permission' && c.permission === id)) {
+			candidates.push({ kind: 'permission', permission: id });
+		}
+	}
+	if (effectiveGuardScope(ctx) !== 'workspace') {
+		candidates.push({ kind: 'scope' });
+	}
+	if (!ctx.otherWorkspaceAllowed) {
+		candidates.push({ kind: 'otherWorkspace' });
+	}
+	if (!ctx.otherRunAllowed && (toolId === 'anyagent_resume_workflow_step' || toolId === 'anyagent_stop_workflow')) {
+		candidates.push({ kind: 'otherRun' });
+	}
+	const passes = async (set: GuardGrant[]) => !(await checkAiAgentToolCall(set.reduce((c, g) => withGuardGrant(c, g), ctx), toolId, args));
+	for (const c of candidates) {
+		if (await passes([c])) {
+			return [c];
+		}
+	}
+	for (let i = 0; i < candidates.length; i++) {
+		for (let j = i + 1; j < candidates.length; j++) {
+			if (await passes([candidates[i], candidates[j]])) {
+				return [candidates[i], candidates[j]];
+			}
+		}
+	}
+	for (let i = 0; i < candidates.length; i++) {
+		for (let j = i + 1; j < candidates.length; j++) {
+			for (let k = j + 1; k < candidates.length; k++) {
+				if (await passes([candidates[i], candidates[j], candidates[k]])) {
+					return [candidates[i], candidates[j], candidates[k]];
+				}
+			}
+		}
+	}
+	return undefined;
 }

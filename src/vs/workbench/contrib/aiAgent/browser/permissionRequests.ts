@@ -100,8 +100,10 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 	append(head, $('span', undefined, 'Permission needed'));
 	append(box, $('div.anyagent-permission-request-sentence', { style: 'line-height: 1.45; word-break: break-word;' }, r.sentence));
 	const call = append(box, $('details.anyagent-permission-request-call', { style: 'font-size: 11.5px;' })) as HTMLDetailsElement;
-	append(call, $('summary', { style: 'cursor: pointer; opacity: 0.85;' }, `The call: ${r.tool}`));
-	append(call, $('pre', { style: 'margin: 4px 0 0; padding: 6px; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; font-family: var(--monaco-monospace-font); background: var(--vscode-textCodeBlock-background);' }, r.args));
+	// CI-203: a Confirm request shows the script open
+	call.open = !!r.details?.open;
+	append(call, $('summary', { style: 'cursor: pointer; opacity: 0.85;' }, r.details?.summary ?? `The call: ${r.tool}`));
+	append(call, $('pre', { style: `margin: 4px 0 0; padding: 6px; white-space: pre-wrap; word-break: break-word; max-height: ${r.details?.open ? 260 : 160}px; overflow: auto; font-family: var(--monaco-monospace-font); background: var(--vscode-textCodeBlock-background);` }, r.details?.text ?? r.args));
 	const row = append(box, $('div.anyagent-permission-request-buttons', { style: 'display: flex; flex-wrap: wrap; gap: 6px; align-items: center;' }));
 	let answered = false;
 	const controls: (HTMLButtonElement | HTMLInputElement)[] = [];
@@ -123,9 +125,12 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 		};
 		return b;
 	};
-	button('anyagent-permission-once', 'Allow once', 'Run this one call now; ask again next time', PRIMARY, Codicon.check, () => ({ answer: 'once' }));
-	button('anyagent-permission-always', r.alwaysLabel, r.alwaysTitle, SECONDARY, undefined, () => ({ answer: 'always' }));
-	button('anyagent-permission-deny', 'Don\'t allow', 'Do not run it; the agent goes on without it', SECONDARY, Codicon.close, () => ({ answer: 'deny' }));
+	button('anyagent-permission-once', r.onceLabel ?? 'Allow once', r.kind === 'confirm' ? 'Confirm the script (like Confirm on the card) and run this step now' : 'Run this one call now; ask again next time', PRIMARY, Codicon.check, () => ({ answer: 'once' }));
+	if (r.alwaysLabel) {
+		// CI-203: a request for one call only (another workspace, unlocking a canvas ...) has no Always button
+		button('anyagent-permission-always', r.alwaysLabel, r.alwaysTitle, SECONDARY, undefined, () => ({ answer: 'always' }));
+	}
+	button('anyagent-permission-deny', r.denyLabel ?? 'Don\'t allow', 'Do not run it; the agent goes on without it', SECONDARY, Codicon.close, () => ({ answer: 'deny' }));
 	if (r.offerAll) {
 		const all = append(box, $('div.anyagent-permission-request-all', { style: 'display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 11.5px; padding-top: 4px; border-top: 1px solid var(--vscode-widget-border, rgba(128,128,128,0.3));' }));
 		const tick = (cls: string, text: string) => {
@@ -174,9 +179,9 @@ export function askCardPermission(notifications: INotificationService | undefine
 		const seen = isRequestVisible(request.id) && mainWindow.document.hasFocus();
 		if (!seen && !handle && !dismissed) {
 			handle = notifications.prompt(Severity.Warning, `${request.sentence} The run waits for your answer.`, [
-				{ label: 'Allow once', run: answer({ answer: 'once' }) },
-				{ label: 'Always allow', run: answer({ answer: 'always' }) },
-				{ label: 'Don\'t allow', run: answer({ answer: 'deny' }) }
+				{ label: request.onceLabel ?? 'Allow once', run: answer({ answer: 'once' }) },
+				...(request.alwaysLabel ? [{ label: 'Always allow', run: answer({ answer: 'always' }) }] : []),
+				{ label: request.denyLabel ?? 'Don\'t allow', run: answer({ answer: 'deny' }) }
 			], { sticky: true, priority: NotificationPriority.URGENT });
 			const h = handle;
 			const closed = h.onDidClose(() => {

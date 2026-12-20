@@ -582,11 +582,15 @@ export interface IWorkflowEditOptions {
 	 * no template has is refused for Create Tickets / Get Tickets. Left out, the type is stored as given.
 	 */
 	readonly ticketTypes?: readonly ITicketTypeTemplate[];
+	/** CI-203 (ANYAG-0879, D5): the user allowed the high-risk AI Agent permissions of this edit in a permission request. */
+	readonly approvedByUser?: boolean;
 }
 
 /** The templates of the running applyWorkflowEdits call (it is synchronous); see IWorkflowEditOptions.ticketTypes. */
 let currentTicketTypes: readonly ITicketTypeTemplate[] | undefined;
 /** CI-169: the permission grants of the running applyWorkflowEdits call. */
+/** CI-203: the user allowed the high-risk AI Agent permissions of this edit in a permission request (IWorkflowEditOptions.approvedByUser). */
+let currentApprovedByUser = false;
 let currentGrants: { granted: IWorkflowPermissionGrant[]; notGranted: IWorkflowPermissionGrant[]; limitsSet: { node: string; card: string; values: Record<string, number>; because: string }[]; limitsAdjusted: IWorkflowLimitAdjustment[] } | undefined;
 
 /** CI-170: the settings that limit how long / how much a card may run; the AI sets them per task (limits_reason). */
@@ -657,7 +661,7 @@ function grantCardPermissions(node: Json, comp: Json, op: Json, before: readonly
 	}
 	// CI-197: a list stored before CI-197 first gets its Read memory tick from the old switch
 	settleAiAgentMemoryTicks(comp, {});
-	const r = grantAiAgentPermissions(comp, { inWorkflowNode: true, before: normalizePermissions(before), userSaid });
+	const r = grantAiAgentPermissions(comp, { inWorkflowNode: true, before: normalizePermissions(before), userSaid, approvedByUser: currentApprovedByUser });
 	const where = { node: String(node.id), card: String(comp.label || comp.id) };
 	for (const g of r.granted) {
 		currentGrants?.granted.push({ ...where, ...g, ...(r.scopeSet ? { agentScope: r.scopeSet } : {}) });
@@ -2118,7 +2122,9 @@ const KNOWN_KEYS: Readonly<Record<WorkflowEditOpName, readonly string[]>> = {
 export function applyWorkflowEdits(raw: unknown, operations: unknown, options: IWorkflowEditOptions = {}): IWorkflowEditResult {
 	const previousTicketTypes = currentTicketTypes;
 	const previousGrants = currentGrants;
+	const previousApproved = currentApprovedByUser;
 	currentTicketTypes = options.ticketTypes;
+	currentApprovedByUser = options.approvedByUser === true;
 	const grants: NonNullable<typeof currentGrants> = currentGrants = { granted: [], notGranted: [], limitsSet: [], limitsAdjusted: [] };
 	try {
 		const result = applyWorkflowEditsWith(raw, operations, options);
@@ -2126,6 +2132,7 @@ export function applyWorkflowEdits(raw: unknown, operations: unknown, options: I
 	} finally {
 		currentTicketTypes = previousTicketTypes;
 		currentGrants = previousGrants;
+		currentApprovedByUser = previousApproved;
 	}
 }
 

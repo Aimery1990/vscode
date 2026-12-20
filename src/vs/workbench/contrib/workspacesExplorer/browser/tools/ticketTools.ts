@@ -252,7 +252,7 @@ export class CreateTicketTool implements IToolImpl {
 					attachments: {
 						type: 'array',
 						items: { type: 'string' },
-						description: 'Optional: absolute paths of files on this computer (e.g. \'/Users/me/Documents/cv.pdf\'; a file:// URI or ~/... also works) to copy into the new ticket\'s attachments/ folder, each a regular file of at most 100 MB (no folders, no symbolic links, no web addresses: nothing is downloaded); two files with the same name are an error. The files are put on the template\'s Attachment card when it has exactly one (several: name it in attachment_card; none: the files are only copied). A bad path is an error and nothing is created. The result lists attachments_added ({name, size, card}).'
+						description: 'Optional: absolute paths of files on this computer (e.g. \'/Users/me/Documents/cv.pdf\'; a file:// URI or ~/... also works) to copy into the new ticket\'s attachments/ folder, each a regular file of at most 100 MB (no folders, no symbolic links, no web addresses: nothing is downloaded); two files with the same name are an error. The files are put on the template\'s Attachment card when it has exactly one (several: name it in attachment_card; none: the files are only copied). A bad path is an error and nothing is created. The result lists attachments_added ({name, size, card}). When an AI (Agent Central, an AI Agent card) calls this, each file must be inside the folders it may use (Agent Central: its folders and the open workspaces; an AI Agent card: \'Folders the agent may use\'); for a file outside them AnyAgent asks the user (Allow once / Always allow: add the file\'s folder / Don\'t allow) and then runs this same call; files that likely hold secrets (.env, keys) are always refused.'
 					},
 					attachment_card: {
 						type: 'string',
@@ -1090,7 +1090,7 @@ export class ManageAttachmentsTool implements IToolImpl {
 					},
 					source_path: {
 						type: 'string',
-						description: 'add: absolute path of the file on this computer to copy in (e.g. \'/Users/me/Documents/invoice.pdf\'; a file:// URI or ~/... also works).'
+						description: 'add: absolute path of the file on this computer to copy in (e.g. \'/Users/me/Documents/invoice.pdf\'; a file:// URI or ~/... also works). When an AI (Agent Central, an AI Agent card) calls this, each file must be inside the folders it may use (Agent Central: its folders and the open workspaces; an AI Agent card: \'Folders the agent may use\'); for a file outside them AnyAgent asks the user (Allow once / Always allow: add the file\'s folder / Don\'t allow) and then runs this same call; files that likely hold secrets (.env, keys) are always refused.'
 					},
 					file_name: {
 						type: 'string',

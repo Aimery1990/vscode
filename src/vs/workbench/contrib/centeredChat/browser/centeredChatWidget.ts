@@ -23,7 +23,9 @@ import { ILanguageModelToolsService, IToolResult } from '../../../contrib/chat/c
 import { AGENT_CENTRAL_CODING_MAX_STEPS, AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
 import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool } from '../../aiAgent/common/codingTools.js';
 import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
-import { ASK_PERMISSION_GUIDANCE, buildPermissionRequest, permissionAnswerWords, runAskingPermission } from '../../aiAgent/common/permissionRequest.js';
+import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, deniedResultText, IPermissionAnswer, IPermissionRequest, IShellConfirmAsk, needsWords, permissionAnswerWords, runAskingPermission, toolApprovalRequest, unansweredResultText } from '../../aiAgent/common/permissionRequest.js';
+import { runAskingToolApproval, withoutToolApproval } from '../../aiAgent/common/toolApproval.js';
+import { DELETE_TICKET_TOOL, userAskedToDelete } from '../common/agentCentralDeleteAsk.js';
 import { permissionRequests, renderPermissionRequest } from '../../aiAgent/browser/permissionRequests.js';
 import { AGENT_WORK_GUIDE, isComponentTool } from '../../aiAgent/common/componentTools.js';
 import { isProjectMapTool } from '../../aiAgent/common/projectMapTools.js';
@@ -375,6 +377,8 @@ interface IAnswerExtras {
 	readonly claimGuard?: AgentCentralClaimGuard;
 	/** CI-202: where this answer shows a permission request while it waits for the user (desktop answers only) */
 	readonly permissionHost?: HTMLElement;
+	/** CI-203 (D4): the user's own message this answer answers (deleting a ticket they did not ask to delete asks first) */
+	readonly userWords?: string;
 }
 
 export interface IChatSessionRecord {
@@ -4802,6 +4806,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 		}
 
+		// CI-203 (D4): the user's own words (with a menu's Action tag), before attached file contents are added
+		const userWords = fullPrompt;
 		// UI-145: the attachments of this message (images go to the model as images, see attachmentsForModel)
 		const sentAttachments = this.activeAttachments.slice();
 		if (sentAttachments.length > 0) {
@@ -4928,14 +4934,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 
 		// 2. Start Real Streaming Response (combine hidden pre-injected prompt when sending to AI without exposing it in UI)
-		await this.startStreamingResponse(llmPayloadPrompt, cred, apiKey, forModel.images, sentAttachments.filter(a => a.isImage));
+		await this.startStreamingResponse(llmPayloadPrompt, cred, apiKey, forModel.images, sentAttachments.filter(a => a.isImage), userWords);
 	}
 
 	/**
 	 * `images` go with the prompt (UI-145); when the model cannot read images the answer says so in one sentence and
 	 * `imageAttachments` are put back into the input so they can be sent again with another model.
 	 */
-	private async startStreamingResponse(prompt: string, cred: IAgentCredential, apiKey: string | undefined, images?: readonly IAgentImage[], imageAttachments?: readonly IAttachment[]): Promise<void> {
+	private async startStreamingResponse(prompt: string, cred: IAgentCredential, apiKey: string | undefined, images?: readonly IAgentImage[], imageAttachments?: readonly IAttachment[], userWords?: string): Promise<void> {
 		if (!this.messagesContainer) { return; }
 
 		this.isStreaming = true;
@@ -5042,7 +5048,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 		// CI-202: a permission request of this answer shows under its text while the answer waits for the click
 		const permissionHost = append(aiMsg, $('.centered-chat-permission-requests'));
-		const extras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard(), permissionHost };
+		const extras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard(), permissionHost, userWords: userWords ?? prompt };
 		try {
 			// CI-160: summarize the earlier messages first when the chat has grown long (only then the user waits for it)
 			let summarizing: HTMLElement | undefined;
@@ -5204,11 +5210,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const memory = usesMemory ? this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService)) : undefined;
 		memory?.setChatSourceForCall(callId, memorySource);
 		try {
-			const result = isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, extras?.permissionHost && chatSessionId ? { host: extras.permissionHost, sessionId: chatSessionId, onToken } : undefined) : await this.centralRunTicket(toolId, args, token) ?? await this.languageModelToolsService.invokeTool(
-				{ callId, toolId, parameters: args, context: undefined },
-				async (t) => Math.ceil(t.length / 4),
-				token
-			);
+			const ask = extras?.permissionHost && chatSessionId ? { host: extras.permissionHost, sessionId: chatSessionId, onToken } : undefined;
+			const result = isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, ask) : await this.runCentralAskingTool(callId, toolId, args, token, ask, extras?.userWords);
 			const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
 			const error = result.toolResultError ? (typeof result.toolResultError === 'string' ? result.toolResultError : 'The tool failed.') : undefined;
 			let resultContent = result.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') || toolMsg || (error ? `Error: ${error}` : 'Success');
@@ -5465,8 +5468,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * of the ticket run without a person's Confirm, like an AI Agent card with "Run commands". Undefined otherwise (the
 	 * plain tool runs).
 	 */
-	private centralRunTicket(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<IToolResult> | undefined {
-		if (toolId !== 'anyagent_run_ticket' || !this.centralPermissions().includes('commands.run')) {
+	private centralRunTicket(toolId: string, args: Record<string, unknown>, token: CancellationToken, askShellConfirm?: (shell: IShellConfirmAsk) => Promise<IPermissionAnswer>): Promise<IToolResult> | undefined {
+		const commands = this.centralPermissions().includes('commands.run');
+		// CI-203 (B5): without "Run commands" an AI-written Shell script of the ticket asks the user's Confirm in the chat
+		if (toolId !== 'anyagent_run_ticket' || (!commands && !askShellConfirm)) {
 			return undefined;
 		}
 		const host = getAiAgentRunToolHost();
@@ -5474,7 +5479,79 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			return undefined;
 		}
 		const runtime = this.instantiationService.invokeFunction(a => a.get(ITicketWorkflowRuntimeService));
-		return createAiAgentRunToolInvoker({ runtime, executionService: host.executionService, resolver: host.resolver, runWithChildren: host.runWithChildren }, createSubWorkflowCallChain(), true)(toolId, args, token);
+		return createAiAgentRunToolInvoker({ runtime, executionService: host.executionService, resolver: host.resolver, runWithChildren: host.runWithChildren }, createSubWorkflowCallChain(), commands)(toolId, args, token, askShellConfirm);
+	}
+
+	/** CI-202 / CI-203: shows a permission request in this answer and waits for the user's click. */
+	private askInChat(ask: { readonly host: HTMLElement; readonly onToken: (t: string) => void }, request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> {
+		const view = renderPermissionRequest(ask.host, request, a => permissionRequests.answer(request.id, a));
+		view.scrollIntoView({ block: 'nearest' });
+		return permissionRequests.ask(request, token).then(a => {
+			ask.onToken(`>\n> **Permission:** ${request.action} (needs ${needsWords(request)}): ${permissionAnswerWords(a)}.\n`);
+			return a;
+		}).finally(() => view.remove());
+	}
+
+	/**
+	 * CI-203 / CI-204: every other tool call of Agent Central, asking the user where it needs their OK:
+	 * 1. D4: deleting a ticket the user did not ask to delete (their own message names no deleting): Allow once / Don't allow;
+	 * 2. CI-204: files to attach (anyagent_create_ticket attachments, anyagent_manage_attachments add) only from Agent
+	 *    Central's folders (checked against the folders now); outside: Allow once / Always allow: add folder / Don't allow;
+	 * 3. D3 / D5: a tool that needs the user's OK in its work (unlock a canvas, high-risk card permissions);
+	 * 4. B5: an AI-written Shell script of a ticket it runs: the Confirm request.
+	 * On the user's OK the SAME call runs; Don't allow: the model reads that the user said no and goes on.
+	 */
+	private async runCentralAskingTool(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, ask: { readonly host: HTMLElement; readonly sessionId: string; readonly onToken: (t: string) => void } | undefined, userWords: string | undefined): Promise<IToolResult> {
+		let last: IToolResult | undefined;
+		const asText = (r: IToolResult) => {
+			const text = r.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') ?? '';
+			return { text, isError: !!r.toolResultError || /^\s*\{\s*"success"\s*:\s*false\b/.test(text) };
+		};
+		const key = ask ? `central:${ask.sessionId}` : '';
+		const askShell = ask ? (shell: IShellConfirmAsk) => this.askInChat(ask, buildShellConfirmRequest({ id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, shell }), token) : undefined;
+		const invokeOnce = async (params: Record<string, unknown>) => {
+			last = await (this.centralRunTicket(toolId, params, token, askShell) ?? this.languageModelToolsService.invokeTool({ callId, toolId, parameters: params, context: undefined }, async t => Math.ceil(t.length / 4), token));
+			return asText(last);
+		};
+		if (!ask) {
+			await invokeOnce(withoutToolApproval(args));
+			return last!;
+		}
+		if (toolId === DELETE_TICKET_TOOL && !userAskedToDelete(userWords)) {
+			// D4: the AI decided on its own to delete
+			const request = buildOnceRequest({ id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, args, action: `Delete the ticket ${typeof args.ticket_id === 'string' ? args.ticket_id : ''}`.trim(), why: 'You did not ask to delete it in your message, so it needs your OK.', needs: 'your OK to delete this ticket' });
+			const a = await this.askInChat(ask, request, token);
+			if (a.answer !== 'once' && a.answer !== 'always') {
+				const text = a.answer === 'deny' ? deniedResultText(request) : unansweredResultText(request);
+				return { content: [{ kind: 'text', value: text }], toolResultError: String(JSON.parse(text).error) };
+			}
+		}
+		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
+		const invokeAsking = (params: Record<string, unknown>) => runAskingToolApproval({
+			args: params, run: invokeOnce,
+			ask: async need => {
+				const a = await this.askInChat(ask, toolApprovalRequest(need, { id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, args: params }), token);
+				return a.answer === 'cancelled' ? 'cancelled' : a.answer === 'deny' ? 'deny' : 'allow';
+			}
+		});
+		const r = attachmentPathsOf(toolId, args).length > 0 ? await runAskingPermission({
+			tool: toolId, args,
+			context: () => this.centralCodingContext(),
+			run: async ctx => (await service.checkAttachments(toolId, args, ctx)) ?? invokeAsking(args),
+			parse: parseAccessRefusal,
+			// the file's own folder is offered (not a wider project folder)
+			request: async refusal => refusal.kind === 'folder' ? buildPermissionRequest({ id: generateUuid(), key, asker: 'central', who: 'Agent Central', refusal, tool: toolId, args }) : undefined,
+			ask: request => this.askInChat(ask, request, token),
+			persist: (request, a) => service.applyCentralAnswer(request, a)
+		}) : await invokeAsking(args);
+		if (last && asText(last).text === r.text) {
+			return last;
+		}
+		let error: string | undefined;
+		if (r.isError) {
+			try { error = String(JSON.parse(r.text).error ?? 'The tool failed.'); } catch { error = 'The tool failed.'; }
+		}
+		return { content: [{ kind: 'text', value: r.text }], ...(error ? { toolResultError: error } : {}) };
 	}
 
 	/** CI-188: the folder of the workspace Agent Central is focused on (its files and commands may use it). */

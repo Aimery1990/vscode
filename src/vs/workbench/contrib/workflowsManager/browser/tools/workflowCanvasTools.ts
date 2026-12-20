@@ -22,7 +22,8 @@ import { parseJsonValueText } from '../../../aiAgent/common/toolArgs.js';
 import { aiWorkflowCardTypes, applyWorkflowEdits, operationsTextError, checkWorkflowGraph, describeWorkflowForAi, emptyWorkflowCanvas, IAiWorkflowWarning, IWorkflowPermissionGrant, WHAT_I_ADDED_HEADING, WORKFLOW_BUILD_GUIDE, WORKFLOW_EDIT_OPS } from '../../common/workflowAiCanvas.js';
 import { SubWorkflowCallGraphRoot } from '../../common/subWorkflowCallGraph.js';
 import { buildWorkflowContextForAi, IWorkflowContextCredentialNames } from '../../common/workflowAiContext.js';
-import { guardCanvasWrite, reportBlockedCanvasWrite } from '../workflowCanvasLockGuard.js';
+import { guardCanvasWrite, reportBlockedCanvasWrite, setCanvasLockFile } from '../workflowCanvasLockGuard.js';
+import { canAskUser, takeToolApproval, toolApprovalNeededResult } from '../../../aiAgent/common/toolApproval.js';
 import { addedCardTypesOfWorkflowOps, ensureComponentsInstalled, installedComponentsSentence } from '../../../market/common/marketInstalled.js';
 import { WORKFLOW_ICON } from '../../common/workflowIcon.js';
 import { serializeFlowchart } from '../../common/workflowTransientFields.js';
@@ -129,6 +130,12 @@ const TICKET_ID_DESCRIPTION = 'The workflow ticket (type workflow) or Sub-Workfl
 
 function toolResult(data: unknown, message?: string): IToolResult {
 	return { content: [{ kind: 'text', value: JSON.stringify(data, undefined, 2) }], toolResultMessage: message };
+}
+
+/** CI-203: a result object that is an error (success false) as it is (e.g. needs_user_approval). */
+function toolResultError(data: Record<string, unknown>): IToolResult {
+	const error = typeof data.error === 'string' ? data.error : 'Not run.';
+	return { content: [{ kind: 'text', value: JSON.stringify(data, undefined, 2) }], toolResultError: error, toolResultMessage: `Error: ${error}` };
 }
 
 function toolError(errorMessage: string, data?: Record<string, unknown>): IToolResult {
@@ -282,7 +289,7 @@ export class GetWorkflowTool implements IToolImpl {
 const EDIT_DESCRIPTION = [
 	'Build or change the canvas of a workflow ticket (or Sub-Workflow ticket) with a list of operations, applied ALL OR NOTHING: every operation is checked first; if one is wrong, nothing is changed and the error names the operation. The canvas is written the way the canvas itself saves it; a canvas open on screen shows the change right away.',
 	'Read the canvas first (anyagent_get_workflow) and, for a new flow, the context (anyagent_get_workflow_context).',
-	'A LOCKED canvas (locked: true) is refused: nothing is changed; tell the user to unlock it with the Lock button on the canvas toolbar.',
+	'A LOCKED canvas (locked: true): just make the call. AnyAgent asks the user in a permission request ("Unlock canvas"); on their OK the canvas is unlocked and this same call goes on, else the result says they did not allow it.',
 	`Operations (field "op"): ${WORKFLOW_EDIT_OPS.join(', ')}.`,
 	'Node text: a node shows two lines of text, its title (first line) and its description (the smaller second line under the title). They are the same two boxes as "Title" and "Second line" in the node panel\'s Node text section. To change what a node says, use update_node title and / or description; description "" removes the second line (e.g. a circle End node "End" with the line "Flow ends": update_node {node, description: ""} leaves only "End").',
 	'- add_node {id?, title, shape?, description?, position?, variables?, cards?}: shape start / end / step / decision (default step; a title "Start" or "End" without shape makes a circle). id: your own id for the new node (letters, digits, _, -), so later operations of the SAME call can link it (e.g. add_node id "fetch", then add_link from "start" to "fetch"). description: the plain words of what this step should do; it is shown under the title on the canvas and people can edit it. position {x, y}: leave it out and the node is placed under the node that links to it (top to bottom, never on another node). variables: node variables [{name, initial_value, expression}], e.g. a loop counter {name: "attempt", initial_value: "0", expression: "+= 1"} (updated each time the node runs). cards: like add_card without node.',
@@ -449,11 +456,32 @@ export class EditWorkflowTool implements IToolImpl {
 				return toolError(target);
 			}
 			const { fileService } = this.deps;
-			const file = await readCanvas(fileService, target.fileUri);
+			let file = await readCanvas(fileService, target.fileUri);
 			if (file.unreadable) {
 				return toolError(`The canvas file of ${target.ticketId} is not valid JSON; nothing was changed. Open the workflow on the canvas to repair it.`);
 			}
-			const lock = readCanvasLock(file.raw);
+			let lock = readCanvasLock(file.raw);
+			// CI-203 (ANYAG-0879, D3 / D5): the AI host that called this tool can ask the user (permission request)
+			const canAsk = canAskUser(params);
+			if (lock.locked && canAsk) {
+				const answer = takeToolApproval(params, 'unlock_canvas');
+				if (answer === undefined) {
+					return toolResultError(toolApprovalNeededResult({
+						kind: 'unlock_canvas',
+						action: `Unlock the canvas of workflow ${target.ticketId} and change it`,
+						why: `Workflow ${target.ticketId} is locked${lock.lockedBy ? ` (locked by ${lock.lockedBy}${lock.lockedAt ? ` at ${lock.lockedAt}` : ''})` : ''}, so its canvas can only be changed after it is unlocked.`,
+						needs: 'your OK to unlock the canvas',
+						allowLabel: 'Unlock canvas'
+					}, { locked: true, ticket_id: target.ticketId }));
+				}
+				if (answer === 'deny') {
+					return toolError(`Not run: the user did not allow unlocking workflow ${target.ticketId}, so its canvas was not changed. Go on without this change and do not try it another way; at the end, say what you could not change.`, { locked: true, ticket_id: target.ticketId, user_answer: 'not allowed' });
+				}
+				// the user's OK: unlocked like the Lock button does it (logged in the work log), then the same call goes on
+				await setCanvasLockFile(fileService, target.fileUri, false, 'User (allowed in a permission request)');
+				file = await readCanvas(fileService, target.fileUri);
+				lock = readCanvasLock(file.raw);
+			}
 			if (lock.locked) {
 				await reportBlockedCanvasWrite(fileService, target.fileUri, { source: SOURCE, change: 'edit the canvas', notificationService: this.deps.notificationService });
 				return toolError(`Workflow ${target.ticketId} is locked${lock.lockedBy ? ` (locked by ${lock.lockedBy}${lock.lockedAt ? ` at ${lock.lockedAt}` : ''})` : ''}, so its canvas cannot be changed; nothing was changed. Ask the user to unlock it with the Lock button on the canvas toolbar, then try again.`, { locked: true, ticket_id: target.ticketId });
@@ -472,9 +500,31 @@ export class EditWorkflowTool implements IToolImpl {
 			} catch {
 				ticketTypes = undefined; // the types are then stored as given; the card settings still read them
 			}
-			const result = applyWorkflowEdits(canvasPart, params?.operations, { ticketTypes });
+			let result = applyWorkflowEdits(canvasPart, params?.operations, { ticketTypes });
 			if (!result.ok || !result.data) {
 				return toolError(result.error ?? 'The operations could not be applied; nothing was changed.', { ticket_id: target.ticketId });
+			}
+			// CI-203 (ANYAG-0879, D5): high-risk AI Agent permissions without the user's words: ask in the chat first (nothing
+			// is saved yet); Allow: the same call saves them ticked; Don't allow: it saves without them (as before)
+			let permissionAnswer: 'allow' | 'deny' | undefined;
+			if (canAsk && result.notGranted?.length) {
+				permissionAnswer = takeToolApproval(params, 'card_permissions');
+				if (permissionAnswer === undefined) {
+					const list = result.notGranted.map(g => `"${g.label}" on card '${g.card}'${g.because ? ` (${g.because})` : ''}`);
+					return toolResultError(toolApprovalNeededResult({
+						kind: 'card_permissions',
+						action: `Let AI Agent card${new Set(result.notGranted.map(g => g.card)).size > 1 ? 's' : ''} ${[...new Set(result.notGranted.map(g => `'${g.card}'`))].join(', ')} of workflow ${target.ticketId} ${result.notGranted.map(g => (g.label || g.permission).toLowerCase()).join(', ')}`,
+						why: `These permissions are high-risk, so the AI may tick them only with your OK: ${list.join('; ')}.`,
+						needs: `your OK for ${result.notGranted.map(g => `"${g.label}"`).join(', ')}`,
+						allowLabel: 'Allow these permissions'
+					}, { ticket_id: target.ticketId, permissions_needed: result.notGranted }));
+				}
+				if (permissionAnswer === 'allow') {
+					result = applyWorkflowEdits(canvasPart, params?.operations, { ticketTypes, approvedByUser: true });
+					if (!result.ok || !result.data) {
+						return toolError(result.error ?? 'The operations could not be applied; nothing was changed.', { ticket_id: target.ticketId });
+					}
+				}
 			}
 			const next = result.data;
 			if (target.kind === 'workflow') {
@@ -514,7 +564,8 @@ export class EditWorkflowTool implements IToolImpl {
 				// CI-176: AI Agent limits asked below the defaults without the user's words: the defaults were kept
 				...(result.limitsAdjusted?.length ? { limits_adjusted: result.limitsAdjusted } : {}),
 				...(result.granted?.length || result.notGranted?.length || result.limitsSet?.length ? { permissions_tell_the_user: permissionsTellTheUser(result.granted ?? [], result.notGranted ?? [], result.limitsSet ?? [], result.limitsAdjusted ?? []) } : {}),
-				...(result.notGranted?.some(g => g.askUserNow) ? { stop_and_ask_the_user: `Stop building and ask the user in the chat: ${result.notGranted.filter(g => g.askUserNow).map(g => `may card '${g.card}' ${g.permission === 'workspaces.read' ? 'use other workspaces' : 'add workspaces'}${g.because ? ` (${g.because})` : ''}?`).join(' ')} When they confirm, go on right away: update_card with the permission and "user_said" (their words), then finish the workflow.` } : {}),
+				...(permissionAnswer === 'deny' ? { user_answer: 'The user did not allow the high-risk permissions (permissions_not_granted); the canvas was saved without them. Do not tick them again in this chat and do not ask again; say at the end which cards lack them.' } : {}),
+				...(result.notGranted?.some(g => g.askUserNow) && permissionAnswer !== 'deny' ? { stop_and_ask_the_user: `Stop building and ask the user in the chat: ${result.notGranted.filter(g => g.askUserNow).map(g => `may card '${g.card}' ${g.permission === 'workspaces.read' ? 'use other workspaces' : 'add workspaces'}${g.because ? ` (${g.because})` : ''}?`).join(' ')} When they confirm, go on right away: update_card with the permission and "user_said" (their words), then finish the workflow.` } : {}),
 				...(templates.updated.length ? { templates_updated: templates.updated } : {}),
 				...(templates.notUpdated.length ? { templates_not_updated: templates.notUpdated } : {}),
 				...(undefinedVariables.length ? { undefined_variables: undefinedVariables, undefined_variables_suggestion: UNDEFINED_WORKFLOW_VARIABLES_SUGGESTION } : {}),

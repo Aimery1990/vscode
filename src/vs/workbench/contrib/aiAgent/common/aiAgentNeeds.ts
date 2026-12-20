@@ -163,8 +163,9 @@ export function aiAgentPermissionProblem(card: IAiAgentPermissionInput, inWorkfl
 		return undefined;
 	}
 	const tools = ticked(card.agentTools);
-	// CI-171: in a workflow node a card without agentScope works on the whole workspace (ticketWorkflowRuntime.ts)
-	const scope = (typeof card.agentScope === 'string' && ['ticket', 'children', 'workspace'].includes(card.agentScope) ? card.agentScope : inWorkflowNode ? 'workspace' : 'children') as AiAgentScope;
+	// CI-171: in a workflow node a card without agentScope works on the whole workspace (ticketWorkflowRuntime.ts);
+	// CI-203 (B3): in a node it always does (there is no ticket of its own), so no scope warning there
+	const scope = (inWorkflowNode ? 'workspace' : typeof card.agentScope === 'string' && ['ticket', 'children', 'workspace'].includes(card.agentScope) ? card.agentScope : 'children') as AiAgentScope;
 	// CI-196: what the goal needs comes from the check by meaning (none when it was not checked yet)
 	const needs = hint?.needs ?? [];
 	const cardNames = aiAgentCardNameUses(goal, rules).filter(c => !c.permission || !has(tools, c.permission));
@@ -293,6 +294,11 @@ export interface IAiAgentGrantOptions {
 	readonly before: readonly AiAgentPermissionId[];
 	/** The user's own words in the chat that allow what the calling AI ticked (needed for high-risk permissions). */
 	readonly userSaid?: string;
+	/**
+	 * CI-203 (ANYAG-0879, D5): the user allowed the high-risk permissions of this change in a permission request (their
+	 * click): the AI's high-risk ticks stay and the high-risk ones the card's text needs are ticked too.
+	 */
+	readonly approvedByUser?: boolean;
 	readonly by?: string;
 	/** ISO time of the record (tests). */
 	readonly now?: string;
@@ -330,7 +336,7 @@ export function grantAiAgentPermissions(card: Record<string, unknown>, options: 
 	const tools = new Set<AiAgentPermissionId>(ticked(card.agentTools));
 	const before = new Set<AiAgentPermissionId>(options.before);
 	const userSaid = (options.userSaid ?? '').replace(/\s+/g, ' ').trim();
-	const youSaid = userSaid ? `you said "${shorten(userSaid, 160)}"` : '';
+	const youSaid = userSaid ? `you said "${shorten(userSaid, 160)}"` : options.approvedByUser ? 'you allowed it in the permission request' : '';
 	// CI-196: no permission is guessed from goal words any more; only card type names written as tools (structural)
 	const needs: readonly IAiAgentNeed[] = [];
 	const cardNameNeeds = aiAgentCardNameUses(goal, rules).filter(c => c.permission);
@@ -351,7 +357,7 @@ export function grantAiAgentPermissions(card: Record<string, unknown>, options: 
 		if (has([...tools], id)) {
 			continue;
 		}
-		if (isLowRiskPermission(id)) {
+		if (isLowRiskPermission(id) || options.approvedByUser) {
 			tools.add(id);
 			auto.add(id);
 		} else if (!notGranted.some(n => n.permission === id)) {

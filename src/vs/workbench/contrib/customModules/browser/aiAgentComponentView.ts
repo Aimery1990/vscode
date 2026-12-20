@@ -509,8 +509,15 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	for (const [value, label] of Object.entries(SCOPE_LABELS)) {
 		append(scopeSelect, $('option', { value }, label));
 	}
-	// CI-171: in a workflow node a card without a scope works on the whole workspace
-	scopeSelect.value = config.agentScope ?? fb.agentScope ?? (options.inWorkflowNode ? 'workspace' : AI_AGENT_DEFAULTS.agentScope);
+	// CI-171: in a workflow node a card without a scope works on the whole workspace. CI-203 (B3): a node has no ticket of
+	// its own, so there it always works on the whole workspace (the other two choices are shown but cannot be picked)
+	scopeSelect.value = options.inWorkflowNode ? 'workspace' : config.agentScope ?? fb.agentScope ?? AI_AGENT_DEFAULTS.agentScope;
+	if (options.inWorkflowNode) {
+		for (const opt of Array.from(scopeSelect.options)) {
+			opt.disabled = opt.value !== 'workspace';
+		}
+		scopeSelect.title = 'In a workflow node there is no ticket of its own, so the agent works on the whole workspace. Anything outside it asks you first.';
+	}
 	scopeSelect.disabled = ro;
 	scopeSelect.onchange = () => { config.agentScope = scopeSelect.value as AiAgentScope; emit('agentScope'); };
 

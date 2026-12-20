@@ -5,6 +5,7 @@
 import { IComponentRunRequest, IComponentRunResult } from '../../aiAgent/browser/componentToolsRun.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { ICodingToolContext } from '../../aiAgent/common/codingTools.js';
+import { IPermissionAnswer, IShellConfirmAsk } from '../../aiAgent/common/permissionRequest.js';
 import { CARD_FOLDERS_WHERE, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename as resourceBasename, relativePath } from '../../../../base/common/resources.js';
@@ -79,7 +80,7 @@ import { IPathService } from '../../../services/path/common/pathService.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { env as processEnv } from '../../../../base/common/process.js';
 import { IHumanDecisionContext, IHumanDecisionService, normalizeDecisionButtons, publishButtonGroupOutputs, resolveWaitingPrompt } from '../common/humanDecision.js';
-import { IShellComponentConfig, ShellPlanResult, buildShellPlan, buildShellTicketValue, effectiveShellConfig, getShellConfirmationKey, isShellConfigConfirmed, isShellTicketValue, normalizeShellTicketValue, pickShellConfig, publishShellOutputs, runShellPlan, shellFailureResult, shellMainOutput, shellNeedsConfirmationMessage, shellTicketValueOutputText, shellCredentialKey, shellCredentialRefs, SHELL_MAX_OUTPUT_BYTES } from '../../customModules/common/shellComponent.js';
+import { IShellComponentConfig, ShellPlanResult, buildShellPlan, buildShellTicketValue, computeShellConfirmationHash, effectiveShellConfig, getShellConfirmationKey, shellTypeOf, isShellConfigConfirmed, isShellTicketValue, normalizeShellTicketValue, pickShellConfig, publishShellOutputs, runShellPlan, shellFailureResult, shellMainOutput, shellNeedsConfirmationMessage, shellTicketValueOutputText, shellCredentialKey, shellCredentialRefs, SHELL_MAX_OUTPUT_BYTES } from '../../customModules/common/shellComponent.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { inputPriceReader, isAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
 import { checkPermissionHint } from '../../aiAgent/browser/permissionHintRunner.js';
@@ -312,6 +313,12 @@ export interface ITicketRunOptions {
 	 * approval). Never a tool parameter: set only by the AI Agent card runner and Agent Central.
 	 */
 	aiApprovedShell?: boolean;
+	/**
+	 * CI-203 (ANYAG-0879, B5): the run was started by an AI that can ask the user (an AI Agent card, Agent Central): an
+	 * AI-written Shell script nobody confirmed shows a Confirm request (with the script) instead of failing; "Confirm and
+	 * run" confirms it like the card's Confirm button and the step runs. Never a tool parameter.
+	 */
+	askShellConfirm?: (shell: IShellConfirmAsk) => Promise<IPermissionAnswer>;
 }
 
 
@@ -3124,14 +3131,19 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							const rawShellMeta = customMetadata[fieldLabel] ?? customMetadata[field.id];
 							const ticketShell = normalizeShellTicketValue(rawShellMeta);
 							const shellConfig = effectiveShellConfig(pickShellConfig(field), ticketShell);
+							const shellWhere = `ticket '${ticketResult.title || ticketResult.ticketId}'`;
+							let confirmedNow: string | undefined;
+							const askShell = options.askShellConfirm;
 							const shellRes = await this.executeShellComponent(shellConfig, {
 								contextVariables,
 								baseDir: wsUri.fsPath,
 								confirmationMarkers: [field.shellConfirmedHash, ticketShell?.shellConfirmedHash],
 								approvedByAi: options.aiApprovedShell === true,
-								confirmWhere: `ticket '${ticketResult.title || ticketResult.ticketId}'`
+								confirmWhere: shellWhere,
+								// CI-203 (B5): the AI that runs this ticket asks a person to confirm the script, then the step runs
+								...(askShell ? { askConfirm: () => askShell({ shell: shellTypeOf(shellConfig), script: String(shellConfig.shellScript ?? ''), cwd: String(shellConfig.shellCwd ?? '').trim() || undefined, cardLabel: fieldLabel, where: shellWhere }), onConfirmed: (marker: string) => { confirmedNow = marker; } } : {})
 							});
-							customMetadata[fieldLabel] = JSON.stringify(buildShellTicketValue(ticketShell, shellRes));
+							customMetadata[fieldLabel] = JSON.stringify(buildShellTicketValue(confirmedNow ? { ...(ticketShell ?? {}), shellConfirmedHash: confirmedNow } : ticketShell, shellRes));
 							stepOutput = publishShellOutputs(contextVariables, fieldLabel, shellRes, [outputVariableNameOf(field, fieldLabel, runVarNames)]);
 							stepDetails = { ...shellRes };
 							if (!shellRes.ok) {
@@ -6631,9 +6643,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const ticketConfig = pickAiAgentConfig(parseAiAgentTicketValue(storedValue));
 		const templateConfig = pickAiAgentConfig(field);
 		const resolved = effectiveAiAgentConfig(templateConfig, ticketConfig);
-		// CI-171: in a workflow node (no ticket of its own) a card that sets no change scope works on the whole workspace,
-		// so its default permissions (create and run tickets) can work
-		const config = !where.ticket && !ticketConfig.agentScope && !templateConfig.agentScope ? { ...resolved, agentScope: 'workspace' as const } : resolved;
+		// CI-171: in a workflow node (no ticket of its own) a card works on the whole workspace, so its default permissions
+		// (create and run tickets) can work. CI-203 (ANYAG-0879, B3): also when it names "this ticket" / "and its children"
+		// (there is no ticket in a node, so they would allow nothing); anything beyond the workspace asks the user
+		const config = !where.ticket && resolved.agentScope !== 'workspace' ? { ...resolved, agentScope: 'workspace' as const } : resolved;
 		// CI-152: a run that cannot start is stored like any failed run, so the card shows why (not "No answer yet")
 		const notStarted = (message: string) => {
 			const failed = failedAiAgentRunRecord(message, config.targetModel, config.targetProvider);
@@ -6728,10 +6741,20 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				overview: () => codingService.projectOverview(context),
 				suggestFolder: folder => codingService.suggestFolder(folder),
 				// CI-201: the paths and names of the final answer and the documents it wrote are looked up (no model call)
-				checkReferences: query => codingService.checkReferences(context, query)
+				checkReferences: query => codingService.checkReferences(context, query),
+				// CI-204: files to attach only from the card's folders (checked against the folders at that moment)
+				checkAttachments: (toolId, args, ctx) => codingService.checkAttachments(toolId, args, ctx)
 			};
 			// CI-202 (ANYAG-0873): "Always allow" ticks the permission / adds the folder on the card (saved with the run's value)
 			persistGrant = request => {
+				if (request.kind === 'scope') {
+					// CI-203: "Always allow: whole workspace" sets the card's change scope (it was ticked as a permission before)
+					ticketConfig.agentScope = 'workspace';
+					return;
+				}
+				if (request.kind === 'once' || request.kind === 'confirm') {
+					return; // one call only: nothing is stored
+				}
 				if (request.kind === 'folder') {
 					ticketConfig.agentFolders = [...new Set([...(ticketConfig.agentFolders ?? config.agentFolders ?? []), request.missing])];
 					context = { ...context, allowedFolders: [...new Set([...context.allowedFolders, request.missing])] };
@@ -8128,7 +8151,13 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 	async executeShellComponent(
 		config: IShellComponentConfig,
-		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; confirmationMarkers: readonly (string | undefined)[]; confirmWhere: string; approvedByAi?: boolean; token?: CancellationToken }
+		options: {
+			contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; confirmationMarkers: readonly (string | undefined)[]; confirmWhere: string; approvedByAi?: boolean; token?: CancellationToken;
+			/** CI-203 (B5): ask a person to confirm an unconfirmed script (the AI that runs it waits for the answer). */
+			askConfirm?: () => Promise<IPermissionAnswer>;
+			/** CI-203: the person confirmed it: the marker to store (like the card's Confirm button). */
+			onConfirmed?: (marker: string) => void;
+		}
 	): Promise<IShellRunResult> {
 		// 1. A script written / changed by AI runs only after a person confirmed it (CI-55). CI-189: unless an AI that the
 		// user allowed to run commands ("Run commands" on its card, Agent Central "Files and Commands": full) runs it
@@ -8138,7 +8167,18 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			} else {
 				const storage = this.instantiationService.invokeFunction(accessor => accessor.get(IStorageService));
 				const confirmed = await isShellConfigConfirmed(getShellConfirmationKey(storage), config, options.confirmationMarkers);
-				if (!confirmed) {
+				if (!confirmed && options.askConfirm) {
+					// CI-203 (ANYAG-0879, B5): the person answers the Confirm request (the script is shown in it)
+					const answer = await options.askConfirm();
+					if (answer.answer === 'once' || answer.answer === 'always' || answer.answer === 'all') {
+						this.logService.info('[TicketWorkflowRuntime] Shell script confirmed by a person in the Confirm request.');
+						options.onConfirmed?.(await computeShellConfirmationHash(getShellConfirmationKey(storage), config));
+					} else {
+						return shellFailureResult(config, answer.answer === 'deny'
+							? `Not run: the user did not confirm the Shell script (${options.confirmWhere}), so this step did not run. Go on without it; do not run the script another way.`
+							: `Not run: the run stopped while it waited for a person to confirm the Shell script (${options.confirmWhere}).`, { needsConfirmation: true });
+					}
+				} else if (!confirmed) {
 					return shellFailureResult(config, shellNeedsConfirmationMessage(options.confirmWhere), { needsConfirmation: true });
 				}
 			}

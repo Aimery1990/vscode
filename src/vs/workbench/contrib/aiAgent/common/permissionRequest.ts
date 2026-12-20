@@ -5,6 +5,7 @@
 import { IAccessRefusal } from './aiAgentAccessRefusal.js';
 import { permissionById } from './aiAgentToolGroups.js';
 import { componentReadsFilesOnly, RUN_COMPONENT_TOOL } from './componentTools.js';
+import { IToolApprovalNeed } from './toolApproval.js';
 
 /*
  * CI-202 (ANYAG-0873): ask and go on. A tool call refused because a permission or a folder is missing does not end the
@@ -28,8 +29,13 @@ export interface IPermissionRequest {
 	readonly who: string;
 	/** What it wants to do, in plain words: "Read /a/b/notes.md". */
 	readonly action: string;
-	/** folder: a folder to add; permission: a permission to turn on; scope: an AI Agent card's change scope "Whole workspace". */
-	readonly kind: 'folder' | 'permission' | 'scope';
+	/**
+	 * folder: a folder to add; permission: a permission to turn on; scope: an AI Agent card's change scope "Whole
+	 * workspace"; once (CI-203): one call the user allows or not (another workspace, a workflow run someone else started,
+	 * unlocking a canvas, high-risk card permissions, deleting a ticket the user did not ask to delete); confirm (CI-203):
+	 * an AI-written Shell script a person confirms before it runs.
+	 */
+	readonly kind: 'folder' | 'permission' | 'scope' | 'once' | 'confirm';
 	/** permission: its ID (files.read ...); folder: the folder to add (the nearest sensible one). */
 	readonly missing: string;
 	/** permission: its label ("Read files"). */
@@ -45,6 +51,12 @@ export interface IPermissionRequest {
 	readonly alwaysTitle: string;
 	/** Agent Central: offers "Allow all for Agent Central" (sets files and commands to full; SSH / web only when ticked). */
 	readonly offerAll: boolean;
+	/** CI-203: the text of the first button (default "Allow once"). */
+	readonly onceLabel?: string;
+	/** CI-203: the text of the No button (default "Don't allow"). */
+	readonly denyLabel?: string;
+	/** CI-203: the box under the sentence (default: "The call: <tool>" with the parameters, folded). */
+	readonly details?: { readonly summary: string; readonly text: string; readonly open?: boolean };
 }
 
 export type PermissionAnswerKind = 'once' | 'always' | 'all' | 'deny' | 'cancelled';
@@ -93,6 +105,18 @@ export function permissionActionText(tool: string, args: Readonly<Record<string,
 			const script = str(config.shellScript) || str(config.pythonCode) || str(config.sshCommand) || str(config.httpUrl);
 			return `Run the ${type} component${script ? `: ${cut(script, 160)}` : ''}`;
 		}
+		// CI-203 / CI-204: the ticket and workflow tools that can ask, in plain words
+		case 'anyagent_create_ticket': {
+			const files = Array.isArray(args.attachments) ? args.attachments.filter((f): f is string => typeof f === 'string') : [];
+			const where = str(args.workspace_id) ? ` in the workspace ${str(args.workspace_id)}` : '';
+			return `Create the ticket "${cut(str(args.title), 80) || '(no title)'}"${where}${files.length ? ` with the file${files.length > 1 ? 's' : ''} ${files.map(f => cut(f, 160)).join(', ')}` : ''}`;
+		}
+		case 'anyagent_manage_attachments':
+			return str(args.action).toLowerCase() === 'add' ? `Copy the file ${cut(str(args.source_path), 200)} into the ticket ${str(args.ticket_id)}` : `Change the attachments of the ticket ${str(args.ticket_id)}`;
+		case 'anyagent_update_ticket': return `Change the ticket ${str(args.ticket_id)}${str(args.workspace_id) ? ` in the workspace ${str(args.workspace_id)}` : ''}`;
+		case 'anyagent_delete_ticket': return `Delete the ticket ${str(args.ticket_id)}`;
+		case 'anyagent_run_ticket': return `Run the ticket ${str(args.ticket_id)}`;
+		case 'anyagent_edit_workflow': return `Change the workflow ${str(args.ticket_id)}`;
 		default: return `Use ${tool}${path ? ` on ${path}` : ''}`;
 	}
 }
@@ -183,6 +207,9 @@ export function centralSettingForPermission(permission: string): { readonly key:
 
 /** CI-202: what a request needs, in words ("the folder /a/b", "\"Read files\""). */
 export function needsWords(r: Pick<IPermissionRequest, 'kind' | 'missing' | 'label'>): string {
+	if (r.kind === 'once' || r.kind === 'confirm') {
+		return r.label ?? 'your OK';
+	}
 	return r.kind === 'folder' ? `the folder ${r.missing}` : `"${r.label ?? r.missing}"`;
 }
 
@@ -233,7 +260,7 @@ export async function nearestProjectFolder(folder: string, hasGit: (dir: string)
  * commands" for that one call.
  */
 export function grantFor<T extends { readonly permissions: readonly string[]; readonly allowedFolders: readonly string[] }>(ctx: T, r: Pick<IPermissionRequest, 'kind' | 'missing' | 'tool'>, args: Readonly<Record<string, unknown>>): T {
-	if (r.kind === 'scope') {
+	if (r.kind === 'scope' || r.kind === 'once' || r.kind === 'confirm') {
 		return ctx;
 	}
 	if (r.kind === 'folder') {
@@ -300,4 +327,93 @@ export async function runAskingPermission<C extends { readonly permissions: read
 		result = await o.run(ctx);
 	}
 	return result;
+}
+
+function argsJson(args: Readonly<Record<string, unknown>>): string {
+	try {
+		return JSON.stringify(args, undefined, 2);
+	} catch {
+		return String(args);
+	}
+}
+
+/**
+ * CI-203 (ANYAG-0879): a request for one call that no setting allows (another workspace, a workflow run someone else
+ * started, unlocking a canvas, high-risk card permissions, deleting a ticket the user did not ask to delete): the user
+ * answers Allow once or Don't allow (no Always button unless `always` is given). `needs`: what it needs in a few words
+ * ("your OK to change another workspace").
+ */
+export function buildOnceRequest(o: {
+	readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly tool: string;
+	readonly args: Readonly<Record<string, unknown>>; readonly action?: string; readonly why: string; readonly needs: string;
+	readonly onceLabel?: string; readonly always?: { readonly label: string; readonly title: string }; readonly details?: IPermissionRequest['details'];
+}): IPermissionRequest {
+	const action = o.action ?? permissionActionText(o.tool, o.args);
+	return {
+		id: o.id, key: o.key, asker: o.asker, who: o.who, action, kind: 'once', missing: o.needs, label: o.needs,
+		sentence: `${o.who} wants to ${action.charAt(0).toLowerCase()}${action.slice(1)}. ${o.why}`,
+		tool: o.tool, args: argsJson(o.args),
+		alwaysLabel: o.always?.label ?? '', alwaysTitle: o.always?.title ?? '',
+		offerAll: false,
+		...(o.onceLabel ? { onceLabel: o.onceLabel } : {}),
+		...(o.details ? { details: o.details } : {})
+	};
+}
+
+/** CI-203: what an AI-written Shell script of a ticket the AI runs is, for the Confirm request. */
+export interface IShellConfirmAsk {
+	/** bash, zsh, sh, pwsh ... */
+	readonly shell: string;
+	/** The script as written (unresolved). */
+	readonly script: string;
+	readonly cwd?: string;
+	/** The card's title. */
+	readonly cardLabel: string;
+	/** Where the card is ("ticket 'Build report'"). */
+	readonly where: string;
+}
+
+/**
+ * CI-203 (ANYAG-0879, B5): the Confirm request of an AI-written Shell script in a ticket the AI runs: the script is
+ * shown open; "Confirm and run" confirms it like the card's Confirm button (it runs now and later runs do not ask again
+ * until the script changes); "Don't run" fails that step (the agent is told and goes on).
+ */
+export function buildShellConfirmRequest(o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly tool: string; readonly shell: IShellConfirmAsk }): IPermissionRequest {
+	const s = o.shell;
+	return {
+		id: o.id, key: o.key, asker: o.asker, who: o.who,
+		action: `Run the Shell script "${s.cardLabel}" of ${s.where}`,
+		kind: 'confirm', missing: 'shell.confirm', label: 'a person\'s Confirm of the script',
+		sentence: `${o.who} runs ${s.where}. Its Shell card "${s.cardLabel}" has a script written or changed by AI that no person has confirmed yet. Check the script below: confirm it to run this step and go on.`,
+		tool: o.tool, args: s.script,
+		onceLabel: 'Confirm and run',
+		alwaysLabel: '', alwaysTitle: '',
+		denyLabel: 'Don\'t run',
+		offerAll: false,
+		details: { summary: `The script (${s.shell}${s.cwd ? `, in ${s.cwd}` : ''})`, text: s.script, open: true }
+	};
+}
+
+/** CI-203 (D3 / D5): the request of a tool that needs the user's OK in the middle of its work (toolApproval.ts). */
+export function toolApprovalRequest(need: IToolApprovalNeed, o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly tool: string; readonly args: Readonly<Record<string, unknown>> }): IPermissionRequest {
+	return buildOnceRequest({ ...o, action: need.action, why: need.why, needs: need.needs, onceLabel: need.allowLabel });
+}
+
+/** CI-204 (ANYAG-0880): the tools that copy a file of this computer into a ticket. */
+export const ATTACHMENT_TOOLS: readonly string[] = ['anyagent_create_ticket', 'anyagent_manage_attachments'];
+
+/**
+ * CI-204: the local file paths a call copies into a ticket (anyagent_create_ticket attachments, anyagent_manage_attachments
+ * add source_path), as given; ~ and file:// are left for the check to expand.
+ */
+export function attachmentPathsOf(tool: string, args: Readonly<Record<string, unknown>>): string[] {
+	const text = (v: unknown) => typeof v === 'string' && v.trim() ? [v.trim()] : [];
+	if (tool === 'anyagent_create_ticket') {
+		const list = Array.isArray(args.attachments) ? args.attachments : text(args.attachments);
+		return list.flatMap(item => text(item && typeof item === 'object' ? (item as Record<string, unknown>).path ?? (item as Record<string, unknown>).source_path : item));
+	}
+	if (tool === 'anyagent_manage_attachments' && String(args.action ?? '').trim().toLowerCase() === 'add') {
+		return text(args.source_path);
+	}
+	return [];
 }
