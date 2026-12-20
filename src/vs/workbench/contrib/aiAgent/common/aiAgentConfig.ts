@@ -695,7 +695,12 @@ export function insertCardReference(goal: string, title: string, selection: { re
 	if (selection) {
 		const start = Math.max(0, Math.min(goal.length, selection.start));
 		const end = Math.max(start, Math.min(goal.length, selection.end));
-		return { value: goal.slice(0, start) + ref + goal.slice(end), caret: start + ref.length };
+		// a space on a side where the reference would touch a letter (e.g. "Summarize {Build log}the build")
+		const before = start > 0 && !/\s/.test(goal[start - 1]) ? ' ' : '';
+		// allow-any-unicode-next-line
+		const after = end < goal.length && !/[\s.,;:!?)\]}，。；：！？）]/.test(goal[end]) ? ' ' : '';
+		const piece = before + ref + after;
+		return { value: goal.slice(0, start) + piece + goal.slice(end), caret: start + before.length + ref.length };
 	}
 	const base = goal.replace(/\s+$/, '');
 	const value = base ? `${base}\n${ref}` : ref;

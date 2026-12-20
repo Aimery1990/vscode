@@ -83,6 +83,8 @@ suite('AI Agent card: card values only through {card title} (CI-209)', () => {
 		assert.deepStrictEqual(insertCardReference('Read X now', 'Log', { start: 5, end: 6 }), { value: 'Read {Log} now', caret: 10 });
 		assert.deepStrictEqual(insertCardReference('Read this.\n', 'AI Agent 开发阅读器组件', undefined), { value: 'Read this.\n{AI Agent 开发阅读器组件}', caret: 'Read this.\n{AI Agent 开发阅读器组件}'.length });
 		assert.deepStrictEqual(insertCardReference('', 'A', undefined), { value: '{A}', caret: 3 });
+		assert.deepStrictEqual(insertCardReference('Summarize the build.', 'Build log', { start: 10, end: 10 }), { value: 'Summarize {Build log} the build.', caret: 21 });
+		assert.deepStrictEqual(insertCardReference('See.', 'Log', { start: 3, end: 3 }), { value: 'See {Log}.', caret: 9 });
 	});
 
 	test('takeOldContextCards: from the card or its config, in every spelling; removed from them', () => {
