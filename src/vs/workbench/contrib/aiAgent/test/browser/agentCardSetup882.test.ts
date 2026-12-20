@@ -7,6 +7,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { ICustomField } from '../../../entityPersistence/common/entityPersistence.js';
 import { applyComponentEdits, isComponentEditError, parseComponentEditOps } from '../../../customModules/common/componentEdits.js';
 import { aiAgentSettingsFromAi } from '../../common/aiAgentCardSettings.js';
+import { effectiveAiAgentConfig, shownAiAgentConfig } from '../../common/aiAgentConfig.js';
 import { completionContinueMessage } from '../../common/completionCheck.js';
 import { AGENT_WORK_GUIDE } from '../../common/componentTools.js';
 import { fromFileRefs, isFromFileError, resolveFromFileArgs, textSection } from '../../common/fromFile.js';
@@ -89,5 +90,18 @@ suite('ANYAG-0882 setting up an AI Agent card', () => {
 	test('the selected card of the Focus context is the target of "this card" (anyagent_edit_components card / after)', () => {
 		const prompt = buildFocusContextPrompt({ ticketId: 'DEMOW-0116', ticketPath: 'DEMOW-0116', view: 'details', folder: 'file:///w/DEMOW-0116' } as never, { kind: 'card', card: { fieldId: 'ai_agent_1', title: 'AI Agent 1', type: 'ai_agent' } } as never);
 		assert.match(prompt, /anyagent_edit_components ticket_id 'DEMOW-0116' with card 'ai_agent_1' \(update\) or after 'ai_agent_1' \(add\)/);
+	});
+
+	test('CI-206: the panel shows what a run uses: the card\'s settings with the ticket value\'s non-empty ones on top; model, provider and key together', () => {
+		const card = { agentGoal: 'G card', agentInstructions: 'R card', targetProvider: 'aliyun', targetModel: 'qwen3.8-max', agentTools: ['tickets.read', 'commands.run'] as never, agentFolders: ['/p'] };
+		assert.deepStrictEqual(shownAiAgentConfig(card, {}), card);
+		const shown = shownAiAgentConfig(card, { agentGoal: '', agentInstructions: 'R value', targetModel: 'other' });
+		assert.strictEqual(shown.agentGoal, 'G card');
+		assert.strictEqual(shown.agentInstructions, 'R value');
+		assert.strictEqual(shown.targetModel, 'other');
+		assert.strictEqual(shown.targetProvider, undefined);
+		const run = effectiveAiAgentConfig(card, { agentGoal: '', agentInstructions: 'R value' });
+		const panel = shownAiAgentConfig(card, { agentGoal: '', agentInstructions: 'R value' });
+		assert.deepStrictEqual([panel.agentGoal, panel.agentInstructions, panel.targetModel, panel.agentFolders], [run.agentGoal, run.agentInstructions, run.targetModel, run.agentFolders]);
 	});
 });

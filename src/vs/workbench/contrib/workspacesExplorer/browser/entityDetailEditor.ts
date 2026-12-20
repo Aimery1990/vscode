@@ -102,7 +102,7 @@ import { renderComponentOutputView } from '../../customModules/browser/component
 import { OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { TicketDataEngine } from './tools/ticketDataEngine.js';
-import { AI_AGENT_CONFIG_KEYS, AI_AGENT_DEFAULTS, buildAiAgentTicketValue, IAiAgentConfig, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_CONFIG_KEYS, AI_AGENT_DEFAULTS, buildAiAgentTicketValue, IAiAgentConfig, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord, shownAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
 import { buildCardMemoryText, CARD_MEMORY_HELP, CARD_MEMORY_USED_LABEL, ICardMemoryText, isCardMemoryOn, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { ITicketSummaryService } from '../common/ticketSummary.js';
@@ -19965,7 +19965,9 @@ ${rawErr}
 			const schemaField = fields.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
 			const templateConfig = pickAiAgentConfig(schemaField);
 			const stored = parseAiAgentTicketValue(card.getAttribute('data-ai-agent-json') || '');
-			let ticketConfig: IAiAgentConfig = pickAiAgentConfig(stored);
+			// CI-206: a Freestyle ticket's card has no template: its own settings (structure) and the ticket value's together are
+			// what a run uses, so the panel shows them as the card's values (not as grey template hints)
+			let ticketConfig: IAiAgentConfig = isFreestyleTicketType(this._entityType) ? shownAiAgentConfig(templateConfig, pickAiAgentConfig(stored)) : pickAiAgentConfig(stored);
 			let record = pickAiAgentRunRecord(stored);
 			const entityUri = this._entityUri;
 			const ticketFolder = entityUri ? (entityUri.path.endsWith('.md') ? ticketFolderOfFile(entityUri) : entityUri) : undefined;

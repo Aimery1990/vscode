@@ -11,7 +11,8 @@ import { EDIT_COMPONENTS_TOOL } from '../../../aiAgent/common/componentTools.js'
 import { applyComponentEdits, findCardOf, IComponentEditOp, IComponentEditResult, isComponentEditError, parseComponentEditOps } from '../../../customModules/common/componentEdits.js';
 import { ICustomField } from '../../../entityPersistence/common/entityPersistence.js';
 import { AI_AGENT_SETTING_NAMES, aiAgentSettingsFromAi } from '../../../aiAgent/common/aiAgentCardSettings.js';
-import { AI_AGENT_CONFIG_KEYS, aiAgentTicks, floorAiSetAgentLimits, IAiLimitAdjustment, parseAiAgentTicketValue, pickAiAgentConfig } from '../../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_CONFIG_KEYS, aiAgentTicks, floorAiSetAgentLimits, IAiLimitAdjustment, parseAiAgentTicketValue, pickAiAgentConfig, shownAiAgentConfig } from '../../../aiAgent/common/aiAgentConfig.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { grantAiAgentPermissions, IAiAgentGrantResult } from '../../../aiAgent/common/aiAgentNeeds.js';
 import { AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS } from '../../../aiAgent/common/aiAgentToolGroups.js';
 import { ICustomModulesService } from '../../../customModules/common/customModules.js';
@@ -241,12 +242,16 @@ export class EditComponentsTool implements IToolImpl {
 		if (isComponentEditError(r)) {
 			return failure(`${r.error} Nothing was changed.`);
 		}
-		// AI Agent settings are the ticket's own values (a set ticket value wins over the card's structure): they go there
+		// CI-206: a Freestyle ticket keeps an AI Agent card's settings in its structure (freestyle_schema.json), like a card set
+		// up by hand, so the ticket page's settings panel and the run read the same thing; config keys in the card's ticket
+		// value would win over them, so they are taken out of the value (its run record stays). A ticket of a template: the
+		// settings are the ticket's own values (the template's card is the template's).
 		const values: { label: string; value: Record<string, unknown> }[] = [];
 		const grants: IAiAgentGrantResult[] = [];
 		const limits: IAiLimitAdjustment[] = [];
 		const keys = new Set<string>(AI_AGENT_CONFIG_KEYS);
 		const fields = r.fields.map(f => ({ ...f }));
+		const agentLabels: string[] = [];
 		for (const f of fields) {
 			const sent = r.updates.get(f.id);
 			if (f.type !== 'ai_agent' || !sent) {
@@ -256,14 +261,12 @@ export class EditComponentsTool implements IToolImpl {
 			for (const k of Object.keys(sent)) {
 				if (keys.has(k)) {
 					agentSettings[k] = sent[k];
-					if (freestyle) {
-						delete (f as unknown as Record<string, unknown>)[k];
-					}
 				}
 			}
 			if (!Object.keys(agentSettings).length) {
 				continue;
 			}
+			agentLabels.push(f.label);
 			let stored: Record<string, unknown> = {};
 			if (!r.addedIds.has(f.id)) {
 				try { stored = parseAiAgentTicketValue(await this.engine.getTicketData(paths.workspaceId, paths.ticketId, `/Custom/${f.label}`)) ?? {}; } catch { stored = {}; }
@@ -275,7 +278,28 @@ export class EditComponentsTool implements IToolImpl {
 			const rules = this.agentRules(agentSettings, { config: beforeConfig, ticks: beforeTicks }, userSaid, f.label, approval.answer === 'allow');
 			if (rules.grant) { grants.push(rules.grant); }
 			limits.push(...rules.limits);
-			values.push({ label: f.label, value: { ...stored, ...agentSettings } });
+			if (freestyle) {
+				// the effective settings before (structure + value) with this change on top, all in the structure
+				const field = f as unknown as Record<string, unknown>;
+				for (const [k, v] of Object.entries({ ...beforeConfig, ...agentSettings })) {
+					if (v === undefined || v === null || v === '') {
+						delete field[k];
+					} else {
+						field[k] = v;
+					}
+				}
+				for (const k of ['agentToolsGrantedBy', 'limitsSetBy']) {
+					if (stored[k] !== undefined && agentSettings[k] === undefined) {
+						field[k] = stored[k];
+					}
+				}
+				const leftovers = Object.keys(stored).filter(k => keys.has(k) || k === 'agentToolsGrantedBy' || k === 'limitsSetBy' || k === 'agentToolsVersion');
+				if (leftovers.length) {
+					values.push({ label: f.label, value: Object.fromEntries(Object.entries(stored).filter(([k]) => !leftovers.includes(k))) });
+				}
+			} else {
+				values.push({ label: f.label, value: { ...stored, ...agentSettings } });
+			}
 		}
 		const asked = this.askFirst(approval, grants, limits, `ticket ${paths.ticketId}`);
 		if (asked) {
@@ -287,10 +311,13 @@ export class EditComponentsTool implements IToolImpl {
 		for (const v of values) {
 			await this.engine.updateTicket({
 				workspace_id: paths.workspaceId, ticket_id: paths.ticketId, updates: { [`/Custom/${v.label}`]: v.value },
-				worklog_record: { user_request: 'Set up an AI Agent card', update_summary: `Settings of the card "${v.label}" set by anyagent_edit_components`, update_details: Object.keys(v.value).filter(k => keys.has(k)).map(k => `${k} set`).join('\n'), update_conclusion: 'AI Agent card settings saved' }
+				worklog_record: freestyle
+					? { user_request: 'Set up an AI Agent card', update_summary: `Settings of the card "${v.label}" moved to the card itself`, update_details: 'Settings stored in the ticket value were taken out (the card keeps them)', update_conclusion: 'AI Agent card settings saved on the card' }
+					: { user_request: 'Set up an AI Agent card', update_summary: `Settings of the card "${v.label}" set by anyagent_edit_components`, update_details: Object.keys(v.value).filter(k => keys.has(k)).map(k => `${k} set`).join('\n'), update_conclusion: 'AI Agent card settings saved' }
 			}, { normalizeAiText: false, updateBy: 'AI Agent' });
 		}
-		const after = values.length ? await this.cardSettings(paths.workspaceId, paths.ticketId, values.map(v => v.label)) : undefined;
+		// CI-206: the report is read back from where the settings panel reads them (the card, then the ticket value)
+		const after = agentLabels.length ? await this.cardSettings(paths, agentLabels, freestyle ? undefined : schema!.fields || []) : undefined;
 		// an AI Agent card added here without a goal does nothing when run: say so, so the AI sets it now
 		const noGoal = fields.filter(f => f.type === 'ai_agent' && r.addedIds.has(f.id) && !String((after?.[f.label] as { agentGoal?: unknown } | undefined)?.agentGoal ?? '').trim()).map(f => f.label);
 		return result({
@@ -302,14 +329,20 @@ export class EditComponentsTool implements IToolImpl {
 		}, `Changed the cards of ${freestyle ? 'Freestyle ' : ''}ticket ${paths.ticketId}.`);
 	}
 
-	/** What the AI Agent cards now hold (read back from the ticket; long texts shortened). */
-	private async cardSettings(ws: string, ticket: string, labels: readonly string[]): Promise<Record<string, unknown>> {
+	/**
+	 * CI-206: what the AI Agent cards now hold, read back from disk the way the settings panel and the run read them (the
+	 * card's own settings, a non-empty ticket value setting winning over it); long texts shortened.
+	 */
+	private async cardSettings(paths: { readonly workspaceId: string; readonly ticketId: string; readonly folderUri: URI }, labels: readonly string[], templateFields: readonly ICustomField[] | undefined): Promise<Record<string, unknown>> {
 		const out: Record<string, unknown> = {};
+		// a Freestyle ticket's structure is read again from its file; a template ticket's card is its template's
+		const schemaFields = templateFields ?? ((await readFreestyleSchema(this.fileService, paths.folderUri))?.fields ?? []);
 		for (const label of labels) {
-			try {
-				const v = parseAiAgentTicketValue(await this.engine.getTicketData(ws, ticket, `/Custom/${label}`)) ?? {};
-				out[label] = Object.fromEntries(Object.entries(pickAiAgentConfig(v)).map(([k, x]) => [k, typeof x === 'string' && x.length > 160 ? `${x.slice(0, 160)}... (${x.length} characters)` : x]));
-			} catch { /* not readable */ }
+			const field = schemaFields.find(f => f.label === label);
+			let value: Record<string, unknown> = {};
+			try { value = parseAiAgentTicketValue(await this.engine.getTicketData(paths.workspaceId, paths.ticketId, `/Custom/${label}`)) ?? {}; } catch { value = {}; }
+			const shown = shownAiAgentConfig(pickAiAgentConfig(field ?? {}), pickAiAgentConfig(value));
+			out[label] = Object.fromEntries(Object.entries(shown).map(([k, x]) => [k, typeof x === 'string' && x.length > 160 ? `${x.slice(0, 160)}... (${x.length} characters)` : x]));
 		}
 		return out;
 	}

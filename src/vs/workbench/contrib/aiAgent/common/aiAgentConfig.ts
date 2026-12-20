@@ -644,6 +644,26 @@ export function settleAiAgentMemoryInValue(value: unknown): unknown {
 }
 
 /** The settings a run uses: the ticket's own settings win over the template's; then the defaults. */
+/**
+ * CI-206: the settings a card's settings panel shows: the card's own (template / Freestyle structure) with each setting
+ * the ticket value sets (not empty) on top, the same rule a run uses (effectiveAiAgentConfig), so the panel never shows
+ * less than the run uses. The model, provider and key go together (a ticket that chose a model keeps its own).
+ */
+export function shownAiAgentConfig(template: IAiAgentConfig, ticket: IAiAgentConfig): IAiAgentConfig {
+	const out: IAiAgentConfig = { ...template };
+	for (const [k, v] of Object.entries(ticket)) {
+		if (v !== undefined && !(typeof v === 'string' && v.trim() === '')) {
+			Reflect.set(out, k, v);
+		}
+	}
+	if (ticket.targetModel || ticket.targetProvider || ticket.targetCredentialId) {
+		out.targetModel = ticket.targetModel;
+		out.targetProvider = ticket.targetProvider;
+		out.targetCredentialId = ticket.targetCredentialId;
+	}
+	return out;
+}
+
 export function effectiveAiAgentConfig(template: IAiAgentConfig, ticket: IAiAgentConfig): IResolvedAiAgentConfig {
 	const pick = <K extends keyof IAiAgentConfig>(key: K): IAiAgentConfig[K] => {
 		const own = ticket[key];
