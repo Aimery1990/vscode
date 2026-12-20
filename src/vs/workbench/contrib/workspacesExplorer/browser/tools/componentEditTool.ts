@@ -72,7 +72,7 @@ export class EditComponentsTool implements IToolImpl {
 			modelDescription: 'Add, change or remove cards (components) of ONE template (template_id) or ONE Freestyle ticket (ticket_id), without sending the whole card list; all operations or none. NOT for the cards of a workflow node: those are changed with anyagent_edit_workflow (its cards are {type, title, settings}). '
 				+ 'operations: [{"action": "add", "type": "ai_agent", "title": "Reader Agent", "after": "<id or title of a card>", "settings": {...}}, {"action": "update", "card": "<id or title>", "settings": {...}}, {"action": "remove", "card": "<id or title>"}]. '
 				+ 'settings are the component\'s settings (anyagent_get_component_spec); an update changes only the settings it sends; a new card goes after / before a named card, at index (after Title), or last; the Title card cannot be changed; to give a card another title, add a new card and remove the old one. '
-				+ `An AI Agent card takes: ${AI_AGENT_SETTING_NAMES}. High-risk permissions and lower limits need "user_said" (the user's own words); without them AnyAgent asks the user in the chat (Allow / Don't allow) and finishes this same call with the answer. `
+				+ `An AI Agent card takes: ${AI_AGENT_SETTING_NAMES}. When the user's message names the permissions or limits, ALWAYS pass "user_said" quoting those words of the user: they are then set at once, with no question. Without the user's words, high-risk permissions and lower limits are asked for in the chat (Allow / Don't allow) before saving. `
 				+ 'A LONG TEXT is never retyped: give the value as {"from_file": "<path>", "from_heading": "## Goal", "to_heading": "## Rules"} and it is copied verbatim from that file (the section between the headings; without headings the whole file). '
 				+ 'A template is saved through anyagent_generate_custom_module (same checks; a {variable} its cards use but no card defines is added to its Inputs card) and changes every new ticket of it. On a ticket made from a template only the settings of its AI Agent cards can be changed here (its other cards are the template\'s: the error names the template). '
 				+ 'When the user means "this card" / "the selected card", use the card_field_id of the Focus context as card.',
@@ -84,7 +84,7 @@ export class EditComponentsTool implements IToolImpl {
 					template_id: { type: 'string', description: 'The template (module id) whose cards change. Give this or ticket_id.' },
 					ticket_id: { type: 'string', description: 'A Freestyle ticket (ID or Ticket Path) whose own cards change. Give this or template_id.' },
 					workspace_id: { type: 'string', description: 'Optional: the workspace (code, name or root ticket ID); default: from the ticket ID, else the current workspace.' },
-					user_said: { type: 'string', description: 'The user\'s own words (quoted) that allow high-risk AI Agent permissions or lower limits, for every operation of this call.' },
+					user_said: { type: 'string', description: 'Required when the user\'s message names the AI Agent permissions (tools) or limits: quote those words of the user exactly (e.g. "Tools: read files, write files, run commands; no limits"). Applies to every operation of this call.' },
 					storage_scope: { type: 'string', enum: ['global', 'workspace'], description: 'Template only, optional: \'workspace\' changes the workspace\'s own copy of the template (as in anyagent_generate_custom_module).' },
 					operations: {
 						type: 'array',
