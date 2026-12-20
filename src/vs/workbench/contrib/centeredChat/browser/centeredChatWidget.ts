@@ -5471,7 +5471,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	private centralRunTicket(toolId: string, args: Record<string, unknown>, token: CancellationToken, askShellConfirm?: (shell: IShellConfirmAsk) => Promise<IPermissionAnswer>): Promise<IToolResult> | undefined {
 		const commands = this.centralPermissions().includes('commands.run');
 		// CI-203 (B5): without "Run commands" an AI-written Shell script of the ticket asks the user's Confirm in the chat
-		if (toolId !== 'anyagent_run_ticket' || (!commands && !askShellConfirm)) {
+		// CI-203: also a workflow it starts (Shell cards in its nodes)
+		if ((toolId !== 'anyagent_run_ticket' && toolId !== 'anyagent_execute_workflow') || (!commands && !askShellConfirm)) {
 			return undefined;
 		}
 		const host = getAiAgentRunToolHost();
@@ -5486,10 +5487,26 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	private askInChat(ask: { readonly host: HTMLElement; readonly onToken: (t: string) => void }, request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> {
 		const view = renderPermissionRequest(ask.host, request, a => permissionRequests.answer(request.id, a));
 		view.scrollIntoView({ block: 'nearest' });
-		return permissionRequests.ask(request, token).then(a => {
+		return this.whileRequestShown(permissionRequests.ask(request, token).then(a => {
 			ask.onToken(`>\n> **Permission:** ${request.action} (needs ${needsWords(request)}): ${permissionAnswerWords(a)}.\n`);
 			return a;
-		}).finally(() => view.remove());
+		})).finally(() => view.remove());
+	}
+
+	/** CI-203: permission requests shown in this chat now (the short notices above the input never cover them). */
+	private shownRequests = 0;
+
+	/** CI-203: while a request waits, the short notices ("Started a new conversation", "Copied") are not shown over the chat. */
+	private whileRequestShown<T>(p: Promise<T>): Promise<T> {
+		this.shownRequests++;
+		this.element?.classList.add('has-permission-request');
+		this.inlineNotice?.classList.remove('visible');
+		return p.finally(() => {
+			this.shownRequests = Math.max(0, this.shownRequests - 1);
+			if (this.shownRequests === 0) {
+				this.element?.classList.remove('has-permission-request');
+			}
+		});
 	}
 
 	/**
@@ -5591,7 +5608,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			ask: request => {
 				const view = renderPermissionRequest(ask!.host, request, a => permissionRequests.answer(request.id, a));
 				view.scrollIntoView({ block: 'nearest' });
-				return permissionRequests.ask(request, token).finally(() => view.remove());
+				return this.whileRequestShown(permissionRequests.ask(request, token)).finally(() => view.remove());
 			},
 			persist: (request, a) => service.applyCentralAnswer(request, a),
 			onAnswer: (request, a) => ask?.onToken(`>\n> **Permission:** ${request.action} (needs ${request.kind === 'folder' ? `the folder ${request.missing}` : `"${request.label}"`}): ${permissionAnswerWords(a)}.\n`)

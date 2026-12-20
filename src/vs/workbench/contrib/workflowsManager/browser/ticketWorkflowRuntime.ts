@@ -6,6 +6,7 @@ import { IComponentRunRequest, IComponentRunResult } from '../../aiAgent/browser
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { ICodingToolContext } from '../../aiAgent/common/codingTools.js';
 import { IPermissionAnswer, IShellConfirmAsk } from '../../aiAgent/common/permissionRequest.js';
+import { readCanvasLock } from '../common/workflowCanvasLock.js';
 import { CARD_FOLDERS_WHERE, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename as resourceBasename, relativePath } from '../../../../base/common/resources.js';
@@ -3133,12 +3134,13 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							const shellConfig = effectiveShellConfig(pickShellConfig(field), ticketShell);
 							const shellWhere = `ticket '${ticketResult.title || ticketResult.ticketId}'`;
 							let confirmedNow: string | undefined;
-							const askShell = options.askShellConfirm;
+							// CI-203: also a ticket run inside a run an AI started (its call chain carries the asker)
+							const askShell = options.askShellConfirm ?? options.callChain?.askShellConfirm;
 							const shellRes = await this.executeShellComponent(shellConfig, {
 								contextVariables,
 								baseDir: wsUri.fsPath,
 								confirmationMarkers: [field.shellConfirmedHash, ticketShell?.shellConfirmedHash],
-								approvedByAi: options.aiApprovedShell === true,
+								approvedByAi: options.aiApprovedShell === true || options.callChain?.aiApprovedShell === true,
 								confirmWhere: shellWhere,
 								// CI-203 (B5): the AI that runs this ticket asks a person to confirm the script, then the step runs
 								...(askShell ? { askConfirm: () => askShell({ shell: shellTypeOf(shellConfig), script: String(shellConfig.shellScript ?? ''), cwd: String(shellConfig.shellCwd ?? '').trim() || undefined, cardLabel: fieldLabel, where: shellWhere }), onConfirmed: (marker: string) => { confirmedNow = marker; } } : {})
@@ -4511,7 +4513,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					const agentRun = await this._runAiAgentField(field, fieldLabel, undefined, contextVariables, {
 						workspaceUri: nodeWorkspace,
 						callChain,
-						cardKey: nodeKey
+						cardKey: nodeKey,
+						// CI-203: "Always allow" on this card is saved into the workflow definition (the card's own settings)
+						...(humanDecisionContext?.workflowNodeId ? { node: { workflowUri: wsUri, nodeId: humanDecisionContext.workflowNodeId, field } } : {})
 					}, () => this._cancelEpoch !== startEpoch);
 					const traceLines = agentRun.record.trace.map(t => `Step ${t.step} · ${t.kind === 'tool' ? `Used tool: ${t.tool}` : t.kind === 'blocked' ? `Not allowed: ${t.tool}` : t.kind === 'notice' ? `Note: ${t.text}` : t.kind === 'thinking' ? `Thinking: ${(t.text || '').slice(0, 160)}` : (t.text || '').slice(0, 160)}`);
 					const changeLines = (agentRun.record.changes ?? []).map(ch => `Changed · ${ch.kind} ${ch.id}${ch.title ? ` "${ch.title}"` : ''}${ch.what ? `: ${ch.what}` : ''}`);
@@ -5037,14 +5041,28 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					// Shell component (CI-55): same outputs as a ticket run
 					const shellConfig = pickShellConfig(field);
 					const nodeName = humanDecisionContext?.workflowNodeLabel;
+					const nodeWhere = nodeName ? `the workflow node '${nodeName}' (component '${fieldLabel}')` : `the workflow node with the component '${fieldLabel}'`;
+					// CI-203 (ANYAG-0879, B5): a run an AI started (AI Agent card, Agent Central) asks a person to confirm the script
+					const nodeAsk = callChain?.askShellConfirm;
 					const shellRes = await this.executeShellComponent(shellConfig, {
 						contextVariables,
 						token: aiOptions?.token,
 						// CI-155: with a run folder the script starts inside it
 						baseDir: (runFolderUri ?? workUri).fsPath,
 						confirmationMarkers: [field.shellConfirmedHash],
-						approvedByAi: aiOptions?.aiApprovedShell === true,
-						confirmWhere: nodeName ? `the workflow node '${nodeName}' (component '${fieldLabel}')` : `the workflow node with the component '${fieldLabel}'`
+						approvedByAi: aiOptions?.aiApprovedShell === true || callChain?.aiApprovedShell === true,
+						confirmWhere: nodeWhere,
+						...(nodeAsk ? {
+							askConfirm: () => nodeAsk({ shell: shellTypeOf(shellConfig), script: String(shellConfig.shellScript ?? ''), cwd: String(shellConfig.shellCwd ?? '').trim() || undefined, cardLabel: fieldLabel, where: nodeWhere }),
+							// stored like the node card's Confirm: on the card in the workflow definition
+							onConfirmed: (marker: string) => {
+								field.shellConfirmedHash = marker;
+								const nodeId = humanDecisionContext?.workflowNodeId;
+								if (nodeId) {
+									void this._patchNodeComponent(wsUri, nodeId, field.id || fieldLabel, { shellConfirmedHash: marker });
+								}
+							}
+						} : {})
 					});
 					field.shellLastResult = buildShellTicketValue(undefined, shellRes).shellLastResult;
 					stepOutput = publishShellOutputs(contextVariables, fieldLabel, shellRes, [outputVariableNameOf(field, fieldLabel)]);
@@ -6639,6 +6657,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		readonly storedValues?: Readonly<Record<string, unknown>>;
 		/** CI-191: go on from the progress saved in `storedValue` (the card's Continue). */
 		readonly continueRun?: boolean;
+		/** CI-203: a card in a workflow node: where its settings live (the workflow definition). */
+		readonly node?: { readonly workflowUri: URI; readonly nodeId: string; readonly field: IRuntimeCustomField };
 	}, isCancelled: () => boolean, onMessage?: (message: string) => void): Promise<{ output: unknown; record: IAiAgentRunRecord; ticketValue: Record<string, unknown>; error?: string }> {
 		const ticketConfig = pickAiAgentConfig(parseAiAgentTicketValue(storedValue));
 		const templateConfig = pickAiAgentConfig(field);
@@ -6746,7 +6766,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				checkAttachments: (toolId, args, ctx) => codingService.checkAttachments(toolId, args, ctx)
 			};
 			// CI-202 (ANYAG-0873): "Always allow" ticks the permission / adds the folder on the card (saved with the run's value)
-			persistGrant = request => {
+			persistGrant = async request => {
 				if (request.kind === 'scope') {
 					// CI-203: "Always allow: whole workspace" sets the card's change scope (it was ticked as a permission before)
 					ticketConfig.agentScope = 'workspace';
@@ -6754,6 +6774,18 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				}
 				if (request.kind === 'once' || request.kind === 'confirm') {
 					return; // one call only: nothing is stored
+				}
+				if (!where.ticket && where.node) {
+					// CI-203: a card in a workflow node keeps its settings in the workflow definition: Always allow is saved there
+					// (shown on the card afterwards); the run goes on with it right away
+					const f = where.node.field as IRuntimeCustomField & { agentFolders?: string[]; agentTools?: AiAgentPermissionId[]; agentToolsVersion?: number };
+					const patch: Record<string, unknown> = request.kind === 'folder'
+						? { agentFolders: [...new Set([...(Array.isArray(f.agentFolders) ? f.agentFolders : config.agentFolders ?? []), request.missing])] }
+						: { agentTools: [...new Set([...(Array.isArray(f.agentTools) ? f.agentTools : config.agentTools), request.missing as AiAgentPermissionId])], agentToolsVersion: AI_AGENT_TOOLS_VERSION };
+					Object.assign(f, patch);
+					context = request.kind === 'folder' ? { ...context, allowedFolders: [...new Set([...context.allowedFolders, request.missing])] } : { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
+					await this._patchNodeComponent(where.node.workflowUri, where.node.nodeId, String(f.id || fieldLabel), patch);
+					return;
 				}
 				if (request.kind === 'folder') {
 					ticketConfig.agentFolders = [...new Set([...(ticketConfig.agentFolders ?? config.agentFolders ?? []), request.missing])];
@@ -8149,6 +8181,42 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		}
 	}
 
+	/**
+	 * CI-203 (ANYAG-0879): writes settings of one card of a workflow node into the workflow definition (the canvas file
+	 * of a workflow, or a Sub-Workflow's definition), the way the node card's own settings are saved: the user's Confirm of
+	 * a Shell script, or "Always allow" on an AI Agent card in a node. A locked canvas is not changed ('locked').
+	 */
+	async _patchNodeComponent(workflowUri: URI, nodeId: string, componentId: string, patch: Record<string, unknown>): Promise<'saved' | 'locked' | 'not_found'> {
+		const isFile = /\.json$|\.workflow$/.test(workflowUri.path);
+		const dir = isFile ? (workflowUri.path.endsWith('/.agents/workflow_flowchart.json') || workflowUri.path.endsWith('/.agents/sub_workflow.json') ? URI.joinPath(workflowUri, '..', '..') : URI.joinPath(workflowUri, '..')) : workflowUri;
+		for (const file of [URI.joinPath(dir, '.agents', 'workflow_flowchart.json'), URI.joinPath(dir, '.agents', 'sub_workflow.json')]) {
+			try {
+				if (!(await this.fileService.exists(file))) {
+					continue;
+				}
+				const text = (await this.fileService.readFile(file)).value.toString();
+				const parsed = JSON.parse(text) as { nodes?: { id?: string; pipeline?: { id?: string; component?: Record<string, unknown> }[] }[]; locked?: boolean };
+				const node = parsed?.nodes?.find(n => n?.id === nodeId);
+				const step = node?.pipeline?.find(st => st?.component?.id === componentId || st?.id === componentId || st?.component?.label === componentId);
+				if (!step?.component) {
+					continue;
+				}
+				if (readCanvasLock(parsed).locked) {
+					this.logService.warn(`[TicketWorkflowRuntime] The workflow is locked: ${Object.keys(patch).join(', ')} of '${componentId}' was kept for this run only.`);
+					return 'locked';
+				}
+				Object.assign(step.component, patch);
+				const subWorkflow = file.path.endsWith('/sub_workflow.json');
+				await this.fileService.writeFile(file, VSBuffer.fromString(subWorkflow ? JSON.stringify(parsed, null, '\t') + '\n' : JSON.stringify(parsed, null, 2)));
+				return 'saved';
+			} catch (err) {
+				this.logService.warn(`[TicketWorkflowRuntime] Could not save ${Object.keys(patch).join(', ')} of '${componentId}' into the workflow: ${err instanceof Error ? err.message : String(err)}`);
+				return 'not_found';
+			}
+		}
+		return 'not_found';
+	}
+
 	async executeShellComponent(
 		config: IShellComponentConfig,
 		options: {
@@ -8169,7 +8237,16 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				const confirmed = await isShellConfigConfirmed(getShellConfirmationKey(storage), config, options.confirmationMarkers);
 				if (!confirmed && options.askConfirm) {
 					// CI-203 (ANYAG-0879, B5): the person answers the Confirm request (the script is shown in it)
-					const answer = await options.askConfirm();
+					// a Stop of the run (or of the AI that started it) ends the wait: the step does not run
+					const startEpoch = this._cancelEpoch;
+					let stop: (a: IPermissionAnswer) => void = () => { };
+					const stopped = new Promise<IPermissionAnswer>(resolve => { stop = resolve; });
+					const poll = mainWindow.setInterval(() => {
+						if (this._cancelEpoch !== startEpoch || options.token?.isCancellationRequested) {
+							stop({ answer: 'cancelled' });
+						}
+					}, 500);
+					const answer = await Promise.race([options.askConfirm(), stopped]).finally(() => mainWindow.clearInterval(poll));
 					if (answer.answer === 'once' || answer.answer === 'always' || answer.answer === 'all') {
 						this.logService.info('[TicketWorkflowRuntime] Shell script confirmed by a person in the Confirm request.');
 						options.onConfirmed?.(await computeShellConfirmationHash(getShellConfirmationKey(storage), config));

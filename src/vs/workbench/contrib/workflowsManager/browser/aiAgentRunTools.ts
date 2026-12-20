@@ -7,7 +7,7 @@ import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js'
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
 import { IPermissionAnswer, IShellConfirmAsk } from '../../aiAgent/common/permissionRequest.js';
-import { ISubWorkflowCallChain } from '../common/subWorkflowCallGraph.js';
+import { ISubWorkflowCallChain, withShellConfirmAsker } from '../common/subWorkflowCallGraph.js';
 import { IWorkflowExecutionService } from '../common/workflowExecutionService.js';
 import { ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
 import { ExecuteWorkflowTool, ExecuteWorkflowToolId, IRunTicketTargetResolver, RunTicketTool, RunTicketToolId, RunTicketWithChildrenRunner } from './tools/workflowTools.js';
@@ -56,24 +56,26 @@ export interface IAiAgentRunToolDeps {
  */
 export function createAiAgentRunToolInvoker(deps: IAiAgentRunToolDeps, callChain: ISubWorkflowCallChain, aiApprovedShell = false): (toolId: string, parameters: Record<string, unknown>, token: CancellationToken, askShellConfirm?: (shell: IShellConfirmAsk) => Promise<IPermissionAnswer>) => Promise<IToolResult> | undefined {
 	const executionService = deps.executionService;
-	const workflowTool = executionService ? new ExecuteWorkflowTool({
-		getActiveRun: uri => executionService.getActiveRun(uri),
-		executeWorkflow: (uri, options) => executionService.executeWorkflow(uri, { ...options, callChain })
-	}) : undefined;
 	const noProgress = { report: () => { } };
 	const countTokens = async (text: string) => Math.ceil(text.length / 4);
 	return (toolId, parameters, token, askShellConfirm) => {
 		const invocation = { callId: generateUuid(), toolId, parameters, context: undefined };
+		// CI-203 (B5): the runs this call starts (workflow nodes, tickets of the run) ask a person's Confirm of an unconfirmed
+		// Shell script through this AI's request (unless the AI may run commands: then they run as before)
+		const chain = aiApprovedShell || askShellConfirm ? withShellConfirmAsker(callChain, aiApprovedShell ? undefined : askShellConfirm, aiApprovedShell) : callChain;
 		if (toolId === RunTicketToolId) {
 			// CI-189: an AI that may run commands runs the Shell cards of the tickets it runs without a person's Confirm
 			const runtime: Pick<ITicketWorkflowRuntimeService, 'runTicket' | 'getTicket'> = {
-				runTicket: options => deps.runtime.runTicket({ ...options, callChain, ...(aiApprovedShell ? { aiApprovedShell: true } : askShellConfirm ? { askShellConfirm } : {}) }),
+				runTicket: options => deps.runtime.runTicket({ ...options, callChain: chain, ...(aiApprovedShell ? { aiApprovedShell: true } : askShellConfirm ? { askShellConfirm } : {}) }),
 				getTicket: (workspaceUri, ticketIdOrPath) => deps.runtime.getTicket(workspaceUri, ticketIdOrPath)
 			};
 			return new RunTicketTool(runtime, deps.resolver, deps.runWithChildren?.(runtime)).invoke(invocation, countTokens, noProgress, token);
 		}
-		if (toolId === ExecuteWorkflowToolId && workflowTool) {
-			return workflowTool.invoke(invocation, countTokens, noProgress, token);
+		if (toolId === ExecuteWorkflowToolId && executionService) {
+			return new ExecuteWorkflowTool({
+				getActiveRun: uri => executionService.getActiveRun(uri),
+				executeWorkflow: (uri, options) => executionService.executeWorkflow(uri, { ...options, callChain: chain })
+			}).invoke(invocation, countTokens, noProgress, token);
 		}
 		return undefined;
 	};

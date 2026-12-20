@@ -15,6 +15,7 @@ import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IToolInvocation, IToolResult } from '../../../chat/common/tools/languageModelToolsService.js';
 import { CAN_ASK_USER, issueToolApproval, USER_APPROVAL_PARAM } from '../../../aiAgent/common/toolApproval.js';
 import { EditWorkflowTool, IWorkflowCanvasToolDeps } from '../../browser/tools/workflowCanvasTools.js';
+import { createSubWorkflowCallChain, extendSubWorkflowCallChain, withShellConfirmAsker, withSubWorkflowCallParentRun } from '../../common/subWorkflowCallGraph.js';
 
 /*
  * CI-203 (ANYAG-0879, D3 / D5): anyagent_edit_workflow called by an AI host that can ask the user: a locked canvas asks
@@ -103,5 +104,15 @@ suite('CI-203 edit_workflow asks (unlock canvas, high-risk card permissions)', (
 		assert.strictEqual(deny.data.success, true);
 		assert.match(String(deny.data.user_answer), /did not allow the high-risk permissions/);
 		assert.ok(!(((await card())![0].component as Json).agentTools as string[]).includes('tickets.delete'));
+	});
+
+	test('B5 in workflows: the Confirm asker (and "may run commands") of the AI that starts a run stays on every chain made from it', async () => {
+		const ask = async (_shell: unknown) => ({ answer: 'once' as const });
+		const root = withShellConfirmAsker(createSubWorkflowCallChain(), ask);
+		const deep = withSubWorkflowCallParentRun(extendSubWorkflowCallChain(extendSubWorkflowCallChain(root, { kind: 'workflow', key: 'w', label: 'W' }, 'run-1'), { kind: 'sub_workflow', key: 's', label: 'S' }), 'run-2');
+		assert.strictEqual(deep.askShellConfirm, ask);
+		assert.deepStrictEqual(await deep.askShellConfirm!({ shell: 'bash', script: 'echo', cardLabel: 'B', where: 'x' }), { answer: 'once' });
+		assert.strictEqual(extendSubWorkflowCallChain(withShellConfirmAsker(createSubWorkflowCallChain(), undefined, true), { kind: 'workflow', key: 'w', label: 'W' }).aiApprovedShell, true);
+		assert.strictEqual(extendSubWorkflowCallChain(createSubWorkflowCallChain(), { kind: 'workflow', key: 'w', label: 'W' }).askShellConfirm, undefined, 'a run a person started never asks');
 	});
 });

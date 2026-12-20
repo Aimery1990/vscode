@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import type { IPermissionAnswer, IShellConfirmAsk } from '../../aiAgent/common/permissionRequest.js';
+
 /**
  * Sub-Workflow recursion protection (CI-38). Recursion is never allowed: a workflow, a Sub-Workflow or a ticket
  * template must not (directly or indirectly) call a Sub-Workflow that is already being executed.
@@ -391,6 +393,24 @@ export interface ISubWorkflowCallChain {
 	/** The workflow run that made the call (for log forwarding); absent for a ticket run outside a workflow. */
 	readonly parentRunId?: string;
 	readonly abort: ISubWorkflowCallAbortState;
+	/**
+	 * CI-203 (ANYAG-0879, B5): the run was started by an AI that can ask the user (an AI Agent card, Agent Central): a
+	 * Shell card nobody confirmed (in a workflow node or a ticket of this run) shows the Confirm request instead of
+	 * failing. In memory only; kept by every chain made from this one.
+	 */
+	readonly askShellConfirm?: (shell: IShellConfirmAsk) => Promise<IPermissionAnswer>;
+	/** CI-203: the run was started by an AI the user allowed to run commands: its Shell cards run without a Confirm (CI-189). */
+	readonly aiApprovedShell?: boolean;
+}
+
+/** CI-203: the chain with the Confirm asker of the AI that starts the run. */
+export function withShellConfirmAsker(chain: ISubWorkflowCallChain, askShellConfirm: ((shell: IShellConfirmAsk) => Promise<IPermissionAnswer>) | undefined, aiApprovedShell = false): ISubWorkflowCallChain {
+	return { ...chain, ...(askShellConfirm ? { askShellConfirm } : {}), ...(aiApprovedShell ? { aiApprovedShell: true } : {}) };
+}
+
+/** The Shell settings a derived chain keeps. */
+function shellOf(chain: ISubWorkflowCallChain): Partial<Pick<ISubWorkflowCallChain, 'askShellConfirm' | 'aiApprovedShell'>> {
+	return { ...(chain.askShellConfirm ? { askShellConfirm: chain.askShellConfirm } : {}), ...(chain.aiApprovedShell ? { aiApprovedShell: true } : {}) };
 }
 
 export function createSubWorkflowCallChain(root?: ISubWorkflowCallFrame, parentRunId?: string): ISubWorkflowCallChain {
@@ -399,12 +419,12 @@ export function createSubWorkflowCallChain(root?: ISubWorkflowCallFrame, parentR
 
 /** A new chain with `frame` appended; the abort state stays shared with `chain`. */
 export function extendSubWorkflowCallChain(chain: ISubWorkflowCallChain, frame: ISubWorkflowCallFrame, parentRunId?: string): ISubWorkflowCallChain {
-	return { frames: [...chain.frames, frame], parentRunId: parentRunId ?? chain.parentRunId, abort: chain.abort };
+	return { frames: [...chain.frames, frame], parentRunId: parentRunId ?? chain.parentRunId, abort: chain.abort, ...shellOf(chain) };
 }
 
 /** The same chain (shared abort state), only with another calling run. */
 export function withSubWorkflowCallParentRun(chain: ISubWorkflowCallChain, parentRunId: string | undefined): ISubWorkflowCallChain {
-	return { frames: chain.frames, parentRunId, abort: chain.abort };
+	return { frames: chain.frames, parentRunId, abort: chain.abort, ...shellOf(chain) };
 }
 
 /** Number of nested Sub-Workflow calls on a chain. */

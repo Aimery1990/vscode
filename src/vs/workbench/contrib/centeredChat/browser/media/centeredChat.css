@@ -1562,6 +1562,11 @@ Streaming & Markdown Output Styles
 	pointer-events: auto;
 }
 
+/* CI-203: while a permission request waits in the chat, the short confirmations are not shown (they would cover its buttons) */
+.has-permission-request .centered-chat-inline-notice:not(.centered-chat-voice-notice) {
+	display: none;
+}
+
 /* the short confirmations of UI-120 sit above the voice line while it is shown */
 .has-voice-notice .centered-chat-inline-notice:not(.centered-chat-voice-notice) {
 	bottom: calc(100% + 10px + var(--centered-chat-voice-notice-height, 20px));
