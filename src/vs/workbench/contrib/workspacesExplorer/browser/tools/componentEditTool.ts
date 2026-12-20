@@ -54,7 +54,7 @@ export class EditComponentsTool implements IToolImpl {
 		private readonly customModulesService: ICustomModulesService,
 		private readonly toolsService: ILanguageModelToolsService,
 		/** The provider (and credential) of a model named without one: a key that lists the model, else the Default Model's. */
-		private readonly providerOf?: (model: string) => Promise<{ providerId: string; credentialId?: string } | undefined>
+		private readonly providerOf?: (model: string, provider?: string) => Promise<{ providerId: string; credentialId?: string } | undefined>
 	) { }
 
 	getToolData(): IToolData {
@@ -77,10 +77,11 @@ export class EditComponentsTool implements IToolImpl {
 					template_id: { type: 'string', description: 'The template (module id) whose cards change. Give this or ticket_id.' },
 					ticket_id: { type: 'string', description: 'A Freestyle ticket (ID or Ticket Path) whose own cards change. Give this or template_id.' },
 					workspace_id: { type: 'string', description: 'Optional: the workspace (code, name or root ticket ID); default: from the ticket ID, else the current workspace.' },
+					user_said: { type: 'string', description: 'The user\'s own words (quoted) that allow high-risk AI Agent permissions or lower limits, for every operation of this call.' },
 					storage_scope: { type: 'string', enum: ['global', 'workspace'], description: 'Template only, optional: \'workspace\' changes the workspace\'s own copy of the template (as in anyagent_generate_custom_module).' },
 					operations: {
 						type: 'array',
-						description: 'The changes, applied in order: {action: add | update | remove, card (update / remove: id or title), type + title (add), settings, variable_name, after / before / index (add), user_said}.',
+						description: 'The changes, applied in order: {action: add | update | remove, card (update / remove: id or title), type + title (add), settings, variable_name, after / before / index (add), user_said}. A long text value (an AI Agent goal or rules from a document): {"from_file": "<path>", "from_heading": "## Goal", "to_heading": "## Rules"}, never retyped.',
 						items: { type: 'object' }
 					}
 				},
@@ -96,10 +97,13 @@ export class EditComponentsTool implements IToolImpl {
 		if (!!templateId === !!ticketId) {
 			return failure('Give exactly one of template_id (a template) or ticket_id (a Freestyle ticket). Nothing was changed.');
 		}
-		const ops = parseComponentEditOps(p.operations);
-		if (isComponentEditError(ops)) {
-			return failure(`${ops.error} Nothing was changed.`);
+		const parsed = parseComponentEditOps(p.operations);
+		if (isComponentEditError(parsed)) {
+			return failure(`${parsed.error} Nothing was changed.`);
 		}
+		// user_said given once for the whole call applies to every operation that has none of its own
+		const callSaid = typeof p.user_said === 'string' && p.user_said.trim() ? p.user_said : undefined;
+		const ops = callSaid ? parsed.map(o => o.user_said ? o : { ...o, user_said: callSaid }) : parsed;
 		const workspaceId = typeof p.workspace_id === 'string' ? p.workspace_id : undefined;
 		try {
 			return templateId ? await this.editTemplate(templateId, workspaceId, p.storage_scope, ops, token) : await this.editTicket(ticketId, workspaceId, ops);
@@ -142,8 +146,9 @@ export class EditComponentsTool implements IToolImpl {
 		const out: IComponentEditOp[] = [];
 		for (const op of ops) {
 			const s = op.settings as Record<string, unknown> | undefined;
-			if (s && typeof s.targetModel === 'string' && s.targetModel && s.targetProvider === undefined && s.targetCredentialId === undefined && this.providerOf) {
-				const p = await this.providerOf(s.targetModel).catch(() => undefined);
+			if (s && typeof s.targetModel === 'string' && s.targetModel && s.targetCredentialId === undefined && this.providerOf) {
+				// also a provider the AI guessed that has no key here ("openai" for a qwen model)
+				const p = await this.providerOf(s.targetModel, typeof s.targetProvider === 'string' ? s.targetProvider : undefined).catch(() => undefined);
 				out.push(p ? { ...op, settings: { ...s, targetProvider: p.providerId, ...(p.credentialId ? { targetCredentialId: p.credentialId } : {}) } } : op);
 			} else {
 				out.push(op);
@@ -248,10 +253,13 @@ export class EditComponentsTool implements IToolImpl {
 			}, { normalizeAiText: false, updateBy: 'AI Agent' });
 		}
 		const after = values.length ? await this.cardSettings(paths.workspaceId, paths.ticketId, values.map(v => v.label)) : undefined;
+		// an AI Agent card added here without a goal does nothing when run: say so, so the AI sets it now
+		const noGoal = fields.filter(f => f.type === 'ai_agent' && r.addedIds.has(f.id) && !String((after?.[f.label] as { agentGoal?: unknown } | undefined)?.agentGoal ?? '').trim()).map(f => f.label);
 		return result({
 			ticket_id: paths.ticketId, ...this.report(r),
 			cards: fields.map(f => `${f.label} (${f.id}, ${f.type})`),
 			...(after ? { ai_agent_settings: after } : {}),
+			...(noGoal.length ? { missing_goal: `The AI Agent card(s) ${noGoal.map(l => `"${l}"`).join(', ')} have no goal yet: set it now (update with settings.goal; a goal from a document: {"from_file": ..., "from_heading": ...}).` } : {}),
 			...this.rulesReport(grants, limits)
 		}, `Changed the cards of ${freestyle ? 'Freestyle ' : ''}ticket ${paths.ticketId}.`);
 	}
@@ -276,7 +284,7 @@ export class EditComponentsTool implements IToolImpl {
 			...(notGranted.length ? {
 				permissions_not_granted: notGranted,
 				// CI-203 hook: once merged, this becomes a permission request in the chat; until then the AI asks the user
-				stop_and_ask_the_user: `These high-risk permissions were NOT ticked because the user has not allowed them in their own words: ${notGranted.map(g => `"${g.label}"${(g as { card?: string }).card ? ` on "${(g as { card?: string }).card}"` : ''}`).join(', ')}. Ask the user; when they say yes, call again with the same settings and "user_said" quoting them.`
+				stop_and_ask_the_user: `These high-risk permissions were NOT ticked because the user has not allowed them in their own words: ${notGranted.map(g => `"${g.label}"${(g as { card?: string }).card ? ` on "${(g as { card?: string }).card}"` : ''}`).join(', ')}. If the user already asked for them in this chat, call again right away with the same settings and "user_said" quoting the user's words; otherwise ask the user first.`
 			} : {}),
 			...(limits.length ? { limits_adjusted: limits } : {})
 		};

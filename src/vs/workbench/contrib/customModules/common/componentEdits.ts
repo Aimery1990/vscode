@@ -80,6 +80,15 @@ function validVariable(name: unknown): string | undefined {
 
 /** The operations as given by the model, or the error. */
 export function parseComponentEditOps(raw: unknown): IComponentEditOp[] | { readonly error: string } {
+	if (typeof raw === 'string' && /^\s*[[{]/.test(raw)) {
+		// the list sent as JSON text (small models do this): read it
+		try {
+			const v = JSON.parse(raw);
+			raw = Array.isArray(v) ? v : [v];
+		} catch (e) {
+			return { error: `'operations' is text that is not valid JSON (${e instanceof Error ? e.message : String(e)}); send it as a list, not as text.` };
+		}
+	}
 	if (!Array.isArray(raw) || raw.length === 0) {
 		return { error: '\'operations\' must be a non-empty list, e.g. [{"action": "add", "type": "shell", "title": "Count", "settings": {"shellScript": "wc -l a.txt"}}].' };
 	}

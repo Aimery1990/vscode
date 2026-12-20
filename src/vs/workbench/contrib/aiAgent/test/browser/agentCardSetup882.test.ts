@@ -68,6 +68,9 @@ suite('ANYAG-0882 setting up an AI Agent card', () => {
 		const b = applyComponentEdits(fields(), parseComponentEditOps([{ action: 'add', type: 'shell', title: 'S', before: 'notes' }]) as never);
 		assert.deepStrictEqual(isComponentEditError(b) ? b : b.fields.map(f => f.id), ['title', 'ai_agent', 's', 'notes']);
 		assert.match((applyComponentEdits(fields(), parseComponentEditOps([{ action: 'add', type: 'shell', after: 'nope' }]) as never) as { error: string }).error, /after: no card 'nope'/);
+		// the list sent as JSON text is read
+		assert.deepStrictEqual(parseComponentEditOps('\n[{"action": "remove", "card": "notes"}]'), [{ action: 'remove', card: 'notes' }]);
+		assert.match((parseComponentEditOps('[{"action": ') as { error: string }).error, /not valid JSON/);
 	});
 
 	test('a cut-off call says to use from_file or split; Agent Central is never told to call report_goal_not_reached; the guide prefers tools', () => {

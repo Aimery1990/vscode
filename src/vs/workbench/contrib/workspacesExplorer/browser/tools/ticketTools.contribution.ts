@@ -60,8 +60,12 @@ export class TicketToolsContribution extends Disposable implements IWorkbenchCon
 		this._register(toolsService.registerTool(checkRelationsTool.getToolData(), checkRelationsTool));
 		this._register(toolsService.registerTool(attachmentsTool.getToolData(), attachmentsTool));
 		// CI-31: add / change / remove one card of a template or a Freestyle ticket
-		const editComponentsTool = new EditComponentsTool(engine, fileService, customModulesService, toolsService, async model => {
+		const editComponentsTool = new EditComponentsTool(engine, fileService, customModulesService, toolsService, async (model, provider) => {
 			const creds = await credentialService.getCredentials();
+			const ofProvider = provider ? creds.find(c => c.providerId === provider) : undefined;
+			if (ofProvider) {
+				return { providerId: ofProvider.providerId, credentialId: ofProvider.id };
+			}
 			const has = creds.find(c => (c.cachedModels ?? []).includes(model) || c.fastModel === model);
 			if (has) {
 				return { providerId: has.providerId, credentialId: has.id };
