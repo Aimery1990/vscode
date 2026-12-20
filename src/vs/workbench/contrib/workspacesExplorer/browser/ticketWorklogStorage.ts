@@ -7,6 +7,7 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { replaceWorklogMdSummaryBlock, TICKET_CHANGE_ENTRY_KIND, ticketChangeCoalescer } from '../common/ticketChangeLog.js';
+import { formatWorklogHeadingForDisplay, formatWorklogTime, parseWorklogHeadingTime, worklogHeading } from '../common/worklogTime.js';
 
 /** CI-163: a new work log entry was saved (the ticket summary counts new entries). */
 export interface ITicketWorklogSaved {
@@ -54,7 +55,7 @@ export interface IWorklogEntryMeta {
 	ticketId: string;
 	timestamp: string; // Datetime string, e.g. "2026-11-17 11:45:00 -05:00"
 	dateStamp: string; // Compact date: "20261117_114500"
-	displayHeader: string; // "2026-11-17 11:45:00 -05:00" or "2026-11-17 16:16 - Workflow Execution"
+	displayHeader: string; // UI-176: shown form, e.g. "2026-11-17 11:45:00 · Workflow Execution" (old headings normalized when read)
 	partFiles: string[]; // Ordered filenames of parts: ["Ticket_..._001.log", ...]
 	totalParts: number;
 	totalBytes: number;
@@ -301,27 +302,27 @@ export class TicketWorklogStorage {
 		}
 
 		// Compose entry body and header
-		let displayHeader = fullDateTime;
+		// UI-176: every heading people see is `<local time with seconds> · <title>` (worklogTime.ts)
+		let displayHeader = worklogHeading(dateObj, `Update by ${record.update_by || 'User'}`);
 		let bodyMarkdown = '';
 
 		if (record.raw_content) {
 			const trimmed = record.raw_content.trim();
 			if (trimmed.startsWith('## ')) {
 				const lines = trimmed.split('\n');
-				displayHeader = lines[0].replace(/^##\s+/, '').trim();
+				displayHeader = formatWorklogHeadingForDisplay(lines[0].replace(/^##\s+/, ''));
 				bodyMarkdown = lines.slice(1).join('\n').trim();
 			} else {
 				bodyMarkdown = trimmed;
 			}
 		} else if (record.execution_status || record.output_summary !== undefined) {
-			displayHeader = `${dateStamp.slice(0, 8)} ${dateStamp.slice(9, 13)} - Workflow Execution`;
+			displayHeader = worklogHeading(dateObj, 'Workflow Execution');
 			bodyMarkdown = `- **Execution Status**: ${record.execution_status || 'Completed'}\n`;
 			if (record.output_summary) {
 				bodyMarkdown += `- **Output Summary**: ${record.output_summary}\n`;
 			}
 		} else {
-			displayHeader = fullDateTime;
-			bodyMarkdown += `- **Update Datetime**: ${fullDateTime}\n`;
+			bodyMarkdown += `- **Update Datetime**: ${formatWorklogTime(dateObj)}\n`;
 			bodyMarkdown += `- **Update By**: ${record.update_by || 'User'}\n\n`;
 			if (record.user_request) {
 				bodyMarkdown += `### User Request\n${record.user_request}\n\n`;
@@ -435,7 +436,7 @@ export class TicketWorklogStorage {
 		const updateBy = record.update_by || 'User';
 		const frontmatter = this._buildFrontmatter(env.ticketId, fullDateTime, 1, 1, 1, content, updateBy, record);
 		await this.fileService.writeFile(URI.joinPath(env.worklogsDir, filename), VSBuffer.fromString(frontmatter + content));
-		const header = content.startsWith('## ') ? content.split('\n')[0].replace(/^##\s+/, '').trim() : fullDateTime;
+		const header = formatWorklogHeadingForDisplay(content.startsWith('## ') ? content.split('\n')[0].replace(/^##\s+/, '') : fullDateTime);
 		await this._replaceWorklogMdSummary(env, filename, this._buildSummaryBlock(header, updateBy, record, filename));
 	}
 
@@ -549,7 +550,7 @@ export class TicketWorklogStorage {
 				totalBytes += VSBuffer.fromString(headContent).byteLength;
 				const headerMatch = headContent.match(/^##\s+(.+)$/m);
 				if (headerMatch) {
-					displayHeader = headerMatch[1].trim();
+					displayHeader = formatWorklogHeadingForDisplay(headerMatch[1]);
 				}
 				const tsMatch = headContent.match(/^timestamp:\s*(.+)$/m) || headContent.match(/^-\s*\*\*Update Datetime\*\*:\s*(.+)$/m);
 				if (tsMatch) {
@@ -619,7 +620,7 @@ export class TicketWorklogStorage {
 
 		if (fullContent.startsWith('## ')) {
 			const lines = fullContent.split('\n');
-			headerText = lines[0].replace(/^##\s+/, '').trim();
+			headerText = formatWorklogHeadingForDisplay(lines[0].replace(/^##\s+/, ''));
 			bodyText = lines.slice(1).join('\n').trim();
 		}
 
@@ -732,14 +733,9 @@ export class TicketWorklogStorage {
 				}
 
 				// Extract date from header or content
-				let dateObj = new Date();
-				const dateMatch = header.match(/(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}(?::\d{2})?)/);
-				if (dateMatch) {
-					const parsedDate = new Date(`${dateMatch[1]}T${dateMatch[2]}`);
-					if (!isNaN(parsedDate.getTime())) {
-						dateObj = parsedDate;
-					}
-				}
+				// UI-176: every heading form (`20261218 1755 - X`, a time zone, ISO) is read
+				const headingTime = parseWorklogHeadingTime(header);
+				const dateObj = headingTime ? new Date(headingTime.date.getTime()) : new Date();
 
 				// Prevent timestamp collision during batch migration
 				dateObj.setSeconds(dateObj.getSeconds() + i);

@@ -18,7 +18,8 @@ import {
 
 /*
  * CI-161: the three long-term memory tools of Agent Central (ANYAG-0705 list, ANYAG-0706 read, ANYAG-0707 write).
- * They are Agent Central tools only: no AI Agent card permission includes them (workflow cards never use memory).
+ * CI-189 / CI-197: an AI Agent card gets list, read and the chat search with "Read memory" (ticked by default) and
+ * write with "Change memory".
  */
 
 function ok(data: unknown, message: string): IToolResult {
@@ -48,7 +49,7 @@ export class MemoryListTool implements IToolImpl {
 			toolReferenceName: 'memoryList',
 			displayName: localize('memory.tool.list.displayName', "List Memories"),
 			userDescription: localize('memory.tool.list.userDescription', "List the long-term memories of Agent Central (User and Workspace)"),
-			modelDescription: 'List the long-term memories (short notes kept between conversations). scope "user" = the user\'s own preferences (every workspace), "workspace" = the current workspace\'s conventions and decisions (or the workspace named by workspace_id), "all" (default) = both. Returns for each memory: scope, name, description, type (preference, correction, decision or fact), updated (YYYY-MM-DD HH:mm:ss), source (where it came from), plus the folder of each scope. Read one memory\'s full text with anyagent_memory_read. When the user turned off "Use memory", nothing is listed and the result says memory is off.',
+			modelDescription: 'List the long-term memories (short notes kept between conversations). scope "user" = the user\'s own preferences (every workspace), "workspace" = the current workspace\'s conventions and decisions (or the workspace named by workspace_id), "all" (default) = both. Returns for each memory: scope, name, description, type (preference, correction, decision, fact or project), updated (YYYY-MM-DD HH:mm:ss), source (where it came from), plus the folder of each scope. Read one memory\'s full text with anyagent_memory_read. When the user turned off "Use memory", nothing is listed and the result says memory is off.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.book,
@@ -180,7 +181,7 @@ export class MemoryWriteTool implements IToolImpl {
 			toolReferenceName: 'memoryWrite',
 			displayName: localize('memory.tool.write.displayName', "Write Memory"),
 			userDescription: localize('memory.tool.write.userDescription', "Add, update or delete a long-term memory"),
-			modelDescription: 'Add, update or delete one long-term memory (a Markdown file <name>.md in the scope\'s folder; the scope\'s MEMORY.md index is rebuilt every time). action "add": a new memory; when a memory with the same name exists it is updated instead (no duplicate). action "update": change an existing memory (omitted fields keep their values). action "delete": remove it. scope "user" (the user\'s own preferences, every workspace) or "workspace" (this workspace\'s conventions and decisions). name: short, e.g. "reply-in-english" (lower case, spaces become "-"). description: one line for the index. type: preference, correction, decision or fact. body: the memory text (for a correction or decision add a "Why:" and a "How to apply:" line). source: where it came from; in an Agent Central chat the chat (title, date, session id) is recorded automatically. Refused (nothing written): text that looks like a password, API key or token, and any write while the user has turned off "Use memory". Returns what was written (or deleted) and where (file and index file). Tell the user what you saved or deleted and where.',
+			modelDescription: 'Add, update or delete one long-term memory (a Markdown file <name>.md in the scope\'s folder; the scope\'s MEMORY.md index is rebuilt every time). action "add": a new memory; when a memory with the same name exists it is updated instead (no duplicate). action "update": change an existing memory (omitted fields keep their values). action "delete": remove it. scope "user" (the user\'s own preferences, every workspace) or "workspace" (this workspace\'s conventions and decisions). name: short, e.g. "reply-in-english" (lower case, spaces become "-"). description: one line for the index. type: preference, correction, decision, fact or project (what was learned about a code folder). body: the memory text (for a correction or decision add a "Why:" and a "How to apply:" line). source: where it came from; in an Agent Central chat the chat (title, date, session id) is recorded automatically. Refused (nothing written): text that looks like a password, API key or token, and any write while the user has turned off "Use memory". Returns what was written (or deleted) and where (file and index file). Tell the user what you saved or deleted and where.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.book,
@@ -191,7 +192,7 @@ export class MemoryWriteTool implements IToolImpl {
 					scope: { type: 'string', enum: ['user', 'workspace'], description: 'user (the user\'s own preferences) or workspace (this workspace\'s conventions).' },
 					name: { type: 'string', description: 'The memory\'s name, e.g. "reply-in-english".' },
 					description: { type: 'string', description: 'One line for the index (add; optional for update).' },
-					type: { type: 'string', enum: [...MEMORY_TYPES], description: 'preference, correction, decision or fact (add; default fact).' },
+					type: { type: 'string', enum: [...MEMORY_TYPES], description: 'preference, correction, decision, fact or project (what was learned about a code folder) (add; default fact).' },
 					body: { type: 'string', description: 'The memory text (add; optional for update).' },
 					source: { type: 'string', description: 'Where the memory came from (filled in automatically in an Agent Central chat).' },
 					workspace_id: WORKSPACE_ID_PARAM

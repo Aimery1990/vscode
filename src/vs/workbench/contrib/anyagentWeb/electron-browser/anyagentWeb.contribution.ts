@@ -10,7 +10,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import {
-	ANYAGENT_WEB_CHANNEL, DEFAULT_ANYAGENT_WEB_SERVER_URL, IAnyAgentWebRequest, IAnyAgentWebResponse, IAnyAgentWebService, IAnyAgentWebStatus,
+	ANYAGENT_WEB_CHANNEL, effectiveAnyAgentWebServerUrl, IAnyAgentWebRequest, IAnyAgentWebResponse, IAnyAgentWebService, IAnyAgentWebStatus,
 	parseAnyAgentWebServerUrl
 } from '../../../../platform/anyagentWeb/common/anyagentWeb.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -32,10 +32,12 @@ import { planAnyAgentWebRequest, toolTextToResult, treeResultForWeb, workspacesR
 import { WORKSPACE_PINS_STORAGE_KEY } from '../../workspacesExplorer/common/workspacePins.js';
 import { AnyAgentWebActions } from './anyagentWebActions.js';
 import { AnyAgentWebDetails } from './anyagentWebDetails.js';
+import { accountSecretKey, accountStorageKey, deriveAccountKey, getCurrentAnyAgentAccountKey, hasCurrentAnyAgentAccount } from '../../customModules/common/anyagentAccountData.js';
+import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 
 registerMainProcessRemoteService(IAnyAgentWebService, ANYAGENT_WEB_CHANNEL);
 
-/** The device token lives only in the app's secret storage. */
+/** The device token lives only in the app's secret storage; CI-186: one per signed-in account ({@link accountSecretKey}). */
 const TOKEN_SECRET_KEY = 'anyagentWeb.deviceToken';
 /** The website address; not asked for any more (ANYAG-0580). Only a stored value (local testing) overrides the default. */
 const SERVER_URL_KEY = 'anyagentWeb.serverUrl';
@@ -113,20 +115,33 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 		@INotificationService private readonly notificationService: INotificationService,
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
 		@ILogService private readonly logService: ILogService,
-		@IInstantiationService private readonly instantiationService: IInstantiationService
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@IAnyAgentIdentityService private readonly identityService: IAnyAgentIdentityService
 	) {
 		super();
+		// CI-187: the signed-in account changed and this window still holds the previous account's data (it reloads for
+		// the new one): the web connection is closed first, so the website never gets data of the wrong account
+		this._register(this.identityService.onDidChangeIdentity(e => {
+			if (e.state !== 'resolving' && this.switchingAccount() && this.status.state !== 'off') {
+				this.logService.info('[AnyAgentWeb] the signed-in account changed: closing the connection of the previous account');
+				void this.webService.disconnect();
+			}
+		}));
 		this._register(this.webService.onDidChangeStatus(status => {
 			this.status = status;
 			this.updateStatusEntry();
 		}));
 		this._register(this.webService.onRequest(request => {
 			if (request.windowId === this.nativeHostService.windowId) {
+				if (this.switchingAccount()) {
+					this.logService.info('[AnyAgentWeb] a request arrived while the window switches accounts: not answered');
+					return;
+				}
 				this.answer(request);
 			}
 		}));
 		this._register(this.secretStorageService.onDidChangeSecret(key => {
-			if (key === TOKEN_SECRET_KEY) {
+			if (key === this.tokenKey()) {
 				this.refreshPaired();
 			}
 		}));
@@ -136,18 +151,46 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 	}
 
 	private serverUrl(): string {
-		return this.storageService.get(SERVER_URL_KEY, StorageScope.APPLICATION, DEFAULT_ANYAGENT_WEB_SERVER_URL);
+		const stored = this.storageService.get(SERVER_URL_KEY, StorageScope.APPLICATION);
+		const url = effectiveAnyAgentWebServerUrl(stored);
+		// CI-184: a remembered old default (https://aimery.link/anyagent) moves to the new default; custom addresses stay.
+		if (stored !== undefined && stored !== url) {
+			this.storageService.store(SERVER_URL_KEY, url, StorageScope.APPLICATION, StorageTarget.MACHINE);
+		}
+		return url;
 	}
 
 	private async deviceName(): Promise<string> {
 		return this.storageService.get(DEVICE_NAME_KEY, StorageScope.APPLICATION, '') || await this.webService.getDefaultDeviceName();
 	}
 
+	/** CI-187: true while the confirmed account differs from the account whose data this window holds. */
+	private switchingAccount(): boolean {
+		const state = this.identityService.identityState;
+		if (state === 'resolving') {
+			return false;
+		}
+		const confirmed = state === 'signedIn' ? deriveAccountKey(this.identityService.identity?.email) : undefined;
+		return confirmed !== getCurrentAnyAgentAccountKey(this.storageService);
+	}
+
+	/** CI-186: the device token of the signed-in account of this window (another account is not paired). */
+	private tokenKey(): string {
+		return accountSecretKey(TOKEN_SECRET_KEY, this.storageService);
+	}
+
 	private async start(): Promise<void> {
 		this.status = await this.webService.getStatus();
-		const token = await this.secretStorageService.get(TOKEN_SECRET_KEY);
+		const token = hasCurrentAnyAgentAccount(this.storageService) ? await this.secretStorageService.get(this.tokenKey()) : undefined;
 		this.paired = !!token;
 		this.updateStatusEntry();
+		if (!token && this.status.state !== 'off') {
+			// CI-186: the connection of the account signed in before (same window, reloaded) must not answer for this one
+			this.logService.info('[AnyAgentWeb] this account is not connected to AnyAgent Web: closing the earlier connection');
+			await this.webService.disconnect();
+			this.status = await this.webService.getStatus();
+			this.updateStatusEntry();
+		}
 		if (token) {
 			this.status = await this.webService.connect(this.nativeHostService.windowId, {
 				serverUrl: this.serverUrl(),
@@ -160,7 +203,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 	}
 
 	private async refreshPaired(): Promise<void> {
-		this.paired = !!(await this.secretStorageService.get(TOKEN_SECRET_KEY));
+		this.paired = !!(await this.secretStorageService.get(this.tokenKey()));
 		this.updateStatusEntry();
 	}
 
@@ -294,7 +337,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 
 	private async finishConnect(serverUrl: string, host: string, deviceToken: string): Promise<void> {
 		this.storageService.store(SERVER_URL_KEY, serverUrl, StorageScope.APPLICATION, StorageTarget.MACHINE);
-		await this.secretStorageService.set(TOKEN_SECRET_KEY, deviceToken);
+		await this.secretStorageService.set(this.tokenKey(), deviceToken);
 		this.paired = true;
 		const deviceName = await this.deviceName();
 		this.status = await this.webService.connect(this.nativeHostService.windowId, { serverUrl, deviceToken, deviceName, appVersion: this.productService.version });
@@ -336,7 +379,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 	async disconnect(): Promise<void> {
 		this.cancelWaiting();
 		await this.webService.disconnect();
-		await this.secretStorageService.delete(TOKEN_SECRET_KEY);
+		await this.secretStorageService.delete(this.tokenKey());
 		this.paired = false;
 		this.updateStatusEntry();
 		this.notificationService.info(localize('anyagentWeb.disconnect.done', "AnyAgent Web: this computer is disconnected and its device token is forgotten. To connect again, click Connect to Web at the bottom right."));
@@ -366,7 +409,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 
 	async showStatus(): Promise<void> {
 		const status = await this.webService.getStatus();
-		const paired = !!(await this.secretStorageService.get(TOKEN_SECRET_KEY));
+		const paired = !!(await this.secretStorageService.get(this.tokenKey()));
 		const host = hostOf(status.serverUrl);
 		const name = status.deviceName || '';
 		let message: string;
@@ -434,7 +477,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				const data = toolTextToResult(text);
 				// UI-112: the workspaces in the Managed Workspaces panel's order (pinned first, like the panel; read only)
 				const answer: unknown = method === 'getTree' ? treeResultForWeb(data)
-					: method === 'listWorkspaces' ? workspacesResultForWeb(data, this.storageService.get(WORKSPACE_PINS_STORAGE_KEY, StorageScope.PROFILE))
+					: method === 'listWorkspaces' ? workspacesResultForWeb(data, this.storageService.get(accountStorageKey(WORKSPACE_PINS_STORAGE_KEY, this.storageService), StorageScope.PROFILE))
 						: data;
 				// UI-111: what the website needs to draw the tree and the ticket page like this app (never fails the answer)
 				try {

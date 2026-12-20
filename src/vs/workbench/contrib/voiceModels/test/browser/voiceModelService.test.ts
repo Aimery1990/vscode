@@ -10,12 +10,16 @@ import { InMemoryStorageService, StorageScope } from '../../../../../platform/st
 import { IAgentCredentialService } from '../../../agentsManager/common/agentsManager.js';
 import { VoiceModelService } from '../../browser/voiceModelService.js';
 import { IVoiceModel, ITranscribeResult } from '../../common/voiceModel.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../../customModules/common/anyagentAccountData.js';
 
 /**
  * CI-115: "Set as Active Default voice model" on Add Voice Model must make the new model the active one, also
  * when an active model was saved before (the service reloads itself on its own storage writes).
  */
 suite('VoiceModelService — CI-115 active default on add', () => {
+	// CI-186: AnyAgent global data lives in the signed-in account's folder (accounts/<key>)
+	setup(() => setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa'));
+	teardown(() => resetCurrentAnyAgentAccountForTests());
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	const mainProcessService = { getChannel: () => ({} as IChannel) } as unknown as IMainProcessService;
@@ -30,7 +34,7 @@ suite('VoiceModelService — CI-115 active default on add', () => {
 
 		const added = await service.addVoiceModel({ name: 'Mock STT', provider: 'custom', modelId: 'mock', customUrl: 'http://127.0.0.1:1/stt', isDefault: true });
 		assert.strictEqual((await service.getActiveVoiceModel())?.id, added.id);
-		assert.strictEqual(storage.get('workbench.voiceModels.activeId', StorageScope.PROFILE), added.id);
+		assert.strictEqual(storage.get('workbench.voiceModels.activeId:acct:aaaaaaaaaaaaaaaa', StorageScope.PROFILE), added.id);
 		assert.deepStrictEqual((await service.getVoiceModels()).filter(m => m.isDefault).map(m => m.id), [added.id]);
 
 		// a fresh service on the same storage (restart) keeps it
@@ -52,12 +56,15 @@ suite('VoiceModelService — CI-115 active default on add', () => {
 		const gemini2 = (await service.getVoiceModels()).find(m => m.id === 'gemini-2.0-flash-voice')!;
 		await service.updateVoiceModel({ ...gemini2, isDefault: true });
 		assert.strictEqual((await service.getActiveVoiceModel())?.id, 'gemini-2.0-flash-voice');
-		assert.strictEqual(storage.get('workbench.voiceModels.activeId', StorageScope.PROFILE), 'gemini-2.0-flash-voice');
+		assert.strictEqual(storage.get('workbench.voiceModels.activeId:acct:aaaaaaaaaaaaaaaa', StorageScope.PROFILE), 'gemini-2.0-flash-voice');
 	});
 });
 
 /** UI-121: the service splits a long recording for every provider; decoding and the requests are faked (no network). */
 suite('VoiceModelService — UI-121 long recordings', () => {
+	// CI-186: AnyAgent global data lives in the signed-in account's folder (accounts/<key>)
+	setup(() => setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa'));
+	teardown(() => resetCurrentAnyAgentAccountForTests());
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const mainProcessService = { getChannel: () => ({} as IChannel) } as unknown as IMainProcessService;
 	const credentials = { getCredentials: async () => [], getApiKey: async () => undefined } as unknown as IAgentCredentialService;

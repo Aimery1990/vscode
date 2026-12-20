@@ -21,6 +21,9 @@ export interface IAgentCredential {
 	readonly connectionStatus?: 'connected' | 'error' | 'unverified';
 	readonly connectionMessage?: string;
 	readonly cachedModels?: string[];
+	/** CI-193: the user's own Fast / Strong model of this key (undefined: the default by rule, aiAgent/common/modelRouting.ts). */
+	readonly fastModel?: string;
+	readonly strongModel?: string;
 	readonly createdAt: number;
 }
 

@@ -4,7 +4,6 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { AI_AGENT_DEFAULTS } from '../../../aiAgent/common/aiAgentConfig.js';
 import { AGENT_CENTRAL_NO_ANSWER_TURN, AGENT_CENTRAL_STOPPED_NOTE, AGENT_CENTRAL_TOOLS_ONLY_TURN, agentCentralStepLimitMessage, buildAgentCentralHistory, fitChatAnswerForDisplay, NO_TOOL_CLAIM_NOTE, splitToolBlocks, summarizeToolBlocks, toolUseNote, withStoppedNote } from '../../common/agentCentralHistory.js';
 import { FAKE_CLAIM_NUDGE_SHOWN, FAKE_CLAIM_WARNING } from '../../common/agentCentralClaimGuard.js';
 import { conversationTurns } from '../../../aiAgent/common/agentLoop.js';
@@ -132,7 +131,8 @@ suite('CI-146 Agent Central conversation history', () => {
 
 	test('step limit: 40 (CI-170), the AI Agent default; the message says how many steps and to say continue', () => {
 		assert.strictEqual(AGENT_CENTRAL_MAX_STEPS, 40);
-		assert.strictEqual(AGENT_CENTRAL_MAX_STEPS, AI_AGENT_DEFAULTS.agentMaxSteps);
+		// CI-191: the AI Agent card has no step limit by default now; Agent Central keeps its 40 per answer
+		assert.strictEqual(AGENT_CENTRAL_MAX_STEPS, 40);
 		const m = agentCentralStepLimitMessage(20);
 		assert.match(m, /I stopped after 20 steps/);
 		assert.match(m, /Say "continue"/);

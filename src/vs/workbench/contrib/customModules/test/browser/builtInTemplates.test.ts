@@ -31,12 +31,16 @@ import {
 } from '../../common/builtInTemplates.js';
 import { templateContentHash } from '../../common/templateSnapshot.js';
 import { parseTemplateYaml, stringifyYaml } from '../../common/templateYaml.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../common/anyagentAccountData.js';
 
 suite('built-in ticket type templates (CI-112)', () => {
+	// CI-186: AnyAgent global data lives in the signed-in account's folder (accounts/<key>)
+	setup(() => setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa'));
+	teardown(() => resetCurrentAnyAgentAccountForTests());
 	const disposables = new DisposableStore();
 	let fileService: FileService;
 	const ws = URI.file('/ws');
-	const globalDir = URI.file('/home/u/.anyagent/entity_type');
+	const globalDir = URI.file('/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type');
 	const read = async (uri: URI) => parseTemplateYaml((await fileService.readFile(uri)).value.toString()) as ICustomModule;
 	const yamlNames = async () => ((await fileService.resolve(globalDir)).children ?? []).map(c => c.name).sort();
 	let errors: string[];

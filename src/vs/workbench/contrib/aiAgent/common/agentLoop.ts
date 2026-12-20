@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { ICompactOlderToolResults } from './toolResultFit.js';
+import { IStubOlderToolResults, IWrapUpOptions, WrapUpLimit } from './agentLongRun.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IToolArgsProblem } from './toolArgs.js';
 
@@ -44,6 +46,18 @@ export interface IAgentToolOutcome {
 	readonly blocked?: string;
 	/** CI-141: the call gave the final answer (submit_final_answer accepted): the run ends after this step. */
 	readonly final?: boolean;
+	/**
+	 * CI-193: the call ran model calls of its own (anyagent_explore): their tokens per model and their number. The loop
+	 * adds them to the run's usage and counts them toward the run's step and token limits.
+	 */
+	readonly subUsage?: Readonly<Record<string, IAgentUsage>>;
+	readonly subSteps?: number;
+}
+
+/** CI-193: what is left of the run's limits when a tool call starts (undefined: no limit). */
+export interface IAgentToolBudget {
+	readonly stepsLeft?: number;
+	readonly tokensLeft?: number;
 }
 
 /** The provider and model of a run. */
@@ -119,6 +133,43 @@ export interface IAgentLoopRequest {
 	 * (older tool results, then earlier turns, then the newest tool results). Undefined: agentInputCharLimit(provider, model).
 	 */
 	readonly maxInputChars?: number;
+	/** CI-188: shorten older long tool results before every request (long coding runs); the newest stay full. */
+	readonly compactOlderToolResults?: ICompactOlderToolResults;
+	/** CI-191: long runs (AI Agent card); see agentLongRun.ts. Undefined: none of it (Agent Central). */
+	readonly longRun?: IAgentLongRunOptions;
+	/**
+	 * CI-193: the provider and model of the run's own housekeeping calls (CI-191 notes): the key's Fast model when the
+	 * model is chosen automatically. Undefined: `provider` (as before).
+	 */
+	readonly systemProvider?: IAgentLoopProvider;
+	/**
+	 * CI-193: tools whose calls in one step run at the same time (at most `maxParallel`, default 3), e.g. several
+	 * anyagent_explore calls. Their results go back in the order the model asked. Every other tool runs one by one.
+	 */
+	readonly parallelTools?: readonly string[];
+	readonly maxParallel?: number;
+}
+
+/** CI-191: how a long run saves tokens and ends with a result (see agentLongRun.ts). */
+export interface IAgentLongRunOptions {
+	/** Older tool results become stubs (in batches); used instead of `compactOlderToolResults`. */
+	readonly stubs?: IStubOlderToolResults;
+	/** When a request is longer than this (characters) after the stubs, the older steps are folded into notes. */
+	readonly foldAtChars?: number;
+	/** Close to a limit, the model is told to finish now. */
+	readonly wrapUp?: IWrapUpOptions;
+	/** The task without earlier progress (the first message after a fold is this plus the notes). Undefined: userMessage. */
+	readonly baseUserMessage?: string;
+	/** Notes of earlier rounds (Continue): the first fold merges them. */
+	readonly priorNotes?: string;
+}
+
+/** CI-191: what a run that did not finish leaves to go on from (Continue). */
+export interface IAgentLoopProgress {
+	/** The running notes (from the folds of this run, or the earlier rounds' notes); undefined: no fold happened. */
+	readonly notes?: string;
+	/** The steps after the last fold as plain text (older tool results shortened). */
+	readonly recent: string;
 }
 
 export type AgentStopReason = 'done' | 'max_steps' | 'timeout' | 'token_budget' | 'cancelled' | 'error';
@@ -126,6 +177,8 @@ export type AgentStopReason = 'done' | 'max_steps' | 'timeout' | 'token_budget' 
 export interface IAgentUsage {
 	readonly input: number;
 	readonly output: number;
+	/** CI-191: the part of `input` the provider read from its prompt cache (counts less toward the token limit). */
+	readonly cached?: number;
 	/** True when the provider did not report a count and it was estimated from the text length. */
 	readonly estimated?: boolean;
 }
@@ -137,7 +190,7 @@ export type AgentLoopEvent =
 	| { readonly kind: 'tool_call'; readonly step: number; readonly call: IAgentToolCall }
 	| { readonly kind: 'tool_result'; readonly step: number; readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome; readonly durationMs: number }
 	| { readonly kind: 'notice'; readonly text: string }
-	| { readonly kind: 'usage'; readonly step: number; readonly usage: IAgentUsage; readonly total: IAgentUsage };
+	| { readonly kind: 'usage'; readonly step: number; readonly usage: IAgentUsage; readonly total: IAgentUsage; /** CI-193: the model that used them */ readonly model?: string; /** CI-193: tokens per model so far */ readonly byModel?: Readonly<Record<string, IAgentUsage>> };
 
 export interface IAgentLoopResult {
 	/** Text of the last model turn that had text (the answer when `stopReason` is `done`, else the partial answer). */
@@ -155,6 +208,16 @@ export interface IAgentLoopResult {
 	 * used tools (it was told once to go on: EMPTY_ANSWER_NUDGE). `stopReason` is then 'done' with no answer.
 	 */
 	readonly emptyAnswer?: boolean;
+	/** CI-191: the limit the run was close to when the model was told to finish (`longRun.wrapUp`). */
+	readonly wrappedUp?: WrapUpLimit;
+	/** CI-191: a run that did not end with 'done', or ended after the wrap-up message (with `longRun`): what to go on from. */
+	readonly progress?: IAgentLoopProgress;
+	/** CI-191: the times the older steps were folded into notes. */
+	readonly folds?: number;
+	/** CI-193: the tokens per model name (the main model, the Fast model of notes and sub-tasks). */
+	readonly usageByModel?: Readonly<Record<string, IAgentUsage>>;
+	/** CI-193: model calls made inside tool calls (anyagent_explore); they count toward the step limit. */
+	readonly subSteps?: number;
 }
 
 /** CI-165: what the model is told when it replies with nothing after using tools (one time per run). */
@@ -163,17 +226,26 @@ export const EMPTY_ANSWER_NUDGE = 'You stopped without giving an answer. Continu
 /** CI-165: the notice of a run that ended with an empty answer twice. */
 export const EMPTY_ANSWER_NOTICE = 'The AI stopped without an answer: it replied with nothing twice after using tools.';
 
+/**
+ * CI-196: what onAnswer may return: `retry` sends the text back to the model (the run goes on); `subUsage`: tokens of
+ * model calls the check made itself (the completion check), counted toward the run like a tool's sub-tasks.
+ */
+export interface IAgentAnswerReply {
+	readonly retry?: string;
+	readonly subUsage?: Readonly<Record<string, IAgentUsage>>;
+}
+
 /** What the caller of a loop provides. */
 export interface IAgentLoopCallbacks {
 	/** Runs one tool call. The caller decides whether it may run (allow-list, scope, recursion). Must not throw. */
-	invokeTool(call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome>;
+	invokeTool(call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome>;
 	onEvent?(event: AgentLoopEvent): void;
 	/**
 	 * CI-141: called with a reply that has no tool call (the final answer). Undefined: the run ends ('done'). A text:
 	 * the answer is not accepted; the text goes back to the model as a user message and the run goes on (within the
 	 * step limit).
 	 */
-	onAnswer?(text: string): string | undefined;
+	onAnswer?(text: string, budget: IAgentToolBudget, token: CancellationToken): string | undefined | IAgentAnswerReply | Promise<string | undefined | IAgentAnswerReply>;
 	/**
 	 * CI-167: the step limit now (checked before every step); undefined: `maxSteps`. Agent Central raises it while it
 	 * builds a workflow.

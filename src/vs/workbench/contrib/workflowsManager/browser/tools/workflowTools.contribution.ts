@@ -16,6 +16,7 @@ import { withBuiltInTicketTypes } from '../../../customModules/common/ticketType
 import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { runTicketWithChildren } from '../runTicketWithChildren.js';
 import { setAiAgentRunToolHost } from '../aiAgentRunTools.js';
+import { setComponentRunHost } from '../../../aiAgent/browser/componentToolsRun.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { ICredentialVaultService } from '../../../customModules/common/credentialVault.js';
 import { EditWorkflowTool, GetWorkflowContextTool, GetWorkflowTool, IWorkflowCanvasToolDeps } from './workflowCanvasTools.js';
@@ -119,6 +120,8 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 			for (const tool of [new GetWorkflowContextTool(canvasDeps), new GetWorkflowTool(canvasDeps), new EditWorkflowTool(canvasDeps)]) {
 				registerSafe(tool.getToolData(), tool);
 			}
+			// CI-189: anyagent_run_component runs a component through this runtime (the workflow-node path, no ticket)
+			this._register(setComponentRunHost({ runComponent: request => ticketRuntimeService.runComponentForAi(request) }));
 			// CI-178: the runs and run logs of a ticket (read-only)
 			const readRunLogTool = new ReadRunLogTool({ resolver: ticketEngine, fileService: canvasDeps.fileService, runs: executionService, history: accessor.get(ITicketRunActivityService) });
 			registerSafe(readRunLogTool.getToolData(), readRunLogTool);

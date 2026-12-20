@@ -267,6 +267,8 @@ export interface IShrinkableText {
 	readonly kind: 'history' | 'tool_result' | 'fixed';
 	/** True for the tool results of the model's latest step (shortened last). */
 	readonly latest?: boolean;
+	/** CI-191: a tool result's tool and arguments ("anyagent_read_file {...}"), for the stub of an older result. */
+	readonly label?: string;
 	get(): string;
 	set(text: string): void;
 }
@@ -281,17 +283,54 @@ export interface IShrinkReport {
 	readonly turnsShortened: number;
 	/** Tool results of the latest step that were cut. */
 	readonly latestCut: number;
+	/** CI-188: older long tool results shortened by ICompactOlderToolResults. */
+	readonly olderCompacted?: number;
 }
 
 export const EARLIER_TOOL_RESULT_NOTE = '[An earlier tool result was left out here to keep the request within the model\'s input limit. Call the tool again if you still need it.]';
 export const EARLIER_TURN_NOTE = '[An earlier message was left out here to keep the request within the model\'s input limit.]';
 
 /**
+ * CI-188: long runs (an agent writing code reads many files and command outputs) keep only the newest tool results in
+ * full: every tool result except the newest `keepRecent` that is longer than `maxChars` keeps its start (maxChars) and
+ * gets {@link olderToolResultNote}. Done before every request, so the input does not grow with each file read.
+ */
+export interface ICompactOlderToolResults {
+	readonly keepRecent: number;
+	readonly maxChars: number;
+}
+
+const OLDER_NOTE_MARK = '[This older tool result was shortened';
+
+export function olderToolResultNote(cut: number, total: number): string {
+	return `${OLDER_NOTE_MARK} to save room: ${cut} of its ${total} characters were left out. Call the tool again if you need them.]`;
+}
+
+/** CI-188: shortens the older long tool results of `parts` (see ICompactOlderToolResults); returns how many. */
+export function compactOlderToolResults(parts: readonly IShrinkableText[], options: ICompactOlderToolResults): number {
+	const results = parts.filter(p => p.kind === 'tool_result');
+	const older = results.slice(0, Math.max(0, results.length - Math.max(0, options.keepRecent)));
+	let n = 0;
+	for (const p of older) {
+		const text = p.get();
+		if (text.length > options.maxChars + 200 && !text.includes(OLDER_NOTE_MARK) && !text.includes(EARLIER_TOOL_RESULT_NOTE)) {
+			const nl = text.lastIndexOf('\n', options.maxChars);
+			const keep = nl > options.maxChars * 0.8 ? nl : options.maxChars;
+			p.set(`${text.slice(0, keep)}\n${olderToolResultNote(text.length - keep, text.length)}`);
+			n++;
+		}
+	}
+	return n;
+}
+
+/**
  * Shortens `parts` (oldest first) until `overhead` (system prompt, tool list, JSON framing) plus their text is at most
  * `maxChars`: older tool results first, then earlier turns (oldest first), then the newest tool results are cut evenly.
  * The current user message (`fixed`) is never changed.
  */
-export function shrinkToFit(parts: readonly IShrinkableText[], overhead: number, maxChars: number): IShrinkReport {
+export function shrinkToFit(parts: readonly IShrinkableText[], overhead: number, maxChars: number, compact?: ICompactOlderToolResults): IShrinkReport {
+	// CI-188: older long tool results first (long runs), whatever the size
+	const olderCompacted = compact ? compactOlderToolResults(parts, compact) : 0;
 	let total = overhead + parts.reduce((n, p) => n + sentLength(p.get()), 0);
 	const before = total;
 	let toolResultsShortened = 0;
@@ -341,7 +380,7 @@ export function shrinkToFit(parts: readonly IShrinkableText[], overhead: number,
 			}
 		}
 	}
-	return { before, after: total, fits: total <= maxChars, toolResultsShortened, turnsShortened, latestCut };
+	return { before, after: total, fits: total <= maxChars, toolResultsShortened, turnsShortened, latestCut, ...(olderCompacted ? { olderCompacted } : {}) };
 }
 
 /** The characters a text takes inside a JSON request body (quotes, new lines and backslashes are escaped). */

@@ -10,10 +10,14 @@
  * Also: the ticket IDs the answer names that this run never touched and that do not exist (a visible warning).
  */
 
-export type AiAgentChangeKind = 'created' | 'changed' | 'removed' | 'template' | 'ran' | 'workspace';
+export type AiAgentChangeKind = 'created' | 'changed' | 'removed' | 'template' | 'ran' | 'workspace'
+	// CI-188: files of the allowed folders and commands
+	| 'file_created' | 'file_changed' | 'file_deleted' | 'command'
+	// CI-189: components run directly (anyagent_run_component)
+	| 'component';
 
 /** What a change item opens. */
-export type AiAgentChangeTarget = 'ticket' | 'template' | 'workflow' | 'workspace';
+export type AiAgentChangeTarget = 'ticket' | 'template' | 'workflow' | 'workspace' | 'file' | 'command';
 
 export interface IAiAgentChange {
 	readonly kind: AiAgentChangeKind;
@@ -31,6 +35,13 @@ export interface IAiAgentChange {
 	readonly what?: string;
 	/** The tool that made the change (the last one, when merged). */
 	readonly tool: string;
+	/** CI-188: a file: the unified diff from before the run to now (cut to 30k characters). */
+	readonly diff?: string;
+	/** CI-188: a file: lines added / removed by the run. */
+	readonly added?: number;
+	readonly removed?: number;
+	/** CI-188: a command: its exit code. */
+	readonly exitCode?: number;
 }
 
 /** The headings of the card's "What the agent changed" section, in order. */
@@ -40,8 +51,58 @@ export const AI_AGENT_CHANGE_GROUPS: readonly { readonly kind: AiAgentChangeKind
 	{ kind: 'removed', label: 'Removed tickets' },
 	{ kind: 'template', label: 'Templates changed' },
 	{ kind: 'ran', label: 'Tickets and workflows run' },
-	{ kind: 'workspace', label: 'Workspaces added' }
+	{ kind: 'workspace', label: 'Workspaces added' },
+	{ kind: 'file_created', label: 'Files created' },
+	{ kind: 'file_changed', label: 'Files changed' },
+	{ kind: 'file_deleted', label: 'Files deleted' },
+	{ kind: 'command', label: 'Commands run' },
+	{ kind: 'component', label: 'Components run' }
 ];
+
+export function isFileChange(kind: AiAgentChangeKind): boolean {
+	return kind === 'file_created' || kind === 'file_changed' || kind === 'file_deleted';
+}
+
+/**
+ * CI-188: the change item of one file from its content before the run (undefined: it did not exist) and now
+ * (undefined: deleted). Undefined when the run left it as it was (or created and deleted it again).
+ */
+export function fileChangeItem(path: string, before: string | undefined, after: string | undefined, tool: string, diff: { diff: string; added: number; removed: number }, shown?: string): IAiAgentChange | undefined {
+	if (before === after) {
+		return undefined;
+	}
+	const kind: AiAgentChangeKind = before === undefined ? 'file_created' : after === undefined ? 'file_deleted' : 'file_changed';
+	// the card shows the path inside the agent's first folder (the full path is the target)
+	const name = shown || (path.split(/[/\\]/).filter(Boolean).pop() ?? path);
+	const what = kind === 'file_deleted' ? `deleted (${diff.removed} lines)` : `+${diff.added} -${diff.removed}`;
+	return { kind, id: path, title: name, open: 'file', target: path, tool, what, diff: diff.diff, added: diff.added, removed: diff.removed };
+}
+
+/** CI-188: the list with the item of `path` replaced by `item` (removed when undefined), in first-touched order. */
+export function setFileChange(list: readonly IAiAgentChange[], path: string, item: IAiAgentChange | undefined): IAiAgentChange[] {
+	const i = list.findIndex(c => isFileChange(c.kind) && c.id === path);
+	const out = [...list];
+	if (i >= 0) {
+		if (item) {
+			out[i] = item;
+		} else {
+			out.splice(i, 1);
+		}
+	} else if (item) {
+		out.push(item);
+	}
+	return out;
+}
+
+/** CI-189: the item of a component the run ran directly (one per call, numbered). */
+export function componentChangeItem(n: number, type: string, label: string, status: string, durationMs: number): IAiAgentChange {
+	return { kind: 'component', id: `component-${n}`, title: `${label} (${type})`, open: 'command', target: '', tool: 'anyagent_run_component', what: `${status === 'success' ? 'succeeded' : status}, ${durationMs} ms` };
+}
+
+/** CI-188: the item of a command the run ran (one per call, numbered). */
+export function commandChangeItem(n: number, command: string, cwd: string, exitCode: number, status: string): IAiAgentChange {
+	return { kind: 'command', id: `command-${n}`, title: command.length > 300 ? `${command.slice(0, 297)}...` : command, open: 'command', target: cwd, tool: 'anyagent_run_command', what: status, exitCode };
+}
 
 function isRecord(v: unknown): v is Record<string, unknown> {
 	return !!v && typeof v === 'object' && !Array.isArray(v);

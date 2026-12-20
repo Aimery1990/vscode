@@ -19,13 +19,30 @@ import { IMainProcessService } from '../../../../platform/ipc/common/mainProcess
 import { IRequestService } from '../../../../platform/request/common/request.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
-import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
+import { ILanguageModelToolsService, IToolResult } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
+import { AGENT_CENTRAL_CODING_MAX_STEPS, AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
+import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool } from '../../aiAgent/common/codingTools.js';
+import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
+import { ASK_PERMISSION_GUIDANCE, buildPermissionRequest, permissionAnswerWords, runAskingPermission } from '../../aiAgent/common/permissionRequest.js';
+import { permissionRequests, renderPermissionRequest } from '../../aiAgent/browser/permissionRequests.js';
+import { AGENT_WORK_GUIDE, isComponentTool } from '../../aiAgent/common/componentTools.js';
+import { isProjectMapTool } from '../../aiAgent/common/projectMapTools.js';
+import { agentToolEntry, toolAllowedBy } from '../../aiAgent/common/agentToolRegistry.js';
+import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from '../../workflowsManager/browser/aiAgentRunTools.js';
+import { createSubWorkflowCallChain } from '../../workflowsManager/common/subWorkflowCallGraph.js';
+import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
+import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
+// CI-193: model routing (the Fast model for look-ups and summaries) and the anyagent_explore helper
+import { agentRoutingFor, inputPriceReader, isAutoModelOn, pickContextFor, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
+import { EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
+import { ModelTaskKind } from '../../aiAgent/common/modelRouting.js';
+import { createAutoModelControl, IAutoModelControl } from './agentCentralAutoModel.js';
+import { createCentralExplore } from './agentCentralExplore.js';
 import { AgentCentralRepeatedReads } from '../common/agentCentralRepeatReads.js';
 import { IToolModelCards, modelCardsFromToolResult, modelCardsSentence, toolNotesSection, userNotesFromToolResult } from '../common/agentCentralToolNotes.js';
 import { agentCentralEmptyAnswerMessage, agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
 import { AGENT_CENTRAL_SESSIONS_STORAGE_KEY, chatDisplayName, hasChatMessages, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
-import { AgentStopReason, describeStopReason, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
+import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IAgentToolBudget, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
 import { IToolArgsProblem, toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
 import { cutHeadForChat, cutMiddleForChat, expandFullTexts, fullTextOf, IChatFullText, shownText } from '../common/agentCentralFullText.js';
 import { countBlockLines, foldButtonLabel, shouldFoldBlock } from '../common/agentCentralBlockFold.js';
@@ -38,7 +55,9 @@ import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatListResult, IW
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE_SHOWN } from '../common/agentCentralClaimGuard.js';
-import { AgentCentralStallGuard } from '../common/agentCentralStallGuard.js';
+import { centralCheckContext, centralCheckGoesOnLine, centralCheckMissingLine } from '../common/agentCentralCompletionCheck.js';
+import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText } from '../../aiAgent/common/completionCheck.js';
+import { runCompletionCheck } from '../../aiAgent/browser/completionCheckRunner.js';
 import { formatToolResultForChat, prepareToolResultForModel } from '../../aiAgent/common/toolResultFit.js';
 import { fallbackModelFor } from '../../aiAgent/browser/aiAgentModel.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -58,11 +77,17 @@ import { AgentFocusTracker } from './agentFocusTracker.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 import { CHAT_HISTORY_SEARCH_TOOL_ID, describeMemoryChange, IAgentMemoryService, IMemoryChange, IMemoryChatSource, MEMORY_TOOL_IDS, MEMORY_WRITE_TOOL_ID } from '../common/agentMemory.js';
+import { instructionFilesBlock, readInstructionFiles } from '../../aiAgent/common/instructionFiles.js';
 import { AgentMemoryPanel } from './agentMemoryPanel.js';
 import { attachmentsPromptBlock, dragHasFiles, DROP_TO_ATTACH_TEXT, IAttachmentForPrompt, imageMimeType, isTextAttachment, MODEL_IMAGE_MAX_BASE64, MODEL_IMAGE_MAX_SIDE, MODEL_IMAGE_MIME_TYPES, pastedFileName, splitDataUrl } from '../common/agentCentralAttachments.js';
 import { decodeBase64 } from '../../../../base/common/buffer.js';
 import { CHAT_IMAGES_FOLDER_NAME, chatImageMissingText, chatImageNotKeptText, deleteChatImages, IChatImageRecord, IChatImageToKeep, parseChatImageRecords, readChatImage, saveChatImages } from '../common/agentCentralChatImages.js';
 import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
+import { accountFolderName, accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
+import { ISelectionTicketPlace } from '../../quickNotes/common/selectionTicket.js';
+import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicket.js';
+import { RENDERED_MARKDOWN_CLASS } from '../../quickNotes/browser/selectionMarkdown.js';
+import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 
 interface IAttachment {
 	name: string;
@@ -348,6 +373,8 @@ interface IAnswerExtras {
 	readonly fullTexts: IChatFullText[];
 	/** CI-172: the fake-claim guard of this answer (its finishAnswer gives the answer as shown and saved) */
 	readonly claimGuard?: AgentCentralClaimGuard;
+	/** CI-202: where this answer shows a permission request while it waits for the user (desktop answers only) */
+	readonly permissionHost?: HTMLElement;
 }
 
 export interface IChatSessionRecord {
@@ -495,6 +522,8 @@ export class CenteredChatWidget extends Disposable {
 	private modelPickerBtn: HTMLElement | undefined;
 	private modelPickerLabel: HTMLElement | undefined;
 	private modelDropdown: HTMLElement | undefined;
+	/** CI-193: the switch "Choose the model automatically by task" in the model list */
+	private autoModelControl: IAutoModelControl | undefined;
 	private modelSearchInput: HTMLInputElement | undefined;
 	private modelListContainer: HTMLElement | undefined;
 
@@ -565,7 +594,8 @@ export class CenteredChatWidget extends Disposable {
 		@IWorkspacesExplorerService private readonly workspacesExplorerService: IWorkspacesExplorerService,
 		@IFileDialogService private readonly fileDialogService: IFileDialogService,
 		@IFileService private readonly fileService: IFileService,
-		@IUserDataProfileService private readonly userDataProfileService: IUserDataProfileService
+		@IUserDataProfileService private readonly userDataProfileService: IUserDataProfileService,
+		@ISelectionTicketService private readonly selectionTicketService: ISelectionTicketService
 	) {
 		super();
 		this.ticketDataEngine = this.instantiationService.createInstance(TicketDataEngine);
@@ -599,8 +629,8 @@ export class CenteredChatWidget extends Disposable {
 		}));
 
 		// Load saved active selection
-		this.activeCredentialId = this.storageService.get(STORAGE_KEY_CREDENTIAL_ID, StorageScope.PROFILE, '');
-		this.activeModelId = this.storageService.get(STORAGE_KEY_MODEL_ID, StorageScope.PROFILE, '');
+		this.activeCredentialId = this.storageService.get(accountStorageKey(STORAGE_KEY_CREDENTIAL_ID, this.storageService), StorageScope.PROFILE, '');
+		this.activeModelId = this.storageService.get(accountStorageKey(STORAGE_KEY_MODEL_ID, this.storageService), StorageScope.PROFILE, '');
 	}
 
 	private activeBreadcrumbDropdown: HTMLElement | undefined;
@@ -799,6 +829,44 @@ export class CenteredChatWidget extends Disposable {
 			targetDocument.addEventListener('click', closeListener);
 		}, 10);
 		this.activeBreadcrumbDropdown = menu;
+	}
+
+	/**
+	 * UI-177: where text selected in this chat comes from, for "Make ticket...": the ticket the conversation is about
+	 * (CI-53 focus), else the tab chip of the docked view, else the chat's own ticket; else the chat's workspace.
+	 */
+	private async selectionTicketPlace(): Promise<ISelectionTicketPlace> {
+		const session = this.sessions.find(x => x.id === this.currentSessionId);
+		const name = session ? (session.customTitle || session.title || '').trim() : '';
+		const label = `Agent Central chat${name && name !== 'New Conversation' ? ` "${name}"` : ''}`;
+		const tab = this.dockedHost ? this.focusTracker?.tab : undefined;
+		const asUri = (raw: string | undefined) => raw ? (raw.includes('://') ? URI.parse(raw) : URI.file(raw)) : undefined;
+		let ticketId: string | undefined;
+		let workspaceId: string | undefined;
+		let folder: URI | undefined;
+		if (this.ticketFocus) {
+			({ ticketId, workspaceId } = this.ticketFocus);
+			folder = asUri(this.ticketFocusEntityUri);
+		} else if (tab) {
+			({ ticketId, workspaceId } = tab);
+			folder = asUri(tab.folder);
+		} else {
+			ticketId = session?.ticketId || this.activeContextLocator?.ticketId;
+			workspaceId = session?.workspaceId || this.activeContextLocator?.workspaceId;
+			folder = asUri(this.activeContextLocator?.entityUri);
+		}
+		try {
+			const wsUri = await this.ticketDataEngine.findWorkspaceUri(workspaceId, ticketId);
+			if (!folder && wsUri && ticketId) {
+				folder = (await this.ticketDataEngine.resolveTicketPaths(wsUri, ticketId))?.folderUri;
+			}
+			if (folder && ticketId) {
+				return { label, ticketFolder: folder.toString(), ticketId };
+			}
+			return { label, workspaceRoot: workspaceId && wsUri ? wsUri.toString() : undefined };
+		} catch {
+			return folder && ticketId ? { label, ticketFolder: folder.toString(), ticketId } : { label };
+		}
 	}
 
 	/** CI-53: the conversation is about this ticket from now on (also for follow-up messages). */
@@ -2655,6 +2723,8 @@ export class CenteredChatWidget extends Disposable {
 		// Messages Body
 		this.messagesContainer = append(this.element, $('.centered-chat-popup-messages'));
 		const messagesEl = this.messagesContainer;
+		// UI-177: right-click on selected text of a message (user or AI): Copy, Make ticket...
+		this.viewDisposables.add(this.selectionTicketService.attach(messagesEl, () => this.selectionTicketPlace()));
 		this.viewDisposables.add(addDisposableListener(messagesEl, 'scroll', () => {
 			// UI-131: only while on screen (a hidden view reads 0 for everything)
 			if (messagesEl.clientHeight > 0) {
@@ -2788,6 +2858,15 @@ export class CenteredChatWidget extends Disposable {
 		}));
 
 		this.modelListContainer = append(this.modelDropdown, $('.centered-chat-model-list-container'));
+		// CI-193: "Choose the model automatically by task" (the app-wide switch) with which model does what now
+		this.autoModelControl = createAutoModelControl(this.modelDropdown, this.modelPickerBtn, {
+			isOn: () => isAutoModelOn(this.storageService),
+			setOn: on => setAutoModelOn(this.storageService, on),
+			context: async () => {
+				const m = await this.resolveWebModel();
+				return m ? pickContextFor(m.cred, m.modelId, isAutoModelOn(this.storageService), this.agentCredentialService.getDefaultModel(), inputPriceReader(this.storageService)) : undefined;
+			}
+		});
 
 		// Close dropdown on click outside
 		this.viewDisposables.add(addDisposableListener(this.element.ownerDocument, 'click', (e: MouseEvent) => {
@@ -2990,13 +3069,13 @@ export class CenteredChatWidget extends Disposable {
 
 	/** UI-127: conversations without messages (saved by older versions) are not read back. */
 	private loadSessions(): IChatSessionRecord[] {
-		return parseSavedSessions<IChatSessionRecord>(this.storageService.get(STORAGE_KEY_SESSIONS, StorageScope.PROFILE, '[]'));
+		return parseSavedSessions<IChatSessionRecord>(this.storageService.get(accountStorageKey(STORAGE_KEY_SESSIONS, this.storageService), StorageScope.PROFILE, '[]'));
 	}
 
 	/** UI-127: only conversations with messages are saved; a new, empty one stays in memory until its first message. */
 	private saveSessions(sessions: IChatSessionRecord[], sessionId?: string): void {
 		try {
-			this.storageService.store(STORAGE_KEY_SESSIONS, serializeSessions(sessions), StorageScope.PROFILE, StorageTarget.USER);
+			this.storageService.store(accountStorageKey(STORAGE_KEY_SESSIONS, this.storageService), serializeSessions(sessions), StorageScope.PROFILE, StorageTarget.USER);
 		} catch (err) {
 			console.error('Failed to save chat sessions:', err);
 		}
@@ -3005,7 +3084,7 @@ export class CenteredChatWidget extends Disposable {
 
 	private getOrCreateCurrentSession(initialContext?: { workspaceId?: string; ticketId?: string }): IChatSessionRecord {
 		this.ensureSessionsLoaded();
-		const savedActiveId = this.storageService.get(STORAGE_KEY_ACTIVE_SESSION, StorageScope.PROFILE, '');
+		const savedActiveId = this.storageService.get(accountStorageKey(STORAGE_KEY_ACTIVE_SESSION, this.storageService), StorageScope.PROFILE, '');
 		// UI-131: the chat on screen last (the active id), else (UI-132) this Agent Central's new chat the user already
 		// named, else the chat used last
 		let session = pickSessionToOpen(this.sessions, savedActiveId, this.currentSessionId)
@@ -3030,7 +3109,7 @@ export class CenteredChatWidget extends Disposable {
 		}
 		this.currentSessionId = session.id;
 		if (hasChatMessages(session)) {
-			this.storageService.store(STORAGE_KEY_ACTIVE_SESSION, session.id, StorageScope.PROFILE, StorageTarget.USER);
+			this.storageService.store(accountStorageKey(STORAGE_KEY_ACTIVE_SESSION, this.storageService), session.id, StorageScope.PROFILE, StorageTarget.USER);
 		}
 		return session;
 	}
@@ -3061,7 +3140,7 @@ export class CenteredChatWidget extends Disposable {
 			this.saveSessions(this.sessions, sessionId);
 			// UI-127: the conversation on screen is saved now, so it is the one to open next time
 			if (session.messages.length === 1 && sessionId === this.currentSessionId) {
-				this.storageService.store(STORAGE_KEY_ACTIVE_SESSION, session.id, StorageScope.PROFILE, StorageTarget.USER);
+				this.storageService.store(accountStorageKey(STORAGE_KEY_ACTIVE_SESSION, this.storageService), session.id, StorageScope.PROFILE, StorageTarget.USER);
 				// UI-132: "New chat" becomes the title from the first message (or keeps the name the user gave it)
 				this.updateChatName();
 			}
@@ -3150,7 +3229,7 @@ export class CenteredChatWidget extends Disposable {
 		(async () => {
 			try {
 				// CI-160: the same history as the desktop chat (summary + newest turns), summarized by the same model
-				const history = await this.historyBefore(webSessionId, chatLoopProvider(model.cred.providerId, model.modelId, model.apiKey || '', model.cred.customUrl), cts.token);
+				const history = await this.historyBefore(webSessionId, this.taskProvider('chat.compaction', model.cred, chatLoopProvider(model.cred.providerId, model.modelId, model.apiKey || '', model.cred.customUrl)), cts.token);
 				await this.executeLlmStreamRequest({
 					providerId: model.cred.providerId,
 					modelId: model.modelId,
@@ -3305,14 +3384,10 @@ export class CenteredChatWidget extends Disposable {
 				const timeSpan = append(userFooter, $('.centered-chat-msg-time'));
 				timeSpan.textContent = msg.timestamp || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-				const copyBtn = append(userFooter, $('button.centered-chat-bubble-copy-btn'));
-				copyBtn.title = 'Copy user prompt';
-				append(copyBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy)));
-				const copyLabel = append(copyBtn, $('span'));
-				copyLabel.textContent = 'Copy';
+				const copyBtn = append(userFooter, copyIconButton('centered-chat-bubble-copy-btn', 'Copy your message'));
 				copyBtn.onclick = (e) => {
 					e.stopPropagation();
-					this.copyToClipboard(msg.content, copyLabel);
+					this.copyToClipboard(msg.content, copyBtn);
 				};
 			} else {
 				const aiMsg = append(this.messagesContainer, $('.centered-chat-msg.centered-chat-msg-ai.centered-chat-msg-record'));
@@ -3328,6 +3403,7 @@ export class CenteredChatWidget extends Disposable {
 					aiMsg.appendChild(new AgentCentralProgressView(savedProgress, this.stepRowCopy(savedProgress, () => msg.content, () => msg.fullTexts)).element);
 				}
 				const aiContent = append(aiMsg, $('.centered-chat-ai-markdown-content'));
+				aiContent.classList.add(RENDERED_MARKDOWN_CLASS); // UI-177: a selection in it becomes Markdown again
 				const mdString = new MarkdownString(msg.content || '...');
 				mdString.isTrusted = true;
 				const rendered = renderMarkdown(mdString, { fillInIncompleteTokens: true });
@@ -3352,15 +3428,11 @@ export class CenteredChatWidget extends Disposable {
 				const timeSpan = append(aiFooter, $('.centered-chat-msg-time'));
 				timeSpan.textContent = msg.timestamp || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-				const copyBtn = append(aiFooter, $('button.centered-chat-bubble-copy-btn'));
-				copyBtn.title = 'Copy AI response';
-				append(copyBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy)));
-				const copyLabel = append(copyBtn, $('span'));
-				copyLabel.textContent = 'Copy';
+				const copyBtn = append(aiFooter, copyIconButton('centered-chat-bubble-copy-btn', 'Copy the whole AI answer'));
 				copyBtn.onclick = (e) => {
 					e.stopPropagation();
 					// CI-175: the shortened tool texts are copied in full
-					this.copyToClipboard(expandFullTexts(msg.content, msg.fullTexts), copyLabel);
+					this.copyToClipboard(expandFullTexts(msg.content, msg.fullTexts), copyBtn);
 				};
 				this.renderAnswerExtras(aiMsg, session.id, msg);
 			}
@@ -3399,14 +3471,10 @@ export class CenteredChatWidget extends Disposable {
 			const pre = append(panel, $('.centered-chat-summary-text'));
 			pre.textContent = summaryText;
 			const panelFooter = append(panel, $('.centered-chat-summary-panel-footer'));
-			const copyBtn = append(panelFooter, $('button.centered-chat-bubble-copy-btn.centered-chat-summary-copy-btn'));
-			copyBtn.title = 'Copy the whole summary';
-			append(copyBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy)));
-			const copyLabel = append(copyBtn, $('span'));
-			copyLabel.textContent = 'Copy';
+			const copyBtn = append(panelFooter, copyIconButton('centered-chat-bubble-copy-btn centered-chat-summary-copy-btn', 'Copy the whole summary'));
 			copyBtn.onclick = e => {
 				e.stopPropagation();
-				this.copyToClipboard(summaryText, copyLabel);
+				this.copyToClipboard(summaryText, copyBtn);
 			};
 			viewBtn.onclick = e => {
 				e.stopPropagation();
@@ -3479,7 +3547,7 @@ export class CenteredChatWidget extends Disposable {
 		this.sessions.unshift(newSession);
 		this.currentSessionId = newSession.id;
 		this._clearTicketFocus();
-		this.storageService.remove(STORAGE_KEY_ACTIVE_SESSION, StorageScope.PROFILE);
+		this.storageService.remove(accountStorageKey(STORAGE_KEY_ACTIVE_SESSION, this.storageService), StorageScope.PROFILE);
 		this.closeHistoryDropdown();
 		this.renderSessionMessages(newSession);
 		this.showInlineNotice('Started a new conversation');
@@ -3510,7 +3578,7 @@ export class CenteredChatWidget extends Disposable {
 			}
 			this.currentSessionId = session.id;
 			this._clearTicketFocus();
-			this.storageService.store(STORAGE_KEY_ACTIVE_SESSION, session.id, StorageScope.PROFILE, StorageTarget.USER);
+			this.storageService.store(accountStorageKey(STORAGE_KEY_ACTIVE_SESSION, this.storageService), session.id, StorageScope.PROFILE, StorageTarget.USER);
 			this.closeHistoryDropdown();
 			this.renderSessionMessages(session);
 		}
@@ -3718,12 +3786,12 @@ export class CenteredChatWidget extends Disposable {
 		};
 	}
 
-	private async copyToClipboard(text: string, labelSpan?: HTMLElement): Promise<void> {
+	/** `button`: a {@link copyIconButton} that shows the check icon after the copy (else a short notice). */
+	private async copyToClipboard(text: string, button?: HTMLElement): Promise<void> {
 		try {
 			await this.clipboardService.writeText(text);
-			if (labelSpan) {
-				labelSpan.textContent = 'Copied';
-				setTimeout(() => { labelSpan.textContent = 'Copy'; }, 2000);
+			if (button) {
+				showCopied(button);
 			} else {
 				this.showInlineNotice('Copied to clipboard');
 			}
@@ -3739,13 +3807,15 @@ export class CenteredChatWidget extends Disposable {
 				ta.select();
 				targetDocument.execCommand('copy');
 				ta.remove();
-				if (labelSpan) {
-					labelSpan.textContent = 'Copied';
-					setTimeout(() => { labelSpan.textContent = 'Copy'; }, 2000);
+				if (button) {
+					showCopied(button);
 				} else {
 					this.showInlineNotice('Copied to clipboard');
 				}
 			} catch (fallbackErr) {
+				if (button) {
+					showCopied(button, false);
+				}
 				console.error('Failed to copy text:', fallbackErr);
 			}
 		}
@@ -3847,7 +3917,7 @@ export class CenteredChatWidget extends Disposable {
 					: undefined;
 				this.activeCredentialId = (defaultCred || this.availableCredentials[0]).id;
 				this.providerSelect.value = this.activeCredentialId;
-				this.storageService.store(STORAGE_KEY_CREDENTIAL_ID, this.activeCredentialId, StorageScope.PROFILE, StorageTarget.USER);
+				this.storageService.store(accountStorageKey(STORAGE_KEY_CREDENTIAL_ID, this.storageService), this.activeCredentialId, StorageScope.PROFILE, StorageTarget.USER);
 			}
 
 			this.updateActiveModelSelection();
@@ -3874,7 +3944,7 @@ export class CenteredChatWidget extends Disposable {
 		}
 
 		this.activeCredentialId = val;
-		this.storageService.store(STORAGE_KEY_CREDENTIAL_ID, this.activeCredentialId, StorageScope.PROFILE, StorageTarget.USER);
+		this.storageService.store(accountStorageKey(STORAGE_KEY_CREDENTIAL_ID, this.storageService), this.activeCredentialId, StorageScope.PROFILE, StorageTarget.USER);
 		this.updateActiveModelSelection(true);
 	}
 
@@ -3931,11 +4001,12 @@ export class CenteredChatWidget extends Disposable {
 			const cred = this.getActiveCredential();
 			const defaultMatchesCred = !!defaultModel && !!cred && (defaultModel.credentialId ? defaultModel.credentialId === cred.id : defaultModel.providerId === cred.providerId);
 			this.activeModelId = defaultMatchesCred ? defaultModel!.modelId : models[0];
-			this.storageService.store(STORAGE_KEY_MODEL_ID, this.activeModelId, StorageScope.PROFILE, StorageTarget.USER);
+			this.storageService.store(accountStorageKey(STORAGE_KEY_MODEL_ID, this.storageService), this.activeModelId, StorageScope.PROFILE, StorageTarget.USER);
 		}
 
 		if (this.modelPickerLabel) {
 			this.modelPickerLabel.textContent = this.activeModelId;
+			void this.autoModelControl?.refresh();
 			this.modelPickerLabel.title = `Active Model: ${this.activeModelId}`;
 		}
 	}
@@ -3954,6 +4025,7 @@ export class CenteredChatWidget extends Disposable {
 		this.isModelDropdownOpen = true;
 		this.modelSearchInput.value = '';
 		this.renderModelList('');
+		void this.autoModelControl?.refresh();
 		setTimeout(() => this.modelSearchInput?.focus(), 50);
 	}
 
@@ -4008,9 +4080,10 @@ export class CenteredChatWidget extends Disposable {
 
 	private selectModel(model: string): void {
 		this.activeModelId = model;
-		this.storageService.store(STORAGE_KEY_MODEL_ID, this.activeModelId, StorageScope.PROFILE, StorageTarget.USER);
+		this.storageService.store(accountStorageKey(STORAGE_KEY_MODEL_ID, this.storageService), this.activeModelId, StorageScope.PROFILE, StorageTarget.USER);
 		if (this.modelPickerLabel) {
 			this.modelPickerLabel.textContent = this.activeModelId;
+			void this.autoModelControl?.refresh();
 			this.modelPickerLabel.title = `Active Model: ${this.activeModelId}`;
 		}
 		this.closeModelDropdown();
@@ -4349,7 +4422,7 @@ Whenever text you write contains several items (numbered steps 1. 2. 3., bullets
 CUSTOM MODULES (TICKET TEMPLATES):
 When the user asks for a new template, form, entity type or approval flow (e.g. expense reimbursement, contract review, a V-model document), create it with 'anyagent_generate_custom_module':
 1. module_id (kebab-case or snake_case), module_name, a fitting color, type_definition (what it is and why it is used), type_prompt (how an AI processes its tickets) and fields: cards chosen from the Base Primitives (text, textarea, select / multiselect with options, switch, date / time ranges, dynamic_list for repeated items, attachment, table ...). auto_open is true by default (the Schema Designer opens).
-2. AI cards: 'prompt' (AI Prompt) gives ONE model answer, no tools; 'ai_agent' (AI Agent) works on its own over several steps with the AnyAgent tools its agentTools permissions give (tickets.read, tickets.create, tickets.run, templates.read are the default of a new card; also tickets.change, tickets.delete, templates.create, templates.change, templates.delete, workspaces.add; ticked permissions act without asking). Run just one card with anyagent_run_ticket only_card and read its result with anyagent_get_ticket_data. ${PREFER_FIXED_CARDS_TEMPLATE_RULE}
+2. AI cards: 'prompt' (AI Prompt) gives ONE model answer, no tools; 'ai_agent' (AI Agent) works on its own over several steps with the AnyAgent tools its agentTools permissions give (tickets.read, tickets.create, tickets.run, templates.read are the default of a new card; also tickets.change, tickets.delete, templates.create, templates.change, templates.delete, workspaces.add, and to write code files.read, files.create, files.change, files.delete, commands.run with agentFolders = the project folder; ticked permissions act without asking). Run just one card with anyagent_run_ticket only_card and read its result with anyagent_get_ticket_data. ${PREFER_FIXED_CARDS_TEMPLATE_RULE}
 3. INPUTS AND OUTPUT: a template is like a function. Give every NEW template an Inputs card (type 'parameters': the values a ticket of it needs, each a {variable}) and an Output card (type 'output': its result, e.g. {"label": "spec", "fieldKey": "<main card id>"} plus {"label": "success", "sourceExpression": "True"}). Leave one out only with a reason in 'no_inputs_reason' / 'no_output_reason'; otherwise they are added for you (default_cards and tell_the_user say so: tell the user).
 4. Changing only the '/Type Definition' or '/Type Prompt' of a template (e.g. via [Pre-Injected Template Instruction]): keep type_definition to 1 or 2 sentences and type_prompt directional, without field names, SQLite column names or {Variable} tokens; call 'anyagent_generate_custom_module' with module_id, the new text and 'auto_open': false, and omit 'fields' so every card is kept.
 
@@ -4397,9 +4470,28 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		} catch (err) {
 			console.warn('Failed to retrieve dynamic workspaces for system prompt:', err);
 		}
+		// CI-199: the instruction.md of the focused workspace (and of the ticket the chat works on)
+		prompt += await this.instructionFilesPromptBlock(web);
 		prompt += await this.memoryPromptBlock(web);
 		if (web) {
 			return `${prompt}\n\n${AGENT_CENTRAL_WEB_PROMPT}`;
+		}
+		// CI-189: the short "how to work in AnyAgent" guide (the same as an AI Agent card's)
+		prompt += `\n\n${AGENT_WORK_GUIDE}`;
+		// CI-188: files and commands (the "Agent Central: Files and Commands" setting)
+		{
+			try {
+				const ctx = await this.centralCodingContext();
+				if (ctx) {
+					// CI-202: a missing permission or folder is asked for in the chat (never worked around)
+					prompt += `\n\n${codingGuidance(ctx)}\n${ASK_PERMISSION_GUIDANCE}`;
+					// CI-192: the project overview of Agent Central's folders (the same block an AI Agent card gets)
+					const overview = await this.instantiationService.invokeFunction(a => a.get(ICodingToolsService)).projectOverview(ctx);
+					if (overview) {
+						prompt += `\n\n${overview}`;
+					}
+				}
+			} catch { /* no coding block */ }
 		}
 		const focusPrompt = buildTicketFocusPrompt(this.ticketFocus);
 		if (focusPrompt) {
@@ -4409,6 +4501,28 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			prompt += `\n\n${this.pendingFocusPrompt}`;
 		}
 		return prompt;
+	}
+
+	/**
+	 * CI-199: the `.agents/instruction.md` of the workspace Agent Central is focused on (the ticket's workspace, else the
+	 * current one) and, when the chat works on a ticket, of that ticket. Empty when there are none.
+	 */
+	private async instructionFilesPromptBlock(web: boolean): Promise<string> {
+		try {
+			const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
+			const ws = await memory.resolveWorkspace(web ? undefined : this.ticketFocus?.workspaceId);
+			let ticketFolder: string | undefined;
+			if (!web && this.ticketFocus && this.ticketFocusEntityUri) {
+				const uri = URI.parse(this.ticketFocusEntityUri);
+				ticketFolder = (uri.path.endsWith('.md') ? URI.joinPath(uri, '..', /\/\.agents\/[^/]+\.md$/.test(uri.path) ? '..' : '.') : uri).fsPath;
+			}
+			const files = await readInstructionFiles(async p => (await this.fileService.readFile(URI.file(p))).value.toString(), ws.ok ? ws.target.folder.fsPath : undefined, ticketFolder);
+			const block = instructionFilesBlock(files);
+			return block ? `\n\n${block}` : '';
+		} catch (err) {
+			console.warn('Failed to read the instruction files for the system prompt:', err);
+			return '';
+		}
 	}
 
 	/**
@@ -4771,12 +4885,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const payloadPre = append(promptBody, $('pre.centered-chat-prompt-pre'));
 		payloadPre.textContent = llmPayloadPrompt;
 
-		const copyFullPromptBtn = append(promptBody, $('button.centered-chat-copy-full-prompt-btn'));
-		copyFullPromptBtn.textContent = 'Copy Complete Prompt & System Context';
+		const copyFullPromptBtn = append(promptBody, copyIconButton('centered-chat-copy-full-prompt-btn', 'Copy the complete prompt and system context'));
 		copyFullPromptBtn.onclick = (e) => {
 			e.stopPropagation();
 			const fullTraceText = `=== SYSTEM PROMPT ===\n${dynamicSystemPrompt}\n\n=== USER PAYLOAD ===\n${llmPayloadPrompt}`;
-			this.copyToClipboard(fullTraceText);
+			this.copyToClipboard(fullTraceText, copyFullPromptBtn);
 		};
 
 		// User Message Footer with Time and Bottom Copy Button
@@ -4791,14 +4904,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const userTimeFormatted = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 		userTime.textContent = userTimeFormatted;
 
-		const userCopyBtn = append(userFooter, $('button.centered-chat-bubble-copy-btn'));
-		userCopyBtn.title = 'Copy user prompt';
-		append(userCopyBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy)));
-		const userCopyLabel = append(userCopyBtn, $('span'));
-		userCopyLabel.textContent = 'Copy';
+		const userCopyBtn = append(userFooter, copyIconButton('centered-chat-bubble-copy-btn', 'Copy your message'));
 		userCopyBtn.onclick = (e) => {
 			e.stopPropagation();
-			this.copyToClipboard(llmPayloadPrompt, userCopyLabel);
+			this.copyToClipboard(llmPayloadPrompt, userCopyBtn);
 		};
 
 		// Append user message to active session
@@ -4874,6 +4983,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		let endReason: AgentStopReason = 'done';
 
 		const aiContent = append(aiMsg, $('.centered-chat-ai-markdown-content'));
+		aiContent.classList.add(RENDERED_MARKDOWN_CLASS); // UI-177: a selection in it becomes Markdown again
 		const typingCursor = append(aiContent, $('span.centered-chat-typing-cursor'));
 		typingCursor.textContent = '\u258A';
 
@@ -4932,11 +5042,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 		};
 
-		const extras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard() };
+		// CI-202: a permission request of this answer shows under its text while the answer waits for the click
+		const permissionHost = append(aiMsg, $('.centered-chat-permission-requests'));
+		const extras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard(), permissionHost };
 		try {
 			// CI-160: summarize the earlier messages first when the chat has grown long (only then the user waits for it)
 			let summarizing: HTMLElement | undefined;
-			const history = await this.historyBefore(sessionId, chatLoopProvider(cred.providerId, this.activeModelId, apiKey || '', cred.customUrl), cts.token, () => {
+			const history = await this.historyBefore(sessionId, this.taskProvider('chat.compaction', cred, chatLoopProvider(cred.providerId, this.activeModelId, apiKey || '', cred.customUrl)), cts.token, () => {
 				summarizing = $('span.centered-chat-summarizing');
 				summarizing.textContent = 'Summarizing earlier messages for the AI...';
 				aiContent.insertBefore(summarizing, typingCursor);
@@ -4952,6 +5064,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				prompt,
 				apiKey: apiKey || '',
 				customUrl: cred.customUrl,
+				credential: cred,
 				chatSessionId: sessionId,
 				cancellationTokenSource: cts,
 				onToken,
@@ -5037,14 +5150,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const aiTimeFormatted = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 			aiTime.textContent = aiTimeFormatted;
 
-			const aiCopyBtn = append(aiFooter, $('button.centered-chat-bubble-copy-btn'));
-			aiCopyBtn.title = 'Copy entire AI response';
-			append(aiCopyBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy)));
-			const aiCopyLabel = append(aiCopyBtn, $('span'));
-			aiCopyLabel.textContent = 'Copy';
+			const aiCopyBtn = append(aiFooter, copyIconButton('centered-chat-bubble-copy-btn', 'Copy the whole AI answer'));
 			aiCopyBtn.onclick = (e) => {
 				e.stopPropagation();
-				this.copyToClipboard(expandFullTexts(fullResponseText, extras.fullTexts), aiCopyLabel);
+				this.copyToClipboard(expandFullTexts(fullResponseText, extras.fullTexts), aiCopyBtn);
 			};
 
 			// Append AI message to the conversation it answers (UI-123: also when another one is shown now)
@@ -5097,7 +5206,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const memory = usesMemory ? this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService)) : undefined;
 		memory?.setChatSourceForCall(callId, memorySource);
 		try {
-			const result = await this.languageModelToolsService.invokeTool(
+			const result = isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, extras?.permissionHost && chatSessionId ? { host: extras.permissionHost, sessionId: chatSessionId, onToken } : undefined) : await this.centralRunTicket(toolId, args, token) ?? await this.languageModelToolsService.invokeTool(
 				{ callId, toolId, parameters: args, context: undefined },
 				async (t) => Math.ceil(t.length / 4),
 				token
@@ -5286,6 +5395,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		return { undone: change.name, result: r.result };
 	}
 
+	/** CI-193: the provider (same key) with the model a task gets: the Fast model for light tasks when the switch is on. */
+	private taskProvider(kind: ModelTaskKind, cred: IAgentCredential, main: IAgentLoopProvider): IAgentLoopProvider {
+		return agentRoutingFor(main, cred, isAutoModelOn(this.storageService), this.agentCredentialService.getDefaultModel(), inputPriceReader(this.storageService)).providerFor(kind);
+	}
+
 	/**
 	 * CI-162: one plain call of the chat's model (no tools), e.g. the Memory panel's clean-up suggestion. The model picked
 	 * in Agent Central, else the Default Model. Throws the provider's error.
@@ -5296,7 +5410,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			throw new Error('No AI model is set up in Agent Central.');
 		}
 		const result = await runAgentLoop(this.requestService, {
-			provider: chatLoopProvider(model.cred.providerId, model.modelId, model.apiKey || '', model.cred.customUrl),
+			// CI-193: a light task: the key's Fast model when the model is chosen automatically
+			provider: this.taskProvider('memory.cleanup', model.cred, chatLoopProvider(model.cred.providerId, model.modelId, model.apiKey || '', model.cred.customUrl)),
 			systemPrompt,
 			userMessage,
 			tools: [],
@@ -5323,7 +5438,94 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	/** CI-136: the tools Agent Central gives its model; ANYAG-0573: only the read tools in an AnyAgent Web conversation. */
 	private chatToolData(web: boolean) {
 		const tools = getAgentCentralToolData(this.languageModelToolsService);
-		return web ? tools.filter(t => isAgentCentralWebTool(t.id)) : tools;
+		// CI-189: the tools of the one tool list that Agent Central's settings allow (AnyAgent Web: never files / commands)
+		const permissions = web ? [] : this.centralPermissions();
+		const allowed = tools.filter(t => {
+			const entry = agentToolEntry(t.id);
+			// CI-202: every file and command tool is given on the computer; a call its settings do not allow asks the user
+			return !entry || toolAllowedBy(entry, permissions) || (web && isAgentCentralWebTool(t.id)) || (!web && isCodingTool(t.id));
+		});
+		return web ? allowed.filter(t => isAgentCentralWebTool(t.id) && !isCodingTool(t.id) && !isComponentTool(t.id)) : allowed;
+	}
+
+	/** CI-189: the card permissions Agent Central has now (its settings). */
+	private centralPermissions(): string[] {
+		try {
+			return this.instantiationService.invokeFunction(a => a.get(ICodingToolsService)).centralPermissions();
+		} catch {
+			return [];
+		}
+	}
+
+	/** CI-188: the file and command tools Agent Central may use now (its setting). */
+	private centralCodingTools(): string[] {
+		return codingToolsFor(this.centralPermissions());
+	}
+
+	/**
+	 * CI-189: anyagent_run_ticket of Agent Central when it may run commands ("Files and Commands": full): the Shell cards
+	 * of the ticket run without a person's Confirm, like an AI Agent card with "Run commands". Undefined otherwise (the
+	 * plain tool runs).
+	 */
+	private centralRunTicket(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<IToolResult> | undefined {
+		if (toolId !== 'anyagent_run_ticket' || !this.centralPermissions().includes('commands.run')) {
+			return undefined;
+		}
+		const host = getAiAgentRunToolHost();
+		if (!host) {
+			return undefined;
+		}
+		const runtime = this.instantiationService.invokeFunction(a => a.get(ITicketWorkflowRuntimeService));
+		return createAiAgentRunToolInvoker({ runtime, executionService: host.executionService, resolver: host.resolver, runWithChildren: host.runWithChildren }, createSubWorkflowCallChain(), true)(toolId, args, token);
+	}
+
+	/** CI-188: the folder of the workspace Agent Central is focused on (its files and commands may use it). */
+	private async focusedWorkspaceFolder(): Promise<string | undefined> {
+		if (!this.ticketFocusEntityUri) {
+			return undefined;
+		}
+		try {
+			const root = await this.workspacesExplorerService.findWorkspaceRootUri(URI.parse(this.ticketFocusEntityUri));
+			return root?.scheme === 'file' ? root.fsPath : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** CI-188: Agent Central's file, command and component context (CI-189: with all its permissions). */
+	private async centralCodingContext() {
+		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
+		const focused = await this.focusedWorkspaceFolder();
+		return service.centralContext(focused ? [focused] : [], focused);
+	}
+
+	/** CI-188: a file / command tool call of Agent Central, with its folders (the focused workspace too). CI-189: components too. */
+	private async runCentralCodingTool(toolId: string, args: Record<string, unknown>, token: CancellationToken, ask?: { readonly host: HTMLElement; readonly sessionId: string; readonly onToken: (t: string) => void }): Promise<IToolResult> {
+		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
+		// CI-202 (ANYAG-0873): a call refused for a missing permission or folder asks the user in the chat and, on Allow,
+		// runs again (the answer goes on without a new message); the user's click is the only approval
+		const r = await runAskingPermission({
+			tool: toolId, args,
+			context: () => this.centralCodingContext(),
+			run: ctx => service.run(toolId, args, ctx, token),
+			parse: parseAccessRefusal,
+			request: async refusal => ask ? buildPermissionRequest({
+				id: generateUuid(), key: `central:${ask.sessionId}`, asker: 'central', who: 'Agent Central', refusal, tool: toolId, args,
+				folder: refusal.kind === 'folder' ? await service.suggestFolder(refusal.missing) : undefined
+			}) : undefined,
+			ask: request => {
+				const view = renderPermissionRequest(ask!.host, request, a => permissionRequests.answer(request.id, a));
+				view.scrollIntoView({ block: 'nearest' });
+				return permissionRequests.ask(request, token).finally(() => view.remove());
+			},
+			persist: (request, a) => service.applyCentralAnswer(request, a),
+			onAnswer: (request, a) => ask?.onToken(`>\n> **Permission:** ${request.action} (needs ${request.kind === 'folder' ? `the folder ${request.missing}` : `"${request.label}"`}): ${permissionAnswerWords(a)}.\n`)
+		});
+		let error: string | undefined;
+		if (r.isError) {
+			try { error = String(JSON.parse(r.text).error ?? 'The tool failed.'); } catch { error = 'The tool failed.'; }
+		}
+		return { content: [{ kind: 'text', value: r.text }], ...(error ? { toolResultError: error } : {}) };
 	}
 
 	/**
@@ -5337,6 +5539,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		prompt: string;
 		apiKey: string;
 		customUrl?: string;
+		/** CI-193: the key of the model (its Fast model does the look-ups when the model is chosen automatically) */
+		credential?: IAgentCredential;
 		/** CI-161: the chat being answered (a memory written in it gets this chat as source) */
 		chatSessionId?: string;
 		cancellationTokenSource: CancellationTokenSource;
@@ -5358,31 +5562,84 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}): Promise<AgentStopReason> {
 		const { providerId, modelId, prompt, apiKey, customUrl, cancellationTokenSource, onToken } = options;
 		const web = !!options.web;
-		const systemPrompt = await this.getDynamicSystemPrompt(web);
-		const tools = this.chatToolData(web).map(tool => ({
+		let systemPrompt = await this.getDynamicSystemPrompt(web);
+		// CI-188: with files and commands on, a coding answer may take many steps
+		const codingOn = !web && this.centralCodingTools().includes('anyagent_run_command');
+		const centralMaxSteps = codingOn ? AGENT_CENTRAL_CODING_MAX_STEPS : AGENT_CENTRAL_MAX_STEPS;
+		const allTools = this.chatToolData(web).map(tool => ({
 			name: tool.id,
 			description: tool.modelDescription || tool.userDescription || tool.displayName,
 			inputSchema: tool.inputSchema || { type: 'object', properties: {} }
 		}));
+		// CI-193: which model does what in this answer; anyagent_explore (a helper on the Fast model) only when the model
+		// is chosen automatically, the key has a Fast model and Agent Central may read files (never in AnyAgent Web)
+		const mainProvider = chatLoopProvider(providerId, modelId, apiKey, customUrl);
+		const routing = options.credential && !web ? agentRoutingFor(mainProvider, options.credential, isAutoModelOn(this.storageService), this.agentCredentialService.getDefaultModel(), inputPriceReader(this.storageService)) : undefined;
+		let exploreFolders: readonly string[] = [];
+		if (routing?.active && allTools.some(t => t.name === EXPLORE_TOOL)) {
+			try { exploreFolders = (await this.centralCodingContext()).allowedFolders; } catch { /* no folders */ }
+		}
+		const explore = routing ? createCentralExplore({
+			transport: this.requestService,
+			routing,
+			tools: allTools,
+			allowedFolders: exploreFolders,
+			runRead: (toolId, args, t) => isCodingTool(toolId) ? this.runCentralCodingTool(toolId, args, t) : this.languageModelToolsService.invokeTool({ callId: generateUuid(), toolId, parameters: args, context: undefined }, async text => Math.ceil(text.length / 4), t),
+			onToken,
+			onHelperStep: (model, what, failed, ms) => { options.progress?.addHelperRow(model, what, failed, ms); options.onProgress?.(); }
+		}) : undefined;
+		const tools = allTools.filter(t => t.name !== EXPLORE_TOOL || !!explore?.available);
 		// CI-167: a repeated read is not run again; building raises the step limit
 		const repeats = new AgentCentralRepeatedReads();
 		const claimGuard = options.extras?.claimGuard ?? new AgentCentralClaimGuard();
-		// CI-173: a reply that only says what it will do next is sent back once
-		const stallGuard = new AgentCentralStallGuard();
+		// CI-196: the answer is judged by meaning (it replaced the CI-172 / CI-173 word lists); at most twice back to work
+		let checkSentBack = 0;
+		const checkAnswer = async (text: string, budget: IAgentToolBudget, token: CancellationToken): Promise<IAgentAnswerReply> => {
+			if (!text.trim() || token.isCancellationRequested) {
+				return {};
+			}
+			const run = await runCompletionCheck(this.requestService, routing?.providerFor('agent.check') ?? mainProvider, { goal: prompt, rules: centralCheckContext(options.history), answer: text, did: claimGuard.didList() }, token);
+			options.progress?.addCheckRow(run.model, completionStepText(run.verdict, run.error).split('\n')[0], !!run.error, run.durationMs);
+			options.onProgress?.();
+			const subUsage = run.usage ? { subUsage: { [run.model]: run.usage } } : {};
+			if (!run.verdict || run.verdict.done) {
+				return subUsage;
+			}
+			if (checkSentBack < COMPLETION_RECHECKS && (budget.stepsLeft === undefined || budget.stepsLeft >= 1)) {
+				checkSentBack++;
+				onToken(`\n\n${centralCheckGoesOnLine(run.verdict)}\n\n`);
+				return { retry: completionContinueMessage(run.verdict), ...subUsage };
+			}
+			onToken(`\n\n${centralCheckMissingLine(run.verdict)}`);
+			return subUsage;
+		};
 		const userNotes: string[] = [];
 		const modelCards: IToolModelCards[] = [];
 		let step = 0;
+		if (explore?.available) {
+			systemPrompt += `\n\n${EXPLORE_GUIDANCE}`;
+		}
 		const result = await runAgentLoop(this.requestService, {
-			provider: chatLoopProvider(providerId, modelId, apiKey, customUrl),
+			provider: mainProvider,
 			systemPrompt,
 			userMessage: prompt,
+			// CI-193: several explore calls of one step run at the same time
+			...(explore?.available ? { parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {}),
 			userImages: options.images,
 			history: options.history,
 			tools,
 			effort: 'default',
-			maxSteps: AGENT_CENTRAL_MAX_STEPS
+			maxSteps: centralMaxSteps,
+			// CI-188: long coding answers: older large tool results are shortened, the newest stay full
+			...(codingOn ? { compactOlderToolResults: AGENT_CODING_COMPACTION } : {})
 		}, {
-			invokeTool: async (call, token) => {
+			invokeTool: async (call, token, budget) => {
+				if (call.name === EXPLORE_TOOL && explore) {
+					// CI-193: the helper on the Fast model, with Agent Central's own read tools and folders
+					const o = await explore.invoke(call, token, budget);
+					claimGuard.recordCall(call.name, o.text, !!o.isError);
+					return o;
+				}
 				const repeated = repeats.check(call.name, call.args, step);
 				if (repeated) {
 					claimGuard.recordCall(call.name, repeated, true);
@@ -5395,23 +5652,23 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				claimGuard.recordCall(call.name, text, !!outcome.failed);
 				return outcome.failed ? { text, isError: true } : { text };
 			},
-			// CI-172: an answer that claims changes (or types a tool record) without a real tool call is sent back once
-			onAnswer: text => {
+			// CI-172: an answer with a typed tool record (structural) is sent back once; CI-196: then the check by meaning
+			onAnswer: async (text, budget, token) => {
 				const nudge = claimGuard.onAnswer(text);
 				if (nudge) {
 					onToken(`\n\n${FAKE_CLAIM_NUDGE_SHOWN}\n\n`);
 					return nudge;
 				}
-				return stallGuard.onAnswer(text);
+				return checkAnswer(text, budget, token);
 			},
-			stepLimit: () => repeats.stepLimit(AGENT_CENTRAL_MAX_STEPS),
+			stepLimit: () => repeats.stepLimit(centralMaxSteps),
 			onEvent: e => {
 				if (e.kind === 'step_start') {
 					step = e.step;
 				}
 				if (options.progress) {
 					// UI-154: the limit grows while the answer builds (CI-167)
-					options.progress.stepLimit = repeats.stepLimit(AGENT_CENTRAL_MAX_STEPS);
+					options.progress.stepLimit = repeats.stepLimit(centralMaxSteps);
 					options.progress.handle(e);
 					options.onProgress?.();
 				}
@@ -5581,7 +5838,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 	/** UI-167: the folder with the kept images of the chats (one folder per chat, next to the profile's storage). */
 	private get chatImagesRoot(): URI {
-		return URI.joinPath(this.userDataProfileService.currentProfile.globalStorageHome, CHAT_IMAGES_FOLDER_NAME);
+		// CI-186: one folder per signed-in account (the chats are per account too)
+		return URI.joinPath(this.userDataProfileService.currentProfile.globalStorageHome, CHAT_IMAGES_FOLDER_NAME, accountFolderName(this.storageService));
 	}
 
 	/**
@@ -5777,17 +6035,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			if (findDescendants(pre, el => el.classList.contains('centered-chat-copy-code-btn')).length > 0) {
 				return;
 			}
-			const copyBtn = document.createElement('button');
-			copyBtn.className = 'centered-chat-copy-code-btn';
-			copyBtn.textContent = 'Copy';
-			copyBtn.title = 'Copy code to clipboard';
+			const copyBtn = copyIconButton('centered-chat-copy-code-btn', 'Copy this block');
 			copyBtn.onclick = (e) => {
 				e.stopPropagation();
 				const code = (findDescendants(pre, el => el.tagName === 'CODE')[0] as HTMLElement | undefined)?.innerText || pre.innerText;
-				this.clipboardService.writeText(fullTextOf(code, fullTexts) ?? code).then(() => {
-					copyBtn.textContent = 'Copied!';
-					setTimeout(() => { copyBtn.textContent = 'Copy'; }, 2000);
-				});
+				this.clipboardService.writeText(fullTextOf(code, fullTexts) ?? code).then(() => showCopied(copyBtn), () => showCopied(copyBtn, false));
 			};
 			pre.style.position = 'relative';
 			pre.appendChild(copyBtn);

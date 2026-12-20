@@ -22,6 +22,7 @@ import { Event } from '../../../../base/common/event.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { ComponentDetailEditorInput } from './componentDetailEditorInput.js';
+import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { getComponentCardPreviewFactory } from './componentCardPreview.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { componentTags } from '../../market/common/marketCatalog.js';
@@ -118,8 +119,6 @@ function ensureStyle(): void {
 }
 
 const COPY_TITLE = 'Copy all information';
-const COPIED_TITLE = 'Copied';
-const COPIED_MS = 1500;
 
 /**
  * UI-153: the Market part of a component's detail page (Get / Delete, tags, where it is used). Absent for a Reusable
@@ -298,23 +297,15 @@ export function renderComponentDetail(parent: HTMLElement, d: IComponentDetail, 
 		renderMarketBar(headerText, market, disposables);
 	}
 	if (copy) {
-		const btn = append(header, $<HTMLButtonElement>('button.anyag-cdt-copy', { type: 'button', title: COPY_TITLE, 'aria-label': COPY_TITLE }));
-		const icon = append(btn, $(ThemeIcon.asCSSSelector(Codicon.copy)));
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const setState = (copied: boolean) => {
-			icon.className = ThemeIcon.asClassName(copied ? Codicon.check : Codicon.copy);
-			btn.classList.toggle('copied', copied);
-			btn.title = copied ? COPIED_TITLE : COPY_TITLE;
-			btn.setAttribute('aria-label', copied ? COPIED_TITLE : COPY_TITLE);
-		};
-		disposables?.add({ dispose: () => { if (timer) { clearTimeout(timer); } } });
+		// UI-178: the shared copy icon button (check icon for 2 s after a copy, error icon on failure)
+		const btn = append(header, copyIconButton('anyag-cdt-copy', COPY_TITLE));
 		btn.onclick = async () => {
-			await copy(componentDetailToMarkdown(d));
-			setState(true);
-			if (timer) {
-				clearTimeout(timer);
+			try {
+				await copy(componentDetailToMarkdown(d));
+				showCopied(btn);
+			} catch {
+				showCopied(btn, false);
 			}
-			timer = setTimeout(() => { timer = undefined; setState(false); }, COPIED_MS);
 		};
 	}
 

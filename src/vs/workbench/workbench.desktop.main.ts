@@ -215,6 +215,9 @@ import './contrib/keybindingsExport/electron-browser/keybindingsExport.contribut
 // System-wide (OS global) Keybindings
 import './contrib/keybindings/electron-browser/systemWideKeybindings.contribution.js';
 
+// AnyAgent project maps (CI-192): built in the shared process
+import './contrib/aiAgent/electron-browser/projectMap.contribution.js';
+
 //#endregion
 
 

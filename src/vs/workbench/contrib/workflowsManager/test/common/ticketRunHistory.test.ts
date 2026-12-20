@@ -6,20 +6,22 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import {
 	capRunHistory, describeRunRecordChecks, describeRunRecordOutcome, formatRelativeRunTime, formatRunDuration, groupRunHistory, IRunHistoryIO, ITicketRunRecord,
-	parseRunHistoryIndex, RUN_DETAIL_TEXT_LIMIT, RUN_HISTORY_MAX_AGE_MS, RUN_HISTORY_MAX_RUNS, RUN_HISTORY_STALE_RUNNING_MS, runStepDetailsFromResults, TicketRunHistoryStore, truncateRunText
+	parseRunHistoryIndex, parseRunTicketList, parseTicketRunFile, RUN_DETAIL_TEXT_LIMIT, RUN_HISTORY_MAX_DETAILED, RUN_HISTORY_MAX_RUNS, RUN_HISTORY_STALE_RUNNING_MS, runStepDetailsFromResults, TicketRunHistoryStore, truncateRunText
 } from '../../common/ticketRunHistory.js';
 
-/** Memory IO; reads and writes yield to the event loop (so concurrent callers really interleave without the queue). */
+/** Memory IO (CI-199: one file per ticket + the list); reads and writes yield to the event loop (so concurrent callers really interleave without the queue). */
 class MemoryIO implements IRunHistoryIO {
-	index: string | undefined;
-	readonly details = new Map<string, string>();
+	readonly tickets = new Map<string, string>();
+	list: string | undefined;
+	/** Ticket folders that no longer exist. */
+	readonly gone = new Set<string>();
 	writes = 0;
 	private readonly tick = () => new Promise<void>(r => setTimeout(r, 0));
-	async readIndex() { await this.tick(); return this.index; }
-	async writeIndex(text: string) { await this.tick(); this.index = text; this.writes++; }
-	async readDetails(id: string) { await this.tick(); return this.details.get(id); }
-	async writeDetails(id: string, text: string) { await this.tick(); this.details.set(id, text); }
-	async deleteDetails(id: string) { await this.tick(); this.details.delete(id); }
+	async readTicket(t: string) { await this.tick(); return this.tickets.get(t); }
+	async writeTicket(t: string, text: string) { await this.tick(); if (this.gone.has(t)) { return false; } this.tickets.set(t, text); this.writes++; return true; }
+	async readList() { await this.tick(); return this.list; }
+	async writeList(text: string) { await this.tick(); this.list = text; }
+	file(ticket: string) { return parseTicketRunFile(this.tickets.get(`file:///ws/${ticket}`)); }
 }
 
 const T0 = Date.parse('2026-11-29T01:00:00.000Z');
@@ -41,8 +43,12 @@ suite('UI-51 run history store', () => {
 		const a3 = await store.append(rec('a3', 'A', T0 + 3));
 		assert.deepStrictEqual([a1.runNumber, a2.runNumber, a3.runNumber, b1.runNumber], [1, 2, 3, 1]);
 		const runs = await store.list();
-		assert.deepStrictEqual(runs.map(r => r.id), ['a1', 'a2', 'b1', 'a3']);
-		assert.deepStrictEqual(parseRunHistoryIndex(io.index).counters, { 'file:///ws/A': 3, 'file:///ws/B': 1 });
+		assert.deepStrictEqual(runs.map(r => r.id), ['a1', 'a2', 'a3', 'b1'], 'per ticket, oldest first');
+		// CI-199: each ticket's own file, and the list of tickets with runs
+		assert.deepStrictEqual([io.file('A').lastRunNumber, io.file('B').lastRunNumber], [3, 1]);
+		assert.deepStrictEqual(io.file('A').runs.map(r => r.id), ['a1', 'a2', 'a3']);
+		assert.deepStrictEqual(Object.keys(parseRunTicketList(io.list).tickets), ['file:///ws/A', 'file:///ws/B']);
+		assert.deepStrictEqual((await store.listTicket('file:///ws/B')).map(r => r.id), ['b1']);
 	});
 
 	test('update changes a run and replaces its details; an unknown id is a no-op', async () => {
@@ -57,21 +63,39 @@ suite('UI-51 run history store', () => {
 		assert.strictEqual((await store.list()).length, 1);
 	});
 
-	test('cap: the last 500 runs or 30 days, whichever is smaller; detail files go with their records', async () => {
-		const now = T0 + RUN_HISTORY_MAX_AGE_MS + 60000;
-		const runs = [rec('old', 'A', T0), ...Array.from({ length: RUN_HISTORY_MAX_RUNS + 5 }, (_, i) => rec(`r${i}`, `T${i % 7}`, now - (RUN_HISTORY_MAX_RUNS + 5 - i) * 1000))];
+	test('cap per ticket: the last 500 runs however old (no time limit); details for the last 20 only', async () => {
+		assert.strictEqual(RUN_HISTORY_MAX_RUNS, 500, 'what the whole account kept before CI-199');
+		const now = T0 + 400 * 24 * 3600 * 1000;
+		const runs = [rec('old', 'A', T0), ...Array.from({ length: RUN_HISTORY_MAX_RUNS + 4 }, (_, i) => rec(`r${i}`, 'A', now - (RUN_HISTORY_MAX_RUNS + 4 - i) * 1000))];
 		const { kept, dropped } = capRunHistory(runs, now);
 		assert.strictEqual(kept.length, RUN_HISTORY_MAX_RUNS);
-		assert.ok(dropped.some(r => r.id === 'old'), 'older than 30 days');
-		assert.deepStrictEqual(dropped.map(r => r.id).sort(), ['old', 'r0', 'r1', 'r2', 'r3', 'r4'].sort());
+		assert.deepStrictEqual(dropped.map(r => r.id).sort(), ['old', 'r0', 'r1', 'r2', 'r3'].sort(), 'only the oldest beyond 500');
 
 		const io = new MemoryIO();
 		const store = new TicketRunHistoryStore(io, () => now);
 		await store.append(rec('old', 'A', T0), { recordId: 'old', statusBefore: 'Todo' });
-		assert.strictEqual((await store.list()).length, 0, 'a run older than 30 days is dropped at once');
-		assert.strictEqual(io.details.has('old'), false, 'its detail file is deleted');
+		assert.deepStrictEqual((await store.list()).map(r => r.id), ['old'], 'a run of a year ago is kept (no time limit)');
 		await store.append(rec('fresh', 'A', now - 1000));
-		assert.strictEqual((await store.list())[0].runNumber, 2, 'numbers keep increasing after old runs are dropped');
+		assert.deepStrictEqual((await store.list()).map(r => r.runNumber), [1, 2]);
+		assert.ok(Object.keys(parseRunTicketList(io.list).tickets).includes('file:///ws/A'), 'a ticket that last ran long ago stays in the list');
+		for (let i = 0; i < RUN_HISTORY_MAX_DETAILED + 3; i++) {
+			await store.append(rec(`d${i}`, 'B', now - 100 + i), { recordId: `d${i}`, statusBefore: 'Todo' });
+		}
+		const b = io.file('B').runs;
+		assert.strictEqual(b.filter(r => r.details).length, RUN_HISTORY_MAX_DETAILED, 'details of the newest 20 only');
+		assert.ok(!b[0].details && !!b[b.length - 1].details);
+		assert.strictEqual((await store.details('d0')), undefined, 'an old run keeps its record, not its details');
+		assert.strictEqual((await store.details(`d${RUN_HISTORY_MAX_DETAILED + 2}`))?.statusBefore, 'Todo');
+	});
+
+	test('CI-199: a ticket that is gone gets nothing written and leaves the list', async () => {
+		const io = new MemoryIO();
+		const store = new TicketRunHistoryStore(io, () => T0 + 10000);
+		await store.append(rec('a1', 'A', T0));
+		io.gone.add('file:///ws/A');
+		await store.append(rec('a2', 'A', T0 + 1));
+		assert.deepStrictEqual(parseRunTicketList(io.list).tickets, {});
+		assert.deepStrictEqual(await store.list(), []);
 	});
 
 	test('concurrency: 40 runs started and ended at the same time are all kept with unique numbers', async () => {
@@ -88,7 +112,7 @@ suite('UI-51 run history store', () => {
 		}
 	});
 
-	test('a change re-reads the index, so a run recorded by another process (CLI) is kept', async () => {
+	test('a change re-reads the ticket\'s file, so a run recorded by another process (CLI) is kept', async () => {
 		const io = new MemoryIO();
 		const app = new TicketRunHistoryStore(io, () => T0 + 10000);
 		const cli = new TicketRunHistoryStore(io, () => T0 + 10000);
@@ -106,7 +130,7 @@ suite('UI-51 run history store', () => {
 		await store.append(rec('a2', 'A', T0 + 1, { outcome: 'running', endedAt: undefined }), { recordId: 'a2' });
 		assert.strictEqual(await store.clear(), 1);
 		assert.deepStrictEqual((await store.list()).map(r => r.id), ['a2']);
-		assert.strictEqual(io.details.has('a1'), false);
+		assert.deepStrictEqual(io.file('A').runs.map(r => r.id), ['a2']);
 		assert.strictEqual((await store.append(rec('a3', 'A', T0 + 2))).runNumber, 3);
 	});
 

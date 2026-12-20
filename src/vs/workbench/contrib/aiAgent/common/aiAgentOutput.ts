@@ -3,8 +3,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AgentStopReason } from './agentLoop.js';
-import { IAiAgentRunRecord, IAiAgentTraceEntry, pickAiAgentRunRecord } from './aiAgentConfig.js';
-import { AI_AGENT_CHANGE_GROUPS } from './aiAgentChanges.js';
+import { explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, IAiAgentRunRecord, IAiAgentTraceEntry, pickAiAgentRunRecord } from './aiAgentConfig.js';
+import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
+import { AI_AGENT_CHANGE_GROUPS, IAiAgentChange } from './aiAgentChanges.js';
+import { formatUsageByModel } from './modelRouting.js';
+import { COMPLETION_CHECK } from './completionCheck.js';
+import { REFERENCE_CHECK } from './referenceCheck.js';
 
 /*
  * CI-168: what the AI Agent card's Output area shows, the same on the ticket page, in a workflow node's component
@@ -53,14 +57,36 @@ export function aiAgentRunStatus(rec: Pick<IAiAgentRunRecord, 'stopReason' | 'go
 export function toolsUsedOfTrace(trace: readonly IAiAgentTraceEntry[]): string[] {
 	const counts = new Map<string, number>();
 	for (const t of trace) {
-		if ((t.kind === 'tool' || t.kind === 'blocked') && t.tool) {
+		// CI-193: a helper's own steps are not calls of the agent itself
+		if ((t.kind === 'tool' || t.kind === 'blocked') && t.tool && !t.sub) {
 			counts.set(t.tool, (counts.get(t.tool) ?? 0) + 1);
 		}
 	}
 	return [...counts].map(([tool, n]) => n > 1 ? `${tool} ×${n}` : tool);
 }
 
+/** CI-193: "Explore helper (qwen3.7-flash) step 2": the label of a helper's step. */
+export function subStepLabel(sub: NonNullable<IAiAgentTraceEntry['sub']>): string {
+	if (sub.tool === COMPLETION_CHECK) {
+		// CI-196: the completion check of a final answer, with the model that made it
+		return `Completion check ${sub.step} (${sub.model})`;
+	}
+	if (sub.tool === REFERENCE_CHECK) {
+		// CI-201: the reference check of a final answer (done by AnyAgent, no model call)
+		return `Reference check ${sub.step} (no model call)`;
+	}
+	return `${sub.tool === 'anyagent_explore' ? 'Explore helper' : sub.tool} (${sub.model}) step ${sub.step}`;
+}
+
 function traceLine(t: IAiAgentTraceEntry): string {
+	if (t.sub) {
+		// CI-193: nested under the calling step, labelled with the model that made it
+		const head = `Step ${t.step} · ${subStepLabel(t.sub)} · `;
+		if (t.sub.tool === COMPLETION_CHECK || t.sub.tool === REFERENCE_CHECK) {
+			return `Step ${t.step} · ${subStepLabel(t.sub)}${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}`;
+		}
+		return t.kind === 'tool' ? `${head}Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.kind === 'notice' ? `${head}Note:` : `${head}Said:`;
+	}
 	switch (t.kind) {
 		case 'tool': return `Step ${t.step} · Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}`;
 		case 'blocked': return `Step ${t.step} · Not allowed: ${t.tool}`;
@@ -71,36 +97,182 @@ function traceLine(t: IAiAgentTraceEntry): string {
 }
 
 /**
- * The full step log of a run as text (Copy log): a summary line, every step with its arguments and result, what it
- * changed, the notes and the error. Nothing is shortened here beyond what the record keeps.
+ * UI-173 (ANYAG-0840): the complete text of one step (a step row's Copy): its heading, the arguments and the result /
+ * error / reason it was not run, or the thinking / said text, as the trace keeps it (never the shortened row title).
  */
-export function formatAiAgentLog(rec: IAiAgentRunRecord, title?: string): string {
+export function formatAiAgentStep(t: IAiAgentTraceEntry): string {
+	const lines = [traceLine(t)];
+	if (t.args) {
+		lines.push(`Arguments: ${t.args}`);
+	}
+	if (t.sub?.tool === COMPLETION_CHECK) {
+		// CI-196: what was sent to the check, then its verdict
+		return [lines[0], ...(t.args ? ['Sent to the check:', t.args] : []), ...(t.text ? ['Verdict:', t.text] : [])].join('\n');
+	}
+	if (t.sub?.tool === REFERENCE_CHECK) {
+		// CI-201: what was checked, then each reference by what it came to
+		return [lines[0], ...(t.args ? ['Checked:', t.args] : []), ...(t.text ? ['Result:', t.text] : [])].join('\n');
+	}
+	if (t.text) {
+		if (t.kind === 'tool') {
+			lines.push(t.isError ? 'Error:' : 'Result:');
+		} else if (t.kind === 'blocked') {
+			lines.push('Why the call was not run:');
+		}
+		lines.push(t.text);
+	}
+	return lines.join('\n');
+}
+
+/** UI-173: the second line of Copy all steps: model, stop reason and token usage. */
+/** CI-191: "1,234,567" */
+function fullNumber(n: number): string {
+	return Math.round(n).toLocaleString('en-US');
+}
+
+/**
+ * CI-191: the usage lines of a run (the card and Copy all steps show the same): tokens with the cached part and what
+ * counted toward the limit; the round and the totals of all rounds; whether its progress was saved for Continue.
+ */
+export function aiAgentUsageLines(rec: IAiAgentRunRecord): { readonly tokens?: string; readonly models?: string; readonly rounds?: string; readonly progress?: string } {
+	const u = rec.usage;
+	const tokens = u && u.total > 0
+		? `Tokens: input ${fullNumber(u.input)}${u.cached ? ` (of which cached ${fullNumber(u.cached)})` : ''}, output ${fullNumber(u.output)}.${u.towardLimit !== undefined && u.cached ? ` Toward the token limit: ${fullNumber(u.towardLimit)} (cached input counts as one fifth).` : ''}${u.estimated ? ' Estimated: the provider did not report the counts.' : ''}`
+		: undefined;
+	const a = rec.allRounds;
+	const rounds = rec.round && rec.round > 1 && a ? `Round ${rec.round}. All rounds: ${a.steps} steps, ${a.toolCalls} tool calls, ${fullNumber(a.input + a.output)} tokens${a.cached ? ` (of which cached ${fullNumber(a.cached)})` : ''}, ${Math.round(a.durationMs / 1000)} s.` : undefined;
+	const progress = rec.progress ? `Progress saved after ${rec.progress.rounds === 1 ? 'this run' : `round ${rec.progress.rounds}`}. Continue goes on from where it stopped with a new budget; Run starts over.` : undefined;
+	// CI-193: the tokens of each model (the selected model; the Fast model of look-ups and notes)
+	const byModel = formatUsageByModel(u?.byModel);
+	const models = byModel ? `By model: ${byModel}` : undefined;
+	return { ...(tokens ? { tokens } : {}), ...(models ? { models } : {}), ...(rounds ? { rounds } : {}), ...(progress ? { progress } : {}) };
+}
+
+function runDetailsLine(rec: IAiAgentRunRecord): string {
+	const u = rec.usage;
+	const parts = [
+		...(rec.model ? [`Model: ${rec.model}${rec.provider ? ` (${rec.provider})` : ''}`] : []),
+		`Stop reason: ${rec.stopReason}`,
+		...(u ? [`Tokens: ${u.input} input, ${u.output} output, ${u.total} total${u.estimated ? ' (estimated)' : ''}`] : [])
+	];
+	return parts.join(' · ');
+}
+
+/**
+ * The whole run as text (UI-174: "Copy all steps", at the top of the card and on the Steps header; UI-173 / CI-168:
+ * Copy log): a summary line with the card label, a line with the model, stop reason and tokens, the usage lines, the
+ * answer, the error (plain sentence, then the original error, secrets masked), the notes, what it changed, then every
+ * step with its arguments and result. `stepLog` stands in for the steps of an older node run that kept only its log
+ * text. Nothing is shortened here beyond what the record keeps.
+ */
+export function formatAiAgentLog(rec: IAiAgentRunRecord, title?: string, note?: string, stepLog?: string): string {
 	const status = aiAgentRunStatus(rec);
+	const done = rec.stopReason === 'done';
 	const lines: string[] = [];
 	lines.push(`AI Agent${title ? ` "${title}"` : ''}: ${status.label} · ${rec.steps} step${rec.steps === 1 ? '' : 's'} · ${rec.toolCalls} tool call${rec.toolCalls === 1 ? '' : 's'} · ${Math.round(rec.durationMs / 1000)} s${rec.model ? ` · ${rec.model}` : ''}${rec.lastExecuted ? ` · Ran: ${rec.lastExecuted}` : ''}`);
-	for (const t of rec.trace) {
-		lines.push(traceLine(t));
-		if (t.args) {
-			lines.push(`  Arguments: ${t.args}`);
-		}
-		if (t.text) {
-			lines.push(...t.text.split('\n').map(l => `  ${l}`));
+	lines.push(runDetailsLine(rec));
+	if (note) {
+		// UI-173: a node run whose full steps are gone says that its long texts were trimmed
+		lines.push(note);
+	}
+	// CI-191: the tokens with the cached part, the rounds and the saved progress (as on the card)
+	const usage = aiAgentUsageLines(rec);
+	lines.push(...[usage.tokens, usage.models, usage.rounds, usage.progress].filter((l): l is string => !!l));
+	// UI-174: the answer as the card shows it
+	const answer = formatAiAgentAnswer(rec.output).text;
+	lines.push('', !done && answer ? 'Partial answer:' : 'Answer:', answer || '(no answer)');
+	if (!done) {
+		// UI-174: the error as the card shows it: the plain sentence, then the original error
+		const { sentence, original } = explainAiAgentError(rec.stopReason, rec.error);
+		lines.push('', `Error: ${sentence}`);
+		if (original) {
+			lines.push(`Original error: ${maskSecretsInTextForWeb(original)}`);
 		}
 	}
-	const changes = rec.changes ?? [];
-	if (changes.length) {
-		lines.push('What it changed:');
-		for (const g of AI_AGENT_CHANGE_GROUPS) {
-			for (const ch of changes.filter(c => c.kind === g.kind)) {
-				lines.push(`  ${g.label}: ${ch.id}${ch.title ? ` "${ch.title}"` : ''}${ch.what ? ` (${ch.what})` : ''}`);
+	if (rec.notices.length) {
+		lines.push('');
+		for (const n of rec.notices) {
+			lines.push(`Note: ${n}`);
+		}
+	}
+	lines.push(...changeLines(rec.changes ?? [], 'What it changed:'));
+	if (rec.trace.length) {
+		lines.push('', `Steps (${rec.trace.length}):`, ...stepLines(rec.trace));
+	} else if (stepLog) {
+		lines.push('', 'Run log:', stepLog);
+	}
+	return lines.join('\n');
+}
+
+/** UI-175: the "What it changed" lines of a copy (every change, whole diffs), preceded by an empty line and `heading`. */
+function changeLines(changes: readonly IAiAgentChange[], heading: string): string[] {
+	if (!changes.length) {
+		return [];
+	}
+	const lines = ['', heading];
+	for (const g of AI_AGENT_CHANGE_GROUPS) {
+		for (const ch of changes.filter(c => c.kind === g.kind)) {
+			if (ch.kind === 'command') {
+				// CI-188: the command line and its result
+				lines.push(`  ${g.label}: $ ${ch.title ?? ''} (in ${ch.target}; exit ${ch.exitCode ?? '?'}${ch.what ? `, ${ch.what}` : ''})`);
+				continue;
+			}
+			lines.push(`  ${g.label}: ${ch.id}${ch.title && ch.title !== ch.id && ch.open !== 'file' ? ` "${ch.title}"` : ''}${ch.what ? ` (${ch.what})` : ''}`);
+			if (ch.diff) {
+				// CI-188: the whole diff of a file the agent created / changed / deleted
+				lines.push(...ch.diff.split('\n').map(l => `    ${l}`));
 			}
 		}
 	}
-	for (const n of rec.notices) {
-		lines.push(`Note: ${n}`);
+	return lines;
+}
+
+/** UI-175: every step in full (formatAiAgentStep), a helper's steps indented under the step that called it. */
+function stepLines(trace: readonly IAiAgentTraceEntry[]): string[] {
+	const lines: string[] = [];
+	for (const t of trace) {
+		const [head, ...body] = formatAiAgentStep(t).split('\n');
+		// CI-193: a helper's steps are indented under the step that called it
+		const pad = t.sub ? '    ' : '';
+		lines.push(`${pad}${head}`, ...body.map(l => `${pad}  ${l}`));
 	}
-	if (rec.error) {
-		lines.push(`Error: ${rec.error}`);
+	return lines;
+}
+
+/** UI-175: what a run that is still going has so far (the Copy all steps of a running card). */
+export interface IAiAgentLiveRunText {
+	readonly step: number;
+	readonly maxSteps?: number;
+	readonly toolCalls: number;
+	readonly tokens: number;
+	readonly durationMs: number;
+	readonly trace: readonly IAiAgentTraceEntry[];
+	readonly notices: readonly string[];
+	/** The answer text the model is writing now. */
+	readonly text?: string;
+	readonly changes?: readonly IAiAgentChange[];
+}
+
+/**
+ * UI-175 (ANYAG-0853): "Copy all steps" while the run is still going: a summary line (Running, step, tool calls, time,
+ * tokens), a line saying the run is not finished, the answer written so far, the notes, what it changed so far, then
+ * every step produced so far in full (the same text as formatAiAgentLog). Nothing is shortened.
+ */
+export function formatAiAgentLiveLog(run: IAiAgentLiveRunText, title?: string): string {
+	const lines: string[] = [];
+	lines.push(`AI Agent${title ? ` "${title}"` : ''}: Running · ${formatRunStatusLine(run)}`);
+	lines.push(`The run is not finished: these are the ${run.trace.length} step${run.trace.length === 1 ? '' : 's'} so far.`);
+	const text = (run.text ?? '').trim();
+	lines.push('', 'Answer so far:', text || '(not written yet)');
+	if (run.notices.length) {
+		lines.push('');
+		for (const n of run.notices) {
+			lines.push(`Note: ${n}`);
+		}
+	}
+	lines.push(...changeLines(run.changes ?? [], 'What it changed so far:'));
+	if (run.trace.length) {
+		lines.push('', `Steps so far (${run.trace.length}):`, ...stepLines(run.trace));
 	}
 	return lines.join('\n');
 }
@@ -108,11 +280,71 @@ export function formatAiAgentLog(rec: IAiAgentRunRecord, title?: string): string
 const NODE_TRACE_TEXT_LIMIT = 1000;
 const NODE_TRACE_MAX = 200;
 
-/** The record a workflow node keeps (`lastAiAgentRun`): the same record, trace texts shortened so the canvas file stays small. */
-export function compactAiAgentRecordForNode(rec: IAiAgentRunRecord): IAiAgentRunRecord {
-	const cut = (s: string | undefined) => s !== undefined && s.length > NODE_TRACE_TEXT_LIMIT ? `${s.slice(0, NODE_TRACE_TEXT_LIMIT)}… [cut]` : s;
+/**
+ * The record a workflow node keeps (`lastAiAgentRun`): the same record, trace texts shortened so the canvas file stays
+ * small. UI-173: `fullRun` names the file that keeps the full record of this run (Copy reads it); `trimmed` says
+ * something was shortened.
+ */
+export function compactAiAgentRecordForNode(rec: IAiAgentRunRecord, fullRun?: { readonly file: string; readonly id: string }): IAiAgentRunRecord {
+	let trimmed = rec.trace.length > NODE_TRACE_MAX;
+	const cut = (s: string | undefined) => {
+		if (s !== undefined && s.length > NODE_TRACE_TEXT_LIMIT) {
+			trimmed = true;
+			return `${s.slice(0, NODE_TRACE_TEXT_LIMIT)}${NODE_CUT_MARK}`;
+		}
+		return s;
+	};
 	const trace = rec.trace.slice(-NODE_TRACE_MAX).map(t => ({ ...t, ...(t.args !== undefined ? { args: cut(t.args) } : {}), ...(t.text !== undefined ? { text: cut(t.text) } : {}) }));
-	return { ...rec, trace };
+	const { fullRun: _f, trimmed: _t, ...rest } = rec;
+	return { ...rest, trace, ...(fullRun ? { fullRun } : {}), ...(trimmed ? { trimmed: true } : {}) };
+}
+
+const NODE_CUT_MARK = '… [cut]';
+
+/** UI-173: the folder (inside the workflow ticket's `.agents`) that keeps the full record of each AI Agent node's last run. */
+export const AI_AGENT_NODE_RUNS_DIR = 'ai_agent_runs';
+
+/** UI-173: the file name of a node card's full run record (one per node and card: the last run only). */
+export function nodeFullRunFileName(nodeId: string, cardId: string): string {
+	const safe = (v: string) => v.replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 80) || 'x';
+	return `${safe(nodeId)}-${safe(cardId)}.json`;
+}
+
+/** UI-173: whether a path may be a node's full run file (only those are read, never another file the canvas names). */
+export function isNodeFullRunFile(file: string): boolean {
+	return /[/\\]\.agents[/\\]ai_agent_runs[/\\][A-Za-z0-9_-]+\.json$/.test(file);
+}
+
+/** UI-173: what the copies say when only the shortened node record is left. */
+export const NODE_TRIMMED_NOTE = 'Note: the full steps of this run are no longer stored, so step texts longer than 1000 characters were trimmed (they end with "… [cut]").';
+
+/**
+ * UI-173: the record a node's Copy / Copy all steps use: the full record of the same run from its file (`fileText`,
+ * matched by run id), else the node record with a note when it was trimmed.
+ */
+export function fullAiAgentRunForNode(nodeRec: IAiAgentRunRecord, fileText: string | undefined): { readonly record: IAiAgentRunRecord; readonly note?: string } {
+	if (nodeRec.fullRun && fileText) {
+		try {
+			const obj = JSON.parse(fileText);
+			const full = pickAiAgentRunRecord(obj);
+			if (full && obj.runId === nodeRec.fullRun.id) {
+				return { record: full };
+			}
+		} catch {
+			// the file is broken: the node record
+		}
+	}
+	return { record: nodeRec, ...(nodeRec.trimmed ? { note: NODE_TRIMMED_NOTE } : {}) };
+}
+
+/** UI-173: the text of a node's full run file. */
+export function nodeFullRunFileText(rec: IAiAgentRunRecord, runId: string): string {
+	return JSON.stringify({ runId, ...rec }, undefined, 1);
+}
+
+/** UI-173: whether a step of a node record was shortened there. */
+export function isTrimmedStep(t: IAiAgentTraceEntry): boolean {
+	return !!(t.text?.endsWith(NODE_CUT_MARK) || t.args?.endsWith(NODE_CUT_MARK));
 }
 
 /** Run-state values of a workflow node component (the ones the runtime writes). */

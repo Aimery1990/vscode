@@ -1,0 +1,121 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import type { AiAgentPermissionId } from './aiAgentToolGroups.js';
+import { CODING_TOOL_DEFS } from './codingTools.js';
+import { COMPONENT_TOOL_DEFS } from './componentTools.js';
+import { EXPLORE_TOOL_DEF } from './exploreTool.js';
+import { PROJECT_MAP_TOOL_DEFS } from './projectMapTools.js';
+
+/*
+ * CI-189 (ANYAG-0837): the ONE list of AnyAgent AI tools. Agent Central and the AI Agent card are the same agent with
+ * the same abilities (Central also has the chat history): every tool is declared here once, with the card permission(s)
+ * that give it. Agent Central gets the tools its settings allow (agentCentralTools.ts); a card gets the tools of the
+ * permissions ticked on its grid (aiAgentToolGroups.ts computes each permission's tools from this list). `use` is the
+ * plain-words line the system prompts show for the tool.
+ *
+ * Tools in two permissions: anyagent_generate_custom_module (create or change a template), anyagent_write_file (create
+ * or change a file) and the component catalog tools (Read templates or Run components).
+ */
+
+export interface IAgentToolEntry {
+	readonly id: string;
+	/** The card permissions that give the tool (any one is enough; the guard and the tools check finer). */
+	readonly permissions: readonly AiAgentPermissionId[];
+	/** CI-192: permissions the tool needs besides one of `permissions` (all of them), e.g. project notes: Change memory and Read files. */
+	readonly alsoNeeds?: readonly AiAgentPermissionId[];
+	readonly use: string;
+	/**
+	 * CI-200: the tool works on the folders of "Folders the agent may use" (files, commands, the project map, the look-up
+	 * helper, components): it checks its paths against those folders itself, so the AI Agent card's "own workspace only"
+	 * rule (aiAgentGuard.ts) does not apply to it. Every other tool acts on tickets / workflows / templates of a workspace.
+	 */
+	readonly onAllowedFolders?: true;
+}
+
+export const AGENT_TOOLS: readonly IAgentToolEntry[] = [
+	// Workspaces
+	{ id: 'anyagent_list_workspaces', permissions: ['workspaces.read'], use: 'List the workspaces in the user\'s Workspaces pane with name, code, workspace_id and folder path.' },
+	{ id: 'anyagent_create_workspace', permissions: ['workspaces.add'], use: 'Create a new workspace (name, parent folder, optional code and description); it appears in the Workspaces pane right away. Then create its tickets with anyagent_create_ticket.' },
+	{ id: 'anyagent_add_existing_workspace', permissions: ['workspaces.add'], use: 'Add a workspace folder that already exists on disk to the Workspaces pane (its files are not changed); returns the outcome and the reason when refused.' },
+	// Tickets
+	{ id: 'anyagent_get_ticket_data', permissions: ['tickets.read'], use: 'Query current ticket values, metadata, field types, allowed workspace statuses, its parent (parent_ticket_path / parent_ticket_id) and its direct children sub-tickets; parent and children come from the folders (nothing stores them).' },
+	{ id: 'anyagent_get_ticket_history', permissions: ['tickets.read'], use: 'Read the automatically recorded field change history of a ticket (who changed which field when, old -> new). Use it to learn what the user or a workflow changed since you last worked on the ticket.' },
+	{ id: 'anyagent_query_workspace_tree', permissions: ['tickets.read'], use: 'Explore and search the hierarchical ticket/job tree of a workspace on-demand, optionally only below one ticket (parent_ticket_id: the ticket whose folder is searched) and with a keyword query.' },
+	{ id: 'anyagent_create_ticket', permissions: ['tickets.create'], use: 'Create a new ticket (job, task, note, resume, workflow, custom types) inside a parent ticket: parent_ticket is the ID or Ticket Path of the ticket to create under, or \'/\' for the workspace root.' },
+	{ id: 'anyagent_update_ticket', permissions: ['tickets.change'], use: 'Update standard attributes (/Title, /Status, /Description, /Custom/...), or custom card items. independent_from_parent: true marks a ticket (e.g. a test fixture) as not counting toward its parent\'s completion. run_after_dependencies / run_after_children (true / false) turn on or off "Run this ticket after the tickets above finish" / "Run this ticket after its children finish".' },
+	{ id: 'anyagent_delete_ticket', permissions: ['tickets.delete'], use: 'Mark a ticket and its sub-tickets as Removed (or move them to the OS Trash) after marking their entries in Link To / Linked By / Depends On of the other tickets (in any workspace) \' (Invalid)\' (kept, not removed; an invalid entry is no relation).' },
+	{ id: 'anyagent_move_ticket', permissions: ['tickets.change'], use: 'Move a ticket (with its child tickets) under another ticket of the same workspace or to the workspace root; a ticket\'s parent is the folder that contains it.' },
+	{ id: 'anyagent_manage_links', permissions: ['tickets.change'], use: 'Add, remove, or set Link To (both sides kept consistent) or Depends On of existing tickets (supports 1-to-N, N-to-1, N-to-M); a target may be a ticket of another workspace (named by its ID); missing or Removed targets are refused, and so are entries that would make tickets wait for each other (a Depends On loop, or a child depending on a parent that runs after its children) or make two tickets link to each other. Depends On never changes a status; with run_after_dependencies on (the default) the ticket runs by itself once every ticket it depends on has passed (run_after_dependencies: false turns that off).' },
+	{ id: 'anyagent_check_ticket_relations', permissions: ['tickets.read'], use: 'Read-only check of a workspace: Link To / Linked By / Depends On naming missing or Removed tickets, one-sided links, missing or wrong Ticket Paths, tickets that wait for each other (dependency_cycle), two tickets linking to each other (mutual_link) (entries marked \' (Invalid)\' are not reported).' },
+	{ id: 'anyagent_run_ticket', permissions: ['tickets.run'], use: 'Run one ticket exactly like its Run button (same last run record, same Check judging, same "After a run" status change). Only when the user asks to run it; returns success, the failed step and reason, each Check, the ignored failures and each step\'s output; a step with status "skipped" (reason "disabled") did NOT run, so never say it ran or executed normally. include_children: true runs its descendant tickets first (deepest first), then the ticket, and returns each one\'s outcome (succeeded / failed / waiting; for a ticket with Check cards also its Check result) and the ticket\'s final Status. only_card: \'<card title>\' runs just that card (e.g. an AI Agent card): no Check judging, no Status change; returns the card\'s output (AI Agent: stopReason, steps, tools used).' },
+	{ id: 'anyagent_operate_ticket_table', permissions: ['tickets.change'], use: 'Read or change the rows of a Data Table card of a ticket (get the table, set / insert / update / delete rows, run a SQL query on its database). Use it for anything about Data Table rows; anyagent_update_ticket does not edit table rows one by one.' },
+	{ id: 'anyagent_manage_attachments', permissions: ['tickets.change'], use: 'Put files into a ticket\'s Attachment card, list them, or remove them. Use it for anything about a ticket\'s attached files.' },
+	// Templates and credentials
+	{ id: 'anyagent_list_custom_modules', permissions: ['templates.read'], use: 'List existing custom modules (ticket templates), the Base Primitives catalog, and reusable classes as a short list (id, name, scope, number of cards, short Type Definition); pass module_id for one template in full (field_id for one card), primitive_type for one base primitive.' },
+	{ id: 'anyagent_generate_custom_module', permissions: ['templates.create', 'templates.change'], use: 'Create a new Custom Module (ticket template) or change an existing one: Type Definition, Type Prompt, statuses and cards composed from Base Primitives and Reusable Classes. A new template gets an Inputs card and an Output card (added when missing) unless you give no_inputs_reason / no_output_reason.' },
+	{ id: 'anyagent_toggle_custom_module_status', permissions: ['templates.change'], use: 'Disable (deactivate) or re-enable an existing custom module so it hides or shows in ticket type options.' },
+	{ id: 'anyagent_delete_custom_module', permissions: ['templates.delete'], use: 'Permanently delete a custom module\'s template file from one scope (the global template, or one workspace\'s own copy).' },
+	{ id: 'anyagent_list_credentials', permissions: ['templates.read'], use: 'List the user\'s credentials (Settings → Credentials) by Title and item name only, with the {{credential:Title/item}} reference to put into secret component settings. You can never read credential values.' },
+	// Workflow canvases (CI-144): read what is around a workflow, read its canvas, build or change it
+	{ id: 'anyagent_get_workflow_context', permissions: ['tickets.read'], use: 'Before you plan or build a workflow: its folder\'s files (names, sizes, short previews; secret files by name only), the tickets around it, its Sub-Workflows with inputs / outputs, the card types a node can hold and the credential NAMES.' },
+	{ id: 'anyagent_get_workflow', permissions: ['tickets.read'], use: 'Read a workflow (or Sub-Workflow) canvas: nodes with title, shape, description, position, cards and variables; links with conditions; the Start node; whether it is locked; its problems (warnings); and ticket_templates: the templates its Create Tickets cards use, with the Inputs each one misses (fix them with the call in ticket_templates_hint).' },
+	{ id: 'anyagent_edit_workflow', permissions: ['tickets.change'], use: 'Build or change a workflow canvas with a list of operations, all or nothing: add / update / remove nodes, links, link conditions and cards; on a selection: resize, move, colour, align, distribute, lay out, split, merge, insert between, remove keeping the flow, duplicate, move / copy cards, reconnect / reverse links, add a loop or a branch. New nodes take your own ids so one call can add and link them; nodes without a position are laid out top to bottom. Refused on a locked canvas. Returns warnings (unreachable nodes, dead ends, loops without an exit, ...).' },
+	// Workflow runs (they need no running workflow: you start, watch, continue or stop one yourself)
+	{ id: 'anyagent_execute_workflow', permissions: ['tickets.run'], use: 'Start a run of a flowchart workflow (workflow_uri = its absolute folder path or file:// URI). It returns right away with a runId; it does not wait for the end.' },
+	{ id: 'anyagent_get_workflow_state', permissions: ['tickets.read'], use: 'See how a workflow run is going: status, current node, recent log lines and variables (by run_id, or the latest run of a workflow_uri).' },
+	{ id: 'anyagent_resume_workflow_step', permissions: ['tickets.run'], use: 'Continue a workflow run that is paused (step mode), or press a button of an Action Buttons card the run waits at (user_input {"label": "<button>"} plus a reason). Pressing works only when the card\'s "Let the AI press these buttons" is on (the user\'s choice, default off); otherwise it is refused and you ask the user to click.' },
+	{ id: 'anyagent_stop_workflow', permissions: ['tickets.run'], use: 'Stop a running, paused or daemon workflow run.' },
+	// CI-178: earlier runs and full run logs (read only)
+	{ id: 'anyagent_read_run_log', permissions: ['tickets.read'], use: 'List the runs of a ticket or workflow, or read one run\'s full log (only errors, one node, text; paged).' },
+	// The Python built-ins, also callable as tools (they need no running workflow; they take workspace_uri = an absolute folder path, not a workspace code)
+	{ id: 'CREATE_TICKETS', permissions: ['tickets.create'], use: 'Create one ticket from a template at a folder path (workspace_uri + target_path). Prefer anyagent_create_ticket; use this only when you already have the folder path.' },
+	{ id: 'GET_TICKET', permissions: ['tickets.read'], use: 'Read ONE ticket (or one of its fields) by ID, name or path, with its folder (entityUri) and outputs.' },
+	{ id: 'GET_TICKETS', permissions: ['tickets.read'], use: 'Find SEVERAL tickets by type, status, title or folder path (at least one filter), optionally only one field of each.' },
+	{ id: 'GET_OUTPUTS', permissions: ['tickets.read'], use: 'Read the Output card values {label: value} of one ticket.' },
+	{ id: 'GET_PRIMITIVES_CATALOG', permissions: ['templates.read'], use: 'Read the live catalog of every component type and reusable class as a summary; pass type for one entry in full (what it takes and returns).' },
+	// CI-161: long-term memory (CI-189: also AI Agent cards, "Memory" row)
+	{ id: 'anyagent_memory_list', permissions: ['memory.read'], use: 'List the long-term memories (scope user, workspace or all) with name, description, type, updated and source.' },
+	{ id: 'anyagent_memory_read', permissions: ['memory.read'], use: 'Read one long-term memory in full (scope + name); not found lists close names.' },
+	{ id: 'anyagent_memory_write', permissions: ['memory.change'], use: 'Add, update or delete one long-term memory (action, scope, name, description, type, body); "remember ..." adds, "forget ..." deletes; same name updates; passwords, keys and tokens are refused. Also save lasting preferences and corrections you notice yourself (the user can Undo).' },
+	// CI-162 (ANYAG-0708): the earlier chats (read only)
+	{ id: 'anyagent_search_chat_history', permissions: ['memory.read'], use: 'Search the user\'s earlier Agent Central chats by keywords (when the user refers to an earlier chat); returns chat title, chat id, date and short snippets around the matches.' },
+	// CI-188: files and commands (the same tools as the AI Agent card's Files / Commands; given only when the setting allows)
+
+	// CI-188: files and commands
+	...CODING_TOOL_DEFS.map(t => ({ id: t.id, permissions: t.permissions as readonly AiAgentPermissionId[], use: t.use, onAllowedFolders: true as const })),
+	// CI-193: the look-up helper on the Fast model (only given when the model is chosen automatically)
+	{ id: EXPLORE_TOOL_DEF.id, permissions: EXPLORE_TOOL_DEF.permissions, use: EXPLORE_TOOL_DEF.use, onAllowedFolders: true },
+	// CI-192: the project map (folders, outlines, symbols) and the project notes
+	...PROJECT_MAP_TOOL_DEFS.map(t => ({ id: t.id, permissions: t.permissions as readonly AiAgentPermissionId[], ...(t.alsoNeeds ? { alsoNeeds: t.alsoNeeds as readonly AiAgentPermissionId[] } : {}), use: t.use, onAllowedFolders: true as const })),
+	// CI-189: every component as a tool
+	...COMPONENT_TOOL_DEFS.map(t => ({ id: t.id, permissions: t.permissions as readonly AiAgentPermissionId[], use: t.use, onAllowedFolders: true as const })),
+];
+
+/**
+ * CI-189: tools one side has and the other has not, with the reason (the parity test allows only these). Both are empty:
+ * the card has every tool Central has (the memory tools under its "Memory" row: Read memory ticked by default since CI-197, Change memory off), and the two tools only
+ * a card run has (submit_final_answer, report_goal_not_reached) are not AnyAgent tools but the card's way to end a run.
+ */
+export const CENTRAL_ONLY_TOOLS: readonly { readonly id: string; readonly reason: string }[] = [];
+export const CARD_ONLY_TOOLS: readonly { readonly id: string; readonly reason: string }[] = [];
+
+export const AGENT_TOOL_IDS: readonly string[] = AGENT_TOOLS.map(t => t.id);
+
+export function agentToolEntry(id: string): IAgentToolEntry | undefined {
+	return AGENT_TOOLS.find(t => t.id === id);
+}
+
+/**
+ * CI-200 (ANYAG-0869): whether a tool works on the allowed folders ("Folders the agent may use") and checks its paths
+ * against them itself (codingToolsService / projectMapService / the component runner), instead of the workspace rules.
+ */
+export function worksOnAllowedFolders(id: string): boolean {
+	return agentToolEntry(id)?.onAllowedFolders === true;
+}
+
+/** CI-192: whether `permissions` give the tool: one of its permissions and all of its `alsoNeeds`. */
+export function toolAllowedBy(entry: IAgentToolEntry, permissions: readonly string[]): boolean {
+	return entry.permissions.some(p => permissions.includes(p)) && (entry.alsoNeeds ?? []).every(p => permissions.includes(p));
+}

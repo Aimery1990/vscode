@@ -10,7 +10,7 @@
  * defined". This file finds such conditions before a run (AI canvas tools, canvas label, link settings) and gives the
  * plain sentence a failed run shows before the original error.
  *
- * - `goOnConditionToAlways`: a condition that only says "go on" (Proceed, Next, Done, ...) -> "always".
+ * - CI-196: `goOnConditionToAlways` (a word list that rewrote "Proceed" / "Done" to "always") was removed: the AI fixes the condition itself.
  * - `checkLinkCondition`: a bare name that is no variable of the workflow, or text that is no expression at all.
  * - `linkConditionErrorSentence`: the plain sentence before the raw run error.
  */
@@ -18,28 +18,6 @@
 /** Link conditions that always pass / pass only when the node before failed or was rejected (the run engine's keywords). */
 export const ALWAYS_LINK_CONDITIONS: readonly string[] = ['true', 'yes', 'success', 'pass', 'continue', 'ok', 'always'];
 export const FAILED_LINK_CONDITIONS: readonly string[] = ['false', 'no', 'fail', 'reject'];
-
-/**
- * Words that only say "go on to the next step"; the AI writes them as a condition and means "always". The run keywords
- * (Yes, OK, Success, Continue ...) already pass on every run and are kept as written (a "success" / "fail" pair reads well).
- */
-const GO_ON_WORDS = new Set([
-	'proceed', 'next', 'next step', 'done', 'okay', 'succeeded', 'successful', 'go', 'go on', 'go ahead', 'move on',
-	'then', 'complete', 'completed', 'finished', 'ready', 'start', 'begin'
-]);
-
-/** "Proceed" / "next step." / "Done!" -> "always"; anything else (also the run keywords "always", "Yes" ...) -> undefined. */
-export function goOnConditionToAlways(condition: string, knownNames?: ReadonlySet<string>): 'always' | undefined {
-	const word = condition.trim().replace(/[.!]+$/, '').trim().toLowerCase().replace(/\s+/g, ' ');
-	if (!word || ALWAYS_LINK_CONDITIONS.includes(word) || !GO_ON_WORDS.has(word)) {
-		return undefined;
-	}
-	// a variable of that name (e.g. a card publishing {done}) is a real check
-	if (knownNames?.has(nameKey(word))) {
-		return undefined;
-	}
-	return 'always';
-}
 
 export interface ILinkConditionProblem {
 	readonly kind: 'unknown_name' | 'not_an_expression';

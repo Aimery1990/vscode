@@ -5,7 +5,8 @@
 import { conversationTurns, IAgentImage, IAgentToolCall, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
-import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, postJson, readBody, SseParser, toolCallFromText } from './llmHttp.js';
+import { CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
+import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, postJson, readBody, SseParser, toolCallFromText, ToolResultCompaction } from './llmHttp.js';
 
 /*
  * CI-140: Anthropic Messages API (streamed). The model's content blocks are kept exactly as they came, thinking and
@@ -19,6 +20,36 @@ const DEFAULT_MAX_TOKENS = 16384;
 
 interface IBlock { type: string;[key: string]: unknown }
 
+/**
+ * CI-191: cache breakpoints on the last block of the end of the previous request and of this one (user turns: text or
+ * tool results; thinking blocks cannot carry one). The stored messages stay unchanged.
+ */
+export function withAnthropicCacheMarkers(messages: readonly { role: 'user' | 'assistant'; content: string | IBlock[] }[], previousEnd: number): { role: 'user' | 'assistant'; content: string | IBlock[] }[] {
+	const out = [...messages];
+	const mark = (i: number) => {
+		const m = out[i];
+		if (!m || m.role !== 'user') {
+			return;
+		}
+		if (typeof m.content === 'string') {
+			if (m.content) {
+				out[i] = { ...m, content: [{ type: 'text', text: m.content, cache_control: CACHE_CONTROL }] };
+			}
+			return;
+		}
+		if (m.content.length > 0) {
+			const blocks = [...m.content];
+			blocks[blocks.length - 1] = { ...blocks[blocks.length - 1], cache_control: CACHE_CONTROL };
+			out[i] = { ...m, content: blocks };
+		}
+	};
+	mark(out.length - 1);
+	if (previousEnd >= 0 && previousEnd < out.length - 1) {
+		mark(previousEnd);
+	}
+	return out;
+}
+
 export class AnthropicAdapter implements ILlmAdapter {
 	private readonly messages: { role: 'user' | 'assistant'; content: string | IBlock[] }[];
 	/** CI-148: the earlier turns at the start of `messages` (the current user message follows them). */
@@ -29,6 +60,8 @@ export class AnthropicAdapter implements ILlmAdapter {
 	private images: readonly IAgentImage[];
 	private readonly current: { role: 'user' | 'assistant'; content: string | IBlock[] };
 	private readonly currentText: string;
+	/** CI-191: the index of the last message of the previous request (its cache breakpoint is sent again). */
+	private previousEnd = -1;
 
 	constructor(private readonly options: ILlmAdapterOptions) {
 		this.messages = conversationTurns(options.history, options.userMessage).map(t => ({ role: t.role, content: t.text }));
@@ -42,8 +75,17 @@ export class AnthropicAdapter implements ILlmAdapter {
 		this.effort = effortParamsFor('anthropic', options.provider.model, options.effort);
 	}
 
-	fitInput(maxChars: number): IShrinkReport {
+	fitInput(maxChars: number, compact?: ToolResultCompaction): IShrinkReport {
 		const lastAssistant = this.messages.reduce((last, m, i) => m.role === 'assistant' && i >= this.historyCount ? i : last, -1);
+		// CI-191: the tool and arguments of each result (for the stub of an older result)
+		const labels = new Map<string, string>();
+		for (const m of this.messages) {
+			for (const b of Array.isArray(m.content) ? m.content : []) {
+				if (b.type === 'tool_use') {
+					labels.set(String(b.id), toolLabel(String(b.name ?? ''), b.input));
+				}
+			}
+		}
 		const parts: IShrinkableText[] = [];
 		this.messages.forEach((m, i) => {
 			if (i < this.historyCount) {
@@ -51,12 +93,12 @@ export class AnthropicAdapter implements ILlmAdapter {
 			} else if (Array.isArray(m.content)) {
 				for (const block of m.content) {
 					if (block.type === 'tool_result' && typeof block.content === 'string') {
-						parts.push({ kind: 'tool_result', latest: i > lastAssistant, get: () => String(block.content), set: t => { block.content = t; } });
+						parts.push({ kind: 'tool_result', latest: i > lastAssistant, label: labels.get(String(block.tool_use_id)), get: () => String(block.content), set: t => { block.content = t; } });
 					}
 				}
 			}
 		});
-		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images);
+		return fitRequestBody(JSON.stringify(this.body()).length, parts, maxChars, this.images, compact);
 	}
 
 	private body(): object {
@@ -65,8 +107,10 @@ export class AnthropicAdapter implements ILlmAdapter {
 			model: this.options.provider.model,
 			max_tokens: Math.max(DEFAULT_MAX_TOKENS, thinking?.minMaxTokens ?? 0),
 			stream: true,
-			system: this.options.systemPrompt,
-			messages: this.messages,
+			// CI-191: prompt caching: the system prompt (with the tools before it) and the end of the conversation are
+			// cache breakpoints, so each step reads the earlier steps from the cache
+			system: this.options.systemPrompt ? [{ type: 'text', text: this.options.systemPrompt, cache_control: CACHE_CONTROL }] : this.options.systemPrompt,
+			messages: withAnthropicCacheMarkers(this.messages, this.previousEnd),
 			...(this.options.tools.length > 0 ? { tools: this.options.tools.map(t => ({ name: t.name, description: t.description, input_schema: t.inputSchema })) } : {}),
 			...(thinking ? { thinking: thinking.thinking } : {}),
 			...(thinking?.output_config ? { output_config: thinking.output_config } : {})
@@ -99,12 +143,16 @@ export class AnthropicAdapter implements ILlmAdapter {
 			}
 		}
 
+		this.previousEnd = this.messages.length - 1;
 		const blocks: IBlock[] = [];
 		let current: IBlock | undefined;
 		let partialJson = '';
 		let text = '';
 		let input = 0;
 		let output = 0;
+		// CI-191: cache reads and writes are not part of input_tokens; input here is all of them, cached the reads
+		let cacheRead = 0;
+		let cacheWrite = 0;
 		let streamError: string | undefined;
 		// CI-175: the argument text of each tool_use block (parsed after the stream, when the stop reason is known)
 		const partialJsonOf = new Map<IBlock, string>();
@@ -112,9 +160,11 @@ export class AnthropicAdapter implements ILlmAdapter {
 		const parser = new SseParser(json => {
 			const type = json.type;
 			if (type === 'message_start') {
-				const usage = (json.message as { usage?: { input_tokens?: number; output_tokens?: number } } | undefined)?.usage;
+				const usage = (json.message as { usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } } | undefined)?.usage;
 				input = usage?.input_tokens ?? input;
 				output = usage?.output_tokens ?? output;
+				cacheRead = usage?.cache_read_input_tokens ?? cacheRead;
+				cacheWrite = usage?.cache_creation_input_tokens ?? cacheWrite;
 			} else if (type === 'content_block_start') {
 				const block = { ...(json.content_block as IBlock) };
 				if (block.type === 'tool_use') {
@@ -177,7 +227,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 			// every block exactly as the model sent it (thinking / redacted_thinking with their signatures)
 			this.messages.push({ role: 'assistant', content: blocks });
 		}
-		return { text, toolCalls, usage: input || output ? { input, output } : undefined };
+		return { text, toolCalls, usage: input || output || cacheRead ? { input: input + cacheRead + cacheWrite, output, ...(cacheRead ? { cached: cacheRead } : {}) } : undefined };
 	}
 
 	addToolResults(results: readonly { readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome }[]): void {

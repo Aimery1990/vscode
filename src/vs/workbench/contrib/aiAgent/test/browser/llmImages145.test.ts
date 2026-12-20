@@ -46,7 +46,8 @@ suite('UI-145 images in model requests', () => {
 		const { transport } = await run(p('anthropic', 'claude-opus-5-5'), [{ text: 'ok' }]);
 		const content = lastOf(transport.requests[0].body.messages).content as Record<string, unknown>[];
 		assert.deepStrictEqual(content[0], { type: 'image', source: { type: 'base64', media_type: 'image/png', data: IMG.base64 } });
-		assert.deepStrictEqual(content[2], { type: 'text', text: 'What is in these?' });
+		// CI-191: the end of the request is a prompt-cache breakpoint
+		assert.deepStrictEqual(content[2], { type: 'text', text: 'What is in these?', cache_control: { type: 'ephemeral' } });
 	});
 
 	test('Gemini: inline_data parts after the text', async () => {
@@ -81,7 +82,8 @@ suite('UI-145 images in model requests', () => {
 	});
 
 	test('no images: the user message stays a plain string', async () => {
-		const { transport } = await run(p('aliyun', 'qwen-plus', 'http://127.0.0.1:9/v1'), [{ text: 'ok' }], []);
+		// CI-191: a model without explicit cache markers (qwen-plus gets a marked text block instead)
+		const { transport } = await run(p('aliyun', 'qwen-vl-max', 'http://127.0.0.1:9/v1'), [{ text: 'ok' }], []);
 		assert.strictEqual(lastOf(transport.requests[0].body.messages).content, 'What is in these?');
 	});
 

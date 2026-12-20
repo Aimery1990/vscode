@@ -20,6 +20,7 @@ import type { ITerminalService } from '../../../terminal/browser/terminal.js';
 import type { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { SQL_CHANGE_LOG_FILE, SQL_CHANGE_LOG_FOLDER } from '../../../customModules/common/tableSqlLog.js';
 import { ISqliteTableOperationOptions, ISqliteTableOperationResult, TicketWorkflowRuntime } from '../../browser/ticketWorkflowRuntime.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../../customModules/common/anyagentAccountData.js';
 
 /**
  * CI-134: `executeSqliteTableOperation` is the one place every database change of AnyAgent passes. A statement that
@@ -28,13 +29,16 @@ import { ISqliteTableOperationOptions, ISqliteTableOperationResult, TicketWorkfl
  * reports the statements it "ran".
  */
 suite('CI-134 every database change is logged (executeSqliteTableOperation)', () => {
+	// CI-186: AnyAgent global data lives in the signed-in account's folder (accounts/<key>)
+	setup(() => setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa'));
+	teardown(() => resetCurrentAnyAgentAccountForTests());
 	const disposables = new DisposableStore();
 	let fileService: FileService;
 	let rt: TicketWorkflowRuntime;
 	let ran: ISqliteTableOperationOptions[];
 	let next: Partial<ISqliteTableOperationResult>;
 	const home = URI.file('/home/u');
-	const changeLog = URI.joinPath(home, '.anyagent', SQL_CHANGE_LOG_FOLDER, SQL_CHANGE_LOG_FILE);
+	const changeLog = URI.joinPath(home, '.anyagent', 'accounts', 'aaaaaaaaaaaaaaaa', SQL_CHANGE_LOG_FOLDER, SQL_CHANGE_LOG_FILE);
 	const ticket = URI.file('/ws/T-0001');
 	const wfTicket = URI.file('/ws/FLOW-0001');
 	const plainFolder = URI.file('/ws/not_a_ticket');

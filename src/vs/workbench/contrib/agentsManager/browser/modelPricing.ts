@@ -63,6 +63,22 @@ export function getModelPriceCatalog(requestService: IRequestService, storageSer
 	return inflight;
 }
 
+/**
+ * CI-196: the catalog as last saved (even when older than a day), without any network call; undefined when the prices
+ * were never loaded (the credential page loads them). Used to keep helper models cheaper than the picked model.
+ */
+export function readCachedModelPriceCatalog(storageService: IStorageService): IModelPriceCatalog | undefined {
+	if (memoryCache) {
+		return memoryCache;
+	}
+	try {
+		const raw = storageService.get(CACHE_KEY, StorageScope.APPLICATION);
+		return raw ? JSON.parse(raw) as IModelPriceCatalog : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 async function fetchCatalog(requestService: IRequestService): Promise<IModelPriceCatalog | undefined> {
 	const prices: Record<string, Omit<IModelPriceEstimate, 'matchedId'>> = {};
 

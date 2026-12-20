@@ -238,6 +238,8 @@ export interface IWorkspaceRequestProcessorDeps {
 	add(folder: URI): Promise<IWorkspaceRequestAddOutcome>;
 	/** Request files to leave alone (e.g. ones whose processed file could not be written before). */
 	readonly skip?: ReadonlySet<string>;
+	/** CI-186: where the handled requests are recorded (default `<inbox>/processed`); the app uses the account's own folder. */
+	readonly processedFolder?: URI;
 }
 
 export interface IWorkspaceRequestPassResult {
@@ -310,7 +312,7 @@ export async function processWorkspaceRequestInbox(deps: IWorkspaceRequestProces
 		.filter(c => c.isFile && isPendingWorkspaceRequestFile(c.name) && !deps.skip?.has(c.name))
 		.sort((a, b) => a.name.localeCompare(b.name))
 		.slice(0, WORKSPACE_REQUESTS_MAX_PER_PASS);
-	const processedFolder = URI.joinPath(deps.inbox, WORKSPACE_REQUESTS_PROCESSED_FOLDER);
+	const processedFolder = deps.processedFolder ?? URI.joinPath(deps.inbox, WORKSPACE_REQUESTS_PROCESSED_FOLDER);
 	for (const entry of pending) {
 		const result = await handleOne(deps, entry.resource, entry.name, entry.mtime ?? 0, entry.size ?? 0);
 		if (result === 'deferred') {

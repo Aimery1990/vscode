@@ -12,8 +12,8 @@ import { GOAL_NOT_REACHED_TOOL, IAiAgentCardRunInput, runAiAgentCard } from '../
 import { FakeLlmTransport, ScriptedReply } from './fakeLlmTransport.js';
 
 /*
- * CI-167 (ANYAG-0744): an AI Agent run that did not reach its goal FAILS (not "Done"): (a) the agent says so with
- * report_goal_not_reached; (b) the goal asks to create / change / delete / run something and no such call succeeded.
+ * CI-167 (ANYAG-0744): an AI Agent run that did not reach its goal FAILS (not "Done"): the agent says so with
+ * report_goal_not_reached. CI-195 (ANYAG-0855): the words of the goal no longer fail a run (old rule (b) removed).
  * The agent's own answer is kept as the original text below the plain sentence. A card without "Use other workspaces"
  * gets its own workspace filled in.
  */
@@ -56,17 +56,15 @@ suite('CI-167 AI Agent goal status', () => {
 		return { record, transport, invoked };
 	}
 
-	test('(b) read-only card asked to create a ticket: FAILED with a plain sentence, the answer kept as the original text', async () => {
+	test('CI-195 (was (b)): read-only card asked to create a ticket that answers without reporting: Done, the system prompt still asks for report_goal_not_reached', async () => {
 		const { record, transport } = await run({}, 'Create a requirements spec ticket.', [
 			{ tools: [{ name: 'anyagent_list_custom_modules', args: {} }] },
 			{ text: 'Unable to create ticket: CREATE_TICKETS tool is not available.' }
 		]);
-		assert.strictEqual(record.stopReason, 'error');
+		assert.strictEqual(record.stopReason, 'done');
 		assert.strictEqual(record.output, 'Unable to create ticket: CREATE_TICKETS tool is not available.');
-		const shown = explainAiAgentError(record.stopReason, record.error);
-		assert.match(shown.sentence, /^The AI Agent did not reach its goal: the goal asks it to create a ticket/);
-		assert.strictEqual(shown.original, 'Unable to create ticket: CREATE_TICKETS tool is not available.');
-		assert.strictEqual(record.goalNotReached, true);
+		assert.strictEqual(record.goalNotReached, undefined);
+		assert.strictEqual(record.error, undefined);
 		const sys = (transport.requests[0].body.messages as { content: string }[])[0].content;
 		assert.match(sys, /call report_goal_not_reached once with the reason/);
 		assert.match(sys, /You run in a workflow node \(no ticket\) of workspace SYN \(workspace_id SYN, folder \/spaces\/SYN\)/);
@@ -74,7 +72,7 @@ suite('CI-167 AI Agent goal status', () => {
 		assert.ok((transport.requests[0].body.tools as { function: { name: string } }[]).some(t => t.function.name === GOAL_NOT_REACHED_TOOL));
 	});
 
-	test('(b) the create call succeeded: Done', async () => {
+	test('the create call succeeded: Done', async () => {
 		const { record, invoked } = await run({ agentTools: ['tickets.read', 'templates.read', 'tickets.create'], agentScope: 'workspace' }, 'Create a requirements spec ticket.', [
 			{ tools: [{ name: 'anyagent_create_ticket', args: { ticket_type: 'spec', title: 'Spec' } }] },
 			{ text: 'Created SYN-0002.' }
@@ -84,13 +82,13 @@ suite('CI-167 AI Agent goal status', () => {
 		assert.strictEqual(invoked[0].parameters.workspace_id, 'SYN');
 	});
 
-	test('(b) the create call failed: FAILED', async () => {
+	test('CI-195 (was (b)): the create call failed but the agent answered: Done (only report_goal_not_reached fails it)', async () => {
 		const { record } = await run({ agentTools: ['tickets.read', 'templates.read', 'tickets.create'], agentScope: 'workspace' }, 'Create a requirements spec ticket.', [
 			{ tools: [{ name: 'anyagent_create_ticket', args: { ticket_type: 'spec', title: 'Spec' } }] },
 			{ text: 'Done.' }
 		], () => '{"success": false, "error": "no such template"}');
-		assert.strictEqual(record.stopReason, 'error');
-		assert.match(record.error!, /did not reach its goal/);
+		assert.strictEqual(record.stopReason, 'done');
+		assert.strictEqual(record.goalNotReached, undefined);
 	});
 
 	test('(a) the agent reports the goal not reached: FAILED with its reason, also for a read-only goal', async () => {

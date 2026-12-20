@@ -23,8 +23,10 @@ import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRe
 import { resolveTicketPath } from '../../workspacesExplorer/browser/ticketRelationOps.js';
 import { ROOT_TICKET_PATH } from '../../workspacesExplorer/common/ticketRelations.js';
 import { formatTicketDescriptionValue } from '../../workspacesExplorer/common/ticketDescription.js';
+import { formatWorklogTime, worklogHeading } from '../../workspacesExplorer/common/worklogTime.js';
 import { ticketFieldValueForFile } from '../../workspacesExplorer/common/ticketFieldReferences.js';
 import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
+import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
 
 const SNAPSHOTS_STORAGE_KEY = 'anyagent.entityPersistence.snapshots';
 export const SYSTEM_CONFIG_DIR_NAME = '.agents';
@@ -125,7 +127,7 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 	}
 
 	private get snapshotsStorageKey(): string {
-		return `${SNAPSHOTS_STORAGE_KEY}:${this.activeUserEmail || 'unauthenticated'}`;
+		return accountStorageKey(SNAPSHOTS_STORAGE_KEY, this.storageService); // CI-186
 	}
 
 	private normalizeUriString(uri: URI | string): string {
@@ -498,7 +500,9 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 
 		// 4. worklog.md
 		if (!await this.fileService.exists(workLogUri)) {
-			const fullLogDateTime = this.getFormattedDateTimeWithSecondsAndTz();
+			// UI-176: the shown work log time is local `YYYY-MM-DD HH:mm:ss` (worklogTime.ts)
+			const logTime = new Date();
+			const fullLogDateTime = formatWorklogTime(logTime);
 			let workLogContent = `# Work Log - ${snapshot.entityName}\n\n## Overview\n\n`;
 			workLogContent += `- **Workspace ID**: ${workspaceId}\n`;
 			workLogContent += `- **Ticket ID**: ${ticketId}\n`;
@@ -510,7 +514,7 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 			workLogContent += `  - [ticket.md](${ticketRel})\n`;
 			workLogContent += `  - [worklog.md](${worklogRel})\n\n`;
 			workLogContent += `---\n\n`;
-			workLogContent += `## ${fullLogDateTime}\n\n`;
+			workLogContent += `## ${worklogHeading(logTime, 'Ticket created')}\n\n`;
 			workLogContent += `- **Update Datetime**: ${fullLogDateTime}\n`;
 			workLogContent += `- **Update By**: User\n\n`;
 			workLogContent += `### User Request\n`;
@@ -633,21 +637,5 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		const hours = String(now.getHours()).padStart(2, '0');
 		const minutes = String(now.getMinutes()).padStart(2, '0');
 		return `${year}-${month}-${day} ${hours}:${minutes}`;
-	}
-
-	private getFormattedDateTimeWithSecondsAndTz(): string {
-		const now = new Date();
-		const pad = (n: number) => String(n).padStart(2, '0');
-		const year = now.getFullYear();
-		const month = pad(now.getMonth() + 1);
-		const day = pad(now.getDate());
-		const hours = pad(now.getHours());
-		const minutes = pad(now.getMinutes());
-		const seconds = pad(now.getSeconds());
-		const tzOffset = -now.getTimezoneOffset();
-		const tzSign = tzOffset >= 0 ? '+' : '-';
-		const tzHours = pad(Math.floor(Math.abs(tzOffset) / 60));
-		const tzMins = pad(Math.abs(tzOffset) % 60);
-		return `${year}-${month}-${day} ${hours}:${minutes}:${seconds} ${tzSign}${tzHours}:${tzMins}`;
 	}
 }

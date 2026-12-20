@@ -15,7 +15,8 @@ import { findTemplateField, getTemplateFields, parseTemplateYaml } from '../../.
 import { isSnapshotTicketType, moduleFromSnapshot, readTemplateSnapshot } from '../../../customModules/common/templateSnapshot.js';
 import { deletedTemplateStatus, listAvailableTemplateLabels, listAvailableTemplates } from '../../../customModules/common/deletedTemplates.js';
 import { findTicketTypeTemplate, ticketTypeNotFoundError, withBuiltInTicketTypes } from '../../../customModules/common/ticketTypeChoice.js';
-import { getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema } from '../../../customModules/common/freestyleTicket.js';
+import { createDefaultFreestyleSchema, FREESTYLE_TICKET_TYPE, getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema, writeFreestyleSchema } from '../../../customModules/common/freestyleTicket.js';
+import { buildFreestyleCards, isFreestyleCardsError } from '../../../customModules/common/freestyleCards.js';
 import { isBuiltInTemplate } from '../../../customModules/common/builtInTemplates.js';
 import { DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo } from '../../common/templateStatuses.js';
 import { findStatusOption } from '../../common/ticketStatusPicker.js';
@@ -37,7 +38,7 @@ import { expandHomePath, getAnyAgentGlobalFolders, getRetiredGlobalWorkspaceCode
 import { decodeTicketDescription, readTicketBlockValue, readTicketReadmeDescription, replaceTicketBlockValue, replaceTicketReadmeDescription } from '../../common/ticketDescription.js';
 import { normalizeItemLinesValue } from '../../common/textItems.js';
 import { checkRunnableCardValue, isRunnableCardValueType } from '../../../customModules/common/ticketCardValues.js';
-import { floorAiAgentCardValue, IAiLimitAdjustment } from '../../../aiAgent/common/aiAgentConfig.js';
+import { floorAiAgentCardValue, IAiLimitAdjustment, settleAiAgentMemoryInValue } from '../../../aiAgent/common/aiAgentConfig.js';
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { assertNoParentPath, assertNoUpdateStatusFromDependencies, computeTicketPath, parseTicketIdList, readInvalidRelationIds, ROOT_TICKET_PATH, TICKET_RELATION_FIELDS, TicketRelationField } from '../../common/ticketRelations.js';
@@ -237,6 +238,8 @@ export interface ICreateTicketToolOptions {
 	custom_values?: Record<string, unknown>;
 	/** ticket_type "sub_workflow" only: optional definition (object or JSON text: name, nodes, links, inputs, outputs). */
 	sub_workflow_definition?: unknown;
+	/** CI-189: ticket_type 'freestyle' only: its cards [{type, title, settings, variable_name}] in run order. */
+	cards?: unknown;
 	worklog_record: IWorklogRecord;
 }
 
@@ -247,6 +250,8 @@ export interface ITicketWriteMode {
 	 * item per line ({@link normalizeItemLinesValue}); the result lists the normalized inputs in `text_normalized`.
 	 */
 	readonly normalizeAiText?: boolean;
+	/** UI-177: who made the change, for the work log's "Update By" (default `AI Agent`); `User` for a user's own action. */
+	readonly updateBy?: 'User' | 'AI Agent';
 }
 
 export interface IDeleteTicketToolOptions {
@@ -1607,10 +1612,20 @@ export class TicketDataEngine {
 		if (typeof options.parent_ticket !== 'string' || !options.parent_ticket.trim()) {
 			throw new Error('\'parent_ticket\' is required: the ID or Ticket Path of the ticket to create under (e.g. \'DEMO-0001\' or \'DEMO-0001/DEMO-0003\'), or \'/\' for the workspace root.');
 		}
-		// Freestyle tickets can only be created manually in the UI (create dialog), never by AI tools
-		const reservedTypeError = getProgrammaticTicketTypeError(options.ticket_type);
+		// CI-189: an AI may create a Freestyle ticket with its own cards (`cards`); other programmatic paths still may not
+		const freestyleCards = isFreestyleTicketType(options.ticket_type) ? buildFreestyleCards(options.cards) : undefined;
+		if (isFreestyleCardsError(freestyleCards)) {
+			throw new Error(`Nothing was created: ${freestyleCards.error}`);
+		}
+		if (!freestyleCards && options.cards !== undefined && options.cards !== null) {
+			throw new Error(`Nothing was created: 'cards' is only for ticket_type 'freestyle' (a template ticket has its template's cards).`);
+		}
+		const reservedTypeError = freestyleCards ? undefined : getProgrammaticTicketTypeError(options.ticket_type);
 		if (reservedTypeError) {
 			throw new Error(reservedTypeError);
+		}
+		if (freestyleCards) {
+			options = { ...options, ticket_type: FREESTYLE_TICKET_TYPE };
 		}
 		// CI-136: an empty workspace_id is found from the parent ticket's ID prefix, else the current workspace (doc 2.1)
 		const wsUri = await this.findWorkspaceUri(options.workspace_id, options.parent_ticket.trim());
@@ -1709,8 +1724,15 @@ export class TicketDataEngine {
 			ticketPrompt: options.ticket_prompt,
 			customMetadata,
 			subWorkflowDefinition: isSubWorkflow ? (options.sub_workflow_definition ?? options.custom_values?.definition) : undefined,
+			...(freestyleCards ? { allowFreestyle: true } : {}),
 			...(incomingFiles.length > 0 ? { attachments: incomingFiles.map(f => f.uri) } : {})
 		});
+
+		// CI-189: the Freestyle ticket's own structure: Title, Description, then the given cards
+		if (freestyleCards) {
+			const schema = createDefaultFreestyleSchema();
+			await writeFreestyleSchema(this.fileService, result.uri, { ...schema, fields: [...(schema.fields ?? []), ...freestyleCards.fields] });
+		}
 
 		// CI-136: the files copied into attachments/ (a copy that failed is reported, the ticket stays created)
 		const attachmentsAdded: { name: string; size: number; card: string | null }[] = [];
@@ -1726,7 +1748,7 @@ export class TicketDataEngine {
 		// 5. Append initial worklog record
 		const newPaths = await this._checkFolderForTicketPaths(result.uri);
 		if (newPaths && options.worklog_record) {
-			await this.appendWorklog(newPaths.worklogMdUri, options.worklog_record);
+			await this.appendWorklog(newPaths.worklogMdUri, options.worklog_record, mode.updateBy);
 		}
 
 		// 6. Link To through the shared logic: both sides written (the targets get the new ticket in Linked By)
@@ -1753,6 +1775,7 @@ export class TicketDataEngine {
 			...(statusCheck?.warning ? { status_warning: statusCheck.warning } : {}),
 			...(linkWarning ? { link_warning: linkWarning } : {}),
 			...(templateWarning ? { template_warning: templateWarning } : {}),
+			...(freestyleCards ? { cards: freestyleCards.fields.map(f => ({ title: f.label, type: f.type, variable: f.outputVariableName })) } : {}),
 			...(incomingFiles.length > 0 ? {
 				attachments_added: attachmentsAdded,
 				...(attachmentCard === null ? { attachments_note: 'The template has no Attachment card: the files were copied into the ticket\'s attachments/ folder only.' } : {})
@@ -2925,16 +2948,16 @@ export class TicketDataEngine {
 	/**
 	 * Append standard worklog record into independent Worklogs storage and update worklog.md summary
 	 */
-	public async appendWorklog(worklogUri: URI, record: IWorklogRecord): Promise<void> {
+	public async appendWorklog(worklogUri: URI, record: IWorklogRecord, updateBy?: 'User' | 'AI Agent'): Promise<void> {
 		try {
-			await this.appendWorklogStrict(worklogUri, record);
+			await this.appendWorklogStrict(worklogUri, record, updateBy);
 		} catch (err) {
 			console.error('Failed to append worklog via TicketWorklogStorage:', err);
 		}
 	}
 
 	/** CI-136: {@link appendWorklog} that throws when the record could not be written (the caller reports it). */
-	public async appendWorklogStrict(worklogUri: URI, record: IWorklogRecord): Promise<void> {
+	public async appendWorklogStrict(worklogUri: URI, record: IWorklogRecord, updateBy: 'User' | 'AI Agent' = 'AI Agent'): Promise<void> {
 		const storage = new TicketWorklogStorage(this.fileService);
 		await storage.saveWorklog(dirname(worklogUri), {
 			user_request: record.user_request,
@@ -2942,7 +2965,7 @@ export class TicketDataEngine {
 			update_details: record.update_details,
 			update_conclusion: record.update_conclusion,
 			commit: record.commit ?? undefined,
-			update_by: 'AI Agent'
+			update_by: updateBy
 		});
 	}
 
@@ -3893,7 +3916,8 @@ export function checkCustomFieldValue(field: Pick<ICustomField, 'label' | 'id' |
 	if (field.type === 'ai_agent') {
 		const floored = floorAiAgentCardValue(value, limits?.stored);
 		limits?.adjusted.push(...floored.adjusted.map(a => ({ card: String(field.label || field.id), ...a })));
-		return checkRunnableCardValue(String(field.type), floored.value, name);
+		// CI-197: agentTools written by the AI are saved as a CI-197 list (an old useWorkspaceMemory becomes the Read tick)
+		return settleAiAgentMemoryInValue(checkRunnableCardValue(String(field.type), floored.value, name));
 	}
 	// ANYAG-0384: a runnable card's JSON (unknown keys / wrong types used to be stored and ignored)
 	if (isRunnableCardValueType(field.type)) {

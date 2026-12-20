@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, addDisposableListener, append, clearNode, EventType, getActiveDocument, getActiveElement, getWindow, isHTMLInputElement } from '../../../../base/browser/dom.js';
+import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
@@ -94,6 +95,7 @@ import { readTicketFileResolved } from './ticketFieldFiles.js';
 import { computeTicketRevealPath, describeRevealHiddenByFilter, WORKSPACES_AUTO_REVEAL_SETTING } from '../common/ticketReveal.js';
 import { buildPrunedTicketTree, describeSearchResult, ITicketMatch, TicketMatchRank, findExactIdMatch, findMatchRange, GO_TO_TICKET_COMMAND_ID, IPrunedTicketTree, ITicketSearchEntry, ITicketSearchResult, normalizeTicketQuery, searchTickets, splitHighlight, TICKET_SEARCH_DEBOUNCE_MS, TICKET_SEARCH_MIN_QUERY_LENGTH } from '../common/ticketSearch.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
+import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
 
 function getTicketTypeBadge(type: string, customModulesMap?: Map<string, { color: string; icon: ThemeIcon }>): { color: string; bg: string } {
 	const t = (type || 'task').toLowerCase();
@@ -2463,16 +2465,16 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 	/** Pinned workspaces (UI-11), keyed by canonical workspace id; kept per profile, not in workspace files. */
 	private _getWorkspacePins(): IWorkspacePin[] {
-		return parseWorkspacePins(this._storageService.get(WORKSPACE_PINS_STORAGE_KEY, StorageScope.PROFILE));
+		return parseWorkspacePins(this._storageService.get(accountStorageKey(WORKSPACE_PINS_STORAGE_KEY, this._storageService), StorageScope.PROFILE));
 	}
 
 	private _toggleWorkspacePin(canonicalWsId: string): void {
 		const pins = this._getWorkspacePins();
 		const next = isWorkspacePinned(pins, canonicalWsId) ? unpinWorkspace(pins, canonicalWsId) : pinWorkspace(pins, canonicalWsId, Date.now());
 		if (next.length === 0) {
-			this._storageService.remove(WORKSPACE_PINS_STORAGE_KEY, StorageScope.PROFILE);
+			this._storageService.remove(accountStorageKey(WORKSPACE_PINS_STORAGE_KEY, this._storageService), StorageScope.PROFILE);
 		} else {
-			this._storageService.store(WORKSPACE_PINS_STORAGE_KEY, serializeWorkspacePins(next), StorageScope.PROFILE, StorageTarget.USER);
+			this._storageService.store(accountStorageKey(WORKSPACE_PINS_STORAGE_KEY, this._storageService), serializeWorkspacePins(next), StorageScope.PROFILE, StorageTarget.USER);
 		}
 		this.renderContent();
 	}
@@ -4361,11 +4363,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 			style: 'font-size: 11px; padding: 4px 8px; border-radius: 4px; display: none; align-items: center; gap: 6px; flex: 1; word-break: break-word;'
 		}));
 
-		const copyDiagnosticBtn = append(gitActionRow, $('button.btn-secondary', {
-			style: 'display: none; align-items: center; gap: 4px; padding: 3px 8px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15);'
-		}));
-		append(copyDiagnosticBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy)));
-		append(copyDiagnosticBtn, $('span', {}, 'Copy Diagnostics'));
+		// UI-178: the copy icon only (tooltip + aria-label), a check for 2 s after the copy
+		const copyDiagnosticBtn = append(gitActionRow, copyIconButton('btn-secondary', 'Copy the Git diagnostics'));
+		copyDiagnosticBtn.style.cssText = 'display: none; align-items: center; padding: 3px 6px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15);';
 
 		let lastGitDiagnosticText = '';
 
@@ -4472,7 +4472,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		copyDiagnosticBtn.onclick = () => {
 			if (lastGitDiagnosticText) {
-				this.clipboardService.writeText(lastGitDiagnosticText);
+				this.clipboardService.writeText(lastGitDiagnosticText).then(() => showCopied(copyDiagnosticBtn), () => showCopied(copyDiagnosticBtn, false));
 				this.notificationService.status('Copied Git diagnostic information to clipboard.', { hideAfter: 3000 });
 			}
 		};
@@ -5145,11 +5145,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 			style: 'font-size: 11px; padding: 4px 8px; border-radius: 4px; display: none; align-items: center; gap: 6px; flex: 1; word-break: break-word;'
 		}));
 
-		const copyDiagnosticBtn = append(gitActionRow, $('button.btn-secondary', {
-			style: 'display: none; align-items: center; gap: 4px; padding: 3px 8px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15);'
-		}));
-		append(copyDiagnosticBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.copy)));
-		append(copyDiagnosticBtn, $('span', {}, 'Copy Diagnostics'));
+		// UI-178: the copy icon only (tooltip + aria-label), a check for 2 s after the copy
+		const copyDiagnosticBtn = append(gitActionRow, copyIconButton('btn-secondary', 'Copy the Git diagnostics'));
+		copyDiagnosticBtn.style.cssText = 'display: none; align-items: center; padding: 3px 6px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15);';
 
 		let lastGitDiagnosticText = '';
 
@@ -5254,7 +5252,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		copyDiagnosticBtn.onclick = () => {
 			if (lastGitDiagnosticText) {
-				this.clipboardService.writeText(lastGitDiagnosticText);
+				this.clipboardService.writeText(lastGitDiagnosticText).then(() => showCopied(copyDiagnosticBtn), () => showCopied(copyDiagnosticBtn, false));
 				this.notificationService.status('Copied Git diagnostic information to clipboard.', { hideAfter: 3000 });
 			}
 		};

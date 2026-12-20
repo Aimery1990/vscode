@@ -46,7 +46,7 @@ export interface IReadRunLogDeps {
 	readonly resolver: IReadRunLogResolver;
 	readonly fileService: Pick<IFileService, 'exists' | 'readFile' | 'resolve'>;
 	readonly runs: Pick<IWorkflowExecutionService, 'getRunsForWorkflow' | 'loadRunsForWorkflow' | 'getActiveSubWorkflowRun' | 'getLatestSubWorkflowRun'>;
-	readonly history: Pick<ITicketRunActivityService, 'getHistory' | 'getRunDetails' | 'isLive'>;
+	readonly history: Pick<ITicketRunActivityService, 'getHistory' | 'getTicketHistory' | 'getRunDetails' | 'isLive'>;
 	readonly now?: () => number;
 }
 
@@ -242,7 +242,7 @@ export class ReadRunLogTool implements IToolImpl {
 		const key = ticketRunKey(folder.toString());
 		let records: ITicketRunRecord[] = [];
 		try {
-			records = (await this.deps.history.getHistory()).filter(r => ticketRunKey(r.ticketPath) === key);
+			records = (await this.deps.history.getTicketHistory(key)).filter(r => ticketRunKey(r.ticketPath) === key);
 		} catch {
 			records = [];
 		}
@@ -322,7 +322,7 @@ export class ReadRunLogTool implements IToolImpl {
 		if (entry.record) {
 			let details;
 			try {
-				details = await this.deps.history.getRunDetails(entry.record.id);
+				details = await this.deps.history.getRunDetails(entry.record.id, entry.record.ticketPath);
 			} catch {
 				details = undefined;
 			}

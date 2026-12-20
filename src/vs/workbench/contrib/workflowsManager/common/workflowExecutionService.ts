@@ -204,7 +204,15 @@ export interface IWorkflowExecutionService {
 	 */
 	hydrateContextVariables(workflowUri: URI | string, vars: Record<string, unknown>): Promise<Record<string, unknown>>;
 	deleteRun(runId: string): void;
+	/**
+	 * Deletes the run records (Run History) of one workflow, or of every workflow when no URI is given, and saves the
+	 * result to `<workflow>/.agents/workflow_runs.json` (and its backup), so the deleted runs do not come back.
+	 */
 	clearRuns(workflowUri?: URI | string): void;
+	/**
+	 * Reset (whole workflow): stops an active run and puts the canvas back to idle. Saved run history is kept: every
+	 * run is marked with `resetAt` (CI-185), so it no longer shows on the canvas or feeds a later partial run.
+	 */
 	resetWorkflow(workflowUri: URI | string): void;
 	resetNodes(workflowUri: URI | string, nodeIds: string[], variableNamesToClear?: string[]): void;
 

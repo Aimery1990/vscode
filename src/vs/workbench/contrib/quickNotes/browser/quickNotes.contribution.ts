@@ -27,11 +27,15 @@ import {
 import { QuickNotesPane } from './quickNotesPane.js';
 import { QuickNotesService } from './quickNotesService.js';
 import { IQuickNotesConversionService, QuickNotesConversionService } from './quickNotesConversionService.js';
+import { SelectionTicketService } from './selectionTicketService.js';
+import { ISelectionTicketService } from './selectionTicket.js';
 
 // 1. Register Quick Notes Service
 registerSingleton(IQuickNotesService, QuickNotesService, InstantiationType.Delayed);
 // UI-88: polish / convert notes, tickets back into notes
 registerSingleton(IQuickNotesConversionService, QuickNotesConversionService, InstantiationType.Delayed);
+// UI-177: text selected in an AI chat or AI card output: right-click > Make ticket...
+registerSingleton(ISelectionTicketService, SelectionTicketService, InstantiationType.Delayed);
 
 // UI-88: a Quick Note card dropped on the Workspaces tree (workspace card, ticket, folder or file row)
 CommandsRegistry.registerCommand(QUICK_NOTES_DROP_ON_TARGET_COMMAND_ID, (accessor, noteId: unknown, target: unknown) => {

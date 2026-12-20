@@ -29,6 +29,7 @@ import { MergePanel, runPickerTemplateUpgrade } from '../../../workspacesExplore
 import { createTemplateSnapshot, readTemplateSnapshot, writeTemplateSnapshot } from '../../common/templateSnapshot.js';
 import { groupByTemplateVersion, listTemplateHistory } from '../../common/templateVersions.js';
 import { parseTemplateYaml, stringifyYaml } from '../../common/templateYaml.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../common/anyagentAccountData.js';
 
 const F1: ICustomField[] = [{ id: 'title', label: 'Title', type: 'text' }, { id: 'notes', label: 'Notes', type: 'textarea' }];
 const F2: ICustomField[] = [{ id: 'title', label: 'Title', type: 'text' }, { id: 'notes', label: 'Remarks', type: 'textarea' }];
@@ -54,10 +55,13 @@ class ScriptedDialog {
 }
 
 suite('template versions: service, precedence, grouped update (CI-84)', () => {
+	// CI-186: AnyAgent global data lives in the signed-in account's folder (accounts/<key>)
+	setup(() => setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa'));
+	teardown(() => resetCurrentAnyAgentAccountForTests());
 	const disposables = new DisposableStore();
 	let fileService: FileService;
 	const home = URI.file('/home/u');
-	const globalFile = URI.file('/home/u/.anyagent/entity_type/ci84-case.yaml');
+	const globalFile = URI.file('/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type/ci84-case.yaml');
 	const ws = URI.file('/ws');
 	const ws2 = URI.file('/ws2');
 	const copy = URI.joinPath(ws, '.agents', 'entity_type', 'ci84-case.yaml');
@@ -182,7 +186,7 @@ suite('template versions: service, precedence, grouped update (CI-84)', () => {
 		});
 		const result = await runGroupedTemplateUpdate({
 			fileService, dialogService: dialog as unknown as IDialogService, notificationService: notification,
-			globalTemplateDir: URI.file('/home/u/.anyagent/entity_type'), currentRoot: ws, allRoots: [ws, ws2]
+			globalTemplateDir: URI.file('/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type'), currentRoot: ws, allRoots: [ws, ws2]
 		}, groups, tpl(F3, { version: 3 }), true);
 		assert.strictEqual(result.updated, 3);
 		assert.deepStrictEqual(result.reviewed, ['v:2', 'v:1']);
@@ -230,7 +234,7 @@ suite('template versions: service, precedence, grouped update (CI-84)', () => {
 		});
 		const result = await runGroupedTemplateUpdate({
 			fileService, dialogService: dialog as unknown as IDialogService, notificationService: notification,
-			globalTemplateDir: URI.file('/home/u/.anyagent/entity_type'), currentRoot: ws, allRoots: [ws]
+			globalTemplateDir: URI.file('/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type'), currentRoot: ws, allRoots: [ws]
 		}, groups, tpl(F3, { version: 3 }), true);
 		assert.deepStrictEqual([result.updated, result.reviewed, result.remaining.map(g => g.label)], [1, ['v:2'], ['v1']]);
 		assert.ok(notes.includes('1 ticket on v1 still needs review.'), notes.join(' | '));
@@ -253,7 +257,7 @@ suite('template versions: service, precedence, grouped update (CI-84)', () => {
 			shown.push(`${input.name} v${input.workspaceVersion} -> v${input.globalVersion}: ${input.rows.map(r => r.key).join(', ')}`);
 			return { kind: 'merge', deleted: new Map(), scope: 'thisWorkspace' };
 		};
-		const deps = { fileService, notificationService: notification, globalTemplateDir: URI.file('/home/u/.anyagent/entity_type'), allRoots: [ws, ws2] };
+		const deps = { fileService, notificationService: notification, globalTemplateDir: URI.file('/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type'), allRoots: [ws, ws2] };
 		const result = await runPickerTemplateUpgrade(deps, ws, 'ci84-case', panel);
 		assert.deepStrictEqual(shown, ['CI84 Case v3 -> v4: component:modified:notes, component:added:owner, component:deleted:amount']);
 		assert.strictEqual(result.outcome, 'merged');
@@ -274,7 +278,7 @@ suite('template versions: service, precedence, grouped update (CI-84)', () => {
 		await write(globalFile, tpl(F3, { version: 4 }));
 		await write(copy, tpl(F1, { version: 3, basedOnGlobalVersion: 3 }));
 		await write(copy2, tpl(F2, { version: 2, basedOnGlobalVersion: 2 }));
-		const deps = { fileService, notificationService: notification, globalTemplateDir: URI.file('/home/u/.anyagent/entity_type'), allRoots: [ws, ws2] };
+		const deps = { fileService, notificationService: notification, globalTemplateDir: URI.file('/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type'), allRoots: [ws, ws2] };
 		// Not Now: nothing written
 		const before = await text(copy);
 		assert.strictEqual((await runPickerTemplateUpgrade(deps, ws, 'ci84-case', async () => ({ kind: 'notNow' }))).outcome, 'notNow');
@@ -307,7 +311,7 @@ suite('template versions: service, precedence, grouped update (CI-84)', () => {
 		await showTicketsUsingTemplate({
 			fileService, quickInputService, notificationService: notification, dialogService: new ScriptedDialog(() => '') as unknown as IDialogService,
 			workspacesExplorerService: { getWorkspaces: async () => [{ uri: ws }] } as unknown as IWorkspacesExplorerService,
-			globalTemplateDir: URI.file('/home/u/.anyagent/entity_type')
+			globalTemplateDir: URI.file('/home/u/.anyagent/accounts/aaaaaaaaaaaaaaaa/entity_type')
 		}, 'ci84-case', 'CI84 Case', ws);
 		const labels = (seen?.items ?? []).map(i => (i as { label: string }).label);
 		assert.deepStrictEqual(labels, ['v1 · 2 tickets', 'OPEN-1', 'OPEN-2']);

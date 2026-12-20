@@ -9,6 +9,7 @@ import { ISecretStorageService } from '../../../../platform/secrets/common/secre
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { findCredentialItem, ICredentialEntry, ICredentialEntryInput, ICredentialItem, ICredentialNameSummary, ICredentialResolvedValue, ICredentialVaultService, isCredentialKind, isSecretKind, toNameSummary, validateCredentialItems, validateCredentialTitle } from '../common/credentialVault.js';
+import { accountSecretKey, accountStorageKey, SIGNED_OUT_ACCOUNT, storageKeyForAccount } from '../common/anyagentAccountData.js';
 
 /**
  * Settings → Credentials (CI-34). Same storage pattern as the AI LLM Providers API keys (AgentCredentialService):
@@ -46,11 +47,13 @@ export class CredentialVaultService extends Disposable implements ICredentialVau
 	}
 
 	private get _entriesKey(): string {
-		return `anyagent.credentialVault.entries:${this._account || 'unauthenticated'}`;
+		// CI-186: per signed-in account; nothing while the account is not confirmed
+		return this._account ? accountStorageKey('anyagent.credentialVault.entries', this.storageService) : storageKeyForAccount('anyagent.credentialVault.entries', SIGNED_OUT_ACCOUNT);
 	}
 
 	private _secretKey(entryId: string, itemId: string): string {
-		return `anyagent.credentialVault:${this._account || 'unauthenticated'}:${entryId}:${itemId}`;
+		const base = this._account ? accountSecretKey('anyagent.credentialVault', this.storageService) : storageKeyForAccount('anyagent.credentialVault', SIGNED_OUT_ACCOUNT);
+		return `${base}:${entryId}:${itemId}`;
 	}
 
 	private async _resolveAccount(): Promise<void> {

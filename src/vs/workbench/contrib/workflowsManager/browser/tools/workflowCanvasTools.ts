@@ -18,7 +18,8 @@ import { IWorkflowIOContract } from '../../common/workflowExecutionModel.js';
 import { isWorkflowTicketType } from '../../common/workflowTicketRun.js';
 import { applySubWorkflowMetadataToTicketMd, buildSubWorkflowTicketMetadata, getSubWorkflowDefinitionUri, normalizeSubWorkflowDefinition, serializeSubWorkflowDefinition } from '../../common/subWorkflowTicket.js';
 import { workflowModelCards } from '../../common/workflowModelCards.js';
-import { aiWorkflowCardTypes, applyWorkflowEdits, checkWorkflowGraph, describeWorkflowForAi, emptyWorkflowCanvas, IAiWorkflowWarning, IWorkflowPermissionGrant, WHAT_I_ADDED_HEADING, WORKFLOW_BUILD_GUIDE, WORKFLOW_EDIT_OPS } from '../../common/workflowAiCanvas.js';
+import { parseJsonValueText } from '../../../aiAgent/common/toolArgs.js';
+import { aiWorkflowCardTypes, applyWorkflowEdits, operationsTextError, checkWorkflowGraph, describeWorkflowForAi, emptyWorkflowCanvas, IAiWorkflowWarning, IWorkflowPermissionGrant, WHAT_I_ADDED_HEADING, WORKFLOW_BUILD_GUIDE, WORKFLOW_EDIT_OPS } from '../../common/workflowAiCanvas.js';
 import { SubWorkflowCallGraphRoot } from '../../common/subWorkflowCallGraph.js';
 import { buildWorkflowContextForAi, IWorkflowContextCredentialNames } from '../../common/workflowAiContext.js';
 import { guardCanvasWrite, reportBlockedCanvasWrite } from '../workflowCanvasLockGuard.js';
@@ -321,7 +322,8 @@ export function permissionsTellTheUser(granted: readonly IWorkflowPermissionGran
 		parts.push(`Say which limits you set and why: ${limitsSet.map(l => `card '${l.card}': ${Object.entries(l.values).map(([k, v]) => `${k} ${v}`).join(', ')} (${l.because})`).join('; ')}.`);
 	}
 	if (limitsAdjusted.length > 0) {
-		parts.push(`Kept the defaults instead of the lower limits you asked for: ${limitsAdjusted.map(a => `card '${a.card}' ${a.field} ${a.now} (not ${a.asked})`).join('; ')}.`);
+		// CI-191: 0 = no limit (steps and tokens have none unless the user asks)
+		parts.push(`Kept the defaults instead of the limits you asked for: ${limitsAdjusted.map(a => `card '${a.card}' ${a.field} ${a.now === 0 ? 'no limit' : a.now} (not ${a.asked === 0 ? 'no limit' : a.asked})`).join('; ')}.`);
 	}
 	if (granted.length > 0) {
 		parts.push(`List these under "${WHAT_I_ADDED_HEADING}": ${granted.map(g => `on card '${g.card}' I ticked "${g.label}" because ${g.because}${g.agentScope === 'workspace' ? ' (and set "Tickets the agent may change" to "Whole workspace", since a workflow step has no ticket of its own)' : ''}`).join('; ')}.`);
@@ -377,7 +379,7 @@ export class EditWorkflowTool implements IToolImpl {
 								ignore_error: { type: 'boolean' },
 								disabled: { type: 'boolean' },
 								index: { type: 'number', description: 'add_card: the place in the node (0 = first); default last.' },
-								limits_reason: { type: 'string', description: 'add_card / update_card / a card in add_node: why you set the limits in settings (agentMaxSteps, agentTimeLimitSec, agentMaxTokens, shellTimeoutSec, httpTimeoutMs, pythonTimeoutSec): your estimate of the work, e.g. "8 tickets x 4 tool calls = about 32 steps". Recorded on the card and shown to people. AI Agent limits below the defaults need user_said quoting the user.' },
+								limits_reason: { type: 'string', description: 'add_card / update_card / a card in add_node: why you set the limits in settings (agentMaxSteps, agentTimeLimitSec, agentMaxTokens, shellTimeoutSec, httpTimeoutMs, pythonTimeoutSec): your estimate of the work, e.g. "8 tickets x 4 tool calls = about 32 steps". Recorded on the card and shown to people. On AI Agent cards set agentTimeLimitSec to fit the task and leave agentMaxSteps / agentMaxTokens out (no limit); a step or token number, a time below 1200 or a time of 0 (no limit) need user_said quoting the user.' },
 								user_said: { type: 'string', description: 'add_card / update_card / a card in add_node (AI Agent cards only): the user\'s own words in this chat that allow the high-risk permissions you tick (delete, run, other workspaces, add workspaces), quoted. Recorded on the card as the reason. Without it, high-risk permissions you tick are not kept.' },
 								width: { type: 'number', description: 'update_node: the node\'s width in canvas pixels (40 to 1600).' },
 								height: { type: 'number', description: 'update_node: the node\'s height in canvas pixels (40 to 1600).' },
@@ -432,7 +434,16 @@ export class EditWorkflowTool implements IToolImpl {
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
-			const params = invocation.parameters as Record<string, unknown> | undefined;
+			let params = invocation.parameters as Record<string, unknown> | undefined;
+			if (typeof params?.operations === 'string') {
+				// CI-196 (ANYAG-0856): operations sent as JSON text (also double-escaped) are read as the list; text that is not
+				// valid JSON is refused with where it breaks and one short example
+				const read = parseJsonValueText(params.operations);
+				if (!read.ok) {
+					return toolError(operationsTextError(read));
+				}
+				params = { ...params, operations: read.value };
+			}
 			const target = await resolveWorkflowTarget(this.deps.resolver, params);
 			if (typeof target === 'string') {
 				return toolError(target);

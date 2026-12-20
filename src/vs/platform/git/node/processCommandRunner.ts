@@ -5,6 +5,7 @@
 import * as cp from 'child_process';
 import { promises as fs } from 'fs';
 import { IGitExecOptions, IGitExecResult } from '../common/localGitService.js';
+import { secretEnvNamesToRemove } from '../common/secretEnv.js';
 
 /*
  * Runs one local process for the AnyAgent `git` (CI-24) and `shell` (CI-55) components. The process never waits for a
@@ -42,11 +43,21 @@ export interface IProcessCommandSpec {
 class StreamBuffer {
 	private readonly _chunks: Buffer[] = [];
 	private _size = 0;
+	/** CI-188: bytes the stream produced in all. */
+	total = 0;
+	/** CI-188: with keepTail, the last bytes of the stream (at most half of the limit). */
+	private _tail: Buffer[] = [];
+	private _tailSize = 0;
 	truncated = false;
 
-	constructor(private readonly _max: number) { }
+	constructor(private readonly _max: number, private readonly _keepTail = false) { }
 
 	push(chunk: Buffer): void {
+		this.total += chunk.length;
+		if (this._keepTail) {
+			this._pushKeepTail(chunk);
+			return;
+		}
 		if (this._size >= this._max) {
 			this.truncated = true;
 			return;
@@ -60,7 +71,40 @@ class StreamBuffer {
 		this._size += part.length;
 	}
 
+	/** CI-188: the first half of the limit is kept, then always the newest bytes (up to the other half). */
+	private _pushKeepTail(chunk: Buffer): void {
+		const half = Math.floor(this._max / 2);
+		if (this._size < half) {
+			const part = chunk.subarray(0, half - this._size);
+			this._chunks.push(part);
+			this._size += part.length;
+			chunk = chunk.subarray(part.length);
+		}
+		if (chunk.length === 0) {
+			return;
+		}
+		this._tail.push(chunk);
+		this._tailSize += chunk.length;
+		while (this._tailSize > half && this._tail.length > 0) {
+			const extra = this._tailSize - half;
+			const first = this._tail[0];
+			this.truncated = true;
+			if (first.length <= extra) {
+				this._tail.shift();
+				this._tailSize -= first.length;
+			} else {
+				this._tail[0] = first.subarray(extra);
+				this._tailSize -= extra;
+			}
+		}
+	}
+
 	text(): string {
+		if (this._keepTail) {
+			const head = Buffer.concat(this._chunks).toString('utf8');
+			const tail = Buffer.concat(this._tail).toString('utf8');
+			return this.truncated ? `${head}\n… [${this.total - this._size - this._tailSize} bytes of output left out here] …\n${tail}` : `${head}${tail}`;
+		}
 		const text = Buffer.concat(this._chunks).toString('utf8');
 		return this.truncated ? `${text}\n… [output truncated after ${this._max} bytes]` : text;
 	}
@@ -76,12 +120,28 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 	let killRequested: 'timeout' | 'cancel' | undefined;
 
 	const killTree = (signal: NodeJS.Signals) => {
-		if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
+		if (!proc?.pid) {
+			// CI-189: not spawned yet: the spawn below sees killRequested and kills it at once
+			return;
+		}
+		if (!isWindows) {
+			// CI-189: the whole process group, also when the shell itself already ended (its children may live on)
+			try {
+				process.kill(-proc.pid, signal);
+				return;
+			} catch {
+				// no such group (already gone, or the child has not made its own group yet): the process itself below
+			}
+		}
+		if (proc.exitCode !== null || proc.signalCode !== null) {
 			return;
 		}
 		try {
 			if (!isWindows && proc.pid) {
-				process.kill(-proc.pid, signal);
+				process.kill(proc.pid, signal);
+			} else if (isWindows && proc.pid) {
+				// CI-188: the whole tree (a shell's children too), not only the shell
+				cp.spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => { try { proc?.kill(signal); } catch { /* already gone */ } });
 			} else {
 				proc.kill(signal);
 			}
@@ -117,10 +177,16 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 		for (const key of spec.removeEnv ?? []) {
 			delete env[key];
 		}
+		if (options.removeSecretEnv) {
+			// CI-188: variables whose names look like secrets are not passed on (unless the user listed them)
+			for (const key of secretEnvNamesToRemove(env, options.removeSecretEnv.keep)) {
+				delete env[key];
+			}
+		}
 		Object.assign(env, spec.baseEnv ?? {}, options.env ?? {});
 		return new Promise<IGitExecResult>(resolve => {
-			const stdout = new StreamBuffer(maxBytes);
-			const stderr = new StreamBuffer(maxBytes);
+			const stdout = new StreamBuffer(maxBytes, !!options.keepTail);
+			const stderr = new StreamBuffer(maxBytes, !!options.keepTail);
 			let spawnError: string | undefined;
 			let settled = false;
 			try {
@@ -138,6 +204,11 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 					? `Could not start ${spec.label}: the environment / arguments are too large (E2BIG).`
 					: `Could not start ${spec.label}: ${(err as Error)?.message ?? String(err)}`));
 				return;
+			}
+			// CI-189: stopped while it was being started: kill it as soon as it exists
+			if (killRequested) {
+				killTree('SIGTERM');
+				setTimeout(() => killTree('SIGKILL'), 2000);
 			}
 			const timer = setTimeout(() => stop('timeout'), timeoutMs);
 			proc.stdout?.on('data', (chunk: Buffer) => stdout.push(chunk));
@@ -163,6 +234,10 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 				clearTimeout(timer);
 				const timedOut = killRequested === 'timeout';
 				const cancelled = killRequested === 'cancel';
+				if (killRequested && !isWindows && proc?.pid) {
+					// CI-189: a stopped command leaves nothing behind: whatever is left of its process group is killed
+					try { process.kill(-proc.pid, 'SIGKILL'); } catch { /* the group is gone */ }
+				}
 				let exitCode = typeof code === 'number' ? code : (timedOut ? 124 : (signal ? 128 : -1));
 				let error: string | undefined;
 				if (spawnError) {
@@ -182,6 +257,8 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 					cancelled: cancelled || undefined,
 					stdoutTruncated: stdout.truncated || undefined,
 					stderrTruncated: stderr.truncated || undefined,
+					stdoutBytes: stdout.total,
+					stderrBytes: stderr.total,
 					error
 				});
 			});
