@@ -20,27 +20,26 @@ suite('UI-150 AI Agent permission warning text', () => {
 	const hint = { needs: [{ permission: 'tickets.create' as const, because: 'Create a formal v-model-requirement-spec ticket' }], reason: 'It must create the spec ticket itself.', model: 'fast-model' };
 	const noJson = (s: string) => !/[{}\[\]]/.test(s) && !/agentTools|agentScope|update_card|anyagent_/.test(s);
 
-	test('workflow node, read only, goal creates tickets: title, problem, two steps, tip, button', () => {
+	// CI-203 (B3): in a workflow node the card always works on the whole workspace: no scope line or step
+	test('workflow node, read only, goal creates tickets: title, problem, the step, tip, button', () => {
 		const p = aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules, agentTools: ['tickets.read', 'templates.read'], agentScope: 'children' }, true, 'Create Spec', 'req', hint)!;
 		const ui = p.ui;
 		assert.strictEqual(ui.title, 'This agent may need a permission');
 		assert.deepStrictEqual([...ui.problems], [
 			'The goal may need the agent to create tickets ("Create a formal v-model-requirement-spec ticket"), but "Create tickets" is not ticked.',
-			'Why (checked by fast-model): It must create the spec ticket itself.',
-			'In a workflow step the agent has no ticket of its own, so it can change tickets only when "Tickets the agent may change" is "Whole workspace". Now it is "This ticket and its children".'
+			'Why (checked by fast-model): It must create the spec ticket itself.'
 		]);
 		assert.deepStrictEqual([...ui.steps], [
-			'If the agent itself must do that, tick "Create tickets" under "Tools the agent may use". If the text only describes it, ignore this hint.',
-			'Set "Tickets the agent may change" to "Whole workspace".'
+			'If the agent itself must do that, tick "Create tickets" under "Tools the agent may use". If the text only describes it, ignore this hint.'
 		]);
 		assert.match(ui.tip ?? '', /^Tip: to make a document ticket from a template, a Create Tickets card is simpler than an AI Agent\./);
-		assert.strictEqual(ui.fixButton, 'Tick the missing permissions and set Whole workspace');
+		assert.strictEqual(ui.fixButton, 'Tick the missing permissions');
 		for (const s of [ui.title, ...ui.problems, ...ui.steps, ui.tip ?? '', ui.fixButton ?? '']) {
 			assert.ok(noJson(s), s);
 			assert.doesNotMatch(s, /\p{Extended_Pictographic}/u);
 		}
 		// the AI message is unchanged: the exact update_card JSON fix and the Create Tickets card hint
-		assert.match(p.message, /update_card \{"node":"req","card":"Create Spec","settings":\{"agentTools":\["tickets.read","tickets.create","templates.read"\],"agentScope":"workspace"\}\}/);
+		assert.match(p.message, /update_card \{"node":"req","card":"Create Spec","settings":\{"agentTools":\["tickets.read","tickets.create","templates.read"\]\}\}/);
 		assert.match(p.message, /Create Tickets card \(type create_tickets/);
 	});
 
@@ -54,12 +53,8 @@ suite('UI-150 AI Agent permission warning text', () => {
 		assert.match(p.message, /Fix: tick .*\(settings \{"agentTools"/);
 	});
 
-	test('only the scope is wrong: its own title and button', () => {
-		const p = aiAgentPermissionProblem({ agentGoal: 'Create a ticket for each finding.', agentTools: ['tickets.read', 'tickets.create'], agentScope: 'ticket' }, true)!;
-		assert.strictEqual(p.ui.title, 'This agent cannot change tickets here');
-		assert.deepStrictEqual([...p.ui.steps], ['Set "Tickets the agent may change" to "Whole workspace".']);
-		assert.strictEqual(p.ui.fixButton, 'Set Whole workspace');
-		assert.match(p.ui.problems[0], /Now it is "This ticket"\.$/);
+	test('CI-203: a node card that names "This ticket" works on the whole workspace: no warning', () => {
+		assert.strictEqual(aiAgentPermissionProblem({ agentGoal: 'Create a ticket for each finding.', agentTools: ['tickets.read', 'tickets.create'], agentScope: 'ticket' }, true), undefined);
 	});
 
 	test('a card name without a permission: plain words, no one-click fix', () => {

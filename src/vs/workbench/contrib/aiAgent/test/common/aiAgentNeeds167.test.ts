@@ -38,15 +38,16 @@ suite('CI-167 AI Agent needs, goal check, own workspace', () => {
 	// CI-196: what the goal needs comes from the check by meaning
 	const hint: IAiAgentNeedsHint = { needs: [{ permission: 'tickets.create', because: 'Create a formal v-model-requirement-spec ticket' }], reason: 'The agent itself must create the ticket.', model: 'fast-model' };
 
-	test('problem: the DEMOW card (read only) gets the missing permission, the scope and the exact fix', () => {
+	// CI-203 (B3): in a workflow node the card always works on the whole workspace, so there is no scope fix there
+	test('problem: the DEMOW card (read only) gets the missing permission and the exact fix (no scope fix in a node)', () => {
 		const p = aiAgentPermissionProblem({ agentGoal: demoGoal, agentInstructions: demoRules, agentTools: ['tickets.read', 'templates.read'], agentScope: 'children' }, true, 'Create Requirements Specification Ticket', 'requirements', hint)!;
 		assert.deepStrictEqual([...p.missing], ['tickets.create']);
-		assert.strictEqual(p.scopeFix, 'workspace');
-		assert.deepStrictEqual(p.fixSettings, { agentTools: ['tickets.read', 'tickets.create', 'templates.read'], agentScope: 'workspace' });
+		assert.strictEqual(p.scopeFix, undefined);
+		assert.deepStrictEqual(p.fixSettings, { agentTools: ['tickets.read', 'tickets.create', 'templates.read'] });
 		assert.match(p.message, /may need "Create tickets"/);
 		// CI-195: a guess from the words never says the card fails
 		assert.doesNotMatch(p.message, /fails/);
-		assert.match(p.message, /update_card \{"node":"requirements","card":"Create Requirements Specification Ticket","settings":\{"agentTools":\["tickets.read","tickets.create","templates.read"\],"agentScope":"workspace"\}\}/);
+		assert.match(p.message, /update_card \{"node":"requirements","card":"Create Requirements Specification Ticket","settings":\{"agentTools":\["tickets.read","tickets.create","templates.read"\]\}\}/);
 		assert.match(p.message, /Create Tickets card \(type create_tickets/);
 		assert.doesNotMatch(p.message, /[\u{1F300}-\u{1FAFF}]/u);
 		// fixed: no problem
@@ -57,10 +58,11 @@ suite('CI-167 AI Agent needs, goal check, own workspace', () => {
 		// read-only goal: nothing to say
 		assert.strictEqual(aiAgentPermissionProblem({ agentGoal: 'Summarize the open tickets.' }, true), undefined);
 		// card form wording (no node): tick the permissions
-		assert.match(aiAgentPermissionProblem({ agentGoal: demoGoal, agentTools: ['tickets.read', 'templates.read'], agentScope: 'children' }, true, 'AI Agent', undefined, hint)!.message, /Fix: tick "Read tickets", "Create tickets", "Read templates" under "Tools the agent may use" and set "Tickets the agent may change" to "Whole workspace"/);
+		assert.match(aiAgentPermissionProblem({ agentGoal: demoGoal, agentTools: ['tickets.read', 'templates.read'], agentScope: 'children' }, true, 'AI Agent', undefined, hint)!.message, /Fix: tick "Read tickets", "Create tickets", "Read templates" under "Tools the agent may use" \(settings/);
 	});
 
-	test('anyagent_edit_workflow / get_workflow warnings: agent_missing_permission (structural: scope) with node, card and fix', () => {
+	// CI-203 (B3): a card in a node that names "this ticket and its children" works on the whole workspace: no warning
+	test('anyagent_edit_workflow / get_workflow warnings: no scope warning for a card in a workflow node', () => {
 		const canvas = {
 			nodes: [
 				{ id: 'start', type: 'circle', label: 'Start' },
@@ -69,12 +71,7 @@ suite('CI-167 AI Agent needs, goal check, own workspace', () => {
 			],
 			links: [{ id: 'l1', from: 'start', to: 'req' }, { id: 'l2', from: 'req', to: 'end' }]
 		};
-		const w = checkWorkflowGraph(canvas).filter(x => x.problem === 'agent_missing_permission');
-		assert.strictEqual(w.length, 1);
-		assert.strictEqual(w[0].node, 'req');
-		assert.strictEqual(w[0].card, 'c1');
-		assert.deepStrictEqual(w[0].fix, { agentTools: ['tickets.read', 'tickets.create', 'templates.read'], agentScope: 'workspace' });
-		assert.match(w[0].message, /^Node 'Requirements' \(req\)|^Node .*Requirements/);
+		assert.deepStrictEqual(checkWorkflowGraph(canvas).filter(x => x.problem === 'agent_missing_permission'), []);
 		const comp = canvas.nodes[1].pipeline![0].component as Record<string, unknown>;
 		comp.agentTools = ['tickets.read', 'templates.read', 'tickets.create'];
 		comp.agentScope = 'workspace';

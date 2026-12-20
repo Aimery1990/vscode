@@ -99,7 +99,9 @@ suite('CI-140 AI Agent rules', () => {
 		assert.match((await checkAiAgentToolCall(ctx(), 'anyagent_create_ticket', { parent_ticket: '/', title: 'x' }))!, /workspace root/);
 		assert.match((await checkAiAgentToolCall(ctx({ scope: 'ticket' }), 'anyagent_create_ticket', { parent_ticket: 'ANYAG-0001', title: 'x' }))!, /creating a new ticket/);
 		assert.match((await checkAiAgentToolCall(ctx(), 'anyagent_manage_links', { source_ticket_ids: ['ANYAG-0002'], target_ticket_ids: ['ANYAG-0009'], action: 'add' }))!, /changing ANYAG-0009/);
-		assert.match((await checkAiAgentToolCall(ctx({ ticketFolder: undefined, ticketId: undefined }), 'anyagent_update_ticket', upd('ANYAG-0002')))!, /workflow node/);
+		// CI-203 (B3): a workflow node (no ticket) works on the whole workspace, whatever scope the card names
+		assert.strictEqual(await checkAiAgentToolCall(ctx({ ticketFolder: undefined, ticketId: undefined }), 'anyagent_update_ticket', upd('ANYAG-0002')), undefined);
+		assert.match((await checkAiAgentToolCall(ctx({ ticketFolder: undefined, ticketId: undefined }), 'anyagent_update_ticket', { ...upd('OTHER-0001'), workspace_id: 'OTHER' }))!, /only change tickets of its own workspace/);
 	});
 
 	test('never: changing its own card, or running its own ticket or a ticket on the call chain', async () => {
