@@ -17,6 +17,7 @@ import { AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS } from '../../../aiAg
 import { ICustomModulesService } from '../../../customModules/common/customModules.js';
 import { createDefaultFreestyleSchema, isFreestyleTicketType, readFreestyleSchema, writeFreestyleSchema } from '../../../customModules/common/freestyleTicket.js';
 import { TicketDataEngine } from './ticketDataEngine.js';
+import { canAskUser, takeToolApproval, ToolApprovalAnswer, toolApprovalNeededResult } from '../../../aiAgent/common/toolApproval.js';
 
 /*
  * CI-31 (ANYAG-0882): anyagent_edit_components: add, change or remove ONE card (component) of a template or of a
@@ -33,6 +34,12 @@ function result(data: Record<string, unknown>, message: string): IToolResult {
 
 function failure(error: string): IToolResult {
 	return { content: [{ kind: 'text', value: JSON.stringify({ success: false, error }, undefined, 2) }], toolResultError: error, toolResultMessage: `Error: ${error}` };
+}
+
+/** CI-203: whether the host can ask the user, and the user's answer this call carries. */
+interface IApproval {
+	readonly canAsk: boolean;
+	readonly answer?: ToolApprovalAnswer;
 }
 
 function configRecord(c: object): Record<string, unknown> {
@@ -65,7 +72,7 @@ export class EditComponentsTool implements IToolImpl {
 			modelDescription: 'Add, change or remove cards (components) of ONE template (template_id) or ONE Freestyle ticket (ticket_id), without sending the whole card list; all operations or none. NOT for the cards of a workflow node: those are changed with anyagent_edit_workflow (its cards are {type, title, settings}). '
 				+ 'operations: [{"action": "add", "type": "ai_agent", "title": "Reader Agent", "after": "<id or title of a card>", "settings": {...}}, {"action": "update", "card": "<id or title>", "settings": {...}}, {"action": "remove", "card": "<id or title>"}]. '
 				+ 'settings are the component\'s settings (anyagent_get_component_spec); an update changes only the settings it sends; a new card goes after / before a named card, at index (after Title), or last; the Title card cannot be changed; to give a card another title, add a new card and remove the old one. '
-				+ `An AI Agent card takes: ${AI_AGENT_SETTING_NAMES}. High-risk permissions and lower limits need "user_said" (the user's own words) on the operation, else they are not set and the result says to ask the user. `
+				+ `An AI Agent card takes: ${AI_AGENT_SETTING_NAMES}. High-risk permissions and lower limits need "user_said" (the user's own words); without them AnyAgent asks the user in the chat (Allow / Don't allow) and finishes this same call with the answer. `
 				+ 'A LONG TEXT is never retyped: give the value as {"from_file": "<path>", "from_heading": "## Goal", "to_heading": "## Rules"} and it is copied verbatim from that file (the section between the headings; without headings the whole file). '
 				+ 'A template is saved through anyagent_generate_custom_module (same checks; a {variable} its cards use but no card defines is added to its Inputs card) and changes every new ticket of it. On a ticket made from a template only the settings of its AI Agent cards can be changed here (its other cards are the template\'s: the error names the template). '
 				+ 'When the user means "this card" / "the selected card", use the card_field_id of the Focus context as card.',
@@ -106,7 +113,10 @@ export class EditComponentsTool implements IToolImpl {
 		const ops = callSaid ? parsed.map(o => o.user_said ? o : { ...o, user_said: callSaid }) : parsed;
 		const workspaceId = typeof p.workspace_id === 'string' ? p.workspace_id : undefined;
 		try {
-			return templateId ? await this.editTemplate(templateId, workspaceId, p.storage_scope, ops, token) : await this.editTicket(ticketId, workspaceId, ops);
+			// CI-203: high-risk AI Agent permissions or lower limits without the user's words are asked for in the chat (the
+			// host shows Allow these permissions / Don't allow and runs this same call again with the answer)
+			const approval: IApproval = { canAsk: canAskUser(p), answer: takeToolApproval(p, 'card_permissions') };
+			return templateId ? await this.editTemplate(templateId, workspaceId, p.storage_scope, ops, token, approval) : await this.editTicket(ticketId, workspaceId, ops, approval);
 		} catch (err) {
 			return failure(`${errText(err)} Nothing was changed.`);
 		}
@@ -159,26 +169,50 @@ export class EditComponentsTool implements IToolImpl {
 
 	/**
 	 * The rules for what an AI may set on an AI Agent card (the same as anyagent_edit_workflow): high-risk permissions
-	 * only with the user's words (else not ticked and reported, the AI asks the user), lower limits only with the user's
-	 * words. `settings` is changed in place. CI-203 (not merged into this branch) turns "not ticked" into a permission
-	 * request in the chat; until then the result tells the AI to ask the user.
+	 * only with the user's words or the user's Allow in the permission request (CI-203), else not ticked; lower limits
+	 * the same, else raised. `settings` is changed in place.
 	 */
-	private agentRules(settings: Record<string, unknown>, before: { config: Record<string, unknown>; ticks: readonly AiAgentPermissionId[] }, userSaid: string | undefined, card: string): { grant?: IAiAgentGrantResult; limits: IAiLimitAdjustment[] } {
+	private agentRules(settings: Record<string, unknown>, before: { config: Record<string, unknown>; ticks: readonly AiAgentPermissionId[] }, userSaid: string | undefined, card: string, approved: boolean): { grant?: IAiAgentGrantResult; limits: IAiLimitAdjustment[] } {
 		let grant: IAiAgentGrantResult | undefined;
 		if (settings.agentTools !== undefined) {
 			const probe: Record<string, unknown> = { ...before.config, ...settings };
-			grant = grantAiAgentPermissions(probe, { inWorkflowNode: false, before: before.ticks, userSaid, by: 'AI (anyagent_edit_components)' });
+			grant = grantAiAgentPermissions(probe, { inWorkflowNode: false, before: before.ticks, userSaid, approvedByUser: approved, by: 'AI (anyagent_edit_components)' });
 			settings.agentTools = probe.agentTools;
 			if (probe.agentToolsGrantedBy !== undefined) {
 				settings.agentToolsGrantedBy = probe.agentToolsGrantedBy;
 			}
 			grant = { ...grant, notGranted: grant.notGranted.map(g => ({ ...g, card })) };
 		}
-		const limits = floorAiSetAgentLimits(settings, Object.keys(settings), { userSaid, before: before.config, howToKeep: 'give user_said on the operation, quoting the user' }).adjusted;
+		const limits = approved ? [] : floorAiSetAgentLimits(settings, Object.keys(settings), { userSaid, before: before.config, howToKeep: 'give user_said on the operation, quoting the user' }).adjusted;
 		return { grant, limits };
 	}
 
-	private async editTicket(ticketId: string, workspaceId: string | undefined, rawOps: readonly IComponentEditOp[]): Promise<IToolResult> {
+	/**
+	 * CI-203: the permission request (nothing is saved yet) when this call would leave out high-risk permissions or lower
+	 * limits the user has not allowed in their own words, and the host can ask; undefined: go on.
+	 */
+	private askFirst(approval: IApproval, grants: readonly IAiAgentGrantResult[], limits: readonly IAiLimitAdjustment[], where: string): IToolResult | undefined {
+		const notGranted = grants.flatMap(g => g.notGranted);
+		if (!approval.canAsk || approval.answer !== undefined || (!notGranted.length && !limits.length)) {
+			return undefined;
+		}
+		const cards = [...new Set(notGranted.map(g => (g as { card?: string }).card).filter(Boolean))];
+		const items = [
+			...notGranted.map(g => `"${g.label}"${(g as { card?: string }).card ? ` on card '${(g as { card?: string }).card}'` : ''}`),
+			...limits.map(l => `${l.field} ${l.asked === 0 ? 'No limit' : l.asked}`)
+		];
+		const need = {
+			kind: 'card_permissions' as const,
+			action: `Let AI Agent card${cards.length > 1 ? 's' : ''} ${cards.map(c => `'${c}'`).join(', ') || ''} of ${where} ${[...notGranted.map(g => (g.label || g.permission).toLowerCase()), ...limits.map(l => `${l.field} ${l.asked === 0 ? 'no limit' : l.asked}`)].join(', ')}`.replace(/\s+/g, ' ').trim(),
+			why: `These settings are high-risk, so the AI may set them only with your OK: ${items.join('; ')}.`,
+			needs: `your OK for ${items.join(', ')}`,
+			allowLabel: 'Allow these permissions'
+		};
+		const body = toolApprovalNeededResult(need, { permissions_needed: notGranted, ...(limits.length ? { limits_needed: limits } : {}) });
+		return { content: [{ kind: 'text', value: JSON.stringify(body, undefined, 2) }], toolResultError: String(body.error), toolResultMessage: `Error: ${String(body.error)}` };
+	}
+
+	private async editTicket(ticketId: string, workspaceId: string | undefined, rawOps: readonly IComponentEditOp[], approval: IApproval = { canAsk: false }): Promise<IToolResult> {
 		const wsUri = await this.engine.findWorkspaceUri(workspaceId, ticketId);
 		if (!wsUri) {
 			return failure(`Workspace '${workspaceId ?? ''}' not found. Nothing was changed.`);
@@ -238,10 +272,14 @@ export class EditComponentsTool implements IToolImpl {
 			const beforeConfig: Record<string, unknown> = { ...(original ? pickAiAgentConfig(original) : {}), ...pickAiAgentConfig(stored) };
 			const beforeTicks = r.addedIds.has(f.id) ? [...DEFAULT_AI_AGENT_PERMISSIONS] : aiAgentTicks(pickAiAgentConfig(original ?? {}), pickAiAgentConfig(stored));
 			const userSaid = rawOps.find(o => o.user_said && ((o.card && typeof findCardOf(r.fields, o.card) !== 'string' && (findCardOf(r.fields, o.card) as ICustomField).id === f.id) || (o.action === 'add' && (o.title?.trim() || '') === f.label)))?.user_said;
-			const rules = this.agentRules(agentSettings, { config: beforeConfig, ticks: beforeTicks }, userSaid, f.label);
+			const rules = this.agentRules(agentSettings, { config: beforeConfig, ticks: beforeTicks }, userSaid, f.label, approval.answer === 'allow');
 			if (rules.grant) { grants.push(rules.grant); }
 			limits.push(...rules.limits);
 			values.push({ label: f.label, value: { ...stored, ...agentSettings } });
+		}
+		const asked = this.askFirst(approval, grants, limits, `ticket ${paths.ticketId}`);
+		if (asked) {
+			return asked;
 		}
 		if (freestyle) {
 			await writeFreestyleSchema(this.fileService, paths.folderUri, { ...schema!, fields });
@@ -260,7 +298,7 @@ export class EditComponentsTool implements IToolImpl {
 			cards: fields.map(f => `${f.label} (${f.id}, ${f.type})`),
 			...(after ? { ai_agent_settings: after } : {}),
 			...(noGoal.length ? { missing_goal: `The AI Agent card(s) ${noGoal.map(l => `"${l}"`).join(', ')} have no goal yet: set it now (update with settings.goal; a goal from a document: {"from_file": ..., "from_heading": ...}).` } : {}),
-			...this.rulesReport(grants, limits)
+			...this.rulesReport(grants, limits, approval)
 		}, `Changed the cards of ${freestyle ? 'Freestyle ' : ''}ticket ${paths.ticketId}.`);
 	}
 
@@ -276,21 +314,30 @@ export class EditComponentsTool implements IToolImpl {
 		return out;
 	}
 
-	private rulesReport(grants: readonly IAiAgentGrantResult[], limits: readonly IAiLimitAdjustment[]): Record<string, unknown> {
+	private rulesReport(grants: readonly IAiAgentGrantResult[], limits: readonly IAiLimitAdjustment[], approval: IApproval): Record<string, unknown> {
 		const granted = grants.flatMap(g => g.granted);
 		const notGranted = grants.flatMap(g => g.notGranted);
+		if (approval.answer === 'deny' && (notGranted.length || limits.length)) {
+			// CI-203: the user pressed Don't allow: saved without them
+			return {
+				...(granted.length ? { permissions_granted: granted } : {}),
+				permissions_denied_by_user: notGranted.map(g => ({ permission: g.permission, label: g.label, card: (g as { card?: string }).card })),
+				...(limits.length ? { limits_adjusted: limits } : {}),
+				user_answer: `The user did not allow ${[...notGranted.map(g => `"${g.label}"`), ...limits.map(l => l.field)].join(', ')}: the card was saved without them. Do not set them again unless the user asks.`
+			};
+		}
 		return {
 			...(granted.length ? { permissions_granted: granted } : {}),
 			...(notGranted.length ? {
 				permissions_not_granted: notGranted,
-				// CI-203 hook: once merged, this becomes a permission request in the chat; until then the AI asks the user
+				// only when no permission request can be shown (a host that cannot ask the user)
 				stop_and_ask_the_user: `These high-risk permissions were NOT ticked because the user has not allowed them in their own words: ${notGranted.map(g => `"${g.label}"${(g as { card?: string }).card ? ` on "${(g as { card?: string }).card}"` : ''}`).join(', ')}. If the user already asked for them in this chat, call again right away with the same settings and "user_said" quoting the user's words; otherwise ask the user first.`
 			} : {}),
 			...(limits.length ? { limits_adjusted: limits } : {})
 		};
 	}
 
-	private async editTemplate(templateId: string, workspaceId: string | undefined, storageScope: unknown, rawOps: readonly IComponentEditOp[], token: CancellationToken): Promise<IToolResult> {
+	private async editTemplate(templateId: string, workspaceId: string | undefined, storageScope: unknown, rawOps: readonly IComponentEditOp[], token: CancellationToken, approval: IApproval = { canAsk: false }): Promise<IToolResult> {
 		const wsUri = workspaceId ? await this.engine.findWorkspaceUri(workspaceId) : undefined;
 		if (workspaceId && !wsUri) {
 			return failure(`Workspace '${workspaceId}' not found. Nothing was changed.`);
@@ -318,9 +365,13 @@ export class EditComponentsTool implements IToolImpl {
 			}
 			const original = (mod.fields || []).find(x => x.id === f.id) as unknown as Record<string, unknown> | undefined;
 			const userSaid = rawOps.find(o => o.user_said && (o.card ? (h => typeof h !== 'string' && h.id === f.id)(findCardOf(r.fields, o.card)) : (o.title?.trim() || '') === f.label))?.user_said;
-			const rules = this.agentRules(sent, { config: original ? configRecord(pickAiAgentConfig(original)) : {}, ticks: r.addedIds.has(f.id) ? [...DEFAULT_AI_AGENT_PERMISSIONS] : aiAgentTicks(pickAiAgentConfig(original ?? {}), {}) }, userSaid, f.label);
+			const rules = this.agentRules(sent, { config: original ? configRecord(pickAiAgentConfig(original)) : {}, ticks: r.addedIds.has(f.id) ? [...DEFAULT_AI_AGENT_PERMISSIONS] : aiAgentTicks(pickAiAgentConfig(original ?? {}), {}) }, userSaid, f.label, approval.answer === 'allow');
 			if (rules.grant) { grants.push(rules.grant); }
 			limits.push(...rules.limits);
+		}
+		const asked = this.askFirst(approval, grants, limits, `template ${mod.id}`);
+		if (asked) {
+			return asked;
 		}
 		// the template tool keeps a listed card's saved settings and changes only what is sent; cards not listed are removed
 		const fields = r.fields.filter(f => (f.id || '').toLowerCase() !== 'title').map(f => {
@@ -337,7 +388,7 @@ export class EditComponentsTool implements IToolImpl {
 		if (out.toolResultError) {
 			return failure(`The template was not saved: ${out.toolResultError}`);
 		}
-		return result({ template_id: mod.id, ...this.report(r), template_result: saved, ...this.rulesReport(grants, limits) }, `Changed the cards of template ${mod.id}.`);
+		return result({ template_id: mod.id, ...this.report(r), template_result: saved, ...this.rulesReport(grants, limits, approval) }, `Changed the cards of template ${mod.id}.`);
 	}
 
 	private report(r: IComponentEditResult): Record<string, unknown> {
