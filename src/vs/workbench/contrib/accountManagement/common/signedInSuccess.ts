@@ -10,7 +10,7 @@ export const SIGNED_IN_SUCCESS_HOLD_MS = 500;
 
 /**
  * UI-42: the success moment is shown only on the transition `resolving` → `signedIn`, and only while a
- * "Confirming sign-in…" / "Signing in…" placeholder is on screen (never when the view opens after sign-in happened).
+ * "Signing in…" placeholder is on screen (never when the view opens after sign-in happened).
  */
 export function shouldShowSignedInSuccess(previous: AnyAgentIdentityState | undefined, next: AnyAgentIdentityState, resolvingPlaceholderVisible: boolean): boolean {
 	return previous === 'resolving' && next === 'signedIn' && resolvingPlaceholderVisible;

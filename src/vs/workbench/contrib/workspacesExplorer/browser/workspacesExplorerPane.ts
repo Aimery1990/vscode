@@ -33,7 +33,8 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { AnyAgentIdentityState, IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { shouldShowSignedInSuccess, SignedInSuccessHold } from '../../accountManagement/common/signedInSuccess.js';
-import { fadeIn, fadeOutAndRemove } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
+import { fadeOutAndRemove } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
+import { renderAnyAgentIdentityPlaceholder } from '../../accountManagement/browser/anyagentIdentityPlaceholder.js';
 import { describeTreeLoadError, describeTreeLoadProgress, workspacesViewPlaceholder, WorkspacesTreeLoadState } from '../common/workspacesTreeLoading.js';
 import { mark } from '../../../../base/common/performance.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -514,44 +515,24 @@ export class MainWorkspaceViewPane extends ViewPane {
 			return;
 		}
 		previousEl?.remove();
-		const el = this._identityPlaceholderEl = append(container, $('div.anyagent-workspaces-identity-placeholder'));
-		el.setAttribute('role', 'status');
-		el.style.cssText = 'position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; box-sizing: border-box; text-align: center; background: var(--vscode-sideBar-background); color: var(--vscode-descriptionForeground); font-size: 12px;';
-		const icon = append(el, $('span'));
-		icon.className = ThemeIcon.asClassName(key === 'signedOut' ? Codicon.account : key === 'signedIn' ? Codicon.passFilled : ThemeIcon.modify(Codicon.loading, 'spin'));
-		icon.style.fontSize = '20px';
-		const message = append(el, $('div', undefined, key === 'resolving'
-			? localize('anyagent.workspaces.signingIn', "Signing in…")
-			: key === 'signedIn'
-				? localize('anyagent.workspaces.signedIn', "Signed in as {0}", this.identityService.identity?.email ?? '')
-				: key === 'loading'
-					? localize('anyagent.workspaces.loading', "Loading workspaces…")
-					: localize('anyagent.workspaces.notSignedIn', "Not signed in")));
-		if (key === 'signedIn') {
-			// UI-42: green check in the spinner's spot, faded in
-			icon.style.color = 'var(--vscode-testing-iconPassed, #73c991)';
-			message.style.color = 'var(--vscode-foreground)';
-			fadeIn(icon, message);
-		}
+		// UI-182: the same placeholder as Agent Central (anyagentIdentityPlaceholder.ts)
+		const el = this._identityPlaceholderEl = renderAnyAgentIdentityPlaceholder(container, key, {
+			selector: 'div.anyagent-workspaces-identity-placeholder',
+			style: 'position: absolute; inset: 0; z-index: 20; background: var(--vscode-sideBar-background);',
+			email: this.identityService.identity?.email,
+			loadingText: localize('anyagent.workspaces.loading', "Loading workspaces…"),
+			signInSelector: 'button.anyagent-workspaces-signin',
+			signInTooltip: localize('anyagent.workspaces.signInTooltip', "Sign in to see your workspaces"),
+			onSignIn: () => {
+				this.commandService.executeCommand('anyagent.signInOrLogIn').catch(err => console.error('[WorkspacesExplorer] Sign-in failed:', err));
+			}
+		});
 		if (key === 'loading') {
 			// UI-54: which workspace is loading and how many tickets so far (filled in while the tree is built)
 			const progress = this._loadingProgressEl = append(el, $('div.anyagent-workspaces-loading-progress'));
 			progress.style.cssText = 'font-size: 11px; opacity: 0.8; min-height: 30px; max-width: 100%; overflow-wrap: anywhere;';
 			progress.setAttribute('aria-live', 'polite');
 			this._updateLoadingProgress();
-		}
-		if (key === 'signedOut') {
-			const tooltip = localize('anyagent.workspaces.signInTooltip', "Sign in to see your workspaces");
-			const button = append(el, $('button.anyagent-workspaces-signin'));
-			button.title = tooltip;
-			button.setAttribute('aria-label', tooltip);
-			button.style.cssText = 'display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border: 1px solid var(--vscode-button-border, transparent); border-radius: 4px; cursor: pointer; background: var(--vscode-button-background); color: var(--vscode-button-foreground); font-size: 12px;';
-			const buttonIcon = append(button, $('span'));
-			buttonIcon.className = ThemeIcon.asClassName(Codicon.signIn);
-			append(button, $('span', undefined, localize('anyagent.workspaces.signIn', "Sign In")));
-			button.addEventListener('click', () => {
-				this.commandService.executeCommand('anyagent.signInOrLogIn').catch(err => console.error('[WorkspacesExplorer] Sign-in failed:', err));
-			});
 		}
 	}
 

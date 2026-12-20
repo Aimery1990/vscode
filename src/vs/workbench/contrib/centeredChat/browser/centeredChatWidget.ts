@@ -90,7 +90,12 @@ import { attachmentsPromptBlock, dragHasFiles, DROP_TO_ATTACH_TEXT, IAttachmentF
 import { decodeBase64 } from '../../../../base/common/buffer.js';
 import { CHAT_IMAGES_FOLDER_NAME, chatImageMissingText, chatImageNotKeptText, deleteChatImages, IChatImageRecord, IChatImageToKeep, parseChatImageRecords, readChatImage, saveChatImages } from '../common/agentCentralChatImages.js';
 import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
-import { accountFolderName, accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
+import { accountFolderName, accountStorageKey, deriveAccountKey, getCurrentAnyAgentAccountKey } from '../../customModules/common/anyagentAccountData.js';
+import { AnyAgentIdentityState, IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
+import { shouldShowSignedInSuccess, SignedInSuccessHold } from '../../accountManagement/common/signedInSuccess.js';
+import { renderAnyAgentIdentityPlaceholder } from '../../accountManagement/browser/anyagentIdentityPlaceholder.js';
+import { AGENT_CENTRAL_NOT_SIGNED_IN_MESSAGE, AgentCentralAccess, agentCentralPlaceholder, AgentCentralPlaceholder, decideAgentCentralAccess } from '../common/agentCentralSignIn.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ISelectionTicketPlace } from '../../quickNotes/common/selectionTicket.js';
 import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicket.js';
 import { RENDERED_MARKDOWN_CLASS } from '../../quickNotes/browser/selectionMarkdown.js';
@@ -466,6 +471,16 @@ export class CenteredChatWidget extends Disposable {
 
 	private element: HTMLElement | undefined;
 	private messagesContainer: HTMLElement | undefined;
+	/** UI-182: "Signing in…" / "Not signed in" / "Signed in as" over the body until the account is confirmed */
+	private identityPlaceholderEl: HTMLElement | undefined;
+	private identityPlaceholderKey: AgentCentralPlaceholder = '';
+	/** UI-182: the open context of a show() made before the account was confirmed (used once its chats are loaded) */
+	private pendingOpenContext: ICenteredChatOpenContext | undefined;
+	/** UI-182: the chat of the confirmed account is on screen (false: not rendered yet, or hidden by the placeholder) */
+	private chatRendered = false;
+	/** UI-42 / UI-182: identity state last seen, to show "Signed in as <email>" on resolving -> signed in */
+	private lastIdentityState: AnyAgentIdentityState | undefined;
+	private readonly signedInHold = this._register(new SignedInSuccessHold());
 	private inputField: HTMLTextAreaElement | undefined;
 	private attachmentsContainer: HTMLElement | undefined;
 	private micBtn: HTMLElement | undefined;
@@ -608,10 +623,25 @@ export class CenteredChatWidget extends Disposable {
 		@IFileDialogService private readonly fileDialogService: IFileDialogService,
 		@IFileService private readonly fileService: IFileService,
 		@IUserDataProfileService private readonly userDataProfileService: IUserDataProfileService,
-		@ISelectionTicketService private readonly selectionTicketService: ISelectionTicketService
+		@ISelectionTicketService private readonly selectionTicketService: ISelectionTicketService,
+		@IAnyAgentIdentityService private readonly identityService: IAnyAgentIdentityService,
+		@ICommandService private readonly commandService: ICommandService
 	) {
 		super();
 		this.ticketDataEngine = this.instantiationService.createInstance(TicketDataEngine);
+
+		// UI-182: the chats are shown only once the account is confirmed (never the last window's account meanwhile)
+		this.lastIdentityState = this.identityService.identityState;
+		this._register(this.identityService.onDidChangeIdentity(e => {
+			const previous = this.lastIdentityState;
+			this.lastIdentityState = e.state;
+			if (e.state !== 'signedIn') {
+				this.signedInHold.cancel();
+			} else if (shouldShowSignedInSuccess(previous, e.state, this.identityPlaceholderKey === 'resolving' && !!this.identityPlaceholderEl?.isConnected)) {
+				this.signedInHold.start(() => this.syncAccessGate());
+			}
+			this.syncAccessGate();
+		}));
 
 		// Use RequestChannelClient to route all network requests via Electron main process (bypasses browser CORS completely!)
 		this.requestService = new RequestChannelClient(this.mainProcessService.getChannel('request'));
@@ -2572,6 +2602,9 @@ export class CenteredChatWidget extends Disposable {
 
 	public show(initialContext?: ICenteredChatOpenContext): void {
 		if (this.element) {
+			if (initialContext && !this.chatRendered) {
+				this.pendingOpenContext = initialContext; // UI-182: used once the account's chats are on screen
+			}
 			if (initialContext) {
 				if (initialContext.workspaceId || initialContext.ticketId || initialContext.field) {
 					this.setContextLocator({
@@ -2630,6 +2663,8 @@ export class CenteredChatWidget extends Disposable {
 		this.chatNameText = append(chatNameBtn, $('span.centered-chat-popup-chat-name-text'));
 		append(chatNameBtn, $('span.centered-chat-popup-chat-name-edit' + ThemeIcon.asCSSSelector(Codicon.edit)));
 		this.chatNameBtn = chatNameBtn;
+		// UI-182: hidden until the account is confirmed (with New Chat, History and Memory)
+		chatNameBtn.classList.add('agent-central-needs-account');
 		this.viewDisposables.add(addDisposableListener(chatNameBtn, 'click', e => {
 			e.stopPropagation();
 			const session = this.sessions.find(s => s.id === this.currentSessionId);
@@ -2644,7 +2679,7 @@ export class CenteredChatWidget extends Disposable {
 		controls.style.gap = '6px';
 
 		// New Chat Button
-		const newChatBtn = append(controls, $('button.centered-chat-header-btn'));
+		const newChatBtn = append(controls, $('button.centered-chat-header-btn.agent-central-needs-account'));
 		append(newChatBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.add)));
 		append(newChatBtn, $('span.centered-chat-header-btn-label', {}, 'New Chat'));
 		// CI-147: in the side bar the label hides when narrow (icon only), so the tooltip names the action
@@ -2656,7 +2691,7 @@ export class CenteredChatWidget extends Disposable {
 		}));
 
 		// History Button
-		const historyBtn = append(controls, $('button.centered-chat-header-btn'));
+		const historyBtn = append(controls, $('button.centered-chat-header-btn.agent-central-needs-account'));
 		append(historyBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.history)));
 		append(historyBtn, $('span.centered-chat-header-btn-label', {}, 'History'));
 		historyBtn.title = this.dockedHost ? 'History' : 'View and switch conversation history';
@@ -2669,7 +2704,7 @@ export class CenteredChatWidget extends Disposable {
 		}));
 
 		// CI-161: Memory button (a text button: the panel lists, edits and deletes the long-term memories)
-		const memoryBtn = append(controls, $('button.centered-chat-header-btn.agent-memory-btn'));
+		const memoryBtn = append(controls, $('button.centered-chat-header-btn.agent-memory-btn.agent-central-needs-account'));
 		append(memoryBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.book)));
 		append(memoryBtn, $('span.centered-chat-header-btn-label', {}, 'Memory'));
 		memoryBtn.title = 'Memory: the notes the AI keeps between chats';
@@ -2745,9 +2780,9 @@ export class CenteredChatWidget extends Disposable {
 			}
 		}));
 
-		// Load active conversation session or add welcome
-		const activeSession = this.getOrCreateCurrentSession(initialContext);
-		this.renderSessionMessages(activeSession);
+		// Load active conversation session or add welcome (UI-182: only once the account is confirmed, see syncAccessGate)
+		this.chatRendered = false;
+		this.pendingOpenContext = initialContext;
 
 		// UI-121: a failed voice transcription: one line between the attachments and the input box (same look as the
 		// UI-120 line, but in the layout so it never covers anything; it stays and has a Retry button)
@@ -2946,6 +2981,9 @@ export class CenteredChatWidget extends Disposable {
 		// Load Credentials and populate Model Picker
 		this.loadCredentialsAndModels();
 
+		// UI-182: "Signing in…" until the account is confirmed, then its chats
+		this.syncAccessGate();
+
 		// Auto Focus on load and populate pre-filled context
 		if (initialContext) {
 			if (initialContext.workspaceId || initialContext.ticketId || initialContext.field) {
@@ -3013,6 +3051,11 @@ export class CenteredChatWidget extends Disposable {
 			this.element.remove();
 			this.element = undefined;
 			this.messagesContainer = undefined;
+			this.identityPlaceholderEl = undefined;
+			this.identityPlaceholderKey = '';
+			this.chatRendered = false;
+			this.pendingOpenContext = undefined;
+			this.signedInHold.cancel();
 			this.historyDropdown = undefined;
 			this.historyBtn = undefined;
 			this.chatNameBtn = undefined;
@@ -3164,8 +3207,87 @@ export class CenteredChatWidget extends Disposable {
 	// ANYAG-0573 (UI-108): conversations from AnyAgent Web
 	// ---------------------------------------------------------------------------------------------
 
+	/** UI-182: whether this window may show its account's chats now (see agentCentralSignIn.ts). */
+	private chatAccess(): AgentCentralAccess {
+		const state = this.identityService.identityState;
+		const confirmed = state === 'signedIn' ? deriveAccountKey(this.identityService.identity?.email) : undefined;
+		return decideAgentCentralAccess(state, confirmed, getCurrentAnyAgentAccountKey(this.storageService));
+	}
+
+	/** UI-182: the website asks for the chats before the account is confirmed: refused. */
+	private assertChatsAllowed(): void {
+		if (this.chatAccess() !== 'allowed') {
+			throw new Error(AGENT_CENTRAL_NOT_SIGNED_IN_MESSAGE);
+		}
+	}
+
+	/**
+	 * UI-182 (ANYAG-0898): Agent Central (floating and side bar) shows the same placeholder as the Managed Workspaces
+	 * view until the account is confirmed: "Signing in…" (also while another account than the window's is confirmed and
+	 * the window reloads for it), "Not signed in" with Sign In, then "Signed in as <email>" for a moment. Meanwhile the
+	 * body (messages, History, input) is not shown and no chat is read; once confirmed, that account's chats are loaded.
+	 */
+	private syncAccessGate(): void {
+		const element = this.element;
+		if (!element) {
+			return;
+		}
+		const access = this.chatAccess();
+		if (access !== 'allowed') {
+			this.signedInHold.cancel();
+		}
+		const key = agentCentralPlaceholder(access, this.signedInHold.isActive);
+		if (access === 'allowed' && !this.chatRendered) {
+			// the confirmed account's chats (loaded behind "Signed in as <email>" while it is up; read once, shared by both
+			// Agent Centrals: a new chat kept in memory stays)
+			const context = this.pendingOpenContext;
+			this.pendingOpenContext = undefined;
+			const activeSession = this.getOrCreateCurrentSession(context);
+			this.chatRendered = true;
+			this.renderSessionMessages(activeSession);
+			this.updateChatName();
+			if (context?.autoSend) {
+				setTimeout(() => this.sendMessage(), 80);
+			}
+		} else if (access !== 'allowed' && this.chatRendered) {
+			// another (or no) account: nothing of the chat on screen stays (the window reloads for the new account)
+			this.chatRendered = false;
+			this.closeHistoryDropdown();
+			if (this.messagesContainer) {
+				this.messageDisposables.clear();
+				clearNode(this.messagesContainer);
+			}
+			if (this.chatNameText) {
+				this.chatNameText.textContent = '';
+			}
+		}
+		element.classList.toggle('agent-central-locked', !!key);
+		if (key === this.identityPlaceholderKey && (!key || this.identityPlaceholderEl?.isConnected)) {
+			return;
+		}
+		this.identityPlaceholderKey = key;
+		this.identityPlaceholderEl?.remove();
+		this.identityPlaceholderEl = undefined;
+		if (!key) {
+			this.inputField?.focus();
+			this.scrollToBottom();
+			return;
+		}
+		this.identityPlaceholderEl = renderAnyAgentIdentityPlaceholder(element, key, {
+			selector: 'div.agent-central-identity-placeholder',
+			style: 'flex: 1 1 auto; min-height: 120px;',
+			email: this.identityService.identity?.email,
+			signInSelector: 'button.agent-central-signin',
+			signInTooltip: 'Sign in to see your chats',
+			onSignIn: () => {
+				this.commandService.executeCommand('anyagent.signInOrLogIn').catch(err => console.error('[AgentCentral] Sign-in failed:', err));
+			}
+		});
+	}
+
 	private ensureSessionsLoaded(): void {
-		if (!this.sessionsLoaded) {
+		// UI-182: before the account is confirmed the window's account key is the LAST window's: never read the chats then
+		if (!this.sessionsLoaded && this.chatAccess() === 'allowed') {
 			this.sessions = this.loadSessions();
 			this.sessionsLoaded = true;
 		}
@@ -3198,6 +3320,7 @@ export class CenteredChatWidget extends Disposable {
 		if (clean.length > 8000) {
 			throw new Error('The message is too long (more than 8000 characters).');
 		}
+		this.assertChatsAllowed();
 		this.ensureSessionsLoaded();
 		// UI-156: any saved chat of this computer can be continued from the web (the reply still uses the read tools only)
 		let session = sessionId ? this.sessions.find(s => s.id === sessionId && (s.source === 'web' || hasChatMessages(s))) : undefined;
@@ -3294,6 +3417,7 @@ export class CenteredChatWidget extends Disposable {
 
 	/** UI-156: the saved chats of this computer for the website's list (the one used last first, no empty ones). */
 	public listWebChats(home?: string): IWebChatListResult {
+		this.assertChatsAllowed();
 		this.ensureSessionsLoaded();
 		return webChatList(this.sessions, home);
 	}
@@ -3314,6 +3438,7 @@ export class CenteredChatWidget extends Disposable {
 
 	/** The messages of a saved chat as the website shows them, with the reply the computer is writing now. */
 	private webChatMessages(sessionId: string, home: string | undefined): { session: IChatSessionRecord; messages: IWebChatMessage[]; busy: boolean } {
+		this.assertChatsAllowed();
 		this.ensureSessionsLoaded();
 		const session = this.sessions.find(s => s.id === sessionId && (s.source === 'web' || hasChatMessages(s)));
 		if (!session) {
@@ -3548,6 +3673,9 @@ export class CenteredChatWidget extends Disposable {
 	}
 
 	private startNewSession(): void {
+		if (!this.chatRendered) {
+			return; // UI-182: not before the account's chats are on screen
+		}
 		// UI-127: in memory only until the first message; an empty conversation on screen is replaced, not kept
 		this.forgetIfEmpty(this.currentSessionId);
 		const newSession: IChatSessionRecord = {
@@ -3621,7 +3749,8 @@ export class CenteredChatWidget extends Disposable {
 	}
 
 	private toggleHistoryDropdown(): void {
-		if (!this.historyDropdown) { return; }
+		// UI-182: no history before the account is confirmed
+		if (!this.historyDropdown || !this.chatRendered) { return; }
 		this.isHistoryOpen = !this.isHistoryOpen;
 		this.historyDropdown.style.display = this.isHistoryOpen ? 'flex' : 'none';
 		this.markHistoryButton();
@@ -4556,6 +4685,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * the same message again (and run its tools twice).
 	 */
 	private async sendMessage(): Promise<void> {
+		// UI-182: nothing is sent before the account is confirmed (the input is hidden meanwhile)
+		if (this.chatAccess() !== 'allowed') { return; }
 		if (this.isSending || this.isStreaming || this.isTranscribing || this.isRecording) { return; }
 		this.isSending = true;
 		this.updateSendButtonState();

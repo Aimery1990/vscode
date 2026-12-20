@@ -12,7 +12,9 @@ import { CountTokensCallback, ILanguageModelToolsService, IToolData, IToolImpl, 
 import { AGENT_CENTRAL_SESSIONS_STORAGE_KEY, parseSavedSessions } from '../common/agentCentralSessions.js';
 import { CHAT_SEARCH_DEFAULT_LIMIT, CHAT_SEARCH_MAX_LIMIT, IChatHistoryLike, searchChatHistory } from '../common/agentChatHistorySearch.js';
 import { CHAT_HISTORY_SEARCH_TOOL_ID, IAgentMemoryService, MEMORY_OFF_MESSAGE } from '../common/agentMemory.js';
-import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
+import { accountStorageKey, deriveAccountKey, getCurrentAnyAgentAccountKey } from '../../customModules/common/anyagentAccountData.js';
+import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
+import { decideAgentCentralAccess } from '../common/agentCentralSignIn.js';
 
 /*
  * CI-162 (ANYAG-0708): anyagent_search_chat_history. Reads the saved Agent Central chats (the same storage the chat
@@ -87,9 +89,15 @@ class ChatHistorySearchToolContribution extends Disposable implements IWorkbench
 		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
 		@IAgentMemoryService memory: IAgentMemoryService,
 		@IStorageService storageService: IStorageService,
+		@IAnyAgentIdentityService identityService: IAnyAgentIdentityService,
 	) {
 		super();
-		const tool = new ChatHistorySearchTool(memory, () => parseSavedSessions<IChatHistoryLike>(storageService.get(accountStorageKey(AGENT_CENTRAL_SESSIONS_STORAGE_KEY, storageService), StorageScope.PROFILE, '[]')));
+		// UI-182: no chat is read before the account is confirmed (the window's account key is the last window's until then)
+		const allowed = () => {
+			const state = identityService.identityState;
+			return decideAgentCentralAccess(state, state === 'signedIn' ? deriveAccountKey(identityService.identity?.email) : undefined, getCurrentAnyAgentAccountKey(storageService)) === 'allowed';
+		};
+		const tool = new ChatHistorySearchTool(memory, () => allowed() ? parseSavedSessions<IChatHistoryLike>(storageService.get(accountStorageKey(AGENT_CENTRAL_SESSIONS_STORAGE_KEY, storageService), StorageScope.PROFILE, '[]')) : []);
 		this._register(toolsService.registerTool(tool.getToolData(), tool));
 	}
 }

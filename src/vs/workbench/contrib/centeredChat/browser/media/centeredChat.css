@@ -2551,3 +2551,10 @@ Streaming & Markdown Output Styles
 	line-height: 1.4;
 	overflow-wrap: anywhere;
 }
+
+/* UI-182 (ANYAG-0898): until the account is confirmed only the header (without chat name, New Chat, History, Memory) */
+/* and the "Signing in…" / "Not signed in" placeholder are shown: no messages, no history, no input. */
+.centered-chat-popup-container.agent-central-locked > :not(.centered-chat-popup-header):not(.agent-central-identity-placeholder),
+.centered-chat-popup-container.agent-central-locked .agent-central-needs-account {
+	display: none !important;
+}

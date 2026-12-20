@@ -64,7 +64,7 @@ export class AnyAgentEditorAccessGate extends Disposable {
 			if (e.state !== 'signedIn') {
 				this._successHold.cancel();
 			}
-			// UI-42: only when "Confirming sign-in…" is on screen right now
+			// UI-42: only when "Signing in…" is on screen right now
 			const showSuccess = shouldShowSignedInSuccess(previous, e.state, this._active && this._decision === 'resolving' && !!this._overlay);
 			void this._reevaluate(showSuccess);
 		}));
@@ -247,7 +247,7 @@ export class AnyAgentEditorAccessGate extends Disposable {
 		iconEl.className = ThemeIcon.asClassName(icon);
 		iconEl.style.fontSize = '24px';
 		const messageEl = append(overlay, $('div.anyagent-access-gate-message', undefined, decision === 'resolving'
-			? localize('anyagent.accessGate.resolving', "Confirming sign-in…")
+			? localize('anyagent.accessGate.resolving', "Signing in…")
 			: decision === 'signedIn'
 				? localize('anyagent.accessGate.signedIn', "Signed in as {0}", this._identityService.identity?.email ?? '')
 				: localize('anyagent.accessGate.denied', "You don't have access to this item. Sign in with the account that owns it.")));
