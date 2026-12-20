@@ -74,7 +74,7 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { AiAgentPermissionId } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from './aiAgentRunTools.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
-import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
+import { aiAgentValueForGoal, unresolvedCardTitles } from '../../aiAgent/common/aiAgentGoalValues.js';
 import { ISubWorkflowInvocationResult, IWorkflowExecutionService } from '../common/workflowExecutionService.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
@@ -2567,6 +2567,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								callChain: ticketCallChain,
 								cardKey: agentKey,
 								storedValues: customMetadata,
+								cardTitles: fieldsToRun.map(f => f.label || '').filter(Boolean),
 								// CI-191: Continue (only this card, from its button)
 								continueRun: !!options.aiAgentContinue && !!options.onlyFieldId
 							}, isCancelled, message => {
@@ -6219,22 +6220,43 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		}
 	}
 
-	private _interpolateVariables(text: string, context: Record<string, unknown>): string {
+	/**
+	 * Fills {variables} into `text`. CI-209 (only the AI Agent card's goal / rules): `options.forAi` changes each value
+	 * filled in (secrets masked, long values cut), and a name with characters other than A-Z / 0-9 / _ (a card title
+	 * with non-English letters, e.g. Chinese) is only matched by the same name (case and runs of white space ignored), never by
+	 * its `_cleanKey` (which turns every such character into _ and so mixes up titles of the same length).
+	 */
+	private _interpolateVariables(text: string, context: Record<string, unknown>, options?: { readonly forAi?: (value: string) => string }): string {
 		if (!text) { return ''; }
+		const forAi = options?.forAi;
 
 		// A large-variable reference that was never loaded back is not the variable's value: treat it as missing
 		// so the placeholder stays visible (and is reported) instead of sending the reference JSON as content.
 		const usable = (v: unknown): unknown => (isWorkflowRecord(v) && v.__anyagentVarRef__ === true) ? undefined : v;
+		const titleKey = (k: string) => k.trim().replace(/\s+/g, ' ').toLowerCase();
 		const findInContext = (k: string): unknown => {
 			if (!k) { return undefined; }
 			const tk = k.trim();
 			if (usable(context[tk]) !== undefined) { return context[tk]; }
+			if (forAi && /[^\x00-\x7f]/.test(tk)) {
+				const want = titleKey(tk);
+				for (const [ck, cv] of Object.entries(context)) {
+					if (titleKey(ck) === want && usable(cv) !== undefined) { return cv; }
+				}
+				return undefined;
+			}
 			const clean = this._cleanKey(tk);
 			if (usable(context[clean]) !== undefined) { return context[clean]; }
 			const lower = tk.toLowerCase();
 			for (const [ck, cv] of Object.entries(context)) {
 				if (ck.toLowerCase() === lower || this._cleanKey(ck) === clean) {
 					if (usable(cv) !== undefined) { return cv; }
+				}
+			}
+			if (forAi) {
+				const want = titleKey(tk);
+				for (const [ck, cv] of Object.entries(context)) {
+					if (titleKey(ck) === want && usable(cv) !== undefined) { return cv; }
 				}
 			}
 			return undefined;
@@ -6375,7 +6397,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		// 1. Replace {{...}}, {...}, @{...}
 		let result = text.replace(/@?\{\{?([^{}]+)\}?\}/g, (match, rawKey) => {
 			const resolved = resolveVal(rawKey);
-			return resolved !== undefined ? resolved : match;
+			return resolved !== undefined ? (forAi ? forAi(resolved) : resolved) : match;
 		});
 
 		// 2. Replace @Field_Name or @FieldName when matching existing context keys
@@ -6385,7 +6407,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			const atPattern = new RegExp(`@${escaped}\\b`, 'g');
 			if (atPattern.test(result)) {
 				const cleanVal = this._getCleanPrimitiveContent(context[k]);
-				result = result.replace(atPattern, () => cleanVal);
+				result = result.replace(atPattern, () => forAi ? forAi(cleanVal) : cleanVal);
 			}
 		}
 
@@ -6666,6 +6688,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		readonly cardKey: string;
 		/** Stored values of the ticket (cards the agent is shown that have not run in this run). */
 		readonly storedValues?: Readonly<Record<string, unknown>>;
+		/** CI-209: the titles of the ticket's cards ({card title} in the goal / rules that is not filled in stops the run). */
+		readonly cardTitles?: readonly string[];
 		/** CI-191: go on from the progress saved in `storedValue` (the card's Continue). */
 		readonly continueRun?: boolean;
 		/** CI-203: a card in a workflow node: where its settings live (the workflow definition). */
@@ -6692,21 +6716,17 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		if (hasCredentialReference(config.agentGoal) || hasCredentialReference(config.agentInstructions)) {
 			return notStarted(`AI Agent '${fieldLabel}' was not started: an AI Agent cannot receive credentials. Remove the {{credential:...}} reference from its goal or rules.`);
 		}
-		const goal = this._interpolateVariables(config.agentGoal, contextVariables);
-		const instructions = this._interpolateVariables(config.agentInstructions, contextVariables);
-		const missing = [...findUnresolvedTemplateVariables(config.agentGoal, goal), ...findUnresolvedTemplateVariables(config.agentInstructions, instructions)];
+		// CI-209: a card value given through {card title} gets the protection of the old "Cards the agent can read":
+		// secrets masked, a long value cut with a note
+		const interpolation = { forAi: aiAgentValueForGoal };
+		const goal = this._interpolateVariables(config.agentGoal, contextVariables, interpolation);
+		const instructions = this._interpolateVariables(config.agentInstructions, contextVariables, interpolation);
+		const missing = [...findUnresolvedTemplateVariables(config.agentGoal, goal), ...findUnresolvedTemplateVariables(config.agentInstructions, instructions),
+		// CI-209: a {card title} with spaces or other languages that is still there: that card has no value yet
+		...unresolvedCardTitles([config.agentGoal, config.agentInstructions], [goal, instructions], where.cardTitles ?? [])];
 		if (missing.length > 0) {
 			return notStarted(`AI Agent '${fieldLabel}' was not started: no value found for ${[...new Set(missing)].map(v => `{${v}}`).join(', ')}. Run the card that produces ${missing.length > 1 ? 'these variables' : 'this variable'} first, or fix the variable name.`);
 		}
-		const contextCards = config.agentContextCards.map(label => {
-			let raw: unknown = contextVariables[label];
-			if (raw === undefined && where.storedValues) {
-				raw = this._getCleanPrimitiveContent(where.storedValues[label]);
-			}
-			const text = raw === undefined || raw === null ? '(no value)' : (typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2));
-			const masked = maskSecretsInTextForWeb(String(maskJsonTextForAi(text)));
-			return { label, value: masked.length > 8000 ? `${masked.slice(0, 8000)}\n… [cut]` : masked };
-		});
 
 		const wsUri = where.workspaceUri;
 		const wsFolder = wsUri?.fsPath;
@@ -6867,7 +6887,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				workspace: { folder: wsFolder, code: wsCode },
 				goal,
 				instructions,
-				contextCards,
+				// CI-209: card values come in through {card title} in the goal (effectiveAiAgentConfig turns an old list into those)
+				contextCards: [],
 				// CI-197: "Read memory" ticked: the memory list of the user and the workspace (the Agent Central block)
 				memoryBlock: aiAgentReadsMemory(config.agentTools) ? await this._aiAgentMemoryBlock(config.agentTools, wsCode, wsUri) : undefined,
 				// CI-199: the instruction.md of the workspace and of the ticket

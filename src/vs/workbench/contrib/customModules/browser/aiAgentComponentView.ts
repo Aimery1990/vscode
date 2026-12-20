@@ -11,7 +11,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { AGENT_EFFORTS, AgentEffort, describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { isEffortKnownUnsupported } from '../../aiAgent/common/agentEffort.js';
-import { AI_AGENT_DEFAULTS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_DEFAULTS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, insertCardReference, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -74,7 +74,7 @@ export interface IAiAgentConfigFormOptions {
 	/** Template values shown as placeholders / defaults on a ticket. */
 	readonly fallback?: IAiAgentConfig;
 	readonly readOnly?: boolean;
-	/** Titles of the cards before this one (for "Cards the agent can read"). */
+	/** Titles of the cards before this one (CI-209: the buttons of "Use a card's result" under the goal). */
 	readonly cardChoices?: readonly string[];
 	readonly modelChoices?: readonly IAiAgentModelChoice[];
 	/** Shown for "Model default" in the model picker, e.g. "Default model (gpt-5.5)". */
@@ -246,6 +246,44 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	goal.readOnly = ro;
 	goal.oninput = () => { config.agentGoal = goal.value; emit('agentGoal'); };
 	goal.onchange = () => askPermissionHint();
+	// CI-209: "Use a card's result": one button per earlier card puts {card title} into the goal (where the cursor was,
+	// or on a new line at the end); the run fills in that card's current value (secrets hidden). This replaced the
+	// "Cards the agent can read" ticks: {card title} is the one way to give the agent a card's value.
+	let goalSelection: { start: number; end: number } | undefined;
+	const rememberSelection = () => { goalSelection = { start: goal.selectionStart, end: goal.selectionEnd }; };
+	for (const ev of ['focus', 'select', 'keyup', 'mouseup', 'input']) {
+		goal.addEventListener(ev, rememberSelection);
+	}
+	const refBox = append(goalBox, $('div.ai-agent-card-refs', { 'data-role': 'ai-agent-card-refs', style: 'display: flex; flex-direction: column; gap: 3px; margin-top: 4px;' }));
+	append(refBox, $('label', { style: LABEL_STYLE }, 'Use a card\'s result'));
+	append(refBox, $('div', { style: HINT_STYLE }, 'Click a card to put its result into the goal as {card name}. The AI gets that card\'s current value when it runs. Secrets are hidden.'));
+	const refList = append(refBox, $('div.ai-agent-card-ref-list', { style: 'display: flex; flex-wrap: wrap; gap: 4px 6px;' }));
+	const cardTitles = [...new Set((options.cardChoices ?? []).map(t => t.trim()).filter(Boolean))];
+	if (cardTitles.length === 0) {
+		append(refList, $('span.ai-agent-card-ref-none', { style: HINT_STYLE }, 'There are no earlier cards on this ticket.'));
+	}
+	for (const title of cardTitles) {
+		const btn = append(refList, accButton(title, 'secondary', { small: true, icon: Codicon.symbolVariable, className: 'ai-agent-card-ref', attrs: { 'data-card': title, title: `Put {${title}} into the goal` } })) as HTMLButtonElement;
+		btn.disabled = ro;
+		// keep the goal's cursor (a click would otherwise move the focus first)
+		btn.onmousedown = ev => ev.preventDefault();
+		btn.onclick = ev => {
+			ev.preventDefault();
+			if (ro) {
+				return;
+			}
+			// a ticket goal that is still the template's starts from the template's text
+			const current = goal.value === '' && fb.agentGoal ? fb.agentGoal : goal.value;
+			const { value, caret } = insertCardReference(current, title, goal.value === '' ? undefined : goalSelection);
+			goal.value = value;
+			config.agentGoal = value;
+			emit('agentGoal');
+			askPermissionHint();
+			goal.focus();
+			goal.setSelectionRange(caret, caret);
+			rememberSelection();
+		};
+	}
 
 	// 2. Rules
 	const rulesBox = field(root, 'Rules (optional)');
@@ -256,28 +294,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	rules.oninput = () => { config.agentInstructions = rules.value; emit('agentInstructions'); };
 	rules.onchange = () => askPermissionHint();
 
-	// 3. Cards the agent can read
-	const cardsBox = field(root, 'Cards the agent can read', 'The agent gets the current values of these cards together with the goal. Secrets are hidden.');
-	const cardList = append(cardsBox, $('div.ai-agent-context-cards', { style: 'display: flex; flex-wrap: wrap; gap: 4px 16px;' }));
-	const chosenCards = () => config.agentContextCards ?? fb.agentContextCards ?? [];
-	const choices = [...new Set([...(options.cardChoices ?? []), ...chosenCards()])];
-	if (choices.length === 0) {
-		append(cardList, $('span', { style: HINT_STYLE }, 'There are no earlier cards on this ticket.'));
-	}
-	for (const title of choices) {
-		const { checkbox: cb } = checkOption(cardList, 'ai-agent-context-card', title, undefined);
-		cb.checked = chosenCards().includes(title);
-		cb.disabled = ro;
-		cb.setAttribute('data-card', title);
-		cb.onchange = () => {
-			const set = new Set(chosenCards());
-			if (cb.checked) { set.add(title); } else { set.delete(title); }
-			config.agentContextCards = choices.filter(c => set.has(c));
-			emit('agentContextCards');
-		};
-	}
-
-	// 4. Model
+	// 3. Model
 	const modelBox = field(root, 'Model');
 	const modelRow = append(modelBox, $('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap;' }));
 	const credSlot = append(modelRow, $('div', { style: 'flex: 1 1 180px; min-width: 0; display: flex;' }));
@@ -365,7 +382,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	}
 	refreshAutoModel();
 
-	// 5. Thinking strength (CI-143: the app's select, like Model and the change scope)
+	// 4. Thinking strength (CI-143: the app's select, like Model and the change scope)
 	const effortBox = field(root, 'Thinking strength');
 	const effortSelect = select(effortBox, 'ai-agent-effort-select', 'Thinking strength');
 	for (const e of AGENT_EFFORTS) {
@@ -394,7 +411,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	}
 	updateEffort();
 
-	// 6. Tools the agent may use (CI-143: an inline collapsible section, collapsed by default: one header row with the
+	// 5. Tools the agent may use (CI-143: an inline collapsible section, collapsed by default: one header row with the
 	// chevron, the title and a summary line; open: the permission grid in place below it)
 	const toolsBox = append(root, $('div.ai-agent-field.ai-agent-tools', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
 	const permissions = ticks;
@@ -651,7 +668,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	};
 	refreshPermissionWarning();
 
-	// 7. Limits
+	// 6. Limits
 	// CI-191: each limit is the user's choice and can be "No limit" (steps and tokens have none by default)
 	const limitsBox = field(root, 'Limits', 'Each limit can be "No limit". Close to a limit the AI is told to finish and give its result so far. When a limit is reached, the run stops, keeps its partial answer and saves its progress, so Continue can go on from there. With no limits, the run goes on until the goal is done or you press Stop.');
 	const limitsRow = append(limitsBox, $('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap;' }));
@@ -744,7 +761,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	refreshLimitsLine();
 	refreshCoding();
 
-	// 8. Answer format (CI-143: the app's select)
+	// 7. Answer format (CI-143: the app's select)
 	const formatBox = field(root, 'Answer format');
 	append(formatBox, $('div.ai-agent-format-help', { style: HINT_STYLE },
 		$('div', undefined, 'The answer is what later cards get from {variable}. The agent does the real work with its tools; the card lists what they changed.'),

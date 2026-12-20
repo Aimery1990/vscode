@@ -100,7 +100,7 @@ import { buildComponentOutputModel } from '../common/componentOutputModel.js';
 import { renderComponentOutputView } from './componentOutputView.js';
 import { renderUndefinedVariablesWarning } from './undefinedVariablesWarning.js';
 import { addVariablesToInputs, findUndefinedCardVariables, ICardUndefinedVariables, inputCandidateNames, usedByMap } from '../common/selfContainedInputs.js';
-import { AI_AGENT_CONFIG_KEYS, IAiAgentRunRecord, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_CONFIG_KEYS, IAiAgentRunRecord, migrateAiAgentContextCards, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
 import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL, isCardMemoryOn } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { AI_PRESS_SETTING_HINT, AI_PRESS_SETTING_LABEL, DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecision.js';
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
@@ -4452,11 +4452,14 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					let agentSaveTimer: ReturnType<typeof setTimeout> | undefined;
 					const renderAgentForm = (modelChoices: readonly IAiAgentModelChoice[], defaultModelLabel: string | undefined) => {
 						clearNode(formMount);
-						renderAiAgentConfigForm(formMount, pickAiAgentConfig(field), next => {
+						// CI-209: an old "Cards the agent can read" list is shown as {card title} references in the goal
+						renderAiAgentConfigForm(formMount, migrateAiAgentContextCards(pickAiAgentConfig(field), {}).template, next => {
 							for (const key of AI_AGENT_CONFIG_KEYS) {
 								const val = next[key];
 								Reflect.set(field, key, val === '' ? undefined : val);
 							}
+							// CI-209: saved with the goal that holds the references; the old list is dropped
+							delete field.agentContextCards;
 							// CI-197: the old memory switch is only kept until the ticks are changed (setTicks clears it)
 							if (field.useWorkspaceMemory === undefined) {
 								delete field.useWorkspaceMemory;

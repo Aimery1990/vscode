@@ -177,9 +177,8 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 	},
 	ai_agent: {
 		keys: {
-			agentGoal: { kind: 'text', note: 'what it should do and when it is done; {variables} allowed, no credential references' },
+			agentGoal: { kind: 'text', note: 'what it should do and when it is done; {variables} allowed ({card title} gives an earlier card\'s value), no credential references' },
 			agentInstructions: { kind: 'text', note: 'optional rules' },
-			agentContextCards: { kind: 'textList', note: 'titles of earlier cards whose values it is shown' },
 			targetProvider: { kind: 'text', note: 'e.g. openai, gemini, anthropic, aliyun, custom-openai' },
 			targetModel: { kind: 'text' },
 			targetCredentialId: { kind: 'text', note: 'wins over targetProvider' },
@@ -200,6 +199,8 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 		},
 		runKeys: [...AI_AGENT_RUN_KEYS],
 		recordKeys: ['limitsSetBy', 'agentToolsVersion', 'agentToolsGrantedBy'],
+		// CI-209: the old "Cards the agent can read" list (now {card title} in agentGoal); read and turned into references
+		olderKeys: ['agentContextCards'],
 		checkAll: value => aiAgentConfigProblems(value)
 	},
 	python: {

@@ -12,7 +12,7 @@ import { EDIT_COMPONENTS_TOOL } from '../../../aiAgent/common/componentTools.js'
 import { applyComponentEdits, findCardOf, IComponentEditOp, IComponentEditResult, isComponentEditError, parseComponentEditOps } from '../../../customModules/common/componentEdits.js';
 import { ICustomField } from '../../../entityPersistence/common/entityPersistence.js';
 import { AI_AGENT_SETTING_NAMES, aiAgentSettingsFromAi } from '../../../aiAgent/common/aiAgentCardSettings.js';
-import { AI_AGENT_CONFIG_KEYS, aiAgentTicks, floorAiSetAgentLimits, IAiLimitAdjustment, parseAiAgentTicketValue, pickAiAgentConfig, shownAiAgentConfig } from '../../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_CONFIG_KEYS, aiAgentTicks, floorAiSetAgentLimits, goalWithCardReferences, IAiLimitAdjustment, migrateAiAgentContextCards, parseAiAgentTicketValue, pickAiAgentConfig, shownAiAgentConfig, ticketContextCardsMarker } from '../../../aiAgent/common/aiAgentConfig.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { grantAiAgentPermissions, IAiAgentGrantResult } from '../../../aiAgent/common/aiAgentNeeds.js';
 import { AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS } from '../../../aiAgent/common/aiAgentToolGroups.js';
@@ -128,7 +128,7 @@ export class EditComponentsTool implements IToolImpl {
 	 * The AI Agent settings of the operations in stored names (plain names are mapped; unknown ones are an error), on
 	 * the ops of AI Agent cards (an added one by its type, a changed one by the card it names, also one added before).
 	 */
-	private mapAgentOps(fields: readonly ICustomField[], ops: readonly IComponentEditOp[]): IComponentEditOp[] | { error: string } {
+	private async mapAgentOps(fields: readonly ICustomField[], ops: readonly IComponentEditOp[], goalOf: (card: ICustomField) => Promise<string>, notes: string[]): Promise<IComponentEditOp[] | { error: string }> {
 		const added: { title: string; type: string }[] = [];
 		const out: IComponentEditOp[] = [];
 		for (const [i, op] of ops.entries()) {
@@ -147,6 +147,15 @@ export class EditComponentsTool implements IToolImpl {
 			const m = aiAgentSettingsFromAi(op.settings);
 			if (isComponentEditError(m)) {
 				return { error: `operation ${i + 1} (${op.action}): ${m.error}.` };
+			}
+			// CI-209: the old context_cards is not a setting any more: the cards become {card title} references in the goal
+			const cards = m.settings.agentContextCards as string[] | undefined;
+			delete m.settings.agentContextCards;
+			if (cards?.length) {
+				const hit = op.action === 'update' && op.card ? findCardOf(fields, op.card) : undefined;
+				const base = typeof m.settings.agentGoal === 'string' ? m.settings.agentGoal : hit && typeof hit !== 'string' ? await goalOf(hit) : '';
+				m.settings.agentGoal = goalWithCardReferences(base, cards);
+				notes.push(`operation ${i + 1}: 'context_cards' is not a setting any more; the cards were written into the goal as ${cards.map(t => `{${t}}`).join(', ')} (the agent gets each card's current value from them, secrets hidden). Next time write {card title} in the goal.`);
 			}
 			out.push({ ...op, settings: m.settings });
 		}
@@ -235,7 +244,12 @@ export class EditComponentsTool implements IToolImpl {
 			schema = mod;
 		}
 		const fieldsBefore = schema!.fields || [];
-		const mapped = this.mapAgentOps(fieldsBefore, rawOps);
+		const notes: string[] = [];
+		const mapped = await this.mapAgentOps(fieldsBefore, rawOps, async card => {
+			let value: Record<string, unknown> = {};
+			try { value = parseAiAgentTicketValue(await this.engine.getTicketData(paths.workspaceId, paths.ticketId, `/Custom/${card.label}`)) ?? {}; } catch { value = {}; }
+			return shownAiAgentConfig(pickAiAgentConfig(card), pickAiAgentConfig(value)).agentGoal ?? '';
+		}, notes);
 		if (isComponentEditError(mapped)) {
 			return failure(`${mapped.error} Nothing was changed.`);
 		}
@@ -273,7 +287,14 @@ export class EditComponentsTool implements IToolImpl {
 				try { stored = parseAiAgentTicketValue(await this.engine.getTicketData(paths.workspaceId, paths.ticketId, `/Custom/${f.label}`)) ?? {}; } catch { stored = {}; }
 			}
 			const original = fieldsBefore.find(x => x.id === f.id) as unknown as Record<string, unknown> | undefined;
-			const beforeConfig: Record<string, unknown> = { ...(original ? pickAiAgentConfig(original) : {}), ...pickAiAgentConfig(stored) };
+			// CI-209: an old "Cards the agent can read" list is {card title} references in the goal (as the panel shows it)
+			const migrated = migrateAiAgentContextCards(original ? pickAiAgentConfig(original) : {}, pickAiAgentConfig(stored));
+			const beforeConfig: Record<string, unknown> = { ...migrated.template, ...migrated.ticket };
+			// a goal the AI sends now keeps the old list's references too (they are dropped as a list below)
+			const oldCards = pickAiAgentConfig(stored).agentContextCards ?? (original ? pickAiAgentConfig(original).agentContextCards : undefined) ?? [];
+			if (typeof agentSettings.agentGoal === 'string' && agentSettings.agentGoal.trim() && oldCards.length) {
+				agentSettings.agentGoal = goalWithCardReferences(agentSettings.agentGoal, oldCards);
+			}
 			const beforeTicks = r.addedIds.has(f.id) ? [...DEFAULT_AI_AGENT_PERMISSIONS] : aiAgentTicks(pickAiAgentConfig(original ?? {}), pickAiAgentConfig(stored));
 			const userSaid = rawOps.find(o => o.user_said && ((o.card && typeof findCardOf(r.fields, o.card) !== 'string' && (findCardOf(r.fields, o.card) as ICustomField).id === f.id) || (o.action === 'add' && (o.title?.trim() || '') === f.label)))?.user_said;
 			const rules = this.agentRules(agentSettings, { config: beforeConfig, ticks: beforeTicks }, userSaid, f.label, approval.answer === 'allow');
@@ -289,17 +310,25 @@ export class EditComponentsTool implements IToolImpl {
 						field[k] = v;
 					}
 				}
+				delete field.agentContextCards;
 				for (const k of ['agentToolsGrantedBy', 'limitsSetBy']) {
 					if (stored[k] !== undefined && agentSettings[k] === undefined) {
 						field[k] = stored[k];
 					}
 				}
-				const leftovers = Object.keys(stored).filter(k => keys.has(k) || k === 'agentToolsGrantedBy' || k === 'limitsSetBy' || k === 'agentToolsVersion');
+				const leftovers = Object.keys(stored).filter(k => keys.has(k) || k === 'agentToolsGrantedBy' || k === 'limitsSetBy' || k === 'agentToolsVersion' || k === 'agentContextCards');
 				if (leftovers.length) {
 					values.push({ label: f.label, value: Object.fromEntries(Object.entries(stored).filter(([k]) => !leftovers.includes(k))) });
 				}
 			} else {
-				values.push({ label: f.label, value: { ...stored, ...agentSettings } });
+				// CI-209: the old card list goes into the ticket's goal (when it has one of its own) and is dropped
+				const value: Record<string, unknown> = { ...stored, ...(migrated.ticket.agentGoal !== undefined ? { agentGoal: migrated.ticket.agentGoal } : {}), ...agentSettings };
+				delete value.agentContextCards;
+				const marker = ticketContextCardsMarker(original ? pickAiAgentConfig(original) : {}, value.agentGoal);
+				if (marker) {
+					value.agentContextCards = marker;
+				}
+				values.push({ label: f.label, value });
 			}
 		}
 		const asked = this.askFirst(approval, grants, limits, `ticket ${paths.ticketId}`);
@@ -325,6 +354,7 @@ export class EditComponentsTool implements IToolImpl {
 			ticket_id: paths.ticketId, ...this.report(r),
 			cards: fields.map(f => `${f.label} (${f.id}, ${f.type})`),
 			...(after ? { ai_agent_settings: after } : {}),
+			...(notes.length ? { notes } : {}),
 			...(noGoal.length ? { missing_goal: `The AI Agent card(s) ${noGoal.map(l => `"${l}"`).join(', ')} have no goal yet: set it now (update with settings.goal; a goal from a document: {"copy": {"file": ..., "from_heading": ...}}).` } : {}),
 			...this.rulesReport(grants, limits, approval)
 		}, `Changed the cards of ${freestyle ? 'Freestyle ' : ''}ticket ${paths.ticketId}.`);
@@ -382,7 +412,8 @@ export class EditComponentsTool implements IToolImpl {
 		if (!mod) {
 			return failure(`Template '${templateId}' was not found. Known templates: ${modules.map(m => m.id).join(', ') || '(none)'}. Nothing was changed.`);
 		}
-		const mapped = this.mapAgentOps(mod.fields || [], rawOps);
+		const notes: string[] = [];
+		const mapped = await this.mapAgentOps(mod.fields || [], rawOps, async card => shownAiAgentConfig(pickAiAgentConfig(card), {}).agentGoal ?? '', notes);
 		if (isComponentEditError(mapped)) {
 			return failure(`${mapped.error} Nothing was changed.`);
 		}
@@ -422,7 +453,7 @@ export class EditComponentsTool implements IToolImpl {
 		if (out.toolResultError) {
 			return failure(`The template was not saved: ${out.toolResultError}`);
 		}
-		return result({ template_id: mod.id, ...this.report(r), template_result: saved, ...this.rulesReport(grants, limits, approval) }, `Changed the cards of template ${mod.id}.`);
+		return result({ template_id: mod.id, ...this.report(r), ...(notes.length ? { notes } : {}), template_result: saved, ...this.rulesReport(grants, limits, approval) }, `Changed the cards of template ${mod.id}.`);
 	}
 
 	private report(r: IComponentEditResult): Record<string, unknown> {

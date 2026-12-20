@@ -23,7 +23,7 @@ import { formatShellEnvRows, parseShellEnvRows, shouldHintCredential } from '../
 import { getBuiltInTemplateDeleteMessage, isBuiltInTemplate, isBuiltInTemplateId } from '../../common/builtInTemplates.js';
 import { ITEM_LINES_RULE, normalizeItemLinesValue } from '../../../workspacesExplorer/common/textItems.js';
 import { compactBlobsForAi, ICompactReport } from '../../../aiAgent/common/toolResultFit.js';
-import { AI_AGENT_LIMIT_KEYS, floorAiSetAgentLimits, IAiLimitAdjustment, NO_LIMITS_REASON, settleAiAgentMemoryTicks } from '../../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_LIMIT_KEYS, floorAiSetAgentLimits, goalWithCardReferences, IAiLimitAdjustment, NO_LIMITS_REASON, settleAiAgentMemoryTicks, takeOldContextCards } from '../../../aiAgent/common/aiAgentConfig.js';
 import { ITemplateSource, setTemplateSource, templateSourceOf } from '../../common/templateVersions.js';
 import { addDefaultTemplateCards, IDefaultCardsResult, missingDefaultCards, missingDefaultCardsSentence } from '../../common/templateDefaultCards.js';
 import { ensureComponentsInstalled, installedComponentsSentence, marketInstalledState } from '../../../market/common/marketInstalled.js';
@@ -954,6 +954,9 @@ export class GenerateCustomModuleTool implements IToolImpl {
 						return toolError(`Field '${f.id}' has invalid type '${f.type}'. Allowed types: ${aiFieldTypes().join(', ')}`);
 					}
 					const where = `fields[${idx}] '${f.label.trim()}'`;
+					// CI-209: the old context_cards / agentContextCards of an AI Agent card are taken out here (they become
+					// {card title} references in its goal below)
+					const sentContextCards = fieldType === 'ai_agent' ? takeOldContextCards(f as unknown as Record<string, unknown>) : undefined;
 					if (f.id.trim().toLowerCase() === 'title' || f.label.trim().toLowerCase() === 'title') {
 						ignored.push(`${where}: ignored; the Title card is always the first card and cannot be changed.`);
 						continue;
@@ -1106,6 +1109,16 @@ export class GenerateCustomModuleTool implements IToolImpl {
 							floorTemplateAgentLimits(cleanField, merged, f, existingFieldMatch, limitsAdjusted);
 							// CI-197: an old useWorkspaceMemory becomes the Read memory tick; a list given here is saved as it is
 							settleAiAgentMemoryTicks(cleanField as unknown as Record<string, unknown>, merged);
+							// CI-209: an old "Cards the agent can read" list (sent now or saved before) is written into the goal
+							// as {card title} references, which give the agent the same card values; the list is not kept
+							const oldCards = sentContextCards ?? cleanField.agentContextCards ?? [];
+							if (oldCards.length) {
+								cleanField.agentGoal = goalWithCardReferences(cleanField.agentGoal ?? '', oldCards);
+							}
+							delete cleanField.agentContextCards;
+							if (sentContextCards?.length) {
+								ignored.push(`${where}: 'context_cards' is not a setting any more; the cards were written into agentGoal as ${sentContextCards.map(t => `{${t}}`).join(', ')} (the agent gets each card's current value from them). Write {card title} in the goal instead.`);
+							}
 						}
 					}
 

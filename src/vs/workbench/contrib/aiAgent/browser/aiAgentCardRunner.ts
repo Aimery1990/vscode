@@ -147,7 +147,10 @@ export interface IAiAgentCardRunInput {
 	/** Goal and rules with {variables} filled in. */
 	readonly goal: string;
 	readonly instructions: string;
-	/** The values of the cards the agent is shown (secrets already masked). */
+	/**
+	 * The values of the cards the agent is shown (secrets already masked). CI-209: the card run passes none (card values
+	 * come in through {card title} in the goal); kept for other hosts.
+	 */
 	readonly contextCards: readonly { readonly label: string; readonly value: string }[];
 	/** CI-197: "Read memory" is ticked: the memory list of the user and the workspace (the Agent Central block); undefined when not. */
 	readonly memoryBlock?: string;

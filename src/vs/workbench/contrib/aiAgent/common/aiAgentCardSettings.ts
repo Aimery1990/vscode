@@ -23,6 +23,8 @@ const ALIASES: Readonly<Record<string, string>> = {
 	max_steps: 'agentMaxSteps', max_tokens: 'agentMaxTokens', token_limit: 'agentMaxTokens',
 	time_limit_sec: 'agentTimeLimitSec', time_limit: 'agentTimeLimitSec',
 	answer_format: 'agentAnswerFormat', answer_schema: 'agentAnswerSchema',
+	// CI-209: context_cards is no longer offered; one still sent is turned into {card title} references in the goal by
+	// anyagent_edit_components (componentEditTool.ts mapAgentOps), which says so in its result
 	scope: 'agentScope', context_cards: 'agentContextCards'
 };
 

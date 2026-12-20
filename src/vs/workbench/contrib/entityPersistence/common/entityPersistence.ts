@@ -785,7 +785,10 @@ export interface ICustomField {
 	/** AI Agent component (CI-140): what it should do and its rules ({variables} filled in at run time). */
 	agentGoal?: string;
 	agentInstructions?: string;
-	/** Titles of earlier cards of the ticket whose values the agent is shown. */
+	/**
+	 * CI-209: the old "Cards the agent can read" list; only read from cards saved before CI-209 and turned into
+	 * {card title} references in agentGoal (aiAgentConfig.ts migrateAiAgentContextCards); never written.
+	 */
 	agentContextCards?: string[];
 	/** Reasoning strength: default (the model's own) | low | medium | high. */
 	agentEffort?: string;

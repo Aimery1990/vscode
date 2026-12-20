@@ -77,7 +77,9 @@ export function traceTextLimit(usedChars: number): number {
 
 /** The settings keys (the same names on the template and in the ticket value). */
 export const AI_AGENT_CONFIG_KEYS = [
-	'agentGoal', 'agentInstructions', 'agentContextCards', 'targetProvider', 'targetModel', 'targetCredentialId',
+	// CI-209: 'agentContextCards' (the old "Cards the agent can read") is no longer a setting: a card's value is given
+	// to the agent by writing {card title} in the goal; an old list is turned into such references (migrateAiAgentContextCards)
+	'agentGoal', 'agentInstructions', 'targetProvider', 'targetModel', 'targetCredentialId',
 	'agentEffort', 'agentTools', 'agentScope', 'agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens', 'agentAnswerFormat', 'agentAnswerSchema',
 	// CI-163 / CI-194: the old "Use workspace memory" switch. CI-197: no longer shown or written; a card that has it keeps
 	// it (read only) until its ticks are changed, and effectiveAiAgentConfig turns it into the "Read memory" tick
@@ -102,6 +104,10 @@ export const AI_AGENT_RUN_KEYS = ['output', 'trace', 'usage', 'stopReason', 'not
 export interface IAiAgentConfig {
 	agentGoal?: string;
 	agentInstructions?: string;
+	/**
+	 * CI-209: only read from cards saved before CI-209 (the old "Cards the agent can read"); never shown or written.
+	 * migrateAiAgentContextCards turns it into visible {card title} references in the goal.
+	 */
 	agentContextCards?: string[];
 	targetProvider?: string;
 	targetModel?: string;
@@ -377,7 +383,6 @@ export function normalizeToolGrants(value: unknown): IAiAgentToolGrant[] {
 export interface IResolvedAiAgentConfig {
 	readonly agentGoal: string;
 	readonly agentInstructions: string;
-	readonly agentContextCards: readonly string[];
 	readonly targetProvider?: string;
 	readonly targetModel?: string;
 	readonly targetCredentialId?: string;
@@ -643,13 +648,132 @@ export function settleAiAgentMemoryInValue(value: unknown): unknown {
 	return typeof value === 'string' ? JSON.stringify(obj) : obj;
 }
 
+/** CI-209: a name as {name} references are matched (case and runs of white space ignored). */
+function refKey(name: string): string {
+	return name.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/** CI-209: the names written as {name} (or {{name}} / @{name}) in a text. */
+export function referencedNamesOf(text: string): string[] {
+	const out: string[] = [];
+	const re = /@?\{\{?([^{}]+)\}?\}/g;
+	let m: RegExpExecArray | null;
+	while ((m = re.exec(text)) !== null) {
+		out.push(m[1].trim());
+	}
+	return out;
+}
+
+/**
+ * CI-209: `goal` with a `{title}` reference for each of `titles` it does not reference yet: after a blank line, one per
+ * line (the way an old "Cards the agent can read" list is shown in the goal).
+ */
+export function goalWithCardReferences(goal: string, titles: readonly string[]): string {
+	const have = new Set(referencedNamesOf(goal).map(refKey));
+	const add: string[] = [];
+	for (const t of titles) {
+		const k = refKey(t);
+		if (k && !have.has(k)) {
+			have.add(k);
+			add.push(`{${t.trim()}}`);
+		}
+	}
+	if (!add.length) {
+		return goal;
+	}
+	const base = goal.replace(/\s+$/, '');
+	return base ? `${base}\n\n${add.join('\n')}` : add.join('\n');
+}
+
+/**
+ * CI-209: the goal after "Use a card's result": `{title}` put in at the cursor (`selection`, the selected text
+ * replaced), or, when the goal never had the cursor (undefined), on a new line at the end. `caret` is where the cursor
+ * goes (after the reference).
+ */
+export function insertCardReference(goal: string, title: string, selection: { readonly start: number; readonly end: number } | undefined): { value: string; caret: number } {
+	const ref = `{${title.trim()}}`;
+	if (selection) {
+		const start = Math.max(0, Math.min(goal.length, selection.start));
+		const end = Math.max(start, Math.min(goal.length, selection.end));
+		return { value: goal.slice(0, start) + ref + goal.slice(end), caret: start + ref.length };
+	}
+	const base = goal.replace(/\s+$/, '');
+	const value = base ? `${base}\n${ref}` : ref;
+	return { value, caret: value.length };
+}
+
+/**
+ * CI-209: takes the old card list an AI may still send (context_cards / agentContextCards, on the card or in its
+ * `config`) out of `card` and returns the titles; undefined when none was sent.
+ */
+export function takeOldContextCards(card: Record<string, unknown>): string[] | undefined {
+	let found: string[] | undefined;
+	const take = (o: Record<string, unknown>) => {
+		for (const k of ['agentContextCards', 'context_cards', 'contextCards']) {
+			if (o[k] !== undefined) {
+				const v = o[k];
+				const list = (Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[,\n]/) : []).map(x => String(x ?? '').trim()).filter(Boolean);
+				found = [...(found ?? []), ...list];
+				delete o[k];
+			}
+		}
+	};
+	take(card);
+	if (isRecord(card.config)) {
+		take(card.config);
+	}
+	return found;
+}
+
+/**
+ * CI-209: the old "Cards the agent can read" list (agentContextCards) as visible {card title} references in the goal,
+ * giving the agent the same card values as before (the ticket's list won over the template's, even an empty one; a
+ * ticket without its own goal used the template's). The returned configs have no agentContextCards; a ticket gets
+ * its own goal only when its list differs from the template's.
+ */
+export function migrateAiAgentContextCards(template: IAiAgentConfig, ticket: IAiAgentConfig): { template: IAiAgentConfig; ticket: IAiAgentConfig } {
+	if (template.agentContextCards === undefined && ticket.agentContextCards === undefined) {
+		return { template, ticket };
+	}
+	const tplCards = template.agentContextCards ?? [];
+	const tpl: IAiAgentConfig = { ...template };
+	delete tpl.agentContextCards;
+	if (tplCards.length) {
+		tpl.agentGoal = goalWithCardReferences(template.agentGoal ?? '', tplCards);
+	}
+	const ownCards = ticket.agentContextCards;
+	const own: IAiAgentConfig = { ...ticket };
+	delete own.agentContextCards;
+	const cards = ownCards ?? tplCards;
+	const ownGoal = typeof ticket.agentGoal === 'string' && ticket.agentGoal.trim() !== '';
+	if (ownGoal) {
+		own.agentGoal = goalWithCardReferences(ticket.agentGoal!, cards);
+	} else if (ownCards !== undefined) {
+		const goal = goalWithCardReferences(template.agentGoal ?? '', cards);
+		if (goal !== (tpl.agentGoal ?? '')) {
+			own.agentGoal = goal;
+		}
+	}
+	return { template: tpl, ticket: own };
+}
+
+/**
+ * CI-209: what a ticket value saves as agentContextCards: an empty list (= "none of the template's") while the template
+ * still has an old list and the ticket has its own goal, which already holds those references (migrateAiAgentContextCards
+ * put them there), so they are not added again; otherwise nothing (the list is dropped).
+ */
+export function ticketContextCardsMarker(template: IAiAgentConfig, ticketGoal: unknown): string[] | undefined {
+	return (template.agentContextCards?.length ?? 0) > 0 && typeof ticketGoal === 'string' && ticketGoal.trim() !== '' ? [] : undefined;
+}
+
 /** The settings a run uses: the ticket's own settings win over the template's; then the defaults. */
 /**
  * CI-206: the settings a card's settings panel shows: the card's own (template / Freestyle structure) with each setting
  * the ticket value sets (not empty) on top, the same rule a run uses (effectiveAiAgentConfig), so the panel never shows
  * less than the run uses. The model, provider and key go together (a ticket that chose a model keeps its own).
  */
-export function shownAiAgentConfig(template: IAiAgentConfig, ticket: IAiAgentConfig): IAiAgentConfig {
+export function shownAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAgentConfig): IAiAgentConfig {
+	const { template, ticket } = migrateAiAgentContextCards(template0, ticket0);
 	const out: IAiAgentConfig = { ...template };
 	for (const [k, v] of Object.entries(ticket)) {
 		if (v !== undefined && !(typeof v === 'string' && v.trim() === '')) {
@@ -664,7 +788,9 @@ export function shownAiAgentConfig(template: IAiAgentConfig, ticket: IAiAgentCon
 	return out;
 }
 
-export function effectiveAiAgentConfig(template: IAiAgentConfig, ticket: IAiAgentConfig): IResolvedAiAgentConfig {
+export function effectiveAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAgentConfig): IResolvedAiAgentConfig {
+	// CI-209: an old "Cards the agent can read" list is a {card title} reference in the goal (the panel shows the same)
+	const { template, ticket } = migrateAiAgentContextCards(template0, ticket0);
 	const pick = <K extends keyof IAiAgentConfig>(key: K): IAiAgentConfig[K] => {
 		const own = ticket[key];
 		const isEmpty = own === undefined || (typeof own === 'string' && own.trim() === '');
@@ -679,7 +805,6 @@ export function effectiveAiAgentConfig(template: IAiAgentConfig, ticket: IAiAgen
 	return {
 		agentGoal: pick('agentGoal') ?? '',
 		agentInstructions: pick('agentInstructions') ?? '',
-		agentContextCards: pick('agentContextCards') ?? [],
 		targetProvider: ownModel ? ticket.targetProvider : template.targetProvider,
 		targetModel: ownModel ? ticket.targetModel : template.targetModel,
 		targetCredentialId: ownModel ? ticket.targetCredentialId : template.targetCredentialId,

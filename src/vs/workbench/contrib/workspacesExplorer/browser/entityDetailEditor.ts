@@ -102,7 +102,7 @@ import { renderComponentOutputView } from '../../customModules/browser/component
 import { OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { TicketDataEngine } from './tools/ticketDataEngine.js';
-import { AI_AGENT_CONFIG_KEYS, AI_AGENT_DEFAULTS, buildAiAgentTicketValue, IAiAgentConfig, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord, shownAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_CONFIG_KEYS, AI_AGENT_DEFAULTS, buildAiAgentTicketValue, IAiAgentConfig, migrateAiAgentContextCards, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord, shownAiAgentConfig, ticketContextCardsMarker } from '../../aiAgent/common/aiAgentConfig.js';
 import { buildCardMemoryText, CARD_MEMORY_HELP, CARD_MEMORY_USED_LABEL, ICardMemoryText, isCardMemoryOn, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { ITicketSummaryService } from '../common/ticketSummary.js';
@@ -19963,11 +19963,14 @@ ${rawErr}
 			clearNode(mount);
 			const fields = this._lastCustomModule?.fields ?? [];
 			const schemaField = fields.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
-			const templateConfig = pickAiAgentConfig(schemaField);
+			const rawTemplateConfig = pickAiAgentConfig(schemaField);
 			const stored = parseAiAgentTicketValue(card.getAttribute('data-ai-agent-json') || '');
+			// CI-209: an old "Cards the agent can read" list is shown as {card title} references in the goal (as a run uses it)
+			const migrated = migrateAiAgentContextCards(rawTemplateConfig, pickAiAgentConfig(stored));
+			const templateConfig = migrated.template;
 			// CI-206: a Freestyle ticket's card has no template: its own settings (structure) and the ticket value's together are
 			// what a run uses, so the panel shows them as the card's values (not as grey template hints)
-			let ticketConfig: IAiAgentConfig = isFreestyleTicketType(this._entityType) ? shownAiAgentConfig(templateConfig, pickAiAgentConfig(stored)) : pickAiAgentConfig(stored);
+			let ticketConfig: IAiAgentConfig = isFreestyleTicketType(this._entityType) ? shownAiAgentConfig(rawTemplateConfig, pickAiAgentConfig(stored)) : migrated.ticket;
 			let record = pickAiAgentRunRecord(stored);
 			const entityUri = this._entityUri;
 			const ticketFolder = entityUri ? (entityUri.path.endsWith('.md') ? ticketFolderOfFile(entityUri) : entityUri) : undefined;
@@ -19976,7 +19979,13 @@ ${rawErr}
 			const cardChoices = (index >= 0 ? fields.slice(0, index) : fields).filter(f => f.id !== 'title' && !isBuiltInDescriptionField(f) && f !== schemaField).map(f => f.label || f.id).filter(Boolean);
 
 			const persist = () => {
-				const str = JSON.stringify(buildAiAgentTicketValue(ticketConfig, record));
+				const value = buildAiAgentTicketValue(ticketConfig, record);
+				// CI-209: the old list is dropped; while the template still has one, [] keeps it out of this ticket's own goal
+				const marker = ticketContextCardsMarker(rawTemplateConfig, ticketConfig.agentGoal);
+				if (marker) {
+					value.agentContextCards = marker;
+				}
+				const str = JSON.stringify(value);
 				card.setAttribute('data-ai-agent-json', str);
 				if (!this._isPreviewMode) {
 					void this._persistCustomFieldQuietly(fieldKey, str);
