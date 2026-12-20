@@ -150,6 +150,13 @@ suite('CI-176 AI Agent limits an AI sets have the defaults as a floor', () => {
 		assert.strictEqual(floorAiAgentCardValue(plain, undefined).value, plain);
 	});
 
+	test('UI-183: a negative limit is not turned into "no limit": the value check refuses it with the allowed values', () => {
+		const floored = floorAiAgentCardValue({ agentGoal: 'x', agentMaxSteps: -5 }, undefined);
+		assert.deepStrictEqual(floored.adjusted, []);
+		assert.strictEqual((floored.value as Record<string, unknown>).agentMaxSteps, -5);
+		assert.throws(() => checkRunnableCardValue('ai_agent', floored.value, 'Agent'), /'agentMaxSteps' must be 0 \(no limit\) or at least 1/);
+	});
+
 	test('the build guide asks for an estimate (on demand, not always sent)', () => {
 		// CI-191: a time limit that fits the task; steps and tokens left without a limit
 		assert.match(WORKFLOW_BUILD_GUIDE, /set agentTimeLimitSec to fit the task/);
