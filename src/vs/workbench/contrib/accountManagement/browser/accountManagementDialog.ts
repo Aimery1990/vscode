@@ -544,7 +544,9 @@ export class AccountManagementDialog extends Disposable {
 		box.checked = on;
 		append(label, $('span', undefined, on ? 'On' : 'Off'));
 		const save = async (value: boolean | undefined) => {
-			const next: IAgentCredential = { ...cred, ownServer: value };
+			// the key as saved now (models may have been fetched since this page was drawn)
+			const fresh = (await this.agentCredentialService.getCredential(cred.id)) ?? cred;
+			const next: IAgentCredential = { ...fresh, ownServer: value };
 			if (value === undefined) {
 				delete (next as { ownServer?: boolean }).ownServer;
 			}
