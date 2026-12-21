@@ -159,7 +159,7 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 				continue;
 			}
 			const step = append(group, $<HTMLDetailsElement>('details.intent-step', { 'data-entry': String(index), 'data-state': e.state, ...(e.verdict ? { 'data-verdict': e.verdict } : {}), ...(e.why ? {} : { 'data-no-reason': 'true' }), ...(o.open.has(index) ? { open: '' } : {}) }));
-			step.addEventListener('toggle', () => { if (step.open) { o.open.add(index); } else { o.open.delete(index); } });
+
 			// a click opens / closes the step only: its ticket IDs are not made into ticket links on the ticket page (the
 			// NO_TICKET_MENTIONS_ATTRIBUTE of workspacesExplorer/browser/ticketMentionChips.ts); the IDs in the full call are
 			// allow-any-unicode-next-line
@@ -170,8 +170,22 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 			append(text, $('span.intent-step-tool')).textContent = e.tool;
 			// allow-any-unicode-next-line
 			append(summary, copyButton(t.zh ? '复制这一步（完整调用和结果）' : 'Copy this step (full call and result)', () => `${words}\n\n${o.stepText(index) ?? e.tool}`, o));
+			// the full call is looked up only when the step is open (a long answer is drawn again while it runs)
 			const body = append(step, $('.intent-step-body'));
-			body.textContent = o.stepText(index) ?? e.tool;
+			const fill = () => {
+				if (step.open && !body.textContent) {
+					body.textContent = o.stepText(index) ?? e.tool;
+				}
+			};
+			step.addEventListener('toggle', () => {
+				if (step.open) {
+					o.open.add(index);
+				} else {
+					o.open.delete(index);
+				}
+				fill();
+			});
+			fill();
 		}
 	}
 }
