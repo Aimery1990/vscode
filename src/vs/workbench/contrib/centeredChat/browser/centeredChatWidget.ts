@@ -6047,7 +6047,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const changeEvidence = new ChangeEvidence();
 		const checkAccuracy = createCentralAccuracyCheck({
 			evidence: changeEvidence,
-			onRow: (label, full, ms) => { options.progress?.addReferenceRow(label, full, ms); options.onProgress?.(); },
+			// a row only when something was flagged: the warning row
+			onRow: (label, full, ms) => { options.progress?.addReferenceRow(label, full, ms, 'warning'); options.onProgress?.(); },
 			onToken,
 			languageRule
 		});

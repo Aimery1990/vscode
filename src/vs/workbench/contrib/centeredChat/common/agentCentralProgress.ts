@@ -83,7 +83,8 @@ export function plainToolName(toolId: string): string {
 }
 
 export type AgentProgressActivity = 'waiting' | 'thinking' | 'writing' | 'tool' | 'done';
-export type AgentStepRowState = 'running' | 'ok' | 'failed' | 'blocked' | 'stopped';
+/** CI-215: 'warning': a check of the answer flagged something (no evidence, an estimate that does not add up). */
+export type AgentStepRowState = 'running' | 'ok' | 'failed' | 'blocked' | 'stopped' | 'warning';
 
 /** One row of the step list: a model call or a tool call. */
 export interface IAgentStepRow {
@@ -473,11 +474,12 @@ export class AgentCentralProgress {
 	}
 
 	/** CI-205: a finished reference check of the answer (no model call): its label and its whole text (the row's Copy). */
-	addReferenceRow(label: string, detail: string, ms: number): void {
+	addReferenceRow(label: string, detail: string, ms: number, state: 'ok' | 'warning' = 'ok'): void {
 		if (this.done) {
 			return;
 		}
-		this.rows.push({ kind: 'tool', step: this.step, at: Math.max(0, this.elapsedAt() - ms), state: 'ok', ms, label, detail });
+		// CI-215: a check that flagged something is a warning row (the answer check), else the green tick
+		this.rows.push({ kind: 'tool', step: this.step, at: Math.max(0, this.elapsedAt() - ms), state, ms, label, detail });
 	}
 
 	rowLabel(row: IAgentStepRow): string {

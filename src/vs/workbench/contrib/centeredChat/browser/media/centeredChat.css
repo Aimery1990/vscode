@@ -2211,6 +2211,11 @@ Streaming & Markdown Output Styles
 	color: var(--vscode-errorForeground, #f14c4c);
 }
 
+/* CI-215: the answer check flagged something: the warning colour of the card's answer check step (--acc-warning) */
+.centered-chat-progress-row.warning .centered-chat-progress-state {
+	color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
 .centered-chat-progress-row.running .centered-chat-progress-state {
 	color: var(--vscode-progressBar-background, #0e70c0);
 }
