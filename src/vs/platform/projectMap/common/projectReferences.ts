@@ -213,8 +213,10 @@ export function resolveReferences(index: IProjectIndex, query: IReferenceQuery, 
 		}
 		const suggestion = closestFile(index, ref);
 		const dir = dirName(ref);
-		// conservative: only "missing" when the path clearly points into this project
-		const inProject = (dir !== '' && folderExists(index, dir)) || (suggestion !== undefined && baseName(suggestion) === baseName(ref));
+		// conservative: only "missing" when the path clearly points into this project. CI-214: a relative path that starts
+		// at a top folder of the project (src/vs/foo/doesNotExist.ts, with src/ in the project) points into it too
+		const top = ref.includes('/') && !/^[/~\\]|^[A-Za-z]:/.test(q.path) ? `${ref.slice(0, ref.indexOf('/'))}/` : undefined;
+		const inProject = (dir !== '' && folderExists(index, dir)) || (suggestion !== undefined && baseName(suggestion) === baseName(ref)) || (top !== undefined && index.files.some(f => f.p.startsWith(top)));
 		paths.push({ path: q.path, ...(q.line !== undefined ? { line: q.line } : {}), state: inProject ? 'missing' : 'unchecked', ...(suggestion ? { suggestion } : {}) });
 	}
 	const names: INameRefAnswer[] = [];

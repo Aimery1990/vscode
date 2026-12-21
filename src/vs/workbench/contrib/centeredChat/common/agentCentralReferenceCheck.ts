@@ -5,7 +5,7 @@
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import { IAgentAnswerReply, IAgentToolBudget } from '../../aiAgent/common/agentLoop.js';
-import { extractReferences, IRefFinding, IReferenceCheckResult, judgeReferences, mergeReferenceAnswers, REFERENCE_CHECK_BY, REFERENCE_RECHECKS, referenceCheckMessage, referenceStepArgs, referenceStepSummary, referenceStepText, referenceQuery } from '../../aiAgent/common/referenceCheck.js';
+import { extractReferences, IRefFinding, SeenInToolResults, IReferenceCheckResult, judgeReferences, mergeReferenceAnswers, REFERENCE_CHECK_BY, REFERENCE_RECHECKS, referenceCheckMessage, referenceStepArgs, referenceStepSummary, referenceStepText, referenceQuery } from '../../aiAgent/common/referenceCheck.js';
 import { CENTRAL_CHECK_LINE_START } from './agentCentralCompletionCheck.js';
 
 /*
@@ -27,6 +27,8 @@ export interface ICentralReferenceCheckDeps {
 	folders(): readonly string[];
 	/** Names never checked: tool names, code words of the user's messages. */
 	readonly ignore: Iterable<string>;
+	/** CI-214: what this run's tool results showed (a name or path there is real, never sent back). */
+	readonly seen?: SeenInToolResults;
 	/** A finished check: the row label, its whole text (what its Copy copies), and how long it took. */
 	onRow(label: string, fullText: string, ms: number): void;
 	/** Text added to the answer the user sees. */
@@ -75,7 +77,7 @@ export function createCentralReferenceCheck(deps: ICentralReferenceCheckDeps): (
 			return undefined;
 		}
 		const sources = [{ name: CENTRAL_REFERENCE_SOURCE, text }];
-		const refs = extractReferences(sources, { names: ignore });
+		const refs = extractReferences(sources, { names: ignore, ...(deps.seen ? { seen: deps.seen } : {}) });
 		if (refs.length === 0) {
 			return undefined;
 		}
@@ -104,7 +106,7 @@ export function createCentralReferenceCheck(deps: ICentralReferenceCheckDeps): (
 		if (goesOn) {
 			sentBack++;
 			deps.onToken(`\n\n${centralReferenceGoesOnLine(result)}\n\n`);
-			return { retry: referenceCheckMessage(result) };
+			return { retry: referenceCheckMessage(result), backToTools: true };
 		}
 		deps.onToken(`\n\n${centralReferenceUnverifiedLine(result)}`);
 		return undefined;

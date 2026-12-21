@@ -52,4 +52,13 @@ suite('CI-201 reference check (shared process)', () => {
 		assert.deepStrictEqual(a.paths[3], { path: 'customModules/panels/componentPalette.ts', state: 'missing', suggestion: 'src/workspacesExplorer/browser/entityDetailEditor.ts, which has componentPalette (line 3)' });
 		assert.deepStrictEqual(a.paths[4], { path: 'tools/runner/doThings.ts', state: 'unchecked' });
 	});
+
+	test('CI-214: a made-up relative path that starts at a top folder of the project is missing; other folders and absolute paths stay unchecked', async () => {
+		const svc = new ProjectMapNodeService(new NullLogService());
+		const a = await svc.checkReferences({ folder: root, secretFile: '', secretFolder: '' }, {
+			paths: [{ path: 'src/vs/foo/doesNotExist.ts' }, { path: 'lib/vs/foo/doesNotExist.ts' }, { path: '/elsewhere/src/doesNotExist.ts' }],
+			names: []
+		});
+		assert.deepStrictEqual(a.paths.map(p => [p.path, p.state]), [['src/vs/foo/doesNotExist.ts', 'missing'], ['lib/vs/foo/doesNotExist.ts', 'unchecked'], ['/elsewhere/src/doesNotExist.ts', 'unchecked']]);
+	});
 });

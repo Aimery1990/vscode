@@ -111,6 +111,8 @@ export class AgentCentralClaimGuard {
 	private failedChangeCalls = 0;
 	/** UI-187: the answer rewritten into the user's language (the original text and its rewrite) */
 	private rewrite: { readonly from: string; readonly to: string; readonly line: string } | undefined;
+	/** CI-214: answers sent back by the reference check, as shown (with their "sent back" line) */
+	private readonly sentBack: string[] = [];
 
 	get state(): ClaimGuardState {
 		return this._state;
@@ -167,6 +169,17 @@ export class AgentCentralClaimGuard {
 		this.rewrite = { from, to, line };
 	}
 
+	/**
+	 * CI-214 (ANYAG-0920): the reference check sent this answer back (`shown`: its text as shown, with the line that says
+	 * so): the shown answer drops it when a corrected answer came after it, so the user sees one answer, not the first one
+	 * plus a second summary (the check's step rows keep what happened).
+	 */
+	replaceSentBack(shown: string): void {
+		if (shown.trim()) {
+			this.sentBack.push(shown);
+		}
+	}
+
 	/** Why a final reply is flagged (fake tool records), or undefined. */
 	check(text: string): { fakeRecords: string[] } | undefined {
 		const fake = findFakeRecordLines(text);
@@ -204,7 +217,16 @@ export class AgentCentralClaimGuard {
 
 	/** The answer as shown and saved: fake record lines removed, FAKE_CLAIM_WARNING under it when it failed. */
 	finishAnswer(text: string): string {
-		let stripped = stripFakeRecordLines(text, this.calls > 0);
+		let kept = text;
+		// the last one first: an earlier one is followed by it (kept when nothing came after it)
+		for (const sent of [...this.sentBack].reverse()) {
+			const at = kept.lastIndexOf(sent);
+			// only when an answer came after it (else the sent-back answer is all there is and stays)
+			if (at >= 0 && kept.slice(at + sent.length).trim()) {
+				kept = `${kept.slice(0, at)}${kept.slice(at + sent.length).replace(/^\s+/, '')}`;
+			}
+		}
+		let stripped = stripFakeRecordLines(kept, this.calls > 0);
 		if (this.rewrite) {
 			// UI-187: the answer in the user's language in place of the one in another language (its last place)
 			const at = stripped.lastIndexOf(this.rewrite.from);

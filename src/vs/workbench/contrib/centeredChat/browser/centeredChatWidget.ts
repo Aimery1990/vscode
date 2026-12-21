@@ -70,7 +70,7 @@ import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText, con
 import { AnswerLanguage, answerLanguageMismatch, answerLanguageOf, answerLanguageRule, rewriteRequest, rewriteSystemPrompt } from '../../aiAgent/common/answerLanguage.js';
 import { runCompletionCheck } from '../../aiAgent/browser/completionCheckRunner.js';
 import { createCentralReferenceCheck } from '../common/agentCentralReferenceCheck.js';
-import { codeWordsOf } from '../../aiAgent/common/referenceCheck.js';
+import { codeWordsOf, SeenInToolResults } from '../../aiAgent/common/referenceCheck.js';
 import { chatMessageText, COPY_GUIDE, COPY_LONG_TEXT_CHARS, CopyRead, CopySource, copiedWords, ICopySeenText, isCopyError, prepareCopyArgs, withCopyNotes } from '../../aiAgent/common/copyValue.js';
 import { TicketCopySourceReader } from '../../workspacesExplorer/browser/tools/copySourceReader.js';
 import { formatToolResultForChat, prepareToolResultForModel } from '../../aiAgent/common/toolResultFit.js';
@@ -6010,6 +6010,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-205: the reference check of the AI Agent card (CI-201): the answer's paths and code names are looked up in the
 		// project maps of Agent Central's folders (no model call); wrong ones go back to the AI (at most twice). Not on the web.
 		let refFolders: readonly string[] = [];
+		// CI-214: names and paths this answer's tool results showed are real (never sent back)
+		const seenInResults = new SeenInToolResults();
+		// CI-214: where the text of the current step starts in `shown` (an answer sent back is replaced by the next one)
+		let stepTextStart = 0;
 		const checkReferences = web ? undefined : createCentralReferenceCheck({
 			lookUp: async query => {
 				const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
@@ -6020,7 +6024,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			folders: () => refFolders,
 			ignore: [...allTools.map(t => t.name), ...codeWordsOf([prompt, ...(options.history ?? []).filter(m => m.role === 'user').map(m => m.text)].join('\n'))],
 			onRow: (label, full, ms) => { options.progress?.addReferenceRow(label, full, ms); options.onProgress?.(); },
-			onToken
+			onToken,
+			seen: seenInResults
 		});
 		const userNotes: string[] = [];
 		const modelCards: IToolModelCards[] = [];
@@ -6055,6 +6060,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					// CI-193: the helper on the Fast model, with Agent Central's own read tools and folders
 					const o = await explore.invoke(call, token, budget);
 					claimGuard.recordCall(call.name, o.text, !!o.isError);
+					seenInResults.add(o.text, !!o.isError, call.args);
 					return o;
 				}
 				const repeated = repeats.checkCall(call.name, call.args, step);
@@ -6068,6 +6074,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				const outcome: { failed?: boolean } = {};
 				const text = await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
 				repeats.ran(call.name, call.args, text, step, !!outcome.failed);
+				seenInResults.add(text, !!outcome.failed, call.args);
 				// a failed call is not a successful change (counted like a call that did not run)
 				claimGuard.recordCall(call.name, text, !!outcome.failed);
 				// UI-185: a read loop (one small piece at a time) gets a reminder to answer now, after the result the model reads
@@ -6092,6 +6099,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				// CI-205: first the references (free); an answer sent back for them is not judged by the model this time
 				const refs = await checkReferences?.(text, budget, token);
 				if (refs?.retry) {
+					// CI-214: the corrected answer takes the place of this one and its "sent back" line (not a second summary)
+					claimGuard.replaceSentBack(shown.slice(stepTextStart));
 					return refs;
 				}
 				return checkAnswer(text, budget, token);
@@ -6102,6 +6111,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			onEvent: e => {
 				if (e.kind === 'step_start') {
 					step = e.step;
+					stepTextStart = shown.length;
 				}
 				if (options.progress) {
 					// UI-154: the limit grows while the answer builds (CI-167)
