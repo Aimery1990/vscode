@@ -366,9 +366,9 @@ function stop_app() {
     main_pids=$(get_main_pids)
     local all_pids=""
     if [[ "$OSTYPE" == "darwin"* ]]; then
-        all_pids=$(pgrep -f "Any Agent" 2>/dev/null || true)
+        all_pids=$(drop_test_instances "$(pgrep -f "Any Agent" 2>/dev/null || true)")
     else
-        all_pids=$(pgrep -f "($APP_NAME|code-oss|out/main.js)" 2>/dev/null || true)
+        all_pids=$(drop_test_instances "$(pgrep -f "($APP_NAME|code-oss|out/main.js)" 2>/dev/null || true)")
     fi
 
     if [ -z "$main_pids" ] && [ -z "$all_pids" ]; then
@@ -391,7 +391,7 @@ function stop_app() {
     if [[ "$OSTYPE" == "darwin"* ]]; then
         remaining=$(drop_test_instances "$(pgrep -f "Any Agent" 2>/dev/null || true)")
     else
-        remaining=$(pgrep -f "($APP_NAME|code-oss|out/main.js)" 2>/dev/null || true)
+        remaining=$(drop_test_instances "$(pgrep -f "($APP_NAME|code-oss|out/main.js)" 2>/dev/null || true)")
     fi
 
     if [ -n "$remaining" ]; then
