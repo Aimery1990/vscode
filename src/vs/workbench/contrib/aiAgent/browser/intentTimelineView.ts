@@ -6,7 +6,7 @@ import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
-import { chainText, entryText, finalEvalLines, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, intentWords, itemConclusion, itemProgress, itemStateText, itemTitleText, orderLine, overallProgress, stepChain, timelineText } from '../common/intentPlan.js';
+import { chainText, entryText, finalEvalLines, groupAnchor, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, intentWords, itemConclusion, itemProgress, itemStateText, itemTitleText, orderLine, overallProgress, reasonCounts, stepChain, timelineText } from '../common/intentPlan.js';
 import './media/intentTimeline.css';
 
 /*
@@ -150,8 +150,8 @@ export const treeKey = {
 } as const;
 
 /** UI-190: the chain lines of a step (all 7 parts, then the wrong / fixing marks). */
-function renderChain(host: HTMLElement, t: IIntentTimeline, e: IIntentStepEntry): void {
-	const lines = stepChain(t, e);
+function renderChain(host: HTMLElement, t: IIntentTimeline, e: IIntentStepEntry, skip: readonly string[] = []): void {
+	const lines = stepChain(t, e).filter(l => !skip.includes(l.part));
 	if (!lines.length) {
 		return;
 	}
@@ -224,6 +224,57 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 		redraw();
 	};
 
+	/** UI-190: a group of steps with one shared reason: one node ("Steps 3-6", Reason -> Result, "4 actions"); open: the reason, each action (its raw call folded), then the group's Result / Check / Progress / Decision once. */
+	const renderGroupStep = (host: HTMLElement, members: readonly { e: IIntentStepEntry; index: number }[]) => {
+		const first = members[0];
+		const last = members[members.length - 1].e;
+		const anchor = groupAnchor(t, first.e) ?? first.e;
+		const grp = node(host, 'intent-step.intent-step-group', first.index, false, { 'data-entry': String(first.index), 'data-group': String(anchor.no ?? ''), 'data-count': String(members.length), 'data-state': last.state, ...(last.verdict ? { 'data-verdict': last.verdict } : {}) });
+		const summary = append(grp, $('summary.intent-node-head', { 'data-no-ticket-mentions': 'true' }));
+		chevron(summary);
+		append(summary, entryIcon(last, running));
+		const text = append(summary, $('span.intent-entry-text'));
+		append(text, $('span.intent-step-no')).textContent = w.stepsRange(first.e.no ?? 0, last.no ?? 0);
+		append(text, $('span.intent-step-why')).textContent = anchor.why ?? '';
+		const lastLines = stepChain(t, last);
+		const result = lastLines.find(l => l.part === 'result');
+		if (result?.text) {
+			append(text, $('span.intent-step-arrow')).textContent = ' → ';
+			append(text, $('span.intent-step-result')).textContent = result.text;
+		}
+		append(text, $('span.intent-group-count')).textContent = ` · ${w.actions(members.length)}`;
+		const copyText = () => [w.stepsRange(first.e.no ?? 0, last.no ?? 0), `${w.part.why}${colon}${anchor.why ?? ''}`, ...members.map(m => `- ${w.stepNo(m.e.no ?? 0)}: ${m.e.act ?? m.e.tool} -> ${m.e.got ?? ''}\n${o.stepText(m.index) ?? m.e.tool}`), ...chainText(t, last).filter(l => [w.part.result, w.part.check, w.part.progress, w.part.decision].some(label => l.startsWith(label)))].join('\n');
+		// allow-any-unicode-next-line
+		append(summary, copyButton(t.zh ? '复制这组步骤（完整调用和结果）' : 'Copy these steps (full calls and results)', copyText, o));
+		const detail = append(grp, $('.intent-node-body.intent-step-detail'));
+		const box = append(detail, $('div.intent-chain'));
+		const line = (part: string, label: string, value: string, kind?: string) => {
+			const row = append(box, $(`div.intent-chain-line.intent-chain-${part}`, { 'data-part': part, ...(kind ? { 'data-kind': kind } : {}) }));
+			append(row, $('span.intent-chain-label')).textContent = label;
+			append(row, $('span.intent-chain-text')).textContent = value;
+		};
+		line('why', w.part.why, anchor.why ?? '');
+		line('expect', w.part.expect, anchor.expect ?? w.notGiven, anchor.expect ? undefined : 'muted');
+		const acts = append(detail, $('.intent-group-actions'));
+		for (const m of members) {
+			const raw = node(acts, 'intent-node.intent-raw.intent-action', treeKey.raw(m.index), false, { 'data-entry': String(m.index), 'data-no': String(m.e.no ?? '') });
+			const rh = append(raw, $('summary.intent-node-head'));
+			chevron(rh);
+			append(rh, entryIcon(m.e, running));
+			append(rh, $('span.intent-action-text')).textContent = `${w.stepNo(m.e.no ?? 0)}${colon}${m.e.act ?? m.e.tool}${m.e.got ? ` → ${m.e.got}` : ''}`;
+			const rawBody = append(raw, $('.intent-step-body'));
+			const fill = () => {
+				if (raw.open && !rawBody.textContent) {
+					rawBody.textContent = o.stepText(m.index) ?? m.e.tool;
+				}
+			};
+			raw.addEventListener('toggle', fill);
+			fill();
+		}
+		// the group's own lines: Result / Check / Progress / Decision (the reason and expected are above)
+		renderChain(detail, t, { ...last, why: anchor.why, expect: anchor.expect, same: false, group: undefined }, ['why', 'expect', 'action']);
+	};
+
 	const root = append(parent, $('.intent-timeline', { 'data-items': String(t.items.length), 'data-ended': String(!!t.ended) }));
 	const head = append(root, $('.intent-head'));
 	append(head, icon(Codicon.checklist));
@@ -257,6 +308,11 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 		const gate = append(root, $('.intent-note.intent-gate'));
 		append(gate, icon(Codicon.warning, 'intent-part'));
 		append(gate, $('span.intent-entry-text')).textContent = w.gateLine(t.gate);
+	}
+	if (chained) {
+		// UI-190: how many steps gave their own reason, said "same as above", or were filled in
+		const rc = reasonCounts(t);
+		append(root, $('.intent-note.intent-reason-counts', { 'data-own': String(rc.own), 'data-same': String(rc.same), 'data-auto': String(rc.auto) })).textContent = rc.text;
 	}
 	if (t.planNote) {
 		const note = append(root, $('.intent-note'));
@@ -301,7 +357,26 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 				append(lane, $('span.intent-lane-text')).textContent = `${p.text}${p.last ? ` · ${w.part.progress}${colon}${w.level[p.last.level]}` : ''}`;
 			}
 			const sb = append(stepsNode, $('.intent-node-body'));
-			for (const { e, index } of g.entries) {
+			const consumed = new Set<number>();
+			for (const [pos, { e, index }] of g.entries.entries()) {
+				if (consumed.has(index)) {
+					continue;
+				}
+				// UI-190: steps that share one reason ("same as above") are one node
+				if (e.k === 'step' && e.group !== undefined) {
+					const members: { e: IIntentStepEntry; index: number }[] = [];
+					for (const x of g.entries.slice(pos)) {
+						if (x.e.k !== 'step' || x.e.group !== e.group) {
+							break;
+						}
+						members.push({ e: x.e, index: x.index });
+					}
+					if (members.length > 1) {
+						members.forEach(m => consumed.add(m.index));
+						renderGroupStep(sb, members);
+						continue;
+					}
+				}
 				const words = entryText(t, e);
 				if (e.k !== 'step') {
 					const row = append(sb, $(`.intent-${e.k}`, { 'data-entry': String(index), ...(e.k === 'replan' && e.capped ? { 'data-capped': 'true' } : {}), ...(e.k === 'replan' && e.byModel ? { 'data-by-model': 'true' } : {}) }));

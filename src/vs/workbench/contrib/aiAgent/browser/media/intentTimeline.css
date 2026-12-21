@@ -541,3 +541,26 @@ details[open] > summary > .codicon.intent-chevron {
 .intent-conclusion-title {
 	white-space: nowrap;
 }
+
+/* UI-190: a group of steps with one shared reason ("same as above"): its actions, each with its raw call folded */
+.intent-group-count {
+	opacity: 0.75;
+}
+
+.intent-group-actions {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	margin: 2px 0;
+}
+
+.intent-action-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	word-break: break-word;
+}
+
+.intent-reason-counts {
+	padding-left: 18px;
+	font-size: 11px;
+}

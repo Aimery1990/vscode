@@ -6,7 +6,7 @@ import assert from 'assert';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AgentEffort, IAgentLoopProvider, IAgentLoopRequest } from '../../common/agentLoop.js';
-import { actionText, buildFinalEval, chainText, IIntentStepEntry, IntentTracker, isChangeTool, itemProgress, overallProgress, parseDecision, parseFinalEval, parseIntentPlan, parseProgress, resultSentence, stepChain, stripFinalEval, stripStepFields, timelineText, unfixedChangesText, withStepFields } from '../../common/intentPlan.js';
+import { actionText, buildFinalEval, chainText, IIntentStepEntry, IntentTracker, MAX_GROUP_CALLS, reasonCounts, isChangeTool, itemProgress, overallProgress, parseDecision, parseFinalEval, parseIntentPlan, parseProgress, resultSentence, stepChain, stripFinalEval, stripStepFields, timelineText, unfixedChangesText, withStepFields } from '../../common/intentPlan.js';
 import { runAgentLoop } from '../../browser/agentLoopEngine.js';
 import { FakeLlmTransport, IRecordedRequest, ScriptedReply } from './fakeLlmTransport.js';
 
@@ -256,6 +256,56 @@ suite('UI-190 thinking chain', () => {
 		const s1 = t.timeline.entries[0] as IIntentStepEntry;
 		assert.strictEqual(s1.wrong, undefined);
 		assert.ok(chainText(t.timeline, s1).includes('决定：修正第 1 步：add the missing fields'));
+	});
+
+	test('"same as above": reads with one purpose share one reason (one group, one check); the limits', () => {
+		const same = (extra: Record<string, unknown> = {}) => stripStepFields({ step_why: '同上', step_expect: 'same as above', ...extra }).fields;
+		const t = new IntentTracker(plan(2), false);
+		const read = (path: string, f: ReturnType<typeof same>, step: number) => {
+			const g = t.gate(f, step, 'anyagent_read_file');
+			if (g.run) {
+				t.onCall('anyagent_read_file', f, step, { path });
+			}
+			return g.run;
+		};
+		assert.strictEqual(read('a.ts', same(), 1), false, 'no step with a real reason before it');
+		assert.ok(read('a.ts', stripStepFields({ step_why: 'Read the four files for an overview', step_expect: 'their exports' }).fields, 1));
+		assert.ok(read('b.ts', same(), 1) && read('c.ts', same(), 1) && read('d.ts', same(), 1));
+		const steps = t.timeline.entries as IIntentStepEntry[];
+		assert.deepStrictEqual(steps.map(e => [e.no, e.group, !!e.same]), [[1, 1, false], [2, 1, true], [3, 1, true], [4, 1, true]]);
+		assert.ok(chainText(t.timeline, steps[2]).includes('Reason: Read the four files for an overview (same as above)'));
+		// the next turn continues the group without a check (5 calls at most); a 6th is refused
+		assert.ok(read('e.ts', same(), 2), 'a group may go on into the next turn, its check comes after it');
+		assert.strictEqual(steps.length, 5);
+		assert.strictEqual(MAX_GROUP_CALLS, 5);
+		assert.strictEqual(read('f.ts', same(), 2), false, 'at most 5 calls in a group');
+		// the check after the group goes to all its calls
+		assert.ok(read('g.ts', judged('met', 'continue: the overview is clear'), 3));
+		assert.deepStrictEqual(steps.slice(0, 5).map(e => e.verdict), ['met', 'met', 'met', 'met', 'met']);
+		assert.deepStrictEqual(reasonCounts(t.timeline), { own: 2, same: 4, auto: 0, text: 'Reasons: 2 own · 4 "same as above" · 0 filled in automatically' });
+		// never on a change; never for another item; not two turns later
+		assert.strictEqual(t.gate(same(), 4, 'anyagent_write_file').run, false, 'a change needs its own reason');
+		const t2 = new IntentTracker(plan(2), false);
+		t2.onCall('anyagent_read_file', { ...full, item: 1 }, 1, { path: 'a.ts' });
+		assert.strictEqual(t2.gate(same({ plan_item: 2 }), 1, 'anyagent_read_file').run, false, 'another item');
+		assert.strictEqual(t2.gate({ ...same(), verdict: 'met', progress: { level: 'little' }, decision: { kind: 'continue' } }, 3, 'anyagent_read_file').run, false, 'the group began two turns ago');
+		const t3 = new IntentTracker(plan(), false);
+		t3.onCall('anyagent_write_file', full, 1, { path: 'a.ts' });
+		assert.strictEqual(t3.gate(same(), 1, 'anyagent_read_file').run, false, 'not after a change');
+		const msg = (t3.gate(same(), 1, 'anyagent_read_file') as { message: string }).message;
+		assert.match(msg, /^Not run: "same as above" needs a full step_why right before it/);
+	});
+
+	test('"same as below" only when a later call of the same turn gives the reason; it joins that call\'s group', () => {
+		const t = new IntentTracker(plan(), true);
+		const below = stripStepFields({ step_why: '同下', step_expect: '同下' }).fields;
+		assert.strictEqual(t.gate(below, 1, 'anyagent_read_file', false).run, false);
+		assert.ok(t.gate(below, 1, 'anyagent_read_file', true).run);
+		t.onCall('anyagent_read_file', below, 1, { path: 'a.ts' });
+		t.onCall('anyagent_read_file', { why: '读两个文件看结构', expect: '导出的名字' }, 1, { path: 'b.ts' });
+		const [a, b] = t.timeline.entries as IIntentStepEntry[];
+		assert.deepStrictEqual([a.group, a.same, b.group, b.same], [2, true, 2, undefined]);
+		assert.ok(chainText(t.timeline, a).includes('理由：读两个文件看结构 (同上)'));
 	});
 
 	// ----- the loop engine -----

@@ -56,6 +56,12 @@ export const REMINDER_EVERY_STEPS = 3;
 export const MAX_REPLANS_PER_ITEM = 2;
 /** UI-190: at most this many model turns in a row are sent back for missing parts; then the calls run (parts auto). */
 export const MAX_GATE_REJECTIONS = 2;
+/** UI-190: at most this many calls share one reason ("same as above"), within one model turn and the next. */
+export const MAX_GROUP_CALLS = 5;
+// allow-any-unicode-next-line
+const SAME_ABOVE = /^\s*["'`]?(?:same as above|same as previous|ditto|同上)["'`.。]?\s*$/i;
+// allow-any-unicode-next-line
+const SAME_BELOW = /^\s*["'`]?(?:same as below|同下)["'`.。]?\s*$/i;
 
 export type IntentItemState = 'open' | 'active' | 'done' | 'answered' | 'failed';
 export type StepVerdict = 'met' | 'partly' | 'not';
@@ -161,6 +167,10 @@ export interface IIntentStepEntry {
 	auto?: StepPart[];
 	wrong?: IWrongMark;
 	fixes?: IFixLink;
+	/** UI-190: the step said "same as above / below": its reason and expected are those of its group's anchor. */
+	same?: boolean;
+	/** UI-190: the group (the chain number of the step with the real reason) of steps that share one purpose. */
+	group?: number;
 }
 
 /** One entry of the timeline (time order). */
@@ -220,6 +230,8 @@ export interface IStepFields {
 	readonly expect?: string;
 	readonly progress?: { readonly level: ProgressLevel; readonly why?: string };
 	readonly decision?: { readonly kind?: DecisionKind; readonly why?: string; readonly fixStep?: number; readonly fixTarget?: string; readonly approach?: string };
+	/** UI-190: step_why was "same as above" / "same as below" (step_expect may say the same). */
+	readonly same?: 'above' | 'below';
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -369,7 +381,7 @@ export function planBlock(plan: IIntentPlan): string {
 		lines.push(`Order: ${plan.order.join(' → ')}${plan.orderWhy ? ` (${plan.orderWhy})` : ''}`);
 	}
 	// UI-190: the 7-part skeleton; a call without its parts is sent back, not run
-	lines.push(`Every tool call must carry (a call without them is sent back, not run): ${STEP_FIELDS.item}; ${STEP_FIELDS.why} (the reason, in the user's language); ${STEP_FIELDS.expect} (what it should return). From the 2nd call on, about the previous call: ${STEP_FIELDS.last} "met|partly|not: <why>", ${STEP_FIELDS.progress} "none|little|half|most|done: <why>", ${STEP_FIELDS.decision} "continue: <why>" or "fix <step number>: <why that step was wrong>" (this call fixes it) or "change: <new approach>, <why>". Steps are numbered by your calls that ran, from 1. When an item is finished, send ${STEP_FIELDS.done} "<number>: <one-line evidence>"; an item already covered by an earlier one may be marked done at once.`);
+	lines.push(`Every tool call must carry (a call without them is sent back, not run): ${STEP_FIELDS.item}; ${STEP_FIELDS.why} (the reason, in the user's language); ${STEP_FIELDS.expect} (what it should return). From the 2nd call on, about the previous call: ${STEP_FIELDS.last} "met|partly|not: <why>", ${STEP_FIELDS.progress} "none|little|half|most|done: <why>", ${STEP_FIELDS.decision} "continue: <why>" or "fix <step number>: <why that step was wrong>" (this call fixes it) or "change: <new approach>, <why>". Steps are numbered by your calls that ran, from 1. When an item is finished, send ${STEP_FIELDS.done} "<number>: <one-line evidence>"; an item already covered by an earlier one may be marked done at once. Calls with one purpose (e.g. reading several files) may send ${STEP_FIELDS.why} and ${STEP_FIELDS.expect} "same as above" after the first one, which gives them in full (same item, at most ${MAX_GROUP_CALLS} calls, never on a change; their check comes once on the next turn).`);
 	lines.push(plan.items.length > 1
 		? 'Final answer: one conclusion line, then each item by number: its result with specifics, or "not done" and why.'
 		: 'Final answer: start with a one-line conclusion.');
@@ -544,8 +556,12 @@ export function stripStepFields(args: Record<string, unknown>, added: readonly s
 		}
 	}
 	const itemNum = Number(raw[STEP_FIELDS.item]);
-	const why = str(raw[STEP_FIELDS.why]);
-	const expect = str(raw[STEP_FIELDS.expect]);
+	const rawWhy = str(raw[STEP_FIELDS.why]);
+	const rawExpect = str(raw[STEP_FIELDS.expect]);
+	// UI-190: "same as above / below" is no reason of its own (the gate checks where it may be used)
+	const same: 'above' | 'below' | undefined = SAME_ABOVE.test(rawWhy) ? 'above' : SAME_BELOW.test(rawWhy) ? 'below' : undefined;
+	const why = same ? '' : rawWhy;
+	const expect = same && (SAME_ABOVE.test(rawExpect) || SAME_BELOW.test(rawExpect) || !rawExpect) ? '' : rawExpect;
 	const last = parseVerdict(raw[STEP_FIELDS.last]);
 	const progress = parseProgress(raw[STEP_FIELDS.progress]);
 	const decision = parseDecision(raw[STEP_FIELDS.decision]);
@@ -558,7 +574,8 @@ export function stripStepFields(args: Record<string, unknown>, added: readonly s
 		...(done ? { done } : {}),
 		...(expect ? { expect } : {}),
 		...(progress.level ? { progress: { level: progress.level, ...(progress.why ? { why: progress.why } : {}) } } : {}),
-		...(decision.kind || decision.why ? { decision } : {})
+		...(decision.kind || decision.why ? { decision } : {}),
+		...(same ? { same } : {})
 	};
 	return { args: rest, fields, had: Object.keys(raw).length > 0 };
 }
@@ -931,6 +948,7 @@ export class IntentTracker {
 	private gateTurnComplied = false;
 	private rejectedTurnsInRow = 0;
 	private finalReminded = false;
+	private pendingBelow: IIntentStepEntry[] = [];
 
 	constructor(plan: IIntentPlan, zh: boolean, planNote?: string) {
 		this.timeline = {
@@ -992,13 +1010,44 @@ export class IntentTracker {
 		return this.timeline.gate ??= { rejected: 0, complied: 0, capped: 0 };
 	}
 
+	/** UI-190: the steps of the group `gid` (the chain number of its anchor). */
+	private groupOf(gid: number): IIntentStepEntry[] {
+		return this.steps().filter(e => e.group === gid || e.no === gid);
+	}
+
+	/**
+	 * UI-190: whether a "same as above / below" call may share a reason: never on a change; "above" right after a step
+	 * (or group) of the same item that has a real reason, while the group has fewer than MAX_GROUP_CALLS calls and began
+	 * in this model turn or the one before; "below" only when a later call of this turn gives the full reason.
+	 */
+	private sameAllowed(fields: IStepFields, step: number, tool: string, laterReasonInTurn: boolean): { continuesFromLastTurn: boolean } | undefined {
+		if (isChangeTool(tool)) {
+			return undefined;
+		}
+		if (fields.same === 'below') {
+			return laterReasonInTurn ? { continuesFromLastTurn: false } : undefined;
+		}
+		const prev = this.steps().at(-1);
+		const item = fields.item ?? this.active;
+		if (!prev || prev.change || (item !== undefined && prev.item !== item) || prev.state === 'blocked') {
+			return undefined;
+		}
+		const gid = prev.group ?? prev.no;
+		const members = gid !== undefined ? this.groupOf(gid) : [prev];
+		const anchor = members.find(e => !e.same && e.why);
+		if (!anchor || members.length >= MAX_GROUP_CALLS || Math.min(...members.map(e => e.step)) < step - 1) {
+			return undefined;
+		}
+		return { continuesFromLastTurn: prev.step < step };
+	}
+
 	/**
 	 * UI-190: the gate, before a call runs (`step`: its model turn). A call must carry Reason and Expected; the first
 	 * call of a turn after the first turn also the Check, Progress and Decision of the previous step. Missing parts:
 	 * the call is not run and the model gets `message` (a short tool error), at most MAX_GATE_REJECTIONS turns in a row;
 	 * then the call runs and `auto` lists the parts filled in code.
 	 */
-	gate(fields: IStepFields, step: number): GateResult {
+	gate(fields: IStepFields, step: number, tool = '', laterReasonInTurn = false): GateResult {
 		if (this.gateTurn !== step) {
 			if (this.gateTurn !== undefined) {
 				this.rejectedTurnsInRow = this.gateTurnRejected ? this.rejectedTurnsInRow + 1 : 0;
@@ -1008,12 +1057,20 @@ export class IntentTracker {
 			this.gateTurnRejected = false;
 			this.gateTurnComplied = false;
 		}
-		const judging = this.gateFirstOfTurn && this.steps().some(e => e.step < step);
+		// UI-190: "same as above / below" shares the reason of a group of calls with one purpose
+		const same = fields.same ? this.sameAllowed(fields, step, tool, laterReasonInTurn) : undefined;
+		if (fields.same && !same && this.rejectedTurnsInRow < MAX_GATE_REJECTIONS) {
+			this.gateTurnRejected = true;
+			this.gate_.rejected++;
+			return { run: false, message: `Not run: "same as above" needs a full ${STEP_FIELDS.why} right before it (same item, at most ${MAX_GROUP_CALLS} calls, never on a change). Send a full ${STEP_FIELDS.why} and ${STEP_FIELDS.expect}, then the same call again.` };
+		}
+		// a group that goes on into the next turn gets its check once, after the group
+		const judging = this.gateFirstOfTurn && this.steps().some(e => e.step < step) && !same?.continuesFromLastTurn;
 		const missing: StepPart[] = [];
-		if (!fields.why) {
+		if (!fields.why && !same) {
 			missing.push('why');
 		}
-		if (!fields.expect) {
+		if (!fields.expect && !same) {
 			missing.push('expect');
 		}
 		if (judging) {
@@ -1068,7 +1125,8 @@ export class IntentTracker {
 			const judging = !!fields.verdict || !!fields.progress || !!fields.decision || auto.some(p => p === 'check' || p === 'progress' || p === 'decision');
 			if (prev && !prev.decision && judging) {
 				judged = prev;
-				const turn = this.steps().filter(e => e.step === prev.step && e.item === prev.item && !e.verdict && !e.decision);
+				// the calls of that turn (same item) and of its group share the check
+				const turn = this.steps().filter(e => ((e.step === prev.step && e.item === prev.item) || (prev.group !== undefined && e.group === prev.group)) && !e.verdict && !e.decision);
 				judgedTurn = turn.length ? turn : [prev];
 				for (const s of judgedTurn) {
 					if (fields.verdict && !s.verdict) {
@@ -1143,6 +1201,28 @@ export class IntentTracker {
 				}
 			}
 			this.pendingFix = undefined;
+		}
+		// UI-190: a call that shares the reason of its group ("same as above"); "same as below" waits for the call of
+		// this turn that gives the reason
+		if (fields.same === 'above') {
+			const prev = this.steps().at(-1);
+			if (prev?.no !== undefined) {
+				const gid = prev.group ?? prev.no;
+				prev.group = gid;
+				entry.same = true;
+				entry.group = gid;
+			}
+		} else if (fields.same === 'below') {
+			entry.same = true;
+			this.pendingBelow.push(entry);
+		} else if (fields.why && this.pendingBelow.length) {
+			for (const p of this.pendingBelow.filter(x => x.step === step && x.item === entry.item)) {
+				p.group = no;
+			}
+			if (this.pendingBelow.some(x => x.group === no)) {
+				entry.group = no;
+			}
+			this.pendingBelow = [];
 		}
 		this.timeline.entries.push(entry);
 		this.lastStep = this.timeline.entries.length - 1;
@@ -1687,6 +1767,10 @@ export interface IntentWords {
 	readonly collapseAll: string;
 	readonly toolCall: string;
 	readonly runOrder: (k: number) => string;
+	readonly sameAbove: string;
+	readonly actions: (n: number) => string;
+	readonly stepsRange: (a: number, b: number) => string;
+	readonly reasonCounts: (own: number, same: number, auto: number) => string;
 }
 
 const WORDS: { readonly en: IntentWords; readonly zh: IntentWords } = {
@@ -1742,7 +1826,11 @@ const WORDS: { readonly en: IntentWords; readonly zh: IntentWords } = {
 		expandAll: 'Expand all',
 		collapseAll: 'Collapse all',
 		toolCall: 'Tool call (parameters and result)',
-		runOrder: (k: number) => `done ${k}${k === 1 ? 'st' : k === 2 ? 'nd' : k === 3 ? 'rd' : 'th'}`
+		runOrder: (k: number) => `done ${k}${k === 1 ? 'st' : k === 2 ? 'nd' : k === 3 ? 'rd' : 'th'}`,
+		sameAbove: 'same as above',
+		actions: (n: number) => `${n} actions`,
+		stepsRange: (a: number, b: number) => `Steps ${a}-${b}`,
+		reasonCounts: (own: number, same: number, auto: number) => `Reasons: ${own} own · ${same} "same as above" · ${auto} filled in automatically`
 	},
 	zh: {
 		// allow-any-unicode-next-line
@@ -1848,7 +1936,15 @@ const WORDS: { readonly en: IntentWords; readonly zh: IntentWords } = {
 		// allow-any-unicode-next-line
 		toolCall: '工具调用（参数和结果）',
 		// allow-any-unicode-next-line
-		runOrder: (k: number) => `第 ${k} 个做`
+		runOrder: (k: number) => `第 ${k} 个做`,
+		// allow-any-unicode-next-line
+		sameAbove: '同上',
+		// allow-any-unicode-next-line
+		actions: (n: number) => `${n} 个动作`,
+		// allow-any-unicode-next-line
+		stepsRange: (a: number, b: number) => `第 ${a}-${b} 步`,
+		// allow-any-unicode-next-line
+		reasonCounts: (own: number, same: number, auto: number) => `理由：${own} 步自己写 · ${same} 步「同上」 · ${auto} 步自动补充`
 	}
 };
 
@@ -1886,9 +1982,30 @@ export function itemTitleText(it: IIntentItem): string {
 // allow-any-unicode-next-line
 const colonOf = (zh: boolean) => zh ? '：' : ': ';
 
+/** UI-190: the step with the real reason of `e`'s group (undefined: no group). */
+export function groupAnchor(t: IIntentTimeline, e: IIntentStepEntry): IIntentStepEntry | undefined {
+	if (e.group === undefined) {
+		return undefined;
+	}
+	return t.entries.find((x): x is IIntentStepEntry => x.k === 'step' && x.no === e.group);
+}
+
+/** UI-190: steps with their own reason / "same as above" / filled in automatically. */
+export function reasonCounts(t: IIntentTimeline): { own: number; same: number; auto: number; text: string } {
+	const steps = t.entries.filter((e): e is IIntentStepEntry => e.k === 'step' && e.no !== undefined);
+	const own = steps.filter(e => !!e.why && !e.same).length;
+	const same = steps.filter(e => e.same).length;
+	const auto = steps.filter(e => !e.why && !e.same).length;
+	return { own, same, auto, text: intentWords(t.zh).reasonCounts(own, same, auto) };
+}
+
 /** UI-190: the reason of a step: the AI's, else its Action marked auto. */
 function reasonOf(t: IIntentTimeline, e: IIntentStepEntry): string {
 	const w = intentWords(t.zh);
+	const anchor = groupAnchor(t, e);
+	if (e.same && anchor?.why) {
+		return `${anchor.why} (${w.sameAbove})`;
+	}
 	return e.why ?? (e.act ? `${e.act}${w.auto}` : w.noReason);
 }
 
@@ -1939,12 +2056,18 @@ export function stepChain(t: IIntentTimeline, e: IIntentStepEntry): IChainLine[]
 	const lines: IChainLine[] = [];
 	const ui190 = e.no !== undefined;
 	const tag = (text: string, p: StepPart, auto: boolean) => missing.has(p) ? `${text} - ${w.autoMissing}` : auto ? `${text}${w.auto}` : text;
-	lines.push(e.why ? { part: 'why', label: w.part.why, text: e.why } : { part: 'why', label: w.part.why, text: tag(e.act ?? w.noReason, 'why', true), kind: missing.has('why') ? 'warn' : 'auto' });
+	const anchor = e.same ? groupAnchor(t, e) : undefined;
+	if (anchor?.why) {
+		lines.push({ part: 'why', label: w.part.why, text: `${anchor.why} (${w.sameAbove})` });
+	} else {
+		lines.push(e.why ? { part: 'why', label: w.part.why, text: e.why } : { part: 'why', label: w.part.why, text: tag(e.act ?? w.noReason, 'why', true), kind: missing.has('why') ? 'warn' : 'auto' });
+	}
 	if (e.fixes) {
 		lines.push({ part: 'fixing', label: w.fixing(e.fixes.step), text: `${w.whyWrong}${colon}${e.fixes.why ?? `${w.notGiven}${w.auto}`}`, kind: 'fix', link: e.fixes.step });
 	}
 	if (ui190) {
-		lines.push(e.expect ? { part: 'expect', label: w.part.expect, text: e.expect } : { part: 'expect', label: w.part.expect, text: tag(w.notGiven, 'expect', false), kind: missing.has('expect') ? 'warn' : 'muted' });
+		const expect = e.expect ?? (anchor?.expect ? `${anchor.expect} (${w.sameAbove})` : undefined);
+		lines.push(expect ? { part: 'expect', label: w.part.expect, text: expect } : { part: 'expect', label: w.part.expect, text: tag(w.notGiven, 'expect', false), kind: missing.has('expect') ? 'warn' : 'muted' });
 		lines.push({ part: 'action', label: w.part.action, text: e.act ?? e.tool, kind: 'muted' });
 	}
 	// the AI's words about the result, unless the call failed (then what really came back)
@@ -2105,6 +2228,9 @@ export function timelineText(t: IIntentTimeline): string {
 	}
 	if (t.gate?.rejected) {
 		lines.push(w.gateLine(t.gate));
+	}
+	if (t.entries.some(e => e.k === 'step' && e.no !== undefined)) {
+		lines.push(reasonCounts(t).text);
 	}
 	for (const g of groupedTimeline(t)) {
 		lines.push('', `${itemTitleText(g.item)} [${itemStateText(t, g.item)}]`);

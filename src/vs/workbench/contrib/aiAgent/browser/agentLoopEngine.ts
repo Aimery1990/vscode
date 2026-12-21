@@ -6,7 +6,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
 import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, NOTES_TRANSCRIPT, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, NO_PROGRESS_TOOLS_OFF_MESSAGE, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_MESSAGE, TOOLS_OFF_NOTICE, toolsOffDue, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
 import { coerceArgsToSchema, toolArgsErrorForModel } from '../common/toolArgs.js';
-import { buildPlanRequest, buildReplanRequest, IntentTracker, IReplanDecision, IReplanDue, MAX_REPLANS_PER_ITEM, parseIntentPlan, parseReplan, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, stripStepFields, withStepFields } from '../common/intentPlan.js';
+import { buildPlanRequest, buildReplanRequest, IntentTracker, isChangeTool, IReplanDecision, IReplanDue, MAX_REPLANS_PER_ITEM, parseIntentPlan, parseReplan, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, stripStepFields, withStepFields } from '../common/intentPlan.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { AnthropicAdapter } from './llmProviders/anthropicAdapter.js';
 import { GeminiAdapter } from './llmProviders/geminiAdapter.js';
@@ -466,7 +466,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					// turns in a row, then it runs with the parts filled in code). No events: it is no step of the run.
 					// a tool that is not in the list (not allowed / unknown) has no step fields, and with the tools off (UI-185) the
 					// model saw no fields: neither is gated (they are handled as before)
-					const gate = call.argsProblem || toolsOff || !stepFieldsOf.has(call.name) ? { run: true as const, auto: [] } : tracker.gate(fields?.fields ?? {}, step);
+					const gate = call.argsProblem || toolsOff || !stepFieldsOf.has(call.name) ? { run: true as const, auto: [] } : tracker.gate(fields?.fields ?? {}, step, call.name, !!laterReason.get(sent));
 					if (!gate.run) {
 						emitIntent();
 						return { call, outcome: { text: gate.message, isError: true } };
@@ -509,6 +509,12 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				emit({ kind: 'tool_result', step, call, outcome, durationMs: Date.now() - start });
 				return { call, outcome };
 			};
+			// UI-190: "same as below" is allowed when a later call of this turn gives the full reason
+			const laterReason = new Map<IAgentToolCall, boolean>();
+			if (tracker) {
+				const parsed = turn.toolCalls.map(c => c.argsProblem ? undefined : stripStepFields(c.args, stepFieldsOf.get(c.name) ?? []).fields);
+				turn.toolCalls.forEach((c, i) => laterReason.set(c, parsed.slice(i + 1).some((f, j) => !!f?.why && !isChangeTool(turn.toolCalls[i + 1 + j].name))));
+			}
 			const parallel = new Set(request.parallelTools ?? []);
 			const maxParallel = Math.max(1, request.maxParallel ?? 3);
 			for (let i = 0; i < turn.toolCalls.length;) {
