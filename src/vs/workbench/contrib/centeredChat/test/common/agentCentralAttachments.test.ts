@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { ATTACHMENT_TEXT_MAX, attachmentsPromptBlock, dragHasFiles, imageMimeType, isTextAttachment, pastedFileName, splitDataUrl } from '../../common/agentCentralAttachments.js';
+import { ATTACHMENT_TEXT_MAX, attachmentsPromptBlock, dragHasFiles, imageMimeType, isTextAttachment, pastedFileName, sentAttachmentsShown, splitDataUrl, VOICE_NOTE_NOT_SENT_TEXT } from '../../common/agentCentralAttachments.js';
 
 suite('UI-145 Agent Central attachments (paste / drop)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -52,5 +52,19 @@ suite('UI-145 Agent Central attachments (paste / drop)', () => {
 		assert.strictEqual(attachmentsPromptBlock([]), '');
 		const long = attachmentsPromptBlock([{ name: 'big.log', size: 1, text: 'x'.repeat(ATTACHMENT_TEXT_MAX + 10) }]);
 		assert.ok(long.includes('... (10 more characters not sent)'));
+	});
+});
+
+suite('UI-191 voice notes in a sent message', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('a voice note gets no "Attached:" line; a failed one gets the muted line once', () => {
+		const file = { name: 'notes.txt' };
+		const audioFile = { name: 'song.mp3', isAudio: true };
+		const voice = { name: 'Voice Note 10:00:00.webm', isVoiceNote: true };
+		assert.deepStrictEqual(sentAttachmentsShown([file, audioFile]), { listed: [file, audioFile] });
+		assert.deepStrictEqual(sentAttachmentsShown([voice, file, voice]), { listed: [file], voiceNoteNotSent: VOICE_NOTE_NOT_SENT_TEXT });
+		assert.deepStrictEqual(sentAttachmentsShown([]), { listed: [] });
+		assert.strictEqual(VOICE_NOTE_NOT_SENT_TEXT, 'Voice note not transcribed \u2014 only your typed text was sent to the AI.');
 	});
 });

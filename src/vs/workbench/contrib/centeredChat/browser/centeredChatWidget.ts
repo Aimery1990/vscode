@@ -94,7 +94,7 @@ import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 import { CHAT_HISTORY_SEARCH_TOOL_ID, describeMemoryChange, IAgentMemoryService, IMemoryChange, IMemoryChatSource, MEMORY_TOOL_IDS, MEMORY_WRITE_TOOL_ID } from '../common/agentMemory.js';
 import { instructionFilesBlock, readInstructionFiles } from '../../aiAgent/common/instructionFiles.js';
 import { AgentMemoryPanel } from './agentMemoryPanel.js';
-import { attachmentsPromptBlock, dragHasFiles, DROP_TO_ATTACH_TEXT, IAttachmentForPrompt, imageMimeType, isTextAttachment, MODEL_IMAGE_MAX_BASE64, MODEL_IMAGE_MAX_SIDE, MODEL_IMAGE_MIME_TYPES, pastedFileName, splitDataUrl } from '../common/agentCentralAttachments.js';
+import { attachmentsPromptBlock, dragHasFiles, DROP_TO_ATTACH_TEXT, IAttachmentForPrompt, imageMimeType, isTextAttachment, MODEL_IMAGE_MAX_BASE64, MODEL_IMAGE_MAX_SIDE, MODEL_IMAGE_MIME_TYPES, pastedFileName, sentAttachmentsShown, splitDataUrl, VOICE_NOTE_ONLY_TEXT } from '../common/agentCentralAttachments.js';
 import { decodeBase64 } from '../../../../base/common/buffer.js';
 import { CHAT_IMAGES_FOLDER_NAME, chatImageMissingText, chatImageNotKeptText, deleteChatImages, IChatImageRecord, IChatImageToKeep, parseChatImageRecords, readChatImage, saveChatImages } from '../common/agentCentralChatImages.js';
 import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
@@ -115,6 +115,8 @@ interface IAttachment {
 	size: number;
 	url?: string;
 	isAudio?: boolean;
+	/** UI-191: a dictated recording (kept only while it is transcribed or when that failed); its audio is never sent. */
+	isVoiceNote?: boolean;
 	duration?: number;
 	/** UI-145: the file type (empty when unknown). */
 	mimeType?: string;
@@ -4445,14 +4447,14 @@ export class CenteredChatWidget extends Disposable {
 	/**
 	 * UI-145: what goes to the model for the attachments: the images (scaled down / converted to a type every vision
 	 * provider takes) and the message part that lists all of them (with the content of text files). Voice notes are left
-	 * out (they are transcribed into the text).
+	 * out (they are transcribed into the text); an audio file attached by the user is listed by name only (UI-191).
 	 */
 	private async attachmentsForModel(attachments: readonly IAttachment[]): Promise<{ images: IAgentImage[]; block: string; byAttachment: Map<IAttachment, IAgentImage> }> {
 		const images: IAgentImage[] = [];
 		const byAttachment = new Map<IAttachment, IAgentImage>();
 		const listed: IAttachmentForPrompt[] = [];
 		for (const att of attachments) {
-			if (att.isAudio) {
+			if (att.isVoiceNote) {
 				continue;
 			}
 			await att.reading;
@@ -4754,6 +4756,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (!text && this.activeAttachments.length === 0 && !hasModifiedLocator) {
 			return;
 		}
+		// UI-191: a voice note that was not transcribed is never sent, so it alone is nothing to send
+		if (!text && !hasModifiedLocator && this.activeAttachments.every(a => a.isVoiceNote)) {
+			this.showInlineNotice(VOICE_NOTE_ONLY_TEXT);
+			return;
+		}
 
 		if (!this.messagesContainer) { return; }
 
@@ -4981,8 +4988,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const userWords = fullPrompt;
 		// UI-145: the attachments of this message (images go to the model as images, see attachmentsForModel)
 		const sentAttachments = this.activeAttachments.slice();
-		if (sentAttachments.length > 0) {
-			sentAttachments.forEach(att => {
+		// UI-191: no "Attached:" line for a voice note (its audio is never sent); one muted line when one failed
+		const shownAttachments = sentAttachmentsShown(sentAttachments);
+		if (shownAttachments.voiceNoteNotSent) {
+			append(userMsg, $('.centered-chat-msg-image-note.centered-chat-msg-voice-note-not-sent')).textContent = shownAttachments.voiceNoteNotSent;
+		}
+		if (shownAttachments.listed.length > 0) {
+			shownAttachments.listed.forEach(att => {
 				const attachmentLabel = append(userMsg, $('div'));
 				attachmentLabel.style.fontSize = '9px';
 				attachmentLabel.style.opacity = '0.7';
@@ -6756,7 +6768,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	private attachVoiceRecording(recording: IVoiceRecording): void {
-		if (recording.attached) {
+		// UI-191: once only, but again after the message it was in has been sent and its Retry failed
+		if (recording.attached && this.activeAttachments.some(a => a.url === recording.url)) {
 			return;
 		}
 		recording.attached = true;
@@ -6767,9 +6780,24 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			size: recording.blob.size,
 			url: recording.url,
 			isAudio: true,
+			isVoiceNote: true,
 			duration: recording.duration
 		});
 		this.renderAttachmentTags();
+	}
+
+	/**
+	 * UI-191: the text of the recording is in the input: its Voice Note chip goes away and the recording is freed (it is
+	 * only kept for Retry while transcribing or after a failure).
+	 */
+	private detachVoiceRecording(recording: IVoiceRecording): void {
+		const index = this.activeAttachments.findIndex(a => a.url === recording.url);
+		if (index >= 0) {
+			this.activeAttachments.splice(index, 1);
+			this.renderAttachmentTags();
+		}
+		recording.attached = false;
+		URL.revokeObjectURL(recording.url);
 	}
 
 	/**
@@ -6797,7 +6825,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			if (text) {
 				this.insertVoiceText(recording, text);
 			}
-			if (!text || result.error) {
+			if (text && !result.error) {
+				this.detachVoiceRecording(recording);
+			} else {
 				this.attachVoiceRecording(recording);
 				const reason = !result.error
 					? 'No speech was recognized in the recording.'

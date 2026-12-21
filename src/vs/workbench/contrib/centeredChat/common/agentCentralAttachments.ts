@@ -119,3 +119,19 @@ export function attachmentsPromptBlock(attachments: readonly IAttachmentForPromp
 	});
 	return [`Attached files:\n${lines.join('\n')}`, ...contents].join('\n\n');
 }
+
+/** UI-191: the muted line of a sent message that had a voice note whose transcription failed (its audio is never sent). */
+export const VOICE_NOTE_NOT_SENT_TEXT = 'Voice note not transcribed — only your typed text was sent to the AI.';
+
+/** UI-191: shown instead of sending when the only thing to send is a voice note that was not transcribed. */
+export const VOICE_NOTE_ONLY_TEXT = 'Nothing to send: the voice note has no text.';
+
+/**
+ * UI-191: which attachments of a sent message get an "Attached: <name>" line (voice notes do not: what was said is in
+ * the text, the audio never goes to the AI), and the one muted line for a voice note still attached because its
+ * transcription failed ({@link VOICE_NOTE_NOT_SENT_TEXT}).
+ */
+export function sentAttachmentsShown<T extends { readonly name: string; readonly isVoiceNote?: boolean }>(attachments: readonly T[]): { listed: T[]; voiceNoteNotSent?: string } {
+	const listed = attachments.filter(a => !a.isVoiceNote);
+	return listed.length < attachments.length ? { listed, voiceNoteNotSent: VOICE_NOTE_NOT_SENT_TEXT } : { listed };
+}
