@@ -1197,7 +1197,10 @@ export class IntentTracker {
 
 	private flag(e: IIntentStepEntry, signal: string, line: string): void {
 		e.wrong = { status: 'suspect', signal, ...(e.state === 'failed' ? { failed: true } : {}) };
-		e.progress = { level: 'back', why: signal, auto: true };
+		// the AI's own progress words are kept; else the flag sets it back
+		if (!e.progress || e.progress.auto) {
+			e.progress = { level: 'back', why: signal, auto: true };
+		}
 		this.checks.push(line);
 	}
 
@@ -1276,7 +1279,9 @@ export class IntentTracker {
 		// allow-any-unicode-next-line
 		const signal = this.timeline.zh ? `这一步失败了，答案却说成功了：“${quote}”` : `it failed, but the answer says it succeeded: "${quote}"`;
 		e.wrong = { ...(e.wrong ?? {}), status: e.wrong?.status ?? 'suspect', signal, failed: true };
-		e.progress = { level: 'back', why: signal, auto: true };
+		if (!e.progress || e.progress.auto) {
+			e.progress = { level: 'back', why: signal, auto: true };
+		}
 		return true;
 	}
 

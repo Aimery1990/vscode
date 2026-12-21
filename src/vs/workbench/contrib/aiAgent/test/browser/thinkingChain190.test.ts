@@ -268,7 +268,9 @@ suite('UI-190 thinking chain', () => {
 			{ text: 'Renamed, but step 1 set a wrong title and was not fixed.' }
 		];
 		const transport = new FakeLlmTransport(replies, { plan: () => PLAN1 });
-		const result = await runAgentLoop(transport, req({ intent: { request: 'Q', zh: false } }), { invokeTool: async () => ({ text: '{"success":true}' }) }, CancellationToken.None);
+		let sentBack = 0;
+		const result = await runAgentLoop(transport, req({ intent: { request: 'Q', zh: false } }), { invokeTool: async () => ({ text: '{"success":true}' }), onAnswerSentBack: () => sentBack++ }, CancellationToken.None);
+		assert.strictEqual(sentBack, 1, 'the caller lets the next answer replace the first one');
 		const told = transport.requests.map(r => String(msgs(r).at(-1)!.content)).filter(x => x.startsWith('Not fixed: step 1'));
 		assert.strictEqual(told.length, 1);
 		assert.strictEqual(result.finalText, 'Renamed, but step 1 set a wrong title and was not fixed.');

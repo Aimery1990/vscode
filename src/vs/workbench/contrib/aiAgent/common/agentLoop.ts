@@ -299,6 +299,11 @@ export interface IAgentLoopCallbacks {
 	 * its answer with what it has (its tool calls only repeated what it already had). Once on, it stays on.
 	 */
 	wrapUpNow?(): boolean;
+	/**
+	 * UI-190: the loop sent the answer just written back to the model itself (a wrong change is not fixed): the caller
+	 * lets the next answer take its place (like an answer its own check sent back).
+	 */
+	onAnswerSentBack?(): void;
 }
 
 /**

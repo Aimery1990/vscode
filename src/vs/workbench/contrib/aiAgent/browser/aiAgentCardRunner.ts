@@ -1001,6 +1001,14 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			invokeTool,
 			// UI-187: the calls only repeat what the agent already read: tools off, it gives its result
 			wrapUpNow: () => noProgress.stalled,
+			// UI-190: the loop asked the agent to fix a wrong change first: the answer it had written stays in the steps
+			onAnswerSentBack: () => {
+				if (live.text.trim()) {
+					trace.push({ step: live.step, kind: 'text', text: keep(live.text.trim()) });
+					live.text = '';
+					changed();
+				}
+			},
 			onAnswer: async (text: string, budget: IAgentToolBudget, token: CancellationToken): Promise<IAgentAnswerReply> => {
 				if (!json) {
 					// CI-196: a text answer: judged by meaning against the goal

@@ -397,6 +397,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					// a wrong change not fixed: the model is told once to fix it or to say so in its answer
 					const reminder = !toolsOff && (!Number.isFinite(maxSteps) || maxSteps - steps - subSteps >= 1) ? tracker.finalReminder() : undefined;
 					if (reminder) {
+						try { callbacks.onAnswerSentBack?.(); } catch { /* a listener problem never breaks the run */ }
 						addUserMessage(lang(reminder));
 						continue;
 					}

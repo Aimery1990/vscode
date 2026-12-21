@@ -321,9 +321,9 @@
 /* many steps: the segments get narrower (at least 2px) so the bar never makes the view scroll sideways */
 .intent-seg {
 	display: inline-block;
-	flex: 1 1 10px;
+	flex: 0 1 10px;
+	width: 10px;
 	min-width: 2px;
-	max-width: 10px;
 	height: 6px;
 	border-radius: 2px;
 	background: var(--vscode-widget-border, rgba(128, 128, 128, 0.35));

@@ -6108,6 +6108,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			stepLimit: () => repeats.stepLimit(centralMaxSteps),
 			// UI-187: the calls only repeat what the AI already read: tools off, it writes its answer
 			wrapUpNow: () => repeats.stalled,
+			// UI-190: the loop asked the AI to fix a wrong change first: its next answer takes the place of this one
+			onAnswerSentBack: () => claimGuard.replaceSentBack(shown.slice(stepTextStart)),
 			onEvent: e => {
 				if (e.kind === 'step_start') {
 					step = e.step;
