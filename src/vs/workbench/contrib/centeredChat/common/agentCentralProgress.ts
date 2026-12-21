@@ -263,6 +263,8 @@ export class AgentCentralProgress {
 	stopReason: AgentStopReason | undefined;
 	/** Saved answers: the counts as saved (the rows may be cut). */
 	private savedSteps: number | undefined;
+	/** UI-188: the row of the plan call was added. */
+	private planRow = false;
 	/** CI-193: tokens per model name (the selected model; the Fast model of look-ups and summaries). */
 	byModel: Readonly<Record<string, IAgentUsage>> = {};
 
@@ -349,6 +351,15 @@ export class AgentCentralProgress {
 					row.tools = (row.tools ?? 0) + 1;
 				}
 				this.rows.push({ kind: 'tool', step: e.step, at: this.elapsedAt(), state: 'running', tool: e.call.name });
+				break;
+			}
+			case 'intent': {
+				// UI-188: the plan call (no tools) made the items of the request: one row
+				if (!this.planRow) {
+					this.planRow = true;
+					const n = e.timeline.items.length;
+					this.rows.push({ kind: 'tool', step: this.step, at: this.elapsedAt(), state: e.timeline.planNote ? 'failed' : 'ok', ms: 0, label: `Understood the request: ${n} item${n === 1 ? '' : 's'}`, detail: [`Understood the request: ${n} item${n === 1 ? '' : 's'}`, ...e.timeline.items.map(i => `${i.n}. ${i.title}${i.doneWhen ? ` (done when: ${i.doneWhen})` : ''}`), ...(n > 1 ? [`Order: ${e.timeline.order.join(' -> ')}${e.timeline.orderWhy ? ` (${e.timeline.orderWhy})` : ''}`] : []), ...(e.timeline.planNote ? [e.timeline.planNote] : [])].join('\n') });
+				}
 				break;
 			}
 			case 'tool_result': {

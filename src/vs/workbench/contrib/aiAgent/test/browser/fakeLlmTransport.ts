@@ -6,6 +6,7 @@ import { bufferToStream, VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
 import { ILlmTransport } from '../../browser/llmProviders/llmHttp.js';
+import { PLAN_SYSTEM_PROMPT, REPLAN_SYSTEM_PROMPT } from '../../common/intentPlan.js';
 
 /*
  * CI-140: a scripted model for unit tests (no network, no key). Each request gets the next scripted answer, in the
@@ -102,16 +103,48 @@ export function responsesBody(r: Exclude<ScriptedReply, { status: number }>): st
 	return JSON.stringify({ output, ...(r.cutOff ? { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } } : {}), usage: { input_tokens: r.usage?.input ?? 10, output_tokens: r.usage?.output ?? 5 } });
 }
 
+/** UI-188: whether a request is the plan call / the re-plan call of the agent loop (its system prompt). */
+export function isPlanRequest(req: IRecordedRequest): boolean {
+	return JSON.stringify(req.body).includes(JSON.stringify(PLAN_SYSTEM_PROMPT.split('\n')[0]).slice(1, -1));
+}
+export function isReplanRequest(req: IRecordedRequest): boolean {
+	return JSON.stringify(req.body).includes(JSON.stringify(REPLAN_SYSTEM_PROMPT.split('\n')[0]).slice(1, -1));
+}
+
+/**
+ * UI-188: the default answers of the plan and re-plan calls (one item; a new approach). They report 100 + 10 tokens (older tests count them in their totals; a test of the plan's own tokens scripts its reply with `plan`).
+ */
+export const DEFAULT_PLAN_REPLY: ScriptedReply = { text: '{"items":[{"title":"The request","done_when":"it is answered"}]}', usage: { input: 100, output: 10 } };
+export const DEFAULT_REPLAN_REPLY: ScriptedReply = { text: '{"decision":"new_approach","approach":"Try another way.","why":"The last steps brought nothing new."}', usage: { input: 100, output: 10 } };
+
+export interface IFakeLlmOptions {
+	/**
+	 * UI-188: the replies of the plan / re-plan calls. Default: they are answered with DEFAULT_PLAN_REPLY /
+	 * DEFAULT_REPLAN_REPLY and recorded in `planRequests` only (so the script and `requests` of older tests stay as they
+	 * were). `script`: they go to `replies` and `requests` like any other request.
+	 */
+	readonly plan?: 'default' | 'script' | ((req: IRecordedRequest, n: number) => ScriptedReply);
+}
+
 /** A scripted transport: `replies[n]` answers request n (in the format of the request's URL). */
 export class FakeLlmTransport implements ILlmTransport {
 	readonly requests: IRecordedRequest[] = [];
-	constructor(private readonly replies: ScriptedReply[] | ((req: IRecordedRequest, n: number) => ScriptedReply)) { }
+	/** UI-188: the plan and re-plan calls (unless `plan: 'script'`). */
+	readonly planRequests: IRecordedRequest[] = [];
+	constructor(private readonly replies: ScriptedReply[] | ((req: IRecordedRequest, n: number) => ScriptedReply), private readonly options: IFakeLlmOptions = {}) { }
 
 	async request(options: IRequestOptions, token: CancellationToken): Promise<IRequestContext> {
 		const req: IRecordedRequest = { url: options.url || '', headers: { ...(options.headers as Record<string, string>) }, body: JSON.parse(options.data || '{}') };
-		this.requests.push(req);
-		const n = this.requests.length - 1;
-		const reply = typeof this.replies === 'function' ? this.replies(req, n) : (this.replies[n] ?? { text: 'END' });
+		const plan = this.options.plan ?? 'default';
+		let reply: ScriptedReply;
+		if (plan !== 'script' && (isPlanRequest(req) || isReplanRequest(req))) {
+			this.planRequests.push(req);
+			reply = typeof plan === 'function' ? plan(req, this.planRequests.length - 1) : isPlanRequest(req) ? DEFAULT_PLAN_REPLY : DEFAULT_REPLAN_REPLY;
+		} else {
+			this.requests.push(req);
+			const n = this.requests.length - 1;
+			reply = typeof this.replies === 'function' ? this.replies(req, n) : (this.replies[n] ?? { text: 'END' });
+		}
 		if (isError(reply)) {
 			return response(reply.status, JSON.stringify({ error: { message: reply.error } }));
 		}

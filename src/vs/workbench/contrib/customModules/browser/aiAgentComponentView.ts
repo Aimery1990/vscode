@@ -25,6 +25,8 @@ import { REFERENCE_CHECK } from '../../aiAgent/common/referenceCheck.js';
 import { IPermissionHint } from '../../aiAgent/common/permissionHint.js';
 import { IPermissionHintCard } from '../../aiAgent/browser/permissionHintRunner.js';
 import { createModelPickerField } from './modelPickerField.js';
+import { renderIntentTimeline } from '../../aiAgent/browser/intentTimelineView.js';
+import { IIntentTimeline, readIntentTimeline, stepCallTexts } from '../../aiAgent/common/intentPlan.js';
 import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, routingStatusLine, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
 import { isOwnServerKey, OWN_SERVER_NO_LIMIT_TEXT } from '../../agentsManager/common/ownServer.js';
 
@@ -943,6 +945,8 @@ export interface IAiAgentRunViewState {
 	 * "Copy all steps" copies every step produced up to the click, not the steps of the last re-render.
 	 */
 	readonly current?: () => IAiAgentRunViewState;
+	/** UI-188: a running run: its plan and timeline so far (a finished run: `record.intent`). */
+	readonly intent?: IIntentTimeline;
 }
 
 const CHANGE_ICONS: Readonly<Record<AiAgentChangeKind, ThemeIcon>> = {
@@ -1291,6 +1295,27 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 		return;
 	}
 
+	// UI-188: how the agent worked on its Goal: the items, the order and the steps per item (the same view as Agent Central)
+	const intent = readIntentTimeline(state.running ? state.intent : rec?.intent);
+	if (intent) {
+		const traceNow = state.running ? state.trace : (rec?.trace ?? []);
+		const host = append(root, $('div.ai-agent-intent'));
+		let texts: Map<number, string> | undefined;
+		renderIntentTimeline(host, intent, {
+			stepText: index => {
+				const calls = traceNow.filter(t => (t.kind === 'tool' || t.kind === 'blocked') && !t.sub).map(t => ({ tool: t.tool ?? '', text: formatAiAgentStep(t) }));
+				// a workflow node keeps only the last steps (UI-173): they line up from the end; the first steps have no text
+				const steps = intent.entries.filter(x => x.k === 'step');
+				const missing = steps.slice(0, Math.max(0, steps.length - calls.length)).map(x => ({ tool: x.k === 'step' ? x.tool : '', text: '' }));
+				texts ??= stepCallTexts(intent, [...missing, ...calls], false);
+				return texts.get(index);
+			},
+			write: text => onCopy(text),
+			open: kept.intent,
+			running: state.running
+		});
+	}
+
 	// 2. notices
 	for (const n of (state.running ? state.notices : (rec?.notices ?? []))) {
 		const answerWarning = n.startsWith('Check the answer:');
@@ -1377,6 +1402,8 @@ interface IOpenState {
 	steps?: boolean;
 	readonly rows: Set<number>;
 	readonly more: Set<string>;
+	/** UI-188: the timeline steps the user opened */
+	readonly intent: Set<number>;
 }
 const openStates = new WeakMap<HTMLElement, IOpenState>();
 
@@ -1386,7 +1413,7 @@ function openStateOf(parent: HTMLElement, running: boolean): IOpenState {
 	if (old && old.running && running) {
 		return old;
 	}
-	const fresh: IOpenState = { running, rows: new Set(), more: new Set() };
+	const fresh: IOpenState = { running, rows: new Set(), more: new Set(), intent: new Set() };
 	openStates.set(parent, fresh);
 	return fresh;
 }

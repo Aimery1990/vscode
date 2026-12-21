@@ -6,6 +6,7 @@ import { ICompactOlderToolResults } from './toolResultFit.js';
 import { IStubOlderToolResults, ITranscriptOptions, IWrapUpOptions, WrapUpLimit } from './agentLongRun.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IToolArgsProblem } from './toolArgs.js';
+import { IIntentTimeline } from './intentPlan.js';
 
 /*
  * CI-140: the shared "model + tools" loop of AnyAgent (Agent Central and the AI Agent card use the same one).
@@ -52,6 +53,8 @@ export interface IAgentToolOutcome {
 	 */
 	readonly subUsage?: Readonly<Record<string, IAgentUsage>>;
 	readonly subSteps?: number;
+	/** UI-188: the caller's UI-187 check says the calls bring nothing new (a re-plan of the item is due). */
+	readonly noProgress?: boolean;
 }
 
 /** CI-193: what is left of the run's limits when a tool call starts (undefined: no limit). */
@@ -153,6 +156,21 @@ export interface IAgentLoopRequest {
 	 * step, the empty-answer nudge), e.g. "Answer in Chinese (the user's language)." Undefined: nothing added.
 	 */
 	readonly languageRule?: string;
+	/**
+	 * UI-188: plan the answer first (one call without tools lists the items asked for and their order), add the step
+	 * fields (item, why, verdict, item done) to every tool, re-plan an item that does not progress. Undefined: none of it.
+	 */
+	readonly intent?: IAgentIntentOptions;
+}
+
+/** UI-188: the request the plan is made from (see common/intentPlan.ts). */
+export interface IAgentIntentOptions {
+	/** The user's request word for word (Agent Central: the newest message; the AI Agent card: its Goal). It anchors every re-plan. */
+	readonly request: string;
+	/** A short text of the conversation before it (Agent Central), so a follow-up question is understood. */
+	readonly context?: string;
+	/** The timeline's words are in Chinese (the user's language). */
+	readonly zh: boolean;
 }
 
 /** CI-191: how a long run saves tokens and ends with a result (see agentLongRun.ts). */
@@ -197,6 +215,8 @@ export type AgentLoopEvent =
 	| { readonly kind: 'tool_call'; readonly step: number; readonly call: IAgentToolCall }
 	| { readonly kind: 'tool_result'; readonly step: number; readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome; readonly durationMs: number }
 	| { readonly kind: 'notice'; readonly text: string }
+	/** UI-188: the plan and its timeline changed (a copy of it) */
+	| { readonly kind: 'intent'; readonly timeline: IIntentTimeline }
 	| { readonly kind: 'usage'; readonly step: number; readonly usage: IAgentUsage; readonly total: IAgentUsage; /** CI-193: the model that used them */ readonly model?: string; /** CI-193: tokens per model so far */ readonly byModel?: Readonly<Record<string, IAgentUsage>> };
 
 export interface IAgentLoopResult {
@@ -227,6 +247,8 @@ export interface IAgentLoopResult {
 	readonly subSteps?: number;
 	/** UI-187: the tools were turned off early because the model's calls brought nothing new (`wrapUpNow`). */
 	readonly stalled?: boolean;
+	/** UI-188: the plan of the answer and how it went (`request.intent`). */
+	readonly intent?: IIntentTimeline;
 }
 
 /** CI-165: what the model is told when it replies with nothing after using tools (one time per run). */

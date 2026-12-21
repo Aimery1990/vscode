@@ -20072,7 +20072,7 @@ ${rawErr}
 				const maxSteps = live?.maxSteps ?? (ticketConfig.agentMaxSteps ?? templateConfig.agentMaxSteps ?? AI_AGENT_DEFAULTS.agentMaxSteps);
 				return running && live ? {
 					running: true, step: live.step, maxSteps, toolCalls: live.toolCalls, tokens: live.tokens, cached: live.cached, round: live.round, startedAt: live.startedAt,
-					trace: [...live.trace], notices: [...live.notices], streamingText: live.text, changes: live.changes, title: fieldLabel, permissionRequest: live.permissionRequest
+					trace: [...live.trace], notices: [...live.notices], streamingText: live.text, changes: live.changes, title: fieldLabel, permissionRequest: live.permissionRequest, intent: live.intent
 				} : { running: false, maxSteps, trace: [], notices: [], record, emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel };
 			};
 			const showRun = () => {

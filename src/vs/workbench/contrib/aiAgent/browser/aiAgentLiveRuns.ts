@@ -7,6 +7,7 @@ import { Emitter, Event } from '../../../../base/common/event.js';
 import { IAiAgentChange } from '../common/aiAgentChanges.js';
 import { IAiAgentRunRecord, IAiAgentTraceEntry } from '../common/aiAgentConfig.js';
 import { IPermissionRequest } from '../common/permissionRequest.js';
+import { IIntentTimeline } from '../common/intentPlan.js';
 
 /*
  * CI-140: the AI Agent cards running in this window, whatever started them (the card's Run, a ticket run, a workflow
@@ -34,6 +35,8 @@ export interface IAiAgentLiveRun {
 	changes: readonly IAiAgentChange[];
 	/** CI-202: the permission request the run waits on (shown on the card with its buttons). */
 	permissionRequest?: IPermissionRequest;
+	/** UI-188: the plan of the run and its timeline so far. */
+	intent?: IIntentTimeline;
 	/** Set when the run ended (kept until the next run of the card starts). */
 	result?: IAiAgentRunRecord;
 	readonly cts: CancellationTokenSource;

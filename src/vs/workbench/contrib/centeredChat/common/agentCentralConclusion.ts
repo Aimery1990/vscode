@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { AgentStopReason, IAgentLongRunOptions, IAgentLoopProgress } from '../../aiAgent/common/agentLoop.js';
+import { AgentStopReason, IAgentHistoryMessage, IAgentLongRunOptions, IAgentLoopProgress } from '../../aiAgent/common/agentLoop.js';
 import { AGENT_WRAP_UP, ITranscriptOptions, IWrapUpOptions, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_NOTICE, wrapUpNotice } from '../../aiAgent/common/agentLongRun.js';
 import { isMostlyChineseText } from '../../aiAgent/common/answerLanguage.js';
 
@@ -148,4 +148,19 @@ export function isMostlyChinese(text: string): boolean {
 export function finalizeConclusion(reply: string | undefined): string | undefined {
 	const text = String(reply ?? '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
 	return text || undefined;
+}
+
+/**
+ * UI-188: the short context of the conversation the plan call gets with the newest message (the last 4 turns, each cut
+ * to 500 characters), so a follow-up ("the first ticket and the second one") is understood. Undefined: no earlier turns.
+ */
+export function intentContextOf(history: readonly IAgentHistoryMessage[] | undefined): string | undefined {
+	const turns = (history ?? []).slice(-4).filter(m => String(m.text ?? '').trim());
+	if (!turns.length) {
+		return undefined;
+	}
+	return turns.map(m => {
+		const t = String(m.text).replace(/\s+/g, ' ').trim();
+		return `${m.role === 'user' ? 'User' : 'AI'}: ${t.length > 500 ? `${t.slice(0, 500)}...` : t}`;
+	}).join('\n');
 }

@@ -1,0 +1,204 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/*
+ * UI-188: "I understood you want:" with the item checklist, the order and the steps grouped by item (Agent Central
+ * answers and the AI Agent card's run view). The rows look like the UI-154 step rows.
+ */
+
+.intent-timeline {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin: 0 0 10px 0;
+	font-size: 12px;
+	line-height: 1.5;
+	min-width: 0;
+	color: var(--vscode-foreground);
+}
+
+.intent-timeline .codicon {
+	font-size: 12px;
+	flex: 0 0 auto;
+}
+
+.intent-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-weight: 600;
+}
+
+.intent-head .copy-icon-btn {
+	margin-left: auto;
+}
+
+.intent-item,
+.intent-group-title,
+.intent-note,
+.intent-replan,
+.intent-done {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	min-width: 0;
+}
+
+.intent-item .codicon,
+.intent-group-title .codicon,
+.intent-replan .codicon,
+.intent-done .codicon,
+.intent-step > summary .codicon {
+	margin-top: 3px;
+}
+
+.intent-item-text,
+.intent-entry-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	word-break: break-word;
+}
+
+.intent-item-state,
+.intent-done-when,
+.intent-why-here,
+.intent-order,
+.intent-note {
+	opacity: 0.8;
+}
+
+.intent-done-when {
+	display: block;
+	font-size: 11px;
+}
+
+.intent-order {
+	padding-left: 18px;
+}
+
+.intent-groups {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin-top: 4px;
+}
+
+.intent-group {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding-left: 8px;
+	border-left: 2px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+}
+
+.intent-group-title {
+	font-weight: 600;
+}
+
+.intent-why-here {
+	padding-left: 18px;
+	font-size: 11px;
+}
+
+.intent-step,
+.intent-replan,
+.intent-done {
+	padding-left: 14px;
+}
+
+.intent-step > summary {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	cursor: pointer;
+	list-style: none;
+	min-width: 0;
+}
+
+.intent-step > summary::-webkit-details-marker {
+	display: none;
+}
+
+.intent-step > summary .copy-icon-btn {
+	flex: 0 0 auto;
+}
+
+.intent-step-tool {
+	opacity: 0.65;
+	font-size: 11px;
+	margin-left: 4px;
+}
+
+.intent-step-body {
+	margin: 2px 0 4px 18px;
+	padding: 4px 6px;
+	max-height: 240px;
+	overflow: auto;
+	white-space: pre-wrap;
+	word-break: break-word;
+	font-family: var(--monaco-monospace-font, monospace);
+	font-size: 11px;
+	border-radius: 4px;
+	background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.1));
+}
+
+.intent-timeline .codicon.intent-ok {
+	color: var(--vscode-testing-iconPassed, #73c991);
+}
+
+.intent-timeline .codicon.intent-bad {
+	color: var(--vscode-errorForeground, #f14c4c);
+}
+
+.intent-timeline .codicon.intent-part {
+	color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.intent-timeline .codicon.intent-run {
+	color: var(--vscode-progressBar-background, #0e70c0);
+}
+
+.intent-timeline .codicon.intent-muted {
+	opacity: 0.7;
+}
+
+/* the copy buttons: the step rows' copy look (UI-169 / UI-175), shown on hover */
+.intent-timeline .intent-copy {
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 20px;
+	height: 18px;
+	margin: 0 0 0 2px;
+	padding: 0 3px;
+	border: 1px solid transparent;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--vscode-foreground, #cccccc);
+	opacity: 0.45;
+	cursor: pointer;
+}
+
+.intent-head:hover .intent-copy,
+.intent-step > summary:hover .intent-copy {
+	opacity: 0.8;
+}
+
+.intent-timeline .intent-copy:hover,
+.intent-timeline .intent-copy:focus-visible,
+.intent-timeline .intent-copy.copied {
+	opacity: 1;
+	background: rgba(255, 255, 255, 0.1);
+	border-color: rgba(255, 255, 255, 0.2);
+}
+
+.monaco-workbench.vs .intent-timeline .intent-copy:hover,
+.monaco-workbench.vs .intent-timeline .intent-copy:focus-visible,
+.monaco-workbench.vs .intent-timeline .intent-copy.copied,
+.monaco-workbench.hc-light .intent-timeline .intent-copy:hover,
+.monaco-workbench.hc-light .intent-timeline .intent-copy.copied {
+	background: rgba(0, 0, 0, 0.06);
+	border-color: rgba(0, 0, 0, 0.16);
+}

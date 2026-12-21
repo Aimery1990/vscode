@@ -48,7 +48,7 @@ import { AGENT_CENTRAL_WEB_TIMEOUT_MS, agentCentralLimits, agentCentralTimeLimit
 import { isOwnServerKey } from '../../agentsManager/common/ownServer.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { env as processEnv } from '../../../../base/common/process.js';
-import { AGENT_CENTRAL_ANSWER_RULE, buildConclusionRequest, centralLongRun, CONCLUSION_SYSTEM_PROMPT, finalizeConclusion, isMostlyChinese, needsConclusionCall, splitAnswerAndSteps, stepsFoldLabel, wrapUpRowLabel } from '../common/agentCentralConclusion.js';
+import { AGENT_CENTRAL_ANSWER_RULE, buildConclusionRequest, centralLongRun, CONCLUSION_SYSTEM_PROMPT, finalizeConclusion, intentContextOf, isMostlyChinese, needsConclusionCall, splitAnswerAndSteps, stepsFoldLabel, wrapUpRowLabel } from '../common/agentCentralConclusion.js';
 import { AGENT_CENTRAL_SESSIONS_STORAGE_KEY, chatDisplayName, hasChatMessages, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
 import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentHistoryMessage, IAgentImage, IAgentLoopProgress, IAgentLoopProvider, IAgentToolBudget, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
 import { IToolArgsProblem, toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
@@ -59,9 +59,11 @@ import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecisio
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
 import { AgentCentralProgress, IAgentProgressRecord } from '../common/agentCentralProgress.js';
 import { AgentCentralProgressView, IAgentProgressRowCopy } from './agentCentralProgressView.js';
-import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, webToolRefusal, progressRowCopyTexts } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, webToolRefusal, progressRowCopyTexts, webToolBlockTexts } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
+import { renderIntentTimeline } from '../../aiAgent/browser/intentTimelineView.js';
+import { IIntentTimeline, readIntentTimeline, stepCallTexts } from '../../aiAgent/common/intentPlan.js';
 import { AGENT_CENTRAL_LATEST_MESSAGE_RULE, AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE_SHOWN } from '../common/agentCentralClaimGuard.js';
 import { centralCheckContext, centralCheckGoesOnLine, centralCheckMissingLine, centralRewriteLine } from '../common/agentCentralCompletionCheck.js';
 import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText, confirmFalseClaim, FALSE_CLAIM_CORRECTIONS, FALSE_CLAIM_IGNORED } from '../../aiAgent/common/completionCheck.js';
@@ -377,6 +379,8 @@ export interface IChatMessageRecord {
 	fullTexts?: IChatFullText[];
 	/** UI-167: the images the user sent with this message (files in the chat's image folder, see agentCentralChatImages) */
 	images?: IChatImageRecord[];
+	/** UI-188: how the AI worked on this answer: the items it understood, their order and the steps per item */
+	intent?: IIntentTimeline;
 }
 
 /** CI-162: an earlier chat found by the chat history search, shown under the answer. */
@@ -398,6 +402,10 @@ interface IAnswerExtras {
 	readonly permissionHost?: HTMLElement;
 	/** CI-203 (D4): the user's own message this answer answers (deleting a ticket they did not ask to delete asks first) */
 	readonly userWords?: string;
+	/** UI-188: the plan of this answer and its timeline (saved with the answer) */
+	intent?: IIntentTimeline;
+	/** UI-188: called when the timeline changed (the answer draws it again) */
+	readonly onIntent?: () => void;
 }
 
 export interface IChatSessionRecord {
@@ -3409,7 +3417,8 @@ export class CenteredChatWidget extends Disposable {
 					...(webExtras.memoryChanges.length ? { memoryChanges: webExtras.memoryChanges } : {}),
 					...(webExtras.foundChats.length ? { foundChats: webExtras.foundChats } : {}),
 					...(webExtras.fullTexts.length ? { fullTexts: webExtras.fullTexts } : {}),
-					...(reply.progress.steps > 0 ? { progress: reply.progress.toRecord() } : {})
+					...(reply.progress.steps > 0 ? { progress: reply.progress.toRecord() } : {}),
+					...(webExtras.intent ? { intent: webExtras.intent } : {})
 				});
 				reply.done = true;
 				this.refreshIfShowing(webSessionId);
@@ -3550,6 +3559,11 @@ export class CenteredChatWidget extends Disposable {
 				if (savedProgress) {
 					// UI-169: each step row has Copy (the complete original text of the step)
 					aiMsg.appendChild(new AgentCentralProgressView(savedProgress, this.stepRowCopy(savedProgress, () => msg.content, () => msg.fullTexts)).element);
+				}
+				// UI-188: how the AI worked: the items it understood, the order and the steps per item (also after a restart)
+				const savedIntent = readIntentTimeline(msg.intent);
+				if (savedIntent) {
+					this.drawIntent(append(aiMsg, $('.centered-chat-intent')), savedIntent, () => msg.content, () => msg.fullTexts, new Set<number>(), false);
 				}
 				const aiContent = append(aiMsg, $('.centered-chat-ai-markdown-content'));
 				aiContent.classList.add(RENDERED_MARKDOWN_CLASS); // UI-177: a selection in it becomes Markdown again
@@ -3929,6 +3943,19 @@ export class CenteredChatWidget extends Disposable {
 	}
 
 	/** UI-169 (ANYAG-0807): the Copy of the step rows of an answer (`content` / `fullTexts`: the answer as it is now). */
+	/**
+	 * UI-188: the timeline of an answer into `host`: each step's full text is its tool block in the answer (the shortened
+	 * texts put back in full), matched in order by tool name; steps not run again have no block.
+	 */
+	private drawIntent(host: HTMLElement, timeline: IIntentTimeline, content: () => string, fullTexts: () => readonly IChatFullText[] | undefined, open: Set<number>, running: boolean): void {
+		let texts: Map<number, string> | undefined;
+		const stepText = (index: number) => {
+			texts ??= stepCallTexts(timeline, webToolBlockTexts(expandFullTexts(content() ?? '', fullTexts())), true);
+			return texts.get(index);
+		};
+		renderIntentTimeline(host, timeline, { stepText, write: text => this.clipboardService.writeText(text), open, running });
+	}
+
 	private stepRowCopy(progress: AgentCentralProgress, content: () => string, fullTexts: () => readonly IChatFullText[] | undefined): IAgentProgressRowCopy {
 		return {
 			rowText: i => progressRowCopyTexts(progress.toWeb(), content() ?? '', fullTexts())[i] ?? '',
@@ -5130,6 +5157,30 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}));
 		let endReason: AgentStopReason = 'done';
 
+		// UI-188: how the AI works on the request (the items, the order, the steps per item), drawn as the plan changes
+		const intentHost = append(aiMsg, $('.centered-chat-intent'));
+		const intentOpen = new Set<number>();
+		let intentFrame: number | null = null;
+		const drawIntentNow = () => {
+			if (extras.intent) {
+				this.drawIntent(intentHost, extras.intent, () => fullResponseText, () => extras.fullTexts, intentOpen, !finished);
+			}
+		};
+		const updateIntent = () => {
+			if (intentFrame === null) {
+				intentFrame = mainWindow.requestAnimationFrame(() => {
+					intentFrame = null;
+					drawIntentNow();
+				});
+			}
+		};
+		streamSessionDisposables.add(toDisposable(() => {
+			if (intentFrame !== null) {
+				mainWindow.cancelAnimationFrame(intentFrame);
+				intentFrame = null;
+			}
+		}));
+
 		const aiContent = append(aiMsg, $('.centered-chat-ai-markdown-content'));
 		aiContent.classList.add(RENDERED_MARKDOWN_CLASS); // UI-177: a selection in it becomes Markdown again
 		const typingCursor = append(aiContent, $('span.centered-chat-typing-cursor'));
@@ -5190,7 +5241,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 		// CI-202: a permission request of this answer shows under its text while the answer waits for the click
 		const permissionHost = append(aiMsg, $('.centered-chat-permission-requests'));
-		const extras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard(), permissionHost, userWords: userWords ?? prompt };
+		const extras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard(), permissionHost, userWords: userWords ?? prompt, onIntent: updateIntent };
 		try {
 			// CI-160: summarize the earlier messages first when the chat has grown long (only then the user waits for it)
 			let summarizing: HTMLElement | undefined;
@@ -5279,6 +5330,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 			// Final flush and register in message store
 			flushRender(true);
+			drawIntentNow();
 			try {
 				typingCursor.remove();
 			} catch { }
@@ -5311,7 +5363,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				...(extras.memoryChanges.length ? { memoryChanges: extras.memoryChanges } : {}),
 				...(extras.foundChats.length ? { foundChats: extras.foundChats } : {}),
 				...(extras.fullTexts.length ? { fullTexts: extras.fullTexts } : {}),
-				...(progress.steps > 0 ? { progress: progress.toRecord() } : {})
+				...(progress.steps > 0 ? { progress: progress.toRecord() } : {}),
+				...(extras.intent ? { intent: extras.intent } : {})
 			};
 			this.expandedBlocks.set(answerRecord, expandedBlocks);
 			this.appendMessageToSession(sessionId, answerRecord);
@@ -5990,6 +6043,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			...(limits.timeLimitMs ? { timeLimitMs: limits.timeLimitMs } : {}),
 			// UI-187: the wrap-up, tools-off and nudge messages name the answer language
 			languageRule,
+			// UI-188: the items asked for and their order first; every tool call says its item, why and the last verdict
+			intent: { request: userText, context: intentContextOf(options.history), zh: isMostlyChinese(userText) },
 			// UI-185: close to the step limit the model is told to stop reading and answer (the AI Agent card's CI-191 wrap-up)
 			longRun: centralLongRun(),
 			// CI-188: long coding answers: older large tool results are shortened, the newest stay full
@@ -6007,7 +6062,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					claimGuard.recordCall(call.name, repeated.text, true);
 					// UI-187: calls in a row that bring nothing new: a reminder, then the tools are turned off (wrapUpNow)
 					const reminder = this.centralNoProgressReminder(repeats, call.name, repeated.text, true, options.progress, options.onProgress);
-					return { text: reminder ? `${repeated.text}\n\n${reminder}` : repeated.text, blocked: repeated.text };
+					// UI-188: the reminder also re-plans the item (noProgress)
+					return { text: reminder ? `${repeated.text}\n\n${reminder}` : repeated.text, blocked: repeated.text, ...(reminder ? { noProgress: true } : {}) };
 				}
 				const outcome: { failed?: boolean } = {};
 				const text = await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
@@ -6024,7 +6080,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				// UI-187: a re-read of a shortened result says so
 				const notes = [repeated?.kind === 'reread' ? repeated.text : undefined, reminder, noProgress].filter((n): n is string => !!n);
 				const forModel = notes.length ? `${text}\n\n${notes.join('\n\n')}` : text;
-				return outcome.failed ? { text: forModel, isError: true } : { text: forModel };
+				return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(noProgress ? { noProgress: true } : {}) };
 			},
 			// CI-172: an answer with a typed tool record (structural) is sent back once; CI-196: then the check by meaning
 			onAnswer: async (text, budget, token) => {
@@ -6052,6 +6108,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					options.progress.stepLimit = repeats.stepLimit(centralMaxSteps);
 					options.progress.handle(e);
 					options.onProgress?.();
+				}
+				if (e.kind === 'intent' && options.extras) {
+					// UI-188: the plan and its timeline (drawn above the answer, saved with it)
+					options.extras.intent = e.timeline;
+					options.extras.onIntent?.();
 				}
 				if (e.kind === 'text_delta') {
 					onToken(e.text);

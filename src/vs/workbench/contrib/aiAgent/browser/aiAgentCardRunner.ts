@@ -27,6 +27,7 @@ import { AI_AGENT_PERMISSIONS, allowedToolIds, permissionById, isTemplateChangeT
 import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, IShellConfirmAsk, deniedResultText, IPermissionAnswer, IPermissionRequest, needsWords, permissionAnswerWords, runAskingPermission, unansweredResultText } from '../common/permissionRequest.js';
 import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE, IAccessRefusal, parseAccessRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { runAgentLoop } from './agentLoopEngine.js';
+import { isMostlyChineseText } from '../common/answerLanguage.js';
 import { aiAgentLiveRuns } from './aiAgentLiveRuns.js';
 import { resolveAgentModel } from './aiAgentModel.js';
 // CI-193: model routing (the Fast model for look-ups and notes) and the anyagent_explore helper
@@ -686,7 +687,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			const repeat = ends ? undefined : fileReads.check(call.name, call.args, live.step);
 			if (repeat?.kind === 'block') {
 				const remind = noProgress.onResult(call.name, repeat.text, true) === 'remind';
-				return { text: remind ? `${repeat.text}\n\n${NO_PROGRESS_REMINDER}` : repeat.text, blocked: repeat.text };
+				// UI-188: the reminder also re-plans the item (noProgress)
+				return { text: remind ? `${repeat.text}\n\n${NO_PROGRESS_REMINDER}` : repeat.text, blocked: repeat.text, ...(remind ? { noProgress: true } : {}) };
 			}
 			let outcome = await invokeToolOnce(call, token, budget);
 			if (!ends) {
@@ -694,7 +696,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				const remind = noProgress.onResult(call.name, outcome.text, !!outcome.blocked) === 'remind';
 				const notes = [repeat?.kind === 'reread' ? repeat.text : undefined, remind ? NO_PROGRESS_REMINDER : undefined].filter((n): n is string => !!n);
 				if (notes.length) {
-					outcome = { ...outcome, text: `${outcome.text}\n\n${notes.join('\n\n')}` };
+					outcome = { ...outcome, text: `${outcome.text}\n\n${notes.join('\n\n')}`, ...(remind ? { noProgress: true } : {}) };
 				}
 			}
 			if (ends || accessStopped) {
@@ -962,6 +964,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			timeLimitMs: c.agentTimeLimitSec ? c.agentTimeLimitSec * 1000 : undefined,
 			maxTotalTokens: c.agentMaxTokens,
 			toolResultLimit: AI_AGENT_TOOL_RESULT_LIMIT,
+			// UI-188: the items the Goal asks for and their order first; every tool call says its item, why and the last verdict
+			intent: { request: input.goal, zh: isMostlyChineseText(input.goal) },
 			// CI-191: older tool results become stubs (in batches, so the provider cache keeps hitting), a long
 			// conversation is folded into notes, and close to a limit the AI is told to deliver what it has
 			longRun: { stubs: AGENT_LONG_RUN_STUBS, foldAtChars: AGENT_FOLD_AT_CHARS, wrapUp: AGENT_WRAP_UP, baseUserMessage, ...(input.resume?.notes ? { priorNotes: input.resume.notes } : {}) },
@@ -1048,6 +1052,10 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					case 'usage':
 						live.tokens = e.total.input + e.total.output;
 						live.cached = e.total.cached;
+						break;
+					case 'intent':
+						// UI-188: the plan and its timeline (the card's run view draws it)
+						live.intent = e.timeline;
 						break;
 				}
 				changed();
@@ -1156,7 +1164,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			...(progress ? { progress } : {}),
 			...(round > 1 ? { round, allRounds } : {}),
 			...(doneSummary ? { whatWasDone: doneSummary } : {}),
-			...(result.wrappedUp ? { wrappedUp: result.wrappedUp } : {})
+			...(result.wrappedUp ? { wrappedUp: result.wrappedUp } : {}),
+			...(result.intent ? { intent: result.intent } : {})
 		};
 		return record;
 	} finally {

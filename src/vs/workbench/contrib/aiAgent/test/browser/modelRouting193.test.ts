@@ -342,8 +342,9 @@ suite('CI-193 model routing', () => {
 		assert.ok(systemOf(helperReqs[0]).includes('1. /proj'));
 		assert.deepStrictEqual(ran.map(r => r.tool), ['anyagent_search_files', 'anyagent_read_file'], 'the helper\'s calls ran with the card\'s own tools');
 		// usage per model, and the total of both
-		assert.deepStrictEqual(record.usage.byModel, { [STRONG]: { input: 4300, output: 55 }, [FAST]: { input: 1200, output: 60, cached: 200 } });
-		assert.deepStrictEqual([record.usage.input, record.usage.output, record.usage.cached], [5500, 115, 200]);
+		// UI-188: + 100 / 10 of the plan call (the fake's default plan reply)
+		assert.deepStrictEqual(record.usage.byModel, { [STRONG]: { input: 4400, output: 65 }, [FAST]: { input: 1200, output: 60, cached: 200 } });
+		assert.deepStrictEqual([record.usage.input, record.usage.output, record.usage.cached], [5600, 125, 200]);
 		assert.deepStrictEqual([record.steps, record.toolCalls], [2, 1]);
 		// the helper's steps are nested under its call and name the model
 		assert.deepStrictEqual(record.trace.map(t => [t.step, t.kind, t.tool ?? '', t.sub ? `${t.sub.model}#${t.sub.step}` : '']), [
@@ -356,7 +357,7 @@ suite('CI-193 model routing', () => {
 		assert.deepStrictEqual(toolsUsedOfTrace(record.trace), [EXPLORE_TOOL]);
 		assert.ok(!JSON.stringify(record).includes(KEY), 'secrets of tool results are masked in the helper\'s steps too');
 		const log = formatAiAgentLog(record, 'AI Agent');
-		assert.ok(log.includes(`By model: ${STRONG}: input 4,300, output 55 · ${FAST}: input 1,200 (cached 200), output 60`), log.slice(0, 600));
+		assert.ok(log.includes(`By model: ${STRONG}: input 4,400, output 65 · ${FAST}: input 1,200 (cached 200), output 60`), log.slice(0, 600));
 		assert.ok(log.includes(`    Step 1 · Explore helper (${FAST}) step 1 · Used tool: anyagent_search_files`));
 		assert.ok(log.includes('      src/retry.ts:12: export const RETRY_DELAY_MS = 250;'), 'Copy all steps has the helper\'s full results');
 		// stored with the card and read back
@@ -377,7 +378,8 @@ suite('CI-193 model routing', () => {
 		assert.ok(!(transport.requests[0].body.tools as { function: { name: string } }[]).some(t => t.function.name === EXPLORE_TOOL));
 		assert.ok(!systemOf(transport.requests[0]).includes('LOOKING THINGS UP'));
 		assert.ok(!systemOf(transport.requests[0]).includes(EXPLORE_TOOL));
-		assert.deepStrictEqual(record.usage.byModel, { [STRONG]: { input: 1700, output: 20 } });
+		// UI-188: + 100 / 10 of the plan call
+		assert.deepStrictEqual(record.usage.byModel, { [STRONG]: { input: 1800, output: 30 } });
 		assert.ok(record.trace.every(t => !t.sub));
 		// a model that asks for the helper anyway gets a plain refusal, and no Fast model call is made
 		const asks = await runCard({ agentAutoModel: false }, r => (r.body.messages as { role: string }[]).some(m => m.role === 'tool') ? { text: 'ok' } : { tools: [{ name: EXPLORE_TOOL, args: { question: 'x' }, id: 'e1' }] });
@@ -428,7 +430,8 @@ suite('CI-193 model routing', () => {
 		assert.ok(Date.now() - started < 3000, 'Stop does not wait for the helper\'s model call');
 		assert.strictEqual(record.stopReason, 'cancelled');
 		assert.strictEqual(transport.requests.filter(r => !isHelper(r)).length, 1, 'the main model is not called again after Stop');
-		assert.deepStrictEqual(record.usage.byModel?.[STRONG], { input: 2000, output: 30 });
+		// UI-188: + 100 / 10 of the plan call
+		assert.deepStrictEqual(record.usage.byModel?.[STRONG], { input: 2100, output: 40 });
 	});
 
 	test('features on the Default Model (ticket summaries, Quick Notes): the Fast model of its key while the app-wide switch is on', async () => {

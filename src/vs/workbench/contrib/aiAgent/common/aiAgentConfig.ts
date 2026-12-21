@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { IIntentTimeline, readIntentTimeline } from './intentPlan.js';
 import { AGENT_EFFORTS, AgentEffort, AgentStopReason, describeStopReason, IAgentUsage } from './agentLoop.js';
 import { IAiAgentChange } from './aiAgentChanges.js';
 import { IAiAgentProgress, IAiAgentRoundTotals, pickAiAgentProgress, pickTotals } from './aiAgentProgress.js';
@@ -483,6 +484,8 @@ export interface IAiAgentRunRecord {
 	readonly whatWasDone?: string;
 	/** CI-191: the limit the run was close to when the AI was told to finish. */
 	readonly wrappedUp?: string;
+	/** UI-188: how the agent worked on its Goal: the items it understood, their order and the steps per item. */
+	readonly intent?: IIntentTimeline;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -964,7 +967,9 @@ export function pickAiAgentRunRecord(value: unknown): IAiAgentRunRecord | undefi
 		...(num(obj.round) && num(obj.round)! > 1 ? { round: Math.floor(num(obj.round)!) } : {}),
 		...(pickTotals(obj.allRounds) ? { allRounds: pickTotals(obj.allRounds) } : {}),
 		...(typeof obj.whatWasDone === 'string' && obj.whatWasDone ? { whatWasDone: obj.whatWasDone } : {}),
-		...(typeof obj.wrappedUp === 'string' && obj.wrappedUp ? { wrappedUp: obj.wrappedUp } : {})
+		...(typeof obj.wrappedUp === 'string' && obj.wrappedUp ? { wrappedUp: obj.wrappedUp } : {}),
+		// UI-188: how the agent worked on its Goal (the timeline of the run view)
+		...(readIntentTimeline(obj.intent) ? { intent: readIntentTimeline(obj.intent) } : {})
 	};
 }
 
