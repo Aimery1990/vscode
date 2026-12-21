@@ -238,7 +238,7 @@ export function planBlock(plan: IIntentPlan): string {
 	if (plan.items.length > 1) {
 		lines.push(`Order: ${plan.order.join(' → ')}${plan.orderWhy ? ` (${plan.orderWhy})` : ''}`);
 	}
-	lines.push(`With every tool call also send ${STEP_FIELDS.item} (the item number), ${STEP_FIELDS.why} (what this call should give for that item, one sentence) and ${STEP_FIELDS.last} (your verdict on the previous call's result: "met", "partly" or "not", then a short reason). When an item is finished, send ${STEP_FIELDS.done} "<number>: <one-line evidence>"; an item already covered by an earlier one may be marked done at once.`);
+	lines.push(`With every tool call also send ${STEP_FIELDS.item} (the item number), ${STEP_FIELDS.why} (what this call should give for that item, one sentence in the user's language) and ${STEP_FIELDS.last} (your verdict on the previous call's result: "met", "partly" or "not", then a short reason). When an item is finished, send ${STEP_FIELDS.done} "<number>: <one-line evidence>"; an item already covered by an earlier one may be marked done at once.`);
 	lines.push(plan.items.length > 1
 		? 'Final answer: one conclusion line, then each item by number: its result with specifics, or "not done" and why.'
 		: 'Final answer: start with a one-line conclusion.');
@@ -250,7 +250,7 @@ export function planBlock(plan: IIntentPlan): string {
 
 const FIELD_SCHEMA: Readonly<Record<string, object>> = {
 	[STEP_FIELDS.item]: { type: 'integer', description: 'Plan item number this call works on.' },
-	[STEP_FIELDS.why]: { type: 'string', description: 'Why this call: what it should give for the item (one sentence).' },
+	[STEP_FIELDS.why]: { type: 'string', description: 'Why this call: what it should give for the item (one sentence, in the language of the user\u2019s request).' },
 	[STEP_FIELDS.last]: { type: 'string', description: 'Verdict on the previous call\'s result: met, partly or not, then a short reason.' },
 	[STEP_FIELDS.done]: { type: 'string', description: '"<item number>: <one-line evidence>" when an item is finished.' }
 };
