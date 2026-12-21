@@ -12,11 +12,11 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { AGENT_EFFORTS, AgentEffort, describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { isEffortKnownUnsupported } from '../../aiAgent/common/agentEffort.js';
 import { AI_AGENT_DEFAULTS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, insertCardReference, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
-import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
-import { accButton, accChip, accChipRow, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
-import { activeToolGrants, aiAgentPermissionProblem } from '../../aiAgent/common/aiAgentNeeds.js';
+import { AccInfoLine, accButton, accChip, accChipRow, accInfoButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
+import { activeToolGrants, aiAgentPermissionProblem, describeToolSources } from '../../aiAgent/common/aiAgentNeeds.js';
 import { IProjectMapFormHost, IProjectMapStatus, PROJECT_MAP_EXPLAINED, projectMapPanelLine, projectPlaceLine } from '../../aiAgent/common/projectMapTools.js';
 import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
 import { renderRunLog } from './componentOutputView.js';
@@ -43,6 +43,30 @@ const HINT_STYLE = 'font-size: 11px; opacity: 0.7; line-height: 1.4;';
 const MONO = 'font-family: var(--monaco-monospace-font, var(--vscode-editor-font-family, monospace));';
 
 export const AI_AGENT_SETTINGS_TITLE = 'AI agent component settings';
+
+/** UI-183 (ANYAG-0899): the explanations of the settings form, shown by the "i" next to each section title. */
+const TOOLS_LIMITS_EXPLAINED: readonly string[] = [
+	'1. Tickets: create, change, delete and run only inside "Tickets the agent may change".',
+	'2. Templates: only the templates of the agent\'s own workspace. No tool can run a template.',
+	'3. If the agent runs a ticket that has its own AI Agent card, that one may not start a third. A ticket can have any number of AI Agent cards.',
+	'4. Files and Commands: only inside "Folders the agent may use". Files that likely hold secrets (.env, keys) are never used. Commands run with your own permissions on this computer.',
+	'5. Components: run one card directly, without a ticket. Shell, Python and Git also need Commands; SSH needs Remote computers (SSH); Browser and HTTP requests that send data need Web requests.'
+];
+const ENV_EXPLAINED = 'Commands get your environment variables, except the ones whose names look like secrets (TOKEN, PASSWORD, API_KEY ...). To pass some of those on, list their names under the folders (comma separated).';
+const LIMITS_EXPLAINED: readonly string[] = [
+	'Each limit can be "No limit".',
+	'Close to a limit the AI is told to finish and give its result so far.',
+	'When a limit is reached, the run stops, keeps its partial answer and saves its progress, so Continue can go on from there.',
+	'With no limits, the run goes on until the goal is done or you press Stop.'
+];
+const FORMAT_EXPLAINED: readonly AccInfoLine[] = [
+	'The answer is what later cards get from {variable}. The agent does the real work with its tools; the card lists what they changed.',
+	'1. Text: a written summary of the result.',
+	'2. JSON: a structured result for later cards, checked against the JSON Schema.',
+	'If a JSON answer does not match the schema, it goes back to the agent to fix (within the step limit). If it still does not match, the card fails.'
+];
+/** Makes the ids of a form's elements unique (aria-describedby). */
+let formSeq = 0;
 
 const EFFORT_LABELS: Readonly<Record<AgentEffort, string>> = { default: 'Model default', low: 'Low', medium: 'Medium', high: 'High' };
 const SCOPE_LABELS: Readonly<Record<AiAgentScope, string>> = { ticket: 'This ticket', children: 'This ticket and its children', workspace: 'Whole workspace' };
@@ -99,9 +123,29 @@ export interface IAiAgentPermissionHintHost {
 	check(card: IPermissionHintCard): Promise<IPermissionHint | undefined>;
 }
 
-function field(parent: HTMLElement, label: string, hint?: string): HTMLElement {
+/** UI-183: the details of a section, behind the "i" button next to its title. */
+interface IFieldInfo {
+	/** The button's aria-label / tooltip, e.g. "About the limits". */
+	readonly label: string;
+	readonly lines: () => readonly AccInfoLine[];
+	/** data-role of the button (tests). */
+	readonly role: string;
+}
+
+/** UI-183: the "i" button of a section (its details in a popup). */
+function infoButton(info: IFieldInfo): HTMLButtonElement {
+	return accInfoButton(info.label, info.lines, { 'data-role': info.role });
+}
+
+function field(parent: HTMLElement, label: string, hint?: string, info?: IFieldInfo): HTMLElement {
 	const box = append(parent, $('div.ai-agent-field', { style: 'display: flex; flex-direction: column; gap: 3px;' }));
-	append(box, $('label', { style: LABEL_STYLE }, label));
+	if (info) {
+		const head = append(box, $('div.ai-agent-field-head', { style: 'display: flex; align-items: center; gap: 4px; min-width: 0;' }));
+		append(head, $('label', { style: LABEL_STYLE }, label));
+		append(head, infoButton(info));
+	} else {
+		append(box, $('label', { style: LABEL_STYLE }, label));
+	}
 	if (hint) {
 		append(box, $('div', { style: HINT_STYLE }, hint));
 	}
@@ -191,6 +235,74 @@ function renderProjectMapLine(parent: HTMLElement, folder: string, host: IProjec
 	showPlace();
 }
 
+/** CI-209: the insert chips shown at once ("+N More..." shows the rest). */
+const MAX_VISIBLE_CHIPS = 4;
+
+export interface IInsertChipsOptions {
+	/** What can be referenced: Title, Description and the cards before this one (duplicates and blanks are dropped). */
+	readonly titles: readonly string[];
+	readonly readOnly: boolean;
+	/** The template's text: a ticket's box that is still empty starts from it. */
+	readonly templateText?: string;
+	/** data-role of the chip row (tests). */
+	readonly role: string;
+	/** After a chip put a reference in: the new text (save it like typing). */
+	readonly onInsert: (value: string) => void;
+}
+
+/**
+ * CI-209 / UI-183 (ANYAG-0899): the "+ {Title}" insert chips under a text box (the Goal and the Rules of the AI Agent
+ * card, like the AI Prompt card): Title, Description and the cards before this one; 4 shown, "+N More..." for the rest.
+ * A click puts the reference where the box's cursor was (or on a new line at the end, when the box never had the
+ * cursor) and calls `onInsert` (saved like typing); the run fills in that card's current value (secrets hidden).
+ */
+export function renderInsertChips(parent: HTMLElement, input: HTMLTextAreaElement, options: IInsertChipsOptions): HTMLElement {
+	let selection: { start: number; end: number } | undefined;
+	const remember = () => { selection = { start: input.selectionStart, end: input.selectionEnd }; };
+	for (const ev of ['focus', 'select', 'keyup', 'mouseup', 'input']) {
+		input.addEventListener(ev, remember);
+	}
+	const titles = [...new Set(options.titles.map(t => t.trim()).filter(Boolean))];
+	const chip = (title: string) => {
+		const btn = accChip(`+ {${title}}`, { 'data-card': title, title: `Insert {${title}}` }, 'ai-agent-card-ref');
+		btn.disabled = options.readOnly;
+		// keep the box's cursor (a click would otherwise move the focus first)
+		btn.onmousedown = ev => ev.preventDefault();
+		btn.onclick = ev => {
+			ev.preventDefault();
+			if (options.readOnly) {
+				return;
+			}
+			// a ticket's box that is still the template's starts from the template's text
+			const current = input.value === '' && options.templateText ? options.templateText : input.value;
+			const { value, caret } = insertCardReference(current, title, input.value === '' ? undefined : selection);
+			input.value = value;
+			options.onInsert(value);
+			input.focus();
+			input.setSelectionRange(caret, caret);
+			remember();
+		};
+		return btn;
+	};
+	const hiddenTitles = titles.slice(MAX_VISIBLE_CHIPS);
+	const hiddenGroup = $('span.ai-agent-card-ref-hidden', { style: 'display: none;' }, ...hiddenTitles.map(chip));
+	const chipNodes: Node[] = titles.slice(0, MAX_VISIBLE_CHIPS).map(chip);
+	if (hiddenTitles.length > 0) {
+		const more = accChip(`+${hiddenTitles.length} More...`, { title: 'Show / hide more referenceable fields' }, 'acc-chip-more');
+		more.onclick = ev => {
+			ev.preventDefault();
+			const show = hiddenGroup.style.display === 'none';
+			hiddenGroup.style.display = show ? 'contents' : 'none';
+			more.textContent = show ? 'Less' : `+${hiddenTitles.length} More...`;
+		};
+		chipNodes.push(hiddenGroup, more);
+	}
+	const row = append(parent, accChipRow(chipNodes, 'ai-agent-card-refs'));
+	row.setAttribute('data-role', options.role);
+	row.style.marginTop = '4px';
+	return row;
+}
+
 /** Renders the settings form; `onChange` gets the new settings and the changed key after every edit. */
 export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentConfig, onChange: (config: IAiAgentConfig, changed: AiAgentConfigKey) => void, options: IAiAgentConfigFormOptions = {}): void {
 	const config: IAiAgentConfig = { ...initial };
@@ -207,8 +319,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	const root = append(parent, $('div.ai-agent-config-form', { style: 'display: flex; flex-direction: column; gap: 10px;' }));
 	// CI-167: the permission warning (goal / rules need a permission that is not ticked); placed under the tools below
 	let refreshPermissionWarning = () => { };
-	let refreshLimitsLine = () => { };
-	const emit = (key: AiAgentConfigKey) => { onChange({ ...config }, key); refreshPermissionWarning(); refreshLimitsLine(); if (key === 'agentTools') { askPermissionHint(); } };
+	const emit = (key: AiAgentConfigKey) => { onChange({ ...config }, key); refreshPermissionWarning(); if (key === 'agentTools') { askPermissionHint(); } };
 	// CI-196: the permission hint is judged by meaning when the goal, rules or permissions are saved (changed), never on
 	// every key press; the result is cached by the text
 	let hintTimer: ReturnType<typeof setTimeout> | undefined;
@@ -242,55 +353,12 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	goal.readOnly = ro;
 	goal.oninput = () => { config.agentGoal = goal.value; emit('agentGoal'); };
 	goal.onchange = () => askPermissionHint();
-	// CI-209: the same "+ {Title}" insert chips as the AI Prompt card, right under the goal: Title, Description and the
-	// cards before this one; 4 shown, "+N More..." for the rest. A click puts the reference where the cursor was (or at
-	// the end); the run fills in that card's current value (secrets hidden).
-	let goalSelection: { start: number; end: number } | undefined;
-	const rememberSelection = () => { goalSelection = { start: goal.selectionStart, end: goal.selectionEnd }; };
-	for (const ev of ['focus', 'select', 'keyup', 'mouseup', 'input']) {
-		goal.addEventListener(ev, rememberSelection);
-	}
-	const refTitles = [...new Set(['Title', 'Description', ...(options.cardChoices ?? []).map(t => t.trim()).filter(Boolean)])];
-	const chip = (title: string) => {
-		const btn = accChip(`+ {${title}}`, { 'data-card': title, title: `Insert {${title}}` }, 'ai-agent-card-ref');
-		btn.disabled = ro;
-		// keep the goal's cursor (a click would otherwise move the focus first)
-		btn.onmousedown = ev => ev.preventDefault();
-		btn.onclick = ev => {
-			ev.preventDefault();
-			if (ro) {
-				return;
-			}
-			// a ticket goal that is still the template's starts from the template's text
-			const current = goal.value === '' && fb.agentGoal ? fb.agentGoal : goal.value;
-			const { value, caret } = insertCardReference(current, title, goal.value === '' ? undefined : goalSelection);
-			goal.value = value;
-			config.agentGoal = value;
-			emit('agentGoal');
-			askPermissionHint();
-			goal.focus();
-			goal.setSelectionRange(caret, caret);
-			rememberSelection();
-		};
-		return btn;
-	};
-	const MAX_VISIBLE_CHIPS = 4;
-	const hiddenTitles = refTitles.slice(MAX_VISIBLE_CHIPS);
-	const hiddenGroup = $('span.ai-agent-card-ref-hidden', { style: 'display: none;' }, ...hiddenTitles.map(chip));
-	const chipNodes: Node[] = refTitles.slice(0, MAX_VISIBLE_CHIPS).map(chip);
-	if (hiddenTitles.length > 0) {
-		const more = accChip(`+${hiddenTitles.length} More...`, { title: 'Show / hide more referenceable fields' }, 'acc-chip-more');
-		more.onclick = ev => {
-			ev.preventDefault();
-			const show = hiddenGroup.style.display === 'none';
-			hiddenGroup.style.display = show ? 'contents' : 'none';
-			more.textContent = show ? 'Less' : `+${hiddenTitles.length} More...`;
-		};
-		chipNodes.push(hiddenGroup, more);
-	}
-	const refRow = append(goalBox, accChipRow(chipNodes, 'ai-agent-card-refs'));
-	refRow.setAttribute('data-role', 'ai-agent-card-refs');
-	refRow.style.marginTop = '4px';
+	// CI-209: the same "+ {Title}" insert chips as the AI Prompt card, right under the goal (UI-183: shared with the rules)
+	const refTitles = ['Title', 'Description', ...(options.cardChoices ?? [])];
+	renderInsertChips(goalBox, goal, {
+		titles: refTitles, readOnly: ro, templateText: fb.agentGoal, role: 'ai-agent-card-refs',
+		onInsert: value => { config.agentGoal = value; emit('agentGoal'); askPermissionHint(); }
+	});
 
 	// 2. Rules
 	const rulesBox = field(root, 'Rules (optional)');
@@ -300,9 +368,15 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	rules.readOnly = ro;
 	rules.oninput = () => { config.agentInstructions = rules.value; emit('agentInstructions'); };
 	rules.onchange = () => askPermissionHint();
+	// UI-183 (ANYAG-0899): the same insert chips under the rules; the run fills {card} in the rules too (secrets hidden)
+	renderInsertChips(rulesBox, rules, {
+		titles: refTitles, readOnly: ro, templateText: fb.agentInstructions, role: 'ai-agent-rules-refs',
+		onInsert: value => { config.agentInstructions = value; emit('agentInstructions'); askPermissionHint(); }
+	});
 
 	// 3. Model
-	const modelBox = field(root, 'Model');
+	// UI-183: the explanation of "Choose the model automatically" is behind the "i" next to the title
+	const modelBox = field(root, 'Model', undefined, { label: 'About the model', role: 'ai-agent-model-info', lines: () => [`${AUTO_MODEL_LABEL}: ${AUTO_MODEL_HELP}`, 'The Fast model of a key is set in Settings > AI LLM Providers.'] });
 	const modelRow = append(modelBox, $('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap;' }));
 	const credSlot = append(modelRow, $('div', { style: 'flex: 1 1 180px; min-width: 0; display: flex;' }));
 	const credSelect = select(credSlot, 'ai-agent-credential-select', 'Provider and credential');
@@ -365,7 +439,6 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		onChange: on => { config.agentAutoModel = on; emit('agentAutoModel'); refreshAutoModel(); }
 	});
 	append(modelBox, accToggleRow(AUTO_MODEL_LABEL, autoToggle, 'default', 'ai-agent-auto-model-row'));
-	append(modelBox, $('div.ai-agent-auto-model-help', { style: HINT_STYLE }, AUTO_MODEL_HELP));
 	const autoStatus = append(modelBox, $('div.ai-agent-auto-model-status', { style: `${HINT_STYLE} overflow-wrap: anywhere;` }));
 	function refreshAutoModel(): void {
 		const choices = options.modelChoices ?? [];
@@ -422,12 +495,16 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	// chevron, the title and a summary line; open: the permission grid in place below it)
 	const toolsBox = append(root, $('div.ai-agent-field.ai-agent-tools', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
 	const permissions = ticks;
-	const toggle = append(toolsBox, $('button.ai-agent-tools-toggle', { type: 'button', 'aria-expanded': 'false', style: 'display: flex; align-items: center; gap: 6px; width: 100%; padding: 2px 0; border: none; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; min-width: 0;' }));
+	// UI-183 (ANYAG-0899): the header row is the toggle (chevron + title), the "i" button with where the ticks came from
+	// and how the tools are limited, then the summary of what is ticked (wraps, never cut with "...")
+	const head = append(toolsBox, $('div.ai-agent-tools-head', { style: 'display: flex; align-items: flex-start; gap: 6px; min-width: 0;' }));
+	const toggle = append(head, $('button.ai-agent-tools-toggle', { type: 'button', 'aria-expanded': 'false', style: 'display: flex; align-items: center; gap: 6px; flex: none; padding: 2px 0; border: none; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;' }));
 	const chevron = append(toggle, $(`span.ai-agent-tools-chevron${ThemeIcon.asCSSSelector(Codicon.chevronRight)}`, { 'aria-hidden': 'true', style: 'font-size: 14px; flex: none;' }));
 	append(toggle, $('span.ai-agent-tools-title', { style: 'font-size: 12px; font-weight: 600; white-space: nowrap; flex: none;' }, 'Tools the agent may use'));
-	const summaryText = append(toggle, $('span.ai-agent-tools-summary', { style: `${HINT_STYLE} overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;` }));
-	// CI-169: which permissions the AI that built the workflow ticked, and why (visible while collapsed too)
-	const grantsBox = append(toolsBox, $('div.ai-agent-tools-granted', { 'data-role': 'ai-agent-tools-granted', style: `${HINT_STYLE} display: none; flex-direction: column; gap: 1px; padding-left: 20px; overflow-wrap: anywhere;` }));
+	const toolsInfo = append(head, infoButton({ label: 'Where the ticks came from', role: 'ai-agent-tools-info', lines: () => toolsInfoLines() }));
+	toolsInfo.style.marginTop = '2px';
+	const summaryText = append(head, $('span.ai-agent-tools-summary', { id: `ai-agent-tools-summary-${++formSeq}`, style: `${HINT_STYLE} padding-top: 3px; white-space: normal; overflow-wrap: anywhere; min-width: 0; flex: 1 1 auto; cursor: pointer;` }));
+	toggle.setAttribute('aria-describedby', summaryText.id);
 	const panel = append(toolsBox, $('div.ai-agent-tools-panel', { style: 'display: none; flex-direction: column; gap: 6px; padding: 4px 0 2px 20px;' }));
 	const setOpen = (open: boolean) => {
 		panel.style.display = open ? 'flex' : 'none';
@@ -435,31 +512,20 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		chevron.className = `ai-agent-tools-chevron ${ThemeIcon.asClassName(open ? Codicon.chevronDown : Codicon.chevronRight)}`;
 	};
 	toggle.onclick = ev => { ev.preventDefault(); setOpen(panel.style.display === 'none'); };
+	summaryText.onclick = ev => { ev.preventDefault(); setOpen(panel.style.display === 'none'); };
 	const boxes = new Map<AiAgentPermissionId, HTMLInputElement>();
+	// CI-169 / CI-171: where every ticked permission came from (UI-183: in the "i" popup, an AI's reason said once)
+	const toolsInfoLines = (): AccInfoLine[] => {
+		const sources = describeToolSources(permissions(), config.agentToolsGrantedBy ?? fb.agentToolsGrantedBy).map(l => l.detail ? `${l.text} (${l.detail})` : l.text);
+		return [
+			{ heading: 'Where the ticks came from', lines: sources.length ? sources : ['Nothing is ticked.'] },
+			{ heading: 'How the tools are limited', lines: TOOLS_LIMITS_EXPLAINED }
+		];
+	};
 	const refresh = () => {
 		const now = permissions();
 		summaryText.textContent = summarizePermissions(now);
-		summaryText.title = summarizePermissions(now);
 		boxes.forEach((cb, id) => cb.checked = now.includes(id));
-		clearNode(grantsBox);
-		// CI-171: which ticked permissions are the defaults, and where every other one came from
-		const grants = activeToolGrants(config.agentToolsGrantedBy ?? fb.agentToolsGrantedBy, now);
-		const labelOf = (id: AiAgentPermissionId) => permissionById(id)?.label ?? id;
-		const defaults = DEFAULT_AI_AGENT_PERMISSIONS.filter(id => now.includes(id));
-		const others = now.filter(id => !DEFAULT_AI_AGENT_PERMISSIONS.includes(id) && !grants.some(g => g.permission === id));
-		grantsBox.style.display = 'flex';
-		if (defaults.length) {
-			append(grantsBox, $('div.ai-agent-tools-default-line', undefined, `Ticked by default: ${defaults.map(labelOf).join(', ')}`));
-		}
-		for (const g of grants) {
-			append(grantsBox, $('div.ai-agent-tools-granted-line', { 'data-permission': g.permission, title: `${g.by}${g.at ? `, ${g.at}` : ''}` }, `Ticked by ${/workflow builder/i.test(g.by) ? 'the AI that built this workflow' : 'an AI'}: ${labelOf(g.permission)} - ${g.because}`));
-		}
-		if (others.length) {
-			append(grantsBox, $('div.ai-agent-tools-other-line', undefined, `Ticked on this card: ${others.map(labelOf).join(', ')}`));
-		}
-		if (!defaults.length && !grants.length && !others.length) {
-			grantsBox.style.display = 'none';
-		}
 	};
 	const tick = (id: AiAgentPermissionId, on: boolean) => {
 		const set = new Set(permissions());
@@ -519,16 +585,12 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	wsOption.checkbox.onchange = () => tick(ws.id, wsOption.checkbox.checked);
 	append(wsOption.titleEl, changesMark());
 	boxes.set(ws.id, wsOption.checkbox);
+	// UI-183: the mark's meaning stays here; the numbered limits are in the "i" popup of the section
 	append(panel, $('div.ai-agent-tools-legend', { style: `${HINT_STYLE} display: flex; flex-direction: column; gap: 2px;` },
-		$('div', undefined, changesMark(), ' Changes things. Ticked tools run without asking.'),
-		$('div', undefined, '1. Tickets: create, change, delete and run only inside the change scope below.'),
-		$('div', undefined, '2. Templates: only the templates of the agent\'s own workspace. No tool can run a template.'),
-		$('div', undefined, '3. If the agent runs a ticket that has its own AI Agent card, that one may not start a third. A ticket can have any number of AI Agent cards.'),
-		$('div', undefined, '4. Files and Commands: only inside "Folders the agent may use" below. Files that likely hold secrets (.env, keys) are never used. Commands run with your own permissions on this computer.'),
-		$('div', undefined, '5. Components: run one card directly, without a ticket. Shell, Python and Git also need Commands; SSH needs Remote computers (SSH); Browser and HTTP requests that send data need Web requests.')));
+		$('div', undefined, changesMark(), ' Changes things. Ticked tools run without asking.')));
 	refresh();
 
-	const scopeBox = field(root, 'Tickets the agent may change', 'Limits creating, changing, deleting and running tickets. Reading is not limited. Templates and workspaces are not tickets, so this does not limit them.');
+	const scopeBox = field(root, 'Tickets the agent may change', undefined, { label: 'About the tickets the agent may change', role: 'ai-agent-scope-info', lines: () => ['Limits creating, changing, deleting and running tickets. Reading is not limited.', 'Templates and workspaces are not tickets, so this does not limit them.', ...(options.inWorkflowNode ? ['In a workflow node there is no ticket of its own, so the agent works on the whole workspace. Anything outside it asks you first.'] : [])] });
 	const scopeSelect = select(scopeBox, 'ai-agent-scope-select', 'Change scope');
 	for (const [value, label] of Object.entries(SCOPE_LABELS)) {
 		append(scopeSelect, $('option', { value }, label));
@@ -546,7 +608,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	scopeSelect.onchange = () => { config.agentScope = scopeSelect.value as AiAgentScope; emit('agentScope'); };
 
 	// CI-188: "Folders the agent may use" (shown when Files or Commands is ticked)
-	const foldersBox = field(root, 'Folders the agent may use', 'Files and commands work only inside these folders. Commands run with your own permissions on this computer, so tick "Run commands" only for goals you trust.');
+	const foldersBox = field(root, 'Folders the agent may use', 'Files and commands work only inside these folders.', { label: 'About the folders', role: 'ai-agent-folders-info', lines: () => ['Files and commands work only inside these folders. Files that likely hold secrets (.env, keys) are never used.', 'Commands run with your own permissions on this computer, so tick "Run commands" only for goals you trust.', ENV_EXPLAINED] });
 	foldersBox.classList.add('ai-agent-folders-field');
 	foldersBox.setAttribute('data-role', 'ai-agent-folders');
 	const useWs = () => config.agentUseWorkspaceFolder ?? fb.agentUseWorkspaceFolder ?? true;
@@ -622,7 +684,8 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		};
 	}
 	const envBox = append(foldersBox, $('div.ai-agent-keep-env', { style: 'display: flex; flex-direction: column; gap: 2px; margin-top: 4px;' }));
-	append(envBox, $('div', { style: HINT_STYLE }, 'Commands get your environment variables, except the ones whose names look like secrets (TOKEN, PASSWORD, API_KEY ...). To pass some of those on, list their names (comma separated):'));
+	// UI-183: one short line; the full explanation is in the folders' "i" popup
+	append(envBox, $('div.ai-agent-keep-env-label', { style: HINT_STYLE }, 'Secret-looking variables to pass to commands (comma separated):'));
 	const envInput = append(envBox, $('input.acc-input.ai-agent-keep-env-input', { type: 'text', spellcheck: 'false', placeholder: 'e.g. NPM_TOKEN', 'aria-label': 'Secret-looking variables passed to commands' })) as HTMLInputElement;
 	envInput.value = (config.agentKeepEnv ?? fb.agentKeepEnv ?? []).join(', ');
 	envInput.readOnly = ro;
@@ -694,7 +757,8 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 
 	// 6. Limits
 	// CI-191: each limit is the user's choice and can be "No limit" (steps and tokens have none by default)
-	const limitsBox = field(root, 'Limits', 'Each limit can be "No limit". Close to a limit the AI is told to finish and give its result so far. When a limit is reached, the run stops, keeps its partial answer and saves its progress, so Continue can go on from there. With no limits, the run goes on until the goal is done or you press Stop.');
+	// UI-183: the explanation, the allowed ranges and the limits an AI set are behind the "i" next to the title
+	const limitsBox = field(root, 'Limits', undefined, { label: 'About the limits', role: 'ai-agent-limits-info', lines: () => limitsInfoLines() });
 	const limitsRow = append(limitsBox, $('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap;' }));
 	// CI-188: the ranges grow when Files or Commands is ticked
 	const ranges = () => aiAgentLimitsFor(permissions());
@@ -761,7 +825,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	limit('agentTimeLimitSec', 'Time limit (seconds)');
 	limit('agentMaxTokens', 'Token limit');
 	// CI-188: the allowed ranges (higher with Files or Commands)
-	const rangeLine = append(limitsBox, $('div.ai-agent-limit-ranges', { 'data-role': 'ai-agent-limit-ranges', style: HINT_STYLE }));
+	let rangeText = '';
 	const refreshLimitRanges = () => {
 		const r = ranges();
 		for (const li of limitInputs) {
@@ -772,31 +836,25 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			li.input.title = rangeWords(r[li.key]);
 		}
 		// CI-191: limits are the user's choice: only a minimum (and at most 24 hours for the time)
-		rangeLine.textContent = `When set: at least ${r.agentMaxSteps.min} step, ${r.agentTimeLimitSec.min} seconds, ${r.agentMaxTokens.min} tokens; time at most 24 hours.`;
+		rangeText = `When set: at least ${r.agentMaxSteps.min} step, ${r.agentTimeLimitSec.min} seconds, ${r.agentMaxTokens.min} tokens; time at most 24 hours.`;
 	};
-	// CI-170: the limits the AI that built the workflow set, with why (while the values are still the ones it set)
-	const limitsLine = append(limitsBox, $('div.ai-agent-limits-set-by', { 'data-role': 'ai-agent-limits-set-by', style: `${HINT_STYLE} overflow-wrap: anywhere;` }));
-	refreshLimitsLine = () => {
-		// CI-176: also says when the AI asked for less than the defaults without the user asking, and the defaults were kept
-		const rec = config.limitsSetBy ?? fb.limitsSetBy;
-		limitsLine.textContent = describeLimitsRecord(rec, k => (AI_AGENT_LIMIT_KEYS as readonly string[]).includes(k) ? (config[k as 'agentMaxSteps'] ?? fb[k as 'agentMaxSteps']) : undefined);
-		limitsLine.style.display = limitsLine.textContent ? 'block' : 'none';
+	// CI-170: the limits the AI that built the workflow set, with why (while the values are still the ones it set).
+	// CI-176: also says when the AI asked for less than the defaults without the user asking, and the defaults were kept.
+	// UI-183: in the "i" popup of the limits, with the explanation and the allowed ranges
+	const limitsInfoLines = (): AccInfoLine[] => {
+		const setBy = describeLimitsRecord(config.limitsSetBy ?? fb.limitsSetBy, k => (AI_AGENT_LIMIT_KEYS as readonly string[]).includes(k) ? (config[k as 'agentMaxSteps'] ?? fb[k as 'agentMaxSteps']) : undefined);
+		return [...LIMITS_EXPLAINED, rangeText, ...(setBy ? [setBy] : [])];
 	};
-	refreshLimitsLine();
 	refreshCoding();
 
 	// 7. Answer format (CI-143: the app's select)
-	const formatBox = field(root, 'Answer format');
-	append(formatBox, $('div.ai-agent-format-help', { style: HINT_STYLE },
-		$('div', undefined, 'The answer is what later cards get from {variable}. The agent does the real work with its tools; the card lists what they changed.'),
-		$('div', undefined, '1. Text: a written summary of the result.'),
-		$('div', undefined, '2. JSON: a structured result for later cards, checked against the JSON Schema below.')));
+	const formatBox = field(root, 'Answer format', undefined, { label: 'About the answer format', role: 'ai-agent-format-info', lines: () => FORMAT_EXPLAINED });
 	const formatSelect = select(formatBox, 'ai-agent-format-select', 'Answer format');
 	append(formatSelect, $('option', { value: 'text' }, 'Text'));
 	append(formatSelect, $('option', { value: 'json' }, 'JSON'));
 	formatSelect.disabled = ro;
 	const schemaBox = append(formatBox, $('div', { style: 'display: flex; flex-direction: column; gap: 3px; margin-top: 4px;' }));
-	append(schemaBox, $('div', { style: HINT_STYLE }, 'JSON Schema (optional): the shape the answer must have. If the answer does not match, it goes back to the agent to fix (within the step limit). If it still does not match, the card fails.'));
+	append(schemaBox, $('div.ai-agent-schema-label', { style: HINT_STYLE }, 'JSON Schema (optional): the shape the answer must have.'));
 	const schema = append(schemaBox, $('textarea.ai-agent-schema-input', { rows: '3', spellcheck: 'false', style: `${INPUT_STYLE} ${MONO} resize: vertical;` })) as HTMLTextAreaElement;
 	schema.value = config.agentAnswerSchema ?? '';
 	schema.placeholder = fb.agentAnswerSchema || '{"type": "object", "properties": {...}}';
@@ -960,13 +1018,13 @@ function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((c
 	append(row, $(`span${ThemeIcon.asCSSSelector(CHANGE_ICONS[c.kind])}`, { 'aria-hidden': 'true', style: 'opacity: 0.75; flex: none;' }));
 	if (c.kind === 'component') {
 		// CI-189: a component the agent ran directly: its title and type, status and time
-		append(row, $('span.ai-agent-component-text', { style: 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;' }, c.title ?? ''));
+		append(row, $('span.ai-agent-component-text', { style: 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto;' }, c.title ?? ''));
 		append(row, $('span.ai-agent-change-what', { 'data-status': c.what ?? '', style: `${HINT_STYLE} white-space: nowrap; flex: none;` }, c.what ?? ''));
 		return item;
 	}
 	if (c.kind === 'command') {
 		const failed = c.exitCode !== 0;
-		append(row, $('span.ai-agent-command-text', { title: `${c.title ?? ''}\nin ${c.target}`, style: `${MONO} font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;` }, `$ ${c.title ?? ''}`));
+		append(row, $('span.ai-agent-command-text', { title: `${c.title ?? ''}\nin ${c.target}`, style: `${MONO} font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto;` }, `$ ${c.title ?? ''}`));
 		append(row, $('span.ai-agent-command-exit', { 'data-exit-code': String(c.exitCode ?? ''), style: `${HINT_STYLE} white-space: nowrap; flex: none;${failed ? ' color: var(--vscode-editorWarning-foreground, #d7ba7d);' : ''}` }, `exit ${c.exitCode ?? '?'}${c.what && c.what !== 'succeeded' ? ` · ${c.what}` : ''}`));
 		if (copy) {
 			append(row, copyIconButton(copy, `command:${c.id}`, 'Copy command', 'Copy command (the whole command line)', 'ai-agent-copy-command', true, () => c.title ?? ''));
@@ -976,7 +1034,8 @@ function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((c
 	// the path inside the agent's folder; the full path in the tooltip
 	const label = c.title || c.target || c.id;
 	const full = c.target || c.id;
-	const pathStyle = `${MONO} font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;`;
+	// UI-184: the path takes the free width so the counts and buttons of every row line up on the right
+	const pathStyle = `${MONO} font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto;`;
 	if (onOpen && c.kind !== 'file_deleted') {
 		const link = append(row, $('a.ai-agent-change-open', { role: 'button', tabindex: '0', title: `${OPEN_TITLES.file}: ${full}`, style: `${pathStyle} cursor: pointer; color: var(--vscode-textLink-foreground); text-decoration: none;` }, label));
 		const open = (ev: Event) => { ev.preventDefault(); ev.stopPropagation(); onOpen(c); };
@@ -986,7 +1045,7 @@ function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((c
 		append(row, $('span', { title: full, style: pathStyle }, label));
 	}
 	if (c.what) {
-		append(row, $('span.ai-agent-change-what', { style: `${HINT_STYLE} white-space: nowrap; flex: none;` }, c.what));
+		append(row, $('span.ai-agent-change-what', { style: `${HINT_STYLE} white-space: nowrap; flex: none; min-width: 52px; text-align: right; font-variant-numeric: tabular-nums;` }, c.what));
 	}
 	if (c.diff) {
 		const toggle = append(row, accButton('Show diff', 'secondary', { small: true, className: 'ai-agent-show-diff' })) as HTMLButtonElement;

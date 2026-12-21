@@ -385,7 +385,7 @@ export function grantAiAgentPermissions(card: Record<string, unknown>, options: 
 		if (before.has(id)) {
 			continue;
 		}
-		const because = (isLowRiskPermission(id) ? reasonFor(id) : undefined) ?? (youSaid || reasonFor(id) || 'the AI that built this workflow ticked it (it gave no reason)');
+		const because = (isLowRiskPermission(id) ? reasonFor(id) : undefined) ?? (youSaid || reasonFor(id) || AI_GAVE_NO_REASON);
 		granted.push({ permission: id, label: label(id), because });
 		const i = records.findIndex(g => g.permission === id);
 		const record: IAiAgentToolGrant = { permission: id, by, because, at };
@@ -403,6 +403,79 @@ export function grantAiAgentPermissions(card: Record<string, unknown>, options: 
 	}
 	return { granted, ...(scopeSet ? { scopeSet } : {}), notGranted };
 }
+
+/** UI-183: one line of "where the ticks came from" (the info popup of "Tools the agent may use"). */
+export interface IToolSourceLine {
+	readonly kind: 'default' | 'ai' | 'card';
+	readonly text: string;
+	readonly permissions: readonly AiAgentPermissionId[];
+	/** Who ticked them and when (an AI's ticks, local time), e.g. "by the AI in Agent Central, Dec 20, 10:00". */
+	readonly detail?: string;
+}
+
+/** UI-183: who ticked a permission, for people: "AI (Agent Central)" -> "the AI in Agent Central". */
+export function toolGrantByText(by: string): string {
+	const b = by.trim();
+	if (/workflow builder/i.test(b)) {
+		return 'the AI that built this workflow';
+	}
+	const m = /^AI\s*\((.+)\)$/i.exec(b);
+	return m ? `the AI in ${m[1].trim()}` : b || 'an AI';
+}
+
+/** UI-183: when, in local time like the rest of the UI ("Dec 20, 10:00"); the text as given when it is no time. */
+export function toolGrantTimeText(at: string | undefined): string {
+	if (!at) {
+		return '';
+	}
+	const d = new Date(at);
+	if (isNaN(d.getTime())) {
+		return at;
+	}
+	const p = (n: number) => String(n).padStart(2, '0');
+	const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+	return `${months[d.getMonth()]} ${d.getDate()}, ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/**
+ * UI-183 (ANYAG-0899): where the ticked permissions came from, one line per source (CI-171's lines, shorter): the
+ * defaults; each reason an AI gave, said once, with all the permissions it ticked for that reason ("Ticked by an AI
+ * because you said "...": Change tickets, Create files"); then the ones ticked on this card. Only ticked permissions.
+ */
+export function describeToolSources(ticked: readonly AiAgentPermissionId[], grants: unknown, labelOf: (id: AiAgentPermissionId) => string = id => permissionById(id)?.label ?? id): IToolSourceLine[] {
+	const active = activeToolGrants(grants, ticked);
+	const lines: IToolSourceLine[] = [];
+	const defaults = DEFAULT_AI_AGENT_PERMISSIONS.filter(id => ticked.includes(id) && !active.some(g => g.permission === id));
+	if (defaults.length) {
+		lines.push({ kind: 'default', text: `Ticked by default: ${defaults.map(labelOf).join(', ')}`, permissions: defaults });
+	}
+	const groups = new Map<string, { who: string; because: string; ids: AiAgentPermissionId[]; details: Set<string> }>();
+	for (const g of active) {
+		const who = /workflow builder/i.test(g.by) ? 'the AI that built this workflow' : 'an AI';
+		const because = g.because.trim();
+		const key = `${who}\u0000${because}`;
+		const group = groups.get(key) ?? { who, because, ids: [], details: new Set<string>() };
+		group.ids.push(g.permission);
+		// who (when the line does not say it already) and when, in local time
+		const byText = toolGrantByText(g.by);
+		group.details.add([byText === who ? '' : `by ${byText}`, toolGrantTimeText(g.at)].filter(Boolean).join(', '));
+		groups.set(key, group);
+	}
+	for (const g of groups.values()) {
+		const detail = [...g.details].filter(Boolean).join('; ');
+		// the recorded "the AI ... ticked it (it gave no reason)" reads as "Ticked by the AI ... (it gave no reason)"
+		const reason = g.because === AI_GAVE_NO_REASON ? ' (it gave no reason)' : g.because ? ` because ${g.because}` : '';
+		lines.push({ kind: 'ai', text: `Ticked by ${g.who}${reason}: ${g.ids.map(labelOf).join(', ')}`, permissions: g.ids, ...(detail ? { detail } : {}) });
+	}
+	const others = ticked.filter(id => !defaults.includes(id) && !active.some(g => g.permission === id));
+	if (others.length) {
+		lines.push({ kind: 'card', text: `Ticked on this card: ${others.map(labelOf).join(', ')}`, permissions: others });
+	}
+	return lines;
+}
+
+/** CI-169: the reason recorded for a permission the building AI ticked without the user's words or another reason. */
+export const AI_GAVE_NO_REASON = 'the AI that built this workflow ticked it (it gave no reason)';
 
 /** CI-169: the grant records still in force (their permission is ticked), for the card. */
 export function activeToolGrants(grants: unknown, tools: readonly AiAgentPermissionId[]): IAiAgentToolGrant[] {

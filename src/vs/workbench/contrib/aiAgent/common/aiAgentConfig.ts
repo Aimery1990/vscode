@@ -235,7 +235,8 @@ export function floorAiSetAgentLimits(target: Record<string, unknown>, keys: rea
 			continue;
 		}
 		const asked = limitNumber(target[key]);
-		if (asked === undefined || (options.before && limitNumber(options.before[key]) === asked)) {
+		// UI-183: a negative number is no limit at all: it is left for the value check, which refuses it with the allowed values
+		if (asked === undefined || asked < 0 || (options.before && limitNumber(options.before[key]) === asked)) {
 			continue;
 		}
 		const keep = options.howToKeep ?? 'give user_said quoting the user';
