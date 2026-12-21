@@ -400,3 +400,144 @@
 .intent-chain-fixing > .intent-chain-text {
 	display: inline;
 }
+
+/*
+ * UI-190 tree: items (in number order) as collapsible nodes holding a "Steps (N)" group and their Conclusion; each step
+ * collapsible (one line Reason -> Result; open: the 7 parts, then the raw call one level deeper); the final check last.
+ */
+.intent-tree {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin-top: 4px;
+}
+
+.intent-node > summary {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	cursor: pointer;
+	list-style: none;
+	min-width: 0;
+}
+
+.intent-node > summary::-webkit-details-marker {
+	display: none;
+}
+
+.intent-timeline .codicon.intent-chevron {
+	opacity: 0.7;
+	transition: transform 0.1s ease;
+}
+
+details[open] > summary > .codicon.intent-chevron {
+	transform: rotate(90deg);
+}
+
+.intent-node-body {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding-left: 18px;
+	min-width: 0;
+}
+
+.intent-node.intent-steps > summary,
+.intent-node.intent-conclusion > summary,
+.intent-node.intent-raw > summary {
+	font-size: 11px;
+	align-items: center;
+}
+
+.intent-steps-title,
+.intent-conclusion-title,
+.intent-raw-title {
+	font-weight: 600;
+}
+
+.intent-steps > summary .intent-lane-progress {
+	padding-left: 4px;
+	font-weight: 400;
+}
+
+.intent-step:not([open]) > summary .intent-entry-text {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.intent-step .intent-step-no {
+	margin-right: 6px;
+}
+
+.intent-step-result {
+	opacity: 0.85;
+}
+
+.intent-step-detail {
+	padding-left: 18px;
+}
+
+.intent-run-order {
+	margin-left: 6px;
+	font-size: 11px;
+	font-weight: 400;
+	opacity: 0.7;
+}
+
+.intent-conclusion-text {
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+.intent-conclusion-text[data-kind="auto"],
+.intent-conclusion-check {
+	opacity: 0.8;
+}
+
+.intent-conclusion-check {
+	font-size: 11px;
+}
+
+.intent-final {
+	padding-left: 8px;
+}
+
+.intent-final .intent-final-line {
+	padding-left: 0;
+}
+
+/* the tree's text buttons: the fold button look (UI-162 / UI-185) */
+.intent-tree-tools {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+.intent-timeline .intent-tree-btn {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px 6px;
+	border: none;
+	border-radius: 4px;
+	background: none;
+	color: var(--vscode-textLink-foreground, #3794ff);
+	font-size: 11px;
+	line-height: 1.4;
+	cursor: pointer;
+}
+
+.intent-timeline .intent-tree-btn:hover {
+	background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.12));
+	color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground, #3794ff));
+}
+
+.intent-timeline .intent-tree-btn:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.intent-steps-title,
+.intent-conclusion-title {
+	white-space: nowrap;
+}

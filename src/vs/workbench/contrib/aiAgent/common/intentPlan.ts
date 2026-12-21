@@ -171,7 +171,7 @@ export type IIntentEntry =
 
 /** UI-190: the final evaluation (from the [eval] block of the final answer; missing parts filled from the steps). */
 export interface IFinalEval {
-	readonly items: readonly { readonly n: number; readonly check: StepVerdict; readonly why?: string; readonly progress: ProgressLevel; readonly progressWhy?: string; readonly auto?: boolean }[];
+	readonly items: readonly { readonly n: number; readonly check: StepVerdict; readonly why?: string; readonly progress: ProgressLevel; readonly progressWhy?: string; readonly auto?: boolean; /** The answer for this item (the [eval] "conclusion n:" line, else from its evidence: `conclusionAuto`). */ readonly conclusion?: string; readonly conclusionAuto?: boolean }[];
 	/** The wrong changes (from the steps, never from the model's words). */
 	readonly wrong: readonly { readonly step: number; readonly act: string; readonly why?: string; readonly fixedIn?: number; readonly suspect?: boolean; readonly failed?: boolean }[];
 	readonly done: boolean;
@@ -356,7 +356,7 @@ function single(plan: IIntentPlan): IIntentPlan {
 
 
 /** UI-190: the final evaluation block the model ends its answer with (parsed and taken out of the answer). */
-export const EVAL_BLOCK_FORMAT = '[eval]\nitem <n>: met|partly|not: <why>; progress: none|little|half|most|done\nlast: met|partly|not: <why about your last call>; progress: <level>\ndone: yes|no: <why>\nnext: done | continue: <what is left> | new direction: <which, why>\n[/eval]';
+export const EVAL_BLOCK_FORMAT = '[eval]\nitem <n>: met|partly|not: <why>; progress: none|little|half|most|done\nconclusion <n>: <the answer for item n, 1-2 sentences>\nlast: met|partly|not: <why about your last call>; progress: <level>\ndone: yes|no: <why>\nnext: done | continue: <what is left> | new direction: <which, why>\n[/eval]';
 
 /**
  * The block added to the task the model works on: the plan, the order and how to report each step. Kept short (the
@@ -752,7 +752,7 @@ export function stripFinalEval(text: string): string {
 
 /** What the model's [eval] block said (each part optional). */
 export interface IParsedEval {
-	readonly items: Map<number, { verdict?: StepVerdict; why?: string; progress?: ProgressLevel; progressWhy?: string }>;
+	readonly items: Map<number, { verdict?: StepVerdict; why?: string; progress?: ProgressLevel; progressWhy?: string; conclusion?: string }>;
 	readonly last?: { verdict?: StepVerdict; why?: string; progress?: ProgressLevel; progressWhy?: string };
 	readonly done?: { yes: boolean; why?: string };
 	readonly next?: { kind: 'done' | 'continue' | 'new'; text?: string };
@@ -764,7 +764,7 @@ export function parseFinalEval(text: string): IParsedEval | undefined {
 	if (!blocks.length) {
 		return undefined;
 	}
-	const items = new Map<number, { verdict?: StepVerdict; why?: string; progress?: ProgressLevel; progressWhy?: string }>();
+	const items = new Map<number, { verdict?: StepVerdict; why?: string; progress?: ProgressLevel; progressWhy?: string; conclusion?: string }>();
 	let last: IParsedEval['last'];
 	let done: IParsedEval['done'];
 	let next: IParsedEval['next'];
@@ -780,7 +780,18 @@ export function parseFinalEval(text: string): IParsedEval | undefined {
 		// allow-any-unicode-next-line
 		let m = /^(?:item\s*#?(\d+)|第\s*(\d+)\s*项)\s*[:：]\s*([\s\S]*)$/i.exec(line);
 		if (m) {
-			items.set(Number(m[1] ?? m[2]), checkAndProgress(m[3]));
+			const n = Number(m[1] ?? m[2]);
+			items.set(n, { ...items.get(n), ...checkAndProgress(m[3]) });
+			continue;
+		}
+		// UI-190: the answer for one item ("conclusion 2: ...")
+		// allow-any-unicode-next-line
+		m = /^(?:conclusion\s*#?(\d+)|结论\s*(\d+)|第\s*(\d+)\s*项结论)\s*[:：]\s*([\s\S]*)$/i.exec(line);
+		if (m) {
+			const n = Number(m[1] ?? m[2] ?? m[3]);
+			if (m[4].trim()) {
+				items.set(n, { ...items.get(n), conclusion: m[4].trim() });
+			}
 			continue;
 		}
 		// allow-any-unicode-next-line
@@ -1600,10 +1611,13 @@ export function buildFinalEval(t: IIntentTimeline, said: IParsedEval | undefined
 		const check: StepVerdict = it.state === 'done' || it.state === 'answered' ? 'met' : 'not';
 		const progress: ProgressLevel = it.state === 'done' || it.state === 'answered' ? 'done' : lastProgress?.level ?? 'none';
 		const autoWhy = it.state === 'done' ? it.evidence || undefined : it.state === 'failed' ? it.evidence : undefined;
+		// the item's answer: the AI's "conclusion n:" line, else its evidence / its check's reason (auto)
+		const autoConclusion = it.evidence || s?.why || autoWhy;
+		const conclusion = s?.conclusion ? { conclusion: s.conclusion } : autoConclusion ? { conclusion: autoConclusion, conclusionAuto: true } : {};
 		if (s?.verdict && s.progress) {
-			return { n: it.n, check: s.verdict, ...(s.why ? { why: s.why } : {}), progress: s.progress, ...(s.progressWhy ? { progressWhy: s.progressWhy } : {}) };
+			return { n: it.n, check: s.verdict, ...(s.why ? { why: s.why } : {}), progress: s.progress, ...(s.progressWhy ? { progressWhy: s.progressWhy } : {}), ...conclusion };
 		}
-		return { n: it.n, check: s?.verdict ?? check, ...(s?.why ?? autoWhy ? { why: s?.why ?? autoWhy } : {}), progress: s?.progress ?? progress, ...(s?.progressWhy ? { progressWhy: s.progressWhy } : {}), auto: true };
+		return { n: it.n, check: s?.verdict ?? check, ...(s?.why ?? autoWhy ? { why: s?.why ?? autoWhy } : {}), progress: s?.progress ?? progress, ...(s?.progressWhy ? { progressWhy: s.progressWhy } : {}), auto: true, ...conclusion };
 	});
 	const open = wrong.filter(w => w.fixedIn === undefined);
 	const left = t.items.filter(it => it.state !== 'done' && it.state !== 'answered');
@@ -1666,6 +1680,13 @@ export interface IntentWords {
 	readonly requestDone: (yes: boolean) => string;
 	readonly next: Readonly<Record<'done' | 'continue' | 'new', string>>;
 	readonly modelChanged: string;
+	readonly conclusion: string;
+	readonly stepsNode: (n: number) => string;
+	readonly conclusionsOnly: string;
+	readonly expandAll: string;
+	readonly collapseAll: string;
+	readonly toolCall: string;
+	readonly runOrder: (k: number) => string;
 }
 
 const WORDS: { readonly en: IntentWords; readonly zh: IntentWords } = {
@@ -1714,7 +1735,14 @@ const WORDS: { readonly en: IntentWords; readonly zh: IntentWords } = {
 		wrongChanges: 'Wrong changes',
 		requestDone: (yes: boolean) => `Request done: ${yes ? 'yes' : 'no'}`,
 		next: { done: 'Next: done', continue: 'Next: continue', new: 'Next: new direction' },
-		modelChanged: 'Change direction'
+		modelChanged: 'Change direction',
+		conclusion: 'Conclusion',
+		stepsNode: (n: number) => `Steps (${n})`,
+		conclusionsOnly: 'Conclusions only',
+		expandAll: 'Expand all',
+		collapseAll: 'Collapse all',
+		toolCall: 'Tool call (parameters and result)',
+		runOrder: (k: number) => `done ${k}${k === 1 ? 'st' : k === 2 ? 'nd' : k === 3 ? 'rd' : 'th'}`
 	},
 	zh: {
 		// allow-any-unicode-next-line
@@ -1806,7 +1834,21 @@ const WORDS: { readonly en: IntentWords; readonly zh: IntentWords } = {
 		// allow-any-unicode-next-line
 		next: { done: '下一步：完成', continue: '下一步：继续', new: '下一步：换方向' },
 		// allow-any-unicode-next-line
-		modelChanged: '换方向'
+		modelChanged: '换方向',
+		// allow-any-unicode-next-line
+		conclusion: '结论',
+		// allow-any-unicode-next-line
+		stepsNode: (n: number) => `步骤（${n}）`,
+		// allow-any-unicode-next-line
+		conclusionsOnly: '只看结论',
+		// allow-any-unicode-next-line
+		expandAll: '全部展开',
+		// allow-any-unicode-next-line
+		collapseAll: '全部收起',
+		// allow-any-unicode-next-line
+		toolCall: '工具调用（参数和结果）',
+		// allow-any-unicode-next-line
+		runOrder: (k: number) => `第 ${k} 个做`
 	}
 };
 
@@ -1988,10 +2030,7 @@ export function finalEvalLines(t: IIntentTimeline): { text: string; kind?: 'auto
 	const w = intentWords(t.zh);
 	const colon = colonOf(t.zh);
 	const out: { text: string; kind?: 'auto' | 'wrong' | 'fixed' | 'head' }[] = [];
-	for (const i of f.items) {
-		const it = t.items.find(x => x.n === i.n);
-		out.push({ text: `${it ? itemTitleText(it) : i.n} - ${w.part.check}${colon}${w.verdict[i.check]}${i.why ? `${colon}${i.why}` : ''}; ${w.part.progress}${colon}${w.level[i.progress]}${i.progressWhy ? `${colon}${i.progressWhy}` : ''}${i.auto ? `${w.auto}` : ''}`, ...(i.auto ? { kind: 'auto' as const } : {}) });
-	}
+	// the per-item checks and answers are under each item (itemConclusion); here the overall check
 	if (f.wrong.length) {
 		out.push({ text: w.wrongChanges, kind: 'head' });
 		for (const x of f.wrong) {
@@ -2002,6 +2041,23 @@ export function finalEvalLines(t: IIntentTimeline): { text: string; kind?: 'auto
 	out.push({ text: `${w.requestDone(f.done)}${f.doneWhy ? `${colon}${f.doneWhy}` : ''}${f.doneAuto ? `${w.auto}` : ''}`, ...(f.doneAuto ? { kind: 'auto' as const } : {}) });
 	out.push({ text: `${w.next[f.next.kind]}${f.next.text ? `${colon}${f.next.text}` : ''}${f.next.auto ? `${w.auto}` : ''}`, ...(f.next.auto ? { kind: 'auto' as const } : {}) });
 	return out;
+}
+
+/** UI-190: an item's conclusion node: its answer and its final check / progress (undefined before the final check). */
+export function itemConclusion(t: IIntentTimeline, n: number): { text: string; textAuto: boolean; check: StepVerdict; checkLine: string; checkAuto: boolean } | undefined {
+	const i = t.final?.items.find(x => x.n === n);
+	if (!i) {
+		return undefined;
+	}
+	const w = intentWords(t.zh);
+	const colon = colonOf(t.zh);
+	return {
+		text: i.conclusion ?? w.notGiven,
+		textAuto: !!i.conclusionAuto || !i.conclusion,
+		check: i.check,
+		checkLine: `${w.part.check}${colon}${w.verdict[i.check]}${i.why ? `${colon}${i.why}` : ''}; ${w.part.progress}${colon}${w.level[i.progress]}${i.progressWhy ? `${colon}${i.progressWhy}` : ''}`,
+		checkAuto: !!i.auto
+	};
 }
 
 /**
@@ -2065,6 +2121,10 @@ export function timelineText(t: IIntentTimeline): string {
 			} else {
 				lines.push(`  - ${entryText(t, x.e)}${x.e.k === 'step' ? ` (${x.e.tool})` : ''}`);
 			}
+		}
+		const c = itemConclusion(t, g.item.n);
+		if (c) {
+			lines.push(`  ${w.conclusion}${colonOf(t.zh)}${c.text}${c.textAuto ? w.auto : ''}`, `    ${c.checkLine}${c.checkAuto ? w.auto : ''}`);
 		}
 	}
 	const fin = finalEvalLines(t);

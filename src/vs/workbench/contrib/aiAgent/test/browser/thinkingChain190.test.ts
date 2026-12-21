@@ -192,10 +192,10 @@ suite('UI-190 thinking chain', () => {
 	});
 
 	test('final evaluation: the [eval] block is read and taken out of the answer; missing parts are filled from the steps (auto)', () => {
-		const answer = 'Conclusion: done.\n\n1. Read.\n\n[eval]\nitem 1: met: both tickets read; progress: done\nlast: met: the second ticket had it; progress: done: all read\ndone: yes: everything asked is answered\nnext: done\n[/eval]';
+		const answer = 'Conclusion: done.\n\n1. Read.\n\n[eval]\nitem 1: met: both tickets read; progress: done\nconclusion 1: Both tickets hold the reader task.\nlast: met: the second ticket had it; progress: done: all read\ndone: yes: everything asked is answered\nnext: done\n[/eval]';
 		assert.strictEqual(stripFinalEval(answer), 'Conclusion: done.\n\n1. Read.');
 		const p = parseFinalEval(answer)!;
-		assert.deepStrictEqual(p.items.get(1), { verdict: 'met', why: 'both tickets read', progress: 'done' });
+		assert.deepStrictEqual(p.items.get(1), { verdict: 'met', why: 'both tickets read', progress: 'done', conclusion: 'Both tickets hold the reader task.' });
 		assert.deepStrictEqual(p.last, { verdict: 'met', why: 'the second ticket had it', progress: 'done', progressWhy: 'all read' });
 		assert.deepStrictEqual(p.done, { yes: true, why: 'everything asked is answered' });
 		assert.deepStrictEqual(p.next, { kind: 'done' });
@@ -209,7 +209,7 @@ suite('UI-190 thinking chain', () => {
 		assert.deepStrictEqual([last.verdict, last.progress], ['met', { level: 'done', why: 'all read' }]);
 		t.finish('done', true);
 		const f = t.timeline.final!;
-		assert.deepStrictEqual(f.items[0], { n: 1, check: 'met', why: 'both tickets read', progress: 'done' }, 'the AI\'s own check and progress');
+		assert.deepStrictEqual(f.items[0], { n: 1, check: 'met', why: 'both tickets read', progress: 'done', conclusion: 'Both tickets hold the reader task.' }, 'the AI\'s own check, progress and the item\'s answer');
 		assert.deepStrictEqual(f.items[1], { n: 2, check: 'met', progress: 'done', auto: true }, 'item 2 was not in the block: filled from its state (answered)');
 		assert.deepStrictEqual([f.done, f.doneWhy, f.next], [true, 'everything asked is answered', { kind: 'done' }]);
 		// no block at all: everything from the steps
@@ -218,7 +218,7 @@ suite('UI-190 thinking chain', () => {
 		t2.finish('max_steps', false);
 		const f2 = buildFinalEval(t2.timeline, undefined);
 		assert.deepStrictEqual([f2.done, f2.doneAuto, f2.next], [false, true, { kind: 'continue', text: 'item 2', auto: true }]);
-		assert.ok(timelineText(t2.timeline).includes('Final check\n  1. Item 1 - Check: met: read; Progress: item done (auto)'));
+		assert.ok(timelineText(t2.timeline).includes('  Conclusion: read (auto)\n    Check: met: read; Progress: item done (auto)'), 'the conclusion under its item: the evidence, marked auto');
 	});
 
 	test('progress: items done of all items; per item the steps by their check (nothing made up)', () => {

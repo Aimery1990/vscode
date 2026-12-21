@@ -6,7 +6,7 @@ import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
-import { chainText, entryText, finalEvalLines, groupedTimeline, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, intentWords, itemProgress, itemStateText, itemTitleText, orderLine, overallProgress, stepChain, timelineText } from '../common/intentPlan.js';
+import { chainText, entryText, finalEvalLines, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, intentWords, itemConclusion, itemProgress, itemStateText, itemTitleText, orderLine, overallProgress, stepChain, timelineText } from '../common/intentPlan.js';
 import './media/intentTimeline.css';
 
 /*
@@ -22,13 +22,23 @@ import './media/intentTimeline.css';
  * last and in bold, a fix links to the step that does it), the wrong mark ("Wrong - fixed in step 7" / "not fixed") or
  * the fix it does ("Fixing step 3: why it was wrong"). Parts filled in by code say "(auto)"; parts the AI did not give
  * are in the warning colour. The raw call stays folded under the step. At the end, the final check.
+ *
+ * UI-190 tree (user's layout): the items in their number order, each a collapsible node (chevron, status icon, title,
+ * "done 2nd" when the order differs) holding a collapsible "Steps (N)" group (each step collapsible: one line Reason ->
+ * Result with its check icon; open: the 7 parts and, one level deeper, the raw tool call) and the item's Conclusion (its
+ * part of the final answer, from the [eval] block, else from its evidence, marked auto). The final check is the last
+ * node. Text buttons: Conclusions only / Expand all / Collapse all. Open / closed is kept per answer while the view is
+ * open (`open`: the nodes toggled away from their default); default: items and conclusions open, steps closed.
  */
 
 export interface IIntentTimelineViewOptions {
 	/** The full text of step entry `index` (its tool call: parameters and result), undefined when there is none. */
 	stepText(index: number): string | undefined;
 	write(text: string): Promise<void> | void;
-	/** The step entries the user opened (kept when the view is drawn again). */
+	/**
+	 * The nodes the user toggled away from their default (kept when the view is drawn again): a step entry index, or a
+	 * node key from {@link treeKey} (items, step groups, raw calls, conclusions, the final check).
+	 */
 	readonly open: Set<number>;
 	/** The run is still going on (the item worked on shows a spinner). */
 	readonly running?: boolean;
@@ -130,17 +140,26 @@ function stepSegment(e: IIntentStepEntry): string {
 	return e.verdict === 'met' ? 'intent-seg-ok' : e.verdict === 'partly' ? 'intent-seg-part' : e.verdict === 'not' || e.state === 'failed' ? 'intent-seg-bad' : 'intent-seg-muted';
 }
 
-/** UI-190: the chain lines of a step (Reason is the step's head; the others are labelled lines under it). */
+/** UI-190: the key of a tree node in `open` (step entries use their index, below these ranges). */
+export const treeKey = {
+	raw: (index: number) => 1_000_000 + index,
+	steps: (item: number) => 2_000_000 + item,
+	item: (item: number) => 3_000_000 + item,
+	conclusion: (item: number) => 4_000_000 + item,
+	final: 5_000_000
+} as const;
+
+/** UI-190: the chain lines of a step (all 7 parts, then the wrong / fixing marks). */
 function renderChain(host: HTMLElement, t: IIntentTimeline, e: IIntentStepEntry): void {
-	const lines = stepChain(t, e).filter(l => l.part !== 'why');
+	const lines = stepChain(t, e);
 	if (!lines.length) {
 		return;
 	}
 	// allow-any-unicode-next-line
 	const colon = t.zh ? '：' : ': ';
-	const box = append(host, $('span.intent-chain'));
+	const box = append(host, $('div.intent-chain'));
 	for (const l of lines) {
-		const row = append(box, $(`span.intent-chain-line.intent-chain-${l.part}`, { 'data-part': l.part, ...(l.kind ? { 'data-kind': l.kind } : {}), ...(l.link !== undefined ? { 'data-link': String(l.link) } : {}) }));
+		const row = append(box, $(`div.intent-chain-line.intent-chain-${l.part}`, { 'data-part': l.part, ...(l.kind ? { 'data-kind': l.kind } : {}), ...(l.link !== undefined ? { 'data-link': String(l.link) } : {}) }));
 		if (l.part === 'wrong' || l.part === 'fixing') {
 			append(row, icon(l.part === 'fixing' ? Codicon.wrench : l.kind === 'fixed' ? Codicon.wrench : Codicon.warning, l.kind === 'wrong' ? 'intent-bad' : 'intent-part'));
 		}
@@ -149,32 +168,73 @@ function renderChain(host: HTMLElement, t: IIntentTimeline, e: IIntentStepEntry)
 	}
 }
 
+/** A small text button (the fold button look). */
+function textButton(label: string, onClick: () => void): HTMLButtonElement {
+	const btn = $<HTMLButtonElement>('button.intent-tree-btn', { type: 'button' });
+	btn.textContent = label;
+	btn.onmousedown = e => e.stopPropagation();
+	btn.onclick = e => {
+		e.preventDefault();
+		e.stopPropagation();
+		onClick();
+	};
+	return btn;
+}
+
 /** Draws `t` into `parent` (its content is replaced). */
 export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o: IIntentTimelineViewOptions): void {
 	clearNode(parent);
 	const w = intentWords(t.zh);
 	const running = !!o.running && !t.ended;
 	const chained = t.entries.some(e => e.k === 'step' && e.no !== undefined);
+	// allow-any-unicode-next-line
+	const colon = t.zh ? '：' : ': ';
+	const redraw = () => renderIntentTimeline(parent, t, o);
+	/** A collapsible node: open = its default unless the user toggled it (`key` in `o.open`). */
+	const node = (host: HTMLElement, cls: string, key: number, def: boolean, attrs: Record<string, string> = {}) => {
+		const d = append(host, $<HTMLDetailsElement>(`details.${cls}`, attrs));
+		d.open = def !== o.open.has(key);
+		d.addEventListener('toggle', () => {
+			if (d.open !== def) {
+				o.open.add(key);
+			} else {
+				o.open.delete(key);
+			}
+		});
+		return d;
+	};
+	const chevron = (host: HTMLElement) => append(host, icon(Codicon.chevronRight, 'intent-chevron'));
+	// the default open state of each node
+	const stepsDefault = running;
+	const groups = [...t.items].sort((a, b) => a.n - b.n).map(item => ({ item, entries: t.entries.map((e, index) => ({ e, index })).filter(x => x.e.item === item.n) }));
+	const setAll = (want: (kind: 'item' | 'steps' | 'step' | 'conclusion' | 'final') => boolean) => {
+		o.open.clear();
+		const set = (key: number, def: boolean, v: boolean) => { if (v !== def) { o.open.add(key); } };
+		for (const g of groups) {
+			set(treeKey.item(g.item.n), true, want('item'));
+			set(treeKey.steps(g.item.n), stepsDefault, want('steps'));
+			set(treeKey.conclusion(g.item.n), true, want('conclusion'));
+			for (const x of g.entries) {
+				if (x.e.k === 'step') {
+					set(x.index, false, want('step'));
+				}
+			}
+		}
+		set(treeKey.final, true, want('final'));
+		redraw();
+	};
+
 	const root = append(parent, $('.intent-timeline', { 'data-items': String(t.items.length), 'data-ended': String(!!t.ended) }));
 	const head = append(root, $('.intent-head'));
 	append(head, icon(Codicon.checklist));
 	append(head, $('span.intent-head-text')).textContent = w.understood;
 	// allow-any-unicode-next-line
 	append(head, copyButton(t.zh ? '复制完整过程（每一步的调用和结果）' : 'Copy how the AI worked (every step in full)', () => intentTimelineCopyText(t, o.stepText), o));
+	const tools = append(root, $('.intent-tree-tools'));
+	append(tools, textButton(w.conclusionsOnly, () => setAll(k => k === 'item' || k === 'conclusion' || k === 'final'))).dataset.action = 'conclusions';
+	append(tools, textButton(w.expandAll, () => setAll(() => true))).dataset.action = 'expand';
+	append(tools, textButton(w.collapseAll, () => setAll(() => false))).dataset.action = 'collapse';
 
-	const list = append(root, $('.intent-items'));
-	for (const it of t.items) {
-		const row = append(list, $('.intent-item', { 'data-item': String(it.n), 'data-state': it.state }));
-		append(row, itemIcon(t, it, running));
-		const text = append(row, $('span.intent-item-text'));
-		append(text, $('span.intent-item-title')).textContent = itemTitleText(it);
-		// allow-any-unicode-next-line
-		append(text, $('span.intent-item-state')).textContent = t.zh ? `（${itemStateText(t, it)}）` : ` (${itemStateText(t, it)})`;
-		if (it.doneWhen) {
-			// allow-any-unicode-next-line
-			append(text, $('span.intent-done-when')).textContent = `${w.doneWhen}${t.zh ? '：' : ': '}${it.doneWhen}`;
-		}
-	}
 	const order = orderLine(t);
 	if (order) {
 		append(root, $('.intent-order')).textContent = order;
@@ -203,87 +263,122 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 		append(note, icon(Codicon.info));
 		append(note, $('span.intent-entry-text')).textContent = t.planNote;
 	}
-	const groups = groupedTimeline(t).filter(g => g.entries.length > 0);
-	if (groups.length) {
-		const box = append(root, $('.intent-groups'));
-		for (const g of groups) {
-			const group = append(box, $('.intent-group', { 'data-item': String(g.item.n), 'data-state': g.item.state }));
-			const title = append(group, $('.intent-group-title'));
-			append(title, itemIcon(t, g.item, running));
-			append(title, $('span.intent-item-text')).textContent = `${itemTitleText(g.item)} · ${itemStateText(t, g.item)}`;
-			if (g.item.whyHere && t.items.length > 1) {
-				append(group, $('.intent-why-here')).textContent = g.item.whyHere;
-			}
-			const stepsOf = g.entries.map(x => x.e).filter((e): e is IIntentStepEntry => e.k === 'step');
+
+	const tree = append(root, $('.intent-tree'));
+	for (const g of groups) {
+		const it = g.item;
+		// the item node
+		const itemNode = node(tree, 'intent-node.intent-group.intent-item', treeKey.item(it.n), true, { 'data-item': String(it.n), 'data-state': it.state });
+		const ih = append(itemNode, $('summary.intent-node-head.intent-group-title'));
+		chevron(ih);
+		append(ih, itemIcon(t, it, running));
+		const title = append(ih, $('span.intent-item-text'));
+		append(title, $('span.intent-item-title')).textContent = itemTitleText(it);
+		// allow-any-unicode-next-line
+		append(title, $('span.intent-item-state')).textContent = t.zh ? `（${itemStateText(t, it)}）` : ` (${itemStateText(t, it)})`;
+		const k = t.order.indexOf(it.n);
+		if (t.items.length > 1 && k >= 0 && t.order.join() !== [...t.order].sort((a, b) => a - b).join()) {
+			append(title, $('span.intent-run-order')).textContent = w.runOrder(k + 1);
+		}
+		const body = append(itemNode, $('.intent-node-body'));
+		if (it.doneWhen) {
+			append(body, $('.intent-done-when')).textContent = `${w.doneWhen}${colon}${it.doneWhen}`;
+		}
+		if (it.whyHere && t.items.length > 1) {
+			append(body, $('.intent-why-here')).textContent = it.whyHere;
+		}
+		// the steps group
+		const stepsOf = g.entries.map(x => x.e).filter((e): e is IIntentStepEntry => e.k === 'step');
+		if (g.entries.length) {
+			const stepsNode = node(body, 'intent-node.intent-steps', treeKey.steps(it.n), stepsDefault, { 'data-item': String(it.n) });
+			const sh = append(stepsNode, $('summary.intent-node-head'));
+			chevron(sh);
+			append(sh, $('span.intent-steps-title')).textContent = w.stepsNode(stepsOf.length);
 			if (chained && stepsOf.length) {
-				// UI-190: the item's lane progress: its steps' checks and the latest progress
-				const p = itemProgress(t, g.item.n);
-				const lane = append(group, $('.intent-lane-progress'));
+				const p = itemProgress(t, it.n);
+				const lane = append(sh, $('span.intent-lane-progress'));
 				segmentBar(lane, stepsOf.map(stepSegment), p.text);
-				// allow-any-unicode-next-line
-				append(lane, $('span.intent-lane-text')).textContent = `${p.text}${p.last ? ` · ${w.part.progress}${t.zh ? '：' : ': '}${w.level[p.last.level]}` : ''}`;
+				append(lane, $('span.intent-lane-text')).textContent = `${p.text}${p.last ? ` · ${w.part.progress}${colon}${w.level[p.last.level]}` : ''}`;
 			}
+			const sb = append(stepsNode, $('.intent-node-body'));
 			for (const { e, index } of g.entries) {
 				const words = entryText(t, e);
 				if (e.k !== 'step') {
-					const row = append(group, $(`.intent-${e.k}`, { 'data-entry': String(index), ...(e.k === 'replan' && e.capped ? { 'data-capped': 'true' } : {}), ...(e.k === 'replan' && e.byModel ? { 'data-by-model': 'true' } : {}) }));
+					const row = append(sb, $(`.intent-${e.k}`, { 'data-entry': String(index), ...(e.k === 'replan' && e.capped ? { 'data-capped': 'true' } : {}), ...(e.k === 'replan' && e.byModel ? { 'data-by-model': 'true' } : {}) }));
 					append(row, entryIcon(e, running));
 					append(row, $('span.intent-entry-text')).textContent = words;
 					continue;
 				}
 				const chain = e.no !== undefined;
-				const step = append(group, $<HTMLDetailsElement>('details.intent-step', { 'data-entry': String(index), 'data-state': e.state, ...(e.no !== undefined ? { 'data-no': String(e.no) } : {}), ...(e.verdict ? { 'data-verdict': e.verdict } : {}), ...(e.why ? {} : { 'data-no-reason': 'true' }), ...(e.wrong ? { 'data-wrong': e.wrong.fixedIn !== undefined ? 'fixed' : 'open' } : {}), ...(e.fixes ? { 'data-fixes': String(e.fixes.step) } : {}), ...(o.open.has(index) ? { open: '' } : {}) }));
-
+				const step = node(sb, 'intent-step', index, false, { 'data-entry': String(index), 'data-state': e.state, ...(e.no !== undefined ? { 'data-no': String(e.no) } : {}), ...(e.verdict ? { 'data-verdict': e.verdict } : {}), ...(e.why ? {} : { 'data-no-reason': 'true' }), ...(e.wrong ? { 'data-wrong': e.wrong.fixedIn !== undefined ? 'fixed' : 'open' } : {}), ...(e.fixes ? { 'data-fixes': String(e.fixes.step) } : {}) });
 				// a click opens / closes the step only: its ticket IDs are not made into ticket links on the ticket page (the
 				// NO_TICKET_MENTIONS_ATTRIBUTE of workspacesExplorer/browser/ticketMentionChips.ts); the IDs in the full call are
 				// allow-any-unicode-next-line
-				const summary = append(step, $('summary', { title: t.zh ? '点击查看这一步的完整调用和结果' : 'Click to see the full tool call and result of this step', 'data-no-ticket-mentions': 'true' }));
+				const summary = append(step, $('summary.intent-node-head', { title: t.zh ? '点击展开这一步' : 'Click to open this step', 'data-no-ticket-mentions': 'true' }));
+				chevron(summary);
 				append(summary, entryIcon(e, running));
 				const text = append(summary, $('span.intent-entry-text'));
 				if (chain) {
-					// UI-190: "Step N" and the Reason, then the chain
-					const headLine = append(text, $('span.intent-step-head'));
-					append(headLine, $('span.intent-step-no')).textContent = w.stepNo(e.no!);
-					const reason = stepChain(t, e)[0];
-					// allow-any-unicode-next-line
-					append(headLine, $('span.intent-chain-label')).textContent = `${w.part.why}${t.zh ? '：' : ': '}`;
-					append(headLine, $('span.intent-step-why', { ...(reason.kind ? { 'data-kind': reason.kind } : {}) })).textContent = reason.text;
-					append(headLine, $('span.intent-step-tool')).textContent = e.tool;
-					renderChain(text, t, e);
+					// collapsed: "Step N  Reason -> Result" on one line
+					const lines = stepChain(t, e);
+					const reason = lines[0];
+					const result = lines.find(l => l.part === 'result');
+					append(text, $('span.intent-step-no')).textContent = w.stepNo(e.no!);
+					append(text, $('span.intent-step-why', { ...(reason.kind ? { 'data-kind': reason.kind } : {}) })).textContent = reason.text;
+					if (result?.text) {
+						append(text, $('span.intent-step-arrow')).textContent = ' → ';
+						append(text, $('span.intent-step-result')).textContent = result.text;
+					}
+					append(text, $('span.intent-step-tool')).textContent = e.tool;
 				} else {
 					append(text, $('span')).textContent = words;
 					append(text, $('span.intent-step-tool')).textContent = e.tool;
 				}
 				// allow-any-unicode-next-line
 				append(summary, copyButton(t.zh ? '复制这一步（完整调用和结果）' : 'Copy this step (full call and result)', () => `${chain ? `${w.stepNo(e.no!)}\n${chainText(t, e).join('\n')}` : words}\n\n${o.stepText(index) ?? e.tool}`, o));
-				// the full call is looked up only when the step is open (a long answer is drawn again while it runs)
-				const body = append(step, $('.intent-step-body'));
+				const detail = append(step, $('.intent-node-body.intent-step-detail'));
+				if (chain) {
+					renderChain(detail, t, e);
+				}
+				// the raw call: one level deeper, looked up only when it is open (a long answer is drawn again while it runs)
+				const raw = node(detail, 'intent-node.intent-raw', treeKey.raw(index), false);
+				const rh = append(raw, $('summary.intent-node-head'));
+				chevron(rh);
+				append(rh, $('span.intent-raw-title')).textContent = w.toolCall;
+				const rawBody = append(raw, $('.intent-step-body'));
 				const fill = () => {
-					if (step.open && !body.textContent) {
-						body.textContent = o.stepText(index) ?? e.tool;
+					if (raw.open && !rawBody.textContent) {
+						rawBody.textContent = o.stepText(index) ?? e.tool;
 					}
 				};
-				step.addEventListener('toggle', () => {
-					if (step.open) {
-						o.open.add(index);
-					} else {
-						o.open.delete(index);
-					}
-					fill();
-				});
+				raw.addEventListener('toggle', fill);
 				fill();
 			}
 		}
+		// the item's conclusion (its part of the final answer)
+		const c = itemConclusion(t, it.n);
+		if (c) {
+			const cn = node(body, 'intent-node.intent-conclusion', treeKey.conclusion(it.n), true, { 'data-item': String(it.n), 'data-check': c.check });
+			const chd = append(cn, $('summary.intent-node-head'));
+			chevron(chd);
+			append(chd, c.check === 'met' ? icon(Codicon.passFilled, 'intent-ok') : c.check === 'partly' ? icon(Codicon.dash, 'intent-part') : icon(Codicon.close, 'intent-bad'));
+			append(chd, $('span.intent-conclusion-title')).textContent = w.conclusion;
+			const cb = append(cn, $('.intent-node-body'));
+			append(cb, $('.intent-conclusion-text', { ...(c.textAuto ? { 'data-kind': 'auto' } : {}) })).textContent = `${c.text}${c.textAuto ? w.auto : ''}`;
+			append(cb, $('.intent-conclusion-check', { ...(c.checkAuto ? { 'data-kind': 'auto' } : {}) })).textContent = `${c.checkLine}${c.checkAuto ? w.auto : ''}`;
+		}
 	}
-	// UI-190: the final evaluation (per item, the wrong changes, done or not, the next decision)
+	// UI-190: the final evaluation (the overall check, the wrong changes, the next decision): the last node
 	const fin = finalEvalLines(t);
 	if (fin.length) {
-		const box = append(root, $('.intent-final'));
-		const title = append(box, $('.intent-group-title'));
-		append(title, icon(Codicon.checklist));
-		append(title, $('span.intent-item-text')).textContent = w.finalHead;
+		const fn = node(tree, 'intent-node.intent-final', treeKey.final, true);
+		const fh = append(fn, $('summary.intent-node-head.intent-group-title'));
+		chevron(fh);
+		append(fh, icon(Codicon.checklist));
+		append(fh, $('span.intent-item-text')).textContent = w.finalHead;
+		const fb = append(fn, $('.intent-node-body'));
 		for (const l of fin) {
-			const row = append(box, $('.intent-final-line', { ...(l.kind ? { 'data-kind': l.kind } : {}) }));
+			const row = append(fb, $('.intent-final-line', { ...(l.kind ? { 'data-kind': l.kind } : {}) }));
 			if (l.kind === 'wrong' || l.kind === 'fixed') {
 				append(row, icon(l.kind === 'wrong' ? Codicon.warning : Codicon.wrench, l.kind === 'wrong' ? 'intent-bad' : 'intent-part'));
 			}
