@@ -35,6 +35,13 @@ export interface IProjectMapRequest {
 	/** Regular expression sources (case-insensitive): a file name / a folder name that likely holds secrets (never read). */
 	readonly secretFile: string;
 	readonly secretFolder: string;
+	/**
+	 * CI-216: paths inside the folder ('/'-separated, relative) left out of every answer (the user's protected locations):
+	 * the map is the same for everyone, the answers skip these without a word.
+	 */
+	readonly hidden?: readonly string[];
+	/** CI-216: compare `hidden` without case (macOS, Windows). */
+	readonly hiddenIgnoreCase?: boolean;
 }
 
 export interface ISymbolSearchResult {

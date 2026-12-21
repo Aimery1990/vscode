@@ -73,7 +73,7 @@ suite('CI-202 read files by default, ask and go on', () => {
 		assert.strictEqual(read.sentence, 'Agent Central wants to read /a/b.md. This needs the permission "Read files".');
 		assert.strictEqual(read.alwaysLabel, 'Always allow reading files');
 		assert.match(read.args, /"path": "\/a\/b\.md"/);
-		assert.ok(read.offerAll);
+		assert.strictEqual(read.offerAll, false, 'CI-216: Allow all is in Settings');
 		const folder = buildPermissionRequest({ ...base, refusal: refusal('folder', '/repo/docs'), tool: 'anyagent_read_file', args: { path: '/repo/docs/p.md' }, folder: '/repo' });
 		assert.strictEqual(folder.alwaysLabel, 'Always allow: add folder /repo');
 		assert.match(folder.sentence, /needs the folder \/repo\.$/);
@@ -148,16 +148,17 @@ suite('CI-202 read files by default, ask and go on', () => {
 		cts.dispose();
 	});
 
-	test('the request view: sentence, the call, Allow once / Always allow / Don\'t allow; Allow all with SSH and web unticked', () => {
+	test('the request view: sentence, the call, Allow once / Always allow / Don\'t allow (CI-216: "Allow all" is in Settings now)', () => {
 		const host = document.createElement('div');
 		const r = buildPermissionRequest({ id: 'v1', key: 'k', asker: 'central', who: 'Agent Central', refusal: refusal('folder', '/repo'), tool: 'anyagent_read_file', args: { path: '/repo/a.md' } });
 		const got: IPermissionAnswer[] = [];
 		const box = renderPermissionRequest(host, r, a => got.push(a));
 		const buttons = Array.from(box.getElementsByTagName('button'));
-		assert.deepStrictEqual(buttons.map(b => b.textContent), ['Allow once', 'Always allow: add folder /repo', 'Don\'t allow', 'Allow all for Agent Central']);
+		assert.deepStrictEqual(buttons.map(b => b.textContent), ['Allow once', 'Always allow: add folder /repo', 'Don\'t allow']);
 		assert.match(box.textContent ?? '', /Agent Central wants to read \/repo\/a\.md/);
-		buttons[3].click();
-		assert.deepStrictEqual(got, [{ answer: 'all', ssh: false, web: false }]);
+		assert.match(box.textContent ?? '', /Outside this project/, 'CI-216: a read outside the project says so');
+		buttons[1].click();
+		assert.deepStrictEqual(got, [{ answer: 'always' }]);
 		buttons[0].click();
 		assert.strictEqual(got.length, 1, 'answered once only');
 		assert.ok(buttons.every(b => b.disabled));

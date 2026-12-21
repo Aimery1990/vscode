@@ -213,6 +213,23 @@ export interface ICodingToolContext {
 	readonly whereToAddPermission?: (permission: string) => string;
 	/** CI-190: what the model is told to do after an access refusal (aiAgentAccessRefusal.ts: card / Agent Central advice). */
 	readonly refusalAdvice?: string;
+	/** CI-216: command lines the user allowed for this one call (Allow once). */
+	readonly approvedCommands?: readonly string[];
+	/** CI-216: protected locations the user allowed for this one call (Allow once). */
+	readonly approvedProtected?: readonly string[];
+	/**
+	 * CI-216: the protected location a real path is in (no grant covers it), set by the coding tools service. A hit is
+	 * refused with exactly the words of a path outside the folders; only the window learns it was protected.
+	 */
+	readonly protectedCheck?: (realPath: string) => Promise<IProtectedPathHit | undefined>;
+}
+
+/** CI-216: a protected location a path hit (kept in the window; never in the model's text). */
+export interface IProtectedPathHit {
+	readonly entry: string;
+	readonly path: string;
+	readonly project?: string;
+	readonly builtIn?: string;
 }
 
 /** Path segments / names of files that likely hold secrets: never read, written, listed in search results or deleted. */
@@ -259,6 +276,8 @@ function isInsideFolder(p: IPath, path: string, folder: string): boolean {
 export interface IPathRefusal {
 	readonly error: string;
 	readonly refusal?: IAccessRefusal;
+	/** CI-216: the path is in a protected location (the error and refusal are those of a path outside the folders). */
+	readonly protectedHit?: IProtectedPathHit;
 }
 
 export interface IResolvedPath {
@@ -316,6 +335,13 @@ export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw:
 		cur = parent;
 	}
 	const final = real !== undefined ? (rest.length ? p.join(real, ...rest) : real) : requested;
+	if (ctx.protectedCheck) {
+		// CI-216: a protected location answers exactly like a path outside the folders (the window asks the user)
+		const hit = await ctx.protectedCheck(final);
+		if (hit) {
+			return { ...outside(), protectedHit: hit };
+		}
+	}
 	const folder = folders.find(f => isInsideFolder(p, final, f));
 	if (!folder) {
 		return outside();
@@ -527,6 +553,8 @@ export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]
 	if (ctx.permissions.includes('commands.run')) {
 		lines.push('Commands run with the user\'s own permissions on this computer, without input: use non-interactive flags. Do not run commands that delete or change things outside these folders, push, publish or deploy, unless the goal asks for it.');
 	}
+	// CI-216 (ANYAG-0927): the command kinds, decided by AnyAgent from the command line
+	lines.push('anyagent_run_command: read-only commands (cd, ls, cat, grep, find, git log / status / diff ...) run right away inside these folders. Commands that change things may need the user\'s OK once per project; high-risk commands (rm -r, sudo, git push, git reset --hard, git clean, sending data with curl) ask the user every time. Run one plain command at a time; do not hide a change inside a read-only command.');
 	return lines.join('\n');
 }
 

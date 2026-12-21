@@ -443,7 +443,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				if (tracker) {
 					const fields = call.argsProblem ? undefined : stripStepFields(call.args, stepFieldsOf.get(call.name) ?? []);
 					if (fields?.had) {
-						call = { ...call, args: fields.args };
+						call = { ...call, args: fields.args, ...(fields.fields.why ? { why: fields.fields.why } : {}) };
 					}
 					stepIndex = tracker.onCall(call.name, fields?.fields ?? {}, step);
 					if (!call.argsProblem && !fields?.fields.why) {

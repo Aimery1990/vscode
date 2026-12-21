@@ -779,6 +779,26 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 		return isAdmin;
 	}
 
+	async canPromptTouchID(windowId: number | undefined): Promise<boolean> {
+		try {
+			return isMacintosh && systemPreferences.canPromptTouchID();
+		} catch {
+			return false;
+		}
+	}
+
+	async promptTouchID(windowId: number | undefined, reason: string): Promise<boolean> {
+		if (!isMacintosh) {
+			return false;
+		}
+		try {
+			await systemPreferences.promptTouchID(String(reason || 'confirm it is you').slice(0, 200));
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
 	async writeElevated(windowId: number | undefined, source: URI, target: URI, options?: { unlock?: boolean }): Promise<void> {
 		const sudoPrompt = await import('@vscode/sudo-prompt');
 

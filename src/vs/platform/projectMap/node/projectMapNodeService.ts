@@ -252,6 +252,17 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		return map;
 	}
 
+	/** CI-216: the map without the request's hidden paths (protected locations); the held map stays whole. */
+	private view(map: IHeldMap, request: IProjectMapRequest): IHeldMap {
+		const hidden = (request.hidden ?? []).filter(Boolean);
+		if (hidden.length === 0) {
+			return map;
+		}
+		const norm = (p: string) => request.hiddenIgnoreCase ? p.toLowerCase() : p;
+		const out = (p: string) => { const n = norm(p); return hidden.some(h => n === h || n.startsWith(`${h}/`)); };
+		return { ...map, index: { ...map.index, files: map.index.files.filter(f => !out(f.p)), guides: map.index.guides.filter(g => !out(g.path)) } };
+	}
+
 	async refresh(request: IProjectMapRequest, options?: { readonly force?: boolean; readonly maxAgeMs?: number }): Promise<IProjectMapStats> {
 		return (await this.get(request, options)).stats;
 	}
@@ -266,16 +277,16 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 	}
 
 	async overview(request: IProjectMapRequest, budgetChars: number): Promise<{ readonly text: string; readonly stats: IProjectMapStats }> {
-		const map = await this.get(request);
+		const map = this.view(await this.get(request), request);
 		return { text: buildOverview(map.index, budgetChars), stats: map.stats };
 	}
 
 	async subtree(request: IProjectMapRequest, query: ISubtreeRequest): Promise<ISubtreeResult> {
-		return subtreeText((await this.get(request)).index, query);
+		return subtreeText(this.view(await this.get(request), request).index, query);
 	}
 
 	async findSymbol(request: IProjectMapRequest, query: { readonly name: string; readonly kind?: string; readonly references?: boolean }): Promise<ISymbolSearchResult> {
-		const map = await this.get(request);
+		const map = this.view(await this.get(request), request);
 		const found = findSymbols(map.index, query.name, query.kind);
 		// the line each symbol starts on, read from the files now
 		const lines = new Map<string, string[]>();
@@ -322,13 +333,13 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 	}
 
 	async summary(request: IProjectMapRequest): Promise<string> {
-		const map = await this.get(request);
+		const map = this.view(await this.get(request), request);
 		return summaryMarkdown(map.index, map.stats);
 	}
 
 	async checkReferences(request: IProjectMapRequest, query: IReferenceQuery): Promise<IReferenceAnswer> {
 		// CI-201: a map at most a few seconds old (the AI may have just written the files it names)
-		const map = await this.get(request, { maxAgeMs: 3000 });
+		const map = this.view(await this.get(request, { maxAgeMs: 3000 }), request);
 		const symbols = symbolPlaces(map.index);
 		const first = resolveReferences(map.index, query, symbols);
 		// names that are no symbol, and the file name of a missing path with nothing close: a bounded search of the texts

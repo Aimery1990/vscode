@@ -31,6 +31,9 @@ import { IMainProcessService } from '../../../../platform/ipc/common/mainProcess
 import { IRequestService } from '../../../../platform/request/common/request.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { CredentialsSettingsTab } from './credentialsSettingsTab.js';
+import { renderAgentPermissionsSettings } from './agentPermissionsSettings.js';
+import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { formatContextLength, formatPerMillion, getModelPriceCatalog, IModelPriceCatalog, lookupModelPrice } from '../../agentsManager/browser/modelPricing.js';
 import { defaultModelIdOf, inputPriceReader, isAutoModelOn, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
 import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, FAST_MODEL_HELP, FAST_MODEL_LABEL, routingNoOpReason, STRONG_MODEL_HELP, STRONG_MODEL_LABEL, TIER_DEFAULT_RULES, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
@@ -445,7 +448,7 @@ export class AccountManagementDialog extends Disposable {
 		if (this.activeTab === 'Account') {
 			await this.renderAccountTab(page, container, targetDocument);
 		} else if (this.activeTab === 'Permissions') {
-			this.renderPermissionsTab(page);
+			await this.renderPermissionsTab(page, container, targetDocument);
 		} else if (this.activeTab === 'Credentials') {
 			// CI-34: Settings → Credentials
 			container.textContent = '';
@@ -551,20 +554,16 @@ export class AccountManagementDialog extends Disposable {
 
 	// ------------------------------------------------------------------ Workspace Permissions
 
-	private renderPermissionsTab(page: HTMLElement): void {
-		pageHeader(page, 'Workspace Permissions', 'Configure authorization scopes for local workspaces and directories.');
-		const sec = section(page, 'Agent Access');
-		const list = append(sec, $('div.aas-list'));
-		const permission = (icon: ThemeIcon, name: string, desc: string) => {
-			const row = append(list, $('div.aas-row.aas-permission-row'));
-			append(row, $('div.aas-row-lead', undefined, renderIcon(icon)));
-			append(row, $('div.aas-row-main', undefined,
-				$('div.aas-title-line', undefined, $('span.aas-name.aas-name-sm', undefined, name), settingsPill('Granted', 'success', Codicon.check)),
-				$('div.aas-desc', undefined, desc)
-			));
-		};
-		permission(Codicon.folder, 'Allow Filesystem Access', 'Allows Any Agent to read and write files under project folders for task execution.');
-		permission(Codicon.terminal, 'Terminal Command Execution', 'Allows agents to execute local commands and run server builders.');
+	private async renderPermissionsTab(page: HTMLElement, container: HTMLElement, targetDocument: Document): Promise<void> {
+		pageHeader(page, 'Workspace Permissions', 'What the AI (Agent Central and AI Agent cards) may do on this computer: commands, project grants and protected locations.');
+		// CI-216 (ANYAG-0927): command kinds, Agent Central's "Allow all", project grants, protected locations, identity check
+		await renderAgentPermissionsSettings(page, {
+			permissions: this.instantiationService.invokeFunction(a => a.get(IAgentPermissionsService)),
+			configuration: this.instantiationService.invokeFunction(a => a.get(IConfigurationService)),
+			fileDialog: this.fileDialogService,
+			notifications: this.notificationService,
+			redraw: () => { void this.renderContent(container, targetDocument); }
+		});
 	}
 
 	// ------------------------------------------------------------------ AI LLM Providers

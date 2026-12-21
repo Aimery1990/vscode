@@ -1,0 +1,697 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { Emitter, Event } from '../../../../base/common/event.js';
+import { Disposable } from '../../../../base/common/lifecycle.js';
+import { isLinux, isWindows } from '../../../../base/common/platform.js';
+import { env as processEnv } from '../../../../base/common/process.js';
+import { URI } from '../../../../base/common/uri.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { FileChangeType, IFileService } from '../../../../platform/files/common/files.js';
+import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
+import { ISecretStorageService } from '../../../../platform/secrets/common/secrets.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { IPathService } from '../../../services/path/common/pathService.js';
+import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
+import { accountSecretKey, accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
+import { onDidRemoveAnyAgentWorkspace } from '../../workspacesExplorer/common/workspaceRemoved.js';
+import {
+	builtInProtectedOf, BUILT_IN_PROTECTED, EMPTY_PROTECTION_STATE, entryApplies, fromHex, grantUntil, hashIndex, IAgentGrant, IPathFlavor, IProtectedEntry,
+	IProtectionLogLine, IProtectionState, isInsideLocation, LocationHasher, matchProtectedHash, normalizeLocation, pathFlavor, projectGrantFor, ProjectGrantWhat,
+	projectOfPath, projectsNamed, protectedGrantFor, ProtectedGrantLength, PROTECTION_LOG_MAX, randomBytes, readProtectionState, toHex, withGrant, withoutExpired,
+	withoutGrant, withoutProject
+} from '../common/agentProtection.js';
+import { afterWrongPin, hashPin, IPinHash, IPlatformIdentity, newPinProblem, pinTryState, pinWaitText, readPinHash, readPinTries, verifyPinHash } from '../common/identityPin.js';
+
+/*
+ * CI-216 (ANYAG-0927): the AI's access rules of this device, shared by Agent Central and every AI Agent card:
+ * - project grants ("Always allow changing files and running commands in this project", "Always allow git push in
+ *   this project");
+ * - protected locations (built-in, the user's for all projects, per project): stored as salted hashes in the account's
+ *   data of this device (APPLICATION storage, never inside a project folder); the plain list, the HMAC key, the PIN hash
+ *   and the private access log only in the secret storage (encrypted by the operating system);
+ * - grants on protected locations (once / 15 minutes / 1 hour / today / always in a project), each after the identity
+ *   check (a 6-digit PIN, or Touch ID where the window registered it);
+ * - cleanup when a project or workspace is removed.
+ * Nothing here is ever put in a prompt or a tool description.
+ */
+
+export const IAgentPermissionsService = createDecorator<IAgentPermissionsService>('anyagentPermissionsService');
+
+/** A protected location a path hit (not covered by a grant). */
+export interface IProtectedHit {
+	/** The user entry id, or the built-in id ("builtin:browser"). */
+	readonly entry: string;
+	/** The real path that was asked for (normalised). */
+	readonly path: string;
+	/** The project the call works in (normalised; undefined: the run has no folder). */
+	readonly project?: string;
+	/** A built-in location: its label. */
+	readonly builtIn?: string;
+}
+
+export interface IIdentityStatus {
+	readonly hasPin: boolean;
+	readonly locked: boolean;
+	readonly waitMs: number;
+	readonly triesLeft: number;
+	/** The sentence when a try cannot be made now ('' when it can). */
+	readonly waitText: string;
+	/** The user signed in again on this computer: a new PIN may be set without the old one. */
+	readonly resetAllowed: boolean;
+	/** "Touch ID" when the computer offers it. */
+	readonly platform?: string;
+}
+
+/** One protected entry for the settings list (never the plain path; that needs the identity check). */
+export interface IProtectedEntryRow {
+	readonly id: string;
+	/** Undefined: all projects. */
+	readonly project?: string;
+	readonly at: number;
+}
+
+export interface IAgentPermissionsService {
+	readonly _serviceBrand: undefined;
+	readonly onDidChange: Event<void>;
+	/** How paths compare on this computer. */
+	flavor(): IPathFlavor;
+
+	/** The project a path belongs to among `allowedFolders` (normalised). */
+	projectOf(path: string | undefined, allowedFolders: readonly string[]): string | undefined;
+	hasProjectGrant(project: string | undefined, what: ProjectGrantWhat): boolean;
+	addProjectGrant(project: string, what: ProjectGrantWhat): Promise<void>;
+
+	/**
+	 * The protected location `realPath` is in (or is), when no grant covers it for the run's folders; undefined when it
+	 * is not protected or a grant allows it (a use under a grant is written to the private log). `allowOnce`: entries
+	 * the user allowed for this one call.
+	 */
+	protectedHit(realPath: string, allowedFolders: readonly string[], who: string, allowOnce?: readonly string[]): Promise<IProtectedHit | undefined>;
+	/** A protected location inside `realFolder` (a listing of it would show it), when no grant covers it. */
+	protectedInside(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[]): IProtectedHit | undefined;
+	/** The protected locations inside `realFolder` as paths relative to it ('/'-separated), for listings and the project map. */
+	hiddenInside(realFolder: string, allowedFolders: readonly string[]): string[];
+	/** True when there is no user entry at all (listings can skip the hash checks). */
+	hasNoEntries(): boolean;
+
+	/** Records an allowed protected location (after the identity check; false: not verified, nothing allowed). */
+	allowProtected(hit: IProtectedHit, length: ProtectedGrantLength | 'once', who: string): Promise<boolean>;
+	/** Records that the user did not allow it. */
+	noteDenied(hit: IProtectedHit, who: string): void;
+
+	/** The user's entries (no plain paths). */
+	entries(): IProtectedEntryRow[];
+	/** Adds a location (a typed or picked path); '' or the problem. */
+	addEntry(path: string, project?: string): Promise<string>;
+	removeEntry(id: string): Promise<void>;
+	/** The plain paths of the entries, after a fresh identity check (undefined: not verified). */
+	revealEntries(): Promise<Map<string, string> | undefined>;
+	/** The plain path of a protected grant's entry for the settings list, after a fresh identity check. */
+	grants(): IAgentGrant[];
+	revokeGrant(id: string): Promise<void>;
+	/** Projects named by entries or grants whose folder does not exist any more. */
+	missingProjects(): Promise<string[]>;
+	/** Removes the entries and grants of a project (and of the projects inside it). */
+	removeProject(path: string): Promise<{ readonly entries: number; readonly grants: number }>;
+	/** The private log, after a fresh identity check (undefined: not verified). */
+	readLog(): Promise<IProtectionLogLine[] | undefined>;
+
+	identityStatus(): Promise<IIdentityStatus>;
+	/** Sets the PIN ('' or the problem). `oldPin` is needed when one is set, unless a reset is allowed. */
+	setPin(pin: string, repeat: string, oldPin?: string): Promise<string>;
+	/** Checks the PIN ('' or the problem; wrong tries count). */
+	verifyPin(pin: string): Promise<string>;
+	/** The system check (Touch ID) instead of the PIN. */
+	verifyPlatform(reason: string): Promise<boolean>;
+	/** Uses up a successful identity check of the last 2 minutes (true when there was one). */
+	takeVerification(): boolean;
+}
+
+const STATE_KEY = 'anyagent.agentPermissions.state';
+const TRIES_KEY = 'anyagent.agentPermissions.pinTries';
+const RESET_KEY = 'anyagent.agentPermissions.pinResetUntil';
+const SECRET_HMAC = 'anyagent.agentPermissions.key';
+const SECRET_PLAIN = 'anyagent.agentPermissions.protectedPaths';
+const SECRET_PIN = 'anyagent.agentPermissions.pin';
+const SECRET_LOG = 'anyagent.agentPermissions.log';
+const CODING_FOLDERS_SETTING = 'anyagent.agentCentral.codingFolders';
+
+/** A successful identity check counts for this long (one answer or one Show). */
+const VERIFIED_FOR_MS = 2 * 60_000;
+/** A new PIN may be set without the old one for this long after the user signed in again. */
+const RESET_FOR_MS = 30 * 60_000;
+
+/** CI-216: the service of this window, for the request views (they are drawn by plain functions). */
+let current: IAgentPermissionsService | undefined;
+export function agentPermissionsForViews(): IAgentPermissionsService | undefined {
+	return current;
+}
+
+/** The system identity check the window registered (Touch ID); none on the web. */
+let platformIdentity: IPlatformIdentity | undefined;
+export function registerPlatformIdentity(p: IPlatformIdentity | undefined): void {
+	platformIdentity = p;
+}
+
+/** One plain entry: the path as the user gave it (shown), its normalised form and its real path when that differs. */
+interface IPlainEntry {
+	readonly path: string;
+	readonly norm?: string;
+	readonly real?: string;
+}
+
+export class AgentPermissionsService extends Disposable implements IAgentPermissionsService {
+	declare readonly _serviceBrand: undefined;
+
+	private readonly _onDidChange = this._register(new Emitter<void>());
+	readonly onDidChange: Event<void> = this._onDidChange.event;
+
+	private readonly _flavor: IPathFlavor;
+	private state: IProtectionState = EMPTY_PROTECTION_STATE;
+	private stateKey = '';
+	private index = new Map<string, string>();
+	private plain = new Map<string, IPlainEntry>();
+	private hasher: LocationHasher | undefined;
+	private secretKey: Uint8Array | undefined;
+	private loaded: Promise<void> | undefined;
+	private verifiedAt = 0;
+	private lastIdentityState: string | undefined;
+	private codingFolders: string[] = [];
+
+	constructor(
+		@IStorageService private readonly storageService: IStorageService,
+		@ISecretStorageService private readonly secretStorageService: ISecretStorageService,
+		@IFileService private readonly fileService: IFileService,
+		@IPathService pathService: IPathService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IAnyAgentIdentityService identityService: IAnyAgentIdentityService,
+		@ILogService private readonly logService: ILogService
+	) {
+		super();
+		current = this;
+		let home = '';
+		try {
+			const h = pathService.userHome({ preferLocal: true }) as URI | undefined;
+			home = typeof h?.fsPath === 'string' ? h.fsPath : '';
+		} catch {
+			home = '';
+		}
+		home ||= processEnv['HOME'] || processEnv['USERPROFILE'] || '';
+		this._flavor = pathFlavor(isWindows ? 'windows' : isLinux ? 'linux' : 'mac', home);
+		this.readState();
+		void this.ensureLoaded();
+		// another window changed the state (the same account on this device)
+		this._register(this.storageService.onDidChangeValue(StorageScope.APPLICATION, undefined, this._store)(e => {
+			if (e.key === this.stateKey) {
+				this.readState();
+				this._onDidChange.fire();
+			}
+		}));
+		// F: a workspace removed from the Workspaces pane takes its projects' grants and entries with it
+		this._register(onDidRemoveAnyAgentWorkspace(uri => { if (uri.scheme === 'file') { void this.removeProject(uri.fsPath); } }));
+		// F: a folder removed from "Agent Central: Coding Folders"
+		this.codingFolders = this.readCodingFolders();
+		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (!e.affectsConfiguration(CODING_FOLDERS_SETTING)) {
+				return;
+			}
+			const now = this.readCodingFolders();
+			const gone = this.codingFolders.filter(f => !now.includes(f));
+			this.codingFolders = now;
+			for (const f of gone) {
+				void this.removeProject(f);
+			}
+		}));
+		// F: a project folder deleted on disk
+		this._register(this.fileService.onDidFilesChange(e => {
+			if (!e.gotDeleted()) {
+				return;
+			}
+			for (const p of projectsNamed(this.state)) {
+				if (e.contains(URI.file(p), FileChangeType.DELETED)) {
+					void this.removeProject(p);
+				}
+			}
+		}));
+		// E: signing in again (after a sign-out in this window) allows a new PIN without the old one
+		this.lastIdentityState = identityService.identityState;
+		this._register(identityService.onDidChangeIdentity(e => {
+			const was = this.lastIdentityState;
+			this.lastIdentityState = e.state;
+			if (e.state === 'signedIn' && was === 'signedOut') {
+				this.storageService.store(accountStorageKey(RESET_KEY, this.storageService), String(Date.now() + RESET_FOR_MS), StorageScope.APPLICATION, StorageTarget.MACHINE);
+				this.logService.info('[AgentPermissions] Signed in again: a new PIN may be set without the old one for 30 minutes.');
+			}
+			// the account may have changed: its own state and secrets
+			this.loaded = undefined;
+			this.readState();
+			void this.ensureLoaded().then(() => this._onDidChange.fire());
+		}));
+	}
+
+	flavor(): IPathFlavor {
+		return this._flavor;
+	}
+
+	private readCodingFolders(): string[] {
+		const v = this.configurationService.getValue<unknown>(CODING_FOLDERS_SETTING);
+		return (Array.isArray(v) ? v : []).map(x => String(x ?? '').trim()).filter(Boolean);
+	}
+
+	// ----- state -----
+
+	private readState(): void {
+		this.stateKey = accountStorageKey(STATE_KEY, this.storageService);
+		this.state = withoutExpired(readProtectionState(this.storageService.get(this.stateKey, StorageScope.APPLICATION)), Date.now());
+		this.index = hashIndex(this.state);
+	}
+
+	private saveState(next: IProtectionState): void {
+		this.state = next;
+		this.index = hashIndex(next);
+		this.stateKey = accountStorageKey(STATE_KEY, this.storageService);
+		if (next.entries.length === 0 && next.grants.length === 0) {
+			this.storageService.remove(this.stateKey, StorageScope.APPLICATION);
+		} else {
+			this.storageService.store(this.stateKey, JSON.stringify(next), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		}
+		this._onDidChange.fire();
+	}
+
+	private secret(base: string): string {
+		return accountSecretKey(base, this.storageService);
+	}
+
+	/** Loads the HMAC key (made on first use) and the plain list from the secret storage. */
+	private ensureLoaded(): Promise<void> {
+		this.loaded ??= (async () => {
+			try {
+				let hex = await this.secretStorageService.get(this.secret(SECRET_HMAC));
+				if (!hex || !/^[0-9a-f]{64}$/.test(hex)) {
+					hex = toHex(randomBytes(32));
+					await this.secretStorageService.set(this.secret(SECRET_HMAC), hex);
+				}
+				this.secretKey = fromHex(hex);
+				this.hasher = new LocationHasher(this.secretKey);
+			} catch (err) {
+				this.logService.warn(`[AgentPermissions] The secret key could not be read: ${err instanceof Error ? err.message : String(err)}`);
+			}
+			try {
+				const raw = await this.secretStorageService.get(this.secret(SECRET_PLAIN));
+				const o = JSON.parse(raw || '{}') as Record<string, IPlainEntry>;
+				this.plain = new Map(Object.entries(o).filter(([, v]) => v && typeof v.path === 'string'));
+			} catch {
+				this.plain = new Map();
+			}
+		})();
+		return this.loaded;
+	}
+
+	private async savePlain(): Promise<void> {
+		await this.secretStorageService.set(this.secret(SECRET_PLAIN), JSON.stringify(Object.fromEntries(this.plain)));
+	}
+
+	private async log(line: Omit<IProtectionLogLine, 'at'>): Promise<void> {
+		try {
+			const raw = await this.secretStorageService.get(this.secret(SECRET_LOG));
+			const lines = (JSON.parse(raw || '[]') as IProtectionLogLine[]).slice(-(PROTECTION_LOG_MAX - 1));
+			lines.push({ at: Date.now(), ...line });
+			await this.secretStorageService.set(this.secret(SECRET_LOG), JSON.stringify(lines));
+		} catch (err) {
+			this.logService.warn(`[AgentPermissions] The private log could not be written: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	// ----- projects -----
+
+	projectOf(path: string | undefined, allowedFolders: readonly string[]): string | undefined {
+		const norm = path ? normalizeLocation(path, this._flavor) : undefined;
+		return projectOfPath(norm, allowedFolders, this._flavor);
+	}
+
+	hasProjectGrant(project: string | undefined, what: ProjectGrantWhat): boolean {
+		const p = project ? normalizeLocation(project, this._flavor) : undefined;
+		return !!p && !!projectGrantFor(this.state, p, what, this._flavor);
+	}
+
+	async addProjectGrant(project: string, what: ProjectGrantWhat): Promise<void> {
+		const p = project.trim().replace(/[\\/]+$/, '') || project;
+		if (!normalizeLocation(p, this._flavor)) {
+			return;
+		}
+		this.saveState(withGrant(this.state, { id: generateUuid(), type: 'project', project: p, what, at: Date.now() }, this._flavor));
+	}
+
+	// ----- protected locations -----
+
+	hasNoEntries(): boolean {
+		return this.state.entries.length === 0;
+	}
+
+	private projectsOf(allowedFolders: readonly string[]): string[] {
+		return allowedFolders.map(a => normalizeLocation(a, this._flavor)).filter((a): a is string => !!a);
+	}
+
+	async protectedHit(realPath: string, allowedFolders: readonly string[], who: string, allowOnce?: readonly string[]): Promise<IProtectedHit | undefined> {
+		const target = normalizeLocation(realPath, this._flavor);
+		if (!target) {
+			return undefined;
+		}
+		const projects = this.projectsOf(allowedFolders);
+		const project = projectOfPath(target, allowedFolders, this._flavor);
+		let hit: IProtectedHit | undefined;
+		const builtIn = builtInProtectedOf(target, this._flavor);
+		if (builtIn) {
+			hit = { entry: builtIn.id, path: realPath, project, builtIn: builtIn.label };
+		} else if (this.state.entries.length) {
+			await this.ensureLoaded();
+			if (this.hasher) {
+				const applicable = new Map([...this.index].filter(([, id]) => {
+					const e = this.state.entries.find(x => x.id === id);
+					return !!e && entryApplies(e, target, projects, this._flavor);
+				}));
+				const m = await matchProtectedHash(target, this._flavor, applicable, this.hasher);
+				if (m) {
+					hit = { entry: m.entry, path: realPath, project };
+				}
+			}
+		}
+		if (!hit) {
+			return undefined;
+		}
+		if (allowOnce?.includes(hit.entry)) {
+			void this.log({ event: 'use', path: realPath, who, detail: 'allowed once' });
+			return undefined;
+		}
+		const grant = protectedGrantFor(this.state, hit.entry, project, Date.now(), this._flavor);
+		if (grant) {
+			void this.log({ event: 'use', path: realPath, who, detail: `under the grant ${grant.length}` });
+			return undefined;
+		}
+		return hit;
+	}
+
+	/** The normalised plain paths of the user entries that apply here (and the built-in ones), with their ids. */
+	private plainLocations(projects: readonly string[], near: string): { id: string; path: string; shown: string }[] {
+		const out: { id: string; path: string; shown: string }[] = [];
+		for (const e of this.state.entries) {
+			const p = this.plain.get(e.id);
+			if (!p) {
+				continue;
+			}
+			for (const loc of [p.norm ?? normalizeLocation(p.path, this._flavor), p.real].filter((x): x is string => !!x)) {
+				if (entryApplies(e, loc, projects, this._flavor) || entryApplies(e, near, projects, this._flavor)) {
+					out.push({ id: e.id, path: loc, shown: p.path });
+				}
+			}
+		}
+		for (const b of BUILT_IN_PROTECTED.filter(x => !x.never)) {
+			for (const raw of b.paths) {
+				const loc = normalizeLocation(raw, this._flavor);
+				if (loc) {
+					out.push({ id: b.id, path: loc, shown: raw.replace(/^~/, this._flavor.home) });
+				}
+			}
+		}
+		return out;
+	}
+
+	protectedInside(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[]): IProtectedHit | undefined {
+		const folder = normalizeLocation(realFolder, this._flavor);
+		if (!folder) {
+			return undefined;
+		}
+		const projects = this.projectsOf(allowedFolders);
+		const project = projectOfPath(folder, allowedFolders, this._flavor);
+		const now = Date.now();
+		for (const loc of this.plainLocations(projects, folder)) {
+			if (loc.path !== folder && isInsideLocation(loc.path, folder, this._flavor) && !allowOnce?.includes(loc.id) && !protectedGrantFor(this.state, loc.id, project, now, this._flavor)) {
+				return { entry: loc.id, path: loc.shown, project, ...(loc.id.startsWith('builtin:') ? { builtIn: BUILT_IN_PROTECTED.find(b => b.id === loc.id)?.label } : {}) };
+			}
+		}
+		return undefined;
+	}
+
+	hiddenInside(realFolder: string, allowedFolders: readonly string[]): string[] {
+		const folder = normalizeLocation(realFolder, this._flavor);
+		if (!folder) {
+			return [];
+		}
+		const projects = this.projectsOf(allowedFolders);
+		const project = projectOfPath(folder, allowedFolders, this._flavor);
+		const now = Date.now();
+		const sep = this._flavor.windows ? '\\' : '/';
+		const out = new Set<string>();
+		for (const loc of this.plainLocations(projects, folder)) {
+			if (loc.path !== folder && isInsideLocation(loc.path, folder, this._flavor) && !protectedGrantFor(this.state, loc.id, project, now, this._flavor)) {
+				out.add(loc.path.slice(folder.length + (folder.endsWith(sep) ? 0 : 1)).split(sep).join('/'));
+			}
+		}
+		return [...out];
+	}
+
+	takeVerification(): boolean {
+		const ok = Date.now() - this.verifiedAt < VERIFIED_FOR_MS;
+		this.verifiedAt = 0;
+		return ok;
+	}
+
+	async allowProtected(hit: IProtectedHit, length: ProtectedGrantLength | 'once', who: string): Promise<boolean> {
+		if (!this.takeVerification()) {
+			await this.log({ event: 'deny', path: hit.path, who, detail: 'not allowed: the identity check was not passed' });
+			return false;
+		}
+		if (length !== 'once') {
+			const project = hit.project ?? hit.path;
+			this.saveState(withGrant(withoutExpired(this.state, Date.now()), { id: generateUuid(), type: 'protected', entry: hit.entry, project, length, until: grantUntil(length, Date.now()), at: Date.now() }, this._flavor));
+		}
+		await this.log({ event: 'grant', path: hit.path, who, detail: length === 'once' ? 'allowed once' : `allowed ${length}` });
+		return true;
+	}
+
+	noteDenied(hit: IProtectedHit, who: string): void {
+		void this.log({ event: 'deny', path: hit.path, who, detail: 'not allowed by the user' });
+	}
+
+	entries(): IProtectedEntryRow[] {
+		return this.state.entries.map(e => ({ id: e.id, ...(e.project ? { project: e.project } : {}), at: e.at }));
+	}
+
+	private async realOf(path: string): Promise<string | undefined> {
+		try {
+			const uri = URI.file(path);
+			if (!(await this.fileService.exists(uri))) {
+				return undefined;
+			}
+			return (await this.fileService.realpath(uri))?.fsPath;
+		} catch {
+			return undefined;
+		}
+	}
+
+	async addEntry(path: string, project?: string): Promise<string> {
+		const norm = normalizeLocation(path, this._flavor);
+		if (!norm) {
+			return 'Give the full path of a folder or file (it starts with / or ~).';
+		}
+		const projRaw = project?.trim() ? project.trim().replace(/^~(?=$|[\\/])/, this._flavor.home).replace(/[\\/]+$/, '') : undefined;
+		const proj = projRaw && normalizeLocation(projRaw, this._flavor) ? projRaw : undefined;
+		if (projRaw && !proj) {
+			return 'Give the full path of the project folder.';
+		}
+		await this.ensureLoaded();
+		if (!this.hasher) {
+			return 'The secure storage of this computer is not available, so protected locations cannot be saved.';
+		}
+		const realRaw = await this.realOf(path.replace(/^~(?=$|[\\/])/, this._flavor.home));
+		const real = realRaw ? normalizeLocation(realRaw, this._flavor) : undefined;
+		const hashes = [await this.hasher.hash(norm), ...(real && real !== norm ? [await this.hasher.hash(real)] : [])];
+		const same = this.state.entries.find(e => e.hashes.some(h => hashes.includes(h)) && normalizeLocation(e.project ?? '/', this._flavor) === normalizeLocation(proj ?? '/', this._flavor));
+		if (same) {
+			return 'This location is already protected.';
+		}
+		const entry: IProtectedEntry = { id: generateUuid(), hashes, ...(proj ? { project: proj } : {}), at: Date.now() };
+		const shown = path.trim().replace(/^["']|["']$/g, '').replace(/^~(?=$|[\\/])/, this._flavor.home).replace(/(.)[\\/]+$/, '$1');
+		this.plain.set(entry.id, { path: shown, norm, ...(real && real !== norm ? { real } : {}) });
+		await this.savePlain();
+		this.saveState({ ...this.state, entries: [...this.state.entries, entry] });
+		await this.log({ event: 'add', path: shown, detail: proj ? `for the project ${proj}` : 'for all projects' });
+		return '';
+	}
+
+	async removeEntry(id: string): Promise<void> {
+		await this.ensureLoaded();
+		const p = this.plain.get(id);
+		this.plain.delete(id);
+		await this.savePlain();
+		this.saveState({ ...this.state, entries: this.state.entries.filter(e => e.id !== id), grants: this.state.grants.filter(g => g.type !== 'protected' || g.entry !== id) });
+		await this.log({ event: 'remove', path: p?.path });
+	}
+
+	async revealEntries(): Promise<Map<string, string> | undefined> {
+		if (!this.takeVerification()) {
+			return undefined;
+		}
+		await this.ensureLoaded();
+		const out = new Map<string, string>();
+		for (const e of this.state.entries) {
+			out.set(e.id, this.plain.get(e.id)?.path ?? '(not readable on this computer)');
+		}
+		for (const b of BUILT_IN_PROTECTED) {
+			out.set(b.id, b.label);
+		}
+		return out;
+	}
+
+	grants(): IAgentGrant[] {
+		return withoutExpired(this.state, Date.now()).grants.slice();
+	}
+
+	async revokeGrant(id: string): Promise<void> {
+		const g = this.state.grants.find(x => x.id === id);
+		this.saveState(withoutGrant(this.state, id));
+		if (g?.type === 'protected') {
+			await this.ensureLoaded();
+			await this.log({ event: 'revoke', path: this.plain.get(g.entry)?.path ?? g.entry, detail: `the grant ${g.length} in ${g.project}` });
+		}
+	}
+
+	async missingProjects(): Promise<string[]> {
+		const out: string[] = [];
+		for (const p of projectsNamed(this.state)) {
+			try {
+				if (!(await this.fileService.exists(URI.file(p)))) {
+					out.push(p);
+				}
+			} catch {
+				out.push(p);
+			}
+		}
+		return out;
+	}
+
+	async removeProject(path: string): Promise<{ readonly entries: number; readonly grants: number }> {
+		if (!normalizeLocation(path, this._flavor)) {
+			return { entries: 0, grants: 0 };
+		}
+		const r = withoutProject(this.state, path, this._flavor);
+		if (r.removedEntries.length === 0 && r.removedGrants === 0) {
+			return { entries: 0, grants: 0 };
+		}
+		await this.ensureLoaded();
+		r.removedEntries.forEach(id => this.plain.delete(id));
+		if (r.removedEntries.length) {
+			await this.savePlain();
+		}
+		this.saveState(r.state);
+		this.logService.info(`[AgentPermissions] A project was removed: ${r.removedEntries.length} protected location(s) and ${r.removedGrants} grant(s) of it removed.`);
+		return { entries: r.removedEntries.length, grants: r.removedGrants };
+	}
+
+	async readLog(): Promise<IProtectionLogLine[] | undefined> {
+		if (!this.takeVerification()) {
+			return undefined;
+		}
+		try {
+			return JSON.parse(await this.secretStorageService.get(this.secret(SECRET_LOG)) || '[]') as IProtectionLogLine[];
+		} catch {
+			return [];
+		}
+	}
+
+	// ----- identity check -----
+
+	private async pinHash(): Promise<IPinHash | undefined> {
+		try {
+			return readPinHash(await this.secretStorageService.get(this.secret(SECRET_PIN)));
+		} catch {
+			return undefined;
+		}
+	}
+
+	private resetAllowed(): boolean {
+		const until = Number(this.storageService.get(accountStorageKey(RESET_KEY, this.storageService), StorageScope.APPLICATION) ?? 0);
+		return Number.isFinite(until) && until > Date.now();
+	}
+
+	async identityStatus(): Promise<IIdentityStatus> {
+		const tries = readPinTries(this.storageService.get(accountStorageKey(TRIES_KEY, this.storageService), StorageScope.APPLICATION));
+		const state = pinTryState(tries, Date.now());
+		let platform: string | undefined;
+		try {
+			platform = platformIdentity && await platformIdentity.available() ? platformIdentity.label : undefined;
+		} catch {
+			platform = undefined;
+		}
+		return { hasPin: !!(await this.pinHash()), locked: state.locked, waitMs: state.waitMs, triesLeft: state.triesLeft, waitText: pinWaitText(state), resetAllowed: this.resetAllowed(), ...(platform ? { platform } : {}) };
+	}
+
+	async setPin(pin: string, repeat: string, oldPin?: string): Promise<string> {
+		const problem = newPinProblem(pin, repeat);
+		if (problem) {
+			return problem;
+		}
+		await this.ensureLoaded();
+		const had = await this.pinHash();
+		const reset = this.resetAllowed();
+		if (had && !reset) {
+			const check = await this.verifyPin(oldPin ?? '');
+			if (check) {
+				return check.startsWith('Wrong PIN') ? `The current PIN is not right. ${check.replace(/^Wrong PIN\.\s*/, '')}`.trim() : check;
+			}
+		}
+		await this.secretStorageService.set(this.secret(SECRET_PIN), JSON.stringify(await hashPin(pin, this.secretKey)));
+		if (reset) {
+			this.storageService.remove(accountStorageKey(RESET_KEY, this.storageService), StorageScope.APPLICATION);
+			if (had) {
+				// a PIN reset by signing in again ends every grant on protected locations
+				this.saveState({ ...this.state, grants: this.state.grants.filter(g => g.type !== 'protected') });
+			}
+		}
+		this.storageService.remove(accountStorageKey(TRIES_KEY, this.storageService), StorageScope.APPLICATION);
+		this.verifiedAt = Date.now();
+		await this.log({ event: 'pin', detail: had ? (reset ? 'a new PIN was set after signing in again' : 'the PIN was changed') : 'the PIN was set' });
+		this._onDidChange.fire();
+		return '';
+	}
+
+	async verifyPin(pin: string): Promise<string> {
+		const key = accountStorageKey(TRIES_KEY, this.storageService);
+		const tries = readPinTries(this.storageService.get(key, StorageScope.APPLICATION));
+		const now = Date.now();
+		const state = pinTryState(tries, now);
+		if (state.locked || state.waitMs > 0) {
+			return pinWaitText(state);
+		}
+		await this.ensureLoaded();
+		const stored = await this.pinHash();
+		if (!stored) {
+			return 'No PIN is set yet.';
+		}
+		if (await verifyPinHash(pin, stored, this.secretKey)) {
+			this.storageService.remove(key, StorageScope.APPLICATION);
+			this.verifiedAt = Date.now();
+			return '';
+		}
+		const next = afterWrongPin(tries, Date.now());
+		this.storageService.store(key, JSON.stringify(next), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const after = pinTryState(next, Date.now());
+		return after.locked ? pinWaitText(after) : `Wrong PIN. ${after.triesLeft} ${after.triesLeft === 1 ? 'try' : 'tries'} left before a 5-minute lock.`;
+	}
+
+	async verifyPlatform(reason: string): Promise<boolean> {
+		try {
+			if (platformIdentity && await platformIdentity.available() && await platformIdentity.verify(reason)) {
+				this.verifiedAt = Date.now();
+				return true;
+			}
+		} catch (err) {
+			this.logService.warn(`[AgentPermissions] The system identity check failed: ${err instanceof Error ? err.message : String(err)}`);
+		}
+		return false;
+	}
+}
