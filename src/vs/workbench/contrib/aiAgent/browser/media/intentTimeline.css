@@ -460,11 +460,6 @@ details[open] > summary > .codicon.intent-chevron {
 	font-weight: 400;
 }
 
-.intent-step:not([open]) > summary .intent-entry-text {
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
 
 .intent-step .intent-step-no {
 	margin-right: 6px;
@@ -563,4 +558,53 @@ details[open] > summary > .codicon.intent-chevron {
 .intent-reason-counts {
 	padding-left: 18px;
 	font-size: 11px;
+}
+
+/*
+ * Every line of the tree wraps (long ticket ids, paths, the tool name): nothing makes the side bar or the card scroll
+ * sideways.
+ */
+.intent-timeline {
+	max-width: 100%;
+	overflow-wrap: anywhere;
+	word-break: break-word;
+}
+
+.intent-timeline details,
+.intent-timeline summary,
+.intent-timeline .intent-node-body,
+.intent-timeline .intent-chain,
+.intent-timeline .intent-chain-line,
+.intent-timeline .intent-entry-text,
+.intent-timeline .intent-item-text,
+.intent-timeline .intent-chain-text,
+.intent-timeline .intent-step-body {
+	min-width: 0;
+	max-width: 100%;
+}
+
+.intent-timeline .intent-lane-progress {
+	flex: 1 1 auto;
+	align-items: flex-start;
+	min-width: 0;
+}
+
+/* the bar stays beside its text (the text wraps under itself) */
+.intent-timeline .intent-lane-progress .intent-bar {
+	margin-top: 5px;
+}
+
+.intent-node.intent-steps > summary {
+	align-items: flex-start;
+}
+
+.intent-timeline .intent-lane-text,
+.intent-timeline .intent-overall-text {
+	min-width: 0;
+}
+
+/* the short node titles never shrink under their neighbours */
+.intent-timeline .intent-steps-title,
+.intent-timeline .intent-conclusion-title {
+	flex: 0 0 auto;
 }
