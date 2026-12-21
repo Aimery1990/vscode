@@ -998,7 +998,6 @@ export class IntentTracker {
 			this.gateTurnComplied = false;
 		}
 		const judging = this.gateFirstOfTurn && this.steps().some(e => e.step < step);
-		this.gateFirstOfTurn = false;
 		const missing: StepPart[] = [];
 		if (!fields.why) {
 			missing.push('why');
@@ -1018,6 +1017,8 @@ export class IntentTracker {
 			}
 		}
 		if (!missing.length) {
+			// the first call of a turn that runs carries the check of the previous step (one sent back does not count)
+			this.gateFirstOfTurn = false;
 			if (this.rejectedTurnsInRow > 0 && !this.gateTurnComplied) {
 				this.gateTurnComplied = true;
 				this.gate_.complied++;
@@ -1025,12 +1026,13 @@ export class IntentTracker {
 			return { run: true, auto: [] };
 		}
 		if (this.rejectedTurnsInRow >= MAX_GATE_REJECTIONS) {
+			this.gateFirstOfTurn = false;
 			this.gate_.capped++;
 			return { run: true, auto: missing };
 		}
 		this.gateTurnRejected = true;
 		this.gate_.rejected++;
-		return { run: false, message: `Not run: add ${missing.map(p => PART_FIELD[p]).join(', ')}, then send the call again.` };
+		return { run: false, message: `Not run: add ${missing.map(p => PART_FIELD[p]).join(', ')}, then send the same call again.` };
 	}
 
 	/**
@@ -1106,7 +1108,8 @@ export class IntentTracker {
 			} else if (d?.kind === 'fix') {
 				const wrong = this.resolveFixTarget(d.fixStep, d.fixTarget, judged);
 				judged.decision = { kind: 'fix', ...(wrong?.no !== undefined ? { fixStep: wrong.no } : {}), ...(d.why ? { why: d.why } : {}) };
-				if (wrong?.no !== undefined) {
+				// only a change can be wrong and fixed; "fix" of a read (e.g. a failed read done again) is a plain decision
+				if (wrong?.no !== undefined && wrong.change) {
 					this.markWrong(wrong, d.why, judged, entry, change);
 				}
 			} else if (d?.kind === 'continue') {
@@ -1929,7 +1932,8 @@ export function stepChain(t: IIntentTimeline, e: IIntentStepEntry): IChainLine[]
 		let text: string;
 		if (d.kind === 'fix') {
 			const n = d.fixStep;
-			text = `${n !== undefined ? w.fixStep(n) : w.decision.fix}${why}${n !== undefined ? ` (${d.fixedBy !== undefined ? w.fixDoneIn(d.fixedBy) : w.fixNotDone})` : ''}`;
+			const fixesChange = n !== undefined && t.entries.some(x => x.k === 'step' && x.no === n && x.change);
+			text = `${n !== undefined ? w.fixStep(n) : w.decision.fix}${why}${fixesChange ? ` (${d.fixedBy !== undefined ? w.fixDoneIn(d.fixedBy) : w.fixNotDone})` : ''}`;
 		} else if (d.kind === 'change') {
 			// allow-any-unicode-next-line
 			text = `${w.decision.change}${d.approach || d.why ? colon : ''}${[d.approach, d.why ? `${w.because}${t.zh ? '' : ' '}${d.why}` : ''].filter(Boolean).join(t.zh ? '，' : ', ')}`;

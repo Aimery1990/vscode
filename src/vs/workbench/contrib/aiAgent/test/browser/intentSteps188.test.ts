@@ -340,7 +340,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 		assert.strictEqual(entryText(t, e), 'Read the run log of A (auto)');
 		assert.deepStrictEqual(t.gate, { rejected: 2, complied: 0, capped: 1 });
 		const toolMsgs = msgs(transport.requests[1]).filter(m => m.role === 'tool');
-		assert.strictEqual(String(toolMsgs.at(-1)!.content), 'Not run: add step_why, step_expect, then send the call again.');
+		assert.strictEqual(String(toolMsgs.at(-1)!.content), 'Not run: add step_why, step_expect, then send the same call again.');
 		assert.strictEqual(result.stopReason, 'done');
 	});
 

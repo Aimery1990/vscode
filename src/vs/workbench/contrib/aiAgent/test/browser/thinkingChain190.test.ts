@@ -60,17 +60,22 @@ suite('UI-190 thinking chain', () => {
 	test('gate: a call without reason / expected is sent back; the re-sent call runs; extra fields are allowed', () => {
 		const t = new IntentTracker(plan(), false);
 		const r1 = t.gate({}, 1);
-		assert.deepStrictEqual(r1, { run: false, message: 'Not run: add step_why, step_expect, then send the call again.' });
+		assert.deepStrictEqual(r1, { run: false, message: 'Not run: add step_why, step_expect, then send the same call again.' });
 		const r2 = t.gate(stripStepFields({ step_why: 'Because', step_expect: 'X', my_note: 'extra' }).fields, 2);
 		assert.deepStrictEqual(r2, { run: true, auto: [] });
 		assert.deepStrictEqual(stripStepFields({ step_why: 'Because', step_expect: 'X', my_note: 'extra' }).args, { my_note: 'extra' }, 'an extra field is never refused');
 		t.onCall('anyagent_read_file', full, 2, { path: 'a.ts' });
 		// the next turn must also judge the previous step: check, progress, decision
-		assert.deepStrictEqual(t.gate(full, 3), { run: false, message: 'Not run: add last_result, last_progress, last_decision, then send the call again.' });
+		assert.deepStrictEqual(t.gate(full, 3), { run: false, message: 'Not run: add last_result, last_progress, last_decision, then send the same call again.' });
 		// a second call of a turn does not judge again
 		assert.deepStrictEqual(t.gate(judged('met', 'continue: ok'), 4), { run: true, auto: [] });
 		assert.deepStrictEqual(t.gate(full, 4), { run: true, auto: [] });
 		assert.deepStrictEqual(t.timeline.gate, { rejected: 2, complied: 2, capped: 0 });
+		// a turn whose first call is sent back: its next call must carry the check instead
+		const t2 = new IntentTracker(plan(), false);
+		t2.onCall('anyagent_read_file', full, 1, { path: 'a.ts' });
+		assert.strictEqual(t2.gate(full, 2).run, false);
+		assert.strictEqual(t2.gate(full, 2).run, false, 'the second call of that turn is asked for the check too');
 	});
 
 	test('gate: after 2 turns sent back the call runs; the missing parts are filled in code and marked', () => {
@@ -244,6 +249,15 @@ suite('UI-190 thinking chain', () => {
 		assert.deepStrictEqual([s.verdict, s.verdictWhy, s.progress?.level, s.decision], ['met', 'read', 'done', { kind: 'continue', why: 'check one more name' }]);
 	});
 
+	test('"fix N" about a read (e.g. a failed read done again) is a plain decision: no wrong-change mark', () => {
+		const t = new IntentTracker(plan(), true);
+		t.onResult(t.onCall('anyagent_read_run_log', full, 1, { ticket_id: 'U1-0001' }), 'failed', false, '{"success":false,"error":"no runs yet"}');
+		t.onCall('anyagent_read_run_log', judged('not', 'fix 1: add the missing fields'), 2, { ticket_id: 'U1-0001' });
+		const s1 = t.timeline.entries[0] as IIntentStepEntry;
+		assert.strictEqual(s1.wrong, undefined);
+		assert.ok(chainText(t.timeline, s1).includes('决定：修正第 1 步：add the missing fields'));
+	});
+
 	// ----- the loop engine -----
 
 	const own: IAgentLoopProvider = { providerId: 'custom-openai', model: 'qwen3-coder', apiKey: 'sk-test-secret-1234567890', baseUrl: 'http://127.0.0.1:1/v1' };
@@ -265,7 +279,7 @@ suite('UI-190 thinking chain', () => {
 		const transport = new FakeLlmTransport(replies, { plan: () => PLAN1 });
 		const result = await runAgentLoop(transport, req({ intent: { request: 'Q', zh: false } }), { invokeTool: async c => { ran.push(String(c.args.ticket_id)); return { text: '{"success":true,"data":{"title":"Reader"}}' }; } }, CancellationToken.None);
 		assert.deepStrictEqual(ran, ['U1-0001']);
-		assert.strictEqual(String(msgs(transport.requests[1]).find(m => m.role === 'tool')!.content), 'Not run: add step_why, step_expect, then send the call again.');
+		assert.strictEqual(String(msgs(transport.requests[1]).find(m => m.role === 'tool')!.content), 'Not run: add step_why, step_expect, then send the same call again.');
 		assert.ok(String(msgs(transport.requests[0]).at(-1)!.content).includes('last_decision "continue: <why>" or "fix <step number>: <why that step was wrong>"'));
 		assert.ok(String(msgs(transport.requests[0]).at(-1)!.content).includes('End the final answer with:\n[eval]'));
 		assert.strictEqual(result.finalText, 'Done.', 'the [eval] block is taken out');
