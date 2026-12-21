@@ -8,21 +8,41 @@
  * 1. Intent: the first model call of an answer (no tools, so it is cheap) lists what the user asks for: 1 to 3 items,
  *    each with a "done when" line, and the order to do them in (the item whose result helps the others first). The
  *    model decides how many items; nothing is decided by keywords. A reply that is not JSON is read as numbered lines.
- * 2. Reason per step at no extra cost: every tool schema gets 4 optional fields (STEP_FIELDS): the plan item, why this
- *    call, the verdict on the previous result (met / partly / not) and an item done with its evidence. They are taken
- *    out before the tool runs; a call without them runs as before.
+ * 2. Reason per step at no extra cost: every tool schema gets optional fields (STEP_FIELDS). They are taken out before
+ *    the tool runs.
  * 3. Re-plan: 2 "not" verdicts in a row for one item, or calls that bring nothing new (UI-187), make one tool-free call
  *    that gets the request word for word (the anchor), the item and what was tried. At most MAX_REPLANS_PER_ITEM per
  *    item; after that the item is "could not finish" and the work moves on.
- * 4. The timeline (IIntentTimeline, small and saved with the answer / the card's run) is what the user sees: the items
- *    with their state, the order, and under each item its steps as "why -> verdict" and the changes of approach.
+ * 4. The timeline (IIntentTimeline, small and saved with the answer / the card's run) is what the user sees.
+ *
+ * UI-190 (ANYAG-0923): every step is one chain of 7 parts, and the skeleton is enforced in code:
+ *   Reason (step_why) -> Expected (step_expect) -> Action (written by code from the tool and its arguments) -> Result
+ *   (a sentence made by code from the tool result; never raw JSON) -> Check (last_result: met / partly / not + why) ->
+ *   Progress (last_progress: none / little / half / most / done + why) -> Decision (last_decision: continue / fix N /
+ *   change direction, always with a reason).
+ * - Reason and Expected come with the call itself; Check, Progress and Decision about a step come with the first call
+ *   of the next model turn (it has read the result). The schemas list step_why and step_expect as required.
+ * - The gate (IntentTracker.gate): a call missing a part is NOT run; the model gets one short tool error ("Not run:
+ *   add ..."). At most MAX_GATE_REJECTIONS turns in a row are sent back; after that the call runs and the missing parts
+ *   are filled in code and marked "auto (the AI did not give it)". The counts are kept (timeline.gate).
+ * - Wrong changes are first-class: a change step (write / edit / create / delete / update) is flagged in code when it
+ *   is checked "not", when it failed but was checked met (or the answer claims it, UI-186), or when a later change
+ *   overwrites / reverts it; the model gets one short line to say why it was wrong and fix it ("fix N: why"). The
+ *   wrong step shows "fixed in step N" or "not fixed"; the fix step shows "Fixing step N" with both reasons; a wrong
+ *   change never fixed is also said under the final answer.
+ * - The final evaluation: the model ends its answer with a small [eval] block (per item check and progress, the last
+ *   step's check, done or not, the next decision); it is parsed, taken out of the answer, and every part it lacks is
+ *   filled from the recorded steps and marked auto.
  */
 
 /** The fields every tool call may carry (taken out before the tool runs). */
 export const STEP_FIELDS = {
 	item: 'plan_item',
 	why: 'step_why',
+	expect: 'step_expect',
 	last: 'last_result',
+	progress: 'last_progress',
+	decision: 'last_decision',
 	done: 'item_done'
 } as const;
 
@@ -34,10 +54,17 @@ export const NOT_VERDICTS_BEFORE_REPLAN = 2;
 export const REMINDER_EVERY_STEPS = 3;
 /** At most this many re-plans per item; one more trigger marks the item "could not finish". */
 export const MAX_REPLANS_PER_ITEM = 2;
+/** UI-190: at most this many model turns in a row are sent back for missing parts; then the calls run (parts auto). */
+export const MAX_GATE_REJECTIONS = 2;
 
 export type IntentItemState = 'open' | 'active' | 'done' | 'answered' | 'failed';
 export type StepVerdict = 'met' | 'partly' | 'not';
 export type IntentStepState = 'running' | 'ok' | 'failed' | 'blocked';
+/** UI-190: how far a step moved its item (coarse; 'forward': moved on, amount not said; 'unknown': not known). */
+export type ProgressLevel = 'back' | 'none' | 'little' | 'half' | 'most' | 'done' | 'forward' | 'unknown';
+/** UI-190: the parts of a step the model must give (the others are written by code). */
+export type StepPart = 'why' | 'expect' | 'check' | 'progress' | 'decision';
+export type DecisionKind = 'continue' | 'fix' | 'change';
 
 export interface IIntentPlanItem {
 	readonly title: string;
@@ -65,11 +92,103 @@ export interface IIntentItem {
 	coveredBy?: number;
 }
 
+/** UI-190: whether a step moved its item forward (the model's words, else derived in code: `auto`). */
+export interface IStepProgress {
+	readonly level: ProgressLevel;
+	readonly why?: string;
+	readonly auto?: boolean;
+}
+
+/** UI-190: what the AI decided after a step (always with a reason). */
+export interface IStepDecision {
+	readonly kind: DecisionKind;
+	readonly why?: string;
+	/** fix: the step that was wrong. */
+	readonly fixStep?: number;
+	/** fix: the step that does the fix (undefined: not done yet). */
+	fixedBy?: number;
+	/** change: the new approach. */
+	readonly approach?: string;
+	readonly auto?: boolean;
+}
+
+/**
+ * UI-190: a change step that was (or may have been) wrong. `suspect`: flagged in code (`signal`), the AI has not said
+ * why; `wrong`: the AI said it was wrong (`why`). `fixedIn`: the step that fixed it (`fixAuto`: linked in code, a later
+ * change of the same target). `failed`: the step itself failed (its fix is a retry).
+ */
+export interface IWrongMark {
+	status: 'suspect' | 'wrong';
+	why?: string;
+	signal?: string;
+	fixedIn?: number;
+	fixAuto?: boolean;
+	failed?: boolean;
+}
+
+/** UI-190: on a fix step: the earlier step it fixes and why that one was wrong. */
+export interface IFixLink {
+	readonly step: number;
+	readonly why?: string;
+	readonly auto?: boolean;
+}
+
+/** One step of the timeline (a tool call). The UI-190 fields are optional (UI-188 timelines have none). */
+export interface IIntentStepEntry {
+	k: 'step';
+	item: number;
+	tool: string;
+	why?: string;
+	verdict?: StepVerdict;
+	verdictWhy?: string;
+	state: IntentStepState;
+	/** The model turn of the call. */
+	step: number;
+	/** UI-190: the step's number in the chain (1 = the first call of the answer that ran). */
+	no?: number;
+	/** UI-190: Action: what was done, written by code from the tool and its arguments. */
+	act?: string;
+	/** UI-190: Expected (step_expect). */
+	expect?: string;
+	/** UI-190: Result: one sentence made by code from the tool result. */
+	got?: string;
+	/** UI-190: the call changes something; `target`: what it changed (shown name). */
+	change?: boolean;
+	target?: string;
+	progress?: IStepProgress;
+	decision?: IStepDecision;
+	/** UI-190: the parts the AI did not give (filled in code, shown "auto (the AI did not give it)"). */
+	auto?: StepPart[];
+	wrong?: IWrongMark;
+	fixes?: IFixLink;
+}
+
 /** One entry of the timeline (time order). */
 export type IIntentEntry =
-	| { k: 'step'; item: number; tool: string; why?: string; verdict?: StepVerdict; verdictWhy?: string; state: IntentStepState; step: number }
-	| { k: 'replan'; item: number; approach: string; why: string; answerNow?: boolean; capped?: boolean; order?: number[] }
+	| IIntentStepEntry
+	| { k: 'replan'; item: number; approach: string; why: string; answerNow?: boolean; capped?: boolean; order?: number[]; byModel?: boolean; fromStep?: number }
 	| { k: 'done'; item: number; evidence: string; coveredBy?: number };
+
+/** UI-190: the final evaluation (from the [eval] block of the final answer; missing parts filled from the steps). */
+export interface IFinalEval {
+	readonly items: readonly { readonly n: number; readonly check: StepVerdict; readonly why?: string; readonly progress: ProgressLevel; readonly progressWhy?: string; readonly auto?: boolean }[];
+	/** The wrong changes (from the steps, never from the model's words). */
+	readonly wrong: readonly { readonly step: number; readonly act: string; readonly why?: string; readonly fixedIn?: number; readonly suspect?: boolean; readonly failed?: boolean }[];
+	readonly done: boolean;
+	readonly doneWhy?: string;
+	readonly doneAuto?: boolean;
+	readonly next: { readonly kind: 'done' | 'continue' | 'new'; readonly text?: string; readonly auto?: boolean };
+}
+
+/** UI-190: what the gate did in this answer. */
+export interface IGateCounts {
+	/** Calls sent back (not run) for missing parts. */
+	rejected: number;
+	/** Turns that gave all parts right after a send-back. */
+	complied: number;
+	/** Calls run after MAX_GATE_REJECTIONS send-backs, with parts filled in code. */
+	capped: number;
+}
 
 /** What the user sees (saved with the answer / the card's run; small). */
 export interface IIntentTimeline {
@@ -84,6 +203,9 @@ export interface IIntentTimeline {
 	readonly entries: IIntentEntry[];
 	/** The run ended (the item states are final). */
 	ended?: boolean;
+	/** UI-190 */
+	gate?: IGateCounts;
+	final?: IFinalEval;
 }
 
 /** The step fields of one call (all optional). */
@@ -94,6 +216,10 @@ export interface IStepFields {
 	readonly verdictWhy?: string;
 	/** item_done: the item and its evidence. */
 	readonly done?: { readonly item?: number; readonly evidence: string };
+	/** UI-190 */
+	readonly expect?: string;
+	readonly progress?: { readonly level: ProgressLevel; readonly why?: string };
+	readonly decision?: { readonly kind?: DecisionKind; readonly why?: string; readonly fixStep?: number; readonly fixTarget?: string; readonly approach?: string };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -228,6 +354,10 @@ function single(plan: IIntentPlan): IIntentPlan {
 	return { items: [{ title: plan.items[0].title, doneWhen: plan.items[0].doneWhen }], order: [1] };
 }
 
+
+/** UI-190: the final evaluation block the model ends its answer with (parsed and taken out of the answer). */
+export const EVAL_BLOCK_FORMAT = '[eval]\nitem <n>: met|partly|not: <why>; progress: none|little|half|most|done\nlast: met|partly|not: <why about your last call>; progress: <level>\ndone: yes|no: <why>\nnext: done | continue: <what is left> | new direction: <which, why>\n[/eval]';
+
 /**
  * The block added to the task the model works on: the plan, the order and how to report each step. Kept short (the
  * same lines each run; the plan status is re-sent with the tool results, see {@link IntentTracker.statusLine}).
@@ -238,10 +368,12 @@ export function planBlock(plan: IIntentPlan): string {
 	if (plan.items.length > 1) {
 		lines.push(`Order: ${plan.order.join(' → ')}${plan.orderWhy ? ` (${plan.orderWhy})` : ''}`);
 	}
-	lines.push(`With every tool call also send ${STEP_FIELDS.item} (the item number), ${STEP_FIELDS.why} (what this call should give for that item, one sentence in the user's language) and ${STEP_FIELDS.last} (your verdict on the previous call's result: "met", "partly" or "not", then a short reason). When an item is finished, send ${STEP_FIELDS.done} "<number>: <one-line evidence>"; an item already covered by an earlier one may be marked done at once.`);
+	// UI-190: the 7-part skeleton; a call without its parts is sent back, not run
+	lines.push(`Every tool call must carry (a call without them is sent back, not run): ${STEP_FIELDS.item}; ${STEP_FIELDS.why} (the reason, in the user's language); ${STEP_FIELDS.expect} (what it should return). From the 2nd call on, about the previous call: ${STEP_FIELDS.last} "met|partly|not: <why>", ${STEP_FIELDS.progress} "none|little|half|most|done: <why>", ${STEP_FIELDS.decision} "continue: <why>" or "fix <step number>: <why that step was wrong>" (this call fixes it) or "change: <new approach>, <why>". Steps are numbered by your calls that ran, from 1. When an item is finished, send ${STEP_FIELDS.done} "<number>: <one-line evidence>"; an item already covered by an earlier one may be marked done at once.`);
 	lines.push(plan.items.length > 1
 		? 'Final answer: one conclusion line, then each item by number: its result with specifics, or "not done" and why.'
 		: 'Final answer: start with a one-line conclusion.');
+	lines.push(`End the final answer with:\n${EVAL_BLOCK_FORMAT}`);
 	return lines.join('\n');
 }
 
@@ -250,17 +382,23 @@ export function planBlock(plan: IIntentPlan): string {
 
 const FIELD_SCHEMA: Readonly<Record<string, object>> = {
 	[STEP_FIELDS.item]: { type: 'integer', description: 'Plan item number this call works on.' },
-	[STEP_FIELDS.why]: { type: 'string', description: 'Why this call: what it should give for the item (one sentence, in the language of the user\u2019s request).' },
-	[STEP_FIELDS.last]: { type: 'string', description: 'Verdict on the previous call\'s result: met, partly or not, then a short reason.' },
+	[STEP_FIELDS.why]: { type: 'string', description: 'Reason: why this call (one sentence, in the language of the user\u2019s request).' },
+	[STEP_FIELDS.expect]: { type: 'string', description: 'Expected: what this call should return.' },
+	[STEP_FIELDS.last]: { type: 'string', description: 'Check of the previous call: met, partly or not, then why.' },
+	[STEP_FIELDS.progress]: { type: 'string', description: 'Progress after the previous call: none, little, half, most or done, then why.' },
+	[STEP_FIELDS.decision]: { type: 'string', description: 'After the previous call: "continue: why", "fix <step>: why it was wrong" or "change: new approach, why".' },
 	[STEP_FIELDS.done]: { type: 'string', description: '"<item number>: <one-line evidence>" when an item is finished.' }
 };
+/** UI-190: listed as required in the schemas (some providers honour it; the gate enforces it anyway). */
+const REQUIRED_FIELDS: readonly string[] = [STEP_FIELDS.why, STEP_FIELDS.expect];
 
 /**
  * A tool's schema with the step fields added as optional properties (a field the tool already has is left as it is
- * and not added). `added`: the fields added (only those are taken out of a call).
+ * and not added); step_why and step_expect are added to `required`. `added`: the fields added (only those are taken
+ * out of a call).
  */
 export function withStepFields(schema: object | undefined): { schema: object; added: string[] } {
-	const s = (schema ?? { type: 'object', properties: {} }) as { type?: unknown; properties?: Record<string, unknown> };
+	const s = (schema ?? { type: 'object', properties: {} }) as { type?: unknown; properties?: Record<string, unknown>; required?: unknown };
 	if (s.type !== undefined && s.type !== 'object') {
 		return { schema: schema ?? s, added: [] };
 	}
@@ -272,7 +410,8 @@ export function withStepFields(schema: object | undefined): { schema: object; ad
 			added.push(name);
 		}
 	}
-	return { schema: { ...s, type: 'object', properties: props }, added };
+	const required = [...(Array.isArray(s.required) ? s.required as string[] : []), ...REQUIRED_FIELDS.filter(f => added.includes(f))];
+	return { schema: { ...s, type: 'object', properties: props, ...(required.length ? { required } : {}) }, added };
 }
 
 // allow-any-unicode-next-line
@@ -292,6 +431,85 @@ export function parseVerdict(value: unknown): { verdict?: StepVerdict; why?: str
 	const verdict: StepVerdict = /^(met|yes|ok|done|达成|满足)$/.test(word) ? 'met' : /^(partly|partial|partially|部分达成|部分)$/.test(word) ? 'partly' : 'not';
 	const why = m[2].trim();
 	return { verdict, ...(why ? { why } : {}) };
+}
+
+/** UI-190: a progress text ("half: found the cause", "none", "most - 2 of 3 read") as a coarse level and its reason. */
+export function parseProgress(value: unknown): { level?: ProgressLevel; why?: string } {
+	// allow-any-unicode-next-line
+	const t = str(value).replace(/^\s*(?:progress|进度|进展)\s*[:：]\s*/i, '');
+	if (!t) {
+		return {};
+	}
+	const words: [ProgressLevel, RegExp][] = [
+		// allow-any-unicode-next-line
+		['back', /^(went back(?:wards)?|backwards?|back|倒退了?|后退了?|退步)/i],
+		// allow-any-unicode-next-line
+		['none', /^(none|no progress|no|nothing|zero|0%?|无进展|没有进展|没进展|无|没有)/i],
+		// allow-any-unicode-next-line
+		['little', /^(a little|little|some|small|slight|一点|少量|一些|少许|小)/i],
+		// allow-any-unicode-next-line
+		['half', /^(about half|half|50%|一半|约一半|过半)/i],
+		// allow-any-unicode-next-line
+		['most', /^(mostly|most|almost|大部分|大半|多数|基本)/i],
+		// allow-any-unicode-next-line
+		['done', /^(done|complete|completed|all|full|100%|完成|全部|已完成)/i]
+	];
+	for (const [level, re] of words) {
+		const m = re.exec(t);
+		if (m) {
+			// allow-any-unicode-next-line
+			const why = t.slice(m[0].length).replace(/^[\s:：\-—,，.;；]+/, '').trim();
+			return { level, ...(why ? { why } : {}) };
+		}
+	}
+	return { level: 'forward', why: t };
+}
+
+// allow-any-unicode-next-line
+/**
+ * UI-190: a decision text as its kind and parts: "continue: why", "fix 3: why it was wrong" ("fix step 3", "fix a.ts:
+ * why"), "change: new approach, because why" (and the same words in Chinese). Anything else is a reason without a kind.
+ */
+export function parseDecision(value: unknown): { kind?: DecisionKind; why?: string; fixStep?: number; fixTarget?: string; approach?: string } {
+	const t = str(value);
+	if (!t) {
+		return {};
+	}
+	// allow-any-unicode-next-line
+	const sep = /^[\s:：\-—,，.;；]+/;
+	// allow-any-unicode-next-line
+	const cont = /^\s*["'`]?(continue|go on|keep going|keep|proceed|继续)["'`]?([\s\S]*)$/i.exec(t);
+	if (cont) {
+		const why = cont[2].replace(sep, '').trim();
+		return { kind: 'continue', ...(why ? { why } : {}) };
+	}
+	// allow-any-unicode-next-line
+	const fix = /^\s*["'`]?(fix|fixing|repair|undo|correct|修正|修复|撤销)["'`]?\s*(?:step\s*|第\s*)?#?(\d+)?\s*(?:步)?([\s\S]*)$/i.exec(t);
+	if (fix) {
+		let rest = fix[3].replace(sep, '').trim();
+		let fixTarget: string | undefined;
+		if (!fix[2]) {
+			// "fix a.ts: why": the name before the first colon is what is fixed
+			// allow-any-unicode-next-line
+			const named = /^([^\s:：]+)\s*[:：]\s*([\s\S]*)$/.exec(rest);
+			if (named) {
+				fixTarget = named[1];
+				rest = named[2].trim();
+			}
+		}
+		return { kind: 'fix', ...(fix[2] ? { fixStep: Number(fix[2]) } : {}), ...(fixTarget ? { fixTarget } : {}), ...(rest ? { why: rest } : {}) };
+	}
+	// allow-any-unicode-next-line
+	const change = /^\s*["'`]?(change direction|change approach|change|new direction|new approach|re-?plan|switch|换方向|换做法|换思路|重新规划)["'`]?([\s\S]*)$/i.exec(t);
+	if (change) {
+		const rest = change[2].replace(sep, '').trim();
+		// allow-any-unicode-next-line
+		const m = /^([\s\S]*?)[,，;；.。]?\s*(?:\bbecause\b|\bsince\b|\bwhy:|因为|理由[:：]?)\s*([\s\S]+)$/i.exec(rest);
+		const approach = (m ? m[1] : rest).trim();
+		const why = m?.[2].trim();
+		return { kind: 'change', ...(approach ? { approach } : {}), ...(why ? { why } : {}) };
+	}
+	return { why: t };
 }
 
 /** item_done ("2: the log lists 5 runs", 2, true) as the item and its evidence. */
@@ -327,16 +545,276 @@ export function stripStepFields(args: Record<string, unknown>, added: readonly s
 	}
 	const itemNum = Number(raw[STEP_FIELDS.item]);
 	const why = str(raw[STEP_FIELDS.why]);
+	const expect = str(raw[STEP_FIELDS.expect]);
 	const last = parseVerdict(raw[STEP_FIELDS.last]);
+	const progress = parseProgress(raw[STEP_FIELDS.progress]);
+	const decision = parseDecision(raw[STEP_FIELDS.decision]);
 	const done = parseItemDone(raw[STEP_FIELDS.done]);
 	const fields: IStepFields = {
 		...(Number.isInteger(itemNum) && itemNum > 0 ? { item: itemNum } : {}),
 		...(why ? { why } : {}),
 		...(last.verdict ? { verdict: last.verdict } : {}),
 		...(last.why ? { verdictWhy: last.why } : {}),
-		...(done ? { done } : {})
+		...(done ? { done } : {}),
+		...(expect ? { expect } : {}),
+		...(progress.level ? { progress: { level: progress.level, ...(progress.why ? { why: progress.why } : {}) } } : {}),
+		...(decision.kind || decision.why ? { decision } : {})
 	};
 	return { args: rest, fields, had: Object.keys(raw).length > 0 };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// UI-190: what code writes about a step (Action, Result, the changed target)
+
+const shortTool = (tool: string) => String(tool ?? '').replace(/^anyagent_/, '');
+const clip = (t: string, max: number) => t.length > max ? `${t.slice(0, max - 3)}...` : t;
+const baseName = (p: unknown): string => {
+	const s = typeof p === 'string' ? p.trim() : '';
+	return s ? (s.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || s) : '';
+};
+const ticketOf = (args: Record<string, unknown>): string => baseName(args.ticket_id ?? args.ticket ?? args.ticketId);
+const fieldNames = (updates: unknown): string[] => updates && typeof updates === 'object' && !Array.isArray(updates) ? Object.keys(updates as object).map(k => k.split('/').filter(Boolean).pop() ?? k) : [];
+
+/** UI-190: whether a tool changes something (write / edit / create / delete / update ...; running is not a change). */
+export function isChangeTool(tool: string): boolean {
+	return /(^|_)(write|edit|update|create|delete|move|save|generate|toggle|manage|add|remove|rename|set|operate)(_|$)/.test(shortTool(tool));
+}
+
+/** UI-190: what a change call changes, as "<kind>:<name>" (the same target twice means the same thing changed). */
+export function changeTarget(tool: string, args: Record<string, unknown>): string | undefined {
+	const p = args.path ?? args.file_path ?? args.file;
+	if (typeof p === 'string' && p.trim()) {
+		return `file:${p.trim()}`;
+	}
+	const t = ticketOf(args);
+	if (t) {
+		return `ticket:${t}`;
+	}
+	const id = str(args.template_id ?? args.type_id ?? args.module_id ?? args.workflow_id ?? args.id ?? args.name ?? args.title);
+	return id ? `${shortTool(tool)}:${id}` : undefined;
+}
+
+/** The shown name of a change target ("a.ts", "ticket U1-0003"). */
+function targetLabel(target: string, zh: boolean): string {
+	const i = target.indexOf(':');
+	const kind = target.slice(0, i);
+	const name = target.slice(i + 1);
+	// allow-any-unicode-next-line
+	return kind === 'file' ? baseName(name) : kind === 'ticket' ? `${zh ? '票 ' : 'ticket '}${name}` : name;
+}
+
+/**
+ * UI-190: the Action line of a step: what was done, from the tool and its arguments ("Read a.ts lines 10-40",
+ * "Searched files for "agentFolders"", "Updated ticket U1-0003 (Status)"). Never the raw arguments.
+ */
+export function actionText(tool: string, args: Record<string, unknown>, zh: boolean): string {
+	const a = args ?? {};
+	const f = baseName(a.path ?? a.file_path ?? a.file);
+	const id = ticketOf(a);
+	const q = (v: unknown) => `"${clip(str(v), 60)}"`;
+	const name = shortTool(tool);
+	switch (name) {
+		case 'read_file': {
+			const s = Number(a.start_line);
+			const e = Number(a.end_line);
+			if (str(a.symbol)) {
+				// allow-any-unicode-next-line
+				return zh ? `读取 ${f} 中的 ${str(a.symbol)}` : `Read ${str(a.symbol)} in ${f}`;
+			}
+			if (s > 0 && e > 0) {
+				// allow-any-unicode-next-line
+				return zh ? `读取 ${f} 第 ${s}-${e} 行` : `Read ${f} lines ${s}-${e}`;
+			}
+			// allow-any-unicode-next-line
+			return s > 0 ? (zh ? `读取 ${f} 第 ${s} 行起` : `Read ${f} from line ${s}`) : (zh ? `读取 ${f}` : `Read ${f}`);
+		}
+		// allow-any-unicode-next-line
+		case 'search_files': return zh ? `在文件里搜索 ${q(a.query)}` : `Searched files for ${q(a.query)}`;
+		// allow-any-unicode-next-line
+		case 'list_files': return zh ? `列出 ${baseName(a.folder) || '文件夹'} 里的文件` : `Listed the files in ${baseName(a.folder) || 'the folder'}`;
+		// allow-any-unicode-next-line
+		case 'write_file': return zh ? `写入 ${f}` : `Wrote ${f}`;
+		// allow-any-unicode-next-line
+		case 'edit_file': return zh ? `修改 ${f}` : `Edited ${f}`;
+		// allow-any-unicode-next-line
+		case 'delete_file': return zh ? `删除 ${f}` : `Deleted ${f}`;
+		// allow-any-unicode-next-line
+		case 'file_outline': return zh ? `查看 ${f} 的结构` : `Read the outline of ${f}`;
+		// allow-any-unicode-next-line
+		case 'find_symbol': return zh ? `查找 ${q(a.name ?? a.symbol ?? a.query)}` : `Looked up ${q(a.name ?? a.symbol ?? a.query)}`;
+		// allow-any-unicode-next-line
+		case 'project_map': return zh ? '查看项目地图' : 'Looked at the project map';
+		// allow-any-unicode-next-line
+		case 'get_ticket_data': return zh ? `读取票 ${id}` : `Read ticket ${id}`;
+		// allow-any-unicode-next-line
+		case 'get_ticket_history': return zh ? `读取票 ${id} 的历史` : `Read the history of ticket ${id}`;
+		case 'update_ticket': {
+			const fields = fieldNames(a.updates);
+			// allow-any-unicode-next-line
+			return zh ? `修改票 ${id}${fields.length ? `（${fields.join('、')}）` : ''}` : `Updated ticket ${id}${fields.length ? ` (${fields.join(', ')})` : ''}`;
+		}
+		// allow-any-unicode-next-line
+		case 'create_ticket': return zh ? `新建票 ${q(a.title)}` : `Created ticket ${q(a.title)}`;
+		// allow-any-unicode-next-line
+		case 'delete_ticket': return zh ? `删除票 ${id}` : `Deleted ticket ${id}`;
+		// allow-any-unicode-next-line
+		case 'move_ticket': return zh ? `移动票 ${id}` : `Moved ticket ${id}`;
+		// allow-any-unicode-next-line
+		case 'run_ticket': return zh ? `运行票 ${id}` : `Ran ticket ${id}`;
+		// allow-any-unicode-next-line
+		case 'read_run_log': return zh ? `读取 ${id || '这张票'} 的运行记录` : `Read the run log of ${id || 'the ticket'}`;
+		// allow-any-unicode-next-line
+		case 'run_command': return zh ? `运行命令 ${q(a.command ?? a.cmd)}` : `Ran the command ${q(a.command ?? a.cmd)}`;
+		// allow-any-unicode-next-line
+		case 'edit_components': return zh ? `修改票 ${id} 的卡片` : `Changed the cards of ticket ${id}`;
+	}
+	const words = name.replace(/_/g, ' ');
+	const main = f || id || str(a.query ?? a.name ?? a.id ?? a.title ?? a.workspace_id);
+	// allow-any-unicode-next-line
+	return zh ? `执行 ${words}${main ? `（${clip(main, 60)}）` : ''}` : `${words.charAt(0).toUpperCase()}${words.slice(1)}${main ? ` (${clip(main, 60)})` : ''}`;
+}
+
+/**
+ * UI-190: the Result of a step in one plain sentence, made from the tool result: failed and why, or what came back
+ * (counts, names); never the raw JSON.
+ */
+export function resultSentence(text: string, state: IntentStepState, zh: boolean): string {
+	if (state === 'blocked') {
+		// allow-any-unicode-next-line
+		return zh ? '没有重复执行：和之前的一次调用相同' : 'Not run again: the same as an earlier call';
+	}
+	const t = String(text ?? '').trim();
+	let json: unknown;
+	if (/^[[{]/.test(t)) {
+		try { json = JSON.parse(t); } catch { /* not JSON */ }
+	}
+	const o = json && typeof json === 'object' && !Array.isArray(json) ? json as Record<string, unknown> : undefined;
+	const firstLine = (s: string) => clip(s.split('\n').map(l => l.trim()).find(l => l) ?? '', 140);
+	if (state === 'failed' || o?.success === false) {
+		const err = str(o?.error ?? o?.message ?? o?.reason) || firstLine(t.replace(/^Tool execution error:\s*/i, ''));
+		// allow-any-unicode-next-line
+		return zh ? `失败${err ? `：${clip(err, 140)}` : ''}` : `Failed${err ? `: ${clip(err, 140)}` : ''}`;
+	}
+	// allow-any-unicode-next-line
+	const ok = zh ? '成功' : 'OK';
+	if (Array.isArray(json)) {
+		// allow-any-unicode-next-line
+		return zh ? `${ok}：${json.length} 条` : `${ok}: ${json.length} entries`;
+	}
+	if (o) {
+		const data = o.data && typeof o.data === 'object' && !Array.isArray(o.data) ? o.data as Record<string, unknown> : o;
+		const parts: string[] = [];
+		for (const [k, v] of Object.entries(data)) {
+			if (parts.length >= 4) {
+				break;
+			}
+			if (Array.isArray(v)) {
+				parts.push(`${v.length} ${k}`);
+			} else if (typeof v === 'number' && /count|total|matches|lines|size|steps|runs/i.test(k)) {
+				parts.push(`${k} ${v}`);
+			} else if (typeof v === 'string' && v.trim() && v.length <= 80 && /^(title|name|ticket_id|id|path|status|state|message|result)$/i.test(k)) {
+				parts.push(`${k} "${clip(v.trim(), 60)}"`);
+			}
+		}
+		// allow-any-unicode-next-line
+		return parts.length ? `${ok}${zh ? '：' : ': '}${parts.join(zh ? '，' : ', ')}` : ok;
+	}
+	const lines = t.split('\n').filter(l => l.trim());
+	if (!lines.length) {
+		// allow-any-unicode-next-line
+		return zh ? '没有返回内容' : 'Nothing came back';
+	}
+	const numbered = lines.filter(l => /^\s*\d+:\s/.test(l)).length;
+	if (numbered >= Math.max(1, lines.length / 2)) {
+		// allow-any-unicode-next-line
+		return zh ? `读到 ${numbered} 行` : `Got ${numbered} lines`;
+	}
+	const matches = lines.filter(l => /^[^:\n]+:\d+:/.test(l)).length;
+	if (matches >= Math.max(1, lines.length / 2)) {
+		// allow-any-unicode-next-line
+		return zh ? `找到 ${matches} 处` : `Found ${matches} matches`;
+	}
+	// allow-any-unicode-next-line
+	return zh ? `返回 ${lines.length} 行：“${clip(lines[0].trim(), 100)}”` : `Got ${lines.length} line${lines.length === 1 ? '' : 's'}: "${clip(lines[0].trim(), 100)}"`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// UI-190: the final evaluation block
+
+/** The [eval] blocks of an answer (a new expression each time: it is global). */
+const evalBlocks = () => /\[eval\]([\s\S]*?)(?:\[\/eval\]|$)/gi;
+
+/** The answer without its [eval] blocks (what the user reads). */
+export function stripFinalEval(text: string): string {
+	const t = String(text ?? '');
+	return /\[eval\]/i.test(t) ? t.replace(evalBlocks(), '').replace(/\n{3,}/g, '\n\n').trim() : t;
+}
+
+/** What the model's [eval] block said (each part optional). */
+export interface IParsedEval {
+	readonly items: Map<number, { verdict?: StepVerdict; why?: string; progress?: ProgressLevel; progressWhy?: string }>;
+	readonly last?: { verdict?: StepVerdict; why?: string; progress?: ProgressLevel; progressWhy?: string };
+	readonly done?: { yes: boolean; why?: string };
+	readonly next?: { kind: 'done' | 'continue' | 'new'; text?: string };
+}
+
+/** The last [eval] block of an answer (undefined when there is none). */
+export function parseFinalEval(text: string): IParsedEval | undefined {
+	const blocks = [...String(text ?? '').matchAll(evalBlocks())];
+	if (!blocks.length) {
+		return undefined;
+	}
+	const items = new Map<number, { verdict?: StepVerdict; why?: string; progress?: ProgressLevel; progressWhy?: string }>();
+	let last: IParsedEval['last'];
+	let done: IParsedEval['done'];
+	let next: IParsedEval['next'];
+	const checkAndProgress = (rest: string) => {
+		// allow-any-unicode-next-line
+		const [check, prog] = rest.split(/[;；]\s*(?=(?:progress|进度|进展)\s*[:：])/i);
+		const v = parseVerdict(check);
+		const p = parseProgress(prog ?? '');
+		return { ...(v.verdict ? { verdict: v.verdict } : {}), ...(v.why ? { why: v.why } : {}), ...(p.level ? { progress: p.level } : {}), ...(p.why ? { progressWhy: p.why } : {}) };
+	};
+	for (const raw of blocks[blocks.length - 1][1].split('\n')) {
+		const line = raw.replace(/^[\s\-*]+/, '').trim();
+		// allow-any-unicode-next-line
+		let m = /^(?:item\s*#?(\d+)|第\s*(\d+)\s*项)\s*[:：]\s*([\s\S]*)$/i.exec(line);
+		if (m) {
+			items.set(Number(m[1] ?? m[2]), checkAndProgress(m[3]));
+			continue;
+		}
+		// allow-any-unicode-next-line
+		m = /^(?:last(?: step| call)?|最后一步)\s*[:：]\s*([\s\S]*)$/i.exec(line);
+		if (m) {
+			last = checkAndProgress(m[1]);
+			continue;
+		}
+		// allow-any-unicode-next-line
+		m = /^(?:done|完成)\s*[:：]\s*(yes|no|是|否|完成|未完成|没有)\s*(?:[:：\-—,，.;；]\s*)?([\s\S]*)$/i.exec(line);
+		if (m) {
+			// allow-any-unicode-next-line
+			done = { yes: /^(yes|是|完成)$/i.test(m[1]), ...(m[2].trim() ? { why: m[2].trim() } : {}) };
+			continue;
+		}
+		// allow-any-unicode-next-line
+		m = /^(?:next|下一步)\s*[:：]\s*([\s\S]*)$/i.exec(line);
+		if (m) {
+			const d = parseDecision(m[1]);
+			const textOf = (s: string | undefined) => s?.trim() || undefined;
+			// allow-any-unicode-next-line
+			if (/^\s*(done|nothing|完成|结束)\b/i.test(m[1]) || /^\s*(done|nothing|完成|结束)\s*$/i.test(m[1])) {
+				next = { kind: 'done' };
+			} else if (d.kind === 'continue') {
+				next = { kind: 'continue', ...(textOf(d.why) ? { text: d.why } : {}) };
+			} else if (d.kind === 'change') {
+				const text = [d.approach, d.why].filter(Boolean).join(', ');
+				next = { kind: 'new', ...(text ? { text } : {}) };
+			} else {
+				next = { kind: 'continue', ...(textOf(m[1]) ? { text: m[1].trim() } : {}) };
+			}
+		}
+	}
+	return { items, ...(last ? { last } : {}), ...(done ? { done } : {}), ...(next ? { next } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -391,6 +869,7 @@ export function parseReplan(reply: string): IReplanDecision {
 	return text ? { answerNow: false, approach: text.length > 300 ? `${text.slice(0, 297)}...` : text, why: '' } : { answerNow: true, approach: '', why: 'The re-plan call wrote nothing.' };
 }
 
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Tracker
 
@@ -400,6 +879,20 @@ export interface IReplanDue {
 	/** Plain words for the re-plan request. */
 	readonly trigger: string;
 }
+
+/** UI-190: the gate's answer for one call. */
+export type GateResult = { readonly run: true; readonly auto: readonly StepPart[] } | { readonly run: false; readonly message: string };
+
+/** UI-190: what a change call changed (to see a later change overwrite or revert it). */
+interface IChangePrint {
+	readonly target: string;
+	readonly whole: boolean;
+	readonly fields: readonly string[];
+	readonly oldText?: string;
+	readonly newText?: string;
+}
+
+const PART_FIELD: Readonly<Record<StepPart, string>> = { why: STEP_FIELDS.why, expect: STEP_FIELDS.expect, check: STEP_FIELDS.last, progress: STEP_FIELDS.progress, decision: STEP_FIELDS.decision };
 
 /**
  * The state of one answer's plan: fed the step fields of each call and its result; says when a re-plan is due; keeps
@@ -414,6 +907,19 @@ export class IntentTracker {
 	private lastStep: number | undefined;
 	/** The step of the last reminder to fill the step fields. */
 	private lastReminder: number | undefined;
+	// UI-190
+	private stepCount = 0;
+	private readonly prints = new Map<number, IChangePrint>();
+	/** Short lines for the model about a change that may be wrong (sent once with the next step note). */
+	private readonly checks: string[] = [];
+	/** A "fix N" decision given on a call that changes nothing: the next change call does the fix. */
+	private pendingFix: { step: number; why?: string; decidedOn: number } | undefined;
+	private gateTurn: number | undefined;
+	private gateFirstOfTurn = false;
+	private gateTurnRejected = false;
+	private gateTurnComplied = false;
+	private rejectedTurnsInRow = 0;
+	private finalReminded = false;
 
 	constructor(plan: IIntentPlan, zh: boolean, planNote?: string) {
 		this.timeline = {
@@ -462,24 +968,101 @@ export class IntentTracker {
 		return this.timeline.entries.filter(e => e.k === 'step' && e.item === n).length;
 	}
 
+	private steps(): IIntentStepEntry[] {
+		return this.timeline.entries.filter((e): e is IIntentStepEntry => e.k === 'step');
+	}
+
+	/** UI-190: the step with chain number `no`. */
+	private stepNo(no: number | undefined): IIntentStepEntry | undefined {
+		return no === undefined ? undefined : this.steps().find(e => e.no === no);
+	}
+
+	private get gate_(): IGateCounts {
+		return this.timeline.gate ??= { rejected: 0, complied: 0, capped: 0 };
+	}
+
 	/**
-	 * A tool call with its step fields: the verdict goes to the previous step, the call becomes a step of its item (the
-	 * active one when it names none), an item_done marks that item done. Returns the step's entry index.
+	 * UI-190: the gate, before a call runs (`step`: its model turn). A call must carry Reason and Expected; the first
+	 * call of a turn after the first turn also the Check, Progress and Decision of the previous step. Missing parts:
+	 * the call is not run and the model gets `message` (a short tool error), at most MAX_GATE_REJECTIONS turns in a row;
+	 * then the call runs and `auto` lists the parts filled in code.
 	 */
-	onCall(tool: string, fields: IStepFields, step: number): number {
-		if (fields.verdict) {
-			// the verdict judges a result the model has read: the newest step of an earlier model turn, of the item the call
+	gate(fields: IStepFields, step: number): GateResult {
+		if (this.gateTurn !== step) {
+			if (this.gateTurn !== undefined) {
+				this.rejectedTurnsInRow = this.gateTurnRejected ? this.rejectedTurnsInRow + 1 : 0;
+			}
+			this.gateTurn = step;
+			this.gateFirstOfTurn = true;
+			this.gateTurnRejected = false;
+			this.gateTurnComplied = false;
+		}
+		const judging = this.gateFirstOfTurn && this.steps().some(e => e.step < step);
+		this.gateFirstOfTurn = false;
+		const missing: StepPart[] = [];
+		if (!fields.why) {
+			missing.push('why');
+		}
+		if (!fields.expect) {
+			missing.push('expect');
+		}
+		if (judging) {
+			if (!fields.verdict) {
+				missing.push('check');
+			}
+			if (!fields.progress) {
+				missing.push('progress');
+			}
+			if (!fields.decision?.kind) {
+				missing.push('decision');
+			}
+		}
+		if (!missing.length) {
+			if (this.rejectedTurnsInRow > 0 && !this.gateTurnComplied) {
+				this.gateTurnComplied = true;
+				this.gate_.complied++;
+			}
+			return { run: true, auto: [] };
+		}
+		if (this.rejectedTurnsInRow >= MAX_GATE_REJECTIONS) {
+			this.gate_.capped++;
+			return { run: true, auto: missing };
+		}
+		this.gateTurnRejected = true;
+		this.gate_.rejected++;
+		return { run: false, message: `Not run: add ${missing.map(p => PART_FIELD[p]).join(', ')}, then send the call again.` };
+	}
+
+	/**
+	 * A tool call with its step fields: the check, progress and decision go to the previous step, the call becomes a step
+	 * of its item (the active one when it names none), an item_done marks that item done. `args`: the call's own
+	 * arguments (UI-190: the Action line, the changed target); `auto`: the parts the gate let through missing. Returns
+	 * the step's entry index.
+	 */
+	onCall(tool: string, fields: IStepFields, step: number, args: Record<string, unknown> = {}, auto: readonly StepPart[] = []): number {
+		const zh = this.timeline.zh;
+		const no = ++this.stepCount;
+		let judged: IIntentStepEntry | undefined;
+		{
+			// the check judges a result the model has read: the newest step of an earlier model turn, of the item the call
 			// names (else the newest earlier step). Calls of one turn share it once; a step already judged is never changed.
-			const earlier = (e: IIntentEntry): e is Extract<IIntentEntry, { k: 'step' }> => e.k === 'step' && e.step < step;
-			const steps = this.timeline.entries.filter(earlier);
+			const steps = this.steps().filter(e => e.step < step);
 			const ofItem = fields.item !== undefined ? steps.filter(e => e.item === fields.item) : [];
 			const prev = (ofItem.length ? ofItem : steps).at(-1);
-			if (prev && !prev.verdict) {
-				prev.verdict = fields.verdict;
-				if (fields.verdictWhy) {
-					prev.verdictWhy = fields.verdictWhy;
+			if (prev && !prev.verdict && !prev.decision && (fields.verdict || fields.progress || fields.decision || auto.some(p => p === 'check' || p === 'progress' || p === 'decision'))) {
+				judged = prev;
+				if (fields.verdict) {
+					prev.verdict = fields.verdict;
+					if (fields.verdictWhy) {
+						prev.verdictWhy = fields.verdictWhy;
+					}
+					this.notsInRow.set(prev.item, fields.verdict === 'not' ? (this.notsInRow.get(prev.item) ?? 0) + 1 : 0);
 				}
-				this.notsInRow.set(prev.item, fields.verdict === 'not' ? (this.notsInRow.get(prev.item) ?? 0) + 1 : 0);
+				const missed = auto.filter(p => p === 'check' || p === 'progress' || p === 'decision');
+				if (missed.length) {
+					prev.auto = [...new Set([...(prev.auto ?? []), ...missed])];
+				}
+				prev.progress = fields.progress ? { level: fields.progress.level, ...(fields.progress.why ? { why: fields.progress.why } : {}) } : autoProgress(prev);
 			}
 		}
 		let n = fields.item !== undefined && this.item(fields.item) ? fields.item : this.active ?? this.timeline.order[0] ?? 1;
@@ -489,23 +1072,231 @@ export class IntentTracker {
 			// a step on an item already finished belongs to the item worked on now
 			n = this.active!;
 		}
-		this.timeline.entries.push({ k: 'step', item: n, tool, ...(fields.why ? { why: fields.why } : {}), state: 'running', step });
+		const change = isChangeTool(tool);
+		const target = change ? changeTarget(tool, args) : undefined;
+		const own = auto.filter(p => p === 'why' || p === 'expect');
+		const entry: IIntentStepEntry = {
+			k: 'step', item: n, tool, ...(fields.why ? { why: fields.why } : {}), state: 'running', step,
+			no, act: actionText(tool, args, zh),
+			...(fields.expect ? { expect: fields.expect } : {}),
+			...(change ? { change: true } : {}),
+			...(target ? { target: targetLabel(target, zh) } : {}),
+			...(own.length ? { auto: own } : {})
+		};
+		// the decision about the previous step (UI-190): continue / fix N (this call or the next change does it) / change
+		// direction (shown as the new approach before this step)
+		if (judged) {
+			const d = fields.decision;
+			if (d?.kind === 'change') {
+				judged.decision = { kind: 'change', ...(d.approach ? { approach: d.approach } : {}), ...(d.why ? { why: d.why } : {}) };
+				this.timeline.entries.push({ k: 'replan', item: judged.item, approach: d.approach ?? '', why: d.why ?? '', byModel: true, fromStep: judged.no });
+				this.notsInRow.delete(judged.item);
+			} else if (d?.kind === 'fix') {
+				const wrong = this.resolveFixTarget(d.fixStep, d.fixTarget, judged);
+				judged.decision = { kind: 'fix', ...(wrong?.no !== undefined ? { fixStep: wrong.no } : {}), ...(d.why ? { why: d.why } : {}) };
+				if (wrong?.no !== undefined) {
+					this.markWrong(wrong, d.why, judged, entry, change);
+				}
+			} else if (d?.kind === 'continue') {
+				judged.decision = { kind: 'continue', ...(d.why ? { why: d.why } : {}) };
+			} else {
+				judged.decision = autoDecision(judged);
+			}
+			this.flagJudged(judged);
+		}
+		if (!entry.fixes && change && this.pendingFix) {
+			const wrong = this.stepNo(this.pendingFix.step);
+			if (wrong?.wrong && wrong.wrong.fixedIn === undefined) {
+				wrong.wrong.fixedIn = no;
+				entry.fixes = { step: wrong.no!, ...(this.pendingFix.why ? { why: this.pendingFix.why } : {}) };
+				const decided = this.stepNo(this.pendingFix.decidedOn);
+				if (decided?.decision?.kind === 'fix') {
+					decided.decision.fixedBy = no;
+				}
+			}
+			this.pendingFix = undefined;
+		}
+		this.timeline.entries.push(entry);
 		this.lastStep = this.timeline.entries.length - 1;
+		if (change && target) {
+			this.prints.set(no, {
+				target,
+				whole: /write_file|delete|create/.test(tool),
+				fields: fieldNames(args.updates),
+				...(typeof args.old_text === 'string' ? { oldText: args.old_text } : {}),
+				...(typeof args.new_text === 'string' ? { newText: args.new_text } : {})
+			});
+		}
 		if (fields.done) {
 			this.markDone(fields.done.item ?? n, fields.done.evidence, n);
 		}
 		return this.lastStep;
 	}
 
-	/** A step's result: `noProgress` when the UI-187 check says the calls bring nothing new. */
-	onResult(index: number, state: IntentStepState, noProgress = false): void {
-		const e = this.timeline.entries[index];
-		if (e?.k === 'step') {
-			e.state = state;
-			if (noProgress) {
-				this.noProgressItem = e.item;
+	/** UI-190: the step a "fix" decision names: its number, else the newest change of the named target, else the judged change step. */
+	private resolveFixTarget(no: number | undefined, target: string | undefined, judged: IIntentStepEntry): IIntentStepEntry | undefined {
+		const byNo = this.stepNo(no);
+		if (byNo) {
+			return byNo;
+		}
+		if (target) {
+			const t = target.toLowerCase();
+			// allow-any-unicode-next-line
+			const named = this.steps().filter(e => e.change && e.target && (e.target.toLowerCase().includes(t) || t.includes(e.target.toLowerCase().replace(/^(ticket|票) /, '')))).at(-1);
+			if (named) {
+				return named;
 			}
 		}
+		return judged.change ? judged : this.steps().filter(e => e.wrong && e.wrong.fixedIn === undefined).at(-1);
+	}
+
+	/** UI-190: the AI said step `wrong` was wrong (`why`); the call now (`entry`, a change) or the next change fixes it. */
+	private markWrong(wrong: IIntentStepEntry, why: string | undefined, decided: IIntentStepEntry, entry: IIntentStepEntry, entryChanges: boolean): void {
+		const had = wrong.wrong;
+		wrong.wrong = { ...(had ?? {}), status: 'wrong', ...(why ? { why } : {}) };
+		if (had?.fixedIn !== undefined && had.fixedIn <= (entry.no ?? 0)) {
+			// already changed again by a later step (linked in code): the AI now says why; that step stays the fix
+			wrong.wrong.fixAuto = false;
+			const fixer = this.stepNo(had.fixedIn);
+			if (fixer) {
+				fixer.fixes = { step: wrong.no!, ...(why ? { why } : {}) };
+			}
+			if (decided.decision) {
+				decided.decision.fixedBy = had.fixedIn;
+			}
+			return;
+		}
+		delete wrong.wrong.fixedIn;
+		delete wrong.wrong.fixAuto;
+		if (entryChanges) {
+			wrong.wrong.fixedIn = entry.no;
+			entry.fixes = { step: wrong.no!, ...(why ? { why } : {}) };
+			if (decided.decision) {
+				decided.decision.fixedBy = entry.no;
+			}
+		} else {
+			this.pendingFix = { step: wrong.no!, ...(why ? { why } : {}), decidedOn: decided.no! };
+		}
+	}
+
+	/** UI-190: a judged change step that looks wrong: flagged in code, and the AI gets one short line to check it. */
+	private flagJudged(e: IIntentStepEntry): void {
+		if (!e.change || e.wrong || e.decision?.kind === 'fix') {
+			return;
+		}
+		if (e.state === 'ok' && e.verdict === 'not') {
+			// allow-any-unicode-next-line
+			this.flag(e, this.timeline.zh ? `核验为未达成${e.verdictWhy ? `：${e.verdictWhy}` : ''}` : `checked "not"${e.verdictWhy ? `: ${e.verdictWhy}` : ''}`,
+				`Step ${e.no} (${e.act}) was checked "not". If that change was wrong, send ${STEP_FIELDS.decision} "fix ${e.no}: <why it was wrong>" with the call that fixes it; else say why it can stay.`);
+		} else if (e.state === 'failed' && (e.verdict === 'met' || e.verdict === 'partly')) {
+			// allow-any-unicode-next-line
+			this.flag(e, this.timeline.zh ? '这一步失败了，却被核验为达成' : 'it failed, but was checked met',
+				`Step ${e.no} (${e.act}) failed, but you checked it "${e.verdict}". Fix it (${STEP_FIELDS.decision} "fix ${e.no}: <why>") or say in the answer that it was not done.`);
+		}
+	}
+
+	private flag(e: IIntentStepEntry, signal: string, line: string): void {
+		e.wrong = { status: 'suspect', signal, ...(e.state === 'failed' ? { failed: true } : {}) };
+		e.progress = { level: 'back', why: signal, auto: true };
+		this.checks.push(line);
+	}
+
+	/** A step's result: `noProgress` when the UI-187 check says the calls bring nothing new; `text`: the tool result (UI-190: the Result sentence). */
+	onResult(index: number, state: IntentStepState, noProgress = false, text?: string): void {
+		const e = this.timeline.entries[index];
+		if (e?.k !== 'step') {
+			return;
+		}
+		e.state = state;
+		if (text !== undefined || state === 'blocked') {
+			e.got = resultSentence(text ?? '', state, this.timeline.zh);
+		}
+		if (noProgress) {
+			this.noProgressItem = e.item;
+		}
+		if (e.change && e.no !== undefined) {
+			this.afterChange(e);
+		}
+	}
+
+	/** UI-190: a change ran: link it to an earlier change of the same target it redoes (a failed one) or overwrites. */
+	private afterChange(e: IIntentStepEntry): void {
+		const zh = this.timeline.zh;
+		const p = this.prints.get(e.no!);
+		if (e.state === 'failed' && e.fixes) {
+			// the fix itself failed: the wrong step is not fixed
+			const mark = this.stepNo(e.fixes.step)?.wrong;
+			if (mark && mark.fixedIn === e.no) {
+				delete mark.fixedIn;
+			}
+			return;
+		}
+		if (e.state !== 'ok' || !p) {
+			return;
+		}
+		const earlier = this.steps().filter(s => s.change && s.no !== undefined && s.no < e.no! && this.prints.get(s.no)?.target === p.target && s.wrong?.fixedIn === undefined);
+		const failed = earlier.filter(s => s.state === 'failed').at(-1);
+		if (failed && !e.fixes) {
+			failed.wrong = { ...(failed.wrong ?? { status: 'wrong' }), failed: true, fixedIn: e.no, fixAuto: true, ...(failed.wrong?.why || failed.wrong?.signal ? {} : { why: failed.got }) };
+			e.fixes = { step: failed.no!, auto: true };
+			return;
+		}
+		const over = earlier.filter(s => s.state === 'ok').reverse().find(s => {
+			const q = this.prints.get(s.no!)!;
+			if (p.whole || /delete/.test(e.tool)) {
+				return true;
+			}
+			if (q.fields.length && p.fields.some(f => q.fields.includes(f))) {
+				return true;
+			}
+			return !!(q.newText && p.oldText && Math.min(q.newText.trim().length, p.oldText.trim().length) >= 8 && (q.newText.includes(p.oldText) || p.oldText.includes(q.newText)));
+		});
+		if (!over || e.fixes?.step === over.no) {
+			return;
+		}
+		const q = this.prints.get(over.no!)!;
+		const reverted = q.oldText !== undefined && p.newText !== undefined && q.oldText === p.newText && p.oldText === q.newText;
+		// allow-any-unicode-next-line
+		const signal = zh ? `第 ${e.no} 步${reverted ? '把它改回去了' : '又改了同一处'}` : `step ${e.no} ${reverted ? 'reverted it' : 'changed the same thing again'}`;
+		over.wrong = { ...(over.wrong ?? { status: 'suspect' }), signal, fixedIn: e.no, fixAuto: true };
+		e.fixes ??= { step: over.no!, auto: true };
+		this.checks.push(`Step ${e.no} ${reverted ? 'reverted' : 'changed again'} what step ${over.no} (${over.act}) changed. If step ${over.no} was wrong, say why: ${STEP_FIELDS.decision} "fix ${over.no}: <why it was wrong>".`);
+	}
+
+	/**
+	 * UI-190 (UI-186): the answer claims a change that failed: the newest failed change step not fixed is flagged (the
+	 * completion check found the claim). Returns whether a step was flagged.
+	 */
+	onFalseClaim(claim: string): boolean {
+		const e = this.steps().filter(s => s.change && s.state === 'failed' && s.wrong?.fixedIn === undefined).at(-1);
+		if (!e) {
+			return false;
+		}
+		const quote = clip(str(claim), 120);
+		// allow-any-unicode-next-line
+		const signal = this.timeline.zh ? `这一步失败了，答案却说成功了：“${quote}”` : `it failed, but the answer says it succeeded: "${quote}"`;
+		e.wrong = { ...(e.wrong ?? {}), status: e.wrong?.status ?? 'suspect', signal, failed: true };
+		e.progress = { level: 'back', why: signal, auto: true };
+		return true;
+	}
+
+	/** UI-190: the change steps that were (or may have been) wrong and are not fixed (a failed change counts once it was claimed). */
+	unfixed(): IIntentStepEntry[] {
+		return unfixedSteps(this.timeline);
+	}
+
+	/**
+	 * UI-190: before the final answer is taken: one line (once per answer) when a wrong change is not fixed: fix it now
+	 * or say so in the answer. Undefined: nothing to say.
+	 */
+	finalReminder(): string | undefined {
+		// a failed change: nothing was changed; a claim of it is corrected by the completion check (UI-186)
+		const open = this.unfixed().filter(e => !e.wrong?.failed);
+		if (!open.length || this.finalReminded) {
+			return undefined;
+		}
+		this.finalReminded = true;
+		return open.map(e => `Not fixed: step ${e.no} (${e.act}) ${e.wrong?.why ? `was wrong: ${e.wrong.why}` : `may be wrong: ${e.wrong?.signal ?? ''}`}.`).join(' ') + ` Fix it now (${STEP_FIELDS.decision} "fix <step>: <why it was wrong>"), or say in your answer that it was not fixed and why.`;
 	}
 
 	/** Marks item `n` done (`by`: the item of the call that said so). */
@@ -627,15 +1418,21 @@ export class IntentTracker {
 
 	/**
 	 * The note the model gets after a step's tool results (a separate message, never inside a tool result, so results
-	 * stay as the tools gave them): a plan of 2+ items: its status every step; a call of the step came without the step
-	 * fields: a one-line reminder (with the item worked on), at most once every REMINDER_EVERY_STEPS steps. Undefined:
-	 * nothing to say.
+	 * stay as the tools gave them): a plan of 2+ items: its status every step; UI-190: the number of each change step
+	 * that ran ("[step 4 = Updated ticket X]", so a fix can name it) and the lines about changes that may be wrong; a
+	 * call of the step came without the step fields: a one-line reminder, at most once every REMINDER_EVERY_STEPS steps.
+	 * Undefined: nothing to say.
 	 */
 	stepNote(step: number, fieldsMissing: boolean): string | undefined {
 		const parts: string[] = [];
 		if (this.timeline.items.length > 1) {
 			parts.push(this.statusLine());
 		}
+		const changes = this.steps().filter(e => e.step === step && e.change && e.state !== 'blocked');
+		if (changes.length) {
+			parts.push(changes.map(e => `[step ${e.no} = ${e.act}]`).join(' '));
+		}
+		parts.push(...this.checks.splice(0));
 		if (fieldsMissing && (this.lastReminder === undefined || step - this.lastReminder >= REMINDER_EVERY_STEPS)) {
 			this.lastReminder = step;
 			parts.push(this.fieldsReminder());
@@ -646,19 +1443,44 @@ export class IntentTracker {
 	/** The one-line reminder to fill the step fields (with the item worked on). */
 	fieldsReminder(): string {
 		const it = this.item(this.active);
-		return `${it ? `Working on item ${it.n}: ${it.title}. ` : ''}Fill ${STEP_FIELDS.item}/${STEP_FIELDS.why}/${STEP_FIELDS.last} on every tool call.`;
+		return `${it ? `Working on item ${it.n}: ${it.title}. ` : ''}Fill ${STEP_FIELDS.item}/${STEP_FIELDS.why}/${STEP_FIELDS.expect}/${STEP_FIELDS.last}/${STEP_FIELDS.progress}/${STEP_FIELDS.decision} on every tool call.`;
 	}
 
 	/** The short plan block re-sent with each step's results (instead of growing prose). */
 	statusLine(): string {
 		const word = (it: IIntentItem) => it.state === 'active' ? 'working' : it.state === 'answered' ? 'answer with what is known' : it.state === 'failed' ? 'could not finish' : it.state;
 		const parts = this.timeline.order.map(n => this.item(n)).filter((i): i is IIntentItem => !!i).map(it => `${it.n} ${word(it)}`);
-		return `[PLAN: ${parts.join(' · ')}. Send ${STEP_FIELDS.item}, ${STEP_FIELDS.why}, ${STEP_FIELDS.last} with each call; ${STEP_FIELDS.done} when an item is finished.]`;
+		return `[PLAN: ${parts.join(' · ')}. Send ${STEP_FIELDS.item}, ${STEP_FIELDS.why}, ${STEP_FIELDS.expect}, ${STEP_FIELDS.last}, ${STEP_FIELDS.progress}, ${STEP_FIELDS.decision} with each call; ${STEP_FIELDS.done} when an item is finished.]`;
 	}
 
 	/**
+	 * UI-190: a reply without tool calls (an answer): its [eval] block is read (the last step's check and progress, the
+	 * final evaluation) and taken out; returns the answer without it. A later answer (one sent back) replaces it.
+	 */
+	onAnswer(text: string): string {
+		const parsed = parseFinalEval(text);
+		this.parsedEval = parsed;
+		const last = this.steps().at(-1);
+		if (last && parsed?.last && !last.verdict) {
+			if (parsed.last.verdict) {
+				last.verdict = parsed.last.verdict;
+				if (parsed.last.why) {
+					last.verdictWhy = parsed.last.why;
+				}
+			}
+			if (parsed.last.progress) {
+				last.progress = { level: parsed.last.progress, ...(parsed.last.progressWhy ? { why: parsed.last.progressWhy } : {}) };
+			}
+			this.flagJudged(last);
+		}
+		return parsed ? stripFinalEval(text) : text;
+	}
+	private parsedEval: IParsedEval | undefined;
+
+	/**
 	 * The run ended: a step still running is stopped; an item not done is "answered" when the run gave its answer and the
-	 * item was worked on or the answer covers it, else it stays open (shown "not finished").
+	 * item was worked on or the answer covers it, else it stays open (shown "not finished"). UI-190: the last step gets
+	 * its check / progress / decision from code when the answer gave none (marked auto), and the final evaluation is made.
 	 */
 	finish(stopReason: string, answered: boolean): void {
 		for (const e of this.timeline.entries) {
@@ -671,13 +1493,101 @@ export class IntentTracker {
 				it.state = stopReason === 'done' && answered ? 'answered' : 'open';
 			}
 		}
+		const last = this.steps().at(-1);
+		if (last && last.no !== undefined) {
+			const missed: StepPart[] = [];
+			if (!last.verdict) {
+				missed.push('check');
+			}
+			if (!last.progress) {
+				missed.push('progress');
+				last.progress = autoProgress(last);
+			}
+			if (!last.decision) {
+				// the answer is the last step's decision (no tool call follows)
+				last.decision = { kind: 'continue', auto: true };
+			}
+			if (missed.length) {
+				last.auto = [...new Set([...(last.auto ?? []), ...missed])];
+			}
+		}
 		this.timeline.ended = true;
+		// an item the answer's own check says was not done is not "answered" (shown "not finished")
+		for (const [n, said] of this.parsedEval?.items ?? []) {
+			const it = this.item(n);
+			if (it && it.state === 'answered' && said.verdict === 'not') {
+				it.state = 'open';
+			}
+		}
+		this.timeline.final = buildFinalEval(this.timeline, this.parsedEval);
 	}
 
 	/** A copy of the timeline (for events and saving). */
 	snapshot(): IIntentTimeline {
 		return JSON.parse(JSON.stringify(this.timeline));
 	}
+}
+
+/** UI-190: the coarse progress of a step derived from its check (marked auto): met: moved forward, not: none. */
+function autoProgress(e: IIntentStepEntry): IStepProgress {
+	if (e.wrong) {
+		return { level: 'back', auto: true };
+	}
+	switch (e.verdict) {
+		case 'met': return { level: 'forward', auto: true };
+		case 'partly': return { level: 'little', auto: true };
+		case 'not': return { level: 'none', auto: true };
+	}
+	return { level: e.state === 'failed' || e.state === 'blocked' ? 'none' : 'unknown', auto: true };
+}
+
+/** UI-190: the decision derived from the check (marked auto): met / partly: continue; not: fix (a change) or change direction. */
+function autoDecision(e: IIntentStepEntry): IStepDecision {
+	if (e.verdict === 'not' || e.state === 'failed') {
+		return e.change ? { kind: 'fix', ...(e.no !== undefined ? { fixStep: e.no } : {}), auto: true } : { kind: 'change', auto: true };
+	}
+	return { kind: 'continue', auto: true };
+}
+
+/** UI-190: the change steps that were (or may have been) wrong and are not fixed. */
+export function unfixedSteps(t: IIntentTimeline): IIntentStepEntry[] {
+	return t.entries.filter((e): e is IIntentStepEntry => e.k === 'step' && !!e.wrong && e.wrong.fixedIn === undefined);
+}
+
+/**
+ * UI-190: the final evaluation: what the model's [eval] block said, every missing part filled from the recorded steps
+ * (marked auto): per item check and progress from its state; the wrong changes always from the steps; done when every
+ * item is done or answered and no wrong change is left; the next decision from what is left.
+ */
+export function buildFinalEval(t: IIntentTimeline, said: IParsedEval | undefined): IFinalEval {
+	const wrong = t.entries.filter((e): e is IIntentStepEntry => e.k === 'step' && !!e.wrong).map(e => ({
+		step: e.no ?? 0, act: e.act ?? e.tool,
+		...(e.wrong!.why || e.wrong!.signal ? { why: e.wrong!.why ?? e.wrong!.signal } : {}),
+		...(e.wrong!.fixedIn !== undefined ? { fixedIn: e.wrong!.fixedIn } : {}),
+		...(e.wrong!.status === 'suspect' ? { suspect: true } : {}),
+		...(e.wrong!.failed ? { failed: true } : {})
+	}));
+	const items = t.items.map(it => {
+		const s = said?.items.get(it.n);
+		const lastProgress = [...t.entries].reverse().find((e): e is IIntentStepEntry => e.k === 'step' && e.item === it.n && !!e.progress)?.progress;
+		// an item the run answered (UI-188 "answered") counts as met, like its check mark in the list
+		const check: StepVerdict = it.state === 'done' || it.state === 'answered' ? 'met' : 'not';
+		const progress: ProgressLevel = it.state === 'done' || it.state === 'answered' ? 'done' : lastProgress?.level ?? 'none';
+		const autoWhy = it.state === 'done' ? it.evidence || undefined : it.state === 'failed' ? it.evidence : undefined;
+		if (s?.verdict && s.progress) {
+			return { n: it.n, check: s.verdict, ...(s.why ? { why: s.why } : {}), progress: s.progress, ...(s.progressWhy ? { progressWhy: s.progressWhy } : {}) };
+		}
+		return { n: it.n, check: s?.verdict ?? check, ...(s?.why ?? autoWhy ? { why: s?.why ?? autoWhy } : {}), progress: s?.progress ?? progress, ...(s?.progressWhy ? { progressWhy: s.progressWhy } : {}), auto: true };
+	});
+	const open = wrong.filter(w => w.fixedIn === undefined);
+	const left = t.items.filter(it => it.state !== 'done' && it.state !== 'answered');
+	const zh = t.zh;
+	// allow-any-unicode-next-line
+	const leftText = [...left.map(it => zh ? `第 ${it.n} 项` : `item ${it.n}`), ...open.map(w => w.failed ? (zh ? `重做第 ${w.step} 步` : `redo step ${w.step}`) : zh ? `修正第 ${w.step} 步` : `fix step ${w.step}`)].join(zh ? '、' : ', ');
+	const doneAuto = !left.length && !open.length;
+	const done = said?.done ? { done: said.done.yes, ...(said.done.why ? { doneWhy: said.done.why } : {}) } : { done: doneAuto, ...(leftText ? { doneWhy: leftText } : {}), doneAuto: true };
+	const next = said?.next ? { ...said.next } : doneAuto ? { kind: 'done' as const, auto: true } : { kind: 'continue' as const, ...(leftText ? { text: leftText } : {}), auto: true };
+	return { items, wrong, ...done, next };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -701,6 +1611,35 @@ export interface IntentWords {
 	readonly running: string;
 	readonly failed: string;
 	readonly blocked: string;
+	// UI-190
+	readonly part: Readonly<Record<'why' | 'expect' | 'action' | 'result' | 'check' | 'progress' | 'decision', string>>;
+	readonly stepNo: (n: number) => string;
+	readonly auto: string;
+	readonly autoMissing: string;
+	readonly notGiven: string;
+	readonly notChecked: string;
+	readonly level: Readonly<Record<ProgressLevel, string>>;
+	readonly decision: Readonly<Record<DecisionKind, string>>;
+	readonly fixStep: (n: number) => string;
+	readonly fixDoneIn: (n: number) => string;
+	readonly fixNotDone: string;
+	readonly wrongFixed: (n: number) => string;
+	readonly wrongNotFixed: string;
+	readonly maybeWrongFixed: (n: number) => string;
+	readonly maybeWrongNotFixed: string;
+	readonly failedRedone: (n: number) => string;
+	readonly failedNotRedone: string;
+	readonly fixing: (n: number) => string;
+	readonly whyWrong: string;
+	readonly whyFix: string;
+	readonly itemsDone: (done: number, total: number) => string;
+	readonly stepCounts: (steps: number, met: number, partly: number, not: number) => string;
+	readonly gateLine: (g: IGateCounts) => string;
+	readonly finalHead: string;
+	readonly wrongChanges: string;
+	readonly requestDone: (yes: boolean) => string;
+	readonly next: Readonly<Record<'done' | 'continue' | 'new', string>>;
+	readonly modelChanged: string;
 }
 
 const WORDS: { readonly en: IntentWords; readonly zh: IntentWords } = {
@@ -721,7 +1660,35 @@ const WORDS: { readonly en: IntentWords; readonly zh: IntentWords } = {
 		newOrder: 'new order',
 		running: 'running',
 		failed: 'failed',
-		blocked: 'not run again'
+		blocked: 'not run again',
+		part: { why: 'Reason', expect: 'Expected', action: 'Action', result: 'Result', check: 'Check', progress: 'Progress', decision: 'Decision' },
+		stepNo: (n: number) => `Step ${n}`,
+		auto: ' (auto)',
+		autoMissing: 'auto (the AI did not give it)',
+		notGiven: 'not given',
+		notChecked: 'not checked yet',
+		level: { back: 'went backwards', none: 'no progress', little: 'moved a little', half: 'about half done', most: 'mostly done', done: 'item done', forward: 'moved forward', unknown: 'not known' },
+		decision: { continue: 'Continue', fix: 'Fix', change: 'Change direction' },
+		fixStep: (n: number) => `Fix step ${n}`,
+		fixDoneIn: (n: number) => `fixed in step ${n}`,
+		fixNotDone: 'not fixed yet',
+		wrongFixed: (n: number) => `Wrong - fixed in step ${n}`,
+		wrongNotFixed: 'Wrong - not fixed',
+		maybeWrongFixed: (n: number) => `Possibly wrong - changed again in step ${n}`,
+		maybeWrongNotFixed: 'Possibly wrong - not checked or fixed',
+		failedRedone: (n: number) => `Failed - done again in step ${n}`,
+		failedNotRedone: 'Failed - not done again',
+		fixing: (n: number) => `Fixing step ${n}`,
+		whyWrong: 'why it was wrong',
+		whyFix: 'why this fix',
+		itemsDone: (done: number, total: number) => `${done} of ${total} item${total === 1 ? '' : 's'} done`,
+		stepCounts: (steps: number, met: number, partly: number, not: number) => `${steps} step${steps === 1 ? '' : 's'}: ${met} met, ${partly} partly, ${not} not`,
+		gateLine: (g: IGateCounts) => `${g.rejected} call${g.rejected === 1 ? '' : 's'} sent back for missing parts${g.complied ? `, ${g.complied} then complied` : ''}${g.capped ? `, ${g.capped} ran with parts filled in by AnyAgent` : ''}`,
+		finalHead: 'Final check',
+		wrongChanges: 'Wrong changes',
+		requestDone: (yes: boolean) => `Request done: ${yes ? 'yes' : 'no'}`,
+		next: { done: 'Next: done', continue: 'Next: continue', new: 'Next: new direction' },
+		modelChanged: 'Change direction'
 	},
 	zh: {
 		// allow-any-unicode-next-line
@@ -757,7 +1724,63 @@ const WORDS: { readonly en: IntentWords; readonly zh: IntentWords } = {
 		// allow-any-unicode-next-line
 		failed: '失败',
 		// allow-any-unicode-next-line
-		blocked: '未重复执行'
+		blocked: '未重复执行',
+		// allow-any-unicode-next-line
+		part: { why: '理由', expect: '预期', action: '执行', result: '结果', check: '核验', progress: '进展', decision: '决定' },
+		// allow-any-unicode-next-line
+		stepNo: (n: number) => `第 ${n} 步`,
+		// allow-any-unicode-next-line
+		auto: '（自动）',
+		// allow-any-unicode-next-line
+		autoMissing: '自动补充（AI 没有给出）',
+		// allow-any-unicode-next-line
+		notGiven: '没有给出',
+		// allow-any-unicode-next-line
+		notChecked: '还没有核验',
+		// allow-any-unicode-next-line
+		level: { back: '倒退了', none: '没有进展', little: '推进了一点', half: '完成约一半', most: '大部分完成', done: '这一项完成', forward: '有推进', unknown: '不清楚' },
+		// allow-any-unicode-next-line
+		decision: { continue: '继续', fix: '修正', change: '换方向' },
+		// allow-any-unicode-next-line
+		fixStep: (n: number) => `修正第 ${n} 步`,
+		// allow-any-unicode-next-line
+		fixDoneIn: (n: number) => `在第 ${n} 步修正`,
+		// allow-any-unicode-next-line
+		fixNotDone: '还没有修正',
+		// allow-any-unicode-next-line
+		wrongFixed: (n: number) => `错了 - 已在第 ${n} 步修正`,
+		// allow-any-unicode-next-line
+		wrongNotFixed: '错了 - 没有修正',
+		// allow-any-unicode-next-line
+		maybeWrongFixed: (n: number) => `可能有错 - 第 ${n} 步又改了`,
+		// allow-any-unicode-next-line
+		maybeWrongNotFixed: '可能有错 - 没有核实也没有修正',
+		// allow-any-unicode-next-line
+		failedRedone: (n: number) => `失败 - 第 ${n} 步重做`,
+		// allow-any-unicode-next-line
+		failedNotRedone: '失败 - 没有重做',
+		// allow-any-unicode-next-line
+		fixing: (n: number) => `修正第 ${n} 步`,
+		// allow-any-unicode-next-line
+		whyWrong: '错在哪',
+		// allow-any-unicode-next-line
+		whyFix: '为什么这样修',
+		// allow-any-unicode-next-line
+		itemsDone: (done: number, total: number) => `已完成 ${done}/${total} 项`,
+		// allow-any-unicode-next-line
+		stepCounts: (steps: number, met: number, partly: number, not: number) => `${steps} 步：${met} 达成，${partly} 部分，${not} 未达成`,
+		// allow-any-unicode-next-line
+		gateLine: (g: IGateCounts) => `${g.rejected} 次调用因缺少部分被退回${g.complied ? `，${g.complied} 次随后补齐` : ''}${g.capped ? `，${g.capped} 次由 AnyAgent 补齐后运行` : ''}`,
+		// allow-any-unicode-next-line
+		finalHead: '最终核验',
+		// allow-any-unicode-next-line
+		wrongChanges: '改错的地方',
+		// allow-any-unicode-next-line
+		requestDone: (yes: boolean) => `请求完成：${yes ? '是' : '否'}`,
+		// allow-any-unicode-next-line
+		next: { done: '下一步：完成', continue: '下一步：继续', new: '下一步：换方向' },
+		// allow-any-unicode-next-line
+		modelChanged: '换方向'
 	}
 };
 
@@ -792,14 +1815,22 @@ export function itemTitleText(it: IIntentItem): string {
 	return `${it.n}. ${it.title}`;
 }
 
+// allow-any-unicode-next-line
+const colonOf = (zh: boolean) => zh ? '：' : ': ';
+
+/** UI-190: the reason of a step: the AI's, else its Action marked auto. */
+function reasonOf(t: IIntentTimeline, e: IIntentStepEntry): string {
+	const w = intentWords(t.zh);
+	return e.why ?? (e.act ? `${e.act}${w.auto}` : w.noReason);
+}
+
 /** The one-line words of a timeline entry ("Read the run log to see the errors → not met: no errors in it"). */
 export function entryText(t: IIntentTimeline, e: IIntentEntry): string {
 	const w = intentWords(t.zh);
-	// allow-any-unicode-next-line
-	const colon = t.zh ? '：' : ': ';
+	const colon = colonOf(t.zh);
 	switch (e.k) {
 		case 'step': {
-			const why = e.why ?? w.noReason;
+			const why = reasonOf(t, e);
 			const result = e.verdict ? `${w.verdict[e.verdict]}${e.verdictWhy ? `${colon}${e.verdictWhy}` : ''}` : e.state === 'running' ? w.running : e.state === 'failed' ? w.failed : e.state === 'blocked' ? w.blocked : '';
 			return result ? `${why} → ${result}` : why;
 		}
@@ -807,7 +1838,7 @@ export function entryText(t: IIntentTimeline, e: IIntentEntry): string {
 			if (e.capped) {
 				return `${w.capped}${e.why ? `${colon}${e.why}` : ''}`;
 			}
-			const head = e.answerNow ? w.answerNow : w.changed;
+			const head = e.answerNow ? w.answerNow : e.byModel ? w.modelChanged : w.changed;
 			const order = e.order ? ` (${w.newOrder}${colon}${e.order.join(' → ')})` : '';
 			// allow-any-unicode-next-line
 			const body = [e.approach, e.why ? `${w.because}${t.zh ? '' : ' '}${e.why}` : ''].filter(Boolean).join(t.zh ? '，' : ', ');
@@ -816,6 +1847,154 @@ export function entryText(t: IIntentTimeline, e: IIntentEntry): string {
 		case 'done':
 			return e.coveredBy !== undefined ? `${w.covered(e.coveredBy)}${e.evidence ? `${colon}${e.evidence}` : ''}` : `${w.doneLine}${e.evidence ? `${colon}${e.evidence}` : ''}`;
 	}
+}
+
+/** UI-190: one labelled part of a step's chain. `kind`: auto (filled by code), warn (the AI did not give it), wrong / fix. */
+export interface IChainLine {
+	readonly part: 'why' | 'expect' | 'action' | 'result' | 'check' | 'progress' | 'decision' | 'wrong' | 'fixing';
+	readonly label: string;
+	readonly text: string;
+	readonly kind?: 'auto' | 'warn' | 'wrong' | 'fixed' | 'fix' | 'muted';
+	/** A step this line links to (the fix step / the wrong step). */
+	readonly link?: number;
+}
+
+/**
+ * UI-190: the 7 parts of a step in order (Reason, Expected, Action, Result, Check, Progress, Decision), then the wrong
+ * mark / the fix it does. Parts filled in code are marked auto; parts the AI did not give are marked "auto (the AI did
+ * not give it)" (warn). A UI-188 step (no `no`) gives only what it has.
+ */
+export function stepChain(t: IIntentTimeline, e: IIntentStepEntry): IChainLine[] {
+	const w = intentWords(t.zh);
+	const colon = colonOf(t.zh);
+	const missing = new Set(e.auto ?? []);
+	const lines: IChainLine[] = [];
+	const ui190 = e.no !== undefined;
+	const tag = (text: string, p: StepPart, auto: boolean) => missing.has(p) ? `${text} - ${w.autoMissing}` : auto ? `${text}${w.auto}` : text;
+	lines.push(e.why ? { part: 'why', label: w.part.why, text: e.why } : { part: 'why', label: w.part.why, text: tag(e.act ?? w.noReason, 'why', true), kind: missing.has('why') ? 'warn' : 'auto' });
+	if (e.fixes) {
+		lines.push({ part: 'fixing', label: w.fixing(e.fixes.step), text: `${w.whyWrong}${colon}${e.fixes.why ?? `${w.notGiven}${w.auto}`}`, kind: 'fix', link: e.fixes.step });
+	}
+	if (ui190) {
+		lines.push(e.expect ? { part: 'expect', label: w.part.expect, text: e.expect } : { part: 'expect', label: w.part.expect, text: tag(w.notGiven, 'expect', false), kind: missing.has('expect') ? 'warn' : 'muted' });
+		lines.push({ part: 'action', label: w.part.action, text: e.act ?? e.tool, kind: 'muted' });
+	}
+	// the AI's words about the result, unless the call failed (then what really came back)
+	const byAi = e.verdictWhy !== undefined && !(e.state === 'failed' && e.got);
+	const result = byAi ? e.verdictWhy : e.got ?? e.verdictWhy;
+	if (ui190 || result) {
+		lines.push({ part: 'result', label: w.part.result, text: result ? (byAi ? result : `${result}${w.auto}`) : e.state === 'running' ? w.running : w.notGiven, ...(byAi ? {} : { kind: 'muted' as const }) });
+	}
+	const pending = !e.verdict && !t.ended && (e.state === 'running' || !t.entries.some(x => x.k === 'step' && x.step > e.step));
+	if (e.verdict) {
+		// the AI's reason is already the Result line: the Check says the verdict only (no repeat)
+		lines.push({ part: 'check', label: w.part.check, text: `${w.verdict[e.verdict]}${e.verdictWhy && !byAi ? `${colon}${e.verdictWhy}` : ''}` });
+	} else if (ui190) {
+		const derived = e.state === 'failed' ? w.verdict.not : e.state === 'blocked' ? w.blocked : '';
+		lines.push(pending ? { part: 'check', label: w.part.check, text: w.notChecked, kind: 'muted' } : { part: 'check', label: w.part.check, text: `${derived || w.notGiven} - ${w.autoMissing}`, kind: 'warn' });
+	}
+	if (e.progress) {
+		const p = e.progress;
+		const text = `${w.level[p.level]}${p.why ? `${colon}${p.why}` : ''}`;
+		lines.push({ part: 'progress', label: w.part.progress, text: p.auto ? (missing.has('progress') ? `${text} - ${w.autoMissing}` : `${text}${w.auto}`) : text, ...(p.auto ? { kind: missing.has('progress') ? 'warn' as const : 'auto' as const } : {}) });
+	} else if (ui190 && !pending) {
+		lines.push({ part: 'progress', label: w.part.progress, text: `${w.level.unknown} - ${w.autoMissing}`, kind: 'warn' });
+	}
+	if (e.decision) {
+		const d = e.decision;
+		const why = d.why ? `${colon}${d.why}` : '';
+		let text: string;
+		if (d.kind === 'fix') {
+			const n = d.fixStep;
+			text = `${n !== undefined ? w.fixStep(n) : w.decision.fix}${why}${n !== undefined ? ` (${d.fixedBy !== undefined ? w.fixDoneIn(d.fixedBy) : w.fixNotDone})` : ''}`;
+		} else if (d.kind === 'change') {
+			// allow-any-unicode-next-line
+			text = `${w.decision.change}${d.approach || d.why ? colon : ''}${[d.approach, d.why ? `${w.because}${t.zh ? '' : ' '}${d.why}` : ''].filter(Boolean).join(t.zh ? '，' : ', ')}`;
+		} else {
+			text = `${w.decision.continue}${why}`;
+		}
+		const missed = missing.has('decision');
+		lines.push({ part: 'decision', label: w.part.decision, text: d.auto ? (missed ? `${text} - ${w.autoMissing}` : `${text}${w.auto}`) : text, ...(d.auto ? { kind: missed ? 'warn' as const : 'auto' as const } : {}), ...(d.kind === 'fix' && d.fixedBy !== undefined ? { link: d.fixedBy } : {}) });
+	}
+	if (e.wrong) {
+		const m = e.wrong;
+		const head = m.failed && m.fixedIn !== undefined && m.status === 'wrong' && !m.signal ? w.failedRedone(m.fixedIn)
+			: m.failed && m.fixedIn === undefined ? w.failedNotRedone
+				: m.status === 'wrong' ? (m.fixedIn !== undefined ? w.wrongFixed(m.fixedIn) : w.wrongNotFixed)
+					: (m.fixedIn !== undefined ? w.maybeWrongFixed(m.fixedIn) : w.maybeWrongNotFixed);
+		const why = m.why ?? m.signal;
+		const reasonPart = m.status === 'wrong' && !m.why && !m.failed ? `${w.whyWrong}${colon}${w.notGiven}` : why ?? '';
+		lines.push({ part: 'wrong', label: head, text: `${reasonPart}${m.status === 'suspect' && m.fixedIn !== undefined && m.fixAuto ? ` (${w.whyWrong}${colon}${w.notGiven})` : ''}`, kind: m.fixedIn !== undefined ? 'fixed' : 'wrong', ...(m.fixedIn !== undefined ? { link: m.fixedIn } : {}) });
+	}
+	return lines;
+}
+
+/** UI-190: a chain as plain text lines ("Reason: ..."). */
+export function chainText(t: IIntentTimeline, e: IIntentStepEntry): string[] {
+	const colon = colonOf(t.zh);
+	return stepChain(t, e).map(l => `${l.label}${l.text ? `${colon}${l.text}` : ''}`);
+}
+
+/** UI-190: items done of all items: "1 of 3 items done" (the final check's "met" items once there is one). */
+export function overallProgress(t: IIntentTimeline): { done: number; total: number; text: string } {
+	// with the final check: the items it checks "met"; before it: the items done or answered
+	const done = t.final ? t.final.items.filter(i => i.check === 'met').length : t.items.filter(i => i.state === 'done' || i.state === 'answered').length;
+	return { done, total: t.items.length, text: intentWords(t.zh).itemsDone(done, t.items.length) };
+}
+
+/** UI-190: an item's steps by their check: "3 steps: 2 met, 1 partly, 0 not" (no numbers are made up). */
+export function itemProgress(t: IIntentTimeline, n: number): { steps: number; met: number; partly: number; not: number; text: string; last?: IStepProgress } {
+	const steps = t.entries.filter((e): e is IIntentStepEntry => e.k === 'step' && e.item === n);
+	const met = steps.filter(e => e.verdict === 'met').length;
+	const partly = steps.filter(e => e.verdict === 'partly').length;
+	const not = steps.filter(e => e.verdict === 'not').length;
+	const last = [...steps].reverse().find(e => e.progress)?.progress;
+	return { steps: steps.length, met, partly, not, text: intentWords(t.zh).stepCounts(steps.length, met, partly, not), ...(last ? { last } : {}) };
+}
+
+/** UI-190: the final evaluation as lines (label, text, auto). */
+export function finalEvalLines(t: IIntentTimeline): { text: string; kind?: 'auto' | 'wrong' | 'fixed' | 'head' }[] {
+	const f = t.final;
+	if (!f) {
+		return [];
+	}
+	const w = intentWords(t.zh);
+	const colon = colonOf(t.zh);
+	const out: { text: string; kind?: 'auto' | 'wrong' | 'fixed' | 'head' }[] = [];
+	for (const i of f.items) {
+		const it = t.items.find(x => x.n === i.n);
+		out.push({ text: `${it ? itemTitleText(it) : i.n} - ${w.part.check}${colon}${w.verdict[i.check]}${i.why ? `${colon}${i.why}` : ''}; ${w.part.progress}${colon}${w.level[i.progress]}${i.progressWhy ? `${colon}${i.progressWhy}` : ''}${i.auto ? `${w.auto}` : ''}`, ...(i.auto ? { kind: 'auto' as const } : {}) });
+	}
+	if (f.wrong.length) {
+		out.push({ text: w.wrongChanges, kind: 'head' });
+		for (const x of f.wrong) {
+			const head = x.failed ? (x.fixedIn !== undefined ? w.failedRedone(x.fixedIn) : w.failedNotRedone) : x.fixedIn !== undefined ? (x.suspect ? w.maybeWrongFixed(x.fixedIn) : w.wrongFixed(x.fixedIn)) : (x.suspect ? w.maybeWrongNotFixed : w.wrongNotFixed);
+			out.push({ text: `${w.stepNo(x.step)} (${x.act}): ${head}${x.why ? `${colon}${x.why}` : ''}`, kind: x.fixedIn !== undefined ? 'fixed' : 'wrong' });
+		}
+	}
+	out.push({ text: `${w.requestDone(f.done)}${f.doneWhy ? `${colon}${f.doneWhy}` : ''}${f.doneAuto ? `${w.auto}` : ''}`, ...(f.doneAuto ? { kind: 'auto' as const } : {}) });
+	out.push({ text: `${w.next[f.next.kind]}${f.next.text ? `${colon}${f.next.text}` : ''}${f.next.auto ? `${w.auto}` : ''}`, ...(f.next.auto ? { kind: 'auto' as const } : {}) });
+	return out;
+}
+
+/**
+ * UI-190: the line under the final answer when a wrong change was not fixed (never silent): "Not fixed: step 3
+ * (Updated ticket X) was wrong: ... It was not fixed." Undefined when every wrong change was fixed.
+ */
+export function unfixedChangesText(t: IIntentTimeline): string | undefined {
+	// a failed change changed nothing: its flag stays in the chain and the final check; a claim of it gets the UI-186 line
+	const open = unfixedSteps(t).filter(e => !e.wrong?.failed);
+	if (!open.length) {
+		return undefined;
+	}
+	return open.map(e => {
+		const why = e.wrong?.why ?? e.wrong?.signal;
+		if (t.zh) {
+			// allow-any-unicode-next-line
+			return `**没有修正：**第 ${e.no} 步（${e.act}）${e.wrong?.status === 'wrong' ? '改错了' : '可能改错了'}${why ? `：${why}` : ''}。这一步没有被修正。`;
+		}
+		return `**Not fixed:** step ${e.no} (${e.act}) ${e.wrong?.status === 'wrong' ? 'was wrong' : 'may be wrong'}${why ? `: ${why}` : ''}. It was not fixed.`;
+	}).join('\n\n');
 }
 
 /** The items in the order they were worked on, each with its timeline entries (index into `entries`). */
@@ -832,21 +2011,38 @@ export function timelineText(t: IIntentTimeline): string {
 	const w = intentWords(t.zh);
 	const lines = [w.understood];
 	for (const it of t.items) {
-		// allow-any-unicode-next-line
-		lines.push(`${itemTitleText(it)} [${itemStateText(t, it)}]${it.doneWhen ? ` (${w.doneWhen}${t.zh ? '：' : ': '}${it.doneWhen})` : ''}`);
+		lines.push(`${itemTitleText(it)} [${itemStateText(t, it)}]${it.doneWhen ? ` (${w.doneWhen}${colonOf(t.zh)}${it.doneWhen})` : ''}`);
 	}
 	const order = orderLine(t);
 	if (order) {
 		lines.push(order);
+	}
+	if (t.entries.some(e => e.k === 'step' && e.no !== undefined)) {
+		lines.push(overallProgress(t).text);
+	}
+	if (t.gate?.rejected) {
+		lines.push(w.gateLine(t.gate));
 	}
 	for (const g of groupedTimeline(t)) {
 		lines.push('', `${itemTitleText(g.item)} [${itemStateText(t, g.item)}]`);
 		if (g.item.whyHere && t.items.length > 1) {
 			lines.push(`  ${g.item.whyHere}`);
 		}
-		for (const x of g.entries) {
-			lines.push(`  - ${entryText(t, x.e)}${x.e.k === 'step' ? ` (${x.e.tool})` : ''}`);
+		if (g.entries.some(x => x.e.k === 'step' && x.e.no !== undefined)) {
+			lines.push(`  ${itemProgress(t, g.item.n).text}`);
 		}
+		for (const x of g.entries) {
+			if (x.e.k === 'step' && x.e.no !== undefined) {
+				lines.push(`  - ${w.stepNo(x.e.no)} (${x.e.tool})`);
+				lines.push(...chainText(t, x.e).map(l => `      ${l}`));
+			} else {
+				lines.push(`  - ${entryText(t, x.e)}${x.e.k === 'step' ? ` (${x.e.tool})` : ''}`);
+			}
+		}
+	}
+	const fin = finalEvalLines(t);
+	if (fin.length) {
+		lines.push('', w.finalHead, ...fin.map(l => `  ${l.text}`));
 	}
 	return lines.join('\n');
 }
@@ -881,7 +2077,8 @@ export function stepCallTexts(t: IIntentTimeline, calls: readonly { readonly too
  */
 export function answeredByConclusion(t: IIntentTimeline): IIntentTimeline {
 	const worked = new Set(t.entries.filter(e => e.k === 'step').map(e => e.item));
-	return { ...t, items: t.items.map(it => it.state === 'open' && worked.has(it.n) ? { ...it, state: 'answered' as IntentItemState } : it) };
+	const out = { ...t, items: t.items.map(it => it.state === 'open' && worked.has(it.n) ? { ...it, state: 'answered' as IntentItemState } : it) };
+	return out.final ? { ...out, final: buildFinalEval(out, undefined) } : out;
 }
 
 /** A saved timeline (undefined when it is not one). */

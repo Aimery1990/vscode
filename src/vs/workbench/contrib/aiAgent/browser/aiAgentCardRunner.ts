@@ -27,7 +27,7 @@ import { AI_AGENT_PERMISSIONS, allowedToolIds, permissionById, isTemplateChangeT
 import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, IShellConfirmAsk, deniedResultText, IPermissionAnswer, IPermissionRequest, needsWords, permissionAnswerWords, runAskingPermission, unansweredResultText } from '../common/permissionRequest.js';
 import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE, IAccessRefusal, parseAccessRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { runAgentLoop } from './agentLoopEngine.js';
-import { answeredByConclusion } from '../common/intentPlan.js';
+import { answeredByConclusion, unfixedChangesText } from '../common/intentPlan.js';
 import { aiAgentLiveRuns } from './aiAgentLiveRuns.js';
 import { resolveAgentModel } from './aiAgentModel.js';
 // CI-193: model routing (the Fast model for look-ups and notes) and the anyagent_explore helper
@@ -694,9 +694,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				if (verdict!.falseClaim) {
 					claimRounds++;
 				}
-				return { retry: completionContinueMessage(verdict!, false, languageRule || undefined), ...(subUsage ? { subUsage } : {}) };
+				return { retry: completionContinueMessage(verdict!, false, languageRule || undefined), ...(subUsage ? { subUsage } : {}), ...(verdict?.falseClaim ? { falseClaim: verdict.falseClaim } : {}) };
 			}
-			return subUsage ? { subUsage } : {};
+			return { ...(subUsage ? { subUsage } : {}), ...(verdict?.falseClaim ? { falseClaim: verdict.falseClaim } : {}) };
 		};
 		/** CI-190: the access refusals of this run (a folder outside the allowed ones, a permission not ticked). */
 		const access = new AccessRefusalTracker();
@@ -1127,6 +1127,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			if (rewritten) {
 				finalText = rewritten;
 			}
+		}
+		// UI-190: a wrong change that was not fixed is said under the answer (never silent; a JSON card keeps its JSON)
+		const unfixed = !json && result.intent ? unfixedChangesText(result.intent) : undefined;
+		if (unfixed && finalText.trim()) {
+			finalText = `${finalText.trim()}\n\n${unfixed}`;
 		}
 		let output: unknown = finalText;
 		let goalNotReached = false;

@@ -271,6 +271,11 @@ export interface IAgentAnswerReply {
 	 * also reminds it to fill the step fields (the model tended to drop them after a send-back).
 	 */
 	readonly backToTools?: boolean;
+	/**
+	 * UI-190: the completion check found that the answer claims a change that failed (UI-186's false_claim, the sentence
+	 * quoted): the failed change step is flagged in the plan's chain.
+	 */
+	readonly falseClaim?: string;
 }
 
 /** What the caller of a loop provides. */

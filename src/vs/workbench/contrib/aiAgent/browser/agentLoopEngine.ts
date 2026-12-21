@@ -389,6 +389,18 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				break;
 			}
 			if (turn.toolCalls.length === 0) {
+				// UI-190: the answer's [eval] block (the last step's check, the final evaluation) is read and taken out
+				const answerText = tracker ? tracker.onAnswer(turn.text) : turn.text;
+				if (tracker) {
+					finalText = answerText;
+					emitIntent();
+					// a wrong change not fixed: the model is told once to fix it or to say so in its answer
+					const reminder = !toolsOff && (!Number.isFinite(maxSteps) || maxSteps - steps - subSteps >= 1) ? tracker.finalReminder() : undefined;
+					if (reminder) {
+						addUserMessage(lang(reminder));
+						continue;
+					}
+				}
 				// CI-196: the answer check may make a model call of its own (the completion check): it is awaited and its
 				// tokens count toward the run; a failing check never ends the run
 				let reply: IAgentAnswerReply = {};
@@ -396,11 +408,15 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					try {
 						const stepsLeft = Number.isFinite(maxSteps) ? Math.max(0, maxSteps - steps - subSteps) : undefined;
 						const tokensLeft = request.maxTotalTokens !== undefined ? Math.max(0, request.maxTotalTokens - counted()) : undefined;
-						const r = await callbacks.onAnswer(turn.text, { ...(stepsLeft !== undefined ? { stepsLeft } : {}), ...(tokensLeft !== undefined ? { tokensLeft } : {}) }, cts.token);
+						const r = await callbacks.onAnswer(answerText, { ...(stepsLeft !== undefined ? { stepsLeft } : {}), ...(tokensLeft !== undefined ? { tokensLeft } : {}) }, cts.token);
 						reply = typeof r === 'string' ? { retry: r } : (r ?? {});
 					} catch {
 						reply = {};
 					}
+				}
+				if (tracker && reply.falseClaim && tracker.onFalseClaim(reply.falseClaim)) {
+					// UI-190 (UI-186): the answer claims a change that failed: that step is flagged in the chain
+					emitIntent();
 				}
 				addSubUsage(reply.subUsage, step);
 				if (cts.token.isCancellationRequested) {
@@ -445,8 +461,17 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					if (fields?.had) {
 						call = { ...call, args: fields.args };
 					}
-					stepIndex = tracker.onCall(call.name, fields?.fields ?? {}, step);
-					if (!call.argsProblem && !fields?.fields.why) {
+					// UI-190: the gate: a call without its parts is not run (a short tool error; at most MAX_GATE_REJECTIONS
+					// turns in a row, then it runs with the parts filled in code). No events: it is no step of the run.
+					// a tool that is not in the list (not allowed / unknown) has no step fields, and with the tools off (UI-185) the
+					// model saw no fields: neither is gated (they are handled as before)
+					const gate = call.argsProblem || toolsOff || !stepFieldsOf.has(call.name) ? { run: true as const, auto: [] } : tracker.gate(fields?.fields ?? {}, step);
+					if (!gate.run) {
+						emitIntent();
+						return { call, outcome: { text: gate.message, isError: true } };
+					}
+					stepIndex = tracker.onCall(call.name, fields?.fields ?? {}, step, call.argsProblem ? {} : call.args, gate.auto);
+					if (!call.argsProblem && gate.auto.length) {
 						fieldsMissing = true;
 					}
 					emitIntent();
@@ -477,7 +502,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				subSteps += outcome.subSteps ?? 0;
 				toolCalls++;
 				if (tracker && stepIndex !== undefined) {
-					tracker.onResult(stepIndex, outcome.blocked ? 'blocked' : outcome.isError ? 'failed' : 'ok', !!outcome.noProgress);
+					tracker.onResult(stepIndex, outcome.blocked ? 'blocked' : outcome.isError ? 'failed' : 'ok', !!outcome.noProgress, outcome.text);
 					emitIntent();
 				}
 				emit({ kind: 'tool_result', step, call, outcome, durationMs: Date.now() - start });

@@ -202,3 +202,201 @@
 	background: rgba(0, 0, 0, 0.06);
 	border-color: rgba(0, 0, 0, 0.16);
 }
+
+/*
+ * UI-190: the chain of each step (Reason / Expected / Action / Result / Check / Progress / Decision), the progress bars,
+ * the wrong-change marks and the final check. Same font sizes and colours as the rows above; no new control style.
+ */
+.intent-step-head {
+	display: block;
+}
+
+.intent-step-no {
+	font-weight: 600;
+	margin-right: 6px;
+}
+
+.intent-chain {
+	display: flex;
+	flex-direction: column;
+	margin: 1px 0 3px 0;
+	font-size: 11px;
+	line-height: 1.45;
+}
+
+.intent-chain-line {
+	display: flex;
+	align-items: flex-start;
+	gap: 4px;
+	min-width: 0;
+}
+
+.intent-chain-label {
+	flex: 0 0 auto;
+	opacity: 0.7;
+}
+
+.intent-step-head .intent-chain-label {
+	margin-right: 2px;
+}
+
+.intent-chain-line > .intent-chain-label {
+	min-width: 64px;
+}
+
+.intent-chain-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	word-break: break-word;
+}
+
+.intent-chain-line[data-kind="muted"] .intent-chain-text,
+.intent-chain-line[data-kind="auto"] .intent-chain-text,
+.intent-step-why[data-kind="auto"] {
+	opacity: 0.75;
+}
+
+.intent-chain-line[data-kind="warn"] .intent-chain-text,
+.intent-step-why[data-kind="warn"] {
+	color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+/* the Decision is the last line of a step and stands out */
+.intent-chain-decision .intent-chain-label,
+.intent-chain-decision .intent-chain-text {
+	font-weight: 600;
+	opacity: 1;
+}
+
+.intent-chain-wrong,
+.intent-chain-fixing {
+	margin-top: 1px;
+	padding: 1px 4px;
+	border-radius: 3px;
+	background: var(--vscode-inputValidation-warningBackground, rgba(204, 167, 0, 0.12));
+}
+
+.intent-chain-wrong[data-kind="wrong"] {
+	background: var(--vscode-inputValidation-errorBackground, rgba(241, 76, 76, 0.12));
+}
+
+.intent-chain-wrong > .intent-chain-label,
+.intent-chain-fixing > .intent-chain-label {
+	min-width: 0;
+	font-weight: 600;
+	opacity: 1;
+}
+
+.intent-chain-line .codicon {
+	margin-top: 2px;
+}
+
+.intent-overall,
+.intent-lane-progress {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	font-size: 11px;
+}
+
+.intent-overall {
+	padding-left: 18px;
+	font-weight: 600;
+}
+
+.intent-lane-progress {
+	padding-left: 18px;
+	opacity: 0.85;
+}
+
+.intent-bar {
+	display: inline-flex;
+	gap: 2px;
+	flex: 0 1 auto;
+	min-width: 0;
+	max-width: 160px;
+}
+
+/* many steps: the segments get narrower (at least 2px) so the bar never makes the view scroll sideways */
+.intent-seg {
+	display: inline-block;
+	flex: 1 1 10px;
+	min-width: 2px;
+	max-width: 10px;
+	height: 6px;
+	border-radius: 2px;
+	background: var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+}
+
+.intent-seg.intent-seg-ok {
+	background: var(--vscode-testing-iconPassed, #73c991);
+}
+
+.intent-seg.intent-seg-part {
+	background: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.intent-seg.intent-seg-bad {
+	background: var(--vscode-errorForeground, #f14c4c);
+}
+
+.intent-replan {
+	padding: 2px 4px 2px 14px;
+	border-radius: 3px;
+	background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.1));
+	font-weight: 600;
+}
+
+.intent-final {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	margin-top: 6px;
+	padding-left: 8px;
+	border-left: 2px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+}
+
+.intent-final-line {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	padding-left: 14px;
+	min-width: 0;
+}
+
+.intent-final-line[data-kind="auto"] {
+	opacity: 0.8;
+}
+
+.intent-final-line[data-kind="head"] {
+	font-weight: 600;
+}
+
+.intent-final-line .codicon {
+	margin-top: 3px;
+}
+
+/* the wrong / fixing marks: one flowing line (their label can be long), the text wraps under it */
+.intent-chain-line.intent-chain-wrong,
+.intent-chain-line.intent-chain-fixing {
+	display: block;
+}
+
+.intent-chain-wrong > .codicon,
+.intent-chain-fixing > .codicon {
+	display: inline-block;
+	vertical-align: -2px;
+	margin: 0 4px 0 0;
+}
+
+.intent-chain-wrong > .intent-chain-label,
+.intent-chain-fixing > .intent-chain-label {
+	display: inline;
+	margin-right: 4px;
+}
+
+.intent-chain-wrong > .intent-chain-text,
+.intent-chain-fixing > .intent-chain-text {
+	display: inline;
+}

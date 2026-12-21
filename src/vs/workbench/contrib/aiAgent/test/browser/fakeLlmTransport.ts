@@ -124,6 +124,27 @@ export interface IFakeLlmOptions {
 	 * were). `script`: they go to `replies` and `requests` like any other request.
 	 */
 	readonly plan?: 'default' | 'script' | ((req: IRecordedRequest, n: number) => ScriptedReply);
+	/**
+	 * UI-190: the step parts the gate requires (step_why, step_expect, last_result, last_progress, last_decision). 'fill'
+	 * (the default when `plan` is not given: the older tests): a scripted call that lacks them gets them when the request's
+	 * tools carry them (the check is "not" when the last tool result looks failed, else "met"), so older scripts run as
+	 * before. 'as-is': the calls are sent exactly as scripted (the UI-188 / UI-190 tests).
+	 */
+	readonly stepFields?: 'fill' | 'as-is';
+}
+
+/** UI-190: a scripted reply with the gate's step parts filled in (only the ones it lacks). */
+function withStepParts(reply: ScriptedReply, req: IRecordedRequest): ScriptedReply {
+	if (isError(reply) || !reply.tools?.length) {
+		return reply;
+	}
+	const body = JSON.stringify(req.body);
+	if (!body.includes('"step_expect"')) {
+		return reply;
+	}
+	const failed = /success\\?"\s*:\s*false|error|Not run/i.test(body.slice(-1500));
+	const parts: Record<string, string> = { step_why: 'test step', step_expect: 'a result', last_result: failed ? 'not: the call failed' : 'met: as expected', last_progress: failed ? 'none' : 'little', last_decision: 'continue: as planned' };
+	return { ...reply, tools: reply.tools.map(t => t.rawArgs !== undefined ? t : { ...t, args: { ...Object.fromEntries(Object.entries(parts).filter(([k]) => t.args[k] === undefined)), ...t.args } }) };
 }
 
 /** A scripted transport: `replies[n]` answers request n (in the format of the request's URL). */
@@ -144,6 +165,9 @@ export class FakeLlmTransport implements ILlmTransport {
 			this.requests.push(req);
 			const n = this.requests.length - 1;
 			reply = typeof this.replies === 'function' ? this.replies(req, n) : (this.replies[n] ?? { text: 'END' });
+			if ((this.options.stepFields ?? (this.options.plan === undefined ? 'fill' : 'as-is')) === 'fill') {
+				reply = withStepParts(reply, req);
+			}
 		}
 		if (isError(reply)) {
 			return response(reply.status, JSON.stringify({ error: { message: reply.error } }));
