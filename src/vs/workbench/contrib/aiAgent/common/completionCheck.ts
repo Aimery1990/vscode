@@ -21,13 +21,17 @@ export const COMPLETION_CHECK_SYSTEM_PROMPT = [
 	'You check whether an AI agent finished its task. Judge by meaning, not by words.',
 	'Required now: only what the goal and rules ask the agent itself to do in this run. Not required: features or later phases the goal only describes, or that it says to wait for (e.g. "stop after phase 1 and wait").',
 	'Use "What the run did" as the facts: a file or ticket counts only when it is listed there.',
-	'Reply with JSON only: {"done": true|false, "missing": "what is still missing, one sentence, empty when done", "reason": "one short sentence"}'
+	// UI-186 (ANYAG-0905): an answer that says a change was made when its call failed or was never made
+	'If the final answer says something was created, changed, added, deleted or run, but "What the run did" does not show that change succeeding (the call failed, was not run, or is not listed), put that claim in "false_claim" (one short sentence) and set done to false.',
+	'Reply with JSON only: {"done": true|false, "missing": "what is still missing, one sentence, empty when done", "reason": "one short sentence", "false_claim": "the untrue claim, empty when none"}'
 ].join('\n');
 
 export interface ICompletionVerdict {
 	readonly done: boolean;
 	readonly missing: string;
 	readonly reason: string;
+	/** UI-186: a change the answer claims that the run did not make (empty: none). */
+	readonly falseClaim?: string;
 }
 
 const LIMITS = { goal: 6000, rules: 3000, answer: 4000, did: 3000 };
@@ -39,8 +43,12 @@ function cut(text: string, max: number): string {
 
 const OTHER_KIND: Readonly<Record<string, string>> = { created: 'Created ticket', changed: 'Changed ticket', removed: 'Removed ticket', template: 'Template', ran: 'Ran ticket or workflow', workspace: 'Added workspace' };
 
-/** What the run really did, from its changes and tool calls (numbered, one per line). */
-export function runActivityList(changes: readonly IAiAgentChange[], toolsUsed: readonly string[]): string {
+/**
+ * What the run really did, from its changes and tool calls (numbered, one per line). UI-186: `failedCalls`: the calls
+ * that failed or were not run ("anyagent_edit_components: a card titled ... already exists"), so a claim of a change that
+ * failed can be seen.
+ */
+export function runActivityList(changes: readonly IAiAgentChange[], toolsUsed: readonly string[], failedCalls: readonly string[] = []): string {
 	const lines: string[] = [];
 	for (const c of changes) {
 		switch (c.kind) {
@@ -54,6 +62,9 @@ export function runActivityList(changes: readonly IAiAgentChange[], toolsUsed: r
 	}
 	if (toolsUsed.length) {
 		lines.push(`Tools called: ${toolsUsed.join(', ')}`);
+	}
+	for (const f of failedCalls) {
+		lines.push(`FAILED (nothing changed): ${f}`);
 	}
 	return lines.length ? lines.map((l, i) => `${i + 1}. ${l}`).join('\n') : 'Nothing: no tool was called and nothing was changed.';
 }
@@ -91,11 +102,23 @@ export function parseCompletionVerdict(text: string): ICompletionVerdict | strin
 		return '"done" is not true or false';
 	}
 	const str = (x: unknown) => typeof x === 'string' ? x.trim() : '';
-	return { done: o.done, missing: str(o.missing), reason: str(o.reason) };
+	const falseClaim = str(o.false_claim);
+	// UI-186: an untrue claim is never "done"
+	return { done: o.done && !falseClaim, missing: str(o.missing), reason: str(o.reason), ...(falseClaim ? { falseClaim } : {}) };
+}
+
+/** UI-186: the sentence about an untrue claim of an answer (a notice of the card, the correction line of Agent Central). */
+export function falseClaimSentence(claim: string): string {
+	const c = claim.replace(/\s+/g, ' ').trim().replace(/[.\u3002]+$/, '');
+	return `The answer says "${c.length > 300 ? `${c.slice(0, 297)}...` : c}", but no change for it succeeded in this run, so it was not done.`;
 }
 
 /** The message that sends the agent back to work. */
 export function completionContinueMessage(v: ICompletionVerdict, chat = false): string {
+	if (v.falseClaim) {
+		// UI-186: correct the answer; the change is done again only when the task asks for it
+		return `Your answer says "${v.falseClaim}", but what this ${chat ? 'answer' : 'run'} really did shows that change did not succeed. Correct your final answer: say plainly what was done and what was not. Do not try the change again unless ${chat ? 'the user\'s latest message' : 'the goal'} asks for it.`;
+	}
 	// ANYAG-0882: Agent Central has no report_goal_not_reached (a card's way to end a run): it says so in its answer
 	const cannot = chat ? 'If no tool can do it, say plainly in your answer what is missing and why.' : 'If you cannot do it, call report_goal_not_reached with the reason.';
 	return `Not done yet. A check of your answer against the goal found this missing: ${v.missing || v.reason || 'part of the goal'}${v.reason && v.missing ? ` (${v.reason})` : ''}. Do it now with your tools, then give your final answer again. ${cannot}`;

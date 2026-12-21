@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { falseClaimSentence } from '../../aiAgent/common/completionCheck.js';
 import { isAgentCentralReadTool } from './agentCentralRepeatReads.js';
 
 /*
@@ -29,6 +30,33 @@ export const FAKE_CLAIM_NUDGE_SHOWN = '*(AnyAgent: the AI typed a tool record in
 
 /** Shown under an answer that still claimed changes without a tool call after the nudge. */
 export const FAKE_CLAIM_WARNING = 'The AI typed tool records instead of calling the tools: those lines did nothing. Ask again, or say "do it now".';
+
+/** UI-186: the start of the line under an answer that claimed a change that failed or was never made. */
+export const ANSWER_CORRECTION_START = 'Correction from AnyAgent:';
+
+/** The short reason of a failed tool result: its "error" (JSON) or its first line, at most 200 characters. */
+function failureReason(text: string): string {
+	const t = String(text ?? '').trim();
+	let reason = t.split('\n')[0];
+	if (t.startsWith('{')) {
+		try {
+			const parsed = JSON.parse(t);
+			if (parsed && typeof parsed.error === 'string') {
+				reason = parsed.error;
+			}
+		} catch { /* the first line */ }
+	}
+	reason = reason.replace(/\s+/g, ' ').trim();
+	return reason.length > 200 ? `${reason.slice(0, 197)}...` : reason;
+}
+
+/**
+ * UI-186 (ANYAG-0905): only the newest user message is the task. Real case: a chat summary listed an earlier request
+ * (add a second AI Agent card) as the user's goal; asked for a summary, the model tried to add the card again (twice,
+ * both failed) and said it was done.
+ */
+export const AGENT_CENTRAL_LATEST_MESSAGE_RULE = `ONLY THE NEWEST MESSAGE IS THE TASK:
+Only the user's newest message is the task. Earlier requests (in the chat or its summary) are history: never redo them unless the newest message asks for it. When the newest message asks for no change (a question, a summary, an explanation), change nothing; if a change seems useful, suggest it in your answer instead.`;
 
 /** CI-172: the rule of the Agent Central system prompt. */
 export const AGENT_CENTRAL_REAL_TOOLS_RULE = `REAL WORK ONLY THROUGH TOOL CALLS:
@@ -78,6 +106,7 @@ export class AgentCentralClaimGuard {
 	private calls = 0;
 	private readonly log: string[] = [];
 	private _state: ClaimGuardState = 'clean';
+	private readonly corrections: string[] = [];
 
 	get state(): ClaimGuardState {
 		return this._state;
@@ -95,7 +124,17 @@ export class AgentCentralClaimGuard {
 		if (ok) {
 			this.ok.set(toolId, (this.ok.get(toolId) ?? 0) + 1);
 		}
-		this.log.push(`${isAgentCentralReadTool(toolId) ? 'Read with' : 'Called'} ${toolId}: ${ok ? 'succeeded' : blocked ? 'not run' : 'failed'}`);
+		// UI-186: a failed change says so with its error (the completion check sees a claimed change that failed)
+		const why = ok ? '' : failureReason(resultText);
+		this.log.push(`${isAgentCentralReadTool(toolId) ? 'Read with' : 'Called'} ${toolId}: ${ok ? 'succeeded' : blocked ? 'not run' : 'failed'}${!ok && !isAgentCentralReadTool(toolId) ? ' (nothing changed)' : ''}${why ? `: ${why}` : ''}`);
+	}
+
+	/** UI-186: the completion check found an untrue claim in the answer: a correction line goes under it. */
+	addCorrection(claim: string): void {
+		const line = falseClaimSentence(claim);
+		if (!this.corrections.includes(line)) {
+			this.corrections.push(line);
+		}
 	}
 
 	/** Successful change-type calls of this answer. */
@@ -147,6 +186,8 @@ export class AgentCentralClaimGuard {
 	/** The answer as shown and saved: fake record lines removed, FAKE_CLAIM_WARNING under it when it failed. */
 	finishAnswer(text: string): string {
 		const stripped = stripFakeRecordLines(text, this.calls > 0);
-		return this.failed ? `${stripped}\n\n**${FAKE_CLAIM_WARNING}**` : stripped;
+		// UI-186: the corrections of untrue claims, in the same bold warning line as FAKE_CLAIM_WARNING
+		const lines = [...(this.failed ? [FAKE_CLAIM_WARNING] : []), ...this.corrections.map(c => `${ANSWER_CORRECTION_START} ${c}`)];
+		return lines.length ? `${stripped}\n\n${lines.map(l => `**${l}**`).join('\n\n')}` : stripped;
 	}
 }

@@ -19,11 +19,18 @@ export const CENTRAL_CHECK_LINE_START = '*(AnyAgent check:';
 
 /** Shown in the answer where the AI was sent back to work. */
 export function centralCheckGoesOnLine(v: ICompletionVerdict): string {
+	if (v.falseClaim) {
+		// UI-186: an untrue claim of a change (the correction line under the answer says which)
+		return `${CENTRAL_CHECK_LINE_START} the answer says a change was made that did not succeed. The AI is asked to correct it.)*`;
+	}
 	return `${CENTRAL_CHECK_LINE_START} this may be missing: ${oneLine(v.missing || v.reason)}. The AI goes on.)*`;
 }
 
 /** Shown under an answer the check still finds incomplete after the AI was sent back twice. */
 export function centralCheckMissingLine(v: ICompletionVerdict): string {
+	if (v.falseClaim) {
+		return `${CENTRAL_CHECK_LINE_START} the answer still says a change was made that did not succeed.)*`;
+	}
 	return `${CENTRAL_CHECK_LINE_START} the check thinks this may be missing: ${oneLine(v.missing || v.reason)})*`;
 }
 

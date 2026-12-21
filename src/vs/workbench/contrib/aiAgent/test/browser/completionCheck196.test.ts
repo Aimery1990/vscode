@@ -8,8 +8,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IAgentCredential, IAgentCredentialService } from '../../../agentsManager/common/agentsManager.js';
 import { IToolData, IToolResult, ToolDataSource } from '../../../chat/common/tools/languageModelToolsService.js';
 import { effectiveAiAgentConfig, IAiAgentConfig } from '../../common/aiAgentConfig.js';
-import { formatAiAgentStep } from '../../common/aiAgentOutput.js';
-import { COMPLETION_CHECK, COMPLETION_CHECK_SYSTEM_PROMPT, completionCheckRequest, parseCompletionVerdict, runActivityList } from '../../common/completionCheck.js';
+import { failedCallsOfTrace, formatAiAgentStep } from '../../common/aiAgentOutput.js';
+import { COMPLETION_CHECK, COMPLETION_CHECK_SYSTEM_PROMPT, completionCheckRequest, completionContinueMessage, falseClaimSentence, parseCompletionVerdict, runActivityList } from '../../common/completionCheck.js';
 import { helperNotCheaperReason, IModelPickContext, modelSizeRank, pickModelForTask, routingNoOpReason } from '../../common/modelRouting.js';
 import { clearPermissionHintCache, parsePermissionHint, PERMISSION_HINT_SYSTEM_PROMPT } from '../../common/permissionHint.js';
 import { jsonResubmitMessage, runAiAgentCard, SUBMIT_FINAL_ANSWER_TOOL } from '../../browser/aiAgentCardRunner.js';
@@ -40,7 +40,7 @@ suite('CI-196 completion check, JSON resubmit, model ceiling, permission hint', 
 		return (r: IRecordedRequest): ScriptedReply => isCheck(r) ? (checks[c++] ?? verdict(true)) : (agent[a++] ?? { text: 'Done.' });
 	}
 
-	async function run(replies: (r: IRecordedRequest, i: number) => ScriptedReply, config: IAiAgentConfig = {}, opts: { check?: boolean; goal?: string; rules?: string; priceOf?: (m: string) => number | undefined } = {}) {
+	async function run(replies: (r: IRecordedRequest, i: number) => ScriptedReply, config: IAiAgentConfig = {}, opts: { check?: boolean; goal?: string; rules?: string; priceOf?: (m: string) => number | undefined; invoke?: () => IToolResult } = {}) {
 		const transport = new FakeLlmTransport(replies);
 		const written: string[] = [];
 		const record = await runAiAgentCard({
@@ -50,7 +50,7 @@ suite('CI-196 completion check, JSON resubmit, model ceiling, permission hint', 
 			...(opts.priceOf ? { priceOf: opts.priceOf } : {}),
 			tools: {
 				getTool: (id: string): IToolData | undefined => ({ id, displayName: id, modelDescription: `desc ${id}`, source: ToolDataSource.Internal, inputSchema: { type: 'object', properties: { path: {}, content: {} } } }),
-				invokeTool: async (): Promise<IToolResult> => ({ content: [{ kind: 'text', value: '{"success": true}' }] })
+				invokeTool: async (): Promise<IToolResult> => opts.invoke?.() ?? ({ content: [{ kind: 'text', value: '{"success": true}' }] })
 			},
 			resolveTicketFolder: async () => undefined,
 			coding: {
@@ -88,8 +88,45 @@ suite('CI-196 completion check, JSON resubmit, model ceiling, permission hint', 
 		// the request: goal, rules, what the run did, the answer
 		const req = completionCheckRequest({ goal: 'G', rules: 'R', answer: 'A', did: runActivityList([{ kind: 'file_created', id: '/p/a.md', title: 'a.md', open: 'file', target: '/p/a.md', tool: 'anyagent_write_file' }, { kind: 'command', id: 'command-1', title: 'npm test', open: 'command', target: '/p', tool: 'anyagent_run_command', exitCode: 1 }], ['anyagent_write_file', 'anyagent_run_command']) });
 		assert.strictEqual(req, '=== GOAL ===\nG\n\n=== RULES ===\nR\n\n=== WHAT THE RUN DID ===\n1. Created file a.md\n2. Ran command: npm test (exit code 1)\n3. Tools called: anyagent_write_file, anyagent_run_command\n\n=== FINAL ANSWER ===\nA\n\nIs the task done now? JSON only.');
-		assert.ok(COMPLETION_CHECK_SYSTEM_PROMPT.length < 700, 'the check prompt stays short');
+		// UI-186 added the untrue-claim line (false_claim)
+		assert.ok(COMPLETION_CHECK_SYSTEM_PROMPT.length < 1100, 'the check prompt stays short');
 		assert.match(COMPLETION_CHECK_SYSTEM_PROMPT, /Judge by meaning, not by words/);
+	});
+
+	test('UI-186: a failed change call is in "what the run did"; an answer claiming it gets the check\'s false_claim as a notice and is sent back to correct it', async () => {
+		const failing = (): IToolResult => ({ content: [{ kind: 'text', value: '{"success": false, "error": "a card titled AI Agent 2 already exists"}' }], toolResultError: 'a card titled AI Agent 2 already exists' });
+		const claim = 'The second AI Agent card was added to DEMOW-0116';
+		const { record, checks } = await run(scripted([
+			{ tools: [{ name: 'anyagent_edit_components', args: { ticket_id: 'DEMOW-0116', operations: [] } }], usage: { input: 1000, output: 50 } },
+			{ text: 'The second AI Agent card was added to DEMOW-0116 with all its settings.', usage: { input: 1200, output: 30 } },
+			{ text: 'Correction: adding the card failed (a card with that title already exists); nothing was changed.', usage: { input: 1200, output: 30 } }
+		], [
+			{ text: JSON.stringify({ done: true, missing: '', reason: 'card added', false_claim: claim }), usage: { input: 300, output: 20 } },
+			verdict(true, '', 'the answer says plainly that nothing changed')
+		]), {}, { invoke: failing, goal: 'Summarize what I did lately.', rules: '' });
+		assert.strictEqual(checks.length, 2);
+		const sent = String((checks[0].body.messages as { content: string }[])[1].content);
+		assert.match(sent, /FAILED \(nothing changed\): anyagent_edit_components: /);
+		const warning = falseClaimSentence(claim);
+		assert.strictEqual(warning, 'The answer says "The second AI Agent card was added to DEMOW-0116", but no change for it succeeded in this run, so it was not done.');
+		assert.ok(record.notices.includes(warning), JSON.stringify(record.notices));
+		assert.strictEqual(record.output, 'Correction: adding the card failed (a card with that title already exists); nothing was changed.');
+	});
+
+	test('UI-186: false_claim is parsed and never counts as done; the chat retry message does not redo the change', () => {
+		assert.deepStrictEqual(parseCompletionVerdict('{"done": true, "missing": "", "reason": "r", "false_claim": "The card was added"}'), { done: false, missing: '', reason: 'r', falseClaim: 'The card was added' });
+		assert.deepStrictEqual(parseCompletionVerdict('{"done": true, "missing": "", "reason": "r", "false_claim": ""}'), { done: true, missing: '', reason: 'r' });
+		assert.match(COMPLETION_CHECK_SYSTEM_PROMPT, /"false_claim"/);
+		assert.match(COMPLETION_CHECK_SYSTEM_PROMPT, /does not show that change succeeding \(the call failed, was not run, or is not listed\)/);
+		const m = completionContinueMessage({ done: false, missing: '', reason: '', falseClaim: 'The card was added' }, true);
+		assert.match(m, /^Your answer says "The card was added", but what this answer really did shows that change did not succeed\. Correct your final answer: say plainly what was done and what was not\. Do not try the change again unless the user's latest message asks for it\.$/);
+		assert.deepStrictEqual(failedCallsOfTrace([
+			{ step: 1, kind: 'tool', tool: 'anyagent_edit_components', text: '{"success": false, "error": "exists"}', isError: true },
+			{ step: 1, kind: 'tool', tool: 'anyagent_get_ticket_data', text: '{}' },
+			{ step: 2, kind: 'blocked', tool: 'anyagent_delete_ticket', text: 'Not run: not allowed' },
+			{ step: 2, kind: 'tool', tool: 'anyagent_read_file', isError: true, text: 'x', sub: { tool: 'anyagent_explore', model: 'm', step: 1 } }
+		]), ['anyagent_edit_components: {"success": false, "error": "exists"}', 'anyagent_delete_ticket: Not run: not allowed']);
+		assert.match(runActivityList([], ['anyagent_edit_components'], ['anyagent_edit_components: exists']), /^1\. Tools called: anyagent_edit_components\n2\. FAILED \(nothing changed\): anyagent_edit_components: exists$/);
 	});
 
 	test('DEMOW-0116 phase 1 written + answered: the check (on the cheaper model) says done: Succeeded, the check is a step and in the usage', async () => {

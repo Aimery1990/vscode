@@ -35,7 +35,7 @@ suite('CI-172 Agent Central fake tool claims', () => {
 		assert.strictEqual(g.onAnswer('I created the workflow with 8 stages.'), undefined, 'a claim in words alone is not flagged here');
 		g.recordCall('anyagent_get_workflow', '{"success": true}');
 		g.recordCall('anyagent_edit_workflow', '{"success": false, "error": "locked"}');
-		assert.strictEqual(g.didList(), '1. Read with anyagent_get_workflow: succeeded\n2. Called anyagent_edit_workflow: failed');
+		assert.strictEqual(g.didList(), '1. Read with anyagent_get_workflow: succeeded\n2. Called anyagent_edit_workflow: failed (nothing changed): locked'); // UI-186: the error is listed
 		assert.strictEqual(new AgentCentralClaimGuard().didList(), 'Nothing: no tool was called in this answer.');
 	});
 

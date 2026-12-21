@@ -58,7 +58,7 @@ import { AgentCentralProgressView, IAgentProgressRowCopy } from './agentCentralP
 import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, webToolRefusal, progressRowCopyTexts } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
-import { AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE_SHOWN } from '../common/agentCentralClaimGuard.js';
+import { AGENT_CENTRAL_LATEST_MESSAGE_RULE, AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE_SHOWN } from '../common/agentCentralClaimGuard.js';
 import { centralCheckContext, centralCheckGoesOnLine, centralCheckMissingLine } from '../common/agentCentralCompletionCheck.js';
 import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText } from '../../aiAgent/common/completionCheck.js';
 import { runCompletionCheck } from '../../aiAgent/browser/completionCheckRunner.js';
@@ -4492,6 +4492,8 @@ When the user gives you a request or when structured context is provided (such a
 
 ${AGENT_CENTRAL_REAL_TOOLS_RULE}
 
+${AGENT_CENTRAL_LATEST_MESSAGE_RULE}
+
 AVAILABLE ANYAGENT TOOLS (each tool's own description has the details; if one below is not in your tool list, this build does not have it: never pretend to call it):
 ${describeAgentCentralToolsForPrompt()}
 Only start or stop a workflow run when the user asks.
@@ -5909,6 +5911,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			options.progress?.addCheckRow(run.model, completionStepText(run.verdict, run.error).split('\n')[0], !!run.error, run.durationMs);
 			options.onProgress?.();
 			const subUsage = run.usage ? { subUsage: { [run.model]: run.usage } } : {};
+			if (run.verdict?.falseClaim) {
+				// UI-186 (ANYAG-0905): the answer says a change was made that failed or was never made: a correction line
+				claimGuard.addCorrection(run.verdict.falseClaim);
+			}
 			if (!run.verdict || run.verdict.done) {
 				return subUsage;
 			}

@@ -34,8 +34,8 @@ import { tierModelsOf } from '../common/modelRouting.js';
 import { runExplore } from './exploreRunner.js';
 import { canExplore, EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL, EXPLORE_TOOL_DEF, ExploreRepeatGuard, exploreToolSubset, IExploreStep } from '../common/exploreTool.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
-import { COMPLETION_CHECK, COMPLETION_RECHECKS, completionContinueMessage, completionMissingNotice, completionSkippedNotice, completionStepText, runActivityList } from '../common/completionCheck.js';
-import { toolsUsedOfTrace } from '../common/aiAgentOutput.js';
+import { COMPLETION_CHECK, COMPLETION_RECHECKS, completionContinueMessage, completionMissingNotice, completionSkippedNotice, completionStepText, falseClaimSentence, runActivityList } from '../common/completionCheck.js';
+import { failedCallsOfTrace, toolsUsedOfTrace } from '../common/aiAgentOutput.js';
 import { runCompletionCheck } from './completionCheckRunner.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import { codeWordsOf, extractReferences, IRefSource, isCheckedDocument, judgeReferences, mergeReferenceAnswers, REFERENCE_CHECK, REFERENCE_CHECK_BY, REFERENCE_RECHECKS, referenceCheckMessage, referenceQuery, referenceStepArgs, referenceStepSummary, referenceStepText, referenceUnverifiedNotice } from '../common/referenceCheck.js';
@@ -610,7 +610,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				goal: input.goal,
 				rules: input.instructions,
 				answer: answerText,
-				did: runActivityList(live.changes, toolsUsedOfTrace(trace))
+				did: runActivityList(live.changes, toolsUsedOfTrace(trace), failedCallsOfTrace(trace))
 			}, token);
 			const subUsage: Record<string, IAgentUsage> | undefined = run.usage ? { [run.model]: run.usage } : undefined;
 			const canGoOn = sentBack < COMPLETION_RECHECKS && (budget?.stepsLeft === undefined || budget.stepsLeft >= 1) && (budget?.tokensLeft === undefined || budget.tokensLeft > 0);
@@ -623,6 +623,16 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			entries.push({ step: live.step, kind: 'text', args: keep(run.request), text: keep(completionStepText(run.verdict, run.error)), ...(run.error ? { isError: true } : {}), durationMs: run.durationMs, sub: { tool: COMPLETION_CHECK, model: run.model, step: n } });
 			input.onProgress?.(`Step ${live.step} · completion check (${run.model})`);
+			// UI-186 (ANYAG-0905): an answer that says a change was made that failed or was never made gets a notice (like
+			// the CI-141 warning of tickets the run never touched)
+			if (run.verdict?.falseClaim) {
+				const warning = falseClaimSentence(run.verdict.falseClaim);
+				if (!checkNotices.includes(warning)) {
+					checkNotices.push(warning);
+					live.notices.push(warning);
+					entries.push({ step: live.step, kind: 'notice', text: warning });
+				}
+			}
 			let note: string | undefined;
 			if (run.error) {
 				note = completionSkippedNotice(run.error);

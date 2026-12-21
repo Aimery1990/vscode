@@ -65,6 +65,12 @@ export function toolsUsedOfTrace(trace: readonly IAiAgentTraceEntry[]): string[]
 	return [...counts].map(([tool, n]) => n > 1 ? `${tool} ×${n}` : tool);
 }
 
+/** UI-186: the agent's own calls that failed or were not run: "anyagent_edit_components: <first words of the error>". */
+export function failedCallsOfTrace(trace: readonly IAiAgentTraceEntry[]): string[] {
+	return trace.filter(t => t.tool && !t.sub && (t.kind === 'blocked' || (t.kind === 'tool' && t.isError)))
+		.map(t => `${t.tool}: ${(t.text || (t.kind === 'blocked' ? 'not run' : 'failed')).replace(/\s+/g, ' ').trim().slice(0, 200)}`);
+}
+
 /** CI-193: "Explore helper (qwen3.7-flash) step 2": the label of a helper's step. */
 export function subStepLabel(sub: NonNullable<IAiAgentTraceEntry['sub']>): string {
 	if (sub.tool === COMPLETION_CHECK) {

@@ -135,12 +135,11 @@ export const AGENT_CENTRAL_SUMMARY_SYSTEM_PROMPT = `You keep the running summary
 
 Write the new summary: merge the old summary (if any) with the new messages. It replaces the old summary, so keep everything from the old summary that still matters.
 Keep:
-1. The user's goals.
+1. Earlier requests, as history: each one in the past tense ("The user asked to ...") with its outcome: done (what was made or changed), failed (the error) or not done. Never write them as current goals, open items or a to-do list: the assistant works only on the user's newest message, and a request is done again only when the user asks again.
 2. The decisions made.
 3. What was done, naming every ticket, template, workflow, workspace and file by its id and name.
-4. Open items: what is still to do, or was asked and not done yet.
-5. The user's corrections and preferences stated in this chat (how they want things done).
-6. Every fact the user gave that may be asked about later (names, numbers, code words, paths), word for word.
+4. The user's standing preferences and corrections stated in this chat (how they want things done).
+5. Every fact the user gave that may be asked about later (names, numbers, code words, paths), word for word.
 Leave out greetings, small talk and the details of tool calls.
 Write plain text with short headed sections, at most ${AGENT_CENTRAL_SUMMARY_MAX_CHARS} characters. Reply with the summary only.`;
 
@@ -169,7 +168,7 @@ export function finalizeSummary(reply: string): string {
 }
 
 /** How the summary is given to the model: a user turn with the summary and a short assistant turn after it. */
-export const AGENT_CENTRAL_SUMMARY_TURN_INTRO = '[Summary of the earlier messages of this chat. The messages themselves are no longer sent to you; this summary replaces them.]';
+export const AGENT_CENTRAL_SUMMARY_TURN_INTRO = '[Summary of the earlier messages of this chat. The messages themselves are no longer sent to you; this summary replaces them. The requests in it are history: never redo them; work only on the user\'s newest message.]';
 export const AGENT_CENTRAL_SUMMARY_TURN_ACK = 'Understood. I will use this summary of the earlier messages.';
 
 /**

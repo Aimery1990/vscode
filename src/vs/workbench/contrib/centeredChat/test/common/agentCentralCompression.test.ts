@@ -156,7 +156,8 @@ suite('CI-160 Agent Central chat compression', () => {
 		const long = finalizeSummary('s'.repeat(AGENT_CENTRAL_SUMMARY_KEEP_CHARS + 100));
 		assert.ok(long.length < AGENT_CENTRAL_SUMMARY_KEEP_CHARS + 40);
 		// the prompt asks for what the design keeps
-		for (const k of ['goals', 'decisions', 'ticket', 'template', 'Open items', 'corrections and preferences', 'code words']) {
+		// UI-186: earlier requests are history with their outcome, never current goals or open items to do
+		for (const k of ['Earlier requests, as history', 'with its outcome', 'Never write them as current goals, open items or a to-do list', 'decisions', 'ticket', 'template', 'standing preferences and corrections', 'code words']) {
 			assert.ok(AGENT_CENTRAL_SUMMARY_SYSTEM_PROMPT.includes(k), k);
 		}
 		assert.ok(AGENT_CENTRAL_SUMMARY_TRIGGER_CHARS === 24000);
