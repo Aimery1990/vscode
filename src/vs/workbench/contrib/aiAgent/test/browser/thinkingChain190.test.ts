@@ -227,6 +227,23 @@ suite('UI-190 thinking chain', () => {
 		assert.deepStrictEqual(p.last, { level: 'half', why: 'two of four' });
 	});
 
+	test('parallel calls of one turn share the next check and progress; the decision goes to the newest; a step checked by [eval] still gets its decision', () => {
+		const t = new IntentTracker(plan(), false);
+		t.onCall('anyagent_read_file', full, 1, { path: 'a.ts' });
+		t.onCall('anyagent_read_file', full, 1, { path: 'b.ts' });
+		t.onCall('anyagent_read_file', judged('met', 'continue: both read'), 2, { path: 'c.ts' });
+		const [a, b] = t.timeline.entries as IIntentStepEntry[];
+		assert.deepStrictEqual([a.verdict, b.verdict, a.progress?.level, b.progress?.level], ['met', 'met', 'half', 'half']);
+		assert.deepStrictEqual([a.decision, b.decision?.kind], [undefined, 'continue']);
+		// an answer's [eval] checked the last step; the AI was sent back and goes on: the decision still lands on it
+		const t2 = new IntentTracker(plan(), false);
+		t2.onCall('anyagent_read_file', full, 1, { path: 'a.ts' });
+		t2.onAnswer('Answer.\n[eval]\nlast: met: read; progress: done\n[/eval]');
+		t2.onCall('anyagent_read_file', judged('met', 'continue: check one more name'), 3, { path: 'b.ts' });
+		const s = t2.timeline.entries[0] as IIntentStepEntry;
+		assert.deepStrictEqual([s.verdict, s.verdictWhy, s.progress?.level, s.decision], ['met', 'read', 'done', { kind: 'continue', why: 'check one more name' }]);
+	});
+
 	// ----- the loop engine -----
 
 	const own: IAgentLoopProvider = { providerId: 'custom-openai', model: 'qwen3-coder', apiKey: 'sk-test-secret-1234567890', baseUrl: 'http://127.0.0.1:1/v1' };

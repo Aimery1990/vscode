@@ -669,7 +669,7 @@ export function actionText(tool: string, args: Record<string, unknown>, zh: bool
 		case 'edit_components': return zh ? `修改票 ${id} 的卡片` : `Changed the cards of ticket ${id}`;
 	}
 	const words = name.replace(/_/g, ' ');
-	const main = f || id || str(a.query ?? a.name ?? a.id ?? a.title ?? a.workspace_id);
+	const main = f || id || str(a.query ?? a.name ?? a.type ?? a.component_type ?? a.id ?? a.title ?? a.workspace_id);
 	// allow-any-unicode-next-line
 	return zh ? `执行 ${words}${main ? `（${clip(main, 60)}）` : ''}` : `${words.charAt(0).toUpperCase()}${words.slice(1)}${main ? ` (${clip(main, 60)})` : ''}`;
 }
@@ -1043,26 +1043,38 @@ export class IntentTracker {
 		const zh = this.timeline.zh;
 		const no = ++this.stepCount;
 		let judged: IIntentStepEntry | undefined;
+		let judgedTurn: IIntentStepEntry[] = [];
 		{
 			// the check judges a result the model has read: the newest step of an earlier model turn, of the item the call
-			// names (else the newest earlier step). Calls of one turn share it once; a step already judged is never changed.
+			// names (else the newest earlier step). Calls of one turn share it once; a check already given is never changed.
+			// UI-190: the other calls of that same turn (parallel calls, the same item) without a check get the same check
+			// and progress; the decision goes to the newest one. A step checked by the answer's [eval] still gets its decision.
 			const steps = this.steps().filter(e => e.step < step);
 			const ofItem = fields.item !== undefined ? steps.filter(e => e.item === fields.item) : [];
 			const prev = (ofItem.length ? ofItem : steps).at(-1);
-			if (prev && !prev.verdict && !prev.decision && (fields.verdict || fields.progress || fields.decision || auto.some(p => p === 'check' || p === 'progress' || p === 'decision'))) {
+			const judging = !!fields.verdict || !!fields.progress || !!fields.decision || auto.some(p => p === 'check' || p === 'progress' || p === 'decision');
+			if (prev && !prev.decision && judging) {
 				judged = prev;
-				if (fields.verdict) {
-					prev.verdict = fields.verdict;
-					if (fields.verdictWhy) {
-						prev.verdictWhy = fields.verdictWhy;
+				const turn = this.steps().filter(e => e.step === prev.step && e.item === prev.item && !e.verdict && !e.decision);
+				judgedTurn = turn.length ? turn : [prev];
+				for (const s of judgedTurn) {
+					if (fields.verdict && !s.verdict) {
+						s.verdict = fields.verdict;
+						if (fields.verdictWhy) {
+							s.verdictWhy = fields.verdictWhy;
+						}
 					}
+					const missed = auto.filter(p => p === 'check' || p === 'progress' || p === 'decision');
+					if (missed.length) {
+						s.auto = [...new Set([...(s.auto ?? []), ...missed])];
+					}
+					if (!s.progress || s.progress.auto) {
+						s.progress = fields.progress ? { level: fields.progress.level, ...(fields.progress.why ? { why: fields.progress.why } : {}) } : autoProgress(s);
+					}
+				}
+				if (fields.verdict) {
 					this.notsInRow.set(prev.item, fields.verdict === 'not' ? (this.notsInRow.get(prev.item) ?? 0) + 1 : 0);
 				}
-				const missed = auto.filter(p => p === 'check' || p === 'progress' || p === 'decision');
-				if (missed.length) {
-					prev.auto = [...new Set([...(prev.auto ?? []), ...missed])];
-				}
-				prev.progress = fields.progress ? { level: fields.progress.level, ...(fields.progress.why ? { why: fields.progress.why } : {}) } : autoProgress(prev);
 			}
 		}
 		let n = fields.item !== undefined && this.item(fields.item) ? fields.item : this.active ?? this.timeline.order[0] ?? 1;
@@ -1102,7 +1114,9 @@ export class IntentTracker {
 			} else {
 				judged.decision = autoDecision(judged);
 			}
-			this.flagJudged(judged);
+			for (const s of judgedTurn) {
+				this.flagJudged(s);
+			}
 		}
 		if (!entry.fixes && change && this.pendingFix) {
 			const wrong = this.stepNo(this.pendingFix.step);
@@ -1467,16 +1481,20 @@ export class IntentTracker {
 		this.parsedEval = parsed;
 		const last = this.steps().at(-1);
 		if (last && parsed?.last && !last.verdict) {
-			if (parsed.last.verdict) {
-				last.verdict = parsed.last.verdict;
-				if (parsed.last.why) {
-					last.verdictWhy = parsed.last.why;
+			// the last turn's calls (parallel calls of the same item) share the answer's check of the last step
+			const turn = this.steps().filter(e => e.step === last.step && e.item === last.item && !e.verdict);
+			for (const s of turn) {
+				if (parsed.last.verdict) {
+					s.verdict = parsed.last.verdict;
+					if (parsed.last.why) {
+						s.verdictWhy = parsed.last.why;
+					}
 				}
+				if (parsed.last.progress) {
+					s.progress = { level: parsed.last.progress, ...(parsed.last.progressWhy ? { why: parsed.last.progressWhy } : {}) };
+				}
+				this.flagJudged(s);
 			}
-			if (parsed.last.progress) {
-				last.progress = { level: parsed.last.progress, ...(parsed.last.progressWhy ? { why: parsed.last.progressWhy } : {}) };
-			}
-			this.flagJudged(last);
 		}
 		return parsed ? stripFinalEval(text) : text;
 	}
