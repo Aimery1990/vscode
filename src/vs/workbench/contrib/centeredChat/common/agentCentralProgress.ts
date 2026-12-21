@@ -211,7 +211,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 /** "8 steps · 12 tool calls · 46 s · 31k tokens" (+ " · stopped" / " · step limit reached" / " · failed") */
 export function progressSummary(steps: number, toolCalls: number, ms: number, tokens: number, estimated?: boolean, stopReason?: AgentStopReason): string {
 	const parts = [plural(steps, 'step', 'steps'), plural(toolCalls, 'tool call', 'tool calls'), formatDuration(ms), formatTokens(tokens, estimated)];
-	const end = stopReason === 'cancelled' ? 'stopped' : stopReason === 'max_steps' ? 'step limit reached' : stopReason === 'error' ? 'failed' : stopReason === 'timeout' ? 'took too long' : stopReason === 'token_budget' ? 'token budget reached' : '';
+	const end = stopReason === 'cancelled' ? 'stopped' : stopReason === 'max_steps' ? 'step limit reached' : stopReason === 'error' ? 'failed' : stopReason === 'timeout' ? 'time limit reached' : stopReason === 'token_budget' ? 'token budget reached' : '';
 	if (end) {
 		parts.push(end);
 	}
