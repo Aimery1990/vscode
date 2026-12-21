@@ -26,6 +26,7 @@ import { IPermissionHint } from '../../aiAgent/common/permissionHint.js';
 import { IPermissionHintCard } from '../../aiAgent/browser/permissionHintRunner.js';
 import { createModelPickerField } from './modelPickerField.js';
 import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, routingStatusLine, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
+import { isOwnServerKey, OWN_SERVER_NO_LIMIT_TEXT } from '../../agentsManager/common/ownServer.js';
 
 /*
  * CI-140: DOM of the AI Agent component, shared by the template designer and the ticket card:
@@ -85,13 +86,15 @@ export interface IAiAgentModelChoice {
 	readonly strongModel?: string;
 	/** CI-196: the estimated input price of a model of this key (from the saved price table), when known. */
 	readonly priceOf?: (model: string) => number | undefined;
+	/** CI-212: the key runs on the user's own server (no per-token cost): steps and tokens have no limit unless set. */
+	readonly ownServer?: boolean;
 }
 
 /** CI-193: the model choice of a key for the settings form, with its Fast model. */
-export function aiAgentModelChoiceOf(cred: { readonly id: string; readonly name: string; readonly providerId: string; readonly cachedModels?: string[]; readonly fastModel?: string; readonly strongModel?: string }, defaultModel: { readonly providerId: string; readonly modelId: string; readonly credentialId?: string } | undefined, priceOf?: (model: string) => number | undefined): IAiAgentModelChoice {
+export function aiAgentModelChoiceOf(cred: { readonly id: string; readonly name: string; readonly providerId: string; readonly cachedModels?: string[]; readonly fastModel?: string; readonly strongModel?: string; readonly customUrl?: string; readonly ownServer?: boolean }, defaultModel: { readonly providerId: string; readonly modelId: string; readonly credentialId?: string } | undefined, priceOf?: (model: string) => number | undefined): IAiAgentModelChoice {
 	const defaultModelId = defaultModel && defaultModel.providerId === cred.providerId && (!defaultModel.credentialId || defaultModel.credentialId === cred.id) ? defaultModel.modelId : undefined;
 	const tiers = tierModelsOf(cred, defaultModelId);
-	return { credentialId: cred.id, name: cred.name, providerId: cred.providerId, models: cred.cachedModels ?? [], ...(tiers.fast ? { fastModel: tiers.fast } : {}), ...(tiers.strong ? { strongModel: tiers.strong } : {}), ...(defaultModelId ? { defaultModelId } : {}), ...(priceOf ? { priceOf } : {}) };
+	return { credentialId: cred.id, name: cred.name, providerId: cred.providerId, models: cred.cachedModels ?? [], ...(tiers.fast ? { fastModel: tiers.fast } : {}), ...(tiers.strong ? { strongModel: tiers.strong } : {}), ...(defaultModelId ? { defaultModelId } : {}), ...(priceOf ? { priceOf } : {}), ...(isOwnServerKey(cred) ? { ownServer: true } : {}) };
 }
 
 export interface IAiAgentConfigFormOptions {
@@ -374,6 +377,9 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		onInsert: value => { config.agentInstructions = value; emit('agentInstructions'); askPermissionHint(); }
 	});
 
+	// CI-212: the Limits area shows "No limit (own server)" when the model's key runs on the user's own server (set below)
+	let refreshOwnServerLimits = () => { };
+
 	// 3. Model
 	// UI-183: the explanation of "Choose the model automatically" is behind the "i" next to the title
 	const modelBox = field(root, 'Model', undefined, { label: 'About the model', role: 'ai-agent-model-info', lines: () => [`${AUTO_MODEL_LABEL}: ${AUTO_MODEL_HELP}`, 'The Fast model of a key is set in Settings > AI LLM Providers.'] });
@@ -440,14 +446,20 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	});
 	append(modelBox, accToggleRow(AUTO_MODEL_LABEL, autoToggle, 'default', 'ai-agent-auto-model-row'));
 	const autoStatus = append(modelBox, $('div.ai-agent-auto-model-status', { style: `${HINT_STYLE} overflow-wrap: anywhere;` }));
-	function refreshAutoModel(): void {
+	/** The key that runs: the card's credential; else the provider's key (the Default Model's first); else the Default Model's key. */
+	function runningChoice(): IAiAgentModelChoice | undefined {
 		const choices = options.modelChoices ?? [];
 		const credId = config.targetCredentialId ?? fb.targetCredentialId;
 		const provider = config.targetProvider ?? fb.targetProvider;
-		// the key that runs: the card's credential; else the provider's key (the Default Model's first); else the Default Model's key
-		const choice = credId ? choices.find(c => c.credentialId === credId)
+		return credId ? choices.find(c => c.credentialId === credId)
 			: provider ? (choices.find(c => c.providerId === provider && c.defaultModelId) ?? choices.find(c => c.providerId === provider))
 				: choices.find(c => c.defaultModelId);
+	}
+	function refreshAutoModel(): void {
+		const credId = config.targetCredentialId ?? fb.targetCredentialId;
+		const provider = config.targetProvider ?? fb.targetProvider;
+		const choice = runningChoice();
+		refreshOwnServerLimits();
 		// no model picked: (switch on) the key's Strong model, as the run does (CI-195: not a small Default Model), else the Default Model of the key, else its first model
 		const picked = config.targetModel ?? fb.targetModel;
 		const selected = picked ?? (autoOn() ? choice?.strongModel : undefined) ?? choice?.defaultModelId ?? (credId || provider ? choice?.models[0] : undefined) ?? '';
@@ -763,6 +775,9 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	// CI-188: the ranges grow when Files or Commands is ticked
 	const ranges = () => aiAgentLimitsFor(permissions());
 	const limitInputs: { key: 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens'; input: HTMLInputElement }[] = [];
+	const limitShows: (() => void)[] = [];
+	/** CI-212: steps or tokens the card and its template did not set, with a model on the user's own server: No limit. */
+	const ownServerFree = (key: 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens') => key !== 'agentTimeLimitSec' && fb[key] === undefined && !!runningChoice()?.ownServer;
 	/** CI-191: the number a limit gets when "No limit" is unticked and nothing else gives one. */
 	const SUGGESTED_LIMIT: Readonly<Record<'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens', number>> = { agentMaxSteps: 100, agentTimeLimitSec: 1200, agentMaxTokens: 2000000 };
 	const limit = (key: 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens', label: string) => {
@@ -772,19 +787,24 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		const input = append(box, $('input.acc-input', { type: 'number', style: 'width: 100%;', min: String(r0.min), ...(r0.max !== AI_AGENT_NO_MAX ? { max: String(r0.max) } : {}), 'data-limit': key, title: rangeWords(r0), 'aria-label': label })) as HTMLInputElement;
 		const noLimitRow = append(box, $('label.ai-agent-no-limit', { style: 'display: flex; align-items: center; gap: 4px; cursor: pointer; opacity: 0.9;' }));
 		const noLimit = append(noLimitRow, $('input', { type: 'checkbox', 'data-no-limit': key, style: 'width: 13px; height: 13px; margin: 0; accent-color: var(--vscode-button-background);' })) as HTMLInputElement;
-		append(noLimitRow, $('span', undefined, 'No limit'));
+		const noLimitText = append(noLimitRow, $('span.ai-agent-no-limit-text', undefined, 'No limit'));
 		limitInputs.push({ key, input });
 		const problem = append(box, $('span.ai-agent-limit-problem', { style: 'font-size: 11px; color: var(--vscode-errorForeground); display: none;' }));
 		/** The value without this card's own one (the template's, else the default); 0 = No limit. */
-		const inherited = () => fb[key] ?? AI_AGENT_DEFAULTS[key];
+		const inherited = () => ownServerFree(key) ? AI_AGENT_NO_LIMIT : fb[key] ?? AI_AGENT_DEFAULTS[key];
 		const show = () => {
 			const effective = config[key] ?? inherited();
 			const unlimited = effective === AI_AGENT_NO_LIMIT;
+			// CI-212: not set on the card, and the model runs on the user's own server
+			const own = ownServerFree(key) && config[key] === undefined;
 			noLimit.checked = unlimited;
 			input.disabled = ro || unlimited;
 			input.value = !unlimited && config[key] !== undefined ? String(config[key]) : '';
-			input.placeholder = unlimited || inherited() === AI_AGENT_NO_LIMIT ? 'No limit' : String(inherited());
+			input.placeholder = own ? OWN_SERVER_NO_LIMIT_TEXT : unlimited || inherited() === AI_AGENT_NO_LIMIT ? 'No limit' : String(inherited());
+			noLimitText.textContent = own ? OWN_SERVER_NO_LIMIT_TEXT : 'No limit';
+			box.toggleAttribute('data-own-server', own);
 		};
+		limitShows.push(show);
 		show();
 		input.readOnly = ro;
 		noLimit.disabled = ro;
@@ -824,6 +844,16 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	limit('agentMaxSteps', 'Max steps');
 	limit('agentTimeLimitSec', 'Time limit (seconds)');
 	limit('agentMaxTokens', 'Token limit');
+	// CI-212: one plain line under the limits while the model runs on the user's own server
+	const ownServerLine = append(limitsBox, $('div.ai-agent-own-server-limits', { style: `${HINT_STYLE} display: none;`, 'data-role': 'ai-agent-own-server-limits' }));
+	refreshOwnServerLimits = () => {
+		const choice = runningChoice();
+		const on = !!choice?.ownServer;
+		ownServerLine.style.display = on ? '' : 'none';
+		ownServerLine.textContent = on ? `${choice!.name} runs on your own server (no per-token cost), so steps and tokens have no limit unless you set one. The time limit stays.` : '';
+		limitShows.forEach(f => f());
+	};
+	refreshOwnServerLimits();
 	// CI-188: the allowed ranges (higher with Files or Commands)
 	let rangeText = '';
 	const refreshLimitRanges = () => {

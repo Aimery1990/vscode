@@ -17,7 +17,8 @@ import { IPermissionRequest } from '../common/permissionRequest.js';
 export interface IAiAgentLiveRun {
 	readonly key: string;
 	readonly startedAt: number;
-	readonly maxSteps: number;
+	/** CI-212: set again once the model is known (no step limit with a key on the user's own server). */
+	maxSteps: number;
 	step: number;
 	toolCalls: number;
 	tokens: number;

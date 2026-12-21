@@ -43,6 +43,10 @@ export function centralLongRun(): IAgentLongRunOptions {
 
 /** The row of the answer's steps for a notice of the agent loop about the wrap-up (undefined: another notice). */
 export function wrapUpRowLabel(text: string): string | undefined {
+	if (text === wrapUpNotice('time')) {
+		// CI-212: own server (no step limit): the wrap-up comes near the time limit
+		return 'Close to the time limit: asked the AI to stop reading and answer';
+	}
 	if (isWrapUpNotice(text)) {
 		return 'Close to the step limit: asked the AI to stop reading and answer';
 	}
@@ -99,11 +103,11 @@ export function stepsFoldLabel(toolCalls: number): string {
 }
 
 /**
- * Whether the answer needs the conclusion call: it stopped at the step limit and nothing was written after its last
- * tool call (`shown`: the answer's text so far).
+ * Whether the answer needs the conclusion call: it stopped at the step limit (CI-212: or at the time limit of a model
+ * on the user's own server) and nothing was written after its last tool call (`shown`: the answer's text so far).
  */
 export function needsConclusionCall(stopReason: AgentStopReason, shown: string): boolean {
-	return stopReason === 'max_steps' && !splitAnswerAndSteps(shown).answer.trim();
+	return (stopReason === 'max_steps' || stopReason === 'timeout') && !splitAnswerAndSteps(shown).answer.trim();
 }
 
 /** The system prompt of the conclusion call (one model call, no tools). */

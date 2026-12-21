@@ -21,6 +21,7 @@ import { IAuthenticationService } from '../../../services/authentication/common/
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { AccountSignInModal } from './accountSignInModal.js';
 import { ALIYUN_MODEL_STUDIO_REGIONS, ALIYUN_PROVIDER_ID, IAgentCredential, IAgentCredentialService, IAgentModelReference, isNonChatModelId, isOpenAICompatibleProvider } from '../../agentsManager/common/agentsManager.js';
+import { isOwnServerKey, OWN_SERVER_COST_TEXT, OWN_SERVER_DEFAULT_OFF, OWN_SERVER_DEFAULT_ON, OWN_SERVER_HELP, OWN_SERVER_LABEL, ownServerDefault } from '../../agentsManager/common/ownServer.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { TICKET_SUMMARY_AUTO_HELP, TICKET_SUMMARY_AUTO_LABEL, TICKET_SUMMARY_AUTO_STORAGE_KEY } from '../../workspacesExplorer/common/ticketSummary.js';
@@ -522,6 +523,45 @@ export class AccountManagementDialog extends Disposable {
 		}
 	}
 
+	/**
+	 * CI-212: "Runs on my own server (no per-token cost)" of one key: shows the value in use (the user's choice, else the
+	 * default by the endpoint address) and why; ticking or unticking saves the user's choice; "Use default" goes back.
+	 */
+	private renderOwnServerRow(credCard: HTMLElement, cred: IAgentCredential, container: HTMLElement, targetDocument: Document): void {
+		const on = isOwnServerKey(cred);
+		const userSet = typeof cred.ownServer === 'boolean';
+		const byDefault = ownServerDefault(cred);
+		append(credCard, $('div.aas-divider'));
+		const row = append(credCard, $('div.aas-row.aas-own-server-row', { 'data-own-server': String(on), 'data-own-server-set': String(userSet) }));
+		append(row, $('div.aas-row-main', undefined,
+			$('div.aas-name.aas-name-sm', undefined, OWN_SERVER_LABEL),
+			$('div.aas-desc', undefined, OWN_SERVER_HELP),
+			$('div.aas-desc.aas-own-server-why', undefined, userSet ? `Set by you. By its address it would be ${byDefault ? 'ticked' : 'not ticked'}.` : (byDefault ? OWN_SERVER_DEFAULT_ON : OWN_SERVER_DEFAULT_OFF))
+		));
+		const actions = append(row, $('div.aas-row-actions'));
+		const label = append(actions, $(`label.aas-check${on ? '.aas-check-on' : ''}`));
+		const box = append(label, $<HTMLInputElement>('input.aas-own-server', { type: 'checkbox', 'aria-label': `${OWN_SERVER_LABEL}: ${cred.name}` }));
+		box.checked = on;
+		append(label, $('span', undefined, on ? 'On' : 'Off'));
+		const save = async (value: boolean | undefined) => {
+			const next: IAgentCredential = { ...cred, ownServer: value };
+			if (value === undefined) {
+				delete (next as { ownServer?: boolean }).ownServer;
+			}
+			await this.agentCredentialService.updateCredential(next);
+			const nowOn = isOwnServerKey(next);
+			this.notificationService.status(nowOn ? `'${cred.name}' runs on your own server: no step or token limit with it.` : `'${cred.name}' is paid per token: the usual limits apply.`, { hideAfter: 3000 });
+			await this.renderContent(container, targetDocument);
+		};
+		box.onchange = () => { void save(box.checked); };
+		if (userSet) {
+			const reset = append(actions, settingsButton('Use default', 'secondary', { small: true }));
+			reset.classList.add('aas-own-server-reset');
+			reset.title = 'Let the endpoint address decide again';
+			reset.onclick = () => { void save(undefined); };
+		}
+	}
+
 	/** CI-163: "Make ticket summaries automatically" (uses the Default Model; on by default). */
 	private renderTicketSummaryCard(page: HTMLElement): void {
 		const card = append(page, $('div.aas-card.aas-ticket-summary-card'));
@@ -564,7 +604,7 @@ export class AccountManagementDialog extends Disposable {
 	}
 
 	/** Model table of one credential: estimated prices, sortable, click "Set default" for chat models. */
-	private renderCredentialModelsTable(host: HTMLElement, cred: { id: string; providerId: string }, models: readonly string[], container: HTMLElement, targetDocument: Document): void {
+	private renderCredentialModelsTable(host: HTMLElement, cred: { id: string; providerId: string }, models: readonly string[], container: HTMLElement, targetDocument: Document, ownServer = false): void {
 		type SortKey = 'name' | 'input' | 'output';
 		let sortKey: SortKey = 'input';
 		let sortAsc = true;
@@ -628,8 +668,13 @@ export class AccountManagementDialog extends Disposable {
 				const approx = row.price && row.price.matchedId !== row.id.toLowerCase() ? '~' : '';
 				const priceTitle = row.price ? `Estimated, from ${row.price.source} (${row.price.matchedId}). Not an official price.` : 'No public price estimate found.';
 				append(tr, $('td.aas-col-model', { title: row.id }, row.id));
-				append(tr, $('td.aas-num', { title: priceTitle }, row.price ? approx + formatPerMillion(row.price.input) : '—'));
-				append(tr, $('td.aas-num', { title: priceTitle }, row.price ? approx + formatPerMillion(row.price.output) : '—'));
+				if (ownServer) {
+					// CI-212: a model on the user's own server has no per-token cost (no $ estimate)
+					append(tr, $('td.aas-num.aas-muted.aas-own-server-cost', { colspan: '2', title: 'This key runs on your own server, so tokens cost nothing extra.' }, OWN_SERVER_COST_TEXT));
+				} else {
+					append(tr, $('td.aas-num', { title: priceTitle }, row.price ? approx + formatPerMillion(row.price.input) : '—'));
+					append(tr, $('td.aas-num', { title: priceTitle }, row.price ? approx + formatPerMillion(row.price.output) : '—'));
+				}
 				append(tr, $('td.aas-num.aas-muted', undefined, formatContextLength(row.price?.contextLength)));
 				const actionCell = append(tr, $('td.aas-col-action'));
 				if (def) {
@@ -747,6 +792,9 @@ export class AccountManagementDialog extends Disposable {
 				}
 			};
 
+			// CI-212: "Runs on my own server (no per-token cost)"
+			this.renderOwnServerRow(credCard, cred, container, targetDocument);
+
 			// CI-193: the Fast and the Strong model of this key
 			this.renderTierModels(credCard, cred, container, targetDocument);
 
@@ -756,7 +804,7 @@ export class AccountManagementDialog extends Disposable {
 			if (cached.length === 0) {
 				append(credCard, $('div.aas-desc', undefined, status === 'unverified' ? 'Not verified yet. Click Refresh to query models.' : 'No models retrieved from provider.'));
 			} else {
-				this.renderCredentialModelsTable(credCard, cred, cached, container, targetDocument);
+				this.renderCredentialModelsTable(credCard, cred, cached, container, targetDocument, isOwnServerKey(cred));
 			}
 		}
 

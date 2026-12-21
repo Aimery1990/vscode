@@ -20,7 +20,7 @@ import { IRequestService } from '../../../../platform/request/common/request.js'
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { ILanguageModelToolsService, IToolResult } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
-import { AGENT_CENTRAL_CODING_MAX_STEPS, AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
+import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
 import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool, READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
 import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, deniedResultText, IPermissionAnswer, IPermissionRequest, IShellConfirmAsk, needsWords, permissionAnswerWords, runAskingPermission, toolApprovalRequest, unansweredResultText } from '../../aiAgent/common/permissionRequest.js';
@@ -44,6 +44,10 @@ import { createCentralExplore } from './agentCentralExplore.js';
 import { AgentCentralRepeatedReads } from '../common/agentCentralRepeatReads.js';
 import { IToolModelCards, modelCardsFromToolResult, modelCardsSentence, toolNotesSection, userNotesFromToolResult } from '../common/agentCentralToolNotes.js';
 import { agentCentralEmptyAnswerMessage, agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
+import { AGENT_CENTRAL_WEB_TIMEOUT_MS, agentCentralLimits, agentCentralTimeLimitMessage, ANYAGENT_AUTOTEST_CENTRAL_TIME_LIMIT_ENV, testTimeLimitMsOf } from '../common/agentCentralLimits.js';
+import { isOwnServerKey } from '../../agentsManager/common/ownServer.js';
+import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
+import { env as processEnv } from '../../../../base/common/process.js';
 import { AGENT_CENTRAL_ANSWER_RULE, buildConclusionRequest, centralLongRun, CONCLUSION_SYSTEM_PROMPT, finalizeConclusion, isMostlyChinese, needsConclusionCall, splitAnswerAndSteps, stepsFoldLabel, wrapUpRowLabel } from '../common/agentCentralConclusion.js';
 import { AGENT_CENTRAL_SESSIONS_STORAGE_KEY, chatDisplayName, hasChatMessages, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
 import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentHistoryMessage, IAgentImage, IAgentLoopProgress, IAgentLoopProvider, IAgentToolBudget, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
@@ -3365,7 +3369,7 @@ export class CenteredChatWidget extends Disposable {
 		const webSessionId = session.id;
 		const badge = `${model.modelId || 'default model'} (${model.cred.providerId.toUpperCase()})`;
 		const cts = new CancellationTokenSource();
-		const timeout = setTimeout(() => cts.cancel(), 5 * 60_000);
+		const timeout = setTimeout(() => cts.cancel(), AGENT_CENTRAL_WEB_TIMEOUT_MS);
 		(async () => {
 			try {
 				// CI-160: the same history as the desktop chat (summary + newest turns), summarized by the same model
@@ -3376,6 +3380,8 @@ export class CenteredChatWidget extends Disposable {
 					prompt: clean,
 					apiKey: model.apiKey || '',
 					customUrl: model.cred.customUrl,
+					// CI-212: no step limit with a key on the user's own server (the web's own time limit, before the reply is stopped)
+					ownServer: isOwnServerKey(model.cred),
 					chatSessionId: webSessionId,
 					cancellationTokenSource: cts,
 					onToken: delta => { reply.text += delta; },
@@ -5842,6 +5848,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		customUrl?: string;
 		/** CI-193: the key of the model (its Fast model does the look-ups when the model is chosen automatically) */
 		credential?: IAgentCredential;
+		/** CI-212: the model's key runs on the user's own server (no step limit, a time limit); default: from `credential` */
+		ownServer?: boolean;
 		/** CI-161: the chat being answered (a memory written in it gets this chat as source) */
 		chatSessionId?: string;
 		cancellationTokenSource: CancellationTokenSource;
@@ -5872,7 +5880,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		let systemPrompt = await this.getDynamicSystemPrompt(web);
 		// CI-188: with files and commands on, a coding answer may take many steps
 		const codingOn = !web && this.centralCodingTools().includes('anyagent_run_command');
-		const centralMaxSteps = codingOn ? AGENT_CENTRAL_CODING_MAX_STEPS : AGENT_CENTRAL_MAX_STEPS;
+		// CI-212: a model on the user's own server (no per-token cost): no step limit, a time limit (AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS)
+		const limits = agentCentralLimits({ ownServer: options.ownServer ?? isOwnServerKey(options.credential), coding: codingOn, web, testTimeLimitMs: this.testCentralTimeLimitMs() });
+		const centralMaxSteps = limits.maxSteps;
 		const allTools = this.chatToolData(web).map(tool => ({
 			name: tool.id,
 			description: tool.modelDescription || tool.userDescription || tool.displayName,
@@ -5952,6 +5962,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			tools,
 			effort: 'default',
 			maxSteps: centralMaxSteps,
+			// CI-212: own server: the time limit (the wrap-up and the tools-off steps then come near it)
+			...(limits.timeLimitMs ? { timeLimitMs: limits.timeLimitMs } : {}),
 			// UI-185: close to the step limit the model is told to stop reading and answer (the AI Agent card's CI-191 wrap-up)
 			longRun: centralLongRun(),
 			// CI-188: long coding answers: older large tool results are shortened, the newest stay full
@@ -6043,12 +6055,25 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (result.stopReason === 'max_steps') {
 			// CI-146: never stop silently; "continue" goes on (the next message carries this conversation)
 			onToken(`\n\n${agentCentralStepLimitMessage(result.steps, repeats.isBuilding, !!conclusion, isMostlyChinese(options.extras?.userWords ?? prompt))}`);
+		} else if (result.stopReason === 'timeout' && limits.timeLimitMs) {
+			// CI-212: own server: stopped at the time limit (the answer above, if any, is from what was read)
+			onToken(`\n\n${agentCentralTimeLimitMessage(limits.timeLimitMs, !!conclusion || !!splitAnswerAndSteps(shown).answer.trim(), isMostlyChinese(options.extras?.userWords ?? prompt))}`);
 		}
 		if (result.emptyAnswer) {
 			// CI-165: the model replied with nothing twice after using tools (it was told once to go on)
 			onToken(`\n\n${agentCentralEmptyAnswerMessage()}`);
 		}
 		return result.stopReason;
+	}
+
+	/** CI-212: dev builds only (automated tests): a short own-server time limit for Agent Central. */
+	private testCentralTimeLimitMs(): number | undefined {
+		try {
+			const built = this.instantiationService.invokeFunction(a => a.get(IWorkbenchEnvironmentService).isBuilt);
+			return built ? undefined : testTimeLimitMsOf(processEnv[ANYAGENT_AUTOTEST_CENTRAL_TIME_LIMIT_ENV]);
+		} catch {
+			return undefined;
+		}
 	}
 
 	/**
