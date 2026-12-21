@@ -39,10 +39,70 @@ function canonical(value: unknown): string {
 	return JSON.stringify(value ?? null);
 }
 
+/**
+ * UI-185: a read loop: this many reads in a row of the same ticket under the same field_path start ("/Custom/..."),
+ * or of folders each inside the one before (a/, a/src, a/src/vs), get {@link READ_LOOP_REMINDER}.
+ */
+export const READ_LOOP_LENGTH = 4;
+export const FOLDER_DIVE_LENGTH = 3;
+
+/** UI-185: what the model reads after a read loop (added to the last result). */
+export const READ_LOOP_REMINDER = 'You have enough to answer; answer now. (AnyAgent note: you read these one small piece at a time. Write your answer with what you have; read more only if the answer really needs it, and then read the whole thing in one call, e.g. field_path \'/Custom/<card>\'.)';
+
+function str(v: unknown): string {
+	return typeof v === 'string' ? v.trim() : '';
+}
+
+/** "/Custom/Agent 1/agentGoal" -> "/Custom" (the first part of a field path, '' without one). */
+function fieldPathStart(path: string): string {
+	const parts = path.split('/').filter(Boolean);
+	return parts.length ? `/${parts[0]}` : '';
+}
+
+function normFolder(path: string): string {
+	return path.replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
 /** The repeated-read check of one Agent Central answer (create one per answer). */
 export class AgentCentralRepeatedReads {
 	private readonly seen = new Map<string, { step: number; blocked: number }>();
 	private building = false;
+	/** UI-185: the current run of reads of the same ticket and field path start (key and length) */
+	private fieldRun = { key: '', count: 0, reminded: false };
+	/** UI-185: the current run of folder listings each inside the one before */
+	private folderRun = { last: '', count: 0, reminded: false };
+
+	/**
+	 * UI-185: after a call ran: {@link READ_LOOP_REMINDER} when it continues a read loop (once per loop), else undefined.
+	 * Any other call ends a loop.
+	 */
+	readLoopReminder(toolId: string, args: Record<string, unknown> | undefined): string | undefined {
+		const a = args ?? {};
+		if (toolId === 'anyagent_get_ticket_data' && fieldPathStart(str(a.field_path))) {
+			const key = `${str(a.workspace_id)}|${str(a.ticket_id)}|${fieldPathStart(str(a.field_path))}`;
+			this.fieldRun = key === this.fieldRun.key ? { ...this.fieldRun, count: this.fieldRun.count + 1 } : { key, count: 1, reminded: false };
+			this.folderRun = { last: '', count: 0, reminded: false };
+			if (this.fieldRun.count >= READ_LOOP_LENGTH && !this.fieldRun.reminded) {
+				this.fieldRun.reminded = true;
+				return READ_LOOP_REMINDER;
+			}
+			return undefined;
+		}
+		if (toolId === 'anyagent_list_files') {
+			const folder = normFolder(str(a.folder) || '.');
+			const inside = !!this.folderRun.last && folder !== this.folderRun.last && folder.startsWith(`${this.folderRun.last}/`);
+			this.folderRun = inside ? { last: folder, count: this.folderRun.count + 1, reminded: this.folderRun.reminded } : { last: folder, count: 1, reminded: false };
+			this.fieldRun = { key: '', count: 0, reminded: false };
+			if (this.folderRun.count >= FOLDER_DIVE_LENGTH && !this.folderRun.reminded) {
+				this.folderRun.reminded = true;
+				return READ_LOOP_REMINDER;
+			}
+			return undefined;
+		}
+		this.fieldRun = { key: '', count: 0, reminded: false };
+		this.folderRun = { last: '', count: 0, reminded: false };
+		return undefined;
+	}
 
 	/**
 	 * Before a call runs: the text the model gets instead of running it (a repeated read), or undefined (run it).

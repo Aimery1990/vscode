@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ICompactOlderToolResults } from './toolResultFit.js';
-import { IStubOlderToolResults, IWrapUpOptions, WrapUpLimit } from './agentLongRun.js';
+import { IStubOlderToolResults, ITranscriptOptions, IWrapUpOptions, WrapUpLimit } from './agentLongRun.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IToolArgsProblem } from './toolArgs.js';
 
@@ -162,6 +162,8 @@ export interface IAgentLongRunOptions {
 	readonly baseUserMessage?: string;
 	/** Notes of earlier rounds (Continue): the first fold merges them. */
 	readonly priorNotes?: string;
+	/** UI-185: how much of the steps `progress.recent` keeps. Undefined: PROGRESS_TRANSCRIPT. */
+	readonly progressTranscript?: ITranscriptOptions;
 }
 
 /** CI-191: what a run that did not finish leaves to go on from (Continue). */

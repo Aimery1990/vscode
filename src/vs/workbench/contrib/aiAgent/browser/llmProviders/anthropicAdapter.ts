@@ -112,9 +112,18 @@ export class AnthropicAdapter implements ILlmAdapter {
 			system: this.options.systemPrompt ? [{ type: 'text', text: this.options.systemPrompt, cache_control: CACHE_CONTROL }] : this.options.systemPrompt,
 			messages: withAnthropicCacheMarkers(this.messages, this.previousEnd),
 			...(this.options.tools.length > 0 ? { tools: this.options.tools.map(t => ({ name: t.name, description: t.description, input_schema: t.inputSchema })) } : {}),
+			// UI-185: text only (the tools stay defined: the conversation has tool calls)
+			...(this.toolsOff && this.options.tools.length > 0 ? { tool_choice: { type: 'none' } } : {}),
 			...(thinking ? { thinking: thinking.thinking } : {}),
 			...(thinking?.output_config ? { output_config: thinking.output_config } : {})
 		};
+	}
+
+	/** UI-185: the model may only write text now */
+	private toolsOff = false;
+
+	setToolsOff(off: boolean): void {
+		this.toolsOff = off;
 	}
 
 	async runTurn(ctx: ITurnContext): Promise<IModelTurn> {

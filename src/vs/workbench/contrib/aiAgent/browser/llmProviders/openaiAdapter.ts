@@ -96,6 +96,8 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 	/** CI-148: the earlier turns at the start of `input` (the current user message follows them). */
 	private readonly historyCount: number;
 	private disableTools = false;
+	/** UI-185: the model may only write text now (setToolsOff) */
+	private toolsOff = false;
 	private effort: IEffortParams;
 	private noticeSent = false;
 
@@ -135,9 +137,13 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 			model: this.options.provider.model,
 			...(this.options.systemPrompt ? { instructions: this.options.systemPrompt } : {}),
 			input: this.input,
-			tools: (!this.disableTools && tools.length > 0) ? tools : undefined,
+			tools: (!this.disableTools && !this.toolsOff && tools.length > 0) ? tools : undefined,
 			...(this.effort.responses ? { reasoning: this.effort.responses } : {})
 		};
+	}
+
+	setToolsOff(off: boolean): void {
+		this.toolsOff = off;
 	}
 
 	async runTurn(ctx: ITurnContext): Promise<IModelTurn> {
@@ -241,6 +247,8 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 	private noticeSent = false;
 	private useReasoningEffortNone = false;
 	private disableTools = false;
+	/** UI-185: the model may only write text now (setToolsOff) */
+	private toolsOff = false;
 	private responses: OpenAiResponsesAdapter | undefined;
 	/** CI-191: ask for the usage in the stream (stream_options.include_usage); off when the endpoint refuses it. */
 	private streamUsage = true;
@@ -292,10 +300,15 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 			// CI-191: the token usage (with the cached part) comes in the last chunk only when asked for
 			...(this.streamUsage ? { stream_options: { include_usage: true } } : {}),
 			messages: this.cacheMarkers ? withCacheMarkers(this.messages, this.previousEnd) : this.messages,
-			tools: (!this.disableTools && tools.length > 0) ? tools : undefined,
+			tools: (!this.disableTools && !this.toolsOff && tools.length > 0) ? tools : undefined,
 			...(this.effort.chat && !this.useReasoningEffortNone ? this.effort.chat : {}),
 			...(this.useReasoningEffortNone ? { reasoning_effort: 'none' } : {})
 		};
+	}
+
+	setToolsOff(off: boolean): void {
+		this.toolsOff = off;
+		this.responses?.setToolsOff(off);
 	}
 
 	async runTurn(ctx: ITurnContext): Promise<IModelTurn> {
@@ -369,6 +382,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 				const lower = errMsg.toLowerCase();
 				if (lower.includes('/v1/responses') || lower.includes('v1/responses') || lower.includes('responses endpoint')) {
 					this.responses = new OpenAiResponsesAdapter(this.options, this.effort, this.images);
+					this.responses.setToolsOff(this.toolsOff);
 					return this.responses.runTurn(ctx);
 				}
 			}

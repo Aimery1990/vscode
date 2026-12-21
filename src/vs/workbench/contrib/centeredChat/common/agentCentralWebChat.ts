@@ -6,6 +6,7 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
 import { expandFullTexts, IChatFullText } from './agentCentralFullText.js';
 import type { IWebChatProgress } from './agentCentralProgress.js';
 import { chatDisplayName, IAgentCentralSessionUse, lastUsedAt, sessionsByRecentUse } from './agentCentralSessions.js';
+import { splitAnswerAndSteps } from './agentCentralConclusion.js';
 
 /**
  * ANYAG-0573 (UI-108): Agent Central conversations that come from AnyAgent Web (the user's phone browser). The website
@@ -342,11 +343,14 @@ export function webCutLongText(text: string, max = WEB_CHAT_TEXT_MAX): string {
 	return `${text.slice(0, head)}\n\n[... ${text.length - max} characters not shown here; Copy copies all of it ...]\n\n${text.slice(text.length - tail)}`;
 }
 
-/** A message text for the website: tool blocks shortened (answers), pictures as placeholders, home as `~`, secrets masked, long text cut. */
+/** A message text for the website: answer first and tool blocks shortened (answers), pictures as placeholders, home as `~`, secrets masked, long text cut. */
 export function webChatText(role: 'user' | 'assistant', text: string, home: string | undefined): string {
 	let t = String(text ?? '');
 	if (role === 'assistant') {
-		t = webShortenToolBlocks(t);
+		// UI-185: the answer (the text after the last tool call) first, then the steps (their tools in one line each; the
+		// step rows keep every tool call in full, and Copy copies the answer as it was written)
+		const parts = splitAnswerAndSteps(t);
+		t = parts.toolCalls && parts.answer ? `${parts.answer}\n\n${webShortenToolBlocks(parts.steps)}` : webShortenToolBlocks(t);
 	}
 	return webCutLongText(webSafeText(webImagePlaceholders(t), home));
 }

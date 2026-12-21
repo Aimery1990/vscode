@@ -4,7 +4,7 @@
 
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
-import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, NOTES_TRANSCRIPT, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
+import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, NOTES_TRANSCRIPT, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, TOOLS_OFF_MESSAGE, TOOLS_OFF_NOTICE, toolsOffDue, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
 import { coerceArgsToSchema, toolArgsErrorForModel } from '../common/toolArgs.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { AnthropicAdapter } from './llmProviders/anthropicAdapter.js';
@@ -87,6 +87,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	let foldBlockedUntil = 0;
 	let wrappedUp: WrapUpLimit | undefined;
 	let wrapUpText: string | undefined;
+	// UI-185: the model may only write text now (toolsOffDue)
+	let toolsOff = false;
 	let lastStepTokens = 0;
 	let toolCalls = 0;
 	let finalText = '';
@@ -166,6 +168,10 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			if (wrapUpText) {
 				adapter.addUserMessage(wrapUpText);
 			}
+			if (toolsOff) {
+				adapter.setToolsOff(true);
+				adapter.addUserMessage(TOOLS_OFF_MESSAGE);
+			}
 			notice('The earlier steps were summarized into notes for the AI, to keep each request small.');
 			return true;
 		} catch (err) {
@@ -207,10 +213,17 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				const limit = wrapUpDue({ steps: steps + subSteps, maxSteps, tokens: counted(), maxTokens: request.maxTotalTokens, lastStepTokens, elapsedMs, timeLimitMs: request.timeLimitMs, avgStepMs: elapsedMs / steps }, long.wrapUp);
 				if (limit) {
 					wrappedUp = limit;
-					wrapUpText = wrapUpMessage(limit, leftOf(limit, maxSteps));
+					wrapUpText = wrapUpMessage(limit, leftOf(limit, maxSteps), long.wrapUp.extra);
 					addUserMessage(wrapUpText);
 					notice(wrapUpNotice(limit));
 				}
+			}
+			if (!toolsOff && steps > 0 && toolsOffDue(long?.wrapUp, Number.isFinite(maxSteps) ? maxSteps - steps - subSteps : undefined, wrappedUp)) {
+				// UI-185: the last steps go without tools: the model must write its answer with what it has
+				toolsOff = true;
+				adapter.setToolsOff(true);
+				addUserMessage(TOOLS_OFF_MESSAGE);
+				notice(TOOLS_OFF_NOTICE);
 			}
 			steps++;
 			const step = steps;
@@ -410,6 +423,6 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	}
 	// CI-191: a run that did not finish (or ended early after the wrap-up message) leaves its notes and its steps since
 	// the last fold (Continue goes on from them)
-	const progress = long && (stopReason !== 'done' || wrappedUp) && (log.length > foldedUpTo || notes) ? { ...(notes ? { notes } : {}), recent: renderTranscript(log.slice(foldedUpTo), PROGRESS_TRANSCRIPT) } : undefined;
+	const progress = long && (stopReason !== 'done' || wrappedUp) && (log.length > foldedUpTo || notes) ? { ...(notes ? { notes } : {}), recent: renderTranscript(log.slice(foldedUpTo), long.progressTranscript ?? PROGRESS_TRANSCRIPT) } : undefined;
 	return { finalText, stopReason: stopReason!, steps, toolCalls, usage: total(), notices, ...(error ? { error } : {}), ...(emptyAnswer ? { emptyAnswer: true } : {}), ...(wrappedUp ? { wrappedUp } : {}), ...(progress ? { progress } : {}), ...(folds ? { folds } : {}), ...(Object.keys(byModel).length ? { usageByModel: byModel } : {}), ...(subSteps ? { subSteps } : {}) };
 }

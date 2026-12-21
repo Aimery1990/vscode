@@ -148,6 +148,11 @@ export interface ILlmAdapter {
 	/** CI-141: a user message after the model's last answer (e.g. "the answer does not match the schema"). */
 	addUserMessage(text: string): void;
 	/**
+	 * UI-185: true: the next requests let the model only write text (no tool call): OpenAI-compatible requests leave
+	 * the tools out, Anthropic and Gemini keep them (the conversation has tool calls) with tool choice "none".
+	 */
+	setToolsOff(off: boolean): void;
+	/**
 	 * CI-148: shortens the conversation so the next request has at most `maxChars` characters (older tool results
 	 * first, then earlier turns, then the newest tool results; see shrinkToFit). Returns what it did.
 	 */

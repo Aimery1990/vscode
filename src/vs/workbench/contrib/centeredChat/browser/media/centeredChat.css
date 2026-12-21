@@ -2399,6 +2399,17 @@ Streaming & Markdown Output Styles
 	font-size: 12px;
 }
 
+/* UI-185: the answer comes first; its tool steps (parameters, results, errors: all of them, in full) are folded under
+	one text toggle "Steps (N tool calls)" in the UI-162 fold button look. */
+.centered-chat-ai-markdown-content .centered-chat-steps-toggle {
+	display: flex;
+	margin: 6px 0 4px 0;
+}
+
+.centered-chat-ai-markdown-content .centered-chat-steps-body.collapsed {
+	display: none;
+}
+
 /* UI-163: the thumbnail of an image the user attached opens it large over the window */
 .centered-chat-enlargeable-image {
 	cursor: pointer;

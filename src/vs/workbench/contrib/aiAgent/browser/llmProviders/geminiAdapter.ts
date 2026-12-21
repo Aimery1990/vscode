@@ -64,8 +64,17 @@ export class GeminiAdapter implements ILlmAdapter {
 			contents: this.contents,
 			system_instruction: { parts: [{ text: this.options.systemPrompt }] },
 			...(tools.length > 0 ? { tools: [{ function_declarations: tools.map(t => ({ name: t.name, description: t.description, parameters: t.inputSchema })) }] } : {}),
+			// UI-185: text only (the declarations stay: the conversation has function calls)
+			...(this.toolsOff && tools.length > 0 ? { tool_config: { function_calling_config: { mode: 'NONE' } } } : {}),
 			...(this.effort.geminiThinkingConfig ? { generationConfig: { thinkingConfig: this.effort.geminiThinkingConfig } } : {})
 		};
+	}
+
+	/** UI-185: the model may only write text now */
+	private toolsOff = false;
+
+	setToolsOff(off: boolean): void {
+		this.toolsOff = off;
 	}
 
 	async runTurn(ctx: ITurnContext): Promise<IModelTurn> {
