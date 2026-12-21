@@ -4532,16 +4532,20 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						drawRequest();
 						const listener = permissionRequests.onDidChange(() => requestMount.isConnected ? drawRequest() : listener.dispose());
 					}
-					void (async () => {
+					const credService = this._instantiationService.invokeFunction(accessor => accessor.get(IAgentCredentialService));
+					const loadModelChoices = async () => {
 						try {
-							const credService = this._instantiationService.invokeFunction(accessor => accessor.get(IAgentCredentialService));
 							const creds = (await credService.getCredentials()).filter(c => c.isEnabled !== false);
 							const def = credService.getDefaultModel();
 							renderAgentForm(creds.map(c => aiAgentModelChoiceOf(c, def, inputPriceReader(this._storageService))), def ? `Default model (${def.modelId})` : undefined);
 						} catch {
 							// default model only
 						}
-					})();
+					};
+					void loadModelChoices();
+					// CI-212: a key changed in Settings (e.g. "Runs on my own server"): the form shows it (its Limits too), as on a
+					// ticket's card; the listener ends when the form is gone
+					const credListener = credService.onDidChangeCredentials(() => formMount.isConnected ? void loadModelChoices() : credListener.dispose());
 				}
 
 				if (field.type === 'shell') {
