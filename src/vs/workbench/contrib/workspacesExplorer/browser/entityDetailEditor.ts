@@ -20025,8 +20025,8 @@ ${rawErr}
 				}, { fallback: templateConfig, cardChoices, modelChoices, defaultModelLabel, readOnly: this._isPreviewMode, cardTitle: fieldLabel || fieldId, pickFolder: () => this._pickAgentFolder(), workspaceFolder: agentWorkspaceFolder, projectMap: this._agentProjectMap()?.forWorkspace(async () => entityUri ? (await this._workspacesExplorerService?.findWorkspaceRootUri(entityUri))?.fsPath : undefined), permissionHint: permissionHintHost(this._instantiationService) });
 			};
 			renderForm([], undefined);
-			void (async () => {
-				const credService = this._agentCredentialService();
+			const credService = this._agentCredentialService();
+			const loadModelChoices = async () => {
 				if (!credService) {
 					return;
 				}
@@ -20037,7 +20037,13 @@ ${rawErr}
 				} catch {
 					// the form stays with the default model only
 				}
-			})();
+			};
+			void loadModelChoices();
+			if (credService) {
+				// CI-212: a key changed in Settings (e.g. "Runs on my own server"): the form shows it (its Limits too)
+				const credListener = credService.onDidChangeCredentials(() => { if (formBox.isConnected) { void loadModelChoices(); } });
+				this._mediaCleanupFns.push(() => credListener.dispose());
+			}
 
 			append(mount, accDivider());
 			const actions = append(mount, $('div.acc-row', { style: 'display: flex; align-items: center; gap: 8px;' }));

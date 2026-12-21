@@ -24,6 +24,11 @@ export interface IAgentCredential {
 	/** CI-193: the user's own Fast / Strong model of this key (undefined: the default by rule, aiAgent/common/modelRouting.ts). */
 	readonly fastModel?: string;
 	readonly strongModel?: string;
+	/**
+	 * CI-212: "Runs on my own server (no per-token cost)", as the user set it; undefined: never set, the default by the
+	 * endpoint address is used (agentsManager/common/ownServer.ts, isOwnServerKey).
+	 */
+	readonly ownServer?: boolean;
 	readonly createdAt: number;
 }
 

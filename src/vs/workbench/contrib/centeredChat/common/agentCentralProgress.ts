@@ -154,6 +154,9 @@ export interface IWebChatProgressRow {
 	readonly full_text?: string;
 }
 
+/** CI-212: the status line words of an answer without a step limit (its model runs on the user's own server). */
+export const OWN_SERVER_NO_STEP_LIMIT_TEXT = 'no step limit (own server)';
+
 /** The progress of an answer for AnyAgent Web (chat.poll). */
 export interface IWebChatProgress {
 	readonly done: boolean;
@@ -208,7 +211,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 /** "8 steps · 12 tool calls · 46 s · 31k tokens" (+ " · stopped" / " · step limit reached" / " · failed") */
 export function progressSummary(steps: number, toolCalls: number, ms: number, tokens: number, estimated?: boolean, stopReason?: AgentStopReason): string {
 	const parts = [plural(steps, 'step', 'steps'), plural(toolCalls, 'tool call', 'tool calls'), formatDuration(ms), formatTokens(tokens, estimated)];
-	const end = stopReason === 'cancelled' ? 'stopped' : stopReason === 'max_steps' ? 'step limit reached' : stopReason === 'error' ? 'failed' : stopReason === 'timeout' ? 'took too long' : stopReason === 'token_budget' ? 'token budget reached' : '';
+	const end = stopReason === 'cancelled' ? 'stopped' : stopReason === 'max_steps' ? 'step limit reached' : stopReason === 'error' ? 'failed' : stopReason === 'timeout' ? 'time limit reached' : stopReason === 'token_budget' ? 'token budget reached' : '';
 	if (end) {
 		parts.push(end);
 	}
@@ -405,7 +408,9 @@ export class AgentCentralProgress {
 
 	/** "Step 3 / 40 · 12 s · 4.1k tokens" */
 	metaText(): string {
-		return [`Step ${Math.max(1, this.step)} / ${this.stepLimit}`, formatDuration(this.elapsedMs()), formatTokens(this.tokens, this.estimated)].join(' · ');
+		// CI-212: a model on the user's own server has no step limit (Infinity): the step without a limit
+		const step = Number.isFinite(this.stepLimit) ? `Step ${Math.max(1, this.step)} / ${this.stepLimit}` : `Step ${Math.max(1, this.step)} · ${OWN_SERVER_NO_STEP_LIMIT_TEXT}`;
+		return [step, formatDuration(this.elapsedMs()), formatTokens(this.tokens, this.estimated)].join(' · ');
 	}
 
 	summary(): string {
@@ -518,7 +523,8 @@ export class AgentCentralProgress {
 		return {
 			done: this.done,
 			step: this.steps,
-			step_limit: this.stepLimit,
+			// CI-212: 0 = no step limit (AnyAgent Web then shows "Step n")
+			step_limit: Number.isFinite(this.stepLimit) ? this.stepLimit : 0,
 			activity: this.activityText(),
 			meta: this.metaText(),
 			elapsed_s: Math.round(this.elapsedMs() / 100) / 10,

@@ -5,13 +5,14 @@
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
+import { isOwnServerKey } from '../../agentsManager/common/ownServer.js';
 import { AGENT_TOOLS, writesText } from '../common/agentToolRegistry.js';
 import { AGENT_WORK_GUIDE, isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
 import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentUsage, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../common/agentLoop.js';
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
-import { AI_AGENT_TOOL_RESULT_LIMIT, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer } from '../common/aiAgentConfig.js';
+import { AI_AGENT_TOOL_RESULT_LIMIT, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer, withOwnServerLimits } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
 import { CODING_TOOL_DEFS, codingGuidance, ICodingToolContext, isCodingTool, READ_FILE_TOOL, unifiedDiff } from '../common/codingTools.js';
 import { chatMessageText, COPY_GUIDE, CopyRead, copiedWords, ICopySeenText, isCopyError, prepareCopyArgs, TicketCopySource, withCopyNotes } from '../common/copyValue.js';
@@ -164,6 +165,11 @@ export interface IAiAgentCardRunInput {
 	readonly token: CancellationToken;
 	/** CI-191: "Continue": the saved progress of the stopped run to go on from (a fresh budget for this round). */
 	readonly resume?: IAiAgentProgress;
+	/**
+	 * CI-212: the step and token limits the card (or its template) holds as numbers (aiAgentLimitsSetByCard). With a key
+	 * that runs on the user's own server, a limit not set here is No limit. Undefined: the config's numbers are kept.
+	 */
+	readonly limitsSetByCard?: { readonly agentMaxSteps?: number; readonly agentMaxTokens?: number };
 	/** A short progress line for the ticket run (step messages). */
 	onProgress?(message: string): void;
 }
@@ -332,7 +338,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 	if (startProblem) {
 		return emptyRecord('error', startProblem, startedAt);
 	}
-	const c = input.config;
+	let c = input.config;
 	if (!input.goal.trim()) {
 		// CI-152: the card shows this result (not the one of an earlier run)
 		const noGoal = emptyRecord('error', 'The AI Agent has no goal. Write what it should do in "Goal".', startedAt);
@@ -349,6 +355,12 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		} catch (err) {
 			record = emptyRecord('error', err instanceof Error ? err.message : String(err), startedAt, c.targetModel, c.targetProvider);
 			return record;
+		}
+		// CI-212: a model on the user's own server costs nothing per token: steps and tokens have no limit unless the card set
+		// one (a host that does not say what the card set keeps the config's numbers)
+		if (input.limitsSetByCard && isOwnServerKey(model.credential)) {
+			c = withOwnServerLimits(c, input.limitsSetByCard, true);
+			live.maxSteps = c.agentMaxSteps ?? 0;
 		}
 		const allowed = allowedToolIds(c.agentTools);
 		if (deps.askPermission && deps.coding) {
@@ -406,7 +418,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				projectOverview = '';
 			}
 		}
-		const systemPrompt = buildAiAgentSystemPrompt(input, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview);
+		const systemPrompt = buildAiAgentSystemPrompt({ ...input, config: c }, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview);
 		const schemaProps = new Map(toolData.map(t => [t.id, Object.keys((t.inputSchema as { properties?: object } | undefined)?.properties ?? {})]));
 		/** CI-167: the "not reached" reason the agent gave (report_goal_not_reached). */
 		let notReached: string | undefined;

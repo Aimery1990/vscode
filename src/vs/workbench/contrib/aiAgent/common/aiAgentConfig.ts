@@ -831,6 +831,34 @@ export function effectiveAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAg
 	};
 }
 
+/**
+ * CI-212: the step and token limits a card (or its template) holds as numbers (undefined: none set; 0: "No limit").
+ * The ticket's own value wins over the template's, as in {@link effectiveAiAgentConfig}.
+ */
+export function aiAgentLimitsSetByCard(template: IAiAgentConfig, ticket: IAiAgentConfig): { readonly agentMaxSteps?: number; readonly agentMaxTokens?: number } {
+	const pick = (key: 'agentMaxSteps' | 'agentMaxTokens') => {
+		const v = ticket[key] ?? template[key];
+		return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+	};
+	return { agentMaxSteps: pick('agentMaxSteps'), agentMaxTokens: pick('agentMaxTokens') };
+}
+
+/**
+ * CI-212 (ANYAG-0904): the limits of a card run whose model runs on the user's own server (no per-token cost): a step
+ * or token limit the card did not set is No limit (undefined), whatever the default; a number the user typed stays.
+ * The time limit, the wrap-up near it and the loop reminders are unchanged.
+ */
+export function withOwnServerLimits<T extends Pick<IResolvedAiAgentConfig, 'agentMaxSteps' | 'agentMaxTokens'>>(config: T, setByCard: { readonly agentMaxSteps?: number; readonly agentMaxTokens?: number } | undefined, ownServer: boolean): T {
+	if (!ownServer) {
+		return config;
+	}
+	return {
+		...config,
+		agentMaxSteps: setByCard?.agentMaxSteps === undefined ? undefined : config.agentMaxSteps,
+		agentMaxTokens: setByCard?.agentMaxTokens === undefined ? undefined : config.agentMaxTokens
+	};
+}
+
 /** Problems of settings written by the AI or a person (empty list: fine). Used by the ticket value check. */
 export function aiAgentConfigProblems(value: Readonly<Record<string, unknown>>): string[] {
 	const problems: string[] = [];
