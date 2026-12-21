@@ -638,10 +638,15 @@ export class IntentTracker {
 		}
 		if (fieldsMissing && (this.lastReminder === undefined || step - this.lastReminder >= REMINDER_EVERY_STEPS)) {
 			this.lastReminder = step;
-			const it = this.item(this.active);
-			parts.push(`${it ? `Working on item ${it.n}: ${it.title}. ` : ''}Fill ${STEP_FIELDS.item}/${STEP_FIELDS.why}/${STEP_FIELDS.last} on every tool call.`);
+			parts.push(this.fieldsReminder());
 		}
 		return parts.length ? parts.join('\n') : undefined;
+	}
+
+	/** The one-line reminder to fill the step fields (with the item worked on). */
+	fieldsReminder(): string {
+		const it = this.item(this.active);
+		return `${it ? `Working on item ${it.n}: ${it.title}. ` : ''}Fill ${STEP_FIELDS.item}/${STEP_FIELDS.why}/${STEP_FIELDS.last} on every tool call.`;
 	}
 
 	/** The short plan block re-sent with each step's results (instead of growing prose). */

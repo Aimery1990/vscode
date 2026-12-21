@@ -42,7 +42,7 @@ import { answerNotIn, decidedAnswerLanguageOf, languageRuleFor, rewriteRequest, 
 import { failedCallsOfTrace, toolsUsedOfTrace } from '../common/aiAgentOutput.js';
 import { runCompletionCheck } from './completionCheckRunner.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
-import { codeWordsOf, extractReferences, IRefSource, isCheckedDocument, judgeReferences, mergeReferenceAnswers, REFERENCE_CHECK, REFERENCE_CHECK_BY, REFERENCE_RECHECKS, referenceCheckMessage, referenceQuery, referenceStepArgs, referenceStepSummary, referenceStepText, referenceUnverifiedNotice } from '../common/referenceCheck.js';
+import { codeWordsOf, extractReferences, IRefSource, SeenInToolResults, isCheckedDocument, judgeReferences, mergeReferenceAnswers, REFERENCE_CHECK, REFERENCE_CHECK_BY, REFERENCE_RECHECKS, referenceCheckMessage, referenceQuery, referenceStepArgs, referenceStepSummary, referenceStepText, referenceUnverifiedNotice } from '../common/referenceCheck.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE, AI_CALLER_PARAM } from '../../workflowsManager/common/humanDecision.js';
 import { withAiAgentTemplatePermission } from '../../workflowsManager/common/workflowTemplateInputs.js';
@@ -577,6 +577,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		let refChecks = 0;
 		let refSentBack = 0;
 		const refIgnored = new Set<string>([...tools.map(t => t.name), ...AGENT_TOOLS.map(t => t.id), ...codeWordsOf([input.goal, input.instructions, ...input.contextCards.map(x => x.value)].join('\n'))]);
+		// CI-214 (ANYAG-0920): names and paths the run's tool results showed (ticket values, settings, listings, files) are real
+		const refSeen = new SeenInToolResults();
 		const checkReferences = async (answerText: string, budget: IAgentToolBudget | undefined, token: CancellationToken, callId?: string): Promise<IAgentAnswerReply | undefined> => {
 			const lookUp = deps.coding?.checkReferences;
 			if (!lookUp || !c.agentTools.includes('files.read') || notReached !== undefined || token.isCancellationRequested) {
@@ -588,7 +590,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					sources.push({ name: shownPath(p), text });
 				}
 			}
-			const refs = extractReferences(sources, { names: refIgnored, created: filesAfter.keys() });
+			const refs = extractReferences(sources, { names: refIgnored, created: filesAfter.keys(), seen: refSeen });
 			if (refs.length === 0) {
 				return undefined;
 			}
@@ -625,7 +627,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			addCheckEntries(entries, callId);
 			if (goesOn) {
 				refSentBack++;
-				return { retry: lang(referenceCheckMessage(result)) };
+				return { retry: lang(referenceCheckMessage(result)), backToTools: true };
 			}
 			return undefined;
 		};
@@ -713,6 +715,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			let outcome = await invokeToolOnce(call, token, budget);
 			if (!ends) {
+				refSeen.add(outcome.text, !!outcome.isError || !!outcome.blocked, call.args);
 				fileReads.record(call.name, call.args, outcome.text, live.step, !!outcome.isError || !!outcome.blocked, readOnlyTools.has(call.name));
 				const remind = noProgress.onResult(call.name, outcome.text, !!outcome.blocked) === 'remind';
 				const notes = [repeat?.kind === 'reread' ? repeat.text : undefined, remind ? lang(NO_PROGRESS_REMINDER) : undefined].filter((n): n is string => !!n);

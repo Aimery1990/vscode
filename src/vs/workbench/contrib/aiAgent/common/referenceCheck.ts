@@ -59,6 +59,72 @@ const CHANGE_WORDS = /修改|改动|已有|现有|既有|\bmodif|\bchange|\bexis
 const DECLARED = /\b(?:interface|class|function|def|type|enum|struct|trait|const|let|var|fn)\s+([A-Za-z_$][\w$]*)/g;
 const GLOBALS = new Set(['window', 'document', 'console', 'process', 'this', 'self', 'globalThis', 'JSON', 'Math', 'Object', 'Array', 'Promise', 'String', 'Number', 'Date']);
 
+/**
+ * CI-214 (ANYAG-0920): folder and config names every project has; in backticks they are not the AI's own code names
+ * (`node_modules`, `__pycache__`, a package.json key), so they are never checked.
+ */
+const WELL_KNOWN_NAMES = new Set(['node_modules', 'bower_components', 'jspm_packages', '__pycache__', '__init__', '__main__', '__tests__', '__mocks__', 'site_packages', 'dist_packages', 'compilerOptions', 'devDependencies', 'peerDependencies', 'optionalDependencies', 'bundledDependencies', 'packageManager']);
+/** CI-214: a backticked file name with one of these extensions is a file (`design_reader_component.md`), not a code name. */
+const FILE_EXT_NAME = /\.(?:md|markdown|mdx|txt|rst|adoc|yml|yaml|toml|ini|cfg|conf|lock|log|csv|tsv|xml|env|properties|png|jpe?g|gif|svg|webp|ico|pdf|zip|gz|tgz|map|bak|tmp|db|sqlite)$/i;
+
+/**
+ * CI-214 (ANYAG-0920): what this run's tool results showed (ticket values, settings, folder listings, file contents):
+ * a name or path that appeared there is real, so it is never sent back. Only results that did not fail count (the
+ * error of a read of a made-up file names that file).
+ */
+export class SeenInToolResults {
+	private readonly words = new Set<string>();
+	private readonly paths = new Set<string>();
+
+	/**
+	 * After every tool call of the run (`failed`: an error result, not taken). What the call's own arguments asked for
+	 * is not taken from its result: a search for a made-up name echoes the name ("no symbol named x"), which proves nothing
+	 * (that name is still looked up in the project map).
+	 */
+	add(text: string, failed = false, args?: unknown): void {
+		if (failed || !text) {
+			return;
+		}
+		const asked = args === undefined ? undefined : SeenInToolResults.tokens(typeof args === 'string' ? args : JSON.stringify(args) ?? '');
+		const got = SeenInToolResults.tokens(text);
+		got.words.forEach(w => { if (!asked?.words.has(w)) { this.words.add(w); } });
+		got.paths.forEach(p => { if (!asked?.paths.has(p)) { this.paths.add(p); } });
+	}
+
+	private static tokens(text: string): { words: Set<string>; paths: Set<string> } {
+		// the results are often JSON: its escapes (\n, \", \\) are separators, not parts of a word
+		const t = text.replace(/\\\\/g, '/').replace(/\\(?:u[0-9a-fA-F]{4}|[nrtbf"'])/g, ' ').replace(/\\/g, '/');
+		const words = new Set<string>();
+		const paths = new Set<string>();
+		for (const m of t.matchAll(/[A-Za-z_$][\w$]*/g)) {
+			words.add(m[0]);
+		}
+		for (const m of t.matchAll(/[\w@~.-]*[\w@~-]\/[\w@~./-]*[\w@~-]|[\w@~-][\w@~-]*\.[A-Za-z][\w]*/g)) {
+			paths.add(m[0].replace(/^\.\//, '').replace(/^\/+/, ''));
+		}
+		return { words, paths };
+	}
+
+	/** True for a code name (one part, e.g. "agentFolders") that a tool result contained. */
+	hasName(name: string): boolean {
+		return this.words.has(name);
+	}
+
+	/** True for a path a tool result contained: the same path, or one ending with it (or it ending with that path). */
+	hasPath(path: string): boolean {
+		const p = path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+		if (this.paths.has(p)) {
+			return true;
+		}
+		for (const q of this.paths) {
+			if (q.endsWith(`/${p}`) || (q.includes('/') && p.endsWith(`/${q}`))) {
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
 /** True for a word that is clearly code: camelCase, PascalCase with two words, IName, snake_case or CONST_CASE. */
 export function looksLikeCode(part: string, isCall = false): boolean {
 	if (part.length < 3 || GLOBALS.has(part)) {
@@ -152,11 +218,12 @@ function scanLine(raw: string): ILineScan {
 			continue;
 		}
 		const nm = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)(\(.*\))?;?$/.exec(span);
-		if (!nm) {
+		if (!nm || (!nm[2] && FILE_EXT_NAME.test(span))) {
+			// CI-214: a file name of a document or data file is not a code name
 			continue;
 		}
 		const chain = nm[1].split('.');
-		const parts = chain.filter((p, i) => looksLikeCode(p, !!nm[2] && i === chain.length - 1));
+		const parts = chain.filter((p, i) => !WELL_KNOWN_NAMES.has(p) && looksLikeCode(p, !!nm[2] && i === chain.length - 1));
 		if (parts.length > 0) {
 			names.push({ text: span, parts });
 		}
@@ -168,7 +235,7 @@ function scanLine(raw: string): ILineScan {
  * The references of the texts, in the order they appear. `ignore`: names never checked (tool names, names from the
  * goal); `created`: files the run created (their paths are planned).
  */
-export function extractReferences(sources: readonly IRefSource[], ignore: { readonly names?: Iterable<string>; readonly created?: Iterable<string> } = {}): IExtractedRef[] {
+export function extractReferences(sources: readonly IRefSource[], ignore: { readonly names?: Iterable<string>; readonly created?: Iterable<string>; readonly seen?: SeenInToolResults } = {}): IExtractedRef[] {
 	const planned: IPlanned = { paths: new Set(), names: new Set() };
 	for (const c of ignore.created ?? []) {
 		planned.paths.add(basename(c));
@@ -225,12 +292,12 @@ export function extractReferences(sources: readonly IRefSource[], ignore: { read
 			}
 			const found = scanLine(line);
 			for (const p of found.paths) {
-				if (!plannedPath(planned, p.path)) {
+				if (!plannedPath(planned, p.path) && !ignore.seen?.hasPath(p.path)) {
 					out.push({ kind: 'path', text: p.text, path: p.path, ...(p.line ? { line: p.line } : {}), source: source.name, sourceLine: i + 1 });
 				}
 			}
 			for (const n of found.names) {
-				const parts = n.parts.filter(p => !planned.names.has(p) && !ignored.has(p));
+				const parts = n.parts.filter(p => !planned.names.has(p) && !ignored.has(p) && !ignore.seen?.hasName(p));
 				if (parts.length > 0) {
 					out.push({ kind: 'name', text: n.text, parts, source: source.name, sourceLine: i + 1 });
 				}
@@ -372,7 +439,7 @@ export function referenceCheckMessage(result: IReferenceCheckResult): string {
 	return [
 		'A check of the project map found code references in your work that do not exist in the folders you may use:',
 		...result.missing.map(findingLine),
-		'Check each one with your tools (anyagent_find_symbol, anyagent_project_map, anyagent_read_file), then correct your document and your answer: use the real file or name, or remove it. A file or name you plan to create is fine: list it under a "New files" heading or write "new" next to it. Then give your final answer again.'
+		'Check each one with your tools (anyagent_find_symbol, anyagent_project_map, anyagent_read_file), then correct your document and your answer: use the real file or name, or remove it. A file or name you plan to create is fine: list it under a "New files" heading or write "new" next to it. Then give your whole final answer again: it replaces the earlier one, so do not write about this check or add a second corrected summary.'
 	].join('\n');
 }
 

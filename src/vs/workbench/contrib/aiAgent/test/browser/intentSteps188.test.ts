@@ -353,6 +353,19 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 		}
 	});
 
+	test('CI-214: an answer sent back to work with tools (the reference check) tells the model to keep filling the step fields; other retries stay as they are', async () => {
+		const transport = new FakeLlmTransport([{ text: 'first answer' }, call({ ticket: 'A' }), { text: 'second answer' }], { plan: () => ({ text: '{"items":[{"title":"Summarize the runs","done_when":"listed"}]}' }) });
+		let answers = 0;
+		await runAgentLoop(transport, req({ intent: { request: 'Q', zh: false } }), { invokeTool: async () => ({ text: 'r' }), onAnswer: () => ++answers === 1 ? { retry: 'A check of the project map found code references ...', backToTools: true } : undefined }, CancellationToken.None);
+		const sentBack = transport.requests.map(r => String(msgs(r).at(-1)!.content)).find(t => t.startsWith('A check of the project map'));
+		assert.strictEqual(sentBack, 'A check of the project map found code references ...\n\nWorking on item 1: Summarize the runs. Fill plan_item/step_why/last_result on every tool call.');
+		// another retry (e.g. the completion check's correction) is sent as it is
+		const t2 = new FakeLlmTransport([{ text: 'first answer' }, { text: 'second answer' }], { plan: () => ({ text: '{"items":[{"title":"Summarize the runs","done_when":"listed"}]}' }) });
+		let n2 = 0;
+		await runAgentLoop(t2, req({ intent: { request: 'Q', zh: false } }), { invokeTool: async () => ({ text: 'r' }), onAnswer: () => ++n2 === 1 ? { retry: 'Correct your final answer.' } : undefined }, CancellationToken.None);
+		assert.ok(t2.requests.some(r => String(msgs(r).at(-1)!.content) === 'Correct your final answer.'));
+	});
+
 	test('tracker: last_result goes to the newest step of an earlier turn of the item it names; calls of one turn share one verdict', () => {
 		const t = new IntentTracker(plan3(), false);
 		t.onCall('a', { item: 2, why: 'A' }, 1);

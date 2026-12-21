@@ -266,6 +266,11 @@ export const EMPTY_ANSWER_NOTICE = 'The AI stopped without an answer: it replied
 export interface IAgentAnswerReply {
 	readonly retry?: string;
 	readonly subUsage?: Readonly<Record<string, IAgentUsage>>;
+	/**
+	 * CI-214: the retry sends the model back to work with tools (the reference check): with a plan (UI-188) the message
+	 * also reminds it to fill the step fields (the model tended to drop them after a send-back).
+	 */
+	readonly backToTools?: boolean;
 }
 
 /** What the caller of a loop provides. */

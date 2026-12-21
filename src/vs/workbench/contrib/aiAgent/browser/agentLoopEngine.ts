@@ -423,8 +423,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					stopReason = 'done';
 					break;
 				}
-				// CI-141: the answer was not accepted (e.g. a JSON answer that does not match the schema): tell the model
-				addUserMessage(retry);
+				// CI-141: the answer was not accepted (e.g. a JSON answer that does not match the schema): tell the model.
+				// CI-214: sent back to work with tools and a plan: the message also says to keep filling the step fields
+				addUserMessage(tracker && reply.backToTools ? `${retry}\n\n${tracker.fieldsReminder()}` : retry);
 				continue;
 			}
 
