@@ -14,7 +14,7 @@ import { buildAiAgentTicketValue, effectiveAiAgentConfig, explainAiAgentError, I
 import { pickAiAgentProgress, WHAT_WAS_DONE_TITLE, whatWasDone } from '../../common/aiAgentProgress.js';
 import { formatAiAgentLog } from '../../common/aiAgentOutput.js';
 import { runAgentLoop } from '../../browser/agentLoopEngine.js';
-import { IAiAgentCardRunInput, runAiAgentCard, WRAPPED_UP_NOTICE } from '../../browser/aiAgentCardRunner.js';
+import { GOAL_NOT_REACHED_TOOL, IAiAgentCardRunInput, runAiAgentCard, WRAPPED_UP_NOT_REACHED_NOTICE, WRAPPED_UP_NOTICE } from '../../browser/aiAgentCardRunner.js';
 import { FakeLlmTransport, ScriptedReply } from './fakeLlmTransport.js';
 
 /*
@@ -314,6 +314,34 @@ suite('CI-191 long agent runs', () => {
 		assert.strictEqual(record.output, 'Partial findings: ANYAG-0001 checked; the rest is left.');
 		assert.ok(record.progress, 'Continue can go on');
 		assert.ok(record.notices.includes(WRAPPED_UP_NOTICE));
+	});
+
+	test('CI-211: wrapped up near a limit, then "goal not reached": the run fails, but its progress is saved and Continue goes on from it', async () => {
+		const wrapped = (r: unknown) => JSON.stringify((r as { body: unknown }).body).includes('You are close to your step limit');
+		const { record } = await runCard({ agentMaxSteps: 6 }, (r: unknown) => wrapped(r)
+			? { tools: [{ name: GOAL_NOT_REACHED_TOOL, args: { reason: 'Read 2 of 5 tickets; ANYAG-0003 to ANYAG-0005 are left. NOTES-END-211' } }], usage: { input: 100, output: 10 } }
+			: { tools: [{ name: 'anyagent_get_ticket_data', args: {} }], usage: { input: 100, output: 10 } });
+		assert.strictEqual(record.wrappedUp, 'steps');
+		assert.strictEqual(record.goalNotReached, true);
+		assert.strictEqual(record.stopReason, 'error', 'still a failed run (the workflow takes its failure path)');
+		assert.match(record.error ?? '', /^The AI Agent could not reach its goal/);
+		assert.ok(record.progress, 'progress saved: the card shows Continue');
+		assert.ok(record.notices.includes(WRAPPED_UP_NOT_REACHED_NOTICE));
+		assert.match(WRAPPED_UP_NOT_REACHED_NOTICE, /goal is not reached yet\. Its progress was saved: press Continue/);
+		assert.ok(!record.notices.includes(WRAPPED_UP_NOTICE));
+		// saved in the card value; Continue sends the saved notes and finishes
+		const back = pickAiAgentRunRecord(JSON.parse(JSON.stringify(buildAiAgentTicketValue(pickAiAgentConfig({}), record))))!;
+		assert.deepStrictEqual(back.progress, record.progress);
+		const second = await runCard({ agentMaxSteps: 6 }, [{ text: 'All 5 tickets read.', usage: { input: 100, output: 10 } }], { resume: back.progress });
+		const firstMsg = String((second.transport.requests[0].body.messages as { content: string }[])[1].content);
+		assert.match(firstMsg, /=== YOUR PROGRESS FROM THE EARLIER RUN/);
+		assert.ok(firstMsg.includes(back.progress!.text));
+		assert.strictEqual(second.record.stopReason, 'done');
+		assert.strictEqual(second.record.round, 2);
+		// a run that was NOT wrapped up and says goal not reached saves nothing (it finished its work and failed)
+		const plain = await runCard({ agentMaxSteps: 20 }, [{ tools: [{ name: GOAL_NOT_REACHED_TOOL, args: { reason: 'No access.' } }] }]);
+		assert.strictEqual(plain.record.goalNotReached, true);
+		assert.strictEqual(plain.record.progress, undefined);
 	});
 
 	test('whatWasDone: files read, commands, searches and files written, numbered one per line', () => {

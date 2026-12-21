@@ -110,6 +110,8 @@ export interface IAiAgentCardDeps {
 }
 
 /** CI-191: the notice of a run that answered early because it was close to a limit (its progress is saved). */
+/** CI-211: the notice of a run that was told to finish near a limit and then said the goal is not reached. */
+export const WRAPPED_UP_NOT_REACHED_NOTICE = 'The run was close to a limit, so the AI stopped early and said the goal is not reached yet. Its progress was saved: press Continue to go on from where it stopped, with a new budget.';
 export const WRAPPED_UP_NOTICE = 'The AI answered early because the run was close to a limit, so the answer may not cover everything. Its progress was saved: press Continue to go on with a new budget.';
 
 /** CI-191: the notice of a failed run whose progress was saved (Continue goes on from it). */
@@ -1062,11 +1064,13 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			} else if (progress) {
 				notices.push(PROGRESS_SAVED_NOTICE);
 			}
-		} else if (result.wrappedUp && input.ticket && stopReason === 'done' && !goalNotReached) {
-			// the AI was told to finish early (close to a limit) and answered with what it had: Continue goes on
+		} else if (result.wrappedUp && input.ticket && !accessStopped && (stopReason === 'done' || goalNotReached)) {
+			// the AI was told to finish early (close to a limit) and answered with what it had: Continue goes on.
+			// CI-211 (ANYAG-0903): also when it then said the goal is not reached (it was stopped, not finished: DEMOW-0116
+			// showed only Run, which starts over)
 			doneSummary = whatWasDone(trace, live.changes, firstFolder);
 			progress = buildAiAgentProgress({ loop: result.progress, partialAnswer: result.finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume });
-			notices.push(WRAPPED_UP_NOTICE);
+			notices.push(goalNotReached ? WRAPPED_UP_NOT_REACHED_NOTICE : WRAPPED_UP_NOTICE);
 		}
 		// CI-141: an answer that names tickets this run never touched and that do not exist gets a visible warning
 		if (deps.ticketExists) {
