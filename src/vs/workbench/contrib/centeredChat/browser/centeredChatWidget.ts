@@ -6093,7 +6093,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * block's text is all there, so its Copy button copies everything.
 	 */
 	private foldLongBlocks(container: HTMLElement, expanded: Set<number>): void {
-		const blocks = findDescendants(container, el => el.tagName === 'PRE') as HTMLElement[];
+		// UI-185: numbered in the order of the answer's text (its steps come before its answer, which is shown first), so
+		// an opened block stays the same block when the answer text above the steps appears
+		const all = findDescendants(container, el => el.tagName === 'PRE') as HTMLElement[];
+		const inSteps = (pre: HTMLElement) => !!pre.closest('.centered-chat-steps-body');
+		const blocks = [...all.filter(inSteps), ...all.filter(pre => !inSteps(pre))];
 		blocks.forEach((pre, index) => {
 			const code = findDescendants(pre, el => el.tagName === 'CODE')[0] as HTMLElement | undefined;
 			const lines = countBlockLines((code ?? pre).textContent ?? '');
