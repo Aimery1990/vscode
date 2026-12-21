@@ -63,8 +63,9 @@ import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatListResult, IW
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { AGENT_CENTRAL_LATEST_MESSAGE_RULE, AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE_SHOWN } from '../common/agentCentralClaimGuard.js';
-import { centralCheckContext, centralCheckGoesOnLine, centralCheckMissingLine } from '../common/agentCentralCompletionCheck.js';
-import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText } from '../../aiAgent/common/completionCheck.js';
+import { centralCheckContext, centralCheckGoesOnLine, centralCheckMissingLine, centralRewriteLine } from '../common/agentCentralCompletionCheck.js';
+import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText, confirmFalseClaim, FALSE_CLAIM_CORRECTIONS, FALSE_CLAIM_IGNORED } from '../../aiAgent/common/completionCheck.js';
+import { AnswerLanguage, answerLanguageMismatch, answerLanguageOf, answerLanguageRule, rewriteRequest, rewriteSystemPrompt } from '../../aiAgent/common/answerLanguage.js';
 import { runCompletionCheck } from '../../aiAgent/browser/completionCheckRunner.js';
 import { createCentralReferenceCheck } from '../common/agentCentralReferenceCheck.js';
 import { codeWordsOf } from '../../aiAgent/common/referenceCheck.js';
@@ -5908,32 +5909,49 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			onHelperStep: (model, what, failed, ms) => { options.progress?.addHelperRow(model, what, failed, ms); options.onProgress?.(); }
 		}) : undefined;
 		const tools = allTools.filter(t => t.name !== EXPLORE_TOOL || !!explore?.available);
-		// CI-167: a repeated read is not run again; building raises the step limit
-		const repeats = new AgentCentralRepeatedReads();
+		// UI-187 (ANYAG-0915): the language of the user's newest message: every message AnyAgent adds names it
+		const userText = options.extras?.userWords ?? prompt;
+		const languageRule = answerLanguageRule(userText);
+		const language = answerLanguageOf(userText);
+		// CI-167: a repeated read is not run again; building raises the step limit. UI-187: also file ranges inside one
+		// already read (one re-read when the earlier result was shortened), and calls that bring nothing new end the reading
+		const repeats = new AgentCentralRepeatedReads(codingOn ? AGENT_CODING_COMPACTION : undefined, languageRule);
 		const claimGuard = options.extras?.claimGuard ?? new AgentCentralClaimGuard();
 		// CI-196: the answer is judged by meaning (it replaced the CI-172 / CI-173 word lists); at most twice back to work
 		let checkSentBack = 0;
+		// UI-187: at most one correction round per answer, and only for a claim quoted from the answer itself
+		let correctionsSent = 0;
 		const checkAnswer = async (text: string, budget: IAgentToolBudget, token: CancellationToken): Promise<IAgentAnswerReply> => {
 			if (!text.trim() || token.isCancellationRequested) {
 				return {};
 			}
-			const run = await runCompletionCheck(this.requestService, routing?.providerFor('agent.check') ?? mainProvider, { goal: prompt, rules: centralCheckContext(options.history), answer: text, did: claimGuard.didList() }, token);
-			options.progress?.addCheckRow(run.model, completionStepText(run.verdict, run.error).split('\n')[0], !!run.error, run.durationMs);
+			const run = await runCompletionCheck(this.requestService, routing?.providerFor('agent.check') ?? mainProvider, { goal: prompt, rules: centralCheckContext(options.history), answer: text, did: claimGuard.didList(), ...(language ? { language } : {}) }, token);
+			const confirmed = run.verdict ? confirmFalseClaim(run.verdict, text, { succeeded: claimGuard.successfulChanges, failed: claimGuard.failedChanges }) : undefined;
+			const verdict = confirmed?.verdict;
+			options.progress?.addCheckRow(run.model, `${completionStepText(verdict, run.error).split('\n')[0]}${confirmed?.ignored ? ` (${FALSE_CLAIM_IGNORED})` : ''}`, !!run.error, run.durationMs);
 			options.onProgress?.();
 			const subUsage = run.usage ? { subUsage: { [run.model]: run.usage } } : {};
-			if (run.verdict?.falseClaim) {
-				// UI-186 (ANYAG-0905): the answer says a change was made that failed or was never made: a correction line
-				claimGuard.addCorrection(run.verdict.falseClaim);
+			if (verdict?.falseClaim) {
+				// UI-186 (ANYAG-0905): the answer says a change was made that failed or was never made: a correction line.
+				// UI-187: only a sentence really in the answer (confirmFalseClaim), and the AI is asked to correct it once
+				claimGuard.addCorrection(verdict.falseClaim);
+				if (correctionsSent < FALSE_CLAIM_CORRECTIONS && (budget.stepsLeft === undefined || budget.stepsLeft >= 1)) {
+					correctionsSent++;
+					onToken(`\n\n${centralCheckGoesOnLine(verdict)}\n\n`);
+					return { retry: completionContinueMessage(verdict, true, languageRule), ...subUsage };
+				}
+				onToken(`\n\n${centralCheckMissingLine(verdict)}`);
+				return subUsage;
 			}
-			if (!run.verdict || run.verdict.done) {
+			if (!verdict || verdict.done) {
 				return subUsage;
 			}
 			if (checkSentBack < COMPLETION_RECHECKS && (budget.stepsLeft === undefined || budget.stepsLeft >= 1)) {
 				checkSentBack++;
-				onToken(`\n\n${centralCheckGoesOnLine(run.verdict)}\n\n`);
-				return { retry: completionContinueMessage(run.verdict, true), ...subUsage };
+				onToken(`\n\n${centralCheckGoesOnLine(verdict)}\n\n`);
+				return { retry: completionContinueMessage(verdict, true, languageRule), ...subUsage };
 			}
-			onToken(`\n\n${centralCheckMissingLine(run.verdict)}`);
+			onToken(`\n\n${centralCheckMissingLine(verdict)}`);
 			return subUsage;
 		};
 		// CI-205: the reference check of the AI Agent card (CI-201): the answer's paths and code names are looked up in the
@@ -5970,6 +5988,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			maxSteps: centralMaxSteps,
 			// CI-212: own server: the time limit (the wrap-up and the tools-off steps then come near it)
 			...(limits.timeLimitMs ? { timeLimitMs: limits.timeLimitMs } : {}),
+			// UI-187: the wrap-up, tools-off and nudge messages name the answer language
+			languageRule,
 			// UI-185: close to the step limit the model is told to stop reading and answer (the AI Agent card's CI-191 wrap-up)
 			longRun: centralLongRun(),
 			// CI-188: long coding answers: older large tool results are shortened, the newest stay full
@@ -5982,14 +6002,16 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					claimGuard.recordCall(call.name, o.text, !!o.isError);
 					return o;
 				}
-				const repeated = repeats.check(call.name, call.args, step);
-				if (repeated) {
-					claimGuard.recordCall(call.name, repeated, true);
-					return { text: repeated, blocked: repeated };
+				const repeated = repeats.checkCall(call.name, call.args, step);
+				if (repeated?.kind === 'block') {
+					claimGuard.recordCall(call.name, repeated.text, true);
+					// UI-187: calls in a row that bring nothing new: a reminder, then the tools are turned off (wrapUpNow)
+					const reminder = this.centralNoProgressReminder(repeats, call.name, repeated.text, true, options.progress, options.onProgress);
+					return { text: reminder ? `${repeated.text}\n\n${reminder}` : repeated.text, blocked: repeated.text };
 				}
 				const outcome: { failed?: boolean } = {};
 				const text = await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
-				repeats.done(call.name);
+				repeats.ran(call.name, call.args, text, step, !!outcome.failed);
 				// a failed call is not a successful change (counted like a call that did not run)
 				claimGuard.recordCall(call.name, text, !!outcome.failed);
 				// UI-185: a read loop (one small piece at a time) gets a reminder to answer now, after the result the model reads
@@ -5998,7 +6020,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					options.progress?.addReferenceRow('Reminder to the AI: it has enough to answer, answer now', reminder, 0);
 					options.onProgress?.();
 				}
-				const forModel = reminder ? `${text}\n\n${reminder}` : text;
+				const noProgress = this.centralNoProgressReminder(repeats, call.name, text, false, options.progress, options.onProgress, !!reminder);
+				// UI-187: a re-read of a shortened result says so
+				const notes = [repeated?.kind === 'reread' ? repeated.text : undefined, reminder, noProgress].filter((n): n is string => !!n);
+				const forModel = notes.length ? `${text}\n\n${notes.join('\n\n')}` : text;
 				return outcome.failed ? { text: forModel, isError: true } : { text: forModel };
 			},
 			// CI-172: an answer with a typed tool record (structural) is sent back once; CI-196: then the check by meaning
@@ -6016,6 +6041,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				return checkAnswer(text, budget, token);
 			},
 			stepLimit: () => repeats.stepLimit(centralMaxSteps),
+			// UI-187: the calls only repeat what the AI already read: tools off, it writes its answer
+			wrapUpNow: () => repeats.stalled,
 			onEvent: e => {
 				if (e.kind === 'step_start') {
 					step = e.step;
@@ -6048,11 +6075,20 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 		// UI-185: stopped at the step limit with no words after the last tool call: one call without tools writes the
 		// conclusion from what was read (a failed call leaves the step limit line alone, as before)
-		const conclusion = needsConclusionCall(result.stopReason, shown) && !cancellationTokenSource.token.isCancellationRequested
-			? await this.writeCentralConclusion(mainProvider, prompt, result.progress, options.progress, options.onProgress, cancellationTokenSource.token)
+		const conclusion = needsConclusionCall(result.stopReason, shown, !!result.stalled) && !cancellationTokenSource.token.isCancellationRequested
+			? await this.writeCentralConclusion(mainProvider, prompt, result.progress, options.progress, options.onProgress, cancellationTokenSource.token, languageRule)
 			: undefined;
 		if (conclusion) {
 			onToken(`\n\n${conclusion}`);
+		}
+		// UI-187: an answer mostly in another language than the user's gets one rewrite (no tools) into the user's language
+		const finalAnswer = conclusion ?? (result.stopReason === 'done' ? result.finalText : undefined);
+		const wrongLanguage = finalAnswer && !cancellationTokenSource.token.isCancellationRequested ? answerLanguageMismatch(userText, finalAnswer) : undefined;
+		if (finalAnswer && wrongLanguage) {
+			const rewritten = await this.rewriteCentralAnswer(mainProvider, wrongLanguage, userText, finalAnswer, options.progress, options.onProgress, cancellationTokenSource.token);
+			if (rewritten) {
+				claimGuard.setRewrite(finalAnswer.trim(), rewritten, centralRewriteLine(wrongLanguage));
+			}
 		}
 		const notesSection = toolNotesSection([...userNotes, modelCardsSentence(modelCards)]);
 		if (notesSection) {
@@ -6065,7 +6101,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			// CI-212: own server: stopped at the time limit (the answer above, if any, is from what was read)
 			onToken(`\n\n${agentCentralTimeLimitMessage(limits.timeLimitMs, !!conclusion || !!splitAnswerAndSteps(shown).answer.trim(), isMostlyChinese(options.extras?.userWords ?? prompt))}`);
 		}
-		if (result.emptyAnswer) {
+		if (result.emptyAnswer && !conclusion) {
 			// CI-165: the model replied with nothing twice after using tools (it was told once to go on)
 			onToken(`\n\n${agentCentralEmptyAnswerMessage()}`);
 		}
@@ -6087,7 +6123,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * what was read (`progress`: the run's steps). Undefined when the call fails or writes nothing (the step limit line
 	 * is shown as before). The call is a row in the answer's steps.
 	 */
-	private async writeCentralConclusion(provider: IAgentLoopProvider, question: string, steps: IAgentLoopProgress | undefined, progress: AgentCentralProgress | undefined, onProgress: (() => void) | undefined, token: CancellationToken): Promise<string | undefined> {
+	private async writeCentralConclusion(provider: IAgentLoopProvider, question: string, steps: IAgentLoopProgress | undefined, progress: AgentCentralProgress | undefined, onProgress: (() => void) | undefined, token: CancellationToken, languageRule?: string): Promise<string | undefined> {
 		const started = Date.now();
 		let text: string | undefined;
 		let error: string | undefined;
@@ -6095,7 +6131,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const result = await runAgentLoop(this.requestService, {
 				provider,
 				systemPrompt: CONCLUSION_SYSTEM_PROMPT,
-				userMessage: buildConclusionRequest(question, steps),
+				userMessage: buildConclusionRequest(question, steps, languageRule),
 				tools: [],
 				effort: 'default',
 				maxSteps: 1
@@ -6106,6 +6142,49 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			error = err instanceof Error ? err.message : String(err);
 		}
 		progress?.addConclusionRow(provider.model, error, Date.now() - started);
+		onProgress?.();
+		return text;
+	}
+
+	/**
+	 * UI-187: after each tool call of an Agent Central answer: several calls in a row that brought nothing new get the
+	 * reminder to answer now (returned, for the model, with a row in the steps); `already`: another reminder was given
+	 * for this call. The tools are turned off by the loop (wrapUpNow) when the model still goes on.
+	 */
+	private centralNoProgressReminder(repeats: AgentCentralRepeatedReads, toolId: string, text: string, blocked: boolean, progress: AgentCentralProgress | undefined, onProgress: (() => void) | undefined, already = false): string | undefined {
+		const action = repeats.afterCall(toolId, text, blocked);
+		if (action !== 'remind' || already) {
+			return undefined;
+		}
+		const reminder = repeats.noProgressReminder;
+		progress?.addReferenceRow('Reminder to the AI: its last calls brought nothing new, answer now', reminder, 0);
+		onProgress?.();
+		return reminder;
+	}
+
+	/**
+	 * UI-187: one model call without tools that rewrites `answer` into `lang` (the user's language). Undefined when it
+	 * fails or writes nothing (the answer stays as it is). The call is a row in the answer's steps.
+	 */
+	private async rewriteCentralAnswer(provider: IAgentLoopProvider, lang: AnswerLanguage, question: string, answer: string, progress: AgentCentralProgress | undefined, onProgress: (() => void) | undefined, token: CancellationToken): Promise<string | undefined> {
+		const started = Date.now();
+		let text: string | undefined;
+		let error: string | undefined;
+		try {
+			const result = await runAgentLoop(this.requestService, {
+				provider,
+				systemPrompt: rewriteSystemPrompt(lang),
+				userMessage: rewriteRequest(lang, question, answer),
+				tools: [],
+				effort: 'default',
+				maxSteps: 1
+			}, { invokeTool: async () => ({ text: 'No tools here.', isError: true }) }, token);
+			text = result.stopReason === 'done' ? finalizeConclusion(result.finalText) : undefined;
+			error = result.stopReason === 'done' ? (text ? undefined : 'The model wrote nothing.') : (result.error || describeStopReason(result.stopReason, result.error));
+		} catch (err) {
+			error = err instanceof Error ? err.message : String(err);
+		}
+		progress?.addRewriteRow(provider.model, lang, error, Date.now() - started);
 		onProgress?.();
 		return text;
 	}

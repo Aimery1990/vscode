@@ -453,6 +453,14 @@ export class AgentCentralProgress {
 		this.rows.push({ kind: 'tool', step: this.step, at: Math.max(0, this.elapsedAt() - ms), state: error ? 'failed' : 'ok', ms, label: `Answer from what was read (${model})${error ? ': failed' : ''}`, ...(error ? { detail: error } : {}) });
 	}
 
+	/** UI-187: the call that rewrote the answer into the user's language (no tools); `error`: it failed. */
+	addRewriteRow(model: string, lang: string, error: string | undefined, ms: number): void {
+		if (this.done) {
+			return;
+		}
+		this.rows.push({ kind: 'tool', step: this.step, at: Math.max(0, this.elapsedAt() - ms), state: error ? 'failed' : 'ok', ms, label: `Answer rewritten in ${lang}, the user's language (${model})${error ? ': failed' : ''}`, ...(error ? { detail: error } : {}) });
+	}
+
 	/** CI-205: a finished reference check of the answer (no model call): its label and its whole text (the row's Copy). */
 	addReferenceRow(label: string, detail: string, ms: number): void {
 		if (this.done) {

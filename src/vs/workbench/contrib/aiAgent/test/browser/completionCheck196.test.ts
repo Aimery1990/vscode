@@ -117,7 +117,7 @@ suite('CI-196 completion check, JSON resubmit, model ceiling, permission hint', 
 		assert.deepStrictEqual(parseCompletionVerdict('{"done": true, "missing": "", "reason": "r", "false_claim": "The card was added"}'), { done: false, missing: '', reason: 'r', falseClaim: 'The card was added' });
 		assert.deepStrictEqual(parseCompletionVerdict('{"done": true, "missing": "", "reason": "r", "false_claim": ""}'), { done: true, missing: '', reason: 'r' });
 		assert.match(COMPLETION_CHECK_SYSTEM_PROMPT, /"false_claim"/);
-		assert.match(COMPLETION_CHECK_SYSTEM_PROMPT, /does not show that change succeeding \(the call failed, was not run, or is not listed\)/);
+		assert.match(COMPLETION_CHECK_SYSTEM_PROMPT, /does not show that change succeeding, copy that sentence of the answer word for word into "false_claim"/);
 		const m = completionContinueMessage({ done: false, missing: '', reason: '', falseClaim: 'The card was added' }, true);
 		assert.match(m, /^Your answer says "The card was added", but what this answer really did shows that change did not succeed\. Correct your final answer: say plainly what was done and what was not\. Do not try the change again unless the user's latest message asks for it\.$/);
 		assert.deepStrictEqual(failedCallsOfTrace([

@@ -148,6 +148,11 @@ export interface IAgentLoopRequest {
 	 */
 	readonly parallelTools?: readonly string[];
 	readonly maxParallel?: number;
+	/**
+	 * UI-187: the sentence every message the loop itself adds to the conversation ends with (the wrap-up, the tools-off
+	 * step, the empty-answer nudge), e.g. "Answer in Chinese (the user's language)." Undefined: nothing added.
+	 */
+	readonly languageRule?: string;
 }
 
 /** CI-191: how a long run saves tokens and ends with a result (see agentLongRun.ts). */
@@ -220,6 +225,8 @@ export interface IAgentLoopResult {
 	readonly usageByModel?: Readonly<Record<string, IAgentUsage>>;
 	/** CI-193: model calls made inside tool calls (anyagent_explore); they count toward the step limit. */
 	readonly subSteps?: number;
+	/** UI-187: the tools were turned off early because the model's calls brought nothing new (`wrapUpNow`). */
+	readonly stalled?: boolean;
 }
 
 /** CI-165: what the model is told when it replies with nothing after using tools (one time per run). */
@@ -253,6 +260,11 @@ export interface IAgentLoopCallbacks {
 	 * builds a workflow.
 	 */
 	stepLimit?(): number | undefined;
+	/**
+	 * UI-187: checked before every step: true turns the tools off now (NO_PROGRESS_TOOLS_OFF_MESSAGE) so the model writes
+	 * its answer with what it has (its tool calls only repeated what it already had). Once on, it stays on.
+	 */
+	wrapUpNow?(): boolean;
 }
 
 /**

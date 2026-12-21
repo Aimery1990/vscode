@@ -3,7 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AgentStopReason, IAgentLongRunOptions, IAgentLoopProgress } from '../../aiAgent/common/agentLoop.js';
-import { AGENT_WRAP_UP, ITranscriptOptions, IWrapUpOptions, TOOLS_OFF_NOTICE, wrapUpNotice } from '../../aiAgent/common/agentLongRun.js';
+import { AGENT_WRAP_UP, ITranscriptOptions, IWrapUpOptions, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_NOTICE, wrapUpNotice } from '../../aiAgent/common/agentLongRun.js';
+import { isMostlyChineseText } from '../../aiAgent/common/answerLanguage.js';
 
 /*
  * UI-185 (ANYAG-0902): an Agent Central answer leads with its conclusion.
@@ -23,9 +24,10 @@ import { AGENT_WRAP_UP, ITranscriptOptions, IWrapUpOptions, TOOLS_OFF_NOTICE, wr
 
 /** The answer rules of the Agent Central system prompt (kept short: the tool descriptions are already long). */
 export const AGENT_CENTRAL_ANSWER_RULE = `HOW TO ANSWER (in the language of the user's message):
-1. Your reply starts with: a one-sentence conclusion in plain words a non-technical user understands; then 3 to 5 short points (one per line); then one suggested next step. More details only after that. Never end with only tool output.
+1. Your reply starts with: a one-sentence conclusion in plain words anyone understands; then 3 to 5 short points (one per line); then one suggested next step. More details only after that. Never end with only tool output.
 2. A vague question: first say in one line how you understood it, then answer that.
-3. Read the cheapest source that answers the question first (a ticket's summary, its newest runs or work log, the newest tickets) and stop reading as soon as you can answer. A summary or overview question needs about 5 tool calls: then answer and offer to look deeper. Read an AI Agent card's settings in one call (field_path '/Custom/<card>'), never one setting at a time.`;
+3. Read the cheapest source that answers the question first (a ticket's summary, its newest runs or work log, the newest tickets) and stop reading as soon as you can answer. A summary or overview question needs about 5 tool calls: then answer and offer to look deeper. Read an AI Agent card's settings in one call (field_path '/Custom/<card>'), never one setting at a time.
+4. Answer each question asked, one by one, with specifics you read (names, run results, numbers), never a template.`;
 
 /**
  * The wrap-up of Agent Central: the AI Agent card's (told at 85% of the steps, at least 3 left) plus the conclusion
@@ -49,6 +51,10 @@ export function wrapUpRowLabel(text: string): string | undefined {
 	}
 	if (isWrapUpNotice(text)) {
 		return 'Close to the step limit: asked the AI to stop reading and answer';
+	}
+	if (text === NO_PROGRESS_TOOLS_OFF_NOTICE) {
+		// UI-187: the calls only repeated reads it already had
+		return 'Nothing new in the last calls: tools turned off, the AI writes its answer';
 	}
 	return text === TOOLS_OFF_NOTICE ? 'Last steps: tools turned off, the AI writes its answer' : undefined;
 }
@@ -106,8 +112,9 @@ export function stepsFoldLabel(toolCalls: number): string {
  * Whether the answer needs the conclusion call: it stopped at the step limit (CI-212: or at the time limit of a model
  * on the user's own server) and nothing was written after its last tool call (`shown`: the answer's text so far).
  */
-export function needsConclusionCall(stopReason: AgentStopReason, shown: string): boolean {
-	return (stopReason === 'max_steps' || stopReason === 'timeout') && !splitAnswerAndSteps(shown).answer.trim();
+export function needsConclusionCall(stopReason: AgentStopReason, shown: string, stalled = false): boolean {
+	// UI-187: also after the tools were turned off because the calls brought nothing new (`stalled`) and no answer came
+	return (stopReason === 'max_steps' || stopReason === 'timeout' || (stalled && stopReason === 'done')) && !splitAnswerAndSteps(shown).answer.trim();
 }
 
 /** The system prompt of the conclusion call (one model call, no tools). */
@@ -118,7 +125,7 @@ export const CONCLUSION_SYSTEM_PROMPT = `You are Agent Central, the assistant of
 Never invent facts the steps do not show. Do not describe the tools or the steps. Answer in the language of the user's message.`;
 
 /** The user message of the conclusion call: the question and what was read. */
-export function buildConclusionRequest(question: string, progress: IAgentLoopProgress | undefined): string {
+export function buildConclusionRequest(question: string, progress: IAgentLoopProgress | undefined, languageRule?: string): string {
 	const cut = (t: string, max: number) => t.length > max ? `${t.slice(0, max)}\n... [cut]` : t;
 	return [
 		'=== THE USER\'S MESSAGE ===',
@@ -128,15 +135,13 @@ export function buildConclusionRequest(question: string, progress: IAgentLoopPro
 		'=== WHAT YOU READ (oldest first) ===',
 		progress?.recent?.trim() || '(nothing was read)',
 		'',
-		'Write the answer now.'
+		languageRule ? `Write the answer now. ${languageRule}` : 'Write the answer now.'
 	].join('\n');
 }
 
 /** Whether a text is mostly Chinese (a Han character counts as much as 5 Latin letters, about one word): the app's own lines then are in Chinese. */
 export function isMostlyChinese(text: string): boolean {
-	const han = (String(text ?? '').match(/[\u3400-\u9fff]/g) ?? []).length;
-	const latin = (String(text ?? '').match(/[A-Za-z]/g) ?? []).length;
-	return han > 0 && han * 5 >= latin;
+	return isMostlyChineseText(text);
 }
 
 /** The reply of the conclusion call as answer text (without a thinking block); undefined when it is empty. */

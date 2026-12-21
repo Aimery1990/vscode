@@ -34,6 +34,11 @@ export function centralCheckMissingLine(v: ICompletionVerdict): string {
 	return `${CENTRAL_CHECK_LINE_START} the check thinks this may be missing: ${oneLine(v.missing || v.reason)})*`;
 }
 
+/** UI-187: shown under an answer that was rewritten into the user's language. */
+export function centralRewriteLine(lang: string): string {
+	return `${CENTRAL_CHECK_LINE_START} the answer was not in ${lang}, the user's language, so it was rewritten in ${lang}.)*`;
+}
+
 function oneLine(text: string): string {
 	const t = (text || 'part of the request').replace(/\s+/g, ' ').trim().replace(/[.)]+$/, '');
 	return t.length > 300 ? `${t.slice(0, 297)}...` : t;

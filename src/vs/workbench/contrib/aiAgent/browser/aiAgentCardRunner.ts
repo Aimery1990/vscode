@@ -35,7 +35,8 @@ import { tierModelsOf } from '../common/modelRouting.js';
 import { runExplore } from './exploreRunner.js';
 import { canExplore, EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL, EXPLORE_TOOL_DEF, ExploreRepeatGuard, exploreToolSubset, IExploreStep } from '../common/exploreTool.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
-import { COMPLETION_CHECK, COMPLETION_RECHECKS, completionContinueMessage, completionMissingNotice, completionSkippedNotice, completionStepText, falseClaimSentence, runActivityList } from '../common/completionCheck.js';
+import { COMPLETION_CHECK, COMPLETION_RECHECKS, completionContinueMessage, completionMissingNotice, completionSkippedNotice, completionStepText, confirmFalseClaim, FALSE_CLAIM_CORRECTIONS, FALSE_CLAIM_IGNORED, falseClaimSentence, runActivityList } from '../common/completionCheck.js';
+import { NO_PROGRESS_REMINDER, NoProgressTracker, RepeatedFileReads } from '../common/repeatFileReads.js';
 import { failedCallsOfTrace, toolsUsedOfTrace } from '../common/aiAgentOutput.js';
 import { runCompletionCheck } from './completionCheckRunner.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
@@ -607,6 +608,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			return undefined;
 		};
+		// UI-187 (ANYAG-0915): the tools that only read (a failed one is not a failed change); at most one correction round
+		const readOnlyTools = new Set(AI_AGENT_PERMISSIONS.filter(p => !p.changes).flatMap(p => p.tools));
+		let claimRounds = 0;
 		const checkAnswer = async (answerText: string, budget: IAgentToolBudget | undefined, token: CancellationToken, callId?: string): Promise<IAgentAnswerReply> => {
 			// CI-201: first the references (free); a run sent back for them is not judged by the model this time
 			const refs = await checkReferences(answerText, budget, token, callId);
@@ -625,20 +629,24 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				did: runActivityList(live.changes, toolsUsedOfTrace(trace), failedCallsOfTrace(trace))
 			}, token);
 			const subUsage: Record<string, IAgentUsage> | undefined = run.usage ? { [run.model]: run.usage } : undefined;
+			// UI-187: a false-claim flag counts only when its quote is in the answer and no change backs it
+			const failedChanges = failedCallsOfTrace(trace).filter(f => !readOnlyTools.has(f.split(':')[0])).length;
+			const confirmed = run.verdict ? confirmFalseClaim(run.verdict, answerText, { succeeded: live.changes.length, failed: failedChanges }) : undefined;
+			const verdict = confirmed?.verdict;
 			const canGoOn = sentBack < COMPLETION_RECHECKS && (budget?.stepsLeft === undefined || budget.stepsLeft >= 1) && (budget?.tokensLeft === undefined || budget.tokensLeft > 0);
-			const goesOn = !!run.verdict && !run.verdict.done && canGoOn;
+			const goesOn = !!verdict && !verdict.done && canGoOn && (!verdict.falseClaim || claimRounds < FALSE_CLAIM_CORRECTIONS);
 			const entries: IAiAgentTraceEntry[] = [];
 			if (goesOn && !callId && live.text.trim()) {
 				// the answer that was sent back stays in the steps (it is not the final answer)
 				entries.push({ step: live.step, kind: 'text', text: keep(live.text.trim()) });
 				live.text = '';
 			}
-			entries.push({ step: live.step, kind: 'text', args: keep(run.request), text: keep(completionStepText(run.verdict, run.error)), ...(run.error ? { isError: true } : {}), durationMs: run.durationMs, sub: { tool: COMPLETION_CHECK, model: run.model, step: n } });
+			entries.push({ step: live.step, kind: 'text', args: keep(run.request), text: keep(`${completionStepText(verdict, run.error)}${confirmed?.ignored ? `\n${FALSE_CLAIM_IGNORED}` : ''}`), ...(run.error ? { isError: true } : {}), durationMs: run.durationMs, sub: { tool: COMPLETION_CHECK, model: run.model, step: n } });
 			input.onProgress?.(`Step ${live.step} · completion check (${run.model})`);
 			// UI-186 (ANYAG-0905): an answer that says a change was made that failed or was never made gets a notice (like
 			// the CI-141 warning of tickets the run never touched)
-			if (run.verdict?.falseClaim) {
-				const warning = falseClaimSentence(run.verdict.falseClaim);
+			if (verdict?.falseClaim) {
+				const warning = falseClaimSentence(verdict.falseClaim);
 				if (!checkNotices.includes(warning)) {
 					checkNotices.push(warning);
 					live.notices.push(warning);
@@ -648,8 +656,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			let note: string | undefined;
 			if (run.error) {
 				note = completionSkippedNotice(run.error);
-			} else if (run.verdict && !run.verdict.done && !goesOn) {
-				note = completionMissingNotice(run.verdict);
+			} else if (verdict && !verdict.done && !goesOn && !verdict.falseClaim) {
+				note = completionMissingNotice(verdict);
 			}
 			if (note && !checkNotices.includes(note)) {
 				checkNotices.push(note);
@@ -659,16 +667,37 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			addCheckEntries(entries, callId);
 			if (goesOn) {
 				sentBack++;
-				return { retry: completionContinueMessage(run.verdict!), ...(subUsage ? { subUsage } : {}) };
+				if (verdict!.falseClaim) {
+					claimRounds++;
+				}
+				return { retry: completionContinueMessage(verdict!), ...(subUsage ? { subUsage } : {}) };
 			}
 			return subUsage ? { subUsage } : {};
 		};
 		/** CI-190: the access refusals of this run (a folder outside the allowed ones, a permission not ticked). */
 		const access = new AccessRefusalTracker();
 		let accessStopped = false;
+		// UI-187 (ANYAG-0915): a file range inside one already read (or the same list / search) is not run again (one re-read
+		// after its result became a stub); calls in a row that bring nothing new get a reminder, then the tools go off
+		const fileReads = new RepeatedFileReads({ keepRecent: AGENT_LONG_RUN_STUBS.keepRecent, maxChars: AGENT_LONG_RUN_STUBS.headChars });
+		const noProgress = new NoProgressTracker();
 		const invokeTool = async (call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome> => {
-			const outcome = await invokeToolOnce(call, token, budget);
-			if (call.name === GOAL_NOT_REACHED_TOOL || call.name === SUBMIT_FINAL_ANSWER_TOOL || accessStopped) {
+			const ends = call.name === GOAL_NOT_REACHED_TOOL || call.name === SUBMIT_FINAL_ANSWER_TOOL;
+			const repeat = ends ? undefined : fileReads.check(call.name, call.args, live.step);
+			if (repeat?.kind === 'block') {
+				const remind = noProgress.onResult(call.name, repeat.text, true) === 'remind';
+				return { text: remind ? `${repeat.text}\n\n${NO_PROGRESS_REMINDER}` : repeat.text, blocked: repeat.text };
+			}
+			let outcome = await invokeToolOnce(call, token, budget);
+			if (!ends) {
+				fileReads.record(call.name, call.args, outcome.text, live.step, !!outcome.isError || !!outcome.blocked, readOnlyTools.has(call.name));
+				const remind = noProgress.onResult(call.name, outcome.text, !!outcome.blocked) === 'remind';
+				const notes = [repeat?.kind === 'reread' ? repeat.text : undefined, remind ? NO_PROGRESS_REMINDER : undefined].filter((n): n is string => !!n);
+				if (notes.length) {
+					outcome = { ...outcome, text: `${outcome.text}\n\n${notes.join('\n\n')}` };
+				}
+			}
+			if (ends || accessStopped) {
 				return outcome;
 			}
 			// CI-202: with asking, a refusal is answered by the user (the run goes on); without it (no window) the old stop
@@ -940,6 +969,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			...(routing.active ? { systemProvider: routing.providerFor('agent.notes'), parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {})
 		}, {
 			invokeTool,
+			// UI-187: the calls only repeat what the agent already read: tools off, it gives its result
+			wrapUpNow: () => noProgress.stalled,
 			onAnswer: async (text: string, budget: IAgentToolBudget, token: CancellationToken): Promise<IAgentAnswerReply> => {
 				if (!json) {
 					// CI-196: a text answer: judged by meaning against the goal

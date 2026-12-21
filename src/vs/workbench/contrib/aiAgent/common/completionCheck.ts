@@ -22,8 +22,10 @@ export const COMPLETION_CHECK_SYSTEM_PROMPT = [
 	'Required now: only what the goal and rules ask the agent itself to do in this run. Not required: features or later phases the goal only describes, or that it says to wait for (e.g. "stop after phase 1 and wait").',
 	'Use "What the run did" as the facts: a file or ticket counts only when it is listed there.',
 	// UI-186 (ANYAG-0905): an answer that says a change was made when its call failed or was never made
-	'If the final answer says something was created, changed, added, deleted or run, but "What the run did" does not show that change succeeding (the call failed, was not run, or is not listed), put that claim in "false_claim" (one short sentence) and set done to false.',
-	'Reply with JSON only: {"done": true|false, "missing": "what is still missing, one sentence, empty when done", "reason": "one short sentence", "false_claim": "the untrue claim, empty when none"}'
+	// UI-187 (ANYAG-0915): the claim is quoted word for word (the app checks the quote is really in the answer)
+	'If the final answer says something was created, changed, added, deleted or run, but "What the run did" does not show that change succeeding, copy that sentence of the answer word for word into "false_claim" (never your own words) and set done to false. Saying nothing was changed is no false claim.',
+	'If ANSWER LANGUAGE is given and the answer is mostly in another language, set "wrong_language" to true.',
+	'Reply with JSON only: {"done": true|false, "missing": "what is still missing, empty when done", "reason": "one short sentence", "false_claim": "the exact sentence, or empty", "wrong_language": true|false}'
 ].join('\n');
 
 export interface ICompletionVerdict {
@@ -32,6 +34,8 @@ export interface ICompletionVerdict {
 	readonly reason: string;
 	/** UI-186: a change the answer claims that the run did not make (empty: none). */
 	readonly falseClaim?: string;
+	/** UI-187: the answer is mostly in another language than the one asked for. */
+	readonly wrongLanguage?: boolean;
 }
 
 const LIMITS = { goal: 6000, rules: 3000, answer: 4000, did: 3000 };
@@ -69,13 +73,26 @@ export function runActivityList(changes: readonly IAiAgentChange[], toolsUsed: r
 	return lines.length ? lines.map((l, i) => `${i + 1}. ${l}`).join('\n') : 'Nothing: no tool was called and nothing was changed.';
 }
 
+/** What the check reads. */
+export interface ICompletionCheckInput {
+	readonly goal: string;
+	readonly rules?: string;
+	readonly answer: string;
+	readonly did: string;
+	/** UI-187: the language the answer must be in ("Chinese"); undefined: not checked. */
+	readonly language?: string;
+}
+
 /** The user message of the check. */
-export function completionCheckRequest(input: { readonly goal: string; readonly rules?: string; readonly answer: string; readonly did: string }): string {
+export function completionCheckRequest(input: ICompletionCheckInput): string {
 	const parts = [`=== GOAL ===\n${cut(input.goal, LIMITS.goal)}`];
 	if (input.rules?.trim()) {
 		parts.push(`=== RULES ===\n${cut(input.rules, LIMITS.rules)}`);
 	}
 	parts.push(`=== WHAT THE RUN DID ===\n${cut(input.did, LIMITS.did)}`);
+	if (input.language) {
+		parts.push(`=== ANSWER LANGUAGE ===\n${input.language} (the user's language)`);
+	}
 	parts.push(`=== FINAL ANSWER ===\n${cut(input.answer, LIMITS.answer) || '(empty)'}`);
 	parts.push('Is the task done now? JSON only.');
 	return parts.join('\n\n');
@@ -104,8 +121,53 @@ export function parseCompletionVerdict(text: string): ICompletionVerdict | strin
 	const str = (x: unknown) => typeof x === 'string' ? x.trim() : '';
 	const falseClaim = str(o.false_claim);
 	// UI-186: an untrue claim is never "done"
-	return { done: o.done && !falseClaim, missing: str(o.missing), reason: str(o.reason), ...(falseClaim ? { falseClaim } : {}) };
+	return { done: o.done && !falseClaim, missing: str(o.missing), reason: str(o.reason), ...(falseClaim ? { falseClaim } : {}), ...(o.wrong_language === true ? { wrongLanguage: true } : {}) };
 }
+
+/** UI-187: at most this many times per answer the AI is asked to correct an untrue claim. */
+export const FALSE_CLAIM_CORRECTIONS = 1;
+
+function normForQuote(text: string): string {
+	return String(text ?? '').replace(/[*_`>#]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/**
+ * UI-187 (ANYAG-0915): whether the judge's `quote` is really in the answer (whitespace and markdown marks normalised,
+ * case-insensitive; quotes around it and a final full stop do not count). Real case: the judge (the answering model
+ * itself) flagged "The agent claimed it implemented or modified code files..." - its own reasoning, not a sentence of
+ * the answer - three times, and the answer was regenerated twice.
+ */
+export function quoteInAnswer(quote: string, answer: string): boolean {
+	const q = normForQuote(quote).replace(/^["'\u201c\u2018\u300c]+|["'\u201d\u2019\u300d]+$/g, '').replace(/[.\u3002!\uff01]+$/, '').trim();
+	return q.length >= 6 && normForQuote(answer).includes(q);
+}
+
+/** What the run did that decides whether a claim of a change can be true. */
+export interface IChangeCalls {
+	/** Change calls that ran and succeeded. */
+	readonly succeeded: number;
+	/** Change calls that failed or were not run. */
+	readonly failed: number;
+}
+
+/**
+ * UI-187: the verdict with its `falseClaim` kept only when the claim is real: its quote is in the answer AND it is not
+ * backed by a successful change (no change call succeeded, or one failed). Otherwise the flag is dropped and the check
+ * counts as done (the judge's complaint was only that claim). `ignored`: a flag was dropped.
+ */
+export function confirmFalseClaim(v: ICompletionVerdict, answer: string, calls: IChangeCalls): { readonly verdict: ICompletionVerdict; readonly ignored: boolean } {
+	if (!v.falseClaim) {
+		return { verdict: v, ignored: false };
+	}
+	const backed = calls.succeeded > 0 && calls.failed === 0;
+	if (quoteInAnswer(v.falseClaim, answer) && !backed) {
+		return { verdict: v, ignored: false };
+	}
+	return { verdict: { done: true, missing: '', reason: v.reason, ...(v.wrongLanguage ? { wrongLanguage: true } : {}) }, ignored: true };
+}
+
+/** UI-187: the line of the check's step when a false-claim flag was dropped. */
+export const FALSE_CLAIM_IGNORED = 'A flag about a claimed change was ignored: its quote is not in the answer, or a change call did succeed.';
 
 /** UI-186: the sentence about an untrue claim of an answer (a notice of the card, the correction line of Agent Central). */
 export function falseClaimSentence(claim: string): string {
@@ -114,14 +176,14 @@ export function falseClaimSentence(claim: string): string {
 }
 
 /** The message that sends the agent back to work. */
-export function completionContinueMessage(v: ICompletionVerdict, chat = false): string {
+export function completionContinueMessage(v: ICompletionVerdict, chat = false, language?: string): string {
 	if (v.falseClaim) {
 		// UI-186: correct the answer; the change is done again only when the task asks for it
-		return `Your answer says "${v.falseClaim}", but what this ${chat ? 'answer' : 'run'} really did shows that change did not succeed. Correct your final answer: say plainly what was done and what was not. Do not try the change again unless ${chat ? 'the user\'s latest message' : 'the goal'} asks for it.`;
+		return `Your answer says "${v.falseClaim}", but what this ${chat ? 'answer' : 'run'} really did shows that change did not succeed. Correct your final answer: say plainly what was done and what was not. Do not try the change again unless ${chat ? 'the user\'s latest message' : 'the goal'} asks for it.${language ? ` ${language}` : ''}`;
 	}
 	// ANYAG-0882: Agent Central has no report_goal_not_reached (a card's way to end a run): it says so in its answer
 	const cannot = chat ? 'If no tool can do it, say plainly in your answer what is missing and why.' : 'If you cannot do it, call report_goal_not_reached with the reason.';
-	return `Not done yet. A check of your answer against the goal found this missing: ${v.missing || v.reason || 'part of the goal'}${v.reason && v.missing ? ` (${v.reason})` : ''}. Do it now with your tools, then give your final answer again. ${cannot}`;
+	return `Not done yet. A check of your answer against the goal found this missing: ${v.missing || v.reason || 'part of the goal'}${v.reason && v.missing ? ` (${v.reason})` : ''}. Do it now with your tools, then give your final answer again. ${cannot}${language ? ` ${language}` : ''}`;
 }
 
 /** The notice of an answer accepted although the check still found something missing. */
@@ -139,5 +201,6 @@ export function completionStepText(v: ICompletionVerdict | undefined, error?: st
 	if (!v) {
 		return `Skipped: ${error ?? 'unknown error'}`;
 	}
-	return v.done ? `Done.${v.reason ? ` ${v.reason}` : ''}` : `Not done. Missing: ${v.missing || '(not said)'}${v.reason ? `\nReason: ${v.reason}` : ''}`;
+	const lang = v.wrongLanguage ? '\nThe answer is not in the user\'s language.' : '';
+	return v.done ? `Done.${v.reason ? ` ${v.reason}` : ''}${lang}` : `Not done. Missing: ${v.missing || '(not said)'}${v.reason ? `\nReason: ${v.reason}` : ''}${lang}`;
 }

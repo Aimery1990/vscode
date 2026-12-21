@@ -4,7 +4,7 @@
 
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
-import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, NOTES_TRANSCRIPT, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, TOOLS_OFF_MESSAGE, TOOLS_OFF_NOTICE, toolsOffDue, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
+import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, NOTES_TRANSCRIPT, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, NO_PROGRESS_TOOLS_OFF_MESSAGE, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_MESSAGE, TOOLS_OFF_NOTICE, toolsOffDue, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
 import { coerceArgsToSchema, toolArgsErrorForModel } from '../common/toolArgs.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { AnthropicAdapter } from './llmProviders/anthropicAdapter.js';
@@ -89,6 +89,10 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	let wrapUpText: string | undefined;
 	// UI-185: the model may only write text now (toolsOffDue)
 	let toolsOff = false;
+	// UI-187: the tools were turned off because the model's calls brought nothing new (callbacks.wrapUpNow)
+	let stalled = false;
+	// UI-187: every message the loop adds ends with the answer language
+	const lang = (text: string) => request.languageRule?.trim() ? `${text} ${request.languageRule.trim()}` : text;
 	let lastStepTokens = 0;
 	let toolCalls = 0;
 	let finalText = '';
@@ -170,7 +174,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			}
 			if (toolsOff) {
 				adapter.setToolsOff(true);
-				adapter.addUserMessage(TOOLS_OFF_MESSAGE);
+				adapter.addUserMessage(lang(stalled ? NO_PROGRESS_TOOLS_OFF_MESSAGE : TOOLS_OFF_MESSAGE));
 			}
 			notice('The earlier steps were summarized into notes for the AI, to keep each request small.');
 			return true;
@@ -213,16 +217,24 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				const limit = wrapUpDue({ steps: steps + subSteps, maxSteps, tokens: counted(), maxTokens: request.maxTotalTokens, lastStepTokens, elapsedMs, timeLimitMs: request.timeLimitMs, avgStepMs: elapsedMs / steps }, long.wrapUp);
 				if (limit) {
 					wrappedUp = limit;
-					wrapUpText = wrapUpMessage(limit, leftOf(limit, maxSteps), long.wrapUp.extra);
+					wrapUpText = lang(wrapUpMessage(limit, leftOf(limit, maxSteps), long.wrapUp.extra));
 					addUserMessage(wrapUpText);
 					notice(wrapUpNotice(limit));
 				}
+			}
+			if (!toolsOff && steps > 0 && callbacks.wrapUpNow?.()) {
+				// UI-187: the calls only repeat what the model already has: tools off, it writes its answer now
+				toolsOff = true;
+				stalled = true;
+				adapter.setToolsOff(true);
+				addUserMessage(lang(NO_PROGRESS_TOOLS_OFF_MESSAGE));
+				notice(NO_PROGRESS_TOOLS_OFF_NOTICE);
 			}
 			if (!toolsOff && steps > 0 && toolsOffDue(long?.wrapUp, Number.isFinite(maxSteps) ? maxSteps - steps - subSteps : undefined, wrappedUp)) {
 				// UI-185: the last steps go without tools: the model must write its answer with what it has
 				toolsOff = true;
 				adapter.setToolsOff(true);
-				addUserMessage(TOOLS_OFF_MESSAGE);
+				addUserMessage(lang(TOOLS_OFF_MESSAGE));
 				notice(TOOLS_OFF_NOTICE);
 			}
 			steps++;
@@ -291,6 +303,12 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			if (turn.text) {
 				finalText = turn.text;
 			}
+			if (stalled && turn.toolCalls.length > 0) {
+				// UI-187: its tools are off because its calls only repeated, yet it asks for tools again: they are not run and
+				// the run ends (the caller writes the answer from what was read: Agent Central's conclusion call)
+				stopReason = 'done';
+				break;
+			}
 			if (turn.toolCalls.length === 0) {
 				// CI-196: the answer check may make a model call of its own (the completion check): it is awaited and its
 				// tokens count toward the run; a failing check never ends the run
@@ -317,7 +335,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					if (!turn.text.trim() && toolCalls > 0) {
 						if (!nudged) {
 							nudged = true;
-							addUserMessage(EMPTY_ANSWER_NUDGE);
+							addUserMessage(lang(EMPTY_ANSWER_NUDGE));
 							continue;
 						}
 						emptyAnswer = true;
@@ -423,6 +441,6 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	}
 	// CI-191: a run that did not finish (or ended early after the wrap-up message) leaves its notes and its steps since
 	// the last fold (Continue goes on from them)
-	const progress = long && (stopReason !== 'done' || wrappedUp) && (log.length > foldedUpTo || notes) ? { ...(notes ? { notes } : {}), recent: renderTranscript(log.slice(foldedUpTo), long.progressTranscript ?? PROGRESS_TRANSCRIPT) } : undefined;
-	return { finalText, stopReason: stopReason!, steps, toolCalls, usage: total(), notices, ...(error ? { error } : {}), ...(emptyAnswer ? { emptyAnswer: true } : {}), ...(wrappedUp ? { wrappedUp } : {}), ...(progress ? { progress } : {}), ...(folds ? { folds } : {}), ...(Object.keys(byModel).length ? { usageByModel: byModel } : {}), ...(subSteps ? { subSteps } : {}) };
+	const progress = long && (stopReason !== 'done' || wrappedUp || stalled) && (log.length > foldedUpTo || notes) ? { ...(notes ? { notes } : {}), recent: renderTranscript(log.slice(foldedUpTo), long.progressTranscript ?? PROGRESS_TRANSCRIPT) } : undefined;
+	return { finalText, stopReason: stopReason!, steps, toolCalls, usage: total(), notices, ...(error ? { error } : {}), ...(emptyAnswer ? { emptyAnswer: true } : {}), ...(wrappedUp ? { wrappedUp } : {}), ...(progress ? { progress } : {}), ...(folds ? { folds } : {}), ...(Object.keys(byModel).length ? { usageByModel: byModel } : {}), ...(subSteps ? { subSteps } : {}), ...(stalled ? { stalled: true } : {}) };
 }

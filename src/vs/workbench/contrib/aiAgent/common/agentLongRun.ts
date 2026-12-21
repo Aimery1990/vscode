@@ -248,6 +248,12 @@ export const TOOLS_OFF_MESSAGE = 'Your tools are now turned off because the limi
 /** UI-185: the notice when the tools were turned off for the last steps. */
 export const TOOLS_OFF_NOTICE = 'The limit was near, so the AI\'s tools were turned off for its last steps and it writes its answer with what it has.';
 
+/** UI-187: what the model is told when its tools are turned off because its calls brought nothing new. */
+export const NO_PROGRESS_TOOLS_OFF_MESSAGE = 'Your last tool calls brought nothing new: they repeated reads you already have. Your tools are now turned off. Write your final answer now from what you already read, with the specifics you found.';
+
+/** UI-187: the notice when the tools were turned off because the calls brought nothing new. */
+export const NO_PROGRESS_TOOLS_OFF_NOTICE = 'The AI kept repeating reads that brought nothing new, so its tools were turned off and it writes its answer with what it has.';
+
 /** UI-185: whether the next request goes without tools (`stepsLeft`: undefined when the step limit is not set). */
 export function toolsOffDue(o: IWrapUpOptions | undefined, stepsLeft: number | undefined, wrappedUp: WrapUpLimit | undefined): boolean {
 	if (o?.toolsOffAtStepsLeft === undefined) {

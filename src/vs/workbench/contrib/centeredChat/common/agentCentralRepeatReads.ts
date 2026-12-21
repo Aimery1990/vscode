@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AI_AGENT_PERMISSIONS } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { FILE_READ_TOOLS, FileReadCheck, IShortenedResults, NO_PROGRESS_REMINDER, NoProgressAction, NoProgressTracker, RepeatedFileReads } from '../../aiAgent/common/repeatFileReads.js';
 
 /*
  * CI-167 (ANYAG-0744): one Agent Central answer has a step limit (AGENT_CENTRAL_MAX_STEPS). Building a workflow used up
@@ -49,6 +50,9 @@ export const FOLDER_DIVE_LENGTH = 3;
 /** UI-185: what the model reads after a read loop (added to the last result). */
 export const READ_LOOP_REMINDER = 'You have enough to answer; answer now. (AnyAgent note: you read these one small piece at a time. Write your answer with what you have; read more only if the answer really needs it, and then read the whole thing in one call, e.g. field_path \'/Custom/<card>\'.)';
 
+/** UI-187: the reminder after several calls in a row that brought nothing new (shared with the AI Agent card). */
+export { NO_PROGRESS_REMINDER };
+
 function str(v: unknown): string {
 	return typeof v === 'string' ? v.trim() : '';
 }
@@ -71,6 +75,37 @@ export class AgentCentralRepeatedReads {
 	private fieldRun = { key: '', count: 0, reminded: false };
 	/** UI-185: the current run of folder listings each inside the one before */
 	private folderRun = { last: '', count: 0, reminded: false };
+	/** UI-187: repeated file reads (ranges inside earlier ones) and list / search calls */
+	private readonly fileReads: RepeatedFileReads;
+	/** UI-187: calls in a row that brought nothing new */
+	private readonly noProgress = new NoProgressTracker();
+
+	/**
+	 * @param shortened which older tool results the loop shortens (UI-187: a read whose result was shortened may run once more)
+	 * @param languageRule UI-187: the sentence every text for the model ends with ("Answer in Chinese (the user's language).")
+	 */
+	constructor(shortened?: IShortenedResults, private readonly languageRule = '') {
+		this.fileReads = new RepeatedFileReads(shortened, languageRule);
+	}
+
+	private lang(text: string): string {
+		return this.languageRule ? `${text} ${this.languageRule}` : text;
+	}
+
+	/** UI-187: the tools should be turned off now: the calls only repeat (see NoProgressTracker). */
+	get stalled(): boolean {
+		return this.noProgress.stalled;
+	}
+
+	/** UI-187: after each call (blocked or run): whether to remind the model to answer, or to turn its tools off. */
+	afterCall(toolId: string, resultText: string, blocked: boolean): NoProgressAction {
+		return this.noProgress.onResult(toolId, resultText, blocked);
+	}
+
+	/** UI-187: {@link NO_PROGRESS_REMINDER} with the answer language. */
+	get noProgressReminder(): string {
+		return this.lang(NO_PROGRESS_REMINDER);
+	}
 
 	/**
 	 * UI-185: after a call ran: {@link READ_LOOP_REMINDER} when it continues a read loop (once per loop), else undefined.
@@ -84,7 +119,7 @@ export class AgentCentralRepeatedReads {
 			this.folderRun = { last: '', count: 0, reminded: false };
 			if (this.fieldRun.count >= READ_LOOP_LENGTH && !this.fieldRun.reminded) {
 				this.fieldRun.reminded = true;
-				return READ_LOOP_REMINDER;
+				return this.lang(READ_LOOP_REMINDER);
 			}
 			return undefined;
 		}
@@ -95,7 +130,7 @@ export class AgentCentralRepeatedReads {
 			this.fieldRun = { key: '', count: 0, reminded: false };
 			if (this.folderRun.count >= FOLDER_DIVE_LENGTH && !this.folderRun.reminded) {
 				this.folderRun.reminded = true;
-				return READ_LOOP_REMINDER;
+				return this.lang(READ_LOOP_REMINDER);
 			}
 			return undefined;
 		}
@@ -109,6 +144,19 @@ export class AgentCentralRepeatedReads {
 	 * Call {@link done} after a call ran.
 	 */
 	check(toolId: string, args: Record<string, unknown> | undefined, step: number): string | undefined {
+		const c = this.checkCall(toolId, args, step);
+		return c?.kind === 'block' ? c.text : undefined;
+	}
+
+	/**
+	 * Before a call runs: `block` (not run again; the text the model gets), `reread` (UI-187: runs once more because the
+	 * earlier result was shortened; the note goes after its result) or undefined (run it). Call {@link ran} after it ran.
+	 */
+	checkCall(toolId: string, args: Record<string, unknown> | undefined, step: number): FileReadCheck {
+		if (FILE_READ_TOOLS.includes(toolId)) {
+			// UI-187: a file range inside one already read, or the same list / search: never a third time
+			return this.fileReads.check(toolId, args, step);
+		}
 		if (!isAgentCentralReadTool(toolId)) {
 			return undefined;
 		}
@@ -116,12 +164,19 @@ export class AgentCentralRepeatedReads {
 		const prev = this.seen.get(key);
 		if (prev && prev.blocked === 0) {
 			prev.blocked++;
-			return `Not run again: you already called ${toolId} with the same arguments at step ${prev.step} of this answer, and nothing was changed since, so the result is the same. Use that result and go on with the next step (one anyagent_edit_workflow call can add many nodes with their cards).`;
+			this.fileReads.noteBlocked();
+			return { kind: 'block', text: this.lang(`Not run again: you already called ${toolId} with the same arguments at step ${prev.step} of this answer, and nothing was changed since, so the result is the same. Use that result and go on with the next step (one anyagent_edit_workflow call can add many nodes with their cards).`) };
 		}
 		if (!prev) {
 			this.seen.set(key, { step, blocked: 0 });
 		}
 		return undefined;
+	}
+
+	/** UI-187: after a call ran (not a blocked one): {@link done} and the file reads it covers from now on. */
+	ran(toolId: string, args: Record<string, unknown> | undefined, resultText: string, step: number, failed: boolean): void {
+		this.done(toolId);
+		this.fileReads.record(toolId, args, resultText, step, failed, isAgentCentralReadTool(toolId));
 	}
 
 	/** After a call ran: a change call makes every earlier read stale; a build call raises the step limit. */

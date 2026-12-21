@@ -107,6 +107,10 @@ export class AgentCentralClaimGuard {
 	private readonly log: string[] = [];
 	private _state: ClaimGuardState = 'clean';
 	private readonly corrections: string[] = [];
+	/** UI-187: change calls of this answer that failed (not blocked reads) */
+	private failedChangeCalls = 0;
+	/** UI-187: the answer rewritten into the user's language (the original text and its rewrite) */
+	private rewrite: { readonly from: string; readonly to: string; readonly line: string } | undefined;
 
 	get state(): ClaimGuardState {
 		return this._state;
@@ -123,6 +127,8 @@ export class AgentCentralClaimGuard {
 		const ok = !blocked && !toolResultFailed(resultText);
 		if (ok) {
 			this.ok.set(toolId, (this.ok.get(toolId) ?? 0) + 1);
+		} else if (!isAgentCentralReadTool(toolId)) {
+			this.failedChangeCalls++;
 		}
 		// UI-186: a failed change says so with its error (the completion check sees a claimed change that failed)
 		const why = ok ? '' : failureReason(resultText);
@@ -146,6 +152,19 @@ export class AgentCentralClaimGuard {
 			}
 		}
 		return n;
+	}
+
+	/** UI-187: change calls of this answer that failed or were not run. */
+	get failedChanges(): number {
+		return this.failedChangeCalls;
+	}
+
+	/**
+	 * UI-187: the answer `from` was rewritten into the user's language (`to`): the shown answer has `to` in its place and
+	 * `line` under it.
+	 */
+	setRewrite(from: string, to: string, line: string): void {
+		this.rewrite = { from, to, line };
 	}
 
 	/** Why a final reply is flagged (fake tool records), or undefined. */
@@ -185,7 +204,14 @@ export class AgentCentralClaimGuard {
 
 	/** The answer as shown and saved: fake record lines removed, FAKE_CLAIM_WARNING under it when it failed. */
 	finishAnswer(text: string): string {
-		const stripped = stripFakeRecordLines(text, this.calls > 0);
+		let stripped = stripFakeRecordLines(text, this.calls > 0);
+		if (this.rewrite) {
+			// UI-187: the answer in the user's language in place of the one in another language (its last place)
+			const at = stripped.lastIndexOf(this.rewrite.from);
+			stripped = at >= 0 && this.rewrite.from
+				? `${stripped.slice(0, at)}${this.rewrite.to}${stripped.slice(at + this.rewrite.from.length)}\n\n${this.rewrite.line}`
+				: `${stripped}\n\n${this.rewrite.to}\n\n${this.rewrite.line}`;
+		}
 		// UI-186: the corrections of untrue claims, in the same bold warning line as FAKE_CLAIM_WARNING
 		const lines = [...(this.failed ? [FAKE_CLAIM_WARNING] : []), ...this.corrections.map(c => `${ANSWER_CORRECTION_START} ${c}`)];
 		return lines.length ? `${stripped}\n\n${lines.map(l => `**${l}**`).join('\n\n')}` : stripped;

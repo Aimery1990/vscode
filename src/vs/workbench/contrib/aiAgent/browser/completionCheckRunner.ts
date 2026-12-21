@@ -4,7 +4,7 @@
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IAgentLoopProvider, IAgentUsage, redactSecret } from '../common/agentLoop.js';
-import { COMPLETION_CHECK_SYSTEM_PROMPT, completionCheckRequest, ICompletionVerdict, parseCompletionVerdict } from '../common/completionCheck.js';
+import { COMPLETION_CHECK_SYSTEM_PROMPT, completionCheckRequest, ICompletionCheckInput, ICompletionVerdict, parseCompletionVerdict } from '../common/completionCheck.js';
 import { createLlmAdapter } from './agentLoopEngine.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
 
@@ -23,7 +23,7 @@ export interface ICompletionCheckRun {
 	readonly request: string;
 }
 
-export async function runCompletionCheck(transport: ILlmTransport, provider: IAgentLoopProvider, input: { readonly goal: string; readonly rules?: string; readonly answer: string; readonly did: string }, token: CancellationToken): Promise<ICompletionCheckRun> {
+export async function runCompletionCheck(transport: ILlmTransport, provider: IAgentLoopProvider, input: ICompletionCheckInput, token: CancellationToken): Promise<ICompletionCheckRun> {
 	const started = Date.now();
 	const request = completionCheckRequest(input);
 	const model = provider.model;

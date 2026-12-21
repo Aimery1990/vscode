@@ -230,6 +230,7 @@ suite('CI-191 long agent runs', () => {
 	} as unknown as IAgentCredentialService;
 	const toolData = (id: string): IToolData => ({ id, displayName: id, modelDescription: `desc ${id}`, source: ToolDataSource.Internal, inputSchema: { type: 'object', properties: {} } });
 
+	let cardReads = 0;
 	async function runCard(config: IAiAgentConfig, replies: ScriptedReply[] | ((r: unknown, i: number) => ScriptedReply), over: Partial<IAiAgentCardRunInput> = {}) {
 		const transport = new FakeLlmTransport(replies as ScriptedReply[]);
 		const record = await runAiAgentCard({
@@ -237,7 +238,8 @@ suite('CI-191 long agent runs', () => {
 			transport,
 			tools: {
 				getTool: id => id === 'anyagent_get_ticket_data' ? toolData(id) : undefined,
-				invokeTool: async (): Promise<IToolResult> => ({ content: [{ kind: 'text', value: `{"ticket":"ANYAG-0001","note":"uses ${KEY}"}` }] })
+				// UI-187: each read brings something new (the same result again and again now ends the reading as a loop)
+				invokeTool: async (): Promise<IToolResult> => ({ content: [{ kind: 'text', value: `{"ticket":"ANYAG-0001","read":${++cardReads},"note":"uses ${KEY}"}` }] })
 			},
 			resolveTicketFolder: async () => '/ws/ANYAG-0001'
 		}, {
