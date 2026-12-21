@@ -5,7 +5,7 @@
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import './media/accountSettings.css';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
-import { $, addDisposableListener, append } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement } from '../../../../base/browser/dom.js';
 import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -35,6 +35,7 @@ import { formatContextLength, formatPerMillion, getModelPriceCatalog, IModelPric
 import { defaultModelIdOf, inputPriceReader, isAutoModelOn, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
 import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, FAST_MODEL_HELP, FAST_MODEL_LABEL, routingNoOpReason, STRONG_MODEL_HELP, STRONG_MODEL_LABEL, TIER_DEFAULT_RULES, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
 import { createModelPickerField } from '../../customModules/browser/modelPickerField.js';
+import { orderProviderCards, PROVIDER_CARD_DISABLED_SUFFIX, PROVIDER_CARD_PICKER_LABEL, PROVIDER_CARD_SELECTED_STORAGE_KEY, restoredScrollTop, selectedProviderCard, selectionAfterDelete } from '../common/providerCardOrder.js';
 import { accButton, accField, accIconButton, accPill, accSelectWrap } from '../../customModules/browser/componentCardStyles.js';
 
 export type AccountPanelTab = 'Account' | 'General' | 'Permissions' | 'Credentials' | 'Appearance' | 'Models' | 'VoiceModels' | 'Customizations';
@@ -160,6 +161,132 @@ function showResult(box: HTMLElement, textEl: HTMLElement, iconEl: HTMLElement, 
 	return text;
 }
 
+/** UI-189: where the page was before a redraw: scroll position and the focused control (to find it again after). */
+interface ISettingsView {
+	readonly scrollTop: number;
+	/** Inner scroll areas (an expanded price table): their class, which one of that class in the card / page, and the scrollTop. */
+	readonly inner: readonly { readonly cardId: string | undefined; readonly cls: string; readonly index: number; readonly top: number }[];
+	readonly focus?: {
+		/** The control itself: some controls (the Configure New API Credential form) are moved into the new page. */
+		readonly el: HTMLElement;
+		readonly cardId: string | undefined;
+		readonly tag: string;
+		readonly label: string | null;
+		readonly cls: string;
+		readonly index: number;
+		/** Top of the card the control is in (else of the control), relative to the scroll content: kept on screen. */
+		readonly top: number;
+		readonly selection?: { readonly start: number | null; readonly end: number | null };
+	};
+}
+
+/** Every element under `root` (in document order) that matches `test`. */
+function descendantsOf(root: HTMLElement, test: (el: HTMLElement) => boolean): HTMLElement[] {
+	const out: HTMLElement[] = [];
+	const walk = (el: Element) => {
+		for (const child of Array.from(el.children)) {
+			if (isHTMLElement(child)) {
+				if (test(child)) {
+					out.push(child);
+				}
+				walk(child);
+			}
+		}
+	};
+	walk(root);
+	return out;
+}
+
+/** The card a control is in (data-credential-id), else the page. */
+function viewScopeOf(el: HTMLElement, container: HTMLElement): { scope: HTMLElement; cardId: string | undefined } {
+	for (let n: HTMLElement | null = el; n && n !== container; n = n.parentElement) {
+		const id = n.getAttribute('data-credential-id');
+		if (id) {
+			return { scope: n, cardId: id };
+		}
+	}
+	return { scope: container, cardId: undefined };
+}
+
+function contentTopOf(el: HTMLElement, container: HTMLElement): number {
+	return el.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+}
+
+/** The card (data-credential-id) shown in the page, if any. */
+function cardInView(container: HTMLElement, cardId: string): HTMLElement | undefined {
+	return descendantsOf(container, e => e.getAttribute('data-credential-id') === cardId)[0];
+}
+
+function captureView(container: HTMLElement): ISettingsView {
+	const inner = descendantsOf(container, e => e.scrollTop > 0).map(el => {
+		const { scope, cardId } = viewScopeOf(el, container);
+		return { cardId, cls: el.className, index: descendantsOf(scope, e => e.className === el.className).indexOf(el), top: el.scrollTop };
+	});
+	const active = container.ownerDocument.activeElement;
+	if (!isHTMLElement(active) || !container.contains(active) || active === container) {
+		return { scrollTop: container.scrollTop, inner };
+	}
+	const { scope, cardId } = viewScopeOf(active, container);
+	const anchor = cardId ? scope : active;
+	const index = descendantsOf(scope, e => e.tagName === active.tagName).indexOf(active);
+	const isText = (isHTMLInputElement(active) && /^(text|password|search|url|email|number)$/.test(active.type)) || isHTMLTextAreaElement(active);
+	return {
+		scrollTop: container.scrollTop,
+		inner,
+		focus: {
+			el: active, cardId, tag: active.tagName, label: active.getAttribute('aria-label'), cls: active.className, index, top: contentTopOf(anchor, container),
+			selection: isText ? { start: (active as HTMLInputElement).selectionStart, end: (active as HTMLInputElement).selectionEnd } : undefined
+		}
+	};
+}
+
+/** Puts the scroll position and the focus back after a redraw (the focused control stays where it was on screen). */
+function restoreView(container: HTMLElement, view: ISettingsView): void {
+	const max = () => container.scrollHeight - container.clientHeight;
+	container.scrollTop = restoredScrollTop(view.scrollTop, undefined, undefined, max());
+	for (const s of view.inner) {
+		const scope = s.cardId ? cardInView(container, s.cardId) : container;
+		const el = scope ? descendantsOf(scope, e => e.className === s.cls)[s.index] : undefined;
+		if (el) {
+			el.scrollTop = s.top;
+		}
+	}
+	const f = view.focus;
+	if (!f) {
+		return;
+	}
+	let target: HTMLElement | undefined = container.contains(f.el) ? f.el : undefined;
+	let scope: HTMLElement = container;
+	if (f.cardId) {
+		const card = cardInView(container, f.cardId);
+		if (!card) {
+			return; // another card is shown now (deleted, or another one picked)
+		}
+		scope = card;
+		container.scrollTop = restoredScrollTop(view.scrollTop, f.top, contentTopOf(card, container), max());
+	}
+	if (!target) {
+		// the same control in the new page: same label, else (fields only) the same position
+		const same = descendantsOf(scope, e => e.tagName === f.tag);
+		target = (f.label !== null ? same.find(e => e.getAttribute('aria-label') === f.label && e.className === f.cls) : undefined)
+			?? (f.tag !== 'BUTTON' && same[f.index]?.className === f.cls ? same[f.index] : undefined);
+	}
+	if (!target) {
+		return;
+	}
+	if (!f.cardId) {
+		container.scrollTop = restoredScrollTop(view.scrollTop, f.top, contentTopOf(target, container), max());
+	}
+	target.focus({ preventScroll: true });
+	if (f.selection && (isHTMLInputElement(target) || isHTMLTextAreaElement(target))) {
+		try {
+			target.setSelectionRange(f.selection.start, f.selection.end);
+		} catch {
+			// not a text control
+		}
+	}
+}
+
 export class AccountManagementDialog extends Disposable {
 	private container: HTMLElement | undefined;
 	private activeTab: AccountPanelTab = 'Account';
@@ -190,6 +317,16 @@ export class AccountManagementDialog extends Disposable {
 
 	/** Listeners of the Agent Customizations tab; cleared whenever the tab is rendered again or the dialog closes. */
 	private readonly _customizationsDisposables = this._register(new DisposableStore());
+
+	/** UI-189: the newest redraw (an older one that finishes later is dropped). */
+	private _renderGeneration = 0;
+	/** UI-189: the provider order shown since the page was opened (kept while it stays open). */
+	private _providerOrder: string[] | undefined;
+	/** UI-189: the "Configure New API Credential" form, kept across redraws so text typed into it is not lost. */
+	private _addCredentialForm: HTMLElement | undefined;
+	/** UI-189: per key, the price table's "Show all" and sort, and the open "How the defaults are chosen", kept across redraws. */
+	private readonly _tableView = new Map<string, { expanded: boolean; sortKey: 'name' | 'input' | 'output'; sortAsc: boolean }>();
+	private readonly _openTierRules = new Set<string>();
 
 	private _requestService: IRequestService | undefined;
 	private _priceCatalog: IModelPriceCatalog | undefined;
@@ -224,7 +361,7 @@ export class AccountManagementDialog extends Disposable {
 			this.tabTitleSpan.textContent = TAB_CRUMBS[tab];
 		}
 		this.renderNavFn?.();
-		await this.renderContent(contentArea, targetDocument);
+		await this.renderContent(contentArea, targetDocument, true);
 	}
 
 	private async createModal(): Promise<void> {
@@ -281,16 +418,29 @@ export class AccountManagementDialog extends Disposable {
 
 		// Asynchronously populate content safely
 		try {
-			await this.renderContent(contentArea, targetDocument);
+			await this.renderContent(contentArea, targetDocument, true);
 		} catch (err) {
 			console.error('Failed to populate Account Panel content:', err);
 		}
 	}
 
-	private async renderContent(container: HTMLElement, targetDocument: Document): Promise<void> {
-		container.textContent = '';
+	/**
+	 * Draws the current page. `opened`: the page was just opened (tab switch / dialog open): starts at the top and works
+	 * out the provider order again. Otherwise (UI-189: a change on the page redraws it) the new page is built off screen
+	 * and swapped in, the scroll position is kept (the card being edited stays where it was on screen) and the focus and
+	 * caret go back to the same control.
+	 */
+	private async renderContent(container: HTMLElement, targetDocument: Document, opened = false): Promise<void> {
+		const generation = ++this._renderGeneration;
+		if (opened) {
+			this._providerOrder = undefined;
+			this._addCredentialForm = undefined;
+			this._tableView.clear();
+			this._openTierRules.clear();
+		}
+		const view = opened ? undefined : captureView(container);
 		this._credentialsDisposables.clear();
-		const page = append(container, $('div.aas-page', { 'data-page': this.activeTab }));
+		const page = $('div.aas-page', { 'data-page': this.activeTab });
 
 		if (this.activeTab === 'Account') {
 			await this.renderAccountTab(page, container, targetDocument);
@@ -298,7 +448,8 @@ export class AccountManagementDialog extends Disposable {
 			this.renderPermissionsTab(page);
 		} else if (this.activeTab === 'Credentials') {
 			// CI-34: Settings → Credentials
-			this._credentialsDisposables.clear();
+			container.textContent = '';
+			append(container, page);
 			const tab = this._credentialsDisposables.add(this.instantiationService.createInstance(CredentialsSettingsTab));
 			await tab.render(page, targetDocument);
 		} else if (this.activeTab === 'Models') {
@@ -310,7 +461,18 @@ export class AccountManagementDialog extends Disposable {
 		} else {
 			this.renderGenericTab(page, this.activeTab);
 		}
-		container.scrollTop = 0;
+		if (generation !== this._renderGeneration) {
+			return; // a newer redraw started meanwhile
+		}
+		if (page.parentElement !== container) {
+			container.textContent = '';
+			append(container, page);
+		}
+		if (view) {
+			restoreView(container, view);
+		} else {
+			container.scrollTop = 0;
+		}
 	}
 
 	// ------------------------------------------------------------------ Account Profile
@@ -517,6 +679,8 @@ export class AccountManagementDialog extends Disposable {
 			append(box, $('div.aas-desc.aas-tier-noop', { role: 'note', style: 'padding: 8px 16px 0;' }, noOp));
 		}
 		const rules = append(box, $<HTMLDetailsElement>('details.aas-tier-rules', { style: 'padding: 8px 16px 10px;' }));
+		rules.open = this._openTierRules.has(cred.id);
+		rules.ontoggle = () => { if (rules.open) { this._openTierRules.add(cred.id); } else { this._openTierRules.delete(cred.id); } };
 		append(rules, $('summary.aas-desc', { style: 'cursor: pointer;' }, 'How the defaults are chosen'));
 		for (const line of TIER_DEFAULT_RULES) {
 			append(rules, $('div.aas-desc', undefined, line));
@@ -564,6 +728,44 @@ export class AccountManagementDialog extends Disposable {
 		}
 	}
 
+	/** UI-189: "Title" of one key: the name shown in the picker and the prompt nodes' provider dropdown. Saved on Enter or on leaving the box. */
+	private renderTitleRow(credCard: HTMLElement, cred: IAgentCredential, container: HTMLElement, targetDocument: Document): void {
+		append(credCard, $('div.aas-divider'));
+		const row = append(credCard, $('div.aas-row.aas-provider-title-row'));
+		append(row, $('div.aas-row-main', undefined,
+			$('div.aas-name.aas-name-sm', undefined, 'Title'),
+			$('div.aas-desc', undefined, 'Your own name for this key. It is shown in the Provider card list above and in the provider dropdown of prompt nodes. Press Enter or leave the box to save.')
+		));
+		const input = textInput('Title of this key', cred.name);
+		input.classList.add('aas-provider-title');
+		input.setAttribute('aria-label', 'Title of this key');
+		append(row, $('div.aas-control', undefined, input));
+		let saving = false;
+		const save = async () => {
+			const name = input.value.trim();
+			if (saving || !name || name === cred.name) {
+				if (!name) {
+					input.value = cred.name;
+				}
+				return;
+			}
+			saving = true;
+			const fresh = (await this.agentCredentialService.getCredential(cred.id)) ?? cred;
+			await this.agentCredentialService.updateCredential({ ...fresh, name });
+			this.notificationService.status(`Renamed '${cred.name}' to '${name}'.`, { hideAfter: 3000 });
+			await this.renderContent(container, targetDocument);
+		};
+		input.onchange = () => { void save(); };
+		input.onkeydown = e => {
+			if (e.key === 'Enter') {
+				e.preventDefault();
+				void save();
+			} else if (e.key === 'Escape') {
+				input.value = cred.name;
+			}
+		};
+	}
+
 	/** CI-163: "Make ticket summaries automatically" (uses the Default Model; on by default). */
 	private renderTicketSummaryCard(page: HTMLElement): void {
 		const card = append(page, $('div.aas-card.aas-ticket-summary-card'));
@@ -608,9 +810,11 @@ export class AccountManagementDialog extends Disposable {
 	/** Model table of one credential: estimated prices, sortable, click "Set default" for chat models. */
 	private renderCredentialModelsTable(host: HTMLElement, cred: { id: string; providerId: string }, models: readonly string[], container: HTMLElement, targetDocument: Document, ownServer = false): void {
 		type SortKey = 'name' | 'input' | 'output';
-		let sortKey: SortKey = 'input';
-		let sortAsc = true;
-		let isExpanded = false;
+		const kept = this._tableView.get(cred.id);
+		let sortKey: SortKey = kept?.sortKey ?? 'input';
+		let sortAsc = kept?.sortAsc ?? true;
+		let isExpanded = kept?.expanded ?? false;
+		const keep = () => this._tableView.set(cred.id, { expanded: isExpanded, sortKey, sortAsc });
 		const collapsedLimit = 8;
 
 		const rows = models.map(id => ({ id, price: lookupModelPrice(this._priceCatalog, id), chat: !isNonChatModelId(id) }));
@@ -653,6 +857,7 @@ export class AccountManagementDialog extends Disposable {
 					th.onclick = () => {
 						sortAsc = key === sortKey ? !sortAsc : true;
 						sortKey = key;
+						keep();
 						render();
 					};
 				}
@@ -700,6 +905,7 @@ export class AccountManagementDialog extends Disposable {
 				toggle.onclick = e => {
 					e.preventDefault();
 					isExpanded = !isExpanded;
+					keep();
 					render();
 				};
 			}
@@ -729,94 +935,141 @@ export class AccountManagementDialog extends Disposable {
 		append(voiceBtn, renderIcon(Codicon.chevronRight));
 		voiceBtn.onclick = () => this.switchTab('VoiceModels', container, targetDocument);
 
-		// Saved credentials (secure OS keychain)
+		// Saved credentials (secure OS keychain). UI-189: one card at a time, chosen in the "Provider card" picker.
 		const credSec = section(page, 'Secure Custom Credentials (OS Keychain)');
-		const credentials = await this.agentCredentialService.getCredentials();
+		const credentials = orderProviderCards(await this.agentCredentialService.getCredentials(), this._providerOrder);
+		this._providerOrder = credentials.map(c => c.id);
 
 		if (credentials.length === 0) {
 			append(credSec, $('div.aas-card.aas-card-empty', undefined, 'No custom API credentials configured yet. Save keys securely using keychain storage below.'));
-		}
-		for (const cred of credentials) {
-			const enabled = cred.isEnabled !== false;
-			const credCard = append(credSec, $(`div.aas-card.aas-provider-card${enabled ? '' : '.aas-card-dim'}`, { 'data-credential': cred.name }));
-			const topRow = append(credCard, $('div.aas-row'));
-			const leftInfo = append(topRow, $('div.aas-row-main'));
-
-			const status = cred.connectionStatus || 'unverified';
-			const statusPill = !enabled ? settingsPill('Disabled', 'neutral')
-				: status === 'connected' ? settingsPill('Connected', 'success')
-					: status === 'error' ? settingsPill('Error', 'danger')
-						: settingsPill('Unverified', 'neutral');
-			append(leftInfo, $('div.aas-title-line', undefined, $('span.aas-name', undefined, cred.name), settingsPill(cred.providerId, 'info'), statusPill));
-
-			append(leftInfo, $('div.aas-meta', undefined, renderIcon(Codicon.lock), $('span.aas-masked', undefined, MASKED_KEY), $('span', undefined, 'Stored securely')));
-			if (cred.customUrl) {
-				append(leftInfo, $('div.aas-meta', undefined, `Endpoint: ${cred.customUrl}`));
+		} else {
+			const selectedId = selectedProviderCard(this._providerOrder, this._storageService.get(this.selectedCardKey(), StorageScope.APPLICATION));
+			const pickerRow = append(credSec, $('div.aas-card.aas-provider-picker-card'));
+			const row = append(pickerRow, $('div.aas-row'));
+			append(row, $('div.aas-row-main', undefined,
+				$('div.aas-name.aas-name-sm', undefined, PROVIDER_CARD_PICKER_LABEL),
+				$('div.aas-desc', undefined, `Choose the key to show and edit. Enabled keys first; disabled ones last, marked "${PROVIDER_CARD_DISABLED_SUFFIX.trim()}". To add one, use Configure New API Credential below.`)
+			));
+			const select = $<HTMLSelectElement>('select.aas-provider-picker', { 'aria-label': PROVIDER_CARD_PICKER_LABEL });
+			for (const cred of credentials) {
+				select.appendChild(option(cred.id, cred.name + (cred.isEnabled === false ? PROVIDER_CARD_DISABLED_SUFFIX : ''), cred.id === selectedId));
 			}
-			if (cred.lastVerifiedAt) {
-				const verified = append(leftInfo, $('div.aas-meta', undefined, `Last verified: ${new Date(cred.lastVerifiedAt).toLocaleString()}`));
-				if (status === 'error' && cred.connectionMessage) {
-					verified.textContent += ` (${cred.connectionMessage})`;
-					verified.classList.add('aas-text-danger');
-				}
-			}
-
-			const actionsDiv = append(topRow, $('div.aas-row-actions'));
-			const toggleContainer = append(actionsDiv, $(`label.aas-check${enabled ? '.aas-check-on' : ''}`));
-			const toggleInput = append(toggleContainer, $<HTMLInputElement>('input', { type: 'checkbox', 'aria-label': `Enable ${cred.name}` }));
-			toggleInput.checked = enabled;
-			append(toggleContainer, $('span', undefined, enabled ? 'Enabled' : 'Disabled'));
-			toggleInput.onchange = async () => {
-				await this.agentCredentialService.updateCredential({ ...cred, isEnabled: toggleInput.checked });
-				this.notificationService.status(`Credential '${cred.name}' is now ${toggleInput.checked ? 'Enabled' : 'Disabled'}.`, { hideAfter: 3000 });
+			select.onchange = async () => {
+				this.storeSelectedCard(select.value);
 				await this.renderContent(container, targetDocument);
 			};
-
-			const refreshBtn = append(actionsDiv, settingsButton('Refresh', 'secondary'));
-			refreshBtn.onclick = async () => {
-				setButtonLabel(refreshBtn, 'Refreshing...');
-				refreshBtn.disabled = true;
-				try {
-					await this.agentCredentialService.refreshCredential(cred.id);
-					this.notificationService.status(`Credential '${cred.name}' verified successfully!`, { hideAfter: 3000 });
-				} catch (err) {
-					this.notificationService.error(`Verification failed: ${err.message || err}`);
-				}
-				await this.renderContent(container, targetDocument);
-			};
-
-			const delBtn = append(actionsDiv, settingsButton('Delete', 'danger'));
-			delBtn.onclick = async () => {
-				if (confirm(`Are you sure you want to delete the API key '${cred.name}'?`)) {
-					await this.agentCredentialService.removeCredential(cred.id);
-					this.notificationService.status(`Credential '${cred.name}' deleted successfully.`, { hideAfter: 3000 });
-					await this.renderContent(container, targetDocument);
-				}
-			};
-
-			// CI-212: "Runs on my own server (no per-token cost)"
-			this.renderOwnServerRow(credCard, cred, container, targetDocument);
-
-			// CI-193: the Fast and the Strong model of this key
-			this.renderTierModels(credCard, cred, container, targetDocument);
-
-			append(credCard, $('div.aas-divider'));
-			append(credCard, $('div.aas-caption', undefined, 'Available Models · Estimated Prices (USD)'));
-			const cached = cred.cachedModels || [];
-			if (cached.length === 0) {
-				append(credCard, $('div.aas-desc', undefined, status === 'unverified' ? 'Not verified yet. Click Refresh to query models.' : 'No models retrieved from provider.'));
-			} else {
-				this.renderCredentialModelsTable(credCard, cred, cached, container, targetDocument, isOwnServerKey(cred));
+			append(row, $('div.aas-control', undefined, accSelectWrap(select)));
+			const cred = credentials.find(c => c.id === selectedId);
+			if (cred) {
+				this.renderProviderCard(credSec, cred, container, targetDocument);
 			}
 		}
 
 		this.renderAddCredentialForm(page, credentials, container, targetDocument);
 	}
 
+	private selectedCardKey(): string {
+		return accountStorageKey(PROVIDER_CARD_SELECTED_STORAGE_KEY, this._storageService);
+	}
+
+	private storeSelectedCard(id: string | undefined): void {
+		if (id) {
+			this._storageService.store(this.selectedCardKey(), id, StorageScope.APPLICATION, StorageTarget.USER);
+		} else {
+			this._storageService.remove(this.selectedCardKey(), StorageScope.APPLICATION);
+		}
+	}
+
+	/** One provider card: title, status, Enabled, Refresh, Delete, own server, models by task, the price table. */
+	private renderProviderCard(credSec: HTMLElement, cred: IAgentCredential, container: HTMLElement, targetDocument: Document): void {
+		const enabled = cred.isEnabled !== false;
+		const credCard = append(credSec, $(`div.aas-card.aas-provider-card${enabled ? '' : '.aas-card-dim'}`, { 'data-credential': cred.name, 'data-credential-id': cred.id }));
+		const topRow = append(credCard, $('div.aas-row'));
+		const leftInfo = append(topRow, $('div.aas-row-main'));
+
+		const status = cred.connectionStatus || 'unverified';
+		const statusPill = !enabled ? settingsPill('Disabled', 'neutral')
+			: status === 'connected' ? settingsPill('Connected', 'success')
+				: status === 'error' ? settingsPill('Error', 'danger')
+					: settingsPill('Unverified', 'neutral');
+		append(leftInfo, $('div.aas-title-line', undefined, $('span.aas-name', undefined, cred.name), settingsPill(cred.providerId, 'info'), statusPill));
+
+		append(leftInfo, $('div.aas-meta', undefined, renderIcon(Codicon.lock), $('span.aas-masked', undefined, MASKED_KEY), $('span', undefined, 'Stored securely')));
+		if (cred.customUrl) {
+			append(leftInfo, $('div.aas-meta', undefined, `Endpoint: ${cred.customUrl}`));
+		}
+		if (cred.lastVerifiedAt) {
+			const verified = append(leftInfo, $('div.aas-meta', undefined, `Last verified: ${new Date(cred.lastVerifiedAt).toLocaleString()}`));
+			if (status === 'error' && cred.connectionMessage) {
+				verified.textContent += ` (${cred.connectionMessage})`;
+				verified.classList.add('aas-text-danger');
+			}
+		}
+
+		const actionsDiv = append(topRow, $('div.aas-row-actions'));
+		const toggleContainer = append(actionsDiv, $(`label.aas-check${enabled ? '.aas-check-on' : ''}`));
+		const toggleInput = append(toggleContainer, $<HTMLInputElement>('input', { type: 'checkbox', 'aria-label': `Enable ${cred.name}` }));
+		toggleInput.checked = enabled;
+		append(toggleContainer, $('span', undefined, enabled ? 'Enabled' : 'Disabled'));
+		toggleInput.onchange = async () => {
+			const fresh = (await this.agentCredentialService.getCredential(cred.id)) ?? cred;
+			await this.agentCredentialService.updateCredential({ ...fresh, isEnabled: toggleInput.checked });
+			this.notificationService.status(`Credential '${cred.name}' is now ${toggleInput.checked ? 'Enabled' : 'Disabled'}.`, { hideAfter: 3000 });
+			await this.renderContent(container, targetDocument);
+		};
+
+		const refreshBtn = append(actionsDiv, settingsButton('Refresh', 'secondary'));
+		refreshBtn.onclick = async () => {
+			setButtonLabel(refreshBtn, 'Refreshing...');
+			refreshBtn.disabled = true;
+			try {
+				await this.agentCredentialService.refreshCredential(cred.id);
+				this.notificationService.status(`Credential '${cred.name}' verified successfully!`, { hideAfter: 3000 });
+			} catch (err) {
+				this.notificationService.error(`Verification failed: ${err.message || err}`);
+			}
+			await this.renderContent(container, targetDocument);
+		};
+
+		const delBtn = append(actionsDiv, settingsButton('Delete', 'danger'));
+		delBtn.onclick = async () => {
+			if (confirm(`Are you sure you want to delete the API key '${cred.name}'?`)) {
+				// UI-189: the picker then shows the next card in the list
+				this.storeSelectedCard(selectionAfterDelete(this._providerOrder ?? [], cred.id));
+				await this.agentCredentialService.removeCredential(cred.id);
+				this.notificationService.status(`Credential '${cred.name}' deleted successfully.`, { hideAfter: 3000 });
+				await this.renderContent(container, targetDocument);
+			}
+		};
+
+		// UI-189: the title (the name in the picker), renamed in place
+		this.renderTitleRow(credCard, cred, container, targetDocument);
+
+		// CI-212: "Runs on my own server (no per-token cost)"
+		this.renderOwnServerRow(credCard, cred, container, targetDocument);
+
+		// CI-193: the Fast and the Strong model of this key
+		this.renderTierModels(credCard, cred, container, targetDocument);
+
+		append(credCard, $('div.aas-divider'));
+		append(credCard, $('div.aas-caption', undefined, 'Available Models · Estimated Prices (USD)'));
+		const cached = cred.cachedModels || [];
+		if (cached.length === 0) {
+			append(credCard, $('div.aas-desc', undefined, status === 'unverified' ? 'Not verified yet. Click Refresh to query models.' : 'No models retrieved from provider.'));
+		} else {
+			this.renderCredentialModelsTable(credCard, cred, cached, container, targetDocument, isOwnServerKey(cred));
+		}
+	}
+
 	/** "Configure New API Credential": title, provider, endpoint, key, fetch models, test, save. */
 	private renderAddCredentialForm(page: HTMLElement, credentials: readonly { providerId: string; cachedModels?: string[] }[], container: HTMLElement, targetDocument: Document): void {
 		const addSec = section(page, 'Configure New API Credential');
-		const formCard = append(addSec, $('div.aas-card.aas-form.aas-add-credential-form'));
+		if (this._addCredentialForm) {
+			// UI-189: a redraw keeps the form as it is (text typed into it, fetched models, the result box)
+			append(addSec, this._addCredentialForm);
+			return;
+		}
+		const formCard = this._addCredentialForm = append(addSec, $('div.aas-card.aas-form.aas-add-credential-form'));
 
 		// Title
 		const nameInput = textInput('e.g. Gemini Pro Production, Anthropic Team Key');
@@ -1083,6 +1336,9 @@ export class AccountManagementDialog extends Disposable {
 
 			const finalName = nameVal || `${providerVal} Connection`;
 			const createdCred = await this.agentCredentialService.addCredential(finalName, providerVal, keyVal, customUrlVal);
+			// UI-189: the picker shows the new card; the form starts empty again
+			this.storeSelectedCard(createdCred.id);
+			this._addCredentialForm = undefined;
 
 			if (fetchedModelsList.length > 0) {
 				await this.agentCredentialService.updateCredential({
