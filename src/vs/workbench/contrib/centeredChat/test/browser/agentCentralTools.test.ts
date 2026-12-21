@@ -81,6 +81,7 @@ suite('CI-136 Agent Central tool list', () => {
 		assert.match(prompt, /BUILDING A WORKFLOW FROM A DESCRIPTION/);
 		assert.match(prompt, /What I added that you didn't mention/);
 		// shorter than before CI-22 (about 22 900 characters then, 21 626 after); UI-185 added the answer rules (about 800)
-		assert.ok(prompt.length < 23000, `${prompt.length}`);
+		// CI-215: + the evidence, estimate and earlier-messages answer rules
+		assert.ok(prompt.length < 23400, `${prompt.length}`);
 	});
 });

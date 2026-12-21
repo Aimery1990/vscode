@@ -5,6 +5,8 @@
 import { AgentStopReason, IAgentHistoryMessage, IAgentLongRunOptions, IAgentLoopProgress } from '../../aiAgent/common/agentLoop.js';
 import { AGENT_WRAP_UP, ITranscriptOptions, IWrapUpOptions, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_NOTICE, wrapUpNotice } from '../../aiAgent/common/agentLongRun.js';
 import { isMostlyChineseText } from '../../aiAgent/common/answerLanguage.js';
+import { ESTIMATE_RULE, EVIDENCE_RULE } from '../../aiAgent/common/answerAccuracy.js';
+import { labelledSummary } from './agentCentralSummaryTurn.js';
 
 /*
  * UI-185 (ANYAG-0902): an Agent Central answer leads with its conclusion.
@@ -27,7 +29,10 @@ export const AGENT_CENTRAL_ANSWER_RULE = `HOW TO ANSWER (in the language of the 
 1. Your reply starts with: a one-sentence conclusion in plain words anyone understands; then 3 to 5 short points (one per line); then one suggested next step. More details only after that. Never end with only tool output.
 2. A vague question: first say in one line how you understood it, then answer that.
 3. Read the cheapest source that answers the question first (a ticket's summary, its newest runs or work log, the newest tickets) and stop reading as soon as you can answer. A summary or overview question needs about 5 tool calls: then answer and offer to look deeper. Read an AI Agent card's settings in one call (field_path '/Custom/<card>'), never one setting at a time.
-4. Answer each question asked, one by one, with specifics you read (names, run results, numbers), never a template.`;
+4. Answer each question asked, one by one, with specifics you read (names, run results, numbers), never a template.
+5. ${EVIDENCE_RULE}
+6. ${ESTIMATE_RULE}
+7. A question about earlier messages: cover them from the summary of the earlier messages you were given.`;
 
 /**
  * The wrap-up of Agent Central: the AI Agent card's (told at 85% of the steps, at least 3 left) plus the conclusion
@@ -155,12 +160,14 @@ export function finalizeConclusion(reply: string | undefined): string | undefine
  * to 500 characters), so a follow-up ("the first ticket and the second one") is understood. Undefined: no earlier turns.
  */
 export function intentContextOf(history: readonly IAgentHistoryMessage[] | undefined): string | undefined {
-	const turns = (history ?? []).slice(-4).filter(m => String(m.text ?? '').trim());
-	if (!turns.length) {
+	// CI-215: the summary of the earlier messages (when the chat has one) always comes first, labelled
+	const summary = labelledSummary(history);
+	const turns = (history ?? []).slice(summary ? 2 : 0).slice(-4).filter(m => String(m.text ?? '').trim());
+	if (!turns.length && !summary) {
 		return undefined;
 	}
-	return turns.map(m => {
+	return [...(summary ? [summary] : []), ...turns.map(m => {
 		const t = String(m.text).replace(/\s+/g, ' ').trim();
 		return `${m.role === 'user' ? 'User' : 'AI'}: ${t.length > 500 ? `${t.slice(0, 500)}...` : t}`;
-	}).join('\n');
+	})].join('\n');
 }

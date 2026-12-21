@@ -9,6 +9,7 @@ import { AI_AGENT_CHANGE_GROUPS, IAiAgentChange } from './aiAgentChanges.js';
 import { formatUsageByModel } from './modelRouting.js';
 import { COMPLETION_CHECK } from './completionCheck.js';
 import { REFERENCE_CHECK } from './referenceCheck.js';
+import { ANSWER_CHECK } from './answerAccuracy.js';
 
 /*
  * CI-168: what the AI Agent card's Output area shows, the same on the ticket page, in a workflow node's component
@@ -81,6 +82,10 @@ export function subStepLabel(sub: NonNullable<IAiAgentTraceEntry['sub']>): strin
 		// CI-201: the reference check of a final answer (done by AnyAgent, no model call)
 		return `Reference check ${sub.step} (no model call)`;
 	}
+	if (sub.tool === ANSWER_CHECK) {
+		// CI-215: done claims without evidence and estimates that do not add up (no model call)
+		return `Answer check ${sub.step} (no model call)`;
+	}
 	return `${sub.tool === 'anyagent_explore' ? 'Explore helper' : sub.tool} (${sub.model}) step ${sub.step}`;
 }
 
@@ -88,7 +93,7 @@ function traceLine(t: IAiAgentTraceEntry): string {
 	if (t.sub) {
 		// CI-193: nested under the calling step, labelled with the model that made it
 		const head = `Step ${t.step} · ${subStepLabel(t.sub)} · `;
-		if (t.sub.tool === COMPLETION_CHECK || t.sub.tool === REFERENCE_CHECK) {
+		if (t.sub.tool === COMPLETION_CHECK || t.sub.tool === REFERENCE_CHECK || t.sub.tool === ANSWER_CHECK) {
 			return `Step ${t.step} · ${subStepLabel(t.sub)}${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}`;
 		}
 		return t.kind === 'tool' ? `${head}Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.kind === 'notice' ? `${head}Note:` : `${head}Said:`;
@@ -115,8 +120,8 @@ export function formatAiAgentStep(t: IAiAgentTraceEntry): string {
 		// CI-196: what was sent to the check, then its verdict
 		return [lines[0], ...(t.args ? ['Sent to the check:', t.args] : []), ...(t.text ? ['Verdict:', t.text] : [])].join('\n');
 	}
-	if (t.sub?.tool === REFERENCE_CHECK) {
-		// CI-201: what was checked, then each reference by what it came to
+	if (t.sub?.tool === REFERENCE_CHECK || t.sub?.tool === ANSWER_CHECK) {
+		// CI-201: what was checked, then each reference by what it came to (CI-215: each claim / estimate)
 		return [lines[0], ...(t.args ? ['Checked:', t.args] : []), ...(t.text ? ['Result:', t.text] : [])].join('\n');
 	}
 	if (t.text) {

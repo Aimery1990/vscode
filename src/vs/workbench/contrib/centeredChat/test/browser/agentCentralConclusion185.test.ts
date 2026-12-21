@@ -37,7 +37,8 @@ suite('UI-185 Agent Central: the conclusion first', () => {
 		assert.match(AGENT_CENTRAL_ANSWER_RULE, /how you understood it/);
 		assert.match(AGENT_CENTRAL_ANSWER_RULE, /about 5 tool calls/);
 		assert.match(AGENT_CENTRAL_ANSWER_RULE, /field_path '\/Custom\/<card>'/);
-		assert.ok(AGENT_CENTRAL_ANSWER_RULE.length < 1100, `rule is ${AGENT_CENTRAL_ANSWER_RULE.length} chars`);
+		// CI-215: + the evidence, estimate and earlier-messages rules
+		assert.ok(AGENT_CENTRAL_ANSWER_RULE.length < 1400, `rule is ${AGENT_CENTRAL_ANSWER_RULE.length} chars`);
 	});
 
 	test('wrap-up wiring: Agent Central uses the CI-191 wrap-up (told at step 34 of 40), tools off for the last 3 steps', () => {

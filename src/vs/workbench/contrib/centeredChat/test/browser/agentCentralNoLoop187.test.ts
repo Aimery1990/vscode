@@ -107,6 +107,7 @@ suite('UI-187 Agent Central: no read loops, answer language, useful answers', ()
 		assert.match(AGENT_CENTRAL_ANSWER_RULE, /4\. Answer each question asked, one by one, with specifics you read \(names, run results, numbers\), never a template\./);
 		const prompt = (CenteredChatWidget as unknown as { readonly ANYAGENT_SYSTEM_PROMPT: string }).ANYAGENT_SYSTEM_PROMPT;
 		assert.ok(prompt.includes(AGENT_CENTRAL_ANSWER_RULE));
-		assert.ok(AGENT_CENTRAL_ANSWER_RULE.length < 1100, `${AGENT_CENTRAL_ANSWER_RULE.length}`);
+		// CI-215: + the evidence, estimate and earlier-messages rules
+		assert.ok(AGENT_CENTRAL_ANSWER_RULE.length < 1400, `${AGENT_CENTRAL_ANSWER_RULE.length}`);
 	});
 });
