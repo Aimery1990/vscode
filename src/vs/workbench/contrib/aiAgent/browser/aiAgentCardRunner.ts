@@ -30,6 +30,7 @@ import { runAgentLoop } from './agentLoopEngine.js';
 import { answeredByConclusion, unfixedChangesText } from '../common/intentPlan.js';
 import { aiAgentLiveRuns } from './aiAgentLiveRuns.js';
 import { resolveAgentModel } from './aiAgentModel.js';
+import { accuracyCheckMessage, accuracyStepText, accuracySummary, accuracyUnverifiedNotice, ANSWER_ACCURACY_ROUNDS, ANSWER_CHECK, ChangeEvidence, checkAnswerAccuracy, ESTIMATE_RULE, EVIDENCE_RULE, modelIdentityLine } from '../common/answerAccuracy.js';
 // CI-193: model routing (the Fast model for look-ups and notes) and the anyagent_explore helper
 import { agentRoutingFor, defaultModelIdOf } from './agentModelRouting.js';
 import { tierModelsOf } from '../common/modelRouting.js';
@@ -204,11 +205,15 @@ const GET_TICKET_DATA_TOOL = 'anyagent_get_ticket_data';
 export const AI_AGENT_SHORTEST_WAY = 'Take the shortest way: prefer one tool call or script over many reasoning turns, and stop as soon as the goal is met.';
 
 /** The card's system prompt (not the Agent Central one). */
-export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'config' | 'cardLabel' | 'ticket' | 'workspace' | 'instructions' | 'memoryBlock' | 'instructionFiles'>, toolIds: readonly string[], codingFolders?: readonly string[], projectOverview?: string): string {
+export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'config' | 'cardLabel' | 'ticket' | 'workspace' | 'instructions' | 'memoryBlock' | 'instructionFiles'>, toolIds: readonly string[], codingFolders?: readonly string[], projectOverview?: string, identity?: string): string {
 	const c = input.config;
 	const uses = new Map(AGENT_TOOLS.map(t => [t.id, t.use]));
 	const lines: string[] = [];
 	lines.push('You are an AI Agent card in AnyAgent. You work on your own, step by step: call tools to look things up or make changes, read their results, then decide the next step. When the goal is reached, reply WITHOUT calling a tool: that reply is your final answer and becomes the card\'s result.');
+	if (identity) {
+		// CI-215 (ANYAG-0926): which model and key run this card (modelIdentityLine)
+		lines.push(identity);
+	}
 	// CI-177: fewer model turns = fewer tokens, less cost and risk
 	lines.push(AI_AGENT_SHORTEST_WAY);
 	const wsCode = input.workspace?.code?.replace(/-0000$/i, '');
@@ -274,6 +279,8 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 	}
 	lines.push(`You cannot run this ticket, change your own card ("${input.cardLabel}") or read credential values.`);
 	lines.push('Do the real work with your tools. If the goal asks you to create, change, delete or run something, call the tool that does it; never describe the work in your answer instead of doing it. Never say you created, changed, deleted or ran something unless a tool call for it succeeded in this run (a call that returned an error or "Not run" did nothing). Name tickets, templates and workflows by the real IDs the tool results gave you; never invent an ID. The card itself lists what your tool calls changed, so your answer is a short summary of the result for the people and the later cards that read it.');
+	// CI-215: claims need evidence of this run; estimates show their arithmetic
+	lines.push(`${EVIDENCE_RULE} ${ESTIMATE_RULE}`);
 	lines.push(`If you cannot reach the goal (a tool you need is not in your list or was refused, something the goal needs does not exist ...), do not answer as if you were done: call ${GOAL_NOT_REACHED_TOOL} once with the reason in one plain sentence. The card then shows that it failed, so the workflow can take its failure path. When the goal asks you yourself to create, change, delete or run something, it is not reached until such a tool call succeeded; a feature the goal only describes, or a later phase you must wait with, is not your task now.`);
 	if (c.agentAnswerFormat === 'json') {
 		lines.push(`Final answer format: JSON. When you are done, call the tool ${SUBMIT_FINAL_ANSWER_TOOL} once with {"answer": <your JSON answer>}${c.agentAnswerSchema.trim() ? `; the answer must match this JSON Schema:\n${c.agentAnswerSchema.trim()}\n` : '. '}If the answer is not accepted, the result says why: fix it and call ${SUBMIT_FINAL_ANSWER_TOOL} again.`);
@@ -435,7 +442,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				projectOverview = '';
 			}
 		}
-		const systemPrompt = buildAiAgentSystemPrompt({ ...input, config: c }, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview);
+		const systemPrompt = buildAiAgentSystemPrompt({ ...input, config: c }, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview,
+			modelIdentityLine({ model: model.provider.model, keyName: model.credential?.name, providerId: model.provider.providerId, ownServer: isOwnServerKey(model.credential), auto: !c.targetModel?.trim() && c.agentAutoModel }));
 		const schemaProps = new Map(toolData.map(t => [t.id, Object.keys((t.inputSchema as { properties?: object } | undefined)?.properties ?? {})]));
 		/** CI-167: the "not reached" reason the agent gave (report_goal_not_reached). */
 		let notReached: string | undefined;
@@ -631,6 +639,45 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			return undefined;
 		};
+		// CI-215 (ANYAG-0926): files claimed as done need a commit / diff / file change of this run's tool results, and an
+		// estimate must add up (no model call; sent back at most ANSWER_ACCURACY_ROUNDS times, then a note)
+		const changeEvidence = new ChangeEvidence();
+		let accChecks = 0;
+		let accSentBack = 0;
+		const checkAccuracy = (answerText: string, budget: IAgentToolBudget | undefined, callId?: string): IAgentAnswerReply | undefined => {
+			if (notReached !== undefined || !answerText.trim()) {
+				return undefined;
+			}
+			const started = Date.now();
+			const result = checkAnswerAccuracy(answerText, changeEvidence);
+			if (!result) {
+				return undefined;
+			}
+			const n = ++accChecks;
+			const goesOn = accSentBack < ANSWER_ACCURACY_ROUNDS && (budget?.stepsLeft === undefined || budget.stepsLeft >= 1) && (budget?.tokensLeft === undefined || budget.tokensLeft > 0);
+			const entries: IAiAgentTraceEntry[] = [];
+			if (goesOn && !callId && live.text.trim()) {
+				// the answer that was sent back stays in the steps (it is not the final answer)
+				entries.push({ step: live.step, kind: 'text', text: keep(live.text.trim()) });
+				live.text = '';
+			}
+			entries.push({ step: live.step, kind: 'text', args: 'The final answer: files marked as done, against the commits, diffs and file changes of this run\'s tool results; estimates, against steps x time per step (no model call).', text: keep(accuracyStepText(result, changeEvidence, goesOn)), durationMs: Date.now() - started, sub: { tool: ANSWER_CHECK, model: REFERENCE_CHECK_BY, step: n } });
+			input.onProgress?.(`Step ${live.step} · answer check: ${accuracySummary(result)}`);
+			if (!goesOn) {
+				const note = accuracyUnverifiedNotice(result, changeEvidence);
+				if (!checkNotices.includes(note)) {
+					checkNotices.push(note);
+					live.notices.push(note);
+					entries.push({ step: live.step, kind: 'notice', text: note });
+				}
+			}
+			addCheckEntries(entries, callId);
+			if (goesOn) {
+				accSentBack++;
+				return { retry: lang(accuracyCheckMessage(result, changeEvidence)), backToTools: true };
+			}
+			return undefined;
+		};
 		// UI-187 (ANYAG-0915): the tools that only read (a failed one is not a failed change); at most one correction round
 		const readOnlyTools = new Set(AI_AGENT_PERMISSIONS.filter(p => !p.changes).flatMap(p => p.tools));
 		let claimRounds = 0;
@@ -639,6 +686,10 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			const refs = await checkReferences(answerText, budget, token, callId);
 			if (refs?.retry) {
 				return refs;
+			}
+			const accuracy = checkAccuracy(answerText, budget, callId);
+			if (accuracy?.retry) {
+				return accuracy;
 			}
 			if (!deps.checkCompletion || notReached !== undefined || !answerText.trim() || token.isCancellationRequested) {
 				return {};
@@ -716,6 +767,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			let outcome = await invokeToolOnce(call, token, budget);
 			if (!ends) {
 				refSeen.add(outcome.text, !!outcome.isError || !!outcome.blocked, call.args);
+				changeEvidence.add(call.name, call.args, outcome.text, !!outcome.isError || !!outcome.blocked);
 				fileReads.record(call.name, call.args, outcome.text, live.step, !!outcome.isError || !!outcome.blocked, readOnlyTools.has(call.name));
 				const remind = noProgress.onResult(call.name, outcome.text, !!outcome.blocked) === 'remind';
 				const notes = [repeat?.kind === 'reread' ? repeat.text : undefined, remind ? lang(NO_PROGRESS_REMINDER) : undefined].filter((n): n is string => !!n);

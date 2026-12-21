@@ -21,6 +21,11 @@ import {
 	pageRunLogLines, parseRunLogFile, parseRunLogLevel, RUN_LOG_DEFAULT_LIMIT, RUN_LOG_LINE_MAX_CHARS, RUN_LOG_LIST_DEFAULT_LIMIT, RUN_LOG_LIST_MAX_LIMIT, RUN_LOG_MAX_LIMIT,
 	RUN_LOG_SOURCE_TEXT, runLogFileSectionOf, runLogNodeNames, RunLogSource
 } from '../../common/runLogRead.js';
+import { agentStatsOfLines, agentStatsOfRecord, formatRunLogStats, IRunAgentStats } from '../../common/runLogStats.js';
+import { pickAiAgentRunRecord } from '../../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_NODE_RUNS_DIR } from '../../../aiAgent/common/aiAgentOutput.js';
+import { parseTicketMdValues } from '../../../workspacesExplorer/common/ticketCustomValues.js';
+import { parseTicketFieldReference } from '../../../workspacesExplorer/common/ticketFieldStore.js';
 
 /*
  * CI-178 (ANYAG-0784): anyagent_read_run_log. Read-only: lists the runs of a ticket and reads the log lines of one run
@@ -33,7 +38,8 @@ export const ReadRunLogToolId = 'anyagent_read_run_log';
 /** The tool's description (always sent to the model: keep it short). */
 export const READ_RUN_LOG_DESCRIPTION = 'Read-only. The runs and run logs of a ticket (workflow, Sub-Workflow or plain ticket): the same lines as its Execution Logs and run history. '
 	+ 'mode "list": its runs, newest first: run, number, start / end, who ran it, result, failed step and error. '
-	+ 'mode "read": the log lines of one run in order (time, level, node), also of a run still going; filter with level, node and contains; page with offset and limit (the result says how many lines there are and the next offset).';
+	+ 'mode "read": the log lines of one run in order (time, level, node), also of a run still going; filter with level, node and contains; page with offset and limit (the result says how many lines there are and the next offset). '
+	+ 'A read starts with "stats": steps, calls, time, tokens, repeated calls.';
 
 const WORKSPACE_ID_DESCRIPTION = 'The workspace: its code (e.g. \'FNDJ1\'), root ticket ID, name or absolute folder path. Optional: left out, it is found from the ticket ID\'s prefix, else the current workspace is used.';
 
@@ -200,7 +206,17 @@ export class ReadRunLogTool implements IToolImpl {
 			notes.push(got.note);
 		}
 		const message = notes.join(' ');
+		// CI-215 (ANYAG-0926): the numbers of the run first (steps, calls, time, tokens, cost, repeated calls)
+		const now = (this.deps.now ?? Date.now)();
+		let stats: string | undefined;
+		try {
+			const durationMs = entry.startedAt !== undefined ? Math.max(0, (entry.endedAt ?? (live ? now : entry.startedAt)) - entry.startedAt) : undefined;
+			stats = formatRunLogStats({ ...(durationMs ? { durationMs } : {}), agents: await this.agentStatsOf(entry, paths.folderUri, got.lines, live ? now : undefined) });
+		} catch {
+			stats = undefined;
+		}
 		return ok({
+			...(stats ? { stats } : {}),
 			ticket: paths.ticketId,
 			...describeRunLogEntry(entry),
 			...(live ? { still_running: true } : {}),
@@ -213,6 +229,76 @@ export class ReadRunLogTool implements IToolImpl {
 			...(page.shortenedLines > 0 ? { shortened_lines: page.shortenedLines } : {}),
 			message
 		}, `Read ${page.lines.length} log lines of ${paths.ticketId} run ${entry.runNumber !== undefined ? `#${entry.runNumber}` : entry.run}`);
+	}
+
+	/**
+	 * CI-215: the AI Agent runs of a run: the records that ended within the run (the card records on the ticket, the
+	 * full records of workflow nodes), else the AI Agent steps of its run history details, else its log lines.
+	 */
+	private async agentStatsOf(entry: IRunLogEntry, folder: URI, lines: readonly IRunLogLine[], liveNow: number | undefined): Promise<IRunAgentStats[]> {
+		const from = (entry.startedAt ?? 0) - 5000;
+		const to = (entry.endedAt ?? liveNow ?? entry.startedAt ?? 0) + 120_000;
+		const inRun = (rec: { lastExecuted: string }) => {
+			const t = Date.parse(rec.lastExecuted);
+			return entry.startedAt !== undefined && Number.isFinite(t) && t >= from && t <= to;
+		};
+		const records: IRunAgentStats[] = [];
+		const readText = async (uri: URI) => {
+			try {
+				return (await this.deps.fileService.readFile(uri)).value.toString();
+			} catch {
+				return undefined;
+			}
+		};
+		const ticketMd = await readText(URI.joinPath(folder, '.agents', 'ticket.md'));
+		if (ticketMd) {
+			for (const raw of Object.values(parseTicketMdValues(ticketMd).custom)) {
+				const ref = parseTicketFieldReference(raw);
+				const value = ref ? await readText(URI.joinPath(folder, ref.path)) : raw;
+				if (!value || !value.includes('"stopReason"')) {
+					continue;
+				}
+				const rec = pickAiAgentRunRecord(value);
+				if (rec && inRun(rec)) {
+					records.push(agentStatsOfRecord(rec));
+				}
+			}
+		}
+		if (entry.engineRun) {
+			try {
+				const dir = await this.deps.fileService.resolve(URI.joinPath(folder, '.agents', AI_AGENT_NODE_RUNS_DIR));
+				for (const c of (dir.children ?? []).filter(x => !x.isDirectory && x.name.endsWith('.json'))) {
+					const rec = pickAiAgentRunRecord(await readText(c.resource));
+					if (rec && inRun(rec)) {
+						records.push(agentStatsOfRecord(rec));
+					}
+				}
+			} catch {
+				// no node records
+			}
+		}
+		if (records.length) {
+			return records;
+		}
+		if (entry.record) {
+			let details;
+			try {
+				details = await this.deps.history.getRunDetails(entry.record.id, entry.record.ticketPath);
+			} catch {
+				details = undefined;
+			}
+			const agents = (details?.steps ?? []).filter(st => st.agent).map(st => ({
+				steps: st.agent!.steps,
+				toolCalls: st.agent!.tools.reduce((t, x) => t + Number(/ [x\u00d7](\d+)$/.exec(x)?.[1] ?? 1), 0),
+				...(typeof st.durationMs === 'number' ? { durationMs: st.durationMs } : {}),
+				calls: []
+			}));
+			if (agents.length) {
+				return agents;
+			}
+		}
+		const fromLines = agentStatsOfLines(lines);
+		return fromLines ? [fromLines] : [];
 	}
 
 	private async entriesOf(folder: URI, ticketId: string, isWorkflow: boolean, isSub: boolean): Promise<IRunLogEntry[]> {

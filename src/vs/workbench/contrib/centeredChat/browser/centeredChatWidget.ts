@@ -70,6 +70,8 @@ import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText, con
 import { AnswerLanguage, answerLanguageMismatch, answerLanguageOf, answerLanguageRule, rewriteRequest, rewriteSystemPrompt } from '../../aiAgent/common/answerLanguage.js';
 import { runCompletionCheck } from '../../aiAgent/browser/completionCheckRunner.js';
 import { createCentralReferenceCheck } from '../common/agentCentralReferenceCheck.js';
+import { createCentralAccuracyCheck } from '../common/agentCentralAnswerAccuracy.js';
+import { ChangeEvidence, modelIdentityLine, withLineAfterFirst } from '../../aiAgent/common/answerAccuracy.js';
 import { codeWordsOf, SeenInToolResults } from '../../aiAgent/common/referenceCheck.js';
 import { chatMessageText, COPY_GUIDE, COPY_LONG_TEXT_CHARS, CopyRead, CopySource, copiedWords, ICopySeenText, isCopyError, prepareCopyArgs, withCopyNotes } from '../../aiAgent/common/copyValue.js';
 import { TicketCopySourceReader } from '../../workspacesExplorer/browser/tools/copySourceReader.js';
@@ -5974,6 +5976,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			onHelperStep: (model, what, failed, ms) => { options.progress?.addHelperRow(model, what, failed, ms); options.onProgress?.(); }
 		}) : undefined;
 		const tools = allTools.filter(t => t.name !== EXPLORE_TOOL || !!explore?.available);
+		// CI-215 (ANYAG-0926): the model knows which model and key answer (with automatic choice: the main model)
+		systemPrompt = withLineAfterFirst(systemPrompt, modelIdentityLine({ model: modelId, keyName: options.credential?.name, providerId, ownServer: options.ownServer ?? isOwnServerKey(options.credential), auto: !!routing?.active }));
 		// UI-187 (ANYAG-0915): the language of the user's newest message: every message AnyAgent adds names it
 		const userText = options.extras?.userWords ?? prompt;
 		const languageRule = answerLanguageRule(userText);
@@ -6039,6 +6043,15 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			onToken,
 			seen: seenInResults
 		});
+		// CI-215: files claimed as done need a commit / diff / file change of this answer's tool results; an estimate must add up
+		const changeEvidence = new ChangeEvidence();
+		const checkAccuracy = createCentralAccuracyCheck({
+			evidence: changeEvidence,
+			// a row only when something was flagged: the warning row
+			onRow: (label, full, ms) => { options.progress?.addReferenceRow(label, full, ms, 'warning'); options.onProgress?.(); },
+			onToken,
+			languageRule
+		});
 		const userNotes: string[] = [];
 		const modelCards: IToolModelCards[] = [];
 		let step = 0;
@@ -6073,6 +6086,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					const o = await explore.invoke(call, token, budget);
 					claimGuard.recordCall(call.name, o.text, !!o.isError);
 					seenInResults.add(o.text, !!o.isError, call.args);
+					changeEvidence.add(call.name, call.args, o.text, !!o.isError);
 					return o;
 				}
 				const repeated = repeats.checkCall(call.name, call.args, step);
@@ -6087,6 +6101,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				const text = await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
 				repeats.ran(call.name, call.args, text, step, !!outcome.failed);
 				seenInResults.add(text, !!outcome.failed, call.args);
+				changeEvidence.add(call.name, call.args, text, !!outcome.failed);
 				// a failed call is not a successful change (counted like a call that did not run)
 				claimGuard.recordCall(call.name, text, !!outcome.failed);
 				// UI-185: a read loop (one small piece at a time) gets a reminder to answer now, after the result the model reads
@@ -6114,6 +6129,12 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					// CI-214: the corrected answer takes the place of this one and its "sent back" line (not a second summary)
 					claimGuard.replaceSentBack(shown.slice(stepTextStart));
 					return refs;
+				}
+				// CI-215: then done claims without evidence and estimates that do not add up (free, one round)
+				const accuracy = checkAccuracy(text, budget);
+				if (accuracy?.retry) {
+					claimGuard.replaceSentBack(shown.slice(stepTextStart));
+					return accuracy;
 				}
 				return checkAnswer(text, budget, token);
 			},

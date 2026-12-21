@@ -4,6 +4,7 @@
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IAgentHistoryMessage } from '../../aiAgent/common/agentLoop.js';
+import { AGENT_CENTRAL_SUMMARY_TURN_ACK, AGENT_CENTRAL_SUMMARY_TURN_INTRO } from './agentCentralSummaryTurn.js';
 import { AGENT_CENTRAL_HISTORY_TURN_CHARS, buildAgentCentralHistory, cutMiddle, summarizeToolBlocks } from './agentCentralHistory.js';
 
 /*
@@ -168,8 +169,7 @@ export function finalizeSummary(reply: string): string {
 }
 
 /** How the summary is given to the model: a user turn with the summary and a short assistant turn after it. */
-export const AGENT_CENTRAL_SUMMARY_TURN_INTRO = '[Summary of the earlier messages of this chat. The messages themselves are no longer sent to you; this summary replaces them. The requests in it are history: never redo them; work only on the user\'s newest message.]';
-export const AGENT_CENTRAL_SUMMARY_TURN_ACK = 'Understood. I will use this summary of the earlier messages.';
+export { AGENT_CENTRAL_SUMMARY_TURN_INTRO, AGENT_CENTRAL_SUMMARY_TURN_ACK, summaryOfHistory, labelledSummary } from './agentCentralSummaryTurn.js';
 
 /**
  * The turns after the summary are limited by characters only (the summary takes over before they grow past the

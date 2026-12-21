@@ -14,6 +14,8 @@ const STATE_ICON: Record<AgentStepRowState, ThemeIcon> = {
 	failed: Codicon.error,
 	blocked: Codicon.circleSlash,
 	stopped: Codicon.debugStop,
+	// CI-215: the answer check flagged something: the same icon as the card's answer check step
+	warning: Codicon.references,
 };
 
 const STATE_WORDS: Record<AgentStepRowState, string> = {
@@ -22,6 +24,7 @@ const STATE_WORDS: Record<AgentStepRowState, string> = {
 	failed: 'failed',
 	blocked: 'not run',
 	stopped: 'stopped',
+	warning: 'flagged',
 };
 
 /**

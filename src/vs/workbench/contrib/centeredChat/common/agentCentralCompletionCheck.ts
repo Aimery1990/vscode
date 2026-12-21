@@ -4,6 +4,7 @@
 
 import { IAgentHistoryMessage } from '../../aiAgent/common/agentLoop.js';
 import { ICompletionVerdict } from '../../aiAgent/common/completionCheck.js';
+import { labelledSummary } from './agentCentralSummaryTurn.js';
 
 /*
  * CI-196 (ANYAG-0856): Agent Central's completion check. It replaced two word-list guards: the CI-172 "claims a change
@@ -46,8 +47,10 @@ function oneLine(text: string): string {
 
 /** The earlier turns the check sees (the last two, short), so "go on" or "yes" can be understood. */
 export function centralCheckContext(history: readonly IAgentHistoryMessage[] | undefined): string {
-	const last = (history ?? []).slice(-2);
-	const head = 'This is a chat: the goal is the user\'s last message. A question needs only an answer.';
+	// CI-215: the summary of the earlier messages (when the chat has one), so a question about them is judged against it
+	const summary = labelledSummary(history);
+	const last = (history ?? []).slice(summary ? 2 : 0).slice(-2);
+	const head = `This is a chat: the goal is the user's last message. A question needs only an answer.${summary ? `\n${summary}` : ''}`;
 	if (!last.length) {
 		return head;
 	}
