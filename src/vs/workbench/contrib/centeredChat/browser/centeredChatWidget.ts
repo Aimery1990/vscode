@@ -44,8 +44,9 @@ import { createCentralExplore } from './agentCentralExplore.js';
 import { AgentCentralRepeatedReads } from '../common/agentCentralRepeatReads.js';
 import { IToolModelCards, modelCardsFromToolResult, modelCardsSentence, toolNotesSection, userNotesFromToolResult } from '../common/agentCentralToolNotes.js';
 import { agentCentralEmptyAnswerMessage, agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
+import { AGENT_CENTRAL_ANSWER_RULE, buildConclusionRequest, centralLongRun, CONCLUSION_SYSTEM_PROMPT, finalizeConclusion, isMostlyChinese, needsConclusionCall, splitAnswerAndSteps, stepsFoldLabel, wrapUpRowLabel } from '../common/agentCentralConclusion.js';
 import { AGENT_CENTRAL_SESSIONS_STORAGE_KEY, chatDisplayName, hasChatMessages, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
-import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IAgentToolBudget, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
+import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentHistoryMessage, IAgentImage, IAgentLoopProgress, IAgentLoopProvider, IAgentToolBudget, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
 import { IToolArgsProblem, toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
 import { cutHeadForChat, cutMiddleForChat, expandFullTexts, fullTextOf, IChatFullText, shownText } from '../common/agentCentralFullText.js';
 import { countBlockLines, foldButtonLabel, shouldFoldBlock } from '../common/agentCentralBlockFold.js';
@@ -305,6 +306,9 @@ function toolArgsProblemForChat(toolId: string, problem: IToolArgsProblem, fullT
 }
 
 /** CI-140: the provider of an Agent Central model call (CI-160: also of the call that summarizes the chat). */
+/** UI-185: in an answer's set of opened blocks (UI-162): its tool steps are open. */
+const STEPS_OPEN = -1;
+
 function chatLoopProvider(providerId: string, modelId: string, apiKey: string, customUrl?: string): IAgentLoopProvider {
 	const sanitizedModel = modelId.replace(/[\u2013\u2014\u2015\u2212\uFF0D]/g, '-').trim();
 	const model = sanitizedModel || resolveDefaultModelId(providerId, fallbackModelFor(providerId));
@@ -3542,18 +3546,15 @@ export class CenteredChatWidget extends Disposable {
 				}
 				const aiContent = append(aiMsg, $('.centered-chat-ai-markdown-content'));
 				aiContent.classList.add(RENDERED_MARKDOWN_CLASS); // UI-177: a selection in it becomes Markdown again
-				const mdString = new MarkdownString(msg.content || '...');
-				mdString.isTrusted = true;
-				const rendered = renderMarkdown(mdString, { fillInIncompleteTokens: true });
-				this.messageDisposables.add(rendered);
-				aiContent.appendChild(rendered.element);
-				this.injectCopyButtons(aiContent, msg.fullTexts);
 				// UI-162: long blocks show their first lines ("Show all N lines" opens them; kept when drawn again)
 				let expanded = this.expandedBlocks.get(msg);
 				if (!expanded) {
 					expanded = new Set<number>();
 					this.expandedBlocks.set(msg, expanded);
 				}
+				// UI-185: the answer first, its tool steps folded under "Steps (N tool calls)"
+				this.messageDisposables.add(this.renderAnswerText(aiContent, msg.content || '...', expanded));
+				this.injectCopyButtons(aiContent, msg.fullTexts);
 				this.foldLongBlocks(aiContent, expanded);
 
 				const aiFooter = append(aiMsg, $('.centered-chat-msg-footer'));
@@ -4558,7 +4559,7 @@ When the user asks for a new template, form, entity type or approval flow (e.g. 
 3. INPUTS AND OUTPUT: a template is like a function. Give every NEW template an Inputs card (type 'parameters': the values a ticket of it needs, each a {variable}) and an Output card (type 'output': its result, e.g. {"label": "spec", "fieldKey": "<main card id>"} plus {"label": "success", "sourceExpression": "True"}). Leave one out only with a reason in 'no_inputs_reason' / 'no_output_reason'; otherwise they are added for you (default_cards and tell_the_user say so: tell the user).
 4. Changing only the '/Type Definition' or '/Type Prompt' of a template (e.g. via [Pre-Injected Template Instruction]): keep type_definition to 1 or 2 sentences and type_prompt directional, without field names, SQLite column names or {Variable} tokens; call 'anyagent_generate_custom_module' with module_id, the new text and 'auto_open': false, and omit 'fields' so every card is kept.
 
-Always explain the result clearly to the user once tool execution completes.`;
+${AGENT_CENTRAL_ANSWER_RULE}`;
 
 	private async getDynamicSystemPrompt(web = false): Promise<string> {
 		let prompt = CenteredChatWidget.ANYAGENT_SYSTEM_PROMPT;
@@ -5149,15 +5150,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 			aiContent.textContent = '';
 
-			const mdString = new MarkdownString(fitChatAnswerForDisplay(fullResponseText) || '...');
-			mdString.isTrusted = true;
-			const rendered = renderMarkdown(mdString, { fillInIncompleteTokens: true });
+			// UI-185: the answer first, its tool steps folded under "Steps (N tool calls)" (open stays open while it is drawn again)
+			const rendered = this.renderAnswerText(aiContent, fullResponseText || '...', expandedBlocks);
 			if (isFinal) {
 				this.messageDisposables.add(rendered);
 			} else {
 				streamRenderDisposable = rendered;
 			}
-			aiContent.appendChild(rendered.element);
 			this.foldLongBlocks(aiContent, expandedBlocks);
 
 			if (this.isStreaming) {
@@ -5862,7 +5861,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		/** UI-154: called after the progress changed */
 		onProgress?: () => void;
 	}): Promise<AgentStopReason> {
-		const { providerId, modelId, prompt, apiKey, customUrl, cancellationTokenSource, onToken } = options;
+		const { providerId, modelId, prompt, apiKey, customUrl, cancellationTokenSource } = options;
+		// UI-185: the text shown so far (whether the answer has words after its last tool call)
+		let shown = '';
+		const onToken = (t: string) => {
+			shown += t;
+			options.onToken(t);
+		};
 		const web = !!options.web;
 		let systemPrompt = await this.getDynamicSystemPrompt(web);
 		// CI-188: with files and commands on, a coding answer may take many steps
@@ -5947,6 +5952,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			tools,
 			effort: 'default',
 			maxSteps: centralMaxSteps,
+			// UI-185: close to the step limit the model is told to stop reading and answer (the AI Agent card's CI-191 wrap-up)
+			longRun: centralLongRun(),
 			// CI-188: long coding answers: older large tool results are shortened, the newest stay full
 			...(codingOn ? { compactOlderToolResults: AGENT_CODING_COMPACTION } : {})
 		}, {
@@ -5967,7 +5974,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				repeats.done(call.name);
 				// a failed call is not a successful change (counted like a call that did not run)
 				claimGuard.recordCall(call.name, text, !!outcome.failed);
-				return outcome.failed ? { text, isError: true } : { text };
+				// UI-185: a read loop (one small piece at a time) gets a reminder to answer now, after the result the model reads
+				const reminder = repeats.readLoopReminder(call.name, call.args);
+				if (reminder) {
+					options.progress?.addReferenceRow('Reminder to the AI: it has enough to answer, answer now', reminder, 0);
+					options.onProgress?.();
+				}
+				const forModel = reminder ? `${text}\n\n${reminder}` : text;
+				return outcome.failed ? { text: forModel, isError: true } : { text: forModel };
 			},
 			// CI-172: an answer with a typed tool record (structural) is sent back once; CI-196: then the check by meaning
 			onAnswer: async (text, budget, token) => {
@@ -6000,6 +6014,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					// CI-175: the call was not run (its arguments were not valid JSON): the reason, the parser's error and what was sent
 					claimGuard.recordCall(e.call.name, e.outcome.text, true);
 					onToken(toolArgsProblemForChat(e.call.name, e.call.argsProblem, options.extras?.fullTexts));
+				} else if (e.kind === 'notice' && wrapUpRowLabel(e.text)) {
+					// UI-185: the wrap-up message was sent / the tools were turned off for the last steps (a row in the steps)
+					options.progress?.addReferenceRow(wrapUpRowLabel(e.text)!, e.text, 0);
+					options.onProgress?.();
 				} else if (e.kind === 'notice' && e.text === IMAGES_NOT_SUPPORTED_NOTICE) {
 					// UI-145: one plain sentence in the answer; the images stay in the input
 					onToken(`*${IMAGES_NOT_SUPPORTED_NOTICE}*\n\n`);
@@ -6010,19 +6028,55 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (result.stopReason === 'error') {
 			throw new Error(result.error || 'The AI model call failed.');
 		}
+		// UI-185: stopped at the step limit with no words after the last tool call: one call without tools writes the
+		// conclusion from what was read (a failed call leaves the step limit line alone, as before)
+		const conclusion = needsConclusionCall(result.stopReason, shown) && !cancellationTokenSource.token.isCancellationRequested
+			? await this.writeCentralConclusion(mainProvider, prompt, result.progress, options.progress, options.onProgress, cancellationTokenSource.token)
+			: undefined;
+		if (conclusion) {
+			onToken(`\n\n${conclusion}`);
+		}
 		const notesSection = toolNotesSection([...userNotes, modelCardsSentence(modelCards)]);
 		if (notesSection) {
 			onToken(`\n\n${notesSection}`);
 		}
 		if (result.stopReason === 'max_steps') {
 			// CI-146: never stop silently; "continue" goes on (the next message carries this conversation)
-			onToken(`\n\n${agentCentralStepLimitMessage(result.steps, repeats.isBuilding)}`);
+			onToken(`\n\n${agentCentralStepLimitMessage(result.steps, repeats.isBuilding, !!conclusion, isMostlyChinese(options.extras?.userWords ?? prompt))}`);
 		}
 		if (result.emptyAnswer) {
 			// CI-165: the model replied with nothing twice after using tools (it was told once to go on)
 			onToken(`\n\n${agentCentralEmptyAnswerMessage()}`);
 		}
 		return result.stopReason;
+	}
+
+	/**
+	 * UI-185: the answer stopped at its step limit before it was written: one model call without tools writes it from
+	 * what was read (`progress`: the run's steps). Undefined when the call fails or writes nothing (the step limit line
+	 * is shown as before). The call is a row in the answer's steps.
+	 */
+	private async writeCentralConclusion(provider: IAgentLoopProvider, question: string, steps: IAgentLoopProgress | undefined, progress: AgentCentralProgress | undefined, onProgress: (() => void) | undefined, token: CancellationToken): Promise<string | undefined> {
+		const started = Date.now();
+		let text: string | undefined;
+		let error: string | undefined;
+		try {
+			const result = await runAgentLoop(this.requestService, {
+				provider,
+				systemPrompt: CONCLUSION_SYSTEM_PROMPT,
+				userMessage: buildConclusionRequest(question, steps),
+				tools: [],
+				effort: 'default',
+				maxSteps: 1
+			}, { invokeTool: async () => ({ text: 'No tools here.', isError: true }) }, token);
+			text = result.stopReason === 'done' ? finalizeConclusion(result.finalText) : undefined;
+			error = result.stopReason === 'done' ? (text ? undefined : 'The model wrote nothing.') : (result.error || describeStopReason(result.stopReason, result.error));
+		} catch (err) {
+			error = err instanceof Error ? err.message : String(err);
+		}
+		progress?.addConclusionRow(provider.model, error, Date.now() - started);
+		onProgress?.();
+		return text;
 	}
 
 	/**
@@ -6111,13 +6165,70 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	/**
+	 * UI-185: an answer's text into `container`: the answer (the text after the last tool call) first, then one text
+	 * toggle "Steps (N tool calls)" (the UI-162 fold button look) and under it the steps (the tool blocks with their
+	 * parameters, results and errors, and the AI's words between them) in full, folded by default. Nothing is cut or left
+	 * out: opened, the steps show exactly what was shown before, and Copy copies the whole answer. `expanded` keeps
+	 * whether the steps are open ({@link STEPS_OPEN}) with the open UI-162 blocks. An answer without tool calls is shown
+	 * as it is.
+	 */
+	private renderAnswerText(container: HTMLElement, text: string, expanded: Set<number>): IDisposable {
+		const parts = splitAnswerAndSteps(text);
+		const md = (value: string) => {
+			const mdString = new MarkdownString(value);
+			mdString.isTrusted = true;
+			const rendered = renderMarkdown(mdString, { fillInIncompleteTokens: true });
+			return rendered;
+		};
+		if (parts.toolCalls === 0) {
+			const rendered = md(fitChatAnswerForDisplay(text));
+			container.appendChild(rendered.element);
+			return rendered;
+		}
+		const store = new DisposableStore();
+		if (parts.answer) {
+			const answer = store.add(md(parts.answer));
+			answer.element.classList.add('centered-chat-answer-main');
+			container.appendChild(answer.element);
+		}
+		const btn = append(container, $<HTMLButtonElement>('button.centered-chat-fold-btn.centered-chat-steps-toggle', { type: 'button' }));
+		const body = append(container, $('.centered-chat-steps-body'));
+		const steps = store.add(md(fitChatAnswerForDisplay(parts.steps)));
+		body.appendChild(steps.element);
+		const show = () => {
+			const open = expanded.has(STEPS_OPEN);
+			body.classList.toggle('collapsed', !open);
+			btn.textContent = '';
+			append(btn, $('span' + ThemeIcon.asCSSSelector(open ? Codicon.chevronDown : Codicon.chevronRight)));
+			append(btn, $('span')).textContent = stepsFoldLabel(parts.toolCalls);
+			btn.title = open ? 'Hide the tool calls of this answer' : 'Show the tool calls of this answer (parameters, results and errors, in full)';
+			btn.setAttribute('aria-expanded', String(open));
+		};
+		btn.onclick = e => {
+			e.stopPropagation();
+			if (expanded.has(STEPS_OPEN)) {
+				expanded.delete(STEPS_OPEN);
+			} else {
+				expanded.add(STEPS_OPEN);
+			}
+			show();
+		};
+		show();
+		return store;
+	}
+
+	/**
 	 * UI-162: every code / tool block of `container` with more than 10 lines shows its first 10 lines, with a
 	 * "Show all N lines" button under it ("Show less" folds it again). `expanded` holds the blocks (by their place in
 	 * the answer) the user opened, so they stay open when the answer is drawn again. Only the display is folded: the
 	 * block's text is all there, so its Copy button copies everything.
 	 */
 	private foldLongBlocks(container: HTMLElement, expanded: Set<number>): void {
-		const blocks = findDescendants(container, el => el.tagName === 'PRE') as HTMLElement[];
+		// UI-185: numbered in the order of the answer's text (its steps come before its answer, which is shown first), so
+		// an opened block stays the same block when the answer text above the steps appears
+		const all = findDescendants(container, el => el.tagName === 'PRE') as HTMLElement[];
+		const inSteps = (pre: HTMLElement) => !!pre.closest('.centered-chat-steps-body');
+		const blocks = [...all.filter(inSteps), ...all.filter(pre => !inSteps(pre))];
 		blocks.forEach((pre, index) => {
 			const code = findDescendants(pre, el => el.tagName === 'CODE')[0] as HTMLElement | undefined;
 			const lines = countBlockLines((code ?? pre).textContent ?? '');

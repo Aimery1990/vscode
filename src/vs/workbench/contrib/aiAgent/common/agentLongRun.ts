@@ -233,6 +233,27 @@ export interface IWrapUpOptions {
 	readonly fraction: number;
 	/** At least this many steps are left for the result (the step trigger is earlier on small step limits). */
 	readonly reserveSteps: number;
+	/** UI-185: one more sentence for the wrap-up message (Agent Central: start the answer with the conclusion). */
+	readonly extra?: string;
+	/**
+	 * UI-185: when at most this many steps are left (or the wrap-up came for the time limit), the next requests let the
+	 * model only write text: it must answer with what it has ({@link TOOLS_OFF_MESSAGE}). Undefined: tools stay on.
+	 */
+	readonly toolsOffAtStepsLeft?: number;
+}
+
+/** UI-185: what the model is told when its tools are turned off before the limit. */
+export const TOOLS_OFF_MESSAGE = 'Your tools are now turned off because the limit is near. Write your final answer now from what you already know.';
+
+/** UI-185: the notice when the tools were turned off for the last steps. */
+export const TOOLS_OFF_NOTICE = 'The limit was near, so the AI\'s tools were turned off for its last steps and it writes its answer with what it has.';
+
+/** UI-185: whether the next request goes without tools (`stepsLeft`: undefined when the step limit is not set). */
+export function toolsOffDue(o: IWrapUpOptions | undefined, stepsLeft: number | undefined, wrappedUp: WrapUpLimit | undefined): boolean {
+	if (o?.toolsOffAtStepsLeft === undefined) {
+		return false;
+	}
+	return (stepsLeft !== undefined && stepsLeft <= o.toolsOffAtStepsLeft) || wrappedUp === 'time';
 }
 
 export const AGENT_WRAP_UP: IWrapUpOptions = { fraction: 0.85, reserveSteps: 3 };
@@ -275,8 +296,8 @@ export function wrapUpDue(s: IWrapUpState, o: IWrapUpOptions = AGENT_WRAP_UP): W
 const LIMIT_WORDS: Readonly<Record<WrapUpLimit, string>> = { steps: 'step', tokens: 'token', time: 'time' };
 
 /** What the model is told when the run is close to a limit. */
-export function wrapUpMessage(limit: WrapUpLimit, left: string): string {
-	return `You are close to your ${LIMIT_WORDS[limit]} limit (${left} left). Stop investigating now and do not start new searches. Use your next steps only to deliver the result with what you already know: if the goal asks for a file or document, write it now (mark the parts that are not finished); then give your final answer: what you found, what you did, and what is still left to do.`;
+export function wrapUpMessage(limit: WrapUpLimit, left: string, extra?: string): string {
+	return `You are close to your ${LIMIT_WORDS[limit]} limit (${left} left). Stop investigating now and do not start new searches. Use your next steps only to deliver the result with what you already know: if the goal asks for a file or document, write it now (mark the parts that are not finished); then give your final answer: what you found, what you did, and what is still left to do.${extra?.trim() ? ` ${extra.trim()}` : ''}`;
 }
 
 /** The notice the card shows when the wrap-up message was sent. */

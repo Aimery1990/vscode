@@ -226,8 +226,25 @@ export function buildAgentCentralHistory(messages: readonly { readonly role: 'us
 /**
  * CI-146: the line Agent Central adds to its answer when it stopped at its step limit (AGENT_CENTRAL_MAX_STEPS model
  * calls) before the model gave a final answer. "continue" goes on: the next message carries this conversation.
+ * UI-185: `answered`: the conclusion call wrote the answer above this line; `chinese`: the user wrote in Chinese.
  */
-export function agentCentralStepLimitMessage(steps: number, building = false): string {
+export function agentCentralStepLimitMessage(steps: number, building = false, answered = false, chinese = false): string {
+	if (chinese) {
+		// UI-185: the user wrote in Chinese: the app's own line is in Chinese too (the Chinese word for "continue" goes on too)
+		if (building) {
+			// allow-any-unicode-next-line
+			return `**我在 ${steps} 步后停下了**（一条消息最多这么多步），工作流还没建完，已建好的部分已保存。回复"继续"，我会从这里接着完成。`;
+		}
+		return answered
+			// allow-any-unicode-next-line
+			? `**我在 ${steps} 步后停下了**（一条消息最多这么多步），上面的回答来自目前读到的内容。回复"继续"，我会从这里接着查。`
+			// allow-any-unicode-next-line
+			: `**我在 ${steps} 步后停下了**（一条消息最多这么多步），还没有做完。回复"继续"，我会从这里接着做。`;
+	}
+	if (answered && !building) {
+		// UI-185: the answer above was written from what was read before the limit
+		return `**I stopped after ${steps} steps** (the most I take for one message), so the answer above is from what I read so far. Say "continue" and I will go on from here.`;
+	}
 	if (building) {
 		// CI-167: stopped half-way through building: what is built is saved; "continue" finishes it
 		return `**I stopped after ${steps} steps** (the most I take for one message) before the workflow was finished. What I built so far is saved. Say "continue" and I will finish it from here.`;

@@ -437,6 +437,17 @@ export class AgentCentralProgress {
 		this.rows.push({ kind: 'tool', step: this.step, at: Math.max(0, this.elapsedAt() - ms), state: failed ? 'failed' : 'ok', ms, label: `Completion check (${model}): ${what}` });
 	}
 
+	/**
+	 * UI-185: the call that wrote the answer after the step limit (no tools), labelled with its model; `error`: it failed
+	 * (the row's Copy copies the error).
+	 */
+	addConclusionRow(model: string, error: string | undefined, ms: number): void {
+		if (this.done) {
+			return;
+		}
+		this.rows.push({ kind: 'tool', step: this.step, at: Math.max(0, this.elapsedAt() - ms), state: error ? 'failed' : 'ok', ms, label: `Answer from what was read (${model})${error ? ': failed' : ''}`, ...(error ? { detail: error } : {}) });
+	}
+
 	/** CI-205: a finished reference check of the answer (no model call): its label and its whole text (the row's Copy). */
 	addReferenceRow(label: string, detail: string, ms: number): void {
 		if (this.done) {
