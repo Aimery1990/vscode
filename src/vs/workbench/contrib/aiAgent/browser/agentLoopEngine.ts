@@ -429,6 +429,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			}
 
 			const results: { call: IAgentToolCall; outcome: IAgentToolOutcome }[] = [];
+			// UI-188: a call of this step came without the step fields (the model gets a short reminder, rate-limited)
+			let fieldsMissing = false;
 			/** Runs one tool call (never throws) and reports it; `share`: how many calls run at the same time. */
 			const runCall = async (sent: IAgentToolCall, share: number): Promise<{ call: IAgentToolCall; outcome: IAgentToolOutcome }> => {
 				// CI-175: a list / object parameter sent as a JSON string is taken as the list / object (the tool's schema says which)
@@ -443,6 +445,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 						call = { ...call, args: fields.args };
 					}
 					stepIndex = tracker.onCall(call.name, fields?.fields ?? {}, step);
+					if (!call.argsProblem && !fields?.fields.why) {
+						fieldsMissing = true;
+					}
 					emitIntent();
 				}
 				emit({ kind: 'tool_call', step, call });
@@ -498,24 +503,23 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				}
 				i = end;
 			}
-			// UI-188: an item that does not progress gets a re-plan (or the cap); the short plan status goes with the results
+			// UI-188: an item that does not progress gets a re-plan (or the cap); then one short note (the plan status, a
+			// reminder to fill the step fields) as its own message after the results, which stay as the tools gave them
 			let planChange: string | undefined;
+			let stepNote: string | undefined;
 			if (tracker && results.length > 0 && !results.some(r => r.outcome.final) && !cts.token.isCancellationRequested) {
 				const due = tracker.replanDue();
 				if (due && !toolsOff) {
 					planChange = await replan(due);
 				}
-				if (tracker.timeline.items.length > 1) {
-					// a one-item plan needs no status (the task says it)
-					const last = results[results.length - 1];
-					results[results.length - 1] = { call: last.call, outcome: { ...last.outcome, text: `${last.outcome.text}\n\n${tracker.statusLine()}` } };
-				}
+				stepNote = tracker.stepNote(step, fieldsMissing);
 			}
 			if (results.length > 0) {
 				adapter.addToolResults(results);
 			}
-			if (planChange) {
-				addUserMessage(planChange);
+			const note = [planChange, stepNote].filter((t): t is string => !!t).join('\n\n');
+			if (note) {
+				addUserMessage(note);
 			}
 			if (results.some(r => r.outcome.final)) {
 				// CI-141: the final answer was given with a tool (submit_final_answer)

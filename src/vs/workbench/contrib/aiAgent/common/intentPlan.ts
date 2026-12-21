@@ -30,6 +30,8 @@ export const STEP_FIELDS = {
 export const MAX_PLAN_ITEMS = 3;
 /** "not" verdicts in a row for one item before a re-plan. */
 export const NOT_VERDICTS_BEFORE_REPLAN = 2;
+/** A reminder to fill the step fields (a call came without them) goes at most once in this many steps. */
+export const REMINDER_EVERY_STEPS = 3;
 /** At most this many re-plans per item; one more trigger marks the item "could not finish". */
 export const MAX_REPLANS_PER_ITEM = 2;
 
@@ -410,6 +412,8 @@ export class IntentTracker {
 	private readonly replans = new Map<number, number>();
 	private noProgressItem: number | undefined;
 	private lastStep: number | undefined;
+	/** The step of the last reminder to fill the step fields. */
+	private lastReminder: number | undefined;
 
 	constructor(plan: IIntentPlan, zh: boolean, planNote?: string) {
 		this.timeline = {
@@ -463,9 +467,14 @@ export class IntentTracker {
 	 * active one when it names none), an item_done marks that item done. Returns the step's entry index.
 	 */
 	onCall(tool: string, fields: IStepFields, step: number): number {
-		if (fields.verdict && this.lastStep !== undefined) {
-			const prev = this.timeline.entries[this.lastStep];
-			if (prev?.k === 'step' && !prev.verdict) {
+		if (fields.verdict) {
+			// the verdict judges a result the model has read: the newest step of an earlier model turn, of the item the call
+			// names (else the newest earlier step). Calls of one turn share it once; a step already judged is never changed.
+			const earlier = (e: IIntentEntry): e is Extract<IIntentEntry, { k: 'step' }> => e.k === 'step' && e.step < step;
+			const steps = this.timeline.entries.filter(earlier);
+			const ofItem = fields.item !== undefined ? steps.filter(e => e.item === fields.item) : [];
+			const prev = (ofItem.length ? ofItem : steps).at(-1);
+			if (prev && !prev.verdict) {
 				prev.verdict = fields.verdict;
 				if (fields.verdictWhy) {
 					prev.verdictWhy = fields.verdictWhy;
@@ -614,6 +623,25 @@ export class IntentTracker {
 			text = `PLAN CHANGE for ${name}: the last steps did not work. New approach: ${outcome.approach || '(none given)'}${outcome.why ? ` Why: ${outcome.why}` : ''}${reordered} Do not repeat what was tried.`;
 		}
 		return languageRule?.trim() ? `${text} ${languageRule.trim()}` : text;
+	}
+
+	/**
+	 * The note the model gets after a step's tool results (a separate message, never inside a tool result, so results
+	 * stay as the tools gave them): a plan of 2+ items: its status every step; a call of the step came without the step
+	 * fields: a one-line reminder (with the item worked on), at most once every REMINDER_EVERY_STEPS steps. Undefined:
+	 * nothing to say.
+	 */
+	stepNote(step: number, fieldsMissing: boolean): string | undefined {
+		const parts: string[] = [];
+		if (this.timeline.items.length > 1) {
+			parts.push(this.statusLine());
+		}
+		if (fieldsMissing && (this.lastReminder === undefined || step - this.lastReminder >= REMINDER_EVERY_STEPS)) {
+			this.lastReminder = step;
+			const it = this.item(this.active);
+			parts.push(`${it ? `Working on item ${it.n}: ${it.title}. ` : ''}Fill ${STEP_FIELDS.item}/${STEP_FIELDS.why}/${STEP_FIELDS.last} on every tool call.`);
+		}
+		return parts.length ? parts.join('\n') : undefined;
 	}
 
 	/** The short plan block re-sent with each step's results (instead of growing prose). */

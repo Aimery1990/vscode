@@ -11,7 +11,7 @@ import { AgentCentralProgress } from '../../../centeredChat/common/agentCentralP
 import { intentContextOf } from '../../../centeredChat/common/agentCentralConclusion.js';
 import { AgentEffort, IAgentLoopProvider, IAgentLoopRequest, IAgentToolCall } from '../../common/agentLoop.js';
 import { effectiveAiAgentConfig } from '../../common/aiAgentConfig.js';
-import { answeredByConclusion, buildReplanRequest, entryText, groupedTimeline, IntentTracker, MAX_REPLANS_PER_ITEM, orderLine, parseIntentPlan, parseItemDone, parseReplan, parseVerdict, planBlock, readIntentTimeline, STEP_FIELDS, stepCallTexts, stripStepFields, timelineText, withStepFields } from '../../common/intentPlan.js';
+import { answeredByConclusion, buildReplanRequest, IIntentEntry, entryText, groupedTimeline, IntentTracker, MAX_REPLANS_PER_ITEM, orderLine, parseIntentPlan, parseItemDone, parseReplan, parseVerdict, planBlock, readIntentTimeline, STEP_FIELDS, stepCallTexts, stripStepFields, timelineText, withStepFields } from '../../common/intentPlan.js';
 import { runAgentLoop } from '../../browser/agentLoopEngine.js';
 import { runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
 import { FakeLlmTransport, IRecordedRequest, isPlanRequest, isReplanRequest, ScriptedReply } from './fakeLlmTransport.js';
@@ -305,7 +305,10 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 		assert.ok(String(msgs(replans[0]).at(-1)!.content).includes('你帮我总结一下0116这张票做过的事情'), 'anchored to the request');
 		assert.strictEqual(replans[0].body.tools, undefined);
 		const after = transport.requests[3];
-		assert.strictEqual(String(msgs(after).at(-1)!.content), 'PLAN CHANGE for item 2 (Read the run log): the last steps did not work. New approach: Read the work log Why: the runs have no errors Do not repeat what was tried. Answer in Chinese (the user\'s language).');
+		// the plan change, then the short plan status: one note after the results (the results stay as the tools gave them)
+		const note = String(msgs(after).at(-1)!.content);
+		assert.ok(note.startsWith('PLAN CHANGE for item 2 (Read the run log): the last steps did not work. New approach: Read the work log Why: the runs have no errors Do not repeat what was tried. Answer in Chinese (the user\'s language).\n\n[PLAN: 2 working'), note);
+		assert.ok(msgs(after).filter(m => m.role === 'tool').every(m => String(m.content) === 'ok'), 'tool results unchanged');
 		const e = result.intent!.entries.find(x => x.k === 'replan')!;
 		assert.strictEqual(entryText(result.intent!, e), '换了做法：Read the work log，因为the runs have no errors');
 	});
@@ -335,6 +338,36 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 		assert.ok(t.entries.every(e => e.k === 'step' && e.why === undefined && e.state === 'ok'));
 		assert.strictEqual(entryText(t, t.entries[0]), 'Step without a reason');
 		assert.strictEqual(result.stopReason, 'done');
+	});
+
+	test('engine: a call without the fields gets a one-line reminder after its results (at most once every 3 steps); tool results stay JSON', async () => {
+		const transport = new FakeLlmTransport([call({ ticket: 'A' }), call({ ticket: 'B' }), call({ ticket: 'C' }), call({ ticket: 'D' }), call({ ticket: 'E', step_why: 'Read E' }), { text: 'ok' }], { plan: () => ({ text: '{"items":[{"title":"Summarize the runs","done_when":"listed"}]}' }) });
+		await runAgentLoop(transport, req({ intent: { request: 'Q', zh: false } }), { invokeTool: async c => ({ text: JSON.stringify({ ticket: c.args.ticket }) }) }, CancellationToken.None);
+		const REMIND = 'Working on item 1: Summarize the runs. Fill plan_item/step_why/last_result on every tool call.';
+		const notesAfter = transport.requests.map(r => { const m = msgs(r); const last = m.at(-1)!; return last.role === 'user' && String(last.content) === REMIND; });
+		assert.deepStrictEqual(notesAfter, [false, true, false, false, true, false], 'after steps 1 and 4 (not 2, 3: once in 3 steps; not 5: it had the fields)');
+		for (const r of transport.requests) {
+			for (const m of msgs(r).filter(x => x.role === 'tool')) {
+				JSON.parse(String(m.content));
+			}
+		}
+	});
+
+	test('tracker: last_result goes to the newest step of an earlier turn of the item it names; calls of one turn share one verdict', () => {
+		const t = new IntentTracker(plan3(), false);
+		t.onCall('a', { item: 2, why: 'A' }, 1);
+		t.onCall('b', { item: 1, why: 'B' }, 1);
+		// step 2: three calls; the first judges item 2's step; the others (same verdict) change nothing
+		t.onCall('c', { item: 2, why: 'C', verdict: 'met', verdictWhy: 'A had it' }, 2);
+		t.onCall('d', { item: 2, why: 'D', verdict: 'not', verdictWhy: 'again' }, 2);
+		const [a, b, c2] = t.timeline.entries as Extract<IIntentEntry, { k: 'step' }>[];
+		assert.strictEqual(a.verdict, 'met');
+		assert.strictEqual(a.verdictWhy, 'A had it');
+		assert.strictEqual(b.verdict, undefined, 'item 1\'s step is not judged by an item 2 verdict');
+		assert.strictEqual(c2.verdict, undefined, 'a call of the same turn is never judged (its result was not read yet)');
+		// no item named: the newest earlier step
+		t.onCall('e', { verdict: 'partly' }, 3);
+		assert.strictEqual((t.timeline.entries[3] as { verdict?: string }).verdict, 'partly');
 	});
 
 	// ----- the AI Agent card -----
