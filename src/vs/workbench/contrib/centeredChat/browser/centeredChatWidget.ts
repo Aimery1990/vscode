@@ -63,7 +63,7 @@ import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatListResult, IW
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { renderIntentTimeline } from '../../aiAgent/browser/intentTimelineView.js';
-import { IIntentTimeline, readIntentTimeline, stepCallTexts } from '../../aiAgent/common/intentPlan.js';
+import { answeredByConclusion, IIntentTimeline, readIntentTimeline, stepCallTexts } from '../../aiAgent/common/intentPlan.js';
 import { AGENT_CENTRAL_LATEST_MESSAGE_RULE, AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE_SHOWN } from '../common/agentCentralClaimGuard.js';
 import { centralCheckContext, centralCheckGoesOnLine, centralCheckMissingLine, centralRewriteLine } from '../common/agentCentralCompletionCheck.js';
 import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText, confirmFalseClaim, FALSE_CLAIM_CORRECTIONS, FALSE_CLAIM_IGNORED } from '../../aiAgent/common/completionCheck.js';
@@ -6136,11 +6136,17 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 		// UI-185: stopped at the step limit with no words after the last tool call: one call without tools writes the
 		// conclusion from what was read (a failed call leaves the step limit line alone, as before)
-		const conclusion = needsConclusionCall(result.stopReason, shown, !!result.stalled) && !cancellationTokenSource.token.isCancellationRequested
+		// UI-187: stopped while still asking for tools: its last words are not an answer
+		const conclusion = (needsConclusionCall(result.stopReason, shown, !!result.stalled) || !!result.endedAskingTools) && !cancellationTokenSource.token.isCancellationRequested
 			? await this.writeCentralConclusion(mainProvider, prompt, result.progress, options.progress, options.onProgress, cancellationTokenSource.token, languageRule)
 			: undefined;
 		if (conclusion) {
 			onToken(`\n\n${conclusion}`);
+			if (options.extras?.intent) {
+				// UI-188: the conclusion answers the items that were worked on
+				options.extras.intent = answeredByConclusion(options.extras.intent);
+				options.extras.onIntent?.();
+			}
 		}
 		// UI-187: an answer mostly in another language than the user's gets one rewrite (no tools) into the user's language
 		const finalAnswer = conclusion ?? (result.stopReason === 'done' ? result.finalText : undefined);

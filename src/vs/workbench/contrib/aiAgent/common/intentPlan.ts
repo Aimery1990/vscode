@@ -842,6 +842,15 @@ export function stepCallTexts(t: IIntentTimeline, calls: readonly { readonly too
 	return out;
 }
 
+/**
+ * The answer was written after the run by the conclusion call (from what was read): the items still open that have
+ * steps are "answered" (the conclusion covers them); items never worked on stay "not finished".
+ */
+export function answeredByConclusion(t: IIntentTimeline): IIntentTimeline {
+	const worked = new Set(t.entries.filter(e => e.k === 'step').map(e => e.item));
+	return { ...t, items: t.items.map(it => it.state === 'open' && worked.has(it.n) ? { ...it, state: 'answered' as IntentItemState } : it) };
+}
+
 /** A saved timeline (undefined when it is not one). */
 export function readIntentTimeline(value: unknown): IIntentTimeline | undefined {
 	const t = value as IIntentTimeline | undefined;

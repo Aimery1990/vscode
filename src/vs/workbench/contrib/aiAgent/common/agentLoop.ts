@@ -249,6 +249,8 @@ export interface IAgentLoopResult {
 	readonly stalled?: boolean;
 	/** UI-188: the plan of the answer and how it went (`request.intent`). */
 	readonly intent?: IIntentTimeline;
+	/** UI-187: with `stalled`: the model still asked for tools when the run ended (its last text is not an answer). */
+	readonly endedAskingTools?: boolean;
 }
 
 /** CI-165: what the model is told when it replies with nothing after using tools (one time per run). */

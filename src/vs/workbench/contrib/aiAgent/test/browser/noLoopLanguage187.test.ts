@@ -8,13 +8,13 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IAgentCredential, IAgentCredentialService } from '../../../agentsManager/common/agentsManager.js';
 import { IToolData, IToolResult, ToolDataSource } from '../../../chat/common/tools/languageModelToolsService.js';
 import { AgentEffort, EMPTY_ANSWER_NUDGE, IAgentLoopCallbacks, IAgentLoopProvider, IAgentLoopRequest } from '../../common/agentLoop.js';
-import { AGENT_WRAP_UP, NO_PROGRESS_TOOLS_OFF_MESSAGE, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_MESSAGE } from '../../common/agentLongRun.js';
+import { AGENT_WRAP_UP, CARD_CONCLUSION_SYSTEM_PROMPT, NO_PROGRESS_TOOLS_OFF_MESSAGE, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_MESSAGE } from '../../common/agentLongRun.js';
 import { effectiveAiAgentConfig } from '../../common/aiAgentConfig.js';
-import { answerLanguageMismatch, answerLanguageOf, answerLanguageRule, rewriteRequest, rewriteSystemPrompt } from '../../common/answerLanguage.js';
+import { answerLanguageMismatch, answerLanguageOf, answerLanguageRule, decidedAnswerLanguageOf, rewriteRequest, rewriteSystemPrompt } from '../../common/answerLanguage.js';
 import { COMPLETION_CHECK_SYSTEM_PROMPT, completionCheckRequest, completionContinueMessage, confirmFalseClaim, falseClaimSentence, parseCompletionVerdict, quoteInAnswer } from '../../common/completionCheck.js';
 import { NO_PROGRESS_REMIND_AFTER, NO_PROGRESS_REMINDER, NO_PROGRESS_WRAP_UP_AFTER, NoProgressTracker, readRangeOf, RepeatedFileReads } from '../../common/repeatFileReads.js';
 import { runAgentLoop } from '../../browser/agentLoopEngine.js';
-import { runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
+import { runAiAgentCard, STALLED_NOTICE } from '../../browser/aiAgentCardRunner.js';
 import { FakeLlmTransport, IRecordedRequest, ScriptedReply } from './fakeLlmTransport.js';
 import { DEMOW_0116_TOOLS } from './fixtures/demow0116Goal.js';
 
@@ -235,7 +235,7 @@ suite('UI-187 no read loops, answer language, no false corrections', () => {
 
 	const cred: IAgentCredential = { id: 'c1', name: 'Own', providerId: 'custom-openai', customUrl: 'http://127.0.0.1:9/v1', createdAt: 0, cachedModels: ['qwen3-coder'] };
 	const isCheck = (r: IRecordedRequest) => String(msgs(r)[0].content) === COMPLETION_CHECK_SYSTEM_PROMPT;
-	async function runCard(replies: (r: IRecordedRequest, i: number) => ScriptedReply, invoke?: () => IToolResult) {
+	async function runCard(replies: (r: IRecordedRequest, i: number) => ScriptedReply, invoke?: () => IToolResult, goal = 'Say whether the reader works.', rules = '') {
 		const transport = new FakeLlmTransport(replies);
 		const reads: string[] = [];
 		const record = await runAiAgentCard({
@@ -260,8 +260,8 @@ suite('UI-187 no read loops, answer language, no false corrections', () => {
 			cardKey: `/ws/DEMOW-0116#agent-${Math.random()}`,
 			ticket: { id: 'DEMOW-0116', title: 'Reader', path: '/DEMOW-0116', folder: '/ws/DEMOW-0116' },
 			workspace: { folder: '/ws', code: 'DEMOW' },
-			goal: 'Say whether the reader works.',
-			instructions: '',
+			goal,
+			instructions: rules,
 			contextCards: [],
 			chainTicketIds: [],
 			agentFramesOnChain: [],
@@ -299,5 +299,61 @@ suite('UI-187 no read loops, answer language, no false corrections', () => {
 		assert.ok(record.notices.includes(NO_PROGRESS_TOOLS_OFF_NOTICE), JSON.stringify(record.notices));
 		assert.ok(transport.requests.filter(r => !isCheck(r)).length <= 9, `${transport.requests.length} requests`);
 		assert.ok(record.trace.some(t => t.kind === 'blocked' && /^Not run again: you already read lines 1290-1320/.test(t.text ?? '')));
+	});
+	// ----- UI-187 follow-up: the card's own language and a stalled card run -----
+
+	// allow-any-unicode-next-line
+	const ZH_GOAL = '检查读取组件能不能用，并说明原因。';
+	const ZH_RULE = 'Answer in Chinese (the language of the goal).';
+	const isCardConclusion = (r: IRecordedRequest) => String(msgs(r)[0].content) === CARD_CONCLUSION_SYSTEM_PROMPT;
+	const isRewrite = (r: IRecordedRequest) => String(msgs(r)[0].content).startsWith('You rewrite an answer into');
+
+	test('card language: from the Goal and Rules with the same counting; a mixed text decides nothing', () => {
+		assert.strictEqual(decidedAnswerLanguageOf(ZH_GOAL), 'Chinese');
+		assert.strictEqual(decidedAnswerLanguageOf('Check whether the reader works and say why.'), 'English');
+		// allow-any-unicode-next-line
+		assert.strictEqual(decidedAnswerLanguageOf('Check the reader component in entityDetailEditor.ts and the run log, 读取'), undefined, 'mixed: no language');
+		assert.strictEqual(decidedAnswerLanguageOf('1234'), undefined);
+	});
+
+	test('stalled card run: tools off with the language, the model still asks for tools: one conclusion call, the stall notice, progress saved, not a failure', async () => {
+		const { record, transport, reads } = await runCard(r => isCheck(r) ? { text: '{"done": true, "missing": "", "reason": "ok"}' }
+			// allow-any-unicode-next-line
+			: isCardConclusion(r) ? { text: '结论：读取组件能用。END-CONC' }
+				: { tools: [{ name: 'anyagent_read_file', args: { path: FILE, start_line: 1290, end_line: 1320 } }] }, undefined, ZH_GOAL);
+		assert.strictEqual(reads.filter(x => x.startsWith('anyagent_read_file')).length, 1);
+		const all = transport.requests.flatMap(r => msgs(r).filter(m => m.role === 'user' || m.role === 'tool').map(m => String(m.content)));
+		assert.ok(all.some(t => t === `${NO_PROGRESS_TOOLS_OFF_MESSAGE} ${ZH_RULE}`), 'tools-off message names the language');
+		assert.ok(all.some(t => t.startsWith('Not run again') && t.endsWith(ZH_RULE)), 'block text names the language');
+		const conc = transport.requests.filter(isCardConclusion);
+		assert.strictEqual(conc.length, 1);
+		assert.strictEqual(conc[0].body.tools, undefined);
+		assert.ok(String(msgs(conc[0]).at(-1)!.content).endsWith(`Write your final answer now. ${ZH_RULE}`));
+		assert.strictEqual(record.stopReason, 'done');
+		assert.strictEqual(record.goalNotReached, undefined, 'like the wrap-up: not "goal not reached"');
+		assert.ok(String(record.output).includes('END-CONC'));
+		assert.ok(record.notices.includes(STALLED_NOTICE), JSON.stringify(record.notices));
+		assert.match(STALLED_NOTICE, /^Stopped: its last calls brought nothing new\. Its progress was saved: press Continue/);
+		assert.ok(record.progress, 'Continue appears');
+		assert.strictEqual(transport.requests.filter(isRewrite).length, 0, 'the conclusion is already in Chinese');
+		assert.ok(record.usage.total > 0);
+	});
+
+	test('card answer in the wrong language: one rewrite into the goal\'s language; a mixed goal gets no rule and no rewrite', async () => {
+		let a = 0;
+		const zh = await runCard(r => isCheck(r) ? { text: '{"done": true, "missing": "", "reason": "ok"}' }
+			// allow-any-unicode-next-line
+			: isRewrite(r) ? { text: '读取组件可以使用，第 1290 行的代码没有问题。END-ZH' }
+				: (a++ === 0 ? { tools: [{ name: 'anyagent_read_file', args: { path: FILE, start_line: 1, end_line: 40 } }] } : { text: 'The reader works; the code at line 1290 is fine and the run log shows two good runs. END-EN' }), undefined, ZH_GOAL);
+		assert.strictEqual(zh.transport.requests.filter(isRewrite).length, 1);
+		assert.ok(String(zh.record.output).includes('END-ZH') && !String(zh.record.output).includes('END-EN'));
+		const check = zh.transport.requests.find(isCheck)!;
+		assert.ok(String(msgs(check).at(-1)!.content).includes('=== ANSWER LANGUAGE ===\nChinese'));
+		assert.ok(zh.record.trace.some(t => t.kind === 'notice' && /^Answer rewritten in Chinese, the language of the goal/.test(t.text ?? '')));
+		let b = 0;
+		// allow-any-unicode-next-line
+		const mixed = await runCard(r => isCheck(r) ? { text: '{"done": true, "missing": "", "reason": "ok"}' } : (b++ === 0 ? { tools: [{ name: 'anyagent_read_file', args: { path: FILE, start_line: 1, end_line: 40 } }] } : { text: 'The reader works; the code at line 1290 is fine and the run log shows two good runs. END-EN' }), undefined, 'Check the reader in entityDetailEditor.ts and the run log, then report. 读取');
+		assert.strictEqual(mixed.transport.requests.filter(isRewrite).length, 0);
+		assert.ok(!mixed.transport.requests.some(r => msgs(r).some(m => /Answer in (Chinese|English) \(the language of the goal\)/.test(String(m.content)))));
 	});
 });

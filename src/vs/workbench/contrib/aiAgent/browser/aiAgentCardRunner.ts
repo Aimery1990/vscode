@@ -17,7 +17,7 @@ import { answerIdWarning, changesFromToolResult, commandChangeItem, componentCha
 import { CODING_TOOL_DEFS, codingGuidance, ICodingToolContext, isCodingTool, READ_FILE_TOOL, unifiedDiff } from '../common/codingTools.js';
 import { chatMessageText, COPY_GUIDE, CopyRead, copiedWords, ICopySeenText, isCopyError, prepareCopyArgs, TicketCopySource, withCopyNotes } from '../common/copyValue.js';
 import { isProjectMapTool } from '../common/projectMapTools.js';
-import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, tokensTowardLimit } from '../common/agentLongRun.js';
+import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, CARD_CONCLUSION_SYSTEM_PROMPT, cardConclusionRequest, tokensTowardLimit } from '../common/agentLongRun.js';
 import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
 import { ICodingToolRun } from './codingToolsService.js';
 import { runAskingToolApproval } from '../common/toolApproval.js';
@@ -27,7 +27,7 @@ import { AI_AGENT_PERMISSIONS, allowedToolIds, permissionById, isTemplateChangeT
 import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, IShellConfirmAsk, deniedResultText, IPermissionAnswer, IPermissionRequest, needsWords, permissionAnswerWords, runAskingPermission, unansweredResultText } from '../common/permissionRequest.js';
 import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE, IAccessRefusal, parseAccessRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { runAgentLoop } from './agentLoopEngine.js';
-import { isMostlyChineseText } from '../common/answerLanguage.js';
+import { answeredByConclusion } from '../common/intentPlan.js';
 import { aiAgentLiveRuns } from './aiAgentLiveRuns.js';
 import { resolveAgentModel } from './aiAgentModel.js';
 // CI-193: model routing (the Fast model for look-ups and notes) and the anyagent_explore helper
@@ -38,6 +38,7 @@ import { canExplore, EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL, EXPLO
 import { ILlmTransport } from './llmProviders/llmHttp.js';
 import { COMPLETION_CHECK, COMPLETION_RECHECKS, completionContinueMessage, completionMissingNotice, completionSkippedNotice, completionStepText, confirmFalseClaim, FALSE_CLAIM_CORRECTIONS, FALSE_CLAIM_IGNORED, falseClaimSentence, runActivityList } from '../common/completionCheck.js';
 import { NO_PROGRESS_REMINDER, NoProgressTracker, RepeatedFileReads } from '../common/repeatFileReads.js';
+import { answerNotIn, decidedAnswerLanguageOf, languageRuleFor, rewriteRequest, rewriteSystemPrompt } from '../common/answerLanguage.js';
 import { failedCallsOfTrace, toolsUsedOfTrace } from '../common/aiAgentOutput.js';
 import { runCompletionCheck } from './completionCheckRunner.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
@@ -118,6 +119,20 @@ export const WRAPPED_UP_NOT_REACHED_NOTICE = 'The run was close to a limit, so t
 export const WRAPPED_UP_NOTICE = 'The AI answered early because the run was close to a limit, so the answer may not cover everything. Its progress was saved: press Continue to go on with a new budget.';
 
 /** CI-191: the notice of a failed run whose progress was saved (Continue goes on from it). */
+/** UI-187: the tokens per model with the run's own extra calls (conclusion, rewrite) added to `model`. */
+function withExtraUsage(byModel: Readonly<Record<string, IAgentUsage>>, model: string, extra: readonly IAgentUsage[]): Record<string, IAgentUsage> {
+	const out: Record<string, IAgentUsage> = { ...byModel };
+	for (const u of extra) {
+		const had = out[model] ?? { input: 0, output: 0 };
+		const cached = (had.cached ?? 0) + (u.cached ?? 0);
+		out[model] = { input: had.input + u.input, output: had.output + u.output, ...(cached ? { cached } : {}), ...(had.estimated || u.estimated ? { estimated: true } : {}) };
+	}
+	return out;
+}
+
+/** UI-187: a run whose last calls only repeated what it already had was stopped (its tools were turned off). */
+export const STALLED_NOTICE = 'Stopped: its last calls brought nothing new. Its progress was saved: press Continue to go on from where it stopped, or Run to start over.';
+
 export const PROGRESS_SAVED_NOTICE = 'The progress of this run was saved: press Continue to go on from where it stopped, or Run to start over.';
 
 /** CI-141: the tool a JSON-format AI Agent gives its final answer with. */
@@ -425,6 +440,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		/** CI-167: the "not reached" reason the agent gave (report_goal_not_reached). */
 		let notReached: string | undefined;
 		const baseUserMessage = buildAiAgentUserMessage(input.goal, input.contextCards);
+		// UI-187 (ANYAG-0915): the answer language from the card's own Goal and Rules (nothing when they are mixed): every
+		// message AnyAgent adds names it, and an answer clearly in another language gets one rewrite
+		const cardLanguage = decidedAnswerLanguageOf(`${input.goal ?? ''}\n${input.instructions ?? ''}`);
+		const languageRule = languageRuleFor(cardLanguage, 'the language of the goal');
+		const lang = (text: string) => languageRule ? `${text} ${languageRule}` : text;
 		// CI-191: Continue starts from the saved progress
 		const userMessage = input.resume ? buildContinueMessage(baseUserMessage, input.resume) : baseUserMessage;
 		const round = (input.resume?.rounds ?? 0) + 1;
@@ -605,7 +625,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			addCheckEntries(entries, callId);
 			if (goesOn) {
 				refSentBack++;
-				return { retry: referenceCheckMessage(result) };
+				return { retry: lang(referenceCheckMessage(result)) };
 			}
 			return undefined;
 		};
@@ -627,7 +647,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				goal: input.goal,
 				rules: input.instructions,
 				answer: answerText,
-				did: runActivityList(live.changes, toolsUsedOfTrace(trace), failedCallsOfTrace(trace))
+				did: runActivityList(live.changes, toolsUsedOfTrace(trace), failedCallsOfTrace(trace)),
+				...(cardLanguage ? { language: cardLanguage } : {})
 			}, token);
 			const subUsage: Record<string, IAgentUsage> | undefined = run.usage ? { [run.model]: run.usage } : undefined;
 			// UI-187: a false-claim flag counts only when its quote is in the answer and no change backs it
@@ -671,7 +692,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				if (verdict!.falseClaim) {
 					claimRounds++;
 				}
-				return { retry: completionContinueMessage(verdict!), ...(subUsage ? { subUsage } : {}) };
+				return { retry: completionContinueMessage(verdict!, false, languageRule || undefined), ...(subUsage ? { subUsage } : {}) };
 			}
 			return subUsage ? { subUsage } : {};
 		};
@@ -680,7 +701,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		let accessStopped = false;
 		// UI-187 (ANYAG-0915): a file range inside one already read (or the same list / search) is not run again (one re-read
 		// after its result became a stub); calls in a row that bring nothing new get a reminder, then the tools go off
-		const fileReads = new RepeatedFileReads({ keepRecent: AGENT_LONG_RUN_STUBS.keepRecent, maxChars: AGENT_LONG_RUN_STUBS.headChars });
+		const fileReads = new RepeatedFileReads({ keepRecent: AGENT_LONG_RUN_STUBS.keepRecent, maxChars: AGENT_LONG_RUN_STUBS.headChars }, languageRule);
 		const noProgress = new NoProgressTracker();
 		const invokeTool = async (call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome> => {
 			const ends = call.name === GOAL_NOT_REACHED_TOOL || call.name === SUBMIT_FINAL_ANSWER_TOOL;
@@ -688,13 +709,13 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			if (repeat?.kind === 'block') {
 				const remind = noProgress.onResult(call.name, repeat.text, true) === 'remind';
 				// UI-188: the reminder also re-plans the item (noProgress)
-				return { text: remind ? `${repeat.text}\n\n${NO_PROGRESS_REMINDER}` : repeat.text, blocked: repeat.text, ...(remind ? { noProgress: true } : {}) };
+				return { text: remind ? `${repeat.text}\n\n${lang(NO_PROGRESS_REMINDER)}` : repeat.text, blocked: repeat.text, ...(remind ? { noProgress: true } : {}) };
 			}
 			let outcome = await invokeToolOnce(call, token, budget);
 			if (!ends) {
 				fileReads.record(call.name, call.args, outcome.text, live.step, !!outcome.isError || !!outcome.blocked, readOnlyTools.has(call.name));
 				const remind = noProgress.onResult(call.name, outcome.text, !!outcome.blocked) === 'remind';
-				const notes = [repeat?.kind === 'reread' ? repeat.text : undefined, remind ? NO_PROGRESS_REMINDER : undefined].filter((n): n is string => !!n);
+				const notes = [repeat?.kind === 'reread' ? repeat.text : undefined, remind ? lang(NO_PROGRESS_REMINDER) : undefined].filter((n): n is string => !!n);
 				if (notes.length) {
 					outcome = { ...outcome, text: `${outcome.text}\n\n${notes.join('\n\n')}`, ...(remind ? { noProgress: true } : {}) };
 				}
@@ -964,8 +985,10 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			timeLimitMs: c.agentTimeLimitSec ? c.agentTimeLimitSec * 1000 : undefined,
 			maxTotalTokens: c.agentMaxTokens,
 			toolResultLimit: AI_AGENT_TOOL_RESULT_LIMIT,
+			// UI-187: the wrap-up, tools-off and nudge messages name the answer language (from the Goal and Rules)
+			...(languageRule ? { languageRule } : {}),
 			// UI-188: the items the Goal asks for and their order first; every tool call says its item, why and the last verdict
-			intent: { request: input.goal, zh: isMostlyChineseText(input.goal) },
+			intent: { request: input.goal, zh: cardLanguage === 'Chinese' },
 			// CI-191: older tool results become stubs (in batches, so the provider cache keeps hitting), a long
 			// conversation is folded into notes, and close to a limit the AI is told to deliver what it has
 			longRun: { stubs: AGENT_LONG_RUN_STUBS, foldAtChars: AGENT_FOLD_AT_CHARS, wrapUp: AGENT_WRAP_UP, baseUserMessage, ...(input.resume?.notes ? { priorNotes: input.resume.notes } : {}) },
@@ -990,7 +1013,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					schemaProblem = text.trim() ? parsed.error : 'no answer was given';
 				}
 				if (problem !== undefined) {
-					return { retry: jsonResubmitMessage(text.trim() ? problem : 'you gave no answer', c.agentAnswerSchema) };
+					return { retry: lang(jsonResubmitMessage(text.trim() ? problem : 'you gave no answer', c.agentAnswerSchema)) };
 				}
 				const check = await checkAnswer(JSON.stringify(parsed.value, null, 2), budget, token);
 				if (check.retry) {
@@ -1065,7 +1088,44 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		if (accessStopped) {
 			trace.push({ step: result.steps, kind: 'notice', text: `Stopped: the agent was refused access in ${access.refusedSteps} step${access.refusedSteps === 1 ? '' : 's'}${access.callsAfterRefusal ? ` and made ${access.callsAfterRefusal} more tool call${access.callsAfterRefusal === 1 ? '' : 's'} after it was told to stop` : ''}.` });
 		}
-		let output: unknown = result.finalText;
+		// UI-187: stopped because its calls brought nothing new and no answer came (or it still asked for tools): one call
+		// without tools writes the answer from what was read (a text card; a JSON card keeps the CI-196 path)
+		let finalText = result.finalText;
+		const extraUsage: IAgentUsage[] = [];
+		const oneCall = async (label: string, system: string, user: string): Promise<string | undefined> => {
+			const started = Date.now();
+			let text: string | undefined;
+			let failure: string | undefined;
+			try {
+				const r = await runAgentLoop(deps.transport, { provider: model.provider, systemPrompt: system, userMessage: user, tools: [], effort: 'default', maxSteps: 1 }, { invokeTool: async () => ({ text: 'No tools here.', isError: true }) }, cts.token);
+				extraUsage.push(r.usage);
+				text = r.stopReason === 'done' ? r.finalText.replace(/<think>[\s\S]*?<\/think>/g, '').trim() || undefined : undefined;
+				failure = r.stopReason === 'done' ? (text ? undefined : 'The model wrote nothing.') : (r.error || describeStopReason(r.stopReason, r.error));
+			} catch (err) {
+				failure = err instanceof Error ? err.message : String(err);
+			}
+			trace.push({ step: result.steps, kind: 'notice', text: failure ? `${label}: failed.\nOriginal error: ${redactSecret(failure, model.provider.apiKey)}` : `${label} (${model.provider.model}).`, durationMs: Date.now() - started });
+			changed();
+			return text;
+		};
+		// UI-188: the conclusion call answers the items that were worked on
+		let concluded = false;
+		if (result.stalled && !json && notReached === undefined && !accessStopped && (result.endedAskingTools || !finalText.trim()) && !cts.token.isCancellationRequested) {
+			const written = await oneCall('Answer written from what was read, without tools', CARD_CONCLUSION_SYSTEM_PROMPT, cardConclusionRequest(input.goal, result.progress, languageRule || undefined));
+			if (written) {
+				finalText = written;
+				concluded = true;
+			}
+		}
+		// UI-187: an answer clearly in another language than the Goal and Rules gets one rewrite (no tools)
+		const wrongLanguage = !json && result.stopReason === 'done' && !cts.token.isCancellationRequested ? answerNotIn(cardLanguage, finalText) : undefined;
+		if (wrongLanguage) {
+			const rewritten = await oneCall(`Answer rewritten in ${wrongLanguage}, the language of the goal`, rewriteSystemPrompt(wrongLanguage), rewriteRequest(wrongLanguage, input.goal, finalText));
+			if (rewritten) {
+				finalText = rewritten;
+			}
+		}
+		let output: unknown = finalText;
 		let goalNotReached = false;
 		let stopReason = result.stopReason;
 		let error = result.error ? redactSecret(result.error, model.provider.apiKey) : undefined;
@@ -1105,8 +1165,10 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		}
 		// CI-191: a run that stopped before it finished keeps its partial answer plus "What was done" (from the
 		// steps), and a ticket card saves its progress for Continue
-		const towardLimit = tokensTowardLimit(result.usage);
-		const roundTotals: IAiAgentRoundTotals = { steps: result.steps, toolCalls: result.toolCalls, input: result.usage.input, output: result.usage.output, cached: result.usage.cached ?? 0, durationMs: Date.now() - startedAt };
+		// UI-187: the conclusion and rewrite calls count toward the run's usage
+		const usageAll: IAgentUsage = extraUsage.reduce<IAgentUsage>((a, u) => ({ input: a.input + u.input, output: a.output + u.output, ...((a.cached ?? 0) + (u.cached ?? 0) ? { cached: (a.cached ?? 0) + (u.cached ?? 0) } : {}), ...(a.estimated || u.estimated ? { estimated: true } : {}) }), result.usage);
+		const towardLimit = tokensTowardLimit(usageAll);
+		const roundTotals: IAiAgentRoundTotals = { steps: result.steps, toolCalls: result.toolCalls, input: usageAll.input, output: usageAll.output, cached: usageAll.cached ?? 0, durationMs: Date.now() - startedAt };
 		const allRounds = input.resume ? addTotals(input.resume.totals, roundTotals) : roundTotals;
 		let progress: IAiAgentProgress | undefined;
 		let doneSummary: string | undefined;
@@ -1125,6 +1187,14 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			} else if (progress) {
 				notices.push(PROGRESS_SAVED_NOTICE);
 			}
+		} else if (result.stalled && !accessStopped && (stopReason === 'done' || goalNotReached)) {
+			// UI-187: stopped because its last calls brought nothing new (the tools were turned off): like the wrap-up below,
+			// not a failure of its own (only the agent's own report makes it "goal not reached"); Continue goes on
+			if (input.ticket) {
+				doneSummary = whatWasDone(trace, live.changes, firstFolder);
+				progress = buildAiAgentProgress({ loop: result.progress, partialAnswer: finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume });
+			}
+			notices.push(progress ? STALLED_NOTICE : STALLED_NOTICE.split('.')[0] + '.');
 		} else if (result.wrappedUp && input.ticket && !accessStopped && (stopReason === 'done' || goalNotReached)) {
 			// the AI was told to finish early (close to a limit) and answered with what it had: Continue goes on.
 			// CI-211 (ANYAG-0903): also when it then said the goal is not reached (it was stopped, not finished: DEMOW-0116
@@ -1148,7 +1218,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		record = {
 			output,
 			trace: [...trace],
-			usage: { input: result.usage.input, output: result.usage.output, total: result.usage.input + result.usage.output, ...(result.usage.cached ? { cached: result.usage.cached } : {}), towardLimit, ...(result.usage.estimated ? { estimated: true } : {}), ...(result.usageByModel ? { byModel: result.usageByModel } : {}) },
+			usage: { input: usageAll.input, output: usageAll.output, total: usageAll.input + usageAll.output, ...(usageAll.cached ? { cached: usageAll.cached } : {}), towardLimit, ...(usageAll.estimated ? { estimated: true } : {}), ...(result.usageByModel ? { byModel: withExtraUsage(result.usageByModel, model.provider.model, extraUsage) } : {}) },
 			stopReason,
 			notices,
 			lastExecuted: new Date().toISOString(),
@@ -1165,7 +1235,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			...(round > 1 ? { round, allRounds } : {}),
 			...(doneSummary ? { whatWasDone: doneSummary } : {}),
 			...(result.wrappedUp ? { wrappedUp: result.wrappedUp } : {}),
-			...(result.intent ? { intent: result.intent } : {})
+			...(result.intent ? { intent: concluded ? answeredByConclusion(result.intent) : result.intent } : {})
 		};
 		return record;
 	} finally {

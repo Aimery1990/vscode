@@ -11,7 +11,7 @@ import { AgentCentralProgress } from '../../../centeredChat/common/agentCentralP
 import { intentContextOf } from '../../../centeredChat/common/agentCentralConclusion.js';
 import { AgentEffort, IAgentLoopProvider, IAgentLoopRequest, IAgentToolCall } from '../../common/agentLoop.js';
 import { effectiveAiAgentConfig } from '../../common/aiAgentConfig.js';
-import { buildReplanRequest, entryText, groupedTimeline, IntentTracker, MAX_REPLANS_PER_ITEM, orderLine, parseIntentPlan, parseItemDone, parseReplan, parseVerdict, planBlock, readIntentTimeline, STEP_FIELDS, stepCallTexts, stripStepFields, timelineText, withStepFields } from '../../common/intentPlan.js';
+import { answeredByConclusion, buildReplanRequest, entryText, groupedTimeline, IntentTracker, MAX_REPLANS_PER_ITEM, orderLine, parseIntentPlan, parseItemDone, parseReplan, parseVerdict, planBlock, readIntentTimeline, STEP_FIELDS, stepCallTexts, stripStepFields, timelineText, withStepFields } from '../../common/intentPlan.js';
 import { runAgentLoop } from '../../browser/agentLoopEngine.js';
 import { runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
 import { FakeLlmTransport, IRecordedRequest, isPlanRequest, isReplanRequest, ScriptedReply } from './fakeLlmTransport.js';
@@ -200,6 +200,8 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 		assert.deepStrictEqual(t.timeline.items.map(i => i.state), ['open', 'open', 'open']);
 		assert.ok(timelineText(t.timeline).includes('2. Read the run log [not finished]'));
 		assert.strictEqual(t.timeline.entries[0].k === 'step' && t.timeline.entries[0].state, 'failed');
+		// a conclusion written afterwards (from what was read) answers the item that was worked on only
+		assert.deepStrictEqual(answeredByConclusion(t.timeline).items.map(i => i.state), ['open', 'answered', 'open']);
 	});
 
 	test('timeline: the order line (English / Chinese), the plain text, the step texts matched by tool, a saved timeline is read back', () => {

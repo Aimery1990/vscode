@@ -99,6 +99,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	let toolsOff = false;
 	// UI-187: the tools were turned off because the model's calls brought nothing new (callbacks.wrapUpNow)
 	let stalled = false;
+	let endedAskingTools = false;
 	// UI-187: every message the loop adds ends with the answer language
 	const lang = (text: string) => request.languageRule?.trim() ? `${text} ${request.languageRule.trim()}` : text;
 	let lastStepTokens = 0;
@@ -384,6 +385,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				// UI-187: its tools are off because its calls only repeated, yet it asks for tools again: they are not run and
 				// the run ends (the caller writes the answer from what was read: Agent Central's conclusion call)
 				stopReason = 'done';
+				endedAskingTools = true;
 				break;
 			}
 			if (turn.toolCalls.length === 0) {
@@ -555,5 +557,5 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	// CI-191: a run that did not finish (or ended early after the wrap-up message) leaves its notes and its steps since
 	// the last fold (Continue goes on from them)
 	const progress = long && (stopReason !== 'done' || wrappedUp || stalled) && (log.length > foldedUpTo || notes) ? { ...(notes ? { notes } : {}), recent: renderTranscript(log.slice(foldedUpTo), long.progressTranscript ?? PROGRESS_TRANSCRIPT) } : undefined;
-	return { finalText, stopReason: stopReason!, steps, toolCalls, usage: total(), notices, ...(error ? { error } : {}), ...(emptyAnswer ? { emptyAnswer: true } : {}), ...(wrappedUp ? { wrappedUp } : {}), ...(progress ? { progress } : {}), ...(folds ? { folds } : {}), ...(Object.keys(byModel).length ? { usageByModel: byModel } : {}), ...(subSteps ? { subSteps } : {}), ...(stalled ? { stalled: true } : {}), ...(tracker ? { intent: tracker.snapshot() } : {}) };
+	return { finalText, stopReason: stopReason!, steps, toolCalls, usage: total(), notices, ...(error ? { error } : {}), ...(emptyAnswer ? { emptyAnswer: true } : {}), ...(wrappedUp ? { wrappedUp } : {}), ...(progress ? { progress } : {}), ...(folds ? { folds } : {}), ...(Object.keys(byModel).length ? { usageByModel: byModel } : {}), ...(subSteps ? { subSteps } : {}), ...(stalled ? { stalled: true } : {}), ...(endedAskingTools ? { endedAskingTools: true } : {}), ...(tracker ? { intent: tracker.snapshot() } : {}) };
 }
