@@ -271,6 +271,11 @@ export interface IAgentAnswerReply {
 	 * also reminds it to fill the step fields (the model tended to drop them after a send-back).
 	 */
 	readonly backToTools?: boolean;
+	/**
+	 * UI-190: the completion check found that the answer claims a change that failed (UI-186's false_claim, the sentence
+	 * quoted): the failed change step is flagged in the plan's chain.
+	 */
+	readonly falseClaim?: string;
 }
 
 /** What the caller of a loop provides. */
@@ -294,6 +299,11 @@ export interface IAgentLoopCallbacks {
 	 * its answer with what it has (its tool calls only repeated what it already had). Once on, it stays on.
 	 */
 	wrapUpNow?(): boolean;
+	/**
+	 * UI-190: the loop sent the answer just written back to the model itself (a wrong change is not fixed): the caller
+	 * lets the next answer take its place (like an answer its own check sent back).
+	 */
+	onAnswerSentBack?(): void;
 }
 
 /**

@@ -63,7 +63,7 @@ import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatListResult, IW
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { renderIntentTimeline } from '../../aiAgent/browser/intentTimelineView.js';
-import { answeredByConclusion, IIntentTimeline, readIntentTimeline, stepCallTexts } from '../../aiAgent/common/intentPlan.js';
+import { answeredByConclusion, IIntentTimeline, readIntentTimeline, stepCallTexts, stripFinalEval, unfixedChangesText } from '../../aiAgent/common/intentPlan.js';
 import { AGENT_CENTRAL_LATEST_MESSAGE_RULE, AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE_SHOWN } from '../common/agentCentralClaimGuard.js';
 import { centralCheckContext, centralCheckGoesOnLine, centralCheckMissingLine, centralRewriteLine } from '../common/agentCentralCompletionCheck.js';
 import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText, confirmFalseClaim, FALSE_CLAIM_CORRECTIONS, FALSE_CLAIM_IGNORED } from '../../aiAgent/common/completionCheck.js';
@@ -6003,10 +6003,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				if (correctionsSent < FALSE_CLAIM_CORRECTIONS && (budget.stepsLeft === undefined || budget.stepsLeft >= 1)) {
 					correctionsSent++;
 					onToken(`\n\n${centralCheckGoesOnLine(verdict)}\n\n`);
-					return { retry: completionContinueMessage(verdict, true, languageRule), ...subUsage };
+					return { retry: completionContinueMessage(verdict, true, languageRule), ...subUsage, falseClaim: verdict.falseClaim };
 				}
 				onToken(`\n\n${centralCheckMissingLine(verdict)}`);
-				return subUsage;
+				return { ...subUsage, falseClaim: verdict.falseClaim };
 			}
 			if (!verdict || verdict.done) {
 				return subUsage;
@@ -6120,6 +6120,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			stepLimit: () => repeats.stepLimit(centralMaxSteps),
 			// UI-187: the calls only repeat what the AI already read: tools off, it writes its answer
 			wrapUpNow: () => repeats.stalled,
+			// UI-190: the loop asked the AI to fix a wrong change first: its next answer takes the place of this one
+			onAnswerSentBack: () => claimGuard.replaceSentBack(shown.slice(stepTextStart)),
 			onEvent: e => {
 				if (e.kind === 'step_start') {
 					step = e.step;
@@ -6178,6 +6180,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			if (rewritten) {
 				claimGuard.setRewrite(finalAnswer.trim(), rewritten, centralRewriteLine(wrongLanguage));
 			}
+		}
+		// UI-190: a wrong change that was not fixed is said under the answer (never silent)
+		const unfixed = options.extras?.intent ? unfixedChangesText(options.extras.intent) : undefined;
+		if (unfixed) {
+			onToken(`\n\n${unfixed}`);
 		}
 		const notesSection = toolNotesSection([...userNotes, modelCardsSentence(modelCards)]);
 		if (notesSection) {
@@ -6371,7 +6378,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * whether the steps are open ({@link STEPS_OPEN}) with the open UI-162 blocks. An answer without tool calls is shown
 	 * as it is.
 	 */
-	private renderAnswerText(container: HTMLElement, text: string, expanded: Set<number>): IDisposable {
+	private renderAnswerText(container: HTMLElement, rawText: string, expanded: Set<number>): IDisposable {
+		// UI-190: the [eval] block the model ends its answer with is shown in the plan's chain, not in the answer
+		const text = stripFinalEval(rawText);
 		const parts = splitAnswerAndSteps(text);
 		const md = (value: string) => {
 			const mdString = new MarkdownString(value);

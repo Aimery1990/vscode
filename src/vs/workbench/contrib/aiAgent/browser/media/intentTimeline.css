@@ -202,3 +202,409 @@
 	background: rgba(0, 0, 0, 0.06);
 	border-color: rgba(0, 0, 0, 0.16);
 }
+
+/*
+ * UI-190: the chain of each step (Reason / Expected / Action / Result / Check / Progress / Decision), the progress bars,
+ * the wrong-change marks and the final check. Same font sizes and colours as the rows above; no new control style.
+ */
+.intent-step-head {
+	display: block;
+}
+
+.intent-step-no {
+	font-weight: 600;
+	margin-right: 6px;
+}
+
+.intent-chain {
+	display: flex;
+	flex-direction: column;
+	margin: 1px 0 3px 0;
+	font-size: 11px;
+	line-height: 1.45;
+}
+
+.intent-chain-line {
+	display: flex;
+	align-items: flex-start;
+	gap: 4px;
+	min-width: 0;
+}
+
+.intent-chain-label {
+	flex: 0 0 auto;
+	opacity: 0.7;
+}
+
+.intent-step-head .intent-chain-label {
+	margin-right: 2px;
+}
+
+.intent-chain-line > .intent-chain-label {
+	min-width: 64px;
+}
+
+.intent-chain-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	word-break: break-word;
+}
+
+.intent-chain-line[data-kind="muted"] .intent-chain-text,
+.intent-chain-line[data-kind="auto"] .intent-chain-text,
+.intent-step-why[data-kind="auto"] {
+	opacity: 0.75;
+}
+
+.intent-chain-line[data-kind="warn"] .intent-chain-text,
+.intent-step-why[data-kind="warn"] {
+	color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+/* the Decision is the last line of a step and stands out */
+.intent-chain-decision .intent-chain-label,
+.intent-chain-decision .intent-chain-text {
+	font-weight: 600;
+	opacity: 1;
+}
+
+.intent-chain-wrong,
+.intent-chain-fixing {
+	margin-top: 1px;
+	padding: 1px 4px;
+	border-radius: 3px;
+	background: var(--vscode-inputValidation-warningBackground, rgba(204, 167, 0, 0.12));
+}
+
+.intent-chain-wrong[data-kind="wrong"] {
+	background: var(--vscode-inputValidation-errorBackground, rgba(241, 76, 76, 0.12));
+}
+
+.intent-chain-wrong > .intent-chain-label,
+.intent-chain-fixing > .intent-chain-label {
+	min-width: 0;
+	font-weight: 600;
+	opacity: 1;
+}
+
+.intent-chain-line .codicon {
+	margin-top: 2px;
+}
+
+.intent-overall,
+.intent-lane-progress {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	font-size: 11px;
+}
+
+.intent-overall {
+	padding-left: 18px;
+	font-weight: 600;
+}
+
+.intent-lane-progress {
+	padding-left: 18px;
+	opacity: 0.85;
+}
+
+.intent-bar {
+	display: inline-flex;
+	gap: 2px;
+	flex: 0 1 auto;
+	min-width: 0;
+	max-width: 160px;
+}
+
+/* many steps: the segments get narrower (at least 2px) so the bar never makes the view scroll sideways */
+.intent-seg {
+	display: inline-block;
+	flex: 0 1 10px;
+	width: 10px;
+	min-width: 2px;
+	height: 6px;
+	border-radius: 2px;
+	background: var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+}
+
+.intent-seg.intent-seg-ok {
+	background: var(--vscode-testing-iconPassed, #73c991);
+}
+
+.intent-seg.intent-seg-part {
+	background: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.intent-seg.intent-seg-bad {
+	background: var(--vscode-errorForeground, #f14c4c);
+}
+
+.intent-replan {
+	padding: 2px 4px 2px 14px;
+	border-radius: 3px;
+	background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.1));
+	font-weight: 600;
+}
+
+.intent-final {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	margin-top: 6px;
+	padding-left: 8px;
+	border-left: 2px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+}
+
+.intent-final-line {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	padding-left: 14px;
+	min-width: 0;
+}
+
+.intent-final-line[data-kind="auto"] {
+	opacity: 0.8;
+}
+
+.intent-final-line[data-kind="head"] {
+	font-weight: 600;
+}
+
+.intent-final-line .codicon {
+	margin-top: 3px;
+}
+
+/* the wrong / fixing marks: one flowing line (their label can be long), the text wraps under it */
+.intent-chain-line.intent-chain-wrong,
+.intent-chain-line.intent-chain-fixing {
+	display: block;
+}
+
+.intent-chain-wrong > .codicon,
+.intent-chain-fixing > .codicon {
+	display: inline-block;
+	vertical-align: -2px;
+	margin: 0 4px 0 0;
+}
+
+.intent-chain-wrong > .intent-chain-label,
+.intent-chain-fixing > .intent-chain-label {
+	display: inline;
+	margin-right: 4px;
+}
+
+.intent-chain-wrong > .intent-chain-text,
+.intent-chain-fixing > .intent-chain-text {
+	display: inline;
+}
+
+/*
+ * UI-190 tree: items (in number order) as collapsible nodes holding a "Steps (N)" group and their Conclusion; each step
+ * collapsible (one line Reason -> Result; open: the 7 parts, then the raw call one level deeper); the final check last.
+ */
+.intent-tree {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin-top: 4px;
+}
+
+.intent-node > summary {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	cursor: pointer;
+	list-style: none;
+	min-width: 0;
+}
+
+.intent-node > summary::-webkit-details-marker {
+	display: none;
+}
+
+.intent-timeline .codicon.intent-chevron {
+	opacity: 0.7;
+	transition: transform 0.1s ease;
+}
+
+details[open] > summary > .codicon.intent-chevron {
+	transform: rotate(90deg);
+}
+
+.intent-node-body {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding-left: 18px;
+	min-width: 0;
+}
+
+.intent-node.intent-steps > summary,
+.intent-node.intent-conclusion > summary,
+.intent-node.intent-raw > summary {
+	font-size: 11px;
+	align-items: center;
+}
+
+.intent-steps-title,
+.intent-conclusion-title,
+.intent-raw-title {
+	font-weight: 600;
+}
+
+.intent-steps > summary .intent-lane-progress {
+	padding-left: 4px;
+	font-weight: 400;
+}
+
+
+.intent-step .intent-step-no {
+	margin-right: 6px;
+}
+
+.intent-step-result {
+	opacity: 0.85;
+}
+
+.intent-step-detail {
+	padding-left: 18px;
+}
+
+.intent-run-order {
+	margin-left: 6px;
+	font-size: 11px;
+	font-weight: 400;
+	opacity: 0.7;
+}
+
+.intent-conclusion-text {
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+.intent-conclusion-text[data-kind="auto"],
+.intent-conclusion-check {
+	opacity: 0.8;
+}
+
+.intent-conclusion-check {
+	font-size: 11px;
+}
+
+.intent-final {
+	padding-left: 8px;
+}
+
+.intent-final .intent-final-line {
+	padding-left: 0;
+}
+
+/* the tree's text buttons: the fold button look (UI-162 / UI-185) */
+.intent-tree-tools {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+.intent-timeline .intent-tree-btn {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px 6px;
+	border: none;
+	border-radius: 4px;
+	background: none;
+	color: var(--vscode-textLink-foreground, #3794ff);
+	font-size: 11px;
+	line-height: 1.4;
+	cursor: pointer;
+}
+
+.intent-timeline .intent-tree-btn:hover {
+	background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.12));
+	color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground, #3794ff));
+}
+
+.intent-timeline .intent-tree-btn:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.intent-steps-title,
+.intent-conclusion-title {
+	white-space: nowrap;
+}
+
+/* UI-190: a group of steps with one shared reason ("same as above"): its actions, each with its raw call folded */
+.intent-group-count {
+	opacity: 0.75;
+}
+
+.intent-group-actions {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	margin: 2px 0;
+}
+
+.intent-action-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	word-break: break-word;
+}
+
+.intent-reason-counts {
+	padding-left: 18px;
+	font-size: 11px;
+}
+
+/*
+ * Every line of the tree wraps (long ticket ids, paths, the tool name): nothing makes the side bar or the card scroll
+ * sideways.
+ */
+.intent-timeline {
+	max-width: 100%;
+	overflow-wrap: anywhere;
+	word-break: break-word;
+}
+
+.intent-timeline details,
+.intent-timeline summary,
+.intent-timeline .intent-node-body,
+.intent-timeline .intent-chain,
+.intent-timeline .intent-chain-line,
+.intent-timeline .intent-entry-text,
+.intent-timeline .intent-item-text,
+.intent-timeline .intent-chain-text,
+.intent-timeline .intent-step-body {
+	min-width: 0;
+	max-width: 100%;
+}
+
+.intent-timeline .intent-lane-progress {
+	flex: 1 1 auto;
+	align-items: flex-start;
+	min-width: 0;
+}
+
+/* the bar stays beside its text (the text wraps under itself) */
+.intent-timeline .intent-lane-progress .intent-bar {
+	margin-top: 5px;
+}
+
+.intent-node.intent-steps > summary {
+	align-items: flex-start;
+}
+
+.intent-timeline .intent-lane-text,
+.intent-timeline .intent-overall-text {
+	min-width: 0;
+}
+
+/* the short node titles never shrink under their neighbours */
+.intent-timeline .intent-steps-title,
+.intent-timeline .intent-conclusion-title {
+	flex: 0 0 auto;
+}

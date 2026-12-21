@@ -11,7 +11,7 @@ import { AgentCentralProgress } from '../../../centeredChat/common/agentCentralP
 import { intentContextOf } from '../../../centeredChat/common/agentCentralConclusion.js';
 import { AgentEffort, IAgentLoopProvider, IAgentLoopRequest, IAgentToolCall } from '../../common/agentLoop.js';
 import { effectiveAiAgentConfig } from '../../common/aiAgentConfig.js';
-import { answeredByConclusion, buildReplanRequest, IIntentEntry, entryText, groupedTimeline, IntentTracker, MAX_REPLANS_PER_ITEM, orderLine, parseIntentPlan, parseItemDone, parseReplan, parseVerdict, planBlock, readIntentTimeline, STEP_FIELDS, stepCallTexts, stripStepFields, timelineText, withStepFields } from '../../common/intentPlan.js';
+import { answeredByConclusion, buildReplanRequest, IIntentEntry, IIntentStepEntry, entryText, groupedTimeline, IntentTracker, MAX_REPLANS_PER_ITEM, orderLine, parseIntentPlan, parseItemDone, parseReplan, parseVerdict, planBlock, readIntentTimeline, STEP_FIELDS, stepCallTexts, stripStepFields, timelineText, withStepFields } from '../../common/intentPlan.js';
 import { runAgentLoop } from '../../browser/agentLoopEngine.js';
 import { runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
 import { FakeLlmTransport, IRecordedRequest, isPlanRequest, isReplanRequest, ScriptedReply } from './fakeLlmTransport.js';
@@ -80,11 +80,11 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 
 	test('step fields: added as optional properties; a field the tool already has is kept as it is and not taken out', () => {
 		const r = withStepFields({ type: 'object', properties: { path: { type: 'string' }, step_why: { type: 'number' } }, required: ['path'] });
-		assert.deepStrictEqual(r.added, [STEP_FIELDS.item, STEP_FIELDS.last, STEP_FIELDS.done]);
+		assert.deepStrictEqual(r.added, [STEP_FIELDS.item, STEP_FIELDS.expect, STEP_FIELDS.last, STEP_FIELDS.progress, STEP_FIELDS.decision, STEP_FIELDS.done]);
 		const props = (r.schema as { properties: Record<string, { type: string }>; required: string[] }).properties;
 		assert.strictEqual(props.step_why.type, 'number', 'the tool\'s own field');
 		assert.strictEqual(props.plan_item.type, 'integer');
-		assert.deepStrictEqual((r.schema as { required: string[] }).required, ['path'], 'never required');
+		assert.deepStrictEqual((r.schema as { required: string[] }).required, ['path', 'step_expect'], 'UI-190: step_why / step_expect are required (only the ones added)');
 		assert.deepStrictEqual(withStepFields({ type: 'string' }).added, []);
 		const s = stripStepFields({ path: 'a', plan_item: 2, step_why: 7, last_result: 'not: no reader code', item_done: '1: covered' }, r.added);
 		assert.deepStrictEqual(s.args, { path: 'a', step_why: 7 });
@@ -218,7 +218,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 		assert.deepStrictEqual([...texts.entries()], [[0, 'RUNLOG'], [2, 'FILE-B']], 'the step not run again has no block of its own');
 		const text = timelineText(t.timeline);
 		assert.ok(text.startsWith('I understood you want:\n1. Summarize what was done [not started] (done when: the runs are listed)'), text);
-		assert.ok(text.includes('  - Read the runs (anyagent_read_run_log)'));
+		assert.ok(text.includes('  - Step 1 (anyagent_read_run_log)\n      Reason: Read the runs'), text);
 		assert.deepStrictEqual(readIntentTimeline(JSON.parse(JSON.stringify(t.snapshot()))), t.timeline);
 		assert.strictEqual(readIntentTimeline({ v: 2 }), undefined);
 	});
@@ -266,7 +266,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 			call({ ticket: 'DEMOW-0116', plan_item: 2, step_why: 'Older runs', last_result: 'met: 2 errors', item_done: '2: 2 runs failed' }),
 			call({ ticket: 'DEMOW-0116', plan_item: 3, step_why: 'Suggestions from the runs', last_result: 'met', item_done: '1: the log lists them' }),
 			{ text: 'Conclusion.\n1. ...\n2. ...\n3. ...' }
-		], { plan: () => ({ text: PLAN3, usage: { input: 300, output: 40 } }) });
+		], { plan: () => ({ text: PLAN3, usage: { input: 300, output: 40 } }), stepFields: 'fill' });
 		const result = await runAgentLoop(transport, req({ intent: { request: 'Q', zh: false }, languageRule: 'Answer in English (the user\'s language).' }), {
 			invokeTool: async c => { ran.push(c); return { text: '{"runs":2}' }; },
 			onEvent: e => { if (e.kind === 'intent') { timelines.push(e.timeline.entries.length); } }
@@ -278,7 +278,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 		const first = transport.requests[0];
 		assert.match(String(msgs(first).at(-1)!.content), /^Q\n\n=== YOUR PLAN .*\n1\. Summarize what was done \(done when: the runs are listed\)\n2\. Read the run log.*\nOrder: 2 → 1 → 3/s);
 		const schema = (first.body.tools as { function: { parameters: { properties: Record<string, unknown> } } }[])[0].function.parameters;
-		assert.deepStrictEqual(Object.keys(schema.properties), ['ticket', 'plan_item', 'step_why', 'last_result', 'item_done']);
+		assert.deepStrictEqual(Object.keys(schema.properties), ['ticket', 'plan_item', 'step_why', 'step_expect', 'last_result', 'last_progress', 'last_decision', 'item_done']);
 		assert.deepStrictEqual(ran.map(c => c.args), [{ ticket: 'DEMOW-0116' }, { ticket: 'DEMOW-0116' }, { ticket: 'DEMOW-0116' }], 'the tool never sees the fields');
 		// the short plan status goes with the results (a 3-item plan)
 		const second = transport.requests[1];
@@ -298,7 +298,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 			call({ plan_item: 2, step_why: 'Read an older run', last_result: 'not: no errors in it' }),
 			call({ plan_item: 2, step_why: 'Read the oldest run', last_result: 'not: empty' }),
 			{ text: 'Done.' }
-		], { plan: r => isPlanRequest(r) ? { text: PLAN3 } : { text: '{"decision":"new_approach","approach":"Read the work log","why":"the runs have no errors"}' } });
+		], { plan: r => isPlanRequest(r) ? { text: PLAN3 } : { text: '{"decision":"new_approach","approach":"Read the work log","why":"the runs have no errors"}' }, stepFields: 'fill' });
 		const result = await runAgentLoop(transport, req({ intent: { request: '你帮我总结一下0116这张票做过的事情', zh: true }, languageRule: 'Answer in Chinese (the user\'s language).' }), { invokeTool: async () => ({ text: 'ok' }) }, CancellationToken.None);
 		const replans = transport.planRequests.filter(isReplanRequest);
 		assert.strictEqual(replans.length, 1);
@@ -315,7 +315,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 
 	test('engine: the re-plan cap: after 2 re-plans the item is "could not finish" (no third call) and the run moves on', async () => {
 		let n = 0;
-		const transport = new FakeLlmTransport(() => ++n <= 7 ? call({ plan_item: 2, step_why: `Try ${n}`, ...(n > 1 ? { last_result: 'not: nothing' } : {}) }) : n === 8 ? call({ plan_item: 1, step_why: 'Next item', last_result: 'not' }) : { text: 'Answer.' }, { plan: r => isPlanRequest(r) ? { text: PLAN3 } : { text: '{"decision":"new_approach","approach":"Another way","why":"w"}' } });
+		const transport = new FakeLlmTransport(() => ++n <= 7 ? call({ plan_item: 2, step_why: `Try ${n}`, ...(n > 1 ? { last_result: 'not: nothing' } : {}) }) : n === 8 ? call({ plan_item: 1, step_why: 'Next item', last_result: 'not' }) : { text: 'Answer.' }, { plan: r => isPlanRequest(r) ? { text: PLAN3 } : { text: '{"decision":"new_approach","approach":"Another way","why":"w"}' }, stepFields: 'fill' });
 		const result = await runAgentLoop(transport, req({ intent: { request: 'Q', zh: false } }), { invokeTool: async () => ({ text: 'ok' }) }, CancellationToken.None);
 		assert.strictEqual(transport.planRequests.filter(isReplanRequest).length, MAX_REPLANS_PER_ITEM);
 		const t = result.intent!;
@@ -326,39 +326,44 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 		assert.strictEqual(result.stopReason, 'done');
 	});
 
-	test('engine: calls without the fields still run; the steps have no reason; a failed plan call makes one item', async () => {
+	test('engine (UI-190 gate): calls without the parts are sent back twice, then run with the parts filled in code; a failed plan call makes one item', async () => {
 		const ran: string[] = [];
-		const transport = new FakeLlmTransport([call({ ticket: 'A' }), call({ ticket: 'B' }), { text: 'ok' }], { plan: () => ({ status: 500, error: 'plan down' }) });
+		const transport = new FakeLlmTransport([call({ ticket: 'A' }), call({ ticket: 'A' }), call({ ticket: 'A' }), { text: 'ok' }], { plan: () => ({ status: 500, error: 'plan down' }) });
 		const result = await runAgentLoop(transport, req({ intent: { request: 'Summarize the runs', zh: false } }), { invokeTool: async c => { ran.push(String(c.args.ticket)); return { text: 'r' }; } }, CancellationToken.None);
-		assert.deepStrictEqual(ran, ['A', 'B']);
+		assert.deepStrictEqual(ran, ['A'], 'only the third try ran');
 		const t = result.intent!;
 		assert.strictEqual(t.items.length, 1);
 		assert.match(t.planNote ?? '', /^The plan call failed, so the request is one item\.\n\nOriginal error: .*plan down/s);
-		assert.strictEqual(t.entries.length, 2);
-		assert.ok(t.entries.every(e => e.k === 'step' && e.why === undefined && e.state === 'ok'));
-		assert.strictEqual(entryText(t, t.entries[0]), 'Step without a reason');
+		assert.strictEqual(t.entries.length, 1);
+		const e = t.entries[0] as IIntentStepEntry;
+		assert.deepStrictEqual([e.why, e.auto, e.state], [undefined, ['why', 'expect', 'check', 'progress'], 'ok'], 'the answer gave no [eval]: the last check and progress are filled too');
+		assert.strictEqual(entryText(t, e), 'Read the run log of A (auto)');
+		assert.deepStrictEqual(t.gate, { rejected: 2, complied: 0, capped: 1 });
+		const toolMsgs = msgs(transport.requests[1]).filter(m => m.role === 'tool');
+		assert.strictEqual(String(toolMsgs.at(-1)!.content), 'Not run: add step_why, step_expect, then send the same call again.');
 		assert.strictEqual(result.stopReason, 'done');
 	});
 
-	test('engine: a call without the fields gets a one-line reminder after its results (at most once every 3 steps); tool results stay JSON', async () => {
-		const transport = new FakeLlmTransport([call({ ticket: 'A' }), call({ ticket: 'B' }), call({ ticket: 'C' }), call({ ticket: 'D' }), call({ ticket: 'E', step_why: 'Read E' }), { text: 'ok' }], { plan: () => ({ text: '{"items":[{"title":"Summarize the runs","done_when":"listed"}]}' }) });
+	test('engine: a call run with parts filled in code gets a one-line reminder after its results; tool results stay JSON', async () => {
+		const transport = new FakeLlmTransport([call({ ticket: 'A' }), call({ ticket: 'A' }), call({ ticket: 'A' }), { text: 'ok' }], { plan: () => ({ text: '{"items":[{"title":"Summarize the runs","done_when":"listed"}]}' }) });
 		await runAgentLoop(transport, req({ intent: { request: 'Q', zh: false } }), { invokeTool: async c => ({ text: JSON.stringify({ ticket: c.args.ticket }) }) }, CancellationToken.None);
-		const REMIND = 'Working on item 1: Summarize the runs. Fill plan_item/step_why/last_result on every tool call.';
-		const notesAfter = transport.requests.map(r => { const m = msgs(r); const last = m.at(-1)!; return last.role === 'user' && String(last.content) === REMIND; });
-		assert.deepStrictEqual(notesAfter, [false, true, false, false, true, false], 'after steps 1 and 4 (not 2, 3: once in 3 steps; not 5: it had the fields)');
+		const REMIND = 'Working on item 1: Summarize the runs. Fill plan_item/step_why/step_expect/last_result/last_progress/last_decision on every tool call.';
+		assert.ok(String(msgs(transport.requests[3]).at(-1)!.content).endsWith(REMIND));
 		for (const r of transport.requests) {
 			for (const m of msgs(r).filter(x => x.role === 'tool')) {
-				JSON.parse(String(m.content));
+				if (!String(m.content).startsWith('Not run:')) {
+					JSON.parse(String(m.content));
+				}
 			}
 		}
 	});
 
 	test('CI-214: an answer sent back to work with tools (the reference check) tells the model to keep filling the step fields; other retries stay as they are', async () => {
-		const transport = new FakeLlmTransport([{ text: 'first answer' }, call({ ticket: 'A' }), { text: 'second answer' }], { plan: () => ({ text: '{"items":[{"title":"Summarize the runs","done_when":"listed"}]}' }) });
+		const transport = new FakeLlmTransport([{ text: 'first answer' }, call({ ticket: 'A' }), { text: 'second answer' }], { plan: () => ({ text: '{"items":[{"title":"Summarize the runs","done_when":"listed"}]}' }), stepFields: 'fill' });
 		let answers = 0;
 		await runAgentLoop(transport, req({ intent: { request: 'Q', zh: false } }), { invokeTool: async () => ({ text: 'r' }), onAnswer: () => ++answers === 1 ? { retry: 'A check of the project map found code references ...', backToTools: true } : undefined }, CancellationToken.None);
 		const sentBack = transport.requests.map(r => String(msgs(r).at(-1)!.content)).find(t => t.startsWith('A check of the project map'));
-		assert.strictEqual(sentBack, 'A check of the project map found code references ...\n\nWorking on item 1: Summarize the runs. Fill plan_item/step_why/last_result on every tool call.');
+		assert.strictEqual(sentBack, 'A check of the project map found code references ...\n\nWorking on item 1: Summarize the runs. Fill plan_item/step_why/step_expect/last_result/last_progress/last_decision on every tool call.');
 		// another retry (e.g. the completion check's correction) is sent as it is
 		const t2 = new FakeLlmTransport([{ text: 'first answer' }, { text: 'second answer' }], { plan: () => ({ text: '{"items":[{"title":"Summarize the runs","done_when":"listed"}]}' }) });
 		let n2 = 0;
@@ -388,7 +393,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 	test('AI Agent card: the same mechanism with the Goal as the request; the timeline is saved with the run', async () => {
 		const cred: IAgentCredential = { id: 'c1', name: 'Own', providerId: 'custom-openai', customUrl: 'http://127.0.0.1:9/v1', createdAt: 0, cachedModels: ['qwen3-coder'] };
 		const transport = new FakeLlmTransport([
-			{ tools: [{ name: 'anyagent_get_ticket_data', args: { ticket_id: 'DEMOW-0116', plan_item: 1, step_why: '读这张票的运行记录' } }] },
+			{ tools: [{ name: 'anyagent_get_ticket_data', args: { ticket_id: 'DEMOW-0116', plan_item: 1, step_why: '读这张票的运行记录', step_expect: '运行记录' } }] },
 			{ text: '结论：读取器可以工作。' }
 		], { plan: () => ({ text: JSON.stringify({ items: [{ title: '判断读取器是否可用', done_when: '有运行结果' }] }) }) });
 		const record = await runAiAgentCard({
