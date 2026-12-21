@@ -6075,7 +6075,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 		// UI-185: stopped at the step limit with no words after the last tool call: one call without tools writes the
 		// conclusion from what was read (a failed call leaves the step limit line alone, as before)
-		const conclusion = needsConclusionCall(result.stopReason, shown, !!result.stalled) && !cancellationTokenSource.token.isCancellationRequested
+		// UI-187: stopped while still asking for tools: its last words are not an answer
+		const conclusion = (needsConclusionCall(result.stopReason, shown, !!result.stalled) || !!result.endedAskingTools) && !cancellationTokenSource.token.isCancellationRequested
 			? await this.writeCentralConclusion(mainProvider, prompt, result.progress, options.progress, options.onProgress, cancellationTokenSource.token, languageRule)
 			: undefined;
 		if (conclusion) {

@@ -254,6 +254,24 @@ export const NO_PROGRESS_TOOLS_OFF_MESSAGE = 'Your last tool calls brought nothi
 /** UI-187: the notice when the tools were turned off because the calls brought nothing new. */
 export const NO_PROGRESS_TOOLS_OFF_NOTICE = 'The AI kept repeating reads that brought nothing new, so its tools were turned off and it writes its answer with what it has.';
 
+/** UI-187: the system prompt of an AI Agent card's conclusion call (no tools) after its calls brought nothing new. */
+export const CARD_CONCLUSION_SYSTEM_PROMPT = 'You are an AI agent. Your run was stopped because your last tool calls only repeated what you already had, and you did not write your answer. Write your final answer now from the steps below only; you cannot call tools. Start with a one-sentence conclusion, then what you found (one point per line), then what is still left to do. Never invent facts the steps do not show.';
+
+/** UI-187: the user message of the card's conclusion call: the goal and what was read. */
+export function cardConclusionRequest(goal: string, progress: { readonly notes?: string; readonly recent: string } | undefined, languageRule?: string): string {
+	const g = String(goal ?? '').trim();
+	return [
+		'=== YOUR GOAL ===',
+		g.length > 6000 ? `${g.slice(0, 6000)}\n... [cut]` : g,
+		'',
+		...(progress?.notes ? ['=== NOTES OF EARLIER STEPS ===', progress.notes.trim(), ''] : []),
+		'=== WHAT YOU READ (oldest first) ===',
+		progress?.recent?.trim() || '(nothing was read)',
+		'',
+		languageRule ? `Write your final answer now. ${languageRule}` : 'Write your final answer now.'
+	].join('\n');
+}
+
 /** UI-185: whether the next request goes without tools (`stepsLeft`: undefined when the step limit is not set). */
 export function toolsOffDue(o: IWrapUpOptions | undefined, stepsLeft: number | undefined, wrappedUp: WrapUpLimit | undefined): boolean {
 	if (o?.toolsOffAtStepsLeft === undefined) {

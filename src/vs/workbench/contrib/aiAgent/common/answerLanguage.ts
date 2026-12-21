@@ -32,6 +32,24 @@ export function answerLanguageOf(userText: string): AnswerLanguage | undefined {
 	return counts(userText).latin > 0 ? 'English' : undefined;
 }
 
+/**
+ * UI-187: the language of an AI Agent card's Goal and Rules, only when it is clear: Chinese when mostly Chinese (the same
+ * counting), English when there are Latin letters and (almost) no Chinese; undefined for a mixed text (then nothing is
+ * added and nothing is rewritten).
+ */
+export function decidedAnswerLanguageOf(text: string): AnswerLanguage | undefined {
+	const { han, latin } = counts(text);
+	if (han > 0 && han * 5 >= latin) {
+		return 'Chinese';
+	}
+	return latin > 0 && han * 50 < latin ? 'English' : undefined;
+}
+
+/** The language sentence for a known language ("Answer in Chinese (the user's language)."); '' when undefined. */
+export function languageRuleFor(lang: AnswerLanguage | undefined, whose = 'the user\'s language'): string {
+	return lang ? `Answer in ${lang} (${whose}).` : '';
+}
+
 /** The sentence every message AnyAgent adds to the conversation ends with ("Answer in Chinese (the user's language)."). */
 export function answerLanguageRule(userText: string): string {
 	const lang = answerLanguageOf(userText);
@@ -49,7 +67,11 @@ export function withLanguageRule(text: string, rule: string | undefined): string
  * an English question with an answer mostly in Chinese. Short answers (under 40 letters) never count.
  */
 export function answerLanguageMismatch(userText: string, answer: string): AnswerLanguage | undefined {
-	const lang = answerLanguageOf(userText);
+	return answerNotIn(answerLanguageOf(userText), answer);
+}
+
+/** UI-187: `lang` when `answer` is clearly in another language (see {@link answerLanguageMismatch}), else undefined. */
+export function answerNotIn(lang: AnswerLanguage | undefined, answer: string): AnswerLanguage | undefined {
 	const { han, latin } = counts(answer);
 	if (han + latin < 40) {
 		return undefined;
