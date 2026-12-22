@@ -34,6 +34,7 @@ import { CredentialsSettingsTab } from './credentialsSettingsTab.js';
 import { renderAgentPermissionsSettings } from './agentPermissionsSettings.js';
 import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { renderWorkflowBuildModeSection } from './workflowBuildModeSettings.js';
 import { formatContextLength, formatPerMillion, getModelPriceCatalog, IModelPriceCatalog, lookupModelPrice } from '../../agentsManager/browser/modelPricing.js';
 import { defaultModelIdOf, inputPriceReader, isAutoModelOn, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
 import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, FAST_MODEL_HELP, FAST_MODEL_LABEL, routingNoOpReason, STRONG_MODEL_HELP, STRONG_MODEL_LABEL, TIER_DEFAULT_RULES, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
@@ -1792,6 +1793,8 @@ export class AccountManagementDialog extends Disposable {
 		const homePath = this.pathService.userHome({ preferLocal: true }).fsPath;
 
 		pageHeader(page, 'Agent Customizations', 'AnyAgent keeps everything that is not stored in a workspace (templates, components, workflow run history) in one global folder. Workflows, agents and tickets always live inside a workspace you choose.');
+		// CI-219: how Agent Central builds workflows (Canvas edits / Code)
+		renderWorkflowBuildModeSection(page, this.instantiationService.invokeFunction(a => a.get(IConfigurationService)), this.notificationService, store);
 
 		const sec = section(page, 'Global Folders');
 		const formCard = append(sec, $('div.aas-card.aas-form.aas-global-folders-form'));

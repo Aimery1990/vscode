@@ -21,6 +21,8 @@ import { RequestChannelClient } from '../../../../platform/request/common/reques
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { ILanguageModelToolsService, IToolResult } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { BUILD_WORKFLOWS_BY_SETTING, buildModeToolLine, BuildWorkflowsBy, buildWorkflowsBy, centralBuildGuidance, toolsForBuildMode, WORKFLOW_CODE_TOOL_ID } from '../common/agentCentralBuildMode.js';
 import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool, READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
 import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, deniedResultText, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, unansweredResultText } from '../../aiAgent/common/permissionRequest.js';
@@ -4622,6 +4624,11 @@ ${AGENT_CENTRAL_ANSWER_RULE}`;
 
 	private async getDynamicSystemPrompt(web = false): Promise<string> {
 		let prompt = CenteredChatWidget.ANYAGENT_SYSTEM_PROMPT;
+		// CI-219: "Build workflows by" Code: the code rules in place of the canvas rules, and the code tool's line
+		const buildMode = this.buildWorkflowsBy();
+		if (buildMode === 'code' && !web) {
+			prompt = prompt.replace(WORKFLOW_BUILD_GUIDANCE, centralBuildGuidance(buildMode, WORKFLOW_BUILD_GUIDANCE)).replace('\nOnly start or stop a workflow run when the user asks.', `\n${buildModeToolLine(buildMode, agentToolEntry(WORKFLOW_CODE_TOOL_ID)?.use ?? '')}\nOnly start or stop a workflow run when the user asks.`);
+		}
 		try {
 			const workspaces = (await this.workspacesExplorerService.getWorkspaces()) || [];
 			// CI-53: the conversation's ticket (the context box is already cleared when this prompt is built)
@@ -5710,7 +5717,16 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			// CI-202: every file and command tool is given on the computer; a call its settings do not allow asks the user
 			return !entry || toolAllowedBy(entry, permissions) || (web && isAgentCentralWebTool(t.id)) || (!web && isCodingTool(t.id));
 		});
-		return web ? allowed.filter(t => isAgentCentralWebTool(t.id) && !isCodingTool(t.id) && !isComponentTool(t.id)) : allowed;
+		return web ? allowed.filter(t => isAgentCentralWebTool(t.id) && !isCodingTool(t.id) && !isComponentTool(t.id)) : toolsForBuildMode(allowed, this.buildWorkflowsBy());
+	}
+
+	/** CI-219: how Agent Central builds workflows (the setting "Build workflows by"). */
+	private buildWorkflowsBy(): BuildWorkflowsBy {
+		try {
+			return buildWorkflowsBy(this.instantiationService.invokeFunction(a => a.get(IConfigurationService)).getValue(BUILD_WORKFLOWS_BY_SETTING));
+		} catch {
+			return 'canvas';
+		}
 	}
 
 	/** CI-189: the card permissions Agent Central has now (its settings). */

@@ -83,5 +83,6 @@ export function describeAgentCentralToolsForPrompt(): string {
 	// CI-188: the file and command tools are described by their own block, only when the setting gives them
 	// CI-193: anyagent_explore is described by its own block too, only when the model is chosen automatically
 	// CI-192: the same for the project map tools (the file guidance names them)
-	return AGENT_CENTRAL_TOOLS.filter(t => !isCodingTool(t.id) && t.id !== EXPLORE_TOOL && !isProjectMapTool(t.id)).map(t => `- ${t.id}: ${t.use}`).join('\n');
+	// CI-219: anyagent_workflow_code is described only in Code mode (centeredChatWidget adds its line)
+	return AGENT_CENTRAL_TOOLS.filter(t => !isCodingTool(t.id) && t.id !== EXPLORE_TOOL && !isProjectMapTool(t.id) && t.id !== 'anyagent_workflow_code').map(t => `- ${t.id}: ${t.use}`).join('\n');
 }

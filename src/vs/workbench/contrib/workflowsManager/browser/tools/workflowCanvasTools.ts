@@ -19,7 +19,7 @@ import { isWorkflowTicketType } from '../../common/workflowTicketRun.js';
 import { applySubWorkflowMetadataToTicketMd, buildSubWorkflowTicketMetadata, getSubWorkflowDefinitionUri, normalizeSubWorkflowDefinition, serializeSubWorkflowDefinition } from '../../common/subWorkflowTicket.js';
 import { workflowModelCards } from '../../common/workflowModelCards.js';
 import { parseJsonValueText } from '../../../aiAgent/common/toolArgs.js';
-import { aiWorkflowCardTypes, applyWorkflowEdits, operationsTextError, checkWorkflowGraph, describeWorkflowForAi, emptyWorkflowCanvas, IAiWorkflowWarning, IWorkflowPermissionGrant, WHAT_I_ADDED_HEADING, WORKFLOW_BUILD_GUIDE, WORKFLOW_EDIT_OPS } from '../../common/workflowAiCanvas.js';
+import { aiWorkflowCardTypes, applyWorkflowEdits, operationsTextError, checkWorkflowGraph, describeWorkflowForAi, emptyWorkflowCanvas, IAiWorkflowWarning, IWorkflowEditResult, IWorkflowPermissionGrant, WHAT_I_ADDED_HEADING, WORKFLOW_BUILD_GUIDE, WORKFLOW_EDIT_OPS } from '../../common/workflowAiCanvas.js';
 import { SubWorkflowCallGraphRoot } from '../../common/subWorkflowCallGraph.js';
 import { buildWorkflowContextForAi, IWorkflowContextCredentialNames } from '../../common/workflowAiContext.js';
 import { guardCanvasWrite, reportBlockedCanvasWrite, setCanvasLockFile } from '../workflowCanvasLockGuard.js';
@@ -150,7 +150,7 @@ function errorText(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
 
-interface IWorkflowTarget {
+export interface IWorkflowTarget {
 	readonly workspaceUri: URI;
 	readonly folder: URI;
 	readonly ticketId: string;
@@ -160,7 +160,7 @@ interface IWorkflowTarget {
 }
 
 /** The workflow ticket a call names, or the error text. */
-async function resolveWorkflowTarget(resolver: IWorkflowTicketResolver, params: Record<string, unknown> | undefined): Promise<IWorkflowTarget | string> {
+export async function resolveWorkflowTarget(resolver: IWorkflowTicketResolver, params: Record<string, unknown> | undefined): Promise<IWorkflowTarget | string> {
 	const ticketRef = typeof params?.ticket_id === 'string' ? params.ticket_id.trim() : '';
 	if (!ticketRef) {
 		return '\'ticket_id\' is required: the workflow ticket\'s ID or Ticket Path.';
@@ -188,7 +188,7 @@ async function resolveWorkflowTarget(resolver: IWorkflowTicketResolver, params: 
 	};
 }
 
-async function readCanvas(fileService: IFileService, fileUri: URI): Promise<{ exists: boolean; raw: unknown; unreadable?: boolean }> {
+export async function readCanvas(fileService: IFileService, fileUri: URI): Promise<{ exists: boolean; raw: unknown; unreadable?: boolean }> {
 	if (!await fileService.exists(fileUri)) {
 		return { exists: false, raw: undefined };
 	}
@@ -439,6 +439,24 @@ export class EditWorkflowTool implements IToolImpl {
 		};
 	}
 
+	/**
+	 * CI-219: a subclass builds the operations from the canvas it read (anyagent_workflow_code): the canvas they apply to
+	 * and the operations, or an error (nothing is changed).
+	 */
+	protected planEdits(canvasPart: unknown, params: Record<string, unknown> | undefined): { readonly ok: true; readonly base: unknown; readonly operations: unknown } | { readonly ok: false; readonly error: string } {
+		return { ok: true, base: canvasPart, operations: params?.operations };
+	}
+
+	/** CI-219: what a subclass puts back after the operations were applied (before permissions are looked at). */
+	protected finishEdits(result: IWorkflowEditResult): IWorkflowEditResult {
+		return result;
+	}
+
+	/** CI-219: the error of operations that could not be applied, in the words of the caller. */
+	protected editErrorText(error: string): string {
+		return error;
+	}
+
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
 		try {
 			let params = invocation.parameters as Record<string, unknown> | undefined;
@@ -494,15 +512,20 @@ export class EditWorkflowTool implements IToolImpl {
 				return toolError(`${target.ticketId} is a Sub-Workflow: it has no workflow settings (it puts its results into the run folder of the workflow run that calls it), so nothing was changed. Change the setting on the workflow that calls it.`, { ticket_id: target.ticketId });
 			}
 			const canvasPart = target.kind === 'sub_workflow' ? { nodes: (base as { nodes?: unknown })?.nodes ?? [], links: (base as { links?: unknown })?.links ?? [] } : base;
+			const plan = this.planEdits(canvasPart, params);
+			if (!plan.ok) {
+				return toolError(plan.error, { ticket_id: target.ticketId });
+			}
+			params = { ...params, operations: plan.operations };
 			let ticketTypes: readonly ITicketTypeTemplate[] | undefined;
 			try {
 				ticketTypes = await this.deps.listTicketTypes?.(target.workspaceUri);
 			} catch {
 				ticketTypes = undefined; // the types are then stored as given; the card settings still read them
 			}
-			let result = applyWorkflowEdits(canvasPart, params?.operations, { ticketTypes });
+			let result = this.finishEdits(applyWorkflowEdits(plan.base, params?.operations, { ticketTypes }));
 			if (!result.ok || !result.data) {
-				return toolError(result.error ?? 'The operations could not be applied; nothing was changed.', { ticket_id: target.ticketId });
+				return toolError(this.editErrorText(result.error ?? 'The operations could not be applied; nothing was changed.'), { ticket_id: target.ticketId });
 			}
 			// CI-203 (ANYAG-0879, D5): high-risk AI Agent permissions without the user's words: ask in the chat first (nothing
 			// is saved yet); Allow: the same call saves them ticked; Don't allow: it saves without them (as before)
@@ -520,9 +543,9 @@ export class EditWorkflowTool implements IToolImpl {
 					}, { ticket_id: target.ticketId, permissions_needed: result.notGranted }));
 				}
 				if (permissionAnswer === 'allow') {
-					result = applyWorkflowEdits(canvasPart, params?.operations, { ticketTypes, approvedByUser: true });
+					result = this.finishEdits(applyWorkflowEdits(plan.base, params?.operations, { ticketTypes, approvedByUser: true }));
 					if (!result.ok || !result.data) {
-						return toolError(result.error ?? 'The operations could not be applied; nothing was changed.', { ticket_id: target.ticketId });
+						return toolError(this.editErrorText(result.error ?? 'The operations could not be applied; nothing was changed.'), { ticket_id: target.ticketId });
 					}
 				}
 			}
