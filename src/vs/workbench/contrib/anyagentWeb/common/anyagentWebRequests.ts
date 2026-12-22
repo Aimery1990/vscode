@@ -29,6 +29,11 @@
  * Agent card's Continue with `continue: true`), `stopRun` stops a run the web may stop (an AI Agent card, a workflow
  * run, a ticket run started from the web) and `resumeWorkflow` goes on with a paused workflow run. They change no
  * setting or value of a ticket; workflow tickets can now be run with `runTicket` too (they run their flowchart).
+ * CI-222 (ANYAG-0944): `memory.list` / `memory.delete` name the chat (`session_id`) and the group ("chat", "shared",
+ * "workspace:<CODE>"); `memory.chat` changes ONE chat's memory: its base location (This chat or a folder on this
+ * computer, checked there), Disconnect / Reconnect a place or one memory, delete this chat's memories (first the exact
+ * files, then with confirm), Private on / off; `folders.list`
+ * lists the folders of one folder for "Choose folder…" (read only, folders only, never protected ones).
  * UI-197 (ANYAG-0949): `answerDecision` answers a waiting Action Buttons (human decision) step with one of its own
  * options, or stops that run ("Stop this run"), like its buttons on the computer (see anyagentWebDecision.ts).
  */
@@ -43,7 +48,7 @@ import { checkWebAudioOffset, checkWebAudioPath, IWebAudioPath } from './anyagen
 import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'runCard', 'stopRun', 'resumeWorkflow', 'answerDecision'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'runCard', 'stopRun', 'resumeWorkflow', 'memory.chat', 'folders.list', 'answerDecision'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -57,6 +62,8 @@ export const NOT_ALLOWED_FROM_WEB = 'Not allowed from the web';
 export type IWebPermissionTarget = { readonly type: 'request'; readonly id: string } | { readonly type: 'leftOut'; readonly id: string };
 
 const PLAIN_ID = /^[A-Za-z0-9_-]{1,120}$/;
+/** CI-222: a group of the Memory list: "chat", "shared", "workspace:<CODE>". */
+const MEMORY_GROUP = /^(?:chat|shared|workspace:[A-Za-z0-9_-]{1,40})$/;
 
 export type AnyAgentWebPlan =
 	| { readonly kind: 'tool'; readonly toolId: string; readonly parameters: Record<string, unknown> }
@@ -72,8 +79,10 @@ export type AnyAgentWebPlan =
 	/** UI-156: the chats of this computer, and the messages of one (the newest `limit` before the message `before`) */
 	| { readonly kind: 'chatList' }
 	| { readonly kind: 'chatOpen'; readonly sessionId: string; readonly before?: string; readonly limit?: number }
-	| { readonly kind: 'memoryList' }
-	| { readonly kind: 'memoryDelete'; readonly scope: 'user' | 'workspace'; readonly name: string }
+	| { readonly kind: 'memoryList'; readonly sessionId?: string }
+	| { readonly kind: 'memoryDelete'; readonly sessionId?: string; readonly group: string; readonly name: string }
+	| { readonly kind: 'memoryChat'; readonly sessionId: string; readonly action: string; readonly args: Record<string, unknown> }
+	| { readonly kind: 'foldersList'; readonly path?: string }
 	| { readonly kind: 'memoryUndo'; readonly sessionId: string; readonly messageId: string; readonly index: number }
 	/** UI-113: the board (child tickets by status) of a ticket, the run of a ticket, and its run state / history */
 	| { readonly kind: 'board' | 'run' | 'runState' | 'workflow'; readonly workspaceId: string; readonly ticketId: string }
@@ -228,18 +237,82 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 			}
 			return { kind: 'chatOpen', sessionId, before: str(p.before), limit };
 		}
-		case 'memory.list':
-			return { kind: 'memoryList' };
+		case 'memory.list': {
+			const sessionId = str(p.session_id);
+			return sessionId && PLAIN_ID.test(sessionId) ? { kind: 'memoryList', sessionId } : { kind: 'memoryList' };
+		}
 		case 'memory.delete': {
 			const scope = str(p.scope);
+			// CI-222: the group of the list ("chat", "shared", "workspace:<CODE>"); the old "user" scope is Shared
+			const group = str(p.group) ?? (scope === 'user' ? 'shared' : scope === 'workspace' ? 'chat' : undefined);
 			const name = str(p.name);
-			if (scope !== 'user' && scope !== 'workspace') {
-				return { kind: 'error', error: 'scope must be "user" or "workspace".' };
+			const sessionId = str(p.session_id);
+			if (!group || !MEMORY_GROUP.test(group)) {
+				return { kind: 'error', error: 'group must be "chat", "shared" or "workspace:<CODE>".' };
 			}
 			if (!name) {
 				return { kind: 'error', error: 'name is missing.' };
 			}
-			return { kind: 'memoryDelete', scope, name };
+			return { kind: 'memoryDelete', group, name, ...(sessionId && PLAIN_ID.test(sessionId) ? { sessionId } : {}) };
+		}
+		case 'memory.chat': {
+			const sessionId = str(p.session_id);
+			const action = str(p.action);
+			if (!sessionId || !PLAIN_ID.test(sessionId)) {
+				return { kind: 'error', error: 'session_id is missing.' };
+			}
+			// only the known parameters of each action are passed on
+			switch (action) {
+				case 'location': {
+					const kind = str(p.kind);
+					if (kind !== 'chat' && kind !== 'folder') {
+						return { kind: 'error', error: 'kind must be chat or folder.' };
+					}
+					const args: Record<string, unknown> = { kind };
+					if (kind === 'folder') {
+						const path = typeof p.path === 'string' ? p.path.slice(0, 1000) : '';
+						if (!path) {
+							return { kind: 'error', error: 'path is missing.' };
+						}
+						args.path = path;
+						if (typeof p.new_folder === 'string') {
+							args.new_folder = p.new_folder.slice(0, 200);
+						}
+						args.create = p.create === true;
+					}
+					return { kind: 'memoryChat', sessionId, action, args };
+				}
+				case 'disconnect':
+				case 'reconnect': {
+					const group = str(p.group);
+					const name = str(p.name);
+					if (!group || !MEMORY_GROUP.test(group)) {
+						return { kind: 'error', error: 'group must be "chat", "shared" or "workspace:<CODE>".' };
+					}
+					return { kind: 'memoryChat', sessionId, action, args: name ? { group, name } : { group } };
+				}
+				case 'deleteAll': {
+					const group = str(p.group);
+					if (group && !MEMORY_GROUP.test(group)) {
+						return { kind: 'error', error: 'group must be "chat", "shared" or "workspace:<CODE>".' };
+					}
+					return { kind: 'memoryChat', sessionId, action, args: { ...(group ? { group } : {}), confirm: p.confirm === true } };
+				}
+				case 'private': {
+					const group = str(p.group);
+					const name = str(p.name);
+					if (!group || !MEMORY_GROUP.test(group) || !name) {
+						return { kind: 'error', error: 'group and name are needed.' };
+					}
+					return { kind: 'memoryChat', sessionId, action, args: { group, name, private: p.private === true } };
+				}
+				default:
+					return { kind: 'error', error: 'action must be location, disconnect, reconnect, deleteAll or private.' };
+			}
+		}
+		case 'folders.list': {
+			const path = typeof p.path === 'string' && p.path.trim() ? p.path.slice(0, 1000) : undefined;
+			return path ? { kind: 'foldersList', path } : { kind: 'foldersList' };
 		}
 		case 'memory.undo': {
 			const sessionId = str(p.session_id);

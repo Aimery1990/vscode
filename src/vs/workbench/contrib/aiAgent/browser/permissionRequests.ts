@@ -13,6 +13,7 @@ import { mainWindow } from '../../../../base/browser/window.js';
 import { IPermissionAnswer, IPermissionRequest, shortRequestSentence } from '../common/permissionRequest.js';
 import { agentPermissionsForViews } from './agentPermissionsService.js';
 import { renderAccessPanel } from './accessPanel.js';
+import { renderIdentityCheck } from './identityCheckView.js';
 
 /*
  * CI-202 (ANYAG-0873): the permission requests waiting for the user in this window (Agent Central chats and AI Agent
@@ -127,7 +128,7 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 	}
 	views.add(box);
 	const head = append(box, $('div.anyagent-permission-request-title', { style: 'display: flex; align-items: center; gap: 6px; font-weight: 600;' }));
-	const headIcon = r.kind === 'protected' || r.kind === 'wait' ? Codicon.lock : r.kind === 'risk' ? Codicon.warning : r.outside ? Codicon.folderOpened : Codicon.shield;
+	const headIcon = r.kind === 'protected' || r.kind === 'wait' || r.kind === 'private' ? Codicon.lock : r.kind === 'risk' ? Codicon.warning : r.outside ? Codicon.folderOpened : Codicon.shield;
 	append(head, $(`span${ThemeIcon.asCSSSelector(headIcon)}`, { 'aria-hidden': 'true', style: 'color: var(--vscode-editorWarning-foreground, #cca700);' }));
 	append(head, $('span', undefined, r.heading ?? 'Permission needed'));
 	const sentence = append(box, $('div.anyagent-permission-request-sentence', { style: 'line-height: 1.45; word-break: break-word;' }, r.sentence));
@@ -163,6 +164,10 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 	};
 	if (r.kind === 'protected' || r.kind === 'wait') {
 		renderAccessButtons(box, sentence, row, r, controls, setEnabled, a => { answered = true; onAnswer(a); }, () => answered);
+		return box;
+	}
+	if (r.kind === 'private') {
+		renderPrivateButtons(box, row, controls, setEnabled, a => { answered = true; onAnswer(a); }, () => answered);
 		return box;
 	}
 	button('anyagent-permission-once', r.onceLabel ?? 'Allow once', r.kind === 'confirm' ? 'Confirm the script (like Confirm on the card) and run this step now' : 'Run this one call now; ask again next time', PRIMARY, Codicon.check, () => ({ answer: 'once' }));
@@ -254,6 +259,50 @@ function renderAccessButtons(box: HTMLElement, sentence: HTMLElement, row: HTMLE
 	} else {
 		add('anyagent-permission-deny', r.denyLabel ?? 'Don\'t allow', 'Do not run it; the agent goes on without it', SECONDARY, Codicon.close, () => { setEnabled(false); answer({ answer: 'deny' }); });
 	}
+}
+
+/**
+ * CI-222 (ANYAG-0944): the buttons of a request to read private memories: "Allow…" (the same identity check as a
+ * protected location: PIN or Touch ID), then "Once" or "For this chat"; and "Don't allow".
+ */
+function renderPrivateButtons(box: HTMLElement, row: HTMLElement, controls: HTMLButtonElement[], setEnabled: (on: boolean) => void, answer: (a: IPermissionAnswer) => void, isAnswered: () => boolean): void {
+	const add = (parent: HTMLElement, cls: string, text: string, title: string, style: string, icon: ThemeIcon | undefined, run: () => void) => {
+		const b = append(parent, $<HTMLButtonElement>(`button.${cls}`, { type: 'button', title, style }));
+		if (icon) {
+			append(b, $(`span${ThemeIcon.asCSSSelector(icon)}`, { 'aria-hidden': 'true' }));
+		}
+		append(b, $('span', undefined, text));
+		controls.push(b);
+		b.onclick = e => {
+			e.stopPropagation();
+			if (isAnswered() || b.disabled) {
+				return;
+			}
+			run();
+		};
+		return b;
+	};
+	add(row, 'anyagent-permission-access', 'Allow…', 'Confirm it is you (PIN or Touch ID), then allow it once or for this chat', PRIMARY, Codicon.unlock, () => {
+		const service = agentPermissionsForViews();
+		setEnabled(false);
+		if (!service) {
+			answer({ answer: 'deny' });
+			return;
+		}
+		void renderIdentityCheck(box, service, 'read private memories').then(ok => {
+			if (!ok) {
+				setEnabled(true);
+				return;
+			}
+			// the identity check passed: only the choice is left (the disabled Allow… / Don't allow go away)
+			row.style.display = 'none';
+			const choice = append(box, $('div.anyagent-private-choice', { style: 'display: flex; flex-wrap: wrap; gap: 6px; align-items: center;' }));
+			append(choice, $('span', { style: 'opacity: 0.85;' }, 'Allow it:'));
+			add(choice, 'anyagent-private-once', 'Once', 'Only for this call', PRIMARY, Codicon.check, () => { setEnabled(false); answer({ answer: 'once' }); });
+			add(choice, 'anyagent-private-chat', 'For this chat', 'Every call of this chat may read them (until the chat is deleted)', SECONDARY, undefined, () => { setEnabled(false); answer({ answer: 'always' }); });
+		});
+	});
+	add(row, 'anyagent-permission-deny', 'Don\'t allow', 'The AI goes on without them', SECONDARY, Codicon.close, () => { setEnabled(false); answer({ answer: 'deny' }); });
 }
 
 /**
