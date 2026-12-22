@@ -16,8 +16,15 @@ import { CREDENTIAL_KIND_LABELS, CREDENTIAL_KINDS, CredentialItemKind, formatCre
 import { findCredentialUsages } from '../../customModules/browser/credentialUsage.js';
 import { accSelectWrap } from '../../customModules/browser/componentCardStyles.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
+import { renderIdentityCheck } from '../../aiAgent/browser/identityCheckView.js';
 
 const MASK = '\u2022'.repeat(8);
+
+/** UI-202: one identity check lets this page show saved values for this long; then they are hidden again. */
+export const CREDENTIAL_SHOW_FOR_MS = 20_000;
+/** UI-202: what the identity check is for (shown to the user and by Touch ID). */
+const SHOW_REASON = 'show saved passwords';
 
 /** UI-89: buttons of the shared acc- layer ('danger' is the Settings red-tinted outlined variant). */
 type ButtonKind = 'primary' | 'secondary' | 'danger';
@@ -41,11 +48,18 @@ interface IDraftItem {
 	value?: string;
 	/** An existing secret item: an empty value field keeps the stored value. */
 	hasStoredSecret: boolean;
+	/** UI-202: the value field shows plain text (after the identity check). */
+	shown?: boolean;
+	/** UI-202: the stored value put into the field by Show (taken out again when it is hidden unchanged). */
+	loaded?: string;
 }
 
 /**
  * Settings → Credentials (CI-34): list, add, edit (rename), delete entries and their items. Secret values are shown
  * masked; the "Show" toggle reads one value from secret storage for this page only.
+ * UI-202: Show (in the list and in the edit form) needs the identity check first: the PIN or Touch ID of the protected
+ * locations (CI-216/217). Without a PIN nothing is shown: "Set a PIN first" with Set PIN. One check lets this page
+ * show values for 20 seconds; then, or when the page is left, every value is hidden again.
  */
 export class CredentialsSettingsTab extends Disposable {
 
@@ -60,6 +74,11 @@ export class CredentialsSettingsTab extends Disposable {
 	private readonly revealed = new Map<string, string>();
 	private container: HTMLElement | undefined;
 	private doc: Document | undefined;
+	/** UI-202: values may be shown until this time (epoch ms; 0: the identity check is needed). */
+	private unlockedUntil = 0;
+	private hideTimer: ReturnType<typeof setTimeout> | undefined;
+	/** UI-202: an identity check is on screen. */
+	private checking = false;
 
 	constructor(
 		@ICredentialVaultService private readonly vault: ICredentialVaultService,
@@ -69,11 +88,15 @@ export class CredentialsSettingsTab extends Disposable {
 		@IFileService private readonly fileService: IFileService,
 		@IStorageService private readonly storageService: IStorageService,
 		@IPathService private readonly pathService: IPathService,
-		@IWorkspacesExplorerService private readonly workspacesExplorerService: IWorkspacesExplorerService
+		@IWorkspacesExplorerService private readonly workspacesExplorerService: IWorkspacesExplorerService,
+		@IAgentPermissionsService private readonly permissions: IAgentPermissionsService
 	) {
 		super();
+		// UI-202: leaving the page forgets every shown value
+		this._register({ dispose: () => this.lock() });
 		this._register(this.vault.onDidChange(() => {
-			if (this.container?.isConnected && !this.editing) {
+			// UI-202: not while an identity check is on screen (it would be drawn away)
+			if (this.container?.isConnected && !this.editing && !this.checking) {
 				this.render(this.container, this.doc!).catch(() => { });
 			}
 		}));
@@ -160,11 +183,17 @@ export class CredentialsSettingsTab extends Disposable {
 					if (this.revealed.has(item.id)) {
 						this.revealed.delete(item.id);
 					} else {
+						// UI-202: the identity check first (drawn under this row)
+						if (!await this.unlock(row)) {
+							return;
+						}
 						this.revealed.set(item.id, await this.vault.revealValue(entry.id, item.id) ?? '');
 					}
 					await this.rerender();
 				});
 				toggle.setAttribute('aria-label', `${shown !== undefined ? 'Hide' : 'Show'} ${item.name}`);
+				toggle.title = shown !== undefined ? 'Hide the value' : `Show the value for ${CREDENTIAL_SHOW_FOR_MS / 1000} seconds (needs your PIN or Touch ID)`;
+				toggle.classList.add('credential-item-show-btn');
 				toggleCell.appendChild(toggle);
 			}
 			const refText = formatCredentialRef(entry.title, item.name);
@@ -295,14 +324,30 @@ export class CredentialsSettingsTab extends Disposable {
 		}
 		const valueIn = this.input(item.value ?? '', item.hasStoredSecret ? `${MASK} (unchanged)` : (isSecretKind(item.kind, item.secret) ? 'secret value' : 'value'), 'Item value');
 		valueIn.classList.add('cd-value');
-		valueIn.type = isSecretKind(item.kind, item.secret) ? 'password' : 'text';
+		const secretField = isSecretKind(item.kind, item.secret);
+		valueIn.type = secretField && !(item.shown && this.isUnlocked()) ? 'password' : 'text';
 		valueIn.autocomplete = 'off';
 		valueIn.oninput = () => { item.value = valueIn.value; };
-		const showBtn = this.button('Show', 'secondary', () => {
-			const hidden = valueIn.type === 'password';
-			valueIn.type = hidden ? 'text' : 'password';
-			showBtn.textContent = hidden ? 'Hide' : 'Show';
+		// UI-202: Show needs the identity check (it may put the stored value into the field); typing needs none
+		const showBtn = this.button(valueIn.type === 'text' && secretField ? 'Hide' : 'Show', 'secondary', async () => {
+			if (valueIn.type === 'text') {
+				this.hideDraftItem(item);
+				await this.rerender();
+				return;
+			}
+			if (!await this.unlock(row)) {
+				return;
+			}
+			if (item.hasStoredSecret && !item.value && item.id && this.editing && this.editing !== 'new') {
+				const stored = await this.vault.revealValue(this.editing, item.id);
+				if (stored !== undefined) {
+					item.value = item.loaded = stored;
+				}
+			}
+			item.shown = true;
+			await this.rerender();
 		});
+		showBtn.title = valueIn.type === 'text' && secretField ? 'Hide the value' : `Show the value for ${CREDENTIAL_SHOW_FOR_MS / 1000} seconds (needs your PIN or Touch ID)`;
 		showBtn.classList.add('cd-show');
 		showBtn.style.visibility = isSecretKind(item.kind, item.secret) ? 'visible' : 'hidden';
 		const removeBtn = this.button('Remove', 'danger', async () => {
@@ -403,10 +448,94 @@ export class CredentialsSettingsTab extends Disposable {
 		return roots;
 	}
 
+	// ------------------------------------------------------------------ identity check (UI-202)
+
+	private isUnlocked(): boolean {
+		return this.unlockedUntil > Date.now();
+	}
+
+	/**
+	 * True when values may be shown now: within the window of an earlier check, or after a new identity check drawn
+	 * under `after`. Without a PIN: "Set a PIN first to show saved passwords" with Set PIN (setting it counts as the check).
+	 */
+	private async unlock(after: HTMLElement): Promise<boolean> {
+		if (this.isUnlocked()) {
+			return true;
+		}
+		if (this.checking) {
+			return false;
+		}
+		this.checking = true;
+		const host = this.el('div', 'credential-verify-host', '');
+		after.after(host);
+		try {
+			const status = await this.permissions.identityStatus();
+			if (!status.hasPin && !await this.askToSetPin(host)) {
+				return false;
+			}
+			if (status.hasPin && !await renderIdentityCheck(host, this.permissions, SHOW_REASON)) {
+				return false;
+			}
+			// the check (or the new PIN) is used up here; this page may show values for a short time
+			if (!this.permissions.takeVerification()) {
+				return false;
+			}
+			this.unlockedUntil = Date.now() + CREDENTIAL_SHOW_FOR_MS;
+			clearTimeout(this.hideTimer);
+			this.hideTimer = setTimeout(() => {
+				this.lock();
+				this.rerender().catch(() => { });
+			}, CREDENTIAL_SHOW_FOR_MS);
+			return true;
+		} finally {
+			this.checking = false;
+			host.remove();
+		}
+	}
+
+	/** No PIN yet: a plain message and Set PIN (the set-PIN form of the identity check). False: Cancel. */
+	private askToSetPin(host: HTMLElement): Promise<boolean> {
+		const box = this.el('div', 'credential-no-pin', '');
+		box.setAttribute('role', 'alert');
+		const text = this.el('div', 'credential-no-pin-text', '');
+		text.textContent = 'Set a PIN first to show saved passwords. The 6-digit PIN keeps your saved passwords and protected locations safe on this computer.';
+		const actions = this.el('div', 'credential-no-pin-actions', '');
+		box.append(text, actions);
+		host.appendChild(box);
+		return new Promise<boolean>(resolve => {
+			const set = this.button('Set PIN', 'primary', async () => {
+				box.remove();
+				resolve(await renderIdentityCheck(host, this.permissions, SHOW_REASON));
+			});
+			set.classList.add('credential-set-pin');
+			const cancel = this.button('Cancel', 'secondary', () => { box.remove(); resolve(false); });
+			cancel.classList.add('credential-no-pin-cancel');
+			actions.append(set, cancel);
+		});
+	}
+
+	/** Hides every shown value (the window ended, or the page is left). */
+	private lock(): void {
+		clearTimeout(this.hideTimer);
+		this.hideTimer = undefined;
+		this.unlockedUntil = 0;
+		this.revealed.clear();
+		this.draftItems.forEach(i => this.hideDraftItem(i));
+	}
+
+	private hideDraftItem(item: IDraftItem): void {
+		item.shown = false;
+		// a stored value that was only shown (not changed) leaves the field: the stored value is kept on Save
+		if (item.loaded !== undefined && item.value === item.loaded) {
+			item.value = undefined;
+		}
+		item.loaded = undefined;
+	}
+
 	// ------------------------------------------------------------------ helpers
 
 	private async rerender(): Promise<void> {
-		if (this.container && this.doc) {
+		if (this.container?.isConnected && this.doc) {
 			await this.render(this.container, this.doc);
 		}
 	}

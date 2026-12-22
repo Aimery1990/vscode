@@ -296,7 +296,7 @@ export async function renderAgentPermissionsSettings(page: HTMLElement, deps: IA
 	const status = await permissions.identityStatus();
 	const idSec = section(page, 'Identity check', 'aas-identity');
 	const idList = append(idSec, $('div.aas-list'));
-	const pinRow = row(idList, 'aas-pin-row', Codicon.lock, '6-digit PIN', status.hasPin ? 'Set. You enter it to allow a protected location and to show the protected list or the access log.' : 'Not set yet. You set it the first time it is needed, or here.', accPill(status.hasPin ? 'Set' : 'Not set', status.hasPin ? 'success' : 'neutral'));
+	const pinRow = row(idList, 'aas-pin-row', Codicon.lock, '6-digit PIN', status.hasPin ? 'Set. You enter it to allow a protected location, to show the protected list or the access log, and to show saved passwords (Credentials).' : 'Not set yet. Set it here: it is needed to allow protected locations and to show saved passwords.', accPill(status.hasPin ? 'Set' : 'Not set', status.hasPin ? 'success' : 'neutral'));
 	const pinHost = append(pinRow.main, $('div.aas-pin-host'));
 	const pinBtn = append(pinRow.actions, button(status.hasPin ? 'Change PIN' : 'Set PIN', 'secondary', 'aas-pin-btn'));
 	pinBtn.onclick = async () => {
