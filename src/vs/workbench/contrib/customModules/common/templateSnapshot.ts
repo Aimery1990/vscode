@@ -94,7 +94,7 @@ export function isSnapshotTicketType(type: string | undefined): boolean {
 const TRANSIENT_FIELD_KEYS = new Set([
 	'lastSentPrompt', 'lastSentPayload', 'lastExecutionLog', 'lastExecutionOutput', 'lastExecutionStatus', 'lastExecutionDurationMs',
 	'lastExecutedAt', 'lastExecutionExitCode', 'pythonOutput', 'pythonResult', 'pythonStructuredData', 'structuredData',
-	'debugPromptOutput', 'debugSqlOutput', 'debugOutput', 'checkLastResult', 'lastResolvedUrl', 'lastAiAgentRun'
+	'debugPromptOutput', 'debugSqlOutput', 'debugOutput', 'checkLastResult', 'lastResolvedUrl', 'lastAiAgentRun', 'lastPromptTurns', 'lastPromptCheck'
 ]);
 
 /** The template's components as snapshotted: legacy types renamed, run state dropped, every component with an id. */

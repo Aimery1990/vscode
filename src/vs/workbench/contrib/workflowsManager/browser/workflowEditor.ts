@@ -1717,7 +1717,7 @@ export class WorkflowEditor extends EditorPane {
 								'pythonResult', 'pythonOutput', 'lastResolvedUrl', 'lastExecutedUrl',
 								'httpResponseStatus', 'httpResponseStatusText', 'httpResponseHeaders',
 								'httpResponseBody', 'httpResponseData', 'httpLastExecutionTime', 'httpLastDurationMs',
-								'tableLastExecutionTime', 'tableLastDurationMs', 'tableLastSqlOutput', 'debugPromptOutput', 'lastAiAgentRun'
+								'tableLastExecutionTime', 'tableLastDurationMs', 'tableLastSqlOutput', 'debugPromptOutput', 'lastAiAgentRun', 'lastPromptTurns', 'lastPromptCheck'
 							];
 							for (const rk of runtimeOnlyKeys) {
 								const runtimeValue: unknown = Reflect.get(srcComp, rk);
@@ -4645,6 +4645,8 @@ export class WorkflowEditor extends EditorPane {
 			delete comp.lastExecutedAt;
 			delete comp.lastExecutionExitCode;
 			delete comp.lastAiAgentRun;
+			delete comp.lastPromptTurns;
+			delete comp.lastPromptCheck;
 			delete comp.lastExecutionInputs;
 			delete comp.lastSentPrompt;
 			delete comp.pythonOutput;
@@ -18438,6 +18440,8 @@ export class WorkflowEditor extends EditorPane {
 			delete compAny.lastExecutedAt;
 			delete compAny.lastExecutionExitCode;
 			delete compAny.lastAiAgentRun;
+			delete compAny.lastPromptTurns;
+			delete compAny.lastPromptCheck;
 		}
 		const varNames = this._extractStepVariableNames(clonedStep);
 		const sourceVars: Array<{ name: string; initialValue: string; expression?: string }> = [];
@@ -18677,6 +18681,8 @@ export class WorkflowEditor extends EditorPane {
 			delete compAny.lastExecutedAt;
 			delete compAny.lastExecutionExitCode;
 			delete compAny.lastAiAgentRun;
+			delete compAny.lastPromptTurns;
+			delete compAny.lastPromptCheck;
 		}
 
 		const varNames = this._extractStepVariableNames(clonedStep);

@@ -43,7 +43,7 @@ import { voiceNoteClipHasAudio } from '../common/subWorkflowVoiceNotes.js';
 import { readVoiceNoteAudioDataUrl } from '../common/subWorkflowVoiceNoteFiles.js';
 import { stripInlineVoiceAudioFromValueText } from '../../workspacesExplorer/common/ticketVoiceNotes.js';
 import { buildPrimitivesCatalog } from '../../customModules/common/componentRegistry.js';
-import { IAgentCredentialService, getGlobalDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
+import { IAgentCredentialService, IPromptHistoryMessage, getGlobalDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { defaultTtsModelFor, defaultTtsVoiceFor } from '../../agentsManager/common/qwenTts.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { TicketWorklogStorage } from '../../workspacesExplorer/browser/ticketWorklogStorage.js';
@@ -71,6 +71,7 @@ import { AI_AGENT_TOOLS_VERSION, aiAgentAllowedFolders, aiAgentLimitsSetByCard, 
 import { aiAgentStepDetails, IAiAgentCardDeps, runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
 import { AI_AGENT_NODE_RUNS_DIR, compactAiAgentRecordForNode, nodeFullRunFileName, nodeFullRunFileText } from '../../aiAgent/common/aiAgentOutput.js';
 import { aiAgentReadsMemory, buildCardMemoryText, ICardMemoryText, isCardMemoryOn, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
+import { continuePromptConversation, IPromptConversationResult, IPromptTurn, promptCheckLine, promptCheckOf, promptConversationText, promptFixAttemptsOf, promptFollowUpsOf } from '../../customModules/common/promptChat.js';
 import { instructionFilesBlock, readInstructionFiles } from '../../aiAgent/common/instructionFiles.js';
 import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
@@ -2524,6 +2525,17 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 							const nowIso = new Date().toISOString();
 							stepOutput = aiResponse || existingPromptOutput || 'No output generated from AI model';
+							// CI-221: the template's follow-up prompts, then the answer check (with fix requests)
+							const promptFailedFirst = typeof stepOutput !== 'string' || stepOutput.startsWith('[AI Execution Error') || stepOutput.startsWith('[AI Service Error') || stepOutput.startsWith('[AI Execution Notice');
+							const promptConversation = !promptFailedFirst && this._cancelEpoch === startEpoch ? await this._promptConversationAfterFirstAnswer(field, fieldLabel, {
+								user: this._interpolateVariables(nonEmptyUserInputs.length > 1 ? userPrompt : (nonEmptyUserInputs[0] || userPrompt), contextVariables).trim() || interpolatedPrompt,
+								sent: withCardMemory(interpolatedPrompt, promptMemory?.block),
+								answer: String(stepOutput),
+								at: nowIso
+							}, contextVariables, { modelId: promptModel, providerId: promptProvider, credentialId: field.targetCredentialId }, { workspaceUri: wsUri, ticketUri, runOrigin }) : undefined;
+							if (promptConversation) {
+								stepOutput = promptConversation.turns[promptConversation.turns.length - 1].answer;
+							}
 							customMetadata[fieldLabel] = JSON.stringify({
 								userPrompt,
 								userPrompts: userPrompts.length > 0 ? userPrompts : [userPrompt],
@@ -2534,6 +2546,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								targetProvider: promptProvider,
 								output: stepOutput,
 								...(tableCopy ? { note: tableCopy.note } : promptMemory?.note ? { note: promptMemory.note } : {}),
+								...(promptConversation && promptConversation.turns.length > 1 ? { turns: promptConversation.turns } : {}),
+								...(promptConversation?.check ? { check: promptConversation.check } : {}),
 								lastExecuted: nowIso,
 								executedAt: nowIso,
 								lastSentPayload: {
@@ -2552,11 +2566,19 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								model: promptModel,
 								provider: promptProvider || 'auto',
 								response: stepOutput,
-								...(tableCopy ? { note: tableCopy.note, modelCalled: false } : promptMemory?.note ? { note: promptMemory.note } : {})
+								...(tableCopy ? { note: tableCopy.note, modelCalled: false } : promptMemory?.note ? { note: promptMemory.note } : {}),
+								...(promptConversation && promptConversation.turns.length > 1 ? { turns: promptConversation.turns.length } : {}),
+								...(promptConversation?.check ? { check: promptCheckLine(promptConversation.check) } : {})
 							};
 
 							if (typeof stepOutput === 'string' && (stepOutput.startsWith('[AI Execution Error') || stepOutput.startsWith('[AI Service Error') || stepOutput.startsWith('[AI Execution Notice'))) {
 								throw new Error(stepOutput);
+							}
+							if (promptConversation?.error) {
+								throw new Error(promptConversation.error);
+							}
+							if (promptConversation?.check && !promptConversation.check.passed) {
+								throw new Error(promptCheckLine(promptConversation.check));
 							}
 							break;
 						}
@@ -4483,6 +4505,23 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							}
 						}
 					}
+					// CI-221: the card's follow-up prompts, then the answer check (with fix requests)
+					const nodeHadChat = field.lastPromptTurns !== undefined || field.lastPromptCheck !== undefined;
+					const nodeFirstFailed = typeof rawAiResp !== 'string' || !rawAiResp || rawAiResp.startsWith('[AI Execution Error') || rawAiResp.startsWith('[AI Service Error') || rawAiResp.startsWith('[AI Execution Notice');
+					const nodeConversation = nodeFirstFailed ? undefined : await this._promptConversationAfterFirstAnswer(field, fieldLabel, {
+						user: this._interpolateVariables(userPrompt, contextVariables).trim() || interpolatedPrompt,
+						sent: withCardMemory(interpolatedPrompt, nodeMemory?.block),
+						answer: rawAiResp,
+						at: new Date().toISOString()
+					}, contextVariables, { modelId: promptModel, providerId: promptProvider, credentialId: field.targetCredentialId }, { workspaceUri: wsUri, ticketUri: workUri, ...(aiOptions?.token ? { token: aiOptions.token } : {}) });
+					if (nodeConversation) {
+						rawAiResp = nodeConversation.turns[nodeConversation.turns.length - 1].answer;
+					}
+					// the last run's conversation and check (empty / null replace an earlier run's, which the canvas keeps)
+					if (nodeConversation || nodeHadChat) {
+						field.lastPromptTurns = nodeConversation && nodeConversation.turns.length > 1 ? nodeConversation.turns : [];
+						field.lastPromptCheck = nodeConversation?.check ?? null;
+					}
 					let parsedOutput: unknown = rawAiResp;
 					if (typeof rawAiResp === 'string') {
 						let candidateJson = rawAiResp.trim();
@@ -4507,12 +4546,30 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					// CI-196: a table copy says so in the node's log (no model call)
 					// CI-197: so does memory that was not sent in full
 					const nodeNote = nodeTableCopy?.note ?? nodeMemory?.note;
-					field.lastExecutionLog = nodeNote ? `Note: ${nodeNote}\n\n${formattedResp}` : formattedResp;
+					// CI-221: the check line and the conversation (more than one turn) in the node's log
+					const nodeChatLines = [
+						...(nodeConversation?.check ? [promptCheckLine(nodeConversation.check)] : []),
+						...(nodeConversation?.error ? [`Could not send a message: ${nodeConversation.error}`] : []),
+						...(nodeConversation && nodeConversation.turns.length > 1 ? [`Conversation (${nodeConversation.turns.length} turns):\n${promptConversationText(nodeConversation.turns)}`] : [])
+					];
+					const nodeLogBody = nodeChatLines.length ? `${nodeChatLines.join('\n\n')}\n\nFinal answer:\n${formattedResp}${nodeConversation?.check?.raw ? `\n\n${nodeConversation.check.raw}` : ''}` : formattedResp;
+					field.lastExecutionLog = nodeNote ? `Note: ${nodeNote}\n\n${nodeLogBody}` : nodeLogBody;
 					field.lastExecutionOutput = stepOutput;
-					stepDetails = { model: promptModel, provider: promptProvider, prompt: interpolatedPrompt, response: stepOutput, ...(nodeTableCopy ? { note: nodeTableCopy.note, modelCalled: false } : nodeMemory?.note ? { note: nodeMemory.note } : {}) };
+					stepDetails = { model: promptModel, provider: promptProvider, prompt: interpolatedPrompt, response: stepOutput, ...(nodeTableCopy ? { note: nodeTableCopy.note, modelCalled: false } : nodeMemory?.note ? { note: nodeMemory.note } : {}), ...(nodeConversation && nodeConversation.turns.length > 1 ? { turns: nodeConversation.turns.length } : {}), ...(nodeConversation?.check ? { check: promptCheckLine(nodeConversation.check) } : {}) };
 					if (typeof rawAiResp === 'string' && (rawAiResp.startsWith('[AI Execution Error') || rawAiResp.startsWith('[AI Service Error'))) {
 						stepDetails.error = rawAiResp;
 						throw new Error(rawAiResp);
+					}
+					if (nodeConversation?.error) {
+						stepDetails.error = nodeConversation.error;
+						throw new Error(nodeConversation.error);
+					}
+					if (nodeConversation?.check && !nodeConversation.check.passed) {
+						const nodeCheckLine = promptCheckLine(nodeConversation.check);
+						stepDetails.error = nodeCheckLine;
+						// the fix attempts were the retries: the node does not run the card again (like an AI Agent that did not reach its goal)
+						stepDetails.goalNotReached = true;
+						throw new Error(nodeCheckLine);
 					}
 					break;
 				}
@@ -7058,7 +7115,35 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		return { output, details: { ...details, summary: output.summary } };
 	}
 
-	private async _executePrompt(modelId: string, promptText: string, targetProviderId?: string, credentialId?: string): Promise<string> {
+	/**
+	 * CI-221: after an AI Prompt card's first answer (a ticket or a node run): the template's follow-up prompts in order,
+	 * then the answer check, with up to "Fix attempts on failure" fix requests. Undefined when the card has neither.
+	 */
+	private async _promptConversationAfterFirstAnswer(field: ICustomField, fieldLabel: string, first: IPromptTurn, contextVariables: Record<string, unknown>, model: { modelId: string; providerId?: string; credentialId?: string }, python: { workspaceUri: URI; ticketUri: URI; runOrigin?: ITicketRunOrigin; token?: CancellationToken }): Promise<IPromptConversationResult | undefined> {
+		const followUps = promptFollowUpsOf(field).map(f => {
+			const text = this._interpolateVariables(f, contextVariables);
+			this._assertPromptVariablesResolved(fieldLabel, f, text);
+			return text;
+		});
+		const check = promptCheckOf(field);
+		if (!followUps.length && !check) {
+			return undefined;
+		}
+		const startEpoch = this._cancelEpoch;
+		return continuePromptConversation([first], followUps, check, promptFixAttemptsOf(field), {
+			send: async (history, message) => {
+				const answer = await this._executePrompt(model.modelId, message, model.providerId, model.credentialId, history);
+				if (!answer || answer.startsWith('[AI Execution Error') || answer.startsWith('[AI Service Error') || answer.startsWith('[AI Execution Notice')) {
+					throw new Error(answer || 'The model sent no answer.');
+				}
+				return answer;
+			},
+			runPython: async (script, timeLimitSec) => this.executePythonScript(python.workspaceUri, python.ticketUri, '', script, {}, undefined, python.runOrigin, { timeLimitSec, ...(python.token ? { token: python.token } : {}) }),
+			isCancelled: () => this._cancelEpoch !== startEpoch
+		});
+	}
+
+	private async _executePrompt(modelId: string, promptText: string, targetProviderId?: string, credentialId?: string, history?: readonly IPromptHistoryMessage[]): Promise<string> {
 		const startEpoch = this._cancelEpoch;
 		const controller = new AbortController();
 		this._activeAbortControllers.add(controller);
@@ -7079,7 +7164,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 			if (credService && credService.executePrompt) {
 				const res = await Promise.race([
-					credService.executePrompt(modelId, promptText, undefined, targetProviderId, credentialId || undefined),
+					credService.executePrompt(modelId, promptText, undefined, targetProviderId, credentialId || undefined, history),
 					abortPromise
 				]);
 				if (res.success && res.text) {

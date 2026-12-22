@@ -317,7 +317,15 @@ export const COMPONENT_SPECS = {
 			{ name: 'promptPreInjectedVisible', kind: 'boolean', role: 'editor', description: 'Show the pre-injected instruction on the ticket card.' },
 			{ name: 'promptUserInputVisible', kind: 'boolean', role: 'editor', description: 'Show the user prompt box on the ticket card.' },
 			{ name: 'useWorkspaceMemory', kind: 'boolean', default: false, description: '"Use memory" switch (default false = off). true: the full text of the user\'s saved memories and of this workspace\'s (the memories Agent Central uses; read only, they may be outdated) is sent before the prompt, at most 20000 characters; memories that do not fit are sent as name and description only and the card shows a note saying so. The card has no tools.' },
-			{ name: 'debugPromptOutput', kind: 'string', role: 'state', description: 'Last reply of a node run (capped).' }
+			{ name: 'promptFollowUps', kind: 'stringArray', description: 'Prompts sent one by one after the first answer in ticket and workflow runs; each gets the whole conversation so far. Supports {var}. Empty: one question, one answer.' },
+			{ name: 'promptCheckJson', kind: 'boolean', default: false, description: 'Check the answer: the final answer must be valid JSON (one ```json block is unwrapped first).' },
+			{ name: 'promptCheckJsonSchema', kind: 'string', acceptsJson: true, description: 'Optional JSON Schema the JSON answer must match (basic check: type, required, properties, items, enum, ranges).' },
+			{ name: 'promptCheckPython', kind: 'string', description: 'Python check of the final answer: {answer} is the answer (str), {conversation} a dict user prompt -> answer. Exit code 0 passes; an error or a failed assert fails.' },
+			{ name: 'promptCheckPythonTimeoutSec', kind: 'number', description: 'Time limit of the Python check in seconds (like pythonTimeoutSec; empty: 120).' },
+			{ name: 'promptFixAttempts', kind: 'number', default: 1, description: 'Ticket / workflow runs: times the AI is asked to fix an answer that failed the check (0-3). Still failing: the card fails.' },
+			{ name: 'debugPromptOutput', kind: 'string', role: 'state', description: 'Last reply of a node run (capped).' },
+			{ name: 'lastPromptTurns', kind: 'unknown', role: 'state', description: 'The conversation of the last node run (more than one turn).' },
+			{ name: 'lastPromptCheck', kind: 'unknown', role: 'state', description: 'The answer check result of the last node run.' }
 		],
 		outputs: [
 			{ name: '{var}', type: 'string | object', when: 'both', description: 'model reply; parsed into an object when the reply is JSON', example: '"Summary: ..."' },
@@ -332,7 +340,7 @@ export const COMPONENT_SPECS = {
 			targetProvider: 'gemini',
 			targetModel: 'gemini-2.5-flash'
 		},
-		notes: ['One model call per run, no tools. For an AI that uses tools over several steps, use the AI Agent component (ai_agent).', 'An unresolved {variable} in the prompt is an error.'],
+		notes: ['One model call per run (plus one per follow-up prompt or fix request), no tools. For an AI that uses tools over several steps, use the AI Agent component (ai_agent).', 'An unresolved {variable} in the prompt is an error.', 'With more than one turn, {var} is the final answer; the card shows the whole conversation.', 'A failed answer check (after the fix attempts) fails the card, so a workflow can branch on it.'],
 		help: {
 			badge: 'AI Reasoning',
 			summary: 'Sends a prompt (pre-injected instruction plus user prompts, with {variables} filled in) to the selected language model and stores the reply. One call, no tools: to let the AI use tools over several steps, use the AI Agent component.',
