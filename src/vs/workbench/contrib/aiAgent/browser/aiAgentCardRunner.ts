@@ -10,7 +10,7 @@ import { AGENT_TOOLS, writesText } from '../common/agentToolRegistry.js';
 import { AGENT_WORK_GUIDE, isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
 import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
-import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentUsage, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../common/agentLoop.js';
+import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentUsage, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolExchange, IAgentToolOutcome, redactSecret } from '../common/agentLoop.js';
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer, withOwnServerLimits } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
@@ -44,6 +44,7 @@ import { failedCallsOfTrace, toolsUsedOfTrace } from '../common/aiAgentOutput.js
 import { runCompletionCheck } from './completionCheckRunner.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import { codeWordsOf, extractReferences, IRefSource, SeenInToolResults, isCheckedDocument, judgeReferences, mergeReferenceAnswers, REFERENCE_CHECK, REFERENCE_CHECK_BY, REFERENCE_RECHECKS, referenceCheckMessage, referenceQuery, referenceStepArgs, referenceStepSummary, referenceStepText, referenceUnverifiedNotice } from '../common/referenceCheck.js';
+import { registerLeftOut } from './permissionRequests.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE, AI_CALLER_PARAM } from '../../workflowsManager/common/humanDecision.js';
 import { withAiAgentTemplatePermission } from '../../workflowsManager/common/workflowTemplateInputs.js';
@@ -513,6 +514,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const shownPath = (p: string) => firstFolder && (p.startsWith(`${firstFolder}/`) || p.startsWith(`${firstFolder}\\`)) ? p.slice(firstFolder.length + 1) : p;
 		/** CI-216: the reads outside the project the user allowed in this run (the summary lists them). */
 		const outsideReads: string[] = [];
+		/** CI-217: "Don't ask again in this run" on the 10 s card. */
+		let noWait = false;
 		/** CI-202: shows a permission request on the card ("Waiting for your permission") and waits for the click. */
 		const askOnCard = async (request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> => {
 			live.permissionRequest = request;
@@ -524,13 +527,21 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				return a;
 			} finally {
 				live.permissionRequest = undefined;
-				// CI-216: a protected location is told like any path outside the folders (the steps go back to the model on Continue)
-				const note = `Permission: ${permissionNoteText(request, a)}`;
-				live.notices.push(note);
-				trace.push({ step: live.step, kind: 'notice', text: note });
+				if (request.kind === 'wait') {
+					// CI-217: the 10 s card leaves no note (the AI is not told about it)
+					noWait ||= !!a.noWaitAgain;
+				} else {
+					// CI-216: a protected location is told like any path outside the folders (the steps go back to the model on Continue)
+					const note = `Permission: ${permissionNoteText(request, a)}`;
+					live.notices.push(note);
+					trace.push({ step: live.step, kind: 'notice', text: note });
+				}
 				changed();
 			}
 		};
+		/** CI-217: calls the user ran again after opening access (they reach the AI as normal tool results). */
+		const exchanges: IAgentToolExchange[] = [];
+		let ended = false;
 		const runCoding = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
 			if (!deps.coding) {
 				return { text: JSON.stringify({ success: false, error: `${call.name} cannot run here (files and commands are only available in the desktop app).` }), isError: true };
@@ -540,9 +551,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			const ask = deps.askPermission;
 			// CI-202: a refused call asks the user and, on Allow, runs again; Don't allow: the agent goes on without it
 			const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
+			// CI-217: the 10 s card only where it can be shown (and not after "Don't ask again in this run")
+			const codingContext = () => ask && !noWait ? coding.context : { ...coding.context, protectedWaitMs: 0 };
 			const r: Partial<ICodingToolRun> & { text: string; isError: boolean } = ask ? await runAskingPermission({
 				tool: call.name, args: call.args,
-				context: () => coding.context,
+				context: codingContext,
 				run: ctx => coding.run(call.name, call.args, token, ctx),
 				parse: parseAccessRefusal,
 				// CI-216: a change in a project, a high-risk command, a protected location, a read outside the project
@@ -567,7 +580,25 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 						await deps.persistGrant?.(request);
 					}
 				}
-			}) : await coding.run(call.name, call.args, token);
+			}) : await coding.run(call.name, call.args, token, codingContext());
+			if (r.leftOut?.length && ask) {
+				// CI-217: protected items were left out: the card offers the user "Allow access…" and "Run again"
+				live.leftOut = [...(live.leftOut ?? []), registerLeftOut({
+					entries: r.leftOut, who,
+					...(coding.context.workspaceCode ? { workspace: coding.context.workspaceCode } : {}),
+					...(coding.context.allowedFolders[0] ? { project: coding.context.allowedFolders[0] } : {}),
+					rerun: async once => {
+						if (ended) {
+							return 'The run has ended. Run the card again to use it.';
+						}
+						const base = codingContext();
+						const again = await coding.run(call.name, call.args, CancellationToken.None, { ...base, protectedWaitMs: 0, approvedProtected: [...(base.approvedProtected ?? []), ...once] });
+						exchanges.push({ name: call.name, args: call.args, text: maskToolText(again.text), ...(again.isError ? { isError: true } : {}) });
+						return 'Ran again. The AI gets the new result in its next step.';
+					}
+				})];
+				changed();
+			}
 			if (r.note) {
 				// CI-216: "Read-only command, allowed automatically" in the steps
 				trace.push({ step: live.step, kind: 'notice', text: r.note });
@@ -1083,6 +1114,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			...(routing.active ? { systemProvider: routing.providerFor('agent.notes'), parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {})
 		}, {
 			invokeTool,
+			// CI-217: calls the user ran again after "Allow access…" (as normal tool calls and results)
+			takeToolExchanges: () => exchanges.splice(0),
 			// UI-187: the calls only repeat what the agent already read: tools off, it gives its result
 			wrapUpNow: () => noProgress.stalled,
 			// UI-190: the loop asked the agent to fix a wrong change first: the answer it had written stays in the steps
@@ -1179,6 +1212,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				changed();
 			}
 		}, cts.token);
+		ended = true;
 
 		if (accessStopped) {
 			trace.push({ step: result.steps, kind: 'notice', text: `Stopped: the agent was refused access in ${access.refusedSteps} step${access.refusedSteps === 1 ? '' : 's'}${access.callsAfterRefusal ? ` and made ${access.callsAfterRefusal} more tool call${access.callsAfterRefusal === 1 ? '' : 's'} after it was told to stop` : ''}.` });

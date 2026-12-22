@@ -111,6 +111,8 @@ export interface IAgentStepRow {
 	readonly detail?: string;
 	/** CI-216: a short muted note after the words ("Read-only command, allowed automatically"). */
 	note?: string;
+	/** CI-217: the result left protected items out: the key of the call (the row offers "Allow access…"; never saved). */
+	leftOutKey?: string;
 }
 
 /** What is saved with a finished answer (short keys: it is stored with every answer of every chat). */
@@ -384,6 +386,9 @@ export class AgentCentralProgress {
 					}
 					if (e.outcome.note) {
 						row.note = e.outcome.note;
+					}
+					if (e.outcome.leftOutKey) {
+						row.leftOutKey = e.outcome.leftOutKey;
 					}
 				}
 				this.activity = 'waiting';

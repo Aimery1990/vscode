@@ -234,6 +234,11 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 		}
 	}
 
+	addToolExchange(call: IAgentToolCall, outcome: IAgentToolOutcome): void {
+		this.input.push({ type: 'function_call', call_id: call.id, name: call.name, arguments: JSON.stringify(call.args) });
+		this.addToolResults([{ call, outcome }]);
+	}
+
 	addUserMessage(text: string): void {
 		this.input.push({ role: 'user', content: text });
 	}
@@ -472,5 +477,14 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 			return;
 		}
 		this.messages.push({ role: 'user', content: text });
+	}
+
+	addToolExchange(call: IAgentToolCall, outcome: IAgentToolOutcome): void {
+		if (this.responses) {
+			this.responses.addToolExchange(call, outcome);
+			return;
+		}
+		this.messages.push({ role: 'assistant', content: '', tool_calls: [{ id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } }] });
+		this.addToolResults([{ call, outcome }]);
 	}
 }

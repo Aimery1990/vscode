@@ -176,6 +176,11 @@ export class GeminiAdapter implements ILlmAdapter {
 		});
 	}
 
+	addToolExchange(call: IAgentToolCall, outcome: IAgentToolOutcome): void {
+		this.contents.push({ role: 'model', parts: [{ functionCall: { name: call.name, args: call.args } }] });
+		this.addToolResults([{ call, outcome }]);
+	}
+
 	addUserMessage(text: string): void {
 		// CI-165: after tool results with no model reply in between (an empty reply), the text joins that user turn
 		const last = this.contents[this.contents.length - 1];

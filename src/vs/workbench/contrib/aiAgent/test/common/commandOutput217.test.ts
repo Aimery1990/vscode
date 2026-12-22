@@ -66,6 +66,17 @@ suite('CI-217 high-risk kinds, contents in command output', () => {
 		assert.strictEqual(classifyCommand('git stash list').unfilterable, undefined);
 	});
 
+	test('xargs with a read-only command is read-only only after a checked listing of the same line', () => {
+		assert.strictEqual(classifyCommand(`find . -name '*.ts' | xargs wc -l`).kind, 'read');
+		assert.strictEqual(classifyCommand('git ls-files | xargs wc -l').kind, 'read');
+		assert.strictEqual(classifyCommand('grep -rl foo src | xargs head -1').kind, 'read');
+		assert.strictEqual(classifyCommand('ls | xargs cat').kind, 'change', 'ls names are not checked paths');
+		assert.strictEqual(classifyCommand('echo /etc/passwd | xargs cat').kind, 'change');
+		assert.strictEqual(classifyCommand('xargs cat < list.txt').kind, 'change');
+		assert.strictEqual(classifyCommand('find . | xargs rm').kind, 'change');
+		assert.strictEqual(classifyCommand('find . | xargs rm -rf').kind, 'high');
+	});
+
 	test('paths that print contents without being named: searches, archives, git objects (HEAD:path)', () => {
 		const paths = (c: string) => classifyCommand(c).paths.map(p => `${p.role}:${p.path}`);
 		assert.deepStrictEqual(paths('grep -rn foo src'), ['search:src']);

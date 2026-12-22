@@ -3,6 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { CopyRead, TicketCopySource } from '../../aiAgent/common/copyValue.js';
+import { PROTECTED_WAIT_SETTING, protectedWaitMsOf } from '../../aiAgent/common/agentProtection.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IComponentRunRequest, IComponentRunResult } from '../../aiAgent/browser/componentToolsRun.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { ICodingToolContext } from '../../aiAgent/common/codingTools.js';
@@ -6781,6 +6783,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				keepEnvNames: config.agentKeepEnv,
 				// CI-217: "Run commands" ticked on the card is the user's consent for every command (protected locations still ask)
 				commandsConsent: true,
+				// CI-217: the workspace of the ticket (workspace grants on protected locations count) and the visible wait setting
+				...(wsCode ? { workspaceCode: wsCode } : {}),
+				protectedWaitMs: protectedWaitMsOf(this.instantiationService.invokeFunction(a => a.get(IConfigurationService)).getValue<unknown>(PROTECTED_WAIT_SETTING)),
 				who: 'this AI Agent',
 				whereToAdd: CARD_FOLDERS_WHERE,
 				// CI-190: a refusal says where the user adds the folder / permission, and the agent stops (never grants itself)

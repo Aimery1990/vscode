@@ -79,20 +79,51 @@ export function lineNamesProtected(line: string, isProtected: ProtectedPathTest)
 	if (context && either(context[1])) {
 		return true;
 	}
+	// git status: "	modified:   path", "	new file:   a -> b", untracked "	path", short "XY path"
+	const status = /^\t(?:(?:modified|new file|deleted|renamed|copied|typechange|both modified|both added|both deleted|added by us|added by them|deleted by us|deleted by them):\s+)?(.+?)(?: -> (.+))?$/.exec(line)
+		?? /^[ MADRCUT?!]{2} (.+?)(?: -> (.+))?$/.exec(line);
+	if (status && (either(status[1]) || (status[2] !== undefined && either(status[2])))) {
+		return true;
+	}
 	// a path alone (--name-only, -l, find)
 	const alone = line.trim();
 	return !!alone && alone.length < 1024 && either(alone);
 }
 
-/** The output without the parts that come from protected locations, and how many lines were left out. */
-export function filterProtectedOutput(text: string, isProtected: ProtectedPathTest): { readonly text: string; readonly dropped: number } {
+/**
+ * The output without the parts that come from protected locations, and how many lines were left out. `listing`: the
+ * command lists folders (ls, ls -l, ls -R, tree, du): a line whose last word is a protected name is left out too, and
+ * a whole `ls -R` block of a protected folder.
+ */
+export function filterProtectedOutput(text: string, isProtected: ProtectedPathTest, options?: { readonly listing?: boolean }): { readonly text: string; readonly dropped: number } {
 	if (!text) {
 		return { text, dropped: 0 };
 	}
 	const out: string[] = [];
 	let dropping = false;
 	let dropped = 0;
+	let dir = '';
+	let dropBlock = false;
 	for (const line of text.split('\n')) {
+		if (options?.listing) {
+			const header = /^(\S.*):$/.exec(line);
+			if (header) {
+				dir = header[1].replace(/^\.\/?/, '').replace(/\/+$/, '');
+				dropBlock = !!dir && (isProtected(dir, 'cwd') || dir.split('/').some((_, i, a) => isProtected(a.slice(0, i + 1).join('/'), 'cwd')));
+			} else if (line.trim() === '') {
+				dropBlock = false;
+			}
+			if (dropBlock) {
+				dropped++;
+				continue;
+			}
+			const words = line.trim().replace(/\s+->\s+.*$/, '').split(/\s+/);
+			const last = words[words.length - 1]?.replace(/^[\u251c\u2514\u2502\u2500\s]+/, '').replace(/[*/=@|]$/, '');
+			if (last && !header && last !== '.' && last !== '..' && isProtected(dir ? `${dir}/${last}` : last, 'cwd')) {
+				dropped++;
+				continue;
+			}
+		}
 		const git = /^diff --git (?:"?a\/)(.*?)"? (?:"?b\/)(.*?)"?$/.exec(line);
 		const combined = git ? undefined : /^diff --(?:cc|combined) (.+)$/.exec(line);
 		if (git || combined) {

@@ -285,7 +285,7 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		assert.strictEqual(JSON.parse(r.text).error, 'Refused: "/p/private/secret.txt" is outside the folders this AI Agent may use ("/p").');
 		assert.ok(!/protect|blacklist/i.test(r.text));
 		r = await run('ls');
-		assert.deepStrictEqual([r.ask?.kind, JSON.parse(r.text).error], ['protected', 'Not run: this command needs the user\'s OK.'], 'a listing of the folder that holds it');
+		assert.deepStrictEqual([r.isError, r.ask], [false, undefined], 'CI-217: a listing of the folder that holds it runs; its output is filtered');
 		assert.strictEqual((await run('ls src')).isError, false);
 		assert.strictEqual((await run('cat private/secret.txt', ctx({ approvedProtected: [id] }))).isError, false);
 		// the file tools: listings and searches skip it; a direct read answers like an outside path
@@ -304,30 +304,31 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		assert.deepStrictEqual([w.ask?.kind, w.ask?.kind === 'change' && w.ask.permission], ['change', 'files.create']);
 	});
 
-	test('the view: a protected location offers six answers; each allow needs the identity check; Cancel gives the buttons back', async function () {
+	test('the view: a protected location offers "Allow access…" (the identity check, then duration / scope / level) and Don\'t allow', async function () {
 		this.timeout(60000);
 		const { svc } = await setup(store);
 		await svc.setPin('482913', '482913');
 		svc.takeVerification();
+		await svc.addEntry('/p/private');
+		const entry = svc.entries()[0].id;
 		const host = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
 		try {
 			const got: IPermissionAnswer[] = [];
-			const r: IPermissionRequest = buildProtectedRequest({ id: 'v1', key: 'k', asker: 'central', who: 'Agent Central', tool: 'anyagent_read_file', args: { path: '/p/private/a' }, hit: { entry: 'e1', path: '/p/private/a' }, neutralFolder: '/p/private', why: 'read the plan' });
+			const r: IPermissionRequest = buildProtectedRequest({ id: 'v1', key: 'k', asker: 'central', who: 'Agent Central', tool: 'anyagent_read_file', args: { path: '/p/private/a' }, hit: { entry, path: '/p/private/a', project: '/p' }, neutralFolder: '/p/private', why: 'read the plan', workspace: 'DEMOW' });
 			const box = renderPermissionRequest(host, r, a => got.push(a));
 			const texts = [...box.getElementsByTagName('button')].map(b => b.textContent);
-			assert.deepStrictEqual(texts, ['Allow once', 'Allow for 15 minutes', 'Allow for 1 hour', 'Allow for today', 'Always allow in this project', 'Don\'t allow']);
+			assert.deepStrictEqual(texts, ['Allow access…', 'Don\'t allow']);
 			assert.match(box.textContent ?? '', /The AI's reason: read the plan/);
 			assert.match(box.textContent ?? '', /\/p\/private\/a/, 'the real path is shown to the user');
 			const click = (cls: string) => (box.getElementsByClassName(cls)[0] as HTMLButtonElement).click();
-			click('anyagent-permission-15m');
+			click('anyagent-permission-access');
 			await sleep(100);
-			const pin = box.getElementsByClassName('anyagent-identity-pin')[0] as HTMLInputElement;
-			assert.ok(pin, 'the identity check is shown');
+			assert.ok(box.getElementsByClassName('anyagent-identity-pin')[0], 'the identity check is shown');
 			assert.deepStrictEqual(got, [], 'nothing answered before the check');
 			(box.getElementsByClassName('anyagent-identity-cancel')[0] as HTMLButtonElement).click();
 			await sleep(20);
-			assert.ok(!(box.getElementsByClassName('anyagent-permission-1h')[0] as HTMLButtonElement).disabled, 'Cancel: the buttons work again');
-			click('anyagent-permission-1h');
+			assert.ok(!(box.getElementsByClassName('anyagent-permission-access')[0] as HTMLButtonElement).disabled, 'Cancel: the buttons work again');
+			click('anyagent-permission-access');
 			await sleep(100);
 			const pin2 = box.getElementsByClassName('anyagent-identity-pin')[0] as HTMLInputElement;
 			pin2.value = '000000';
@@ -339,9 +340,19 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 			const pin3 = box.getElementsByClassName('anyagent-identity-pin')[0] as HTMLInputElement;
 			pin3.value = '482913';
 			(box.getElementsByClassName('anyagent-identity-confirm')[0] as HTMLButtonElement).click();
-			for (let i = 0; i < 80 && got.length === 0; i++) { await sleep(100); }
-			assert.deepStrictEqual(got, [{ answer: '1h' }]);
-			assert.ok(svc.takeVerification(), 'the check passed just now (the host uses it up when it stores the grant)');
+			for (let i = 0; i < 80 && !box.getElementsByClassName('anyagent-access-allow')[0]; i++) { await sleep(100); }
+			// the panel: defaults Once + This workspace + Read
+			const duration = box.getElementsByClassName('anyagent-access-duration')[0] as HTMLSelectElement;
+			assert.strictEqual(duration.value, 'once');
+			assert.ok((box.getElementsByClassName('anyagent-access-scope-workspace')[0] as HTMLInputElement).checked);
+			assert.ok((box.getElementsByClassName('anyagent-access-level-read')[0] as HTMLInputElement).checked);
+			assert.match(box.getElementsByClassName('anyagent-access-path')[0].textContent ?? '', /\/p\/private/);
+			duration.value = '1h';
+			(box.getElementsByClassName('anyagent-access-allow')[0] as HTMLButtonElement).click();
+			for (let i = 0; i < 50 && got.length === 0; i++) { await sleep(50); }
+			assert.deepStrictEqual(got, [{ answer: 'once', marks: [entry], level: 'read' }]);
+			const g = svc.grants().find(x => x.type === 'protected');
+			assert.ok(g && g.type === 'protected' && g.workspace === 'DEMOW' && g.length === '1h' && g.level === 'read', JSON.stringify(g));
 			// Don't allow needs no check
 			const got2: IPermissionAnswer[] = [];
 			const box2 = renderPermissionRequest(host, { ...r, id: 'v2' }, a => got2.push(a));

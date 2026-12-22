@@ -33,6 +33,7 @@ import { RequestChannelClient } from '../../../../platform/request/common/reques
 import { CredentialsSettingsTab } from './credentialsSettingsTab.js';
 import { renderAgentPermissionsSettings } from './agentPermissionsSettings.js';
 import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
+import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { formatContextLength, formatPerMillion, getModelPriceCatalog, IModelPriceCatalog, lookupModelPrice } from '../../agentsManager/browser/modelPricing.js';
 import { defaultModelIdOf, inputPriceReader, isAutoModelOn, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
@@ -562,6 +563,15 @@ export class AccountManagementDialog extends Disposable {
 			configuration: this.instantiationService.invokeFunction(a => a.get(IConfigurationService)),
 			fileDialog: this.fileDialogService,
 			notifications: this.notificationService,
+			// CI-217: the workspaces a protected location can be allowed in
+			workspaces: async () => {
+				try {
+					const list = await this.instantiationService.invokeFunction(a => a.get(IWorkspacesExplorerService)).getWorkspaces();
+					return [...new Set(list.map(w => (w.code ?? '').replace(/-0000$/i, '').trim().toUpperCase()).filter(Boolean))];
+				} catch {
+					return [];
+				}
+			},
 			redraw: () => { void this.renderContent(container, targetDocument); }
 		});
 	}

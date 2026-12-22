@@ -218,6 +218,12 @@ export interface ICodingToolContext {
 	 * (only protected locations still ask). Agent Central's "Allow all" is not: high-risk commands still ask there.
 	 */
 	readonly commandsConsent?: boolean;
+	/** CI-217: the AnyAgent workspace the run works for (its code, e.g. "DEMOW"): workspace grants on protected locations count. */
+	readonly workspaceCode?: string;
+	/** CI-217: how long to wait (ms) before running with protected items left out (0: no wait; undefined: nobody can be asked). */
+	readonly protectedWaitMs?: number;
+	/** CI-217: the user chose for this call: run with protected items left out now (Run now, or the wait ran out). */
+	readonly protectedWaitDone?: boolean;
 	/** CI-216: command lines the user allowed for this one call (Allow once). */
 	readonly approvedCommands?: readonly string[];
 	/** CI-216: protected locations the user allowed for this one call (Allow once). */
@@ -226,7 +232,7 @@ export interface ICodingToolContext {
 	 * CI-216: the protected location a real path is in (no grant covers it), set by the coding tools service. A hit is
 	 * refused with exactly the words of a path outside the folders; only the window learns it was protected.
 	 */
-	readonly protectedCheck?: (realPath: string) => Promise<IProtectedPathHit | undefined>;
+	readonly protectedCheck?: (realPath: string, access?: 'read' | 'change') => Promise<IProtectedPathHit | undefined>;
 }
 
 /** CI-216: a protected location a path hit (kept in the window; never in the model's text). */
@@ -237,6 +243,9 @@ export interface IProtectedPathHit {
 	readonly builtIn?: string;
 	/** CI-217: the command reads a folder that holds this location (it is not named itself). */
 	readonly holds?: boolean;
+	/** CI-217: what the call does there; readOnly: it is allowed for reading only and this call changes it. */
+	readonly access?: 'read' | 'change';
+	readonly readOnly?: boolean;
 }
 
 /** Path segments / names of files that likely hold secrets: never read, written, listed in search results or deleted. */
@@ -320,7 +329,7 @@ export interface IResolvedPath {
  * resolved, then symlinks (realpath of the path, or of its nearest existing parent for a new file), so a link cannot
  * lead out of the allowed folders. Likely-secret files and protected folders are refused.
  */
-export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw: unknown, realpath: (path: string) => Promise<string | undefined>, what = 'path'): Promise<IResolvedPath | IPathRefusal> {
+export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw: unknown, realpath: (path: string) => Promise<string | undefined>, what = 'path', access: 'read' | 'change' = 'read'): Promise<IResolvedPath | IPathRefusal> {
 	const text = typeof raw === 'string' ? raw.trim().replace(/^file:\/\//, '') : '';
 	// CI-190: the folder the user would add (a file's folder; a folder / cwd itself)
 	const folderOf = (full: string) => what === 'path' ? p.dirname(full) : full;
@@ -375,7 +384,7 @@ export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw:
 	}
 	if (ctx.protectedCheck) {
 		// CI-216: a protected location answers exactly like a path outside the folders (the window asks the user)
-		const hit = await ctx.protectedCheck(final);
+		const hit = await ctx.protectedCheck(final, access);
 		if (hit) {
 			return { ...outside(), protectedHit: hit };
 		}

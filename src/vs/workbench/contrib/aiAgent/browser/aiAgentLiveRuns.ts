@@ -35,6 +35,8 @@ export interface IAiAgentLiveRun {
 	changes: readonly IAiAgentChange[];
 	/** CI-202: the permission request the run waits on (shown on the card with its buttons). */
 	permissionRequest?: IPermissionRequest;
+	/** CI-217: calls whose result left protected items out (keys of registerLeftOut; the card offers "Allow access…"). */
+	leftOut?: string[];
 	/** UI-188: the plan of the run and its timeline so far. */
 	intent?: IIntentTimeline;
 	/** Set when the run ended (kept until the next run of the card starts). */

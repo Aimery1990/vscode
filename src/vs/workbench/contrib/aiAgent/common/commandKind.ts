@@ -75,9 +75,30 @@ export interface ICommandClass {
 	readonly unfilterable?: string;
 	/** CI-217: the line is one plain git command that prints contents, where pathspec excludes can be added at the end. */
 	readonly gitPathspec?: 'top' | 'cwd';
-	/** Why it is this kind, in plain words ("Read-only command", "sends commits to another computer (git push)"). */
+	/** CI-217: the simple commands of the line (not those inside $(...)), with where their words are in the line. */
+	readonly segments: readonly ICommandSegment[];
+	/** CI-217: a $(...) / `...` / <(...) of the line prints contents (git, a search): its output cannot be filtered. */
+	readonly subContent: boolean;	/** Why it is this kind, in plain words ("Read-only command", "sends commits to another computer (git push)"). */
 	readonly reason: string;
 	readonly paths: readonly ICommandPath[];
+}
+
+/** CI-217: one simple command of a line. */
+export interface ICommandSegment {
+	/** The command name as written. */
+	readonly name: string;
+	readonly words: readonly { readonly v: string; readonly s: number; readonly e: number; readonly quoted: boolean; readonly dyn: boolean }[];
+	/** Where its last word (or redirection target) ends in the line. */
+	readonly end: number;
+	/** Its output goes into a pipe. */
+	readonly toPipe: boolean;
+	/** It writes its output to a file. */
+	readonly toFile: boolean;
+	readonly gitSub?: string;
+	readonly gitContent?: boolean;
+	readonly gitRevsOnly?: boolean;
+	readonly gitDashDash?: boolean;
+	readonly search?: boolean;
 }
 
 const RANK: Record<CommandKind, number> = { read: 0, change: 1, high: 2 };
@@ -97,6 +118,9 @@ interface IWord {
 	readonly dyn: boolean;
 	/** The word was quoted somewhere (an assignment in quotes is still an assignment; '{' in quotes is not a brace). */
 	readonly quoted: boolean;
+	/** CI-217: where the word starts and ends in the line (for adding excludes to it). */
+	readonly s: number;
+	readonly e: number;
 }
 
 interface IOp {
@@ -133,12 +157,13 @@ function lex(src: string, windows: boolean): ILexed {
 	let quoted = false;
 	const heredocs: { delim: string; strip: boolean }[] = [];
 	let pendingRedir: string | undefined;
+	let wordStart = 0;
 
 	const pushWord = () => {
 		if (!inWord) {
 			return;
 		}
-		const w: IWord = { t: 'word', v: word, dyn, quoted };
+		const w: IWord = { t: 'word', v: word, dyn, quoted, s: wordStart, e: i };
 		if (pendingRedir !== undefined) {
 			const op = pendingRedir;
 			pendingRedir = undefined;
@@ -255,6 +280,9 @@ function lex(src: string, windows: boolean): ILexed {
 	};
 
 	while (i < src.length) {
+		if (!inWord) {
+			wordStart = i;
+		}
 		const c = src[i];
 		// heredoc bodies start after the newline that ends their command
 		if (c === '\n') {
@@ -624,6 +652,8 @@ interface ISegmentFacts {
 	gitContent?: boolean;
 	gitSub?: string;
 	gitDashDash?: boolean;
+	/** CI-217: xargs with a read-only command (read only when the line before it lists checked paths) */
+	xargsRead?: boolean;
 	/** the positionals are revisions only (HEAD, a hash, a range): a pathspec at the end keeps their meaning */
 	gitRevsOnly?: boolean;
 	search?: boolean;
@@ -830,6 +860,12 @@ function simpleRule(words: IWord[], rec: (text: string) => ICommandClassInternal
 				k += valued.has(args[k].v) ? 2 : 1;
 			}
 			const v = recWords(args.slice(k).filter(a => a.v !== '{}'));
+			if (v.kind === 'read' && !args.slice(0, k).some(a => a.v === '-a' || a.v.startsWith('--arg-file'))) {
+				// CI-217: read-only when the names come from a listing of this line whose folders were checked (find, fd,
+				// git ls-files, grep -l / rg -l): decided with the line (classifyInternal)
+				segFacts.xargsRead = true;
+				return READ;
+			}
 			return v.kind === 'read' ? change('runs a command for every input line (xargs)') : v;
 		}
 		case 'rm': case 'del': case 'rd': case 'erase':
@@ -1001,10 +1037,12 @@ interface ICommandClassInternal {
 	redirected: boolean;
 	unfilterable?: string;
 	gitPathspec?: 'top' | 'cwd';
+	segments: ICommandSegment[];
+	subContent: boolean;
 }
 
 function blank(kind: CommandKind, reason: string): ICommandClassInternal {
-	return { kind, push: false, risks: [], reason, paths: [], gitContent: false, search: false, piped: false, redirected: false };
+	return { kind, push: false, risks: [], reason, paths: [], gitContent: false, search: false, piped: false, redirected: false, segments: [], subContent: false };
 }
 
 const MAX_DEPTH = 6;
@@ -1041,6 +1079,7 @@ function classifyInternal(command: string, windows: boolean, depth: number): ICo
 		merge(inner);
 		// a substitution's output becomes part of another command: it cannot be filtered
 		out.piped ||= inner.gitContent || inner.search;
+		out.subContent ||= inner.gitContent || inner.search || inner.segments.some(x => ['ls', 'find', 'tree', 'du', 'cat', 'head', 'tail'].includes(x.name));
 	}
 	let cdChain: string[] = [];
 	let words: IWord[] = [];
@@ -1057,7 +1096,9 @@ function classifyInternal(command: string, windows: boolean, depth: number): ICo
 	};
 	const recWords = (ws: IWord[]): IVerdict => simpleRule(ws, rec, recWords, (p, role) => out.paths.push({ path: p, base: [...cdChain], role }), windows);
 	/** CI-217: the simple commands of the line: what each did with contents, and the operator after it */
-	const segments: { facts: ISegmentFacts; op: string | undefined; name: string }[] = [];
+	const segments: { facts: ISegmentFacts; op: string | undefined; name: string; words: IWord[]; end: number; toFile: boolean }[] = [];
+	let segEnd = 0;
+	let segToFile = false;
 	const flush = (op: string | undefined) => {
 		if (words.length) {
 			sawCommand = true;
@@ -1065,7 +1106,9 @@ function classifyInternal(command: string, windows: boolean, depth: number): ICo
 			const outer = segFacts;
 			segFacts = {};
 			const v = recWords(words);
-			segments.push({ facts: segFacts, op, name: words[0].v });
+			segments.push({ facts: segFacts, op, name: words[0].v, words: [...words], end: Math.max(segEnd, words[words.length - 1].e), toFile: segToFile });
+			segEnd = 0;
+			segToFile = false;
 			segFacts = outer;
 			add(v);
 			// a cd in an && / ; chain moves the folder of the next parts (in a pipe or a subshell it does not last; kept anyway: safe side)
@@ -1088,7 +1131,9 @@ function classifyInternal(command: string, windows: boolean, depth: number): ICo
 			const target = tok.target!;
 			const isNull = /^(?:\/dev\/null|nul|\/dev\/stdout|\/dev\/stderr)$/i.test(target.v);
 			if (/[>]/.test(tok.op) || tok.op === '<>') {
+				segEnd = Math.max(segEnd, target.e);
 				if (!isNull) {
+					segToFile = true;
 					out.redirected = true;
 					add(change(`writes its output to a file (${tok.op} ${target.v})`));
 					out.paths.push({ path: target.v, base: [...cdChain], role: 'write' });
@@ -1114,6 +1159,16 @@ function classifyInternal(command: string, windows: boolean, depth: number): ICo
 		// a path that is only known when the shell runs ($HOME, $(pwd) ...): cannot be checked against the folders
 		add(change('uses a path that is only known when the shell runs'));
 	}
+	// CI-217: xargs reading names that do not come from a checked listing of this line: a change (asked)
+	for (const [i, seg] of segments.entries()) {
+		if (seg.facts.xargsRead) {
+			const prev = i > 0 ? segments[i - 1] : undefined;
+			const lister = prev && (prev.op === '|' || prev.op === '|&') && (['find', 'fd'].includes(prev.name) || (prev.name === 'git' && prev.words[1]?.v === 'ls-files') || (['grep', 'egrep', 'fgrep', 'rg'].includes(prev.name) && prev.words.some(w => /^-[A-Za-z]*l/.test(w.v) || w.v === '--files-with-matches' || w.v === '--files')));
+			if (!lister) {
+				add(change('runs a command for every input line (xargs)'));
+			}
+		}
+	}
 	out.kind = verdict.kind;
 	out.push = verdict.kind === 'high' && !!verdict.push;
 	out.risks = verdict.kind === 'high' ? [...(verdict.risks ?? [])] : [];
@@ -1130,6 +1185,11 @@ function classifyInternal(command: string, windows: boolean, depth: number): ICo
 			out.redirected = true;
 		}
 	}
+	out.segments = segments.map(x => ({
+		name: x.name, words: x.words.map(w => ({ v: w.v, s: w.s, e: w.e, quoted: w.quoted, dyn: w.dyn })), end: x.end, toPipe: x.op === '|' || x.op === '|&', toFile: x.toFile,
+		...(x.facts.gitSub ? { gitSub: x.facts.gitSub } : {}), ...(x.facts.gitContent ? { gitContent: true } : {}), ...(x.facts.gitRevsOnly ? { gitRevsOnly: true } : {}),
+		...(x.facts.gitDashDash ? { gitDashDash: true } : {}), ...(x.facts.search ? { search: true } : {})
+	}));
 	// one plain git command that prints contents (after cd's): pathspec excludes can be added at its end
 	const last = segments[segments.length - 1];
 	const plain = segments.slice(0, -1).every(x => x.name === 'cd' && (x.op === '&&' || x.op === ';'));

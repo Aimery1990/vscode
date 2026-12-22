@@ -7,6 +7,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { AgentCentralProgress, AgentStepRowState, clockTime, formatDuration, IAgentStepRow } from '../common/agentCentralProgress.js';
+import { renderLeftOutNote } from '../../aiAgent/browser/permissionRequests.js';
 
 const STATE_ICON: Record<AgentStepRowState, ThemeIcon> = {
 	running: Codicon.loading,
@@ -63,6 +64,9 @@ export class AgentCentralProgressView {
 	private readonly list: HTMLElement;
 	/** CI-193: the tokens of each model, under the summary line */
 	private readonly models: HTMLElement;
+	/** CI-217: the "left out" notes of the steps, kept in view when the steps are folded */
+	private readonly leftOut: HTMLElement;
+	private leftOutSig = '';
 	private readonly rowEls: { el: HTMLElement; sig: string }[] = [];
 	private readonly thinkingEls = new Map<number, { el: HTMLDetailsElement; head: HTMLElement; body: HTMLElement; text: string }>();
 	private expanded = false;
@@ -84,6 +88,7 @@ export class AgentCentralProgressView {
 			this.update();
 		};
 		this.models = append(this.element, $('.centered-chat-progress-models'));
+		this.leftOut = append(this.element, $('.centered-chat-progress-left-out', { style: 'display: none; flex-direction: column; gap: 2px; margin: 2px 0;' }));
 		this.list = append(this.element, $('.centered-chat-progress-rows'));
 		this.update();
 	}
@@ -113,6 +118,14 @@ export class AgentCentralProgressView {
 		this.models.textContent = models;
 		this.models.style.display = models ? '' : 'none';
 		const showList = !done || this.expanded;
+		// CI-217: a finished answer whose steps are folded still shows "Some protected items were left out…" (user only)
+		const keys = done && !showList ? [...new Set(p.rows.map(r => r.leftOutKey).filter((k): k is string => !!k))] : [];
+		if (keys.join('|') !== this.leftOutSig) {
+			this.leftOutSig = keys.join('|');
+			this.leftOut.textContent = '';
+			keys.forEach(k => renderLeftOutNote(this.leftOut, k));
+		}
+		this.leftOut.style.display = keys.length ? 'flex' : 'none';
 		this.list.style.display = showList && p.rows.length ? '' : 'none';
 		if (!showList) {
 			return;
@@ -133,7 +146,7 @@ export class AgentCentralProgressView {
 		const p = this.progress;
 		const label = p.rowLabel(row);
 		const duration = row.state === 'running' ? '' : formatDuration(row.ms ?? 0, true);
-		const sig = `${row.state}|${label}|${duration}|${row.note ?? ''}`;
+		const sig = `${row.state}|${label}|${duration}|${row.note ?? ''}|${row.leftOutKey ?? ''}`;
 		let entry = this.rowEls[index];
 		if (!entry) {
 			entry = { el: $('.centered-chat-progress-row'), sig: '' };
@@ -160,6 +173,11 @@ export class AgentCentralProgressView {
 		if (row.note) {
 			// CI-216: a short muted note ("Read-only command, allowed automatically")
 			append(el, $('span.centered-chat-progress-note', { style: 'opacity: 0.6; font-size: 0.92em; margin-left: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; min-width: 0;' })).textContent = row.note;
+		}
+		if (row.leftOutKey) {
+			// CI-217: protected items were left out: the user (never the AI) may open access and run it again
+			renderLeftOutNote(el, row.leftOutKey).style.marginLeft = '6px';
+			el.classList.add('wrap');
 		}
 		append(el, $('span.centered-chat-progress-duration')).textContent = duration;
 		if (this.rowCopy) {

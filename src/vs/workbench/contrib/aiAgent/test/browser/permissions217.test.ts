@@ -212,7 +212,7 @@ suite('CI-217 permissions: consent, per-kind grants, secret files with the PIN, 
 			assert.match(out.stdout, /README\.md/);
 			assert.strictEqual(out.command, c, 'the model sees its own command, never the excludes');
 			const sent = ran[ran.length - 1].script;
-			assert.ok(sent.startsWith(c) && sent.includes(`':(top,exclude,icase)vault'`) && sent.includes(`':(top,exclude,glob)**/.env'`) && sent.includes(` -- ':/' `), sent);
+			assert.ok(sent.startsWith(c) && sent.includes(`':(top,exclude,icase)Vault'`) && sent.includes(`':(top,exclude,glob,icase)**/.env'`) && sent.includes(` -- ':/' `), sent);
 		}
 		assert.strictEqual(ran[ran.length - 1].script.includes('sub'), true);
 		await run('git log --oneline');
@@ -226,12 +226,20 @@ suite('CI-217 permissions: consent, per-kind grants, secret files with the PIN, 
 			assert.deepStrictEqual([r.isError, r.ask], [false, undefined], c);
 			assert.ok(!/MARK-PRIV|Vault|APP_MODE/.test(r.text) && /README\.md:1/.test(r.text), r.text);
 		}
-		// output that cannot be filtered: asked first ("Reads a folder that holds a protected location")
-		for (const c of ['tar -czf /p/x.tgz .', 'zip -r x.zip .', 'cp -r . ../copy', 'git archive HEAD', 'git bundle create b.bundle --all', 'git format-patch -1', 'git diff | grep MARK', 'git log -p > all.txt',
-			'grep -rh MARK .', 'cat *', 'head -5 Vault/*', 'find . -exec cat {} \\;', 'ls | xargs cat', 'git show HEAD:Vault/plan.txt', 'git cat-file -p HEAD:Vault/plan.txt', 'base64 Vault/plan.txt']) {
-			const r = await run(c, ctx({ permissions: ['files.read', 'commands.run'], commandsConsent: true }));
+		// output that cannot be filtered or given excludes: asked first ("Reads a folder that holds a protected location")
+		const consent = ctx({ permissions: ['files.read', 'commands.run'], commandsConsent: true });
+		for (const c of ['tar -czf /p/x.tgz .', 'zip -r x.zip .', 'cp -r . ../copy', 'git archive HEAD', 'git bundle create b.bundle --all', 'git format-patch -1', 'echo "$(git diff)"',
+			'cat *', 'cat .*', 'head -5 Vault/*', 'ls | xargs cat', 'git show HEAD:Vault/plan.txt', 'git cat-file -p HEAD:Vault/plan.txt', 'base64 Vault/plan.txt']) {
+			const r = await run(c, consent);
 			assert.strictEqual(r.ask?.kind, 'protected', `${c}: ${r.text}`);
 			assert.ok(!/MARK-PRIV|protect/i.test(r.text), c);
+		}
+		// pipes and files: the first command gets excludes, so the contents never enter the pipe: no request
+		for (const c of ['git diff | grep MARK', 'git log -p > all.txt', 'grep -rh MARK .', 'find . -exec cat {} \\;', 'find . -name "*.ts" | xargs wc -l', 'cat src/*.ts', 'grep -rn foo src | wc -l']) {
+			const r = await run(c, consent);
+			assert.strictEqual(r.ask, undefined, `${c}: ${r.text}`);
+			const sent = ran[ran.length - 1].script;
+			assert.ok(c.startsWith('cat') || /exclude|prune|iglob/.test(sent), `${c} -> ${sent}`);
 		}
 		const holds = await run('tar -czf /p/x.tgz .', ctx({ permissions: ['files.read', 'commands.run'], commandsConsent: true }));
 		const req = requestForAsk(holds, { id: 'h', key: 'k', asker: 'card', who: 'A', tool: 'anyagent_run_command', args: { command: 'tar -czf /p/x.tgz .' } }) as IPermissionRequest;
