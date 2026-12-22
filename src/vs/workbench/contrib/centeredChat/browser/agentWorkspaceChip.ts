@@ -39,7 +39,7 @@ export class AgentWorkspaceChip extends Disposable {
 		this.element = $('span.agent-central-workspace-chip-wrap');
 		parent.insertBefore(this.element, before ?? null);
 		this.chip = append(this.element, $<HTMLButtonElement>('button.agent-central-focus-chip.agent-central-workspace-chip', { type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }));
-		this.menu = append(this.element, $('.agent-central-memory-menu.agent-central-workspace-menu', { role: 'menu', 'aria-label': 'Workspace of this chat' }));
+		this.menu = append(this.element, $('.agent-central-workspace-menu', { role: 'menu', 'aria-label': 'Workspace of this chat' }));
 		this.menu.style.display = 'none';
 		this._register(addDisposableListener(this.chip, 'click', e => {
 			e.stopPropagation();

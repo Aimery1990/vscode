@@ -2613,7 +2613,8 @@ Streaming & Markdown Output Styles
 	flex: none;
 }
 
-.agent-central-memory-menu {
+.agent-central-memory-menu,
+.agent-central-workspace-menu {
 	position: absolute;
 	left: 0;
 	bottom: calc(100% + 4px);
@@ -2915,7 +2916,8 @@ Streaming & Markdown Output Styles
 }
 
 .agent-central-controls .centered-chat-model-dropdown,
-.agent-central-controls .agent-central-memory-menu {
+.agent-central-controls .agent-central-memory-menu,
+.agent-central-controls .agent-central-workspace-menu {
 	left: 0;
 	bottom: calc(100% + 6px);
 }
