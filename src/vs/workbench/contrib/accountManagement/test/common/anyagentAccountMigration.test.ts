@@ -14,7 +14,9 @@ import { TestSecretStorageService } from '../../../../../platform/secrets/test/c
 import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { accountStorageKey, deriveAccountKey, resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../../customModules/common/anyagentAccountData.js';
 import { getAnyAgentGlobalFolders } from '../../../customModules/common/anyagentGlobalPaths.js';
-import { accountFolder, claimLegacyData, collectLegacyEvidence, decideLegacyOwner, inspectLegacyData, LEGACY_OWNER_FILE, migrateOwnPerEmailData, startAccount } from '../../common/anyagentAccountMigration.js';
+import { accountFolder, claimLegacyData, collectLegacyEvidence, decideLegacyOwner, inspectLegacyData, LEGACY_OWNER_FILE, migrateOwnPerEmailData, repairLegacyTemplates, startAccount } from '../../common/anyagentAccountMigration.js';
+import { materializeBuiltInTemplates } from '../../../customModules/common/builtInTemplates.js';
+import { recordDeletedGlobalTemplates } from '../../../customModules/common/deletedTemplates.js';
 
 suite('CI-186 / CI-187 per-account data: earlier data goes to its owner by evidence, never by asking', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -226,5 +228,78 @@ suite('CI-186 / CI-187 per-account data: earlier data goes to its owner by evide
 		assert.ok(!await t.fileService.exists(URI.joinPath(images, A_MAIL, 'bob@example.com')));
 		assert.ok(await t.fileService.exists(URI.joinPath(images, 'session_1', 'img1.png')), 'original kept');
 		assert.strictEqual((await inspectLegacyData(t.fileService, t.storage, base)).claimed, true);
+	});
+	// ---------------------------------------------------------------- CI-227 (ANYAG-0972): earlier templates
+
+	const MAIL_FOLDER = A_MAIL; // CI-199: the account folder is named by the e-mail, the claim record by the key
+	const names = async (t: T, uri: URI) => ((await t.fileService.resolve(uri)).children ?? []).map(c => c.name).filter(n => n.endsWith('.yaml')).sort();
+
+	/** Earlier templates: two own ones and an own version of a built-in one (task). */
+	async function seedLegacyTemplates(t: T) {
+		await t.write(URI.joinPath(base, 'entity_type', 'resume.yaml'), 'id: resume\nname: Resume\n');
+		await t.write(URI.joinPath(base, 'entity_type', 'job-filter.yaml'), 'id: job-filter\nname: Job Filter\n');
+		await t.write(URI.joinPath(base, 'entity_type', 'task.yaml'), 'id: task\nname: Task\n# own version\n');
+	}
+
+	test('CI-227 bug: built-in templates written into the account folder BEFORE the copy do not stop the earlier templates from being copied', async () => {
+		const t = setup();
+		await seedLegacy(t, A_MAIL);
+		await seedLegacyTemplates(t);
+		const own = URI.joinPath(accountFolder(base, MAIL_FOLDER), 'entity_type');
+		// the template service writes the built-in templates as soon as templates are first read (before the copy runs)
+		const seeded = await materializeBuiltInTemplates(t.fileService, own);
+		assert.ok(seeded.created.length >= 5, 'built-in templates seeded');
+		const seededTask = await t.read(URI.joinPath(own, 'task.yaml'));
+		const r = await startAccount(t.fileService, t.storage, t.secrets, base, A, new Date('2026-12-17T19:42:00Z'), undefined, MAIL_FOLDER);
+		assert.strictEqual(r.action, 'claimed');
+		const after = await names(t, own);
+		for (const n of ['resume.yaml', 'job-filter.yaml', 'note.yaml', 'task.yaml']) {
+			assert.ok(after.includes(n), `${n} in the account: ${after.join(', ')}`);
+		}
+		assert.strictEqual(await t.read(URI.joinPath(own, 'task.yaml')), seededTask, 'an existing file is never overwritten');
+		assert.ok(!await t.fileService.exists(URI.joinPath(base, 'accounts', A)), 'nothing written to a folder named by the key');
+		const marker = await t.json(URI.joinPath(accountFolder(base, MAIL_FOLDER), 'account.json'));
+		assert.strictEqual(marker.legacyTemplatesRepair.version, 1, 'a file-by-file claim needs no later repair');
+		const again = await repairLegacyTemplates(t.fileService, base, A, MAIL_FOLDER);
+		assert.strictEqual(again.action, 'alreadyDone');
+	});
+
+	test('CI-227 repair: an account migrated by the old whole-folder copy gets the missing earlier templates once (no overwrite, deleted ones skipped)', async () => {
+		const t = setup();
+		await seedLegacyTemplates(t);
+		await t.write(URI.joinPath(base, 'entity_type', 'xxx.yaml'), 'id: xxx-template\nname: Scratch\n');
+		await t.write(URI.joinPath(base, 'entity_type', 'notes.txt'), 'not a template');
+		const own = URI.joinPath(accountFolder(base, MAIL_FOLDER), 'entity_type');
+		// state left by the 2026-12-17 copy: claimed by the key, account folder by e-mail with only built-in templates
+		await t.write(URI.joinPath(base, 'legacy_claimed.json'), JSON.stringify({ version: 1, claimedAt: '2026-12-17T19:42:00Z', account: A }));
+		await t.write(URI.joinPath(accountFolder(base, MAIL_FOLDER), 'account.json'), JSON.stringify({ version: 1, legacyData: 'claimed', legacyEvaluation: 2 }));
+		await materializeBuiltInTemplates(t.fileService, own);
+		const seededTask = await t.read(URI.joinPath(own, 'task.yaml'));
+		// after the copy the user deleted two templates (one recorded by id with a different file name)
+		await recordDeletedGlobalTemplates(t.fileService, own, [{ id: 'job-filter', name: 'Job Filter' }, { id: 'xxx-template', name: 'Scratch' }]);
+
+		// another account (not the one that took the earlier data): nothing, nothing recorded
+		const other = await repairLegacyTemplates(t.fileService, base, B, 'bob@example.com');
+		assert.deepStrictEqual(other, { action: 'notOwner', copied: 0, keptExisting: 0, skippedDeleted: 0 });
+		assert.ok(!await t.fileService.exists(accountFolder(base, 'bob@example.com')));
+
+		assert.strictEqual((await startAccount(t.fileService, t.storage, t.secrets, base, A, new Date(), undefined, MAIL_FOLDER)).action, 'alreadyDone');
+		const r = await repairLegacyTemplates(t.fileService, base, A, MAIL_FOLDER, new Date('2026-12-22T10:00:00Z'));
+		assert.deepStrictEqual(r, { action: 'repaired', copied: 1, keptExisting: 1, skippedDeleted: 2 });
+		const after = await names(t, own);
+		assert.ok(after.includes('resume.yaml'));
+		assert.ok(!after.includes('job-filter.yaml') && !after.includes('xxx.yaml'), 'templates deleted after the copy are not added again');
+		assert.ok(!(await t.fileService.exists(URI.joinPath(own, 'notes.txt'))), 'only template files');
+		assert.strictEqual(await t.read(URI.joinPath(own, 'task.yaml')), seededTask, 'never overwritten');
+		const markerText = await t.read(URI.joinPath(accountFolder(base, MAIL_FOLDER), 'account.json'));
+		noMail(markerText);
+		const marker = JSON.parse(markerText);
+		assert.deepStrictEqual([marker.legacyData, marker.legacyTemplatesRepair.copied, marker.legacyTemplatesRepair.skippedDeleted], ['claimed', 1, 2], 'earlier marker fields kept');
+
+		// runs once: a template deleted later (no record) is not brought back on the next start
+		await t.fileService.del(URI.joinPath(own, 'resume.yaml'));
+		assert.strictEqual((await repairLegacyTemplates(t.fileService, base, A, MAIL_FOLDER)).action, 'alreadyDone');
+		assert.ok(!await t.fileService.exists(URI.joinPath(own, 'resume.yaml')));
+		assert.ok(await t.fileService.exists(URI.joinPath(base, 'entity_type', 'resume.yaml')), 'originals kept');
 	});
 });

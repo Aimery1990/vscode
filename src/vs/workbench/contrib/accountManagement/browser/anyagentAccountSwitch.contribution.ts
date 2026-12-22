@@ -22,7 +22,7 @@ import { accountFolderNameOf, ANYAGENT_ACCOUNT_CURRENT_STORAGE_KEY, ANYAGENT_ACC
 import { describeAccountFolderMove, moveAccountFolders } from '../common/anyagentAccountFolderMove.js';
 import { getAnyAgentBaseFolder } from '../../customModules/common/anyagentGlobalPaths.js';
 import { AnyAgentIdentityState, IAnyAgentIdentityService, IResolvedIdentity } from '../common/anyagentIdentity.js';
-import { describeLegacyDecision, migrateOwnPerEmailData, startAccount } from '../common/anyagentAccountMigration.js';
+import { describeLegacyDecision, migrateOwnPerEmailData, repairLegacyTemplates, startAccount } from '../common/anyagentAccountMigration.js';
 
 /** `anyagent.account.perEmailCopied:<accountKey>` = '1' once the old per-e-mail values were copied for that account (copy runs once). */
 const PER_EMAIL_COPIED_STORAGE_KEY = 'anyagent.account.perEmailCopied';
@@ -127,6 +127,18 @@ export class AnyAgentAccountSwitchContribution extends Disposable implements IWo
 				const c = result.claim;
 				this._logService.info(`[AnyAgentAccount] account ${target} owns the earlier data: copied ${c.copiedFiles} file(s), ${c.mergedRuns} earlier run(s), ${c.copiedKeys} value(s), ${c.copiedSecrets} secret(s); kept ${c.skippedFiles} file(s) it already had; originals stay in the AnyAgent folder`);
 				reload = true;
+			}
+			// CI-227: once per account: earlier templates the 2026-12-17 copy missed (never over a file, never a deleted one)
+			try {
+				const repair = await repairLegacyTemplates(this._fileService, base, target, folder);
+				if (repair.action === 'repaired') {
+					this._logService.info(`[AnyAgentAccount] account ${target}: earlier templates checked once: copied ${repair.copied}, kept ${repair.keptExisting} the account already had, skipped ${repair.skippedDeleted} the account deleted`);
+					if (repair.copied > 0) {
+						reload = true;
+					}
+				}
+			} catch (err) {
+				this._logService.error(`[AnyAgentAccount] account ${target}: the earlier templates could not be checked; nothing was overwritten`, err);
 			}
 		}
 		// CI-187: nothing belongs to "signed out" (the app is sign-in first): drop values a service wrote before the account was known

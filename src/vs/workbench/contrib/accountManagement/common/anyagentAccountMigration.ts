@@ -8,6 +8,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { parseSavedSessions } from '../../centeredChat/common/agentCentralSessions.js';
 import { ACCOUNT_MARKER_FILE, ANYAGENT_ACCOUNTS_SUBFOLDER, deriveAccountKey, isAccountKey, LEGACY_CLAIMED_FILE, LegacyKeyForm, PER_ACCOUNT_SECRETS, PER_ACCOUNT_STORAGE_KEYS, PER_ACCOUNT_SUBFOLDERS, perEmailWhoIs, perEmailWhoIsSignedOut, splitPerEmailKey, storageKeyForAccount } from '../../customModules/common/anyagentAccountData.js';
+import { findDeletedGlobalTemplate, readDeletedGlobalTemplates } from '../../customModules/common/deletedTemplates.js';
 import { formatRunHistoryIndex, parseRunHistoryIndex, RUN_HISTORY_FOLDER_NAME, RUN_HISTORY_INDEX_FILE_NAME } from '../../workflowsManager/common/ticketRunHistory.js';
 import { isUnknownOwner, readOwnerAccount } from './anyagentIdentity.js';
 
@@ -343,7 +344,22 @@ interface IAccountMarker {
 	legacyData?: 'claimed' | 'declined' | 'none' | 'notOwner';
 	legacyEvaluation?: number;
 	legacyDecision?: { owner?: string; reason: LegacyOwnerReason; note: string };
+	/** CI-227: the one-time repair of the earlier templates was done (or not needed: the claim copied file by file). */
+	legacyTemplatesRepair?: ILegacyTemplatesRepairRecord;
 }
+
+interface ILegacyTemplatesRepairRecord {
+	readonly version: number;
+	readonly at: string;
+	readonly copied: number;
+	readonly keptExisting: number;
+	readonly skippedDeleted: number;
+	readonly note?: string;
+}
+
+/** CI-227: version of the one-time repair of earlier templates (see {@link repairLegacyTemplates}). */
+export const LEGACY_TEMPLATES_REPAIR_VERSION = 1;
+const ENTITY_TYPE_SUBFOLDER = 'entity_type';
 
 async function updateMarker(fileService: IFileService, base: URI, folder: string, change: IAccountMarker, now: Date): Promise<void> {
 	const uri = URI.joinPath(accountFolder(base, folder), ACCOUNT_MARKER_FILE);
@@ -478,7 +494,9 @@ export async function claimLegacyData(fileService: IFileService, storage: IAccou
 		}
 	}
 	const note = decision ? describeLegacyDecision(decision) : 'copied';
-	await updateMarker(fileService, base, folder, { legacyData: 'claimed', legacyEvaluation: LEGACY_EVALUATION_VERSION, legacyDecision: { owner: accountKey, reason: decision?.reason ?? 'oneAccount', note } }, now);
+	// CI-227: this claim copies file by file (templates included), so the one-time template repair is not needed
+	const repair: ILegacyTemplatesRepairRecord = { version: LEGACY_TEMPLATES_REPAIR_VERSION, at: now.toISOString(), copied: 0, keptExisting: 0, skippedDeleted: 0, note: 'not needed: the earlier data was copied file by file' };
+	await updateMarker(fileService, base, folder, { legacyData: 'claimed', legacyEvaluation: LEGACY_EVALUATION_VERSION, legacyDecision: { owner: accountKey, reason: decision?.reason ?? 'oneAccount', note }, legacyTemplatesRepair: repair }, now);
 	if (!claimedBy) {
 		await writeJson(fileService, URI.joinPath(base, LEGACY_CLAIMED_FILE), {
 			version: LEGACY_EVALUATION_VERSION,
@@ -529,6 +547,82 @@ export async function startAccount(fileService: IFileService, storage: IAccountS
 		legacyDecision: { owner: decision.owner, reason: decision.reason, note: describeLegacyDecision(decision) }
 	}, now);
 	return { action: 'startEmpty', decision, freshDecision: fresh };
+}
+
+export interface ILegacyTemplatesRepairResult {
+	/** `notOwner`: the earlier data is not this account's (nothing done, nothing recorded); `alreadyDone`: ran before. */
+	readonly action: 'repaired' | 'alreadyDone' | 'notOwner';
+	readonly copied: number;
+	/** Earlier templates the account already has (kept as they are). */
+	readonly keptExisting: number;
+	/** Earlier templates the account deleted after the copy (in its `.deleted_templates.json`): not added again. */
+	readonly skippedDeleted: number;
+}
+
+function isTemplateFileName(name: string): boolean {
+	return name.endsWith('.yaml') || name.endsWith('.yml');
+}
+
+function templateStem(name: string): string {
+	return name.replace(/\.ya?ml$/, '');
+}
+
+/** The top-level `id:` of a template file (without parsing the whole YAML; files can be large). */
+function templateIdOf(text: string | undefined): string | undefined {
+	const m = text ? /^id:[ \t]*['"]?([^'"\s#]+)/m.exec(text) : null;
+	return m?.[1];
+}
+
+/**
+ * CI-227 (ANYAG-0972), once per account at start: the CI-186 copy of 2026-12-17 skipped a whole earlier folder when
+ * the account already had that folder, and the built-in templates are written into the account's `entity_type` as soon
+ * as templates are first read (before the copy) - so the account got only the built-in templates. For the account that
+ * took the earlier data (legacy_claimed.json), this copies every earlier template (`entity_type/*.yaml|yml`) the account
+ * still does not have: never over an existing file, never one the account deleted after the copy (UI-95 record
+ * `.deleted_templates.json`, matched by file name, template id or name). Recorded in the account's account.json
+ * (`legacyTemplatesRepair`, counts only) so it runs once.
+ */
+export async function repairLegacyTemplates(fileService: IFileService, base: URI, accountKey: string, folder = accountKey, now = new Date()): Promise<ILegacyTemplatesRepairResult> {
+	const none = { copied: 0, keptExisting: 0, skippedDeleted: 0 };
+	const marker = await readJson<IAccountMarker>(fileService, URI.joinPath(accountFolder(base, folder), ACCOUNT_MARKER_FILE));
+	if ((marker?.legacyTemplatesRepair?.version ?? 0) >= LEGACY_TEMPLATES_REPAIR_VERSION) {
+		return { action: 'alreadyDone', ...none };
+	}
+	const claimedBy = (await readJson<{ account?: string }>(fileService, URI.joinPath(base, LEGACY_CLAIMED_FILE)))?.account;
+	if (!claimedBy || claimedBy !== accountKey) {
+		return { action: 'notOwner', ...none };
+	}
+	const src = URI.joinPath(base, ENTITY_TYPE_SUBFOLDER);
+	const dest = URI.joinPath(accountFolder(base, folder), ENTITY_TYPE_SUBFOLDER);
+	let children: { name: string; resource: URI; isDirectory: boolean }[] = [];
+	try {
+		children = (await fileService.resolve(src)).children ?? [];
+	} catch {
+		children = []; // no earlier templates folder
+	}
+	const deleted = await readDeletedGlobalTemplates(fileService, dest);
+	const out = { copied: 0, keptExisting: 0, skippedDeleted: 0 };
+	for (const child of children) {
+		if (child.isDirectory || !isTemplateFileName(child.name)) {
+			continue;
+		}
+		const target = URI.joinPath(dest, child.name);
+		if (await fileService.exists(target)) {
+			out.keptExisting++;
+			continue;
+		}
+		if (deleted.length > 0) {
+			const id = templateIdOf(await readText(fileService, child.resource));
+			if (findDeletedGlobalTemplate(deleted, templateStem(child.name)) || (id && findDeletedGlobalTemplate(deleted, id))) {
+				out.skippedDeleted++;
+				continue;
+			}
+		}
+		await fileService.copy(child.resource, target, false);
+		out.copied++;
+	}
+	await updateMarker(fileService, base, folder, { legacyTemplatesRepair: { version: LEGACY_TEMPLATES_REPAIR_VERSION, at: now.toISOString(), ...out } }, now);
+	return { action: 'repaired', ...out };
 }
 
 /**
