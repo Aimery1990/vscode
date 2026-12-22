@@ -109,13 +109,13 @@ import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/ru
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { STATUS_CATEGORIES } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { changeTicketsToVersion, showTicketsUsingTemplate } from './templateTicketsUpdate.js';
-import { showTemplateVersionHistory } from './templateVersionHistory.js';
+import { showGlobalTemplateVersionHistory } from './templateVersionHistory.js';
 import { findTemplateLocations, hasUnsavedChanges, templateVersionOf, versionLabel } from '../common/templateSnapshot.js';
 import { offerWorkspaceUpdates } from './templateSavedWorkspaces.js';
 import { createSavedWorkspacesPanel } from './templateSavedWorkspacesPanel.js';
 import { showTemplateMergePanel } from '../../workspacesExplorer/browser/templateMergePanel.js';
 import { runPickerTemplateUpgrade } from '../../workspacesExplorer/browser/templatePickerUpgrade.js';
-import { GLOBAL_TEMPLATE_HEADING, GLOBAL_TEMPLATE_NOTE, listTemplateCopies, NOT_USED_TEXT, templateLocationSummary, updateAvailable, USED_IN_LABEL, usedInChipText, usedInChipTooltip } from '../common/templateLocations.js';
+import { globalFromCopy, GLOBAL_TEMPLATE_HEADING, GLOBAL_TEMPLATE_NOTE, listTemplateCopies, NOT_USED_TEXT, templateLocationSummary, updateAvailable, USED_IN_LABEL, usedInChipText, usedInChipTooltip } from '../common/templateLocations.js';
 import { findDeletedGlobalTemplate, readDeletedGlobalTemplates } from '../common/deletedTemplates.js';
 import { renderCheckConfigForm, renderIgnoreErrorToggle } from './checkComponentView.js';
 import { renderScheduleConfigForm, renderScheduleStatusView } from './scheduleComponentView.js';
@@ -1296,28 +1296,39 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			}, activeMod.id, activeMod.name || activeMod.id, input.workspaceUri));
 		};
 
-		// CI-84: the versions of this workspace's copy kept before each overwrite; "Use This Version" puts one back
+		// UI-203: the versions of the GLOBAL template (the one the designer edits); "Use This Version" saves one again as
+		// the next version. Per-workspace versions: the "Used in" entries (Change Tickets to a Version)
 		const versionHistoryBtn = append(headerActions, $('button.monaco-button.schema-version-history-btn', {
 			type: 'button',
 			style: 'height: 26px; padding: 0 10px; border-radius: 6px; cursor: pointer; background: rgba(56, 189, 248, 0.10); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); display: inline-flex; align-items: center; gap: 6px; font-size: 12px; flex-shrink: 0;',
-			title: 'Earlier versions of this template in this workspace; pick one to use it again for new tickets'
+			title: 'Earlier versions of the global template; pick one to make it the global template again'
 		}));
 		append(versionHistoryBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.history), { style: 'font-size: 13px;' }));
 		append(versionHistoryBtn, $('span', {}, 'Version History'));
 		versionHistoryBtn.onclick = async (e) => {
 			e.stopPropagation();
-			const root = input.workspaceUri;
-			if (!root) {
-				this.notificationService.info('Open a workspace to see the versions of this template kept for it.');
-				return;
-			}
-			await this._instantiationService.invokeFunction(accessor => showTemplateVersionHistory({
+			const id = activeMod.id;
+			await this._instantiationService.invokeFunction(accessor => showGlobalTemplateVersionHistory({
 				fileService: accessor.get(IFileService),
 				quickInputService: accessor.get(IQuickInputService),
 				dialogService: accessor.get(IDialogService),
 				notificationService: this.notificationService,
 				globalTemplateDir: this.customModulesService.getGlobalEntityTypeDir()
-			}, root, activeMod.id, activeMod.name || activeMod.id));
+			}, id, activeMod.name || id, async content => {
+				const mod = globalFromCopy({ ...content, id });
+				const list = await this.customModulesService.getCustomModules(input.workspaceUri, { preferGlobal: true });
+				const i = list.findIndex(m => m.id.toLowerCase() === id.toLowerCase());
+				if (i >= 0) {
+					list[i] = mod;
+				} else {
+					list.push(mod);
+				}
+				// an explicit save: the version in use goes to the global history, the content becomes the next version
+				await this.customModulesService.saveCustomModules(list, input.workspaceUri, { throwOnError: true });
+				input.draftModule = undefined;
+				await this._loadAndRender(input);
+				void this._offerNewVersionToWorkspaces(id);
+			}));
 		};
 
 		const toggleStatusBtn = append(headerActions, $('button.monaco-button.schema-header-btn', {

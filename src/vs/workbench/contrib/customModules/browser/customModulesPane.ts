@@ -538,11 +538,13 @@ export class CustomModulesPane extends ViewPane {
 		if (!text) {
 			return;
 		}
+		// UI-203: the location text on its own full-width line; a restore button goes on the line below
 		const row = append(card, $('.custom-module-location', {
-			style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; opacity: 0.85; margin-top: 4px;'
+			style: 'display: flex; flex-direction: column; align-items: flex-start; gap: 4px; font-size: 11px; opacity: 0.85; margin-top: 4px;'
 		}));
-		append(row, $('span' + ThemeIcon.asCSSSelector(hasGlobal ? Codicon.globe : Codicon.warning), { style: `font-size: 11px; ${hasGlobal ? '' : 'color: #fbbf24;'}` }));
-		append(row, $('span.custom-module-location-text', { style: 'flex: 1; min-width: 0;' }, text));
+		const line = append(row, $('div', { style: 'display: flex; align-items: flex-start; gap: 6px; width: 100%;' }));
+		append(line, $('span' + ThemeIcon.asCSSSelector(hasGlobal ? Codicon.globe : Codicon.warning), { style: `font-size: 11px; flex-shrink: 0; margin-top: 1px; ${hasGlobal ? '' : 'color: #fbbf24;'}` }));
+		append(line, $('span.custom-module-location-text', { style: 'flex: 1; min-width: 0;' }, text));
 		const source = copies[0];
 		if (hasGlobal || !source) {
 			return;
