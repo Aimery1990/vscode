@@ -11,6 +11,8 @@ import { AGENT_CENTRAL_WRAP_UP } from '../../common/agentCentralConclusion.js';
 import { AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS, agentCentralLimits } from '../../common/agentCentralLimits.js';
 import { AGENT_CENTRAL_TOOL_IDS, AGENT_CENTRAL_MAX_STEPS } from '../../common/agentCentralTools.js';
 import * as webChat from '../../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_PERMISSION_WAIT_TEXT, AgentCentralProgress } from '../../common/agentCentralProgress.js';
+import { ANYAGENT_WEB_METHODS, planAnyAgentWebRequest } from '../../../anyagentWeb/common/anyagentWebRequests.js';
 
 /** Agent Central's settings by default ("Files and Commands": read files; no SSH, no web requests). */
 const DEFAULT_PERMISSIONS: readonly string[] = AI_AGENT_PERMISSION_IDS.filter(id => CODING_PERMISSIONS.includes(id) ? id === 'files.read' : id !== 'ssh.run' && id !== 'web.request');
@@ -51,5 +53,20 @@ suite('CI-223 (ANYAG-0960): a chat from AnyAgent Web runs like a chat on the com
 		assert.strictEqual(wrapUpDue(state(4 * 60_000), AGENT_CENTRAL_WRAP_UP), 'time', 'old web limit: 74.7 s + 3 x 74.7 s > 240 s');
 		assert.strictEqual(wrapUpDue(state(AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS), AGENT_CENTRAL_WRAP_UP), undefined);
 		assert.strictEqual(AGENT_CENTRAL_WRAP_UP.reserveSteps, AGENT_WRAP_UP.reserveSteps);
+	});
+
+	test('a waiting permission request: "Waiting for your permission…" (answered on the computer or the phone)', () => {
+		assert.strictEqual(AGENT_CENTRAL_PERMISSION_WAIT_TEXT, 'Waiting for your permission…');
+		const p = new AgentCentralProgress(40, () => 1000, 0);
+		p.handle({ kind: 'step_start', step: 1 });
+		p.waitingForPermission = true;
+		assert.strictEqual(p.activityText(), 'Waiting for your permission…');
+		assert.strictEqual(p.toWeb().activity, 'Waiting for your permission…');
+	});
+
+	test('chat.stop: the website\'s Stop of a chat\'s running answer', () => {
+		assert.ok(ANYAGENT_WEB_METHODS.includes('chat.stop'));
+		assert.deepStrictEqual(planAnyAgentWebRequest('chat.stop', { session_id: 's1' }), { kind: 'chatStop', sessionId: 's1' });
+		assert.deepStrictEqual(planAnyAgentWebRequest('chat.stop', {}), { kind: 'error', error: 'session_id is missing.' });
 	});
 });

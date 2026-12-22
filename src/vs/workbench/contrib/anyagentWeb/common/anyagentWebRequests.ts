@@ -14,7 +14,7 @@
  * them (the user's own notes, like the desktop Memory panel's Delete; never a ticket or template); `memory.undo` undoes a
  * memory change the AI made in a web chat answer (the chat's "Memory updated" line, like its Undo on the desktop).
  * UI-156: `chat.list` lists the Agent Central chats of this computer and `chat.open` reads one (read only); `chat.send`
- * with a `session_id` continues that chat.
+ * with a `session_id` continues that chat. CI-223: `chat.stop` stops the chat's running answer (like Stop on the computer).
  * UI-168 (ANYAG-0806): `schedule.get` reads the Schedule cards of one ticket and `schedule.set` changes the six Schedule
  * settings of ONE of them (checked with the desktop card's rules, recorded in the ticket history like a desktop edit,
  * by `User (AnyAgent Web)`); nothing else of the ticket can be changed (see anyagentWebSchedule.ts).
@@ -50,7 +50,7 @@ import { checkWebAudioOffset, checkWebAudioPath, IWebAudioPath } from './anyagen
 import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'runCard', 'stopRun', 'resumeWorkflow', 'memory.chat', 'folders.list', 'answerDecision', 'chat.transcribe', 'chat.models', 'chat.settings'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'runCard', 'stopRun', 'resumeWorkflow', 'memory.chat', 'folders.list', 'answerDecision', 'chat.transcribe', 'chat.models', 'chat.settings', 'chat.stop'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -88,6 +88,8 @@ export type AnyAgentWebPlan =
 	| { readonly kind: 'chatSend'; readonly text: string; readonly sessionId?: string; readonly attachments?: readonly IWebChatAttachment[]; readonly thinking?: AgentCentralThinking; readonly memory?: IPendingChatMemory; readonly settings?: IWebChatSettingsParams }
 	/** UI-201: the model list of a chat (read only), and a new model / workspace for a chat with messages */
 	| { readonly kind: 'chatModels'; readonly sessionId?: string }
+	/** CI-223: stop the running answer of a chat (its Stop on the website) */
+	| { readonly kind: 'chatStop'; readonly sessionId: string }
 	| { readonly kind: 'chatSettings'; readonly sessionId: string; readonly settings: IWebChatSettingsParams }
 	/** UI-194: a permission request of the chat `sessionId` (or a step's left-out call): answer / PIN / grant */
 	| { readonly kind: 'permissionAnswer'; readonly sessionId: string; readonly requestId: string; readonly action: string }
@@ -207,6 +209,10 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 			const settings = webChatSettingsParams(p);
 			const extra = { ...level, ...(pending ? { memory: pending } : {}), ...(settings ? { settings } : {}) };
 			return files.attachments.length ? { kind: 'chatSend', text, sessionId: str(p.session_id), attachments: files.attachments, ...extra } : { kind: 'chatSend', text, sessionId: str(p.session_id), ...extra };
+		}
+		case 'chat.stop': {
+			const sessionId = str(p.session_id);
+			return sessionId ? { kind: 'chatStop', sessionId } : { kind: 'error', error: 'session_id is missing.' };
 		}
 		case 'chat.models':
 			return { kind: 'chatModels', ...(str(p.session_id) ? { sessionId: str(p.session_id) } : {}) };

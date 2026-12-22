@@ -22,6 +22,8 @@ import type { MemoryScope } from './agentMemory.js';
 /** Internal commands (not in the Command Palette) that the AnyAgent Web connector uses to chat through Agent Central. */
 export const AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID = '_anyagent.agentCentral.webChat.send';
 export const AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID = '_anyagent.agentCentral.webChat.poll';
+/** CI-223: Stop of a chat's running answer from the website (like the Stop of Agent Central on the computer). */
+export const AGENT_CENTRAL_WEB_CHAT_STOP_COMMAND_ID = '_anyagent.agentCentral.webChat.stop';
 /** UI-156: the list of this computer's chats, and one chat's messages, for the website (read only). */
 export const AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID = '_anyagent.agentCentral.webChat.list';
 export const AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID = '_anyagent.agentCentral.webChat.open';

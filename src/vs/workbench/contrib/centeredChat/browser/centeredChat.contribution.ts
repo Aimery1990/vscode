@@ -32,7 +32,7 @@ import { IAction } from '../../../../base/common/actions.js';
 import { $, append } from '../../../../base/browser/dom.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { AGENT_CENTRAL_WEB_CHAT_MODELS_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SETTINGS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_CHAT_COMMAND_ID, AGENT_CENTRAL_WEB_FOLDERS_LIST_COMMAND_ID, IWebChatImageResult, IWebChatListResult, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_CHAT_STOP_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_MODELS_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SETTINGS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_CHAT_COMMAND_ID, AGENT_CENTRAL_WEB_FOLDERS_LIST_COMMAND_ID, IWebChatImageResult, IWebChatListResult, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult } from '../common/agentCentralWebChat.js';
 import { IWebChatAttachment } from '../common/agentCentralWebAttachments.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 
@@ -234,6 +234,10 @@ export class CenteredChatContribution extends Disposable implements IWorkbenchCo
 		}));
 		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, (_accessor, args?: { session_id?: string; file?: string }): Promise<IWebChatImageResult> => {
 			return this.widget.readWebChatImage(String(args?.session_id ?? ''), String(args?.file ?? ''));
+		}));
+		// CI-223: Stop of a chat's running answer from the website
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_STOP_COMMAND_ID, (_accessor, args?: { session_id?: string }) => {
+			return this.widget.stopWebChat(String(args?.session_id ?? ''));
 		}));
 		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, async (accessor, args?: { session_id?: string; after?: string }): Promise<IWebChatPollResult> => {
 			const home = webHome(accessor);

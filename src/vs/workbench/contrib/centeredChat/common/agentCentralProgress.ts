@@ -254,6 +254,9 @@ export function stepRowLabel(row: IAgentStepRow, activity?: AgentProgressActivit
 	return row.wrote ? 'Model answered' : 'Model replied with nothing';
 }
 
+/** CI-216 / CI-223: the status line while a permission request of the answer waits (on the computer and AnyAgent Web). */
+export const AGENT_CENTRAL_PERMISSION_WAIT_TEXT = 'Waiting for your permission…';
+
 /**
  * The progress of one Agent Central answer. Feed it the loop's events ({@link handle}); {@link finish} when the answer
  * ended. `now` is injectable for tests.
@@ -431,8 +434,8 @@ export class AgentCentralProgress {
 	/** What happens now, in plain words ('' when finished). */
 	activityText(): string {
 		if (this.waitingForPermission && !this.done) {
-			// CI-216: AnyAgent Web shows this too; the answer is given on the computer only
-			return 'Waiting for your permission on the computer…';
+			// CI-216: AnyAgent Web shows this too; CI-223: the request is answered on the computer or on the website
+			return AGENT_CENTRAL_PERMISSION_WAIT_TEXT;
 		}
 		switch (this.activity) {
 			case 'waiting': return 'Waiting for the model…';
