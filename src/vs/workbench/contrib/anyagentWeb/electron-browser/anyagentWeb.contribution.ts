@@ -493,7 +493,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				return { ok: true, result: answer };
 			}
 			case 'chatSend':
-				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, { text: plan.text, session_id: plan.sessionId, ...(plan.attachments ? { attachments: plan.attachments } : {}) }) };
+				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, { text: plan.text, session_id: plan.sessionId, ...(plan.attachments ? { attachments: plan.attachments } : {}), ...(plan.thinking ? { thinking: plan.thinking } : {}) }) };
 			// UI-194: the PIN is passed to the check on this computer only (the request log line names the method only)
 			case 'permissionAnswer':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, { session_id: plan.sessionId, request_id: plan.requestId, action: plan.action }) };

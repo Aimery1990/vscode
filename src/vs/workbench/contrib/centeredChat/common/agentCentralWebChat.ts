@@ -121,6 +121,8 @@ export interface IWebChatSendResult {
 	readonly message_id: string;
 	/** UI-193: how many images and files the computer got with the message (older computers send nothing here) */
 	readonly attachments_received?: number;
+	/** UI-196: the chat's Thinking level now (quick / standard / deep) */
+	readonly thinking?: string;
 }
 
 /** UI-193: an image kept with a chat, for the website (scaled down when large). */
@@ -144,6 +146,8 @@ export interface IWebChatPollResult {
 	readonly permission_answered?: IWebPermissionAnswered;
 	/** UI-194: the left-out calls of the chat's latest answers (the step note's "Allow access…") */
 	readonly left_out?: readonly string[];
+	/** UI-196: the chat's Thinking level (quick / standard / deep) */
+	readonly thinking?: string;
 }
 
 /** CI-162: what the website needs to show the CI-160 divider "Earlier messages are summarized for the AI" + View summary. */
@@ -262,6 +266,8 @@ export interface IWebChatListResult {
 	/** How many chats the computer has (the list may show fewer, see {@link WEB_CHAT_LIST_MAX}). */
 	readonly total: number;
 	readonly chats: readonly IWebChatListItem[];
+	/** UI-196: the Thinking level chosen last (a new chat starts with it) */
+	readonly thinking?: string;
 }
 
 /** The most chats sent in one list. */
@@ -399,6 +405,8 @@ export interface IWebChatOpenResult {
 	readonly permission?: IWebPermissionRequest;
 	readonly permission_answered?: IWebPermissionAnswered;
 	readonly left_out?: readonly string[];
+	/** UI-196: the chat's Thinking level (quick / standard / deep) */
+	readonly thinking?: string;
 }
 
 /**

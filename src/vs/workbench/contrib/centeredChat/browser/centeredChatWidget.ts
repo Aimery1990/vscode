@@ -73,7 +73,7 @@ import { AnswerLanguage, answerLanguageMismatch, answerLanguageOf, answerLanguag
 import { runCompletionCheck } from '../../aiAgent/browser/completionCheckRunner.js';
 import { createCentralReferenceCheck } from '../common/agentCentralReferenceCheck.js';
 import { createCentralAccuracyCheck } from '../common/agentCentralAnswerAccuracy.js';
-import { ChangeEvidence, modelIdentityLine, withLineAfterFirst } from '../../aiAgent/common/answerAccuracy.js';
+import { ChangeEvidence, modelIdentityLine } from '../../aiAgent/common/answerAccuracy.js';
 import { codeWordsOf, SeenInToolResults } from '../../aiAgent/common/referenceCheck.js';
 import { chatMessageText, COPY_GUIDE, COPY_LONG_TEXT_CHARS, CopyRead, CopySource, copiedWords, ICopySeenText, isCopyError, prepareCopyArgs, withCopyNotes } from '../../aiAgent/common/copyValue.js';
 import { TicketCopySourceReader } from '../../workspacesExplorer/browser/tools/copySourceReader.js';
@@ -117,6 +117,8 @@ import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicke
 import { RENDERED_MARKDOWN_CLASS } from '../../quickNotes/browser/selectionMarkdown.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { onceMark, PROTECTED_WAIT_SETTING, ProtectedGrantLength, protectedWaitMsOf } from '../../aiAgent/common/agentProtection.js';
+import { AGENT_CENTRAL_THINKING_STORAGE_KEY, AgentCentralThinking, centralRequestParts, chatThinking, DEFAULT_AGENT_CENTRAL_THINKING, parseThinking, quickSystemPrompt, thinkingSettings } from '../common/agentCentralThinking.js';
+import { createThinkingControl, IThinkingControl } from './agentCentralThinkingControl.js';
 
 interface IAttachment {
 	name: string;
@@ -489,6 +491,8 @@ export interface IChatSessionRecord {
 	summary?: IChatSummary;
 	/** CI-160: the last compression that failed (shown in the chat with its original error) */
 	summaryFailure?: IChatSummaryFailure;
+	/** UI-196: the Thinking level of this chat (unset: the level chosen last) */
+	thinking?: AgentCentralThinking;
 }
 
 /** An object entry of a generic field option list. */
@@ -636,6 +640,8 @@ export class CenteredChatWidget extends Disposable {
 	private providerSelect: HTMLSelectElement | undefined;
 	private modelPickerBtn: HTMLElement | undefined;
 	private modelPickerLabel: HTMLElement | undefined;
+	/** UI-196: the "Thinking" control next to the model picker */
+	private thinkingControl: IThinkingControl | undefined;
 	private modelDropdown: HTMLElement | undefined;
 	/** CI-193: the switch "Choose the model automatically by task" in the model list */
 	private autoModelControl: IAutoModelControl | undefined;
@@ -3014,6 +3020,12 @@ export class CenteredChatWidget extends Disposable {
 			}
 		});
 
+		// UI-196: how hard the AI thinks about this chat's answers (the user's choice, per chat)
+		this.thinkingControl = this.viewDisposables.add(createThinkingControl(toolbarLeft, {
+			get: () => this.currentThinking(),
+			set: level => this.setChatThinking(level)
+		}));
+
 		// Close dropdown on click outside
 		this.viewDisposables.add(addDisposableListener(this.element.ownerDocument, 'click', (e: MouseEvent) => {
 			if (this.isModelDropdownOpen && !modelPickerWrapper.contains(e.target as Node)) {
@@ -3167,6 +3179,7 @@ export class CenteredChatWidget extends Disposable {
 			this.providerSelect = undefined;
 			this.modelPickerBtn = undefined;
 			this.modelPickerLabel = undefined;
+			this.thinkingControl = undefined;
 			this.modelDropdown = undefined;
 			this.modelSearchInput = undefined;
 			this.modelListContainer = undefined;
@@ -3285,6 +3298,8 @@ export class CenteredChatWidget extends Disposable {
 		if (session) {
 			session.messages.push(msg);
 			session.updatedAt = Date.now();
+			// UI-196: a chat keeps the level it started with (a later choice for another chat does not change it)
+			session.thinking ??= this.lastThinking();
 			if (session.messages.length === 1 && msg.role === 'user') {
 				const cleanTitle = msg.content.replace(/^\[.*?\]\s*/g, '').trim().substring(0, 32);
 				if (cleanTitle) {
@@ -3383,6 +3398,50 @@ export class CenteredChatWidget extends Disposable {
 		});
 	}
 
+	/** UI-196: the Thinking level chosen last (a new chat starts with it). */
+	private lastThinking(): AgentCentralThinking {
+		return chatThinking(undefined, this.storageService.get(accountStorageKey(AGENT_CENTRAL_THINKING_STORAGE_KEY, this.storageService), StorageScope.PROFILE));
+	}
+
+	/** UI-196: the Thinking level of chat `sessionId`: its own, else the level chosen last. */
+	private thinkingOf(sessionId: string | undefined): AgentCentralThinking {
+		const session = sessionId ? this.sessions.find(s => s.id === sessionId) : undefined;
+		return parseThinking(session?.thinking) ?? this.lastThinking();
+	}
+
+	/** UI-196: the Thinking level of the chat on screen. */
+	private currentThinking(): AgentCentralThinking {
+		return this.thinkingOf(this.currentSessionId);
+	}
+
+	/** UI-196: the user chose a level for chat `sessionId` (default: the chat on screen); new chats start with it. */
+	private setChatThinking(level: AgentCentralThinking, sessionId = this.currentSessionId): void {
+		this.storageService.store(accountStorageKey(AGENT_CENTRAL_THINKING_STORAGE_KEY, this.storageService), level, StorageScope.PROFILE, StorageTarget.USER);
+		const session = sessionId ? this.sessions.find(s => s.id === sessionId) : undefined;
+		if (session && session.thinking !== level) {
+			session.thinking = level;
+			if (hasChatMessages(session)) {
+				this.saveSessions(this.sessions, session.id);
+			}
+		}
+		if (sessionId === this.currentSessionId) {
+			this.thinkingControl?.refresh();
+		}
+	}
+
+	/** UI-196: dev builds only (automated tests): the Thinking level of the chat on screen, and setting it. */
+	public getThinkingForDev(): { level: AgentCentralThinking; last: AgentCentralThinking; sessionId: string | undefined } {
+		return { level: this.currentThinking(), last: this.lastThinking(), sessionId: this.currentSessionId };
+	}
+
+	public setThinkingForDev(level: string): boolean {
+		const l = parseThinking(level);
+		if (l) {
+			this.setChatThinking(l);
+		}
+		return !!l;
+	}
+
 	private ensureSessionsLoaded(): void {
 		// UI-182: before the account is confirmed the window's account key is the LAST window's: never read the chats then
 		if (!this.sessionsLoaded && this.chatAccess() === 'allowed') {
@@ -3410,7 +3469,7 @@ export class CenteredChatWidget extends Disposable {
 	 * message, and the reply is written in the background by the normal Agent Central model call on this computer, with
 	 * the read tools only. Returns at once; the website reads the reply with {@link pollWebMessages}.
 	 */
-	public async sendWebMessage(text: string, sessionId?: string, attachments: readonly IWebChatAttachment[] = []): Promise<IWebChatSendResult> {
+	public async sendWebMessage(text: string, sessionId?: string, attachments: readonly IWebChatAttachment[] = [], thinking?: string): Promise<IWebChatSendResult> {
 		const clean = (text || '').trim();
 		if (!clean && !attachments.length) {
 			throw new Error('The message is empty.');
@@ -3445,6 +3504,11 @@ export class CenteredChatWidget extends Disposable {
 				messages: []
 			};
 			this.sessions.unshift(session);
+		}
+		// UI-196: the level the website chose for this chat (also the level new chats start with)
+		const chosen = parseThinking(thinking);
+		if (chosen) {
+			this.setChatThinking(chosen, session.id);
 		}
 		const time = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 		// UI-193: the images and files of the message, handled like files added on the computer (UI-145): images go to the
@@ -3488,6 +3552,8 @@ export class CenteredChatWidget extends Disposable {
 					cancellationTokenSource: cts,
 					onToken: delta => { reply.text += delta; },
 					web: true,
+					// UI-196: the chat's Thinking level (the website may set it with the message)
+					thinking: this.thinkingOf(webSessionId),
 					history,
 					extras: webExtras,
 					progress: reply.progress,
@@ -3518,7 +3584,7 @@ export class CenteredChatWidget extends Disposable {
 				this.refreshIfShowing(webSessionId);
 			}
 		})();
-		return { session_id: webSessionId, message_id: userMessage.id!, ...(sent.length ? { attachments_received: sent.length } : {}) };
+		return { session_id: webSessionId, message_id: userMessage.id!, ...(sent.length ? { attachments_received: sent.length } : {}), thinking: this.thinkingOf(webSessionId) };
 	}
 
 	/**
@@ -3550,7 +3616,7 @@ export class CenteredChatWidget extends Disposable {
 		const { session, messages, busy } = this.webChatMessages(sessionId, home);
 		// CI-162: the divider "Earlier messages are summarized for the AI" + View summary on the web too
 		const summary = webChatSummary(session.messages.map((m, i) => ({ id: webMessageId(m, i) })), session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, home);
-		return { session_id: sessionId, busy, messages: webChatMessagesAfter(messages, after), ...(summary ? { summary } : {}), ...this.webPermissionState(sessionId, home) };
+		return { session_id: sessionId, busy, messages: webChatMessagesAfter(messages, after), ...(summary ? { summary } : {}), ...this.webPermissionState(sessionId, home), thinking: this.thinkingOf(sessionId) };
 	}
 
 	/**
@@ -3706,7 +3772,8 @@ export class CenteredChatWidget extends Disposable {
 	public listWebChats(home?: string): IWebChatListResult {
 		this.assertChatsAllowed();
 		this.ensureSessionsLoaded();
-		return webChatList(this.sessions, home);
+		// UI-196: the level a new chat starts with
+		return { ...webChatList(this.sessions, home), thinking: this.lastThinking() };
 	}
 
 	/**
@@ -3719,7 +3786,9 @@ export class CenteredChatWidget extends Disposable {
 		const summary = webChatSummary(session.messages.map((m, i) => ({ id: webMessageId(m, i) })), session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, home);
 		return {
 			session_id: session.id, title: webSafeText(chatDisplayName(session), home), started_on: session.source === 'web' ? 'web' : 'computer',
-			busy, messages: window.messages, earlier_count: window.earlier_count, ...(summary ? { summary } : {}), ...this.webPermissionState(session.id, home)
+			busy, messages: window.messages, earlier_count: window.earlier_count, ...(summary ? { summary } : {}), ...this.webPermissionState(session.id, home),
+			// UI-196: the chat's Thinking level (the website shows it and can change it with the next message)
+			thinking: this.thinkingOf(session.id)
 		};
 	}
 
@@ -4067,6 +4136,8 @@ export class CenteredChatWidget extends Disposable {
 
 	/** UI-132: the current chat's name in the header ("New chat" until its first message); the tooltip has it in full. */
 	private updateChatName(): void {
+		// UI-196: the Thinking control shows the level of the chat on screen
+		this.thinkingControl?.refresh();
 		const btn = this.chatNameBtn;
 		if (!btn) {
 			return;
@@ -5334,7 +5405,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 		const promptBody = append(promptInspector, $('.centered-chat-prompt-body'));
 
-		const dynamicSystemPrompt = await this.getDynamicSystemPrompt();
+		// UI-196: a Quick chat gets only the short prompt (the identity line is filled in when the answer is sent)
+		const inspectCred = this.getActiveCredential();
+		const dynamicSystemPrompt = this.currentThinking() === 'quick'
+			? quickSystemPrompt(modelIdentityLine({ model: this.activeModelId, keyName: inspectCred?.name, providerId: inspectCred?.providerId }), answerLanguageRule(userWords))
+			: await this.getDynamicSystemPrompt();
 		const promptSectionTitle = append(promptBody, $('.centered-chat-prompt-section-title'));
 		promptSectionTitle.textContent = 'System Prompt:';
 		const sysPromptPre = append(promptBody, $('pre.centered-chat-prompt-pre'));
@@ -5550,6 +5625,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				chatSessionId: sessionId,
 				cancellationTokenSource: cts,
 				onToken,
+				// UI-196: the chat's Thinking level
+				thinking: this.thinkingOf(sessionId),
 				history,
 				extras,
 				images,
@@ -6318,6 +6395,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		progress?: AgentCentralProgress;
 		/** UI-154: called after the progress changed */
 		onProgress?: () => void;
+		/** UI-196: the chat's Thinking level (default Standard) */
+		thinking?: AgentCentralThinking;
 	}): Promise<AgentStopReason> {
 		// CI-217: this chat's answer runs (a call the user runs again goes to it as a tool result)
 		const runningId = options.chatSessionId;
@@ -6347,13 +6426,18 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const progress = options.progress;
 			options.extras.onPermissionWait = waiting => { progress.waitingForPermission = waiting; options.onProgress?.(); };
 		}
-		let systemPrompt = await this.getDynamicSystemPrompt(web);
+		// UI-196: the chat's Thinking level (Quick: a plain chat with a short prompt and no tools)
+		const think = thinkingSettings(options.thinking ?? DEFAULT_AGENT_CENTRAL_THINKING);
+		if (options.progress) {
+			options.progress.level = think.level;
+		}
+		let systemPrompt = think.fullSystemPrompt ? await this.getDynamicSystemPrompt(web) : '';
 		// CI-188: with files and commands on, a coding answer may take many steps
-		const codingOn = !web && this.centralCodingTools().includes('anyagent_run_command');
+		const codingOn = think.tools && !web && this.centralCodingTools().includes('anyagent_run_command');
 		// CI-212: a model on the user's own server (no per-token cost): no step limit, a time limit (AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS)
 		const limits = agentCentralLimits({ ownServer: options.ownServer ?? isOwnServerKey(options.credential), coding: codingOn, web, testTimeLimitMs: this.testCentralTimeLimitMs() });
 		const centralMaxSteps = limits.maxSteps;
-		const allTools = this.chatToolData(web).map(tool => ({
+		const allTools = (think.tools ? this.chatToolData(web) : []).map(tool => ({
 			name: tool.id,
 			description: tool.modelDescription || tool.userDescription || tool.displayName,
 			inputSchema: tool.inputSchema || { type: 'object', properties: {} }
@@ -6366,7 +6450,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (routing?.active && allTools.some(t => t.name === EXPLORE_TOOL)) {
 			try { exploreFolders = (await this.centralCodingContext()).allowedFolders; } catch { /* no folders */ }
 		}
-		const explore = routing ? createCentralExplore({
+		const explore = routing && think.tools ? createCentralExplore({
 			transport: this.requestService,
 			routing,
 			tools: allTools,
@@ -6377,11 +6461,15 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}) : undefined;
 		const tools = allTools.filter(t => t.name !== EXPLORE_TOOL || !!explore?.available);
 		// CI-215 (ANYAG-0926): the model knows which model and key answer (with automatic choice: the main model)
-		systemPrompt = withLineAfterFirst(systemPrompt, modelIdentityLine({ model: modelId, keyName: options.credential?.name, providerId, ownServer: options.ownServer ?? isOwnServerKey(options.credential), auto: !!routing?.active }));
+		const identity = modelIdentityLine({ model: modelId, keyName: options.credential?.name, providerId, ownServer: options.ownServer ?? isOwnServerKey(options.credential), auto: !!routing?.active });
 		// UI-187 (ANYAG-0915): the language of the user's newest message: every message AnyAgent adds names it
 		const userText = options.extras?.userWords ?? prompt;
 		const languageRule = answerLanguageRule(userText);
 		const language = answerLanguageOf(userText);
+		// UI-196: what the level decides: Quick has only the short prompt (who answers, AnyAgent's assistant, the language,
+		// "Standard can look it up") and no tools; Standard / Deep the whole prompt with the identity line (CI-215)
+		const parts = centralRequestParts(think.level, { fullSystemPrompt: systemPrompt, identity, languageRule, tools, request: userText, context: intentContextOf(options.history), zh: isMostlyChinese(userText) });
+		systemPrompt = parts.systemPrompt;
 		// CI-167: a repeated read is not run again; building raises the step limit. UI-187: also file ranges inside one
 		// already read (one re-read when the earlier result was shortened), and calls that bring nothing new end the reading
 		const repeats = new AgentCentralRepeatedReads(codingOn ? AGENT_CODING_COMPACTION : undefined, languageRule);
@@ -6430,7 +6518,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const seenInResults = new SeenInToolResults();
 		// CI-214: where the text of the current step starts in `shown` (an answer sent back is replaced by the next one)
 		let stepTextStart = 0;
-		const checkReferences = web ? undefined : createCentralReferenceCheck({
+		// UI-196: no answer checks in Quick
+		const checkReferences = web || !parts.answerChecks ? undefined : createCentralReferenceCheck({
 			lookUp: async query => {
 				const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
 				const ctx = await this.centralCodingContext();
@@ -6466,15 +6555,17 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			...(explore?.available ? { parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {}),
 			userImages: options.images,
 			history: options.history,
-			tools,
-			effort: 'default',
+			tools: parts.tools,
+			// UI-196: the AI Agent card's thinking strength of the chosen level (Quick low, Standard medium, Deep high)
+			effort: parts.effort,
 			maxSteps: centralMaxSteps,
 			// CI-212: own server: the time limit (the wrap-up and the tools-off steps then come near it)
 			...(limits.timeLimitMs ? { timeLimitMs: limits.timeLimitMs } : {}),
 			// UI-187: the wrap-up, tools-off and nudge messages name the answer language
 			languageRule,
 			// UI-188: the items asked for and their order first; every tool call says its item, why and the last verdict
-			intent: { request: userText, context: intentContextOf(options.history), zh: isMostlyChinese(userText) },
+			// UI-196: Quick has no plan; Standard asks only Reason + Expected (a one-item plan has no gate); Deep the 7 parts
+			...(parts.intent ? { intent: parts.intent } : {}),
 			// UI-185: close to the step limit the model is told to stop reading and answer (the AI Agent card's CI-191 wrap-up)
 			longRun: centralLongRun(),
 			// CI-188: long coding answers: older large tool results are shortened, the newest stay full
@@ -6517,7 +6608,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(noProgress ? { noProgress: true } : {}), ...(outcome.note ? { note: outcome.note } : {}), ...(outcome.leftOutKey ? { leftOutKey: outcome.leftOutKey } : {}) };
 			},
 			// CI-172: an answer with a typed tool record (structural) is sent back once; CI-196: then the check by meaning
-			onAnswer: async (text, budget, token) => {
+			// UI-196: Quick has no answer checks
+			onAnswer: !parts.answerChecks ? undefined : async (text, budget, token) => {
 				const nudge = claimGuard.onAnswer(text);
 				if (nudge) {
 					onToken(`\n\n${FAKE_CLAIM_NUDGE_SHOWN}\n\n`);
@@ -6604,7 +6696,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 		// UI-187: an answer mostly in another language than the user's gets one rewrite (no tools) into the user's language
 		const finalAnswer = conclusion ?? (result.stopReason === 'done' ? result.finalText : undefined);
-		const wrongLanguage = finalAnswer && !cancellationTokenSource.token.isCancellationRequested ? answerLanguageMismatch(userText, finalAnswer) : undefined;
+		const wrongLanguage = think.languageRewrite && finalAnswer && !cancellationTokenSource.token.isCancellationRequested ? answerLanguageMismatch(userText, finalAnswer) : undefined;
 		if (finalAnswer && wrongLanguage) {
 			const rewritten = await this.rewriteCentralAnswer(mainProvider, wrongLanguage, userText, finalAnswer, options.progress, options.onProgress, cancellationTokenSource.token);
 			if (rewritten) {

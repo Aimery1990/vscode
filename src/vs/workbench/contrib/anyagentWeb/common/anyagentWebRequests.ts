@@ -30,6 +30,7 @@
  * run, a ticket run started from the web) and `resumeWorkflow` goes on with a paused workflow run. They change no
  * setting or value of a ticket; workflow tickets can now be run with `runTicket` too (they run their flowchart).
  */
+import { AgentCentralThinking, parseThinking } from '../../centeredChat/common/agentCentralThinking.js';
 import { URI } from '../../../../base/common/uri.js';
 import { orderByPins, parseWorkspacePins } from '../../workspacesExplorer/common/workspacePins.js';
 import { ITicketSubtreeFolder, ITicketSubtreeNode } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
@@ -58,7 +59,7 @@ const PLAIN_ID = /^[A-Za-z0-9_-]{1,120}$/;
 export type AnyAgentWebPlan =
 	| { readonly kind: 'tool'; readonly toolId: string; readonly parameters: Record<string, unknown> }
 	/** UI-193: `attachments` only when the message has some */
-	| { readonly kind: 'chatSend'; readonly text: string; readonly sessionId?: string; readonly attachments?: readonly IWebChatAttachment[] }
+	| { readonly kind: 'chatSend'; readonly text: string; readonly sessionId?: string; readonly attachments?: readonly IWebChatAttachment[]; readonly thinking?: AgentCentralThinking }
 	/** UI-194: a permission request of the chat `sessionId` (or a step's left-out call): answer / PIN / grant */
 	| { readonly kind: 'permissionAnswer'; readonly sessionId: string; readonly requestId: string; readonly action: string }
 	| { readonly kind: 'permissionAccess'; readonly sessionId: string; readonly target: IWebPermissionTarget; readonly pin?: string; readonly cancel?: boolean }
@@ -159,7 +160,13 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 			if (!text && !files.attachments.length) {
 				return { kind: 'error', error: 'The message is empty.' };
 			}
-			return files.attachments.length ? { kind: 'chatSend', text, sessionId: str(p.session_id), attachments: files.attachments } : { kind: 'chatSend', text, sessionId: str(p.session_id) };
+			// UI-196: the chat's Thinking level, chosen on the website (quick / standard / deep)
+			const thinking = parseThinking(p.thinking);
+			if (p.thinking !== undefined && !thinking) {
+				return { kind: 'error', error: 'thinking must be quick, standard or deep.' };
+			}
+			const level = thinking ? { thinking } : {};
+			return files.attachments.length ? { kind: 'chatSend', text, sessionId: str(p.session_id), attachments: files.attachments, ...level } : { kind: 'chatSend', text, sessionId: str(p.session_id), ...level };
 		}
 		case 'permission.answer':
 		case 'permission.access':
