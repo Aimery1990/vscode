@@ -22,7 +22,8 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ICustomModule, resolveCustomModuleIcon } from '../../entityPersistence/common/entityPersistence.js';
 import { ICustomModulesService } from '../common/customModules.js';
 import { sortByComponentLabel } from '../common/componentSort.js';
-import { BUILT_IN_TEMPLATE_CATEGORY, BUILT_IN_TEMPLATE_IDS, isBuiltInTemplate } from '../common/builtInTemplates.js';
+import { BUILT_IN_TEMPLATE_CATEGORY, BUILT_IN_TEMPLATE_IDS, isBuiltInCanvasTypeId, isBuiltInTemplate, isRetiredTemplateId, WORKFLOW_BUILT_IN_DESCRIPTION } from '../common/builtInTemplates.js';
+import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 import { setTemplateSource, templateDeleteConfirmDetail, templateDeleteWorkspaceOf } from '../common/templateVersions.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
@@ -94,7 +95,7 @@ export class CustomModulesPane extends ViewPane {
 		]);
 		// UI-203: a template that only another workspace still has (its global template was deleted) is listed too
 		for (const [id, copies] of usage.copies) {
-			if (!usage.globalIds.has(id) && !customModules.some(m => m.id.toLowerCase() === id) && copies[0]) {
+			if (!usage.globalIds.has(id) && !isRetiredTemplateId(id) && !isBuiltInCanvasTypeId(id) && !customModules.some(m => m.id.toLowerCase() === id) && copies[0]) {
 				const mod: ICustomModule = JSON.parse(JSON.stringify(copies[0].module));
 				setTemplateSource(mod, { kind: 'workspace', uri: copies[0].uri });
 				customModules.push(mod);
@@ -107,8 +108,9 @@ export class CustomModulesPane extends ViewPane {
 
 		clearNode(this.containerEl);
 
-		// Use actual persisted modules directly (sorted by most recently edited first)
-		const allModules = customModules;
+		// Use actual persisted modules directly (sorted by most recently edited first). CI-228: a leftover workflow.yaml is
+		// not a template: Workflow is listed once, as the built-in canvas type
+		const allModules = customModules.filter(m => !isBuiltInCanvasTypeId(m.id));
 
 		// Update native pane title cleanly (e.g. "Custom Modules (11)")
 		this.updateTitle(`Custom Modules (${allModules.length})`);
@@ -328,7 +330,9 @@ export class CustomModulesPane extends ViewPane {
 			const builtInModules = filtered.filter(m => isBuiltInTemplate(m))
 				.sort((a, b) => BUILT_IN_TEMPLATE_IDS.indexOf(a.id.toLowerCase()) - BUILT_IN_TEMPLATE_IDS.indexOf(b.id.toLowerCase()));
 			const userModules = filtered.filter(m => !isBuiltInTemplate(m));
-			if (builtInModules.length > 0) {
+			// CI-228: Workflow (a canvas type, no template) in the Built-in category too
+			const showWorkflow = !this.filterText || 'workflow'.includes(this.filterText) || WORKFLOW_BUILT_IN_DESCRIPTION.toLowerCase().includes(this.filterText);
+			if (builtInModules.length > 0 || showWorkflow) {
 				const isCollapsed = this.collapsedCategories.has(BUILT_IN_TEMPLATE_CATEGORY);
 				const groupEl = append(listContainer, $('.custom-modules-category-group.built-in-category'));
 				const catHeader = append(groupEl, $('.custom-modules-category-header'));
@@ -340,7 +344,7 @@ export class CustomModulesPane extends ViewPane {
 				append(headerLeft, $('span.custom-modules-category-chevron' + ThemeIcon.asCSSSelector(isCollapsed ? Codicon.chevronRight : Codicon.chevronDown)));
 				append(headerLeft, $('span.custom-modules-category-icon' + ThemeIcon.asCSSSelector(Codicon.lock)));
 				append(headerLeft, $('span.custom-modules-category-title', {}, BUILT_IN_TEMPLATE_CATEGORY));
-				append(headerLeft, $('span.custom-modules-category-count', {}, `(${builtInModules.length})`));
+				append(headerLeft, $('span.custom-modules-category-count', {}, `(${builtInModules.length + (showWorkflow ? 1 : 0)})`));
 				catHeader.onclick = () => {
 					if (this.collapsedCategories.has(BUILT_IN_TEMPLATE_CATEGORY)) {
 						this.collapsedCategories.delete(BUILT_IN_TEMPLATE_CATEGORY);
@@ -352,6 +356,9 @@ export class CustomModulesPane extends ViewPane {
 				if (!isCollapsed) {
 					const bodyEl = append(groupEl, $('.custom-modules-category-body'));
 					builtInModules.forEach(m => renderModuleCard(m, bodyEl));
+					if (showWorkflow) {
+						this._renderWorkflowTypeCard(bodyEl);
+					}
 				}
 			}
 
@@ -485,6 +492,24 @@ export class CustomModulesPane extends ViewPane {
 
 		renderList();
 		this.containerEl.scrollTop = prevScrollTop;
+	}
+
+	/**
+	 * CI-228: the Built-in "Workflow" entry: a canvas type, not a template. No designer (nothing to edit here), no delete
+	 * and no category menu; clicking it says where workflows are edited.
+	 */
+	private _renderWorkflowTypeCard(container: HTMLElement): void {
+		const card = append(container, $('.custom-module-card.built-in.canvas-type'));
+		card.setAttribute('data-module-id', 'workflow');
+		const top = append(card, $('.custom-module-card-top'));
+		const titleLeft = append(top, $('.custom-module-card-title-left'));
+		append(titleLeft, $('span' + ThemeIcon.asCSSSelector(WORKFLOW_ICON), { style: 'color: #0d9488; font-size: 14px; flex-shrink: 0;' }));
+		append(titleLeft, $('span.custom-module-name', {}, 'Workflow'));
+		append(card, $('.custom-module-desc', {}, WORKFLOW_BUILT_IN_DESCRIPTION));
+		const footer = append(card, $('.custom-module-card-footer'));
+		append(footer, $('.custom-module-fields-count', {}, 'Canvas type · no template'));
+		card.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); };
+		card.onclick = () => this.notificationService.info(WORKFLOW_BUILT_IN_DESCRIPTION);
 	}
 
 	/** UI-203: the global template ids, the workspaces using each template (their copies) and the deleted-template record. */

@@ -4,7 +4,7 @@
 
 import { isSubWorkflowTicketType, SUB_WORKFLOW_TICKET_TYPE } from './subWorkflowType.js';
 import { clashesWithBuiltInTicketType } from './templateNameClash.js';
-import { BUILT_IN_TEMPLATE_IDS, createBuiltInTemplate } from './builtInTemplates.js';
+import { BUILT_IN_TEMPLATE_IDS, createBuiltInTemplate, isRetiredTemplateId, retiredTicketTypeCreateError } from './builtInTemplates.js';
 
 /**
  * CI-154 (ANYAG-0662): the Ticket Type of the ticket cards (Create Tickets, Run Tickets, Get Outputs, ...).
@@ -31,8 +31,8 @@ function slug(value: string | undefined | null): string {
 
 /**
  * Built-in ticket types that can be created even when their template file is missing (a fresh profile writes the
- * built-in templates only when the template list is first read): Job, Task, Project, Case, Issue, Analysis, Note and
- * Workflow. Sub-Workflow is handled on its own (it never has a template).
+ * built-in templates only when the template list is first read): Job, Task, Project, Case, Issue, Note and
+ * Workflow (CI-228: Analysis was retired). Sub-Workflow is handled on its own (it never has a template).
  */
 export const BUILT_IN_TICKET_TYPES: readonly ITicketTypeTemplate[] = [
 	...BUILT_IN_TEMPLATE_IDS.map(id => ({ id, name: createBuiltInTemplate(id).name })),
@@ -148,6 +148,10 @@ export function buildTicketTypeChoice(templates: readonly ITicketTypeTemplate[],
 
 /** The plain sentence a run gives when a ticket would be created with a type no template has. Nothing is created. */
 export function ticketTypeNotFoundError(value: string, templates: readonly ITicketTypeTemplate[]): string {
+	// CI-151 / CI-228: a retired type (AI Agent, Analysis) gets its own plain message
+	if (isRetiredTemplateId(value)) {
+		return retiredTicketTypeCreateError(value);
+	}
 	const ids = withBuiltInTicketTypes(templates).filter(t => t && t.id && !clashesWithBuiltInTicketType(t)).map(t => t.id);
 	const shown = ids.slice(0, 20).join(', ') + (ids.length > 20 ? `, and ${ids.length - 20} more` : '');
 	return `Ticket type "${value}" was not found: no template in this workspace or in the global templates has this id or name, so no ticket was created. Choose an existing Ticket Type${ids.length ? ` (${shown})` : ''} or create a template with this id first.`;

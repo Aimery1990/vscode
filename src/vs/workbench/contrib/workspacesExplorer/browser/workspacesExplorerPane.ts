@@ -4879,7 +4879,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 				{ id: 'workflow', name: 'Workflow', color: '#0d9488' },
 				{ id: 'case', name: 'Case', color: '#f472b6' },
 				{ id: 'issue', name: 'Issue', color: '#ef4444' },
-				{ id: 'analysis', name: 'Analysis', color: '#34d399' },
 				{ id: 'note', name: 'Note', color: '#2dd4bf' }
 			];
 
@@ -4907,7 +4906,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}
 
 			// Sort types: standard pre-configured types first in canonical order, then custom modules alphabetically
-			const canonicalOrder = ['job', 'task', 'project', 'workflow', 'case', 'issue', 'analysis', 'note'];
+			const canonicalOrder = ['job', 'task', 'project', 'workflow', 'case', 'issue', 'note'];
 			customModules.sort((a, b) => {
 				const idxA = canonicalOrder.indexOf(a.id.toLowerCase());
 				const idxB = canonicalOrder.indexOf(b.id.toLowerCase());

@@ -30,18 +30,43 @@ import { parseTemplateYaml, stringifyYaml } from './templateYaml.js';
  */
 
 /** The built-in ticket types that have a template (canonical order, as in the new-ticket picker). */
-export const BUILT_IN_TEMPLATE_IDS: readonly string[] = ['job', 'task', 'project', 'case', 'issue', 'analysis', 'note'];
+export const BUILT_IN_TEMPLATE_IDS: readonly string[] = ['job', 'task', 'project', 'case', 'issue', 'note'];
+
+/**
+ * CI-228: built-in ticket types WITHOUT a template: listed in the "Built-in" category of Custom Modules (never deleted),
+ * but there is no template to edit. Workflow tickets are defined by their canvas (flowchart), not by a template, so a
+ * leftover `workflow.yaml` never shows as a template of its own.
+ */
+export const BUILT_IN_CANVAS_TYPE_IDS: readonly string[] = ['workflow'];
+
+/** CI-228: what the Built-in "Workflow" entry says (Custom Modules card and the message when it is opened). */
+export const WORKFLOW_BUILT_IN_DESCRIPTION = 'Workflow tickets are drawn on a canvas: their steps are the boxes and lines of the flowchart, not a template. Open a workflow ticket to edit its canvas.';
+
+/** True for a built-in canvas type (`workflow`), any case. */
+export function isBuiltInCanvasTypeId(id: string | undefined | null): boolean {
+	const lower = (id || '').trim().toLowerCase();
+	return !!lower && BUILT_IN_CANVAS_TYPE_IDS.includes(lower);
+}
 
 /**
  * CI-151: ticket types that were removed from the app. "AI Agent" (`agent`) was a built-in template with the same name
- * as the AI Agent component, so it was retired together with the Agents view. A template file of a retired type left
- * on disk is not listed (template library, new-ticket picker, AI tools), not regenerated and never deleted by the app;
- * existing tickets of the type still open as normal tickets.
+ * as the AI Agent component, so it was retired together with the Agents view. CI-228: "Analysis" (`analysis`) is
+ * retired the same way. A template file of a retired type left on disk is not listed (template library, new-ticket
+ * picker, AI tools), not regenerated and never deleted by the app; existing tickets of the type still open as normal
+ * tickets.
  */
-export const RETIRED_TEMPLATE_IDS: readonly string[] = ['agent'];
+export const RETIRED_TEMPLATE_IDS: readonly string[] = ['agent', 'analysis'];
 
-/** The error for an attempt to create a ticket of a retired type (UI and AI tools). */
+/** The error for an attempt to create a ticket of the retired "AI Agent" type (UI and AI tools). */
 export const RETIRED_TICKET_TYPE_CREATE_ERROR = 'Nothing was created: the "AI Agent" ticket type (agent) was removed. To run an AI model inside a ticket, add the AI Agent component to a ticket of another type.';
+
+/** CI-228: the error for an attempt to create a ticket of the retired "Analysis" type. */
+export const RETIRED_ANALYSIS_TYPE_CREATE_ERROR = 'Nothing was created: the "Analysis" ticket type (analysis) was removed. Use a Note or a Task ticket instead; existing Analysis tickets still open as before.';
+
+/** The error for an attempt to create a ticket of retired type `id` (UI and AI tools). */
+export function retiredTicketTypeCreateError(id: string | undefined | null): string {
+	return (id || '').trim().toLowerCase() === 'analysis' ? RETIRED_ANALYSIS_TYPE_CREATE_ERROR : RETIRED_TICKET_TYPE_CREATE_ERROR;
+}
 
 /** True when `id` is the id of a retired ticket type (any case). */
 export function isRetiredTemplateId(id: string | undefined | null): boolean {
@@ -93,7 +118,6 @@ const BUILT_IN_TEMPLATE_LOOK: Readonly<Record<string, { readonly name: string; r
 	project: { name: 'Project', icon: 'project', color: '#60a5fa' },
 	case: { name: 'Case', icon: 'beaker', color: '#f472b6' },
 	issue: { name: 'Issue', icon: 'bug', color: '#ef4444' },
-	analysis: { name: 'Analysis', icon: 'graph', color: '#34d399' },
 	note: { name: 'Note', icon: 'book', color: '#2dd4bf' }
 };
 

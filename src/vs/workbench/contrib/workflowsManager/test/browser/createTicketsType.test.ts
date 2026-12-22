@@ -47,7 +47,7 @@ suite('CI-154 CREATE_TICKETS with a type no template has', () => {
 	test('the card / tool result fails with a plain sentence; no ticket number is taken and no folder is made', async () => {
 		const res = await runtime.createTicket({ workspaceUri: WS, targetPath: '.', ticketType: 'ghost-type', title: 'Spec' });
 		assert.strictEqual(res.success, false);
-		assert.strictEqual(res.error, 'Ticket type "ghost-type" was not found: no template in this workspace or in the global templates has this id or name, so no ticket was created. Choose an existing Ticket Type (vmodel-spec, job, task, project, case, issue, analysis, note, workflow) or create a template with this id first.');
+		assert.strictEqual(res.error, 'Ticket type "ghost-type" was not found: no template in this workspace or in the global templates has this id or name, so no ticket was created. Choose an existing Ticket Type (vmodel-spec, job, task, project, case, issue, note, workflow) or create a template with this id first.');
 		assert.strictEqual(sequences, 0);
 		assert.strictEqual(await fileService.exists(URI.joinPath(WS, 'CT-0002')), false);
 	});

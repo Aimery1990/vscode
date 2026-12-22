@@ -31,7 +31,7 @@ import { recordDeletedGlobalTemplates } from '../common/deletedTemplates.js';
 import { globalTemplateHistoryDir, ITemplateSavePlan, prepareTemplateSave, savedVersionHashOf, setTemplateSource, templateContentHash, templateHistoryDir, templateSourceOf } from '../common/templateVersions.js';
 import { templateVersionOf } from '../common/templateSnapshot.js';
 import { assertAnyAgentWriteAllowed, isAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
-import { getBuiltInCategoryMessage, getBuiltInTemplateDeleteMessage, isBuiltInTemplateCategory, isBuiltInTemplateId, isRetiredTemplateId, materializeBuiltInTemplates } from '../common/builtInTemplates.js';
+import { isBuiltInCanvasTypeId, WORKFLOW_BUILT_IN_DESCRIPTION, getBuiltInCategoryMessage, getBuiltInTemplateDeleteMessage, isBuiltInTemplateCategory, isBuiltInTemplateId, isRetiredTemplateId, materializeBuiltInTemplates } from '../common/builtInTemplates.js';
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
 import { accountStorageKey } from '../common/anyagentAccountData.js';
 
@@ -65,8 +65,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		{ id: 'note', name: 'Note', icon: 'book', color: '#f59e0b', storageScope: 'global', description: 'System pre-configured Note module.' },
 		{ id: 'workflow', name: 'Workflow', icon: 'github-action', color: '#8b5cf6', storageScope: 'global', description: 'System pre-configured Workflow module.' },
 		{ id: 'case', name: 'Case', icon: 'beaker', color: '#ec4899', storageScope: 'global', description: 'System pre-configured Case module.' },
-		{ id: 'issue', name: 'Issue', icon: 'bug', color: '#ef4444', storageScope: 'global', description: 'System pre-configured Issue module.' },
-		{ id: 'analysis', name: 'Analysis', icon: 'graph', color: '#14b8a6', storageScope: 'global', description: 'System pre-configured Analysis module.' }
+		{ id: 'issue', name: 'Issue', icon: 'bug', color: '#ef4444', storageScope: 'global', description: 'System pre-configured Issue module.' }
 	];
 
 	/** CI-112: per global template folder, the run that wrote the missing built-in templates (kept once it succeeded). */
@@ -901,6 +900,11 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		let targetModuleName = '';
 		let createdDraftModule: ICustomModule | undefined;
 
+		if (targetModuleId && isBuiltInCanvasTypeId(targetModuleId)) {
+			// CI-228: Workflow has no template (its canvas is the definition): never open a designer on a made-up one
+			this.notificationService.info(WORKFLOW_BUILT_IN_DESCRIPTION);
+			return;
+		}
 		if (targetModuleId) {
 			const allMods = await this.getCustomModules(targetUri);
 			const found = allMods.find(m => m.id.toLowerCase() === targetModuleId!.toLowerCase());
