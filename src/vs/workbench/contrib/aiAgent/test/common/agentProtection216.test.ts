@@ -5,11 +5,11 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import {
-	activeGrants, builtInProtectedOf, EMPTY_PROTECTION_STATE, entryApplies, grantUntil, hashIndex, IProtectionState, isInsideLocation, LocationHasher, matchProtectedHash,
+	activeGrants, builtInNameGlobs, builtInProtectedOf, isNeverReadableBuiltIn, EMPTY_PROTECTION_STATE, entryApplies, grantUntil, hashIndex, IProtectionState, isInsideLocation, LocationHasher, matchProtectedHash,
 	normalizeLocation, pathFlavor, projectGrantFor, projectOfPath, projectsNamed, protectedGrantFor, readProtectionState, selfAndParents, withGrant, withoutExpired, withoutGrant, withoutProject
 } from '../../common/agentProtection.js';
 import { afterWrongPin, hashPin, isValidPin, newPinProblem, NO_TRIES, PIN_LOCK_MS, pinTryState, pinWaitText, readPinHash, verifyPinHash, waitAfterFails } from '../../common/identityPin.js';
-import { ICodingToolContext, resolveAllowedPath } from '../../common/codingTools.js';
+import { ICodingToolContext, isNeverReadablePath, resolveAllowedPath } from '../../common/codingTools.js';
 import { posix } from '../../../../../base/common/path.js';
 
 /*
@@ -87,12 +87,27 @@ suite('CI-216 protected locations, grants and the PIN', () => {
 		assert.strictEqual((await resolveAllowedPath(posix, ctx, '/p/a.txt', realpath) as { error?: string }).error, undefined, 'other paths are not touched');
 	});
 
-	test('built-in locations: browser profile data and ~/.anyagent ask; never-readable ones are left to the secret-file rule', () => {
-		assert.strictEqual(builtInProtectedOf(normalizeLocation('~/.anyagent/memory/x.md', mac)!, mac)?.id, 'builtin:anyagent');
-		assert.strictEqual(builtInProtectedOf(normalizeLocation('~/Library/Application Support/Google/Chrome/Default/Cookies', mac)!, mac)?.id, 'builtin:browser');
-		assert.strictEqual(builtInProtectedOf(normalizeLocation('~/.mozilla/firefox/x', linux)!, linux)?.id, 'builtin:browser');
-		assert.strictEqual(builtInProtectedOf(normalizeLocation('~/repos/app/src', mac)!, mac), undefined);
-		assert.strictEqual(builtInProtectedOf(normalizeLocation('~/.ssh/config', mac)!, mac), undefined, '~/.ssh is refused by the secret-file rule (never readable)');
+	test('built-in locations (CI-217: .ssh, .env, keys, credentials and cloud keys ask with the PIN; only the keychain never)', () => {
+		const id = (p: string, f = mac) => builtInProtectedOf(normalizeLocation(p, f)!, f)?.id;
+		assert.strictEqual(id('~/.anyagent/memory/x.md'), 'builtin:anyagent');
+		assert.strictEqual(id('~/Library/Application Support/Google/Chrome/Default/Cookies'), 'builtin:browser');
+		assert.strictEqual(id('~/.mozilla/firefox/x', linux), 'builtin:browser');
+		assert.strictEqual(id('~/repos/app/src'), undefined);
+		assert.strictEqual(id('~/.ssh/config'), 'builtin:ssh');
+		assert.strictEqual(id('/repos/app/deploy/.ssh/known_hosts'), 'builtin:ssh', 'a .ssh folder anywhere');
+		assert.strictEqual(id('/repos/app/.env'), 'builtin:env');
+		assert.strictEqual(id('/repos/app/.env.production'), 'builtin:env');
+		assert.strictEqual(id('/repos/app/.environment.ts'), undefined);
+		assert.strictEqual(id('/repos/app/certs/server.pem'), 'builtin:keys');
+		assert.strictEqual(id('/home/u/id_ed25519.pub', linux), 'builtin:keys');
+		assert.strictEqual(id('/repos/app/.npmrc'), 'builtin:credentials');
+		assert.strictEqual(id('~/.aws/credentials'), 'builtin:credentials', 'the file name rule comes first; both ask');
+		assert.strictEqual(id('~/.kube/config'), 'builtin:cloud');
+		assert.strictEqual(id('~/.config/gcloud/x.json'), 'builtin:cloud');
+		assert.strictEqual(id('~/Library/Keychains/login.keychain-db'), undefined, 'the keychain is never readable (no request)');
+		assert.ok(isNeverReadableBuiltIn(normalizeLocation('~/Library/Keychains/login.keychain-db', mac)!, mac));
+		assert.ok(isNeverReadablePath('/Users/u/Library/Keychains/login.keychain-db') && isNeverReadablePath('/Users/u/.anyagent/accounts/a/x') && !isNeverReadablePath('/r/.env') && !isNeverReadablePath('/Users/u/.ssh/id_rsa'));
+		assert.ok(builtInNameGlobs(['builtin:env']).includes('**/.env') && !builtInNameGlobs(['builtin:env']).includes('**/*.pem'));
 	});
 
 	test('project grants: scope is the project and the folders inside it; shared by every AI; revoke', () => {
@@ -101,7 +116,7 @@ suite('CI-216 protected locations, grants and the PIN', () => {
 		assert.ok(projectGrantFor(s, '/repos/app', 'change', linux));
 		assert.ok(projectGrantFor(s, '/repos/app/packages/web', 'change', linux), 'a folder inside the project');
 		assert.strictEqual(projectGrantFor(s, '/repos/other', 'change', linux), undefined, 'another project asks again');
-		assert.strictEqual(projectGrantFor(s, '/repos/app', 'push', linux), undefined, 'git push is its own grant');
+		assert.strictEqual(projectGrantFor(s, '/repos/app', 'risk:push', linux), undefined, 'git push is its own grant');
 		s = withGrant(s, { id: 'g2', type: 'project', project: '/repos/app', what: 'change', at: 2 });
 		assert.strictEqual(s.grants.length, 1, 'the same grant again replaces it');
 		s = withoutGrant(s, 'g2');
@@ -143,7 +158,7 @@ suite('CI-216 protected locations, grants and the PIN', () => {
 			grants: [
 				{ id: 'g1', type: 'project', project: '/ws/app', what: 'change', at: 0 },
 				{ id: 'g2', type: 'protected', entry: 'e2', project: '/ws/app/sub', length: 'project', at: 0 },
-				{ id: 'g3', type: 'project', project: '/other', what: 'push', at: 0 },
+				{ id: 'g3', type: 'project', project: '/other', what: 'risk:push', at: 0 },
 				{ id: 'g4', type: 'protected', entry: 'e3', project: '/other', length: 'project', at: 0 }
 			]
 		};

@@ -71,9 +71,9 @@ suite('CI-216 command kinds', () => {
 		assert.deepStrictEqual(paths('cd .. && ls'), ['cd:..', 'list:..>.']);
 		assert.deepStrictEqual(paths('cat /etc/hosts'), ['read:/etc/hosts']);
 		assert.deepStrictEqual(paths('head -n 5 /abs/file'), ['read:/abs/file'], 'the value of -n is not a path');
-		assert.deepStrictEqual(paths('grep -rn foo src'), ['list:src'], 'the pattern is not a path');
+		assert.deepStrictEqual(paths('grep -rn foo src'), ['search:src'], 'the pattern is not a path (CI-217: a search with file names is filtered)');
 		assert.deepStrictEqual(paths('grep foo a.txt'), ['read:a.txt']);
-		assert.deepStrictEqual(paths('rg TODO'), ['list:.']);
+		assert.deepStrictEqual(paths('rg TODO'), ['search:.']);
 		assert.deepStrictEqual(paths('ls'), ['list:.']);
 		assert.deepStrictEqual(paths('find ~/x -name y'), ['list:~/x']);
 		assert.deepStrictEqual(paths('git -C ../other log'), ['cd:../other']);

@@ -856,6 +856,11 @@ function syncStep(step: Json): void {
 	}
 }
 
+/** CI-219: the step of a card brought in line with its component (label, function, variable, Python call). */
+export function syncWorkflowCardStep(step: Json): void {
+	syncStep(step);
+}
+
 /** Defaults a new card of a type starts with (as the canvas' "Node Components" palette adds it). */
 function cardDefaults(type: string, newId: (p: string) => string): Json {
 	switch (type) {

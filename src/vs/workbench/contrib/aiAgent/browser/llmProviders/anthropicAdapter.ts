@@ -250,6 +250,11 @@ export class AnthropicAdapter implements ILlmAdapter {
 		});
 	}
 
+	addToolExchange(call: IAgentToolCall, outcome: IAgentToolOutcome): void {
+		this.messages.push({ role: 'assistant', content: [{ type: 'tool_use', id: call.id, name: call.name, input: call.args }] });
+		this.addToolResults([{ call, outcome }]);
+	}
+
 	addUserMessage(text: string): void {
 		// CI-165: after tool results with no assistant reply in between (an empty reply), the text joins that user turn
 		const last = this.messages[this.messages.length - 1];

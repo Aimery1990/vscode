@@ -9,6 +9,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { TicketChangeActorInput } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
+import type { IQuizGenerateSettings, IQuizQuestion, IQuizResult } from '../../customModules/common/quizComponent.js';
 
 export type EntityType = 'workspace' | 'job' | 'project' | 'task' | 'workflow' | 'case' | 'agent' | 'issue' | 'analysis' | 'folder' | 'file' | string;
 
@@ -58,6 +59,7 @@ export type CustomFieldType =
 	| 'shell'
 	| 'check'
 	| 'schedule'
+	| 'quiz'
 	| 'sub_workflow'
 	| 'ai_agent';
 
@@ -740,6 +742,20 @@ export interface ICustomField {
 	scheduleWeekdays?: string[];
 	scheduleMonthDays?: string[];
 	schedulePaused?: boolean;
+	/**
+	 * Quiz component (CI-220): the question set (visible JSON; media are files under the ticket's attachments/), the
+	 * pasted material, the ticked material ids ("text", "file:<name>", "card:<title>"), the AI settings (counts per
+	 * type, difficulty, language) and "make questions when the ticket runs".
+	 */
+	quizQuestions?: IQuizQuestion[];
+	quizMaterialText?: string;
+	quizMaterialSources?: string[];
+	quizGenerate?: IQuizGenerateSettings;
+	quizGenerateOnRun?: boolean;
+	/** Quiz (ticket value): the last submitted attempt, the number of attempts, the plays used per clip. */
+	quizLastResult?: IQuizResult;
+	quizAttempts?: number;
+	quizPlays?: Record<string, number>;
 	/** Check component: result of the last run (passed, actual value, expected condition, error). */
 	checkLastResult?: { passed: boolean; actual: string; expected: string; error?: string; at?: string; durationMs?: number };
 	defaultUrl?: string;
@@ -825,6 +841,22 @@ export interface ICustomField {
 	defaultFormat?: string;
 	outputSpecs?: IOutputSpec[];
 	debugPromptOutput?: string;
+	/** CI-221: AI Prompt: prompts sent automatically, in order, after the first answer (a ticket or workflow run). */
+	promptFollowUps?: string[];
+	/** CI-221: AI Prompt: "Answer must be valid JSON" (part of "Check the answer"). */
+	promptCheckJson?: boolean;
+	/** CI-221: AI Prompt: an optional JSON Schema (text) the JSON answer must match. */
+	promptCheckJsonSchema?: string;
+	/** CI-221: AI Prompt: "Python check": code run after the final answer ({answer}, {conversation}); exit code 0 passes. */
+	promptCheckPython?: string;
+	/** CI-221: AI Prompt: the Python check's time limit in seconds (as the Python card's pythonTimeoutSec). */
+	promptCheckPythonTimeoutSec?: number | string;
+	/** CI-221: AI Prompt: "Fix attempts on failure" (0-3, default 1) in ticket and workflow runs. */
+	promptFixAttempts?: number | string;
+	/** CI-221: AI Prompt node: the conversation of the last run (more than one turn). */
+	lastPromptTurns?: { user: string; answer: string; sent?: string; at?: string; by?: 'follow-up' | 'fix' }[];
+	/** CI-221: AI Prompt node: the check result of the last run. */
+	lastPromptCheck?: { passed: boolean; reason: string; raw: string; at: string; note?: string } | null;
 	pythonPath?: string;
 	pythonEnvMode?: 'existing' | 'create';
 	/** Python "Time limit" in seconds (CI-77, > 0, 0 = no limit); empty: 120 s, 600 s for scripts calling the app. See `pythonScriptLimit.ts`. */

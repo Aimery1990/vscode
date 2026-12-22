@@ -19,6 +19,7 @@ import { whenAnyAgentAccountFolderReady } from '../../customModules/common/anyag
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IProjectMapService, ProjectMapService } from './projectMapService.js';
 import { AgentPermissionsService, IAgentPermissionsService } from './agentPermissionsService.js';
+import { PROTECTED_WAIT_DEFAULT_SECONDS, PROTECTED_WAIT_SETTING } from '../common/agentProtection.js';
 import { CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, CodingToolsService, ICodingToolsService } from './codingToolsService.js';
 
 /*
@@ -59,6 +60,15 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: [],
 			scope: ConfigurationScope.APPLICATION,
 			description: localize('anyagentAgentCentralCoding.also', "Actions Agent Central may do in its folders without asking, besides reading: files.create (Create files), files.change (Change files), files.delete (Delete files), commands.run (Run commands). \"Always allow\" in a permission request adds one here.")
+		},
+		// CI-217 (ANYAG-0931): the wait before a command runs with protected items left out (the card offers Allow access…)
+		[PROTECTED_WAIT_SETTING]: {
+			type: 'number',
+			default: PROTECTED_WAIT_DEFAULT_SECONDS,
+			minimum: 0,
+			maximum: 120,
+			scope: ConfigurationScope.APPLICATION,
+			description: localize('anyagentAgentCentralCoding.protectedWait', "Seconds to wait before a command or tool runs with protected items left out (a small card offers Run now and Allow access…). 0: no wait. Also in Settings > Workspace Permissions > Protected locations.")
 		},
 		[CENTRAL_CODING_FOLDERS_SETTING]: {
 			type: 'array',

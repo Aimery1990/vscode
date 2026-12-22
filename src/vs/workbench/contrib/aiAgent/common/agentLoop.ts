@@ -66,6 +66,8 @@ export interface IAgentToolOutcome {
 	readonly noProgress?: boolean;
 	/** CI-216: a short note for the step row (not for the model): "Read-only command, allowed automatically". */
 	readonly note?: string;
+	/** CI-217: protected items were left out of this result: the key of the call (the step row offers "Allow access…"). */
+	readonly leftOutKey?: string;
 }
 
 /** CI-193: what is left of the run's limits when a tool call starts (undefined: no limit). */
@@ -328,6 +330,19 @@ export interface IAgentLoopCallbacks {
 	 * lets the next answer take its place (like an answer its own check sent back).
 	 */
 	onAnswerSentBack?(): void;
+	/**
+	 * CI-217: calls the user ran again (with access to protected locations they opened after the result): each goes to
+	 * the model before the next step as a normal tool call with its result. Taken once.
+	 */
+	takeToolExchanges?(): readonly IAgentToolExchange[];
+}
+
+/** CI-217: a tool call and its result added to the conversation by the host (a call the user ran again). */
+export interface IAgentToolExchange {
+	readonly name: string;
+	readonly args: Record<string, unknown>;
+	readonly text: string;
+	readonly isError?: boolean;
 }
 
 /**

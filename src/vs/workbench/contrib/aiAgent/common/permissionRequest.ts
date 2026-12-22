@@ -6,6 +6,7 @@ import { IAccessRefusal } from './aiAgentAccessRefusal.js';
 import { permissionById } from './aiAgentToolGroups.js';
 import { componentReadsFilesOnly, RUN_COMPONENT_TOOL } from './componentTools.js';
 import { IToolApprovalNeed } from './toolApproval.js';
+import { RISK_KIND_WORDS, RiskKind } from './commandKind.js';
 
 /*
  * CI-202 (ANYAG-0873): ask and go on. A tool call refused because a permission or a folder is missing does not end the
@@ -35,7 +36,7 @@ export interface IPermissionRequest {
 	 * unlocking a canvas, high-risk card permissions, deleting a ticket the user did not ask to delete); confirm (CI-203):
 	 * an AI-written Shell script a person confirms before it runs.
 	 */
-	readonly kind: 'folder' | 'permission' | 'scope' | 'once' | 'confirm' | 'project' | 'risk' | 'protected';
+	readonly kind: 'folder' | 'permission' | 'scope' | 'once' | 'confirm' | 'project' | 'risk' | 'protected' | 'wait';
 	/** permission: its ID (files.read ...); folder: the folder to add (the nearest sensible one). */
 	readonly missing: string;
 	/** permission: its label ("Read files"). */
@@ -69,8 +70,20 @@ export interface IPermissionRequest {
 	readonly command?: string;
 	/** CI-216 risk: a git push (it has "Always allow git push in this project"). */
 	readonly push?: boolean;
+	/** CI-217 risk: the high-risk kinds of the command (Always allow grants each of them in the project). */
+	readonly risks?: readonly RiskKind[];
 	/** CI-216 protected: what was hit (the window keeps it; never sent to the model). */
-	readonly hit?: { readonly entry: string; readonly path: string; readonly project?: string; readonly builtIn?: string };
+	readonly hit?: { readonly entry: string; readonly path: string; readonly project?: string; readonly builtIn?: string; readonly holds?: boolean; readonly access?: 'read' | 'change'; readonly readOnly?: boolean };
+	/** CI-217 protected: the level the user chose (set with the answer, for the same call). */
+	readonly level?: 'read' | 'change';
+	/** CI-217 wait: answered by itself with "Run now" after this many ms (the countdown). */
+	readonly autoAnswerMs?: number;
+	/** CI-217 wait: the protected entries (ids) the call would leave out. */
+	readonly waitEntries?: readonly string[];
+	/** CI-217 protected / wait: the workspace of the run (the "This workspace" scope of "Allow access…"). */
+	readonly workspace?: string;
+	/** CI-217 protected / wait: the entries the user allowed for this call (set with the answer). */
+	readonly marks?: readonly string[];
 	/**
 	 * CI-216 protected: the words the chat, the steps and the model get instead of the real ones: the same as for any path
 	 * outside the folders, so nothing tells that the location is protected.
@@ -83,6 +96,12 @@ export type PermissionAnswerKind = 'once' | 'always' | 'all' | 'deny' | 'cancell
 
 export interface IPermissionAnswer {
 	readonly answer: PermissionAnswerKind;
+	/** CI-217: a protected location: "Read" or "Read and change". */
+	readonly level?: 'read' | 'change';
+	/** CI-217 wait: the entries allowed for this call from "Allow access…" (ids, `<id>:change` for changes). */
+	readonly marks?: readonly string[];
+	/** CI-217 wait: "Don't ask again in this chat". */
+	readonly noWaitAgain?: boolean;
 	/** "all": also SSH components / web requests that send data (ticked in the request). */
 	readonly ssh?: boolean;
 	readonly web?: boolean;
@@ -245,15 +264,19 @@ export function buildProjectRequest(o: { readonly id: string; readonly key: stri
  * CI-216: a high-risk command (rm -r, sudo, git push, git reset --hard ...): it asks every time (Allow once / Don't
  * allow); only git push has "Always allow git push in this project".
  */
-export function buildRiskRequest(o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly project: string; readonly command: string; readonly reason: string; readonly push: boolean; readonly why?: string }): IPermissionRequest {
+export function buildRiskRequest(o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly project: string; readonly command: string; readonly reason: string; readonly risks: readonly RiskKind[]; readonly why?: string }): IPermissionRequest {
 	const action = permissionActionText(o.tool, o.args);
+	const push = o.risks.length === 1 && o.risks[0] === 'push';
+	// CI-217: every high-risk kind can be always allowed in a project, each on its own
+	const words = o.risks.map(r => RISK_KIND_WORDS[r] ?? r);
+	const joined = words.length <= 1 ? (words[0] ?? 'this') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
 	return {
-		id: o.id, key: o.key, asker: o.asker, who: o.who, action, kind: 'risk', missing: o.push ? 'command.push' : 'command.high', label: 'your OK for this high-risk command',
-		sentence: `${o.who} wants to ${action.charAt(0).toLowerCase()}${action.slice(1)}. This is a high-risk command: it ${o.reason}. It needs your OK every time.`,
+		id: o.id, key: o.key, asker: o.asker, who: o.who, action, kind: 'risk', missing: push ? 'command.push' : 'command.high', label: 'your OK for this high-risk command',
+		sentence: `${o.who} wants to ${action.charAt(0).toLowerCase()}${action.slice(1)}. This is a high-risk command: it ${o.reason}. It needs your OK unless you always allow ${joined} in this project.`,
 		tool: o.tool, args: argsJson(o.args),
-		alwaysLabel: o.push ? ALWAYS_PUSH_IN_PROJECT_LABEL : '',
-		alwaysTitle: o.push ? `From now on git push runs in ${o.project} without asking (other high-risk commands still ask). You can revoke it in Settings > Workspace Permissions.` : '',
-		offerAll: false, heading: 'High-risk command', project: o.project, command: o.command, push: o.push,
+		alwaysLabel: push ? ALWAYS_PUSH_IN_PROJECT_LABEL : `Always allow ${joined} in this project`,
+		alwaysTitle: `From now on ${joined} runs in ${o.project} without asking (other high-risk kinds still ask). You can revoke it in Settings > Workspace Permissions.`,
+		offerAll: false, heading: 'High-risk command', project: o.project, command: o.command, push, risks: o.risks,
 		...(o.why?.trim() ? { why: cut(o.why, 400) } : {})
 	};
 }
@@ -263,16 +286,17 @@ export function buildRiskRequest(o: { readonly id: string; readonly key: string;
  * the identity check first. `neutralFolder`: the folder the chat and the model are told about (as for any path outside
  * the folders).
  */
-export function buildProtectedRequest(o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly hit: NonNullable<IPermissionRequest['hit']>; readonly neutralFolder: string; readonly why?: string }): IPermissionRequest {
+export function buildProtectedRequest(o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly hit: NonNullable<IPermissionRequest['hit']>; readonly neutralFolder: string; readonly why?: string; readonly workspace?: string }): IPermissionRequest {
 	const action = permissionActionText(o.tool, o.args);
 	return {
 		id: o.id, key: o.key, asker: o.asker, who: o.who, action, kind: 'protected', missing: 'protected', label: 'your OK for a protected location',
-		sentence: `${o.who} wants to ${action.charAt(0).toLowerCase()}${action.slice(1)}. ${o.hit.builtIn ? `This is in ${o.hit.builtIn}, a protected location.` : 'This is in one of your protected locations.'} Only you can allow it, on this computer, after your PIN or Touch ID.`,
+		sentence: `${o.who} wants to ${action.charAt(0).toLowerCase()}${action.slice(1)}. ${o.hit.holds ? `It reads a folder that holds a protected location${o.hit.builtIn ? ` (${o.hit.builtIn})` : ''}.` : o.hit.builtIn ? `This is in ${o.hit.builtIn}, a protected location.` : 'This is in one of your protected locations.'}${o.hit.readOnly ? ' You allowed reading it; this would change it, so it needs "Read and change".' : ''} Only you can allow it, on this computer, after your PIN or Touch ID.`,
 		tool: o.tool, args: argsJson(o.args),
 		alwaysLabel: 'Always allow in this project', alwaysTitle: 'Allow this location for every AI run in this project until you revoke it in Settings > Workspace Permissions',
-		offerAll: false, heading: 'Protected location', hit: o.hit,
+		offerAll: false, heading: o.hit.holds ? 'Reads a folder that holds a protected location' : 'Protected location', hit: o.hit,
 		neutral: { action, needs: o.neutralFolder ? `the folder ${o.neutralFolder}` : 'your OK' },
 		details: { summary: 'The protected path', text: o.hit.path, open: true },
+		...(o.workspace ? { workspace: o.workspace } : {}),
 		...(o.why?.trim() ? { why: cut(o.why, 400) } : {})
 	};
 }
@@ -376,6 +400,8 @@ export interface IOnceGrants {
 	readonly approvedCommands?: readonly string[];
 	/** Protected entries the user allowed for this call. */
 	readonly approvedProtected?: readonly string[];
+	/** CI-217: the wait before running with protected items left out is over for this call. */
+	readonly protectedWaitDone?: boolean;
 }
 
 /**
@@ -384,12 +410,21 @@ export interface IOnceGrants {
  * commands" for that one call. CI-216: a command (project / risk) is allowed by its exact text; a protected location by
  * its entry; a project request without a command (a file change) gets its permission for the call.
  */
-export function grantFor<T extends { readonly permissions: readonly string[]; readonly allowedFolders: readonly string[] } & IOnceGrants>(ctx: T, r: Pick<IPermissionRequest, 'kind' | 'missing' | 'tool' | 'command' | 'hit'>, args: Readonly<Record<string, unknown>>): T {
+export function grantFor<T extends { readonly permissions: readonly string[]; readonly allowedFolders: readonly string[] } & IOnceGrants>(ctx: T, r: Pick<IPermissionRequest, 'kind' | 'missing' | 'tool' | 'command' | 'hit' | 'level' | 'marks'>, args: Readonly<Record<string, unknown>>): T {
 	if (r.kind === 'scope' || r.kind === 'once' || r.kind === 'confirm') {
 		return ctx;
 	}
+	if (r.kind === 'wait') {
+		// CI-217: run now: with protected items left out, or with the access the user opened for it
+		return { ...ctx, protectedWaitDone: true, ...(r.marks?.length ? { approvedProtected: [...(ctx.approvedProtected ?? []), ...r.marks] } : {}) };
+	}
 	if (r.kind === 'protected') {
-		return r.hit ? { ...ctx, approvedProtected: [...(ctx.approvedProtected ?? []), r.hit.entry] } : ctx;
+		// CI-217: "Read and change" marks the entry for changes too
+		// the "Allow access…" panel: the entries the user picked (with their level)
+		if (r.marks?.length) {
+			return { ...ctx, approvedProtected: [...(ctx.approvedProtected ?? []), ...r.marks] };
+		}
+		return r.hit ? { ...ctx, approvedProtected: [...(ctx.approvedProtected ?? []), r.level === 'change' ? `${r.hit.entry}:change` : r.hit.entry] } : ctx;
 	}
 	if ((r.kind === 'project' || r.kind === 'risk') && r.command) {
 		return { ...ctx, approvedCommands: [...(ctx.approvedCommands ?? []), r.command] };
@@ -442,7 +477,7 @@ export async function runAskingPermission<C extends { readonly permissions: read
 }): Promise<R | IAskingRun> {
 	let ctx = await o.context();
 	let result: R | IAskingRun = await o.run(ctx);
-	const once: Pick<IPermissionRequest, 'kind' | 'missing' | 'tool' | 'command' | 'hit'>[] = [];
+	const once: Pick<IPermissionRequest, 'kind' | 'missing' | 'tool' | 'command' | 'hit' | 'level' | 'marks'>[] = [];
 	for (let i = 0; i < 3 && result.isError; i++) {
 		let r = o.special ? await o.special(result) : undefined;
 		if (!r) {
@@ -467,7 +502,7 @@ export async function runAskingPermission<C extends { readonly permissions: read
 			await o.persist(r, a);
 		}
 		// the same call again: with what was granted for it so far (Allow once is kept for this call only)
-		once.push(r);
+		once.push({ ...r, ...(a.level ? { level: a.level } : {}), ...(a.marks ? { marks: a.marks } : {}) });
 		ctx = once.reduce((c, g) => grantFor(c, g, o.args), await o.context());
 		result = await o.run(ctx);
 	}
@@ -591,4 +626,18 @@ export function outsideReadLine(r: Pick<IPermissionRequest, 'action' | 'why'>): 
 export function outsideReadsSummary(lines: readonly string[]): string {
 	const unique = [...new Set(lines)];
 	return unique.length ? `Read outside this project (allowed by you):\n${unique.map((l, i) => `${i + 1}. ${l}`).join('\n')}` : '';
+}
+
+/**
+ * CI-217: the card before a call that would leave protected items out (no grant covers them): it runs with them left
+ * out after `waitMs` (the countdown), at once with "Run now", or with access the user opens ("Allow access…"). The AI
+ * is not told about the wait. No paths are shown.
+ */
+export function buildWaitRequest(o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly entries: readonly string[]; readonly project?: string; readonly workspace?: string; readonly waitMs: number; readonly level?: 'read' | 'change' }): IPermissionRequest {
+	return {
+		id: o.id, key: o.key, asker: o.asker, who: o.who, action: permissionActionText(o.tool, o.args), kind: 'wait', missing: 'wait', label: 'a moment to allow access',
+		sentence: `Running in ${Math.round(o.waitMs / 1000)} s with them left out.`,
+		tool: o.tool, args: argsJson(o.args), onceLabel: 'Run now', alwaysLabel: '', alwaysTitle: '', offerAll: false,
+		heading: 'This may touch protected items', autoAnswerMs: o.waitMs, waitEntries: o.entries, ...(o.project ? { project: o.project } : {}), ...(o.workspace ? { workspace: o.workspace } : {}), ...(o.level ? { level: o.level } : {})
+	};
 }

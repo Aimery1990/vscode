@@ -93,10 +93,12 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		const p = buildProjectRequest({ ...base, project: '/p', permission: 'commands.run', command: 'npm test', reason: 'installs packages, builds or runs project code (npm test)', why: 'run the tests' });
 		assert.deepStrictEqual([p.kind, p.heading, p.alwaysLabel, p.project, p.command, p.why, p.offerAll], ['project', 'Change in this project', ALWAYS_IN_PROJECT_LABEL, '/p', 'npm test', 'run the tests', false]);
 		assert.match(p.sentence, /needs your OK in the project \/p\./);
-		const push = buildRiskRequest({ ...base, args: { command: 'git push' }, project: '/p', command: 'git push', reason: 'sends commits to another computer (git push)', push: true });
+		const push = buildRiskRequest({ ...base, args: { command: 'git push' }, project: '/p', command: 'git push', reason: 'sends commits to another computer (git push)', risks: ['push'] });
 		assert.deepStrictEqual([push.kind, push.alwaysLabel, push.heading], ['risk', ALWAYS_PUSH_IN_PROJECT_LABEL, 'High-risk command']);
-		const rm = buildRiskRequest({ ...base, args: { command: 'rm -rf x' }, project: '/p', command: 'rm -rf x', reason: 'deletes folders with everything in them (rm -r)', push: false });
-		assert.strictEqual(rm.alwaysLabel, '', 'other high-risk commands: only Allow once / Don\'t allow');
+		const rm = buildRiskRequest({ ...base, args: { command: 'rm -rf x' }, project: '/p', command: 'rm -rf x', reason: 'deletes folders with everything in them (rm -r)', risks: ['delete'] });
+		assert.strictEqual(rm.alwaysLabel, 'Always allow deleting folders and many files (rm -r) in this project', 'CI-217: every high-risk kind can be always allowed, on its own');
+		const two = buildRiskRequest({ ...base, args: { command: 'git push && rm -rf x' }, project: '/p', command: 'git push && rm -rf x', reason: 'x', risks: ['push', 'delete'] });
+		assert.strictEqual(two.alwaysLabel, 'Always allow git push and deleting folders and many files (rm -r) in this project');
 		const prot = buildProtectedRequest({ ...base, tool: 'anyagent_read_file', args: { path: '/p/private/secret.txt' }, hit: { entry: 'e1', path: '/p/private/secret.txt', project: '/p' }, neutralFolder: '/p/private', why: 'read the plan' });
 		assert.strictEqual(prot.heading, 'Protected location');
 		assert.match(prot.sentence, /protected locations/);
@@ -176,9 +178,9 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		assert.deepStrictEqual([hit?.entry, hit?.project], [id, '/p']);
 		assert.strictEqual(await svc.protectedHit('/p/src/a.ts', ['/p'], 'test'), undefined);
 		assert.strictEqual(await svc.protectedHit('/p/private/secret.txt', ['/p'], 'test', [id]), undefined, 'allowed once for this call');
-		assert.deepStrictEqual(svc.hiddenInside('/p', ['/p']), ['private']);
-		assert.strictEqual(svc.protectedInside('/p', ['/p'])?.entry, id);
-		assert.strictEqual(svc.protectedInside('/p/src', ['/p']), undefined);
+		assert.deepStrictEqual(await svc.hiddenInside('/p', ['/p']), ['private']);
+		assert.strictEqual((await svc.lookup('/p', ['/p'])).inside('/p')?.entry, id);
+		assert.strictEqual((await svc.lookup('/p/src', ['/p'])).inside('/p/src'), undefined);
 		// a grant needs a passed identity check, just before
 		assert.strictEqual(await svc.allowProtected(hit!, '15m', 'test'), false);
 		assert.match(await svc.verifyPin('000000'), /Wrong PIN\. 4 tries left/);
@@ -188,7 +190,7 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		assert.strictEqual(await svc.verifyPin('482913'), '');
 		assert.strictEqual(await svc.allowProtected(hit!, '15m', 'test'), true);
 		assert.strictEqual(await svc.protectedHit('/p/private/secret.txt', ['/p'], 'test'), undefined, 'allowed for 15 minutes');
-		assert.deepStrictEqual(svc.hiddenInside('/p', ['/p']), [], 'listings show it while it is allowed');
+		assert.deepStrictEqual(await svc.hiddenInside('/p', ['/p']), [], 'listings show it while it is allowed');
 		assert.ok(await svc.protectedHit('/p/private/secret.txt', ['/q'], 'test'), 'only in the project it was allowed in');
 		const grant = svc.grants().find(g => g.type === 'protected')!;
 		await svc.revokeGrant(grant.id);
@@ -204,7 +206,7 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		// project grants
 		assert.ok(!svc.hasProjectGrant('/p', 'change'));
 		await svc.addProjectGrant('/p', 'change');
-		assert.ok(svc.hasProjectGrant('/p/src', 'change') && !svc.hasProjectGrant('/q', 'change') && !svc.hasProjectGrant('/p', 'push'));
+		assert.ok(svc.hasProjectGrant('/p/src', 'change') && !svc.hasProjectGrant('/q', 'change') && !svc.hasProjectGrant('/p', 'risk:push'));
 	});
 
 	test('the service: a removed project / workspace / Agent Central folder takes its entries and grants; missing projects; PIN reset after signing in again', async function () {
@@ -213,7 +215,7 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		await svc.addEntry('/p/private', '/p');
 		await svc.addEntry('/other', undefined);
 		await svc.addProjectGrant('/p', 'change');
-		await svc.addProjectGrant('/q', 'push');
+		await svc.addProjectGrant('/q', 'risk:push');
 		await svc.addProjectGrant('/gone', 'change');
 		assert.deepStrictEqual(await svc.missingProjects(), ['/gone']);
 		assert.deepStrictEqual(await svc.removeProject('/gone'), { entries: 0, grants: 1 });
@@ -226,7 +228,7 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		await config.setUserConfiguration('anyagent.agentCentral.codingFolders', []);
 		config.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: (k: string) => k === 'anyagent.agentCentral.codingFolders' } as never);
 		await sleep(50);
-		assert.ok(!svc.hasProjectGrant('/q', 'push'));
+		assert.ok(!svc.hasProjectGrant('/q', 'risk:push'));
 		void files;
 		// PIN: changing needs the old one; signing in again allows a new one without it
 		assert.strictEqual(await svc.setPin('482913', '482913'), '');
@@ -258,11 +260,16 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		assert.deepStrictEqual([r.isError, r.note], [false, undefined], 'the project grant');
 		assert.strictEqual((await run('npm test', ctx({ allowedFolders: ['/q'] }), { cwd: '/q' })).ask?.kind, 'change', 'another project asks again');
 		r = await run('git push origin main', ctx({ permissions: ['files.read', 'commands.run'] }));
-		assert.deepStrictEqual([r.ask?.kind, r.ask?.kind === 'high' && r.ask.push], ['high', true], 'git push asks even with "Run commands"');
-		await svc.addProjectGrant('/p', 'push');
+		assert.deepStrictEqual([r.ask?.kind, r.ask?.kind === 'high' && r.ask.risks], ['high', ['push']], 'git push asks with "Run commands" when it is not the card\'s consent (Agent Central "Allow all")');
+		assert.strictEqual((await run('git push origin main', ctx({ permissions: ['files.read', 'commands.run'], commandsConsent: true }))).isError, false, 'CI-217: "Run commands" ticked on a card is consent for high risk too');
+		await svc.addProjectGrant('/p', 'risk:push');
 		assert.strictEqual((await run('git push origin main')).isError, false, 'always allowed in this project');
 		r = await run('rm -rf build', ctx({ permissions: ['files.read', 'commands.run'] }));
-		assert.deepStrictEqual([r.ask?.kind, r.ask?.kind === 'high' && r.ask.push], ['high', false]);
+		assert.deepStrictEqual([r.ask?.kind, r.ask?.kind === 'high' && r.ask.risks], ['high', ['delete']], 'the git push grant does not open rm -r');
+		r = await run('git push && rm -rf build');
+		assert.deepStrictEqual(r.ask?.kind === 'high' && r.ask.risks, ['push', 'delete'], 'both kinds are needed');
+		await svc.addProjectGrant('/p', 'risk:delete');
+		assert.strictEqual((await run('git push && rm -rf build')).isError, false, 'each kind granted');
 		assert.strictEqual((await run('rm -rf build', ctx({ approvedCommands: ['rm -rf build'] }))).isError, false);
 		// reads outside the project
 		r = await run('cat /other/o.txt');
@@ -278,7 +285,7 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		assert.strictEqual(JSON.parse(r.text).error, 'Refused: "/p/private/secret.txt" is outside the folders this AI Agent may use ("/p").');
 		assert.ok(!/protect|blacklist/i.test(r.text));
 		r = await run('ls');
-		assert.deepStrictEqual([r.ask?.kind, JSON.parse(r.text).error], ['protected', 'Not run: this command needs the user\'s OK.'], 'a listing of the folder that holds it');
+		assert.deepStrictEqual([r.isError, r.ask], [false, undefined], 'CI-217: a listing of the folder that holds it runs; its output is filtered');
 		assert.strictEqual((await run('ls src')).isError, false);
 		assert.strictEqual((await run('cat private/secret.txt', ctx({ approvedProtected: [id] }))).isError, false);
 		// the file tools: listings and searches skip it; a direct read answers like an outside path
@@ -297,30 +304,31 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		assert.deepStrictEqual([w.ask?.kind, w.ask?.kind === 'change' && w.ask.permission], ['change', 'files.create']);
 	});
 
-	test('the view: a protected location offers six answers; each allow needs the identity check; Cancel gives the buttons back', async function () {
+	test('the view: a protected location offers "Allow access…" (the identity check, then duration / scope / level) and Don\'t allow', async function () {
 		this.timeout(60000);
 		const { svc } = await setup(store);
 		await svc.setPin('482913', '482913');
 		svc.takeVerification();
+		await svc.addEntry('/p/private');
+		const entry = svc.entries()[0].id;
 		const host = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
 		try {
 			const got: IPermissionAnswer[] = [];
-			const r: IPermissionRequest = buildProtectedRequest({ id: 'v1', key: 'k', asker: 'central', who: 'Agent Central', tool: 'anyagent_read_file', args: { path: '/p/private/a' }, hit: { entry: 'e1', path: '/p/private/a' }, neutralFolder: '/p/private', why: 'read the plan' });
+			const r: IPermissionRequest = buildProtectedRequest({ id: 'v1', key: 'k', asker: 'central', who: 'Agent Central', tool: 'anyagent_read_file', args: { path: '/p/private/a' }, hit: { entry, path: '/p/private/a', project: '/p' }, neutralFolder: '/p/private', why: 'read the plan', workspace: 'DEMOW' });
 			const box = renderPermissionRequest(host, r, a => got.push(a));
 			const texts = [...box.getElementsByTagName('button')].map(b => b.textContent);
-			assert.deepStrictEqual(texts, ['Allow once', 'Allow for 15 minutes', 'Allow for 1 hour', 'Allow for today', 'Always allow in this project', 'Don\'t allow']);
+			assert.deepStrictEqual(texts, ['Allow access…', 'Don\'t allow']);
 			assert.match(box.textContent ?? '', /The AI's reason: read the plan/);
 			assert.match(box.textContent ?? '', /\/p\/private\/a/, 'the real path is shown to the user');
 			const click = (cls: string) => (box.getElementsByClassName(cls)[0] as HTMLButtonElement).click();
-			click('anyagent-permission-15m');
+			click('anyagent-permission-access');
 			await sleep(100);
-			const pin = box.getElementsByClassName('anyagent-identity-pin')[0] as HTMLInputElement;
-			assert.ok(pin, 'the identity check is shown');
+			assert.ok(box.getElementsByClassName('anyagent-identity-pin')[0], 'the identity check is shown');
 			assert.deepStrictEqual(got, [], 'nothing answered before the check');
 			(box.getElementsByClassName('anyagent-identity-cancel')[0] as HTMLButtonElement).click();
 			await sleep(20);
-			assert.ok(!(box.getElementsByClassName('anyagent-permission-1h')[0] as HTMLButtonElement).disabled, 'Cancel: the buttons work again');
-			click('anyagent-permission-1h');
+			assert.ok(!(box.getElementsByClassName('anyagent-permission-access')[0] as HTMLButtonElement).disabled, 'Cancel: the buttons work again');
+			click('anyagent-permission-access');
 			await sleep(100);
 			const pin2 = box.getElementsByClassName('anyagent-identity-pin')[0] as HTMLInputElement;
 			pin2.value = '000000';
@@ -332,9 +340,19 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 			const pin3 = box.getElementsByClassName('anyagent-identity-pin')[0] as HTMLInputElement;
 			pin3.value = '482913';
 			(box.getElementsByClassName('anyagent-identity-confirm')[0] as HTMLButtonElement).click();
-			for (let i = 0; i < 80 && got.length === 0; i++) { await sleep(100); }
-			assert.deepStrictEqual(got, [{ answer: '1h' }]);
-			assert.ok(svc.takeVerification(), 'the check passed just now (the host uses it up when it stores the grant)');
+			for (let i = 0; i < 80 && !box.getElementsByClassName('anyagent-access-allow')[0]; i++) { await sleep(100); }
+			// the panel: defaults Once + This workspace + Read
+			const duration = box.getElementsByClassName('anyagent-access-duration')[0] as HTMLSelectElement;
+			assert.strictEqual(duration.value, 'once');
+			assert.ok((box.getElementsByClassName('anyagent-access-scope-workspace')[0] as HTMLInputElement).checked);
+			assert.ok((box.getElementsByClassName('anyagent-access-level-read')[0] as HTMLInputElement).checked);
+			assert.match(box.getElementsByClassName('anyagent-access-path')[0].textContent ?? '', /\/p\/private/);
+			duration.value = '1h';
+			(box.getElementsByClassName('anyagent-access-allow')[0] as HTMLButtonElement).click();
+			for (let i = 0; i < 50 && got.length === 0; i++) { await sleep(50); }
+			assert.deepStrictEqual(got, [{ answer: 'once', marks: [entry], level: 'read' }]);
+			const g = svc.grants().find(x => x.type === 'protected');
+			assert.ok(g && g.type === 'protected' && g.workspace === 'DEMOW' && g.length === '1h' && g.level === 'read', JSON.stringify(g));
 			// Don't allow needs no check
 			const got2: IPermissionAnswer[] = [];
 			const box2 = renderPermissionRequest(host, { ...r, id: 'v2' }, a => got2.push(a));

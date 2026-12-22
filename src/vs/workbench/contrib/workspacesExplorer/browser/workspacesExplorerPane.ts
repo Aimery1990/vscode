@@ -4552,12 +4552,13 @@ export class MainWorkspaceViewPane extends ViewPane {
 				if (res.alreadyExists) {
 					this.notificationService.warn(`Workspace already exists at '${res.uri.fsPath}'. Opening workspace...`);
 				} else {
-					this.notificationService.status(`Created new workspace '${name}' with workspace.md & standard files.`, { hideAfter: 3000 });
+					this.notificationService.status(`Created new workspace '${name}'.`, { hideAfter: 3000 });
 				}
 
+				// UI-192: a new workspace keeps its files in .agents/ (ticket.md, README.md ...); there is no workspace.md to
+				// preview any more (that tab said "workspace.md cannot be found"), so only reveal the new workspace in the list
 				this.expandedWorkspaces.add(res.uri.toString());
-				const workspaceMdUri = URI.joinPath(res.uri, 'workspace.md');
-				await this.commandService.executeCommand('markdown.showPreview', workspaceMdUri);
+				await this.revealWorkspace(res.uri);
 			} catch (err) {
 				btn.disabled = false;
 				btn.style.opacity = '1';

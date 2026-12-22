@@ -4,6 +4,7 @@
 
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
 import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, NOTES_TRANSCRIPT, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, NO_PROGRESS_TOOLS_OFF_MESSAGE, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_MESSAGE, TOOLS_OFF_NOTICE, toolsOffDue, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
 import { coerceArgsToSchema, toolArgsErrorForModel } from '../common/toolArgs.js';
 import { failedResult, groupsNotSent, guideAfterFailure, runToolHelp, TOOL_HELP_TOOL, toolHelpTool } from '../common/toolSlim.js';
@@ -357,6 +358,13 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				if (await foldIntoNotes()) {
 					fitted = fit(maxInputChars);
 				}
+			}
+			// CI-217: calls the user ran again (after opening access) reach the model as normal tool calls with results
+			for (const x of callbacks.takeToolExchanges?.() ?? []) {
+				const call: IAgentToolCall = { id: `rerun_${generateUuid().slice(0, 8)}`, name: x.name, args: x.args };
+				const outcome: IAgentToolOutcome = { text: x.text, ...(x.isError ? { isError: true } : {}) };
+				adapter.addToolExchange(call, outcome);
+				log.push({ kind: 'tool', name: call.name, args: call.args, text: outcome.text, ...(outcome.isError ? { isError: true } : {}) });
 			}
 			const turnContext = {
 				token: cts.token,

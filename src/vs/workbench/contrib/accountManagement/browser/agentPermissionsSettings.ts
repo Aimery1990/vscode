@@ -11,7 +11,9 @@ import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
 import { renderIdentityCheck } from '../../aiAgent/browser/identityCheckView.js';
-import { BUILT_IN_PROTECTED, grantLengthWords, IAgentGrant, MASKED_LOCATION } from '../../aiAgent/common/agentProtection.js';
+import { BUILT_IN_PROTECTED, grantLengthWords, grantScopeWords, IAgentGrant, MASKED_LOCATION, projectGrantWords, PROTECTED_WAIT_DEFAULT_SECONDS, PROTECTED_WAIT_SETTING } from '../../aiAgent/common/agentProtection.js';
+import { renderAccessPanel } from '../../aiAgent/browser/accessPanel.js';
+import { RISK_KIND_WORDS } from '../../aiAgent/common/commandKind.js';
 import { PIN_RECOVERY_TEXT } from '../../aiAgent/common/identityPin.js';
 import { accButton, accPill } from '../../customModules/browser/componentCardStyles.js';
 
@@ -40,6 +42,8 @@ export interface IAgentPermissionsSettingsDeps {
 	readonly configuration: IConfigurationService;
 	readonly fileDialog: IFileDialogService;
 	readonly notifications: INotificationService;
+	/** CI-217: the codes of the AnyAgent workspaces ("Allow in a workspace…"). */
+	readonly workspaces?: () => Promise<string[]>;
 	/** Draws the page again (after a change). */
 	readonly redraw: () => void;
 }
@@ -95,7 +99,21 @@ export async function renderAgentPermissionsSettings(page: HTMLElement, deps: IA
 	const kindList = append(kinds, $('div.aas-list'));
 	row(kindList, 'aas-kind-read', Codicon.eye, 'Read-only commands', 'cd, ls, cat, grep, find, git log, git status, git diff and similar. They run right away inside the project\'s folders. The step shows "Read-only command, allowed automatically". A read outside the project asks you and is listed at the end of the answer.', accPill('No request', 'success'));
 	row(kindList, 'aas-kind-change', Codicon.edit, 'Change commands', 'Writing files, git add / commit / checkout / merge / stash, npm or pnpm install, builds and tests, and any command AnyAgent does not know. They ask once per project ("Always allow changing files and running commands in this project"). "Run commands" ticked on an AI Agent card, or Agent Central set to allow all, lets them run without asking.', accPill('Once per project'));
-	row(kindList, 'aas-kind-high', Codicon.warning, 'High-risk commands', 'rm -r, sudo, git push, git reset --hard, git clean, chmod / chown on many files, curl or wget that send data, publishing, other computers, and changes outside the project. They ask every time, also with "Run commands". Only git push can be always allowed in one project.', accPill('Every time'));
+	row(kindList, 'aas-kind-high', Codicon.warning, 'High-risk commands', 'rm -r, sudo, git push, git reset --hard, git clean, chmod / chown on many files, curl or wget that send data, publishing, other computers, and changes outside the project. They ask each time, unless you always allow that kind in the project ("Always allow git push in this project", "Always allow deleting folders and many files (rm -r) in this project" ...): each kind on its own. "Run commands" ticked on an AI Agent card is your consent for these too. In Agent Central "Allow all" does not cover them.', accPill('Ask, or per kind'));
+	// CI-217: the wait before a command runs with protected items left out (the 10 s card)
+	const waitNow = configuration.getValue<unknown>(PROTECTED_WAIT_SETTING);
+	const waitRow = row(kindList, 'aas-protected-wait-row', Codicon.clock, 'Wait before running with protected items left out', 'When a command or search would leave protected items out of its result, a card shows first: Run now, Allow access…, or wait and it runs with them left out. 0 runs at once without the card.');
+	const waitLabel = append(waitRow.actions, $('label.aas-check', { title: 'Seconds (0 = no wait)' }));
+	const waitInput = append(waitLabel, $<HTMLInputElement>('input.acc-input.aas-protected-wait', { type: 'number', min: '0', max: '120', step: '1', 'aria-label': 'Wait before running with protected items left out, in seconds', style: 'width: 64px;' }));
+	waitInput.value = String(typeof waitNow === 'number' && Number.isFinite(waitNow) ? waitNow : PROTECTED_WAIT_DEFAULT_SECONDS);
+	append(waitLabel, $('span', undefined, 's'));
+	waitInput.onchange = async () => {
+		const n = Math.max(0, Math.min(120, Math.round(Number(waitInput.value) || 0)));
+		waitInput.value = String(n);
+		await configuration.updateValue(PROTECTED_WAIT_SETTING, n, ConfigurationTarget.USER);
+		notifications.status(n === 0 ? 'Commands run at once with protected items left out.' : `Commands wait ${n} s before running with protected items left out.`, { hideAfter: 3000 });
+	};
+	row(kindList, 'aas-kind-protected', Codicon.lock, 'Protected locations', 'Always ask, also with "Run commands": only you can allow them, after your PIN. A command that would print or copy their contents without naming them (git diff, grep -r, tar ...) has those parts left out of its output, or asks first when that is not possible.', accPill('Always ask'));
 
 	// 2. Agent Central: allow all (moved here from the permission request)
 	const central = section(page, 'Agent Central', 'aas-central-allow-all');
@@ -103,8 +121,8 @@ export async function renderAgentPermissionsSettings(page: HTMLElement, deps: IA
 	const mode = configuration.getValue<unknown>(CENTRAL_MODE_SETTING);
 	const full = mode === 'full';
 	const allRow = row(centralList, 'aas-allow-all-row', Codicon.shield, 'Allow all for Agent Central', full
-		? 'On: Agent Central may read, create, change and delete files in its folders and run change commands without asking. High-risk commands and protected locations still ask.'
-		: 'Off: Agent Central reads files in its folders and asks before it changes anything. Turn it on to let it change files and run change commands without asking (high-risk commands and protected locations still ask).',
+		? 'On: Agent Central may read, create, change and delete files in its folders and run change commands without asking. High-risk commands still ask (unless that kind is always allowed in the project), and protected locations always ask.'
+		: 'Off: Agent Central reads files in its folders and asks before it changes anything. Turn it on to let it change files and run change commands without asking (high-risk commands still ask unless that kind is always allowed in the project; protected locations always ask).',
 		accPill(full ? 'On' : 'Off', full ? 'success' : 'neutral'));
 	const ssh = append(allRow.actions, $('label.aas-check', { title: 'Also SSH components (commands on other computers)' }));
 	const sshBox = append(ssh, $<HTMLInputElement>('input.aas-allow-all-ssh', { type: 'checkbox' }));
@@ -134,9 +152,12 @@ export async function renderAgentPermissionsSettings(page: HTMLElement, deps: IA
 	}
 	for (const g of projectGrants) {
 		const gone = missing.has(g.project);
-		const r = row(projectList, 'aas-project-grant-row', gone ? Codicon.warning : Codicon.folder, g.project, `${g.type === 'project' && g.what === 'push' ? 'git push without asking' : 'Changing files and running commands without asking'} · since ${when(g.at)} · Agent Central and every AI Agent card`,
+		const r = row(projectList, 'aas-project-grant-row', gone ? Codicon.warning : Codicon.folder, g.project, `${g.type === 'project' ? projectGrantWords(g.what, RISK_KIND_WORDS) : ''} without asking · since ${when(g.at)} · Agent Central and every AI Agent card`,
 			...(gone ? [missingPill()] : []));
 		r.row.dataset.project = g.project;
+		if (g.type === 'project') {
+			r.row.dataset.what = g.what;
+		}
 		if (gone) {
 			const clean = append(r.actions, button('Clean up', 'secondary', 'aas-clean-up', Codicon.trash, 'The folder does not exist any more: remove its grants and protected locations'));
 			clean.onclick = async () => { await permissions.removeProject(g.project); deps.redraw(); };
@@ -151,7 +172,7 @@ export async function renderAgentPermissionsSettings(page: HTMLElement, deps: IA
 	const protectedSec = section(page, 'Protected locations', 'aas-protected-locations', showBtn);
 	append(protectedSec, $('div.aas-desc.aas-protected-count', { style: 'padding: 0 16px 6px;' }, `${entries.length} protected location${entries.length === 1 ? '' : 's'}`));
 	append(protectedSec, $('div.aas-desc', { style: 'padding: 0 16px 8px;' }, 'The AI never sees these places: listings and searches leave them out, and a direct use is refused like any place outside its folders. When it needs one, you are asked on this computer and every choice needs your PIN. Only scrambled forms of the paths are stored; the readable list is kept encrypted.'));
-	append(protectedSec, $('div.aas-desc.aas-protected-builtin', { style: 'padding: 0 16px 8px;' }, `Built in: ${BUILT_IN_PROTECTED.filter(b => b.never).map(b => b.label).join(', ')} are never readable by the AI. ${BUILT_IN_PROTECTED.filter(b => !b.never).map(b => b.label).join(' and ')} ask you first.`));
+	append(protectedSec, $('div.aas-desc.aas-protected-builtin', { style: 'padding: 0 16px 8px;' }, `Built in (they ask you first): ${BUILT_IN_PROTECTED.filter(b => !b.never).map(b => b.label).join('; ')}. Never readable by the AI: ${BUILT_IN_PROTECTED.filter(b => b.never).map(b => b.label).join(', ')} and AnyAgent's own accounts.`));
 	const verifyHost = append(protectedSec, $('div.aas-protected-verify', { style: 'padding: 0 16px;' }));
 	const entryList = append(protectedSec, $('div.aas-list.aas-protected-list'));
 	const pathEls = new Map<string, HTMLElement>();
@@ -167,6 +188,22 @@ export async function renderAgentPermissionsSettings(page: HTMLElement, deps: IA
 		if (gone) {
 			const clean = append(actions, button('Clean up', 'secondary', 'aas-clean-up', Codicon.trash, 'The project folder does not exist any more: remove its protected locations and grants'));
 			clean.onclick = async () => { await permissions.removeProject(e.project!); deps.redraw(); };
+		}
+		// CI-217: allow it in a workspace or a project (identity check first; level and duration in the same panel)
+		const panelHost = append(main, $('div.aas-protected-allow-host'));
+		for (const [cls, text, where] of [['aas-protected-allow-ws', 'Allow in a workspace…', 'workspace'], ['aas-protected-allow-project', 'Allow in a project…', 'project']] as const) {
+			const b = append(actions, button(text, 'secondary', cls, undefined, `Let the AI use this location in ${where === 'workspace' ? 'one AnyAgent workspace' : 'one project folder'} (after your PIN or Touch ID)`));
+			b.onclick = async () => {
+				if (panelHost.childElementCount) {
+					return;
+				}
+				const workspaces = (await deps.workspaces?.()) ?? [];
+				const result = await renderAccessPanel(panelHost, permissions, { entries: [e.id], ...(e.project ? { project: e.project } : {}), settings: { workspaces, where }, who: 'Settings', reason: 'allow this protected location' });
+				if (result) {
+					notifications.status(`Allowed in ${result.scope.workspace ? `workspace ${result.scope.workspace}` : `project ${result.scope.project}`}.`, { hideAfter: 3000 });
+					deps.redraw();
+				}
+			};
 		}
 		const remove = append(actions, button('Remove', 'danger', 'aas-protected-remove', undefined, 'Stop protecting this location'));
 		remove.onclick = async () => { await permissions.removeEntry(e.id); deps.redraw(); };
@@ -186,8 +223,10 @@ export async function renderAgentPermissionsSettings(page: HTMLElement, deps: IA
 		const r = append(grantList, $('div.aas-row.aas-protected-grant-row', { 'data-grant': g.id }));
 		append(r, $('div.aas-row-lead', undefined, renderIcon(Codicon.unlock)));
 		const main = append(r, $('div.aas-row-main', { style: 'min-width: 0;' }));
-		append(main, $('div.aas-title-line', undefined, name, accPill(g.until ? `until ${when(g.until).slice(11)}` : 'Always in this project')));
-		append(main, $('div.aas-desc', undefined, `Allowed ${grantLengthWords(g.length)} · project ${g.project} · ${when(g.at)}`));
+		r.dataset.scope = g.workspace ? `workspace:${g.workspace}` : `project:${g.project}`;
+		r.dataset.level = g.level ?? 'read';
+		append(main, $('div.aas-title-line', undefined, name, accPill(grantScopeWords(g)), accPill(g.level === 'change' ? 'Read and change' : 'Read'), accPill(g.until ? `until ${when(g.until)}` : 'Always')));
+		append(main, $('div.aas-desc', undefined, `Allowed ${grantLengthWords(g.length)} · ${grantScopeWords(g)} · ${g.level === 'change' ? 'read and change' : 'read'} · since ${when(g.at)}`));
 		const revoke = append(append(r, $('div.aas-row-actions')), button('Revoke', 'danger', 'aas-revoke-protected', undefined, 'The AI is refused again; you are asked next time'));
 		revoke.onclick = async () => { await permissions.revokeGrant(g.id); deps.redraw(); };
 		grantEls.set(g.id, name);

@@ -268,11 +268,11 @@ export class ProjectMapService implements IProjectMapService {
 	}
 
 	/** CI-216: the protected locations inside the folder: every answer of the map leaves them out without a word. */
-	private hiddenOf(real: string): { hidden?: readonly string[]; hiddenIgnoreCase?: boolean } {
+	private async hiddenOf(real: string): Promise<{ hidden?: readonly string[]; hiddenIgnoreCase?: boolean; hideSecret?: boolean }> {
 		try {
 			const perms = this.instantiationService.invokeFunction(a => a.get(IAgentPermissionsService));
-			const hidden = perms.hiddenInside(real, [real]);
-			return hidden.length ? { hidden, hiddenIgnoreCase: perms.flavor().caseInsensitive } : {};
+			const hidden = await perms.hiddenInside(real, [real]);
+			return { hideSecret: true, ...(hidden.length ? { hidden, hiddenIgnoreCase: perms.flavor().caseInsensitive } : {}) };
 		} catch {
 			return {};
 		}
@@ -280,7 +280,7 @@ export class ProjectMapService implements IProjectMapService {
 
 	private async request(folder: string, workspace: WorkspaceArg): Promise<IFolderRequest> {
 		const real = await this.realFolder(folder);
-		const base = { folder: real, secretFile: SECRET_PATH_PATTERNS.file, secretFolder: SECRET_PATH_PATTERNS.folder, ...this.hiddenOf(real) };
+		const base = { folder: real, secretFile: SECRET_PATH_PATTERNS.file, secretFolder: SECRET_PATH_PATTERNS.folder, ...(await this.hiddenOf(real)) };
 		const node = this.node();
 		if (!node) {
 			return { ...base, why: NOT_AVAILABLE };

@@ -10,7 +10,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { ISecretStorageService } from '../../../../platform/secrets/common/secrets.js';
 import { AuthenticationSession, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { LatestPassRunner } from '../../../services/authentication/common/latestPass.js';
-import { ALIYUN_PROVIDER_ID, getDefaultBaseUrl, IAgentCredential, IAgentCredentialService, IAgentModelReference, setGlobalDefaultModel } from '../common/agentsManager.js';
+import { ALIYUN_PROVIDER_ID, getDefaultBaseUrl, IAgentCredential, IAgentCredentialService, IAgentModelReference, IPromptHistoryMessage, setGlobalDefaultModel } from '../common/agentsManager.js';
 import { IRequestService, asJson, asText } from '../../../../platform/request/common/request.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { aliyunCredentialBaseUrl, pickQwenTtsCredential, QwenTtsHttp, qwenTtsCredentialError, synthesizeQwenSpeech, wrapPcmInWav } from '../common/qwenTts.js';
@@ -779,8 +779,11 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		}
 	}
 
-	async executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string): Promise<{ success: boolean; text?: string; error?: string }> {
+	async executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string, history?: readonly IPromptHistoryMessage[]): Promise<{ success: boolean; text?: string; error?: string }> {
 		await this.initializationPromise;
+		// CI-221: the earlier turns of an AI Prompt card's conversation, sent before `prompt`
+		const earlier: IChatMessagePayload[] = (history ?? []).map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }));
+		const flatPrompt = earlier.length ? `${earlier.map(m => `${m.role === 'assistant' ? 'AI' : 'User'}:\n${m.content}`).join('\n\n')}\n\nUser:\n${prompt}` : prompt;
 		// CI-141: the card's own credential first (it used to be ignored: the first credential of the provider was taken)
 		const ownCred = credentialId ? this._credentials.find(c => c.id === credentialId && c.isEnabled !== false && (!targetProviderId || c.providerId === targetProviderId)) : undefined;
 		if (ownCred) {
@@ -849,7 +852,9 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		try {
 			if (cred.providerId === 'gemini') {
 				const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${sanitizedModel}:generateContent?key=${apiKey}`;
-				const contents: Array<{ parts: Array<{ text: string }> }> = [{ parts: [{ text: prompt }] }];
+				const contents: Array<{ role?: string; parts: Array<{ text: string }> }> = earlier.length
+					? [...earlier.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })), { role: 'user', parts: [{ text: prompt }] }]
+					: [{ parts: [{ text: prompt }] }];
 				const payload: { contents: typeof contents; system_instruction?: { parts: Array<{ text: string }> } } = { contents };
 				if (systemPrompt) {
 					payload.system_instruction = { parts: [{ text: systemPrompt }] };
@@ -862,7 +867,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				const payload: { model: string; max_tokens: number; messages: IChatMessagePayload[]; system?: string } = {
 					model: sanitizedModel,
 					max_tokens: 8192,
-					messages: [{ role: 'user', content: prompt }]
+					messages: [...earlier, { role: 'user', content: prompt }]
 				};
 				if (systemPrompt) {
 					payload.system = systemPrompt;
@@ -894,7 +899,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 					if (systemPrompt) {
 						messages.push({ role: isReasoningOrNewer ? 'developer' : 'system', content: systemPrompt });
 					}
-					messages.push({ role: 'user', content: prompt });
+					messages.push(...earlier, { role: 'user', content: prompt });
 
 					// Do not artificially cap max_completion_tokens at 4096, because reasoning models (e.g. gpt-6.1-sol, gpt-5.x, o1/o3/o4)
 					// count internal reasoning_tokens against max_completion_tokens and would exhaust 4096 tokens before writing visible output.
@@ -947,7 +952,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 
 					// 2. Handle system/developer role restriction (e.g. o1-mini / o1-preview)
 					if (systemPrompt && (errText.includes('\'system\'') || errText.includes('\'developer\'') || errText.includes('role') || errText.includes('messages[0]'))) {
-						payload.messages = [{ role: 'user', content: `${systemPrompt}\n\n${prompt}` }];
+						payload.messages = [...earlier, { role: 'user', content: `${systemPrompt}\n\n${prompt}` }];
 						res = await this._executeRequest(`${cleanBase}/chat/completions`, headers, JSON.stringify(payload));
 						if (res.success) { return res; }
 						errText = res.message || '';
@@ -965,7 +970,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 					if (errText.includes('v1/responses') || errText.includes('responses endpoint') || errText.includes('REASONING_TOKEN_LIMIT_EXCEEDED') || isReasoningOrNewer) {
 						const responsesPayload: { model: string; input: string; instructions?: string } = {
 							model: activeModel,
-							input: prompt
+							input: flatPrompt
 						};
 						if (systemPrompt) {
 							responsesPayload.instructions = systemPrompt;
@@ -982,7 +987,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 					if (!res.success && (errText.includes('v1/completions') || errText.includes('not a chat model') || errText.includes('v1/chat/completions endpoint'))) {
 						const completionPayload = {
 							model: activeModel,
-							prompt: systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt,
+							prompt: systemPrompt ? `${systemPrompt}\n\n${flatPrompt}` : flatPrompt,
 							max_tokens: 4096
 						};
 						const compRes = await this._executeRequest(`${cleanBase}/completions`, headers, JSON.stringify(completionPayload));

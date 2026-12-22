@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { leftOutCallOf } from '../common/leftOutCalls.js';
 import { $, append } from '../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -9,9 +10,9 @@ import { Emitter, Event } from '../../../../base/common/event.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { INotificationHandle, INotificationService, NotificationPriority, Severity } from '../../../../platform/notification/common/notification.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { IPermissionAnswer, IPermissionRequest, PermissionAnswerKind, shortRequestSentence } from '../common/permissionRequest.js';
+import { IPermissionAnswer, IPermissionRequest, shortRequestSentence } from '../common/permissionRequest.js';
 import { agentPermissionsForViews } from './agentPermissionsService.js';
-import { renderIdentityCheck } from './identityCheckView.js';
+import { renderAccessPanel } from './accessPanel.js';
 
 /*
  * CI-202 (ANYAG-0873): the permission requests waiting for the user in this window (Agent Central chats and AI Agent
@@ -26,6 +27,7 @@ interface IPending {
 
 class PermissionRequests {
 	private readonly pending = new Map<string, IPending>();
+	private readonly timers = new Map<string, { readonly handle: number; readonly end: number }>();
 	private readonly _onDidChange = new Emitter<IPermissionRequest>();
 	/** Fires with a request when it is shown and when it is answered. */
 	readonly onDidChange: Event<IPermissionRequest> = this._onDidChange.event;
@@ -37,14 +39,38 @@ class PermissionRequests {
 		}
 		return new Promise<IPermissionAnswer>(resolve => {
 			const sub = token.onCancellationRequested(() => this.answer(request.id, { answer: 'cancelled' }));
+			// CI-217: the 10 s card runs by itself (protected items left out) when nobody answers it
+			if (request.autoAnswerMs !== undefined) {
+				this.timers.set(request.id, { handle: mainWindow.setTimeout(() => this.answer(request.id, { answer: 'once' }), request.autoAnswerMs), end: Date.now() + request.autoAnswerMs });
+			}
 			this.pending.set(request.id, {
 				request, resolve: a => {
 					sub.dispose();
+					this.holdCountdown(request.id);
 					resolve(a);
 				}
 			});
 			this._onDidChange.fire(request);
 		});
+	}
+
+	/** CI-217: stops the countdown of a 10 s card (the user opened "Allow access…"): it waits for the click now. */
+	holdCountdown(id: string): void {
+		const t = this.timers.get(id);
+		if (t !== undefined) {
+			mainWindow.clearTimeout(t.handle);
+			this.timers.delete(id);
+		}
+	}
+
+	/** CI-217: when the countdown of a 10 s card ends (undefined: not counting). */
+	countdownEnd(id: string): number | undefined {
+		return this.timers.get(id)?.end;
+	}
+
+	/** CI-217: whether the countdown of a 10 s card still runs. */
+	isCounting(id: string): boolean {
+		return this.timers.has(id);
 	}
 
 	/** The user's answer (a click). False when the request is not waiting any more. */
@@ -85,8 +111,8 @@ const SECONDARY = `${BTN} background: var(--vscode-button-secondaryBackground); 
  * CI-202: the one permission request view (Agent Central and the AI Agent card): the sentence, the exact call and the
  * buttons Allow once / Always allow ... / Don't allow. `onAnswer` gets the click. CI-216: the title says what kind of
  * request it is ("Outside this project", "Change in this project", "High-risk command", "Protected location"), the AI's
- * reason is shown, and a protected location offers Allow once / for 15 minutes / 1 hour / today / always in this
- * project, each only after the identity check. "Allow all for Agent Central" is in Settings, not here.
+ * reason is shown. CI-217: a protected location and the 10 s card offer "Allow access…" (renderAccessButtons). "Allow
+ * all for Agent Central" is in Settings, not here.
  */
 export function renderPermissionRequest(parent: HTMLElement, r: IPermissionRequest, onAnswer: (a: IPermissionAnswer) => void): HTMLElement {
 	const box = append(parent, $('div.anyagent-permission-request', {
@@ -101,10 +127,10 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 	}
 	views.add(box);
 	const head = append(box, $('div.anyagent-permission-request-title', { style: 'display: flex; align-items: center; gap: 6px; font-weight: 600;' }));
-	const headIcon = r.kind === 'protected' ? Codicon.lock : r.kind === 'risk' ? Codicon.warning : r.outside ? Codicon.folderOpened : Codicon.shield;
+	const headIcon = r.kind === 'protected' || r.kind === 'wait' ? Codicon.lock : r.kind === 'risk' ? Codicon.warning : r.outside ? Codicon.folderOpened : Codicon.shield;
 	append(head, $(`span${ThemeIcon.asCSSSelector(headIcon)}`, { 'aria-hidden': 'true', style: 'color: var(--vscode-editorWarning-foreground, #cca700);' }));
 	append(head, $('span', undefined, r.heading ?? 'Permission needed'));
-	append(box, $('div.anyagent-permission-request-sentence', { style: 'line-height: 1.45; word-break: break-word;' }, r.sentence));
+	const sentence = append(box, $('div.anyagent-permission-request-sentence', { style: 'line-height: 1.45; word-break: break-word;' }, r.sentence));
 	if (r.why) {
 		append(box, $('div.anyagent-permission-request-why', { style: 'line-height: 1.4; word-break: break-word; opacity: 0.9;' }, `The AI's reason: ${r.why}`));
 	}
@@ -117,28 +143,6 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 	let answered = false;
 	const controls: HTMLButtonElement[] = [];
 	const setEnabled = (on: boolean) => controls.forEach(el => el.disabled = !on);
-	/** CI-216: a protected location: the identity check first (Cancel: the buttons work again) */
-	const checked = (a: IPermissionAnswer) => {
-		const service = agentPermissionsForViews();
-		if (r.kind !== 'protected' || a.answer === 'deny') {
-			answered = true;
-			onAnswer(a);
-			return;
-		}
-		if (!service) {
-			answered = true;
-			onAnswer({ answer: 'deny' });
-			return;
-		}
-		void renderIdentityCheck(box, service, 'allow this protected location').then(ok => {
-			if (ok) {
-				answered = true;
-				onAnswer(a);
-			} else {
-				setEnabled(true);
-			}
-		});
-	};
 	const button = (cls: string, text: string, title: string, style: string, icon: ThemeIcon | undefined, a: () => IPermissionAnswer) => {
 		const b = append(row, $<HTMLButtonElement>(`button.${cls}`, { type: 'button', title, style }));
 		if (icon) {
@@ -152,23 +156,104 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 				return;
 			}
 			setEnabled(false);
-			checked(a());
+			answered = true;
+			onAnswer(a());
 		};
 		return b;
 	};
-	button('anyagent-permission-once', r.onceLabel ?? 'Allow once', r.kind === 'confirm' ? 'Confirm the script (like Confirm on the card) and run this step now' : 'Run this one call now; ask again next time', PRIMARY, Codicon.check, () => ({ answer: 'once' }));
-	if (r.kind === 'protected') {
-		const timed: [PermissionAnswerKind, string, string][] = [['15m', 'Allow for 15 minutes', 'anyagent-permission-15m'], ['1h', 'Allow for 1 hour', 'anyagent-permission-1h'], ['today', 'Allow for today', 'anyagent-permission-today']];
-		for (const [answer, text, cls] of timed) {
-			button(cls, text, `Every AI run in this project may use this location ${text.replace(/^Allow /, '')}; you can revoke it in Settings > Workspace Permissions`, SECONDARY, undefined, () => ({ answer }));
-		}
+	if (r.kind === 'protected' || r.kind === 'wait') {
+		renderAccessButtons(box, sentence, row, r, controls, setEnabled, a => { answered = true; onAnswer(a); }, () => answered);
+		return box;
 	}
+	button('anyagent-permission-once', r.onceLabel ?? 'Allow once', r.kind === 'confirm' ? 'Confirm the script (like Confirm on the card) and run this step now' : 'Run this one call now; ask again next time', PRIMARY, Codicon.check, () => ({ answer: 'once' }));
 	if (r.alwaysLabel) {
 		// CI-203: a request for one call only (another workspace, unlocking a canvas ...) has no Always button
 		button('anyagent-permission-always', r.alwaysLabel, r.alwaysTitle, SECONDARY, undefined, () => ({ answer: 'always' }));
 	}
 	button('anyagent-permission-deny', r.denyLabel ?? 'Don\'t allow', 'Do not run it; the agent goes on without it', SECONDARY, Codicon.close, () => ({ answer: 'deny' }));
 	return box;
+}
+
+/**
+ * CI-217: the buttons of a protected location request and of the 10 s card. Protected: "Allow access…" (the identity
+ * check, then the one access panel: duration, scope, level) and "Don't allow". The 10 s card: a countdown, "Run now",
+ * "Allow access…" and "Don't ask again in this chat" (this run, on a card); nobody answering runs it with the protected
+ * items left out. The panel shows the paths only after the check; the request itself never does.
+ */
+function renderAccessButtons(box: HTMLElement, sentence: HTMLElement, row: HTMLElement, r: IPermissionRequest, controls: HTMLButtonElement[], setEnabled: (on: boolean) => void, answer: (a: IPermissionAnswer) => void, isAnswered: () => boolean): void {
+	const add = (cls: string, text: string, title: string, style: string, icon: ThemeIcon | undefined, run: () => void) => {
+		const b = append(row, $<HTMLButtonElement>(`button.${cls}`, { type: 'button', title, style }));
+		if (icon) {
+			append(b, $(`span${ThemeIcon.asCSSSelector(icon)}`, { 'aria-hidden': 'true' }));
+		}
+		append(b, $('span', undefined, text));
+		controls.push(b);
+		b.onclick = e => {
+			e.stopPropagation();
+			if (isAnswered() || b.disabled) {
+				return;
+			}
+			run();
+		};
+		return b;
+	};
+	const wait = r.kind === 'wait';
+	let countdown: number | undefined;
+	const end = permissionRequests.countdownEnd(r.id);
+	if (wait && end !== undefined) {
+		// the sentence counts down (the request answers itself when it reaches 0)
+		const tick = () => {
+			if (!box.isConnected || !permissionRequests.isCounting(r.id)) {
+				if (countdown !== undefined) {
+					mainWindow.clearInterval(countdown);
+				}
+				return;
+			}
+			sentence.textContent = `Running in ${Math.max(0, Math.ceil((end - Date.now()) / 1000))} s with them left out.`;
+		};
+		countdown = mainWindow.setInterval(tick, 250);
+		tick();
+	} else if (wait && permissionRequests.isWaiting(r.id)) {
+		sentence.textContent = 'Waiting for your choice.';
+	}
+	const stopCountdown = () => {
+		if (countdown !== undefined) {
+			mainWindow.clearInterval(countdown);
+			countdown = undefined;
+		}
+		permissionRequests.holdCountdown(r.id);
+		if (wait) {
+			sentence.textContent = 'Waiting for your choice.';
+		}
+	};
+	if (wait) {
+		add('anyagent-permission-once', 'Run now', 'Run it now with the protected items left out', PRIMARY, Codicon.play, () => { setEnabled(false); stopCountdown(); answer({ answer: 'once' }); });
+	}
+	add('anyagent-permission-access', 'Allow access…', 'Confirm it is you (PIN or Touch ID), then choose what to allow, for how long and where', wait ? SECONDARY : PRIMARY, Codicon.unlock, () => {
+		const service = agentPermissionsForViews();
+		if (!service) {
+			setEnabled(false);
+			answer(wait ? { answer: 'once' } : { answer: 'deny' });
+			return;
+		}
+		stopCountdown();
+		setEnabled(false);
+		const entries = wait ? [...(r.waitEntries ?? [])] : r.hit ? [r.hit.entry] : [];
+		const level = (wait ? r.level : r.hit?.access) === 'change' ? 'change' : 'read';
+		void renderAccessPanel(box, service, { entries, project: r.hit?.project ?? r.project, workspace: r.workspace, level, who: r.who, reason: 'allow access to a protected location' }).then(result => {
+			if (result) {
+				answer({ answer: 'once', marks: result.marks, level: result.level });
+			} else {
+				setEnabled(true);
+			}
+		});
+	});
+	if (wait) {
+		const where = r.asker === 'central' ? 'in this chat' : 'in this run';
+		add('anyagent-permission-no-wait', `Don't ask again ${where}`, `Run with the protected items left out at once, without this wait, ${where}`, SECONDARY, undefined, () => { setEnabled(false); stopCountdown(); answer({ answer: 'once', noWaitAgain: true }); });
+	} else {
+		add('anyagent-permission-deny', r.denyLabel ?? 'Don\'t allow', 'Do not run it; the agent goes on without it', SECONDARY, Codicon.close, () => { setEnabled(false); answer({ answer: 'deny' }); });
+	}
 }
 
 /**
@@ -229,6 +314,9 @@ export function askCardPermission(notifications: INotificationService | undefine
 			handle = notifications.prompt(Severity.Warning, `${shortRequestSentence(request)} The run waits for your answer.`, request.kind === 'protected' ? [
 				{ label: 'Review', run: () => openPermissionRequestDialog(request) },
 				{ label: 'Don\'t allow', run: answer({ answer: 'deny' }) }
+			] : request.kind === 'wait' ? [
+				{ label: 'Run now', run: answer({ answer: 'once' }) },
+				{ label: 'Allow access…', run: () => openPermissionRequestDialog(request) }
 			] : [
 				{ label: request.onceLabel ?? 'Allow once', run: answer({ answer: 'once' }) },
 				...(request.alwaysLabel ? [{ label: 'Always allow', run: answer({ answer: 'always' }) }] : []),
@@ -260,4 +348,70 @@ export function askCardPermission(notifications: INotificationService | undefine
 		handle = undefined;
 	});
 	return answered;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// CI-217: "Some protected items were left out of this result." -> Allow access… -> Run again
+// ---------------------------------------------------------------------------------------------------------------------
+
+export type { ILeftOutCall } from '../common/leftOutCalls.js';
+export { registerLeftOut } from '../common/leftOutCalls.js';
+
+/** CI-217: the muted note of a step whose result left protected items out (shown to the user only). */
+export const LEFT_OUT_NOTE = 'Some protected items were left out of this result.';
+
+/** CI-217: the note and its "Allow access…" text button, for a step row (Agent Central and the AI Agent card). */
+export function renderLeftOutNote(parent: HTMLElement, key: string): HTMLElement {
+	const box = append(parent, $('span.anyagent-left-out', { style: 'display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; opacity: 0.85; flex-wrap: wrap;' }));
+	append(box, $(`span${ThemeIcon.asCSSSelector(Codicon.lock)}`, { 'aria-hidden': 'true' }));
+	append(box, $('span.anyagent-left-out-text', undefined, LEFT_OUT_NOTE));
+	const b = append(box, $<HTMLButtonElement>('button.anyagent-left-out-allow', { type: 'button', title: 'See what was left out (after your PIN or Touch ID) and allow access to it', style: `${SECONDARY} font-size: 11.5px; padding: 1px 8px;` }));
+	append(b, $('span', undefined, 'Allow access…'));
+	b.onclick = e => { e.preventDefault(); e.stopPropagation(); openAllowAccessDialog(key); };
+	return box;
+}
+
+/**
+ * CI-217: the dialog of "Allow access…": the identity check, then the protected items the result left out (shown now
+ * only), which to allow, for how long and at which level; then "Run again" runs the same call with that access (the AI
+ * gets the new result as a normal tool result).
+ */
+export function openAllowAccessDialog(key: string): void {
+	const call = leftOutCallOf(key);
+	const service = agentPermissionsForViews();
+	const doc = mainWindow.document;
+	const overlay = append(doc.body, $('div.anyagent-allow-access-dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Allow access to protected items', style: 'position: fixed; inset: 0; z-index: 2600; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.35);' }));
+	const panel = append(overlay, $('div', { style: 'width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 64px); overflow: auto; padding: 10px 14px; border-radius: 6px; background: var(--vscode-editorWidget-background); color: var(--vscode-foreground); box-shadow: 0 4px 24px rgba(0, 0, 0, 0.35); display: flex; flex-direction: column; gap: 8px; font-size: 12.5px;' }));
+	const head = append(panel, $('div', { style: 'display: flex; align-items: center; gap: 6px; font-weight: 600;' }));
+	append(head, $(`span${ThemeIcon.asCSSSelector(Codicon.lock)}`, { 'aria-hidden': 'true' }));
+	append(head, $('span', { style: 'flex: 1;' }, 'Allow access to protected items'));
+	const close = append(head, $<HTMLButtonElement>('button.anyagent-allow-access-close', { type: 'button', title: 'Close', 'aria-label': 'Close', style: 'background: none; border: none; color: var(--vscode-foreground); cursor: pointer;' }));
+	append(close, $(`span${ThemeIcon.asCSSSelector(Codicon.close)}`, { 'aria-hidden': 'true' }));
+	close.onclick = () => overlay.remove();
+	if (!call || !service) {
+		append(panel, $('div', undefined, 'This result can no longer be run again. Run the request again instead.'));
+		return;
+	}
+	append(panel, $('div', { style: 'line-height: 1.45;' }, `${LEFT_OUT_NOTE} Confirm it is you to see what was left out and allow access to it. ${call.who} sees it only after you allow it and run the call again.`));
+	const status = append(panel, $('div.anyagent-allow-access-status', { role: 'status', style: 'opacity: 0.9;' }));
+	void renderAccessPanel(panel, service, { entries: call.entries, project: call.project, workspace: call.workspace, level: call.level ?? 'read', who: call.who, reason: 'see what was left out' }).then(result => {
+		if (!result) {
+			overlay.remove();
+			return;
+		}
+		status.textContent = result.duration === 'once' ? 'Allowed for the run again only.' : 'Allowed. You can revoke it in Settings > Workspace Permissions.';
+		const row = append(panel, $('div', { style: 'display: flex; gap: 6px; align-items: center; flex-wrap: wrap;' }));
+		const again = append(row, $<HTMLButtonElement>('button.anyagent-allow-access-rerun', { type: 'button', title: 'Run the same call again with this access; the AI gets the new result', style: PRIMARY }));
+		append(again, $(`span${ThemeIcon.asCSSSelector(Codicon.refresh)}`, { 'aria-hidden': 'true' }));
+		append(again, $('span', undefined, 'Run again'));
+		again.onclick = async () => {
+			again.disabled = true;
+			status.textContent = 'Running again…';
+			try {
+				status.textContent = await call.rerun(result.marks);
+			} catch (err) {
+				status.textContent = `It could not run again. Original error: ${err instanceof Error ? err.message : String(err)}`;
+			}
+		};
+	});
 }

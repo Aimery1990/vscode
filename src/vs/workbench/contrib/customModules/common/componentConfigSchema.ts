@@ -7,7 +7,9 @@ import { findPlaintextBrowserCredentials, normalizeBrowserCredentials } from './
 import { ConfigPropRole, IComponentConfigProp, getComponentProps, getComponentSpec } from './componentRegistry.js';
 import { IGitComponentConfig, validateGitConfig } from './gitComponent.js';
 import { scheduleConfigProblems } from './scheduleComponent.js';
+import { quizConfigProblems } from './quizComponent.js';
 import { IShellComponentConfig, validateShellConfig } from './shellComponent.js';
+import { promptFixAttemptsProblem } from './promptChat.js';
 
 /*
  * Per-component configuration validation (CI-32), driven by the `props` schema of componentRegistry.ts.
@@ -156,6 +158,23 @@ export function validateComponentConfig(type: string, config: Readonly<Record<st
 			if (!errors.some(e => e.prop === problem.prop) && (config[problem.prop] !== undefined || options.checkRequired !== false)) {
 				errors.push({ code: 'invalidValue', prop: problem.prop, message: `'${label}.${problem.prop}': ${problem.message}` });
 			}
+		}
+	}
+
+	if (spec.type === 'quiz') {
+		// CI-220: every question (types, options / blanks / items, media file names) and the AI settings
+		for (const problem of quizConfigProblems(config)) {
+			if (!errors.some(e => e.prop === problem.prop)) {
+				errors.push({ code: 'invalidValue', prop: problem.prop, message: `'${label}.${problem.prop}': ${problem.message}` });
+			}
+		}
+	}
+
+	if (spec.type === 'prompt') {
+		// CI-221: "Fix attempts on failure" is 0-3
+		const fixProblem = promptFixAttemptsProblem(config.promptFixAttempts);
+		if (fixProblem && !errors.some(e => e.prop === 'promptFixAttempts')) {
+			errors.push({ code: 'invalidValue', prop: 'promptFixAttempts', message: `'${label}.promptFixAttempts' ${fixProblem}.` });
 		}
 	}
 

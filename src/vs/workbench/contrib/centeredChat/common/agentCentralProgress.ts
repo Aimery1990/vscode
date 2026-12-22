@@ -42,6 +42,7 @@ export const AGENT_CENTRAL_TOOL_PLAIN_NAMES: Readonly<Record<string, string>> = 
 	anyagent_get_workflow_context: 'Reading what is around the workflow',
 	anyagent_get_workflow: 'Reading the workflow',
 	anyagent_edit_workflow: 'Changing the workflow',
+	anyagent_workflow_code: 'Working on the workflow as code',
 	anyagent_execute_workflow: 'Starting the workflow',
 	anyagent_get_workflow_state: 'Checking the workflow run',
 	anyagent_resume_workflow_step: 'Continuing the workflow run',
@@ -111,6 +112,8 @@ export interface IAgentStepRow {
 	readonly detail?: string;
 	/** CI-216: a short muted note after the words ("Read-only command, allowed automatically"). */
 	note?: string;
+	/** CI-217: the result left protected items out: the key of the call (the row offers "Allow access…"; never saved). */
+	leftOutKey?: string;
 }
 
 /** What is saved with a finished answer (short keys: it is stored with every answer of every chat). */
@@ -384,6 +387,9 @@ export class AgentCentralProgress {
 					}
 					if (e.outcome.note) {
 						row.note = e.outcome.note;
+					}
+					if (e.outcome.leftOutKey) {
+						row.leftOutKey = e.outcome.leftOutKey;
 					}
 				}
 				this.activity = 'waiting';

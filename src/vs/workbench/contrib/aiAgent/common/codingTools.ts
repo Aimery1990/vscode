@@ -213,6 +213,17 @@ export interface ICodingToolContext {
 	readonly whereToAddPermission?: (permission: string) => string;
 	/** CI-190: what the model is told to do after an access refusal (aiAgentAccessRefusal.ts: card / Agent Central advice). */
 	readonly refusalAdvice?: string;
+	/**
+	 * CI-217: "Run commands" ticked by the user on an AI Agent card is consent for every command, high risk included
+	 * (only protected locations still ask). Agent Central's "Allow all" is not: high-risk commands still ask there.
+	 */
+	readonly commandsConsent?: boolean;
+	/** CI-217: the AnyAgent workspace the run works for (its code, e.g. "DEMOW"): workspace grants on protected locations count. */
+	readonly workspaceCode?: string;
+	/** CI-217: how long to wait (ms) before running with protected items left out (0: no wait; undefined: nobody can be asked). */
+	readonly protectedWaitMs?: number;
+	/** CI-217: the user chose for this call: run with protected items left out now (Run now, or the wait ran out). */
+	readonly protectedWaitDone?: boolean;
 	/** CI-216: command lines the user allowed for this one call (Allow once). */
 	readonly approvedCommands?: readonly string[];
 	/** CI-216: protected locations the user allowed for this one call (Allow once). */
@@ -221,7 +232,7 @@ export interface ICodingToolContext {
 	 * CI-216: the protected location a real path is in (no grant covers it), set by the coding tools service. A hit is
 	 * refused with exactly the words of a path outside the folders; only the window learns it was protected.
 	 */
-	readonly protectedCheck?: (realPath: string) => Promise<IProtectedPathHit | undefined>;
+	readonly protectedCheck?: (realPath: string, access?: 'read' | 'change') => Promise<IProtectedPathHit | undefined>;
 }
 
 /** CI-216: a protected location a path hit (kept in the window; never in the model's text). */
@@ -230,6 +241,11 @@ export interface IProtectedPathHit {
 	readonly path: string;
 	readonly project?: string;
 	readonly builtIn?: string;
+	/** CI-217: the command reads a folder that holds this location (it is not named itself). */
+	readonly holds?: boolean;
+	/** CI-217: what the call does there; readOnly: it is allowed for reading only and this call changes it. */
+	readonly access?: 'read' | 'change';
+	readonly readOnly?: boolean;
 }
 
 /** Path segments / names of files that likely hold secrets: never read, written, listed in search results or deleted. */
@@ -256,15 +272,36 @@ export function isLikelySecretPath(path: string): boolean {
 	return /(^|\/)\.anyagent\/accounts(\/|$)/.test(joined) || /(^|\/)library\/keychains(\/|$)/.test(joined) || /(^|\/)\.config\/gcloud(\/|$)/.test(joined);
 }
 
-/** A command that names a likely-secret file (cat .env, cp ~/.ssh/id_rsa ...): refused (a best-effort check). */
-export function commandNamesSecretFile(command: string): string | undefined {
-	for (const raw of command.split(/[\s'"`;|&<>()=,]+/)) {
-		const token = raw.trim();
-		if (token && !/^-/.test(token) && isLikelySecretPath(token)) {
-			return token;
-		}
+/**
+ * CI-217: the paths the AI never uses, whatever the user allows: the system keychains and AnyAgent's own accounts
+ * (its secret storage). Everything else that likely holds secrets (.ssh, .env, keys ...) is a built-in protected
+ * location the user can allow (agentProtection.ts).
+ */
+export function isNeverReadablePath(path: string): boolean {
+	const segs = path.split(/[/\\]+/).filter(Boolean);
+	if (segs.length === 0) {
+		return false;
 	}
-	return undefined;
+	if (/\.(?:keychain|keychain-db)$/i.test(segs[segs.length - 1]) || segs.some(s => /^keychains$/i.test(s))) {
+		return true;
+	}
+	const joined = segs.join('/').toLowerCase();
+	return /(^|\/)\.anyagent\/accounts(\/|$)/.test(joined) || /(^|\/)library\/keychains(\/|$)/.test(joined);
+}
+
+/** The words of tokens of a command (a best-effort scan for paths it does not name as arguments, e.g. inside a script). */
+export function commandTokens(command: string): string[] {
+	return command.split(/[\s'"`;|&<>()=,]+/).map(t => t.trim()).filter(t => t && !/^-/.test(t));
+}
+
+/** A command that names a likely-secret file (cat .env, cp ~/.ssh/id_rsa ...) (a best-effort check). */
+export function commandNamesSecretFile(command: string): string | undefined {
+	return commandTokens(command).find(isLikelySecretPath);
+}
+
+/** CI-217: a command that names a path the AI never uses (keychains, AnyAgent's accounts): refused. */
+export function commandNamesNeverReadable(command: string): string | undefined {
+	return commandTokens(command).find(isNeverReadablePath);
 }
 
 function isInsideFolder(p: IPath, path: string, folder: string): boolean {
@@ -292,7 +329,7 @@ export interface IResolvedPath {
  * resolved, then symlinks (realpath of the path, or of its nearest existing parent for a new file), so a link cannot
  * lead out of the allowed folders. Likely-secret files and protected folders are refused.
  */
-export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw: unknown, realpath: (path: string) => Promise<string | undefined>, what = 'path'): Promise<IResolvedPath | IPathRefusal> {
+export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw: unknown, realpath: (path: string) => Promise<string | undefined>, what = 'path', access: 'read' | 'change' = 'read'): Promise<IResolvedPath | IPathRefusal> {
 	const text = typeof raw === 'string' ? raw.trim().replace(/^file:\/\//, '') : '';
 	// CI-190: the folder the user would add (a file's folder; a folder / cwd itself)
 	const folderOf = (full: string) => what === 'path' ? p.dirname(full) : full;
@@ -315,7 +352,9 @@ export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw:
 		const error = `Refused: "${text}" is outside the folders ${ctx.who} may use (${named}).`;
 		return { error, refusal: { kind: 'folder', missing: folderOf(requested), whereToAdd: ctx.whereToAdd, error } };
 	};
-	if (isLikelySecretPath(requested)) {
+	// CI-217: keychains and AnyAgent's accounts are never used; other secret files are protected locations (the user is
+	// asked) when the window checks them, else refused as before
+	if (isNeverReadablePath(requested) || (!ctx.protectedCheck && isLikelySecretPath(requested))) {
 		return { error: `Refused: "${text}" looks like a file that holds secrets (passwords, keys, tokens), so ${ctx.who} never reads, writes or deletes it.` };
 	}
 	// realpath of the path, or of its nearest existing parent (a file that does not exist yet)
@@ -335,9 +374,17 @@ export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw:
 		cur = parent;
 	}
 	const final = real !== undefined ? (rest.length ? p.join(real, ...rest) : real) : requested;
+	if (isNeverReadablePath(final)) {
+		return { error: `Refused: "${text}" leads to a file that likely holds secrets, so ${ctx.who} never reads, writes or deletes it.` };
+	}
+	for (const prot of ctx.protectedFolders ?? []) {
+		if (isInsideFolder(p, final, prot)) {
+			return { error: `Refused: "${text}" is in a folder of AnyAgent's own data (${prot}), which ${ctx.who} never uses.` };
+		}
+	}
 	if (ctx.protectedCheck) {
 		// CI-216: a protected location answers exactly like a path outside the folders (the window asks the user)
-		const hit = await ctx.protectedCheck(final);
+		const hit = await ctx.protectedCheck(final, access);
 		if (hit) {
 			return { ...outside(), protectedHit: hit };
 		}
@@ -346,13 +393,8 @@ export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw:
 	if (!folder) {
 		return outside();
 	}
-	if (isLikelySecretPath(final)) {
+	if (!ctx.protectedCheck && isLikelySecretPath(final)) {
 		return { error: `Refused: "${text}" leads to a file that likely holds secrets, so ${ctx.who} never reads, writes or deletes it.` };
-	}
-	for (const prot of ctx.protectedFolders ?? []) {
-		if (isInsideFolder(p, final, prot)) {
-			return { error: `Refused: "${text}" is in a folder of AnyAgent's own data (${prot}), which ${ctx.who} never uses.` };
-		}
 	}
 	return { real: final, folder };
 }
@@ -540,7 +582,7 @@ export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]
 			? `FILES AND COMMANDS: you may ${can.join(', ')} only inside these folders (paths outside them are refused):`
 			: 'FILES AND COMMANDS: you may not use files or run commands yet (every call needs the user\'s permission). Folders:',
 		...(ctx.allowedFolders.length ? ctx.allowedFolders.map((f, i) => `${i + 1}. ${f}`) : ['(none: no folder is allowed yet)']),
-		'Relative paths are taken from the first folder. Files that likely hold secrets (.env, keys, credentials) are always refused: do not try to read them another way.',
+		'Relative paths are taken from the first folder. Files that likely hold secrets (.env, keys, credentials) need the user\'s OK each time: do not try to read them another way.',
 		'Work like a careful developer: look first (list, search, read the files you will change), make small exact edits with anyagent_edit_file (anyagent_write_file for new files or full rewrites)' + (ctx.permissions.includes('commands.run') ? ', then build and run the tests with anyagent_run_command, read the errors, fix them and run again until they pass.' : '.'),
 		'Never claim a file was changed or a test passed unless a tool result in this run shows it.',
 		// CI-202 (ANYAG-0873): reading never goes through Shell / Python; a missing permission is asked for, not worked around
@@ -554,7 +596,7 @@ export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]
 		lines.push('Commands run with the user\'s own permissions on this computer, without input: use non-interactive flags. Do not run commands that delete or change things outside these folders, push, publish or deploy, unless the goal asks for it.');
 	}
 	// CI-216 (ANYAG-0927): the command kinds, decided by AnyAgent from the command line
-	lines.push('anyagent_run_command: read-only commands (cd, ls, cat, grep, find, git log / status / diff ...) run right away inside these folders. Commands that change things may need the user\'s OK once per project; high-risk commands (rm -r, sudo, git push, git reset --hard, git clean, sending data with curl) ask the user every time. Run one plain command at a time; do not hide a change inside a read-only command.');
+	lines.push('anyagent_run_command: read-only commands (cd, ls, cat, grep, find, git log / status / diff ...) run right away inside these folders. Commands that change things may need the user\'s OK once per project; high-risk commands (rm -r, sudo, git push, git reset --hard, git clean, sending data with curl) ask the user unless the user allowed them. Run one plain command at a time; do not hide a change inside a read-only command.');
 	return lines.join('\n');
 }
 

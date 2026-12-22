@@ -21,6 +21,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { ICredentialVaultService } from '../../../customModules/common/credentialVault.js';
 import { EditWorkflowTool, GetWorkflowContextTool, GetWorkflowTool, IWorkflowCanvasToolDeps } from './workflowCanvasTools.js';
 import { ReadRunLogTool } from './readRunLogTool.js';
+import { WorkflowCodeTool } from './workflowCodeTool.js';
 import { ITicketRunActivityService } from '../../common/ticketRunActivity.js';
 import {
 	ExecuteWorkflowTool,
@@ -117,7 +118,8 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 					location: (template, workspaceUri) => customModulesService.getTemplateSaveLocation(template, workspaceUri)
 				}
 			};
-			for (const tool of [new GetWorkflowContextTool(canvasDeps), new GetWorkflowTool(canvasDeps), new EditWorkflowTool(canvasDeps)]) {
+			// CI-219: anyagent_workflow_code: the whole flow as code (read / write), saved by the edit tool's path
+			for (const tool of [new GetWorkflowContextTool(canvasDeps), new GetWorkflowTool(canvasDeps), new EditWorkflowTool(canvasDeps), new WorkflowCodeTool(canvasDeps)]) {
 				registerSafe(tool.getToolData(), tool);
 			}
 			// CI-189: anyagent_run_component runs a component through this runtime (the workflow-node path, no ticket)

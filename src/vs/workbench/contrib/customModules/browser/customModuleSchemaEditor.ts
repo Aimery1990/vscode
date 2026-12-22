@@ -13,7 +13,7 @@ import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyage
 import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { WorkflowEditorInput } from '../../workflowsManager/browser/workflowEditorInput.js';
-import { toDisposable } from '../../../../base/common/lifecycle.js';
+import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -85,6 +85,7 @@ import { GIT_CONFIG_KEYS, gitMainOutput, pickGitConfig } from '../common/gitComp
 import { renderGitConfigForm, renderGitResultView } from './gitComponentView.js';
 import { SHELL_CONFIG_KEYS, pickShellConfig, shellMainOutput } from '../common/shellComponent.js';
 import { createPythonTimeLimitRow } from './pythonTimeLimitView.js';
+import { mountPromptChatSettings } from './promptChatSettings.js';
 import { describePythonTimeLimit, pythonScriptNeedsHostRpc, resolvePythonTimeLimit } from '../../workflowsManager/common/pythonScriptLimit.js';
 import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, renderShellConfirmBar, renderShellResultView, shellConfirmationMarker, shellMarkerAfterUiEdit } from './shellComponentView.js';
 import { inputPriceReader, isAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
@@ -114,6 +115,8 @@ import { createSavedWorkspacesPanel } from './templateSavedWorkspacesPanel.js';
 import { showTemplateMergePanel } from '../../workspacesExplorer/browser/templateMergePanel.js';
 import { renderCheckConfigForm, renderIgnoreErrorToggle } from './checkComponentView.js';
 import { renderScheduleConfigForm, renderScheduleStatusView } from './scheduleComponentView.js';
+import { mountQuizCard } from './quizComponentView.js';
+import { pickQuizConfig, QUIZ_TEMPLATE_MEDIA_SUFFIX } from '../common/quizComponent.js';
 import { describeSchedule, IScheduleCardState, parseScheduleStateFile, pickScheduleConfig, SCHEDULE_STATE_FILE_NAME, scheduleStateKey } from '../common/scheduleComponent.js';
 import { pickCheckConfig } from '../common/checkComponent.js';
 import { canIgnoreError, isIgnoreErrorOn, setIgnoreError } from '../common/ignoreError.js';
@@ -224,6 +227,9 @@ const SECRET_HTTP_NAME = /authorization|token|api[-_]?key|apikey|secret|password
 const promptOutputFullText = new WeakMap<HTMLElement, string>();
 
 export class CustomModuleSchemaEditor extends EditorPane {
+	/** CI-220: the Quiz views of the designer, by card (the previous one is disposed when the card is drawn again). */
+	private readonly _quizViews = new Map<string, IDisposable>();
+
 	static readonly ID = 'workbench.editor.customModuleSchema';
 
 	private _container?: HTMLElement;
@@ -585,6 +591,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 	}
 
 	override dispose(): void {
+		for (const v of this._quizViews.values()) {
+			v.dispose();
+		}
+		this._quizViews.clear();
 		this._inputDraftSub?.dispose();
 		this._inputDraftSub = undefined;
 		this._disposeRenderCleanupFns();
@@ -735,6 +745,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					delete (f as IRuntimeCustomField).pythonStructuredData;
 					delete (f as IRuntimeCustomField).structuredData;
 					delete f.debugPromptOutput;
+					delete f.lastPromptTurns;
+					delete f.lastPromptCheck;
 					delete f.debugSqlOutput;
 					delete (f as IRuntimeCustomField).debugOutput;
 					if (f.type === 'table' && (f.tableDbEngine || 'sqlite') === 'sqlite' && f.tableDbPath && f.tableDbPath.trim()) {
@@ -1955,6 +1967,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		const copyFieldComponent = async (fieldToCopy: ICustomField, badgeLabel: string, btnIconEl?: HTMLElement) => {
 			const clonedField: ICustomField = JSON.parse(JSON.stringify(fieldToCopy));
 			delete clonedField.debugPromptOutput;
+			delete clonedField.lastPromptTurns;
+			delete clonedField.lastPromptCheck;
 			delete clonedField.debugSqlOutput;
 			delete clonedField.pythonOutput;
 			delete clonedField.pythonResult;
@@ -4410,6 +4424,41 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					void showStatus();
 				}
 
+				// Quiz (CI-220): the same Edit view as on the ticket (material, AI, questions with media); the questions are
+				// the template's, copied into every new ticket; media go to the template's <id>.quiz-media folder
+				if (field.type === 'quiz' && !isFlowchartNodeMode) {
+					const quizBox = append(fieldCard, $('.quiz-schema-config.acc-panel'));
+					append(quizBox, ...accSectionHeader('Quiz', { subtitle: 'Questions of this template. Every new ticket starts with them (and their media).' }));
+					const entityTypeDir = activeMod.storageScope === 'workspace' && input.workspaceUri ? URI.joinPath(input.workspaceUri, '.agents', 'entity_type') : this.customModulesService.getGlobalEntityTypeDir();
+					const quizServices = this._instantiationService.invokeFunction(accessor => ({
+						fileService: accessor.get(IFileService),
+						credentialService: (() => { try { return accessor.get(IAgentCredentialService); } catch { return undefined; } })(),
+						voiceModelService: (() => { try { return accessor.get(IVoiceModelService); } catch { return undefined; } })()
+					}));
+					const quizView = mountQuizCard(quizBox, {
+						env: { ...quizServices, mediaRoot: activeMod.id ? URI.joinPath(entityTypeDir, `${activeMod.id}${QUIZ_TEMPLATE_MEDIA_SUFFIX}`) : undefined },
+						templateConfig: pickQuizConfig(field),
+						mode: 'template',
+						sessionKey: `template|${activeMod.id}|${field.id || field.label}`,
+						onSave: value => {
+							field.quizQuestions = value.quizQuestions ?? [];
+							field.quizMaterialText = value.quizMaterialText || undefined;
+							field.quizMaterialSources = value.quizMaterialSources;
+							field.quizGenerate = value.quizGenerate;
+							field.quizGenerateOnRun = value.quizGenerateOnRun === true ? true : undefined;
+							field.targetModel = value.targetModel;
+							field.targetProvider = value.targetProvider;
+							field.targetCredentialId = value.targetCredentialId;
+							this._syncDraft();
+							this._persistCurrentModule().catch(() => { });
+						},
+						copyText: text => { void this._clipboardService.writeText(text); }
+					});
+					const quizKey = field.id || field.label || 'quiz';
+					this._quizViews.get(quizKey)?.dispose();
+					this._quizViews.set(quizKey, quizView);
+				}
+
 				// SSH Terminal settings (UI-71): host, port, user / password (credential pickers), folder, commands, output lines.
 				// Tickets made from the template start from these values and run from the ticket card.
 				if (field.type === 'ssh') {
@@ -6492,6 +6541,21 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						syncUserPromptsToField(true);
 						renderUserPromptBoxes();
 					};
+
+					// CI-221: "Follow-up prompts" and "Check the answer" (collapsed until opened); a node shows its last check
+					mountPromptChatSettings(promptSchemaBox, field, {
+						isNode: this.input instanceof CustomModuleSchemaEditorInput && Boolean(this.input.isFlowchartNodeMode),
+						changed: persistNow => {
+							this._syncDraft();
+							if (persistNow) {
+								this._persistCurrentModule().catch(() => { });
+							}
+						},
+						copy: (text, what) => {
+							this._clipboardService.writeText(text);
+							this.notificationService.status(`Copied the ${what}.`, { hideAfter: 3000 });
+						}
+					});
 
 					// Debug: AI Prompt Test Execution Area (Template Preview). UI-79: "Test preview" section: "Template only"
 					// pill, "View sent prompt" / "Test", then "Output" with its status pill, copy / clear and the output box

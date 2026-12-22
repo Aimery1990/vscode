@@ -65,7 +65,7 @@ export const MARKET_INSTALLED_FILE = 'installed.json';
 /** Env var that replaces the Market folder (tests run on a temporary folder and never touch the real file). */
 export const MARKET_ROOT_ENV = 'ANYAGENT_MARKET_ROOT';
 
-/** The 25 components a new install starts with (design_market.md section 3; CI-179 adds Schedule); the other 13 are in the Market for Get. */
+/** The 26 components a new install starts with (design_market.md section 3; CI-179 adds Schedule, CI-220 Quiz); the other 13 are in the Market for Get. */
 export const DEFAULT_INSTALLED_COMPONENTS: readonly ComponentType[] = [
 	'text', 'textarea', 'number', 'select', 'multiselect', 'switch', 'date', 'date_range', 'dynamic_list', 'attachment',
 	'parameters', 'output',
@@ -73,7 +73,7 @@ export const DEFAULT_INSTALLED_COMPONENTS: readonly ComponentType[] = [
 	'python', 'shell', 'http_request',
 	'table', 'display',
 	'create_tickets', 'run_tickets', 'sub_workflow',
-	'check', 'button_group', 'schedule'
+	'check', 'button_group', 'schedule', 'quiz'
 ];
 
 /**
@@ -82,7 +82,8 @@ export const DEFAULT_INSTALLED_COMPONENTS: readonly ComponentType[] = [
  * component), so nobody has to "Get" a new default component. Append new ones here.
  */
 export const COMPONENTS_ADDED_LATER: readonly { readonly id: ComponentType; readonly since: string }[] = [
-	{ id: 'schedule', since: 'CI-179' }
+	{ id: 'schedule', since: 'CI-179' },
+	{ id: 'quiz', since: 'CI-220' }
 ];
 
 /** Every component type of the registry (all are Apps of kind `component`). */

@@ -1,0 +1,268 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/* CI-221: the AI Prompt card's conversation, check result and reply box (theme tokens only: dark and light) */
+
+.prompt-chat-list {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 2px;
+}
+
+.prompt-chat-msg {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	max-width: 88%;
+	padding: 6px 10px;
+	font-size: 12px;
+	line-height: 1.45;
+	border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+	user-select: text;
+	-webkit-user-select: text;
+}
+
+.prompt-chat-msg-user {
+	align-self: flex-end;
+	background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.18));
+	color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+	border-radius: 10px 10px 2px 10px;
+}
+
+.prompt-chat-msg-ai {
+	align-self: flex-start;
+	background: var(--vscode-editor-background);
+	color: var(--vscode-foreground);
+	border-radius: 10px 10px 10px 2px;
+}
+
+.prompt-chat-msg-header {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 10.5px;
+	font-weight: 600;
+	color: var(--vscode-descriptionForeground);
+}
+
+.prompt-chat-msg-spacer {
+	flex: 1 1 auto;
+}
+
+.prompt-chat-msg-text {
+	white-space: pre-wrap;
+	word-break: break-word;
+	overflow-wrap: anywhere;
+	font-family: var(--monaco-monospace-font, monospace);
+	font-size: 11.5px;
+}
+
+.prompt-chat-msg-hint {
+	font-size: 10.5px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.prompt-chat-msg-waiting {
+	flex-direction: row;
+	align-items: center;
+	gap: 6px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.prompt-chat-final-pill {
+	font-size: 10px;
+}
+
+.prompt-check-result {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	font-size: 12px;
+}
+
+.prompt-check-line {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+}
+
+.prompt-check-result[data-passed="true"] .prompt-check-line > .codicon {
+	color: var(--vscode-testing-iconPassed, var(--vscode-charts-green, #388a34));
+}
+
+.prompt-check-result[data-passed="false"] .prompt-check-line > .codicon,
+.prompt-check-result[data-passed="false"] .prompt-check-text {
+	color: var(--vscode-errorForeground, #f14c4c);
+}
+
+.prompt-check-line > .codicon {
+	flex: none;
+}
+
+.prompt-check-text {
+	flex: 1 1 200px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.prompt-check-line .prompt-check-fix-btn {
+	margin-left: auto;
+}
+
+.prompt-check-note {
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.prompt-check-raw > summary {
+	cursor: pointer;
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.prompt-check-raw-body {
+	position: relative;
+	margin-top: 4px;
+}
+
+.prompt-check-raw-text {
+	margin: 0;
+	padding: 6px 30px 6px 8px;
+	max-height: 200px;
+	overflow: auto;
+	white-space: pre-wrap;
+	word-break: break-word;
+	font-family: var(--monaco-monospace-font, monospace);
+	font-size: 11px;
+	border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+	border-radius: 4px;
+	background: var(--vscode-editor-background);
+	color: var(--vscode-foreground);
+}
+
+.prompt-check-raw-body .prompt-check-copy-btn {
+	position: absolute;
+	top: 4px;
+	right: 4px;
+}
+
+.prompt-chat-reply {
+	display: flex;
+	align-items: flex-end;
+	gap: 6px;
+}
+
+.prompt-chat-reply-input {
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 26px;
+	max-height: 120px;
+	resize: vertical;
+	box-sizing: border-box;
+	padding: 4px 8px;
+	font-family: var(--vscode-font-family);
+	font-size: 12px;
+	border-radius: 4px;
+	border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	outline: none;
+}
+
+.prompt-chat-reply-input:focus {
+	border-color: var(--vscode-focusBorder);
+}
+
+.prompt-chat-reply-actions {
+	display: flex;
+	gap: 6px;
+	flex: none;
+}
+
+/* the Python check code box of the settings panel */
+.prompt-check-settings textarea.prompt-check-python-code {
+	width: 100%;
+	min-height: 110px;
+	resize: vertical;
+	box-sizing: border-box;
+	padding: 6px 8px;
+	font-family: var(--monaco-monospace-font, monospace);
+	font-size: 12px;
+	line-height: 18px;
+	tab-size: 4;
+	border-radius: 4px;
+	border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
+	background: var(--vscode-editor-background);
+	color: var(--vscode-editor-foreground, var(--vscode-foreground));
+}
+
+.prompt-check-settings textarea.prompt-check-json-schema {
+	width: 100%;
+	min-height: 70px;
+	resize: vertical;
+	box-sizing: border-box;
+	padding: 6px 8px;
+	font-family: var(--monaco-monospace-font, monospace);
+	font-size: 12px;
+	border-radius: 4px;
+	border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
+	background: var(--vscode-editor-background);
+	color: var(--vscode-editor-foreground, var(--vscode-foreground));
+}
+
+.prompt-check-settings > summary,
+.prompt-followups-settings > summary {
+	cursor: pointer;
+	font-weight: 600;
+	font-size: 12px;
+}
+
+.prompt-check-settings-body,
+.prompt-followups-body {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin-top: 8px;
+}
+
+.prompt-check-settings-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	font-size: 12px;
+}
+
+.prompt-check-settings-help {
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.prompt-followup-item {
+	display: flex;
+	gap: 6px;
+	align-items: flex-start;
+}
+
+.prompt-followup-item textarea {
+	flex: 1 1 auto;
+	min-height: 40px;
+	resize: vertical;
+	box-sizing: border-box;
+	padding: 4px 8px;
+	font-family: var(--vscode-font-family);
+	font-size: 12px;
+	border-radius: 4px;
+	border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+}
+
+/* with more than one turn the conversation takes the place of the single output box */
+.prompt-chat-multi .prompt-output-display,
+.prompt-chat-multi .prompt-output-section > .acc-shortened-hint {
+	display: none !important;
+}
