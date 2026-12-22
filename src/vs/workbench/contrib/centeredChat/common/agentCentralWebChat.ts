@@ -12,32 +12,12 @@ import type { IWebPermissionAnswered, IWebPermissionRequest } from './agentCentr
 import type { MemoryScope } from './agentMemory.js';
 
 /**
- * ANYAG-0573 (UI-108): Agent Central conversations that come from AnyAgent Web (the user's phone browser). The website
- * can only read, so such a conversation gives the model ONLY these read tools; any other tool the model asks for is not
- * run (Agent Central runs tool calls without asking, so nobody could confirm a change made from the web).
+ * ANYAG-0573 (UI-108): Agent Central conversations that come from AnyAgent Web (the user's phone browser) are answered
+ * by Agent Central on this computer. CI-223 (ANYAG-0960): such an answer runs exactly like a desktop answer: the same
+ * tools and tool groups, Thinking levels, limits and permission rules (Agent Central's settings, the CI-216 / CI-217
+ * grants, protected locations, the PIN). A request for permission shows on the website (UI-194) and on the computer;
+ * the first answer wins. Before CI-223 a web conversation had only read tools and refused every change.
  */
-export const AGENT_CENTRAL_WEB_READ_TOOL_IDS: readonly string[] = [
-	'anyagent_list_workspaces',
-	'anyagent_query_workspace_tree',
-	'anyagent_get_ticket_data',
-	'anyagent_get_ticket_history',
-	// CI-162 (ANYAG-0708): searching the saved chats only reads them
-	'anyagent_search_chat_history',
-	// CI-178 (ANYAG-0784): the runs and run logs of a ticket (read only)
-	'anyagent_read_run_log',
-];
-
-/**
- * CI-161: long-term memory works from AnyAgent Web too ("remember ..." / "forget ..." from the phone): it changes only
- * the user's own memory notes, never tickets, templates or workflows.
- */
-export const AGENT_CENTRAL_WEB_MEMORY_TOOL_IDS: readonly string[] = [
-	'anyagent_memory_list',
-	'anyagent_memory_read',
-	'anyagent_memory_write',
-];
-
-export const AGENT_CENTRAL_WEB_TOOL_IDS: readonly string[] = [...AGENT_CENTRAL_WEB_READ_TOOL_IDS, ...AGENT_CENTRAL_WEB_MEMORY_TOOL_IDS];
 
 /** Internal commands (not in the Command Palette) that the AnyAgent Web connector uses to chat through Agent Central. */
 export const AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID = '_anyagent.agentCentral.webChat.send';
@@ -61,18 +41,12 @@ export const AGENT_CENTRAL_WEB_MEMORY_CHAT_COMMAND_ID = '_anyagent.agentCentral.
 /** CI-222: the folder browser of "Choose folder…" on the web (folders only, read only). */
 export const AGENT_CENTRAL_WEB_FOLDERS_LIST_COMMAND_ID = '_anyagent.agentCentral.webFolders.list';
 
-export function isAgentCentralWebTool(toolId: string): boolean {
-	return AGENT_CENTRAL_WEB_TOOL_IDS.includes(toolId);
-}
-
-/** What the model reads (as the tool result) and the user sees when a web conversation asks for a tool that changes things. */
-export function webToolRefusal(toolId: string): string {
-	return `Not run: ${toolId} is not available in a conversation from AnyAgent Web, which can only read. Tell the user to make this change in AnyAgent on the computer.`;
-}
-
-/** Added to the system prompt of a web conversation. */
+/**
+ * Added to the system prompt of a web conversation. CI-223: only where the user is (nothing is refused because of it);
+ * permission requests reach the phone, so the AI asks like on the computer.
+ */
 export const AGENT_CENTRAL_WEB_PROMPT = `=== THIS CONVERSATION COMES FROM ANYAGENT WEB ===
-The user is writing from AnyAgent Web (a phone or browser away from the computer). In this conversation you can only READ: ${AGENT_CENTRAL_WEB_READ_TOOL_IDS.join(', ')}. The one exception is long-term memory: ${AGENT_CENTRAL_WEB_MEMORY_TOOL_IDS.join(', ')} work here as usual (remember / forget what the user asks). Do not create, change, delete, move or run anything, even when other instructions above say to do it without asking. When the user asks for a change, say that it has to be done in AnyAgent on the computer. Keep answers short (a phone screen).`;
+The user is writing from AnyAgent Web (a phone or browser away from the computer). You run on the computer with all your usual tools and rules: do what the user asks here exactly as you would on the computer. A permission request you need is shown to the user on the phone and on the computer. The user does not see this computer's screen: say what you changed (ticket IDs, card names). Keep answers short (a phone screen).`;
 
 export interface IWebChatMessage {
 	readonly id: string;

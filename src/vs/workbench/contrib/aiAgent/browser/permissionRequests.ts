@@ -107,6 +107,8 @@ export const permissionRequests = new PermissionRequests();
 const BTN = 'font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 2px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--vscode-button-border, transparent); max-width: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: left;';
 const PRIMARY = `${BTN} background: var(--vscode-button-background); color: var(--vscode-button-foreground);`;
 const SECONDARY = `${BTN} background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);`;
+/** CI-223: the same secondary text button elsewhere in Agent Central (the Stop of an answer to AnyAgent Web). */
+export const SECONDARY_BUTTON_STYLE = SECONDARY;
 
 /**
  * CI-202: the one permission request view (Agent Central and the AI Agent card): the sentence, the exact call and the

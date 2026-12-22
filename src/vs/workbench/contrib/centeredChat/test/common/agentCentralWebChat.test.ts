@@ -4,25 +4,18 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { AGENT_CENTRAL_WEB_PROMPT, AGENT_CENTRAL_WEB_TOOL_IDS, isAgentCentralWebTool, IWebChatMessage, WEB_CHAT_LIST_MAX, WEB_CHAT_TEXT_MAX, webChatList, webChatMessagesAfter, webChatText, webChatWindow, webHideHomeFolder, webImagePlaceholders, webMessageId, webShortenToolBlocks, webToolRefusal } from '../../common/agentCentralWebChat.js';
-import { AGENT_CENTRAL_TOOL_IDS } from '../../common/agentCentralTools.js';
+import { AGENT_CENTRAL_WEB_PROMPT, IWebChatMessage, WEB_CHAT_LIST_MAX, WEB_CHAT_TEXT_MAX, webChatList, webChatMessagesAfter, webChatText, webChatWindow, webHideHomeFolder, webImagePlaceholders, webMessageId, webShortenToolBlocks } from '../../common/agentCentralWebChat.js';
 
 suite('Agent Central conversations from AnyAgent Web (ANYAG-0573)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('only the read tools (CI-162: with the chat history search) and the three memory tools (CI-161), all of them Agent Central tools', () => {
-		assert.deepStrictEqual([...AGENT_CENTRAL_WEB_TOOL_IDS].sort(), ['anyagent_get_ticket_data', 'anyagent_get_ticket_history', 'anyagent_list_workspaces', 'anyagent_memory_list', 'anyagent_memory_read', 'anyagent_memory_write', 'anyagent_query_workspace_tree', 'anyagent_read_run_log', 'anyagent_search_chat_history']);
-		assert.ok(isAgentCentralWebTool('anyagent_read_run_log'), 'CI-178: the phone Chat can read run logs');
-		assert.ok(AGENT_CENTRAL_WEB_PROMPT.includes('anyagent_read_run_log'));
-		for (const id of AGENT_CENTRAL_WEB_TOOL_IDS) {
-			assert.ok(AGENT_CENTRAL_TOOL_IDS.includes(id), id);
+	test('CI-223: the web note says where the user is and refuses nothing', () => {
+		assert.ok(AGENT_CENTRAL_WEB_PROMPT.startsWith('=== THIS CONVERSATION COMES FROM ANYAGENT WEB ==='));
+		assert.ok(AGENT_CENTRAL_WEB_PROMPT.includes('with all your usual tools and rules'));
+		assert.ok(AGENT_CENTRAL_WEB_PROMPT.includes('A permission request you need is shown to the user on the phone and on the computer.'));
+		for (const old of ['only READ', 'can only', 'Do not create', 'has to be done in AnyAgent on the computer']) {
+			assert.ok(!AGENT_CENTRAL_WEB_PROMPT.includes(old), old);
 		}
-		for (const id of ['anyagent_update_ticket', 'anyagent_delete_ticket', 'anyagent_run_ticket', 'anyagent_create_ticket', 'anyagent_execute_workflow', 'CREATE_TICKETS']) {
-			assert.strictEqual(isAgentCentralWebTool(id), false, id);
-		}
-		assert.ok(webToolRefusal('anyagent_update_ticket').startsWith('Not run: anyagent_update_ticket'));
-		assert.ok(AGENT_CENTRAL_WEB_PROMPT.includes('only READ'));
-		assert.ok(AGENT_CENTRAL_WEB_PROMPT.includes('The one exception is long-term memory: anyagent_memory_list, anyagent_memory_read, anyagent_memory_write'));
 	});
 
 	test('poll returns the messages after the last finished one; a reply being written comes again', () => {

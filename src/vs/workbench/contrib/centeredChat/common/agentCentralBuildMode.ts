@@ -3,6 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { workflowCodeBuildGuidance } from '../../workflowsManager/common/workflowCode.js';
+import { isCodingTool } from '../../aiAgent/common/codingTools.js';
+import { agentToolEntry, toolAllowedBy } from '../../aiAgent/common/agentToolRegistry.js';
 
 /*
  * CI-219 (ANYAG-0933): how Agent Central builds workflows:
@@ -44,6 +46,19 @@ export const CODE_MODE_HIDDEN_TOOLS: readonly string[] = ['anyagent_edit_workflo
 /** The tools of Agent Central for the mode: Canvas edits without anyagent_workflow_code; Code without the canvas tools. */
 export function toolsForBuildMode<T extends { readonly id: string }>(tools: readonly T[], mode: BuildWorkflowsBy): T[] {
 	return mode === 'code' ? tools.filter(t => !CODE_MODE_HIDDEN_TOOLS.includes(t.id)) : tools.filter(t => t.id !== WORKFLOW_CODE_TOOL_ID);
+}
+
+/**
+ * CI-189 / CI-202: the tools an Agent Central answer gets: the ones its settings (`permissions`) allow, every file and
+ * command tool (a call the settings do not allow asks the user), and the tools of the build mode. CI-223: the same for
+ * a chat from AnyAgent Web (before CI-223 it got only read tools).
+ */
+export function agentCentralChatTools<T extends { readonly id: string }>(tools: readonly T[], permissions: readonly string[], mode: BuildWorkflowsBy): T[] {
+	const allowed = tools.filter(t => {
+		const entry = agentToolEntry(t.id);
+		return !entry || toolAllowedBy(entry, permissions) || isCodingTool(t.id);
+	});
+	return toolsForBuildMode(allowed, mode);
 }
 
 /**

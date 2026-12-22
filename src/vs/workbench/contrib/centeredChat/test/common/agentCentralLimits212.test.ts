@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { wrapUpDue, wrapUpNotice } from '../../../aiAgent/common/agentLongRun.js';
-import { AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS, AGENT_CENTRAL_WEB_OWN_SERVER_TIME_LIMIT_MS, AGENT_CENTRAL_WEB_TIMEOUT_MS, agentCentralLimits, agentCentralTimeLimitMessage, testTimeLimitMsOf, timeLimitWords } from '../../common/agentCentralLimits.js';
+import { AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS, agentCentralLimits, agentCentralTimeLimitMessage, testTimeLimitMsOf, timeLimitWords } from '../../common/agentCentralLimits.js';
 import { AGENT_CENTRAL_WRAP_UP, needsConclusionCall, wrapUpRowLabel } from '../../common/agentCentralConclusion.js';
 import { AgentCentralProgress } from '../../common/agentCentralProgress.js';
 import { AGENT_CENTRAL_CODING_MAX_STEPS, AGENT_CENTRAL_MAX_STEPS } from '../../common/agentCentralTools.js';
@@ -16,16 +16,13 @@ suite('CI-212 Agent Central limits with a model on the user\'s own server', () =
 	test('not own server: the step limits as before, no time limit', () => {
 		assert.deepStrictEqual(agentCentralLimits({ ownServer: false, coding: false }), { maxSteps: AGENT_CENTRAL_MAX_STEPS });
 		assert.deepStrictEqual(agentCentralLimits({ ownServer: false, coding: true }), { maxSteps: AGENT_CENTRAL_CODING_MAX_STEPS });
-		assert.deepStrictEqual(agentCentralLimits({ ownServer: false, coding: false, web: true, testTimeLimitMs: 5000 }), { maxSteps: AGENT_CENTRAL_MAX_STEPS });
+		assert.deepStrictEqual(agentCentralLimits({ ownServer: false, coding: false, testTimeLimitMs: 5000 }), { maxSteps: AGENT_CENTRAL_MAX_STEPS });
 	});
 
-	test('own server: no step limit, a 60 minute time limit (web: before the web stops the reply)', () => {
+	test('own server: no step limit, a 60 minute time limit (CI-223: a chat from AnyAgent Web too)', () => {
 		assert.strictEqual(AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS, 60 * 60_000);
 		assert.deepStrictEqual(agentCentralLimits({ ownServer: true, coding: false }), { maxSteps: Number.POSITIVE_INFINITY, timeLimitMs: AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS });
 		assert.deepStrictEqual(agentCentralLimits({ ownServer: true, coding: true }), { maxSteps: Number.POSITIVE_INFINITY, timeLimitMs: AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS });
-		const web = agentCentralLimits({ ownServer: true, coding: false, web: true });
-		assert.strictEqual(web.maxSteps, Number.POSITIVE_INFINITY);
-		assert.ok(web.timeLimitMs === AGENT_CENTRAL_WEB_OWN_SERVER_TIME_LIMIT_MS && web.timeLimitMs < AGENT_CENTRAL_WEB_TIMEOUT_MS);
 		assert.deepStrictEqual(agentCentralLimits({ ownServer: true, coding: false, testTimeLimitMs: 45000 }), { maxSteps: Number.POSITIVE_INFINITY, timeLimitMs: 45000 });
 	});
 

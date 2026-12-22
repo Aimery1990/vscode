@@ -25,13 +25,13 @@ import { ILanguageModelToolsService, IToolResult } from '../../../contrib/chat/c
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
 import { centralToolGroups, groupsOfTools, slimAgentTool } from '../../aiAgent/common/toolSlim.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { ANYAGENT_AUTOTEST_BUILD_MODE_ENV, BUILD_WORKFLOWS_BY, BuildWorkflowsBy, effectiveBuildMode, promptForBuildMode, toolsForBuildMode, WORKFLOW_CODE_TOOL_ID } from '../common/agentCentralBuildMode.js';
+import { agentCentralChatTools, ANYAGENT_AUTOTEST_BUILD_MODE_ENV, BUILD_WORKFLOWS_BY, BuildWorkflowsBy, effectiveBuildMode, promptForBuildMode, WORKFLOW_CODE_TOOL_ID } from '../common/agentCentralBuildMode.js';
 import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool, READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
 import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, deniedResultText, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, unansweredResultText } from '../../aiAgent/common/permissionRequest.js';
 import { runAskingToolApproval, withoutToolApproval } from '../../aiAgent/common/toolApproval.js';
 import { DELETE_TICKET_TOOL, userAskedToDelete } from '../common/agentCentralDeleteAsk.js';
-import { permissionRequests, registerLeftOut, renderPermissionRequest } from '../../aiAgent/browser/permissionRequests.js';
+import { permissionRequests, registerLeftOut, renderPermissionRequest, SECONDARY_BUTTON_STYLE } from '../../aiAgent/browser/permissionRequests.js';
 import { AGENT_WORK_GUIDE, isComponentTool } from '../../aiAgent/common/componentTools.js';
 import { isProjectMapTool } from '../../aiAgent/common/projectMapTools.js';
 import { agentToolEntry, toolAllowedBy, writesText } from '../../aiAgent/common/agentToolRegistry.js';
@@ -49,7 +49,7 @@ import { createCentralExplore } from './agentCentralExplore.js';
 import { AgentCentralRepeatedReads } from '../common/agentCentralRepeatReads.js';
 import { IToolModelCards, modelCardsFromToolResult, modelCardsSentence, toolNotesSection, userNotesFromToolResult } from '../common/agentCentralToolNotes.js';
 import { agentCentralEmptyAnswerMessage, agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
-import { AGENT_CENTRAL_WEB_TIMEOUT_MS, agentCentralLimits, agentCentralTimeLimitMessage, ANYAGENT_AUTOTEST_CENTRAL_TIME_LIMIT_ENV, testTimeLimitMsOf } from '../common/agentCentralLimits.js';
+import { agentCentralLimits, agentCentralTimeLimitMessage, ANYAGENT_AUTOTEST_CENTRAL_TIME_LIMIT_ENV, testTimeLimitMsOf } from '../common/agentCentralLimits.js';
 import { isOwnServerKey } from '../../agentsManager/common/ownServer.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { env as processEnv } from '../../../../base/common/process.js';
@@ -64,7 +64,7 @@ import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecisio
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
 import { AgentCentralProgress, IAgentProgressRecord } from '../common/agentCentralProgress.js';
 import { AgentCentralProgressView, IAgentProgressRowCopy } from './agentCentralProgressView.js';
-import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatMemoryLocation, IWebMemoryList, webFolderPath, webMemorySource, IWebChatImageResult, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webHideHomeFolder, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, webToolRefusal, progressRowCopyTexts, webToolBlockTexts } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_PROMPT, IWebChatMemoryLocation, IWebMemoryList, webFolderPath, webMemorySource, IWebChatImageResult, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webHideHomeFolder, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, progressRowCopyTexts, webToolBlockTexts } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { renderIntentTimeline } from '../../aiAgent/browser/intentTimelineView.js';
@@ -411,6 +411,31 @@ const webPermission: {
 } = { answered: new Map(), answeredIds: new Set(), leftOut: new Map() };
 
 const desktopAnsweringSessions = new Set<string>();
+/** CI-223: the chats a message from AnyAgent Web is being answered in (by any Agent Central of this window). */
+const webAnsweringSessions = new Set<string>();
+/** CI-223: the replies to AnyAgent Web being written, shared by every Agent Central of this window (the side bar shows them too). */
+const sharedWebReplies = new Map<string, IWebReply>();
+/** CI-223: a reply to AnyAgent Web started or ended in chat <id> (every Agent Central showing that chat draws it again). */
+const onWebReplyChanged = new Emitter<string>();
+/** CI-223: the computer's message when the user sends while it answers a message from AnyAgent Web in the same chat. */
+const WEB_ANSWER_RUNNING_TEXT = 'This chat is answering a message from AnyAgent Web. Send yours when that answer is done (or press Stop on it).';
+
+/** ANYAG-0573: the reply being written on this computer for a message sent from AnyAgent Web. */
+interface IWebReply {
+	readonly messageId: string;
+	text: string;
+	done: boolean;
+	readonly progress: AgentCentralProgress;
+	readonly fullTexts: IChatFullText[];
+	/** CI-223: "Model (PROVIDER)" of the answer (the computer's bubble shows it while it runs) */
+	readonly badge: string;
+	/** CI-223: stops the answer (the Stop button of its bubble on the computer); no time-out of its own any more */
+	readonly cts: CancellationTokenSource;
+	/** CI-223: where its permission requests show on the computer (inside its bubble when the chat is shown) */
+	readonly permissionHost: HTMLElement;
+	/** CI-223: redraws its bubble on the computer (set while the chat is shown) */
+	onProgress?: () => void;
+}
 const onDidChangeSharedSessions = new Emitter<{ readonly from: object; readonly sessionId?: string }>();
 
 export interface IChatMessageRecord {
@@ -493,7 +518,7 @@ export interface IChatSessionRecord {
 	updatedAt: number;
 	workspaceId?: string;
 	ticketId?: string;
-	/** ANYAG-0573: 'web' = the conversation comes from AnyAgent Web (read-only tools) */
+	/** ANYAG-0573: 'web' = the conversation was started on AnyAgent Web (CI-223: answered like any other chat) */
 	source?: 'web';
 	messages: IChatMessageRecord[];
 	/** CI-160: the summary of the earlier messages the AI gets instead of them (the messages stay; see agentCentralCompression) */
@@ -611,7 +636,9 @@ export class CenteredChatWidget extends Disposable {
 	private pendingFocusPrompt = '';
 	private currentSessionId: string = '';
 	/** ANYAG-0573: the reply being written for each AnyAgent Web conversation (by session id) */
-	private readonly webReplies = new Map<string, { messageId: string; text: string; done: boolean; progress: AgentCentralProgress; fullTexts: IChatFullText[] }>();
+	private readonly webReplies = sharedWebReplies;
+	/** CI-223: the side bar and the popup both show the running reply (and its permission requests) of a chat on screen */
+	readonly webReplyWatch = this._register(onWebReplyChanged.event(id => this.refreshIfShowing(id)));
 	/** UI-194: who answered each chat's request (the website shows "Answered on <device>") */
 	readonly permissionWatch = this._register(permissionRequests.onDidChange(r => {
 		if (r.key.startsWith('central:') && !permissionRequests.isWaiting(r.id)) {
@@ -3489,8 +3516,9 @@ export class CenteredChatWidget extends Disposable {
 
 	/**
 	 * Sends a message from AnyAgent Web: a new web conversation (or the web conversation `sessionId`) gets the user
-	 * message, and the reply is written in the background by the normal Agent Central model call on this computer, with
-	 * the read tools only. Returns at once; the website reads the reply with {@link pollWebMessages}.
+	 * message, and the reply is written in the background by the normal Agent Central model call on this computer (CI-223:
+	 * the same tools, permission requests and limits as a desktop answer). Returns at once; the website reads the reply
+	 * with {@link pollWebMessages} (also after the page was closed and opened again).
 	 */
 	public async sendWebMessage(text: string, sessionId?: string, attachments: readonly IWebChatAttachment[] = [], thinking?: string, memoryRaw?: unknown): Promise<IWebChatSendResult> {
 		const clean = (text || '').trim();
@@ -3502,12 +3530,12 @@ export class CenteredChatWidget extends Disposable {
 		}
 		this.assertChatsAllowed();
 		this.ensureSessionsLoaded();
-		// UI-156: any saved chat of this computer can be continued from the web (the reply still uses the read tools only)
+		// UI-156: any saved chat of this computer can be continued from the web (CI-223: answered like on the computer)
 		let session = sessionId ? this.sessions.find(s => s.id === sessionId && (s.source === 'web' || hasChatMessages(s))) : undefined;
 		if (sessionId && !session) {
 			throw new Error('This conversation is not on the computer any more. Start a new one.');
 		}
-		if (session && (this.webReplies.get(session.id)?.done === false || desktopAnsweringSessions.has(session.id))) {
+		if (session && (webAnsweringSessions.has(session.id) || desktopAnsweringSessions.has(session.id))) {
 			throw new Error('The computer is still answering the last message. Wait for the answer first.');
 		}
 		const model = await this.resolveWebModel();
@@ -3555,51 +3583,61 @@ export class CenteredChatWidget extends Disposable {
 		}
 		// UI-154: the reply's steps (chat.poll gives them to the website while it is written)
 		// UI-160: the reply's shortened tool texts (its step rows' Copy on the website copies them whole while it is written)
-		const webExtras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard() };
-		const reply = { messageId: generateUuid(), text: '', done: false, progress: new AgentCentralProgress(AGENT_CENTRAL_MAX_STEPS), fullTexts: webExtras.fullTexts };
-		this.webReplies.set(session.id, reply);
-		this.refreshIfShowing(session.id);
-
-		const webSessionId = session.id;
+		// CI-223: the same answer as on the computer: every tool, the tool groups, the permission requests (shown on the
+		// website and in this reply's bubble on the computer; the first answer wins), the same limits and no time-out
 		const badge = `${model.modelId || 'default model'} (${model.cred.providerId.toUpperCase()})`;
 		const cts = new CancellationTokenSource();
-		const timeout = setTimeout(() => cts.cancel(), AGENT_CENTRAL_WEB_TIMEOUT_MS);
+		const reply: IWebReply = { messageId: generateUuid(), text: '', done: false, progress: new AgentCentralProgress(AGENT_CENTRAL_MAX_STEPS), fullTexts: [], badge, cts, permissionHost: $('.centered-chat-permission-requests') };
+		const webExtras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: reply.fullTexts, claimGuard: new AgentCentralClaimGuard(), permissionHost: reply.permissionHost, userWords: content };
+		this.webReplies.set(session.id, reply);
+		webAnsweringSessions.add(session.id);
+		onWebReplyChanged.fire(session.id);
+
+		const webSessionId = session.id;
 		(async () => {
+			let endReason: AgentStopReason = 'done';
 			try {
 				// CI-160: the same history as the desktop chat (summary + newest turns), summarized by the same model
 				const history = await this.historyBefore(webSessionId, this.taskProvider('chat.compaction', model.cred, chatLoopProvider(model.cred.providerId, model.modelId, model.apiKey || '', model.cred.customUrl)), cts.token);
-				await this.executeLlmStreamRequest({
+				endReason = await this.executeLlmStreamRequest({
 					providerId: model.cred.providerId,
 					modelId: model.modelId,
 					prompt: content,
 					apiKey: model.apiKey || '',
 					customUrl: model.cred.customUrl,
-					// CI-212: no step limit with a key on the user's own server (the web's own time limit, before the reply is stopped)
-					ownServer: isOwnServerKey(model.cred),
+					// CI-193 / CI-212: the key (automatic model choice; own server: no step limit, the 60 minute time limit)
+					credential: model.cred,
 					chatSessionId: webSessionId,
 					cancellationTokenSource: cts,
-					onToken: delta => { reply.text += delta; },
+					onToken: delta => { if (!cts.token.isCancellationRequested) { reply.text += delta; } },
 					web: true,
 					// UI-196: the chat's Thinking level (the website may set it with the message)
 					thinking: this.thinkingOf(webSessionId),
 					history,
 					extras: webExtras,
 					progress: reply.progress,
+					onProgress: () => reply.onProgress?.(),
 					...(forModel?.images.length ? { images: forModel.images } : {})
 				});
 				if (cts.token.isCancellationRequested) {
-					reply.text += '\n\n*(The answer took too long and was stopped.)*';
-					reply.progress.finish('timeout');
+					endReason = 'cancelled';
+					reply.text = withStoppedNote(reply.text);
 				} else if (webExtras.claimGuard) {
 					reply.text = webExtras.claimGuard.finishAnswer(reply.text);
 				}
 			} catch (err) {
-				reply.text += `\n\n**Error:** ${err?.message || String(err)}`;
-				reply.progress.finish('error');
+				if (cts.token.isCancellationRequested) {
+					endReason = 'cancelled';
+					reply.text = withStoppedNote(reply.text);
+				} else {
+					endReason = 'error';
+					reply.text += `\n\n**Error:** ${err?.message || String(err)}`;
+				}
 			} finally {
-				clearTimeout(timeout);
 				cts.dispose();
-				reply.progress.finish('done');
+				reply.progress.finish(endReason);
+				reply.onProgress = undefined;
+				reply.permissionHost.remove();
 				this.appendMessageToSession(webSessionId, {
 					id: reply.messageId, role: 'assistant', content: reply.text, timestamp: time(), modelBadge: badge,
 					...(webExtras.memoryChanges.length ? { memoryChanges: webExtras.memoryChanges } : {}),
@@ -3609,7 +3647,8 @@ export class CenteredChatWidget extends Disposable {
 					...(webExtras.intent ? { intent: webExtras.intent } : {})
 				});
 				reply.done = true;
-				this.refreshIfShowing(webSessionId);
+				webAnsweringSessions.delete(webSessionId);
+				onWebReplyChanged.fire(webSessionId);
 			}
 		})();
 		return { session_id: webSessionId, message_id: userMessage.id!, ...(sent.length ? { attachments_received: sent.length } : {}), thinking: this.thinkingOf(webSessionId) };
@@ -3871,7 +3910,7 @@ export class CenteredChatWidget extends Disposable {
 			};
 		});
 		const reply = this.webReplies.get(sessionId);
-		const busy = (!!reply && !reply.done) || desktopAnsweringSessions.has(sessionId);
+		const busy = (!!reply && !reply.done) || webAnsweringSessions.has(sessionId) || desktopAnsweringSessions.has(sessionId);
 		if (reply && !reply.done) {
 			// UI-154: what the computer is doing right now (status line, step rows); UI-160: the rows' whole texts so far
 			messages.push({ id: reply.messageId, role: 'assistant', text: webChatText('assistant', reply.text, home), done: false, progress: webProgressWithFullTexts(reply.progress.toWeb(), reply.text, reply.fullTexts, safe) });
@@ -3884,6 +3923,38 @@ export class CenteredChatWidget extends Disposable {
 			messages[failure.beforeIndex] = { ...failed, text: `${note}${failed.text}`, ...(failed.copy_text !== undefined ? { copy_text: `${note}${failed.copy_text}` } : {}) };
 		}
 		return { session, messages, busy };
+	}
+
+	/**
+	 * CI-223: the bubble of an answer to a message from AnyAgent Web while the computer writes it: its live steps, its
+	 * permission requests (the same ones the website shows; the first answer wins) and Stop. The answer itself is drawn
+	 * when it is done (the chat is drawn again then).
+	 */
+	private renderRunningWebReply(sessionId: string): void {
+		const reply = this.webReplies.get(sessionId);
+		if (!reply || reply.done || !this.messagesContainer) {
+			return;
+		}
+		const aiMsg = append(this.messagesContainer, $('.centered-chat-msg.centered-chat-msg-ai.centered-chat-msg-record.centered-chat-web-reply'));
+		const aiHeader = append(aiMsg, $('.centered-chat-msg-ai-header'));
+		append(aiHeader, $('.centered-chat-msg-model-badge')).textContent = reply.badge;
+		const view = new AgentCentralProgressView(reply.progress, this.stepRowCopy(reply.progress, () => reply.text, () => reply.fullTexts));
+		aiMsg.appendChild(view.element);
+		const note = append(aiMsg, $('.centered-chat-web-reply-note', { style: 'opacity: 0.8; font-size: 12px; margin: 6px 0;' }));
+		note.textContent = 'Answering the message from AnyAgent Web on this computer. The answer shows here when it is done.';
+		aiMsg.appendChild(reply.permissionHost);
+		const stop = append(aiMsg, $<HTMLButtonElement>('button.centered-chat-web-reply-stop', { type: 'button', title: 'Stop this answer (the text written so far is kept)', style: SECONDARY_BUTTON_STYLE }));
+		stop.textContent = 'Stop';
+		stop.onclick = () => reply.cts.cancel();
+		const update = () => view.update();
+		reply.onProgress = update;
+		const timer = mainWindow.setInterval(update, 1000);
+		this.messageDisposables.add(toDisposable(() => {
+			mainWindow.clearInterval(timer);
+			if (reply.onProgress === update) {
+				reply.onProgress = undefined;
+			}
+		}));
 	}
 
 	/** Shows the new web messages when Agent Central is open on that conversation. */
@@ -3986,6 +4057,8 @@ export class CenteredChatWidget extends Disposable {
 				this.renderAnswerExtras(aiMsg, session.id, msg);
 			}
 		}
+		// CI-223: the answer the computer is writing for a message from AnyAgent Web (its steps, its permission requests)
+		this.renderRunningWebReply(session.id);
 
 		this.renderSummaryMarks(session);
 		this.scrollToBottom();
@@ -5017,10 +5090,9 @@ ${AGENT_CENTRAL_ANSWER_RULE}`;
 	private async getDynamicSystemPrompt(web = false, sessionId?: string): Promise<string> {
 		let prompt = CenteredChatWidget.ANYAGENT_SYSTEM_PROMPT;
 		// CI-219: "Build workflows by" Code: the code rules in place of the canvas rules, and the code tool's line
+		// CI-223: also for a chat from AnyAgent Web (it builds like the computer)
 		const buildMode = this.buildWorkflowsBy();
-		if (!web) {
-			prompt = promptForBuildMode(prompt, buildMode, WORKFLOW_BUILD_GUIDANCE, agentToolEntry(WORKFLOW_CODE_TOOL_ID)?.use ?? '');
-		}
+		prompt = promptForBuildMode(prompt, buildMode, WORKFLOW_BUILD_GUIDANCE, agentToolEntry(WORKFLOW_CODE_TOOL_ID)?.use ?? '');
 		try {
 			const workspaces = (await this.workspacesExplorerService.getWorkspaces()) || [];
 			// CI-53: the conversation's ticket (the context box is already cleared when this prompt is built)
@@ -5062,11 +5134,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			console.warn('Failed to retrieve dynamic workspaces for system prompt:', err);
 		}
 		// CI-199: the instruction.md of the focused workspace (and of the ticket the chat works on)
-		prompt += await this.instructionFilesPromptBlock(web);
+		prompt += await this.instructionFilesPromptBlock(web, sessionId);
 		prompt += await this.memoryPromptBlock(sessionId ?? this.currentSessionId);
-		if (web) {
-			return `${prompt}\n\n${AGENT_CENTRAL_WEB_PROMPT}`;
-		}
+		// CI-223: a chat from AnyAgent Web gets the whole prompt of the computer (only this window's ticket focus is left
+		// out: it is not the web chat's) and a short note on where the user is
 		// CI-189: the short "how to work in AnyAgent" guide (the same as an AI Agent card's)
 		prompt += `\n\n${AGENT_WORK_GUIDE}`;
 		// CI-208: long texts that exist somewhere are copied, never retyped
@@ -5074,7 +5145,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-188: files and commands (the "Agent Central: Files and Commands" setting)
 		{
 			try {
-				const ctx = await this.centralCodingContext();
+				const ctx = await this.centralCodingContext(sessionId);
 				if (ctx) {
 					// CI-202: a missing permission or folder is asked for in the chat (never worked around)
 					prompt += `\n\n${codingGuidance(ctx)}\n${ASK_PERMISSION_GUIDANCE}`;
@@ -5085,6 +5156,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					}
 				}
 			} catch { /* no coding block */ }
+		}
+		if (web) {
+			return `${prompt}\n\n${AGENT_CENTRAL_WEB_PROMPT}`;
 		}
 		const focusPrompt = buildTicketFocusPrompt(this.ticketFocus);
 		if (focusPrompt) {
@@ -5100,11 +5174,12 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * CI-199: the `.agents/instruction.md` of the workspace Agent Central is focused on (the ticket's workspace, else the
 	 * current one) and, when the chat works on a ticket, of that ticket. Empty when there are none.
 	 */
-	private async instructionFilesPromptBlock(web: boolean): Promise<string> {
+	private async instructionFilesPromptBlock(web: boolean, sessionId?: string): Promise<string> {
 		try {
 			const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
 			// CI-222: the workspace the chat is linked to (the "Workspace" chip); none: no workspace's instructions
-			const ws = await memory.resolveWorkspace(web ? undefined : (this.ticketFocus?.workspaceId ?? this.centralWorkspaceCode()));
+			// CI-223: a chat from AnyAgent Web: the chat's own workspace (this window's focus is not its)
+			const ws = await memory.resolveWorkspace(web ? this.chatOwnWorkspaceCode(sessionId) : (this.ticketFocus?.workspaceId ?? this.centralWorkspaceCode()));
 			let ticketFolder: string | undefined;
 			if (!web && this.ticketFocus && this.ticketFocusEntityUri) {
 				const uri = URI.parse(this.ticketFocusEntityUri);
@@ -5186,6 +5261,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 
 		if (!this.messagesContainer) { return; }
+		// CI-223: the chat is answering a message from AnyAgent Web: one answer at a time (the text stays in the input)
+		if (webAnsweringSessions.has(this.currentSessionId)) {
+			this.showInlineNotice(WEB_ANSWER_RUNNING_TEXT);
+			return;
+		}
 
 		// Ensure we have a valid model/credential
 		const cred = await this.agentCredentialService.getCredential(this.activeCredentialId);
@@ -5831,15 +5911,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-175: shortened for display; the full parameters are kept with the answer (Copy copies all of them)
 		const formattedArgs = shownText(JSON.stringify(args, null, 2), t => cutHeadForChat(t, CHAT_TOOL_TEXT_MAX), extras?.fullTexts);
 		onToken(`\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
-		if (web && !isAgentCentralWebTool(toolId)) {
-			// ANYAG-0573: AnyAgent Web can only read; Agent Central runs tools without asking, so a change is never run from the web
-			const refusal = webToolRefusal(toolId);
-			if (outcome) {
-				outcome.failed = true;
-			}
-			onToken(`>\n> **Not run:** this conversation comes from AnyAgent Web, which can only read. Make this change in AnyAgent on the computer.\n\n`);
-			return refusal;
-		}
+		// CI-223: a chat from AnyAgent Web runs every tool like the computer (before: read tools only); the ticket of this
+		// window's focus is not the web chat's, so no "Different ticket" check there
 		const mismatch = web ? undefined : describeTicketContextMismatch(toolId, args, this.ticketFocus);
 		if (mismatch) {
 			onToken(`>\n> **Different ticket:** ${mismatch}\n`);
@@ -5870,7 +5943,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				}
 			} : undefined;
 			let copyNotes: readonly string[] = [];
-			if (!web && writesText(toolId)) {
+			if (writesText(toolId)) {
 				// CI-208 (ANYAG-0892): {"copy": ...} values (and {"from_file": ...}) are pasted verbatim, read with Agent Central's
 				// own rules (files: Read files, its folders, the permission request when they are missing); a long retyped text
 				// that is a text the AI saw in this chat is replaced by the exact text
@@ -6420,17 +6493,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		return { sessionId: session.id, title: chatDisplayName(session), date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` };
 	}
 
-	/** CI-136: the tools Agent Central gives its model; ANYAG-0573: only the read tools in an AnyAgent Web conversation. */
-	private chatToolData(web: boolean) {
-		const tools = getAgentCentralToolData(this.languageModelToolsService);
-		// CI-189: the tools of the one tool list that Agent Central's settings allow (AnyAgent Web: never files / commands)
-		const permissions = web ? [] : this.centralPermissions();
-		const allowed = tools.filter(t => {
-			const entry = agentToolEntry(t.id);
-			// CI-202: every file and command tool is given on the computer; a call its settings do not allow asks the user
-			return !entry || toolAllowedBy(entry, permissions) || (web && isAgentCentralWebTool(t.id)) || (!web && isCodingTool(t.id));
-		});
-		return web ? allowed.filter(t => isAgentCentralWebTool(t.id) && !isCodingTool(t.id) && !isComponentTool(t.id)) : toolsForBuildMode(allowed, this.buildWorkflowsBy());
+	/** CI-136: the tools Agent Central gives its model (CI-223: the same for a chat from AnyAgent Web). */
+	private chatToolData() {
+		return agentCentralChatTools(getAgentCentralToolData(this.languageModelToolsService), this.centralPermissions(), this.buildWorkflowsBy());
 	}
 
 	/** CI-219 / CI-218: how Agent Central builds workflows (no setting: BUILD_WORKFLOWS_BY; dev builds: the test variable). */
@@ -6448,9 +6513,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * or no ticket in focus (the workspace root), whether its settings let it read files, and the groups this chat asked
 	 * for or used before.
 	 */
-	private centralToolGroupsNow(earlier: readonly string[] | undefined): string[] {
-		const tab = this.dockedHost ? this.focusTracker?.tab : undefined;
-		const focus = this.sendToolFocus ?? { view: tab?.view, ticket: !!tab || !!this.ticketFocus?.ticketId };
+	private centralToolGroupsNow(earlier: readonly string[] | undefined, web = false): string[] {
+		const tab = this.dockedHost && !web ? this.focusTracker?.tab : undefined;
+		// CI-223: a chat from AnyAgent Web has no tab or ticket of this window in focus (the workspace root)
+		const focus = web ? { view: undefined, ticket: false } : this.sendToolFocus ?? { view: tab?.view, ticket: !!tab || !!this.ticketFocus?.ticketId };
 		// files: "Files and Commands" is Full (set up for coding), coding folders were added, or a file of the computer is the active editor
 		let files = false;
 		try {
@@ -6459,7 +6525,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			// or the user added coding folders to Agent Central (its "Coding Folders" setting)
 			const folders = this.instantiationService.invokeFunction(a => a.get(IConfigurationService)).getValue<unknown>(CENTRAL_CODING_FOLDERS_SETTING);
 			const hasFolders = Array.isArray(folders) && folders.some(f => typeof f === 'string' && f.trim());
-			files = coding.centralMode() === 'full' || hasFolders || (!focus.ticket && active?.scheme === Schemas.file);
+			files = coding.centralMode() === 'full' || hasFolders || (!web && !focus.ticket && active?.scheme === Schemas.file);
 		} catch {
 			files = false;
 		}
@@ -6619,7 +6685,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		});
 		const r = attachmentPathsOf(toolId, args).length > 0 ? await runAskingPermission({
 			tool: toolId, args,
-			context: () => this.centralCodingContext(),
+			context: () => this.centralCodingContext(ask.sessionId),
 			run: async ctx => (await service.checkAttachments(toolId, args, ctx)) ?? invokeAsking(args),
 			parse: parseAccessRefusal,
 			// the file's own folder is offered (not a wider project folder)
@@ -6654,14 +6720,32 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	/** CI-188: Agent Central's file, command and component context (CI-189: with all its permissions). */
-	private async centralCodingContext() {
+	private async centralCodingContext(sessionId?: string) {
 		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
-		const focused = await this.focusedWorkspaceFolder();
+		// CI-223: an answer to AnyAgent Web: not this window's focused workspace (it is not the web chat's)
+		const web = this.isWebAnswer(sessionId);
+		const focused = web ? undefined : await this.focusedWorkspaceFolder();
 		const ctx = await service.centralContext(focused ? [focused] : [], focused);
 		// CI-217: the workspace shown in the "Workspace" chip: its grants on protected locations count here
-		const workspaceCode = this.centralWorkspaceCode();
-		const wait = this.noWaitChats.has(this.currentSessionId) ? 0 : protectedWaitMsOf(this.instantiationService.invokeFunction(a => a.get(IConfigurationService)).getValue<unknown>(PROTECTED_WAIT_SETTING));
+		const workspaceCode = this.answerWorkspaceCode(sessionId);
+		const wait = this.noWaitChats.has(sessionId ?? this.currentSessionId) ? 0 : protectedWaitMsOf(this.instantiationService.invokeFunction(a => a.get(IConfigurationService)).getValue<unknown>(PROTECTED_WAIT_SETTING));
 		return { ...ctx, ...(workspaceCode ? { workspaceCode } : {}), protectedWaitMs: wait };
+	}
+
+	/** CI-223: whether chat `sessionId` is answering a message from AnyAgent Web now. */
+	private isWebAnswer(sessionId: string | undefined): boolean {
+		return !!sessionId && webAnsweringSessions.has(sessionId);
+	}
+
+	/** CI-223: the workspace a chat was started in (its own, not this window's focus). */
+	private chatOwnWorkspaceCode(sessionId: string | undefined): string | undefined {
+		const id = sessionId ? this.sessions.find(x => x.id === sessionId)?.workspaceId : undefined;
+		return id ? id.replace(/-\d+$/, '').trim().toUpperCase() || undefined : undefined;
+	}
+
+	/** CI-217 / CI-223: the workspace whose grants count for an answer of chat `sessionId` (web: the chat's own). */
+	private answerWorkspaceCode(sessionId: string | undefined): string | undefined {
+		return this.isWebAnswer(sessionId) ? this.chatOwnWorkspaceCode(sessionId) : this.centralWorkspaceCode();
 	}
 
 	/** CI-217: chats where the user chose "Don't ask again in this chat" (no wait before running with protected items left out). */
@@ -6677,7 +6761,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	/** CI-188: a file / command tool call of Agent Central, with its folders (the focused workspace too). CI-189: components too. */
-	private async runCentralCodingTool(toolId: string, args: Record<string, unknown>, token: CancellationToken, ask?: ICentralAsk, allowOnce?: readonly string[]): Promise<IToolResult> {
+	private async runCentralCodingTool(toolId: string, args: Record<string, unknown>, token: CancellationToken, ask?: ICentralAsk, allowOnce?: readonly string[], sessionId = ask?.sessionId): Promise<IToolResult> {
 		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
 		// CI-202 (ANYAG-0873): a call refused for a missing permission or folder asks the user in the chat and, on Allow,
 		// runs again (the answer goes on without a new message); the user's click is the only approval
@@ -6688,7 +6772,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			// CI-217: a call the user ran again after opening access: those entries allowed for it
 			// (no request view: no 10 s card either)
 			context: async () => {
-				const ctx = { ...(await this.centralCodingContext()), ...(ask ? {} : { protectedWaitMs: 0 }) };
+				const ctx = { ...(await this.centralCodingContext(sessionId)), ...(ask ? {} : { protectedWaitMs: 0 }) };
 				return allowOnce?.length ? { ...ctx, approvedProtected: [...(ctx.approvedProtected ?? []), ...allowOnce] } : ctx;
 			},
 			run: ctx => service.run(toolId, args, ctx, token),
@@ -6734,8 +6818,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const sessionId = ask.sessionId;
 			ask.onLeftOut?.(registerLeftOut({
 				entries: r.leftOut, who: 'Agent Central',
-				...(this.centralWorkspaceCode() ? { workspace: this.centralWorkspaceCode() } : {}),
-				project: (await this.centralCodingContext()).allowedFolders.find(f => typeof args.cwd === 'string' ? args.cwd.startsWith(f) : true),
+				...(this.answerWorkspaceCode(sessionId) ? { workspace: this.answerWorkspaceCode(sessionId) } : {}),
+				project: (await this.centralCodingContext(sessionId)).allowedFolders.find(f => typeof args.cwd === 'string' ? args.cwd.startsWith(f) : true),
 				rerun: once => this.rerunWithAccess(sessionId, toolId, args, once)
 			}));
 		}
@@ -6756,7 +6840,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * with its result: in the next step of the running answer, or, when the answer has ended, in a short follow-up.
 	 */
 	private async rerunWithAccess(sessionId: string, toolId: string, args: Record<string, unknown>, once: readonly string[]): Promise<string> {
-		const again = await this.runCentralCodingTool(toolId, args, CancellationToken.None, undefined, once);
+		const again = await this.runCentralCodingTool(toolId, args, CancellationToken.None, undefined, once, sessionId);
 		const text = again.content?.map(c => c.kind === 'text' ? c.value : '').join('') ?? '';
 		this.toolExchanges.set(sessionId, [...(this.toolExchanges.get(sessionId) ?? []), { name: toolId, args, text, ...(again.toolResultError ? { isError: true } : {}) }]);
 		if (this.runningAnswers.has(sessionId)) {
@@ -6841,13 +6925,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 		let systemPrompt = think.fullSystemPrompt ? await this.getDynamicSystemPrompt(web, options.chatSessionId) : '';
 		// CI-188: with files and commands on, a coding answer may take many steps
-		const codingOn = think.tools && !web && this.centralCodingTools().includes('anyagent_run_command');
+		const codingOn = think.tools && this.centralCodingTools().includes('anyagent_run_command');
 		// CI-212: a model on the user's own server (no per-token cost): no step limit, a time limit (AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS)
-		const limits = agentCentralLimits({ ownServer: options.ownServer ?? isOwnServerKey(options.credential), coding: codingOn, web, testTimeLimitMs: this.testCentralTimeLimitMs() });
+		// CI-223: the same limits for a chat sent from AnyAgent Web
+		const limits = agentCentralLimits({ ownServer: options.ownServer ?? isOwnServerKey(options.credential), coding: codingOn, testTimeLimitMs: this.testCentralTimeLimitMs() });
 		const centralMaxSteps = limits.maxSteps;
 		// CI-218: short descriptions and slim schemas (the full guide of each tool comes from anyagent_tool_help);
 		// UI-196: Quick sends no tools at all
-		const allTools = (think.tools ? this.chatToolData(web) : []).map(slimAgentTool);
+		const allTools = (think.tools ? this.chatToolData() : []).map(slimAgentTool);
 		// CI-218: the tool groups this answer sends (the focus, the settings, the groups this chat asked for or used); not
 		// for Quick (no tools, so no anyagent_tool_help either)
 		const chatSession = options.chatSessionId ? this.sessions.find(s => s.id === options.chatSessionId) : undefined;
@@ -6856,14 +6941,15 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				chatSession.toolGroups = [...new Set([...(chatSession.toolGroups ?? []), ...groups])];
 			}
 		};
-		const toolGroups = web || !think.tools ? undefined : { sent: this.centralToolGroupsNow(chatSession?.toolGroups), onAdded: rememberGroups };
+		// CI-223: a chat from AnyAgent Web too (without this window's tab focus)
+		const toolGroups = !think.tools ? undefined : { sent: this.centralToolGroupsNow(chatSession?.toolGroups, web), onAdded: rememberGroups };
 		// CI-193: which model does what in this answer; anyagent_explore (a helper on the Fast model) only when the model
 		// is chosen automatically, the key has a Fast model and Agent Central may read files (never in AnyAgent Web)
 		const mainProvider = chatLoopProvider(providerId, modelId, apiKey, customUrl);
-		const routing = options.credential && !web ? agentRoutingFor(mainProvider, options.credential, isAutoModelOn(this.storageService), this.agentCredentialService.getDefaultModel(), inputPriceReader(this.storageService)) : undefined;
+		const routing = options.credential ? agentRoutingFor(mainProvider, options.credential, isAutoModelOn(this.storageService), this.agentCredentialService.getDefaultModel(), inputPriceReader(this.storageService)) : undefined;
 		let exploreFolders: readonly string[] = [];
 		if (routing?.active && allTools.some(t => t.name === EXPLORE_TOOL)) {
-			try { exploreFolders = (await this.centralCodingContext()).allowedFolders; } catch { /* no folders */ }
+			try { exploreFolders = (await this.centralCodingContext(options.chatSessionId)).allowedFolders; } catch { /* no folders */ }
 		}
 		const explore = routing && think.tools ? createCentralExplore({
 			transport: this.requestService,
@@ -6927,17 +7013,17 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			return subUsage;
 		};
 		// CI-205: the reference check of the AI Agent card (CI-201): the answer's paths and code names are looked up in the
-		// project maps of Agent Central's folders (no model call); wrong ones go back to the AI (at most twice). Not on the web.
+		// project maps of Agent Central's folders (no model call); wrong ones go back to the AI (at most twice). CI-223: also on the web.
 		let refFolders: readonly string[] = [];
 		// CI-214: names and paths this answer's tool results showed are real (never sent back)
 		const seenInResults = new SeenInToolResults();
 		// CI-214: where the text of the current step starts in `shown` (an answer sent back is replaced by the next one)
 		let stepTextStart = 0;
 		// UI-196: no answer checks in Quick
-		const checkReferences = web || !parts.answerChecks ? undefined : createCentralReferenceCheck({
+		const checkReferences = !parts.answerChecks ? undefined : createCentralReferenceCheck({
 			lookUp: async query => {
 				const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
-				const ctx = await this.centralCodingContext();
+				const ctx = await this.centralCodingContext(options.chatSessionId);
 				refFolders = ctx.allowedFolders;
 				return service.checkReferences(ctx, query);
 			},

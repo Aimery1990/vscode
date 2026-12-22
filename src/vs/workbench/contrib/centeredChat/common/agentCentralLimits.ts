@@ -8,20 +8,18 @@ import { AGENT_CENTRAL_CODING_MAX_STEPS, AGENT_CENTRAL_MAX_STEPS } from './agent
  * CI-212 (ANYAG-0904): the limits of one Agent Central answer.
  *
  * Before CI-212 an answer had only a step limit (AGENT_CENTRAL_MAX_STEPS, or AGENT_CENTRAL_CODING_MAX_STEPS with "Run
- * commands"); the desktop had no time limit (only AnyAgent Web stops a reply after AGENT_CENTRAL_WEB_TIMEOUT_MS). With a
+ * commands") and no time limit. With a
  * model on the user's own server (no per-token cost, agentsManager/common/ownServer.ts) there is no step limit but a
  * time limit: the UI-185 wrap-up then comes near the time limit (the tools are turned off for the last steps) and an
  * answer stopped by the time limit with nothing written gets the conclusion call, like one stopped by the step limit.
+ *
+ * CI-223 (ANYAG-0960): a chat sent from AnyAgent Web runs on the computer with these same limits. Before CI-223 a web
+ * reply was stopped after 5 minutes and, on the user's own server, had a 4 minute time limit (so the wrap-up "Close to
+ * the time limit" came after about a minute when the first step was slow).
  */
 
 /** The time limit of an Agent Central answer whose model runs on the user's own server. */
 export const AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS = 60 * 60_000;
-
-/** AnyAgent Web: a reply is stopped after this time (the website waits for it). */
-export const AGENT_CENTRAL_WEB_TIMEOUT_MS = 5 * 60_000;
-
-/** AnyAgent Web, own server: the answer's own time limit, early enough for the wrap-up and the conclusion call. */
-export const AGENT_CENTRAL_WEB_OWN_SERVER_TIME_LIMIT_MS = AGENT_CENTRAL_WEB_TIMEOUT_MS - 60_000;
 
 /**
  * Dev builds only (automated tests): the own-server time limit in seconds, so a test can reach it in a short run.
@@ -36,12 +34,15 @@ export interface IAgentCentralLimits {
 	readonly timeLimitMs?: number;
 }
 
-/** The limits of one answer: `ownServer` (the model's key runs on the user's own server), `coding` ("Run commands" on), `web` (AnyAgent Web). */
-export function agentCentralLimits(o: { readonly ownServer: boolean; readonly coding: boolean; readonly web?: boolean; readonly testTimeLimitMs?: number }): IAgentCentralLimits {
+/**
+ * The limits of one answer: `ownServer` (the model's key runs on the user's own server), `coding` ("Run commands" on).
+ * CI-223: the same for a chat sent from AnyAgent Web (there is no web parameter any more).
+ */
+export function agentCentralLimits(o: { readonly ownServer: boolean; readonly coding: boolean; readonly testTimeLimitMs?: number }): IAgentCentralLimits {
 	if (!o.ownServer) {
 		return { maxSteps: o.coding ? AGENT_CENTRAL_CODING_MAX_STEPS : AGENT_CENTRAL_MAX_STEPS };
 	}
-	const timeLimitMs = o.testTimeLimitMs && o.testTimeLimitMs > 0 ? o.testTimeLimitMs : o.web ? AGENT_CENTRAL_WEB_OWN_SERVER_TIME_LIMIT_MS : AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS;
+	const timeLimitMs = o.testTimeLimitMs && o.testTimeLimitMs > 0 ? o.testTimeLimitMs : AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS;
 	return { maxSteps: Number.POSITIVE_INFINITY, timeLimitMs };
 }
 
