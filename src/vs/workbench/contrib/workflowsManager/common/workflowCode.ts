@@ -1860,9 +1860,8 @@ export function workflowCodeBuildGuidance(canvasGuidance: string): string {
 	return [
 		'BUILDING A WORKFLOW FROM A DESCRIPTION (Code mode): write the whole flow as code and save it with ONE anyagent_workflow_code call (action "write"); do not build it with many anyagent_edit_workflow calls.',
 		where,
-		'2. Read once: anyagent_workflow_code action "read" (the flow as code and the code format guide) and anyagent_list_custom_modules for the templates.',
+		'2. Read once: anyagent_workflow_code action "read" (the flow as code, the code format guide and every card type with its settings) and anyagent_list_custom_modules for the templates.',
 		'3. Write ALL states with their cards and transitions (inputs, decisions with if / else, loops with a counter and an exit, ONE Output card in the last step) in one "write". When it returns errors, fix the named lines and write the whole code again.',
-		'4. anyagent_edit_workflow only for small touches afterwards (size, colour, moving a node).',
-		...rest.map(l => l.replace(/^([567])\./, (_, d) => `${Number(d)}.`))
+		...rest.map(l => l.replace(/^([567])\./, (_, d) => `${Number(d) - 1}.`))
 	].join('\n');
 }

@@ -17,7 +17,7 @@ import { applyWorkflowEdits, emptyWorkflowCanvas, WORKFLOW_BUILD_GUIDANCE } from
 import { compileWorkflowCode, parseWorkflowCode, problemText, WORKFLOW_CODE_GUIDE, workflowCodeBuildGuidance, workflowCodeCardList, workflowToCode } from '../../common/workflowCode.js';
 import { IWorkflowCanvasToolDeps } from '../../browser/tools/workflowCanvasTools.js';
 import { WorkflowCodeTool } from '../../browser/tools/workflowCodeTool.js';
-import { buildModeToolLine, centralBuildGuidance, toolsForBuildMode } from '../../../centeredChat/common/agentCentralBuildMode.js';
+import { buildModeToolLine, centralBuildGuidance, promptForBuildMode, toolsForBuildMode } from '../../../centeredChat/common/agentCentralBuildMode.js';
 
 /*
  * CI-219 (ANYAG-0933): a workflow as code: parse, line-numbered errors, compile into the canvas, round trip (canvas ->
@@ -254,8 +254,12 @@ suite('CI-219 workflow as code', () => {
 		assert.strictEqual(centralBuildGuidance('canvas', WORKFLOW_BUILD_GUIDANCE), WORKFLOW_BUILD_GUIDANCE);
 		const tools = [{ id: 'anyagent_edit_workflow' }, { id: 'anyagent_workflow_code' }];
 		assert.deepStrictEqual(toolsForBuildMode(tools, 'canvas').map(t => t.id), ['anyagent_edit_workflow']);
-		assert.deepStrictEqual(toolsForBuildMode(tools, 'code').map(t => t.id), ['anyagent_edit_workflow', 'anyagent_workflow_code']);
+		assert.deepStrictEqual(toolsForBuildMode([...tools, { id: 'anyagent_get_workflow' }, { id: 'anyagent_list_custom_modules' }], 'code').map(t => t.id), ['anyagent_workflow_code', 'anyagent_list_custom_modules']);
 		assert.strictEqual(buildModeToolLine('canvas', 'x'), '');
+		const prompt = `TOOLS\n- anyagent_get_workflow: g\n- anyagent_edit_workflow: e\n- anyagent_run_ticket: r\n\n${WORKFLOW_BUILD_GUIDANCE}\nEND`;
+		assert.strictEqual(promptForBuildMode(prompt, 'canvas', WORKFLOW_BUILD_GUIDANCE, 'use'), prompt);
+		const code = promptForBuildMode(prompt, 'code', WORKFLOW_BUILD_GUIDANCE, 'use');
+		assert.ok(code.startsWith('TOOLS\n- anyagent_workflow_code: use\n- anyagent_run_ticket: r\n') && code.includes('(Code mode)') && !code.includes('- anyagent_edit_workflow:') && code.endsWith('\nEND'), code.slice(0, 300));
 	});
 });
 

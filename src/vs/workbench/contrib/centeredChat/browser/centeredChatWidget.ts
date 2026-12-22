@@ -22,7 +22,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { ILanguageModelToolsService, IToolResult } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { BUILD_WORKFLOWS_BY_SETTING, buildModeToolLine, BuildWorkflowsBy, buildWorkflowsBy, centralBuildGuidance, toolsForBuildMode, WORKFLOW_CODE_TOOL_ID } from '../common/agentCentralBuildMode.js';
+import { BUILD_WORKFLOWS_BY_SETTING, BuildWorkflowsBy, buildWorkflowsBy, promptForBuildMode, toolsForBuildMode, WORKFLOW_CODE_TOOL_ID } from '../common/agentCentralBuildMode.js';
 import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool, READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
 import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, deniedResultText, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, unansweredResultText } from '../../aiAgent/common/permissionRequest.js';
@@ -4626,8 +4626,8 @@ ${AGENT_CENTRAL_ANSWER_RULE}`;
 		let prompt = CenteredChatWidget.ANYAGENT_SYSTEM_PROMPT;
 		// CI-219: "Build workflows by" Code: the code rules in place of the canvas rules, and the code tool's line
 		const buildMode = this.buildWorkflowsBy();
-		if (buildMode === 'code' && !web) {
-			prompt = prompt.replace(WORKFLOW_BUILD_GUIDANCE, centralBuildGuidance(buildMode, WORKFLOW_BUILD_GUIDANCE)).replace('\nOnly start or stop a workflow run when the user asks.', `\n${buildModeToolLine(buildMode, agentToolEntry(WORKFLOW_CODE_TOOL_ID)?.use ?? '')}\nOnly start or stop a workflow run when the user asks.`);
+		if (!web) {
+			prompt = promptForBuildMode(prompt, buildMode, WORKFLOW_BUILD_GUIDANCE, agentToolEntry(WORKFLOW_CODE_TOOL_ID)?.use ?? '');
 		}
 		try {
 			const workspaces = (await this.workspacesExplorerService.getWorkspaces()) || [];
