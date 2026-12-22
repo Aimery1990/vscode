@@ -13,9 +13,9 @@ import { decodeAudioTo16kMono } from '../../voiceModels/browser/subtitleExtracto
 import { encodeWav16 } from '../../voiceModels/common/wavAudio.js';
 import { withTicketAttachmentChange } from '../../workspacesExplorer/browser/ticketAttachmentIntegrity.js';
 import {
-	batchChunks, buildGeneratePrompt, buildOpenScorePrompt, buildRetryPrompt, checkQuestionSource, chunkMaterial, distributeCounts, formatSeconds,
+	batchChunks, buildGeneratePrompt, buildOpenScorePrompt, buildRegeneratePrompt, buildRetryPrompt, checkQuestionSource, chunkMaterial, distributeCounts, formatSeconds,
 	IQuizChunk, IQuizConfig, IQuizMaterialDoc, IQuizParsedQuestion, IQuizQuestion, isSafeMediaFile, mediaKindOfFile, parseGeneratedQuestions,
-	parseOpenScore, QUIZ_GENERATE_SYSTEM, QUIZ_MEDIA_DIR, QUIZ_QUESTION_TYPES, QUIZ_SCORE_SYSTEM, QuizMediaKind, quizMediaFiles
+	parseOpenScore, pickRegenerateChunks, QUIZ_GENERATE_SYSTEM, QUIZ_MEDIA_DIR, QUIZ_QUESTION_TYPES, QUIZ_SCORE_SYSTEM, QuizMediaKind, quizMediaFiles
 } from '../common/quizComponent.js';
 import { Inflate, readDocxText, readPdf } from '../common/quizDocuments.js';
 
@@ -584,6 +584,56 @@ async function finishGenerated(env: IQuizEnv, pq: IQuizParsedQuestion, model: IQ
 		}
 	}
 	return { ...q, check: checkQuestionSource(q, materials) };
+}
+
+/**
+ * CI-226: a new version of one question (same type, difficulty, language; same material part; not like `others`),
+ * through the same model call, answer check, retry and source check as "Make questions". The new question keeps the
+ * old id, points and play limit. `docs` may be empty (a question written by hand without material).
+ */
+export async function regenerateQuizQuestion(env: IQuizEnv, config: IQuizConfig, docs: readonly IQuizMaterialDoc[], old: IQuizQuestion, others: readonly IQuizQuestion[], note?: string, onProgress?: (text: string) => void): Promise<{ question: IQuizQuestion; problems: string[]; model: IQuizModel; calls: number; prompt: string }> {
+	const model = quizModelOf(env, config);
+	if (!model) {
+		throw new Error('No model to use. Choose a model on the card, or set a Default Model in Settings.');
+	}
+	const batch = pickRegenerateChunks(docs.flatMap(d => chunkMaterial(d)), old.source);
+	const usedNames = new Set(batch.map(c => c.material));
+	const media = docs.filter(d => usedNames.has(d.name)).flatMap(d => d.media ?? []);
+	const allowed = new Set(media.map(m => m.file));
+	const materials = new Map(docs.map(d => [d.name, d.sections.map(x => x.text).join('\n\n')]));
+	const prompt = buildRegeneratePrompt(old, others, config.quizGenerate ?? {}, batch, media, note);
+	const pick = (text: string) => {
+		const parsed = parseGeneratedQuestions(text, allowed);
+		const same = parsed.questions.find(x => x.question.type === old.type);
+		const problems = [...parsed.problems];
+		if (!same && parsed.questions.length) {
+			problems.push(`The question must be of type "${old.type}".`);
+		}
+		return { same, problems };
+	};
+	onProgress?.(`Asking ${model.modelId} for a new question...`);
+	let answer = await callModel(env, model, prompt, QUIZ_GENERATE_SYSTEM);
+	let calls = 1;
+	let got = pick(answer);
+	if (!got.same) {
+		onProgress?.(`The answer was not valid; asking ${model.modelId} once more...`);
+		answer = await callModel(env, model, `${prompt}\n\nYOUR LAST ANSWER:\n${answer.slice(0, 6000)}\n\n${buildRetryPrompt(got.problems.length ? got.problems : ['No usable question.'])}`, QUIZ_GENERATE_SYSTEM);
+		calls++;
+		got = pick(answer);
+	}
+	if (!got.same) {
+		throw new Error(`The model gave no usable question. Original error: ${got.problems.slice(0, 6).join('; ') || answer.slice(0, 400)}`);
+	}
+	const problems: string[] = [];
+	const ids = new Set(others.map(q => q.id));
+	const pq = { ...got.same, question: { ...got.same.question, id: old.id, ...(old.points !== undefined ? { points: old.points } : {}), ...(old.playLimit !== undefined && got.same.question.playLimit === undefined ? { playLimit: old.playLimit } : {}) } };
+	let q = await finishGenerated(env, pq, model, new Date().toISOString(), ids, materials, problems, onProgress);
+	if (!batch.length) {
+		// no material: there is nothing to check a source against
+		const { check: _check, source: _source, ...rest } = q;
+		q = rest;
+	}
+	return { question: q, problems, model, calls, prompt };
 }
 
 /** Scores a written answer against the key points with the AI. */

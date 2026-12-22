@@ -612,3 +612,29 @@
 	flex-wrap: wrap;
 }
 
+/* CI-226: Regenerate one question */
+.quiz-regen-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+	margin: 4px 0 6px;
+}
+
+.quiz-regen-note {
+	flex: 1 1 220px;
+	min-width: 160px;
+	max-width: 420px;
+}
+
+.quiz-edit-q-busy {
+	opacity: 0.75;
+}
+
+.quiz-regen-error {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 6px;
+	margin-bottom: 6px;
+}

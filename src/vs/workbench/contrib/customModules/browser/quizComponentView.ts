@@ -14,7 +14,7 @@ import {
 } from '../common/quizComponent.js';
 import {
 	chosenMaterials, generateQuizQuestions, IQuizEnv, IQuizMaterialItem, IQuizReadContext, listQuizMaterials, mimeOf, quizModelOf, readChosenMaterials,
-	readQuizMedia, saveQuizMedia, scoreOpenAnswerWithAi
+	readQuizMedia, regenerateQuizQuestion, saveQuizMedia, scoreOpenAnswerWithAi
 } from './quizEngine.js';
 import { canDownloadQuizPdf, downloadQuiz } from './quizDownload.js';
 import { QuizExportFormat } from '../common/quizExport.js';
@@ -62,6 +62,16 @@ interface IQuizSession {
 	genNotes: string[];
 	/** Plays used (saved when a clip stops, so a save never cuts a clip off). */
 	plays?: Record<string, number>;
+	/** CI-226: per question id, the question before its last Regenerate (one-step Undo) and the Regenerate state. */
+	regen?: Record<string, IQuizRegenState>;
+}
+
+interface IQuizRegenState {
+	note?: string;
+	busy?: boolean;
+	progress?: string;
+	error?: { sentence: string; raw?: string };
+	undo?: IQuizQuestion;
 }
 
 /** Session state of the cards on screen, by sessionKey (only while the window is open; small). */
@@ -130,6 +140,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 	const readCache: IQuizReadContext['cache'] = new Map();
 	// the message of the last "Make questions" (shown once after the redraw)
 	let genNotes = session.genNotes;
+	const regen: Record<string, IQuizRegenState> = session.regen ??= {};
 	const remember = () => {
 		session.view = view;
 		session.answers = answers;
@@ -805,6 +816,114 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		}
 	};
 
+	// ---------------- Regenerate one question (CI-226) ----------------
+	const regenProgressEls = new Map<string, HTMLElement>();
+	const renderRegenerate = (box: HTMLElement, q: IQuizQuestion) => {
+		const st = regen[q.id] ?? {};
+		regenProgressEls.delete(q.id);
+		box.classList.toggle('quiz-edit-q-busy', !!st.busy);
+		box.setAttribute('aria-busy', String(!!st.busy));
+		const row = append(box, $('div.quiz-regen-row'));
+		const note = append(row, $<HTMLInputElement>('input.quiz-regen-note', { type: 'text', placeholder: 'Note for the new question (optional), e.g. easier, about chapter 2', 'aria-label': 'Note for the new question (optional)' }));
+		note.value = st.note ?? '';
+		note.disabled = !!st.busy;
+		store.add(addDisposableListener(note, 'input', () => { (regen[q.id] ??= {}).note = note.value; }));
+		store.add(addDisposableListener(note, 'keydown', (e: KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); void regenerate(q.id); } }));
+		const btn = append(row, accButton(st.busy ? 'Regenerating...' : 'Regenerate', 'secondary', {
+			icon: st.busy ? ThemeIcon.modify(Codicon.loading, 'spin') : Codicon.sparkle, small: true, className: 'quiz-regen-btn',
+			attrs: { title: 'Replace only this question with a new one made by AI: same type and material, not like the other questions' }
+		}));
+		btn.disabled = !!st.busy;
+		btn.onclick = e => { e.preventDefault(); e.stopPropagation(); void regenerate(q.id); };
+		if (st.undo && !st.busy) {
+			const undo = append(row, accButton('Undo', 'secondary', { icon: Codicon.discard, small: true, className: 'quiz-regen-undo', attrs: { title: 'Put back the question as it was before Regenerate' } }));
+			undo.onclick = e => { e.preventDefault(); e.stopPropagation(); undoRegenerate(q.id); };
+		}
+		if (st.busy && st.progress) {
+			regenProgressEls.set(q.id, append(box, $('div.quiz-progress.quiz-regen-progress', undefined, st.progress)));
+		}
+		if (st.error && !st.busy) {
+			const err = append(box, $('div.quiz-regen-error'));
+			append(err, errorBox(st.error.sentence, st.error.raw));
+			const retry = append(err, accButton('Retry', 'secondary', { icon: Codicon.refresh, small: true, className: 'quiz-regen-retry' }));
+			retry.onclick = e => { e.preventDefault(); e.stopPropagation(); void regenerate(q.id); };
+		}
+	};
+
+	/** The material a question was made from (by its source name), ticked or not; none for a question without source. */
+	const materialOf = async (q: IQuizQuestion) => {
+		const name = (q.source?.material ?? '').toLowerCase();
+		if (!name) {
+			return [];
+		}
+		const all = await listQuizMaterials(options.env, config);
+		const match = all.filter(i => i.name.toLowerCase() === name || i.name.split('/').pop()?.toLowerCase() === name);
+		if (!match.length) {
+			return [];
+		}
+		const { docs } = await readChosenMaterials(options.env, { ...config, quizMaterialSources: match.map(i => i.id) }, { cache: readCache });
+		return docs;
+	};
+
+	const regenerate = async (qid: string) => {
+		const st = regen[qid] ??= {};
+		if (st.busy) {
+			return;
+		}
+		const old = (config.quizQuestions ?? []).find(x => x.id === qid);
+		if (!old) {
+			return;
+		}
+		st.busy = true;
+		st.error = undefined;
+		st.progress = 'Reading the material...';
+		const redraw = () => { if (!store.isDisposed) { render(); } };
+		redraw();
+		try {
+			const docs = await materialOf(old);
+			const others = (config.quizQuestions ?? []).filter(x => x.id !== qid);
+			const onProgress = (t: string) => {
+				st.progress = t;
+				const el = regenProgressEls.get(qid);
+				if (el?.isConnected) {
+					el.textContent = t;
+				}
+			};
+			const res = await regenerateQuizQuestion(options.env, config, docs, old, others, st.note, onProgress);
+			const list = [...(config.quizQuestions ?? [])];
+			const at = list.findIndex(x => x.id === qid);
+			if (at < 0) {
+				return;
+			}
+			list[at] = res.question;
+			config.quizQuestions = list;
+			st.undo = old;
+			st.note = '';
+			save();
+		} catch (err) {
+			st.error = splitError(err, 'Could not make a new question.');
+		} finally {
+			st.busy = false;
+			st.progress = undefined;
+			redraw();
+		}
+	};
+
+	const undoRegenerate = (qid: string) => {
+		const st = regen[qid];
+		const list = [...(config.quizQuestions ?? [])];
+		const at = list.findIndex(x => x.id === qid);
+		if (!st?.undo || at < 0) {
+			return;
+		}
+		list[at] = st.undo;
+		config.quizQuestions = list;
+		st.undo = undefined;
+		st.error = undefined;
+		save();
+		render();
+	};
+
 	const updateQuestion = (index: number, next: IQuizQuestion, redraw = false, final = true) => {
 		const qs = [...(config.quizQuestions ?? [])];
 		qs[index] = next;
@@ -838,6 +957,9 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			up.onclick = e => { e.preventDefault(); move(index - 1); };
 			down.onclick = e => { e.preventDefault(); move(index + 1); };
 			del.onclick = e => { e.preventDefault(); config.quizQuestions = (config.quizQuestions ?? []).filter((_, i) => i !== index); save(); render(); };
+		}
+		if (!ro) {
+			renderRegenerate(box, q);
 		}
 		if (q.check && q.check !== 'ok') {
 			append(box, $('div.quiz-warn.quiz-source-warn', undefined, icon(Codicon.warning), $('span', undefined, QUIZ_SOURCE_CHECK_TEXT[q.check])));

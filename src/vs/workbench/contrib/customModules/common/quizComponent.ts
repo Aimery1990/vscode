@@ -901,6 +901,77 @@ export function buildGeneratePrompt(batch: readonly IQuizChunk[], counts: Partia
 	return lines.join('\n');
 }
 
+// ---------------------------------------------------------------------------------------------
+// Regenerate one question (CI-226): same type, same material part, not like the other questions
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The material chunks for a new version of `old`: the chunks of its cited material (the cited location first), as much
+ * as fits one call; with no source (or the material not read), the first batch of all chunks. Empty: no material.
+ */
+export function pickRegenerateChunks(chunks: readonly IQuizChunk[], source: IQuizSource | undefined, maxChars = QUIZ_BATCH_CHARS): IQuizChunk[] {
+	const name = (source?.material ?? '').toLowerCase();
+	const same = name ? chunks.filter(c => c.material.toLowerCase() === name || c.material.split('/').pop()?.toLowerCase() === name) : [];
+	const pool = same.length ? same : [...chunks];
+	const loc = (source?.location ?? '').toLowerCase();
+	const at = loc ? pool.findIndex(c => c.location.toLowerCase() === loc || c.location.toLowerCase().startsWith(`${loc},`)) : -1;
+	const ordered = at > 0 ? [pool[at], ...pool.slice(0, at), ...pool.slice(at + 1)] : pool;
+	return batchChunks(ordered, maxChars)[0] ?? [];
+}
+
+/** One question as short plain lines for a prompt (stem, options / items / blanks, answer). */
+export function questionSummary(q: IQuizQuestion): string {
+	const parts = [`[${q.type}] ${contentText(q.stem, true)}`];
+	if (q.options?.length) {
+		parts.push(`options: ${q.options.map(o => `${contentText(o.content, true)}${o.correct ? ' (right)' : ''}`).join(' | ')}`);
+	}
+	if (q.items?.length) {
+		parts.push(`items: ${q.items.map(i => `${contentText(i.content, true)}${i.exclude ? ' (does not belong)' : ''}`).join(' | ')}`);
+	}
+	if (q.blanks?.length) {
+		parts.push(`blanks: ${q.blanks.map(b => b.accepted[0] ?? '').join(' | ')}`);
+	}
+	if (q.type === 'open') {
+		const ref = contentText(q.reference) || (q.keyPoints ?? []).join('; ');
+		if (ref) {
+			parts.push(`answer: ${ref}`);
+		}
+	}
+	return parts.join('; ');
+}
+
+/**
+ * The prompt for a new version of one question (sent with QUIZ_GENERATE_SYSTEM, answered like "Make questions"): one
+ * question of the same type, difficulty and language, from the same material part when there is material, else about
+ * the same topic as the old question; never like the other questions; the user's note is followed.
+ */
+export function buildRegeneratePrompt(old: IQuizQuestion, others: readonly IQuizQuestion[], settings: IQuizGenerateSettings, batch: readonly IQuizChunk[], media: IQuizMaterialDoc['media'] = [], note?: string): string {
+	const lines: string[] = [];
+	if (batch.length) {
+		lines.push(buildGeneratePrompt(batch, { [old.type]: 1 }, settings, media), '');
+	} else {
+		lines.push(
+			`Write exactly these questions: 1 x "${old.type}".`,
+			`Difficulty: ${settings.difficulty ?? 'medium'}.`,
+			settings.language ? `Write the questions in ${settings.language}.` : 'Write the question in the language of the old question.',
+			'There is no study material: write the new question about the same topic as the old question below. Leave out "source".',
+			''
+		);
+	}
+	lines.push(`REPLACE THIS QUESTION with a new, different "${old.type}" question${old.source?.material ? ` from the same material (${old.source.material}${old.source.location ? `, ${old.source.location}` : ''})` : ''}:`, `- ${questionSummary(old)}`, '');
+	if (others.length) {
+		lines.push('DO NOT REPEAT the other questions of this quiz (not the same fact, not the same wording):');
+		others.forEach((q, i) => lines.push(`${i + 1}. ${questionSummary(q)}`));
+		lines.push('');
+	}
+	const n = (note ?? '').trim();
+	if (n) {
+		lines.push(`NOTE FROM THE TEACHER for the new question: ${n.slice(0, 500)}`, '');
+	}
+	lines.push(`Answer with {"questions": [ONE question of type "${old.type}"]}.`);
+	return lines.join('\n');
+}
+
 /** The first JSON object or array in a model answer (code fences and text around it are ignored). */
 export function extractJson(text: string): unknown {
 	const t = text.replace(/^\uFEFF/, '').trim();
