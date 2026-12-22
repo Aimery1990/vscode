@@ -3429,19 +3429,6 @@ export class CenteredChatWidget extends Disposable {
 		}
 	}
 
-	/** UI-196: dev builds only (automated tests): the Thinking level of the chat on screen, and setting it. */
-	public getThinkingForDev(): { level: AgentCentralThinking; last: AgentCentralThinking; sessionId: string | undefined } {
-		return { level: this.currentThinking(), last: this.lastThinking(), sessionId: this.currentSessionId };
-	}
-
-	public setThinkingForDev(level: string): boolean {
-		const l = parseThinking(level);
-		if (l) {
-			this.setChatThinking(l);
-		}
-		return !!l;
-	}
-
 	private ensureSessionsLoaded(): void {
 		// UI-182: before the account is confirmed the window's account key is the LAST window's: never read the chats then
 		if (!this.sessionsLoaded && this.chatAccess() === 'allowed') {
