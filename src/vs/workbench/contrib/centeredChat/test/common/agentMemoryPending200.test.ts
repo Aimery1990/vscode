@@ -19,6 +19,9 @@ suite('UI-200 memory choice before the first message', () => {
 		assert.deepStrictEqual(parsePendingChatMemory({ draft_id: 'd_ab12cd', choice: { kind: 'folder', path: '~/Notes/ai', x: 1 } }), { draftId: 'd_ab12cd', choice: { kind: 'folder', path: '~/Notes/ai' } });
 		assert.deepStrictEqual(parsePendingChatMemory({ draft_id: 'd_ab12cd', choice: { kind: 'workspace', workspace: 'X' } }), { draftId: 'd_ab12cd' });
 		assert.deepStrictEqual(parsePendingChatMemory({ draft_id: 'd_ab12cd' }), { draftId: 'd_ab12cd' });
+		// what the web request plan passes on to the chat (already read) is read the same: the first message keeps the choice
+		const planned = planAnyAgentWebRequest('chat.send', { text: 'hi', memory: { draft_id: 'd_ab12cd', choice: { kind: 'folder', path: '~/N' } } });
+		assert.deepStrictEqual(parsePendingChatMemory((planned as { memory?: unknown }).memory), { draftId: 'd_ab12cd', choice: { kind: 'folder', path: '~/N' } });
 		assert.strictEqual(parsePendingChatMemory({ draft_id: '../x' }), undefined);
 		assert.strictEqual(parsePendingChatMemory(undefined), undefined);
 		assert.deepStrictEqual(settingsFromPending({ draftId: 'd_ab12cd' }, { kind: 'folder', path: '/home/u/Notes/ai' }), { folder: 'new-chat-ab12cd', choice: { kind: 'folder', path: '/home/u/Notes/ai' } });

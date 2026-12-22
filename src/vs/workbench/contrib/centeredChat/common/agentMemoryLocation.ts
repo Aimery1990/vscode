@@ -99,7 +99,9 @@ export interface IPendingChatMemory {
 /** UI-200: the pending memory choice sent with a first message, checked (undefined when it is not one). */
 export function parsePendingChatMemory(raw: unknown): IPendingChatMemory | undefined {
 	const p = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : undefined;
-	const draftId = typeof p?.draft_id === 'string' && /^[A-Za-z0-9_-]{4,64}$/.test(p.draft_id) ? p.draft_id : undefined;
+	// the website sends draft_id; the request plan passes it on already read (draftId)
+	const given = typeof p?.draft_id === 'string' ? p.draft_id : p?.draftId;
+	const draftId = typeof given === 'string' && /^[A-Za-z0-9_-]{4,64}$/.test(given) ? given : undefined;
 	if (!draftId) {
 		return undefined;
 	}
