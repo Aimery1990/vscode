@@ -6,7 +6,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
 import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, NOTES_TRANSCRIPT, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, NO_PROGRESS_TOOLS_OFF_MESSAGE, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_MESSAGE, TOOLS_OFF_NOTICE, toolsOffDue, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
 import { coerceArgsToSchema, toolArgsErrorForModel } from '../common/toolArgs.js';
-import { groupsNotSent, runToolHelp, TOOL_HELP_TOOL, toolHelpTool } from '../common/toolSlim.js';
+import { failedResult, groupsNotSent, guideAfterFailure, runToolHelp, TOOL_HELP_TOOL, toolHelpTool } from '../common/toolSlim.js';
 import { buildPlanRequest, buildReplanRequest, IntentTracker, isChangeTool, IReplanDecision, IReplanDue, MAX_REPLANS_PER_ITEM, parseIntentPlan, parseReplan, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, stripStepFields, withStepFields } from '../common/intentPlan.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { AnthropicAdapter } from './llmProviders/anthropicAdapter.js';
@@ -76,6 +76,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		return groupOpts ? [...tools, toolHelpTool(groupsNotSent(request.tools, sentGroups))] : tools;
 	};
 	let modelTools: readonly IAgentLoopTool[] = currentTools();
+	/** CI-218: the tools whose full guide the model got in this run (asked for, or after a failed call). */
+	const guidesGiven = new Set<string>();
 	/** CI-218: adds groups (asked for, or a tool of it was called); the next request has their tools. */
 	const addGroups = (groups: readonly string[]) => {
 		const fresh = groups.filter(g => !sentGroups.has(g));
@@ -487,6 +489,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					// CI-218: the full guides / more tool groups (no step of the plan; the next request has the groups)
 					emit({ kind: 'tool_call', step, call });
 					const help = call.argsProblem ? { text: toolArgsErrorForModel(call.name, call.argsProblem), isError: true, add: [] } : runToolHelp(call.args, request.tools, sentGroups);
+					for (const n of Array.isArray(call.args.names) ? call.args.names : []) {
+						guidesGiven.add(String(n));
+					}
 					addGroups(help.add);
 					const outcome: IAgentToolOutcome = { text: help.text, ...(help.isError ? { isError: true } : {}) };
 					toolCalls++;
@@ -541,6 +546,12 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				const prepared = prepareToolResultForModel(outcome.text, toolResultLimit);
 				if (prepared.text !== outcome.text) {
 					outcome = { ...outcome, text: prepared.text };
+				}
+				// CI-218: the first failed call of a tool with a full guide gets that guide once (what it needs, when it needs it)
+				const guide = groupOpts && !call.argsProblem && !outcome.blocked && failedResult(outcome) && !guidesGiven.has(call.name) ? request.tools.find(t => t.name === call.name)?.guide : undefined;
+				if (guide) {
+					guidesGiven.add(call.name);
+					outcome = { ...outcome, text: `${outcome.text}\n\n${guideAfterFailure(guide)}` };
 				}
 				// CI-193: the model calls a tool made itself (anyagent_explore) are part of this run's usage and limits
 				addSubUsage(outcome.subUsage, step);

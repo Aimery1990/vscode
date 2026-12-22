@@ -158,6 +158,19 @@ suite('CI-218 slim tools', () => {
 		assert.deepStrictEqual(added, ['workflow']);
 	});
 
+	test('engine: the first failed call of a tool with a guide gets its full guide, once', async () => {
+		const replies: ScriptedReply[] = [
+			{ tools: [{ name: 'anyagent_get_workflow', args: { ticket_id: 'W-1' } }] },
+			{ tools: [{ name: 'anyagent_get_workflow', args: { ticket_id: 'W-2' } }] },
+			{ text: 'Done.' }
+		];
+		const transport = new FakeLlmTransport(replies);
+		await runAgentLoop(transport, req({ toolGroups: { sent: ['core', 'workflow'] } }), { invokeTool: async () => ({ text: '{"success":false,"error":"bad"}', isError: true }) }, CancellationToken.None);
+		const toolTexts = (r: IRecordedRequest) => msgs(r).filter(m => m.role === 'tool').map(m => String(m.content));
+		assert.ok(toolTexts(transport.requests[1])[0].includes('CANVAS GUIDE'));
+		assert.ok(!toolTexts(transport.requests[2])[1].includes('CANVAS GUIDE'), 'only once');
+	});
+
 	test('engine: without toolGroups every tool is sent and there is no help tool (as before)', async () => {
 		const transport = new FakeLlmTransport([{ text: 'Done.' }]);
 		await runAgentLoop(transport, req({ toolGroups: undefined }), { invokeTool: async () => ({ text: 'x' }) }, CancellationToken.None);

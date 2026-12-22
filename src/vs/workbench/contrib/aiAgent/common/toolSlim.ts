@@ -257,6 +257,16 @@ export function runToolHelp(args: Record<string, unknown>, pool: readonly IAgent
 	return { text: JSON.stringify(result, null, 1), isError: !result.success, add: added };
 }
 
+/** CI-218: a tool result that reports a failure (an error, or JSON with success: false near its start). */
+export function failedResult(outcome: { readonly text: string; readonly isError?: boolean }): boolean {
+	return !!outcome.isError || /^\s*\{[\s\S]{0,200}?"success"\s*:\s*false/.test(outcome.text);
+}
+
+/** CI-218: the full guide added (once per tool and run) after the first failed call of that tool. */
+export function guideAfterFailure(guide: string): string {
+	return `The call failed, so here is this tool's full guide (once):\n${guide}`;
+}
+
 /** CI-218: the state Agent Central decides its groups from (explicit state only: focus, settings, earlier tool use). */
 export interface ICentralToolFocus {
 	/** The view of the ticket open in the current tab (undefined: no ticket tab, e.g. the workspace root). */
