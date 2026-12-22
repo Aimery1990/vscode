@@ -103,11 +103,26 @@
 	flex: none;
 }
 
-.agent-memory-group-folder {
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
+/* CI-222: the whole path, wrapped (never cut), with its Copy button */
+.agent-memory-group-path {
+	display: flex;
+	align-items: flex-start;
+	gap: 4px;
 	min-width: 0;
+	margin: 2px 0;
+}
+
+.agent-memory-group-folder {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-family: var(--monaco-monospace-font);
+	overflow-wrap: anywhere;
+	word-break: break-all;
+}
+
+.agent-memory-group-path .agent-memory-copy-path {
+	flex: none;
+	padding: 0 4px;
 }
 
 .agent-memory-item {

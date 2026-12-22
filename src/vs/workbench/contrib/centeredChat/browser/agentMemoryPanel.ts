@@ -209,8 +209,21 @@ export class AgentMemoryPanel extends Disposable {
 				append(gh, $('span.agent-memory-group-off', { title: 'This chat does not read or save memories here. The files are kept.' }, 'Disconnected'));
 			}
 			if (g.store) {
-				const folder = append(gh, $('span.agent-memory-group-folder', { title: g.store.folder.fsPath }));
-				folder.textContent = g.store.folder.fsPath;
+				// CI-222: the whole path on its own muted line (wrapped, never cut) with an icon-only Copy of it
+				const fsPath = g.store.folder.fsPath;
+				const pathRow = append(group, $('.agent-memory-group-path'));
+				const folder = append(pathRow, $('span.agent-memory-group-folder', { title: fsPath }));
+				folder.textContent = fsPath;
+				const copyPath = append(pathRow, copyIconButton('centered-chat-header-btn agent-memory-copy-path', `Copy the path ${fsPath}`));
+				this.renderDisposables.add(addDisposableListener(copyPath, 'click', async e => {
+					e.stopPropagation();
+					try {
+						await this.clipboardService.writeText(fsPath);
+						showCopied(copyPath);
+					} catch {
+						showCopied(copyPath, false);
+					}
+				}));
 			}
 			group.classList.toggle('disconnected', !!g.disconnected);
 			this.renderPlaceActions(group, g);

@@ -2763,6 +2763,8 @@ Streaming & Markdown Output Styles
 
 .centered-chat-history-item:has(.centered-chat-history-delete-ask) {
 	flex-wrap: wrap;
+}
+
 /* UI-196: the Thinking control (the model picker's chip and list) */
 .agent-central-thinking-wrapper {
 	position: relative;

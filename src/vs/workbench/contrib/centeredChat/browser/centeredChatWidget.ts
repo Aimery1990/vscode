@@ -6069,7 +6069,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		return {
 			state: async () => {
 				this.ensureSessionsLoaded();
-				const r = await this.chatMemory.resolve(this.currentSessionId);
+				// a new chat that is not in the list yet still has its own folder (named at its first message)
+				const r = this.sessions.some(x => x.id === this.currentSessionId)
+					? await this.chatMemory.resolve(this.currentSessionId)
+					: await memory.resolveChatLocation({ sessionId: this.currentSessionId || 'new', title: 'New chat' });
 				if (!r.ok) {
 					return { error: r.error };
 				}

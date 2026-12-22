@@ -294,6 +294,8 @@ function renderPrivateButtons(box: HTMLElement, row: HTMLElement, controls: HTML
 				setEnabled(true);
 				return;
 			}
+			// the identity check passed: only the choice is left (the disabled Allow… / Don't allow go away)
+			row.style.display = 'none';
 			const choice = append(box, $('div.anyagent-private-choice', { style: 'display: flex; flex-wrap: wrap; gap: 6px; align-items: center;' }));
 			append(choice, $('span', { style: 'opacity: 0.85;' }, 'Allow it:'));
 			add(choice, 'anyagent-private-once', 'Once', 'Only for this call', PRIMARY, Codicon.check, () => { setEnabled(false); answer({ answer: 'once' }); });
