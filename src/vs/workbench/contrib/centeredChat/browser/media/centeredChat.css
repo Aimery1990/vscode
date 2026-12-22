@@ -2672,7 +2672,7 @@ Streaming & Markdown Output Styles
 
 .agent-central-memory-menu-item {
 	display: flex;
-	align-items: center;
+	align-items: flex-start;
 	gap: 8px;
 	width: 100%;
 	padding: 4px 8px;
@@ -2834,4 +2834,22 @@ Streaming & Markdown Output Styles
 .agent-central-docked .agent-central-thinking-dropdown {
 	left: 0;
 	width: min(260px, 100%);
+}
+
+/* UI-200: each menu item on its own row: its words, and its hint under them in muted text */
+.agent-central-memory-menu-words {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	min-width: 0;
+}
+
+.agent-central-memory-menu-hint {
+	font-size: 11px;
+	opacity: 0.75;
+	overflow-wrap: anywhere;
+}
+
+.agent-central-memory-menu-item .codicon {
+	margin-top: 1px;
 }

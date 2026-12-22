@@ -43,6 +43,15 @@ export interface IMemoryChipHost {
 	copy(text: string): Promise<boolean>;
 }
 
+/** UI-200: the short hint under each item of the menu. */
+const HINTS: Record<string, string> = {
+	'agent-central-memory-open': 'Show the folder in Finder',
+	'agent-central-memory-show': 'Places, Disconnect and Delete',
+	'agent-central-memory-save-chat': 'This chat\'s own folder',
+	'agent-central-memory-choose': 'A folder on this computer',
+	'agent-central-memory-copy-path': 'The full path of the folder',
+};
+
 export class AgentMemoryChip extends Disposable {
 
 	readonly element: HTMLElement;
@@ -122,7 +131,13 @@ export class AgentMemoryChip extends Disposable {
 			b.setAttribute('aria-checked', String(checked));
 		}
 		append(b, $('span' + ThemeIcon.asCSSSelector(checked ? Codicon.check : icon)));
-		append(b, $('span.agent-central-memory-menu-text', undefined, text));
+		// UI-200: the item's words, and its hint under them in muted text
+		const words = append(b, $('span.agent-central-memory-menu-words'));
+		append(words, $('span.agent-central-memory-menu-text', undefined, text));
+		const hint = HINTS[cls];
+		if (hint) {
+			append(words, $('span.agent-central-memory-menu-hint', undefined, hint));
+		}
 		this.menuDisposables.add(addDisposableListener(b, 'click', e => { e.stopPropagation(); run(); }));
 		return b;
 	}

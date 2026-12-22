@@ -78,6 +78,43 @@ export function chatMemoryFolderName(title: string, sessionId: string): string {
 	return `${name}-${shortChatId(sessionId)}`;
 }
 
+/**
+ * UI-200 (ANYAG-0957): the folder name of a chat that has no message yet ("new-chat-<short id>"). It is what the chip
+ * shows (and Copy path copies) before the first message; once the user used it (a choice, Copy path, Open folder) it is
+ * kept for the chat, so the path never changes after it was shown.
+ */
+export function newChatMemoryFolderName(id: string): string {
+	return `new-chat-${shortChatId(id)}`;
+}
+
+/**
+ * UI-200: what a web chat chose for its memory before its first message (kept on the website, sent with the first
+ * chat.send): the draft id of the new chat (its folder is "new-chat-<short id>") and the base location the user picked.
+ */
+export interface IPendingChatMemory {
+	readonly draftId: string;
+	readonly choice?: ChatMemoryChoice;
+}
+
+/** UI-200: the pending memory choice sent with a first message, checked (undefined when it is not one). */
+export function parsePendingChatMemory(raw: unknown): IPendingChatMemory | undefined {
+	const p = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : undefined;
+	const draftId = typeof p?.draft_id === 'string' && /^[A-Za-z0-9_-]{4,64}$/.test(p.draft_id) ? p.draft_id : undefined;
+	if (!draftId) {
+		return undefined;
+	}
+	const c = p?.choice && typeof p.choice === 'object' && !Array.isArray(p.choice) ? p.choice as Record<string, unknown> : undefined;
+	if (c?.kind === 'folder' && typeof c.path === 'string' && c.path.trim() && c.path.length <= 1000) {
+		return { draftId, choice: { kind: 'folder', path: c.path } };
+	}
+	return c?.kind === 'chat' ? { draftId, choice: { kind: 'chat' } } : { draftId };
+}
+
+/** UI-200: the settings a new chat starts with from a pending choice (its folder name fixed; the choice, if any). */
+export function settingsFromPending(pending: IPendingChatMemory, checkedChoice: ChatMemoryChoice | undefined): IChatMemorySettings {
+	return { folder: newChatMemoryFolderName(pending.draftId), ...(checkedChoice && checkedChoice.kind !== 'chat' ? { choice: checkedChoice } : {}) };
+}
+
 /** True for a folder name {@link chatMemoryFolderName} could have made (a plain name, never a path). */
 export function isChatMemoryFolderName(name: unknown): name is string {
 	return typeof name === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && name.length <= 60;

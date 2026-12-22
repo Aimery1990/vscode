@@ -102,7 +102,7 @@ import { CHAT_HISTORY_SEARCH_TOOL_ID, describeMemoryChange, IAgentMemoryService,
 import { ChatMemoryController } from './agentChatMemory.js';
 import { AgentMemoryChip } from './agentMemoryChip.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
-import { ChatMemoryChoice, IChatMemorySettings, isPlainFolderName, memorySavedNote } from '../common/agentMemoryLocation.js';
+import { ChatMemoryChoice, IChatMemorySettings, IPendingChatMemory, isPlainFolderName, memorySavedNote, newChatMemoryFolderName, parsePendingChatMemory, settingsFromPending } from '../common/agentMemoryLocation.js';
 import { instructionFilesBlock, readInstructionFiles } from '../../aiAgent/common/instructionFiles.js';
 import { AgentMemoryPanel } from './agentMemoryPanel.js';
 import { attachmentsPromptBlock, dragHasFiles, DROP_TO_ATTACH_TEXT, IAttachmentForPrompt, imageMimeType, isTextAttachment, MODEL_IMAGE_MAX_BASE64, MODEL_IMAGE_MAX_SIDE, MODEL_IMAGE_MIME_TYPES, pastedFileName, sentAttachmentsShown, splitDataUrl, VOICE_NOTE_ONLY_TEXT } from '../common/agentCentralAttachments.js';
@@ -3492,7 +3492,7 @@ export class CenteredChatWidget extends Disposable {
 	 * message, and the reply is written in the background by the normal Agent Central model call on this computer, with
 	 * the read tools only. Returns at once; the website reads the reply with {@link pollWebMessages}.
 	 */
-	public async sendWebMessage(text: string, sessionId?: string, attachments: readonly IWebChatAttachment[] = [], thinking?: string): Promise<IWebChatSendResult> {
+	public async sendWebMessage(text: string, sessionId?: string, attachments: readonly IWebChatAttachment[] = [], thinking?: string, memoryRaw?: unknown): Promise<IWebChatSendResult> {
 		const clean = (text || '').trim();
 		if (!clean && !attachments.length) {
 			throw new Error('The message is empty.');
@@ -3526,6 +3526,11 @@ export class CenteredChatWidget extends Disposable {
 				source: 'web',
 				messages: []
 			};
+			// UI-200: what the website chose for this chat's memory before its first message (its folder name, the place)
+			const pending = parsePendingChatMemory(memoryRaw);
+			if (pending) {
+				session.memory = settingsFromPending(pending, await this.checkedPendingChoice(pending));
+			}
 			this.sessions.unshift(session);
 		}
 		// UI-196: the level the website chose for this chat (also the level new chats start with)
@@ -6072,7 +6077,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				// a new chat that is not in the list yet still has its own folder (named at its first message)
 				const r = this.sessions.some(x => x.id === this.currentSessionId)
 					? await this.chatMemory.resolve(this.currentSessionId)
-					: await memory.resolveChatLocation({ sessionId: this.currentSessionId || 'new', title: 'New chat' });
+					: await memory.resolveChatLocation({ sessionId: this.currentSessionId || 'new', title: 'New chat', settings: { folder: newChatMemoryFolderName(this.currentSessionId || 'new') } });
 				if (!r.ok) {
 					return { error: r.error };
 				}
@@ -6083,6 +6088,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				return { label: r.label, folder: r.store.folder.fsPath, kind: r.location.kind, places };
 			},
 			openFolder: async (folder: string) => {
+				// UI-200: the folder shown is kept for this chat (also before its first message)
+				this.chatMemory.pinFolder(this.currentSessionId);
 				// the folder is made first (a chat that saved nothing yet has none)
 				await this.fileService.createFolder(URI.file(folder)).catch(() => { /* exists */ });
 				await this.commandService.executeCommand('revealFileInOS', URI.file(folder)).catch(err => this.showInlineNotice(`Could not open the folder. Original error: ${err?.message || err}`));
@@ -6104,6 +6111,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				return picked?.[0]?.fsPath;
 			},
 			copy: async (text: string) => {
+				this.chatMemory.pinFolder(this.currentSessionId);
 				try {
 					await this.clipboardService.writeText(text);
 					return true;
@@ -6152,6 +6160,67 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 		const places = (await this.chatMemory.groups(sessionId).catch(() => [])).filter(g => g.workspace).map(g => ({ key: g.key, label: g.label, folder: g.store ? webFolderPath(g.store.folder.fsPath, home) : '', ...(g.disconnected ? { disconnected: true } : {}) }));
 		return { memory_location: { label: webSafeText(r.label, home), kind: r.location.kind, folder: webFolderPath(r.store.folder.fsPath, home), ...(places.length ? { places } : {}) } };
+	}
+
+	/** UI-200: a folder chosen on the website before the first message is checked again here (it must still be usable). */
+	private async checkedPendingChoice(pending: IPendingChatMemory): Promise<ChatMemoryChoice | undefined> {
+		if (pending.choice?.kind !== 'folder') {
+			return pending.choice;
+		}
+		const checked = await this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService)).checkCustomFolder(pending.choice.path);
+		return checked.ok && checked.exists ? { kind: 'folder', path: checked.path } : undefined;
+	}
+
+	/**
+	 * UI-200 (ANYAG-0957): the memory of a new web chat (no message yet, named by the website's draft id). Nothing is kept
+	 * here: `preview` gives where its memory goes ("new-chat-<id>" folder), `location` checks a place (a folder is made
+	 * after the confirm, like for a chat) and gives it back with the `pending` choice the website sends with the first
+	 * message.
+	 */
+	public async webMemoryDraft(draftId: string, action: string, args: Record<string, unknown>, home?: string): Promise<unknown> {
+		this.assertChatsAllowed();
+		const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
+		const pending = parsePendingChatMemory({ draft_id: draftId });
+		if (!pending) {
+			throw new Error('draft_id must be 4 to 64 letters, digits, "-" or "_".');
+		}
+		let choice: ChatMemoryChoice | undefined;
+		if (action === 'location') {
+			const kind = String(args.kind ?? '');
+			if (kind === 'folder') {
+				const typed = String(args.path ?? '');
+				const newName = args.new_folder === undefined ? undefined : String(args.new_folder);
+				if (newName !== undefined && !isPlainFolderName(newName)) {
+					throw new Error('A new folder\'s name may not contain / \\ : * ? " < > | or start with a dot.');
+				}
+				const checked = await memory.checkCustomFolder(newName !== undefined ? `${typed.replace(/\/+$/, '')}/${newName}` : typed);
+				if (!checked.ok) {
+					throw new Error(checked.error);
+				}
+				if (!checked.exists) {
+					if (args.create !== true) {
+						return { needs_create: true, path: webFolderPath(checked.path, home), message: `${webFolderPath(checked.path, home)} does not exist. Make this folder?` };
+					}
+					await memory.createFolder(checked.path);
+				}
+				choice = { kind: 'folder', path: checked.path };
+			} else if (kind === 'chat') {
+				choice = { kind: 'chat' };
+			} else {
+				throw new Error('kind must be chat or folder.');
+			}
+		} else if (action !== 'preview') {
+			throw new Error('A new chat can only look at or pick where its memory goes. Send a message first for the rest.');
+		}
+		const settings = settingsFromPending({ draftId, ...(choice ? { choice } : {}) }, choice);
+		const r = await memory.resolveChatLocation({ sessionId: draftId, title: 'New chat', settings });
+		if (!r.ok) {
+			throw new Error(r.error);
+		}
+		return {
+			memory_location: { label: webSafeText(r.label, home), kind: r.location.kind, folder: webFolderPath(r.store.folder.fsPath, home) },
+			pending: { draft_id: draftId, ...(choice ? { choice: choice.kind === 'folder' ? { kind: 'folder', path: webFolderPath(choice.path, home) } : choice } : {}) }
+		};
 	}
 
 	/** CI-162 / CI-222: the Memory list of the website: where the chat saves, Shared, the linked workspace. */

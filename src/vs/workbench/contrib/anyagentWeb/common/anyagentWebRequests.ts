@@ -45,6 +45,7 @@ import { describeRunFolder } from '../../workflowsManager/common/workflowRunFold
 import { checkWebScheduleSettings } from './anyagentWebSchedule.js';
 import { parseWebVoiceRequest, WebVoiceRequest } from './anyagentWebVoice.js';
 import { isWebChatImageFile, IWebChatAttachment, parseWebChatAttachments } from '../../centeredChat/common/agentCentralWebAttachments.js';
+import { IPendingChatMemory, parsePendingChatMemory } from '../../centeredChat/common/agentMemoryLocation.js';
 import { checkWebAudioOffset, checkWebAudioPath, IWebAudioPath } from './anyagentWebAudio.js';
 import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
@@ -70,7 +71,7 @@ const MEMORY_GROUP = /^(?:chat|shared|workspace:[A-Za-z0-9_-]{1,40})$/;
 export type AnyAgentWebPlan =
 	| { readonly kind: 'tool'; readonly toolId: string; readonly parameters: Record<string, unknown> }
 	/** UI-193: `attachments` only when the message has some */
-	| { readonly kind: 'chatSend'; readonly text: string; readonly sessionId?: string; readonly attachments?: readonly IWebChatAttachment[]; readonly thinking?: AgentCentralThinking }
+	| { readonly kind: 'chatSend'; readonly text: string; readonly sessionId?: string; readonly attachments?: readonly IWebChatAttachment[]; readonly thinking?: AgentCentralThinking; readonly memory?: IPendingChatMemory }
 	/** UI-194: a permission request of the chat `sessionId` (or a step's left-out call): answer / PIN / grant */
 	| { readonly kind: 'permissionAnswer'; readonly sessionId: string; readonly requestId: string; readonly action: string }
 	| { readonly kind: 'permissionAccess'; readonly sessionId: string; readonly target: IWebPermissionTarget; readonly pin?: string; readonly cancel?: boolean }
@@ -85,7 +86,7 @@ export type AnyAgentWebPlan =
 	| { readonly kind: 'chatOpen'; readonly sessionId: string; readonly before?: string; readonly limit?: number }
 	| { readonly kind: 'memoryList'; readonly sessionId?: string }
 	| { readonly kind: 'memoryDelete'; readonly sessionId?: string; readonly group: string; readonly name: string }
-	| { readonly kind: 'memoryChat'; readonly sessionId: string; readonly action: string; readonly args: Record<string, unknown> }
+	| { readonly kind: 'memoryChat'; readonly sessionId: string; readonly action: string; readonly args: Record<string, unknown>; readonly draftId?: string }
 	| { readonly kind: 'foldersList'; readonly path?: string }
 	| { readonly kind: 'memoryUndo'; readonly sessionId: string; readonly messageId: string; readonly index: number }
 	/** UI-113: the board (child tickets by status) of a ticket, the run of a ticket, and its run state / history */
@@ -183,7 +184,10 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 				return { kind: 'error', error: 'thinking must be quick, standard or deep.' };
 			}
 			const level = thinking ? { thinking } : {};
-			return files.attachments.length ? { kind: 'chatSend', text, sessionId: str(p.session_id), attachments: files.attachments, ...level } : { kind: 'chatSend', text, sessionId: str(p.session_id), ...level };
+			// UI-200: what a new chat chose for its memory before this first message (applied when the chat is made)
+			const pending = !str(p.session_id) ? parsePendingChatMemory(p.memory) : undefined;
+			const extra = { ...level, ...(pending ? { memory: pending } : {}) };
+			return files.attachments.length ? { kind: 'chatSend', text, sessionId: str(p.session_id), attachments: files.attachments, ...extra } : { kind: 'chatSend', text, sessionId: str(p.session_id), ...extra };
 		}
 		case 'permission.answer':
 		case 'permission.access':
@@ -264,8 +268,25 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 			return { kind: 'memoryDelete', group, name, ...(sessionId && PLAIN_ID.test(sessionId) ? { sessionId } : {}) };
 		}
 		case 'memory.chat': {
-			const sessionId = str(p.session_id);
+			const draftId = str(p.draft_id);
+			const sessionIdRaw = str(p.session_id);
 			const action = str(p.action);
+			// UI-200: a new chat (no message yet) names itself by its draft id: only its location can be looked at or picked
+			if (!sessionIdRaw && draftId && PLAIN_ID.test(draftId) && (action === 'preview' || action === 'location')) {
+				if (action === 'preview') {
+					return { kind: 'memoryChat', sessionId: '', draftId, action, args: {} };
+				}
+				const kind = str(p.kind);
+				if (kind !== 'chat' && kind !== 'folder') {
+					return { kind: 'error', error: 'kind must be chat or folder.' };
+				}
+				const path = typeof p.path === 'string' ? p.path.slice(0, 1000) : '';
+				if (kind === 'folder' && !path) {
+					return { kind: 'error', error: 'path is missing.' };
+				}
+				return { kind: 'memoryChat', sessionId: '', draftId, action, args: kind === 'folder' ? { kind, path, ...(typeof p.new_folder === 'string' ? { new_folder: p.new_folder.slice(0, 200) } : {}), create: p.create === true } : { kind } };
+			}
+			const sessionId = sessionIdRaw;
 			if (!sessionId || !PLAIN_ID.test(sessionId)) {
 				return { kind: 'error', error: 'session_id is missing.' };
 			}

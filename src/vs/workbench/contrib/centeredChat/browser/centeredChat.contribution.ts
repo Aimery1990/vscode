@@ -212,9 +212,9 @@ export class CenteredChatContribution extends Disposable implements IWorkbenchCo
 
 		// ANYAG-0573: AnyAgent Web chats through Agent Central (internal commands, not in the Command Palette)
 		// UI-193: `attachments` were checked by the web connector (parseWebChatAttachments)
-		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, (_accessor, args?: { text?: string; session_id?: string; attachments?: readonly IWebChatAttachment[]; thinking?: string }): Promise<IWebChatSendResult> => {
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, (_accessor, args?: { text?: string; session_id?: string; attachments?: readonly IWebChatAttachment[]; thinking?: string; memory?: unknown }): Promise<IWebChatSendResult> => {
 			// UI-196: `thinking` (quick / standard / deep) sets the chat's Thinking level
-			return this.widget.sendWebMessage(String(args?.text ?? ''), args?.session_id ? String(args.session_id) : undefined, Array.isArray(args?.attachments) ? args.attachments : [], typeof args?.thinking === 'string' ? args.thinking : undefined);
+			return this.widget.sendWebMessage(String(args?.text ?? ''), args?.session_id ? String(args.session_id) : undefined, Array.isArray(args?.attachments) ? args.attachments : [], typeof args?.thinking === 'string' ? args.thinking : undefined, args?.memory);
 		}));
 		// UI-194: the website answers a permission request of a chat / opens access with the PIN (checked on this computer)
 		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, (_accessor, args?: { session_id?: string; request_id?: string; action?: string }) => {
@@ -255,6 +255,10 @@ export class CenteredChatContribution extends Disposable implements IWorkbenchCo
 			return this.widget.webMemoryDelete(args?.session_id ? String(args.session_id) : undefined, group, String(args?.name ?? ''));
 		}));
 		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_MEMORY_CHAT_COMMAND_ID, (accessor, args?: { session_id?: string; action?: string } & Record<string, unknown>) => {
+			// UI-200: a new web chat (no message yet) asks with its draft id
+			if (!args?.session_id && typeof args?.draft_id === 'string') {
+				return this.widget.webMemoryDraft(args.draft_id, String(args?.action ?? ''), args, webHome(accessor));
+			}
 			return this.widget.webMemoryChat(String(args?.session_id ?? ''), String(args?.action ?? ''), args ?? {}, webHome(accessor));
 		}));
 		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_FOLDERS_LIST_COMMAND_ID, (_accessor, args?: { path?: string }) => {

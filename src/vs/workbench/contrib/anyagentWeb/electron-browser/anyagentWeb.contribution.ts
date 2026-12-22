@@ -511,7 +511,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				return { ok: true, result: answer };
 			}
 			case 'chatSend':
-				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, { text: plan.text, session_id: plan.sessionId, ...(plan.attachments ? { attachments: plan.attachments } : {}), ...(plan.thinking ? { thinking: plan.thinking } : {}) }) };
+				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, { text: plan.text, session_id: plan.sessionId, ...(plan.attachments ? { attachments: plan.attachments } : {}), ...(plan.thinking ? { thinking: plan.thinking } : {}), ...(plan.memory ? { memory: plan.memory } : {}) }) };
 			// UI-194: the PIN is passed to the check on this computer only (the request log line names the method only)
 			case 'permissionAnswer':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, { session_id: plan.sessionId, request_id: plan.requestId, action: plan.action }) };
@@ -538,7 +538,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, { session_id: plan.sessionId, group: plan.group, name: plan.name }) };
 			// CI-222: one chat's memory (checked by planAnyAgentWebRequest), and the folder browser of "Choose folder…"
 			case 'memoryChat':
-				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_MEMORY_CHAT_COMMAND_ID, { ...plan.args, session_id: plan.sessionId, action: plan.action }) };
+				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_MEMORY_CHAT_COMMAND_ID, { ...plan.args, session_id: plan.sessionId, action: plan.action, ...(plan.draftId ? { draft_id: plan.draftId } : {}) }) };
 			case 'foldersList':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_FOLDERS_LIST_COMMAND_ID, { path: plan.path }) };
 			case 'memoryUndo':

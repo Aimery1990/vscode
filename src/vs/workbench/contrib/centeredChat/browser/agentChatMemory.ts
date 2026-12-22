@@ -6,7 +6,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { chatDisplayName } from '../common/agentCentralSessions.js';
 import { IAgentMemoryService, IChatMemoryRef, IMemoryRecord, IResolvedChatMemory, MemoryFolderStore, MemoryScope, parseChatSource } from '../common/agentMemory.js';
 import {
-	addChatMemoryPlace, ChatMemoryChoice, chatMemoryFolderName, IChatMemorySettings, isChatMemoryFolderName, isMemoryOff, memoryOffKey, workspacePlaceLabel
+	addChatMemoryPlace, ChatMemoryChoice, chatMemoryFolderName, IChatMemorySettings, isChatMemoryFolderName, isMemoryOff, memoryOffKey, newChatMemoryFolderName, workspacePlaceLabel
 } from '../common/agentMemoryLocation.js';
 
 /*
@@ -74,7 +74,21 @@ export class ChatMemoryController {
 		if (s.messages.length && !isChatMemoryFolderName(s.memory?.folder)) {
 			s.memory = { ...(s.memory ?? {}), folder: chatMemoryFolderName(title, s.id) };
 		}
-		return { sessionId: s.id, title, settings: s.memory, workspace: this.host.linkedWorkspace(id) };
+		// UI-200: a chat with no message yet: the provisional "new-chat-<id>" folder (kept once the user used it)
+		const settings = !s.messages.length && !isChatMemoryFolderName(s.memory?.folder) ? { ...(s.memory ?? {}), folder: newChatMemoryFolderName(s.id) } : s.memory;
+		return { sessionId: s.id, title, settings, workspace: this.host.linkedWorkspace(id) };
+	}
+
+	/**
+	 * UI-200: the user used the chat's memory before its first message (a choice, Copy path, Open folder): its folder
+	 * name is kept from now on, so the path they saw stays the chat's folder.
+	 */
+	pinFolder(id: string): void {
+		const s = this.host.session(id);
+		if (s && !isChatMemoryFolderName(s.memory?.folder)) {
+			s.memory = { ...(s.memory ?? {}), folder: s.messages.length ? chatMemoryFolderName(chatDisplayName(s), s.id) : newChatMemoryFolderName(s.id) };
+			this.host.save(id);
+		}
 	}
 
 	/** The chat's base location. */
@@ -119,7 +133,7 @@ export class ChatMemoryController {
 		if (!s) {
 			throw new Error('This chat is not on the computer any more.');
 		}
-		this.ref(id);
+		this.pinFolder(id);
 		s.memory = { ...(s.memory ?? {}), choice };
 		this.host.save(id);
 	}

@@ -231,4 +231,29 @@ suite('CI-222 chat memory location (service + controller)', () => {
 		assert.strictEqual(inside.parent, '~');
 		await assert.rejects(() => t.memory.listFoldersForWeb('/etc'), /home folder/);
 	});
+
+	test('UI-200: a new chat (no message) has a provisional "new-chat-<id>" folder; using it keeps it after the first message', async () => {
+		const t = await setup();
+		const s: IChatMemorySession = { id: 'session_9_abcdef', title: 'New Conversation', messages: [] };
+		t.sessions.push(s);
+		const r = await t.ctl.resolve(s.id);
+		assert.ok(r.ok && r.store.folder.path.endsWith('/chats/new-chat-abcdef'));
+		assert.strictEqual(s.memory, undefined, 'nothing kept before the user uses it');
+		t.ctl.pinFolder(s.id);
+		assert.strictEqual((s as IChatMemorySession).memory?.folder, 'new-chat-abcdef');
+		(s.messages as unknown[]).push({});
+		(s as { title: string }).title = 'Plan the week';
+		const after = await t.ctl.resolve(s.id);
+		assert.ok(after.ok && after.store.folder.path.endsWith('/chats/new-chat-abcdef'), 'the path the user saw stays');
+		// not used before the first message: the readable slug as before
+		const s2: IChatMemorySession = { id: 'session_9_zzzzzz', title: 'Plan the month', messages: [{}] };
+		t.sessions.push(s2);
+		const r2 = await t.ctl.resolve(s2.id);
+		assert.ok(r2.ok && r2.store.folder.path.endsWith('/chats/plan-the-month-zzzzzz'));
+		// a choice made before the first message is kept (the folder name too)
+		const s3: IChatMemorySession = { id: 'session_9_cccccc', title: 'New Conversation', messages: [] };
+		t.sessions.push(s3);
+		await t.ctl.setChoice(s3.id, { kind: 'folder', path: '/home/u/Notes' });
+		assert.deepStrictEqual(s3.memory, { folder: 'new-chat-cccccc', choice: { kind: 'folder', path: '/home/u/Notes' } });
+	});
 });
