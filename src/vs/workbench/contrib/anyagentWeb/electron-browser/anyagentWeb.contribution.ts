@@ -31,6 +31,9 @@ import { ILanguageModelToolsService } from '../../chat/common/tools/languageMode
 import { planAnyAgentWebRequest, toolTextToResult, treeResultForWeb, workspacesResultForWeb } from '../common/anyagentWebRequests.js';
 import { WORKSPACE_PINS_STORAGE_KEY } from '../../workspacesExplorer/common/workspacePins.js';
 import { AnyAgentWebActions } from './anyagentWebActions.js';
+import { IWebVoiceStatus, WebVoiceUploads, webVoiceResult } from '../common/anyagentWebVoice.js';
+import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
+import { decodeBase64 } from '../../../../base/common/buffer.js';
 import { AnyAgentWebDetails } from './anyagentWebDetails.js';
 import { accountSecretKey, accountStorageKey, deriveAccountKey, getCurrentAnyAgentAccountKey, hasCurrentAnyAgentAccount } from '../../customModules/common/anyagentAccountData.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
@@ -102,6 +105,8 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 	private waiting: IWaitingRequest | undefined;
 	private details: AnyAgentWebDetails | undefined;
 	private webActions: AnyAgentWebActions | undefined;
+	/** UI-198: the web chat's voice recordings being received / transcribed (in memory only, never stored) */
+	private readonly voiceUploads = new WebVoiceUploads((audio, mimeType, onProgress) => this.transcribeWebVoice(audio, mimeType, onProgress));
 
 	constructor(
 		@IAnyAgentWebService private readonly webService: IAnyAgentWebService,
@@ -453,6 +458,19 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 		await this.webService.respond(request.id, response);
 	}
 
+	/**
+	 * UI-198: transcribes a recording from the web chat with the user's voice model, the same way as dictation in Agent
+	 * Central (a long recording in parts, UI-121). No voice model: the plain sentence of WEB_VOICE_NO_MODEL.
+	 */
+	private async transcribeWebVoice(audio: Uint8Array, mimeType: string, onProgress: (done: number, total: number) => void): Promise<IWebVoiceStatus> {
+		const voice = this.instantiationService.invokeFunction(a => a.get(IVoiceModelService));
+		if (!(await voice.getActiveVoiceModel())) {
+			return webVoiceResult({ text: '' }, false);
+		}
+		const result = await voice.transcribeAudio(new Blob([audio as Uint8Array<ArrayBuffer>], { type: mimeType }), { onProgress });
+		return webVoiceResult(result, true);
+	}
+
 	/** UI-113: board, run and run state (created on first use). */
 	private actions(): AnyAgentWebActions {
 		this.details ??= this.instantiationService.createInstance(AnyAgentWebDetails);
@@ -501,6 +519,11 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, { session_id: plan.sessionId, target: plan.target, pin: plan.pin, cancel: plan.cancel }) };
 			case 'permissionGrant':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, { session_id: plan.sessionId, target: plan.target, choice: plan.choice }) };
+			// UI-198: a voice recording of the web chat (the audio is never logged, stored or sent to the AI)
+			case 'voice': {
+				const r = plan.request;
+				return { ok: true, result: r.action === 'part' ? this.voiceUploads.part(r, b64 => decodeBase64(b64).buffer) : r.action === 'status' ? this.voiceUploads.status(r.uploadId) : this.voiceUploads.cancel(r.uploadId) };
+			}
 			case 'chatImage':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, { session_id: plan.sessionId, file: plan.file }) };
 			case 'chatPoll':

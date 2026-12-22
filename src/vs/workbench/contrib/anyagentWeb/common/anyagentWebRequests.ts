@@ -38,12 +38,13 @@ import { orderByPins, parseWorkspacePins } from '../../workspacesExplorer/common
 import { ITicketSubtreeFolder, ITicketSubtreeNode } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
 import { describeRunFolder } from '../../workflowsManager/common/workflowRunFolder.js';
 import { checkWebScheduleSettings } from './anyagentWebSchedule.js';
+import { parseWebVoiceRequest, WebVoiceRequest } from './anyagentWebVoice.js';
 import { isWebChatImageFile, IWebChatAttachment, parseWebChatAttachments } from '../../centeredChat/common/agentCentralWebAttachments.js';
 import { checkWebAudioOffset, checkWebAudioPath, IWebAudioPath } from './anyagentWebAudio.js';
 import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'runCard', 'stopRun', 'resumeWorkflow', 'answerDecision'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'runCard', 'stopRun', 'resumeWorkflow', 'answerDecision', 'chat.transcribe'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -58,6 +59,7 @@ export type IWebPermissionTarget = { readonly type: 'request'; readonly id: stri
 
 const PLAIN_ID = /^[A-Za-z0-9_-]{1,120}$/;
 
+/** UI-198 (ANYAG-0952): `chat.transcribe` sends a voice recording in parts; this computer transcribes it (anyagentWebVoice.ts). */
 export type AnyAgentWebPlan =
 	| { readonly kind: 'tool'; readonly toolId: string; readonly parameters: Record<string, unknown> }
 	/** UI-193: `attachments` only when the message has some */
@@ -66,6 +68,8 @@ export type AnyAgentWebPlan =
 	| { readonly kind: 'permissionAnswer'; readonly sessionId: string; readonly requestId: string; readonly action: string }
 	| { readonly kind: 'permissionAccess'; readonly sessionId: string; readonly target: IWebPermissionTarget; readonly pin?: string; readonly cancel?: boolean }
 	| { readonly kind: 'permissionGrant'; readonly sessionId: string; readonly target: IWebPermissionTarget; readonly choice: unknown }
+	/** UI-198: a voice recording of the web chat (in parts), its transcription state, or dropping it */
+	| { readonly kind: 'voice'; readonly request: WebVoiceRequest }
 	/** UI-193: one image kept with a chat (read only) */
 	| { readonly kind: 'chatImage'; readonly sessionId: string; readonly file: string }
 	| { readonly kind: 'chatPoll'; readonly sessionId: string; readonly after?: string }
@@ -197,6 +201,10 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 			// the PIN is passed on as typed (only digits); it is checked on this computer
 			const pin = typeof p.pin === 'string' ? p.pin : undefined;
 			return { kind: 'permissionAccess', sessionId, target, ...(pin !== undefined ? { pin } : {}), ...(p.cancel === true ? { cancel: true } : {}) };
+		}
+		case 'chat.transcribe': {
+			const v = parseWebVoiceRequest(p);
+			return v.ok ? { kind: 'voice', request: v.request } : { kind: 'error', error: v.error };
 		}
 		case 'chat.image': {
 			const sessionId = str(p.session_id);
