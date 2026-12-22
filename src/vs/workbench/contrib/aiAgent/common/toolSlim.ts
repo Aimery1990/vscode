@@ -267,6 +267,23 @@ export function guideAfterFailure(guide: string): string {
 	return `The call failed, so here is this tool's full guide (once):\n${guide}`;
 }
 
+/**
+ * CI-218: the failed result with the guide added. A JSON object result stays valid JSON (the guide goes into its
+ * `tool_guide` field, so code and tests that parse tool results keep working); any other text gets it appended.
+ */
+export function withGuideAfterFailure(text: string, guide: string): string {
+	const trimmed = text.trim();
+	if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+		try {
+			const parsed = JSON.parse(trimmed);
+			if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+				return JSON.stringify({ ...parsed, tool_guide: guideAfterFailure(guide) }, null, 2);
+			}
+		} catch { /* not JSON: append below */ }
+	}
+	return `${text}\n\n${guideAfterFailure(guide)}`;
+}
+
 /** CI-218: the state Agent Central decides its groups from (explicit state only: focus, settings, earlier tool use). */
 export interface ICentralToolFocus {
 	/** The view of the ticket open in the current tab (undefined: no ticket tab, e.g. the workspace root). */

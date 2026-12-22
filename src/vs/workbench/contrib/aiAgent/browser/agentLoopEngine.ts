@@ -7,7 +7,7 @@ import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, NOTES_TRANSCRIPT, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, NO_PROGRESS_TOOLS_OFF_MESSAGE, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_MESSAGE, TOOLS_OFF_NOTICE, toolsOffDue, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
 import { coerceArgsToSchema, toolArgsErrorForModel } from '../common/toolArgs.js';
-import { failedResult, groupsNotSent, guideAfterFailure, runToolHelp, TOOL_HELP_TOOL, toolHelpTool } from '../common/toolSlim.js';
+import { failedResult, groupsNotSent, runToolHelp, TOOL_HELP_TOOL, toolHelpTool, withGuideAfterFailure } from '../common/toolSlim.js';
 import { buildPlanRequest, buildReplanRequest, IntentTracker, isChangeTool, IReplanDecision, IReplanDue, LIGHT_STEP_FIELDS, MAX_REPLANS_PER_ITEM, parseIntentPlan, parseReplan, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, stripStepFields, withStepFields } from '../common/intentPlan.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { AnthropicAdapter } from './llmProviders/anthropicAdapter.js';
@@ -562,7 +562,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				const guide = groupOpts && !call.argsProblem && !outcome.blocked && failedResult(outcome) && !guidesGiven.has(call.name) ? request.tools.find(t => t.name === call.name)?.guide : undefined;
 				if (guide) {
 					guidesGiven.add(call.name);
-					outcome = { ...outcome, text: `${outcome.text}\n\n${guideAfterFailure(guide)}` };
+					outcome = { ...outcome, text: withGuideAfterFailure(outcome.text, guide) };
 				}
 				// CI-193: the model calls a tool made itself (anyagent_explore) are part of this run's usage and limits
 				addSubUsage(outcome.subUsage, step);

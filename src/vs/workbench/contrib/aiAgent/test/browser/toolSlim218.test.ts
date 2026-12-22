@@ -168,6 +168,7 @@ suite('CI-218 slim tools', () => {
 		await runAgentLoop(transport, req({ toolGroups: { sent: ['core', 'workflow'] } }), { invokeTool: async () => ({ text: '{"success":false,"error":"bad"}', isError: true }) }, CancellationToken.None);
 		const toolTexts = (r: IRecordedRequest) => msgs(r).filter(m => m.role === 'tool').map(m => String(m.content));
 		assert.ok(toolTexts(transport.requests[1])[0].includes('CANVAS GUIDE'));
+		assert.strictEqual(JSON.parse(toolTexts(transport.requests[1])[0]).error, 'bad', 'a JSON result stays valid JSON; the guide is in tool_guide');
 		assert.ok(!toolTexts(transport.requests[2])[1].includes('CANVAS GUIDE'), 'only once');
 	});
 
