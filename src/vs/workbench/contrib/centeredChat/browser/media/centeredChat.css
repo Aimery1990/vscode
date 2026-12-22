@@ -2853,3 +2853,157 @@ Streaming & Markdown Output Styles
 .agent-central-memory-menu-item .codicon {
 	margin-top: 1px;
 }
+
+/* ---------------------------------------------------------------------------------------------------------------
+ * UI-201 (ANYAG-0959): the chat's controls in one row under the box (as on AnyAgent Web): Model · Thinking ·
+ * Workspace · Memory. Attach stays left of the box's toolbar, the mic and Send right. Narrow side bar (< 460 px):
+ * two equal columns (two rows), each chip shows its value; wider: one row with the names.
+ * --------------------------------------------------------------------------------------------------------------- */
+.agent-central-memory-line.agent-central-controls {
+	position: relative;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	margin-top: 6px;
+	min-width: 0;
+}
+
+.agent-central-controls .agent-central-memory-line,
+.agent-central-controls .agent-central-workspace-chip-wrap {
+	display: contents;
+}
+
+.agent-central-controls .centered-chat-model-picker-wrapper,
+.agent-central-controls .agent-central-thinking-wrapper {
+	position: static;
+	display: flex;
+	min-width: 0;
+	max-width: 100%;
+}
+
+.agent-central-controls .centered-chat-model-picker-btn,
+.agent-central-controls .agent-central-thinking-btn,
+.agent-central-controls .agent-central-focus-chip {
+	box-sizing: border-box;
+	height: 24px;
+	min-width: 0;
+	max-width: 100%;
+	padding: 1px 6px 1px 7px;
+	gap: 5px;
+	border-radius: 5px;
+	font-size: 11.5px;
+	line-height: 18px;
+	font-weight: 500;
+}
+
+.agent-central-controls .centered-chat-model-picker-btn {
+	max-width: 220px;
+}
+
+.agent-central-controls .centered-chat-model-picker-label,
+.agent-central-controls .agent-central-thinking-btn > span:not(.codicon),
+.agent-central-controls .agent-central-focus-chip-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.agent-central-controls .agent-central-thinking-btn > .codicon-lightbulb {
+	display: inline-block;
+}
+
+.agent-central-controls .centered-chat-model-dropdown,
+.agent-central-controls .agent-central-memory-menu {
+	left: 0;
+	bottom: calc(100% + 6px);
+}
+
+/* the merged key + model list: a heading per key */
+.centered-chat-model-group {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	padding: 6px 10px 2px;
+	font-size: 10.5px;
+	font-weight: 600;
+	opacity: 0.8;
+	text-transform: none;
+}
+
+.centered-chat-model-group-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.centered-chat-model-configure {
+	gap: 6px;
+	justify-content: flex-start;
+	border-top: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.25));
+	opacity: 0.85;
+}
+
+/* the box's own toolbar: attach left, mic and Send right (the key, model and Thinking are in the row below) */
+.agent-central-docked .centered-chat-popup-toolbar {
+	grid-template-columns: auto 1fr auto;
+	grid-template-areas: "attach . right";
+}
+
+@container agent-central-side (min-width: 460px) {
+	.agent-central-docked .centered-chat-popup-toolbar {
+		grid-template-columns: auto 1fr auto;
+		grid-template-areas: "attach . right";
+	}
+}
+
+/* the side bar's older toolbar grid named the model / Thinking places: not in this row */
+.agent-central-docked .agent-central-controls .centered-chat-model-picker-wrapper,
+.agent-central-docked .agent-central-controls .agent-central-thinking-wrapper {
+	grid-area: auto;
+	justify-self: stretch;
+}
+
+@container agent-central-side (max-width: 579px) {
+	.agent-central-docked .agent-central-memory-line.agent-central-controls {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.agent-central-docked .agent-central-controls .centered-chat-model-picker-btn,
+	.agent-central-docked .agent-central-controls .agent-central-thinking-btn,
+	.agent-central-docked .agent-central-controls .agent-central-focus-chip {
+		width: 100%;
+		max-width: 100%;
+	}
+
+	.agent-central-docked .agent-central-controls .agent-central-focus-chip-text,
+	.agent-central-docked .agent-central-controls .centered-chat-model-picker-label {
+		flex: 1 1 auto;
+		text-align: left;
+	}
+}
+
+/* a narrow side bar: each chip shows its value (its name is in the tooltip / aria-label) */
+@container agent-central-side (max-width: 399px) {
+	.agent-central-docked .agent-central-controls .agent-central-focus-chip-label,
+	.agent-central-docked .agent-central-controls .agent-central-thinking-name {
+		display: none;
+	}
+}
+
+/* UI-201: the four controls look alike (the model picker's dropdown look) */
+.agent-central-controls .agent-central-focus-chip.agent-central-workspace-chip,
+.agent-central-controls .agent-central-focus-chip.agent-central-memory-chip {
+	background: var(--vscode-dropdown-background, rgba(255, 255, 255, 0.05));
+	border: 1px solid var(--vscode-dropdown-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
+	color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
+}
+
+.agent-central-controls .agent-central-focus-chip-label {
+	font-weight: 500;
+	opacity: 0.75;
+}

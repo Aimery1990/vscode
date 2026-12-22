@@ -124,6 +124,8 @@ import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicke
 import { RENDERED_MARKDOWN_CLASS } from '../../quickNotes/browser/selectionMarkdown.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { onceMark, PROTECTED_WAIT_SETTING, ProtectedGrantLength, protectedWaitMsOf } from '../../aiAgent/common/agentProtection.js';
+import { AgentWorkspaceChip } from './agentWorkspaceChip.js';
+import { chatWorkspace, chatWorkspacePromptBlock, IChatModelChoice, IWebChatModels, modelsOfCredential, parseWebModelChoice, parseWebWorkspaceChoice, validChatModel, webChatModels, workspaceCodeOf } from '../common/agentCentralChatSettings.js';
 import { AGENT_CENTRAL_THINKING_STORAGE_KEY, AgentCentralThinking, centralRequestParts, chatThinking, DEFAULT_AGENT_CENTRAL_THINKING, parseThinking, quickSystemPrompt, thinkingSettings } from '../common/agentCentralThinking.js';
 import { createThinkingControl, IThinkingControl } from './agentCentralThinkingControl.js';
 
@@ -504,6 +506,10 @@ export interface IChatSessionRecord {
 	memory?: IChatMemorySettings;
 	/** UI-196: the Thinking level of this chat (unset: the level chosen last) */
 	thinking?: AgentCentralThinking;
+	/** UI-201: the model of this chat (unset: the one chosen last in the model picker) */
+	model?: IChatModelChoice;
+	/** UI-201: the workspace this chat is about: a code, '' for None; unset: it follows the ticket in focus */
+	workspaceChoice?: string;
 }
 
 /** An object entry of a generic field option list. */
@@ -643,6 +649,8 @@ export class CenteredChatWidget extends Disposable {
 	private memoryPanel: AgentMemoryPanel | undefined;
 	/** CI-222: the "Memory: <where>" chip under the input */
 	private memoryChip: AgentMemoryChip | undefined;
+	/** UI-201: the "Workspace: <code>" chip (the workspace this chat is about) */
+	private workspaceChip: AgentWorkspaceChip | undefined;
 	/** CI-222: where each chat's memory goes (also for AnyAgent Web) */
 	private readonly chatMemory: ChatMemoryController;
 
@@ -2696,11 +2704,11 @@ export class CenteredChatWidget extends Disposable {
 		const ws = this.centralWorkspaceCode();
 		// CI-222: the chat's memory follows it (when no place was chosen): the chip says where it goes now
 		void this.memoryChip?.refresh();
-		if (ws) {
-			chip('agent-central-workspace-chip', Codicon.folderLibrary, 'Workspace', ws, `Agent Central works for the workspace ${ws} now: protected locations you allowed for this workspace are open to it. It follows the ticket you focus (open a ticket of another workspace to change it).`).setAttribute('data-workspace', ws);
-		}
+		// UI-201: the workspace is shown (and chosen) by the "Workspace" chip under the input
+		this.workspaceChip?.refresh();
+		void ws;
 		if (!tracker || !tab) {
-			box.style.display = ws ? '' : 'none';
+			box.style.display = 'none';
 			return;
 		}
 		box.style.display = '';
@@ -2834,13 +2842,7 @@ export class CenteredChatWidget extends Disposable {
 			this.toggleHistoryDropdown();
 		}));
 
-		// CI-161: Memory button (a text button: the panel lists, edits and deletes the long-term memories)
-		const memoryBtn = append(controls, $('button.centered-chat-header-btn.agent-memory-btn.agent-central-needs-account'));
-		append(memoryBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.book)));
-		append(memoryBtn, $('span.centered-chat-header-btn-label', {}, 'Memory'));
-		memoryBtn.title = 'Memory: the notes the AI keeps between chats';
-		memoryBtn.setAttribute('aria-label', 'Memory');
-		memoryBtn.setAttribute('aria-expanded', 'false');
+		// UI-201: no Memory button here any more: the "Memory" chip under the input opens the same panel ("Manage memories")
 
 		// Zen Toggle (Collapse) Button
 		const toggleZenBtn = append(controls, $('.centered-chat-popup-zen-btn'));
@@ -2870,7 +2872,7 @@ export class CenteredChatWidget extends Disposable {
 		this.historyDropdown.style.display = 'none';
 
 		// CI-161: the Memory panel (over the messages, below the header)
-		const memoryPanel = this.memoryPanel = this.viewDisposables.add(this.instantiationService.createInstance(AgentMemoryPanel, this.element, {
+		this.memoryPanel = this.viewDisposables.add(this.instantiationService.createInstance(AgentMemoryPanel, this.element, {
 			openChat: (sessionId: string) => {
 				if (!this.sessions.some(x => x.id === sessionId)) {
 					return false;
@@ -2886,15 +2888,6 @@ export class CenteredChatWidget extends Disposable {
 			setMemoryOff: (store: MemoryFolderStore, name: string, off: boolean) => this.chatMemory.setMemoryOff(this.currentSessionId, store, name, off),
 			top: () => header.offsetHeight,
 			askModel: (systemPrompt: string, userMessage: string, token: CancellationToken) => this.askChatModel(systemPrompt, userMessage, token)
-		}));
-		this.viewDisposables.add(memoryPanel.onDidChangeOpen(open => {
-			memoryBtn.classList.toggle('open', open);
-			memoryBtn.setAttribute('aria-expanded', String(open));
-		}));
-		this.viewDisposables.add(addDisposableListener(memoryBtn, 'click', e => {
-			e.stopPropagation();
-			this.closeHistoryDropdown();
-			memoryPanel.toggle();
 		}));
 
 		// Close History Dropdown on click outside
@@ -3004,12 +2997,18 @@ export class CenteredChatWidget extends Disposable {
 		attachBtn.title = 'Add attachments';
 		this.viewDisposables.add(addDisposableListener(attachBtn, 'click', () => fileInput.click()));
 
-		// 1. Provider Select Dropdown
+		// UI-201: the key list is part of the model picker now (one picker: every key with its models); the select stays
+		// hidden for the code that keeps it in step
 		this.providerSelect = append(toolbarLeft, $('select.centered-chat-provider-select')) as HTMLSelectElement;
+		this.providerSelect.style.display = 'none';
 		this.viewDisposables.add(addDisposableListener(this.providerSelect, 'change', () => this.handleProviderChange()));
 
-		// 2. Searchable Model Picker Button & Dropdown Container
-		const modelPickerWrapper = append(toolbarLeft, $('.centered-chat-model-picker-wrapper'));
+		// UI-201: the controls of the chat in one row under the box (as on AnyAgent Web): Model · Thinking · Workspace ·
+		// Memory; attach, mic and Send stay with the box
+		const controlsRow = append(inputArea, $('.agent-central-memory-line.agent-central-controls', { role: 'toolbar', 'aria-label': 'Chat settings' }));
+
+		// Searchable Model Picker Button & Dropdown Container
+		const modelPickerWrapper = append(controlsRow, $('.centered-chat-model-picker-wrapper'));
 		this.modelPickerBtn = append(modelPickerWrapper, $('.centered-chat-model-picker-btn'));
 		append(this.modelPickerBtn, $('span.codicon.codicon-hubot'));
 		this.modelPickerLabel = append(this.modelPickerBtn, $('span.centered-chat-model-picker-label'));
@@ -3053,7 +3052,7 @@ export class CenteredChatWidget extends Disposable {
 		});
 
 		// UI-196: how hard the AI thinks about this chat's answers (the user's choice, per chat)
-		this.thinkingControl = this.viewDisposables.add(createThinkingControl(toolbarLeft, {
+		this.thinkingControl = this.viewDisposables.add(createThinkingControl(controlsRow, {
 			get: () => this.currentThinking(),
 			set: level => this.setChatThinking(level)
 		}));
@@ -3100,7 +3099,13 @@ export class CenteredChatWidget extends Disposable {
 		}));
 
 		// CI-222: the line under the input: "Memory: <where>" (where this chat's memory goes; click: open, show, change)
-		this.memoryChip = this.viewDisposables.add(new AgentMemoryChip(inputArea, this.memoryChipHost()));
+		this.memoryChip = this.viewDisposables.add(new AgentMemoryChip(controlsRow, this.memoryChipHost()));
+		// UI-201: "Workspace: <code>" before it: the workspace this chat is about (follow the focus, a workspace, None)
+		this.workspaceChip = this.viewDisposables.add(new AgentWorkspaceChip(this.memoryChip.element, {
+			state: () => ({ code: this.centralWorkspaceCode(), choice: this.sessions.find(x => x.id === this.currentSessionId)?.workspaceChoice }),
+			workspaces: () => this.workspaceCodes(),
+			choose: choice => this.setChatWorkspace(choice)
+		}, this.memoryChip.element.firstElementChild as HTMLElement));
 
 		// Prevent VS Code keybinding intercepting when typing
 		const stopPropagation = (e: KeyboardEvent) => e.stopPropagation();
@@ -3224,6 +3229,7 @@ export class CenteredChatWidget extends Disposable {
 			this.sendBtn = undefined;
 			this.focusChipsContainer = undefined;
 			this.memoryChip = undefined;
+			this.workspaceChip = undefined;
 		}
 	}
 
@@ -3336,6 +3342,10 @@ export class CenteredChatWidget extends Disposable {
 			session.updatedAt = Date.now();
 			// UI-196: a chat keeps the level it started with (a later choice for another chat does not change it)
 			session.thinking ??= this.lastThinking();
+			// UI-201: and the model it started with
+			if (!session.model && this.activeCredentialId && this.activeModelId && this.activeModelId !== 'No Model') {
+				session.model = { credentialId: this.activeCredentialId, modelId: this.activeModelId };
+			}
 			if (session.messages.length === 1 && msg.role === 'user') {
 				const cleanTitle = msg.content.replace(/^\[.*?\]\s*/g, '').trim().substring(0, 32);
 				if (cleanTitle) {
@@ -3474,8 +3484,14 @@ export class CenteredChatWidget extends Disposable {
 	}
 
 	/** The model a web message uses: the one picked in Agent Central, else the Default Model, else the first credential. */
-	private async resolveWebModel(): Promise<{ cred: IAgentCredential; apiKey: string | undefined; modelId: string } | undefined> {
+	private async resolveWebModel(sessionModel?: IChatModelChoice): Promise<{ cred: IAgentCredential; apiKey: string | undefined; modelId: string } | undefined> {
 		const creds = (await this.agentCredentialService.getCredentials()).filter(c => c.isEnabled !== false);
+		// UI-201: the chat's own model (chosen on the website or the computer)
+		const own = validChatModel(sessionModel, creds);
+		const ownCred = own ? creds.find(c => c.id === own.credentialId) : undefined;
+		if (own && ownCred) {
+			return { cred: ownCred, apiKey: await this.agentCredentialService.getApiKey(ownCred.id), modelId: own.modelId };
+		}
 		const defaultModel = this.agentCredentialService.getDefaultModel();
 		const matchesDefault = (c: IAgentCredential) => !!defaultModel && (defaultModel.credentialId ? c.id === defaultModel.credentialId : c.providerId === defaultModel.providerId);
 		const cred = creds.find(c => c.id === this.activeCredentialId) || creds.find(matchesDefault) || creds[0];
@@ -3492,7 +3508,7 @@ export class CenteredChatWidget extends Disposable {
 	 * message, and the reply is written in the background by the normal Agent Central model call on this computer, with
 	 * the read tools only. Returns at once; the website reads the reply with {@link pollWebMessages}.
 	 */
-	public async sendWebMessage(text: string, sessionId?: string, attachments: readonly IWebChatAttachment[] = [], thinking?: string, memoryRaw?: unknown): Promise<IWebChatSendResult> {
+	public async sendWebMessage(text: string, sessionId?: string, attachments: readonly IWebChatAttachment[] = [], thinking?: string, memoryRaw?: unknown, settingsRaw?: { readonly model?: unknown; readonly workspace?: unknown }): Promise<IWebChatSendResult> {
 		const clean = (text || '').trim();
 		if (!clean && !attachments.length) {
 			throw new Error('The message is empty.');
@@ -3510,7 +3526,18 @@ export class CenteredChatWidget extends Disposable {
 		if (session && (this.webReplies.get(session.id)?.done === false || desktopAnsweringSessions.has(session.id))) {
 			throw new Error('The computer is still answering the last message. Wait for the answer first.');
 		}
-		const model = await this.resolveWebModel();
+		// UI-201: the model and the workspace the website chose for this chat (sent with the message; a new chat gets them
+		// before its first answer)
+		const creds = await this.agentCredentialService.getCredentials();
+		const modelChoice = parseWebModelChoice(settingsRaw?.model, creds);
+		const workspaceChoice = parseWebWorkspaceChoice(settingsRaw?.workspace);
+		if (!modelChoice.ok) {
+			throw new Error(modelChoice.error);
+		}
+		if (!workspaceChoice.ok) {
+			throw new Error(workspaceChoice.error);
+		}
+		const model = await this.resolveWebModel(modelChoice.choice ?? session?.model);
 		if (!model) {
 			throw new Error('No AI model is set up in Agent Central on the computer.');
 		}
@@ -3532,6 +3559,12 @@ export class CenteredChatWidget extends Disposable {
 				session.memory = settingsFromPending(pending, await this.checkedPendingChoice(pending));
 			}
 			this.sessions.unshift(session);
+		}
+		if (modelChoice.choice) {
+			session.model = modelChoice.choice;
+		}
+		if (workspaceChoice.choice !== undefined) {
+			session.workspaceChoice = workspaceChoice.choice;
 		}
 		// UI-196: the level the website chose for this chat (also the level new chats start with)
 		const chosen = parseThinking(thinking);
@@ -3612,7 +3645,54 @@ export class CenteredChatWidget extends Disposable {
 				this.refreshIfShowing(webSessionId);
 			}
 		})();
-		return { session_id: webSessionId, message_id: userMessage.id!, ...(sent.length ? { attachments_received: sent.length } : {}), thinking: this.thinkingOf(webSessionId) };
+		return { session_id: webSessionId, message_id: userMessage.id!, ...(sent.length ? { attachments_received: sent.length } : {}), thinking: this.thinkingOf(webSessionId), ...this.webChatSettingsOf(webSessionId) };
+	}
+
+	/** UI-201: the model and workspace of a chat for the website (its own, else what it would use now). */
+	private webChatSettingsOf(sessionId: string): { model?: { credential_id: string; model_id: string }; workspace: string | null } {
+		const session = this.sessions.find(s => s.id === sessionId);
+		const m = session?.model;
+		return { ...(m ? { model: { credential_id: m.credentialId, model_id: m.modelId } } : {}), workspace: this.linkedWorkspaceOf(sessionId) ?? null };
+	}
+
+	/** UI-201: the model list for the website, with the model of chat `sessionId` (none: the one a new chat starts with). */
+	public async webChatModels(sessionId?: string): Promise<IWebChatModels> {
+		this.assertChatsAllowed();
+		this.ensureSessionsLoaded();
+		const creds = await this.agentCredentialService.getCredentials();
+		const session = sessionId ? this.sessions.find(s => s.id === sessionId) : undefined;
+		const resolved = await this.resolveWebModel(session?.model);
+		return webChatModels(creds, resolved ? { credentialId: resolved.cred.id, modelId: resolved.modelId } : undefined);
+	}
+
+	/** UI-201: the website changed the model or the workspace of a chat with messages (kept with the chat). */
+	public async setWebChatSettings(sessionId: string, raw: { readonly model?: unknown; readonly workspace?: unknown }): Promise<{ model?: { credential_id: string; model_id: string }; workspace: string | null }> {
+		this.assertChatsAllowed();
+		this.ensureSessionsLoaded();
+		const session = this.sessions.find(s => s.id === sessionId && hasChatMessages(s));
+		if (!session) {
+			throw new Error('This conversation is not on the computer any more. Start a new one.');
+		}
+		const modelChoice = parseWebModelChoice(raw.model, await this.agentCredentialService.getCredentials());
+		const workspaceChoice = parseWebWorkspaceChoice(raw.workspace);
+		if (!modelChoice.ok) {
+			throw new Error(modelChoice.error);
+		}
+		if (!workspaceChoice.ok) {
+			throw new Error(workspaceChoice.error);
+		}
+		if (modelChoice.choice) {
+			session.model = modelChoice.choice;
+		}
+		if (workspaceChoice.choice !== undefined) {
+			session.workspaceChoice = workspaceChoice.choice;
+		}
+		this.saveSessions(this.sessions, session.id);
+		if (session.id === this.currentSessionId) {
+			this.updateChatName();
+			this.renderFocusChips();
+		}
+		return this.webChatSettingsOf(session.id);
 	}
 
 	/**
@@ -3644,7 +3724,7 @@ export class CenteredChatWidget extends Disposable {
 		const { session, messages, busy } = this.webChatMessages(sessionId, home);
 		// CI-162: the divider "Earlier messages are summarized for the AI" + View summary on the web too
 		const summary = webChatSummary(session.messages.map((m, i) => ({ id: webMessageId(m, i) })), session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, home);
-		return { session_id: sessionId, busy, messages: webChatMessagesAfter(messages, after), ...(summary ? { summary } : {}), ...this.webPermissionState(sessionId, home), thinking: this.thinkingOf(sessionId) };
+		return { session_id: sessionId, busy, messages: webChatMessagesAfter(messages, after), ...(summary ? { summary } : {}), ...this.webPermissionState(sessionId, home), thinking: this.thinkingOf(sessionId), ...this.webChatSettingsOf(sessionId) };
 	}
 
 	/**
@@ -3838,7 +3918,7 @@ export class CenteredChatWidget extends Disposable {
 			session_id: session.id, title: webSafeText(chatDisplayName(session), home), started_on: session.source === 'web' ? 'web' : 'computer',
 			busy, messages: window.messages, earlier_count: window.earlier_count, ...(summary ? { summary } : {}), ...this.webPermissionState(session.id, home),
 			// UI-196: the chat's Thinking level (the website shows it and can change it with the next message)
-			thinking: this.thinkingOf(session.id)
+			thinking: this.thinkingOf(session.id), ...this.webChatSettingsOf(session.id)
 		};
 	}
 
@@ -4209,6 +4289,9 @@ export class CenteredChatWidget extends Disposable {
 	private updateChatName(): void {
 		// UI-196: the Thinking control shows the level of the chat on screen
 		this.thinkingControl?.refresh();
+		// UI-201: the model picker and the Workspace chip show this chat's
+		this.showChatModel();
+		this.workspaceChip?.refresh();
 		const btn = this.chatNameBtn;
 		if (!btn) {
 			return;
@@ -4541,6 +4624,36 @@ export class CenteredChatWidget extends Disposable {
 		this.activeCredentialId = val;
 		this.storageService.store(accountStorageKey(STORAGE_KEY_CREDENTIAL_ID, this.storageService), this.activeCredentialId, StorageScope.PROFILE, StorageTarget.USER);
 		this.updateActiveModelSelection(true);
+		this.rememberChatModel();
+	}
+
+	/** UI-201: the model chosen in the picker is the chat's model (kept with the chat; new chats start with it). */
+	private rememberChatModel(): void {
+		const session = this.sessions.find(s => s.id === this.currentSessionId);
+		if (!session || !this.activeCredentialId || !this.activeModelId || this.activeModelId === 'No Model') {
+			return;
+		}
+		session.model = { credentialId: this.activeCredentialId, modelId: this.activeModelId };
+		if (hasChatMessages(session)) {
+			this.saveSessions(this.sessions, session.id);
+		}
+	}
+
+	/** UI-201: the chat on screen has its own model: the picker shows it (and new chats start with it). */
+	private showChatModel(): void {
+		const session = this.sessions.find(s => s.id === this.currentSessionId);
+		const own = validChatModel(session?.model, this.availableCredentials);
+		if (!own || (own.credentialId === this.activeCredentialId && own.modelId === this.activeModelId)) {
+			return;
+		}
+		this.activeCredentialId = own.credentialId;
+		this.activeModelId = own.modelId;
+		this.storageService.store(accountStorageKey(STORAGE_KEY_CREDENTIAL_ID, this.storageService), this.activeCredentialId, StorageScope.PROFILE, StorageTarget.USER);
+		this.storageService.store(accountStorageKey(STORAGE_KEY_MODEL_ID, this.storageService), this.activeModelId, StorageScope.PROFILE, StorageTarget.USER);
+		if (this.providerSelect) {
+			this.providerSelect.value = this.activeCredentialId;
+		}
+		this.updateActiveModelSelection();
 	}
 
 	private getActiveCredential(): IAgentCredential | undefined {
@@ -4553,35 +4666,8 @@ export class CenteredChatWidget extends Disposable {
 			return [];
 		}
 
-		if (cred.cachedModels && cred.cachedModels.length > 0) {
-			return cred.cachedModels;
-		}
-
-		// Fallback defaults if not cached
-		if (cred.providerId === 'gemini') {
-			return [
-				'gemini-2.5-flash',
-				'gemini-2.5-pro',
-				'gemini-2.5-flash-lite'
-			];
-		} else if (cred.providerId === 'anthropic') {
-			return [
-				'claude-3-7-sonnet-20250219',
-				'claude-3-5-sonnet-20241022',
-				'claude-3-5-haiku-20241022',
-				'claude-3-opus-20240229'
-			];
-		} else if (cred.providerId === 'openai') {
-			return [
-				'gpt-4o',
-				'gpt-4o-mini',
-				'gpt-4-turbo',
-				'o1',
-				'o3-mini'
-			];
-		} else {
-			return ['default-model'];
-		}
+		// UI-201: the same list as the website's (agentCentralChatSettings.ts)
+		return modelsOfCredential(cred);
 	}
 
 	private updateActiveModelSelection(forceFirst = false): void {
@@ -4628,56 +4714,71 @@ export class CenteredChatWidget extends Disposable {
 		this.isModelDropdownOpen = false;
 	}
 
+	/**
+	 * The model picker's list. UI-201: one picker for the key and the model: every key of AI LLM Providers with its
+	 * models (a heading per key), filtered by the search; picking a model of another key switches to that key too.
+	 */
 	private renderModelList(filterText: string): void {
 		if (!this.modelListContainer) { return; }
 		this.modelListDisposables.clear();
 		this.modelListContainer.textContent = '';
-
-		const models = this.getModelsForActiveProvider();
 		const query = filterText.trim().toLowerCase();
-		const filtered = query ? models.filter(m => m.toLowerCase().includes(query)) : models;
-
-		if (filtered.length === 0) {
+		let shown = 0;
+		for (const cred of this.availableCredentials) {
+			const models = modelsOfCredential(cred).filter(m => !query || m.toLowerCase().includes(query) || cred.name.toLowerCase().includes(query));
+			if (!models.length) {
+				continue;
+			}
+			const head = append(this.modelListContainer, $('.centered-chat-model-group', { 'data-credential': cred.id }));
+			append(head, $('span.centered-chat-model-group-name', undefined, cred.name));
+			append(head, $('span.centered-chat-model-provider-badge', undefined, cred.providerId.toUpperCase()));
+			for (const model of models) {
+				shown++;
+				const active = cred.id === this.activeCredentialId && model === this.activeModelId;
+				const item = append(this.modelListContainer, $('.centered-chat-model-item', { 'data-credential': cred.id, 'data-model': model, title: `${model} (${cred.name})` }));
+				item.classList.toggle('is-active', active);
+				const left = append(item, $('.centered-chat-model-item-left'));
+				append(left, $('.centered-chat-model-name', undefined, model));
+				if (active) {
+					append(item, $('span.codicon.codicon-check.centered-chat-model-check', { 'aria-hidden': 'true' }));
+				}
+				this.modelListDisposables.add(addDisposableListener(item, 'click', (e) => {
+					e.stopPropagation();
+					this.selectModel(model, cred.id);
+				}));
+			}
+		}
+		if (!shown) {
 			const emptyItem = append(this.modelListContainer, $('.centered-chat-model-item.is-empty'));
-			emptyItem.textContent = query ? `No models matching "${filterText}"` : 'No models available for provider';
-			return;
+			emptyItem.textContent = query ? `No models matching "${filterText}"` : 'No API keys are set up';
 		}
-
-		const cred = this.getActiveCredential();
-		const providerBadgeText = cred ? cred.providerId.toUpperCase() : 'LLM';
-
-		for (const model of filtered) {
-			const item = append(this.modelListContainer, $('.centered-chat-model-item'));
-			if (model === this.activeModelId) {
-				item.classList.add('is-active');
-			}
-
-			const left = append(item, $('.centered-chat-model-item-left'));
-			const badge = append(left, $('.centered-chat-model-provider-badge'));
-			badge.textContent = providerBadgeText;
-
-			const name = append(left, $('.centered-chat-model-name'));
-			name.textContent = model;
-
-			if (model === this.activeModelId) {
-				const check = append(item, $('span.codicon.codicon-check.centered-chat-model-check'));
-				check.setAttribute('aria-hidden', 'true');
-			}
-
-			this.modelListDisposables.add(addDisposableListener(item, 'click', (e) => {
-				e.stopPropagation();
-				this.selectModel(model);
-			}));
-		}
+		// UI-201: the keys are set up in Settings (this was the last entry of the separate key list)
+		const configure = append(this.modelListContainer, $('.centered-chat-model-item.centered-chat-model-configure', { title: 'Open Settings > AI LLM Providers' }));
+		append(configure, $('span.codicon.codicon-gear', { 'aria-hidden': 'true' }));
+		append(configure, $('span.centered-chat-model-name', undefined, 'Configure API Keys...'));
+		this.modelListDisposables.add(addDisposableListener(configure, 'click', (e) => {
+			e.stopPropagation();
+			this.closeModelDropdown();
+			this.openAccountSettings('Models');
+		}));
 	}
 
-	private selectModel(model: string): void {
+	private selectModel(model: string, credentialId?: string): void {
+		if (credentialId && credentialId !== this.activeCredentialId) {
+			// UI-201: a model of another key: that key too (the hidden key list follows)
+			this.activeCredentialId = credentialId;
+			this.storageService.store(accountStorageKey(STORAGE_KEY_CREDENTIAL_ID, this.storageService), this.activeCredentialId, StorageScope.PROFILE, StorageTarget.USER);
+			if (this.providerSelect) {
+				this.providerSelect.value = credentialId;
+			}
+		}
 		this.activeModelId = model;
 		this.storageService.store(accountStorageKey(STORAGE_KEY_MODEL_ID, this.storageService), this.activeModelId, StorageScope.PROFILE, StorageTarget.USER);
+		this.rememberChatModel();
 		if (this.modelPickerLabel) {
 			this.modelPickerLabel.textContent = this.activeModelId;
 			void this.autoModelControl?.refresh();
-			this.modelPickerLabel.title = `Active Model: ${this.activeModelId}`;
+			this.modelPickerLabel.title = `Model of this chat: ${this.activeModelId} (${this.getActiveCredential()?.name ?? 'no key'})`;
 		}
 		this.closeModelDropdown();
 		this.inputField?.focus();
@@ -5062,7 +5163,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			console.warn('Failed to retrieve dynamic workspaces for system prompt:', err);
 		}
 		// CI-199: the instruction.md of the focused workspace (and of the ticket the chat works on)
-		prompt += await this.instructionFilesPromptBlock(web);
+		prompt += await this.instructionFilesPromptBlock(web, sessionId);
+		// UI-201: the workspace this chat is about (chosen on the website or the computer)
+		const chatWs = sessionId ? this.linkedWorkspaceOf(sessionId) : this.centralWorkspaceCode();
+		const wsBlock = chatWorkspacePromptBlock(chatWs);
+		if (wsBlock) {
+			prompt += `\n\n${wsBlock}`;
+		}
 		prompt += await this.memoryPromptBlock(sessionId ?? this.currentSessionId);
 		if (web) {
 			return `${prompt}\n\n${AGENT_CENTRAL_WEB_PROMPT}`;
@@ -5100,11 +5207,12 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * CI-199: the `.agents/instruction.md` of the workspace Agent Central is focused on (the ticket's workspace, else the
 	 * current one) and, when the chat works on a ticket, of that ticket. Empty when there are none.
 	 */
-	private async instructionFilesPromptBlock(web: boolean): Promise<string> {
+	private async instructionFilesPromptBlock(web: boolean, sessionId?: string): Promise<string> {
 		try {
 			const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
 			// CI-222: the workspace the chat is linked to (the "Workspace" chip); none: no workspace's instructions
-			const ws = await memory.resolveWorkspace(web ? undefined : (this.ticketFocus?.workspaceId ?? this.centralWorkspaceCode()));
+			// UI-201: a web chat's chosen workspace
+			const ws = await memory.resolveWorkspace(web ? (sessionId ? this.linkedWorkspaceOf(sessionId) : undefined) : (this.ticketFocus?.workspaceId ?? this.centralWorkspaceCode()));
 			let ticketFolder: string | undefined;
 			if (!web && this.ticketFocus && this.ticketFocusEntityUri) {
 				const uri = URI.parse(this.ticketFocusEntityUri);
@@ -6060,8 +6168,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (sessionId === this.currentSessionId) {
 			return this.centralWorkspaceCode();
 		}
-		const id = this.sessions.find(x => x.id === sessionId)?.workspaceId;
-		return id ? id.replace(/-\d+$/, '').trim().toUpperCase() || undefined : undefined;
+		// UI-201: a chat's chosen workspace (or None) wins
+		const session = this.sessions.find(x => x.id === sessionId);
+		return chatWorkspace(session?.workspaceChoice, () => workspaceCodeOf(session?.workspaceId));
 	}
 
 	private userHomePath(): string {
@@ -6672,8 +6781,44 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * focus (tab chip or the ticket the chat was opened on), else the workspace the chat was started in.
 	 */
 	private centralWorkspaceCode(): string | undefined {
+		// UI-201: the workspace chosen for this chat (or None); unset: the ticket in focus, as before
+		return chatWorkspace(this.sessions.find(x => x.id === this.currentSessionId)?.workspaceChoice, () => this.followedWorkspaceCode());
+	}
+
+	/** UI-201: the managed workspaces (code and name) for the Workspace chip. */
+	private async workspaceCodes(): Promise<{ code: string; name: string }[]> {
+		const out: { code: string; name: string }[] = [];
+		for (const w of (await this.workspacesExplorerService.getWorkspaces()) ?? []) {
+			let code = w.code;
+			if (!code) {
+				try {
+					code = await this.workspacesExplorerService.resolveWorkspaceCode(w.uri.path.endsWith('.code-workspace') ? URI.joinPath(w.uri, '..') : w.uri);
+				} catch { /* no code */ }
+			}
+			const c = workspaceCodeOf(code);
+			if (c && !out.some(x => x.code === c)) {
+				out.push({ code: c, name: w.name });
+			}
+		}
+		return out;
+	}
+
+	/** CI-217: the workspace of the ticket in focus (the tab, the ticket the chat works on), else the chat's own. */
+	private followedWorkspaceCode(): string | undefined {
 		const code = (id: string | undefined) => id ? id.replace(/-\d+$/, '').trim().toUpperCase() || undefined : undefined;
 		return code(this.focusTracker?.tab?.ticketId) ?? code(this.ticketFocus?.ticketId) ?? code(this.ticketFocus?.workspaceId) ?? code(this.sessions.find(x => x.id === this.currentSessionId)?.workspaceId);
+	}
+
+	/** UI-201: the user chose the workspace of the chat on screen (a code, '' for None, undefined: follow the focus). */
+	private setChatWorkspace(choice: string | undefined): void {
+		const session = this.getOrCreateCurrentSession();
+		session.workspaceChoice = choice;
+		if (hasChatMessages(session)) {
+			this.saveSessions(this.sessions, session.id);
+		}
+		this.renderFocusChips();
+		this.workspaceChip?.refresh();
+		void this.memoryChip?.refresh();
 	}
 
 	/** CI-188: a file / command tool call of Agent Central, with its folders (the focused workspace too). CI-189: components too. */

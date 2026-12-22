@@ -40,7 +40,11 @@ export function createThinkingControl(parent: HTMLElement, host: IThinkingContro
 
 	const render = () => {
 		const level = host.get();
-		label.textContent = `${THINKING_CONTROL_LABEL}: ${THINKING_LABELS[level]}`;
+		// UI-201: "Thinking: " is its own part (a narrow side bar shows only the level; the name is in the tooltip)
+		label.textContent = '';
+		append(label, $('span.agent-central-thinking-name', undefined, `${THINKING_CONTROL_LABEL}: `));
+		label.appendChild(document.createTextNode(THINKING_LABELS[level]));
+		button.setAttribute('aria-label', `${THINKING_CONTROL_LABEL}: ${THINKING_LABELS[level]}`);
 		button.title = `${THINKING_CONTROL_LABEL}: ${THINKING_LABELS[level]}. ${THINKING_TOOLTIPS[level]}`;
 		button.setAttribute('data-level', level);
 		items.textContent = '';
