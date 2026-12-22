@@ -109,11 +109,14 @@ import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/ru
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { STATUS_CATEGORIES } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { changeTicketsToVersion, showTicketsUsingTemplate } from './templateTicketsUpdate.js';
-import { showTemplateVersionHistory } from './templateVersionHistory.js';
+import { showGlobalTemplateVersionHistory } from './templateVersionHistory.js';
 import { findTemplateLocations, hasUnsavedChanges, templateVersionOf, versionLabel } from '../common/templateSnapshot.js';
 import { offerWorkspaceUpdates } from './templateSavedWorkspaces.js';
 import { createSavedWorkspacesPanel } from './templateSavedWorkspacesPanel.js';
 import { showTemplateMergePanel } from '../../workspacesExplorer/browser/templateMergePanel.js';
+import { runPickerTemplateUpgrade } from '../../workspacesExplorer/browser/templatePickerUpgrade.js';
+import { globalFromCopy, GLOBAL_TEMPLATE_HEADING, GLOBAL_TEMPLATE_NOTE, listTemplateCopies, NOT_USED_TEXT, templateLocationSummary, updateAvailable, USED_IN_LABEL, usedInChipText, usedInChipTooltip } from '../common/templateLocations.js';
+import { findDeletedGlobalTemplate, readDeletedGlobalTemplates } from '../common/deletedTemplates.js';
 import { renderCheckConfigForm, renderIgnoreErrorToggle } from './checkComponentView.js';
 import { renderScheduleConfigForm, renderScheduleStatusView } from './scheduleComponentView.js';
 import { mountQuizCard } from './quizComponentView.js';
@@ -241,6 +244,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 	private _lastReportedCycleError: string | undefined;
 	/** CI-84: the "v4" badge next to the template name (updated after a save that raises the version). */
 	private _templateVersionBadge: HTMLElement | undefined;
+	/** UI-203: re-reads the header's "Global template · vN / Used in: ..." line (after a save or a workspace update). */
+	private _refreshTemplateLocation: (() => void) | undefined;
 	/** CI-87: "Unsaved changes" next to the version badge: edits since the last "Save Module Schema". */
 	private _unsavedIndicator: HTMLElement | undefined;
 	private _isSelfPersisting: boolean = false;
@@ -769,6 +774,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			if (options?.explicit && typeof moduleToSave.version === 'number' && moduleToSave.version > versionBefore) {
 				void this._offerNewVersionToWorkspaces(moduleToSave.id);
 			}
+			if (options?.explicit) {
+				this._refreshTemplateLocation?.();
+			}
 			// CI-84: the save sets the version from the content; show it
 			if (typeof moduleToSave.version === 'number' && this._activeModule && this._activeModule.id.toLowerCase() === moduleToSave.id.toLowerCase()) {
 				this._activeModule.version = moduleToSave.version;
@@ -837,8 +845,103 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			const theme = this._container ?? undefined;
 			await offerWorkspaceUpdates({ fileService, notificationService: this.notificationService, globalTemplateDir: globalDir, workspaces }, global,
 				createSavedWorkspacesPanel(theme), input => showTemplateMergePanel(input, theme));
+			this._refreshTemplateLocation?.();
 		} catch (err) {
 			console.error('[CustomModuleSchemaEditor] Failed to list the workspaces using the template:', err);
+		}
+	}
+
+	/**
+	 * UI-203: the header line under the title: "Global template · v4" with its file (click: show it in the Finder), then
+	 * "Used in:" with every workspace that uses the template and its version ("Find-Jobs (v3, update available)"). A
+	 * workspace opens "Change Tickets to a Version" for that workspace; "Update" opens the comparison of its version with
+	 * the global one (the same panel as the "+" new-ticket picker). The designer always edits the global template; with
+	 * none (deleted, UI-95) it shows where the template is still used.
+	 */
+	private async _renderTemplateLocation(row: HTMLElement, moduleId: string, moduleName: string, input: CustomModuleSchemaEditorInput): Promise<void> {
+		const seq = this._renderSeq;
+		const fileService = this._instantiationService.invokeFunction(accessor => accessor.get(IFileService));
+		const wsService = this._instantiationService.invokeFunction(accessor => accessor.get(IWorkspacesExplorerService));
+		const commandService = this._instantiationService.invokeFunction(accessor => accessor.get(ICommandService));
+		const globalDir = this.customModulesService.getGlobalEntityTypeDir();
+		let workspaces: { uri: URI; name: string }[] = [];
+		try {
+			workspaces = (await wsService.getWorkspaces()).map(w => ({ uri: w.uri, name: w.name }));
+		} catch { /* no workspaces */ }
+		const [loc, copies, deleted] = await Promise.all([
+			findTemplateLocations(fileService, globalDir, undefined, moduleId),
+			listTemplateCopies(fileService, workspaces, moduleId),
+			readDeletedGlobalTemplates(fileService, globalDir)
+		]);
+		if (seq !== this._renderSeq || !row.isConnected) {
+			return;
+		}
+		clearNode(row);
+		const global = loc.global;
+		const line1 = append(row, $('div.schema-template-where', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0;' }));
+		if (global) {
+			append(line1, $('span' + ThemeIcon.asCSSSelector(Codicon.globe), { style: 'font-size: 13px; opacity: 0.85;' }));
+			append(line1, $('span.schema-template-where-text', { style: 'font-weight: 600;', title: GLOBAL_TEMPLATE_NOTE }, `${GLOBAL_TEMPLATE_HEADING} · ${versionLabel(templateVersionOf(global.module))}`));
+			const pathLink = append(line1, $<HTMLButtonElement>('button.schema-template-path', {
+				type: 'button',
+				'data-path': global.uri.fsPath,
+				title: `Show ${global.uri.fsPath} in the Finder`,
+				style: 'background: none; border: none; padding: 0; cursor: pointer; color: var(--vscode-textLink-foreground, #3794ff); font-size: 11.5px; font-family: var(--vscode-editor-font-family, monospace); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; min-width: 0;'
+			}, global.uri.fsPath));
+			pathLink.onclick = e => { e.stopPropagation(); void commandService.executeCommand('revealFileInOS', global.uri); };
+		} else {
+			const isDeleted = !!findDeletedGlobalTemplate(deleted, moduleId);
+			append(line1, $('span' + ThemeIcon.asCSSSelector(Codicon.warning), { style: 'font-size: 13px; color: #fbbf24;' }));
+			append(line1, $('span.schema-template-where-text', { style: 'font-weight: 600;' }, isDeleted ? 'No global template (it was deleted)' : 'No global template'));
+			append(line1, $('span', { style: 'opacity: 0.75;' }, `${templateLocationSummary(false, copies, isDeleted) || 'Not used in any workspace'}. Saving here makes this the global template again.`));
+		}
+		const line2 = append(row, $('div.schema-template-used-in-row', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' }));
+		append(line2, $('span', { style: 'opacity: 0.75;' }, USED_IN_LABEL));
+		if (copies.length === 0) {
+			append(line2, $('span.schema-template-not-used', { style: 'opacity: 0.75;' }, NOT_USED_TEXT));
+		}
+		const deps = () => this._instantiationService.invokeFunction(accessor => ({
+			fileService,
+			quickInputService: accessor.get(IQuickInputService),
+			notificationService: this.notificationService,
+			dialogService: accessor.get(IDialogService),
+			workspacesExplorerService: wsService,
+			globalTemplateDir: globalDir
+		}));
+		for (const copy of copies) {
+			const update = updateAvailable(global?.module, (await findTemplateLocations(fileService, globalDir, copy.root, moduleId)).workspaceCopy?.module);
+			if (seq !== this._renderSeq || !row.isConnected) {
+				return;
+			}
+			const chip = append(line2, $('span.schema-template-used-in', {
+				'data-workspace': copy.workspaceName,
+				style: 'display: inline-flex; align-items: center; gap: 0; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,0.35)); border-radius: 5px; overflow: hidden;'
+			}));
+			const open = append(chip, $<HTMLButtonElement>('button.schema-template-used-in-btn', {
+				type: 'button',
+				title: usedInChipTooltip(copy),
+				style: 'background: transparent; border: none; padding: 2px 8px; cursor: pointer; color: var(--vscode-foreground); font-size: 11.5px;'
+			}, usedInChipText(copy, update)));
+			open.onclick = async e => {
+				e.stopPropagation();
+				await changeTicketsToVersion(deps(), moduleId, moduleName, copy.root);
+			};
+			if (update && global) {
+				const upd = append(chip, $<HTMLButtonElement>('button.schema-template-update-ws-btn', {
+					type: 'button',
+					title: `Compare ${copy.workspaceName}'s ${versionLabel(copy.version)} with ${versionLabel(templateVersionOf(global.module))} and update it`,
+					style: 'background: rgba(56, 189, 248, 0.12); border: none; border-left: 1px solid var(--vscode-widget-border, rgba(128,128,128,0.35)); padding: 2px 8px; cursor: pointer; color: var(--vscode-textLink-foreground, #3794ff); font-size: 11.5px;'
+				}, 'Update'));
+				upd.onclick = async e => {
+					e.stopPropagation();
+					try {
+						await runPickerTemplateUpgrade({ fileService, notificationService: this.notificationService, globalTemplateDir: globalDir, allRoots: [] }, copy.root, moduleId, panelInput => showTemplateMergePanel({ ...panelInput, workspaceLabel: copy.workspaceName }, this._container ?? undefined));
+					} catch (err) {
+						this.notificationService.error(`Could not update ${copy.workspaceName}: ${err instanceof Error ? err.message : String(err)}`);
+					}
+					this._refreshTemplateLocation?.();
+				};
+			}
 		}
 	}
 
@@ -1193,28 +1296,39 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			}, activeMod.id, activeMod.name || activeMod.id, input.workspaceUri));
 		};
 
-		// CI-84: the versions of this workspace's copy kept before each overwrite; "Use This Version" puts one back
+		// UI-203: the versions of the GLOBAL template (the one the designer edits); "Use This Version" saves one again as
+		// the next version. Per-workspace versions: the "Used in" entries (Change Tickets to a Version)
 		const versionHistoryBtn = append(headerActions, $('button.monaco-button.schema-version-history-btn', {
 			type: 'button',
 			style: 'height: 26px; padding: 0 10px; border-radius: 6px; cursor: pointer; background: rgba(56, 189, 248, 0.10); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); display: inline-flex; align-items: center; gap: 6px; font-size: 12px; flex-shrink: 0;',
-			title: 'Earlier versions of this template in this workspace; pick one to use it again for new tickets'
+			title: 'Earlier versions of the global template; pick one to make it the global template again'
 		}));
 		append(versionHistoryBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.history), { style: 'font-size: 13px;' }));
 		append(versionHistoryBtn, $('span', {}, 'Version History'));
 		versionHistoryBtn.onclick = async (e) => {
 			e.stopPropagation();
-			const root = input.workspaceUri;
-			if (!root) {
-				this.notificationService.info('Open a workspace to see the versions of this template kept for it.');
-				return;
-			}
-			await this._instantiationService.invokeFunction(accessor => showTemplateVersionHistory({
+			const id = activeMod.id;
+			await this._instantiationService.invokeFunction(accessor => showGlobalTemplateVersionHistory({
 				fileService: accessor.get(IFileService),
 				quickInputService: accessor.get(IQuickInputService),
 				dialogService: accessor.get(IDialogService),
 				notificationService: this.notificationService,
 				globalTemplateDir: this.customModulesService.getGlobalEntityTypeDir()
-			}, root, activeMod.id, activeMod.name || activeMod.id));
+			}, id, activeMod.name || id, async content => {
+				const mod = globalFromCopy({ ...content, id });
+				const list = await this.customModulesService.getCustomModules(input.workspaceUri, { preferGlobal: true });
+				const i = list.findIndex(m => m.id.toLowerCase() === id.toLowerCase());
+				if (i >= 0) {
+					list[i] = mod;
+				} else {
+					list.push(mod);
+				}
+				// an explicit save: the version in use goes to the global history, the content becomes the next version
+				await this.customModulesService.saveCustomModules(list, input.workspaceUri, { throwOnError: true });
+				input.draftModule = undefined;
+				await this._loadAndRender(input);
+				void this._offerNewVersionToWorkspaces(id);
+			}));
 		};
 
 		const toggleStatusBtn = append(headerActions, $('button.monaco-button.schema-header-btn', {
@@ -1244,6 +1358,18 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				append(builtInPill, $('span' + ThemeIcon.asCSSSelector(Codicon.lock), { style: 'font-size: 11px;' }));
 				append(builtInPill, $('span', {}, BUILT_IN_TEMPLATE_CATEGORY));
 			}
+		}
+
+		// UI-203: what is edited (always the global template) and the workspaces that use it
+		this._refreshTemplateLocation = undefined;
+		if (!isFlowchartNodeMode && !isEmbeddedFieldMode && !input.readOnlyPreview) {
+			const locationRow = append(wrapper, $('.schema-template-location', {
+				style: 'display: flex; flex-direction: column; gap: 6px; font-size: 12px; margin-top: -8px; color: var(--vscode-foreground);'
+			}));
+			const moduleId = activeMod.id;
+			const refresh = () => void this._renderTemplateLocation(locationRow, moduleId, activeMod.name || moduleId, input);
+			this._refreshTemplateLocation = refresh;
+			refresh();
 		}
 
 		// Top Configuration Card (Scope, Type Definition, Color, Status)

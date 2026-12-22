@@ -64,6 +64,7 @@ import { ICustomModulesService } from '../../customModules/common/customModules.
 import { isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { stringifyYaml } from '../../customModules/browser/customModulesService.js';
 import { findTemplateLocations, templateVersionOf } from '../../customModules/common/templateSnapshot.js';
+import { typeTemplateTooltip } from '../../customModules/common/templateLocations.js';
 import { deletedTemplateStatus, findDeletedGlobalTemplate, GLOBAL_DELETED_TEMPLATE_TOOLTIP, globalDeletedTemplateNotice, IDeletedGlobalTemplate, readDeletedGlobalTemplates } from '../../customModules/common/deletedTemplates.js';
 import { basedOnGlobalVersionOf, inconsistentNumbersWarning, pickerHint, pickerHintTooltip, templateContentHash } from '../../customModules/common/templateVersions.js';
 import { runPickerTemplateUpgrade } from './templatePickerUpgrade.js';
@@ -4832,6 +4833,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		// UI-95: the types whose template was deleted from the global templates (this workspace's copy is used)
 		const globalDeletedTypes = new Set<string>();
+		// UI-203: "Job: template v4 (this workspace uses v3)" when the versions differ
+		const typeTooltips = new Map<string, string>();
 		const renderTypeGrid = async () => {
 			hideTypeTooltip();
 			clearNode(categoryGrid);
@@ -4876,13 +4879,19 @@ export class MainWorkspaceViewPane extends ViewPane {
 				{ id: 'workflow', name: 'Workflow', color: '#0d9488' },
 				{ id: 'case', name: 'Case', color: '#f472b6' },
 				{ id: 'issue', name: 'Issue', color: '#ef4444' },
-				{ id: 'analysis', name: 'Analysis', color: '#34d399' },
 				{ id: 'note', name: 'Note', color: '#2dd4bf' }
 			];
 
 			let customModules: ICustomModule[] = [];
 			try {
-				customModules = (await this._getCustomModules(targetUri)).filter(m => !m.isDeprecated);
+				// UI-203: every workspace offers every global template that is not disabled (a disabled global template is
+				// not offered, whatever version a workspace uses)
+				const [all, globalView] = await Promise.all([
+					this._getCustomModules(targetUri),
+					this.customModulesService.getCustomModules(targetUri, { preferGlobal: true }).catch(() => [] as ICustomModule[])
+				]);
+				const disabled = new Set(globalView.filter(m => m.isDeprecated).map(m => m.id.toLowerCase()));
+				customModules = all.filter(m => !disabled.has(m.id.toLowerCase()) && !(m.isDeprecated && !globalView.some(g => g.id.toLowerCase() === m.id.toLowerCase())));
 			} catch (err) {
 				console.error('Error fetching custom modules:', err);
 			}
@@ -4897,7 +4906,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}
 
 			// Sort types: standard pre-configured types first in canonical order, then custom modules alphabetically
-			const canonicalOrder = ['job', 'task', 'project', 'workflow', 'case', 'issue', 'analysis', 'note'];
+			const canonicalOrder = ['job', 'task', 'project', 'workflow', 'case', 'issue', 'note'];
 			customModules.sort((a, b) => {
 				const idxA = canonicalOrder.indexOf(a.id.toLowerCase());
 				const idxB = canonicalOrder.indexOf(b.id.toLowerCase());
@@ -4944,6 +4953,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}
 
 			const templateVersionHints = new Map<string, HTMLElement>();
+			typeTooltips.clear();
 			globalDeletedTypes.clear();
 			const deletedGlobalTemplates = await readDeletedGlobalTemplates(this.fileService, this._getGlobalEntityTypeDir());
 			for (const t of typesList) {
@@ -4964,7 +4974,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				btn.style.minWidth = '0';
 				btn.style.minHeight = '34px';
 				btn.setAttribute('aria-label', t.label);
-				btn.addEventListener('mouseenter', () => showTypeTooltip(btn, globalDeletedTypes.has(t.type) ? `${t.label}: ${GLOBAL_DELETED_TEMPLATE_TOOLTIP}` : t.label));
+				btn.addEventListener('mouseenter', () => showTypeTooltip(btn, globalDeletedTypes.has(t.type) ? `${t.label}: ${GLOBAL_DELETED_TEMPLATE_TOOLTIP}` : (typeTooltips.get(t.type) ?? t.label)));
 				btn.addEventListener('mouseleave', hideTypeTooltip);
 
 				const iconSpan = append(btn, $('span' + ThemeIcon.asCSSSelector(t.icon)));
@@ -4978,7 +4988,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 				// CI-84: "New template version available (v4)": a small dot on the type (never blocks)
 				if (!isFreestyleTicketType(t.type) && t.type !== 'folder' && t.type !== 'file') {
-					void this._addTemplateVersionHint(btn, targetUri, t.type, templateVersionHints);
+					void this._addTemplateVersionHint(btn, targetUri, t.type, templateVersionHints, t.label, typeTooltips);
 				}
 				// UI-95: a template deleted from the global templates whose workspace copy is still used: a red dot
 				if (!isFreestyleTicketType(t.type) && t.type !== 'folder' && t.type !== 'file') {
@@ -6878,10 +6888,17 @@ export class MainWorkspaceViewPane extends ViewPane {
 	}
 
 	/** CI-84: the new-ticket picker's hint on a type whose global template is newer than this workspace's copy. */
-	private async _addTemplateVersionHint(btn: HTMLElement, targetUri: URI, typeId: string, hints: Map<string, HTMLElement>): Promise<void> {
+	private async _addTemplateVersionHint(btn: HTMLElement, targetUri: URI, typeId: string, hints: Map<string, HTMLElement>, label?: string, tooltips?: Map<string, string>): Promise<void> {
 		try {
 			const root = await this.workspacesExplorerService.findWorkspaceRootUri(targetUri);
 			const loc = await findTemplateLocations(this.fileService, this._getGlobalEntityTypeDir(), root, typeId);
+			if (tooltips && label && loc.global && loc.workspaceCopy) {
+				const text = typeTemplateTooltip(label, templateVersionOf(loc.global.module), templateVersionOf(loc.workspaceCopy.module));
+				if (text !== label) {
+					tooltips.set(typeId, text);
+					btn.setAttribute('data-template-tooltip', text);
+				}
+			}
 			const hint = pickerHint(loc.global?.module, loc.workspaceCopy?.module);
 			if (!hint || !btn.isConnected) {
 				return;

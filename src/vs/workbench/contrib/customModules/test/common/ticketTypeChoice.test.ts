@@ -35,7 +35,7 @@ suite('CI-154 ticket card Ticket Type', () => {
 
 	test('the dropdown: options are template ids labelled by name; the stored type is selected in any form', () => {
 		const choice = buildTicketTypeChoice(templates, 'vmodel-spec', opts);
-		assert.deepStrictEqual(choice.options.map(o => o.value), ['', 'vmodel-spec', 'task', 'job', 'project', 'case', 'issue', 'analysis', 'note', 'workflow'], 'Freestyle is not offered; built-in types are');
+		assert.deepStrictEqual(choice.options.map(o => o.value), ['', 'vmodel-spec', 'task', 'job', 'project', 'case', 'issue', 'note', 'workflow'], 'Freestyle is not offered; built-in types are (CI-228: no Analysis)');
 		assert.strictEqual(choice.options[1].label, 'V-Model Spec Document (vmodel-spec)');
 		assert.strictEqual(ticketTypeLabel({ id: 'task', name: 'Task' }), 'Task');
 		assert.strictEqual(choice.warning, undefined);
@@ -67,5 +67,10 @@ suite('CI-154 ticket card Ticket Type', () => {
 		assert.match(String(bad.error), /wfTicketType 'ghost-type': no template has this id or name\. Use a template id: vmodel-spec, task/);
 		const noList = applyWorkflowEdits(base, [{ op: 'add_card', node: 'n1', type: 'create_tickets', title: 'Create', settings: { wfTicketType: 'Anything' } }]);
 		assert.ok(noList.ok, 'without the template list the type is stored as given');
+	});
+	test('CI-228: creating a retired type (Analysis, AI Agent) gives its own plain message', () => {
+		assert.match(ticketTypeNotFoundError('analysis', []), /^Nothing was created: the "Analysis" ticket type \(analysis\) was removed\./);
+		assert.match(ticketTypeNotFoundError('Agent', []), /"AI Agent" ticket type \(agent\) was removed/);
+		assert.match(ticketTypeNotFoundError('ghost', []), /Ticket type "ghost" was not found/);
 	});
 });

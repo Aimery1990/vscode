@@ -25,10 +25,7 @@ import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/w
 import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO } from '../../../workspacesExplorer/common/templateStatuses.js';
 import { CustomModulesService } from '../../browser/customModulesService.js';
 import { DeleteCustomModuleTool, ToggleCustomModuleStatusTool } from '../../browser/tools/customModuleTools.js';
-import {
-	BUILT_IN_TEMPLATE_CATEGORY, BUILT_IN_TEMPLATE_IDS, BUILT_IN_TYPE_DEFINITIONS, BUILT_IN_TYPE_PROMPTS, createBuiltInTemplate,
-	isBuiltInTemplateCategory, isBuiltInTemplateId, isRetiredTemplateId, materializeBuiltInTemplates
-} from '../../common/builtInTemplates.js';
+import { BUILT_IN_TEMPLATE_CATEGORY, BUILT_IN_TEMPLATE_IDS, BUILT_IN_TYPE_DEFINITIONS, BUILT_IN_TYPE_PROMPTS, WORKFLOW_BUILT_IN_DESCRIPTION, createBuiltInTemplate, isBuiltInCanvasTypeId, isBuiltInTemplateCategory, isBuiltInTemplateId, isRetiredTemplateId, materializeBuiltInTemplates, retiredTicketTypeCreateError } from '../../common/builtInTemplates.js';
 import { templateContentHash } from '../../common/templateSnapshot.js';
 import { parseTemplateYaml, stringifyYaml } from '../../common/templateYaml.js';
 import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../common/anyagentAccountData.js';
@@ -61,7 +58,7 @@ suite('built-in ticket type templates (CI-112)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('the built-in list: every picker type with a template; not Freestyle, Workflow, Sub-Workflow, Folder, File, user types', () => {
-		assert.deepStrictEqual([...BUILT_IN_TEMPLATE_IDS], ['job', 'task', 'project', 'case', 'issue', 'analysis', 'note']);
+		assert.deepStrictEqual([...BUILT_IN_TEMPLATE_IDS], ['job', 'task', 'project', 'case', 'issue', 'note']);
 		for (const id of ['JOB', 'Issue', 'note']) {
 			assert.ok(isBuiltInTemplateId(id), id);
 		}
@@ -110,7 +107,7 @@ suite('built-in ticket type templates (CI-112)', () => {
 
 		const first = await materializeBuiltInTemplates(fileService, globalDir);
 		assert.deepStrictEqual(first.failed, []);
-		assert.deepStrictEqual(first.created.map(u => u.path.split('/').pop()).sort(), ['analysis.yaml', 'case.yaml', 'issue.yaml', 'job.yaml', 'project.yaml']);
+		assert.deepStrictEqual(first.created.map(u => u.path.split('/').pop()).sort(), ['case.yaml', 'issue.yaml', 'job.yaml', 'project.yaml']);
 		assert.strictEqual((await fileService.readFile(URI.joinPath(globalDir, 'task.yaml'))).value.toString(), ownTask, 'task.yaml untouched');
 		assert.ok(!(await fileService.exists(URI.joinPath(globalDir, 'note.yaml'))), 'no second note template');
 		assert.ok(!(await fileService.exists(URI.joinPath(globalDir, 'agent.yaml'))), 'CI-151: no AI Agent template is written');
@@ -262,6 +259,36 @@ suite('built-in ticket type templates (CI-112)', () => {
 		assert.strictEqual((await fileService.readFile(agentFile)).value.toString(), leftover, 'global leftover kept as is');
 		assert.strictEqual((await fileService.readFile(wsAgentFile)).value.toString(), leftover, 'workspace leftover kept as is');
 		assert.deepStrictEqual(errors, []);
+	});
+
+	test('CI-228: the retired "Analysis" type: not built-in, not listed, not written, never deleted; plain create error', async () => {
+		assert.ok(isRetiredTemplateId('analysis') && isRetiredTemplateId(' Analysis ') && !isBuiltInTemplateId('analysis'));
+		assert.throws(() => createBuiltInTemplate('analysis'));
+		assert.match(retiredTicketTypeCreateError('analysis'), /^Nothing was created: the "Analysis" ticket type \(analysis\) was removed\./);
+		assert.match(retiredTicketTypeCreateError('agent'), /"AI Agent" ticket type \(agent\) was removed/);
+		const file = URI.joinPath(globalDir, 'analysis.yaml');
+		const leftover = stringifyYaml({ id: 'analysis', name: 'Analysis', icon: 'graph', color: '#34d399', fields: [{ id: 'title', label: 'Title', type: 'text' }] }) + '\n';
+		await fileService.writeFile(file, VSBuffer.fromString(leftover));
+		const listed = await svc.getCustomModules(ws);
+		assert.ok(!listed.some(m => m.id.toLowerCase() === 'analysis'));
+		await svc.saveCustomModules(listed, ws);
+		assert.strictEqual((await fileService.readFile(file)).value.toString(), leftover, 'leftover analysis.yaml kept as is');
+		assert.ok(!(await materializeBuiltInTemplates(fileService, URI.joinPath(globalDir, '..', 'fresh'))).created.some(u => u.path.endsWith('/analysis.yaml')));
+	});
+
+	test('UI-203: a save never deletes non-template files of the template folders (the UI-95 deleted-templates record)', async () => {
+		const record = URI.joinPath(globalDir, '.deleted_templates.json');
+		await fileService.writeFile(record, VSBuffer.fromString('{"deleted":[{"id":"gone","deletedAt":"2026-12-20T10:00:00.000Z"}]}\n'));
+		const wsNote = URI.joinPath(ws, '.agents', 'entity_type', 'notes.txt');
+		await fileService.writeFile(wsNote, VSBuffer.fromString('keep\n'));
+		await svc.saveCustomModules(await svc.getCustomModules(ws, { preferGlobal: true }), ws);
+		assert.ok(await fileService.exists(record), 'record kept');
+		assert.ok(await fileService.exists(wsNote), 'other workspace file kept');
+	});
+
+	test('CI-228: Workflow is a built-in canvas type (no template)', () => {
+		assert.ok(isBuiltInCanvasTypeId('workflow') && isBuiltInCanvasTypeId('Workflow') && !isBuiltInTemplateId('workflow'));
+		assert.match(WORKFLOW_BUILT_IN_DESCRIPTION, /canvas/);
 	});
 
 	test('CI-151: an empty global folder gets no agent.yaml', async () => {

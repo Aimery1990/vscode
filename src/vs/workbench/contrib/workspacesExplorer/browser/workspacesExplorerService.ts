@@ -34,7 +34,7 @@ import { ITicketChangeRecord, parseTicketChangeRecords, TICKET_CHANGE_RECORDS_HE
 import { TicketWorklogStorage } from './ticketWorklogStorage.js';
 import { ICustomModule, IEntityPersistenceService } from '../../entityPersistence/common/entityPersistence.js';
 import { FREESTYLE_PROGRAMMATIC_CREATE_ERROR, ensureFreestyleSchema, isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
-import { isRetiredTemplateId, RETIRED_TICKET_TYPE_CREATE_ERROR } from '../../customModules/common/builtInTemplates.js';
+import { isRetiredTemplateId, retiredTicketTypeCreateError } from '../../customModules/common/builtInTemplates.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { ISubWorkflowDefinition } from '../../workflowsManager/common/workflowExecutionModel.js';
 import { externalizeVoiceNoteAudio } from '../../workflowsManager/common/subWorkflowVoiceNotes.js';
@@ -2462,7 +2462,7 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		}
 		// CI-151: a retired ticket type (the old "AI Agent", id `agent`) can no longer be created
 		if (isRetiredTemplateId(options.type)) {
-			throw new Error(RETIRED_TICKET_TYPE_CREATE_ERROR);
+			throw new Error(retiredTicketTypeCreateError(options.type));
 		}
 		const targetFolderUri = options.targetParentUri || options.workspaceUri;
 		if (!targetFolderUri) {

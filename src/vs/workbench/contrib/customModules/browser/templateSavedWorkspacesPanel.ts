@@ -39,7 +39,7 @@ export function createSavedWorkspacesPanel(themeSource?: HTMLElement): SavedWork
 		const done = (r: readonly IWorkspaceTemplateCopy[] | undefined) => { card.remove(); resolve(r); };
 		const t = input.template;
 		append(card, $('div.template-saved-title', { style: 'font-size: 13.5px; font-weight: 600;' }, `"${t.name || t.id}" ${versionLabel(templateVersionOf(t))} saved. Workspaces using this template:`));
-		append(card, $('div', { style: 'opacity: 0.75;' }, 'Pick the workspaces that should use the new version for their new tickets. Workspaces you leave unchecked keep their copy; the "+" button there will offer the new version later. Existing tickets are not changed.'));
+		append(card, $('div', { style: 'opacity: 0.75;' }, 'Pick the workspaces that should use the new version for their new tickets. Workspaces you leave unchecked keep the version they use; the "+" button there will offer the new version later. Existing tickets are not changed.'));
 		const checked = new Set<IWorkspaceTemplateCopy>();
 		const boxes: { copy: IWorkspaceTemplateCopy; cb: HTMLInputElement }[] = [];
 		const list = append(card, $('div.template-saved-rows', { style: 'display: flex; flex-direction: column; gap: 4px;' }));

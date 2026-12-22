@@ -14,6 +14,7 @@ import { askNewTicketsChoice, runTemplateUpdateFlow } from '../../workspacesExpl
 import {
 	describeTemplateStep, findTemplateLocations, hashTemplateFields, normalizeTemplateFields, snapshotTemplateVersion, templateUpdateSteps, templateVersionOf, versionLabel
 } from '../common/templateSnapshot.js';
+import { workspaceLabelOf } from '../common/templateLocations.js';
 import { describeAvailableVersion, groupByTemplateVersion, hasAvailableVersion, isSealedTicketStatus, ITemplateVersionGroup, knownTemplateVersions, listAvailableTemplateVersions, listGlobalTemplateVersions, stillNeedsReviewMessage } from '../common/templateVersions.js';
 
 /*
@@ -178,11 +179,14 @@ export async function showTicketsUsingTemplate(deps: ITemplateTicketsUpdateDeps,
  * global template: the global versions, and only the tickets of workspaces that have the picked version.
  */
 export async function changeTicketsToVersion(deps: ITemplateTicketsUpdateDeps, templateId: string, templateName: string, workspaceUri: URI | undefined): Promise<number> {
-	const roots = (await deps.workspacesExplorerService.getWorkspaces()).map(w => w.uri);
+	const workspaces = await deps.workspacesExplorerService.getWorkspaces();
+	const roots = workspaces.map(w => w.uri);
 	const root = workspaceUri ?? roots[0];
 	if (!root) {
 		return 0;
 	}
+	// UI-203: the picker names the workspace whose versions it lists
+	const wsName = workspaceUri ? workspaceLabelOf(workspaceUri, workspaces) : undefined;
 	const versions = workspaceUri
 		? await listAvailableTemplateVersions(deps.fileService, deps.globalTemplateDir, workspaceUri, templateId)
 		: await listGlobalTemplateVersions(deps.fileService, deps.globalTemplateDir, templateId);
@@ -190,10 +194,10 @@ export async function changeTicketsToVersion(deps: ITemplateTicketsUpdateDeps, t
 		deps.notificationService.warn(`Template "${templateName}" was not found.`);
 		return 0;
 	}
-	const picked = await deps.quickInputService.pick(versions.map(v => ({ label: describeAvailableVersion(v), description: v.latest ? 'Latest' : undefined, version: v })), {
-		title: workspaceUri ? `Change tickets of "${templateName}" in this workspace to a version` : `Change tickets of "${templateName}" to a version`,
-		placeHolder: workspaceUri
-			? 'Pick the version (the tickets of this workspace on other versions are listed next)'
+	const picked = await deps.quickInputService.pick(versions.map(v => ({ label: describeAvailableVersion(v, wsName), description: v.latest ? 'Latest' : undefined, version: v })), {
+		title: wsName ? `Change tickets of "${templateName}" in workspace ${wsName} to a version` : `Change tickets of "${templateName}" to a version`,
+		placeHolder: wsName
+			? `Pick the version (the tickets of ${wsName} on other versions are listed next)`
 			: 'Pick the version (the tickets of the workspaces that have it are listed next)'
 	});
 	if (!picked) {

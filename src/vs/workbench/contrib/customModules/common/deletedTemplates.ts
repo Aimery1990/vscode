@@ -26,10 +26,10 @@ export interface IDeletedGlobalTemplate {
 	readonly deletedAt: string;
 }
 
-export const GLOBAL_DELETED_TEMPLATE_TOOLTIP = 'Deleted from the global templates; this workspace\'s copy is used.';
+export const GLOBAL_DELETED_TEMPLATE_TOOLTIP = 'Deleted from the global templates; this workspace still uses the version it had.';
 
 export function globalDeletedTemplateNotice(label: string): string {
-	return `Template '${label}' was deleted from the global templates; this ticket was created from this workspace's copy.`;
+	return `Template '${label}' was deleted from the global templates; this ticket was created from the version this workspace still has.`;
 }
 
 export async function readDeletedGlobalTemplates(fileService: IFileService, globalDir: URI): Promise<IDeletedGlobalTemplate[]> {

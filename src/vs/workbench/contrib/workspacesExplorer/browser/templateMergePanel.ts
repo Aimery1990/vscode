@@ -235,11 +235,11 @@ function openPanel(input: Parameters<MergePanel>[0], themeSource: HTMLElement | 
 	append(box, $('div.template-merge-title', { style: 'font-size: 14px; font-weight: 600;' }, input.workspaceLabel
 		? `${input.workspaceLabel}: "${input.name}" ${wv} → ${gv}`
 		: `New template version available: "${input.name}" ${wv} → ${gv}`));
-	append(box, $('div', { style: 'opacity: 0.75;' }, `"Update to ${gv}" makes this workspace's template the new version. Items the new version deleted are kept: hidden (existing tickets keep their data, new tickets do not show them) or visible, as you choose. Existing tickets are not changed; data is never deleted.`));
+	append(box, $('div', { style: 'opacity: 0.75;' }, `"Update to ${gv}" moves this workspace to the new version. Items the new version deleted are kept: hidden (existing tickets keep their data, new tickets do not show them) or visible, as you choose. Existing tickets are not changed; data is never deleted.`));
 	const n = mergeRowCounts(rows);
 	append(box, $('div.template-merge-count', { style: 'font-weight: 600;' }, rows.length ? `${n.added} new · ${n.modified} changed · ${n.removed} deleted` : 'No differences'));
 	if (rows.length === 0) {
-		append(box, $('div', { style: 'opacity: 0.75;' }, `No difference: "Update to ${gv}" records the new version as the base of this workspace's template.`));
+		append(box, $('div', { style: 'opacity: 0.75;' }, `No difference: "Update to ${gv}" records that this workspace uses the new version.`));
 	}
 	const { table, refresh } = buildAlignedTable(lines, { leftTitle: `This workspace (${wv})`, rightTitle: `Global (${gv})`, choiceOf, choices });
 	append(box, table);

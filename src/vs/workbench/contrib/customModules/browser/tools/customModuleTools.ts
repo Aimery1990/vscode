@@ -20,7 +20,7 @@ import { coerceComponentConfigValue, validateComponentConfig } from '../../commo
 import { canonicalTicketType, withBuiltInTicketTypes } from '../../common/ticketTypeChoice.js';
 import { CREDENTIAL_MASK, isPlaintextSecretValue } from '../../common/credentialVault.js';
 import { formatShellEnvRows, parseShellEnvRows, shouldHintCredential } from '../../common/shellComponent.js';
-import { getBuiltInTemplateDeleteMessage, isBuiltInTemplate, isBuiltInTemplateId } from '../../common/builtInTemplates.js';
+import { getBuiltInTemplateDeleteMessage, isBuiltInTemplate, isBuiltInTemplateId, isBuiltInCanvasTypeId } from '../../common/builtInTemplates.js';
 import { ITEM_LINES_RULE, normalizeItemLinesValue } from '../../../workspacesExplorer/common/textItems.js';
 import { compactBlobsForAi, ICompactReport } from '../../../aiAgent/common/toolResultFit.js';
 import { AI_AGENT_LIMIT_KEYS, floorAiSetAgentLimits, goalWithCardReferences, IAiLimitAdjustment, NO_LIMITS_REASON, settleAiAgentMemoryTicks, takeOldContextCards } from '../../../aiAgent/common/aiAgentConfig.js';
@@ -398,7 +398,8 @@ export class ListCustomModulesTool implements IToolImpl {
 				return toolResult({ reusable_class: { id: c.id, name: c.name, description: c.description || '', itemFields: compactBlobsForAi(hideSecretValuesForAi(c.itemFields || []), report, 'itemFields') } }, `Reusable class ${c.id}.`);
 			}
 
-			const modulesSummary = modules.map(summarizeModuleForAi);
+			// CI-228: Workflow is a canvas type, not a template: a leftover workflow.yaml is not listed as one
+			const modulesSummary = modules.filter(m => !isBuiltInCanvasTypeId(m.id)).map(summarizeModuleForAi);
 			const reusableClassesSummary = sortByComponentLabel(compositeComponents, c => c.name).map(c => ({
 				id: c.id,
 				name: c.name,
@@ -1510,7 +1511,7 @@ export class DeleteCustomModuleTool implements IToolImpl {
 			toolReferenceName: 'deleteCustomModule',
 			displayName: localize('customModules.tool.delete.displayName', "Delete Custom Module"),
 			userDescription: localize('customModules.tool.delete.userDescription', "Delete a custom module schema YAML file"),
-			modelDescription: 'Permanently delete a Custom Module (ticket template) file from ONE scope. Without workspace_id it deletes only the global template: the file <module_id>.yaml or .yml (case-insensitive file name) in the global templates folder. With workspace_id it deletes only that workspace\'s own copy: <module_id>.yaml / .yml in that workspace\'s .agents/entity_type and .agents/entity_types folders. It never deletes the copies of other workspaces (each workspace\'s copy is the backup its tickets use) and never touches ticket folders or the template snapshots in them: existing tickets keep their data. Returns the deleted files, e.g. {"status": "success", "scope": "global", "deleted_module_id": "expense", "deleted_files": ["/Users/me/.anyagent/entity_type/expense.yaml"], "kept_copies": ["/Users/me/Demo-Workspace/.agents/entity_type/expense.yaml"], "message": "Custom module \'expense\' has been deleted from the global templates (1 file). Also exists in: /Users/me/Demo-Workspace/.agents/entity_type/expense.yaml (not deleted)."}. It is an error (nothing deleted) when no such file is in that scope (the error says where it looked and where other copies exist), or when workspace_id names no known workspace (the error lists the known workspaces). The templates of the built-in ticket types (built_in: true in listCustomModules: Job, Task, Project, Case, AI Agent, Issue, Analysis, Note) cannot be deleted; edit or disable them instead.',
+			modelDescription: 'Permanently delete a Custom Module (ticket template) file from ONE scope. Without workspace_id it deletes only the global template: the file <module_id>.yaml or .yml (case-insensitive file name) in the global templates folder. With workspace_id it deletes only that workspace\'s own copy: <module_id>.yaml / .yml in that workspace\'s .agents/entity_type and .agents/entity_types folders. It never deletes the copies of other workspaces (each workspace\'s copy is the backup its tickets use) and never touches ticket folders or the template snapshots in them: existing tickets keep their data. Returns the deleted files, e.g. {"status": "success", "scope": "global", "deleted_module_id": "expense", "deleted_files": ["/Users/me/.anyagent/entity_type/expense.yaml"], "kept_copies": ["/Users/me/Demo-Workspace/.agents/entity_type/expense.yaml"], "message": "Custom module \'expense\' has been deleted from the global templates (1 file). Also exists in: /Users/me/Demo-Workspace/.agents/entity_type/expense.yaml (not deleted)."}. It is an error (nothing deleted) when no such file is in that scope (the error says where it looked and where other copies exist), or when workspace_id names no known workspace (the error lists the known workspaces). The templates of the built-in ticket types (built_in: true in listCustomModules: Job, Task, Project, Case, Issue, Note) cannot be deleted; edit or disable them instead.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.trash,

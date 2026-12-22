@@ -31,7 +31,7 @@ import { recordDeletedGlobalTemplates } from '../common/deletedTemplates.js';
 import { globalTemplateHistoryDir, ITemplateSavePlan, prepareTemplateSave, savedVersionHashOf, setTemplateSource, templateContentHash, templateHistoryDir, templateSourceOf } from '../common/templateVersions.js';
 import { templateVersionOf } from '../common/templateSnapshot.js';
 import { assertAnyAgentWriteAllowed, isAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
-import { getBuiltInCategoryMessage, getBuiltInTemplateDeleteMessage, isBuiltInTemplateCategory, isBuiltInTemplateId, isRetiredTemplateId, materializeBuiltInTemplates } from '../common/builtInTemplates.js';
+import { isBuiltInCanvasTypeId, WORKFLOW_BUILT_IN_DESCRIPTION, getBuiltInCategoryMessage, getBuiltInTemplateDeleteMessage, isBuiltInTemplateCategory, isBuiltInTemplateId, isRetiredTemplateId, materializeBuiltInTemplates } from '../common/builtInTemplates.js';
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
 import { accountStorageKey } from '../common/anyagentAccountData.js';
 
@@ -65,8 +65,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		{ id: 'note', name: 'Note', icon: 'book', color: '#f59e0b', storageScope: 'global', description: 'System pre-configured Note module.' },
 		{ id: 'workflow', name: 'Workflow', icon: 'github-action', color: '#8b5cf6', storageScope: 'global', description: 'System pre-configured Workflow module.' },
 		{ id: 'case', name: 'Case', icon: 'beaker', color: '#ec4899', storageScope: 'global', description: 'System pre-configured Case module.' },
-		{ id: 'issue', name: 'Issue', icon: 'bug', color: '#ef4444', storageScope: 'global', description: 'System pre-configured Issue module.' },
-		{ id: 'analysis', name: 'Analysis', icon: 'graph', color: '#14b8a6', storageScope: 'global', description: 'System pre-configured Analysis module.' }
+		{ id: 'issue', name: 'Issue', icon: 'bug', color: '#ef4444', storageScope: 'global', description: 'System pre-configured Issue module.' }
 	];
 
 	/** CI-112: per global template folder, the run that wrote the missing built-in templates (kept once it succeeded). */
@@ -499,6 +498,10 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 					const stat = await this.fileService.resolve(globalDir);
 					if (stat.children) {
 						for (const child of stat.children) {
+							// UI-203: only template files; other files there (e.g. .deleted_templates.json, UI-95) and folders are never deleted
+							if (child.isDirectory || !/\.ya?ml$/i.test(child.name)) {
+								continue;
+							}
 							const id = child.name.replace(/\.yaml$|\.yml$/i, '').toLowerCase();
 							// CI-112: built-in templates are never deleted (also when a caller's list leaves them out);
 							// CI-151: neither is a leftover template of a retired type (it is not listed, so never in the list)
@@ -518,6 +521,9 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 						const stat = await this.fileService.resolve(localDir);
 						if (stat.children) {
 							for (const child of stat.children) {
+								if (child.isDirectory || !/\.ya?ml$/i.test(child.name)) {
+									continue;
+								}
 								const id = child.name.replace(/\.yaml$|\.yml$/i, '').toLowerCase();
 								// CI-112 / CI-151: built-in templates and leftovers of retired types are never deleted
 								if (!activeIdsLower.has(id) && !isBuiltInTemplateId(id) && !isRetiredTemplateId(id)) {
@@ -901,6 +907,11 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 		let targetModuleName = '';
 		let createdDraftModule: ICustomModule | undefined;
 
+		if (targetModuleId && isBuiltInCanvasTypeId(targetModuleId)) {
+			// CI-228: Workflow has no template (its canvas is the definition): never open a designer on a made-up one
+			this.notificationService.info(WORKFLOW_BUILT_IN_DESCRIPTION);
+			return;
+		}
 		if (targetModuleId) {
 			const allMods = await this.getCustomModules(targetUri);
 			const found = allMods.find(m => m.id.toLowerCase() === targetModuleId!.toLowerCase());
