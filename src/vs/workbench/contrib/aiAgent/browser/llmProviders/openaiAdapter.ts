@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IRequestContext } from '../../../../../base/parts/request/common/request.js';
-import { conversationTurns, IAgentImage, IAgentToolCall, IAgentToolOutcome, imageDataUrl, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
+import { conversationTurns, IAgentImage, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, imageDataUrl, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { aliyunExplicitCacheModel, CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
@@ -106,7 +106,7 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 	private readonly current: Record<string, unknown>;
 	private readonly currentText: string;
 
-	constructor(private readonly options: ILlmAdapterOptions, effort?: IEffortParams, images?: readonly IAgentImage[]) {
+	constructor(private options: ILlmAdapterOptions, effort?: IEffortParams, images?: readonly IAgentImage[]) {
 		this.input = conversationTurns(options.history, options.userMessage).map(t => ({ role: t.role, content: t.text }));
 		this.historyCount = this.input.length - 1;
 		this.images = images ?? options.userImages ?? [];
@@ -140,6 +140,10 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 			tools: (!this.disableTools && !this.toolsOff && tools.length > 0) ? tools : undefined,
 			...(this.effort.responses ? { reasoning: this.effort.responses } : {})
 		};
+	}
+
+	setTools(tools: readonly IAgentLoopTool[]): void {
+		this.options = { ...this.options, tools };
 	}
 
 	setToolsOff(off: boolean): void {
@@ -266,7 +270,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 	private current: IChatMessage;
 	private readonly currentText: string;
 
-	constructor(private readonly options: ILlmAdapterOptions) {
+	constructor(private options: ILlmAdapterOptions) {
 		this.messages = [{ role: 'system', content: options.systemPrompt }, ...conversationTurns(options.history, options.userMessage).map((t): IChatMessage => ({ role: t.role, content: t.text }))];
 		this.historyCount = this.messages.length - 2;
 		this.images = options.userImages ?? [];
@@ -309,6 +313,11 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 			...(this.effort.chat && !this.useReasoningEffortNone ? this.effort.chat : {}),
 			...(this.useReasoningEffortNone ? { reasoning_effort: 'none' } : {})
 		};
+	}
+
+	setTools(tools: readonly IAgentLoopTool[]): void {
+		this.options = { ...this.options, tools };
+		this.responses?.setTools(tools);
 	}
 
 	setToolsOff(off: boolean): void {

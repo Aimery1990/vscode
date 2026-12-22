@@ -68,7 +68,8 @@ export class WorkflowCodeTool implements IToolImpl {
 			toolReferenceName: 'workflowCode',
 			displayName: localize('workflow.tool.workflowCode.displayName', "Workflow as Code"),
 			userDescription: localize('workflow.tool.workflowCode.userDescription', "Read a workflow as code, or build the whole workflow from code in one step"),
-			modelDescription: WORKFLOW_CODE_TOOL_DESCRIPTION,
+			// CI-218: the model gets the short line; this long text (with the code format guide) is the tool's full guide
+			modelDescription: `${WORKFLOW_CODE_TOOL_DESCRIPTION}\n\n${WORKFLOW_CODE_GUIDE}`,
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.code,

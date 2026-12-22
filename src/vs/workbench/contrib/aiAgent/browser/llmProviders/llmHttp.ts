@@ -7,7 +7,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { listenStream } from '../../../../../base/common/stream.js';
 import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
-import { AgentEffort, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, imagesChars } from '../../common/agentLoop.js';
+import { AgentRequestEffort, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, imagesChars } from '../../common/agentLoop.js';
 import { parseToolArguments } from '../../common/toolArgs.js';
 import { ICompactOlderToolResults, IShrinkableText, IShrinkReport, sentLength, shrinkToFit } from '../../common/toolResultFit.js';
 import { IStubOlderToolResults, stubOlderToolResults } from '../../common/agentLongRun.js';
@@ -154,6 +154,8 @@ export interface ILlmAdapter {
 	 * the tools out, Anthropic and Gemini keep them (the conversation has tool calls) with tool choice "none".
 	 */
 	setToolsOff(off: boolean): void;
+	/** CI-218: the tools of the next requests (a tool group the model asked for is added during the run). */
+	setTools(tools: readonly IAgentLoopTool[]): void;
 	/**
 	 * CI-148: shortens the conversation so the next request has at most `maxChars` characters (older tool results
 	 * first, then earlier turns, then the newest tool results; see shrinkToFit). Returns what it did.
@@ -199,7 +201,7 @@ export interface ILlmAdapterOptions {
 	/** CI-146: earlier turns of the conversation, sent before `userMessage` (see conversationTurns). */
 	readonly history?: readonly IAgentHistoryMessage[];
 	readonly tools: readonly IAgentLoopTool[];
-	readonly effort: AgentEffort;
+	readonly effort: AgentRequestEffort;
 }
 
 /**

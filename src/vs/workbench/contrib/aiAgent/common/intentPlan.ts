@@ -216,6 +216,11 @@ export interface IIntentTimeline {
 	/** UI-190 */
 	gate?: IGateCounts;
 	final?: IFinalEval;
+	/**
+	 * UI-196: made at the Standard thinking level (Agent Central): only Reason and Expected are asked for (no Check,
+	 * Progress, Decision, no [eval] block), and a one-item plan has no gate. The timeline then shows the short chain.
+	 */
+	light?: boolean;
 }
 
 /** The step fields of one call (all optional). */
@@ -374,11 +379,21 @@ export const EVAL_BLOCK_FORMAT = '[eval]\nitem <n>: met|partly|not: <why>; progr
  * The block added to the task the model works on: the plan, the order and how to report each step. Kept short (the
  * same lines each run; the plan status is re-sent with the tool results, see {@link IntentTracker.statusLine}).
  */
-export function planBlock(plan: IIntentPlan): string {
+export function planBlock(plan: IIntentPlan, light = false): string {
 	const lines = ['', '', '=== YOUR PLAN (made from the request; keep to it) ==='];
 	plan.items.forEach((it, i) => lines.push(`${i + 1}. ${it.title}${it.doneWhen ? ` (done when: ${it.doneWhen})` : ''}`));
 	if (plan.items.length > 1) {
 		lines.push(`Order: ${plan.order.join(' → ')}${plan.orderWhy ? ` (${plan.orderWhy})` : ''}`);
+	}
+	if (light) {
+		// UI-196 (Standard): Reason and Expected only; a one-item plan has no gate (the fields are optional)
+		lines.push(plan.items.length > 1
+			? `Every tool call must carry (a call without them is sent back, not run): ${STEP_FIELDS.item}; ${STEP_FIELDS.why} (the reason, in the user's language); ${STEP_FIELDS.expect} (what it should return). When an item is finished, send ${STEP_FIELDS.done} "<number>: <one-line evidence>".`
+			: `Tool calls may carry ${STEP_FIELDS.why} (the reason, in the user's language) and ${STEP_FIELDS.expect} (what it should return).`);
+		lines.push(plan.items.length > 1
+			? 'Final answer: one conclusion line, then each item by number: its result with specifics, or "not done" and why.'
+			: 'Final answer: start with a one-line conclusion.');
+		return lines.join('\n');
 	}
 	// UI-190: the 7-part skeleton; a call without its parts is sent back, not run
 	lines.push(`Every tool call must carry (a call without them is sent back, not run): ${STEP_FIELDS.item}; ${STEP_FIELDS.why} (the reason, in the user's language); ${STEP_FIELDS.expect} (what it should return). From the 2nd call on, about the previous call: ${STEP_FIELDS.last} "met|partly|not: <why>", ${STEP_FIELDS.progress} "none|little|half|most|done: <why>", ${STEP_FIELDS.decision} "continue: <why>" or "fix <step number>: <why that step was wrong>" (this call fixes it) or "change: <new approach>, <why>". Steps are numbered by your calls that ran, from 1. When an item is finished, send ${STEP_FIELDS.done} "<number>: <one-line evidence>"; an item already covered by an earlier one may be marked done at once. Calls with one purpose (e.g. reading several files) may send ${STEP_FIELDS.why} and ${STEP_FIELDS.expect} "same as above" after the first one, which gives them in full (same item, at most ${MAX_GROUP_CALLS} calls, never on a change; their check comes once on the next turn).`);
@@ -392,24 +407,27 @@ export function planBlock(plan: IIntentPlan): string {
 // ---------------------------------------------------------------------------------------------------------------------
 // Step fields
 
+// CI-218: names and types only (they are in every tool's schema); the plan block of the task explains each in full
 const FIELD_SCHEMA: Readonly<Record<string, object>> = {
-	[STEP_FIELDS.item]: { type: 'integer', description: 'Plan item number this call works on.' },
-	[STEP_FIELDS.why]: { type: 'string', description: 'Reason: why this call (one sentence, in the language of the user\u2019s request).' },
-	[STEP_FIELDS.expect]: { type: 'string', description: 'Expected: what this call should return.' },
-	[STEP_FIELDS.last]: { type: 'string', description: 'Check of the previous call: met, partly or not, then why.' },
-	[STEP_FIELDS.progress]: { type: 'string', description: 'Progress after the previous call: none, little, half, most or done, then why.' },
-	[STEP_FIELDS.decision]: { type: 'string', description: 'After the previous call: "continue: why", "fix <step>: why it was wrong" or "change: new approach, why".' },
-	[STEP_FIELDS.done]: { type: 'string', description: '"<item number>: <one-line evidence>" when an item is finished.' }
+	[STEP_FIELDS.item]: { type: 'integer' },
+	[STEP_FIELDS.why]: { type: 'string' },
+	[STEP_FIELDS.expect]: { type: 'string' },
+	[STEP_FIELDS.last]: { type: 'string' },
+	[STEP_FIELDS.progress]: { type: 'string' },
+	[STEP_FIELDS.decision]: { type: 'string' },
+	[STEP_FIELDS.done]: { type: 'string' }
 };
 /** UI-190: listed as required in the schemas (some providers honour it; the gate enforces it anyway). */
 const REQUIRED_FIELDS: readonly string[] = [STEP_FIELDS.why, STEP_FIELDS.expect];
+/** UI-196: the step fields of the Standard thinking level (no Check, Progress, Decision). */
+export const LIGHT_STEP_FIELDS: readonly string[] = [STEP_FIELDS.item, STEP_FIELDS.why, STEP_FIELDS.expect, STEP_FIELDS.done];
 
 /**
  * A tool's schema with the step fields added as optional properties (a field the tool already has is left as it is
  * and not added); step_why and step_expect are added to `required`. `added`: the fields added (only those are taken
  * out of a call).
  */
-export function withStepFields(schema: object | undefined): { schema: object; added: string[] } {
+export function withStepFields(schema: object | undefined, only?: { readonly fields: readonly string[]; readonly required: boolean }): { schema: object; added: string[] } {
 	const s = (schema ?? { type: 'object', properties: {} }) as { type?: unknown; properties?: Record<string, unknown>; required?: unknown };
 	if (s.type !== undefined && s.type !== 'object') {
 		return { schema: schema ?? s, added: [] };
@@ -417,12 +435,16 @@ export function withStepFields(schema: object | undefined): { schema: object; ad
 	const props = { ...(s.properties ?? {}) };
 	const added: string[] = [];
 	for (const [name, def] of Object.entries(FIELD_SCHEMA)) {
+		// UI-196: the Standard level adds only its fields
+		if (only && !only.fields.includes(name)) {
+			continue;
+		}
 		if (!Object.prototype.hasOwnProperty.call(props, name)) {
 			props[name] = def;
 			added.push(name);
 		}
 	}
-	const required = [...(Array.isArray(s.required) ? s.required as string[] : []), ...REQUIRED_FIELDS.filter(f => added.includes(f))];
+	const required = [...(Array.isArray(s.required) ? s.required as string[] : []), ...(only && !only.required ? [] : REQUIRED_FIELDS.filter(f => added.includes(f)))];
 	return { schema: { ...s, type: 'object', properties: props, ...(required.length ? { required } : {}) }, added };
 }
 
@@ -950,9 +972,14 @@ export class IntentTracker {
 	private finalReminded = false;
 	private pendingBelow: IIntentStepEntry[] = [];
 
-	constructor(plan: IIntentPlan, zh: boolean, planNote?: string) {
+	/**
+	 * `light` (UI-196, the Standard thinking level): the gate asks only Reason and Expected, and a one-item plan has no
+	 * gate at all.
+	 */
+	constructor(plan: IIntentPlan, zh: boolean, planNote?: string, private readonly light = false) {
 		this.timeline = {
 			v: 1, zh,
+			...(light ? { light: true } : {}),
 			items: plan.items.map((it, i) => ({ n: i + 1, title: it.title, doneWhen: it.doneWhen, ...(it.whyHere ? { whyHere: it.whyHere } : {}), state: 'open' as IntentItemState })),
 			order: [...plan.order],
 			...(plan.orderWhy ? { orderWhy: plan.orderWhy } : {}),
@@ -1048,6 +1075,10 @@ export class IntentTracker {
 	 * then the call runs and `auto` lists the parts filled in code.
 	 */
 	gate(fields: IStepFields, step: number, tool = '', laterReasonInTurn = false): GateResult {
+		if (this.light && this.timeline.items.length <= 1) {
+			// UI-196 (Standard): a one-item plan has no gate (the step fields are optional)
+			return { run: true, auto: [] };
+		}
 		if (this.gateTurn !== step) {
 			if (this.gateTurn !== undefined) {
 				this.rejectedTurnsInRow = this.gateTurnRejected ? this.rejectedTurnsInRow + 1 : 0;
@@ -1073,7 +1104,7 @@ export class IntentTracker {
 		if (!fields.expect && !same) {
 			missing.push('expect');
 		}
-		if (judging) {
+		if (judging && !this.light) {
 			if (!fields.verdict) {
 				missing.push('check');
 			}
@@ -1405,7 +1436,8 @@ export class IntentTracker {
 	finalReminder(): string | undefined {
 		// a failed change: nothing was changed; a claim of it is corrected by the completion check (UI-186)
 		const open = this.unfixed().filter(e => !e.wrong?.failed);
-		if (!open.length || this.finalReminded) {
+		// UI-196 (Standard): no fix round (the Decision field is not asked for)
+		if (!open.length || this.finalReminded || this.light) {
 			return undefined;
 		}
 		this.finalReminded = true;
@@ -1545,7 +1577,11 @@ export class IntentTracker {
 		if (changes.length) {
 			parts.push(changes.map(e => `[step ${e.no} = ${e.act}]`).join(' '));
 		}
-		parts.push(...this.checks.splice(0));
+		// UI-196 (Standard): the lines asking for a "fix N" Decision are not sent (that field is not asked for)
+		const checks = this.checks.splice(0);
+		if (!this.light) {
+			parts.push(...checks);
+		}
 		if (fieldsMissing && (this.lastReminder === undefined || step - this.lastReminder >= REMINDER_EVERY_STEPS)) {
 			this.lastReminder = step;
 			parts.push(this.fieldsReminder());
@@ -1556,14 +1592,16 @@ export class IntentTracker {
 	/** The one-line reminder to fill the step fields (with the item worked on). */
 	fieldsReminder(): string {
 		const it = this.item(this.active);
-		return `${it ? `Working on item ${it.n}: ${it.title}. ` : ''}Fill ${STEP_FIELDS.item}/${STEP_FIELDS.why}/${STEP_FIELDS.expect}/${STEP_FIELDS.last}/${STEP_FIELDS.progress}/${STEP_FIELDS.decision} on every tool call.`;
+		const fields = this.light ? [STEP_FIELDS.item, STEP_FIELDS.why, STEP_FIELDS.expect] : [STEP_FIELDS.item, STEP_FIELDS.why, STEP_FIELDS.expect, STEP_FIELDS.last, STEP_FIELDS.progress, STEP_FIELDS.decision];
+		return `${it ? `Working on item ${it.n}: ${it.title}. ` : ''}Fill ${fields.join('/')} on every tool call.`;
 	}
 
 	/** The short plan block re-sent with each step's results (instead of growing prose). */
 	statusLine(): string {
 		const word = (it: IIntentItem) => it.state === 'active' ? 'working' : it.state === 'answered' ? 'answer with what is known' : it.state === 'failed' ? 'could not finish' : it.state;
 		const parts = this.timeline.order.map(n => this.item(n)).filter((i): i is IIntentItem => !!i).map(it => `${it.n} ${word(it)}`);
-		return `[PLAN: ${parts.join(' · ')}. Send ${STEP_FIELDS.item}, ${STEP_FIELDS.why}, ${STEP_FIELDS.expect}, ${STEP_FIELDS.last}, ${STEP_FIELDS.progress}, ${STEP_FIELDS.decision} with each call; ${STEP_FIELDS.done} when an item is finished.]`;
+		const fields = this.light ? [STEP_FIELDS.item, STEP_FIELDS.why, STEP_FIELDS.expect] : [STEP_FIELDS.item, STEP_FIELDS.why, STEP_FIELDS.expect, STEP_FIELDS.last, STEP_FIELDS.progress, STEP_FIELDS.decision];
+		return `[PLAN: ${parts.join(' · ')}. Send ${fields.join(', ')} with each call; ${STEP_FIELDS.done} when an item is finished.]`;
 	}
 
 	/**
@@ -2118,7 +2156,9 @@ export function stepChain(t: IIntentTimeline, e: IIntentStepEntry): IChainLine[]
 		const reasonPart = m.status === 'wrong' && !m.why && !m.failed ? `${w.whyWrong}${colon}${w.notGiven}` : why ?? '';
 		lines.push({ part: 'wrong', label: head, text: `${reasonPart}${m.status === 'suspect' && m.fixedIn !== undefined && m.fixAuto ? ` (${w.whyWrong}${colon}${w.notGiven})` : ''}`, kind: m.fixedIn !== undefined ? 'fixed' : 'wrong', ...(m.fixedIn !== undefined ? { link: m.fixedIn } : {}) });
 	}
-	return lines;
+	// UI-196 (Standard): the short chain (Reason, Expected, Action, Result and any wrong / fix mark): Check, Progress and
+	// Decision were not asked for
+	return t.light ? lines.filter(l => l.part !== 'check' && l.part !== 'progress' && l.part !== 'decision') : lines;
 }
 
 /** UI-190: a chain as plain text lines ("Reason: ..."). */
@@ -2153,6 +2193,8 @@ export function finalEvalLines(t: IIntentTimeline): { text: string; kind?: 'auto
 	const w = intentWords(t.zh);
 	const colon = colonOf(t.zh);
 	const out: { text: string; kind?: 'auto' | 'wrong' | 'fixed' | 'head' }[] = [];
+	// UI-196 (Standard): no overall check was asked for; only the wrong changes are shown
+	const light = !!t.light;
 	// the per-item checks and answers are under each item (itemConclusion); here the overall check
 	if (f.wrong.length) {
 		out.push({ text: w.wrongChanges, kind: 'head' });
@@ -2160,6 +2202,9 @@ export function finalEvalLines(t: IIntentTimeline): { text: string; kind?: 'auto
 			const head = x.failed ? (x.fixedIn !== undefined ? w.failedRedone(x.fixedIn) : w.failedNotRedone) : x.fixedIn !== undefined ? (x.suspect ? w.maybeWrongFixed(x.fixedIn) : w.wrongFixed(x.fixedIn)) : (x.suspect ? w.maybeWrongNotFixed : w.wrongNotFixed);
 			out.push({ text: `${w.stepNo(x.step)} (${x.act}): ${head}${x.why ? `${colon}${x.why}` : ''}`, kind: x.fixedIn !== undefined ? 'fixed' : 'wrong' });
 		}
+	}
+	if (light) {
+		return out;
 	}
 	out.push({ text: `${w.requestDone(f.done)}${f.doneWhy ? `${colon}${f.doneWhy}` : ''}${f.doneAuto ? `${w.auto}` : ''}`, ...(f.doneAuto ? { kind: 'auto' as const } : {}) });
 	out.push({ text: `${w.next[f.next.kind]}${f.next.text ? `${colon}${f.next.text}` : ''}${f.next.auto ? `${w.auto}` : ''}`, ...(f.next.auto ? { kind: 'auto' as const } : {}) });

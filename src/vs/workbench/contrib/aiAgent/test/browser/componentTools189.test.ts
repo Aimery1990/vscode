@@ -147,9 +147,11 @@ suite('CI-189 components as tools, one tool list', () => {
 	});
 
 	test('the shared guide is short and names the three ways', () => {
-		assert.ok(AGENT_WORK_GUIDE.length < 900, `${AGENT_WORK_GUIDE.length}`);
+		// CI-218: + the flow rule (a flow / process is a Workflow ticket), once in the always-sent text
+		assert.ok(AGENT_WORK_GUIDE.length < 1250, `${AGENT_WORK_GUIDE.length}`);
 		assert.match(AGENT_WORK_GUIDE, /anyagent_run_component/);
 		assert.match(AGENT_WORK_GUIDE, /Freestyle ticket/);
-		assert.match(AGENT_WORK_GUIDE, /template or a workflow/);
+		assert.match(AGENT_WORK_GUIDE, /create a Workflow ticket \(anyagent_create_ticket, ticket_type "workflow"\)/);
+		assert.match(AGENT_WORK_GUIDE, /never as Freestyle cards or a chain of linked ordinary tickets/);
 	});
 });

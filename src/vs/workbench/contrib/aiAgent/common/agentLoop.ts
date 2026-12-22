@@ -20,11 +20,24 @@ export type AgentEffort = 'default' | 'low' | 'medium' | 'high';
 
 export const AGENT_EFFORTS: readonly AgentEffort[] = ['default', 'low', 'medium', 'high'];
 
+/**
+ * UI-196: what a request may ask for: a card's strength, or `off` (Agent Central's Quick level): thinking off where the
+ * provider has a switch, its lowest setting where it has no switch, else nothing. Not a card setting.
+ */
+export type AgentRequestEffort = AgentEffort | 'off';
+
 /** A tool the model may call (name, description and JSON Schema of the arguments). */
 export interface IAgentLoopTool {
 	readonly name: string;
 	readonly description: string;
 	readonly inputSchema: object;
+	/**
+	 * CI-218: the tool group (toolSlim.ts AgentToolGroup). With `toolGroups` on the request, a tool of a group that is
+	 * not sent yet stays out of the requests until the model asks for the group (anyagent_tool_help) or calls the tool.
+	 */
+	readonly group?: string;
+	/** CI-218: the tool's full guide (its long description and every parameter's full text), given by anyagent_tool_help. */
+	readonly guide?: string;
 }
 
 /** One tool call the model asked for. */
@@ -125,7 +138,7 @@ export interface IAgentLoopRequest {
 	/** CI-146: the earlier turns of the conversation, oldest first (sent before `userMessage`). */
 	readonly history?: readonly IAgentHistoryMessage[];
 	readonly tools: readonly IAgentLoopTool[];
-	readonly effort: AgentEffort;
+	readonly effort: AgentRequestEffort;
 	/** One step = one model call. */
 	readonly maxSteps: number;
 	/** Undefined: no time limit. */
@@ -167,6 +180,19 @@ export interface IAgentLoopRequest {
 	 * fields (item, why, verdict, item done) to every tool, re-plan an item that does not progress. Undefined: none of it.
 	 */
 	readonly intent?: IAgentIntentOptions;
+	/**
+	 * CI-218: only the tools of these groups (and the tools without a group) are sent at first, plus anyagent_tool_help,
+	 * which names the other groups and gives full guides. A group the model asks for (or a tool of it the model calls) is
+	 * sent from the next request on, and `onAdded` is told (Agent Central keeps it for the rest of the conversation).
+	 * Undefined: every tool of `tools` is sent (as before), without anyagent_tool_help.
+	 */
+	readonly toolGroups?: IAgentToolGroupOptions;
+}
+
+/** CI-218: which tool groups a run sends (see IAgentLoopRequest.toolGroups). */
+export interface IAgentToolGroupOptions {
+	readonly sent: readonly string[];
+	onAdded?(groups: readonly string[]): void;
 }
 
 /** UI-188: the request the plan is made from (see common/intentPlan.ts). */
@@ -177,6 +203,11 @@ export interface IAgentIntentOptions {
 	readonly context?: string;
 	/** The timeline's words are in Chinese (the user's language). */
 	readonly zh: boolean;
+	/**
+	 * UI-196 (Agent Central's Standard thinking level): the tools get only the Reason / Expected fields, the gate asks
+	 * only those, a one-item plan has no gate, and no [eval] block is asked for.
+	 */
+	readonly light?: boolean;
 }
 
 /** CI-191: how a long run saves tokens and ends with a result (see agentLongRun.ts). */

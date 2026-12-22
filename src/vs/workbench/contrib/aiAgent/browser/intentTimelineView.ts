@@ -309,7 +309,9 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 		append(gate, icon(Codicon.warning, 'intent-part'));
 		append(gate, $('span.intent-entry-text')).textContent = w.gateLine(t.gate);
 	}
-	if (chained) {
+	// UI-196: the Standard level's compact timeline: no reason counts, no Check / Progress lanes, no auto conclusions
+	const light = !!t.light;
+	if (chained && !light) {
 		// UI-190: how many steps gave their own reason, said "same as above", or were filled in
 		const rc = reasonCounts(t);
 		append(root, $('.intent-note.intent-reason-counts', { 'data-own': String(rc.own), 'data-same': String(rc.same), 'data-auto': String(rc.auto) })).textContent = rc.text;
@@ -350,7 +352,7 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 			const sh = append(stepsNode, $('summary.intent-node-head'));
 			chevron(sh);
 			append(sh, $('span.intent-steps-title')).textContent = w.stepsNode(stepsOf.length);
-			if (chained && stepsOf.length) {
+			if (chained && stepsOf.length && !light) {
 				const p = itemProgress(t, it.n);
 				const lane = append(sh, $('span.intent-lane-progress'));
 				segmentBar(lane, stepsOf.map(stepSegment), p.text);
@@ -431,7 +433,7 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 			}
 		}
 		// the item's conclusion (its part of the final answer)
-		const c = itemConclusion(t, it.n);
+		const c = light ? undefined : itemConclusion(t, it.n);
 		if (c) {
 			const cn = node(body, 'intent-node.intent-conclusion', treeKey.conclusion(it.n), true, { 'data-item': String(it.n), 'data-check': c.check });
 			const chd = append(cn, $('summary.intent-node-head'));

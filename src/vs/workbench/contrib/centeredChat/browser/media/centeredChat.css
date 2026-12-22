@@ -1426,10 +1426,11 @@ Streaming & Markdown Output Styles
 .agent-central-docked .centered-chat-popup-toolbar {
 	position: relative;
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	/* UI-196: the Thinking control sits next to the attach button on the second row */
+	grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto;
 	grid-template-areas:
-		"provider model"
-		"attach right";
+		"provider provider model model"
+		"attach thinking thinking right";
 	align-items: center;
 	gap: 6px;
 	height: auto;
@@ -1498,8 +1499,8 @@ Streaming & Markdown Output Styles
 
 @container agent-central-side (min-width: 460px) {
 	.agent-central-docked .centered-chat-popup-toolbar {
-		grid-template-columns: auto minmax(0, max-content) minmax(0, max-content) 1fr auto;
-		grid-template-areas: "attach provider model . right";
+		grid-template-columns: auto minmax(0, max-content) minmax(0, max-content) max-content 1fr auto;
+		grid-template-areas: "attach provider model thinking . right";
 	}
 
 	.agent-central-docked .centered-chat-provider-select {
@@ -2762,4 +2763,73 @@ Streaming & Markdown Output Styles
 
 .centered-chat-history-item:has(.centered-chat-history-delete-ask) {
 	flex-wrap: wrap;
+/* UI-196: the Thinking control (the model picker's chip and list) */
+.agent-central-thinking-wrapper {
+	position: relative;
+	display: inline-flex;
+	min-width: 0;
+}
+
+.agent-central-thinking-btn {
+	font-family: inherit;
+	line-height: normal;
+	white-space: nowrap;
+	max-width: 100%;
+	min-width: 0;
+}
+
+.agent-central-thinking-btn > .codicon {
+	flex: none;
+}
+
+.agent-central-thinking-dropdown {
+	width: 260px;
+	max-height: none;
+}
+
+.agent-central-thinking-item {
+	align-items: flex-start;
+	gap: 6px;
+}
+
+.agent-central-thinking-item-text {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.agent-central-thinking-item-help {
+	font-size: 10.5px;
+	font-weight: 400;
+	line-height: 1.35;
+	opacity: 0.75;
+	white-space: normal;
+}
+
+.agent-central-docked .agent-central-thinking-wrapper {
+	grid-area: thinking;
+	position: static;
+	justify-self: start;
+	max-width: 100%;
+}
+
+.agent-central-docked .agent-central-thinking-btn {
+	width: auto;
+}
+
+/* a narrow side bar: the words need the room (the light bulb shows from 460 px) */
+.agent-central-docked .agent-central-thinking-btn > .codicon-lightbulb {
+	display: none;
+}
+
+@container agent-central-side (min-width: 460px) {
+	.agent-central-docked .agent-central-thinking-btn > .codicon-lightbulb {
+		display: inline-block;
+	}
+}
+
+.agent-central-docked .agent-central-thinking-dropdown {
+	left: 0;
+	width: min(260px, 100%);
 }

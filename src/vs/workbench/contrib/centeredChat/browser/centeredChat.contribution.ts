@@ -19,7 +19,6 @@ import './agentCentralToolsDev.contribution.js';
 import './agentFocusService.js';
 import './agentCentralSideView.js';
 import './builtInChatSwitch.js';
-import './agentCentralBuildMode.contribution.js';
 import './agentMemoryService.js';
 import './agentMemoryTools.js';
 import './agentChatHistorySearchTool.js';
@@ -213,8 +212,9 @@ export class CenteredChatContribution extends Disposable implements IWorkbenchCo
 
 		// ANYAG-0573: AnyAgent Web chats through Agent Central (internal commands, not in the Command Palette)
 		// UI-193: `attachments` were checked by the web connector (parseWebChatAttachments)
-		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, (_accessor, args?: { text?: string; session_id?: string; attachments?: readonly IWebChatAttachment[] }): Promise<IWebChatSendResult> => {
-			return this.widget.sendWebMessage(String(args?.text ?? ''), args?.session_id ? String(args.session_id) : undefined, Array.isArray(args?.attachments) ? args.attachments : []);
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, (_accessor, args?: { text?: string; session_id?: string; attachments?: readonly IWebChatAttachment[]; thinking?: string }): Promise<IWebChatSendResult> => {
+			// UI-196: `thinking` (quick / standard / deep) sets the chat's Thinking level
+			return this.widget.sendWebMessage(String(args?.text ?? ''), args?.session_id ? String(args.session_id) : undefined, Array.isArray(args?.attachments) ? args.attachments : [], typeof args?.thinking === 'string' ? args.thinking : undefined);
 		}));
 		// UI-194: the website answers a permission request of a chat / opens access with the PIN (checked on this computer)
 		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, (_accessor, args?: { session_id?: string; request_id?: string; action?: string }) => {

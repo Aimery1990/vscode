@@ -5,6 +5,7 @@
 import { AgentLoopEvent, AgentStopReason, IAgentUsage } from '../../aiAgent/common/agentLoop.js';
 import { formatUsageByModel } from '../../aiAgent/common/modelRouting.js';
 import { toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
+import { AgentCentralThinking, parseThinking, thinkingSummaryLabel } from './agentCentralThinking.js';
 
 /*
  * UI-154 (ANYAG-0762): what an Agent Central answer is doing right now, step by step (like Claude Code).
@@ -136,6 +137,8 @@ export interface IAgentProgressRecord {
 	readonly rows?: readonly IAgentProgressRecordRow[];
 	/** CI-193: tokens per model name: [input, output, cached] */
 	readonly m?: Readonly<Record<string, readonly [number, number, number]>>;
+	/** UI-196: the Thinking level of the answer */
+	readonly l?: AgentCentralThinking;
 }
 
 export type IAgentProgressRecordRow = readonly [number, 'm' | 't', string, AgentStepRowState, number, string?, string?];
@@ -275,6 +278,8 @@ export class AgentCentralProgress {
 	waitingForPermission = false;
 	/** CI-193: tokens per model name (the selected model; the Fast model of look-ups and summaries). */
 	byModel: Readonly<Record<string, IAgentUsage>> = {};
+	/** UI-196: the Thinking level the answer used (first in the summary line). */
+	level: AgentCentralThinking | undefined;
 
 	constructor(stepLimit: number, private readonly now: () => number = Date.now, startedAt?: number) {
 		this.stepLimit = stepLimit;
@@ -443,7 +448,9 @@ export class AgentCentralProgress {
 	}
 
 	summary(): string {
-		return progressSummary(this.steps, this.toolCalls, this.elapsedMs(), this.tokens, this.estimated, this.stopReason === 'done' ? undefined : this.stopReason);
+		// UI-196: "Quick · 1 step · 0 tool calls · 2 s · 850 tokens"
+		const level = thinkingSummaryLabel(this.level);
+		return (level ? `${level} · ` : '') + progressSummary(this.steps, this.toolCalls, this.elapsedMs(), this.tokens, this.estimated, this.stopReason === 'done' ? undefined : this.stopReason);
 	}
 
 	/** CI-193: "By model: qwen3.8-max: input 12,345 (cached 4,000), output 1,234 · qwen3.7-flash: ..." ('' when no model reported tokens). */
@@ -521,6 +528,7 @@ export class AgentCentralProgress {
 			...(this.estimated ? { e: 1 as const } : {}),
 			...(this.stopReason && this.stopReason !== 'done' ? { r: this.stopReason } : {}),
 			rows,
+			...(this.level ? { l: this.level } : {}),
 			...(Object.keys(this.byModel).length ? { m: Object.fromEntries(Object.entries(this.byModel).map(([model, u]) => [model, [u.input, u.output, u.cached ?? 0] as const])) } : {})
 		};
 	}
@@ -537,6 +545,7 @@ export class AgentCentralProgress {
 		p.toolCalls = Number(r.t) || 0;
 		p.tokens = Number(r.k) || 0;
 		p.estimated = r.e === 1;
+		p.level = parseThinking(r.l);
 		for (const row of Array.isArray(r.rows) ? r.rows : []) {
 			if (!Array.isArray(row) || typeof row[2] !== 'string') {
 				continue;

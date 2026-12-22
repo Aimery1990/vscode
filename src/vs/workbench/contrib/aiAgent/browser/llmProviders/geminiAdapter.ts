@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { conversationTurns, IAgentImage, IAgentToolCall, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
+import { conversationTurns, IAgentImage, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, postJson, readBody, SseParser, ToolResultCompaction } from './llmHttp.js';
@@ -31,7 +31,7 @@ export class GeminiAdapter implements ILlmAdapter {
 	/** UI-145: the images of the current user message (emptied when the model refuses them). */
 	private images: readonly IAgentImage[];
 
-	constructor(private readonly options: ILlmAdapterOptions) {
+	constructor(private options: ILlmAdapterOptions) {
 		this.contents = conversationTurns(options.history, options.userMessage).map(t => ({ role: t.role === 'assistant' ? 'model' as const : 'user' as const, parts: [{ text: t.text }] }));
 		this.historyCount = this.contents.length - 1;
 		this.images = options.userImages ?? [];
@@ -72,6 +72,10 @@ export class GeminiAdapter implements ILlmAdapter {
 
 	/** UI-185: the model may only write text now */
 	private toolsOff = false;
+
+	setTools(tools: readonly IAgentLoopTool[]): void {
+		this.options = { ...this.options, tools };
+	}
 
 	setToolsOff(off: boolean): void {
 		this.toolsOff = off;

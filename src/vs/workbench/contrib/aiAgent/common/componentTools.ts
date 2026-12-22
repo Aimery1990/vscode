@@ -220,8 +220,9 @@ export function componentRunProblem(type: string, config: Readonly<Record<string
 export const AGENT_WORK_GUIDE = [
 	'HOW TO WORK IN ANYAGENT (choose the lightest way that fits):',
 	'1. One-off answer or check: run the component directly (anyagent_run_component, or anyagent_run_command / file tools when you have them); nothing is kept.',
-	'2. A result the user may want to see, keep or rerun: create a Freestyle ticket (anyagent_create_ticket) with the cards in order, then run it (anyagent_run_ticket). A later card uses an earlier card\'s output as {variable} (the card\'s Variable Name).',
-	'3. A process the user will repeat: build a template or a workflow.',
+	'2. A result the user may want to see, keep or rerun (not a flow or process, see 3): create a Freestyle ticket (anyagent_create_ticket) with the cards in order, then run it (anyagent_run_ticket). A later card uses an earlier card\'s output as {variable} (the card\'s Variable Name).',
+	// CI-218: said in the always-sent text (the long tool descriptions that used to say it are only sent on request now)
+	'3. A flow, process or pipeline (steps or stages in order, or a process the user will repeat): create a Workflow ticket (anyagent_create_ticket, ticket_type "workflow") and build it on its canvas (anyagent_edit_workflow, or anyagent_workflow_code when you have it); never as Freestyle cards or a chain of linked ordinary tickets. Each step\'s documents or reports come from templates (Create Tickets cards).',
 	'Read a component\'s settings with anyagent_get_component_spec before you use it the first time. Prefer tickets for anything the user may want to see later.',
 	'Prefer doing it yourself with your tools; only ask the user to do something by hand when no tool can do it or the user asked to do it themselves.'
 ].join('\n');

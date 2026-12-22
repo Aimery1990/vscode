@@ -7,6 +7,9 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
 import { isOwnServerKey } from '../../agentsManager/common/ownServer.js';
 import { AGENT_TOOLS, writesText } from '../common/agentToolRegistry.js';
+import { cardToolGroups, slimAgentTool } from '../common/toolSlim.js';
+import { ANYAGENT_AUTOTEST_BUILD_MODE_ENV, effectiveBuildMode, WORKFLOW_CODE_TOOL_ID } from '../../centeredChat/common/agentCentralBuildMode.js';
+import { env as processEnv } from '../../../../base/common/process.js';
 import { AGENT_WORK_GUIDE, isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
 import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -212,7 +215,6 @@ export const AI_AGENT_SHORTEST_WAY = 'Take the shortest way: prefer one tool cal
 /** The card's system prompt (not the Agent Central one). */
 export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'config' | 'cardLabel' | 'ticket' | 'workspace' | 'instructions' | 'memoryBlock' | 'instructionFiles'>, toolIds: readonly string[], codingFolders?: readonly string[], projectOverview?: string, identity?: string): string {
 	const c = input.config;
-	const uses = new Map(AGENT_TOOLS.map(t => [t.id, t.use]));
 	const lines: string[] = [];
 	lines.push('You are an AI Agent card in AnyAgent. You work on your own, step by step: call tools to look things up or make changes, read their results, then decide the next step. When the goal is reached, reply WITHOUT calling a tool: that reply is your final answer and becomes the card\'s result.');
 	if (identity) {
@@ -235,7 +237,9 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 	// CI-191: each limit may be "No limit"
 	const limits = [c.agentMaxSteps ? `at most ${c.agentMaxSteps} steps (one step = one reply of yours)` : '', c.agentTimeLimitSec ? `${c.agentTimeLimitSec} seconds` : '', c.agentMaxTokens ? `${c.agentMaxTokens} tokens in total` : ''].filter(Boolean);
 	lines.push(limits.length ? `Limits: ${limits.join(', ')}. Finish well before them.` : 'Limits: none are set, so work until the goal is done; still take the shortest way.');
-	lines.push(toolIds.length > 0 ? `Tools you may use (no others):\n${toolIds.map(id => `- ${id}: ${uses.get(id) ?? ''}`).join('\n')}` : 'You have no tools: answer from the goal and the card values you were given.');
+	// CI-218: the names only (each tool's own short description says what it does; anyagent_tool_help gives its full
+	// guide, and the tools of groups not sent at first are sent once asked for or called)
+	lines.push(toolIds.length > 0 ? `Tools you may use (no others): ${toolIds.join(', ')}. Some are sent only when you ask: anyagent_tool_help names them and gives full guides.` : 'You have no tools: answer from the goal and the card values you were given.');
 	const ticked = c.agentTools;
 	if (permissionsChangeThings(ticked)) {
 		const scoped = AI_AGENT_PERMISSIONS.some(p => p.scoped && ticked.includes(p.id));
@@ -392,13 +396,21 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			live.maxSteps = c.agentMaxSteps ?? 0;
 		}
 		const allowed = allowedToolIds(c.agentTools);
+		// CI-218: the ticked tools decide the groups sent at first (the file and command tools given only to ask are not)
+		const ticked = new Set(allowed);
 		if (deps.askPermission && deps.coding) {
 			// CI-202: the file, command and component tools are given; a call that needs more than is ticked asks the user
 			[...CODING_TOOL_DEFS.map(t => t.id), RUN_COMPONENT_TOOL].forEach(id => allowed.add(id));
 		}
+		// CI-218: the workflow-as-code tool only when AnyAgent builds workflows by code (BUILD_WORKFLOWS_BY; dev builds: the test variable)
+		if (effectiveBuildMode(!processEnv['VSCODE_DEV'], processEnv[ANYAGENT_AUTOTEST_BUILD_MODE_ENV]) !== 'code') {
+			allowed.delete(WORKFLOW_CODE_TOOL_ID);
+		}
 		// CI-193: anyagent_explore is given below, only when the model is chosen automatically
 		const toolData = [...allowed].filter(id => id !== EXPLORE_TOOL).map(id => deps.tools.getTool(id)).filter((t): t is IToolData => !!t);
-		const tools: IAgentLoopTool[] = toolData.map(t => ({ name: t.id, description: t.modelDescription || t.userDescription || t.displayName, inputSchema: t.inputSchema || { type: 'object', properties: {} } }));
+		// CI-218: short descriptions and slim schemas; the full guides come from anyagent_tool_help
+		const tools: IAgentLoopTool[] = toolData.map(slimAgentTool);
+		const toolGroups = { sent: cardToolGroups(tools, ticked) };
 		if (!c.targetModel?.trim() && c.agentAutoModel) {
 			// CI-193: no model picked on the card: the key's Strong model does the strong work (the Default Model when it
 			// belongs to the key; CI-195: not when the Default Model is a small one like a flash model, then the key's
@@ -1097,6 +1109,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			systemPrompt,
 			userMessage,
 			tools,
+			toolGroups,
 			effort: c.agentEffort,
 			// CI-191: a limit set to No limit is not passed (the run goes on until done, Stop or an error)
 			maxSteps: c.agentMaxSteps ?? Number.POSITIVE_INFINITY,

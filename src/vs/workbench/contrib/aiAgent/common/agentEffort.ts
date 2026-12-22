@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { AgentEffort } from './agentLoop.js';
+import { AgentRequestEffort } from './agentLoop.js';
 
 /*
  * CI-140: how the reasoning strength (Model default / Low / Medium / High) is sent to each provider. Checked against
@@ -120,9 +120,12 @@ export function geminiThinkingKind(model: string): GeminiThinking {
  * The request parts for `effort` on `providerId` / `model`. `default` (and a model known to have no setting) gives
  * `support` without parameters: nothing is sent.
  */
-export function effortParamsFor(providerId: string, model: string, effort: AgentEffort): IEffortParams {
+export function effortParamsFor(providerId: string, model: string, effort: AgentRequestEffort): IEffortParams {
 	if (effort === 'default') {
 		return { support: 'yes' };
+	}
+	if (effort === 'off') {
+		return offParamsFor(providerId, model);
 	}
 	switch (providerId) {
 		case 'anthropic': {
@@ -171,6 +174,27 @@ export function effortParamsFor(providerId: string, model: string, effort: Agent
 			}
 			return { support: 'unknown', chat: { reasoning_effort: effort }, responses: { effort } };
 		}
+	}
+}
+
+/**
+ * UI-196 (Agent Central's Quick level): thinking off where the provider has a switch (Alibaba Cloud
+ * `enable_thinking: false`; Anthropic: no thinking parameter, which is off), the lowest strength where thinking cannot
+ * be turned off (OpenAI reasoning models: low; Gemini: LOW / the low budget), else nothing (custom endpoints and models
+ * not known to think). Never a notice: nothing asked is nothing refused.
+ */
+function offParamsFor(providerId: string, model: string): IEffortParams {
+	switch (providerId) {
+		case 'anthropic':
+			return { support: 'yes' };
+		case 'aliyun':
+			return aliyunThinkingKind(model) === 'yes' ? { support: 'yes', chat: { enable_thinking: false } } : { support: 'yes' };
+		case 'openai':
+			return openAiReasoningKind(model) === 'yes' ? { support: 'yes', chat: { reasoning_effort: 'low' }, responses: { effort: 'low' } } : { support: 'yes' };
+		case 'gemini':
+			return geminiThinkingKind(model) === 'none' ? { support: 'yes' } : { ...effortParamsFor('gemini', model, 'low'), support: 'yes' };
+		default:
+			return { support: 'yes' };
 	}
 }
 
