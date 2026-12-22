@@ -92,6 +92,12 @@ export function isNonChatModelId(modelId: string): boolean {
 		|| /^(tts-|whisper|dall-e|text-embedding|omni-moderation|sora|gpt-image|computer-use|lyria|veo|imagen|aqa)/i.test(modelId);
 }
 
+/** CI-221: an earlier turn of a conversation (an AI Prompt card's chat), sent before the new prompt. */
+export interface IPromptHistoryMessage {
+	readonly role: 'user' | 'assistant';
+	readonly content: string;
+}
+
 export const IAgentCredentialService = createDecorator<IAgentCredentialService>('agentCredentialService');
 
 export interface IAgentCredentialService {
@@ -113,7 +119,7 @@ export interface IAgentCredentialService {
 	fetchModels(providerId: string, apiKey: string, customUrl?: string): Promise<string[]>;
 	refreshCredential(id: string): Promise<void>;
 	/** CI-141: `credentialId` (the card's credential) wins when it exists, is turned on and fits `targetProviderId`. */
-	executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string): Promise<{ success: boolean; text?: string; error?: string }>;
+	executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string, history?: readonly IPromptHistoryMessage[]): Promise<{ success: boolean; text?: string; error?: string }>;
 	synthesizeSpeech(options: {
 		text: string;
 		modelId?: string;

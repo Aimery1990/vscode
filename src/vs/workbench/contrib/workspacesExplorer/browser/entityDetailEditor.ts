@@ -146,6 +146,8 @@ import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubl
 import { ACC_ADOPT_PRIMARY_CLASS, accAdoptCardChrome, accAdoptTypeInfo } from '../../customModules/browser/componentCardAdopt.js';
 import { formatPromptCount, formatPromptTargetLine, PROMPT_OUTPUT_PLACEHOLDER, PROMPT_SETTINGS_TITLE } from '../../customModules/common/aiPromptDisplay.js';
 import { FULL_COPY_HINT, shortenForDisplay } from '../../customModules/common/fullCopyText.js';
+import { IPromptChatSettings, IPromptTurn, IPromptCheckResult, promptCheckFromSaved, promptCheckOf, promptFixMessage, promptFollowUpsOf, promptHistoryMessages, promptTurnsFromSaved, runPromptCheck } from '../../customModules/common/promptChat.js';
+import { createPromptChatElements, IPromptChatElements, renderPromptChat } from '../../customModules/browser/promptChatView.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { accInputSettingsTitle, accInputTypeLabel, dateKindOf, formatCount, fromNativeDateValue, isAccInputComponentType, isDateRangeType, joinRangeValue, nativeDateInputType, parseMultiselectValue, serializeMultiselectValue, splitRangeValue, toNativeDateValue } from '../../customModules/common/inputComponentDisplay.js';
 import { ACC_STYLED_SETTINGS_TYPES, accSettingsTitle, componentTypeLabel } from '../../customModules/common/accStyledComponents.js';
@@ -642,6 +644,9 @@ interface ICardRuntimeState {
 	sqlOutputBox?: HTMLElement;
 	/** Creates fresh nodes for the "Insert Output" chips row of a new User Prompt Input box. */
 	promptChips?: () => Node[];
+	/** CI-221: an AI Prompt card's settings (follow-up prompts, answer check) and its conversation parts. */
+	promptField?: IPromptChatSettings;
+	promptChatEls?: IPromptChatElements;
 }
 
 
@@ -5101,7 +5106,11 @@ export class EntityDetailEditor extends EditorPane {
 					setShortenedHint(partsOf(card).promptOutputHint, false);
 					const statusText = partsOf(card).promptStatusText as HTMLElement | null;
 					if (statusText) { statusText.textContent = 'Ready'; }
+					// CI-221: the conversation and the check result go with the output
+					card.removeAttribute('data-prompt-turns');
+					card.removeAttribute('data-prompt-check');
 					await this._savePromptDataFromCard(card, fieldKey, '');
+					this._renderPromptChatInCard(this._findLivePromptCard(fieldKey, card));
 				}
 				return;
 			}
@@ -13526,6 +13535,15 @@ ${rawErr}
 				promptData.lastSentPayload = JSON.parse(savedLastSentAttr);
 			} catch { }
 		}
+		// CI-221: the conversation (more than one turn) and the answer check result
+		const turns = this._promptChatTurns(card);
+		if (turns.length > 1) {
+			promptData.turns = turns;
+		}
+		const check = this._promptChatCheck(card);
+		if (check) {
+			promptData.check = check;
+		}
 
 		await this._savePromptPrimitiveData(fieldKey, promptData);
 		return promptData;
@@ -13747,6 +13765,10 @@ ${rawErr}
 		const sentSnapshot = this._buildSentPromptSnapshot(card, fieldKey, true);
 		const sentSnapshotJson = JSON.stringify(sentSnapshot);
 		card.setAttribute('data-last-sent-payload', sentSnapshotJson);
+		// CI-221: a new run starts a new conversation
+		card.removeAttribute('data-prompt-turns');
+		card.removeAttribute('data-prompt-check');
+		this._renderPromptChatInCard(card);
 
 		const modelSelect = partsOf(card).promptModelSelect as HTMLInputElement | HTMLSelectElement | null;
 		const selectedModelText = partsOf(card).promptSelectedModelText as HTMLElement | null;
@@ -13787,8 +13809,11 @@ ${rawErr}
 				liveStatus.style.color = '#34d399';
 			}
 			this._showPromptNote(liveCard, tableNote);
+			liveCard.removeAttribute('data-prompt-turns');
+			liveCard.removeAttribute('data-prompt-check');
 			await this._savePromptDataFromCard(liveCard, fieldKey, directTableJson, tableNote);
 			await this._autoUpdateOutputPrimitives(directTableJson, fieldKey);
+			await this._promptAfterFirstAnswer(liveCard, fieldKey);
 			return;
 		}
 
@@ -13868,8 +13893,11 @@ ${rawErr}
 					liveStatus.textContent = `Completed at ${new Date().toLocaleTimeString()} (${finalOutText.length.toLocaleString()} chars)`;
 					liveStatus.style.color = '#34d399';
 				}
+				liveCard.removeAttribute('data-prompt-turns');
+				liveCard.removeAttribute('data-prompt-check');
 				await this._savePromptDataFromCard(liveCard, fieldKey, finalOutText, memory?.note);
 				await this._autoUpdateOutputPrimitives(finalOutText, fieldKey);
+				await this._promptAfterFirstAnswer(liveCard, fieldKey);
 			} else {
 				const fallbackJson = this._tryExtractJsonRecordsFromTicketTable(combinedRawPrompt, true);
 				if (fallbackJson) {
@@ -13907,6 +13935,251 @@ ${rawErr}
 			}
 			await this._savePromptDataFromCard(liveCard, fieldKey, `[Error: ${errMsg}]`);
 		}
+	}
+
+	/** CI-221: the conversation saved on a card (more than one turn), or []. */
+	private _promptChatTurns(card: HTMLElement): IPromptTurn[] {
+		const raw = card.getAttribute('data-prompt-turns');
+		return raw ? promptTurnsFromSaved(`{"turns":${raw}}`) : [];
+	}
+
+	/** CI-221: the answer check result saved on a card. */
+	private _promptChatCheck(card: HTMLElement): IPromptCheckResult | undefined {
+		const raw = card.getAttribute('data-prompt-check');
+		return raw ? promptCheckFromSaved(`{"check":${raw}}`) : undefined;
+	}
+
+	/** CI-221: the first turn of a card that has answered once: the shown user prompt, the full sent prompt and the answer. */
+	private _promptFirstTurn(card: HTMLElement): IPromptTurn {
+		const resolved = this._resolveCombinedPromptFromCard(card);
+		let sent = resolved.interpolatedPrompt;
+		try {
+			const payload = JSON.parse(card.getAttribute('data-last-sent-payload') || '{}');
+			const saved = payload?.fullInterpolatedPrompt ?? payload?.combinedPrompt;
+			if (typeof saved === 'string' && saved.trim()) {
+				sent = saved;
+			}
+		} catch { }
+		const user = this._interpolateParameters(resolved.userPrompt).trim() || sent;
+		const answer = (partsOf(card).promptRawOutput as HTMLTextAreaElement | null)?.value || '';
+		return { user, ...(sent !== user ? { sent } : {}), answer };
+	}
+
+	/** CI-221: the model of a card (the same choice as "Run with model"). */
+	private _promptCardModel(card: HTMLElement): { modelId: string; providerId?: string } {
+		const modelSelect = partsOf(card).promptModelSelect as HTMLInputElement | HTMLSelectElement | null;
+		const selectedModelText = partsOf(card).promptSelectedModelText as HTMLElement | null;
+		const customModelInput = partsOf(card).promptCustomModelInput as HTMLInputElement | null;
+		const providerSelect = partsOf(card).promptProviderSelect as HTMLSelectElement | null;
+		const cardProvider = card.getAttribute('data-target-provider') || providerSelect?.value.trim() || undefined;
+		let modelId = card.getAttribute('data-target-model') || modelSelect?.value.trim() || selectedModelText?.textContent?.trim() || resolveDefaultModelId(cardProvider, 'gemini-2.5-flash');
+		if (modelId === 'custom' && customModelInput) {
+			modelId = customModelInput.value.trim() || resolveDefaultModelId(cardProvider, 'gpt-4o');
+		}
+		const promptDefaultModel = getGlobalDefaultModel();
+		const providerId = cardProvider || (promptDefaultModel && modelId === promptDefaultModel.modelId ? promptDefaultModel.providerId : undefined);
+		return { modelId, providerId };
+	}
+
+	/** CI-221: draws a card's conversation, check result and reply box (`pending`: a message being sent). */
+	private _renderPromptChatInCard(card: HTMLElement, pending?: string): void {
+		const els = cardRuntimeState(card).promptChatEls;
+		if (!els) {
+			return;
+		}
+		const fieldKey = card.getAttribute('data-field-key') || '';
+		const raw = ((partsOf(card).promptRawOutput as HTMLTextAreaElement | null)?.value || '').trim();
+		const hasAnswer = !!raw && !/^\[(?:Error|Execution Error)/.test(raw);
+		let turns = this._promptChatTurns(card);
+		if (pending && turns.length === 0 && hasAnswer) {
+			turns = [this._promptFirstTurn(card)];
+		}
+		const check = this._promptChatCheck(card);
+		card.classList.toggle('prompt-chat-multi', turns.length > 1 || (!!pending && turns.length > 0));
+		renderPromptChat(els, { turns, check, hasAnswer, pending }, {
+			send: message => { void this._sendPromptChatMessage(card, fieldKey, message); },
+			fix: () => {
+				if (check && !check.passed) {
+					void this._sendPromptChatMessage(card, fieldKey, promptFixMessage(check.reason), 'fix');
+				}
+			},
+			startOver: () => { void this._startOverPromptChat(card, fieldKey); },
+			copy: (text, what) => {
+				this._clipboardService.writeText(text);
+				this._notificationService.status(`Copied the ${what}.`, { hideAfter: 3000 });
+			}
+		});
+	}
+
+	/**
+	 * CI-221: sends a message with the conversation so far (the first sent prompt, then each answer and message).
+	 * Returns true when an answer came. The answer becomes the card's value; the check (if any) runs when `checkAfter`.
+	 */
+	private async _sendPromptChatMessage(card: HTMLElement, fieldKey: string, message: string, by?: 'follow-up' | 'fix', checkAfter = true): Promise<boolean> {
+		if (this._inFlightPromptRuns.has(fieldKey)) {
+			this._notificationService.info('This card is still waiting for the AI. Send the message when it has answered.');
+			return false;
+		}
+		let turns = this._promptChatTurns(card);
+		if (turns.length === 0) {
+			turns = [this._promptFirstTurn(card)];
+		}
+		if (!turns[0].answer.trim()) {
+			this._notificationService.warn('Run the prompt first: a reply needs an answer to reply to.');
+			return false;
+		}
+		const { modelId, providerId } = this._promptCardModel(card);
+		this._inFlightPromptRuns.set(fieldKey, { modelId, startedAt: Date.now() });
+		this._renderPromptChatInCard(card, message);
+		const status = partsOf(card).promptStatusText as HTMLElement | null;
+		if (status) {
+			status.textContent = `Running with ${modelId}...`;
+			status.style.color = '#f472b6';
+		}
+		let ok = false;
+		let liveCard = card;
+		try {
+			const credService = this._instantiationService.invokeFunction(accessor => {
+				try { return accessor.get(IAgentCredentialService); } catch { return undefined; }
+			});
+			if (!credService) {
+				throw new Error('AI Credential service not available.');
+			}
+			const history = promptHistoryMessages(turns);
+			// "Use memory" on: the memories go with the first prompt, as in the first run
+			const memory = card.getAttribute('data-use-workspace-memory') === 'true' && this._entityUri ? await this._promptCardMemory(this._entityUri) : undefined;
+			if (memory?.block && history.length) {
+				history[0] = { role: 'user', content: withCardMemory(history[0].content, memory.block) };
+			}
+			const res = await credService.executePrompt(modelId, message, undefined, providerId, undefined, history);
+			if (!res.success || !res.text) {
+				throw new Error(res.error || 'The model sent no answer.');
+			}
+			const next: IPromptTurn[] = [...turns, { user: message, answer: res.text, at: new Date().toISOString(), ...(by ? { by } : {}) }];
+			liveCard = this._findLivePromptCard(fieldKey, card);
+			liveCard.setAttribute('data-prompt-turns', JSON.stringify(next));
+			liveCard.removeAttribute('data-prompt-check');
+			const liveRaw = partsOf(liveCard).promptRawOutput as HTMLTextAreaElement | null;
+			if (liveRaw) {
+				liveRaw.value = res.text;
+			}
+			this._setPromptCardOutput(liveCard, res.text, true);
+			const liveStatus = partsOf(liveCard).promptStatusText as HTMLElement | null;
+			if (liveStatus) {
+				liveStatus.textContent = `Completed at ${new Date().toLocaleTimeString()} (${next.length} turns)`;
+				liveStatus.style.color = '#34d399';
+			}
+			this._inFlightPromptRuns.delete(fieldKey);
+			if (checkAfter) {
+				await this._promptRunCheck(liveCard, next);
+			}
+			await this._savePromptDataFromCard(liveCard, fieldKey, res.text);
+			await this._autoUpdateOutputPrimitives(res.text, fieldKey);
+			ok = true;
+		} catch (err) {
+			const errMsg = (err as Error | undefined)?.message || String(err);
+			liveCard = this._findLivePromptCard(fieldKey, card);
+			const liveStatus = partsOf(liveCard).promptStatusText as HTMLElement | null;
+			if (liveStatus) {
+				liveStatus.textContent = 'Failed: the message was not answered';
+				liveStatus.title = errMsg;
+				liveStatus.style.color = '#ef4444';
+			}
+			this._notificationService.error(`The message could not be sent to the AI. Original error: ${errMsg}`);
+		} finally {
+			this._inFlightPromptRuns.delete(fieldKey);
+			this._renderPromptChatInCard(this._findLivePromptCard(fieldKey, card));
+		}
+		return ok;
+	}
+
+	/** CI-221: runs the card's answer check on the last turn and keeps the result on the card (nothing when it has none). */
+	private async _promptRunCheck(card: HTMLElement, turns: readonly IPromptTurn[]): Promise<void> {
+		const check = promptCheckOf(cardRuntimeState(card).promptField);
+		if (!check) {
+			card.removeAttribute('data-prompt-check');
+			return;
+		}
+		const status = partsOf(card).promptStatusText as HTMLElement | null;
+		const before = status?.textContent;
+		if (status) {
+			status.textContent = 'Checking the answer...';
+		}
+		const result = await runPromptCheck(check, turns, (script, timeLimitSec) => this._runPromptCheckPython(script, timeLimitSec));
+		const live = this._findLivePromptCard(card.getAttribute('data-field-key') || '', card);
+		live.setAttribute('data-prompt-check', JSON.stringify(result));
+		if (status && before) {
+			status.textContent = before;
+		}
+	}
+
+	/** CI-221: runs the Python check with the Python card's runner (the ticket's workspace and folder). */
+	private async _runPromptCheckPython(script: string, timeLimitSec: unknown): Promise<{ exitCode?: number; output: string; success?: boolean; error?: string }> {
+		const runtimeService = this._instantiationService.invokeFunction(accessor => {
+			try { return accessor.get(ITicketWorkflowRuntimeService); } catch { return undefined; }
+		});
+		if (!runtimeService) {
+			return { exitCode: undefined, output: '', success: false, error: 'The Python runner is not available.' };
+		}
+		let resolvedWsRoot: URI | undefined;
+		if (this._entityUri) {
+			try { resolvedWsRoot = await this._workspacesExplorerService.findWorkspaceRootUri(this._entityUri); } catch { }
+		}
+		const workspaceUri = this._previewWorkspaceUri || resolvedWsRoot || this._entityUri;
+		const entityUri = this._isPreviewMode ? (workspaceUri || this._entityUri) : this._entityUri;
+		if (!workspaceUri || !entityUri) {
+			return { exitCode: undefined, output: '', success: false, error: 'No ticket or workspace is open.' };
+		}
+		return runtimeService.executePythonScript(workspaceUri, entityUri, '', script, {}, undefined, undefined, { timeLimitSec });
+	}
+
+	/** CI-221: after a card's first answer from "Run with model": the template's follow-up prompts, then the check. */
+	private async _promptAfterFirstAnswer(card: HTMLElement, fieldKey: string): Promise<void> {
+		const field = cardRuntimeState(card).promptField;
+		const followUps = promptFollowUpsOf(field).map(f => this._interpolateParameters(f));
+		for (let i = 0; i < followUps.length; i++) {
+			const live = this._findLivePromptCard(fieldKey, card);
+			if (!await this._sendPromptChatMessage(live, fieldKey, followUps[i], 'follow-up', i === followUps.length - 1)) {
+				return;
+			}
+		}
+		if (!followUps.length && promptCheckOf(field)) {
+			const live = this._findLivePromptCard(fieldKey, card);
+			await this._promptRunCheck(live, [this._promptFirstTurn(live)]);
+			await this._savePromptDataFromCard(this._findLivePromptCard(fieldKey, card), fieldKey);
+		}
+		this._renderPromptChatInCard(this._findLivePromptCard(fieldKey, card));
+	}
+
+	/** CI-221: "Start over": clears the conversation, the answer and the check result (after asking). */
+	private async _startOverPromptChat(card: HTMLElement, fieldKey: string): Promise<void> {
+		const { confirmed } = await this._dialogService.confirm({
+			message: 'Start the conversation over?',
+			detail: 'The conversation, the answer and the check result of this card are cleared. The next run starts fresh.',
+			primaryButton: 'Start over'
+		});
+		if (!confirmed) {
+			return;
+		}
+		const live = this._findLivePromptCard(fieldKey, card);
+		live.removeAttribute('data-prompt-turns');
+		live.removeAttribute('data-prompt-check');
+		const rawTa = partsOf(live).promptRawOutput as HTMLTextAreaElement | null;
+		if (rawTa) {
+			rawTa.value = '';
+		}
+		const display = partsOf(live).promptOutputDisplay as HTMLElement | null;
+		if (display) {
+			reset(display, accOutputPlaceholder(PROMPT_OUTPUT_PLACEHOLDER));
+		}
+		setShortenedHint(partsOf(live).promptOutputHint, false);
+		const status = partsOf(live).promptStatusText as HTMLElement | null;
+		if (status) {
+			status.textContent = 'Ready';
+			status.style.color = '';
+		}
+		await this._savePromptDataFromCard(live, fieldKey, '');
+		this._renderPromptChatInCard(this._findLivePromptCard(fieldKey, card));
 	}
 
 	private async _hydratePromptPrimitiveCards(): Promise<void> {
@@ -24326,6 +24599,13 @@ ${rawErr}
 			promptPreInjectedVisible?: boolean;
 			/** CI-163 / CI-197: "Use memory" of an AI Prompt card. */
 			useWorkspaceMemory?: boolean;
+			/** CI-221: an AI Prompt card's follow-up prompts and answer check. */
+			promptFollowUps?: string[];
+			promptCheckJson?: boolean;
+			promptCheckJsonSchema?: string;
+			promptCheckPython?: string;
+			promptCheckPythonTimeoutSec?: number | string;
+			promptFixAttempts?: number | string;
 			promptUserInputVisible?: boolean;
 			defaultUserPrompt?: string;
 			defaultUserPrompts?: string[];
@@ -24501,6 +24781,12 @@ ${rawErr}
 					defaultContent: f.defaultContent,
 					promptPreInjectedVisible: f.promptPreInjectedVisible,
 					useWorkspaceMemory: f.useWorkspaceMemory,
+					promptFollowUps: f.promptFollowUps,
+					promptCheckJson: f.promptCheckJson,
+					promptCheckJsonSchema: f.promptCheckJsonSchema,
+					promptCheckPython: f.promptCheckPython,
+					promptCheckPythonTimeoutSec: f.promptCheckPythonTimeoutSec,
+					promptFixAttempts: f.promptFixAttempts,
 					defaultUserPrompt: f.defaultUserPrompt,
 					targetModel: f.targetModel,
 					targetProvider: f.targetProvider,
@@ -25614,6 +25900,11 @@ ${rawErr}
 						}
 					}
 
+					// CI-221: the conversation (more than one turn) and the answer check result saved with the card's value
+					const promptTurns = promptTurnsFromSaved(v);
+					const promptCheck = promptCheckFromSaved(v);
+					const promptChatEls = createPromptChatElements();
+
 					if (preInjectedPrompt.trim() && userPromptText.trim() === preInjectedPrompt.trim()) {
 						userPromptText = '';
 					}
@@ -25795,7 +26086,7 @@ ${rawErr}
 					const promptTargetLine = part('promptTargetLine', $('span.acc-card-target.prompt-target-line', undefined, textOf(formatPromptTargetLine(promptProvider, promptModel))));
 					const promptSubline = accCardSubline(promptTargetLine);
 					part('promptVarSlot', promptSubline.varSlot);
-					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-use-workspace-memory': isCardMemoryOn(fieldItem.useWorkspaceMemory) ? 'true' : 'false', 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson), ...(promptNote ? { 'data-prompt-note': textOf(promptNote) } : {}) },
+					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-use-workspace-memory': isCardMemoryOn(fieldItem.useWorkspaceMemory) ? 'true' : 'false', 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson), ...(promptNote ? { 'data-prompt-note': textOf(promptNote) } : {}), ...(promptTurns.length > 1 ? { 'data-prompt-turns': JSON.stringify(promptTurns) } : {}), ...(promptCheck ? { 'data-prompt-check': JSON.stringify(promptCheck) } : {}) },
 						part('sectionTitle', withParts(() => accCardHeader({
 							icon: AI_PROMPT_ICON,
 							title: k,
@@ -25845,10 +26136,15 @@ ${rawErr}
 								// CI-196: a visible note when the rows were copied from a table (no model call)
 								...(promptNote ? [$('div.prompt-output-note', { role: 'note', style: 'display: flex; gap: 6px; align-items: flex-start; font-size: 11.5px; opacity: 0.9; overflow-wrap: anywhere;' }, $(`span${ThemeIcon.asCSSSelector(Codicon.info)}`, { 'aria-hidden': 'true', style: 'flex: none; margin-top: 1px;' }), $('span', undefined, textOf(promptNote)))] : []),
 								part('promptRawOutput', $<HTMLTextAreaElement>('textarea.prompt-raw-output', { 'data-field-key': textOf(rawKey), style: 'display: none;' }, textOf(promptOutput))),
+								// CI-221: the conversation (more than one turn; it then takes the place of the output box)
+								promptChatEls.list,
 								part(['promptOutputDisplay', 'descContentBox', 'descContentBoxes'], $('div.prompt-output-display.desc-content-box.acc-output', undefined,
 									promptOutput ? textOf(this._formatPromptOutputPreviewText(promptOutput)) : accOutputPlaceholder(PROMPT_OUTPUT_PLACEHOLDER)
 								)),
-								part('promptOutputHint', accShortenedHint(!!promptOutput && this._formatPromptOutputPreviewText(promptOutput) !== promptOutput))
+								part('promptOutputHint', accShortenedHint(!!promptOutput && this._formatPromptOutputPreviewText(promptOutput) !== promptOutput)),
+								// CI-221: "Check passed" / "Check failed: <reason>", then the reply box
+								promptChatEls.check,
+								promptChatEls.reply
 							),
 							part('promptCardFooter', $('div.acc-card-footer.prompt-card-footer'))
 						))
@@ -25860,6 +26156,9 @@ ${rawErr}
 						this._offerMakeTicket(promptOutputEl, 'AI Prompt');
 					}
 					cardRuntimeState(promptCard).promptChips = promptChips;
+					cardRuntimeState(promptCard).promptField = fieldItem;
+					cardRuntimeState(promptCard).promptChatEls = promptChatEls;
+					this._renderPromptChatInCard(promptCard);
 					customFieldsContent.push(promptCard);
 				} else if (fType === 'tts') {
 					let ttsText = fieldItem.defaultContent || '';

@@ -85,6 +85,7 @@ import { GIT_CONFIG_KEYS, gitMainOutput, pickGitConfig } from '../common/gitComp
 import { renderGitConfigForm, renderGitResultView } from './gitComponentView.js';
 import { SHELL_CONFIG_KEYS, pickShellConfig, shellMainOutput } from '../common/shellComponent.js';
 import { createPythonTimeLimitRow } from './pythonTimeLimitView.js';
+import { mountPromptChatSettings } from './promptChatSettings.js';
 import { describePythonTimeLimit, pythonScriptNeedsHostRpc, resolvePythonTimeLimit } from '../../workflowsManager/common/pythonScriptLimit.js';
 import { askToConfirmShellScript, isShellConfirmed, renderShellConfigForm, renderShellConfirmBar, renderShellResultView, shellConfirmationMarker, shellMarkerAfterUiEdit } from './shellComponentView.js';
 import { inputPriceReader, isAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
@@ -735,6 +736,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					delete (f as IRuntimeCustomField).pythonStructuredData;
 					delete (f as IRuntimeCustomField).structuredData;
 					delete f.debugPromptOutput;
+					delete f.lastPromptTurns;
+					delete f.lastPromptCheck;
 					delete f.debugSqlOutput;
 					delete (f as IRuntimeCustomField).debugOutput;
 					if (f.type === 'table' && (f.tableDbEngine || 'sqlite') === 'sqlite' && f.tableDbPath && f.tableDbPath.trim()) {
@@ -1955,6 +1958,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		const copyFieldComponent = async (fieldToCopy: ICustomField, badgeLabel: string, btnIconEl?: HTMLElement) => {
 			const clonedField: ICustomField = JSON.parse(JSON.stringify(fieldToCopy));
 			delete clonedField.debugPromptOutput;
+			delete clonedField.lastPromptTurns;
+			delete clonedField.lastPromptCheck;
 			delete clonedField.debugSqlOutput;
 			delete clonedField.pythonOutput;
 			delete clonedField.pythonResult;
@@ -6492,6 +6497,21 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						syncUserPromptsToField(true);
 						renderUserPromptBoxes();
 					};
+
+					// CI-221: "Follow-up prompts" and "Check the answer" (collapsed until opened); a node shows its last check
+					mountPromptChatSettings(promptSchemaBox, field, {
+						isNode: this.input instanceof CustomModuleSchemaEditorInput && Boolean(this.input.isFlowchartNodeMode),
+						changed: persistNow => {
+							this._syncDraft();
+							if (persistNow) {
+								this._persistCurrentModule().catch(() => { });
+							}
+						},
+						copy: (text, what) => {
+							this._clipboardService.writeText(text);
+							this.notificationService.status(`Copied the ${what}.`, { hideAfter: 3000 });
+						}
+					});
 
 					// Debug: AI Prompt Test Execution Area (Template Preview). UI-79: "Test preview" section: "Template only"
 					// pill, "View sent prompt" / "Test", then "Output" with its status pill, copy / clear and the output box

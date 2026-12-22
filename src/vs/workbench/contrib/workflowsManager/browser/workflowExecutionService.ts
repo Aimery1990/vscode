@@ -7013,7 +7013,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 										'pythonResult', 'pythonOutput', 'lastResolvedUrl', 'lastExecutedUrl',
 										'httpResponseStatus', 'httpResponseStatusText', 'httpResponseHeaders',
 										'httpResponseBody', 'httpResponseData', 'httpLastExecutionTime', 'httpLastDurationMs',
-										'tableLastExecutionTime', 'tableLastDurationMs', 'tableLastSqlOutput', 'lastAiAgentRun'
+										'tableLastExecutionTime', 'tableLastDurationMs', 'tableLastSqlOutput', 'lastAiAgentRun', 'lastPromptTurns', 'lastPromptCheck'
 									];
 									for (const rk of runtimeOnlyKeys) {
 										if (Reflect.get(srcComp, rk) !== undefined) {

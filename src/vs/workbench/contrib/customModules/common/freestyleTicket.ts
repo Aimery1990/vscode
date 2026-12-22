@@ -177,7 +177,7 @@ export function normalizeFreestyleSchema(raw: unknown): ICustomModule | undefine
 const TRANSIENT_FIELD_KEYS = [
 	'lastSentPrompt', 'lastExecutionLog', 'lastExecutionOutput', 'lastExecutionStatus', 'lastExecutionDurationMs',
 	'lastExecutedAt', 'lastExecutionExitCode', 'pythonOutput', 'pythonResult', 'pythonStructuredData',
-	'structuredData', 'debugPromptOutput', 'debugSqlOutput', 'debugOutput', 'lastAiAgentRun'
+	'structuredData', 'debugPromptOutput', 'debugSqlOutput', 'debugOutput', 'lastAiAgentRun', 'lastPromptTurns', 'lastPromptCheck'
 ];
 
 /** Serializes a Freestyle structure for disk (pretty JSON, without runtime-only component state). */

@@ -825,6 +825,22 @@ export interface ICustomField {
 	defaultFormat?: string;
 	outputSpecs?: IOutputSpec[];
 	debugPromptOutput?: string;
+	/** CI-221: AI Prompt: prompts sent automatically, in order, after the first answer (a ticket or workflow run). */
+	promptFollowUps?: string[];
+	/** CI-221: AI Prompt: "Answer must be valid JSON" (part of "Check the answer"). */
+	promptCheckJson?: boolean;
+	/** CI-221: AI Prompt: an optional JSON Schema (text) the JSON answer must match. */
+	promptCheckJsonSchema?: string;
+	/** CI-221: AI Prompt: "Python check": code run after the final answer ({answer}, {conversation}); exit code 0 passes. */
+	promptCheckPython?: string;
+	/** CI-221: AI Prompt: the Python check's time limit in seconds (as the Python card's pythonTimeoutSec). */
+	promptCheckPythonTimeoutSec?: number | string;
+	/** CI-221: AI Prompt: "Fix attempts on failure" (0-3, default 1) in ticket and workflow runs. */
+	promptFixAttempts?: number | string;
+	/** CI-221: AI Prompt node: the conversation of the last run (more than one turn). */
+	lastPromptTurns?: { user: string; answer: string; sent?: string; at?: string; by?: 'follow-up' | 'fix' }[];
+	/** CI-221: AI Prompt node: the check result of the last run. */
+	lastPromptCheck?: { passed: boolean; reason: string; raw: string; at: string; note?: string } | null;
 	pythonPath?: string;
 	pythonEnvMode?: 'existing' | 'create';
 	/** Python "Time limit" in seconds (CI-77, > 0, 0 = no limit); empty: 120 s, 600 s for scripts calling the app. See `pythonScriptLimit.ts`. */
