@@ -217,6 +217,7 @@ import './contrib/keybindings/electron-browser/systemWideKeybindings.contributio
 
 // AnyAgent project maps (CI-192): built in the shared process
 import './contrib/aiAgent/electron-browser/projectMap.contribution.js';
+import './contrib/customModules/electron-browser/quizPdf.contribution.js';
 
 //#endregion
 

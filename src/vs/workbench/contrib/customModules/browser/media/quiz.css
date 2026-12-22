@@ -558,3 +558,57 @@
 	font-size: 12px;
 	cursor: default;
 }
+
+/* CI-225: Download (PDF / HTML) */
+.quiz-top-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-left: auto;
+}
+
+.quiz-download-panel {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin: 8px 0;
+	padding: 10px 12px;
+}
+
+.quiz-download-title {
+	font-weight: 600;
+	font-size: 12px;
+}
+
+.quiz-download-row {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	flex-wrap: wrap;
+}
+
+.quiz-download-label {
+	font-size: 12px;
+	color: var(--acc-muted, var(--vscode-descriptionForeground));
+}
+
+.quiz-download-opt {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.quiz-download-path {
+	font-family: var(--monaco-monospace-font, monospace);
+	overflow-wrap: anywhere;
+}
+
+.quiz-download-status .quiz-done {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+}
+

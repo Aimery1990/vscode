@@ -16,6 +16,8 @@ import {
 	chosenMaterials, generateQuizQuestions, IQuizEnv, IQuizMaterialItem, IQuizReadContext, listQuizMaterials, mimeOf, quizModelOf, readChosenMaterials,
 	readQuizMedia, saveQuizMedia, scoreOpenAnswerWithAi
 } from './quizEngine.js';
+import { canDownloadQuizPdf, downloadQuiz } from './quizDownload.js';
+import { QuizExportFormat } from '../common/quizExport.js';
 import { accButton, accIconButton, accPill, accSection, accSectionHeader } from './componentCardStyles.js';
 
 /*
@@ -40,6 +42,8 @@ export interface IQuizCardOptions {
 	/** A quiz was submitted (the card's run mark). */
 	readonly onSubmitted?: (result: IQuizResult) => void;
 	readonly copyText?: (text: string) => void;
+	/** The quiz title of the Download file (CI-225): "<ticket title> - <card title>" or the card title. */
+	readonly title?: string;
 	/** Fixed "now" for tests. */
 	readonly now?: () => number;
 	/**
@@ -317,6 +321,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 
 	// ---------------- layout ----------------
 	const top = append(root, $('div.quiz-top'));
+	const downloadHost = append(root, $('div.quiz-download-host'));
 	const body = append(root, $('div.quiz-body'));
 	const outputHost = append(root, $('div.quiz-output-host'));
 
@@ -327,19 +332,78 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		const qs = config.quizQuestions ?? [];
 		const total = qs.reduce((s, q) => s + questionPoints(q), 0);
 		append(top, $('span.quiz-summary', undefined, qs.length ? `${qs.length} question${qs.length === 1 ? '' : 's'}, ${total} point${total === 1 ? '' : 's'}` : 'No questions yet'));
+		const topActions = append(top, $('div.quiz-top-actions'));
+		if (qs.length) {
+			const dl = append(topActions, accButton('Download', 'secondary', { icon: Codicon.desktopDownload, small: true, className: 'quiz-download-btn', attrs: { title: 'Save the questions as a printable PDF or HTML file', 'aria-expanded': String(download.open) } }));
+			dl.onclick = e => { e.preventDefault(); e.stopPropagation(); download.open = !download.open; download.message = undefined; render(); };
+		}
 		if (options.mode === 'ticket' && !options.readOnly) {
 			const toggle = view === 'take'
 				? accButton('Edit questions', 'secondary', { icon: Codicon.edit, small: true, className: 'quiz-edit-btn', attrs: { title: 'Write questions, pick the material, or make questions with AI' } })
 				: accButton('Take quiz', 'secondary', { icon: Codicon.mortarBoard, small: true, className: 'quiz-take-btn', attrs: { title: 'Back to answering the questions' } });
 			toggle.onclick = e => { e.preventDefault(); e.stopPropagation(); view = view === 'take' ? 'edit' : 'take'; render(); };
-			append(top, toggle);
+			append(topActions, toggle);
 		}
+		renderDownload(qs);
 		if (view === 'take') {
 			renderTake(body);
 		} else {
 			renderEdit(body);
 		}
 		renderOutput();
+	};
+
+	// ---------------- Download (CI-225) ----------------
+	const download: { open: boolean; format: QuizExportFormat; answers: boolean; busy: boolean; message?: { saved?: string; sentence?: string; raw?: string } } = {
+		open: false, format: canDownloadQuizPdf() ? 'pdf' : 'html', answers: true, busy: false
+	};
+	const renderDownload = (qs: readonly IQuizQuestion[]) => {
+		clearNode(downloadHost);
+		if (!download.open || !qs.length) {
+			return;
+		}
+		const panel = append(downloadHost, $('div.quiz-download-panel.acc-panel', { role: 'group', 'aria-label': 'Download the questions' }));
+		append(panel, $('div.quiz-download-title', undefined, 'Download the questions as a printable file'));
+		const formats = append(panel, $('div.quiz-download-row', { role: 'radiogroup', 'aria-label': 'File type' }));
+		append(formats, $('span.quiz-download-label', undefined, 'File type'));
+		const group = `quiz-dl-${Math.random().toString(36).slice(2, 8)}`;
+		for (const [f, label] of [['pdf', 'PDF'], ['html', 'HTML (web page)']] as const) {
+			const lab = append(formats, $('label.quiz-download-opt', { 'data-format': f }));
+			const r = append(lab, $<HTMLInputElement>('input', { type: 'radio', name: group, value: f }));
+			r.checked = download.format === f;
+			r.disabled = download.busy || (f === 'pdf' && !canDownloadQuizPdf());
+			append(lab, $('span', undefined, label));
+			store.add(addDisposableListener(r, 'change', () => { if (r.checked) { download.format = f; } }));
+		}
+		const ansLab = append(panel, $('label.quiz-download-opt.quiz-download-answers'));
+		const ans = append(ansLab, $<HTMLInputElement>('input.quiz-download-answers-input', { type: 'checkbox' }));
+		ans.checked = download.answers;
+		ans.disabled = download.busy;
+		append(ansLab, $('span', undefined, 'Include answers (an "Answer key" section at the end)'));
+		store.add(addDisposableListener(ans, 'change', () => { download.answers = ans.checked; }));
+		const actions = append(panel, $('div.quiz-download-row'));
+		const saveBtn = append(actions, accButton(download.busy ? 'Saving...' : 'Save file', 'primary', { icon: download.busy ? ThemeIcon.modify(Codicon.loading, 'spin') : Codicon.save, small: true, className: 'quiz-download-save', attrs: { title: 'Choose where to save the file' } }));
+		saveBtn.disabled = download.busy;
+		const cancel = append(actions, accButton('Close', 'secondary', { small: true, className: 'quiz-download-close' }));
+		cancel.disabled = download.busy;
+		cancel.onclick = e => { e.preventDefault(); e.stopPropagation(); download.open = false; download.message = undefined; renderDownload(qs); };
+		const status = append(panel, $('div.quiz-status.quiz-download-status', { 'aria-live': 'polite' }));
+		if (download.message?.saved) {
+			append(status, $('div.quiz-done', undefined, icon(Codicon.check), $('span', undefined, 'Saved: '), $('span.quiz-download-path', undefined, download.message.saved)));
+		} else if (download.message?.sentence) {
+			append(status, errorBox(download.message.sentence, download.message.raw));
+		}
+		saveBtn.onclick = e => {
+			e.preventDefault();
+			e.stopPropagation();
+			download.busy = true;
+			download.message = undefined;
+			renderDownload(qs);
+			void downloadQuiz(options.env, { title: options.title || 'Quiz', format: download.format, includeAnswers: download.answers, questions: qs })
+				.then(uri => { download.message = uri ? { saved: uri.fsPath } : undefined; })
+				.catch(err => { download.message = splitError(err, 'Could not save the file.'); })
+				.finally(() => { download.busy = false; if (!store.isDisposed) { renderDownload(config.quizQuestions ?? []); } });
+		};
 	};
 
 	// ---------------- Take ----------------

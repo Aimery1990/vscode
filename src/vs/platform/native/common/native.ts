@@ -298,6 +298,11 @@ export interface ICommonNativeHostService {
 	canPromptTouchID(): Promise<boolean>;
 	/** CI-216 (AnyAgent): asks for Touch ID with `reason`; true when the user passed it. */
 	promptTouchID(reason: string): Promise<boolean>;
+	/**
+	 * CI-225 (AnyAgent): prints a self-contained HTML page to PDF in a hidden window (no scripts, no network; only
+	 * file: and data: loads) and returns the PDF bytes.
+	 */
+	printHtmlToPdf(html: string, options?: { pageSize?: 'A4' | 'Letter' }): Promise<VSBuffer>;
 	writeElevated(source: URI, target: URI, options?: { unlock?: boolean }): Promise<void>;
 	isRunningUnderARM64Translation(): Promise<boolean>;
 

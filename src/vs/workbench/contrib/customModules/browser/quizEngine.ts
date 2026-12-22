@@ -4,6 +4,7 @@
 
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { URI } from '../../../../base/common/uri.js';
+import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
 import { defaultTtsModelFor } from '../../agentsManager/common/qwenTts.js';
@@ -49,6 +50,8 @@ export interface IQuizEnv {
 	/** Template media folders a ticket copies missing media from (workspace copy first, then global). */
 	readonly templateMediaRoots?: readonly URI[];
 	readonly otherCards?: readonly IQuizOtherCard[];
+	/** The Save dialog of the Download button (CI-225). */
+	readonly fileDialogService?: IFileDialogService;
 }
 
 export type QuizMaterialKind = 'pdf' | 'docx' | 'text' | 'audio' | 'video' | 'image' | 'card';

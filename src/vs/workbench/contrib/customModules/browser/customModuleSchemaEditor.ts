@@ -4437,9 +4437,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						voiceModelService: (() => { try { return accessor.get(IVoiceModelService); } catch { return undefined; } })()
 					}));
 					const quizView = mountQuizCard(quizBox, {
-						env: { ...quizServices, mediaRoot: activeMod.id ? URI.joinPath(entityTypeDir, `${activeMod.id}${QUIZ_TEMPLATE_MEDIA_SUFFIX}`) : undefined },
+						env: { ...quizServices, fileDialogService: this._fileDialogService, mediaRoot: activeMod.id ? URI.joinPath(entityTypeDir, `${activeMod.id}${QUIZ_TEMPLATE_MEDIA_SUFFIX}`) : undefined },
 						templateConfig: pickQuizConfig(field),
 						mode: 'template',
+						title: [activeMod.name?.trim(), field.label || field.id].filter(Boolean).join(' - '),
 						sessionKey: `template|${activeMod.id}|${field.id || field.label}`,
 						onSave: value => {
 							field.quizQuestions = value.quizQuestions ?? [];

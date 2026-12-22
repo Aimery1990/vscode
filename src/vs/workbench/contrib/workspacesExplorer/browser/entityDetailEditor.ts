@@ -20768,7 +20768,8 @@ ${rawErr}
 				ticketFolder,
 				mediaRoot: ticketFolder ? URI.joinPath(ticketFolder, 'attachments') : undefined,
 				templateMediaRoots,
-				otherCards
+				otherCards,
+				fileDialogService: this._fileDialogService
 			};
 			const templateConfig = pickQuizConfig(schemaField);
 			const ticketValue = normalizeQuizTicketValue(card.getAttribute('data-quiz-json') || '');
@@ -20781,6 +20782,7 @@ ${rawErr}
 				ticketValue,
 				mode: 'ticket',
 				readOnly: this._isPreviewMode,
+				title: [this._lastParsedData?.title?.trim(), fieldKey].filter(Boolean).join(' - '),
 				sessionKey: `${ticketFolder?.toString() ?? 'preview'}|${fieldId || fieldKey}`,
 				onSave: value => {
 					const str = JSON.stringify(value);

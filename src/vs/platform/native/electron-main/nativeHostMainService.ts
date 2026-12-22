@@ -5,8 +5,8 @@
 
 import * as fs from 'fs';
 import { exec } from 'child_process';
-import { app, BrowserWindow, clipboard, contentTracing, Display, Menu, MessageBoxOptions, MessageBoxReturnValue, Notification, OpenDevToolsOptions, OpenDialogOptions, OpenDialogReturnValue, powerMonitor, powerSaveBlocker, SaveDialogOptions, SaveDialogReturnValue, screen, shell, systemPreferences, webContents } from 'electron';
-import { arch, cpus, freemem, loadavg, platform, release, totalmem, type } from 'os';
+import { app, BrowserWindow, clipboard, contentTracing, Display, Menu, MessageBoxOptions, MessageBoxReturnValue, Notification, OpenDevToolsOptions, OpenDialogOptions, OpenDialogReturnValue, powerMonitor, powerSaveBlocker, SaveDialogOptions, SaveDialogReturnValue, screen, session, shell, systemPreferences, webContents } from 'electron';
+import { arch, cpus, freemem, loadavg, platform, release, tmpdir, totalmem, type } from 'os';
 import { promisify } from 'util';
 import { memoize } from '../../../base/common/decorators.js';
 import { Emitter, Event } from '../../../base/common/event.js';
@@ -796,6 +796,40 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 			return true;
 		} catch {
 			return false;
+		}
+	}
+
+	/**
+	 * CI-225 (AnyAgent): the HTML is written to a temp file and loaded in a hidden window of its own in-memory session:
+	 * no scripts, no node, and every request other than file: / data: is cancelled. The temp file is removed after.
+	 */
+	async printHtmlToPdf(windowId: number | undefined, html: string, options?: { pageSize?: 'A4' | 'Letter' }): Promise<VSBuffer> {
+		const file = `${randomPath(tmpdir(), 'anyagent-print')}.html`;
+		await fs.promises.writeFile(file, String(html ?? ''), 'utf8');
+		const partition = 'anyagent-print-to-pdf';
+		const printSession = session.fromPartition(partition, { cache: false });
+		printSession.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !/^(file|data):/i.test(details.url) }));
+		const win = new BrowserWindow({
+			show: false,
+			width: 900,
+			height: 1200,
+			backgroundColor: '#ffffff',
+			webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, webSecurity: true, spellcheck: false }
+		});
+		try {
+			await win.loadFile(file);
+			const data = await win.webContents.printToPDF({
+				pageSize: options?.pageSize === 'Letter' ? 'Letter' : 'A4',
+				printBackground: true,
+				margins: { top: 0.6, bottom: 0.6, left: 0.6, right: 0.6 },
+				displayHeaderFooter: true,
+				headerTemplate: '<div></div>',
+				footerTemplate: '<div style="font-size:8px;width:100%;text-align:center;color:#666;"><span class="pageNumber"></span> / <span class="totalPages"></span></div>'
+			});
+			return VSBuffer.wrap(data);
+		} finally {
+			win.destroy();
+			await fs.promises.rm(file, { force: true }).catch(() => undefined);
 		}
 	}
 
