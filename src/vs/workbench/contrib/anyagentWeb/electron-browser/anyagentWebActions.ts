@@ -18,6 +18,9 @@
  *   in the ticket history as `User (AnyAgent Web)`). Workflow node Schedule cards are not changed from the web.
  * - tts.audio (UI-171 / ANYAG-0813): one piece (2 MB at most) of the sound file an Audio / TTS card made, read only
  *   from the ticket's own attachments folder (no links, sound files only, at most 25 MB; see anyagentWebAudio.ts).
+ * - runCard / stopRun / resumeWorkflow (UI-195 / ANYAG-0940): one card's Run (and an AI Agent card's Continue), Stop
+ *   and a paused workflow's Resume, through the same code as those buttons on the computer (see anyagentWebCardRun.ts).
+ *   runTicket now runs workflow tickets too (their flowchart, like the ticket page's Run on the computer).
  * Free text is masked with maskSecretsInTextForWeb; no local paths are sent here.
  */
 
@@ -48,6 +51,8 @@ import { parseTicketMdValues } from '../../workspacesExplorer/common/ticketCusto
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { IWebAudioPath, looksLikeAudio, WEB_AUDIO_FOLDER, webAudioFileRefusal, webAudioPiece } from '../common/anyagentWebAudio.js';
 import { findScheduleField, scheduleCardsForWeb, scheduleValueForTicket, scheduleValueKey, setTicketMdCustomValue, webScheduleRefusal } from '../common/anyagentWebSchedule.js';
+import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { agentCardStateForWeb, findWebCard, IWebCardRunState, IWebRunnableCard, webCardRunMessage, webCardRunRefusal, webRunEndState, webRunTooSoon, workflowRunForWeb } from '../common/anyagentWebCardRun.js';
 
 /** A ticket of a managed workspace, found by its ID. */
 interface IFoundTicket {
@@ -64,10 +69,18 @@ interface IWebRun {
 	state: 'running' | 'succeeded' | 'failed' | 'waiting' | 'stopped';
 	endedAt?: number;
 	message?: string;
+	/** UI-195: Stop was pressed on the web; the run starts no further card (isCancelled) */
+	stopRequested?: boolean;
+	/** UI-195: the card's AI Agent was stopped (its run ends normally and saves its progress; shown as stopped) */
+	agentStopped?: boolean;
 }
 
 export class AnyAgentWebActions {
 	private readonly webRuns = new Map<string, IWebRun>();
+	/** UI-195: the runs of single cards started from the web (key: ticket run key + '#' + card id) */
+	private readonly webCardRuns = new Map<string, IWebRun & { readonly cardId: string }>();
+	/** UI-195: when a ticket or card was last started from the web (a second tap within WEB_RUN_REPEAT_MS is refused) */
+	private readonly lastStarts = new Map<string, number>();
 
 	constructor(
 		private readonly details: AnyAgentWebDetails,
@@ -149,27 +162,245 @@ export class AnyAgentWebActions {
 			throw new Error(refused);
 		}
 		const key = ticketRunKey(t.folder);
-		if (this.runActivity.getLiveRun(t.folder) || this.webRuns.get(key)?.state === 'running') {
-			throw new Error(`${t.ticketId} is already running on the computer.`);
-		}
+		this.refuseBusyOrRepeat(t, key, undefined);
 		const webRun: IWebRun = { startedAt: Date.now(), state: 'running' };
 		this.webRuns.set(key, webRun);
+		this.lastStarts.set(key, webRun.startedAt);
 		this.logService.info('[AnyAgentWeb] runTicket: a run was started from the website');
 		this.notificationService.info(`Running Ticket '${t.ticketId}' (started from AnyAgent Web)...`);
-		this.runtime.runTicket({ workspaceUri: t.workspaceUri, ticketIdOrPath: t.folder.toString(), runBy: 'User', runByName: ANYAGENT_WEB_RUN_BY_NAME }).then(result => {
+		this.runtime.runTicket({ workspaceUri: t.workspaceUri, ticketIdOrPath: t.folder.toString(), runBy: 'User', runByName: ANYAGENT_WEB_RUN_BY_NAME, isCancelled: () => !!webRun.stopRequested }).then(result => {
 			const summary = summarizeTicketRunForTool({ ...result, ticketId: result.ticketId || t.ticketId }, `User (${ANYAGENT_WEB_RUN_BY_NAME})`);
 			const message = describeTicketRunForTool(summary);
-			webRun.state = result.status === 'waiting' ? 'waiting' : result.status === 'stopped' ? 'stopped' : result.success ? 'succeeded' : 'failed';
+			webRun.state = webRunEndState(result, !!webRun.stopRequested);
 			webRun.endedAt = Date.now();
-			webRun.message = maskSecretsInTextForWeb(message);
+			webRun.message = maskSecretsInTextForWeb(webRun.state === 'stopped' ? `The run was stopped from AnyAgent Web. ${message}` : message);
 			this.notificationService.notify({ severity: result.success || result.status === 'waiting' ? Severity.Info : Severity.Warning, message: `${message} (started from AnyAgent Web)` });
 		}, err => {
-			webRun.state = 'failed';
+			webRun.state = webRun.stopRequested ? 'stopped' : 'failed';
 			webRun.endedAt = Date.now();
 			webRun.message = maskSecretsInTextForWeb(`The run failed: ${err instanceof Error ? err.message : String(err)}`);
 			this.notificationService.warn(`Ticket '${t.ticketId}' (started from AnyAgent Web): ${err instanceof Error ? err.message : String(err)}`);
 		});
 		return { started: true, ticket_id: t.ticketId, started_at: new Date(webRun.startedAt).toISOString() };
+	}
+
+	/** UI-195: refuses a start while the ticket (or the card) runs, and a second tap right after a start. */
+	private refuseBusyOrRepeat(t: IFoundTicket, key: string, card: { readonly id: string; readonly name: string } | undefined): void {
+		const ticketBusy = !!this.runActivity.getLiveRun(t.folder) || this.webRuns.get(key)?.state === 'running' || [...this.webCardRuns.entries()].some(([k, r]) => k.startsWith(`${key}#`) && r.state === 'running');
+		if (ticketBusy) {
+			throw new Error(card ? `${t.ticketId} is already running on the computer; run the card '${card.name}' when it has finished.` : `${t.ticketId} is already running on the computer.`);
+		}
+		if (card && aiAgentLiveRuns.isRunning(aiAgentLiveRuns.cardKey(t.folder.fsPath, card.id))) {
+			throw new Error(`The card '${card.name}' is already running on the computer.`);
+		}
+		const startKey = card ? `${key}#${card.id}` : key;
+		if (webRunTooSoon(this.lastStarts.get(startKey), Date.now()) || (card && webRunTooSoon(this.lastStarts.get(key), Date.now()))) {
+			throw new Error(card ? `The card '${card.name}' was just started; it runs once.` : `${t.ticketId} was just started; it runs once.`);
+		}
+	}
+
+	/** UI-195: the ticket's cards (its structure), for a card run and the cards' run state. */
+	private async cardsOf(t: IFoundTicket): Promise<IWebRunnableCard[]> {
+		if (t.isWorkspace) {
+			return [];
+		}
+		const ticket = await this.runtime.getTicket(t.workspaceUri, t.folder.toString());
+		if (!ticket.success) {
+			throw new Error(`Ticket ${t.ticketId} could not be read on the computer. Original error: ${ticket.error || 'unknown'}`);
+		}
+		const fields = (ticket.schema?.fields ?? []) as unknown[];
+		return fields.filter((f): f is IWebRunnableCard => !!f && typeof f === 'object').filter(f => f.id !== 'title' && f.id !== 'description');
+	}
+
+	/**
+	 * runCard (UI-195): runs one card of a ticket the way its Run button on the computer does: the runtime's
+	 * `runTicket({ onlyFieldId })` (the AI Agent card's Run, and Continue with `aiAgentContinue`), recorded as run by
+	 * `User (AnyAgent Web)`. Returns as soon as it started; the website then asks getRunState.
+	 */
+	async runCard(workspaceId: string, ticketId: string, cardId: string, continueRun: boolean): Promise<unknown> {
+		const t = await this.find(workspaceId, ticketId);
+		const refused = this.refusal(t);
+		if (refused) {
+			throw new Error(refused);
+		}
+		if (isWorkflowTicketType(t.node?.type)) {
+			throw new Error(`${t.ticketId} is a workflow: its cards run as nodes of the flowchart. Run the workflow instead.`);
+		}
+		const card = findWebCard(await this.cardsOf(t), cardId);
+		const id = card ? (card.id || card.label || cardId) : cardId;
+		const name = card ? (card.label || card.id || cardId) : cardId;
+		const agentKey = aiAgentLiveRuns.cardKey(t.folder.fsPath, id);
+		const why = webCardRunRefusal(card, cardId, t.ticketId, continueRun, !!aiAgentLiveRuns.get(agentKey)?.result?.progress || !!(continueRun && await this.storedAgentProgress(t, card)));
+		if (why) {
+			throw new Error(why);
+		}
+		const key = ticketRunKey(t.folder);
+		this.refuseBusyOrRepeat(t, key, { id, name });
+		const run: IWebRun & { readonly cardId: string } = { cardId: id, startedAt: Date.now(), state: 'running' };
+		const runKey = `${key}#${id}`;
+		this.webCardRuns.set(runKey, run);
+		this.lastStarts.set(runKey, run.startedAt);
+		this.logService.info('[AnyAgentWeb] runCard: a card run was started from the website');
+		this.notificationService.info(`Running card '${name}' of Ticket '${t.ticketId}' (started from AnyAgent Web)...`);
+		this.runtime.runTicket({ workspaceUri: t.workspaceUri, ticketIdOrPath: t.folder.toString(), onlyFieldId: id, runBy: 'User', runByName: ANYAGENT_WEB_RUN_BY_NAME, isCancelled: () => !!run.stopRequested, ...(continueRun ? { aiAgentContinue: true } : {}) }).then(result => {
+			const step = result.stepResults.find(r => r.fieldId === id || r.fieldLabel === name) ?? result.stepResults[0];
+			run.state = webRunEndState(result, !!run.stopRequested || !!run.agentStopped);
+			run.endedAt = Date.now();
+			const error = step?.error || result.error;
+			run.message = maskSecretsInTextForWeb(webCardRunMessage(name, run.state, error));
+			this.notificationService.notify({ severity: run.state === 'failed' ? Severity.Warning : Severity.Info, message: `${webCardRunMessage(name, run.state, error)} (started from AnyAgent Web)` });
+		}, err => {
+			run.state = 'failed';
+			run.endedAt = Date.now();
+			run.message = maskSecretsInTextForWeb(webCardRunMessage(name, 'failed', err instanceof Error ? err.message : String(err)));
+			this.notificationService.warn(`Card '${name}' of Ticket '${t.ticketId}' (started from AnyAgent Web): ${err instanceof Error ? err.message : String(err)}`);
+		});
+		return { started: true, ticket_id: t.ticketId, card_id: id, continue: continueRun, started_at: new Date(run.startedAt).toISOString() };
+	}
+
+	/** CI-191: whether the AI Agent card's saved value holds the progress of a stopped run (what Continue goes on from). */
+	private async storedAgentProgress(t: IFoundTicket, card: IWebRunnableCard | undefined): Promise<boolean> {
+		if (!card || (card.type || '').toLowerCase() !== 'ai_agent') {
+			return false;
+		}
+		try {
+			const content = await readTicketFileResolved(this.fileService, joinPath(t.folder, '.agents', 'ticket.md'), { form: 'exact' });
+			const values = parseTicketMdValues(content).custom;
+			const raw = values[card.label || ''] ?? values[card.id || ''];
+			const parsed: unknown = raw ? JSON.parse(raw) : undefined;
+			return !!parsed && typeof parsed === 'object' && !!(parsed as { progress?: unknown }).progress;
+		} catch {
+			return false;
+		}
+	}
+
+	/**
+	 * stopRun (UI-195): with `cardId`: stops that AI Agent card like its Stop button. Without: stops the workflow run of
+	 * a workflow ticket like the Workflow Editor's Stop, else a ticket run started from the web (the card running now
+	 * ends, no later card starts; a running AI Agent card of the ticket is stopped too).
+	 */
+	async stopRun(workspaceId: string, ticketId: string, cardId: string | undefined): Promise<unknown> {
+		const t = await this.find(workspaceId, ticketId);
+		const key = ticketRunKey(t.folder);
+		if (cardId) {
+			const card = findWebCard(await this.cardsOf(t), cardId);
+			const id = card ? (card.id || card.label || cardId) : cardId;
+			const name = card ? (card.label || card.id || cardId) : cardId;
+			// like the card's Stop on the computer: only the agent is cancelled; its run ends normally and saves its
+			// progress (what Continue goes on from)
+			const stopped = aiAgentLiveRuns.stop(aiAgentLiveRuns.cardKey(t.folder.fsPath, id));
+			const webCard = this.webCardRuns.get(`${key}#${id}`);
+			if (stopped && webCard?.state === 'running') {
+				webCard.agentStopped = true;
+			}
+			if (!stopped) {
+				throw new Error(`The card '${name}' is not running, so there is nothing to stop.`);
+			}
+			// a Continue right after this Stop is meant, not a double tap
+			this.lastStarts.delete(`${key}#${id}`);
+			this.lastStarts.delete(key);
+			this.logService.info('[AnyAgentWeb] stopRun: a card was stopped from the website');
+			this.notificationService.info(`Card '${name}' of Ticket '${t.ticketId}' was stopped from AnyAgent Web.`);
+			return { stopping: true, ticket_id: t.ticketId, card_id: id };
+		}
+		if (isWorkflowTicketType(t.node?.type)) {
+			const active = await this.activeWorkflowRun(t);
+			const wf = workflowRunForWeb(active);
+			if (active && wf?.can_stop) {
+				const webRun = this.webRuns.get(key);
+				if (webRun?.state === 'running') {
+					webRun.stopRequested = true;
+				}
+				const out = await this.workflowExecution.stopWorkflow(active.runId);
+				if (!out.stopped) {
+					throw new Error(out.error);
+				}
+				this.notificationService.info(`Workflow '${t.ticketId}' was stopped from AnyAgent Web.`);
+				return { stopping: true, ticket_id: t.ticketId };
+			}
+		}
+		const webRun = this.webRuns.get(key);
+		if (webRun?.state !== 'running') {
+			throw new Error(this.runActivity.getLiveRun(t.folder)
+				? `This run of ${t.ticketId} was started on the computer, so it can only be stopped there.`
+				: `${t.ticketId} is not running, so there is nothing to stop.`);
+		}
+		webRun.stopRequested = true;
+		this.lastStarts.delete(key);
+		const prefix = `${t.folder.fsPath.replace(/[/\\]+$/, '')}#`;
+		for (const k of aiAgentLiveRuns.running()) {
+			if (k.startsWith(prefix)) {
+				aiAgentLiveRuns.stop(k);
+			}
+		}
+		this.logService.info('[AnyAgentWeb] stopRun: a ticket run was stopped from the website');
+		this.notificationService.info(`Ticket '${t.ticketId}' is being stopped from AnyAgent Web: no further card starts.`);
+		return { stopping: true, ticket_id: t.ticketId };
+	}
+
+	/** resumeWorkflow (UI-195): goes on with the paused workflow run of a workflow ticket, like the editor's Resume. */
+	async resumeWorkflow(workspaceId: string, ticketId: string): Promise<unknown> {
+		const t = await this.find(workspaceId, ticketId);
+		if (!isWorkflowTicketType(t.node?.type)) {
+			throw new Error(`${t.ticketId} is not a workflow ticket, so it has no workflow run to resume.`);
+		}
+		const active = await this.activeWorkflowRun(t);
+		if (!active || !workflowRunForWeb(active)?.can_resume) {
+			throw new Error(`The workflow ${t.ticketId} is not paused, so there is nothing to resume.`);
+		}
+		const out = await this.workflowExecution.resumeWorkflow(active.runId);
+		if (!out.resumed) {
+			throw new Error(out.error);
+		}
+		this.notificationService.info(`Workflow '${t.ticketId}' was resumed from AnyAgent Web.`);
+		return { resumed: true, ticket_id: t.ticketId };
+	}
+
+	/** The workflow run the Workflow Editor's toolbar acts on (the active run of the workflow folder). */
+	private async activeWorkflowRun(t: IFoundTicket) {
+		try {
+			await this.workflowExecution.loadRunsForWorkflow(t.folder);
+		} catch { /* no runs */ }
+		return this.workflowExecution.getActiveRun(t.folder);
+	}
+
+	/** UI-195: the run state of each card that has one now (AI Agent cards: their live run; cards run from the web). */
+	private async cardsRunState(t: IFoundTicket, key: string): Promise<Record<string, IWebCardRunState>> {
+		const out: Record<string, IWebCardRunState> = {};
+		let cards: IWebRunnableCard[] = [];
+		try {
+			cards = await this.cardsOf(t);
+		} catch {
+			cards = [];
+		}
+		for (const card of cards) {
+			const id = card.id || card.label || '';
+			if (!id) {
+				continue;
+			}
+			const web = this.webCardRuns.get(`${key}#${id}`);
+			const live = (card.type || '').toLowerCase() === 'ai_agent' ? aiAgentLiveRuns.get(aiAgentLiveRuns.cardKey(t.folder.fsPath, id)) : undefined;
+			const agent = live ? agentCardStateForWeb(live, maskSecretsInTextForWeb) : undefined;
+			if (!web && !agent) {
+				continue;
+			}
+			const webState: IWebCardRunState | undefined = web ? {
+				state: web.state,
+				from_web: true,
+				started_at: new Date(web.startedAt).toISOString(),
+				...(web.endedAt ? { ended_at: new Date(web.endedAt).toISOString() } : {}),
+				...(web.message ? { message: web.message } : {})
+			} : undefined;
+			// a live AI Agent run wins while it runs; after it, the web run's end words (with Continue from the card)
+			if (agent && (agent.state === 'running' || agent.state === 'waiting')) {
+				out[id] = { ...agent, ...(web?.state === 'running' ? { from_web: true } : {}) };
+			} else if (webState) {
+				out[id] = { ...webState, ...(agent?.can_continue ? { can_continue: true } : {}) };
+			} else if (agent) {
+				out[id] = agent;
+			}
+		}
+		return out;
 	}
 
 	/** getRunState: live run, the web run's end, the run history and whether the web may run the ticket. */
@@ -181,12 +412,18 @@ export class AnyAgentWebActions {
 		const now = Date.now();
 		const refused = this.refusal(t);
 		const webRun = this.webRuns.get(key);
+		// UI-195: what the web may stop or resume, and each card's run
+		const workflowRun = isWorkflowTicketType(t.node?.type) ? workflowRunForWeb(await this.activeWorkflowRun(t)) : undefined;
+		const cards = await this.cardsRunState(t, key);
 		return {
 			workspace_id: workspaceId,
 			ticket_id: t.ticketId,
 			status: t.node?.status,
 			can_run: !refused,
 			...(refused ? { cannot_run_reason: refused } : {}),
+			can_stop: webRun?.state === 'running' || !!workflowRun?.can_stop,
+			...(workflowRun ? { workflow_run: workflowRun } : {}),
+			cards,
 			live: live ? {
 				state: live.state,
 				tooltip: maskSecretsInTextForWeb(liveRunChipInput(live).tooltip),

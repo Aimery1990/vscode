@@ -33,7 +33,8 @@ import { IAction } from '../../../../base/common/actions.js';
 import { $, append } from '../../../../base/browser/dom.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID, IWebChatListResult, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID, IWebChatImageResult, IWebChatListResult, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult } from '../common/agentCentralWebChat.js';
+import { IWebChatAttachment } from '../common/agentCentralWebAttachments.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 
 const chatIcon = registerIcon('centered-chat-icon', Codicon.sparkleFilled, localize('chatIcon', 'Icon for centered AI chat central.'));
@@ -211,8 +212,23 @@ export class CenteredChatContribution extends Disposable implements IWorkbenchCo
 		}));
 
 		// ANYAG-0573: AnyAgent Web chats through Agent Central (internal commands, not in the Command Palette)
-		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, (_accessor, args?: { text?: string; session_id?: string }): Promise<IWebChatSendResult> => {
-			return this.widget.sendWebMessage(String(args?.text ?? ''), args?.session_id ? String(args.session_id) : undefined);
+		// UI-193: `attachments` were checked by the web connector (parseWebChatAttachments)
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, (_accessor, args?: { text?: string; session_id?: string; attachments?: readonly IWebChatAttachment[]; thinking?: string }): Promise<IWebChatSendResult> => {
+			// UI-196: `thinking` (quick / standard / deep) sets the chat's Thinking level
+			return this.widget.sendWebMessage(String(args?.text ?? ''), args?.session_id ? String(args.session_id) : undefined, Array.isArray(args?.attachments) ? args.attachments : [], typeof args?.thinking === 'string' ? args.thinking : undefined);
+		}));
+		// UI-194: the website answers a permission request of a chat / opens access with the PIN (checked on this computer)
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, (_accessor, args?: { session_id?: string; request_id?: string; action?: string }) => {
+			return this.widget.answerWebPermission(String(args?.session_id ?? ''), String(args?.request_id ?? ''), String(args?.action ?? ''));
+		}));
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, (accessor, args?: { session_id?: string; target?: { type: 'request' | 'leftOut'; id: string }; pin?: string; cancel?: boolean }) => {
+			return this.widget.webPermissionAccess(String(args?.session_id ?? ''), args?.target ?? { type: 'request', id: '' }, typeof args?.pin === 'string' ? args.pin : undefined, args?.cancel === true, webHome(accessor));
+		}));
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, (_accessor, args?: { session_id?: string; target?: { type: 'request' | 'leftOut'; id: string }; choice?: unknown }) => {
+			return this.widget.webPermissionGrant(String(args?.session_id ?? ''), args?.target ?? { type: 'request', id: '' }, args?.choice);
+		}));
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, (_accessor, args?: { session_id?: string; file?: string }): Promise<IWebChatImageResult> => {
+			return this.widget.readWebChatImage(String(args?.session_id ?? ''), String(args?.file ?? ''));
 		}));
 		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, (accessor, args?: { session_id?: string; after?: string }): IWebChatPollResult => {
 			return this.widget.pollWebMessages(String(args?.session_id ?? ''), args?.after ? String(args.after) : undefined, webHome(accessor));

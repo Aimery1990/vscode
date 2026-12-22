@@ -1,0 +1,203 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/*
+ * UI-194 (ANYAG-0939): the AI's permission requests answered from AnyAgent Web (the phone or browser).
+ *
+ * - A request an Agent Central answer waits on (CI-202 / CI-216 / CI-217) is sent with chat.poll / chat.open as
+ *   `permission`: the same heading, sentence, reason, call and buttons as on the computer. The website answers with
+ *   `permission.answer`; the first answer wins (the computer's click or the website's), the other side then shows who
+ *   answered.
+ * - A protected location (the direct request, the 10 s card, the step note "Some protected items were left out of this
+ *   result.") is never shown with its path in the request. "Allow access…" on the website asks for the PIN
+ *   (`permission.access`); the PIN goes to this computer and is checked here (the same lockout and waits as on the
+ *   computer; Touch ID is the computer's only). After the PIN the computer sends the access panel (the left-out items
+ *   with their paths, durations, scopes, levels); the choice comes back with `permission.grant` and the computer stores
+ *   the grant and answers the request (or runs the call again). Nothing of it is kept on the website or the server.
+ * This file holds the pure parts: what the website gets, and the checks of what it sends.
+ */
+
+import type { IPermissionAnswer, IPermissionRequest } from '../../aiAgent/common/permissionRequest.js';
+
+/** A button of a request on the website (its words and what it answers). */
+export interface IWebPermissionButton {
+	/** once / always / deny: answers; run_now / no_wait: the 10 s card; access: "Allow access…" (the PIN, then the panel) */
+	readonly action: 'once' | 'always' | 'deny' | 'run_now' | 'no_wait' | 'access';
+	readonly label: string;
+	readonly title: string;
+	readonly primary: boolean;
+	/** a codicon */
+	readonly icon?: string;
+}
+
+/** A waiting request as the website shows it (no protected path in it). */
+export interface IWebPermissionRequest {
+	readonly id: string;
+	readonly kind: IPermissionRequest['kind'];
+	readonly heading: string;
+	/** the codicon of the heading (the computer's: shield, lock, warning, folder-opened) */
+	readonly icon: string;
+	readonly sentence: string;
+	readonly why?: string;
+	/** the folded box under the sentence ("The call: <tool>" and its parameters) */
+	readonly details?: { readonly summary: string; readonly text: string; readonly open: boolean };
+	readonly buttons: readonly IWebPermissionButton[];
+	/** the 10 s card: the seconds left (undefined: not counting any more) */
+	readonly countdown_ms?: number;
+}
+
+/** Who answered a request of this chat last (the website shows "Answered on <device>"). */
+export interface IWebPermissionAnswered {
+	readonly id: string;
+	/** "your computer" or "AnyAgent Web" */
+	readonly by: string;
+}
+
+export const WEB_ANSWERED_ON_COMPUTER = 'your computer';
+export const WEB_ANSWERED_ON_WEB = 'AnyAgent Web';
+
+/** "Answered on <device>." */
+export function answeredOnText(by: string): string {
+	return `Answered on ${by}.`;
+}
+
+/** Shown on the website instead of the PIN box when no PIN is set (the PIN is set on the computer only). */
+export const WEB_SET_PIN_FIRST = 'Set a PIN on your computer first. Open "Allow access…" there once to set it; then you can allow access from here.';
+
+function verbOf(tool: string): string {
+	if (/^anyagent_(write|edit|delete)_file$/.test(tool)) {
+		return 'change';
+	}
+	if (tool === 'anyagent_run_command' || tool === 'anyagent_run_component') {
+		return 'run a command that reaches';
+	}
+	return 'read';
+}
+
+/**
+ * A waiting request for the website. `safe` makes a text safe for the website (home folder as ~, secrets masked).
+ * A protected location's request has neither its path nor the call (the path is in the call): the website sees the
+ * paths only in the access panel, after the PIN.
+ */
+export function webPermissionRequest(r: IPermissionRequest, countdownEnd: number | undefined, now: number, safe: (t: string) => string): IWebPermissionRequest {
+	const icon = r.kind === 'protected' || r.kind === 'wait' ? 'lock' : r.kind === 'risk' ? 'warning' : r.outside ? 'folder-opened' : 'shield';
+	const base = { id: r.id, kind: r.kind, heading: r.heading ?? 'Permission needed', icon, ...(r.why ? { why: safe(r.why) } : {}) };
+	const deny: IWebPermissionButton = { action: 'deny', label: r.denyLabel ?? 'Don\'t allow', title: 'Do not run it; the agent goes on without it', primary: false, icon: 'close' };
+	if (r.kind === 'protected') {
+		return {
+			...base,
+			sentence: `${r.who} wants to ${verbOf(r.tool)} a protected location. Only you can allow it, with your PIN. "Allow access…" shows what it is.`,
+			buttons: [{ action: 'access', label: 'Allow access…', title: 'Enter your PIN, then see what it is and choose what to allow, for how long and where', primary: true, icon: 'unlock' }, deny]
+		};
+	}
+	const details = { summary: r.details?.summary ?? `The call: ${r.tool}`, text: safe(r.details?.text ?? r.args), open: !!r.details?.open };
+	if (r.kind === 'wait') {
+		const where = r.asker === 'central' ? 'in this chat' : 'in this run';
+		const left = countdownEnd !== undefined ? Math.max(0, countdownEnd - now) : undefined;
+		return {
+			...base,
+			sentence: left !== undefined ? `Running in ${Math.ceil(left / 1000)} s with them left out.` : 'Waiting for your choice.',
+			details,
+			buttons: [
+				{ action: 'run_now', label: 'Run now', title: 'Run it now with the protected items left out', primary: true, icon: 'play' },
+				{ action: 'access', label: 'Allow access…', title: 'Enter your PIN, then choose what to allow, for how long and where', primary: false, icon: 'unlock' },
+				{ action: 'no_wait', label: `Don't ask again ${where}`, title: `Run with the protected items left out at once, without this wait, ${where}`, primary: false }
+			],
+			...(left !== undefined ? { countdown_ms: left } : {})
+		};
+	}
+	const buttons: IWebPermissionButton[] = [{ action: 'once', label: r.onceLabel ?? 'Allow once', title: r.kind === 'confirm' ? 'Confirm the script and run this step now' : 'Run this one call now; ask again next time', primary: true, icon: 'check' }];
+	if (r.alwaysLabel) {
+		buttons.push({ action: 'always', label: r.alwaysLabel, title: r.alwaysTitle, primary: false });
+	}
+	buttons.push(deny);
+	return { ...base, sentence: safe(r.sentence), details, buttons };
+}
+
+/** The answer of a button tapped on the website; undefined when this request has no such button. */
+export function webPermissionAnswer(r: IPermissionRequest, action: unknown): IPermissionAnswer | undefined {
+	switch (action) {
+		case 'once':
+			return r.kind !== 'protected' && r.kind !== 'wait' ? { answer: 'once' } : undefined;
+		case 'always':
+			return r.kind !== 'protected' && r.kind !== 'wait' && r.alwaysLabel ? { answer: 'always' } : undefined;
+		case 'deny':
+			return r.kind !== 'wait' ? { answer: 'deny' } : undefined;
+		case 'run_now':
+			return r.kind === 'wait' ? { answer: 'once' } : undefined;
+		case 'no_wait':
+			return r.kind === 'wait' ? { answer: 'once', noWaitAgain: true } : undefined;
+		default:
+			return undefined;
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// the access panel ("Allow access…" after the PIN)
+// ---------------------------------------------------------------------------------------------------------------------
+
+export type WebAccessDuration = 'once' | '15m' | '1h' | 'today' | 'until' | 'always';
+
+/** The panel's durations, as on the computer. */
+export const WEB_ACCESS_DURATIONS: readonly { readonly value: WebAccessDuration; readonly label: string }[] = [
+	{ value: 'once', label: 'Once' }, { value: '15m', label: '15 minutes' }, { value: '1h', label: '1 hour' },
+	{ value: 'today', label: 'Today' }, { value: 'until', label: 'Until a date' }, { value: 'always', label: 'Always' }
+];
+
+/** The access panel for the website: the items with their paths (shown only while it is open). */
+export interface IWebAccessPanel {
+	readonly items: readonly { readonly id: string; readonly path: string }[];
+	readonly durations: typeof WEB_ACCESS_DURATIONS;
+	readonly duration: WebAccessDuration;
+	/** "This workspace (<code>)" (undefined: no workspace: shown but off) and "This project" */
+	readonly workspace?: string;
+	readonly project?: string;
+	readonly scope: 'workspace' | 'project';
+	readonly level: 'read' | 'change';
+}
+
+/** The choice sent back from the panel, checked. */
+export interface IWebAccessChoice {
+	readonly entries: readonly string[];
+	readonly duration: WebAccessDuration;
+	readonly until?: number;
+	readonly scope: 'workspace' | 'project';
+	readonly level: 'read' | 'change';
+}
+
+/**
+ * The panel's choice from the website: only items the panel offered, a known duration (a date not in the past for
+ * "Until a date"), a scope the panel offered and a level. One plain sentence when it is not valid.
+ */
+export function parseWebAccessChoice(raw: unknown, offered: readonly string[], scopes: { readonly workspace?: string; readonly project?: string }, now: number): { readonly ok: true; readonly choice: IWebAccessChoice } | { readonly ok: false; readonly error: string } {
+	const p = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+	const entries = Array.isArray(p.entries) ? p.entries.filter((e): e is string => typeof e === 'string' && offered.includes(e)) : [];
+	if (!entries.length) {
+		return { ok: false, error: 'Pick at least one item.' };
+	}
+	const duration = WEB_ACCESS_DURATIONS.find(d => d.value === p.duration)?.value;
+	if (!duration) {
+		return { ok: false, error: 'Pick for how long.' };
+	}
+	let until: number | undefined;
+	if (duration === 'until') {
+		const m = typeof p.until === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(p.until) : null;
+		const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 23, 59, 59) : undefined;
+		until = d && !isNaN(d.getTime()) ? d.getTime() : undefined;
+		if (!until || until < now) {
+			return { ok: false, error: 'Pick a date that is not in the past.' };
+		}
+	}
+	const scope = p.scope === 'workspace' || p.scope === 'project' ? p.scope : undefined;
+	if (!scope || (scope === 'workspace' && !scopes.workspace) || (scope === 'project' && !scopes.project)) {
+		return { ok: false, error: 'Pick where the access counts.' };
+	}
+	const level = p.level === 'change' ? 'change' : 'read';
+	return { ok: true, choice: { entries, duration, ...(until ? { until } : {}), scope, level } };
+}
+
+/** A PIN as typed (6 digits); undefined when it is not one. */
+export function webPin(raw: unknown): string | undefined {
+	return typeof raw === 'string' && /^\d{6}$/.test(raw) ? raw : undefined;
+}

@@ -20,17 +20,28 @@
  * by `User (AnyAgent Web)`); nothing else of the ticket can be changed (see anyagentWebSchedule.ts).
  * UI-171 (ANYAG-0813): `tts.audio` reads one piece of the sound file an Audio / TTS card made, only from the ticket's
  * own attachments folder, only sound files, at most 25 MB (see anyagentWebAudio.ts). Read only.
+ * UI-193 (ANYAG-0938): `chat.send` may carry images and files (checked in agentCentralWebAttachments.ts); `chat.image`
+ * reads one image kept with a chat (a plain file name of that chat's image folder; read only).
+ * UI-194 (ANYAG-0939): `permission.answer` answers a permission request an Agent Central answer of that chat waits on
+ * (the request's own buttons only); `permission.access` checks the PIN on this computer (never on the server) and then
+ * gives the access panel; `permission.grant` applies the panel's choice (see agentCentralWebPermission.ts).
+ * UI-195 (ANYAG-0940): the other Run controls: `runCard` runs one card of a ticket like its own Run button (an AI
+ * Agent card's Continue with `continue: true`), `stopRun` stops a run the web may stop (an AI Agent card, a workflow
+ * run, a ticket run started from the web) and `resumeWorkflow` goes on with a paused workflow run. They change no
+ * setting or value of a ticket; workflow tickets can now be run with `runTicket` too (they run their flowchart).
  */
+import { AgentCentralThinking, parseThinking } from '../../centeredChat/common/agentCentralThinking.js';
 import { URI } from '../../../../base/common/uri.js';
 import { orderByPins, parseWorkspacePins } from '../../workspacesExplorer/common/workspacePins.js';
 import { ITicketSubtreeFolder, ITicketSubtreeNode } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
 import { describeRunFolder } from '../../workflowsManager/common/workflowRunFolder.js';
 import { checkWebScheduleSettings } from './anyagentWebSchedule.js';
+import { isWebChatImageFile, IWebChatAttachment, parseWebChatAttachments } from '../../centeredChat/common/agentCentralWebAttachments.js';
 import { checkWebAudioOffset, checkWebAudioPath, IWebAudioPath } from './anyagentWebAudio.js';
 import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'runCard', 'stopRun', 'resumeWorkflow'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -40,9 +51,21 @@ export const ANYAGENT_WEB_RUN_BY_NAME = 'AnyAgent Web';
 
 export const NOT_ALLOWED_FROM_WEB = 'Not allowed from the web';
 
+/** UI-194: what "Allow access…" is for: a waiting request, or the left-out call of a step. */
+export type IWebPermissionTarget = { readonly type: 'request'; readonly id: string } | { readonly type: 'leftOut'; readonly id: string };
+
+const PLAIN_ID = /^[A-Za-z0-9_-]{1,120}$/;
+
 export type AnyAgentWebPlan =
 	| { readonly kind: 'tool'; readonly toolId: string; readonly parameters: Record<string, unknown> }
-	| { readonly kind: 'chatSend'; readonly text: string; readonly sessionId?: string }
+	/** UI-193: `attachments` only when the message has some */
+	| { readonly kind: 'chatSend'; readonly text: string; readonly sessionId?: string; readonly attachments?: readonly IWebChatAttachment[]; readonly thinking?: AgentCentralThinking }
+	/** UI-194: a permission request of the chat `sessionId` (or a step's left-out call): answer / PIN / grant */
+	| { readonly kind: 'permissionAnswer'; readonly sessionId: string; readonly requestId: string; readonly action: string }
+	| { readonly kind: 'permissionAccess'; readonly sessionId: string; readonly target: IWebPermissionTarget; readonly pin?: string; readonly cancel?: boolean }
+	| { readonly kind: 'permissionGrant'; readonly sessionId: string; readonly target: IWebPermissionTarget; readonly choice: unknown }
+	/** UI-193: one image kept with a chat (read only) */
+	| { readonly kind: 'chatImage'; readonly sessionId: string; readonly file: string }
 	| { readonly kind: 'chatPoll'; readonly sessionId: string; readonly after?: string }
 	/** UI-156: the chats of this computer, and the messages of one (the newest `limit` before the message `before`) */
 	| { readonly kind: 'chatList' }
@@ -59,6 +82,10 @@ export type AnyAgentWebPlan =
 	| { readonly kind: 'scheduleSet'; readonly workspaceId: string; readonly ticketId: string; readonly cardId: string; readonly config: IScheduleComponentConfig }
 	/** UI-171: one piece of a TTS card's sound file (the path is checked already: attachments/<sound file>) */
 	| { readonly kind: 'ttsAudio'; readonly workspaceId: string; readonly ticketId: string; readonly audio: IWebAudioPath; readonly offset: number }
+	/** UI-195: run one card (Continue: an AI Agent card goes on from its stopped run), stop a run, resume a workflow run */
+	| { readonly kind: 'runCard'; readonly workspaceId: string; readonly ticketId: string; readonly cardId: string; readonly continueRun: boolean }
+	| { readonly kind: 'stopRun'; readonly workspaceId: string; readonly ticketId: string; readonly cardId?: string }
+	| { readonly kind: 'resumeWorkflow'; readonly workspaceId: string; readonly ticketId: string }
 	| { readonly kind: 'error'; readonly error: string };
 
 function str(v: unknown): string | undefined {
@@ -125,10 +152,57 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 		}
 		case 'chat.send': {
 			const text = typeof p.text === 'string' ? p.text.trim() : '';
-			if (!text) {
+			// UI-193: images and files sent with the message (a message may be only files)
+			const files = parseWebChatAttachments(p.attachments);
+			if (!files.ok) {
+				return { kind: 'error', error: files.error };
+			}
+			if (!text && !files.attachments.length) {
 				return { kind: 'error', error: 'The message is empty.' };
 			}
-			return { kind: 'chatSend', text, sessionId: str(p.session_id) };
+			// UI-196: the chat's Thinking level, chosen on the website (quick / standard / deep)
+			const thinking = parseThinking(p.thinking);
+			if (p.thinking !== undefined && !thinking) {
+				return { kind: 'error', error: 'thinking must be quick, standard or deep.' };
+			}
+			const level = thinking ? { thinking } : {};
+			return files.attachments.length ? { kind: 'chatSend', text, sessionId: str(p.session_id), attachments: files.attachments, ...level } : { kind: 'chatSend', text, sessionId: str(p.session_id), ...level };
+		}
+		case 'permission.answer':
+		case 'permission.access':
+		case 'permission.grant': {
+			const sessionId = str(p.session_id);
+			const requestId = str(p.request_id);
+			const leftOutKey = str(p.left_out_key);
+			if (!sessionId || !PLAIN_ID.test(sessionId)) {
+				return { kind: 'error', error: 'session_id is missing.' };
+			}
+			if (method === 'permission.answer') {
+				if (!requestId || !PLAIN_ID.test(requestId)) {
+					return { kind: 'error', error: 'request_id is missing.' };
+				}
+				return { kind: 'permissionAnswer', sessionId, requestId, action: str(p.action) ?? '' };
+			}
+			const target: IWebPermissionTarget | undefined = requestId && PLAIN_ID.test(requestId) ? { type: 'request', id: requestId } : leftOutKey && PLAIN_ID.test(leftOutKey) ? { type: 'leftOut', id: leftOutKey } : undefined;
+			if (!target) {
+				return { kind: 'error', error: 'request_id or left_out_key is missing.' };
+			}
+			if (method === 'permission.grant') {
+				return { kind: 'permissionGrant', sessionId, target, choice: p.choice };
+			}
+			// the PIN is passed on as typed (only digits); it is checked on this computer
+			const pin = typeof p.pin === 'string' ? p.pin : undefined;
+			return { kind: 'permissionAccess', sessionId, target, ...(pin !== undefined ? { pin } : {}), ...(p.cancel === true ? { cancel: true } : {}) };
+		}
+		case 'chat.image': {
+			const sessionId = str(p.session_id);
+			if (!sessionId) {
+				return { kind: 'error', error: 'session_id is missing.' };
+			}
+			if (!isWebChatImageFile(p.file)) {
+				return { kind: 'error', error: 'file must be the name of an image kept with the chat.' };
+			}
+			return { kind: 'chatImage', sessionId, file: p.file };
 		}
 		case 'chat.poll': {
 			const sessionId = str(p.session_id);
@@ -245,6 +319,32 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 				return { kind: 'error', error: offset.error };
 			}
 			return { kind: 'ttsAudio', workspaceId, ticketId, audio: audio.value, offset: offset.value };
+		}
+		case 'runCard':
+		case 'stopRun':
+		case 'resumeWorkflow': {
+			const workspaceId = str(p.workspace_id);
+			const ticketId = str(p.ticket_id);
+			if (!workspaceId) {
+				return { kind: 'error', error: 'workspace_id is missing.' };
+			}
+			if (!ticketId) {
+				return { kind: 'error', error: 'ticket_id is missing.' };
+			}
+			const cardId = typeof p.card_id === 'string' && p.card_id.trim() ? p.card_id.trim() : undefined;
+			if (method === 'resumeWorkflow') {
+				return { kind: 'resumeWorkflow', workspaceId, ticketId };
+			}
+			if (method === 'stopRun') {
+				return cardId ? { kind: 'stopRun', workspaceId, ticketId, cardId } : { kind: 'stopRun', workspaceId, ticketId };
+			}
+			if (!cardId) {
+				return { kind: 'error', error: 'card_id is missing (the id or title of the card to run).' };
+			}
+			if (p.continue !== undefined && typeof p.continue !== 'boolean') {
+				return { kind: 'error', error: 'continue must be true or false.' };
+			}
+			return { kind: 'runCard', workspaceId, ticketId, cardId, continueRun: p.continue === true };
 		}
 	}
 	return { kind: 'error', error: NOT_ALLOWED_FROM_WEB };
@@ -467,8 +567,9 @@ export function webRunRefusal(ticket: { readonly type?: string; readonly removed
 	if (ticket.isWorkspace || type === 'workspace') {
 		return 'A workspace cannot be run. Open one of its tickets and run that.';
 	}
-	if (type === 'workflow' || ticket.isSubWorkflow) {
-		return 'Workflow tickets run from their flowchart on the computer; they cannot be run from the web.';
+	// UI-195: a workflow ticket runs its flowchart (like its Run button on the computer); a Sub-Workflow runs when a node calls it
+	if (ticket.isSubWorkflow) {
+		return 'A Sub-Workflow runs when a workflow node calls it. Run that workflow instead.';
 	}
 	if (ticket.removed || ticket.category === 'Removed') {
 		return 'This ticket is removed, so it cannot be run.';

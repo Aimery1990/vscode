@@ -20,6 +20,12 @@ export type AgentEffort = 'default' | 'low' | 'medium' | 'high';
 
 export const AGENT_EFFORTS: readonly AgentEffort[] = ['default', 'low', 'medium', 'high'];
 
+/**
+ * UI-196: what a request may ask for: a card's strength, or `off` (Agent Central's Quick level): thinking off where the
+ * provider has a switch, its lowest setting where it has no switch, else nothing. Not a card setting.
+ */
+export type AgentRequestEffort = AgentEffort | 'off';
+
 /** A tool the model may call (name, description and JSON Schema of the arguments). */
 export interface IAgentLoopTool {
 	readonly name: string;
@@ -132,7 +138,7 @@ export interface IAgentLoopRequest {
 	/** CI-146: the earlier turns of the conversation, oldest first (sent before `userMessage`). */
 	readonly history?: readonly IAgentHistoryMessage[];
 	readonly tools: readonly IAgentLoopTool[];
-	readonly effort: AgentEffort;
+	readonly effort: AgentRequestEffort;
 	/** One step = one model call. */
 	readonly maxSteps: number;
 	/** Undefined: no time limit. */
@@ -197,6 +203,11 @@ export interface IAgentIntentOptions {
 	readonly context?: string;
 	/** The timeline's words are in Chinese (the user's language). */
 	readonly zh: boolean;
+	/**
+	 * UI-196 (Agent Central's Standard thinking level): the tools get only the Reason / Expected fields, the gate asks
+	 * only those, a one-item plan has no gate, and no [eval] block is asked for.
+	 */
+	readonly light?: boolean;
 }
 
 /** CI-191: how a long run saves tokens and ends with a result (see agentLongRun.ts). */

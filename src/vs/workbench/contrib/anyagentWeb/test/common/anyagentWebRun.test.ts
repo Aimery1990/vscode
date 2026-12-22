@@ -23,21 +23,21 @@ suite('AnyAgent Web: board, run and run state (ANYAG-0590 / UI-113)', () => {
 		}
 	});
 
-	test('the whitelist is tight: runTicket is the only method that runs a ticket and schedule.set (UI-168) the only one that changes a ticket value; tts.audio (UI-171) only reads a sound file (CI-162: memory.delete only deletes a memory note; UI-156: chat.list / chat.open only read)', () => {
-		assert.deepStrictEqual([...ANYAGENT_WEB_METHODS].sort(), ['chat.list', 'chat.open', 'chat.poll', 'chat.send', 'getBoard', 'getHistory', 'getRunState', 'getTicket', 'getTree', 'getWorkflow', 'getWorkflowNode', 'listWorkspaces', 'memory.delete', 'memory.list', 'memory.undo', 'runTicket', 'schedule.get', 'schedule.set', 'tts.audio']);
+	test('the whitelist is tight: runTicket and (UI-195) runCard / stopRun / resumeWorkflow are the only methods that run or stop something, and schedule.set (UI-168) the only one that changes a ticket value; tts.audio (UI-171) only reads a sound file (CI-162: memory.delete only deletes a memory note; UI-156: chat.list / chat.open only read)', () => {
+		assert.deepStrictEqual([...ANYAGENT_WEB_METHODS].sort(), ['chat.image', 'chat.list', 'chat.open', 'chat.poll', 'chat.send', 'getBoard', 'getHistory', 'getRunState', 'getTicket', 'getTree', 'getWorkflow', 'getWorkflowNode', 'listWorkspaces', 'memory.delete', 'memory.list', 'memory.undo', 'permission.access', 'permission.answer', 'permission.grant', 'runTicket', 'schedule.get', 'schedule.set', 'tts.audio', 'runCard', 'stopRun', 'resumeWorkflow'].sort());
 		assert.strictEqual(ANYAGENT_WEB_RUN_METHOD, 'runTicket');
 		assert.strictEqual(ANYAGENT_WEB_RUN_BY_NAME, 'AnyAgent Web');
-		for (const m of ['runTicketWithChildren', 'stopRun', 'setStatus', 'moveTicket', 'createTicket', 'updateTicket', 'deleteTicket', 'clearHistory', 'anyagent_run_ticket', 'hasOwnProperty']) {
+		for (const m of ['runTicketWithChildren', 'stopAll', 'setStatus', 'moveTicket', 'createTicket', 'updateTicket', 'deleteTicket', 'clearHistory', 'anyagent_run_ticket', 'hasOwnProperty']) {
 			assert.deepStrictEqual(planAnyAgentWebRequest(m, { workspace_id: 'W-0000', ticket_id: 'W-0001' }), { kind: 'error', error: NOT_ALLOWED_FROM_WEB }, m);
 		}
 	});
 
-	test('a workspace, a workflow, a Sub-Workflow ticket or a removed ticket is not run from the web', () => {
+	test('a workspace, a Sub-Workflow ticket or a removed ticket is not run from the web; a workflow ticket is (UI-195)', () => {
 		assert.strictEqual(webRunRefusal({ type: 'task' }), undefined);
 		assert.strictEqual(webRunRefusal({ type: 'freestyle', category: 'Done' }), undefined);
 		assert.ok(webRunRefusal({ isWorkspace: true }));
 		assert.ok(webRunRefusal({ type: 'Workspace' }));
-		assert.ok(webRunRefusal({ type: 'workflow' }));
+		assert.strictEqual(webRunRefusal({ type: 'workflow' }), undefined);
 		assert.ok(webRunRefusal({ type: 'x', isSubWorkflow: true }));
 		assert.ok(webRunRefusal({ type: 'task', removed: true }));
 		assert.ok(webRunRefusal({ type: 'task', category: 'Removed' }));

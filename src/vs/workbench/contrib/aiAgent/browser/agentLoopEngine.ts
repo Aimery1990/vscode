@@ -8,7 +8,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, NOTES_TRANSCRIPT, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, NO_PROGRESS_TOOLS_OFF_MESSAGE, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_MESSAGE, TOOLS_OFF_NOTICE, toolsOffDue, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
 import { coerceArgsToSchema, toolArgsErrorForModel } from '../common/toolArgs.js';
 import { failedResult, groupsNotSent, guideAfterFailure, runToolHelp, TOOL_HELP_TOOL, toolHelpTool } from '../common/toolSlim.js';
-import { buildPlanRequest, buildReplanRequest, IntentTracker, isChangeTool, IReplanDecision, IReplanDue, MAX_REPLANS_PER_ITEM, parseIntentPlan, parseReplan, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, stripStepFields, withStepFields } from '../common/intentPlan.js';
+import { buildPlanRequest, buildReplanRequest, IntentTracker, isChangeTool, IReplanDecision, IReplanDue, LIGHT_STEP_FIELDS, MAX_REPLANS_PER_ITEM, parseIntentPlan, parseReplan, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, stripStepFields, withStepFields } from '../common/intentPlan.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { AnthropicAdapter } from './llmProviders/anthropicAdapter.js';
 import { GeminiAdapter } from './llmProviders/geminiAdapter.js';
@@ -63,11 +63,12 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	const sentGroups = new Set<string>(groupOpts?.sent ?? []);
 	const isSent = (t: IAgentLoopTool) => !groupOpts || !t.group || sentGroups.has(t.group);
 	let withFields = false;
+	let stepOnly: { readonly fields: readonly string[]; readonly required: boolean } | undefined;
 	const forModel = (t: IAgentLoopTool): IAgentLoopTool => {
 		if (!withFields) {
 			return t;
 		}
-		const r = withStepFields(t.inputSchema);
+		const r = withStepFields(t.inputSchema, stepOnly);
 		stepFieldsOf.set(t.name, r.added);
 		return { ...t, inputSchema: r.schema };
 	};
@@ -261,8 +262,10 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			failed = errorText(err);
 		}
 		const parsed = parseIntentPlan(reply, intent.request);
-		tracker = new IntentTracker(parsed.plan, intent.zh, failed ? `The plan call failed, so the request is one item.\n\nOriginal error: ${failed}` : parsed.fallback);
-		planText = planBlock(parsed.plan);
+		tracker = new IntentTracker(parsed.plan, intent.zh, failed ? `The plan call failed, so the request is one item.\n\nOriginal error: ${failed}` : parsed.fallback, !!intent.light);
+		planText = planBlock(parsed.plan, !!intent.light);
+		// UI-196: the Standard level adds only Reason / Expected (required only with 2+ items)
+		stepOnly = intent.light ? { fields: LIGHT_STEP_FIELDS, required: parsed.plan.items.length > 1 } : undefined;
 		withFields = true;
 		// CI-218: every tool of the run gets its step fields now (a group added later gets them when it is sent)
 		request.tools.forEach(forModel);
