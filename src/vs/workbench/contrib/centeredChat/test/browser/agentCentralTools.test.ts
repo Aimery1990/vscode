@@ -25,6 +25,8 @@ suite('CI-136 Agent Central tool list', () => {
 		'anyagent_list_custom_modules', 'anyagent_generate_custom_module', 'anyagent_toggle_custom_module_status',
 		'anyagent_delete_custom_module', 'anyagent_list_credentials',
 		'anyagent_get_workflow_context', 'anyagent_get_workflow', 'anyagent_edit_workflow',
+		// CI-219: the flow as code (offered and described only when "Build workflows by" is Code)
+		'anyagent_workflow_code',
 		'anyagent_execute_workflow', 'anyagent_get_workflow_state', 'anyagent_resume_workflow_step', 'anyagent_stop_workflow', 'anyagent_read_run_log',
 		'CREATE_TICKETS', 'GET_TICKET', 'GET_TICKETS', 'GET_OUTPUTS', 'GET_PRIMITIVES_CATALOG',
 		'anyagent_memory_list', 'anyagent_memory_read', 'anyagent_memory_write', 'anyagent_search_chat_history',
@@ -38,7 +40,7 @@ suite('CI-136 Agent Central tool list', () => {
 		'anyagent_list_components', 'anyagent_get_component_spec', 'anyagent_validate_component_config', 'anyagent_run_component'
 	];
 	/** CI-188: described by their own block of the system prompt (only when the setting gives them), not in the tool lines. */
-	const CODING = ['anyagent_list_files', 'anyagent_read_file', 'anyagent_search_files', 'anyagent_write_file', 'anyagent_edit_file', 'anyagent_delete_file', 'anyagent_run_command', 'anyagent_explore', 'anyagent_project_map', 'anyagent_find_symbol', 'anyagent_file_outline', 'anyagent_save_project_note'];
+	const CODING = ['anyagent_workflow_code', 'anyagent_list_files', 'anyagent_read_file', 'anyagent_search_files', 'anyagent_write_file', 'anyagent_edit_file', 'anyagent_delete_file', 'anyagent_run_command', 'anyagent_explore', 'anyagent_project_map', 'anyagent_find_symbol', 'anyagent_file_outline', 'anyagent_save_project_note'];
 
 	const toolData = (id: string): IToolData => ({ id, displayName: id, modelDescription: id, source: ToolDataSource.Internal });
 	const source = (ids: string[]): IAgentCentralToolSource => {
@@ -46,9 +48,9 @@ suite('CI-136 Agent Central tool list', () => {
 		return { getTool: id => map.get(id), getAllToolsIncludingDisabled: () => map.values() };
 	};
 
-	test('the list has all 54 AnyAgent tools, each once', () => {
+	test('the list has all 55 AnyAgent tools, each once', () => {
 		assert.deepStrictEqual([...AGENT_CENTRAL_TOOL_IDS].sort(), [...EXPECTED].sort());
-		assert.strictEqual(new Set(AGENT_CENTRAL_TOOL_IDS).size, 54);
+		assert.strictEqual(new Set(AGENT_CENTRAL_TOOL_IDS).size, 55);
 	});
 
 	test('every registered listed tool is given; an unregistered one is skipped; another anyagent_* tool is added; other tools are not', () => {

@@ -18,7 +18,7 @@ import { FILE_READ_TOOLS, FileReadCheck, IShortenedResults, NO_PROGRESS_REMINDER
 export const AGENT_CENTRAL_BUILD_MAX_STEPS = 60; // CI-170: was 30
 
 /** The tools that build: a call to one of them raises the step limit of the answer. */
-export const AGENT_CENTRAL_BUILD_TOOLS: readonly string[] = ['anyagent_edit_workflow', 'anyagent_generate_custom_module'];
+export const AGENT_CENTRAL_BUILD_TOOLS: readonly string[] = ['anyagent_edit_workflow', 'anyagent_generate_custom_module', 'anyagent_workflow_code'];
 
 const READ_TOOLS = new Set<string>([
 	...AI_AGENT_PERMISSIONS.filter(p => !p.changes).flatMap(p => p.tools),
