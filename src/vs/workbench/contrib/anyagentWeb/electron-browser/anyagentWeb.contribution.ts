@@ -26,7 +26,7 @@ import { ISecretStorageService } from '../../../../platform/secrets/common/secre
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
-import { AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID } from '../../centeredChat/common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID } from '../../centeredChat/common/agentCentralWebChat.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
 import { planAnyAgentWebRequest, toolTextToResult, treeResultForWeb, workspacesResultForWeb } from '../common/anyagentWebRequests.js';
 import { WORKSPACE_PINS_STORAGE_KEY } from '../../workspacesExplorer/common/workspacePins.js';
@@ -494,6 +494,13 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 			}
 			case 'chatSend':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, { text: plan.text, session_id: plan.sessionId, ...(plan.attachments ? { attachments: plan.attachments } : {}) }) };
+			// UI-194: the PIN is passed to the check on this computer only (the request log line names the method only)
+			case 'permissionAnswer':
+				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, { session_id: plan.sessionId, request_id: plan.requestId, action: plan.action }) };
+			case 'permissionAccess':
+				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, { session_id: plan.sessionId, target: plan.target, pin: plan.pin, cancel: plan.cancel }) };
+			case 'permissionGrant':
+				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, { session_id: plan.sessionId, target: plan.target, choice: plan.choice }) };
 			case 'chatImage':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, { session_id: plan.sessionId, file: plan.file }) };
 			case 'chatPoll':

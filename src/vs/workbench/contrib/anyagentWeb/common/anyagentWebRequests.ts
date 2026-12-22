@@ -22,6 +22,9 @@
  * own attachments folder, only sound files, at most 25 MB (see anyagentWebAudio.ts). Read only.
  * UI-193 (ANYAG-0938): `chat.send` may carry images and files (checked in agentCentralWebAttachments.ts); `chat.image`
  * reads one image kept with a chat (a plain file name of that chat's image folder; read only).
+ * UI-194 (ANYAG-0939): `permission.answer` answers a permission request an Agent Central answer of that chat waits on
+ * (the request's own buttons only); `permission.access` checks the PIN on this computer (never on the server) and then
+ * gives the access panel; `permission.grant` applies the panel's choice (see agentCentralWebPermission.ts).
  */
 import { URI } from '../../../../base/common/uri.js';
 import { orderByPins, parseWorkspacePins } from '../../workspacesExplorer/common/workspacePins.js';
@@ -33,7 +36,7 @@ import { checkWebAudioOffset, checkWebAudioPath, IWebAudioPath } from './anyagen
 import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -43,10 +46,19 @@ export const ANYAGENT_WEB_RUN_BY_NAME = 'AnyAgent Web';
 
 export const NOT_ALLOWED_FROM_WEB = 'Not allowed from the web';
 
+/** UI-194: what "Allow access…" is for: a waiting request, or the left-out call of a step. */
+export type IWebPermissionTarget = { readonly type: 'request'; readonly id: string } | { readonly type: 'leftOut'; readonly id: string };
+
+const PLAIN_ID = /^[A-Za-z0-9_-]{1,120}$/;
+
 export type AnyAgentWebPlan =
 	| { readonly kind: 'tool'; readonly toolId: string; readonly parameters: Record<string, unknown> }
 	/** UI-193: `attachments` only when the message has some */
 	| { readonly kind: 'chatSend'; readonly text: string; readonly sessionId?: string; readonly attachments?: readonly IWebChatAttachment[] }
+	/** UI-194: a permission request of the chat `sessionId` (or a step's left-out call): answer / PIN / grant */
+	| { readonly kind: 'permissionAnswer'; readonly sessionId: string; readonly requestId: string; readonly action: string }
+	| { readonly kind: 'permissionAccess'; readonly sessionId: string; readonly target: IWebPermissionTarget; readonly pin?: string; readonly cancel?: boolean }
+	| { readonly kind: 'permissionGrant'; readonly sessionId: string; readonly target: IWebPermissionTarget; readonly choice: unknown }
 	/** UI-193: one image kept with a chat (read only) */
 	| { readonly kind: 'chatImage'; readonly sessionId: string; readonly file: string }
 	| { readonly kind: 'chatPoll'; readonly sessionId: string; readonly after?: string }
@@ -140,6 +152,32 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 				return { kind: 'error', error: 'The message is empty.' };
 			}
 			return files.attachments.length ? { kind: 'chatSend', text, sessionId: str(p.session_id), attachments: files.attachments } : { kind: 'chatSend', text, sessionId: str(p.session_id) };
+		}
+		case 'permission.answer':
+		case 'permission.access':
+		case 'permission.grant': {
+			const sessionId = str(p.session_id);
+			const requestId = str(p.request_id);
+			const leftOutKey = str(p.left_out_key);
+			if (!sessionId || !PLAIN_ID.test(sessionId)) {
+				return { kind: 'error', error: 'session_id is missing.' };
+			}
+			if (method === 'permission.answer') {
+				if (!requestId || !PLAIN_ID.test(requestId)) {
+					return { kind: 'error', error: 'request_id is missing.' };
+				}
+				return { kind: 'permissionAnswer', sessionId, requestId, action: str(p.action) ?? '' };
+			}
+			const target: IWebPermissionTarget | undefined = requestId && PLAIN_ID.test(requestId) ? { type: 'request', id: requestId } : leftOutKey && PLAIN_ID.test(leftOutKey) ? { type: 'leftOut', id: leftOutKey } : undefined;
+			if (!target) {
+				return { kind: 'error', error: 'request_id or left_out_key is missing.' };
+			}
+			if (method === 'permission.grant') {
+				return { kind: 'permissionGrant', sessionId, target, choice: p.choice };
+			}
+			// the PIN is passed on as typed (only digits); it is checked on this computer
+			const pin = typeof p.pin === 'string' ? p.pin : undefined;
+			return { kind: 'permissionAccess', sessionId, target, ...(pin !== undefined ? { pin } : {}), ...(p.cancel === true ? { cancel: true } : {}) };
 		}
 		case 'chat.image': {
 			const sessionId = str(p.session_id);

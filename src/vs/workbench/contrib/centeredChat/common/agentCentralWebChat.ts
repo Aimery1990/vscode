@@ -8,6 +8,7 @@ import type { IWebChatProgress } from './agentCentralProgress.js';
 import { chatDisplayName, IAgentCentralSessionUse, lastUsedAt, sessionsByRecentUse } from './agentCentralSessions.js';
 import { splitAnswerAndSteps } from './agentCentralConclusion.js';
 import type { IWebChatAttachmentShown } from './agentCentralWebAttachments.js';
+import type { IWebPermissionAnswered, IWebPermissionRequest } from './agentCentralWebPermission.js';
 
 /**
  * ANYAG-0573 (UI-108): Agent Central conversations that come from AnyAgent Web (the user's phone browser). The website
@@ -45,6 +46,10 @@ export const AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID = '_anyagent.agentCentral.we
 export const AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID = '_anyagent.agentCentral.webChat.open';
 /** UI-193: one image kept with a chat, for the website (read only). */
 export const AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID = '_anyagent.agentCentral.webChat.image';
+/** UI-194: a permission request of a chat answered from the website; its "Allow access…" (PIN, then the panel). */
+export const AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID = '_anyagent.agentCentral.webPermission.answer';
+export const AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID = '_anyagent.agentCentral.webPermission.access';
+export const AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID = '_anyagent.agentCentral.webPermission.grant';
 /** CI-162: the Memory list of AnyAgent Web (read + delete only, like the desktop Memory panel without editing). */
 export const AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID = '_anyagent.agentCentral.webMemory.list';
 export const AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID = '_anyagent.agentCentral.webMemory.delete';
@@ -133,6 +138,12 @@ export interface IWebChatPollResult {
 	readonly messages: IWebChatMessage[];
 	/** CI-162: the chat's summary for the AI; the website shows the divider after the message `after_message_id` */
 	readonly summary?: IWebChatSummary;
+	/** UI-194: the permission request the chat's answer waits on (answered with permission.answer / .access / .grant) */
+	readonly permission?: IWebPermissionRequest;
+	/** UI-194: who answered the chat's last request ("Answered on <device>") */
+	readonly permission_answered?: IWebPermissionAnswered;
+	/** UI-194: the left-out calls of the chat's latest answers (the step note's "Allow access…") */
+	readonly left_out?: readonly string[];
 }
 
 /** CI-162: what the website needs to show the CI-160 divider "Earlier messages are summarized for the AI" + View summary. */
@@ -385,6 +396,9 @@ export interface IWebChatOpenResult {
 	/** How many earlier messages are not sent ("Show earlier messages" asks for them with `before`). */
 	readonly earlier_count: number;
 	readonly summary?: IWebChatSummary;
+	readonly permission?: IWebPermissionRequest;
+	readonly permission_answered?: IWebPermissionAnswered;
+	readonly left_out?: readonly string[];
 }
 
 /**

@@ -59,7 +59,7 @@ import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecisio
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
 import { AgentCentralProgress, IAgentProgressRecord } from '../common/agentCentralProgress.js';
 import { AgentCentralProgressView, IAgentProgressRowCopy } from './agentCentralProgressView.js';
-import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatImageResult, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, webToolRefusal, progressRowCopyTexts, webToolBlockTexts } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatImageResult, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webHideHomeFolder, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, webToolRefusal, progressRowCopyTexts, webToolBlockTexts } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { renderIntentTimeline } from '../../aiAgent/browser/intentTimelineView.js';
@@ -98,6 +98,9 @@ import { instructionFilesBlock, readInstructionFiles } from '../../aiAgent/commo
 import { AgentMemoryPanel } from './agentMemoryPanel.js';
 import { attachmentsPromptBlock, dragHasFiles, DROP_TO_ATTACH_TEXT, IAttachmentForPrompt, imageMimeType, isTextAttachment, MODEL_IMAGE_MAX_BASE64, MODEL_IMAGE_MAX_SIDE, MODEL_IMAGE_MIME_TYPES, pastedFileName, sentAttachmentsShown, splitDataUrl, VOICE_NOTE_ONLY_TEXT } from '../common/agentCentralAttachments.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
+import { answeredOnText, IWebAccessPanel, IWebPermissionAnswered, IWebPermissionRequest, parseWebAccessChoice, WEB_ACCESS_DURATIONS, WEB_ANSWERED_ON_COMPUTER, WEB_ANSWERED_ON_WEB, WEB_SET_PIN_FIRST, webPermissionAnswer, webPermissionRequest, webPin } from '../common/agentCentralWebPermission.js';
+import { leftOutCallOf, ILeftOutCall } from '../../aiAgent/common/leftOutCalls.js';
+import { agentPermissionsForViews } from '../../aiAgent/browser/agentPermissionsService.js';
 import { isWebChatImageFile, IWebChatAttachment, WEB_IMAGE_SHOW_MAX_BASE64, WEB_IMAGE_SHOW_MAX_SIDE, webUserMessageAttachments } from '../common/agentCentralWebAttachments.js';
 import { CHAT_IMAGES_FOLDER_NAME, chatImageMissingText, chatImageNotKeptText, deleteChatImages, IChatImageRecord, IChatImageToKeep, parseChatImageRecords, readChatImage, saveChatImages } from '../common/agentCentralChatImages.js';
 import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
@@ -111,7 +114,7 @@ import { ISelectionTicketPlace } from '../../quickNotes/common/selectionTicket.j
 import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicket.js';
 import { RENDERED_MARKDOWN_CLASS } from '../../quickNotes/browser/selectionMarkdown.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
-import { PROTECTED_WAIT_SETTING, protectedWaitMsOf } from '../../aiAgent/common/agentProtection.js';
+import { onceMark, PROTECTED_WAIT_SETTING, ProtectedGrantLength, protectedWaitMsOf } from '../../aiAgent/common/agentProtection.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 
 interface IAttachment {
@@ -381,6 +384,22 @@ interface IVoiceRecording {
  */
 const sharedSessions: { sessions: IChatSessionRecord[]; loaded: boolean } = { sessions: [], loaded: false };
 /** UI-156: the chats an Agent Central on this computer is answering in now (the website does not send into them meanwhile). */
+/**
+ * UI-194: the website's permission state, shared by every Agent Central of this window (the floating one and the side
+ * bar each have a widget; the website's calls reach one of them, the answer runs in another).
+ * - who answered the last permission request of each chat ("Answered on <device>");
+ * - the requests the website answered (their answer is not the computer's);
+ * - the left-out calls (CI-217 step note) of each chat's latest answers, for the website's "Allow access…";
+ * - the access panel the website has open after the PIN (one at a time): the plaintext paths are kept here, on this
+ *   computer, only until the choice comes back or it is cancelled.
+ */
+const webPermission: {
+	readonly answered: Map<string, IWebPermissionAnswered>;
+	readonly answeredIds: Set<string>;
+	readonly leftOut: Map<string, string[]>;
+	access?: { readonly sessionId: string; readonly target: string; readonly plain: Map<string, string>; readonly project?: string; readonly workspace?: string; readonly who: string; readonly at: number };
+} = { answered: new Map(), answeredIds: new Set(), leftOut: new Map() };
+
 const desktopAnsweringSessions = new Set<string>();
 const onDidChangeSharedSessions = new Emitter<{ readonly from: object; readonly sessionId?: string }>();
 
@@ -575,6 +594,16 @@ export class CenteredChatWidget extends Disposable {
 	private currentSessionId: string = '';
 	/** ANYAG-0573: the reply being written for each AnyAgent Web conversation (by session id) */
 	private readonly webReplies = new Map<string, { messageId: string; text: string; done: boolean; progress: AgentCentralProgress; fullTexts: IChatFullText[] }>();
+	/** UI-194: who answered each chat's request (the website shows "Answered on <device>") */
+	readonly permissionWatch = this._register(permissionRequests.onDidChange(r => {
+		if (r.key.startsWith('central:') && !permissionRequests.isWaiting(r.id)) {
+			const sessionId = r.key.slice('central:'.length);
+			webPermission.answered.set(sessionId, { id: r.id, by: webPermission.answeredIds.has(r.id) ? WEB_ANSWERED_ON_WEB : WEB_ANSWERED_ON_COMPUTER });
+			if (webPermission.access?.target === `request:${r.id}`) {
+				webPermission.access = undefined;
+			}
+		}
+	}));
 	private historyDropdown: HTMLElement | undefined;
 	/** UI-127: the header's History button (shows "open" while the dropdown is open) */
 	private historyBtn: HTMLElement | undefined;
@@ -3520,7 +3549,156 @@ export class CenteredChatWidget extends Disposable {
 		const { session, messages, busy } = this.webChatMessages(sessionId, home);
 		// CI-162: the divider "Earlier messages are summarized for the AI" + View summary on the web too
 		const summary = webChatSummary(session.messages.map((m, i) => ({ id: webMessageId(m, i) })), session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, home);
-		return { session_id: sessionId, busy, messages: webChatMessagesAfter(messages, after), ...(summary ? { summary } : {}) };
+		return { session_id: sessionId, busy, messages: webChatMessagesAfter(messages, after), ...(summary ? { summary } : {}), ...this.webPermissionState(sessionId, home) };
+	}
+
+	/**
+	 * UI-194: the permission state of a chat for the website: the request its answer waits on (as the computer shows
+	 * it, without protected paths), who answered the last one, and the left-out calls of its latest answers.
+	 */
+	private webPermissionState(sessionId: string, home: string | undefined): { permission?: IWebPermissionRequest; permission_answered?: IWebPermissionAnswered; left_out?: string[] } {
+		const r = permissionRequests.waitingFor(`central:${sessionId}`);
+		const answered = webPermission.answered.get(sessionId);
+		const leftOut = (webPermission.leftOut.get(sessionId) ?? []).filter(k => !!leftOutCallOf(k));
+		return {
+			...(r ? { permission: webPermissionRequest(r, permissionRequests.countdownEnd(r.id), Date.now(), t => webSafeText(t, home)) } : {}),
+			...(answered ? { permission_answered: answered } : {}),
+			...(leftOut.length ? { left_out: leftOut } : {})
+		};
+	}
+
+	/** UI-194: " Answered on AnyAgent Web." after the permission line of a request the website answered. */
+	private answeredOnWebSuffix(requestId: string): string {
+		return webPermission.answeredIds.has(requestId) ? ` ${answeredOnText(WEB_ANSWERED_ON_WEB)}` : '';
+	}
+
+	/** UI-194: a button of a permission request tapped on the website; the first answer wins. */
+	public answerWebPermission(sessionId: string, requestId: string, action: string): { answered: true } {
+		this.assertChatsAllowed();
+		const r = permissionRequests.waitingFor(`central:${sessionId}`);
+		if (!r || r.id !== requestId) {
+			const by = webPermission.answered.get(sessionId);
+			throw new Error(by?.id === requestId ? answeredOnText(by.by) : 'This request is not waiting any more.');
+		}
+		const a = webPermissionAnswer(r, action);
+		if (!a) {
+			throw new Error('This request has no such button.');
+		}
+		webPermission.answeredIds.add(r.id);
+		if (!permissionRequests.answer(r.id, a)) {
+			webPermission.answeredIds.delete(r.id);
+			throw new Error(answeredOnText(WEB_ANSWERED_ON_COMPUTER));
+		}
+		return { answered: true };
+	}
+
+	/** UI-194: what "Allow access…" from the website is for: a waiting protected request of the chat, or a left-out call. */
+	private webAccessTarget(sessionId: string, target: { readonly type: 'request' | 'leftOut'; readonly id: string }): { key: string; entries: readonly string[]; project?: string; workspace?: string; level: 'read' | 'change'; who: string; request?: IPermissionRequest; call?: ILeftOutCall } {
+		if (target.type === 'request') {
+			const r = permissionRequests.waitingFor(`central:${sessionId}`);
+			if (!r || r.id !== target.id) {
+				const by = webPermission.answered.get(sessionId);
+				throw new Error(by?.id === target.id ? answeredOnText(by.by) : 'This request is not waiting any more.');
+			}
+			if (r.kind !== 'protected' && r.kind !== 'wait') {
+				throw new Error('This request has no "Allow access…".');
+			}
+			const entries = r.kind === 'wait' ? [...(r.waitEntries ?? [])] : r.hit ? [r.hit.entry] : [];
+			const level = (r.kind === 'wait' ? r.level : r.hit?.access) === 'change' ? 'change' : 'read';
+			return { key: `request:${r.id}`, entries, project: r.hit?.project ?? r.project, workspace: r.workspace, level, who: r.who, request: r };
+		}
+		const call = (webPermission.leftOut.get(sessionId) ?? []).includes(target.id) ? leftOutCallOf(target.id) : undefined;
+		if (!call) {
+			throw new Error('This result can no longer be run again. Run the request again instead.');
+		}
+		return { key: `leftOut:${target.id}`, entries: call.entries, project: call.project, workspace: call.workspace, level: call.level ?? 'read', who: call.who, call };
+	}
+
+	/**
+	 * UI-194: "Allow access…" from the website. Without a PIN: holds the 10 s countdown and says whether a PIN is set
+	 * (it is set on this computer only). With a PIN: checks it here (the same tries, lockout and waits as on the
+	 * computer) and gives the access panel with the items' paths. `cancel`: the panel was closed (the paths are dropped).
+	 */
+	public async webPermissionAccess(sessionId: string, target: { readonly type: 'request' | 'leftOut'; readonly id: string }, pin: string | undefined, cancel: boolean, home?: string): Promise<{ has_pin: boolean; locked: boolean; message?: string; panel?: IWebAccessPanel }> {
+		this.assertChatsAllowed();
+		const service = agentPermissionsForViews();
+		if (!service) {
+			throw new Error('AnyAgent on the computer cannot check the PIN yet. Try again in a moment.');
+		}
+		if (cancel) {
+			if (webPermission.access?.sessionId === sessionId) {
+				webPermission.access = undefined;
+			}
+			return { has_pin: true, locked: false };
+		}
+		const t = this.webAccessTarget(sessionId, target);
+		if (t.request) {
+			// the 10 s card waits for the choice now (as on the computer when "Allow access…" is opened)
+			permissionRequests.holdCountdown(t.request.id);
+		}
+		const status = await service.identityStatus();
+		if (!status.hasPin) {
+			return { has_pin: false, locked: false, message: WEB_SET_PIN_FIRST };
+		}
+		if (pin === undefined) {
+			return { has_pin: true, locked: status.locked, ...(status.waitText ? { message: status.waitText } : {}) };
+		}
+		const problem = webPin(pin) ? await service.verifyPin(pin) : (status.locked || status.waitMs > 0 ? status.waitText || 'Wait before you try again.' : 'Enter your 6-digit PIN.');
+		if (problem) {
+			const now = await service.identityStatus();
+			return { has_pin: true, locked: now.locked, message: problem };
+		}
+		const plain = await service.revealSome(t.entries);
+		if (!plain || plain.size === 0) {
+			return { has_pin: true, locked: false, message: 'Nothing to allow.' };
+		}
+		webPermission.access = { sessionId, target: t.key, plain, project: t.project, workspace: t.workspace, who: t.who, at: Date.now() };
+		return {
+			has_pin: true, locked: false,
+			panel: {
+				items: [...plain].map(([id, path]) => ({ id, path: webHideHomeFolder(path, home) })),
+				durations: WEB_ACCESS_DURATIONS, duration: 'once',
+				...(t.workspace ? { workspace: t.workspace } : {}), ...(t.project ? { project: webHideHomeFolder(t.project, home) } : {}),
+				scope: t.workspace ? 'workspace' : 'project', level: t.level
+			}
+		};
+	}
+
+	/**
+	 * UI-194: the access panel's choice from the website: the grant is stored here (as the computer's panel does), then
+	 * the request is answered with it, or the left-out call runs again. The paths are dropped after.
+	 */
+	public async webPermissionGrant(sessionId: string, target: { readonly type: 'request' | 'leftOut'; readonly id: string }, rawChoice: unknown): Promise<{ done: true; status: string }> {
+		this.assertChatsAllowed();
+		const service = agentPermissionsForViews();
+		const t = this.webAccessTarget(sessionId, target);
+		const open = webPermission.access;
+		if (!service || !open || open.sessionId !== sessionId || open.target !== t.key) {
+			throw new Error('Enter your PIN again first.');
+		}
+		const parsed = parseWebAccessChoice(rawChoice, [...open.plain.keys()], { workspace: open.workspace, project: open.project }, Date.now());
+		if (!parsed.ok) {
+			throw new Error(parsed.error);
+		}
+		const c = parsed.choice;
+		const project = c.scope === 'project' ? open.project : undefined;
+		const workspace = c.scope === 'workspace' ? open.workspace : undefined;
+		const length: ProtectedGrantLength | 'once' = c.duration === 'always' ? 'project' : c.duration;
+		const hits = c.entries.map(id => ({ entry: id, path: open.plain.get(id)!, ...(project ? { project } : {}) }));
+		const ok = await service.allowProtectedMany(hits, length, open.who, c.level, { ...(workspace ? { workspace } : {}), ...(c.until ? { until: c.until } : {}) });
+		webPermission.access = undefined;
+		if (!ok) {
+			throw new Error('Nothing was allowed: enter your PIN again.');
+		}
+		const marks = c.entries.map(id => onceMark(id, c.level));
+		if (t.request) {
+			webPermission.answeredIds.add(t.request.id);
+			if (!permissionRequests.answer(t.request.id, { answer: 'once', marks, level: c.level })) {
+				throw new Error(answeredOnText(WEB_ANSWERED_ON_COMPUTER));
+			}
+			return { done: true, status: c.duration === 'once' ? 'Allowed for this call.' : 'Allowed. You can revoke it on your computer in Settings > Workspace Permissions.' };
+		}
+		return { done: true, status: await t.call!.rerun(marks) };
 	}
 
 	/** UI-156: the saved chats of this computer for the website's list (the one used last first, no empty ones). */
@@ -3540,7 +3718,7 @@ export class CenteredChatWidget extends Disposable {
 		const summary = webChatSummary(session.messages.map((m, i) => ({ id: webMessageId(m, i) })), session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, home);
 		return {
 			session_id: session.id, title: webSafeText(chatDisplayName(session), home), started_on: session.source === 'web' ? 'web' : 'computer',
-			busy, messages: window.messages, earlier_count: window.earlier_count, ...(summary ? { summary } : {})
+			busy, messages: window.messages, earlier_count: window.earlier_count, ...(summary ? { summary } : {}), ...this.webPermissionState(session.id, home)
 		};
 	}
 
@@ -5512,7 +5690,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				onNote: (note: string) => { if (outcome) { outcome.note = note; } },
 				onOutside: (line: string) => { (extras.outsideReads ??= []).push(line); },
 				onWait: (waiting: boolean) => extras.onPermissionWait?.(waiting),
-				onLeftOut: (key: string) => { if (outcome) { outcome.leftOutKey = key; } }
+				onLeftOut: (key: string) => {
+					if (outcome) {
+						outcome.leftOutKey = key;
+					}
+					// UI-194: the website offers "Allow access…" for it too (the newest few per chat)
+					webPermission.leftOut.set(chatSessionId, [...(webPermission.leftOut.get(chatSessionId) ?? []), key].slice(-5));
+				}
 			} : undefined;
 			let copyNotes: readonly string[] = [];
 			if (!web && writesText(toolId)) {
@@ -5821,7 +6005,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const view = renderPermissionRequest(ask.host, request, a => permissionRequests.answer(request.id, a));
 		view.scrollIntoView({ block: 'nearest' });
 		return this.whileRequestShown(permissionRequests.ask(request, token).then(a => {
-			ask.onToken(`>\n> **Permission:** ${permissionNoteText(request, a)}\n`);
+			ask.onToken(`>\n> **Permission:** ${permissionNoteText(request, a)}${this.answeredOnWebSuffix(request.id)}\n`);
 			return a;
 		}), ask).finally(() => view.remove());
 	}
@@ -6036,7 +6220,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					}
 					return;
 				}
-				ask?.onToken(`>\n> **Permission:** ${permissionNoteText(request, a)}\n`);
+				ask?.onToken(`>\n> **Permission:** ${permissionNoteText(request, a)}${this.answeredOnWebSuffix(request.id)}\n`);
 				if (request.outside && isAllowAnswer(a)) {
 					ask?.onOutside?.(outsideReadLine(request));
 				}
