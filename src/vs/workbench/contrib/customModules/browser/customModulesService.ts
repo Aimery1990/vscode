@@ -498,6 +498,10 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 					const stat = await this.fileService.resolve(globalDir);
 					if (stat.children) {
 						for (const child of stat.children) {
+							// UI-203: only template files; other files there (e.g. .deleted_templates.json, UI-95) and folders are never deleted
+							if (child.isDirectory || !/\.ya?ml$/i.test(child.name)) {
+								continue;
+							}
 							const id = child.name.replace(/\.yaml$|\.yml$/i, '').toLowerCase();
 							// CI-112: built-in templates are never deleted (also when a caller's list leaves them out);
 							// CI-151: neither is a leftover template of a retired type (it is not listed, so never in the list)
@@ -517,6 +521,9 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 						const stat = await this.fileService.resolve(localDir);
 						if (stat.children) {
 							for (const child of stat.children) {
+								if (child.isDirectory || !/\.ya?ml$/i.test(child.name)) {
+									continue;
+								}
 								const id = child.name.replace(/\.yaml$|\.yml$/i, '').toLowerCase();
 								// CI-112 / CI-151: built-in templates and leftovers of retired types are never deleted
 								if (!activeIdsLower.has(id) && !isBuiltInTemplateId(id) && !isRetiredTemplateId(id)) {

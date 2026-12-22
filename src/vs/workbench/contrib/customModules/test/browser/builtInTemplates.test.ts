@@ -276,6 +276,16 @@ suite('built-in ticket type templates (CI-112)', () => {
 		assert.ok(!(await materializeBuiltInTemplates(fileService, URI.joinPath(globalDir, '..', 'fresh'))).created.some(u => u.path.endsWith('/analysis.yaml')));
 	});
 
+	test('UI-203: a save never deletes non-template files of the template folders (the UI-95 deleted-templates record)', async () => {
+		const record = URI.joinPath(globalDir, '.deleted_templates.json');
+		await fileService.writeFile(record, VSBuffer.fromString('{"deleted":[{"id":"gone","deletedAt":"2026-12-20T10:00:00.000Z"}]}\n'));
+		const wsNote = URI.joinPath(ws, '.agents', 'entity_type', 'notes.txt');
+		await fileService.writeFile(wsNote, VSBuffer.fromString('keep\n'));
+		await svc.saveCustomModules(await svc.getCustomModules(ws, { preferGlobal: true }), ws);
+		assert.ok(await fileService.exists(record), 'record kept');
+		assert.ok(await fileService.exists(wsNote), 'other workspace file kept');
+	});
+
 	test('CI-228: Workflow is a built-in canvas type (no template)', () => {
 		assert.ok(isBuiltInCanvasTypeId('workflow') && isBuiltInCanvasTypeId('Workflow') && !isBuiltInTemplateId('workflow'));
 		assert.match(WORKFLOW_BUILT_IN_DESCRIPTION, /canvas/);
