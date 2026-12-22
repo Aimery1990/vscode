@@ -8,7 +8,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import {
-	applyOpenScore, contentText, countBlanks, describeQuizResult, formatSeconds, IQuizConfig, IQuizOption, IQuizOrderItem, IQuizQuestion,
+	applyOpenScore, contentText, formatLocalTime, countBlanks, describeQuizResult, formatSeconds, IQuizConfig, IQuizOption, IQuizOrderItem, IQuizQuestion,
 	IQuizResult, IQuizTicketValue, isContentEmpty, mediaKindOfFile, QUIZ_QUESTION_TYPES, QUIZ_SOURCE_CHECK_TEXT, QUIZ_TYPE_LABELS, QuizAnswer,
 	QuizContent, QuizContentPart, QuizDifficulty, QuizQuestionType, questionPoints, quizOwnSettings, scoreQuiz, shuffledFor
 } from '../common/quizComponent.js';
@@ -245,10 +245,21 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 				plays = { ...plays, [key]: used() + 1 };
 				session.plays = plays;
 				playsDirty = true;
-				el.currentTime = start;
+				if (Math.abs(el.currentTime - start) > 0.05) {
+					// play once the seek back to the start is done (play() during a seek can stall)
+					el.currentTime = start;
+					const once = addDisposableListener(el, 'seeked', () => { once.dispose(); startPlaying(); });
+					store.add(once);
+					return;
+				}
 			}
-			void el.play().catch(() => { savePlays(); showLeft(); });
+			startPlaying();
 		}));
+		const startPlaying = () => {
+			void el.play().catch(() => { resumable = false; setPlaying(false); savePlays(); showLeft(); });
+		};
+		// a clip that cannot go on (decode error, stalled source) does not stay on "Pause"
+		store.add(addDisposableListener(el, 'error', () => { resumable = false; setPlaying(false); savePlays(); showLeft(); }));
 		const savePlays = () => {
 			if (playsDirty) {
 				playsDirty = false;
@@ -352,7 +363,9 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			const fillInputs = q.type === 'fill' ? (i: number) => {
 				const inp = $<HTMLInputElement>('input.quiz-blank', { type: 'text', 'aria-label': `Blank ${i + 1}`, 'data-blank': String(i), spellcheck: 'false' });
 				inp.value = Array.isArray(given) ? given[i] ?? '' : '';
-				inp.disabled = submitted || !!options.readOnly;
+				// read-only (not disabled) after submit, so the learner's text stays plainly visible
+				inp.readOnly = submitted || !!options.readOnly;
+				inp.classList.toggle('quiz-submitted', submitted);
 				if (submitted && q.blanks?.[i]) {
 					inp.title = `Accepted: ${q.blanks[i].accepted.join(' | ')}`;
 				}
@@ -375,7 +388,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			} else if (q.type === 'open') {
 				const ta = append(controls, $<HTMLTextAreaElement>('textarea.quiz-open-input', { rows: '4', placeholder: 'Write your answer', 'aria-label': 'Your answer' }));
 				ta.value = typeof given === 'string' ? given : '';
-				ta.disabled = submitted || !!options.readOnly;
+				ta.readOnly = submitted || !!options.readOnly;
 				store.add(addDisposableListener(ta, 'input', () => { answers[q.id] = ta.value; }));
 			} else if (q.type === 'order') {
 				renderOrder(controls, q, given, submitted);
@@ -410,8 +423,20 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			const row = append(host, $('label.quiz-option', { 'data-option-id': opt.id }));
 			const inp = append(row, $<HTMLInputElement>('input', { type: multi ? 'checkbox' : 'radio', name: group, value: opt.id }));
 			inp.checked = chosen.has(opt.id);
-			inp.disabled = submitted || !!options.readOnly;
+			const locked = submitted || !!options.readOnly;
+			if (locked) {
+				// not "disabled" (a disabled radio / box is drawn grey, so the choice could not be seen): it stays as
+				// drawn and cannot be changed
+				inp.setAttribute('aria-disabled', 'true');
+				inp.tabIndex = -1;
+				row.classList.add('quiz-option-locked');
+				store.add(addDisposableListener(row, 'click', e => e.preventDefault()));
+			}
 			renderContent(row, opt.content, q, `${q.id}.${opt.id}`, submitted);
+			if (submitted && chosen.has(opt.id)) {
+				row.classList.add('quiz-option-chosen');
+				append(row, accPill('Your answer', 'accent', Codicon.account)).classList.add('quiz-your-answer');
+			}
 			if (submitted && opt.correct) {
 				row.classList.add('quiz-option-correct');
 				append(row, accPill('Right answer', 'success', Codicon.check));
@@ -563,7 +588,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			append(box, $('span.acc-output-empty', undefined, 'Not taken yet. Answer the questions and click Submit answers.'));
 		} else {
 			append(box, $('div.quiz-output-line', undefined, describeQuizResult(lastResult)));
-			append(box, $('div.quiz-output-when', undefined, `Submitted ${lastResult.submittedAt.replace('T', ' ').replace(/\.\d+Z$/, ' UTC')}`));
+			append(box, $('div.quiz-output-when', undefined, `Submitted: ${formatLocalTime(lastResult.submittedAt)}`));
 			const tbl = append(box, $('div.quiz-output-rows'));
 			lastResult.questions.forEach((r, i) => {
 				append(tbl, $('div.quiz-output-row', { 'data-question-id': r.id }, $('span', undefined, `${i + 1}. ${QUIZ_TYPE_LABELS[r.type]}`), $('span', undefined, r.pending ? 'not scored yet' : `${r.score} / ${r.max}`)));

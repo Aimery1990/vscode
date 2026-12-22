@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import {
-	applyOpenScore, batchChunks, checkQuestionSource, chunkMaterial, countBlanks, describeQuizResult, distributeCounts, effectiveQuizConfig, extractJson,
+	applyOpenScore, batchChunks, formatLocalTime, checkQuestionSource, chunkMaterial, countBlanks, describeQuizResult, distributeCounts, effectiveQuizConfig, extractJson,
 	IQuizQuestion, normalizeAnswerText, normalizeContent, normalizeQuestion, normalizeQuestions, normalizeQuizTicketValue, parseGeneratedQuestions,
 	parseOpenScore, pickQuizConfig, quizConfigProblems, quizMainOutput, quizMediaFiles, quizOwnSettings, scoreQuestion, scoreQuiz, shuffledFor, textContainsQuote
 } from '../../common/quizComponent.js';
@@ -159,6 +159,12 @@ suite('quizComponent (CI-220)', () => {
 		assert.match(errs, /needs at least 2 options/);
 		assert.match(errs, /difficulty is easy, medium or hard/);
 		assert.deepStrictEqual(quizConfigProblems({ quizQuestions: '[not json' }).map(p => p.prop), ['quizQuestions']);
+	});
+
+	test('the submit time is shown in local time like the "Executed: ..." lines', () => {
+		const d = new Date(2026, 11, 21, 20, 52, 6);
+		assert.strictEqual(formatLocalTime(d.toISOString()), '2026-12-21 20:52:06');
+		assert.strictEqual(formatLocalTime('not a time'), 'not a time');
 	});
 
 	test('the learner order of options is the same each time and keeps every option', () => {

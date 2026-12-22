@@ -144,6 +144,16 @@ function round2(n: number): number {
 	return Math.round(n * 100) / 100;
 }
 
+/** "2026-12-21 20:52:06" in local time (as the app's "Executed: ..." lines) of an ISO time; other text as it is. */
+export function formatLocalTime(iso: string): string {
+	const d = new Date(iso);
+	if (!iso || isNaN(d.getTime())) {
+		return iso;
+	}
+	const p = (n: number) => String(n).padStart(2, '0');
+	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
 /** "1:05" for 65 seconds. */
 export function formatSeconds(s: number): string {
 	const t = Math.max(0, Math.round(s));

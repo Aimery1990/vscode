@@ -217,6 +217,31 @@
 	border-color: var(--vscode-errorForeground);
 }
 
+/* after submit: the choice stays drawn as chosen (not greyed), the row cannot be changed */
+.quiz-option-locked {
+	cursor: default;
+}
+
+.quiz-option-locked:hover {
+	background: transparent;
+}
+
+.quiz-option-locked input {
+	pointer-events: none;
+	accent-color: var(--acc-accent, var(--vscode-textLink-foreground));
+}
+
+.quiz-option-chosen {
+	background: var(--acc-hover, rgba(128, 128, 128, 0.12));
+	font-weight: 600;
+}
+
+.quiz-blank.quiz-submitted,
+.quiz-open-input:read-only {
+	opacity: 1;
+	color: var(--vscode-input-foreground);
+}
+
 .quiz-open-input,
 .quiz-material-text,
 .quiz-content-text,
