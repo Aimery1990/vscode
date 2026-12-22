@@ -5,13 +5,25 @@
 import { workflowCodeBuildGuidance } from '../../workflowsManager/common/workflowCode.js';
 
 /*
- * CI-219 (ANYAG-0933): how Agent Central builds workflows (Settings > Agent Customizations > "Build workflows by"):
- * - canvas (default): with anyagent_edit_workflow operations, as before; anyagent_workflow_code is not offered;
+ * CI-219 (ANYAG-0933): how Agent Central builds workflows:
+ * - canvas: with anyagent_edit_workflow operations; anyagent_workflow_code is not offered;
  * - code: it reads the flow as code and writes the whole flow with ONE anyagent_workflow_code call.
+ * CI-218 (2026-12-21, the user's decision): this is AnyAgent's implementation choice, not a user option. There is no
+ * setting: Agent Central always uses BUILD_WORKFLOWS_BY (the method judged best, today canvas). The code path stays in
+ * the code base (tool, compiler, read-back) so both can be improved; automated tests and the CI-173 benchmark switch it
+ * with the dev-only environment variable ANYAGENT_AUTOTEST_BUILD_WORKFLOWS_BY (dev builds only, never shown to users).
  */
 
-export const BUILD_WORKFLOWS_BY_SETTING = 'anyagent.agentCentral.buildWorkflowsBy';
 export type BuildWorkflowsBy = 'canvas' | 'code';
+/** The method Agent Central uses (change here to switch it for everyone). */
+export const BUILD_WORKFLOWS_BY: BuildWorkflowsBy = 'canvas';
+/** Dev builds only (tests, benchmark): "code" or "canvas" overrides BUILD_WORKFLOWS_BY. */
+export const ANYAGENT_AUTOTEST_BUILD_MODE_ENV = 'ANYAGENT_AUTOTEST_BUILD_WORKFLOWS_BY';
+
+/** The method of this run: BUILD_WORKFLOWS_BY, or (dev builds only) the test environment variable. */
+export function effectiveBuildMode(isBuilt: boolean, envValue: string | undefined): BuildWorkflowsBy {
+	return !isBuilt && (envValue === 'code' || envValue === 'canvas') ? envValue : BUILD_WORKFLOWS_BY;
+}
 export const WORKFLOW_CODE_TOOL_ID = 'anyagent_workflow_code';
 
 export function buildWorkflowsBy(value: unknown): BuildWorkflowsBy {

@@ -19,7 +19,6 @@ import './agentCentralToolsDev.contribution.js';
 import './agentFocusService.js';
 import './agentCentralSideView.js';
 import './builtInChatSwitch.js';
-import './agentCentralBuildMode.contribution.js';
 import './agentMemoryService.js';
 import './agentMemoryTools.js';
 import './agentMemoryWebCommands.js';

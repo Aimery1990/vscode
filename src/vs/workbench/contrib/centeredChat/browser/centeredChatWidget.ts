@@ -25,7 +25,7 @@ import { ILanguageModelToolsService, IToolResult } from '../../../contrib/chat/c
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
 import { centralToolGroups, groupsOfTools, slimAgentTool } from '../../aiAgent/common/toolSlim.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { BUILD_WORKFLOWS_BY_SETTING, BuildWorkflowsBy, buildWorkflowsBy, promptForBuildMode, toolsForBuildMode, WORKFLOW_CODE_TOOL_ID } from '../common/agentCentralBuildMode.js';
+import { ANYAGENT_AUTOTEST_BUILD_MODE_ENV, BUILD_WORKFLOWS_BY, BuildWorkflowsBy, effectiveBuildMode, promptForBuildMode, toolsForBuildMode, WORKFLOW_CODE_TOOL_ID } from '../common/agentCentralBuildMode.js';
 import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool, READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
 import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, deniedResultText, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, unansweredResultText } from '../../aiAgent/common/permissionRequest.js';
@@ -5740,12 +5740,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		return web ? allowed.filter(t => isAgentCentralWebTool(t.id) && !isCodingTool(t.id) && !isComponentTool(t.id)) : toolsForBuildMode(allowed, this.buildWorkflowsBy());
 	}
 
-	/** CI-219: how Agent Central builds workflows (the setting "Build workflows by"). */
+	/** CI-219 / CI-218: how Agent Central builds workflows (no setting: BUILD_WORKFLOWS_BY; dev builds: the test variable). */
 	private buildWorkflowsBy(): BuildWorkflowsBy {
 		try {
-			return buildWorkflowsBy(this.instantiationService.invokeFunction(a => a.get(IConfigurationService)).getValue(BUILD_WORKFLOWS_BY_SETTING));
+			const built = this.instantiationService.invokeFunction(a => a.get(IWorkbenchEnvironmentService).isBuilt);
+			return effectiveBuildMode(built, processEnv[ANYAGENT_AUTOTEST_BUILD_MODE_ENV]);
 		} catch {
-			return 'canvas';
+			return BUILD_WORKFLOWS_BY;
 		}
 	}
 

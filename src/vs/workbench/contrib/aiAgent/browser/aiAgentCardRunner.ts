@@ -8,6 +8,8 @@ import { IAgentCredentialService } from '../../agentsManager/common/agentsManage
 import { isOwnServerKey } from '../../agentsManager/common/ownServer.js';
 import { AGENT_TOOLS, writesText } from '../common/agentToolRegistry.js';
 import { cardToolGroups, slimAgentTool } from '../common/toolSlim.js';
+import { ANYAGENT_AUTOTEST_BUILD_MODE_ENV, effectiveBuildMode, WORKFLOW_CODE_TOOL_ID } from '../../centeredChat/common/agentCentralBuildMode.js';
+import { env as processEnv } from '../../../../base/common/process.js';
 import { AGENT_WORK_GUIDE, isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
 import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -399,6 +401,10 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		if (deps.askPermission && deps.coding) {
 			// CI-202: the file, command and component tools are given; a call that needs more than is ticked asks the user
 			[...CODING_TOOL_DEFS.map(t => t.id), RUN_COMPONENT_TOOL].forEach(id => allowed.add(id));
+		}
+		// CI-218: the workflow-as-code tool only when AnyAgent builds workflows by code (BUILD_WORKFLOWS_BY; dev builds: the test variable)
+		if (effectiveBuildMode(!processEnv['VSCODE_DEV'], processEnv[ANYAGENT_AUTOTEST_BUILD_MODE_ENV]) !== 'code') {
+			allowed.delete(WORKFLOW_CODE_TOOL_ID);
 		}
 		// CI-193: anyagent_explore is given below, only when the model is chosen automatically
 		const toolData = [...allowed].filter(id => id !== EXPLORE_TOOL).map(id => deps.tools.getTool(id)).filter((t): t is IToolData => !!t);
