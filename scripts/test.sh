@@ -26,7 +26,16 @@ test -d node_modules || npm i
 
 # Get electron
 if [[ -z "${VSCODE_SKIP_PRELAUNCH}" ]]; then
+	# A re-download replaces the app bundle and drops the Dock start-up link launch.sh made (Contents/Resources/app);
+	# put it back if it was there, so clicking the AnyAgent icon does not open the default Electron page.
+	DOCK_LINK_WAS_SET=""
+	if [[ "$OSTYPE" == "darwin"* ]] && [ -L "./.build/electron/$NAME.app/Contents/Resources/app" ]; then
+		DOCK_LINK_WAS_SET=1
+	fi
 	npm run electron
+	if [ -n "$DOCK_LINK_WAS_SET" ] && [ ! -e "./.build/electron/$NAME.app/Contents/Resources/app" ] && [ -f "$ROOT/launch.sh" ]; then
+		bash "$ROOT/launch.sh" --dock-setup || true
+	fi
 fi
 
 # Unit Tests

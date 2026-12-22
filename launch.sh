@@ -432,6 +432,11 @@ while [[ $# -gt 0 ]]; do
             build_client
             exit 0
             ;;
+        --dock-setup)
+            # Only re-apply the Dock / Finder start-up link (used by scripts/test.sh after an Electron re-download)
+            [[ "$OSTYPE" == "darwin"* ]] && [ -d "$APP_BUNDLE" ] && setup_dock_launch
+            exit 0
+            ;;
         -d|--dev)
             MODE="dev"
             shift
