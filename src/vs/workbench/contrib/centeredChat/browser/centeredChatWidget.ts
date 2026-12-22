@@ -113,7 +113,6 @@ import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicke
 import { RENDERED_MARKDOWN_CLASS } from '../../quickNotes/browser/selectionMarkdown.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { PROTECTED_WAIT_SETTING, protectedWaitMsOf } from '../../aiAgent/common/agentProtection.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 
 interface IAttachment {
 	name: string;
