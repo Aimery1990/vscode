@@ -152,6 +152,8 @@ export interface ILlmAdapter {
 	 * the tools out, Anthropic and Gemini keep them (the conversation has tool calls) with tool choice "none".
 	 */
 	setToolsOff(off: boolean): void;
+	/** CI-218: the tools of the next requests (a tool group the model asked for is added during the run). */
+	setTools(tools: readonly IAgentLoopTool[]): void;
 	/**
 	 * CI-148: shortens the conversation so the next request has at most `maxChars` characters (older tool results
 	 * first, then earlier turns, then the newest tool results; see shrinkToFit). Returns what it did.

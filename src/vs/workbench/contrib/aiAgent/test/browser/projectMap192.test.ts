@@ -101,7 +101,8 @@ suite('CI-192 project map tools and notes', () => {
 		const config = effectiveAiAgentConfig(pickAiAgentConfig({ agentGoal: 'x', agentTools: ['files.read'] }), {});
 		const prompt = buildAiAgentSystemPrompt({ config, cardLabel: 'Agent', instructions: '' }, ['anyagent_read_file', PROJECT_MAP_TOOL], ['/p'], '=== PROJECT OVERVIEW ===\nPROJECT OVERVIEW: /p');
 		assert.ok(prompt.indexOf('FILES AND COMMANDS') < prompt.indexOf('=== PROJECT OVERVIEW ==='));
-		assert.ok(prompt.includes(`- ${PROJECT_MAP_TOOL}: See what is in a folder of the project`));
+		// CI-218: the tools are named (their short lines are the tools' own descriptions)
+		assert.ok(prompt.includes(`Tools you may use (no others): anyagent_read_file, ${PROJECT_MAP_TOOL}.`));
 		const without = buildAiAgentSystemPrompt({ config, cardLabel: 'Agent', instructions: '' }, ['anyagent_read_file'], ['/p']);
 		assert.ok(!without.includes('=== PROJECT OVERVIEW ==='));
 	});

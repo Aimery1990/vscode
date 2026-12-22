@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { conversationTurns, IAgentImage, IAgentToolCall, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
+import { conversationTurns, IAgentImage, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
 import { EFFORT_NOT_SUPPORTED_NOTICE, effortParamsFor, IEffortParams, isEffortRejection } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
@@ -63,7 +63,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 	/** CI-191: the index of the last message of the previous request (its cache breakpoint is sent again). */
 	private previousEnd = -1;
 
-	constructor(private readonly options: ILlmAdapterOptions) {
+	constructor(private options: ILlmAdapterOptions) {
 		this.messages = conversationTurns(options.history, options.userMessage).map(t => ({ role: t.role, content: t.text }));
 		this.historyCount = this.messages.length - 1;
 		this.images = options.userImages ?? [];
@@ -121,6 +121,10 @@ export class AnthropicAdapter implements ILlmAdapter {
 
 	/** UI-185: the model may only write text now */
 	private toolsOff = false;
+
+	setTools(tools: readonly IAgentLoopTool[]): void {
+		this.options = { ...this.options, tools };
+	}
 
 	setToolsOff(off: boolean): void {
 		this.toolsOff = off;

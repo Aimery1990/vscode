@@ -5,6 +5,8 @@
 import './media/centeredChat.css';
 import { $, append, addDisposableListener, clearNode, getWindow, isHTMLInputElement, isHTMLTextAreaElement } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { Schemas } from '../../../../base/common/network.js';
+import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
 import { IAgentCredentialService, IAgentCredential, getDefaultBaseUrl, isOpenAICompatibleProvider, resolveDefaultModelId } from '../../../contrib/agentsManager/common/agentsManager.js';
@@ -21,6 +23,7 @@ import { RequestChannelClient } from '../../../../platform/request/common/reques
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { ILanguageModelToolsService, IToolResult } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
+import { centralToolGroups, groupsOfTools, slimAgentTool } from '../../aiAgent/common/toolSlim.js';
 import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool, READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
 import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, deniedResultText, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, unansweredResultText } from '../../aiAgent/common/permissionRequest.js';
@@ -34,7 +37,8 @@ import { AI_AGENT_PERMISSIONS, DEFAULT_AI_AGENT_PERMISSIONS } from '../../aiAgen
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from '../../workflowsManager/browser/aiAgentRunTools.js';
 import { createSubWorkflowCallChain } from '../../workflowsManager/common/subWorkflowCallGraph.js';
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
-import { ICodingToolRun, ICodingToolsService, requestForAsk } from '../../aiAgent/browser/codingToolsService.js';
+import { CENTRAL_CODING_FOLDERS_SETTING, ICodingToolRun, ICodingToolsService, requestForAsk } from '../../aiAgent/browser/codingToolsService.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 // CI-193: model routing (the Fast model for look-ups and summaries) and the anyagent_explore helper
 import { agentRoutingFor, inputPriceReader, isAutoModelOn, pickContextFor, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
 import { EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
@@ -437,6 +441,8 @@ export interface IChatSessionRecord {
 	title: string;
 	/** UI-132: the name the user gave the chat; shown instead of {@link title}, which never overwrites it. */
 	customTitle?: string;
+	/** CI-218: tool groups this chat asked for or used (sent again in its next answers; toolSlim.ts). */
+	toolGroups?: string[];
 	createdAt: number;
 	updatedAt: number;
 	workspaceId?: string;
@@ -548,6 +554,8 @@ export class CenteredChatWidget extends Disposable {
 	// CI-147: Agent Central in the side bar (docked in a view instead of floating over the window)
 	private dockedHost: HTMLElement | undefined;
 	private focusTracker: AgentFocusTracker | undefined;
+	/** CI-218: the focus of the message being answered (its view; whether a ticket is in focus). */
+	private sendToolFocus: { readonly view?: AgentFocusView; readonly ticket: boolean } | undefined;
 	private focusChipsContainer: HTMLElement | undefined;
 	/** The tab / selection sent with the message being answered (its system prompt section). */
 	private pendingFocusPrompt = '';
@@ -4551,7 +4559,6 @@ ${AGENT_CENTRAL_REAL_TOOLS_RULE}
 
 ${AGENT_CENTRAL_LATEST_MESSAGE_RULE}
 
-AVAILABLE ANYAGENT TOOLS (each tool's own description has the details; if one below is not in your tool list, this build does not have it: never pretend to call it):
 ${describeAgentCentralToolsForPrompt()}
 Only start or stop a workflow run when the user asks.
 
@@ -5049,6 +5056,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (focusTab) {
 			this._setTicketFocus({ workspaceId: focusTab.workspaceId, ticketId: focusTab.ticketId, entityUri: focusTab.folder });
 		}
+
+		// CI-218: what this message is about decides the tool groups of its answer (the focus may change while it runs)
+		this.sendToolFocus = { view: focusTab?.view, ticket: !!focusTab || !!this.ticketFocus?.ticketId };
 
 		// CI-53: the tag names the ticket's exact folder too, so a nested ticket is never confused with its parent
 		await this._ensureTicketFocusPath();
@@ -5713,6 +5723,29 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		return web ? allowed.filter(t => isAgentCentralWebTool(t.id) && !isCodingTool(t.id) && !isComponentTool(t.id)) : allowed;
 	}
 
+	/**
+	 * CI-218: the tool groups Agent Central sends now, from explicit state only: the open tab's view (a workflow canvas)
+	 * or no ticket in focus (the workspace root), whether its settings let it read files, and the groups this chat asked
+	 * for or used before.
+	 */
+	private centralToolGroupsNow(earlier: readonly string[] | undefined): string[] {
+		const tab = this.dockedHost ? this.focusTracker?.tab : undefined;
+		const focus = this.sendToolFocus ?? { view: tab?.view, ticket: !!tab || !!this.ticketFocus?.ticketId };
+		// files: "Files and Commands" is Full (set up for coding), coding folders were added, or a file of the computer is the active editor
+		let files = false;
+		try {
+			const coding = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
+			const active = this.instantiationService.invokeFunction(a => a.get(IEditorService)).activeEditor?.resource;
+			// or the user added coding folders to Agent Central (its "Coding Folders" setting)
+			const folders = this.instantiationService.invokeFunction(a => a.get(IConfigurationService)).getValue<unknown>(CENTRAL_CODING_FOLDERS_SETTING);
+			const hasFolders = Array.isArray(folders) && folders.some(f => typeof f === 'string' && f.trim());
+			files = coding.centralMode() === 'full' || hasFolders || (!focus.ticket && active?.scheme === Schemas.file);
+		} catch {
+			files = false;
+		}
+		return centralToolGroups({ ...focus, files, earlier });
+	}
+
 	/** CI-189: the card permissions Agent Central has now (its settings). */
 	private centralPermissions(): string[] {
 		try {
@@ -6008,11 +6041,16 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-212: a model on the user's own server (no per-token cost): no step limit, a time limit (AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS)
 		const limits = agentCentralLimits({ ownServer: options.ownServer ?? isOwnServerKey(options.credential), coding: codingOn, web, testTimeLimitMs: this.testCentralTimeLimitMs() });
 		const centralMaxSteps = limits.maxSteps;
-		const allTools = this.chatToolData(web).map(tool => ({
-			name: tool.id,
-			description: tool.modelDescription || tool.userDescription || tool.displayName,
-			inputSchema: tool.inputSchema || { type: 'object', properties: {} }
-		}));
+		// CI-218: short descriptions and slim schemas (the full guide of each tool comes from anyagent_tool_help)
+		const allTools = this.chatToolData(web).map(slimAgentTool);
+		// CI-218: the tool groups this answer sends (the focus, the settings, the groups this chat asked for or used)
+		const chatSession = options.chatSessionId ? this.sessions.find(s => s.id === options.chatSessionId) : undefined;
+		const rememberGroups = (groups: readonly string[]) => {
+			if (chatSession && groups.some(g => !chatSession.toolGroups?.includes(g))) {
+				chatSession.toolGroups = [...new Set([...(chatSession.toolGroups ?? []), ...groups])];
+			}
+		};
+		const toolGroups = web ? undefined : { sent: this.centralToolGroupsNow(chatSession?.toolGroups), onAdded: rememberGroups };
 		// CI-193: which model does what in this answer; anyagent_explore (a helper on the Fast model) only when the model
 		// is chosen automatically, the key has a Fast model and Agent Central may read files (never in AnyAgent Web)
 		const mainProvider = chatLoopProvider(providerId, modelId, apiKey, customUrl);
@@ -6122,6 +6160,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			userImages: options.images,
 			history: options.history,
 			tools,
+			...(toolGroups ? { toolGroups } : {}),
 			effort: 'default',
 			maxSteps: centralMaxSteps,
 			// CI-212: own server: the time limit (the wrap-up and the tools-off steps then come near it)
@@ -6152,6 +6191,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					// UI-188: the reminder also re-plans the item (noProgress)
 					return { text: reminder ? `${repeated.text}\n\n${reminder}` : repeated.text, blocked: repeated.text, ...(reminder ? { noProgress: true } : {}) };
 				}
+				// CI-218: a tool used in this chat keeps its group sent in the chat's next answers
+				rememberGroups(groupsOfTools([call.name]));
 				const outcome: { failed?: boolean; why?: string; note?: string } = { why: call.why };
 				const text = await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
 				repeats.ran(call.name, call.args, text, step, !!outcome.failed);

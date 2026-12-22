@@ -392,14 +392,15 @@ export function planBlock(plan: IIntentPlan): string {
 // ---------------------------------------------------------------------------------------------------------------------
 // Step fields
 
+// CI-218: names and types only (they are in every tool's schema); the plan block of the task explains each in full
 const FIELD_SCHEMA: Readonly<Record<string, object>> = {
-	[STEP_FIELDS.item]: { type: 'integer', description: 'Plan item number this call works on.' },
-	[STEP_FIELDS.why]: { type: 'string', description: 'Reason: why this call (one sentence, in the language of the user\u2019s request).' },
-	[STEP_FIELDS.expect]: { type: 'string', description: 'Expected: what this call should return.' },
-	[STEP_FIELDS.last]: { type: 'string', description: 'Check of the previous call: met, partly or not, then why.' },
-	[STEP_FIELDS.progress]: { type: 'string', description: 'Progress after the previous call: none, little, half, most or done, then why.' },
-	[STEP_FIELDS.decision]: { type: 'string', description: 'After the previous call: "continue: why", "fix <step>: why it was wrong" or "change: new approach, why".' },
-	[STEP_FIELDS.done]: { type: 'string', description: '"<item number>: <one-line evidence>" when an item is finished.' }
+	[STEP_FIELDS.item]: { type: 'integer' },
+	[STEP_FIELDS.why]: { type: 'string' },
+	[STEP_FIELDS.expect]: { type: 'string' },
+	[STEP_FIELDS.last]: { type: 'string' },
+	[STEP_FIELDS.progress]: { type: 'string' },
+	[STEP_FIELDS.decision]: { type: 'string' },
+	[STEP_FIELDS.done]: { type: 'string' }
 };
 /** UI-190: listed as required in the schemas (some providers honour it; the gate enforces it anyway). */
 const REQUIRED_FIELDS: readonly string[] = [STEP_FIELDS.why, STEP_FIELDS.expect];

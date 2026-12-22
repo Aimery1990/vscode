@@ -3,9 +3,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IToolData } from '../../chat/common/tools/languageModelToolsService.js';
-import { isCodingTool } from '../../aiAgent/common/codingTools.js';
-import { EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
-import { isProjectMapTool } from '../../aiAgent/common/projectMapTools.js';
 import { AGENT_TOOLS, CENTRAL_ONLY_TOOLS } from '../../aiAgent/common/agentToolRegistry.js';
 
 /**
@@ -78,10 +75,11 @@ export function getAgentCentralToolIds(source: IAgentCentralToolSource): string[
 	return getAgentCentralToolData(source).map(t => t.id);
 }
 
-/** The "AVAILABLE ANYAGENT TOOLS" lines of the Agent Central system prompt, one tool per line. */
+/**
+ * The system prompt's line about the tools. CI-218: no list of every tool any more (it repeated the tools' own short
+ * descriptions): the tool list itself has them, and anyagent_tool_help gives a tool's full guide and the tool groups
+ * that were not sent.
+ */
 export function describeAgentCentralToolsForPrompt(): string {
-	// CI-188: the file and command tools are described by their own block, only when the setting gives them
-	// CI-193: anyagent_explore is described by its own block too, only when the model is chosen automatically
-	// CI-192: the same for the project map tools (the file guidance names them)
-	return AGENT_CENTRAL_TOOLS.filter(t => !isCodingTool(t.id) && t.id !== EXPLORE_TOOL && !isProjectMapTool(t.id)).map(t => `- ${t.id}: ${t.use}`).join('\n');
+	return 'YOUR TOOLS: the tool list of each request (a short line per tool). A tool whose line ends with "Full guide" has a full guide: anyagent_tool_help gives it. Only some tool groups are sent at first; anyagent_tool_help names the others and adds them when you ask. Never pretend to call a tool that is not in your list.';
 }

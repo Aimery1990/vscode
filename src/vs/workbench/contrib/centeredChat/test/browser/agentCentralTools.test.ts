@@ -7,7 +7,6 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IToolData, ToolDataSource } from '../../../chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_TOOL_IDS, describeAgentCentralToolsForPrompt, getAgentCentralToolIds, IAgentCentralToolSource } from '../../common/agentCentralTools.js';
 import { CenteredChatWidget } from '../../browser/centeredChatWidget.js';
-import { AGENT_TOOLS } from '../../../aiAgent/common/agentToolRegistry.js';
 import { AI_AGENT_PERMISSIONS, DEFAULT_AI_AGENT_PERMISSIONS } from '../../../aiAgent/common/aiAgentToolGroups.js';
 
 /*
@@ -37,8 +36,6 @@ suite('CI-136 Agent Central tool list', () => {
 		// CI-189: components as tools
 		'anyagent_list_components', 'anyagent_get_component_spec', 'anyagent_validate_component_config', 'anyagent_run_component'
 	];
-	/** CI-188: described by their own block of the system prompt (only when the setting gives them), not in the tool lines. */
-	const CODING = ['anyagent_list_files', 'anyagent_read_file', 'anyagent_search_files', 'anyagent_write_file', 'anyagent_edit_file', 'anyagent_delete_file', 'anyagent_run_command', 'anyagent_explore', 'anyagent_project_map', 'anyagent_find_symbol', 'anyagent_file_outline', 'anyagent_save_project_note'];
 
 	const toolData = (id: string): IToolData => ({ id, displayName: id, modelDescription: id, source: ToolDataSource.Internal });
 	const source = (ids: string[]): IAgentCentralToolSource => {
@@ -58,19 +55,13 @@ suite('CI-136 Agent Central tool list', () => {
 		assert.deepStrictEqual(getAgentCentralToolIds(source([])), []);
 	});
 
-	test('CI-22: the system prompt names every tool once, with the registry\'s words only (no hand-written tool or permission lists)', () => {
+	test('CI-22 / CI-218: the system prompt lists no tool lines (each tool\'s short line is its own description) and no hand-written tool or permission lists', () => {
 		const prompt = (CenteredChatWidget as unknown as { readonly ANYAGENT_SYSTEM_PROMPT: string }).ANYAGENT_SYSTEM_PROMPT;
-		for (const id of EXPECTED.filter(id => !CODING.includes(id))) {
-			assert.ok(prompt.includes(`- ${id}: `), id);
-		}
-		for (const id of CODING) {
+		for (const id of EXPECTED) {
 			assert.ok(!prompt.includes(`- ${id}: `), id);
 		}
 		assert.ok(prompt.includes(describeAgentCentralToolsForPrompt()));
-		// each tool line is the registry's `use`, and no other line describes the same tool by hand
-		for (const t of AGENT_TOOLS.filter(t => !CODING.includes(t.id))) {
-			assert.ok(prompt.includes(`- ${t.id}: ${t.use}`), t.id);
-		}
+		assert.match(describeAgentCentralToolsForPrompt(), /anyagent_tool_help/);
 		assert.ok(!/WHICH TOOL FOR WHAT/.test(prompt));
 		assert.ok(!/Rows of a Data Table card: anyagent_operate_ticket_table/.test(prompt));
 		assert.ok(!/text, textarea, select \/ multiselect with options/.test(prompt), 'no hand-written component list');

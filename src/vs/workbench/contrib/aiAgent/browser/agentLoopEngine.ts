@@ -3,9 +3,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
+import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
 import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, NOTES_TRANSCRIPT, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, NO_PROGRESS_TOOLS_OFF_MESSAGE, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_MESSAGE, TOOLS_OFF_NOTICE, toolsOffDue, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
 import { coerceArgsToSchema, toolArgsErrorForModel } from '../common/toolArgs.js';
+import { groupsNotSent, runToolHelp, TOOL_HELP_TOOL, toolHelpTool } from '../common/toolSlim.js';
 import { buildPlanRequest, buildReplanRequest, IntentTracker, isChangeTool, IReplanDecision, IReplanDue, MAX_REPLANS_PER_ITEM, parseIntentPlan, parseReplan, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, stripStepFields, withStepFields } from '../common/intentPlan.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { AnthropicAdapter } from './llmProviders/anthropicAdapter.js';
@@ -55,8 +56,37 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	// each tool's schema got), the task carries the plan block
 	let tracker: IntentTracker | undefined;
 	let planText = '';
-	let modelTools = request.tools;
 	const stepFieldsOf = new Map<string, string[]>();
+	// CI-218: the tool groups sent (request.toolGroups): the tools of the other groups wait until the model asks for them
+	const groupOpts = request.toolGroups;
+	const sentGroups = new Set<string>(groupOpts?.sent ?? []);
+	const isSent = (t: IAgentLoopTool) => !groupOpts || !t.group || sentGroups.has(t.group);
+	let withFields = false;
+	const forModel = (t: IAgentLoopTool): IAgentLoopTool => {
+		if (!withFields) {
+			return t;
+		}
+		const r = withStepFields(t.inputSchema);
+		stepFieldsOf.set(t.name, r.added);
+		return { ...t, inputSchema: r.schema };
+	};
+	/** The tools the model gets now: the sent groups (with the step fields once there is a plan) and anyagent_tool_help. */
+	const currentTools = (): IAgentLoopTool[] => {
+		const tools = request.tools.filter(isSent).map(forModel);
+		return groupOpts ? [...tools, toolHelpTool(groupsNotSent(request.tools, sentGroups))] : tools;
+	};
+	let modelTools: readonly IAgentLoopTool[] = currentTools();
+	/** CI-218: adds groups (asked for, or a tool of it was called); the next request has their tools. */
+	const addGroups = (groups: readonly string[]) => {
+		const fresh = groups.filter(g => !sentGroups.has(g));
+		if (!fresh.length) {
+			return;
+		}
+		fresh.forEach(g => sentGroups.add(g));
+		modelTools = currentTools();
+		adapter?.setTools(modelTools);
+		try { groupOpts?.onAdded?.(fresh); } catch { /* a listener problem never breaks the run */ }
+	};
 	const adapterFor = (userMessage: string) => createLlmAdapter({
 		transport,
 		provider: request.provider,
@@ -230,11 +260,10 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		const parsed = parseIntentPlan(reply, intent.request);
 		tracker = new IntentTracker(parsed.plan, intent.zh, failed ? `The plan call failed, so the request is one item.\n\nOriginal error: ${failed}` : parsed.fallback);
 		planText = planBlock(parsed.plan);
-		modelTools = request.tools.map(t => {
-			const r = withStepFields(t.inputSchema);
-			stepFieldsOf.set(t.name, r.added);
-			return { ...t, inputSchema: r.schema };
-		});
+		withFields = true;
+		// CI-218: every tool of the run gets its step fields now (a group added later gets them when it is sent)
+		request.tools.forEach(forModel);
+		modelTools = currentTools();
 		emitIntent();
 	};
 	/** UI-188: an item that does not progress: one re-plan call (or the cap); the message for the model. */
@@ -454,6 +483,21 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				// CI-175: a list / object parameter sent as a JSON string is taken as the list / object (the tool's schema says which)
 				const coerced = sent.argsProblem ? undefined : coerceArgsToSchema(sent.args, schemaOf.get(sent.name));
 				let call: IAgentToolCall = coerced && coerced.args !== sent.args ? { ...sent, args: coerced.args } : sent;
+				if (groupOpts && call.name === TOOL_HELP_TOOL) {
+					// CI-218: the full guides / more tool groups (no step of the plan; the next request has the groups)
+					emit({ kind: 'tool_call', step, call });
+					const help = call.argsProblem ? { text: toolArgsErrorForModel(call.name, call.argsProblem), isError: true, add: [] } : runToolHelp(call.args, request.tools, sentGroups);
+					addGroups(help.add);
+					const outcome: IAgentToolOutcome = { text: help.text, ...(help.isError ? { isError: true } : {}) };
+					toolCalls++;
+					emit({ kind: 'tool_result', step, call, outcome, durationMs: 0 });
+					return { call, outcome };
+				}
+				// CI-218: a tool of a group not sent yet (the model knew its name): it runs, and its group is sent from now on
+				const unsentGroup = groupOpts ? request.tools.find(t => t.name === call.name && !isSent(t))?.group : undefined;
+				if (unsentGroup) {
+					addGroups([unsentGroup]);
+				}
 				// UI-188: the step fields (item, why, verdict, item done) are taken out before the tool runs; a call without
 				// them runs as before (its step has no reason)
 				let stepIndex: number | undefined;
@@ -466,7 +510,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					// turns in a row, then it runs with the parts filled in code). No events: it is no step of the run.
 					// a tool that is not in the list (not allowed / unknown) has no step fields, and with the tools off (UI-185) the
 					// model saw no fields: neither is gated (they are handled as before)
-					const gate = call.argsProblem || toolsOff || !stepFieldsOf.has(call.name) ? { run: true as const, auto: [] } : tracker.gate(fields?.fields ?? {}, step, call.name, !!laterReason.get(sent));
+					const gate = call.argsProblem || toolsOff || unsentGroup || !stepFieldsOf.has(call.name) ? { run: true as const, auto: [] } : tracker.gate(fields?.fields ?? {}, step, call.name, !!laterReason.get(sent));
 					if (!gate.run) {
 						emitIntent();
 						return { call, outcome: { text: gate.message, isError: true } };
