@@ -7,7 +7,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import {
 	basicJsonSchemaProblems, buildPromptCheckScript, checkPromptJson, continuePromptConversation, IPromptChatMessage, IPromptTurn, promptCheckOf,
 	promptConversationDict, promptFixAttemptsOf, promptFixAttemptsProblem, promptFixMessage, promptFollowUpsOf, promptHistoryMessages, promptTurnsFromSaved,
-	pythonCheckVerdict, replacePromptCheckTokens, runPromptCheck
+	pythonCheckVerdict, promptRunTimeText, replacePromptCheckTokens, runPromptCheck
 } from '../../common/promptChat.js';
 import { validateComponentConfig } from '../../common/componentConfigSchema.js';
 
@@ -188,5 +188,13 @@ suite('CI-221 AI Prompt chat and answer check', () => {
 		assert.deepStrictEqual(promptTurnsFromSaved(saved).map(t => [t.user, t.answer, t.by]), [['q', 'A', undefined], ['r', 'B', 'fix']]);
 		assert.deepStrictEqual(promptTurnsFromSaved('plain text'), []);
 		assert.ok(promptFixMessage('bad').includes('Reason: bad'));
+	});
+
+	test('a saved ISO run time is shown as local date and time; other text stays', () => {
+		const iso = '2026-12-22T02:18:33.092Z';
+		const d = new Date(iso);
+		assert.strictEqual(promptRunTimeText(iso), `${d.toLocaleDateString()} ${d.toLocaleTimeString()}`);
+		assert.ok(!/\d{4}-\d\d-\d\dT\d\d:/.test(promptRunTimeText(iso)));
+		assert.strictEqual(promptRunTimeText('12/21/2026 9:17:26 PM'), '12/21/2026 9:17:26 PM');
 	});
 });

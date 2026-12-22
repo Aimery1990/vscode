@@ -146,7 +146,7 @@ import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubl
 import { ACC_ADOPT_PRIMARY_CLASS, accAdoptCardChrome, accAdoptTypeInfo } from '../../customModules/browser/componentCardAdopt.js';
 import { formatPromptCount, formatPromptTargetLine, PROMPT_OUTPUT_PLACEHOLDER, PROMPT_SETTINGS_TITLE } from '../../customModules/common/aiPromptDisplay.js';
 import { FULL_COPY_HINT, shortenForDisplay } from '../../customModules/common/fullCopyText.js';
-import { IPromptChatSettings, IPromptTurn, IPromptCheckResult, promptCheckFromSaved, promptCheckOf, promptFixMessage, promptFollowUpsOf, promptHistoryMessages, promptTurnsFromSaved, runPromptCheck } from '../../customModules/common/promptChat.js';
+import { IPromptChatSettings, IPromptTurn, IPromptCheckResult, promptCheckFromSaved, promptCheckOf, promptFixMessage, promptFollowUpsOf, promptHistoryMessages, promptRunTimeText, promptTurnsFromSaved, runPromptCheck } from '../../customModules/common/promptChat.js';
 import { createPromptChatElements, IPromptChatElements, renderPromptChat } from '../../customModules/browser/promptChatView.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { accInputSettingsTitle, accInputTypeLabel, dateKindOf, formatCount, fromNativeDateValue, isAccInputComponentType, isDateRangeType, joinRangeValue, nativeDateInputType, parseMultiselectValue, serializeMultiselectValue, splitRangeValue, toNativeDateValue } from '../../customModules/common/inputComponentDisplay.js';
@@ -26126,7 +26126,7 @@ ${rawErr}
 							accSection('prompt-output-section',
 								...accSectionHeader('Execution output', {
 									titleExtras: [part('promptStatusText', $('span.prompt-status-text.acc-pill', undefined,
-										...(lastExecutedText ? ['Executed: ', textOf(lastExecutedText)] : ['Ready'])
+										...(lastExecutedText ? ['Executed: ', textOf(promptRunTimeText(lastExecutedText))] : ['Ready'])
 									))],
 									aside: [
 										accIconButton(Codicon.copy, 'Copy output', { 'data-field-key': textOf(rawKey) }, 'prompt-copy-output-btn'),

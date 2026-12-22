@@ -471,6 +471,19 @@ export async function runPromptCheck(check: IPromptCheckSettings, turns: readonl
 	return { passed: true, reason: '', raw: raw.join('\n\n'), at, ...(note ? { note } : {}) };
 }
 
+/**
+ * A saved run time as the card shows it: an ISO time (written by ticket and workflow runs) becomes the local date and
+ * time in the app's usual format ("12/21/2026 9:17:26 PM"); any other text (already local) stays as it is.
+ */
+export function promptRunTimeText(saved: string): string {
+	const text = saved.trim();
+	if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(text)) {
+		return text;
+	}
+	const d = new Date(text);
+	return isNaN(d.getTime()) ? text : `${d.toLocaleDateString()} ${d.toLocaleTimeString()}`;
+}
+
 /** The line a card shows for a check result. */
 export function promptCheckLine(result: IPromptCheckResult): string {
 	return result.passed ? 'Check passed' : `Check failed: ${result.reason}`;
