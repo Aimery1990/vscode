@@ -36,7 +36,7 @@ export interface IPermissionRequest {
 	 * unlocking a canvas, high-risk card permissions, deleting a ticket the user did not ask to delete); confirm (CI-203):
 	 * an AI-written Shell script a person confirms before it runs.
 	 */
-	readonly kind: 'folder' | 'permission' | 'scope' | 'once' | 'confirm' | 'project' | 'risk' | 'protected' | 'wait';
+	readonly kind: 'folder' | 'permission' | 'scope' | 'once' | 'confirm' | 'project' | 'risk' | 'protected' | 'wait' | 'private';
 	/** permission: its ID (files.read ...); folder: the folder to add (the nearest sensible one). */
 	readonly missing: string;
 	/** permission: its label ("Read files"). */
@@ -131,6 +131,10 @@ export function isAllowAnswer(a: IPermissionAnswer): boolean {
  * outside the folders ("needs the folder ..."; any allow is "Allowed once by you"), since the chat goes back to the model.
  */
 export function permissionNoteText(r: IPermissionRequest, a: IPermissionAnswer): string {
+	if (r.kind === 'private') {
+		// CI-222: private memories: allowed once, or for this chat ("always" of this request)
+		return `${r.action}: ${a.answer === 'always' ? 'Allowed for this chat by you' : permissionAnswerWords(a)}.`;
+	}
 	if (r.kind === 'protected' && r.neutral) {
 		const words = a.answer === 'deny' || a.answer === 'cancelled' ? permissionAnswerWords(a) : permissionAnswerWords({ answer: 'once' });
 		return `${r.neutral.action} (needs ${r.neutral.needs}): ${words}.`;
@@ -347,7 +351,7 @@ export function needsWords(r: Pick<IPermissionRequest, 'kind' | 'missing' | 'lab
 	if (r.kind === 'protected') {
 		return r.neutral?.needs ?? 'your OK';
 	}
-	if (r.kind === 'once' || r.kind === 'confirm' || r.kind === 'project' || r.kind === 'risk') {
+	if (r.kind === 'once' || r.kind === 'confirm' || r.kind === 'project' || r.kind === 'risk' || r.kind === 'private') {
 		return r.label ?? 'your OK';
 	}
 	return r.kind === 'folder' ? `the folder ${r.missing}` : `"${r.label ?? r.missing}"`;

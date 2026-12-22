@@ -81,9 +81,17 @@ function verbOf(tool: string): string {
  * paths only in the access panel, after the PIN.
  */
 export function webPermissionRequest(r: IPermissionRequest, countdownEnd: number | undefined, now: number, safe: (t: string) => string): IWebPermissionRequest {
-	const icon = r.kind === 'protected' || r.kind === 'wait' ? 'lock' : r.kind === 'risk' ? 'warning' : r.outside ? 'folder-opened' : 'shield';
+	const icon = r.kind === 'protected' || r.kind === 'wait' || r.kind === 'private' ? 'lock' : r.kind === 'risk' ? 'warning' : r.outside ? 'folder-opened' : 'shield';
 	const base = { id: r.id, kind: r.kind, heading: r.heading ?? 'Permission needed', icon, ...(r.why ? { why: safe(r.why) } : {}) };
 	const deny: IWebPermissionButton = { action: 'deny', label: r.denyLabel ?? 'Don\'t allow', title: 'Do not run it; the agent goes on without it', primary: false, icon: 'close' };
+	if (r.kind === 'private') {
+		// CI-222: private memories: the PIN on the website, then Once / For this chat (the computer checks the PIN)
+		return {
+			...base,
+			sentence: safe(r.sentence),
+			buttons: [{ action: 'access', label: 'Allow…', title: 'Enter your PIN, then allow it once or for this chat', primary: true, icon: 'unlock' }, deny]
+		};
+	}
 	if (r.kind === 'protected') {
 		return {
 			...base,
@@ -119,9 +127,9 @@ export function webPermissionRequest(r: IPermissionRequest, countdownEnd: number
 export function webPermissionAnswer(r: IPermissionRequest, action: unknown): IPermissionAnswer | undefined {
 	switch (action) {
 		case 'once':
-			return r.kind !== 'protected' && r.kind !== 'wait' ? { answer: 'once' } : undefined;
+			return r.kind !== 'protected' && r.kind !== 'wait' && r.kind !== 'private' ? { answer: 'once' } : undefined;
 		case 'always':
-			return r.kind !== 'protected' && r.kind !== 'wait' && r.alwaysLabel ? { answer: 'always' } : undefined;
+			return r.kind !== 'protected' && r.kind !== 'wait' && r.kind !== 'private' && r.alwaysLabel ? { answer: 'always' } : undefined;
 		case 'deny':
 			return r.kind !== 'wait' ? { answer: 'deny' } : undefined;
 		case 'run_now':
@@ -139,6 +147,15 @@ export function webPermissionAnswer(r: IPermissionRequest, action: unknown): IPe
 
 export type WebAccessDuration = 'once' | '15m' | '1h' | 'today' | 'until' | 'always';
 
+/** CI-222: the durations of the private memories panel: this call only, or the rest of this chat. */
+export const WEB_PRIVATE_DURATIONS: readonly { readonly value: 'once' | 'chat'; readonly label: string }[] = [{ value: 'once', label: 'Once' }, { value: 'chat', label: 'For this chat' }];
+
+/** CI-222: the private memories panel's choice ("once" or "chat"); undefined when it is neither. */
+export function parseWebPrivateChoice(raw: unknown): 'once' | 'chat' | undefined {
+	const d = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>).duration : undefined;
+	return d === 'once' || d === 'chat' ? d : undefined;
+}
+
 /** The panel's durations, as on the computer. */
 export const WEB_ACCESS_DURATIONS: readonly { readonly value: WebAccessDuration; readonly label: string }[] = [
 	{ value: 'once', label: 'Once' }, { value: '15m', label: '15 minutes' }, { value: '1h', label: '1 hour' },
@@ -148,8 +165,10 @@ export const WEB_ACCESS_DURATIONS: readonly { readonly value: WebAccessDuration;
 /** The access panel for the website: the items with their paths (shown only while it is open). */
 export interface IWebAccessPanel {
 	readonly items: readonly { readonly id: string; readonly path: string }[];
-	readonly durations: typeof WEB_ACCESS_DURATIONS;
-	readonly duration: WebAccessDuration;
+	readonly durations: typeof WEB_ACCESS_DURATIONS | typeof WEB_PRIVATE_DURATIONS;
+	readonly duration: WebAccessDuration | 'chat';
+	/** CI-222: the private memories panel (no Where / Level; Once or For this chat) */
+	readonly private?: boolean;
 	/** "This workspace (<code>)" (undefined: no workspace: shown but off) and "This project" */
 	readonly workspace?: string;
 	readonly project?: string;

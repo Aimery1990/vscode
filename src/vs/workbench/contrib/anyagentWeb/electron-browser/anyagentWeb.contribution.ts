@@ -26,7 +26,7 @@ import { ISecretStorageService } from '../../../../platform/secrets/common/secre
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
-import { AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID } from '../../centeredChat/common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_CHAT_COMMAND_ID, AGENT_CENTRAL_WEB_FOLDERS_LIST_COMMAND_ID } from '../../centeredChat/common/agentCentralWebChat.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
 import { planAnyAgentWebRequest, toolTextToResult, treeResultForWeb, workspacesResultForWeb } from '../common/anyagentWebRequests.js';
 import { WORKSPACE_PINS_STORAGE_KEY } from '../../workspacesExplorer/common/workspacePins.js';
@@ -533,9 +533,14 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 			case 'chatOpen':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, { session_id: plan.sessionId, before: plan.before, limit: plan.limit }) };
 			case 'memoryList':
-				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID) };
+				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID, { session_id: plan.sessionId }) };
 			case 'memoryDelete':
-				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, { scope: plan.scope, name: plan.name }) };
+				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, { session_id: plan.sessionId, group: plan.group, name: plan.name }) };
+			// CI-222: one chat's memory (checked by planAnyAgentWebRequest), and the folder browser of "Choose folder…"
+			case 'memoryChat':
+				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_MEMORY_CHAT_COMMAND_ID, { ...plan.args, session_id: plan.sessionId, action: plan.action }) };
+			case 'foldersList':
+				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_FOLDERS_LIST_COMMAND_ID, { path: plan.path }) };
 			case 'memoryUndo':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID, { session_id: plan.sessionId, message_id: plan.messageId, index: plan.index }) };
 			case 'board':

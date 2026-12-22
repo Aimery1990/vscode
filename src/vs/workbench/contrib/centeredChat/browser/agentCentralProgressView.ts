@@ -109,6 +109,9 @@ export class AgentCentralProgressView {
 			this.activity.textContent = p.activityText();
 			this.meta.textContent = p.metaText();
 		} else {
+			// UI-199: no "Running: …" left behind in the (hidden) status line of a finished answer
+			this.activity.textContent = '';
+			this.meta.textContent = '';
 			this.summaryText.textContent = p.summary();
 			this.summaryChevron.className = ThemeIcon.asClassName(this.expanded ? Codicon.chevronDown : Codicon.chevronRight);
 			this.summaryBtn.setAttribute('aria-expanded', String(this.expanded));
@@ -127,10 +130,10 @@ export class AgentCentralProgressView {
 		}
 		this.leftOut.style.display = keys.length ? 'flex' : 'none';
 		this.list.style.display = showList && p.rows.length ? '' : 'none';
-		if (!showList) {
-			return;
-		}
-		const atBottom = this.list.scrollHeight - this.list.scrollTop - this.list.clientHeight < 8;
+		// UI-199 (ANYAG-0954): the rows are drawn also while folded (unchanged rows cost nothing): when the answer ends the
+		// list folds into the summary line, and its rows must be the finished ones (state, words, note), exactly what the
+		// saved answer shows, not the ones of the last redraw while it ran (the last row stayed "running" without its note)
+		const atBottom = showList && this.list.scrollHeight - this.list.scrollTop - this.list.clientHeight < 8;
 		p.rows.forEach((row, i) => {
 			this.drawRow(row, i);
 			if (row.kind === 'model') {

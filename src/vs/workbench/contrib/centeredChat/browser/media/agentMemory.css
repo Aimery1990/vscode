@@ -103,11 +103,26 @@
 	flex: none;
 }
 
-.agent-memory-group-folder {
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
+/* CI-222: the whole path, wrapped (never cut), with its Copy button */
+.agent-memory-group-path {
+	display: flex;
+	align-items: flex-start;
+	gap: 4px;
 	min-width: 0;
+	margin: 2px 0;
+}
+
+.agent-memory-group-folder {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-family: var(--monaco-monospace-font);
+	overflow-wrap: anywhere;
+	word-break: break-all;
+}
+
+.agent-memory-group-path .agent-memory-copy-path {
+	flex: none;
+	padding: 0 4px;
 }
 
 .agent-memory-item {
@@ -423,4 +438,68 @@
 
 .agent-memory-item.revealed {
 	border-color: var(--vscode-focusBorder);
+}
+
+/* CI-222: a private memory, the group this chat saves in, "Delete all memories of this chat" */
+.agent-memory-item-private {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	flex: none;
+	padding: 0 6px;
+	border-radius: 8px;
+	font-size: 10px;
+	line-height: 16px;
+	border: 1px solid var(--vscode-editorWarning-foreground, #cca700);
+	color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.agent-memory-item-private .codicon {
+	font-size: 10px;
+}
+
+.agent-memory-group-here {
+	flex: none;
+	padding: 0 6px;
+	border-radius: 8px;
+	font-size: 10px;
+	line-height: 16px;
+	background: color-mix(in srgb, var(--vscode-focusBorder, #3b82f6) 18%, transparent);
+	color: var(--vscode-foreground);
+}
+
+.agent-memory-delete-all-row {
+	margin: 2px 0 4px;
+}
+
+.agent-memory-group-header {
+	flex-wrap: wrap;
+}
+
+/* CI-222: a place or a memory the user disconnected from this chat (files kept; Reconnect) */
+.agent-memory-group-off {
+	flex: none;
+	padding: 0 6px;
+	border-radius: 8px;
+	font-size: 10px;
+	line-height: 16px;
+	border: 1px dashed var(--vscode-descriptionForeground);
+	color: var(--vscode-descriptionForeground);
+}
+
+.agent-memory-group.disconnected .agent-memory-item,
+.agent-memory-item.disconnected .agent-memory-item-head {
+	opacity: 0.6;
+}
+
+.agent-memory-place-actions {
+	margin: 2px 0 4px;
+}
+
+.agent-memory-confirm-files {
+	margin: 2px 0;
+	padding-left: 18px;
+	font-family: var(--monaco-monospace-font);
+	font-size: 11px;
+	overflow-wrap: anywhere;
 }

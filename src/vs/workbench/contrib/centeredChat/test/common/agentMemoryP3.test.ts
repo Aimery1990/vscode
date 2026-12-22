@@ -46,7 +46,7 @@ suite('CI-162 memory P3', () => {
 		assert.match((planMemoryUndo({ name: 'a', done: 'updated', after: 'NEW' }, 'NEW') as { error: string }).error, /old text .* was not kept/);
 		assert.deepStrictEqual(planMemoryUndo({ name: 'a', done: 'deleted', before: 'OLD' }, undefined), { ok: true, action: 'write', text: 'OLD' });
 		assert.match((planMemoryUndo({ name: 'a', done: 'deleted', before: 'OLD' }, 'X') as { error: string }).error, /exists again/);
-		assert.strictEqual(describeMemoryChange({ scope: 'user', done: 'added' }), 'added to User memory');
+		assert.strictEqual(describeMemoryChange({ scope: 'user', done: 'added' }), 'added to Shared memory');
 		assert.strictEqual(describeMemoryChange({ scope: 'workspace', done: 'deleted' }), 'deleted from Workspace memory');
 	});
 
@@ -218,7 +218,7 @@ suite('CI-162 memory P3', () => {
 		];
 		const lines = webMemoryChangeLines(changes, describeMemoryChange);
 		assert.deepStrictEqual(lines, [
-			{ index: 0, name: 'no-tables', scope: 'user', done: 'added', detail: 'added to User memory', undone: false },
+			{ index: 0, name: 'no-tables', scope: 'user', done: 'added', detail: 'added to Shared memory', undone: false },
 			{ index: 1, name: 'report-day', scope: 'workspace', done: 'updated', detail: 'updated in Workspace memory', undone: true }
 		]);
 		assert.ok(!JSON.stringify(lines).includes('OLD'), 'the old text stays on the computer');
