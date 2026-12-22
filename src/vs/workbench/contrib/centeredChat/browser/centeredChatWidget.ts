@@ -59,7 +59,7 @@ import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecisio
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
 import { AgentCentralProgress, IAgentProgressRecord } from '../common/agentCentralProgress.js';
 import { AgentCentralProgressView, IAgentProgressRowCopy } from './agentCentralProgressView.js';
-import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, webToolRefusal, progressRowCopyTexts, webToolBlockTexts } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatImageResult, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, webToolRefusal, progressRowCopyTexts, webToolBlockTexts } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { renderIntentTimeline } from '../../aiAgent/browser/intentTimelineView.js';
@@ -97,7 +97,8 @@ import { CHAT_HISTORY_SEARCH_TOOL_ID, describeMemoryChange, IAgentMemoryService,
 import { instructionFilesBlock, readInstructionFiles } from '../../aiAgent/common/instructionFiles.js';
 import { AgentMemoryPanel } from './agentMemoryPanel.js';
 import { attachmentsPromptBlock, dragHasFiles, DROP_TO_ATTACH_TEXT, IAttachmentForPrompt, imageMimeType, isTextAttachment, MODEL_IMAGE_MAX_BASE64, MODEL_IMAGE_MAX_SIDE, MODEL_IMAGE_MIME_TYPES, pastedFileName, sentAttachmentsShown, splitDataUrl, VOICE_NOTE_ONLY_TEXT } from '../common/agentCentralAttachments.js';
-import { decodeBase64 } from '../../../../base/common/buffer.js';
+import { decodeBase64, encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
+import { isWebChatImageFile, IWebChatAttachment, WEB_IMAGE_SHOW_MAX_BASE64, WEB_IMAGE_SHOW_MAX_SIDE, webUserMessageAttachments } from '../common/agentCentralWebAttachments.js';
 import { CHAT_IMAGES_FOLDER_NAME, chatImageMissingText, chatImageNotKeptText, deleteChatImages, IChatImageRecord, IChatImageToKeep, parseChatImageRecords, readChatImage, saveChatImages } from '../common/agentCentralChatImages.js';
 import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
 import { accountFolderName, accountStorageKey, deriveAccountKey, getCurrentAnyAgentAccountKey } from '../../customModules/common/anyagentAccountData.js';
@@ -128,6 +129,22 @@ interface IAttachment {
 	isImage?: boolean;
 	/** UI-145: resolves when the file has been read into `content`. */
 	reading?: Promise<void>;
+	/** UI-193: a text file from AnyAgent Web whose `content` is only its start: the length of the whole text. */
+	textLength?: number;
+}
+
+/**
+ * UI-193: a file sent from AnyAgent Web as an attachment of Agent Central (the same as one added on the computer): an
+ * image with its data, a text file with its text (as a text/plain data URL), any other file with its name and size only.
+ */
+function webAttachmentToAttachment(a: IWebChatAttachment): IAttachment {
+	if (a.kind === 'image' && a.base64 && a.mimeType) {
+		return { name: a.name, content: `data:${a.mimeType};base64,${a.base64}`, size: a.size, mimeType: a.mimeType, isImage: true };
+	}
+	if (a.kind === 'text' && a.text !== undefined) {
+		return { name: a.name, content: `data:text/plain;base64,${encodeBase64(VSBuffer.fromString(a.text))}`, size: a.size, mimeType: 'text/plain', ...(a.textLength ? { textLength: a.textLength } : {}) };
+	}
+	return { name: a.name, content: '', size: a.size, mimeType: a.mimeType ?? '' };
 }
 
 /** UI-145: the files of a paste (a copied image or file); empty for a text paste. */
@@ -152,7 +169,7 @@ function filesOfClipboard(data: DataTransfer | null): File[] {
  * MODEL_IMAGE_MAX_BASE64 characters are sent as they are; others are drawn into a canvas (scaled down) and sent as PNG,
  * or JPEG when the PNG is still too large. Undefined when the image cannot be read.
  */
-async function imageForModel(name: string, mimeType: string, base64: string): Promise<IAgentImage | undefined> {
+async function imageForModel(name: string, mimeType: string, base64: string, maxSide = MODEL_IMAGE_MAX_SIDE, maxBase64 = MODEL_IMAGE_MAX_BASE64): Promise<IAgentImage | undefined> {
 	const img = document.createElement('img');
 	const loaded = await new Promise<boolean>(resolve => {
 		img.onload = () => resolve(true);
@@ -160,13 +177,13 @@ async function imageForModel(name: string, mimeType: string, base64: string): Pr
 		img.src = `data:${mimeType};base64,${base64}`;
 	});
 	if (!loaded || !img.naturalWidth || !img.naturalHeight) {
-		return MODEL_IMAGE_MIME_TYPES.includes(mimeType) && base64.length <= MODEL_IMAGE_MAX_BASE64 ? { name, mimeType, base64 } : undefined;
+		return MODEL_IMAGE_MIME_TYPES.includes(mimeType) && base64.length <= maxBase64 ? { name, mimeType, base64 } : undefined;
 	}
 	const longest = Math.max(img.naturalWidth, img.naturalHeight);
-	if (MODEL_IMAGE_MIME_TYPES.includes(mimeType) && longest <= MODEL_IMAGE_MAX_SIDE && base64.length <= MODEL_IMAGE_MAX_BASE64) {
+	if (MODEL_IMAGE_MIME_TYPES.includes(mimeType) && longest <= maxSide && base64.length <= maxBase64) {
 		return { name, mimeType, base64 };
 	}
-	const scale = Math.min(1, MODEL_IMAGE_MAX_SIDE / longest);
+	const scale = Math.min(1, maxSide / longest);
 	const canvas = document.createElement('canvas');
 	canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
 	canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
@@ -176,7 +193,7 @@ async function imageForModel(name: string, mimeType: string, base64: string): Pr
 	}
 	ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 	let out = splitDataUrl(canvas.toDataURL('image/png'));
-	if (!out || out.base64.length > MODEL_IMAGE_MAX_BASE64) {
+	if (!out || out.base64.length > maxBase64) {
 		out = splitDataUrl(canvas.toDataURL('image/jpeg', 0.85));
 	}
 	return out ? { name, mimeType: out.mimeType, base64: out.base64 } : undefined;
@@ -3363,9 +3380,9 @@ export class CenteredChatWidget extends Disposable {
 	 * message, and the reply is written in the background by the normal Agent Central model call on this computer, with
 	 * the read tools only. Returns at once; the website reads the reply with {@link pollWebMessages}.
 	 */
-	public async sendWebMessage(text: string, sessionId?: string): Promise<IWebChatSendResult> {
+	public async sendWebMessage(text: string, sessionId?: string, attachments: readonly IWebChatAttachment[] = []): Promise<IWebChatSendResult> {
 		const clean = (text || '').trim();
-		if (!clean) {
+		if (!clean && !attachments.length) {
 			throw new Error('The message is empty.');
 		}
 		if (clean.length > 8000) {
@@ -3400,8 +3417,20 @@ export class CenteredChatWidget extends Disposable {
 			this.sessions.unshift(session);
 		}
 		const time = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-		const userMessage: IChatMessageRecord = { id: generateUuid(), role: 'user', content: clean, timestamp: time(), locatorTag: 'AnyAgent Web' };
+		// UI-193: the images and files of the message, handled like files added on the computer (UI-145): images go to the
+		// model as images and are kept with the chat (UI-167), a text file's content and the list go in the message
+		const sent = attachments.map(webAttachmentToAttachment);
+		const forModel = sent.length ? await this.attachmentsForModel(sent) : undefined;
+		const keptImages = forModel ? await this.keepSentImages(session.id, sent, forModel.byAttachment) : [];
+		const content = forModel?.block ? (clean ? `${clean}\n\n${forModel.block}` : forModel.block) : clean;
+		const userMessage: IChatMessageRecord = { id: generateUuid(), role: 'user', content, timestamp: time(), locatorTag: 'AnyAgent Web', ...(keptImages.length ? { images: keptImages } : {}) };
 		this.appendMessageToSession(session.id, userMessage);
+		if (session.messages.length === 1 && session.source === 'web' && sent.length) {
+			// the chat is named after the user's words (or its first file), never after the "Attached files:" part
+			const words = clean.replace(/^\[.*?\]\s*/g, '').trim().substring(0, 32);
+			session.title = `Web: ${words || sent[0].name.substring(0, 32)}`;
+			this.saveSessions(this.sessions, session.id);
+		}
 		// UI-154: the reply's steps (chat.poll gives them to the website while it is written)
 		// UI-160: the reply's shortened tool texts (its step rows' Copy on the website copies them whole while it is written)
 		const webExtras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard() };
@@ -3420,7 +3449,7 @@ export class CenteredChatWidget extends Disposable {
 				await this.executeLlmStreamRequest({
 					providerId: model.cred.providerId,
 					modelId: model.modelId,
-					prompt: clean,
+					prompt: content,
 					apiKey: model.apiKey || '',
 					customUrl: model.cred.customUrl,
 					// CI-212: no step limit with a key on the user's own server (the web's own time limit, before the reply is stopped)
@@ -3431,7 +3460,8 @@ export class CenteredChatWidget extends Disposable {
 					web: true,
 					history,
 					extras: webExtras,
-					progress: reply.progress
+					progress: reply.progress,
+					...(forModel?.images.length ? { images: forModel.images } : {})
 				});
 				if (cts.token.isCancellationRequested) {
 					reply.text += '\n\n*(The answer took too long and was stopped.)*';
@@ -3458,7 +3488,31 @@ export class CenteredChatWidget extends Disposable {
 				this.refreshIfShowing(webSessionId);
 			}
 		})();
-		return { session_id: webSessionId, message_id: userMessage.id! };
+		return { session_id: webSessionId, message_id: userMessage.id!, ...(sent.length ? { attachments_received: sent.length } : {}) };
+	}
+
+	/**
+	 * UI-193: one image kept with a chat (UI-167) for the website: only a file named in that chat's image records; scaled
+	 * down when it is large (the relay takes at most 5 MB per answer).
+	 */
+	public async readWebChatImage(sessionId: string, file: string): Promise<IWebChatImageResult> {
+		this.assertChatsAllowed();
+		this.ensureSessionsLoaded();
+		const session = this.sessions.find(s => s.id === sessionId);
+		const record = session?.messages.flatMap(m => parseChatImageRecords(m.images)).find(r => r.file === file && !r.notKept);
+		if (!session || !record || !isWebChatImageFile(file)) {
+			throw new Error('This image is not kept with the chat on the computer.');
+		}
+		const data = await readChatImage(this.fileService, this.chatImagesRoot, sessionId, record);
+		if (!data) {
+			throw new Error(chatImageMissingText(record.name));
+		}
+		const mimeType = record.mimeType || 'image/png';
+		const shown = await imageForModel(record.name, mimeType, encodeBase64(data), WEB_IMAGE_SHOW_MAX_SIDE, WEB_IMAGE_SHOW_MAX_BASE64);
+		if (!shown || shown.base64.length > WEB_IMAGE_SHOW_MAX_BASE64 * 1.5) {
+			throw new Error(`The image ${record.name} could not be made small enough to show.`);
+		}
+		return { name: record.name, mime_type: shown.mimeType, data: shown.base64 };
 	}
 
 	/** The messages of the chat `sessionId` after the message `after` (see {@link webChatMessagesAfter}). */
@@ -3506,11 +3560,14 @@ export class CenteredChatWidget extends Disposable {
 			// UI-154: the summary line (and step rows) of a finished answer; UI-160: each tool row with its whole text
 			const saved = m.role === 'assistant' && m.progress ? AgentCentralProgress.fromRecord(m.progress)?.toWeb() : undefined;
 			const progress = saved ? webProgressWithFullTexts(saved, m.content, m.fullTexts, safe) : undefined;
-			const text = webChatText(m.role, m.content, home);
+			// UI-193: a user message's images and files are sent apart (thumbnails / names on the website), not as text
+			const files = m.role === 'user' ? webUserMessageAttachments(m.content, parseChatImageRecords(m.images), chatImageNotKeptText) : undefined;
+			const attachments = files?.attachments?.map(a => ({ ...a, name: webSafeText(a.name, home), ...(a.note ? { note: webSafeText(a.note, home) } : {}) }));
+			const text = webChatText(m.role, files ? files.text : m.content, home);
 			// UI-160: Copy copies the whole message (an answer with its tool blocks in full, like the computer's Copy)
 			const copy = webChatCopyText(m.role, m.content, m.role === 'assistant' ? m.fullTexts : undefined, text, home);
 			return {
-				id: webMessageId(m, i), role: m.role, text, ...(copy !== undefined ? { copy_text: copy } : {}), done: true,
+				id: webMessageId(m, i), role: m.role, text, ...(copy !== undefined ? { copy_text: copy } : {}), done: true, ...(attachments ? { attachments } : {}),
 				...(m.timestamp ? { time: m.timestamp } : {}), ...(m.locatorTag ? { tag: webSafeText(m.locatorTag, home) } : {}),
 				...(lines ? { memory_changes: lines } : {}), ...(progress ? { progress } : {})
 			};
@@ -4508,7 +4565,7 @@ export class CenteredChatWidget extends Disposable {
 					text = undefined;
 				}
 			}
-			listed.push({ name: att.name, size: att.size, text });
+			listed.push({ name: att.name, size: att.size, text, ...(text !== undefined && att.textLength ? { textLength: att.textLength } : {}) });
 		}
 		return { images, block: attachmentsPromptBlock(listed), byAttachment };
 	}

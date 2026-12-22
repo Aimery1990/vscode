@@ -83,6 +83,8 @@ export interface IAttachmentForPrompt {
 	readonly image?: boolean;
 	/** The content of a text file (undefined: not text). */
 	readonly text?: string;
+	/** UI-193: the length of the whole text when `text` is only its start (a text file sent from AnyAgent Web). */
+	readonly textLength?: number;
 }
 
 function sizeLabel(bytes: number): string {
@@ -112,8 +114,9 @@ export function attachmentsPromptBlock(attachments: readonly IAttachmentForPromp
 		return `${i + 1}. ${a.name} (${what})`;
 	});
 	const contents = attachments.filter(a => !a.image && a.text !== undefined).map(a => {
-		const text = a.text!.length > ATTACHMENT_TEXT_MAX
-			? `${a.text!.slice(0, ATTACHMENT_TEXT_MAX)}\n... (${a.text!.length - ATTACHMENT_TEXT_MAX} more characters not sent)`
+		const whole = Math.max(a.text!.length, a.textLength ?? 0);
+		const text = whole > ATTACHMENT_TEXT_MAX
+			? `${a.text!.slice(0, ATTACHMENT_TEXT_MAX)}\n... (${whole - ATTACHMENT_TEXT_MAX} more characters not sent)`
 			: a.text!;
 		return `--- ${a.name} ---\n${text}\n--- end of ${a.name} ---`;
 	});

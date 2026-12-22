@@ -7,6 +7,7 @@ import { expandFullTexts, IChatFullText } from './agentCentralFullText.js';
 import type { IWebChatProgress } from './agentCentralProgress.js';
 import { chatDisplayName, IAgentCentralSessionUse, lastUsedAt, sessionsByRecentUse } from './agentCentralSessions.js';
 import { splitAnswerAndSteps } from './agentCentralConclusion.js';
+import type { IWebChatAttachmentShown } from './agentCentralWebAttachments.js';
 
 /**
  * ANYAG-0573 (UI-108): Agent Central conversations that come from AnyAgent Web (the user's phone browser). The website
@@ -42,6 +43,8 @@ export const AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID = '_anyagent.agentCentral.we
 /** UI-156: the list of this computer's chats, and one chat's messages, for the website (read only). */
 export const AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID = '_anyagent.agentCentral.webChat.list';
 export const AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID = '_anyagent.agentCentral.webChat.open';
+/** UI-193: one image kept with a chat, for the website (read only). */
+export const AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID = '_anyagent.agentCentral.webChat.image';
 /** CI-162: the Memory list of AnyAgent Web (read + delete only, like the desktop Memory panel without editing). */
 export const AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID = '_anyagent.agentCentral.webMemory.list';
 export const AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID = '_anyagent.agentCentral.webMemory.delete';
@@ -84,6 +87,8 @@ export interface IWebChatMessage {
 	readonly time?: string;
 	/** UI-156: the tag above a user message on the computer (e.g. "AnyAgent Web", or the ticket it was about) */
 	readonly tag?: string;
+	/** UI-193: the images and files sent with a user message (the text then has no "Attached files:" part) */
+	readonly attachments?: readonly IWebChatAttachmentShown[];
 }
 
 /** CI-162: one "Memory updated" line of a web chat answer (no file text is sent; the computer keeps it for Undo). */
@@ -109,6 +114,16 @@ export function webMemoryChangeLines(changes: readonly { readonly name: string; 
 export interface IWebChatSendResult {
 	readonly session_id: string;
 	readonly message_id: string;
+	/** UI-193: how many images and files the computer got with the message (older computers send nothing here) */
+	readonly attachments_received?: number;
+}
+
+/** UI-193: an image kept with a chat, for the website (scaled down when large). */
+export interface IWebChatImageResult {
+	readonly name: string;
+	readonly mime_type: string;
+	/** base64 */
+	readonly data: string;
 }
 
 export interface IWebChatPollResult {

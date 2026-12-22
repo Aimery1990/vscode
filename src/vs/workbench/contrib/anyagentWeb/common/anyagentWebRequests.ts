@@ -20,17 +20,20 @@
  * by `User (AnyAgent Web)`); nothing else of the ticket can be changed (see anyagentWebSchedule.ts).
  * UI-171 (ANYAG-0813): `tts.audio` reads one piece of the sound file an Audio / TTS card made, only from the ticket's
  * own attachments folder, only sound files, at most 25 MB (see anyagentWebAudio.ts). Read only.
+ * UI-193 (ANYAG-0938): `chat.send` may carry images and files (checked in agentCentralWebAttachments.ts); `chat.image`
+ * reads one image kept with a chat (a plain file name of that chat's image folder; read only).
  */
 import { URI } from '../../../../base/common/uri.js';
 import { orderByPins, parseWorkspacePins } from '../../workspacesExplorer/common/workspacePins.js';
 import { ITicketSubtreeFolder, ITicketSubtreeNode } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
 import { describeRunFolder } from '../../workflowsManager/common/workflowRunFolder.js';
 import { checkWebScheduleSettings } from './anyagentWebSchedule.js';
+import { isWebChatImageFile, IWebChatAttachment, parseWebChatAttachments } from '../../centeredChat/common/agentCentralWebAttachments.js';
 import { checkWebAudioOffset, checkWebAudioPath, IWebAudioPath } from './anyagentWebAudio.js';
 import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -42,7 +45,10 @@ export const NOT_ALLOWED_FROM_WEB = 'Not allowed from the web';
 
 export type AnyAgentWebPlan =
 	| { readonly kind: 'tool'; readonly toolId: string; readonly parameters: Record<string, unknown> }
-	| { readonly kind: 'chatSend'; readonly text: string; readonly sessionId?: string }
+	/** UI-193: `attachments` only when the message has some */
+	| { readonly kind: 'chatSend'; readonly text: string; readonly sessionId?: string; readonly attachments?: readonly IWebChatAttachment[] }
+	/** UI-193: one image kept with a chat (read only) */
+	| { readonly kind: 'chatImage'; readonly sessionId: string; readonly file: string }
 	| { readonly kind: 'chatPoll'; readonly sessionId: string; readonly after?: string }
 	/** UI-156: the chats of this computer, and the messages of one (the newest `limit` before the message `before`) */
 	| { readonly kind: 'chatList' }
@@ -125,10 +131,25 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 		}
 		case 'chat.send': {
 			const text = typeof p.text === 'string' ? p.text.trim() : '';
-			if (!text) {
+			// UI-193: images and files sent with the message (a message may be only files)
+			const files = parseWebChatAttachments(p.attachments);
+			if (!files.ok) {
+				return { kind: 'error', error: files.error };
+			}
+			if (!text && !files.attachments.length) {
 				return { kind: 'error', error: 'The message is empty.' };
 			}
-			return { kind: 'chatSend', text, sessionId: str(p.session_id) };
+			return files.attachments.length ? { kind: 'chatSend', text, sessionId: str(p.session_id), attachments: files.attachments } : { kind: 'chatSend', text, sessionId: str(p.session_id) };
+		}
+		case 'chat.image': {
+			const sessionId = str(p.session_id);
+			if (!sessionId) {
+				return { kind: 'error', error: 'session_id is missing.' };
+			}
+			if (!isWebChatImageFile(p.file)) {
+				return { kind: 'error', error: 'file must be the name of an image kept with the chat.' };
+			}
+			return { kind: 'chatImage', sessionId, file: p.file };
 		}
 		case 'chat.poll': {
 			const sessionId = str(p.session_id);
