@@ -18,8 +18,35 @@
 
 export type CommandKind = 'read' | 'change' | 'high';
 
-/** What a path of the command is used for. */
-export type CommandPathRole = 'cd' | 'read' | 'list' | 'write';
+/**
+ * What a path of the command is used for. CI-217: search: a folder searched with file names in the output (grep -r,
+ * rg: the output can be filtered); archive: a folder or file copied or packed whole (tar, zip, cp -r ...: its output
+ * cannot be filtered); repo: a path of a git object (`HEAD:path`), from the top of the repository.
+ */
+export type CommandPathRole = 'cd' | 'read' | 'list' | 'write' | 'search' | 'archive' | 'repo';
+
+/**
+ * CI-217: the high-risk kinds. Each can be always allowed in a project on its own (one grant never opens the others).
+ */
+export type RiskKind = 'delete' | 'push' | 'reset' | 'clean' | 'send' | 'sudo' | 'permissions' | 'remote' | 'publish' | 'system' | 'history' | 'outside';
+
+/** What the user reads for a high-risk kind ("Always allow <words> in this project"). */
+export const RISK_KIND_WORDS: Readonly<Record<RiskKind, string>> = {
+	delete: 'deleting folders and many files (rm -r)',
+	push: 'git push',
+	reset: 'git reset --hard',
+	clean: 'deleting untracked files (git clean)',
+	send: 'sending data out (curl / wget)',
+	sudo: 'running as administrator (sudo)',
+	permissions: 'changing permissions of many files (chmod / chown)',
+	remote: 'working on other computers (ssh, scp, rsync)',
+	publish: 'publishing (npm publish, docker push)',
+	system: 'changing the computer itself (dd, shutdown)',
+	history: 'rewriting git history (git filter-branch)',
+	outside: 'changes outside this project'
+};
+
+export const RISK_KINDS: readonly RiskKind[] = Object.keys(RISK_KIND_WORDS) as RiskKind[];
 
 export interface ICommandPath {
 	/** As written (quotes removed). '.' for "the folder it runs in" (a listing command without a path). */
@@ -32,11 +59,46 @@ export interface ICommandPath {
 
 export interface ICommandClass {
 	readonly kind: CommandKind;
-	/** high only because of git push (the one high-risk command that can be always allowed in a project). */
+	/** high only because of git push. */
 	readonly push: boolean;
-	/** Why it is this kind, in plain words ("Read-only command", "sends commits to another computer (git push)"). */
+	/** CI-217: the high-risk kinds of the line (each needs its own grant). */
+	readonly risks: readonly RiskKind[];
+	/** CI-217: a part prints file contents or file names of a git repository (diff, show, log -p / --stat, grep ...). */
+	readonly gitContent: boolean;
+	/** CI-217: a part searches folders and prints matching lines with their file names (grep -r, rg). */
+	readonly search: boolean;
+	/** CI-217: the output of a part that prints contents goes into a pipe (it cannot be filtered at the end). */
+	readonly piped: boolean;
+	/** CI-217: the line writes output to a file (>, >>, tee). */
+	readonly redirected: boolean;
+	/** CI-217: a part copies or packs contents whose output cannot be filtered (git archive, git bundle ...): why. */
+	readonly unfilterable?: string;
+	/** CI-217: the line is one plain git command that prints contents, where pathspec excludes can be added at the end. */
+	readonly gitPathspec?: 'top' | 'cwd';
+	/** CI-217: the simple commands of the line (not those inside $(...)), with where their words are in the line. */
+	readonly segments: readonly ICommandSegment[];
+	/** CI-217: a $(...) / `...` / <(...) of the line prints contents (git, a search): its output cannot be filtered. */
+	readonly subContent: boolean;	/** Why it is this kind, in plain words ("Read-only command", "sends commits to another computer (git push)"). */
 	readonly reason: string;
 	readonly paths: readonly ICommandPath[];
+}
+
+/** CI-217: one simple command of a line. */
+export interface ICommandSegment {
+	/** The command name as written. */
+	readonly name: string;
+	readonly words: readonly { readonly v: string; readonly s: number; readonly e: number; readonly quoted: boolean; readonly dyn: boolean }[];
+	/** Where its last word (or redirection target) ends in the line. */
+	readonly end: number;
+	/** Its output goes into a pipe. */
+	readonly toPipe: boolean;
+	/** It writes its output to a file. */
+	readonly toFile: boolean;
+	readonly gitSub?: string;
+	readonly gitContent?: boolean;
+	readonly gitRevsOnly?: boolean;
+	readonly gitDashDash?: boolean;
+	readonly search?: boolean;
 }
 
 const RANK: Record<CommandKind, number> = { read: 0, change: 1, high: 2 };
@@ -56,6 +118,9 @@ interface IWord {
 	readonly dyn: boolean;
 	/** The word was quoted somewhere (an assignment in quotes is still an assignment; '{' in quotes is not a brace). */
 	readonly quoted: boolean;
+	/** CI-217: where the word starts and ends in the line (for adding excludes to it). */
+	readonly s: number;
+	readonly e: number;
 }
 
 interface IOp {
@@ -92,12 +157,13 @@ function lex(src: string, windows: boolean): ILexed {
 	let quoted = false;
 	const heredocs: { delim: string; strip: boolean }[] = [];
 	let pendingRedir: string | undefined;
+	let wordStart = 0;
 
 	const pushWord = () => {
 		if (!inWord) {
 			return;
 		}
-		const w: IWord = { t: 'word', v: word, dyn, quoted };
+		const w: IWord = { t: 'word', v: word, dyn, quoted, s: wordStart, e: i };
 		if (pendingRedir !== undefined) {
 			const op = pendingRedir;
 			pendingRedir = undefined;
@@ -214,6 +280,9 @@ function lex(src: string, windows: boolean): ILexed {
 	};
 
 	while (i < src.length) {
+		if (!inWord) {
+			wordStart = i;
+		}
 		const c = src[i];
 		// heredoc bodies start after the newline that ends their command
 		if (c === '\n') {
@@ -410,12 +479,13 @@ function lex(src: string, windows: boolean): ILexed {
 interface IVerdict {
 	kind: CommandKind;
 	push?: boolean;
+	risks?: RiskKind[];
 	reason: string;
 }
 
 const READ: IVerdict = { kind: 'read', reason: READ_ONLY_REASON };
 const change = (reason: string): IVerdict => ({ kind: 'change', reason });
-const high = (reason: string): IVerdict => ({ kind: 'high', reason });
+const high = (reason: string, risk: RiskKind): IVerdict => ({ kind: 'high', reason, risks: [risk], ...(risk === 'push' ? { push: true } : {}) });
 
 /** Commands that only show things, whatever their (checked) options. */
 const READ_COMMANDS = new Set([
@@ -532,7 +602,7 @@ function findRule(args: readonly IWord[], rec: (words: IWord[]) => IVerdict, pat
 	for (; i < args.length; i++) {
 		const a = args[i].v;
 		if (a === '-delete') {
-			verdict = worse(verdict, high('deletes the files it finds (find -delete)'));
+			verdict = worse(verdict, high('deletes the files it finds (find -delete)', 'delete'));
 		} else if (a === '-exec' || a === '-execdir' || a === '-ok' || a === '-okdir') {
 			const inner: IWord[] = [];
 			i++;
@@ -556,8 +626,8 @@ function worse(a: IVerdict, b: IVerdict): IVerdict {
 		return b;
 	}
 	if (RANK[b.kind] === RANK[a.kind] && a.kind === 'high') {
-		// two high-risk parts: "push only" stays only when both are pushes
-		return { kind: 'high', push: !!a.push && !!b.push, reason: a.reason };
+		// two high-risk parts: both kinds are needed; "push only" stays only when both are pushes
+		return { kind: 'high', push: !!a.push && !!b.push, risks: [...new Set([...(a.risks ?? []), ...(b.risks ?? [])])], reason: a.reason };
 	}
 	return a;
 }
@@ -576,6 +646,27 @@ const GIT_READ = new Set(['log', 'status', 'diff', 'show', 'rev-parse', 'blame',
 
 /** Global git options that take the next word as their value. */
 const GIT_GLOBAL_VALUE = new Set(['-C', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
+
+/** CI-217: what one simple command of the line does with contents (set while it is classified). */
+interface ISegmentFacts {
+	gitContent?: boolean;
+	gitSub?: string;
+	gitDashDash?: boolean;
+	/** CI-217: xargs with a read-only command (read only when the line before it lists checked paths) */
+	xargsRead?: boolean;
+	/** the positionals are revisions only (HEAD, a hash, a range): a pathspec at the end keeps their meaning */
+	gitRevsOnly?: boolean;
+	search?: boolean;
+	unfilterable?: string;
+}
+let segFacts: ISegmentFacts = {};
+
+/** CI-217: git commands that print file contents or file names (their output is filtered; pathspec excludes can be added). */
+const GIT_CONTENT = new Set(['diff', 'show', 'whatchanged', 'grep', 'blame', 'annotate', 'diff-tree', 'diff-files', 'diff-index', 'ls-tree', 'range-diff']);
+/** CI-217: git commands that pack or copy contents somewhere the output filter cannot reach. */
+const GIT_UNFILTERABLE = new Set(['archive', 'bundle', 'format-patch', 'checkout-index', 'fast-export', 'cat-file', 'worktree', 'clone', 'stash']);
+/** CI-217: flags that make git log print contents or file names. */
+const GIT_LOG_CONTENT = /^(?:-p|-u|--patch.*|--stat.*|--numstat|--name-only|--name-status|--raw|--summary|--cc|-c|-m|--full-diff|-L.*|--patch-with-.*|--compact-summary)$/;
 
 function gitRule(args: readonly IWord[], paths: (p: string, role: CommandPathRole) => void): IVerdict {
 	let i = 0;
@@ -609,15 +700,32 @@ function gitRule(args: readonly IWord[], paths: (p: string, role: CommandPathRol
 	}
 	const { flags, positionals } = splitArgs(`git-${sub}`, rest);
 	const pos = positionals.map(p => p.v);
+	// CI-217: contents and file names in the output; objects named as <rev>:<path> are read like files
+	if (GIT_CONTENT.has(sub) || (sub === 'log' && flags.some(f => GIT_LOG_CONTENT.test(f))) || (sub === 'stash' && pos[0] === 'show')) {
+		segFacts.gitContent = true;
+		segFacts.gitSub = sub;
+		segFacts.gitDashDash = rest.some(r => r.v === '--');
+		const rev = /^(?:HEAD|@|[0-9a-f]{7,40})(?:[~^]\d*)*(?:\.\.\.?(?:HEAD|@|[0-9a-f]{7,40})?(?:[~^]\d*)*)?$/;
+		segFacts.gitRevsOnly = (sub === 'grep' ? pos.slice(1) : pos).every(p => rev.test(p)) && !positionals.some(p => p.dyn);
+	}
+	if (GIT_UNFILTERABLE.has(sub) && !(sub === 'stash' && pos[0] !== 'export') && !(sub === 'worktree' && pos[0] !== 'add') && !(sub === 'cat-file' && !flags.some(f => /^(?:-p|--batch.*|--textconv|--filters)$/.test(f)) && !['blob', 'tree', 'commit'].includes(pos[0] ?? ''))) {
+		segFacts.unfilterable = `git ${sub}`;
+	}
+	for (const p of pos) {
+		const obj = /^[^:\s/~][^:\s]*:(?!\/\/)(.+)$/.exec(p) ?? /^:(?:[0-3]:)?([^:].*)$/.exec(p);
+		if (obj && !/^[a-z]+:\/\//i.test(p)) {
+			paths(obj[1], 'repo');
+		}
+	}
 	switch (sub) {
 		case 'push':
-			return { kind: 'high', push: true, reason: 'sends commits to another computer (git push)' };
+			return high('sends commits to another computer (git push)', 'push');
 		case 'reset':
-			return hasFlag(flags, '--hard') ? high('throws away uncommitted changes (git reset --hard)') : change('moves the branch or unstages files (git reset)');
+			return hasFlag(flags, '--hard') ? high('throws away uncommitted changes (git reset --hard)', 'reset') : change('moves the branch or unstages files (git reset)');
 		case 'clean':
-			return (hasFlag(flags, '-n', '--dry-run') || hasShort(flags, 'n')) && !hasShort(flags, 'f') && !hasFlag(flags, '--force') ? READ : high('deletes files git does not track (git clean)');
+			return (hasFlag(flags, '-n', '--dry-run') || hasShort(flags, 'n')) && !hasShort(flags, 'f') && !hasFlag(flags, '--force') ? READ : high('deletes files git does not track (git clean)', 'clean');
 		case 'filter-branch': case 'filter-repo':
-			return high(`rewrites the whole history (git ${sub})`);
+			return high(`rewrites the whole history (git ${sub})`, 'history');
 		case 'branch': {
 			const bad = ['-d', '-D', '--delete', '-m', '-M', '--move', '-c', '-C', '--copy', '-f', '--force', '-u', '--set-upstream-to', '--unset-upstream', '--edit-description', '--track', '--no-track', '-t'];
 			if (flags.some(f => bad.includes(f) || bad.some(b => b.startsWith('--') && f.startsWith(`${b}=`)))) {
@@ -663,14 +771,19 @@ function gitRule(args: readonly IWord[], paths: (p: string, role: CommandPathRol
 					return change(`runs another program or writes files (git ${sub} ${flags.find(f => /^(?:-O|--open-files-in-pager|--lost-found|-w|--web)/.test(f))})`);
 				}
 				if (sub === 'grep' || sub === 'ls-files') {
+					// CI-217: git grep prints "path:line" (filtered); without names (-h) it cannot be filtered
+					const role: CommandPathRole = sub === 'grep' && !hasShort(flags, 'h') && !hasFlag(flags, '--no-filename', '-z', '--null', '--heading') ? 'search' : 'list';
+					if (role === 'search') {
+						segFacts.search = true;
+					}
 					const after = rest.findIndex(r => r.v === '--');
 					if (after >= 0) {
-						rest.slice(after + 1).forEach(r => paths(r.v, 'list'));
+						rest.slice(after + 1).forEach(r => paths(r.v, role));
 					} else if (sub === 'ls-files') {
-						pos.forEach(p => paths(p, 'list'));
+						pos.forEach(p => paths(p, role));
 					}
 					if (after < 0 && (sub !== 'ls-files' || pos.length === 0)) {
-						paths('.', 'list');
+						paths('.', role);
 					}
 				}
 				return READ;
@@ -685,13 +798,15 @@ function webRule(cmd: string, args: readonly IWord[]): IVerdict {
 	if (cmd === 'curl') {
 		const sends = words.some((w, i) => /^(?:-d|--data(?:-raw|-binary|-ascii|-urlencode)?|-F|--form(?:-string)?|-T|--upload-file|--json)(?:=|$)/.test(w) || /^-[A-Za-z]*[dFT]/.test(w) && !w.startsWith('--')
 			|| ((w === '-X' || w === '--request') && /^(?:post|put|delete|patch)$/i.test(words[i + 1] ?? '')) || /^-X(?:post|put|delete|patch)$/i.test(w) || /^--request=(?:post|put|delete|patch)$/i.test(w));
-		return sends ? high('sends data to a web server (curl)') : change('downloads from the web (curl)');
+		return sends ? high('sends data to a web server (curl)', 'send') : change('downloads from the web (curl)');
 	}
 	const sends = words.some(w => /^--(?:post-data|post-file|body-data|body-file)(?:=|$)/.test(w) || /^--method=(?:post|put|delete|patch)$/i.test(w));
-	return sends ? high('sends data to a web server (wget)') : change('downloads from the web (wget)');
+	return sends ? high('sends data to a web server (wget)', 'send') : change('downloads from the web (wget)');
 }
 
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
+/** CI-217: programs that pack, encode or copy files whole (their output is not filtered). */
+const ARCHIVERS = new Set(['tar', 'zip', '7z', '7za', 'jar', 'cpio', 'pax', 'gzip', 'bzip2', 'xz', 'zstd', 'base64', 'uuencode', 'ditto', 'hdiutil', 'mksquashfs']);
 const FILE_OPS = new Set(['cp', 'mv', 'rm', 'rmdir', 'mkdir', 'touch', 'ln', 'chmod', 'chown', 'chgrp', 'tee', 'install', 'truncate', 'unlink', 'shred', 'rsync']);
 const PUBLISH = new Set(['publish', 'release']);
 
@@ -733,7 +848,7 @@ function simpleRule(words: IWord[], rec: (text: string) => ICommandClassInternal
 	const pos = positionals.map(p => p.v);
 	switch (name) {
 		case 'sudo': case 'doas': case 'su': case 'pkexec': case 'runas':
-			return high(`runs as administrator (${name})`);
+			return high(`runs as administrator (${name})`, 'sudo');
 		case 'env': case 'export': case 'set': case 'unset': case 'alias': case 'printenv':
 			return change(`changes or shows environment variables (${name})`);
 		case 'eval': case 'exec': case 'source': case '.': case 'command': case 'builtin': case 'nohup': case 'nice': case 'timeout': case 'watch': case 'caffeinate':
@@ -745,30 +860,36 @@ function simpleRule(words: IWord[], rec: (text: string) => ICommandClassInternal
 				k += valued.has(args[k].v) ? 2 : 1;
 			}
 			const v = recWords(args.slice(k).filter(a => a.v !== '{}'));
+			if (v.kind === 'read' && !args.slice(0, k).some(a => a.v === '-a' || a.v.startsWith('--arg-file'))) {
+				// CI-217: read-only when the names come from a listing of this line whose folders were checked (find, fd,
+				// git ls-files, grep -l / rg -l): decided with the line (classifyInternal)
+				segFacts.xargsRead = true;
+				return READ;
+			}
 			return v.kind === 'read' ? change('runs a command for every input line (xargs)') : v;
 		}
 		case 'rm': case 'del': case 'rd': case 'erase':
 			pos.forEach(p => paths(p, 'write'));
 			if (hasShort(flags, 'r') || hasShort(flags, 'R') || hasFlag(flags, '--recursive') || (windows && flags.some(f => /^\/s$/i.test(f)))) {
-				return high(`deletes folders with everything in them (${name} -r)`);
+				return high(`deletes folders with everything in them (${name} -r)`, 'delete');
 			}
 			if (pos.some(isWidePath)) {
-				return high(`deletes very many files (${name} ${pos.find(isWidePath)})`);
+				return high(`deletes very many files (${name} ${pos.find(isWidePath)})`, 'delete');
 			}
 			return change(`deletes files (${name})`);
 		case 'chmod': case 'chown': case 'chgrp': case 'icacls': case 'takeown':
 			pos.slice(name === 'chmod' || name === 'chown' || name === 'chgrp' ? 1 : 0).forEach(p => paths(p, 'write'));
 			if (hasShort(flags, 'R') || hasFlag(flags, '--recursive') || pos.slice(1).some(isWidePath)) {
-				return high(`changes the owner or permissions of many files (${name})`);
+				return high(`changes the owner or permissions of many files (${name})`, 'permissions');
 			}
 			return change(`changes the owner or permissions of files (${name})`);
 		case 'dd': case 'mkfs': case 'fdisk': case 'diskutil': case 'format': case 'shutdown': case 'reboot': case 'halt': case 'poweroff': case 'launchctl': case 'systemctl': case 'crontab':
 			if (name === 'diskutil' && ['list', 'info'].includes(pos[0] ?? '')) {
 				return READ;
 			}
-			return high(`changes the computer itself (${name})`);
+			return high(`changes the computer itself (${name})`, 'system');
 		case 'ssh': case 'scp': case 'sftp': case 'ftp': case 'telnet': case 'mosh':
-			return high(`works on another computer (${name})`);
+			return high(`works on another computer (${name})`, 'remote');
 		case 'curl': case 'wget':
 			return webRule(name, args);
 		case 'git':
@@ -833,7 +954,7 @@ function simpleRule(words: IWord[], rec: (text: string) => ICommandClassInternal
 			return change('writes its input to files (tee)');
 		case 'npm': case 'pnpm': case 'yarn': case 'bun': case 'cargo': case 'gem': case 'twine': case 'docker': case 'podman': case 'gh': case 'poetry': case 'dotnet': case 'mvn': case 'gradle':
 			if (pos.some(p => PUBLISH.has(p)) || (name === 'twine' && pos[0] === 'upload') || ((name === 'docker' || name === 'podman' || name === 'gem') && pos[0] === 'push') || (name === 'gh' && pos.includes('delete'))) {
-				return high(`publishes or deletes on a server (${name} ${pos.find(p => PUBLISH.has(p) || p === 'upload' || p === 'push' || p === 'delete')})`);
+				return high(`publishes or deletes on a server (${name} ${pos.find(p => PUBLISH.has(p) || p === 'upload' || p === 'push' || p === 'delete')})`, 'publish');
 			}
 			if (pos.length === 0 && flags.length === 1 && /^(?:--version|-v|-V)$/.test(flags[0])) {
 				return READ;
@@ -844,14 +965,19 @@ function simpleRule(words: IWord[], rec: (text: string) => ICommandClassInternal
 				const c = args.findIndex(a => a.v === '-c' || /^-[a-z]*c$/.test(a.v));
 				if (c >= 0 && args[c + 1]) {
 					const inner = rec(args[c + 1].v);
-					return { kind: inner.kind === 'read' ? 'read' : inner.kind, push: inner.push, reason: inner.reason };
+					return { kind: inner.kind === 'read' ? 'read' : inner.kind, push: inner.push, risks: inner.risks, reason: inner.reason };
 				}
 				return change(`runs a shell script (${name})`);
+			}
+			if (ARCHIVERS.has(name) || ((name === 'cp' || name === 'ditto') && (hasShort(flags, 'r') || hasShort(flags, 'R') || hasShort(flags, 'a') || hasFlag(flags, '--recursive', '--archive') || name === 'ditto')) || (name === 'rsync')) {
+				// CI-217: copies or packs whole folders: what it reads cannot be filtered out of its result
+				segFacts.unfilterable = name;
+				(pos.length ? pos : ['.']).forEach(p => paths(p, 'archive'));
 			}
 			if (FILE_OPS.has(name)) {
 				pos.forEach(p => paths(p, 'write'));
 				if (name === 'rsync' && (pos.some(p => /^[^/]*[^/\\]:/.test(p) && !/^[A-Za-z]:[\\/]/.test(p)) || hasFlag(flags, '--delete'))) {
-					return high('copies to another computer or deletes files (rsync)');
+					return high('copies to another computer or deletes files (rsync)', hasFlag(flags, '--delete') && !pos.some(p => /^[^/]*[^/\\]:/.test(p) && !/^[A-Za-z]:[\\/]/.test(p)) ? 'delete' : 'remote');
 				}
 				return change(`changes files (${name})`);
 			}
@@ -877,14 +1003,23 @@ function simpleRule(words: IWord[], rec: (text: string) => ICommandClassInternal
 		paths(pos[0] ?? '~', 'cd');
 		return READ;
 	}
-	const role: CommandPathRole = LISTS.has(name) || ((name === 'grep' || name === 'egrep' || name === 'fgrep') && (hasShort(flags, 'r') || hasShort(flags, 'R') || hasFlag(flags, '--recursive', '--dereference-recursive') || flags.some(f => /^(?:-d|--directories)=?recurse$/.test(f)))) ? 'list' : 'read';
+	const recursiveGrep = (name === 'grep' || name === 'egrep' || name === 'fgrep') && (hasShort(flags, 'r') || hasShort(flags, 'R') || hasFlag(flags, '--recursive', '--dereference-recursive') || flags.some(f => /^(?:-d|--directories)=?recurse$/.test(f)));
+	// CI-217: a search that prints each match with its file name can be filtered; without names (or as JSON) it cannot
+	const searcher = recursiveGrep || name === 'rg' || name === 'ag' || name === 'ack';
+	const namesHidden = name === 'rg'
+		? hasShort(flags, 'I') || hasFlag(flags, '--no-filename', '--heading', '--json', '--null', '-0', '--vimgrep') || hasShort(flags, '0')
+		: hasShort(flags, 'h') || hasFlag(flags, '--no-filename', '--null', '-Z', '--heading', '--group') || hasShort(flags, 'Z');
+	const role: CommandPathRole = searcher && !namesHidden && !(name === 'rg' && hasFlag(flags, '--files')) ? 'search' : LISTS.has(name) || recursiveGrep ? 'list' : 'read';
+	if (role === 'search') {
+		segFacts.search = true;
+	}
 	let files = positionals;
 	if (PATTERN_FIRST.has(name)) {
 		const explicit = flags.some(f => /^(?:-e|-f|--regexp|--file|--from-file)(?:=|$)/.test(f)) || (name === 'rg' && hasFlag(flags, '--files'));
 		files = explicit ? positionals : positionals.slice(1);
 	}
-	if (files.length === 0 && (LISTS_CWD.has(name) || role === 'list')) {
-		paths('.', 'list');
+	if (files.length === 0 && (LISTS_CWD.has(name) || role === 'list' || role === 'search')) {
+		paths('.', role === 'search' ? 'search' : 'list');
 	}
 	files.forEach(p => paths(p.v, role));
 	return READ;
@@ -893,49 +1028,88 @@ function simpleRule(words: IWord[], rec: (text: string) => ICommandClassInternal
 interface ICommandClassInternal {
 	kind: CommandKind;
 	push: boolean;
+	risks: RiskKind[];
 	reason: string;
 	paths: ICommandPath[];
+	gitContent: boolean;
+	search: boolean;
+	piped: boolean;
+	redirected: boolean;
+	unfilterable?: string;
+	gitPathspec?: 'top' | 'cwd';
+	segments: ICommandSegment[];
+	subContent: boolean;
+}
+
+function blank(kind: CommandKind, reason: string): ICommandClassInternal {
+	return { kind, push: false, risks: [], reason, paths: [], gitContent: false, search: false, piped: false, redirected: false, segments: [], subContent: false };
 }
 
 const MAX_DEPTH = 6;
 
 function classifyInternal(command: string, windows: boolean, depth: number): ICommandClassInternal {
 	if (depth > MAX_DEPTH) {
-		return { kind: 'change', push: false, reason: 'the command is nested too deeply to be read with certainty', paths: [] };
+		return blank('change', 'the command is nested too deeply to be read with certainty');
 	}
 	let lexed: ILexed;
 	try {
 		lexed = lex(command, windows);
 	} catch (err) {
-		return { kind: 'change', push: false, reason: `the command could not be read with certainty (${err instanceof LexError ? err.message : 'unknown syntax'})`, paths: [] };
+		return blank('change', `the command could not be read with certainty (${err instanceof LexError ? err.message : 'unknown syntax'})`);
 	}
-	const out: ICommandClassInternal = { kind: 'read', push: false, reason: READ_ONLY_REASON, paths: [] };
+	const out: ICommandClassInternal = blank('read', READ_ONLY_REASON);
+	const merge = (inner: ICommandClassInternal) => {
+		out.gitContent ||= inner.gitContent;
+		out.search ||= inner.search;
+		out.piped ||= inner.piped;
+		out.redirected ||= inner.redirected;
+		out.unfilterable ??= inner.unfilterable;
+	};
 	let verdict: IVerdict = READ;
 	const add = (v: IVerdict) => { verdict = worse(verdict, v); };
 	// substitutions: their commands run too
 	for (const sub of lexed.subs) {
 		const inner = classifyInternal(sub.text, windows, depth + 1);
 		if (sub.writes) {
-			add(inner.kind === 'read' ? change('sends output into another command (>(...))') : { kind: inner.kind, push: inner.push, reason: inner.reason });
+			add(inner.kind === 'read' ? change('sends output into another command (>(...))') : { kind: inner.kind, push: inner.push, risks: inner.risks, reason: inner.reason });
 		} else if (inner.kind !== 'read') {
-			add({ kind: inner.kind, push: inner.push, reason: inner.reason });
+			add({ kind: inner.kind, push: inner.push, risks: inner.risks, reason: inner.reason });
 		}
 		out.paths.push(...inner.paths);
+		merge(inner);
+		// a substitution's output becomes part of another command: it cannot be filtered
+		out.piped ||= inner.gitContent || inner.search;
+		out.subContent ||= inner.gitContent || inner.search || inner.segments.some(x => ['ls', 'find', 'tree', 'du', 'cat', 'head', 'tail'].includes(x.name));
 	}
 	let cdChain: string[] = [];
 	let words: IWord[] = [];
 	let sawCommand = false;
 	const rec = (t: string): ICommandClassInternal => {
+		const saved = segFacts;
 		const r = classifyInternal(t, windows, depth + 1);
+		segFacts = saved;
 		r.paths.forEach(p => out.paths.push({ ...p, base: [...cdChain, ...p.base] }));
+		merge(r);
+		segFacts.gitContent ||= r.gitContent;
+		segFacts.search ||= r.search;
 		return r;
 	};
 	const recWords = (ws: IWord[]): IVerdict => simpleRule(ws, rec, recWords, (p, role) => out.paths.push({ path: p, base: [...cdChain], role }), windows);
+	/** CI-217: the simple commands of the line: what each did with contents, and the operator after it */
+	const segments: { facts: ISegmentFacts; op: string | undefined; name: string; words: IWord[]; end: number; toFile: boolean }[] = [];
+	let segEnd = 0;
+	let segToFile = false;
 	const flush = (op: string | undefined) => {
 		if (words.length) {
 			sawCommand = true;
 			const cdIndex = out.paths.length;
+			const outer = segFacts;
+			segFacts = {};
 			const v = recWords(words);
+			segments.push({ facts: segFacts, op, name: words[0].v, words: [...words], end: Math.max(segEnd, words[words.length - 1].e), toFile: segToFile });
+			segEnd = 0;
+			segToFile = false;
+			segFacts = outer;
 			add(v);
 			// a cd in an && / ; chain moves the folder of the next parts (in a pipe or a subshell it does not last; kept anyway: safe side)
 			const cd = out.paths.slice(cdIndex).find(p => p.role === 'cd');
@@ -957,7 +1131,10 @@ function classifyInternal(command: string, windows: boolean, depth: number): ICo
 			const target = tok.target!;
 			const isNull = /^(?:\/dev\/null|nul|\/dev\/stdout|\/dev\/stderr)$/i.test(target.v);
 			if (/[>]/.test(tok.op) || tok.op === '<>') {
+				segEnd = Math.max(segEnd, target.e);
 				if (!isNull) {
+					segToFile = true;
+					out.redirected = true;
 					add(change(`writes its output to a file (${tok.op} ${target.v})`));
 					out.paths.push({ path: target.v, base: [...cdChain], role: 'write' });
 				}
@@ -976,15 +1153,49 @@ function classifyInternal(command: string, windows: boolean, depth: number): ICo
 	}
 	flush(undefined);
 	if (!sawCommand && lexed.subs.length === 0) {
-		return { kind: 'change', push: false, reason: 'no command was given', paths: [] };
+		return blank('change', 'no command was given');
 	}
 	if (verdict.kind === 'read' && out.paths.some(p => (windows ? /%[^%]+%/ : /[$`]/).test(p.path))) {
 		// a path that is only known when the shell runs ($HOME, $(pwd) ...): cannot be checked against the folders
 		add(change('uses a path that is only known when the shell runs'));
 	}
+	// CI-217: xargs reading names that do not come from a checked listing of this line: a change (asked)
+	for (const [i, seg] of segments.entries()) {
+		if (seg.facts.xargsRead) {
+			const prev = i > 0 ? segments[i - 1] : undefined;
+			const lister = prev && (prev.op === '|' || prev.op === '|&') && (['find', 'fd'].includes(prev.name) || (prev.name === 'git' && prev.words[1]?.v === 'ls-files') || (['grep', 'egrep', 'fgrep', 'rg'].includes(prev.name) && prev.words.some(w => /^-[A-Za-z]*l/.test(w.v) || w.v === '--files-with-matches' || w.v === '--files')));
+			if (!lister) {
+				add(change('runs a command for every input line (xargs)'));
+			}
+		}
+	}
 	out.kind = verdict.kind;
 	out.push = verdict.kind === 'high' && !!verdict.push;
+	out.risks = verdict.kind === 'high' ? [...(verdict.risks ?? [])] : [];
 	out.reason = verdict.reason;
+	// CI-217: contents in the output, and where that output goes
+	for (const [i, seg] of segments.entries()) {
+		out.gitContent ||= !!seg.facts.gitContent;
+		out.search ||= !!seg.facts.search;
+		out.unfilterable ??= seg.facts.unfilterable;
+		if ((seg.facts.gitContent || seg.facts.search) && (seg.op === '|' || seg.op === '|&')) {
+			out.piped = true;
+		}
+		if (seg.name === 'tee' && i > 0) {
+			out.redirected = true;
+		}
+	}
+	out.segments = segments.map(x => ({
+		name: x.name, words: x.words.map(w => ({ v: w.v, s: w.s, e: w.e, quoted: w.quoted, dyn: w.dyn })), end: x.end, toPipe: x.op === '|' || x.op === '|&', toFile: x.toFile,
+		...(x.facts.gitSub ? { gitSub: x.facts.gitSub } : {}), ...(x.facts.gitContent ? { gitContent: true } : {}), ...(x.facts.gitRevsOnly ? { gitRevsOnly: true } : {}),
+		...(x.facts.gitDashDash ? { gitDashDash: true } : {}), ...(x.facts.search ? { search: true } : {})
+	}));
+	// one plain git command that prints contents (after cd's): pathspec excludes can be added at its end
+	const last = segments[segments.length - 1];
+	const plain = segments.slice(0, -1).every(x => x.name === 'cd' && (x.op === '&&' || x.op === ';'));
+	if (depth === 0 && last?.facts.gitContent && plain && !out.piped && !out.redirected && lexed.subs.length === 0 && ['diff', 'show', 'log', 'whatchanged', 'grep'].includes(last.facts.gitSub ?? '') && !last.facts.gitDashDash && last.facts.gitRevsOnly) {
+		out.gitPathspec = last.facts.gitSub === 'grep' ? 'cwd' : 'top';
+	}
 	return out;
 }
 
@@ -992,10 +1203,11 @@ function classifyInternal(command: string, windows: boolean, depth: number): ICo
 export function classifyCommand(command: string, windows = false): ICommandClass {
 	const text = String(command ?? '').trim();
 	if (!text) {
-		return { kind: 'change', push: false, reason: 'no command was given', paths: [] };
+		return { ...blank('change', 'no command was given') };
 	}
+	segFacts = {};
 	const r = classifyInternal(text, windows, 0);
-	return { kind: r.kind, push: r.push, reason: r.reason, paths: r.paths.filter(p => p.path !== '') };
+	return { ...r, paths: r.paths.filter(p => p.path !== '') };
 }
 
 /** "Read-only command" / "Change" / "High risk", for the user. */

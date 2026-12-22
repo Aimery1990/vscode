@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IPermissionRequest } from '../../aiAgent/common/permissionRequest.js';
-import { permissionRequests, renderPermissionRequest } from '../../aiAgent/browser/permissionRequests.js';
+import { permissionRequests, renderLeftOutNote, renderPermissionRequest } from '../../aiAgent/browser/permissionRequests.js';
 import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { copyIconButton as sharedCopyIconButton, showCopied } from '../../../browser/copyIconButton.js';
@@ -914,6 +914,8 @@ export interface IAiAgentRunViewState {
 	readonly running: boolean;
 	/** CI-202: the permission request the running run waits on (shown with its buttons; status "Waiting for your permission"). */
 	readonly permissionRequest?: IPermissionRequest;
+	/** CI-217: calls of the running run that left protected items out (each shows the note with "Allow access…"). */
+	readonly leftOut?: readonly string[];
 	readonly step?: number;
 	readonly maxSteps: number;
 	readonly toolCalls?: number;
@@ -1326,6 +1328,10 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 		const answerWarning = n.startsWith('Check the answer:');
 		append(root, $(`div.ai-agent-notice${answerWarning ? '.ai-agent-answer-warning' : ''}`, { style: 'display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--vscode-editorWarning-foreground, #d7ba7d);' },
 			$(`span${ThemeIcon.asCSSSelector(answerWarning ? Codicon.warning : Codicon.info)}`, { 'aria-hidden': 'true' }), $('span', undefined, n)));
+	}
+	// CI-217: "Some protected items were left out of this result." with "Allow access…" (for the user only)
+	for (const key of (state.running ? state.leftOut ?? [] : [])) {
+		renderLeftOutNote(append(root, $('div.ai-agent-left-out', { style: 'display: flex; align-items: center;' })), key);
 	}
 	// 3. what the agent changed
 	renderChanges(root, state.running ? (state.changes ?? []) : (rec?.changes ?? []), state.running, onOpen, copyCtx, kept.more);
