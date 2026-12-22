@@ -162,4 +162,4 @@ export interface IPlatformIdentity {
 }
 
 /** The text that explains how a forgotten PIN is reset. */
-export const PIN_RECOVERY_TEXT = 'Forgot your PIN? Sign out of your AnyAgent account and sign in again (Account Profile). After you sign in again on this computer you can set a new PIN without the old one. Grants on protected locations end when you do this.';
+export const PIN_RECOVERY_TEXT = 'Forgot your PIN? Sign out and sign in again, then set a new PIN within 30 minutes (Account Profile). Nothing else can reset it. Grants on protected locations end when you do this.';

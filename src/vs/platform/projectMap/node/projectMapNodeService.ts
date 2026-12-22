@@ -255,12 +255,12 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 	/** CI-216: the map without the request's hidden paths (protected locations); the held map stays whole. */
 	private view(map: IHeldMap, request: IProjectMapRequest): IHeldMap {
 		const hidden = (request.hidden ?? []).filter(Boolean);
-		if (hidden.length === 0) {
+		if (hidden.length === 0 && !request.hideSecret) {
 			return map;
 		}
 		const norm = (p: string) => request.hiddenIgnoreCase ? p.toLowerCase() : p;
 		const out = (p: string) => { const n = norm(p); return hidden.some(h => n === h || n.startsWith(`${h}/`)); };
-		return { ...map, index: { ...map.index, files: map.index.files.filter(f => !out(f.p)), guides: map.index.guides.filter(g => !out(g.path)) } };
+		return { ...map, index: { ...map.index, files: map.index.files.filter(f => !out(f.p) && !(request.hideSecret && f.f === 's')), guides: map.index.guides.filter(g => !out(g.path)) } };
 	}
 
 	async refresh(request: IProjectMapRequest, options?: { readonly force?: boolean; readonly maxAgeMs?: number }): Promise<IProjectMapStats> {

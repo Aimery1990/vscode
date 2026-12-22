@@ -6,6 +6,7 @@ import { IAccessRefusal } from './aiAgentAccessRefusal.js';
 import { permissionById } from './aiAgentToolGroups.js';
 import { componentReadsFilesOnly, RUN_COMPONENT_TOOL } from './componentTools.js';
 import { IToolApprovalNeed } from './toolApproval.js';
+import { RISK_KIND_WORDS, RiskKind } from './commandKind.js';
 
 /*
  * CI-202 (ANYAG-0873): ask and go on. A tool call refused because a permission or a folder is missing does not end the
@@ -69,8 +70,10 @@ export interface IPermissionRequest {
 	readonly command?: string;
 	/** CI-216 risk: a git push (it has "Always allow git push in this project"). */
 	readonly push?: boolean;
+	/** CI-217 risk: the high-risk kinds of the command (Always allow grants each of them in the project). */
+	readonly risks?: readonly RiskKind[];
 	/** CI-216 protected: what was hit (the window keeps it; never sent to the model). */
-	readonly hit?: { readonly entry: string; readonly path: string; readonly project?: string; readonly builtIn?: string };
+	readonly hit?: { readonly entry: string; readonly path: string; readonly project?: string; readonly builtIn?: string; readonly holds?: boolean };
 	/**
 	 * CI-216 protected: the words the chat, the steps and the model get instead of the real ones: the same as for any path
 	 * outside the folders, so nothing tells that the location is protected.
@@ -245,15 +248,19 @@ export function buildProjectRequest(o: { readonly id: string; readonly key: stri
  * CI-216: a high-risk command (rm -r, sudo, git push, git reset --hard ...): it asks every time (Allow once / Don't
  * allow); only git push has "Always allow git push in this project".
  */
-export function buildRiskRequest(o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly project: string; readonly command: string; readonly reason: string; readonly push: boolean; readonly why?: string }): IPermissionRequest {
+export function buildRiskRequest(o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly project: string; readonly command: string; readonly reason: string; readonly risks: readonly RiskKind[]; readonly why?: string }): IPermissionRequest {
 	const action = permissionActionText(o.tool, o.args);
+	const push = o.risks.length === 1 && o.risks[0] === 'push';
+	// CI-217: every high-risk kind can be always allowed in a project, each on its own
+	const words = o.risks.map(r => RISK_KIND_WORDS[r] ?? r);
+	const joined = words.length <= 1 ? (words[0] ?? 'this') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
 	return {
-		id: o.id, key: o.key, asker: o.asker, who: o.who, action, kind: 'risk', missing: o.push ? 'command.push' : 'command.high', label: 'your OK for this high-risk command',
-		sentence: `${o.who} wants to ${action.charAt(0).toLowerCase()}${action.slice(1)}. This is a high-risk command: it ${o.reason}. It needs your OK every time.`,
+		id: o.id, key: o.key, asker: o.asker, who: o.who, action, kind: 'risk', missing: push ? 'command.push' : 'command.high', label: 'your OK for this high-risk command',
+		sentence: `${o.who} wants to ${action.charAt(0).toLowerCase()}${action.slice(1)}. This is a high-risk command: it ${o.reason}. It needs your OK unless you always allow ${joined} in this project.`,
 		tool: o.tool, args: argsJson(o.args),
-		alwaysLabel: o.push ? ALWAYS_PUSH_IN_PROJECT_LABEL : '',
-		alwaysTitle: o.push ? `From now on git push runs in ${o.project} without asking (other high-risk commands still ask). You can revoke it in Settings > Workspace Permissions.` : '',
-		offerAll: false, heading: 'High-risk command', project: o.project, command: o.command, push: o.push,
+		alwaysLabel: push ? ALWAYS_PUSH_IN_PROJECT_LABEL : `Always allow ${joined} in this project`,
+		alwaysTitle: `From now on ${joined} runs in ${o.project} without asking (other high-risk kinds still ask). You can revoke it in Settings > Workspace Permissions.`,
+		offerAll: false, heading: 'High-risk command', project: o.project, command: o.command, push, risks: o.risks,
 		...(o.why?.trim() ? { why: cut(o.why, 400) } : {})
 	};
 }
@@ -267,10 +274,10 @@ export function buildProtectedRequest(o: { readonly id: string; readonly key: st
 	const action = permissionActionText(o.tool, o.args);
 	return {
 		id: o.id, key: o.key, asker: o.asker, who: o.who, action, kind: 'protected', missing: 'protected', label: 'your OK for a protected location',
-		sentence: `${o.who} wants to ${action.charAt(0).toLowerCase()}${action.slice(1)}. ${o.hit.builtIn ? `This is in ${o.hit.builtIn}, a protected location.` : 'This is in one of your protected locations.'} Only you can allow it, on this computer, after your PIN or Touch ID.`,
+		sentence: `${o.who} wants to ${action.charAt(0).toLowerCase()}${action.slice(1)}. ${o.hit.holds ? `It reads a folder that holds a protected location${o.hit.builtIn ? ` (${o.hit.builtIn})` : ''}.` : o.hit.builtIn ? `This is in ${o.hit.builtIn}, a protected location.` : 'This is in one of your protected locations.'} Only you can allow it, on this computer, after your PIN or Touch ID.`,
 		tool: o.tool, args: argsJson(o.args),
 		alwaysLabel: 'Always allow in this project', alwaysTitle: 'Allow this location for every AI run in this project until you revoke it in Settings > Workspace Permissions',
-		offerAll: false, heading: 'Protected location', hit: o.hit,
+		offerAll: false, heading: o.hit.holds ? 'Reads a folder that holds a protected location' : 'Protected location', hit: o.hit,
 		neutral: { action, needs: o.neutralFolder ? `the folder ${o.neutralFolder}` : 'your OK' },
 		details: { summary: 'The protected path', text: o.hit.path, open: true },
 		...(o.why?.trim() ? { why: cut(o.why, 400) } : {})

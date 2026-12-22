@@ -218,18 +218,31 @@ export interface IBuiltInProtected {
 	readonly label: string;
 	/** Paths (~ allowed) that are protected with everything in them. */
 	readonly paths: readonly string[];
+	/** CI-217: a folder name anywhere in the path (`.ssh`): the folder and everything in it. */
+	readonly folders?: RegExp;
+	/** CI-217: a file name anywhere (`.env`, `*.pem`). */
+	readonly files?: RegExp;
+	/** CI-217: a pattern of the whole normalised path ('/'-separated). */
+	readonly pattern?: RegExp;
 	/**
-	 * True: the AI never reads it, even when the user allows it (files that likely hold secrets: the older rule of the
-	 * file tools refuses them first). False: the user is asked (with the identity check).
+	 * True: the AI never reads it, even when the user allows it (the keychains only; AnyAgent's own secret storage is
+	 * refused by the file tools themselves). False: the user is asked, with the identity check.
 	 */
 	readonly never: boolean;
 }
 
-/** CI-216: the protected locations every installation has (the only ones named in documents). */
+/**
+ * CI-216 / CI-217: the protected locations every installation has (the only ones named in documents). CI-217: the
+ * files that likely hold secrets (.ssh, .env, keys, credential files, cloud tool keys) moved from "never readable" to
+ * here: the user can allow them once, for a while or always in a project, after the identity check.
+ */
 export const BUILT_IN_PROTECTED: readonly IBuiltInProtected[] = [
-	{ id: 'builtin:ssh', label: '~/.ssh (SSH keys)', paths: ['~/.ssh'], never: true },
-	{ id: 'builtin:env', label: '.env files', paths: [], never: true },
-	{ id: 'builtin:keychain', label: 'macOS keychains', paths: ['~/Library/Keychains', '/Library/Keychains'], never: true },
+	{ id: 'builtin:ssh', label: '.ssh folders (SSH keys)', paths: ['~/.ssh'], folders: /^\.ssh$/i, never: false },
+	{ id: 'builtin:env', label: '.env files', paths: [], files: /^\.env(?:\..*)?$/i, never: false },
+	{ id: 'builtin:keys', label: 'key and certificate files (*.pem, *.key, id_rsa ...)', paths: [], files: /^(?:.*\.(?:pem|key|p12|pfx|jks|keystore|ppk|asc|gpg)|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?)$/i, never: false },
+	{ id: 'builtin:credentials', label: 'credential files (.netrc, .npmrc, .git-credentials, credentials.json ...)', paths: [], files: /^(?:\.netrc|_netrc|\.git-credentials|\.npmrc|\.pypirc|\.pgpass|credentials(?:\.json)?|\.htpasswd)$/i, never: false },
+	{ id: 'builtin:cloud', label: 'cloud and tool keys (.aws, .azure, .kube, .docker, .gnupg, gcloud)', paths: ['~/.config/gcloud'], folders: /^(?:\.aws|\.azure|\.kube|\.docker|\.gnupg)$/i, never: false },
+	{ id: 'builtin:keychain', label: 'macOS keychains', paths: ['~/Library/Keychains', '/Library/Keychains'], folders: /^keychains$/i, files: /\.(?:keychain|keychain-db)$/i, never: true },
 	{
 		id: 'builtin:browser', label: 'Browser profile data (cookies, saved passwords)', never: false, paths: [
 			'~/Library/Application Support/Google/Chrome', '~/Library/Application Support/Chromium', '~/Library/Application Support/Firefox',
@@ -239,23 +252,54 @@ export const BUILT_IN_PROTECTED: readonly IBuiltInProtected[] = [
 			'~/AppData/Local/BraveSoftware'
 		]
 	},
-	{ id: 'builtin:anyagent', label: '~/.anyagent (AnyAgent\'s own data)', paths: ['~/.anyagent'], never: false }
+	// CI-217: also the project map index each project keeps (`<project>/.anyagent/index`): it names every file
+	{ id: 'builtin:anyagent', label: '~/.anyagent and project map indexes (AnyAgent\'s own data)', paths: ['~/.anyagent'], pattern: /(^|\/)\.anyagent\/index(\/|$)/i, never: false }
 ];
+
+/** True when a normalised path is in (or is) the built-in location `b`. */
+export function isInBuiltIn(normalized: string, b: IBuiltInProtected, f: IPathFlavor): boolean {
+	for (const raw of b.paths) {
+		const loc = normalizeLocation(raw, f);
+		if (loc && isInsideLocation(normalized, loc, f)) {
+			return true;
+		}
+	}
+	if (b.pattern && b.pattern.test(normalized.replace(/\\/g, '/'))) {
+		return true;
+	}
+	if (b.folders || b.files) {
+		const segs = normalized.split(/[\\/]+/).filter(Boolean);
+		if (b.files && segs.length && b.files.test(segs[segs.length - 1])) {
+			return true;
+		}
+		if (b.folders && segs.some(x => b.folders!.test(x))) {
+			return true;
+		}
+	}
+	return false;
+}
 
 /** The built-in location (that asks the user) a normalised path is in, or undefined. */
 export function builtInProtectedOf(normalized: string, f: IPathFlavor): IBuiltInProtected | undefined {
-	for (const b of BUILT_IN_PROTECTED) {
-		if (b.never) {
-			continue;
-		}
-		for (const raw of b.paths) {
-			const loc = normalizeLocation(raw, f);
-			if (loc && isInsideLocation(normalized, loc, f)) {
-				return b;
-			}
-		}
-	}
-	return undefined;
+	return BUILT_IN_PROTECTED.find(b => !b.never && isInBuiltIn(normalized, b, f));
+}
+
+/** CI-217: true when a normalised path is in a built-in location the AI never reads (the keychains). */
+export function isNeverReadableBuiltIn(normalized: string, f: IPathFlavor): boolean {
+	return BUILT_IN_PROTECTED.some(b => b.never && isInBuiltIn(normalized, b, f));
+}
+
+/** CI-217: glob patterns of the built-in locations matched by name (for search excludes and git pathspecs). */
+export function builtInNameGlobs(ids?: readonly string[]): string[] {
+	const out: string[] = [];
+	const add = (id: string, globs: string[]) => { if (!ids || ids.includes(id)) { out.push(...globs); } };
+	add('builtin:ssh', ['**/.ssh/**']);
+	add('builtin:env', ['**/.env', '**/.env.*']);
+	add('builtin:keys', ['**/*.pem', '**/*.key', '**/*.p12', '**/*.pfx', '**/*.jks', '**/*.keystore', '**/*.ppk', '**/*.asc', '**/*.gpg', '**/id_rsa*', '**/id_dsa*', '**/id_ecdsa*', '**/id_ed25519*']);
+	add('builtin:credentials', ['**/.netrc', '**/_netrc', '**/.git-credentials', '**/.npmrc', '**/.pypirc', '**/.pgpass', '**/credentials', '**/credentials.json', '**/.htpasswd']);
+	add('builtin:cloud', ['**/.aws/**', '**/.azure/**', '**/.kube/**', '**/.docker/**', '**/.gnupg/**']);
+	add('builtin:anyagent', ['**/.anyagent/index/**']);
+	return out;
 }
 
 /** The normalised paths of the built-in locations that ask the user (for listings that must skip them). */
@@ -278,7 +322,16 @@ export interface IProtectedEntry {
 }
 
 /** What a project grant allows. */
-export type ProjectGrantWhat = 'change' | 'push';
+/**
+ * What a project grant allows: `change` (changing files and running commands), or one high-risk kind `risk:<kind>`
+ * (CI-217: each kind on its own, e.g. `risk:push`, `risk:delete`).
+ */
+export type ProjectGrantWhat = 'change' | `risk:${string}`;
+
+/** CI-217: the words of a project grant ("Changing files and running commands", "git push"). */
+export function projectGrantWords(what: ProjectGrantWhat, riskWords: Readonly<Record<string, string>>): string {
+	return what === 'change' ? 'Changing files and running commands' : riskWords[what.slice(5)] ?? what.slice(5);
+}
 
 export interface IProjectGrant {
 	readonly id: string;
@@ -323,7 +376,10 @@ export function readProtectionState(raw: string | undefined): IProtectionState {
 			return EMPTY_PROTECTION_STATE;
 		}
 		const entries = (Array.isArray(o.entries) ? o.entries : []).filter(e => e && typeof e.id === 'string' && Array.isArray(e.hashes) && (e.hashes as unknown[]).every(h => typeof h === 'string'));
-		const grants = (Array.isArray(o.grants) ? o.grants : []).filter(g => g && typeof g.id === 'string' && typeof g.project === 'string' && (g.type === 'project' ? (g.what === 'change' || g.what === 'push') : g.type === 'protected' && typeof g.entry === 'string'));
+		// CI-217: a CI-216 git push grant ("push") is the git push kind now
+		const grants = (Array.isArray(o.grants) ? o.grants : [])
+			.map(g => g && g.type === 'project' && (g.what as string) === 'push' ? { ...g, what: 'risk:push' as const } : g)
+			.filter(g => g && typeof g.id === 'string' && typeof g.project === 'string' && (g.type === 'project' ? (g.what === 'change' || /^risk:[a-z]+$/.test(g.what)) : g.type === 'protected' && typeof g.entry === 'string'));
 		return { v: 1, entries, grants };
 	} catch {
 		return EMPTY_PROTECTION_STATE;

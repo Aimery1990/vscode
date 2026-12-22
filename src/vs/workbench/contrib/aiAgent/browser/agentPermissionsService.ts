@@ -53,6 +53,18 @@ export interface IProtectedHit {
 	readonly builtIn?: string;
 }
 
+/** CI-217: the protected locations near one folder, for one check (see IAgentPermissionsService.lookup). */
+export interface IProtectedLookup {
+	/** How many user entries this lookup holds (only the ones under or above its folder). */
+	readonly entryCount: number;
+	/** The protected location a path is in, when no grant covers it (built-in ones by path or name, and the user's). */
+	isProtected(path: string): IProtectedHit | undefined;
+	/** A protected location inside a folder (user entries and built-in folders; not by file name). */
+	inside(realFolder: string): IProtectedHit | undefined;
+	/** The protected locations inside a folder, relative to it ('/'-separated, lower case where case is ignored). */
+	hiddenInside(realFolder: string): string[];
+}
+
 export interface IIdentityStatus {
 	readonly hasPin: boolean;
 	readonly locked: boolean;
@@ -91,10 +103,21 @@ export interface IAgentPermissionsService {
 	 * the user allowed for this one call.
 	 */
 	protectedHit(realPath: string, allowedFolders: readonly string[], who: string, allowOnce?: readonly string[]): Promise<IProtectedHit | undefined>;
-	/** A protected location inside `realFolder` (a listing of it would show it), when no grant covers it. */
-	protectedInside(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[]): IProtectedHit | undefined;
-	/** The protected locations inside `realFolder` as paths relative to it ('/'-separated), for listings and the project map. */
-	hiddenInside(realFolder: string, allowedFolders: readonly string[]): string[];
+	/**
+	 * CI-217: a short-lived lookup for one check: the plain paths of the user's entries under (or above) `scope` are
+	 * decrypted from the secret storage now, kept only in the returned object, and gone when the caller drops it.
+	 * Nothing of the plain list is kept in the service, in a cache, a log or anything a model reads.
+	 */
+	lookup(scope: string, allowedFolders: readonly string[], allowOnce?: readonly string[]): Promise<IProtectedLookup>;
+	/**
+	 * CI-217: a protected location inside `realFolder` (a listing, a copy or a search of it would show it), also files
+	 * protected by their name (.env, keys ...) found by a short bounded walk; undefined when none (or all allowed).
+	 */
+	protectedInsideDeep(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[]): Promise<IProtectedHit | undefined>;
+	/** CI-217: the built-in locations matched by name that are not allowed in this project (for search excludes). */
+	ungrantedBuiltIns(project: string | undefined, allowOnce?: readonly string[]): string[];
+	/** The protected locations inside `realFolder` as paths relative to it ('/'-separated), for the project map. */
+	hiddenInside(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[]): Promise<string[]>;
 	/** True when there is no user entry at all (listings can skip the hash checks). */
 	hasNoEntries(): boolean;
 
@@ -174,12 +197,13 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 	private state: IProtectionState = EMPTY_PROTECTION_STATE;
 	private stateKey = '';
 	private index = new Map<string, string>();
-	private plain = new Map<string, IPlainEntry>();
 	private hasher: LocationHasher | undefined;
 	private secretKey: Uint8Array | undefined;
 	private loaded: Promise<void> | undefined;
 	private verifiedAt = 0;
 	private lastIdentityState: string | undefined;
+	private signedOutAfterSignIn = false;
+
 	private codingFolders: string[] = [];
 
 	constructor(
@@ -238,11 +262,17 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 			}
 		}));
 		// E: signing in again (after a sign-out in this window) allows a new PIN without the old one
+		// CI-217: only a real sign-out of a signed-in account followed by a sign-in counts (not a start-up that settled as
+		// signed out first and found the account later)
 		this.lastIdentityState = identityService.identityState;
 		this._register(identityService.onDidChangeIdentity(e => {
 			const was = this.lastIdentityState;
 			this.lastIdentityState = e.state;
-			if (e.state === 'signedIn' && was === 'signedOut') {
+			if (e.state === 'signedOut' && was === 'signedIn') {
+				this.signedOutAfterSignIn = true;
+			}
+			if (e.state === 'signedIn' && was === 'signedOut' && this.signedOutAfterSignIn) {
+				this.signedOutAfterSignIn = false;
 				this.storageService.store(accountStorageKey(RESET_KEY, this.storageService), String(Date.now() + RESET_FOR_MS), StorageScope.APPLICATION, StorageTarget.MACHINE);
 				this.logService.info('[AgentPermissions] Signed in again: a new PIN may be set without the old one for 30 minutes.');
 			}
@@ -300,19 +330,22 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 			} catch (err) {
 				this.logService.warn(`[AgentPermissions] The secret key could not be read: ${err instanceof Error ? err.message : String(err)}`);
 			}
-			try {
-				const raw = await this.secretStorageService.get(this.secret(SECRET_PLAIN));
-				const o = JSON.parse(raw || '{}') as Record<string, IPlainEntry>;
-				this.plain = new Map(Object.entries(o).filter(([, v]) => v && typeof v.path === 'string'));
-			} catch {
-				this.plain = new Map();
-			}
 		})();
 		return this.loaded;
 	}
 
-	private async savePlain(): Promise<void> {
-		await this.secretStorageService.set(this.secret(SECRET_PLAIN), JSON.stringify(Object.fromEntries(this.plain)));
+	/** CI-217: the plain list, decrypted now for one use (never kept by the service). */
+	private async readPlain(): Promise<Map<string, IPlainEntry>> {
+		try {
+			const o = JSON.parse(await this.secretStorageService.get(this.secret(SECRET_PLAIN)) || '{}') as Record<string, IPlainEntry>;
+			return new Map(Object.entries(o).filter(([, v]) => v && typeof v.path === 'string'));
+		} catch {
+			return new Map();
+		}
+	}
+
+	private async savePlain(plain: Map<string, IPlainEntry>): Promise<void> {
+		await this.secretStorageService.set(this.secret(SECRET_PLAIN), JSON.stringify(Object.fromEntries(plain)));
 	}
 
 	private async log(line: Omit<IProtectionLogLine, 'at'>): Promise<void> {
@@ -395,63 +428,121 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 		return hit;
 	}
 
-	/** The normalised plain paths of the user entries that apply here (and the built-in ones), with their ids. */
-	private plainLocations(projects: readonly string[], near: string): { id: string; path: string; shown: string }[] {
-		const out: { id: string; path: string; shown: string }[] = [];
-		for (const e of this.state.entries) {
-			const p = this.plain.get(e.id);
-			if (!p) {
-				continue;
-			}
-			for (const loc of [p.norm ?? normalizeLocation(p.path, this._flavor), p.real].filter((x): x is string => !!x)) {
-				if (entryApplies(e, loc, projects, this._flavor) || entryApplies(e, near, projects, this._flavor)) {
-					out.push({ id: e.id, path: loc, shown: p.path });
+	async lookup(scope: string, allowedFolders: readonly string[], allowOnce?: readonly string[]): Promise<IProtectedLookup> {
+		const f = this._flavor;
+		const near = normalizeLocation(scope, f);
+		const projects = this.projectsOf(allowedFolders);
+		const state = this.state;
+		const now = Date.now();
+		// only the entries under or above the scope are kept, only in this object
+		const kept: { id: string; locs: string[]; shown: string; entry: IProtectedEntry }[] = [];
+		if (near && state.entries.length) {
+			const plain = await this.readPlain();
+			for (const e of state.entries) {
+				const p = plain.get(e.id);
+				if (!p) {
+					continue;
+				}
+				const locs = [p.norm ?? normalizeLocation(p.path, f), p.real].filter((x): x is string => !!x);
+				if (locs.some(l => isInsideLocation(l, near, f) || isInsideLocation(near, l, f))) {
+					kept.push({ id: e.id, locs, shown: p.path, entry: e });
 				}
 			}
 		}
-		for (const b of BUILT_IN_PROTECTED.filter(x => !x.never)) {
-			for (const raw of b.paths) {
-				const loc = normalizeLocation(raw, this._flavor);
-				if (loc) {
-					out.push({ id: b.id, path: loc, shown: raw.replace(/^~/, this._flavor.home) });
+		const builtInFolders = BUILT_IN_PROTECTED.filter(b => !b.never).flatMap(b => b.paths.map(raw => ({ id: b.id, label: b.label, loc: normalizeLocation(raw, f), shown: raw.replace(/^~/, f.home) }))).filter((x): x is { id: string; label: string; loc: string; shown: string } => !!x.loc);
+		const free = (id: string, project: string | undefined) => !!allowOnce?.includes(id) || !!protectedGrantFor(state, id, project, now, f);
+		const sep = f.windows ? '\\' : '/';
+		const insideList = (realFolder: string) => {
+			const folder = normalizeLocation(realFolder, f);
+			if (!folder) {
+				return [];
+			}
+			const project = projectOfPath(folder, allowedFolders, f);
+			const out: { id: string; loc: string; shown: string; builtIn?: string; project?: string }[] = [];
+			for (const k of kept) {
+				for (const loc of k.locs) {
+					if (loc !== folder && isInsideLocation(loc, folder, f) && entryApplies(k.entry, loc, projects, f) && !free(k.id, project)) {
+						out.push({ id: k.id, loc, shown: k.shown, project });
+					}
 				}
 			}
-		}
-		return out;
+			for (const b of builtInFolders) {
+				if (b.loc !== folder && isInsideLocation(b.loc, folder, f) && !free(b.id, project)) {
+					out.push({ id: b.id, loc: b.loc, shown: b.shown, builtIn: b.label, project });
+				}
+			}
+			return out.map(x => ({ ...x, folder }));
+		};
+		return {
+			entryCount: kept.length,
+			isProtected: (path: string) => {
+				const target = normalizeLocation(path, f);
+				if (!target) {
+					return undefined;
+				}
+				const project = projectOfPath(target, allowedFolders, f);
+				const b = builtInProtectedOf(target, f);
+				if (b && !free(b.id, project)) {
+					return { entry: b.id, path, project, builtIn: b.label };
+				}
+				for (const k of kept) {
+					if (!free(k.id, project) && entryApplies(k.entry, target, projects, f) && k.locs.some(l => isInsideLocation(target, l, f))) {
+						return { entry: k.id, path, project };
+					}
+				}
+				return undefined;
+			},
+			inside: (realFolder: string) => {
+				const x = insideList(realFolder)[0];
+				return x ? { entry: x.id, path: x.shown, project: x.project, ...(x.builtIn ? { builtIn: x.builtIn } : {}) } : undefined;
+			},
+			hiddenInside: (realFolder: string) => [...new Set(insideList(realFolder).map(x => x.loc.slice(x.folder.length + (x.folder.endsWith(sep) ? 0 : 1)).split(sep).join('/')))]
+		};
 	}
 
-	protectedInside(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[]): IProtectedHit | undefined {
-		const folder = normalizeLocation(realFolder, this._flavor);
-		if (!folder) {
-			return undefined;
-		}
-		const projects = this.projectsOf(allowedFolders);
-		const project = projectOfPath(folder, allowedFolders, this._flavor);
-		const now = Date.now();
-		for (const loc of this.plainLocations(projects, folder)) {
-			if (loc.path !== folder && isInsideLocation(loc.path, folder, this._flavor) && !allowOnce?.includes(loc.id) && !protectedGrantFor(this.state, loc.id, project, now, this._flavor)) {
-				return { entry: loc.id, path: loc.shown, project, ...(loc.id.startsWith('builtin:') ? { builtIn: BUILT_IN_PROTECTED.find(b => b.id === loc.id)?.label } : {}) };
-			}
-		}
-		return undefined;
+	async hiddenInside(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[]): Promise<string[]> {
+		return (await this.lookup(realFolder, allowedFolders, allowOnce)).hiddenInside(realFolder);
 	}
 
-	hiddenInside(realFolder: string, allowedFolders: readonly string[]): string[] {
-		const folder = normalizeLocation(realFolder, this._flavor);
-		if (!folder) {
-			return [];
-		}
-		const projects = this.projectsOf(allowedFolders);
-		const project = projectOfPath(folder, allowedFolders, this._flavor);
+	ungrantedBuiltIns(project: string | undefined, allowOnce?: readonly string[]): string[] {
 		const now = Date.now();
-		const sep = this._flavor.windows ? '\\' : '/';
-		const out = new Set<string>();
-		for (const loc of this.plainLocations(projects, folder)) {
-			if (loc.path !== folder && isInsideLocation(loc.path, folder, this._flavor) && !protectedGrantFor(this.state, loc.id, project, now, this._flavor)) {
-				out.add(loc.path.slice(folder.length + (folder.endsWith(sep) ? 0 : 1)).split(sep).join('/'));
-			}
+		return BUILT_IN_PROTECTED.filter(b => !b.never && !allowOnce?.includes(b.id) && !protectedGrantFor(this.state, b.id, project, now, this._flavor)).map(b => b.id);
+	}
+
+	async protectedInsideDeep(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[]): Promise<IProtectedHit | undefined> {
+		const look = await this.lookup(realFolder, allowedFolders, allowOnce);
+		const near = look.inside(realFolder);
+		if (near) {
+			return near;
 		}
-		return [...out];
+		// files protected by their name: a short walk (nothing of it is kept)
+		let hit: IProtectedHit | undefined;
+		let seen = 0;
+		const walk = async (dir: URI, depth: number): Promise<void> => {
+			if (hit || depth > 8 || seen > 4000) {
+				return;
+			}
+			let children: { resource: URI; name: string; isDirectory: boolean }[];
+			try {
+				children = (await this.fileService.resolve(dir)).children ?? [];
+			} catch {
+				return;
+			}
+			for (const c of children) {
+				if (hit || ++seen > 4000) {
+					return;
+				}
+				if (c.isDirectory && (c.name === 'node_modules' || c.name === '.git')) {
+					continue;
+				}
+				hit = look.isProtected(c.resource.fsPath);
+				if (!hit && c.isDirectory) {
+					await walk(c.resource, depth + 1);
+				}
+			}
+		};
+		await walk(URI.file(realFolder), 0);
+		return hit;
 	}
 
 	takeVerification(): boolean {
@@ -516,8 +607,9 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 		}
 		const entry: IProtectedEntry = { id: generateUuid(), hashes, ...(proj ? { project: proj } : {}), at: Date.now() };
 		const shown = path.trim().replace(/^["']|["']$/g, '').replace(/^~(?=$|[\\/])/, this._flavor.home).replace(/(.)[\\/]+$/, '$1');
-		this.plain.set(entry.id, { path: shown, norm, ...(real && real !== norm ? { real } : {}) });
-		await this.savePlain();
+		const plain = await this.readPlain();
+		plain.set(entry.id, { path: shown, norm, ...(real && real !== norm ? { real } : {}) });
+		await this.savePlain(plain);
 		this.saveState({ ...this.state, entries: [...this.state.entries, entry] });
 		await this.log({ event: 'add', path: shown, detail: proj ? `for the project ${proj}` : 'for all projects' });
 		return '';
@@ -525,9 +617,10 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 
 	async removeEntry(id: string): Promise<void> {
 		await this.ensureLoaded();
-		const p = this.plain.get(id);
-		this.plain.delete(id);
-		await this.savePlain();
+		const plain = await this.readPlain();
+		const p = plain.get(id);
+		plain.delete(id);
+		await this.savePlain(plain);
 		this.saveState({ ...this.state, entries: this.state.entries.filter(e => e.id !== id), grants: this.state.grants.filter(g => g.type !== 'protected' || g.entry !== id) });
 		await this.log({ event: 'remove', path: p?.path });
 	}
@@ -538,8 +631,9 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 		}
 		await this.ensureLoaded();
 		const out = new Map<string, string>();
+		const plain = await this.readPlain();
 		for (const e of this.state.entries) {
-			out.set(e.id, this.plain.get(e.id)?.path ?? '(not readable on this computer)');
+			out.set(e.id, plain.get(e.id)?.path ?? '(not readable on this computer)');
 		}
 		for (const b of BUILT_IN_PROTECTED) {
 			out.set(b.id, b.label);
@@ -556,7 +650,7 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 		this.saveState(withoutGrant(this.state, id));
 		if (g?.type === 'protected') {
 			await this.ensureLoaded();
-			await this.log({ event: 'revoke', path: this.plain.get(g.entry)?.path ?? g.entry, detail: `the grant ${g.length} in ${g.project}` });
+			await this.log({ event: 'revoke', path: (await this.readPlain()).get(g.entry)?.path ?? g.entry, detail: `the grant ${g.length} in ${g.project}` });
 		}
 	}
 
@@ -583,9 +677,10 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 			return { entries: 0, grants: 0 };
 		}
 		await this.ensureLoaded();
-		r.removedEntries.forEach(id => this.plain.delete(id));
 		if (r.removedEntries.length) {
-			await this.savePlain();
+			const plain = await this.readPlain();
+			r.removedEntries.forEach(id => plain.delete(id));
+			await this.savePlain(plain);
 		}
 		this.saveState(r.state);
 		this.logService.info(`[AgentPermissions] A project was removed: ${r.removedEntries.length} protected location(s) and ${r.removedGrants} grant(s) of it removed.`);

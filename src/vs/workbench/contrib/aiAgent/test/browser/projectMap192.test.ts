@@ -160,7 +160,8 @@ suite('CI-192 project map tools and notes', () => {
 			this.builds++;
 			const { index } = await buildProjectIndex(this.fs(), request.folder, { previous: force ? undefined : this.held.get(request.folder), isSecret, now: 777 });
 			this.held.set(request.folder, index);
-			return index;
+			// CI-217: like the shared-process service, the answers leave out what the request hides
+			return request.hideSecret ? { ...index, files: index.files.filter(f => f.f !== 's') } : index;
 		}
 		async refresh(request: IProjectMapRequest, options?: { force?: boolean }) { return statsOf(await this.get(request, options?.force), 0, 0, request.mapFile); }
 		async stats(request: IProjectMapRequest) { const i = this.held.get(request.folder); return i ? statsOf(i, 0, 0, request.mapFile) : undefined; }
@@ -242,7 +243,7 @@ suite('CI-192 project map tools and notes', () => {
 		assert.strictEqual(await t.map.overview({ allowedFolders: ['/p'], permissions: ['commands.run'] }), '');
 		assert.strictEqual(await t.map.overview({ allowedFolders: [], permissions: ['files.read'] }), '');
 		const first = await t.coding.projectOverview(t.ctx);
-		assert.match(first, /^=== PROJECT OVERVIEW \(made by AnyAgent from the files of your folders; you do not need to find this out again\) ===\nPROJECT OVERVIEW: \/p\nSize: 6 files/);
+		assert.match(first, /^=== PROJECT OVERVIEW \(made by AnyAgent from the files of your folders; you do not need to find this out again\) ===\nPROJECT OVERVIEW: \/p\nSize: 5 files/);
 		assert.match(first, /About: Shop A small web shop\./);
 		assert.match(first, /- npm run test {2}\(mocha\)/);
 		assert.ok(!first.includes('abcdef123456'), 'no secret file content');
@@ -266,9 +267,10 @@ suite('CI-192 project map tools and notes', () => {
 	test('anyagent_project_map, anyagent_find_symbol, anyagent_file_outline', async () => {
 		const t = await setup();
 		const map = await t.run(PROJECT_MAP_TOOL, {});
-		assert.deepStrictEqual([map.success, map.folder, map.path, map.files, map.with_symbols], [true, '/p', '.', 6, true]);
+		assert.deepStrictEqual([map.success, map.folder, map.path, map.files, map.with_symbols], [true, '/p', '.', 5, true], 'CI-217: .env left out');
 		assert.match(String(map.map), /src\/ \(3 files: TypeScript\)\n {2}src\/big\.ts \(TypeScript, 2,399 lines\)\n {4}function helper0 {2}1-7/);
-		assert.match(String(map.map), /\.env \[likely holds secrets: not readable\]/);
+		// CI-217: files that likely hold secrets are protected locations: the map leaves them out
+		assert.doesNotMatch(String(map.map), /\.env/);
 		assert.strictEqual(map.page, undefined, 'one page');
 		const sub = await t.run(PROJECT_MAP_TOOL, { path: 'src', with_symbols: false, depth: 1 });
 		assert.strictEqual(sub.map, 'src/big.ts (TypeScript, 2,399 lines)\nsrc/cart.ts (TypeScript, 10 lines)\nsrc/notes.txt (Text, 1 lines)');
@@ -287,7 +289,8 @@ suite('CI-192 project map tools and notes', () => {
 		const outline = await t.run(FILE_OUTLINE_TOOL, { path: 'src/cart.ts' });
 		assert.deepStrictEqual([outline.path, outline.lines, outline.outline], ['/p/src/cart.ts', 10, 'class Cart  1-6\n  method add  2-4\nfunction total  8-10']);
 		assert.match(String((await t.run(FILE_OUTLINE_TOOL, { path: 'src/notes.txt' })).note), /No outline/);
-		assert.match(String((await t.run(FILE_OUTLINE_TOOL, { path: '.env' })).error), /holds secrets/);
+		// CI-217: .env is a protected location now: refused with the words of a path outside the folders (the window asks the user)
+		assert.match(String((await t.run(FILE_OUTLINE_TOOL, { path: '.env' })).error), /is outside the folders/);
 		assert.match(String((await t.run(FILE_OUTLINE_TOOL, { path: '/other/x.ts' })).error), /outside the folders/);
 		assert.match(String((await t.run(FILE_OUTLINE_TOOL, { path: 'src/nope.ts' })).error), /does not exist/);
 	});

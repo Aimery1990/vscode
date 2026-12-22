@@ -42,6 +42,8 @@ export interface IProjectMapRequest {
 	readonly hidden?: readonly string[];
 	/** CI-216: compare `hidden` without case (macOS, Windows). */
 	readonly hiddenIgnoreCase?: boolean;
+	/** CI-217: leave the files that likely hold secrets (.env, keys ...: protected locations) out of every answer too. */
+	readonly hideSecret?: boolean;
 }
 
 export interface ISymbolSearchResult {

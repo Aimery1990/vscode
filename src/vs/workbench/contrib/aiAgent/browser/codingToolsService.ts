@@ -21,9 +21,10 @@ import { ISearchService, QueryType, resultIsMatch } from '../../../services/sear
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AI_AGENT_PERMISSION_IDS, CODING_PERMISSIONS, permissionById } from '../common/aiAgentToolGroups.js';
 import { CENTRAL_REFUSAL_ADVICE, parseAccessRefusal, permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
-import { classifyCommand, CommandKind, ICommandClass } from '../common/commandKind.js';
-import { normalizeLocation } from '../common/agentProtection.js';
-import { IAgentPermissionsService } from './agentPermissionsService.js';
+import { classifyCommand, CommandKind, ICommandClass, RiskKind } from '../common/commandKind.js';
+import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
+import { builtInNameGlobs, normalizeLocation } from '../common/agentProtection.js';
+import { IAgentPermissionsService, IProtectedLookup } from './agentPermissionsService.js';
 import { isComponentTool } from '../common/componentTools.js';
 import { attachmentPathsOf, buildPermissionRequest, buildProjectRequest, buildProtectedRequest, buildRiskRequest, centralSettingForPermission, IPermissionAnswer, IPermissionRequest, nearestProjectFolder, PermissionAsker, PROJECT_CHANGE_PERMISSIONS } from '../common/permissionRequest.js';
 import { runComponentToolById } from './componentToolsRun.js';
@@ -33,7 +34,7 @@ import { FILE_OUTLINE_TOOL, isProjectMapTool, projectMapEnabled } from '../commo
 import { IProjectMapService } from './projectMapService.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import {
-	applyExactEdit, CODING_LIMITS, codingToolDef, commandNamesSecretFile, commandTimeoutSec, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
+	applyExactEdit, CODING_LIMITS, codingToolDef, commandNamesNeverReadable, commandTimeoutSec, commandTokens, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
 	ICodingToolContext, IPathRefusal, IProtectedPathHit, IResolvedPath, isLikelySecretPath, LIST_FILES_TOOL, looksBinary, numberedLines, READ_FILE_TOOL, resolveAllowedPath, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL,
 	writePermissionFor
 } from '../common/codingTools.js';
@@ -90,7 +91,7 @@ export interface ICodingToolRun {
  */
 export type ICodingAsk =
 	| { readonly kind: 'change'; readonly project: string; readonly permission: string; readonly command?: string; readonly reason?: string }
-	| { readonly kind: 'high'; readonly project: string; readonly command: string; readonly push: boolean; readonly reason: string }
+	| { readonly kind: 'high'; readonly project: string; readonly command: string; readonly risks: readonly RiskKind[]; readonly reason: string }
 	| { readonly kind: 'outside' }
 	| { readonly kind: 'protected'; readonly hit: IProtectedPathHit; readonly neutralFolder: string };
 
@@ -142,7 +143,7 @@ export function requestForAsk(result: { readonly ask?: ICodingAsk; readonly text
 		case 'change':
 			return buildProjectRequest({ ...o, project: a.project, permission: a.permission, command: a.command, reason: a.reason });
 		case 'high':
-			return buildRiskRequest({ ...o, project: a.project, command: a.command, reason: a.reason, push: a.push });
+			return buildRiskRequest({ ...o, project: a.project, command: a.command, reason: a.reason, risks: a.risks });
 		case 'protected':
 			return buildProtectedRequest({ ...o, hit: a.hit, neutralFolder: a.neutralFolder });
 		case 'outside': {
@@ -362,8 +363,11 @@ export class CodingToolsService implements ICodingToolsService {
 		if (answer.answer === 'always' && request.project) {
 			if (request.kind === 'project') {
 				await this.permissionsService.addProjectGrant(request.project, 'change');
-			} else if (request.push) {
-				await this.permissionsService.addProjectGrant(request.project, 'push');
+			} else {
+				// CI-217: each high-risk kind of the command on its own
+				for (const r of request.risks ?? []) {
+					await this.permissionsService.addProjectGrant(request.project, `risk:${r}`);
+				}
 			}
 		}
 		return true;
@@ -533,7 +537,8 @@ export class CodingToolsService implements ICodingToolsService {
 		const type = String(args.type ?? '').trim().toLowerCase();
 		const config = args.config && typeof args.config === 'object' ? args.config as Record<string, unknown> : {};
 		const script = typeof config.shellScript === 'string' ? config.shellScript.trim() : '';
-		if (type !== 'shell' || !script || ctx.approvedCommands?.includes(script)) {
+		// CI-217: "Run commands" ticked on an AI Agent card is consent for every command
+		if (type !== 'shell' || !script || ctx.approvedCommands?.includes(script) || (ctx.commandsConsent && ctx.permissions.includes('commands.run'))) {
 			return undefined;
 		}
 		const kind = classifyCommand(script, isWindows);
@@ -541,15 +546,15 @@ export class CodingToolsService implements ICodingToolsService {
 			return undefined;
 		}
 		const project = this.permissionsService.projectOf(typeof config.shellCwd === 'string' && config.shellCwd ? config.shellCwd : undefined, ctx.allowedFolders) ?? ctx.allowedFolders[0] ?? '';
-		if (kind.push && this.permissionsService.hasProjectGrant(project, 'push')) {
+		if (kind.risks.every(r => this.permissionsService.hasProjectGrant(project, `risk:${r}`))) {
 			return undefined;
 		}
-		return { ...fail(`Not run: this Shell script needs the user's OK each time (it ${kind.reason}).`), ask: { kind: 'high', project, command: script, push: kind.push, reason: kind.reason } };
+		return { ...fail(`Not run: this Shell script needs the user's OK (it ${kind.reason}).`), ask: { kind: 'high', project, command: script, risks: kind.risks, reason: kind.reason } };
 	}
 
-	/** CI-216: the protected locations inside `folder` ('/'-separated paths relative to it). */
-	private hiddenRels(folder: string, ctx: ICodingToolContext): readonly string[] {
-		return this.permissionsService.hiddenInside(folder, ctx.allowedFolders);
+	/** CI-217: the protected locations near `folder`, for this one call (dropped with it). */
+	private lookupFor(folder: string, ctx: ICodingToolContext): Promise<IProtectedLookup> {
+		return this.permissionsService.lookup(folder, ctx.allowedFolders, ctx.approvedProtected);
 	}
 
 	private rel(base: string, p: string): string {
@@ -581,7 +586,8 @@ export class CodingToolsService implements ICodingToolsService {
 		let more = 0;
 		const skipped = new Set<string>();
 		// CI-216: protected locations are left out without a word (the listing looks as if they were not there)
-		const hidden = this.hiddenRels(g.real, ctx);
+		const look = await this.lookupFor(g.real, ctx);
+		const hidden = look.hiddenInside(g.real);
 		const walk = async (stat: IFileStat, level: number): Promise<void> => {
 			const children = [...(stat.children ?? [])].sort((a, b) => (a.isDirectory === b.isDirectory ? a.name.localeCompare(b.name) : a.isDirectory ? -1 : 1));
 			for (const child of children) {
@@ -589,7 +595,8 @@ export class CodingToolsService implements ICodingToolsService {
 					return;
 				}
 				const rel = this.rel(g.real, child.resource.fsPath);
-				if (isHiddenRel(rel, hidden)) {
+				// CI-217: also files protected by name (.env, keys ...) unless allowed
+				if (isHiddenRel(rel, hidden) || look.isProtected(child.resource.fsPath)) {
 					continue;
 				}
 				if (child.isDirectory) {
@@ -616,7 +623,7 @@ export class CodingToolsService implements ICodingToolsService {
 						continue;
 					}
 					const size = (child as { size?: number }).size;
-					const line = `${rel}${size !== undefined ? ` (${size} bytes)` : ''}${isLikelySecretPath(child.resource.fsPath) ? ' [likely holds secrets: not readable]' : ''}`;
+					const line = `${rel}${size !== undefined ? ` (${size} bytes)` : ''}`;
 					if (entries.length < CODING_LIMITS.listMaxEntries) { entries.push(line); } else { more++; }
 				}
 			}
@@ -743,9 +750,10 @@ export class CodingToolsService implements ICodingToolsService {
 		let total = 0;
 		let engine = 'ripgrep';
 		// CI-216: matches in protected locations are left out without a word
-		const hidden = this.hiddenRels(g.real, ctx);
+		const look = await this.lookupFor(g.real, ctx);
+		const hidden = look.hiddenInside(g.real);
 		const push = (file: string, line: number, text: string) => {
-			if (isLikelySecretPath(file) || isHiddenRel(this.rel(g.real, file), hidden)) {
+			if (isHiddenRel(this.rel(g.real, file), hidden) || look.isProtected(file)) {
 				return;
 			}
 			total++;
@@ -760,6 +768,8 @@ export class CodingToolsService implements ICodingToolsService {
 			const exclude: glob.IExpression = {};
 			DEFAULT_SKIPPED_FOLDERS.forEach(f => exclude[`**/${f}`] = true);
 			hidden.forEach(h => { exclude[h] = true; exclude[`${h}/**`] = true; });
+			// CI-217: files protected by name, unless allowed in this project
+			builtInNameGlobs(this.permissionsService.ungrantedBuiltIns(this.permissionsService.projectOf(g.real, ctx.allowedFolders), ctx.approvedProtected)).forEach(x => exclude[x] = true);
 			const complete = await search.textSearch({
 				type: QueryType.Text,
 				contentPattern: { pattern: query, isRegExp: isRegex, isCaseSensitive: caseSensitive },
@@ -804,7 +814,7 @@ export class CodingToolsService implements ICodingToolsService {
 						continue;
 					}
 					const rel = this.rel(g.real, child.resource.fsPath);
-					if ((pattern && !glob.match(pattern, rel)) || ((child as { size?: number }).size ?? 0) > 1024 * 1024 || isLikelySecretPath(child.resource.fsPath)) {
+					if ((pattern && !glob.match(pattern, rel)) || ((child as { size?: number }).size ?? 0) > 1024 * 1024 || look.isProtected(child.resource.fsPath)) {
 						continue;
 					}
 					files++;
@@ -935,9 +945,10 @@ export class CodingToolsService implements ICodingToolsService {
 	 * that reads outside the project asks like a file read ("Outside this project"); a changing command that touches
 	 * anything outside the project becomes high risk (`outside`).
 	 */
-	private async checkCommandPaths(cls: ICommandClass, cwd: string, ctx: ICodingToolContext): Promise<{ readonly run?: ICodingToolRun; readonly outside: boolean }> {
+	private async checkCommandPaths(command: string, cls: ICommandClass, cwd: string, ctx: ICodingToolContext): Promise<{ readonly run?: ICodingToolRun; readonly outside: boolean; readonly cwd: string; readonly repo?: string }> {
 		const p = this.path;
 		const home = this.permissionsService.flavor().home;
+		const isGlob = (t: string) => /[*?[\]{}]/.test(t);
 		const abs = (dir: string, raw: string): string => {
 			let t = raw;
 			if (home && (t === '~' || t.startsWith('~/') || t.startsWith('~\\'))) {
@@ -945,41 +956,123 @@ export class CodingToolsService implements ICodingToolsService {
 			}
 			// a glob: only the folders before it are known
 			const segs = t.split(/[\\/]/);
-			const k = segs.findIndex(x => /[*?[\]{}]/.test(x));
+			const k = segs.findIndex(isGlob);
 			if (k >= 0) {
 				t = segs.slice(0, k).join(p.sep) || (p.isAbsolute(t) ? p.sep : '.');
 			}
 			return p.isAbsolute(t) ? p.normalize(t) : p.join(dir, t);
 		};
+		// the folder the last part runs in (after the cd's of the line)
+		let effCwd = cwd;
+		for (const item of cls.paths.filter(x => x.role === 'cd')) {
+			let dir = cwd;
+			for (const b of item.base) {
+				dir = abs(dir, b);
+			}
+			effCwd = abs(dir, item.path);
+		}
+		const repo = await this.gitRootOf(effCwd, ctx);
+		/** CI-217: "Reads a folder that holds a protected location": asked like any protected location */
+		const holds = (hit: IProtectedPathHit): ICodingToolRun => ({ ...fail('Not run: this command needs the user\'s OK.'), ask: { kind: 'protected', hit: { ...hit, holds: true }, neutralFolder: '' } });
+		// CI-217: a file that likely holds secrets named anywhere in the line (also inside a script) is a protected location
+		for (const tok of commandTokens(command).filter(t => isLikelySecretPath(t) && !isGlob(t)).slice(0, 20)) {
+			const r = await resolveAllowedPath(p, ctx, abs(effCwd, tok), x => this.realpath(x), 'path');
+			if (isError(r) && r.protectedHit) {
+				return { run: this.refusedPath(ctx, r), outside: false, cwd: effCwd, repo };
+			}
+		}
 		let outside = false;
 		for (const item of cls.paths) {
 			let dir = cwd;
 			for (const b of item.base) {
 				dir = abs(dir, b);
 			}
-			const full = abs(dir, item.path);
-			const r = await resolveAllowedPath(p, ctx, full, x => this.realpath(x), item.role === 'read' || item.role === 'write' ? 'path' : 'folder');
+			const full = item.role === 'repo' ? p.join(repo ?? dir, item.path) : abs(dir, item.path);
+			const r = await resolveAllowedPath(p, ctx, full, x => this.realpath(x), item.role === 'read' || item.role === 'write' || item.role === 'repo' ? 'path' : 'folder');
 			if (isError(r)) {
 				if (r.protectedHit || !r.refusal) {
 					// a protected location (asks; the model reads the outside-folder words), a secret file or AnyAgent's own data
-					return { run: this.refusedPath(ctx, r), outside };
+					return { run: this.refusedPath(ctx, r), outside, cwd: effCwd, repo };
 				}
 				if (cls.kind === 'read') {
 					// a read outside the project: the folder request, shown as "Outside this project"
-					return { run: { ...this.refusedPath(ctx, r), ask: { kind: 'outside' } }, outside };
+					return { run: { ...this.refusedPath(ctx, r), ask: { kind: 'outside' } }, outside, cwd: effCwd, repo };
 				}
 				outside = true;
 				continue;
 			}
-			if (item.role === 'list') {
-				const inside = this.permissionsService.protectedInside(r.real, ctx.allowedFolders, ctx.approvedProtected);
+			// CI-217: a listing, a glob, a copy / pack of a folder, or a search whose output goes elsewhere: everything in
+			// the folder can come out, so a protected location in it asks first
+			const whole = item.role === 'list' || item.role === 'archive' || isGlob(item.path) || (item.role === 'search' && (cls.piped || cls.redirected));
+			if (whole) {
+				const inside = await this.permissionsService.protectedInsideDeep(r.real, ctx.allowedFolders, ctx.approvedProtected);
 				if (inside) {
-					// a listing / search of a folder that holds a protected location: asked; the model is told nothing more
-					return { run: { ...fail('Not run: this command needs the user\'s OK.'), ask: { kind: 'protected', hit: inside, neutralFolder: '' } }, outside };
+					return { run: holds(inside), outside, cwd: effCwd, repo };
 				}
 			}
 		}
-		return { outside };
+		// CI-217: git contents piped or written to a file, or packed / copied by git (archive, bundle ...): the output
+		// cannot be filtered, so a protected location in the repository asks first
+		if ((cls.gitContent && (cls.piped || cls.redirected)) || (cls.unfilterable && /^git /.test(cls.unfilterable))) {
+			const inside = await this.permissionsService.protectedInsideDeep(repo ?? effCwd, ctx.allowedFolders, ctx.approvedProtected);
+			if (inside) {
+				return { run: holds(inside), outside, cwd: effCwd, repo };
+			}
+		}
+		return { outside, cwd: effCwd, repo };
+	}
+
+	/** CI-217: the top folder of the git repository `dir` is in (inside the allowed folders), or undefined. */
+	private async gitRootOf(dir: string, ctx: ICodingToolContext): Promise<string | undefined> {
+		let cur = dir;
+		for (let i = 0; i < 40; i++) {
+			try {
+				if (await this.fileService.exists(URI.file(this.path.join(cur, '.git')))) {
+					return cur;
+				}
+			} catch { /* not readable: go on up */ }
+			const up = this.path.dirname(cur);
+			if (!up || up === cur || !ctx.allowedFolders.some(f => { const rel = this.path.relative(f, up); return rel === '' || (!rel.startsWith('..') && !this.path.isAbsolute(rel)); })) {
+				return undefined;
+			}
+			cur = up;
+		}
+		return undefined;
+	}
+
+	/** CI-217: how a printed path is checked against the protected locations (relative to the folder it ran in or the repository). */
+	private outputTest(look: IProtectedLookup, cwd: string, repo: string | undefined): ProtectedPathTest {
+		const rels = repo ? look.hiddenInside(repo) : [];
+		return (token, from, suffix) => {
+			const t = token.replace(/^\.\//, '');
+			if (!t || t.length > 1000) {
+				return false;
+			}
+			if (suffix) {
+				const low = t.toLowerCase();
+				return rels.some(r => r === low || r.endsWith(`/${low}`) || low.endsWith(`/${r}`) || low.startsWith(`${r}/`) || r.endsWith(low)) || !!look.isProtected(this.path.join(repo ?? cwd, t));
+			}
+			const base = from === 'repo' ? repo ?? cwd : cwd;
+			return !!look.isProtected(this.path.isAbsolute(t) ? t : this.path.join(base, t));
+		};
+	}
+
+	/**
+	 * CI-217: the pathspec excludes added to one plain git command that prints contents (`git diff` -> `git diff -- ':/'
+	 * ':(top,exclude,icase)<protected>'`), or '' when there is nothing to leave out or a path cannot be written safely.
+	 */
+	private gitExcludes(cls: ICommandClass, repo: string | undefined, ctx: ICodingToolContext, look: IProtectedLookup): string {
+		if (!cls.gitPathspec || !repo) {
+			return '';
+		}
+		const project = this.permissionsService.projectOf(repo, ctx.allowedFolders);
+		const rels = look.hiddenInside(repo).map(r => `:(top,exclude,icase)${r}`);
+		const globs = builtInNameGlobs(this.permissionsService.ungrantedBuiltIns(project, ctx.approvedProtected)).map(g => `:(top,exclude,glob)${g}`);
+		const all = [...rels, ...globs];
+		if (all.length === 0 || all.some(x => /['\n\r]/.test(x))) {
+			return '';
+		}
+		return ` -- ${cls.gitPathspec === 'top' ? '\':/\'' : '.'} ${all.map(x => `'${x}'`).join(' ')}`;
 	}
 
 	private async runCommand(args: Record<string, unknown>, ctx: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun> {
@@ -998,21 +1091,25 @@ export class CodingToolsService implements ICodingToolsService {
 		} catch {
 			return fail(`cwd "${String(args.cwd ?? g.real)}" does not exist.`);
 		}
-		const secret = commandNamesSecretFile(command);
-		if (secret) {
-			return fail(`Refused: the command names "${secret}", which looks like a file that holds secrets (passwords, keys, tokens). ${ctx.who} never reads or copies such files.`);
+		// CI-217: the keychains and AnyAgent's own accounts are never used; other secret files are protected locations
+		const never = commandNamesNeverReadable(command);
+		if (never) {
+			return fail(`Refused: the command names "${never}", which looks like a file that holds secrets (passwords, keys, tokens). ${ctx.who} never reads or copies such files.`);
 		}
 		// CI-216 (ANYAG-0927): the kind of the command line decides what it needs (commandKind.ts)
 		const cls = classifyCommand(command, isWindows);
-		const checked = await this.checkCommandPaths(cls, g.real, ctx);
+		const checked = await this.checkCommandPaths(command, cls, g.real, ctx);
 		if (checked.run) {
 			return checked.run;
 		}
 		const project = this.permissionsService.projectOf(g.real, ctx.allowedFolders) ?? g.folder;
 		const kind: CommandKind = checked.outside && cls.kind !== 'read' ? 'high' : cls.kind;
-		const reason = checked.outside && cls.kind !== 'read' ? 'changes things outside this project' : cls.reason;
-		const push = kind === 'high' && cls.push && !checked.outside;
+		const reason = checked.outside && cls.kind !== 'read' ? `${cls.kind === 'high' ? `${cls.reason}, and it ` : ''}changes things outside this project` : cls.reason;
+		// CI-217: each high-risk kind needs its own grant
+		const risks: RiskKind[] = kind === 'high' ? [...new Set<RiskKind>([...(cls.kind === 'high' ? cls.risks : []), ...(checked.outside ? ['outside' as const] : [])])] : [];
 		const approved = !!ctx.approvedCommands?.includes(command);
+		// CI-217: "Run commands" ticked on an AI Agent card is consent for every command (protected locations still ask)
+		const consent = !!ctx.commandsConsent && ctx.permissions.includes('commands.run');
 		let note: string | undefined;
 		if (kind === 'read') {
 			// read-only: runs in the project with "Read files" (or "Run commands"), no request
@@ -1025,10 +1122,14 @@ export class CodingToolsService implements ICodingToolsService {
 			if (!approved && !ctx.permissions.includes('commands.run')) {
 				return { ...refusePermission(ctx, 'commands.run', `Not run: ${ctx.who} may not run commands that change things in this project yet (${reason}).`), ask: { kind: 'change', project, permission: 'commands.run', command, reason } };
 			}
-		} else if (!approved && !(push && this.permissionsService.hasProjectGrant(project, 'push'))) {
-			// high risk: every time (git push: unless always allowed in this project)
-			return { ...fail(`Not run: this command needs the user's OK each time (it ${reason}).`), ask: { kind: 'high', project, command, push, reason } };
+		} else if (!approved && !consent && !risks.every(r => this.permissionsService.hasProjectGrant(project, `risk:${r}`))) {
+			// high risk: asked unless every kind of it is always allowed in this project
+			return { ...fail(`Not run: this command needs the user's OK (it ${reason}).`), ask: { kind: 'high', project, command, risks, reason } };
 		}
+		// CI-217: git commands that print contents leave the protected locations out by themselves (pathspec excludes)
+		// CI-217: the plain paths near this project, decrypted for this one command and dropped with it
+		const look = await this.lookupFor(this.permissionsService.projectOf(g.real, ctx.allowedFolders) ?? g.real, ctx);
+		const script = `${command}${this.gitExcludes(cls, checked.repo, ctx, look)}`;
 		let service: ILocalGitService | undefined;
 		try {
 			service = this.instantiationService.invokeFunction(a => a.get(ILocalGitService));
@@ -1050,7 +1151,7 @@ export class CodingToolsService implements ICodingToolsService {
 			const r = await svc.execShell(opId, {
 				shell: isMacintosh ? 'zsh' : 'bash',
 				platformShell: true,
-				script: command,
+				script,
 				cwd: g.real,
 				env,
 				timeoutMs: timeoutSec * 1000,
@@ -1059,7 +1160,11 @@ export class CodingToolsService implements ICodingToolsService {
 				removeSecretEnv: { keep: ctx.keepEnvNames ?? [] }
 			});
 			const cancelled = r.cancelled || token.isCancellationRequested;
-			const data = formatCommandResult({ ...r, cancelled }, command, g.real, timeoutSec);
+			// CI-217: what came from protected locations is left out of the output without a trace
+			const test = this.outputTest(look, checked.cwd, checked.repo);
+			const stdout = filterProtectedOutput(r.stdout, test).text;
+			const stderr = filterProtectedOutput(r.stderr, test).text;
+			const data = formatCommandResult({ ...r, stdout, stderr, cancelled }, command, g.real, timeoutSec);
 			return { text: JSON.stringify(data, undefined, 2), isError: false, command: { command, cwd: g.real, exitCode: r.exitCode, status: String(data.status) }, ...(note ? { note } : {}) };
 		} finally {
 			listener.dispose();

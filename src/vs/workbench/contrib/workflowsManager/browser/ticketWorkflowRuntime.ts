@@ -6779,6 +6779,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				protectedFolders: await codingService.protectedFolders(),
 				permissions: config.agentTools,
 				keepEnvNames: config.agentKeepEnv,
+				// CI-217: "Run commands" ticked on the card is the user's consent for every command (protected locations still ask)
+				commandsConsent: true,
 				who: 'this AI Agent',
 				whereToAdd: CARD_FOLDERS_WHERE,
 				// CI-190: a refusal says where the user adds the folder / permission, and the agent stops (never grants itself)
