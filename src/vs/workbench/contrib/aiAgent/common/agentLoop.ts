@@ -37,6 +37,8 @@ export interface IAgentToolCall {
 	 * run the call; the model is told the real cause (toolArgsErrorForModel) and the raw text stays here for the log.
 	 */
 	readonly argsProblem?: IToolArgsProblem;
+	/** CI-216: the reason the model gave for this call (its step_why), shown in a permission request. */
+	readonly why?: string;
 }
 
 /** What a tool call gave back (the text the model reads). */
@@ -55,6 +57,8 @@ export interface IAgentToolOutcome {
 	readonly subSteps?: number;
 	/** UI-188: the caller's UI-187 check says the calls bring nothing new (a re-plan of the item is due). */
 	readonly noProgress?: boolean;
+	/** CI-216: a short note for the step row (not for the model): "Read-only command, allowed automatically". */
+	readonly note?: string;
 }
 
 /** CI-193: what is left of the run's limits when a tool call starts (undefined: no limit). */

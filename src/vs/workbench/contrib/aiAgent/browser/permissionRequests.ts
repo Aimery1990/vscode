@@ -9,7 +9,9 @@ import { Emitter, Event } from '../../../../base/common/event.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { INotificationHandle, INotificationService, NotificationPriority, Severity } from '../../../../platform/notification/common/notification.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { IPermissionAnswer, IPermissionRequest, shortRequestSentence } from '../common/permissionRequest.js';
+import { IPermissionAnswer, IPermissionRequest, PermissionAnswerKind, shortRequestSentence } from '../common/permissionRequest.js';
+import { agentPermissionsForViews } from './agentPermissionsService.js';
+import { renderIdentityCheck } from './identityCheckView.js';
 
 /*
  * CI-202 (ANYAG-0873): the permission requests waiting for the user in this window (Agent Central chats and AI Agent
@@ -81,12 +83,15 @@ const SECONDARY = `${BTN} background: var(--vscode-button-secondaryBackground); 
 
 /**
  * CI-202: the one permission request view (Agent Central and the AI Agent card): the sentence, the exact call and the
- * buttons Allow once / Always allow ... / Don't allow; Agent Central also "Allow all for Agent Central" with two ticks
- * for SSH and web requests (off unless the user ticks them). `onAnswer` gets the click.
+ * buttons Allow once / Always allow ... / Don't allow. `onAnswer` gets the click. CI-216: the title says what kind of
+ * request it is ("Outside this project", "Change in this project", "High-risk command", "Protected location"), the AI's
+ * reason is shown, and a protected location offers Allow once / for 15 minutes / 1 hour / today / always in this
+ * project, each only after the identity check. "Allow all for Agent Central" is in Settings, not here.
  */
 export function renderPermissionRequest(parent: HTMLElement, r: IPermissionRequest, onAnswer: (a: IPermissionAnswer) => void): HTMLElement {
 	const box = append(parent, $('div.anyagent-permission-request', {
-		role: 'group', 'aria-label': 'Permission request', 'data-request-id': r.id, 'data-kind': r.kind, 'data-missing': r.missing,
+		role: 'group', 'aria-label': r.heading ?? 'Permission request', 'data-request-id': r.id, 'data-kind': r.kind, 'data-missing': r.missing,
+		...(r.outside ? { 'data-outside': 'true' } : {}),
 		style: 'display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; margin: 6px 0; border: 1px solid var(--vscode-editorWarning-foreground, #cca700); border-radius: 4px; background: var(--vscode-editorWidget-background); color: var(--vscode-foreground); font-size: 12.5px; min-width: 0;'
 	}));
 	let views = drawnViews.get(r.id);
@@ -96,9 +101,13 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 	}
 	views.add(box);
 	const head = append(box, $('div.anyagent-permission-request-title', { style: 'display: flex; align-items: center; gap: 6px; font-weight: 600;' }));
-	append(head, $(`span${ThemeIcon.asCSSSelector(Codicon.shield)}`, { 'aria-hidden': 'true', style: 'color: var(--vscode-editorWarning-foreground, #cca700);' }));
-	append(head, $('span', undefined, 'Permission needed'));
+	const headIcon = r.kind === 'protected' ? Codicon.lock : r.kind === 'risk' ? Codicon.warning : r.outside ? Codicon.folderOpened : Codicon.shield;
+	append(head, $(`span${ThemeIcon.asCSSSelector(headIcon)}`, { 'aria-hidden': 'true', style: 'color: var(--vscode-editorWarning-foreground, #cca700);' }));
+	append(head, $('span', undefined, r.heading ?? 'Permission needed'));
 	append(box, $('div.anyagent-permission-request-sentence', { style: 'line-height: 1.45; word-break: break-word;' }, r.sentence));
+	if (r.why) {
+		append(box, $('div.anyagent-permission-request-why', { style: 'line-height: 1.4; word-break: break-word; opacity: 0.9;' }, `The AI's reason: ${r.why}`));
+	}
 	const call = append(box, $('details.anyagent-permission-request-call', { style: 'font-size: 11.5px;' })) as HTMLDetailsElement;
 	// CI-203: a Confirm request shows the script open
 	call.open = !!r.details?.open;
@@ -106,7 +115,30 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 	append(call, $('pre', { style: `margin: 4px 0 0; padding: 6px; white-space: pre-wrap; word-break: break-word; max-height: ${r.details?.open ? 260 : 160}px; overflow: auto; font-family: var(--monaco-monospace-font); background: var(--vscode-textCodeBlock-background);` }, r.details?.text ?? r.args));
 	const row = append(box, $('div.anyagent-permission-request-buttons', { style: 'display: flex; flex-wrap: wrap; gap: 6px; align-items: center;' }));
 	let answered = false;
-	const controls: (HTMLButtonElement | HTMLInputElement)[] = [];
+	const controls: HTMLButtonElement[] = [];
+	const setEnabled = (on: boolean) => controls.forEach(el => el.disabled = !on);
+	/** CI-216: a protected location: the identity check first (Cancel: the buttons work again) */
+	const checked = (a: IPermissionAnswer) => {
+		const service = agentPermissionsForViews();
+		if (r.kind !== 'protected' || a.answer === 'deny') {
+			answered = true;
+			onAnswer(a);
+			return;
+		}
+		if (!service) {
+			answered = true;
+			onAnswer({ answer: 'deny' });
+			return;
+		}
+		void renderIdentityCheck(box, service, 'allow this protected location').then(ok => {
+			if (ok) {
+				answered = true;
+				onAnswer(a);
+			} else {
+				setEnabled(true);
+			}
+		});
+	};
 	const button = (cls: string, text: string, title: string, style: string, icon: ThemeIcon | undefined, a: () => IPermissionAnswer) => {
 		const b = append(row, $<HTMLButtonElement>(`button.${cls}`, { type: 'button', title, style }));
 		if (icon) {
@@ -116,36 +148,50 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 		controls.push(b);
 		b.onclick = e => {
 			e.stopPropagation();
-			if (answered) {
+			if (answered || b.disabled) {
 				return;
 			}
-			answered = true;
-			controls.forEach(el => el.disabled = true);
-			onAnswer(a());
+			setEnabled(false);
+			checked(a());
 		};
 		return b;
 	};
 	button('anyagent-permission-once', r.onceLabel ?? 'Allow once', r.kind === 'confirm' ? 'Confirm the script (like Confirm on the card) and run this step now' : 'Run this one call now; ask again next time', PRIMARY, Codicon.check, () => ({ answer: 'once' }));
+	if (r.kind === 'protected') {
+		const timed: [PermissionAnswerKind, string, string][] = [['15m', 'Allow for 15 minutes', 'anyagent-permission-15m'], ['1h', 'Allow for 1 hour', 'anyagent-permission-1h'], ['today', 'Allow for today', 'anyagent-permission-today']];
+		for (const [answer, text, cls] of timed) {
+			button(cls, text, `Every AI run in this project may use this location ${text.replace(/^Allow /, '')}; you can revoke it in Settings > Workspace Permissions`, SECONDARY, undefined, () => ({ answer }));
+		}
+	}
 	if (r.alwaysLabel) {
 		// CI-203: a request for one call only (another workspace, unlocking a canvas ...) has no Always button
 		button('anyagent-permission-always', r.alwaysLabel, r.alwaysTitle, SECONDARY, undefined, () => ({ answer: 'always' }));
 	}
 	button('anyagent-permission-deny', r.denyLabel ?? 'Don\'t allow', 'Do not run it; the agent goes on without it', SECONDARY, Codicon.close, () => ({ answer: 'deny' }));
-	if (r.offerAll) {
-		const all = append(box, $('div.anyagent-permission-request-all', { style: 'display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 11.5px; padding-top: 4px; border-top: 1px solid var(--vscode-widget-border, rgba(128,128,128,0.3));' }));
-		const tick = (cls: string, text: string) => {
-			const label = append(all, $('label', { style: 'display: inline-flex; align-items: center; gap: 4px; cursor: pointer;' }));
-			const input = append(label, $<HTMLInputElement>(`input.${cls}`, { type: 'checkbox' }));
-			controls.push(input);
-			append(label, $('span', undefined, text));
-			return input;
-		};
-		const b = button('anyagent-permission-all', 'Allow all for Agent Central', 'Agent Central may then read, create, change and delete files in its folders and run commands, without asking. SSH and web requests only when ticked here.', SECONDARY, undefined, () => ({ answer: 'all', ssh: ssh.checked, web: web.checked }));
-		all.appendChild(b);
-		const ssh = tick('anyagent-permission-all-ssh', 'also SSH components');
-		const web = tick('anyagent-permission-all-web', 'also web requests that send data');
-	}
 	return box;
+}
+
+/**
+ * CI-216: a request shown in a small dialog over the window (a protected location asked from a card nobody looks at:
+ * the identity check cannot be done in a notification). Closes when the request is answered.
+ */
+export function openPermissionRequestDialog(request: IPermissionRequest): void {
+	const doc = mainWindow.document;
+	const overlay = append(doc.body, $('div.anyagent-permission-dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': request.heading ?? 'Permission request', style: 'position: fixed; inset: 0; z-index: 2600; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.35);' }));
+	const panel = append(overlay, $('div', { style: 'width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 64px); overflow: auto; padding: 4px 12px; border-radius: 6px; background: var(--vscode-editorWidget-background); box-shadow: 0 4px 24px rgba(0, 0, 0, 0.35);' }));
+	const close = append(panel, $<HTMLButtonElement>('button.anyagent-permission-dialog-close', { type: 'button', title: 'Close (the run keeps waiting for your answer)', 'aria-label': 'Close', style: 'float: right; margin-top: 6px; background: none; border: none; color: var(--vscode-foreground); cursor: pointer;' }));
+	append(close, $(`span${ThemeIcon.asCSSSelector(Codicon.close)}`, { 'aria-hidden': 'true' }));
+	close.onclick = () => overlay.remove();
+	renderPermissionRequest(panel, request, a => {
+		overlay.remove();
+		permissionRequests.answer(request.id, a);
+	});
+	const gone = permissionRequests.onDidChange(r => {
+		if (r.id === request.id && !permissionRequests.isWaiting(request.id)) {
+			gone.dispose();
+			overlay.remove();
+		}
+	});
 }
 
 /** CI-202: the request views drawn so far, by request id (until the request is answered). */
@@ -179,7 +225,11 @@ export function askCardPermission(notifications: INotificationService | undefine
 		const seen = isRequestVisible(request.id) && mainWindow.document.hasFocus();
 		if (!seen && !handle && !dismissed) {
 			// CI-203: one short sentence (no full paths) so the buttons stay on screen; the full request is in "Details"
-			handle = notifications.prompt(Severity.Warning, `${shortRequestSentence(request)} The run waits for your answer.`, [
+			// CI-216: a protected location needs the identity check: "Review" opens the request in a small dialog
+			handle = notifications.prompt(Severity.Warning, `${shortRequestSentence(request)} The run waits for your answer.`, request.kind === 'protected' ? [
+				{ label: 'Review', run: () => openPermissionRequestDialog(request) },
+				{ label: 'Don\'t allow', run: answer({ answer: 'deny' }) }
+			] : [
 				{ label: request.onceLabel ?? 'Allow once', run: answer({ answer: 'once' }) },
 				...(request.alwaysLabel ? [{ label: 'Always allow', run: answer({ answer: 'always' }) }] : []),
 				{ label: request.denyLabel ?? 'Don\'t allow', run: answer({ answer: 'deny' }) },

@@ -52,6 +52,7 @@ import { assertAnyAgentWriteAllowed, IAnyAgentIdentityService, isUnknownOwner, n
 import { accountStorageKey, hasCurrentAnyAgentAccount } from '../../customModules/common/anyagentAccountData.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { firstInOrder } from '../common/workspacesTreeLoading.js';
+import { fireAnyAgentWorkspaceRemoved } from '../common/workspaceRemoved.js';
 
 const SAVED_WORKSPACES_STORAGE_KEY = 'workspacesExplorer.savedWorkspaces';
 const REMOVED_WORKSPACES_STORAGE_KEY = 'workspacesExplorer.removedWorkspaces';
@@ -929,6 +930,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 			// ignore
 		}
 		this._onDidChangeWorkspaces.fire();
+		// CI-216: the AI's grants and protected locations of its projects go with it
+		fireAnyAgentWorkspaceRemoved(uri.path.endsWith('.code-workspace') ? dirname(uri) : uri);
 	}
 
 	async createWorkspace(options: ICreateResourceOptions): Promise<ICreateWorkspaceResult> {

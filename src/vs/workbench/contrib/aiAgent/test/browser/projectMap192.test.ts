@@ -31,6 +31,11 @@ import { AGENT_CENTRAL_TOOL_IDS } from '../../../centeredChat/common/agentCentra
 import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../../customModules/common/anyagentAccountData.js';
 import { buildAiAgentSystemPrompt } from '../../browser/aiAgentCardRunner.js';
 import { CodingToolsService } from '../../browser/codingToolsService.js';
+import { AgentPermissionsService, IAgentPermissionsService } from '../../browser/agentPermissionsService.js';
+import { ISecretStorageService } from '../../../../../platform/secrets/common/secrets.js';
+import { TestSecretStorageService } from '../../../../../platform/secrets/test/common/testSecretStorageService.js';
+import { IAnyAgentIdentityService } from '../../../accountManagement/common/anyagentIdentity.js';
+import { Event } from '../../../../../base/common/event.js';
 import { fileServiceProjectFs, IProjectMapService, ProjectMapService } from '../../browser/projectMapService.js';
 import { IAgentMemoryService, MemoryFolderStore } from '../../../centeredChat/common/agentMemory.js';
 import { fileServiceMemoryAccess } from '../../../centeredChat/browser/agentMemoryService.js';
@@ -216,6 +221,10 @@ suite('CI-192 project map tools and notes', () => {
 		inst.stub(IWorkspacesExplorerService, { getWorkspaces: async () => [{ uri: URI.file('/ws') }] } as unknown as IWorkspacesExplorerService);
 		const map = inst.createInstance(ProjectMapService);
 		inst.stub(IProjectMapService, map);
+		// CI-216: the access rules of the device (nothing protected here)
+		inst.stub(ISecretStorageService, new TestSecretStorageService());
+		inst.stub(IAnyAgentIdentityService, { identityState: 'signedIn', identity: undefined, onDidChangeIdentity: Event.None } as unknown as IAnyAgentIdentityService);
+		inst.stub(IAgentPermissionsService, store.add(inst.createInstance(AgentPermissionsService)));
 		const coding = inst.createInstance(CodingToolsService);
 		const ctx: ICodingToolContext = { allowedFolders: ['/p'], protectedFolders: ['/home/u/.anyagent/accounts'], permissions: ['files.read', 'memory.change'], who: 'this AI Agent', whereToAdd: 'the card\'s settings > "Folders the agent may use"', workspaceFolder: '/ws' };
 		const run = async (tool: string, args: Record<string, unknown>, c: ICodingToolContext = ctx): Promise<Record<string, unknown>> => {

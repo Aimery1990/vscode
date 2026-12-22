@@ -28,6 +28,7 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { hasCurrentAnyAgentAccount } from '../../customModules/common/anyagentAccountData.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
+import { IAgentPermissionsService } from './agentPermissionsService.js';
 import { permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { permissionById } from '../common/aiAgentToolGroups.js';
 import { ICodingToolContext, IPathRefusal, IResolvedPath, looksBinary, SECRET_PATH_PATTERNS } from '../common/codingTools.js';
@@ -266,9 +267,20 @@ export class ProjectMapService implements IProjectMapService {
 		return known.some(k => k === ws || k === real) ? real : undefined;
 	}
 
+	/** CI-216: the protected locations inside the folder: every answer of the map leaves them out without a word. */
+	private hiddenOf(real: string): { hidden?: readonly string[]; hiddenIgnoreCase?: boolean } {
+		try {
+			const perms = this.instantiationService.invokeFunction(a => a.get(IAgentPermissionsService));
+			const hidden = perms.hiddenInside(real, [real]);
+			return hidden.length ? { hidden, hiddenIgnoreCase: perms.flavor().caseInsensitive } : {};
+		} catch {
+			return {};
+		}
+	}
+
 	private async request(folder: string, workspace: WorkspaceArg): Promise<IFolderRequest> {
 		const real = await this.realFolder(folder);
-		const base = { folder: real, secretFile: SECRET_PATH_PATTERNS.file, secretFolder: SECRET_PATH_PATTERNS.folder };
+		const base = { folder: real, secretFile: SECRET_PATH_PATTERNS.file, secretFolder: SECRET_PATH_PATTERNS.folder, ...this.hiddenOf(real) };
 		const node = this.node();
 		if (!node) {
 			return { ...base, why: NOT_AVAILABLE };

@@ -133,7 +133,7 @@ export class AgentCentralProgressView {
 		const p = this.progress;
 		const label = p.rowLabel(row);
 		const duration = row.state === 'running' ? '' : formatDuration(row.ms ?? 0, true);
-		const sig = `${row.state}|${label}|${duration}`;
+		const sig = `${row.state}|${label}|${duration}|${row.note ?? ''}`;
 		let entry = this.rowEls[index];
 		if (!entry) {
 			entry = { el: $('.centered-chat-progress-row'), sig: '' };
@@ -157,6 +157,10 @@ export class AgentCentralProgressView {
 		append(el, $('span.centered-chat-progress-time')).textContent = clockTime(p.startedAt + row.at);
 		append(el, iconEl(STATE_ICON[row.state], row.state === 'running')).classList.add('centered-chat-progress-state');
 		append(el, $('span.centered-chat-progress-label')).textContent = label;
+		if (row.note) {
+			// CI-216: a short muted note ("Read-only command, allowed automatically")
+			append(el, $('span.centered-chat-progress-note', { style: 'opacity: 0.6; font-size: 0.92em; margin-left: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; min-width: 0;' })).textContent = row.note;
+		}
 		append(el, $('span.centered-chat-progress-duration')).textContent = duration;
 		if (this.rowCopy) {
 			this.drawCopyButton(el, index, label);

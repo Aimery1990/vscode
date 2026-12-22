@@ -6794,7 +6794,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				// CI-201: the paths and names of the final answer and the documents it wrote are looked up (no model call)
 				checkReferences: query => codingService.checkReferences(context, query),
 				// CI-204: files to attach only from the card's folders (checked against the folders at that moment)
-				checkAttachments: (toolId, args, ctx) => codingService.checkAttachments(toolId, args, ctx)
+				checkAttachments: (toolId, args, ctx) => codingService.checkAttachments(toolId, args, ctx),
+				// CI-216: grants per project (shared with Agent Central) and protected locations (identity check first)
+				applySharedAnswer: (request, answer) => codingService.applySharedAnswer(request, answer),
+				confirmAnswer: (request, answer, who) => codingService.confirmAnswer(request, answer, who)
 			};
 			// CI-202 (ANYAG-0873): "Always allow" ticks the permission / adds the folder on the card (saved with the run's value)
 			persistGrant = async request => {

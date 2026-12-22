@@ -19,12 +19,12 @@ import { chatMessageText, COPY_GUIDE, CopyRead, copiedWords, ICopySeenText, isCo
 import { isProjectMapTool } from '../common/projectMapTools.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, CARD_CONCLUSION_SYSTEM_PROMPT, cardConclusionRequest, tokensTowardLimit } from '../common/agentLongRun.js';
 import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
-import { ICodingToolRun } from './codingToolsService.js';
+import { ICodingToolRun, requestForAsk } from './codingToolsService.js';
 import { runAskingToolApproval } from '../common/toolApproval.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, GuardGrant, guardGrantsNeeded, IAiAgentGuardContext, withGuardGrant, withOwnWorkspace } from '../common/aiAgentGuard.js';
 import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
 import { AI_AGENT_PERMISSIONS, allowedToolIds, permissionById, isTemplateChangeTool, notAllowedToolText, permissionsChangeThings, permissionsOfTool } from '../common/aiAgentToolGroups.js';
-import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, IShellConfirmAsk, deniedResultText, IPermissionAnswer, IPermissionRequest, needsWords, permissionAnswerWords, runAskingPermission, unansweredResultText } from '../common/permissionRequest.js';
+import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, IShellConfirmAsk, deniedResultText, IPermissionAnswer, IPermissionRequest, isAllowAnswer, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, unansweredResultText } from '../common/permissionRequest.js';
 import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE, IAccessRefusal, parseAccessRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { answeredByConclusion, unfixedChangesText } from '../common/intentPlan.js';
@@ -102,6 +102,10 @@ export interface IAiAgentCardDeps {
 		checkReferences?(query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined>;
 		/** CI-204: the refusal of a call's attachment paths outside `ctx`'s folders (or a secret file); undefined: all fine. */
 		checkAttachments?(toolId: string, args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun | undefined>;
+		/** CI-216: stores a grant Agent Central and the cards share (a project's changes, git push); true when it was one. */
+		applySharedAnswer?(request: IPermissionRequest, answer: IPermissionAnswer): Promise<boolean>;
+		/** CI-216: an Allow of a protected location (false: the identity check was not passed, nothing allowed). */
+		confirmAnswer?(request: IPermissionRequest, answer: IPermissionAnswer, who: string): Promise<boolean>;
 	};
 	/**
 	 * CI-202 (ANYAG-0873): a call refused for a missing permission or folder asks the user (the card shows the request,
@@ -507,6 +511,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		let componentCount = 0;
 		const firstFolder = deps.coding?.context.allowedFolders[0]?.replace(/[/\\]+$/, '');
 		const shownPath = (p: string) => firstFolder && (p.startsWith(`${firstFolder}/`) || p.startsWith(`${firstFolder}\\`)) ? p.slice(firstFolder.length + 1) : p;
+		/** CI-216: the reads outside the project the user allowed in this run (the summary lists them). */
+		const outsideReads: string[] = [];
 		/** CI-202: shows a permission request on the card ("Waiting for your permission") and waits for the click. */
 		const askOnCard = async (request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> => {
 			live.permissionRequest = request;
@@ -518,7 +524,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				return a;
 			} finally {
 				live.permissionRequest = undefined;
-				const note = `Permission: ${request.action} (needs ${needsWords(request)}): ${permissionAnswerWords(a)}.`;
+				// CI-216: a protected location is told like any path outside the folders (the steps go back to the model on Continue)
+				const note = `Permission: ${permissionNoteText(request, a)}`;
 				live.notices.push(note);
 				trace.push({ step: live.step, kind: 'notice', text: note });
 				changed();
@@ -532,18 +539,40 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			const coding = deps.coding;
 			const ask = deps.askPermission;
 			// CI-202: a refused call asks the user and, on Allow, runs again; Don't allow: the agent goes on without it
+			const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
 			const r: Partial<ICodingToolRun> & { text: string; isError: boolean } = ask ? await runAskingPermission({
 				tool: call.name, args: call.args,
 				context: () => coding.context,
 				run: ctx => coding.run(call.name, call.args, token, ctx),
 				parse: parseAccessRefusal,
+				// CI-216: a change in a project, a high-risk command, a protected location, a read outside the project
+				special: async result => requestForAsk(result as Partial<ICodingToolRun> & { text: string }, {
+					id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: call.args, why: call.why,
+					folder: async missing => coding.suggestFolder ? coding.suggestFolder(missing) : undefined
+				}),
 				request: async refusal => buildPermissionRequest({
-					id: generateUuid(), key: input.cardKey, asker: 'card', who: `AI Agent "${input.cardLabel || 'AI Agent'}"`, refusal, tool: call.name, args: call.args,
+					id: generateUuid(), key: input.cardKey, asker: 'card', who, refusal, tool: call.name, args: call.args, why: call.why,
 					folder: refusal.kind === 'folder' && coding.suggestFolder ? await coding.suggestFolder(refusal.missing) : undefined
 				}),
 				ask: request => askOnCard(request, token),
-				persist: async request => { await deps.persistGrant?.(request); }
+				confirm: async (request, a) => coding.confirmAnswer ? coding.confirmAnswer(request, a, who) : request.kind !== 'protected',
+				onAnswer: (request, a) => {
+					// CI-216: every read outside the project is listed in the run's summary
+					if (request.outside && isAllowAnswer(a)) {
+						outsideReads.push(outsideReadLine(request));
+					}
+				},
+				persist: async (request, a) => {
+					if (!(await coding.applySharedAnswer?.(request, a))) {
+						await deps.persistGrant?.(request);
+					}
+				}
 			}) : await coding.run(call.name, call.args, token);
+			if (r.note) {
+				// CI-216: "Read-only command, allowed automatically" in the steps
+				trace.push({ step: live.step, kind: 'notice', text: r.note });
+				changed();
+			}
 			if (call.name === READ_FILE_TOOL && !r.isError && typeof call.args.path === 'string' && !/\/(copy\d+|seen)$/.test(call.id)) {
 				// CI-208: a file the AI read (the safety net compares long retyped texts with it)
 				readFiles.add(call.args.path);
@@ -1002,6 +1031,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					parse: parseAccessRefusal,
 					// the file's own folder is offered (not a wider project folder)
 					request: async refusal => refusal.kind === 'folder' ? buildPermissionRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who, refusal, tool: call.name, args: parameters }) : undefined,
+					// CI-216: a file to attach in a protected location asks with the identity check
+					special: async result => requestForAsk(result as Partial<ICodingToolRun> & { text: string }, { id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: parameters, why: call.why }),
+					confirm: async (request, a) => coding.confirmAnswer ? coding.confirmAnswer(request, a, who) : request.kind !== 'protected',
 					ask: request => askOnCard(request, token),
 					persist: async request => { await deps.persistGrant?.(request); }
 				}) : await invokeAsking(parameters);
@@ -1241,6 +1273,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		let progress: IAiAgentProgress | undefined;
 		let doneSummary: string | undefined;
 		const notices = [...result.notices, ...checkNotices.filter(n => !result.notices.includes(n))];
+		// CI-216: every read outside the project the user allowed in this run, in the summary
+		const outsideSummary = outsideReadsSummary(outsideReads);
+		if (outsideSummary) {
+			notices.push(outsideSummary);
+		}
 		if (result.stopReason !== 'done') {
 			doneSummary = whatWasDone(trace, live.changes, firstFolder);
 			if (!jsonAnswer) {

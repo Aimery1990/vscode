@@ -23,7 +23,7 @@ import { ILanguageModelToolsService, IToolResult } from '../../../contrib/chat/c
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
 import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool, READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
 import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
-import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, deniedResultText, IPermissionAnswer, IPermissionRequest, IShellConfirmAsk, needsWords, permissionAnswerWords, runAskingPermission, toolApprovalRequest, unansweredResultText } from '../../aiAgent/common/permissionRequest.js';
+import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, deniedResultText, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, unansweredResultText } from '../../aiAgent/common/permissionRequest.js';
 import { runAskingToolApproval, withoutToolApproval } from '../../aiAgent/common/toolApproval.js';
 import { DELETE_TICKET_TOOL, userAskedToDelete } from '../common/agentCentralDeleteAsk.js';
 import { permissionRequests, renderPermissionRequest } from '../../aiAgent/browser/permissionRequests.js';
@@ -34,7 +34,7 @@ import { AI_AGENT_PERMISSIONS, DEFAULT_AI_AGENT_PERMISSIONS } from '../../aiAgen
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from '../../workflowsManager/browser/aiAgentRunTools.js';
 import { createSubWorkflowCallChain } from '../../workflowsManager/common/subWorkflowCallGraph.js';
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
-import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
+import { ICodingToolRun, ICodingToolsService, requestForAsk } from '../../aiAgent/browser/codingToolsService.js';
 // CI-193: model routing (the Fast model for look-ups and summaries) and the anyagent_explore helper
 import { agentRoutingFor, inputPriceReader, isAutoModelOn, pickContextFor, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
 import { EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
@@ -395,6 +395,21 @@ export interface IFoundChat {
 }
 
 /** CI-162: what one answer collects besides its text (saved with the answer). */
+/** CI-202 / CI-216: where an Agent Central answer asks the user (desktop answers only). */
+interface ICentralAsk {
+	readonly host: HTMLElement;
+	readonly sessionId: string;
+	readonly onToken: (t: string) => void;
+	/** CI-216: the AI's reason for the call (its step_why). */
+	readonly why?: string;
+	/** CI-216: a short note for the call's step row. */
+	readonly onNote?: (note: string) => void;
+	/** CI-216: a read outside the project the user allowed (listed at the end of the answer). */
+	readonly onOutside?: (line: string) => void;
+	/** CI-216: a request of this answer waits (true) / was answered (false). */
+	readonly onWait?: (waiting: boolean) => void;
+}
+
 interface IAnswerExtras {
 	readonly memoryChanges: IMemoryChange[];
 	readonly foundChats: IFoundChat[];
@@ -410,6 +425,10 @@ interface IAnswerExtras {
 	intent?: IIntentTimeline;
 	/** UI-188: called when the timeline changed (the answer draws it again) */
 	readonly onIntent?: () => void;
+	/** CI-216: the reads outside the project the user allowed in this answer (listed at its end) */
+	outsideReads?: string[];
+	/** CI-216: a permission request of this answer waits / was answered (the steps and AnyAgent Web say so) */
+	onPermissionWait?: (waiting: boolean) => void;
 }
 
 export interface IChatSessionRecord {
@@ -5397,7 +5416,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * shown as "Tool Completed Successfully" before), and a call on a different ticket than the conversation's ticket is
 	 * flagged both to the user and to the model.
 	 */
-	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false, chatSessionId?: string, extras?: IAnswerExtras, onUserNotes?: (notes: string[], modelCards?: IToolModelCards) => void, outcome?: { failed?: boolean }): Promise<string> {
+	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false, chatSessionId?: string, extras?: IAnswerExtras, onUserNotes?: (notes: string[], modelCards?: IToolModelCards) => void, outcome?: { failed?: boolean; why?: string; note?: string }): Promise<string> {
 		// CI-175: shortened for display; the full parameters are kept with the answer (Copy copies all of them)
 		const formattedArgs = shownText(JSON.stringify(args, null, 2), t => cutHeadForChat(t, CHAT_TOOL_TEXT_MAX), extras?.fullTexts);
 		onToken(`\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
@@ -5419,7 +5438,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const memory = usesMemory ? this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService)) : undefined;
 		memory?.setChatSourceForCall(callId, memorySource);
 		try {
-			const ask = extras?.permissionHost && chatSessionId ? { host: extras.permissionHost, sessionId: chatSessionId, onToken } : undefined;
+			// CI-216: the AI's reason for the call goes into a request; a read outside the project is listed at the end
+			const ask = extras?.permissionHost && chatSessionId ? {
+				host: extras.permissionHost, sessionId: chatSessionId, onToken, why: outcome?.why,
+				onNote: (note: string) => { if (outcome) { outcome.note = note; } },
+				onOutside: (line: string) => { (extras.outsideReads ??= []).push(line); },
+				onWait: (waiting: boolean) => extras.onPermissionWait?.(waiting)
+			} : undefined;
 			let copyNotes: readonly string[] = [];
 			if (!web && writesText(toolId)) {
 				// CI-208 (ANYAG-0892): {"copy": ...} values (and {"from_file": ...}) are pasted verbatim, read with Agent Central's
@@ -5723,20 +5748,23 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	/** CI-202 / CI-203: shows a permission request in this answer and waits for the user's click. */
-	private askInChat(ask: { readonly host: HTMLElement; readonly onToken: (t: string) => void }, request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> {
+	private askInChat(ask: Pick<ICentralAsk, 'host' | 'onToken' | 'onWait'>, request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> {
 		const view = renderPermissionRequest(ask.host, request, a => permissionRequests.answer(request.id, a));
 		view.scrollIntoView({ block: 'nearest' });
 		return this.whileRequestShown(permissionRequests.ask(request, token).then(a => {
-			ask.onToken(`>\n> **Permission:** ${request.action} (needs ${needsWords(request)}): ${permissionAnswerWords(a)}.\n`);
+			ask.onToken(`>\n> **Permission:** ${permissionNoteText(request, a)}\n`);
 			return a;
-		})).finally(() => view.remove());
+		}), ask).finally(() => view.remove());
 	}
 
 	/** CI-203: permission requests shown in this chat now (the short notices above the input never cover them). */
 	private shownRequests = 0;
 
 	/** CI-203: while a request waits, the short notices ("Started a new conversation", "Copied") are not shown over the chat. */
-	private whileRequestShown<T>(p: Promise<T>): Promise<T> {
+	private whileRequestShown<T>(p: Promise<T>, ask?: Pick<ICentralAsk, 'onWait'>): Promise<T> {
+		// CI-216: the answer's status line (and AnyAgent Web) says a request waits on the computer
+		ask?.onWait?.(true);
+		void p.finally(() => ask?.onWait?.(false));
 		this.shownRequests++;
 		this.element?.classList.add('has-permission-request');
 		this.inlineNotice?.classList.remove('visible');
@@ -5753,7 +5781,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * files, its folders; the permission request when missing), a ticket's field / card setting / attachment when its
 	 * settings allow reading tickets, a message of this chat.
 	 */
-	private async readCopySource(src: CopySource, token: CancellationToken, ask: { readonly host: HTMLElement; readonly sessionId: string; readonly onToken: (t: string) => void } | undefined, chatSessionId: string | undefined): Promise<CopyRead> {
+	private async readCopySource(src: CopySource, token: CancellationToken, ask: ICentralAsk | undefined, chatSessionId: string | undefined): Promise<CopyRead> {
 		if (src.kind === 'file') {
 			const r = await this.runCentralCodingTool(READ_FILE_TOOL, { path: src.path, whole_text: true }, token, ask);
 			const text = r.content?.map(c => c.kind === 'text' ? c.value : '').join('') ?? '';
@@ -5803,7 +5831,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * 4. B5: an AI-written Shell script of a ticket it runs: the Confirm request.
 	 * On the user's OK the SAME call runs; Don't allow: the model reads that the user said no and goes on.
 	 */
-	private async runCentralAskingTool(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, ask: { readonly host: HTMLElement; readonly sessionId: string; readonly onToken: (t: string) => void } | undefined, userWords: string | undefined): Promise<IToolResult> {
+	private async runCentralAskingTool(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, ask: ICentralAsk | undefined, userWords: string | undefined): Promise<IToolResult> {
 		let last: IToolResult | undefined;
 		const asText = (r: IToolResult) => {
 			const text = r.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') ?? '';
@@ -5843,6 +5871,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			parse: parseAccessRefusal,
 			// the file's own folder is offered (not a wider project folder)
 			request: async refusal => refusal.kind === 'folder' ? buildPermissionRequest({ id: generateUuid(), key, asker: 'central', who: 'Agent Central', refusal, tool: toolId, args }) : undefined,
+			// CI-216: a file to attach in a protected location asks with the identity check
+			special: async result => requestForAsk(result as Partial<ICodingToolRun> & { text: string }, { id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, args, why: ask.why }),
+			confirm: (request, a) => service.confirmAnswer(request, a, 'Agent Central'),
 			ask: request => this.askInChat(ask, request, token),
 			persist: (request, a) => service.applyCentralAnswer(request, a)
 		}) : await invokeAsking(args);
@@ -5877,27 +5908,46 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	/** CI-188: a file / command tool call of Agent Central, with its folders (the focused workspace too). CI-189: components too. */
-	private async runCentralCodingTool(toolId: string, args: Record<string, unknown>, token: CancellationToken, ask?: { readonly host: HTMLElement; readonly sessionId: string; readonly onToken: (t: string) => void }): Promise<IToolResult> {
+	private async runCentralCodingTool(toolId: string, args: Record<string, unknown>, token: CancellationToken, ask?: ICentralAsk): Promise<IToolResult> {
 		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
 		// CI-202 (ANYAG-0873): a call refused for a missing permission or folder asks the user in the chat and, on Allow,
 		// runs again (the answer goes on without a new message); the user's click is the only approval
-		const r = await runAskingPermission({
+		// CI-216: a change in a project, a high-risk command, a protected location and a read outside the project ask too
+		const key = ask ? `central:${ask.sessionId}` : '';
+		const r: Partial<ICodingToolRun> & { text: string; isError: boolean } = await runAskingPermission({
 			tool: toolId, args,
 			context: () => this.centralCodingContext(),
 			run: ctx => service.run(toolId, args, ctx, token),
 			parse: parseAccessRefusal,
+			special: async result => ask ? requestForAsk(result as Partial<ICodingToolRun> & { text: string }, {
+				id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, args, why: ask.why,
+				folder: missing => service.suggestFolder(missing)
+			}) : undefined,
 			request: async refusal => ask ? buildPermissionRequest({
-				id: generateUuid(), key: `central:${ask.sessionId}`, asker: 'central', who: 'Agent Central', refusal, tool: toolId, args,
+				id: generateUuid(), key, asker: 'central', who: 'Agent Central', refusal, tool: toolId, args, why: ask.why,
 				folder: refusal.kind === 'folder' ? await service.suggestFolder(refusal.missing) : undefined
 			}) : undefined,
 			ask: request => {
 				const view = renderPermissionRequest(ask!.host, request, a => permissionRequests.answer(request.id, a));
 				view.scrollIntoView({ block: 'nearest' });
-				return this.whileRequestShown(permissionRequests.ask(request, token)).finally(() => view.remove());
+				return this.whileRequestShown(permissionRequests.ask(request, token), ask).finally(() => view.remove());
 			},
-			persist: (request, a) => service.applyCentralAnswer(request, a),
-			onAnswer: (request, a) => ask?.onToken(`>\n> **Permission:** ${request.action} (needs ${request.kind === 'folder' ? `the folder ${request.missing}` : `"${request.label}"`}): ${permissionAnswerWords(a)}.\n`)
+			confirm: (request, a) => service.confirmAnswer(request, a, 'Agent Central'),
+			persist: async (request, a) => {
+				if (!(await service.applySharedAnswer(request, a))) {
+					await service.applyCentralAnswer(request, a);
+				}
+			},
+			onAnswer: (request, a) => {
+				ask?.onToken(`>\n> **Permission:** ${permissionNoteText(request, a)}\n`);
+				if (request.outside && isAllowAnswer(a)) {
+					ask?.onOutside?.(outsideReadLine(request));
+				}
+			}
 		});
+		if (r.note) {
+			ask?.onNote?.(r.note);
+		}
 		let error: string | undefined;
 		if (r.isError) {
 			try { error = String(JSON.parse(r.text).error ?? 'The tool failed.'); } catch { error = 'The tool failed.'; }
@@ -5947,6 +5997,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			options.onToken(t);
 		};
 		const web = !!options.web;
+		if (options.extras && options.progress) {
+			// CI-216: "Waiting for your permission on the computer…" while a request of this answer waits
+			const progress = options.progress;
+			options.extras.onPermissionWait = waiting => { progress.waitingForPermission = waiting; options.onProgress?.(); };
+		}
 		let systemPrompt = await this.getDynamicSystemPrompt(web);
 		// CI-188: with files and commands on, a coding answer may take many steps
 		const codingOn = !web && this.centralCodingTools().includes('anyagent_run_command');
@@ -6097,7 +6152,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					// UI-188: the reminder also re-plans the item (noProgress)
 					return { text: reminder ? `${repeated.text}\n\n${reminder}` : repeated.text, blocked: repeated.text, ...(reminder ? { noProgress: true } : {}) };
 				}
-				const outcome: { failed?: boolean } = {};
+				const outcome: { failed?: boolean; why?: string; note?: string } = { why: call.why };
 				const text = await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
 				repeats.ran(call.name, call.args, text, step, !!outcome.failed);
 				seenInResults.add(text, !!outcome.failed, call.args);
@@ -6114,7 +6169,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				// UI-187: a re-read of a shortened result says so
 				const notes = [repeated?.kind === 'reread' ? repeated.text : undefined, reminder, noProgress].filter((n): n is string => !!n);
 				const forModel = notes.length ? `${text}\n\n${notes.join('\n\n')}` : text;
-				return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(noProgress ? { noProgress: true } : {}) };
+				return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(noProgress ? { noProgress: true } : {}), ...(outcome.note ? { note: outcome.note } : {}) };
 			},
 			// CI-172: an answer with a typed tool record (structural) is sent back once; CI-196: then the check by meaning
 			onAnswer: async (text, budget, token) => {
@@ -6210,6 +6265,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const notesSection = toolNotesSection([...userNotes, modelCardsSentence(modelCards)]);
 		if (notesSection) {
 			onToken(`\n\n${notesSection}`);
+		}
+		// CI-216: every read outside the project the user allowed in this answer
+		const outsideSummary = outsideReadsSummary(options.extras?.outsideReads ?? []);
+		if (outsideSummary) {
+			onToken(`\n\n${outsideSummary}`);
 		}
 		if (result.stopReason === 'max_steps') {
 			// CI-146: never stop silently; "continue" goes on (the next message carries this conversation)

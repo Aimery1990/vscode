@@ -18,6 +18,7 @@ import { whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagen
 import { whenAnyAgentAccountFolderReady } from '../../customModules/common/anyagentAccountData.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IProjectMapService, ProjectMapService } from './projectMapService.js';
+import { AgentPermissionsService, IAgentPermissionsService } from './agentPermissionsService.js';
 import { CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, CodingToolsService, ICodingToolsService } from './codingToolsService.js';
 
 /*
@@ -27,6 +28,8 @@ import { CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_C
  */
 
 registerSingleton(ICodingToolsService, CodingToolsService, InstantiationType.Delayed);
+// CI-216 (ANYAG-0927): command kinds, project grants and protected locations, shared by Agent Central and the cards
+registerSingleton(IAgentPermissionsService, AgentPermissionsService, InstantiationType.Delayed);
 // CI-192: the project map (overview, map tools, project notes)
 registerSingleton(IProjectMapService, ProjectMapService, InstantiationType.Delayed);
 
@@ -143,3 +146,12 @@ export class WorkspaceCodeKnowledgeMoveContribution extends Disposable implement
 }
 
 registerWorkbenchContribution2(WorkspaceCodeKnowledgeMoveContribution.ID, WorkspaceCodeKnowledgeMoveContribution, WorkbenchPhase.Eventually);
+
+/** CI-216 (ANYAG-0927): the access rules service starts with the window, so removing a project cleans its data at once. */
+export class AgentPermissionsStartContribution implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.anyagentPermissionsStart';
+	constructor(@IAgentPermissionsService permissions: IAgentPermissionsService) {
+		void permissions;
+	}
+}
+registerWorkbenchContribution2(AgentPermissionsStartContribution.ID, AgentPermissionsStartContribution, WorkbenchPhase.Eventually);

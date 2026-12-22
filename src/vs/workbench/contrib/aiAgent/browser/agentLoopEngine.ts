@@ -460,7 +460,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				if (tracker) {
 					const fields = call.argsProblem ? undefined : stripStepFields(call.args, stepFieldsOf.get(call.name) ?? []);
 					if (fields?.had) {
-						call = { ...call, args: fields.args };
+						call = { ...call, args: fields.args, ...(fields.fields.why ? { why: fields.fields.why } : {}) };
 					}
 					// UI-190: the gate: a call without its parts is not run (a short tool error; at most MAX_GATE_REJECTIONS
 					// turns in a row, then it runs with the parts filled in code). No events: it is no step of the run.

@@ -109,6 +109,8 @@ export interface IAgentStepRow {
 	reason?: string;
 	/** CI-205: a row with no tool call (the reference check): its whole text, what the row's Copy copies. */
 	readonly detail?: string;
+	/** CI-216: a short muted note after the words ("Read-only command, allowed automatically"). */
+	note?: string;
 }
 
 /** What is saved with a finished answer (short keys: it is stored with every answer of every chat). */
@@ -266,6 +268,8 @@ export class AgentCentralProgress {
 	private savedSteps: number | undefined;
 	/** UI-188: the row of the plan call was added. */
 	private planRow = false;
+	/** CI-216: a permission request waits for the user (on the computer). */
+	waitingForPermission = false;
 	/** CI-193: tokens per model name (the selected model; the Fast model of look-ups and summaries). */
 	byModel: Readonly<Record<string, IAgentUsage>> = {};
 
@@ -378,6 +382,9 @@ export class AgentCentralProgress {
 					if (e.call.argsProblem) {
 						row.reason = toolArgsProblemSummary(e.call.argsProblem);
 					}
+					if (e.outcome.note) {
+						row.note = e.outcome.note;
+					}
 				}
 				this.activity = 'waiting';
 				this.currentTool = undefined;
@@ -409,6 +416,10 @@ export class AgentCentralProgress {
 
 	/** What happens now, in plain words ('' when finished). */
 	activityText(): string {
+		if (this.waitingForPermission && !this.done) {
+			// CI-216: AnyAgent Web shows this too; the answer is given on the computer only
+			return 'Waiting for your permission on the computer…';
+		}
 		switch (this.activity) {
 			case 'waiting': return 'Waiting for the model…';
 			case 'thinking': return 'Thinking…';
@@ -490,7 +501,7 @@ export class AgentCentralProgress {
 	/** The record saved with the finished answer. */
 	toRecord(): IAgentProgressRecord {
 		const rows: IAgentProgressRecordRow[] = this.rows.slice(0, AGENT_PROGRESS_MAX_SAVED_ROWS).map(r => {
-			const row: [number, 'm' | 't', string, AgentStepRowState, number, string?, string?] = [Math.round(r.at), r.kind === 'model' ? 'm' : 't', this.rowLabel(r), r.state, Math.round(r.ms ?? 0)];
+			const row: [number, 'm' | 't', string, AgentStepRowState, number, string?, string?] = [Math.round(r.at), r.kind === 'model' ? 'm' : 't', `${this.rowLabel(r)}${r.note ? ` · ${r.note}` : ''}`, r.state, Math.round(r.ms ?? 0)];
 			if (r.tool || r.detail) {
 				row.push(r.tool ?? '');
 			}
@@ -554,7 +565,7 @@ export class AgentCentralProgress {
 			rows: this.rows.map(r => ({
 				time: clockTime(this.startedAt + r.at),
 				kind: r.kind,
-				label: this.rowLabel(r),
+				label: `${this.rowLabel(r)}${r.note ? ` · ${r.note}` : ''}`,
 				...(r.tool ? { tool: r.tool } : {}),
 				state: r.state,
 				duration: r.state === 'running' ? '' : formatDuration(r.ms ?? 0, true),

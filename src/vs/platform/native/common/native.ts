@@ -294,6 +294,10 @@ export interface ICommonNativeHostService {
 	getMediaAccessStatus(mediaType: 'microphone' | 'camera' | 'screen'): Promise<'not-determined' | 'granted' | 'denied' | 'restricted' | 'unknown'>;
 
 	isAdmin(): Promise<boolean>;
+	/** CI-216 (AnyAgent): whether this Mac can ask for Touch ID (false elsewhere). */
+	canPromptTouchID(): Promise<boolean>;
+	/** CI-216 (AnyAgent): asks for Touch ID with `reason`; true when the user passed it. */
+	promptTouchID(reason: string): Promise<boolean>;
 	writeElevated(source: URI, target: URI, options?: { unlock?: boolean }): Promise<void>;
 	isRunningUnderARM64Translation(): Promise<boolean>;
 
