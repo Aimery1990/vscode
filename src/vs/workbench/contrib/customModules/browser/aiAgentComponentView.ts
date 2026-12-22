@@ -30,6 +30,7 @@ import { renderIntentTimeline } from '../../aiAgent/browser/intentTimelineView.j
 import { IIntentTimeline, readIntentTimeline, stepCallTexts } from '../../aiAgent/common/intentPlan.js';
 import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, routingStatusLine, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
 import { isOwnServerKey, OWN_SERVER_NO_LIMIT_TEXT } from '../../agentsManager/common/ownServer.js';
+import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.js';
 
 /*
  * CI-140: DOM of the AI Agent component, shared by the template designer and the ticket card:
@@ -357,6 +358,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	goal.value = config.agentGoal ?? '';
 	goal.placeholder = fb.agentGoal ? `${fb.agentGoal}\n(template)` : 'What should the agent do, and when is it done? You can use {variables}.';
 	goal.readOnly = ro;
+	attachVoiceInput(goal); // CI-224: talk instead of typing
 	goal.oninput = () => { config.agentGoal = goal.value; emit('agentGoal'); };
 	goal.onchange = () => askPermissionHint();
 	// CI-209: the same "+ {Title}" insert chips as the AI Prompt card, right under the goal (UI-183: shared with the rules)
@@ -372,6 +374,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	rules.value = config.agentInstructions ?? '';
 	rules.placeholder = fb.agentInstructions ? `${fb.agentInstructions} (template)` : 'How the agent should work, e.g. "Only look at tickets with status In Progress."';
 	rules.readOnly = ro;
+	attachVoiceInput(rules); // CI-224
 	rules.oninput = () => { config.agentInstructions = rules.value; emit('agentInstructions'); };
 	rules.onchange = () => askPermissionHint();
 	// UI-183 (ANYAG-0899): the same insert chips under the rules; the run fills {card} in the rules too (secrets hidden)

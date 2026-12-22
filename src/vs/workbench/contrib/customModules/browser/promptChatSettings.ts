@@ -10,6 +10,7 @@ import { PROMPT_CHECK_VARIABLES, PROMPT_FIX_ATTEMPTS_DEFAULT, PROMPT_FIX_ATTEMPT
 import { accButton, accChip, accChipRow, accIconButton, accPanel, accPill, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
 import { createPromptChatElements, renderPromptChat } from './promptChatView.js';
 import { createPythonTimeLimitRow } from './pythonTimeLimitView.js';
+import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.js';
 
 /*
  * CI-221: the AI Prompt settings (template designer, workflow node, Freestyle settings) for the multi-turn chat and the
@@ -83,6 +84,7 @@ export function mountPromptChatSettings(container: HTMLElement, field: ICustomFi
 				renderFollowUps();
 			};
 			append(followList, $('div.prompt-followup-item', undefined, $('span.prompt-followup-index', { style: 'font-size: 11px; opacity: 0.75; padding-top: 6px;' }, `${i + 1}.`), box, remove));
+			attachVoiceInput(box); // CI-224
 		});
 	};
 	const addFollow = accButton('Add follow-up prompt', 'secondary', { icon: Codicon.add, small: true, className: 'prompt-settings-add-followup', attrs: { title: 'Add a prompt that is sent after the answer before it, with the whole conversation' } });
