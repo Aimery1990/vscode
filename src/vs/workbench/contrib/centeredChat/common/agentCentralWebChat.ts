@@ -27,6 +27,9 @@ export const AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID = '_anyagent.agentCentral.we
 export const AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID = '_anyagent.agentCentral.webChat.open';
 /** UI-193: one image kept with a chat, for the website (read only). */
 export const AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID = '_anyagent.agentCentral.webChat.image';
+/** UI-201: the model list of a chat, and a new model / workspace for a chat. */
+export const AGENT_CENTRAL_WEB_CHAT_MODELS_COMMAND_ID = '_anyagent.agentCentral.webChat.models';
+export const AGENT_CENTRAL_WEB_CHAT_SETTINGS_COMMAND_ID = '_anyagent.agentCentral.webChat.settings';
 /** UI-194: a permission request of a chat answered from the website; its "Allow access…" (PIN, then the panel). */
 export const AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID = '_anyagent.agentCentral.webPermission.answer';
 export const AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID = '_anyagent.agentCentral.webPermission.access';

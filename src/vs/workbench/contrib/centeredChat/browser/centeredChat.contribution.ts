@@ -32,7 +32,7 @@ import { IAction } from '../../../../base/common/actions.js';
 import { $, append } from '../../../../base/browser/dom.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_CHAT_COMMAND_ID, AGENT_CENTRAL_WEB_FOLDERS_LIST_COMMAND_ID, IWebChatImageResult, IWebChatListResult, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_CHAT_MODELS_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SETTINGS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_POLL_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID, AGENT_CENTRAL_WEB_MEMORY_CHAT_COMMAND_ID, AGENT_CENTRAL_WEB_FOLDERS_LIST_COMMAND_ID, IWebChatImageResult, IWebChatListResult, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult } from '../common/agentCentralWebChat.js';
 import { IWebChatAttachment } from '../common/agentCentralWebAttachments.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 
@@ -212,9 +212,15 @@ export class CenteredChatContribution extends Disposable implements IWorkbenchCo
 
 		// ANYAG-0573: AnyAgent Web chats through Agent Central (internal commands, not in the Command Palette)
 		// UI-193: `attachments` were checked by the web connector (parseWebChatAttachments)
-		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, (_accessor, args?: { text?: string; session_id?: string; attachments?: readonly IWebChatAttachment[]; thinking?: string; memory?: unknown }): Promise<IWebChatSendResult> => {
-			// UI-196: `thinking` (quick / standard / deep) sets the chat's Thinking level
-			return this.widget.sendWebMessage(String(args?.text ?? ''), args?.session_id ? String(args.session_id) : undefined, Array.isArray(args?.attachments) ? args.attachments : [], typeof args?.thinking === 'string' ? args.thinking : undefined, args?.memory);
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, (_accessor, args?: { text?: string; session_id?: string; attachments?: readonly IWebChatAttachment[]; thinking?: string; memory?: unknown; settings?: { model?: unknown; workspace?: unknown } }): Promise<IWebChatSendResult> => {
+			// UI-196: `thinking` (quick / standard / deep) sets the chat's Thinking level; UI-201: `settings` its model / workspace
+			return this.widget.sendWebMessage(String(args?.text ?? ''), args?.session_id ? String(args.session_id) : undefined, Array.isArray(args?.attachments) ? args.attachments : [], typeof args?.thinking === 'string' ? args.thinking : undefined, args?.memory, args?.settings);
+		}));
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_MODELS_COMMAND_ID, (_accessor, args?: { session_id?: string }) => {
+			return this.widget.webChatModels(args?.session_id ? String(args.session_id) : undefined);
+		}));
+		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_SETTINGS_COMMAND_ID, (_accessor, args?: { session_id?: string; settings?: { model?: unknown; workspace?: unknown } }) => {
+			return this.widget.setWebChatSettings(String(args?.session_id ?? ''), args?.settings ?? {});
 		}));
 		// UI-194: the website answers a permission request of a chat / opens access with the PIN (checked on this computer)
 		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, (_accessor, args?: { session_id?: string; request_id?: string; action?: string }) => {

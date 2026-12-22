@@ -50,7 +50,7 @@ import { checkWebAudioOffset, checkWebAudioPath, IWebAudioPath } from './anyagen
 import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'runCard', 'stopRun', 'resumeWorkflow', 'memory.chat', 'folders.list', 'answerDecision', 'chat.transcribe'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'runCard', 'stopRun', 'resumeWorkflow', 'memory.chat', 'folders.list', 'answerDecision', 'chat.transcribe', 'chat.models', 'chat.settings'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -59,6 +59,20 @@ export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
 export const ANYAGENT_WEB_RUN_BY_NAME = 'AnyAgent Web';
 
 export const NOT_ALLOWED_FROM_WEB = 'Not allowed from the web';
+
+/** UI-201: a chat's model ({ credential_id, model_id }) and workspace (a code, '' / null for None), passed on as sent. */
+export interface IWebChatSettingsParams {
+	readonly model?: { readonly credential_id: string; readonly model_id: string };
+	readonly workspace?: string;
+}
+
+/** UI-201: the model / workspace params of a request (undefined: none sent); their values are checked by the chat. */
+export function webChatSettingsParams(p: Record<string, unknown>): IWebChatSettingsParams | undefined {
+	const m = p.model && typeof p.model === 'object' && !Array.isArray(p.model) ? p.model as Record<string, unknown> : undefined;
+	const model = m && typeof m.credential_id === 'string' && typeof m.model_id === 'string' ? { credential_id: m.credential_id.slice(0, 200), model_id: m.model_id.slice(0, 200) } : undefined;
+	const workspace = p.workspace === null ? '' : typeof p.workspace === 'string' ? p.workspace.slice(0, 60) : undefined;
+	return model || workspace !== undefined ? { ...(model ? { model } : {}), ...(workspace !== undefined ? { workspace } : {}) } : undefined;
+}
 
 /** UI-194: what "Allow access…" is for: a waiting request, or the left-out call of a step. */
 export type IWebPermissionTarget = { readonly type: 'request'; readonly id: string } | { readonly type: 'leftOut'; readonly id: string };
@@ -71,7 +85,10 @@ const MEMORY_GROUP = /^(?:chat|shared|workspace:[A-Za-z0-9_-]{1,40})$/;
 export type AnyAgentWebPlan =
 	| { readonly kind: 'tool'; readonly toolId: string; readonly parameters: Record<string, unknown> }
 	/** UI-193: `attachments` only when the message has some */
-	| { readonly kind: 'chatSend'; readonly text: string; readonly sessionId?: string; readonly attachments?: readonly IWebChatAttachment[]; readonly thinking?: AgentCentralThinking; readonly memory?: IPendingChatMemory }
+	| { readonly kind: 'chatSend'; readonly text: string; readonly sessionId?: string; readonly attachments?: readonly IWebChatAttachment[]; readonly thinking?: AgentCentralThinking; readonly memory?: IPendingChatMemory; readonly settings?: IWebChatSettingsParams }
+	/** UI-201: the model list of a chat (read only), and a new model / workspace for a chat with messages */
+	| { readonly kind: 'chatModels'; readonly sessionId?: string }
+	| { readonly kind: 'chatSettings'; readonly sessionId: string; readonly settings: IWebChatSettingsParams }
 	/** UI-194: a permission request of the chat `sessionId` (or a step's left-out call): answer / PIN / grant */
 	| { readonly kind: 'permissionAnswer'; readonly sessionId: string; readonly requestId: string; readonly action: string }
 	| { readonly kind: 'permissionAccess'; readonly sessionId: string; readonly target: IWebPermissionTarget; readonly pin?: string; readonly cancel?: boolean }
@@ -186,8 +203,23 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 			const level = thinking ? { thinking } : {};
 			// UI-200: what a new chat chose for its memory before this first message (applied when the chat is made)
 			const pending = !str(p.session_id) ? parsePendingChatMemory(p.memory) : undefined;
-			const extra = { ...level, ...(pending ? { memory: pending } : {}) };
+			// UI-201: the chat's model and workspace (checked on this computer against its keys and workspaces)
+			const settings = webChatSettingsParams(p);
+			const extra = { ...level, ...(pending ? { memory: pending } : {}), ...(settings ? { settings } : {}) };
 			return files.attachments.length ? { kind: 'chatSend', text, sessionId: str(p.session_id), attachments: files.attachments, ...extra } : { kind: 'chatSend', text, sessionId: str(p.session_id), ...extra };
+		}
+		case 'chat.models':
+			return { kind: 'chatModels', ...(str(p.session_id) ? { sessionId: str(p.session_id) } : {}) };
+		case 'chat.settings': {
+			const sessionId = str(p.session_id);
+			const settings = webChatSettingsParams(p);
+			if (!sessionId) {
+				return { kind: 'error', error: 'session_id is missing.' };
+			}
+			if (!settings) {
+				return { kind: 'error', error: 'Nothing to change: send model and / or workspace.' };
+			}
+			return { kind: 'chatSettings', sessionId, settings };
 		}
 		case 'permission.answer':
 		case 'permission.access':
