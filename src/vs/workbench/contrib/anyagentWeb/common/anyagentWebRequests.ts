@@ -25,6 +25,10 @@
  * UI-194 (ANYAG-0939): `permission.answer` answers a permission request an Agent Central answer of that chat waits on
  * (the request's own buttons only); `permission.access` checks the PIN on this computer (never on the server) and then
  * gives the access panel; `permission.grant` applies the panel's choice (see agentCentralWebPermission.ts).
+ * UI-195 (ANYAG-0940): the other Run controls: `runCard` runs one card of a ticket like its own Run button (an AI
+ * Agent card's Continue with `continue: true`), `stopRun` stops a run the web may stop (an AI Agent card, a workflow
+ * run, a ticket run started from the web) and `resumeWorkflow` goes on with a paused workflow run. They change no
+ * setting or value of a ticket; workflow tickets can now be run with `runTicket` too (they run their flowchart).
  */
 import { URI } from '../../../../base/common/uri.js';
 import { orderByPins, parseWorkspacePins } from '../../workspacesExplorer/common/workspacePins.js';
@@ -36,7 +40,7 @@ import { checkWebAudioOffset, checkWebAudioPath, IWebAudioPath } from './anyagen
 import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'runCard', 'stopRun', 'resumeWorkflow'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -77,6 +81,10 @@ export type AnyAgentWebPlan =
 	| { readonly kind: 'scheduleSet'; readonly workspaceId: string; readonly ticketId: string; readonly cardId: string; readonly config: IScheduleComponentConfig }
 	/** UI-171: one piece of a TTS card's sound file (the path is checked already: attachments/<sound file>) */
 	| { readonly kind: 'ttsAudio'; readonly workspaceId: string; readonly ticketId: string; readonly audio: IWebAudioPath; readonly offset: number }
+	/** UI-195: run one card (Continue: an AI Agent card goes on from its stopped run), stop a run, resume a workflow run */
+	| { readonly kind: 'runCard'; readonly workspaceId: string; readonly ticketId: string; readonly cardId: string; readonly continueRun: boolean }
+	| { readonly kind: 'stopRun'; readonly workspaceId: string; readonly ticketId: string; readonly cardId?: string }
+	| { readonly kind: 'resumeWorkflow'; readonly workspaceId: string; readonly ticketId: string }
 	| { readonly kind: 'error'; readonly error: string };
 
 function str(v: unknown): string | undefined {
@@ -305,6 +313,32 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 			}
 			return { kind: 'ttsAudio', workspaceId, ticketId, audio: audio.value, offset: offset.value };
 		}
+		case 'runCard':
+		case 'stopRun':
+		case 'resumeWorkflow': {
+			const workspaceId = str(p.workspace_id);
+			const ticketId = str(p.ticket_id);
+			if (!workspaceId) {
+				return { kind: 'error', error: 'workspace_id is missing.' };
+			}
+			if (!ticketId) {
+				return { kind: 'error', error: 'ticket_id is missing.' };
+			}
+			const cardId = typeof p.card_id === 'string' && p.card_id.trim() ? p.card_id.trim() : undefined;
+			if (method === 'resumeWorkflow') {
+				return { kind: 'resumeWorkflow', workspaceId, ticketId };
+			}
+			if (method === 'stopRun') {
+				return cardId ? { kind: 'stopRun', workspaceId, ticketId, cardId } : { kind: 'stopRun', workspaceId, ticketId };
+			}
+			if (!cardId) {
+				return { kind: 'error', error: 'card_id is missing (the id or title of the card to run).' };
+			}
+			if (p.continue !== undefined && typeof p.continue !== 'boolean') {
+				return { kind: 'error', error: 'continue must be true or false.' };
+			}
+			return { kind: 'runCard', workspaceId, ticketId, cardId, continueRun: p.continue === true };
+		}
 	}
 	return { kind: 'error', error: NOT_ALLOWED_FROM_WEB };
 }
@@ -526,8 +560,9 @@ export function webRunRefusal(ticket: { readonly type?: string; readonly removed
 	if (ticket.isWorkspace || type === 'workspace') {
 		return 'A workspace cannot be run. Open one of its tickets and run that.';
 	}
-	if (type === 'workflow' || ticket.isSubWorkflow) {
-		return 'Workflow tickets run from their flowchart on the computer; they cannot be run from the web.';
+	// UI-195: a workflow ticket runs its flowchart (like its Run button on the computer); a Sub-Workflow runs when a node calls it
+	if (ticket.isSubWorkflow) {
+		return 'A Sub-Workflow runs when a workflow node calls it. Run that workflow instead.';
 	}
 	if (ticket.removed || ticket.category === 'Removed') {
 		return 'This ticket is removed, so it cannot be run.';
