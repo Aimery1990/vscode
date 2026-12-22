@@ -7,6 +7,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { planAnyAgentWebRequest } from '../../../anyagentWeb/common/anyagentWebRequests.js';
 import { runAgentLoop } from '../../../aiAgent/browser/agentLoopEngine.js';
+import { effortParamsFor } from '../../../aiAgent/common/agentEffort.js';
 import { IAgentLoopProvider, IAgentLoopRequest, IAgentLoopTool } from '../../../aiAgent/common/agentLoop.js';
 import { finalEvalLines, IntentTracker, parseIntentPlan, planBlock, stepChain, stripStepFields, withStepFields, LIGHT_STEP_FIELDS, IIntentStepEntry } from '../../../aiAgent/common/intentPlan.js';
 import { FakeLlmTransport, IRecordedRequest, ScriptedReply } from '../../../aiAgent/test/browser/fakeLlmTransport.js';
@@ -20,15 +21,28 @@ import { AgentCentralThinking, centralRequestParts, chatThinking, DEFAULT_AGENT_
 suite('UI-196 Agent Central Thinking level', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('the mapping of each level (one table, the AI Agent card\'s thinking values)', () => {
-		assert.deepStrictEqual(thinkingSettings('quick'), { level: 'quick', effort: 'low', tools: false, fullSystemPrompt: false, plan: 'none', answerChecks: false, languageRewrite: false });
-		assert.deepStrictEqual(thinkingSettings('standard'), { level: 'standard', effort: 'medium', tools: true, fullSystemPrompt: true, plan: 'light', answerChecks: true, languageRewrite: true });
+	test('the mapping of each level (Quick off, Standard the model default, Deep high)', () => {
+		assert.deepStrictEqual(thinkingSettings('quick'), { level: 'quick', effort: 'off', tools: false, fullSystemPrompt: false, plan: 'none', answerChecks: false, languageRewrite: false });
+		assert.deepStrictEqual(thinkingSettings('standard'), { level: 'standard', effort: 'default', tools: true, fullSystemPrompt: true, plan: 'light', answerChecks: true, languageRewrite: true });
 		assert.deepStrictEqual(thinkingSettings('deep'), { level: 'deep', effort: 'high', tools: true, fullSystemPrompt: true, plan: 'full', answerChecks: true, languageRewrite: true });
 		assert.strictEqual(DEFAULT_AGENT_CENTRAL_THINKING, 'standard');
 		assert.deepStrictEqual(THINKING_LABELS, { quick: 'Quick', standard: 'Standard', deep: 'Deep' });
 		assert.strictEqual(THINKING_TOOLTIPS.quick, 'Answer right away. Best for simple questions and chat.');
 		assert.strictEqual(THINKING_TOOLTIPS.standard, 'Plan the answer and check it.');
 		assert.strictEqual(THINKING_TOOLTIPS.deep, 'Work carefully: list what you asked, give a reason for every step, re-plan when stuck, and check the answer.');
+	});
+
+	test('Quick\'s thinking per provider: off where it can be turned off, the lowest setting where not, else nothing', () => {
+		assert.deepStrictEqual(effortParamsFor('aliyun', 'qwen3.8-flash', 'off'), { support: 'yes', chat: { enable_thinking: false } });
+		assert.deepStrictEqual(effortParamsFor('aliyun', 'qwen-max', 'off'), { support: 'yes' });
+		assert.deepStrictEqual(effortParamsFor('anthropic', 'claude-sonnet-4-6', 'off'), { support: 'yes' });
+		assert.deepStrictEqual(effortParamsFor('openai', 'gpt-5-mini', 'off'), { support: 'yes', chat: { reasoning_effort: 'low' }, responses: { effort: 'low' } });
+		assert.deepStrictEqual(effortParamsFor('openai', 'gpt-4o', 'off'), { support: 'yes' });
+		assert.deepStrictEqual(effortParamsFor('gemini', 'gemini-3-flash', 'off'), { support: 'yes', geminiThinkingConfig: { thinkingLevel: 'LOW' } });
+		assert.deepStrictEqual(effortParamsFor('custom-openai', 'qwen3-coder', 'off'), { support: 'yes' });
+		// Standard sends nothing (the model's default); the card's values are unchanged
+		assert.deepStrictEqual(effortParamsFor('aliyun', 'qwen3.8-flash', 'default'), { support: 'yes' });
+		assert.deepStrictEqual(effortParamsFor('aliyun', 'qwen3.8-flash', 'high'), { support: 'yes', chat: { enable_thinking: true, thinking_budget: 24576 } });
 	});
 
 	test('a saved level is read back; a chat without one gets the level chosen last, else Standard', () => {
@@ -56,10 +70,10 @@ suite('UI-196 Agent Central Thinking level', () => {
 
 	test('request parts per level: Quick has no tools, no plan and the short prompt; Standard a light plan; Deep the full one', () => {
 		const q = partsAt('quick');
-		assert.deepStrictEqual([q.tools.length, q.intent, q.effort, q.answerChecks], [0, undefined, 'low', false]);
+		assert.deepStrictEqual([q.tools.length, q.intent, q.effort, q.answerChecks], [0, undefined, 'off', false]);
 		assert.ok(!q.systemPrompt.includes('Rules.') && q.systemPrompt.includes('IDENTITY') && q.systemPrompt.includes('LANG'));
 		const s = partsAt('standard');
-		assert.deepStrictEqual([s.tools.length, s.intent, s.effort, s.answerChecks], [2, { request: 'Q', zh: false, light: true }, 'medium', true]);
+		assert.deepStrictEqual([s.tools.length, s.intent, s.effort, s.answerChecks], [2, { request: 'Q', zh: false, light: true }, 'default', true]);
 		assert.ok(s.systemPrompt.startsWith('Agent Central first line.\nIDENTITY\nRules.'));
 		const d = partsAt('deep');
 		assert.deepStrictEqual([d.tools.length, d.intent, d.effort, d.answerChecks], [2, { request: 'Q', zh: false }, 'high', true]);
@@ -81,14 +95,14 @@ suite('UI-196 Agent Central Thinking level', () => {
 	const toolProps = (r: IRecordedRequest, i = 0) => Object.keys(((r.body.tools as { function: { parameters: { properties: object } } }[])[i]).function.parameters.properties);
 	const required = (r: IRecordedRequest, i = 0) => ((r.body.tools as { function: { parameters: { required?: string[] } } }[])[i]).function.parameters.required ?? [];
 
-	test('Quick: one model request, no plan call, no tools, low thinking, the short prompt', async () => {
+	test('Quick: one model request, no plan call, no tools, no thinking parameter on a custom endpoint, the short prompt', async () => {
 		const { transport, result } = await loopAt('quick', [{ text: 'Hi! How can I help?' }]);
 		assert.strictEqual(result.stopReason, 'done');
 		assert.strictEqual(transport.requests.length, 1);
 		assert.strictEqual(transport.planRequests.length, 0);
 		const r = transport.requests[0];
 		assert.strictEqual(r.body.tools, undefined, 'no tool list');
-		assert.strictEqual(r.body.reasoning_effort, 'low');
+		assert.strictEqual(r.body.reasoning_effort, undefined, 'a custom endpoint: nothing (it may not know the parameter)');
 		assert.ok(sys(r).length < 800 && sys(r).includes(QUICK_NEEDS_TOOLS_LINE));
 		assert.strictEqual(result.intent, undefined);
 	});
@@ -102,7 +116,7 @@ suite('UI-196 Agent Central Thinking level', () => {
 		assert.strictEqual(transport.requests.length, 2);
 		assert.deepStrictEqual(ran, ['anyagent_get_ticket_data'], 'not sent back');
 		const r = transport.requests[0];
-		assert.strictEqual(r.body.reasoning_effort, 'medium');
+		assert.ok(r.body.reasoning_effort === undefined && r.body.enable_thinking === undefined, 'Standard sends no thinking parameter (as before UI-196)');
 		assert.deepStrictEqual(toolProps(r), ['ticket_id', ...LIGHT_STEP_FIELDS]);
 		assert.deepStrictEqual(required(r), []);
 		assert.ok(!JSON.stringify(r.body).includes('[eval]'));

@@ -6543,7 +6543,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			userImages: options.images,
 			history: options.history,
 			tools: parts.tools,
-			// UI-196: the AI Agent card's thinking strength of the chosen level (Quick low, Standard medium, Deep high)
+			// UI-196: the thinking of the chosen level (Quick off / lowest, Standard the model's default, Deep high)
 			effort: parts.effort,
 			maxSteps: centralMaxSteps,
 			// CI-212: own server: the time limit (the wrap-up and the tools-off steps then come near it)

@@ -20,6 +20,12 @@ export type AgentEffort = 'default' | 'low' | 'medium' | 'high';
 
 export const AGENT_EFFORTS: readonly AgentEffort[] = ['default', 'low', 'medium', 'high'];
 
+/**
+ * UI-196: what a request may ask for: a card's strength, or `off` (Agent Central's Quick level): thinking off where the
+ * provider has a switch, its lowest setting where it has no switch, else nothing. Not a card setting.
+ */
+export type AgentRequestEffort = AgentEffort | 'off';
+
 /** A tool the model may call (name, description and JSON Schema of the arguments). */
 export interface IAgentLoopTool {
 	readonly name: string;
@@ -125,7 +131,7 @@ export interface IAgentLoopRequest {
 	/** CI-146: the earlier turns of the conversation, oldest first (sent before `userMessage`). */
 	readonly history?: readonly IAgentHistoryMessage[];
 	readonly tools: readonly IAgentLoopTool[];
-	readonly effort: AgentEffort;
+	readonly effort: AgentRequestEffort;
 	/** One step = one model call. */
 	readonly maxSteps: number;
 	/** Undefined: no time limit. */

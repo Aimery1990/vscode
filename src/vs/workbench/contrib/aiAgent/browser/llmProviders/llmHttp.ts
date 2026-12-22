@@ -7,7 +7,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { listenStream } from '../../../../../base/common/stream.js';
 import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
-import { AgentEffort, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, imagesChars } from '../../common/agentLoop.js';
+import { AgentRequestEffort, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, imagesChars } from '../../common/agentLoop.js';
 import { parseToolArguments } from '../../common/toolArgs.js';
 import { ICompactOlderToolResults, IShrinkableText, IShrinkReport, sentLength, shrinkToFit } from '../../common/toolResultFit.js';
 import { IStubOlderToolResults, stubOlderToolResults } from '../../common/agentLongRun.js';
@@ -199,7 +199,7 @@ export interface ILlmAdapterOptions {
 	/** CI-146: earlier turns of the conversation, sent before `userMessage` (see conversationTurns). */
 	readonly history?: readonly IAgentHistoryMessage[];
 	readonly tools: readonly IAgentLoopTool[];
-	readonly effort: AgentEffort;
+	readonly effort: AgentRequestEffort;
 }
 
 /**
