@@ -133,7 +133,10 @@ export interface IAgentProgressRecord {
 	readonly e?: 1;
 	/** stop reason when it was not 'done' */
 	readonly r?: AgentStopReason;
-	/** rows: [ms after start, 'm' model | 't' tool, words, state, ms it took, tool id ('' none), CI-205: whole text of a row with no tool] */
+	/**
+	 * rows: [ms after start, 'm' model | 't' tool, words, state, ms it took, tool id ('' none), CI-205: whole text of a row
+	 * with no tool ('' none), UI-199: the row's note (older records have it in the words after " · ")]
+	 */
 	readonly rows?: readonly IAgentProgressRecordRow[];
 	/** CI-193: tokens per model name: [input, output, cached] */
 	readonly m?: Readonly<Record<string, readonly [number, number, number]>>;
@@ -141,7 +144,7 @@ export interface IAgentProgressRecord {
 	readonly l?: AgentCentralThinking;
 }
 
-export type IAgentProgressRecordRow = readonly [number, 'm' | 't', string, AgentStepRowState, number, string?, string?];
+export type IAgentProgressRecordRow = readonly [number, 'm' | 't', string, AgentStepRowState, number, string?, string?, string?];
 
 /** At most this many rows are saved with an answer (the summary keeps the real counts). */
 export const AGENT_PROGRESS_MAX_SAVED_ROWS = 120;
@@ -514,12 +517,16 @@ export class AgentCentralProgress {
 	/** The record saved with the finished answer. */
 	toRecord(): IAgentProgressRecord {
 		const rows: IAgentProgressRecordRow[] = this.rows.slice(0, AGENT_PROGRESS_MAX_SAVED_ROWS).map(r => {
-			const row: [number, 'm' | 't', string, AgentStepRowState, number, string?, string?] = [Math.round(r.at), r.kind === 'model' ? 'm' : 't', `${this.rowLabel(r)}${r.note ? ` · ${r.note}` : ''}`, r.state, Math.round(r.ms ?? 0)];
-			if (r.tool || r.detail) {
+			// UI-199: the note is kept apart from the words (the saved row is drawn like the live one: words + muted note)
+			const row: [number, 'm' | 't', string, AgentStepRowState, number, string?, string?, string?] = [Math.round(r.at), r.kind === 'model' ? 'm' : 't', this.rowLabel(r), r.state, Math.round(r.ms ?? 0)];
+			if (r.tool || r.detail || r.note) {
 				row.push(r.tool ?? '');
 			}
-			if (r.detail) {
-				row.push(r.detail);
+			if (r.detail || r.note) {
+				row.push(r.detail ?? '');
+			}
+			if (r.note) {
+				row.push(r.note);
 			}
 			return row;
 		});
@@ -550,7 +557,7 @@ export class AgentCentralProgress {
 			if (!Array.isArray(row) || typeof row[2] !== 'string') {
 				continue;
 			}
-			p.rows.push({ kind: row[1] === 't' ? 'tool' : 'model', step: 0, at: Number(row[0]) || 0, label: row[2], state: row[3] || 'ok', ms: Number(row[4]) || 0, ...(typeof row[5] === 'string' && row[5] ? { tool: row[5] } : {}), ...(typeof row[6] === 'string' && row[6] ? { detail: row[6] } : {}) });
+			p.rows.push({ kind: row[1] === 't' ? 'tool' : 'model', step: 0, at: Number(row[0]) || 0, label: row[2], state: row[3] || 'ok', ms: Number(row[4]) || 0, ...(typeof row[5] === 'string' && row[5] ? { tool: row[5] } : {}), ...(typeof row[6] === 'string' && row[6] ? { detail: row[6] } : {}), ...(typeof row[7] === 'string' && row[7] ? { note: row[7] } : {}) });
 		}
 		if (r.m && typeof r.m === 'object') {
 			const byModel: Record<string, IAgentUsage> = {};
