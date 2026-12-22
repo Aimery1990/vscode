@@ -11,7 +11,7 @@ import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/edit
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
-import { IHumanDecision, IHumanDecisionRequest, IHumanDecisionService, IPendingHumanDecision, PendingHumanDecisions, ticketKeyOf } from '../common/humanDecision.js';
+import { IEndedHumanDecision, IHumanDecision, IHumanDecisionRequest, IHumanDecisionService, IPendingHumanDecision, PendingHumanDecisions, ticketKeyOf } from '../common/humanDecision.js';
 
 /**
  * Pending human decisions of Button Group gates (CI-25). Reveals the waiting ticket (split right) and shows a sticky
@@ -76,6 +76,14 @@ export class HumanDecisionService extends Disposable implements IHumanDecisionSe
 
 	stopRun(id: string): void {
 		this._pending.stopRun(id);
+	}
+
+	getEnded(id: string): IEndedHumanDecision | undefined {
+		return this._pending.ended(id);
+	}
+
+	listEnded(): readonly IEndedHumanDecision[] {
+		return this._pending.endedList();
 	}
 
 	cancel(id: string): void {

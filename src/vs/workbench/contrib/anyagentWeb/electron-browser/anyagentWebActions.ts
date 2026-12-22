@@ -52,6 +52,8 @@ import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { IWebAudioPath, looksLikeAudio, WEB_AUDIO_FOLDER, webAudioFileRefusal, webAudioPiece } from '../common/anyagentWebAudio.js';
 import { findScheduleField, scheduleCardsForWeb, scheduleValueForTicket, scheduleValueKey, setTicketMdCustomValue, webScheduleRefusal } from '../common/anyagentWebSchedule.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { IHumanDecisionService } from '../../workflowsManager/common/humanDecision.js';
+import { decisionAnswerRefusal, decisionBelongsTo, decisionEndForWeb, decisionForWeb, IDecisionOwner, WEB_DECISION_BY, WEB_DECISION_END_KEPT_MS } from '../common/anyagentWebDecision.js';
 import { agentCardStateForWeb, findWebCard, IWebCardRunState, IWebRunnableCard, webCardRunMessage, webCardRunRefusal, webRunEndState, webRunTooSoon, workflowRunForWeb } from '../common/anyagentWebCardRun.js';
 
 /** A ticket of a managed workspace, found by its ID. */
@@ -90,7 +92,8 @@ export class AnyAgentWebActions {
 		@ITicketWorkflowRuntimeService private readonly runtime: ITicketWorkflowRuntimeService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@ILogService private readonly logService: ILogService,
-		@IWorkflowExecutionService private readonly workflowExecution: IWorkflowExecutionService
+		@IWorkflowExecutionService private readonly workflowExecution: IWorkflowExecutionService,
+		@IHumanDecisionService private readonly decisions: IHumanDecisionService
 	) { }
 
 	private async find(workspaceId: string, ticketId: string): Promise<IFoundTicket> {
@@ -356,6 +359,65 @@ export class AnyAgentWebActions {
 		return { resumed: true, ticket_id: t.ticketId };
 	}
 
+	/** UI-197: what a waiting decision must belong to: this ticket, or the workflow run its canvas shows. */
+	private async decisionOwner(t: IFoundTicket): Promise<IDecisionOwner> {
+		const run = isWorkflowTicketType(t.node?.type) ? await this.activeWorkflowRun(t) : undefined;
+		return { ticketUri: t.folder.toString(), ticketId: t.ticketId, ...(run ? { workflowRunId: run.runId } : {}) };
+	}
+
+	/**
+	 * answerDecision (UI-197 / ANYAG-0949): answers a decision this ticket (or its workflow's run) waits on with one of its
+	 * own options, the way its buttons on the computer do: a workflow run's decision through resumeWorkflow (the canvas
+	 * buttons), a ticket's through HumanDecisionService.resolve (the card's buttons); `stop` is "Stop this run". Recorded
+	 * as `User (AnyAgent Web)`. The first answer wins: a decision that no longer waits is answered with who answered it.
+	 */
+	async answerDecision(workspaceId: string, ticketId: string, decisionId: string, buttonId: string | undefined, stop: boolean): Promise<unknown> {
+		const t = await this.find(workspaceId, ticketId);
+		const owner = await this.decisionOwner(t);
+		const pending = this.decisions.getPending().find(p => p.id === decisionId);
+		if (!pending) {
+			const ended = this.decisions.getEnded(decisionId);
+			if (ended && decisionBelongsTo(ended.entry, owner)) {
+				return { answered: false, ticket_id: t.ticketId, decision_id: decisionId, ended: decisionEndForWeb(ended, maskSecretsInTextForWeb) };
+			}
+			throw new Error(`${t.ticketId} has no waiting decision '${decisionId}'. Refresh the page: the run may have moved on.`);
+		}
+		if (!decisionBelongsTo(pending, owner)) {
+			throw new Error(`The decision '${decisionId}' does not belong to ${t.ticketId}. Nothing was answered.`);
+		}
+		if (stop) {
+			this.decisions.stopRun(pending.id);
+			this.logService.info('[AnyAgentWeb] answerDecision: a run was stopped at a decision from the website');
+			this.notificationService.info(`'${pending.fieldLabel}' of ${t.ticketId}: the run was stopped from AnyAgent Web.`);
+			return { answered: true, stopped: true, ticket_id: t.ticketId, decision_id: decisionId };
+		}
+		const refused = decisionAnswerRefusal(pending, buttonId ?? '');
+		if (refused) {
+			throw new Error(refused);
+		}
+		const button = pending.buttons.find(b => b.id === buttonId)!;
+		if (pending.workflowRunId) {
+			const out = await this.workflowExecution.resumeWorkflow(pending.workflowRunId, { buttonId: button.id, label: button.label, by: WEB_DECISION_BY });
+			if (!out.resumed) {
+				const ended = this.decisions.getEnded(decisionId);
+				if (ended) {
+					return { answered: false, ticket_id: t.ticketId, decision_id: decisionId, ended: decisionEndForWeb(ended, maskSecretsInTextForWeb) };
+				}
+				throw new Error(out.error);
+			}
+		} else if (!this.decisions.resolve(pending.id, { buttonId: button.id }, WEB_DECISION_BY)) {
+			const ended = this.decisions.getEnded(decisionId);
+			if (ended) {
+				return { answered: false, ticket_id: t.ticketId, decision_id: decisionId, ended: decisionEndForWeb(ended, maskSecretsInTextForWeb) };
+			}
+			throw new Error(`'${pending.fieldLabel}' could not be answered. Refresh the page.`);
+		}
+		this.logService.info('[AnyAgentWeb] answerDecision: a decision was answered from the website');
+		this.notificationService.info(`'${button.label}' chosen for ${pending.fieldLabel} (${t.ticketId}) from AnyAgent Web; the run continues.`);
+		const ended = this.decisions.getEnded(decisionId);
+		return { answered: true, ticket_id: t.ticketId, decision_id: decisionId, label: maskSecretsInTextForWeb(button.label), ...(ended ? { ended: decisionEndForWeb(ended, maskSecretsInTextForWeb) } : {}) };
+	}
+
 	/** The workflow run the Workflow Editor's toolbar acts on (the active run of the workflow folder). */
 	private async activeWorkflowRun(t: IFoundTicket) {
 		try {
@@ -415,6 +477,10 @@ export class AnyAgentWebActions {
 		// UI-195: what the web may stop or resume, and each card's run
 		const workflowRun = isWorkflowTicketType(t.node?.type) ? workflowRunForWeb(await this.activeWorkflowRun(t)) : undefined;
 		const cards = await this.cardsRunState(t, key);
+		// UI-197: the decisions this ticket (or its workflow's run) waits on, and the ones that ended lately
+		const owner = await this.decisionOwner(t);
+		const decisions = this.decisions.getPending().filter(p => decisionBelongsTo(p, owner)).map(p => decisionForWeb(p, maskSecretsInTextForWeb));
+		const decisionsEnded = this.decisions.listEnded().filter(e => now - e.endedAt < WEB_DECISION_END_KEPT_MS && decisionBelongsTo(e.entry, owner)).slice(-5).map(e => decisionEndForWeb(e, maskSecretsInTextForWeb));
 		return {
 			workspace_id: workspaceId,
 			ticket_id: t.ticketId,
@@ -424,6 +490,8 @@ export class AnyAgentWebActions {
 			can_stop: webRun?.state === 'running' || !!workflowRun?.can_stop,
 			...(workflowRun ? { workflow_run: workflowRun } : {}),
 			cards,
+			decisions,
+			decisions_ended: decisionsEnded,
 			live: live ? {
 				state: live.state,
 				tooltip: maskSecretsInTextForWeb(liveRunChipInput(live).tooltip),
