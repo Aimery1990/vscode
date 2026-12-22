@@ -63,6 +63,7 @@ import { ISqliteSqlLogOptions, ISqliteTableOperationResult, ITicketWorkflowRunti
 import { describeTableHeaderPlan, PAGE_SQL_READ_ONLY_MESSAGE, planTableHeaderUpdate, writingSqlStatements } from '../common/tableSqlLog.js';
 import { renderHighlightedPythonToDOM, buildPythonLineNumbersText, isCommentKeybinding, togglePythonComment } from './pythonSyntaxHighlighter.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
+import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.js';
 import { IMediaSubtitleSettingsWidget, renderMediaSubtitleSettings } from './mediaSubtitleSettings.js';
 import { IMediaFileFacts } from '../../voiceModels/common/subtitleConfig.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
@@ -5750,192 +5751,23 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							return undefined;
 						};
 
-						// Voice Input (Speech-to-Text) Control - Consistent with Agent Central
+						// CI-224: the shared mic of every multi-line box ("Voice input"), in the bottom-right corner of the prompt box;
+						// a locked box has none; the spoken text goes in at the caret and is saved like typed text
 						const voiceControlWrap = append(wrapperEl, $('div.prompt-voice-input-controls.acc-textbox-bottom', {
 							style: 'position: absolute; bottom: 4px; right: 6px; z-index: 15; display: inline-flex; align-items: center; gap: 4px;'
 						}));
-						const recordingIndicator = append(voiceControlWrap, $('div.prompt-voice-recording-indicator', {
-							style: 'display: none; align-items: center; gap: 6px; font-size: 11px; color: #ff3b30; font-weight: 500; background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(255, 59, 48, 0.35); padding: 2px 8px; border-radius: 12px; user-select: none;'
-						}));
-						append(recordingIndicator, $('span.prompt-voice-recording-dot', {
-							style: 'width: 8px; height: 8px; border-radius: 50%; background-color: #ff3b30; display: inline-block;'
-						}));
-						const recordingTimeSpan = append(recordingIndicator, $('span'));
-						recordingTimeSpan.textContent = '0:00 / 5:00';
-
-						const micBtn = append(voiceControlWrap, $('button.prompt-voice-mic-btn.acc-icon-btn', {
-							type: 'button',
-							style: 'display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 3px; cursor: pointer; color: var(--vscode-foreground); background: transparent; border: none; opacity: 0.65; padding: 0; transition: all 120ms ease;',
-							title: 'Record voice input (Speech-to-Text)'
-						})) as HTMLButtonElement;
-						append(micBtn, $('span.codicon.codicon-mic', { style: 'font-size: 12.5px;' }));
-
-						let isRecordingVoice = false;
-						let isTranscribingVoice = false;
-						let mediaRecorder: MediaRecorder | null = null;
-						let audioChunks: BlobPart[] = [];
-						let recordingTimer: number | undefined = undefined;
-						let recordingSeconds = 0;
-						let activeStream: MediaStream | undefined = undefined;
-
-						const applyMicVisualState = (hovered = false) => {
-							if (isRecordingVoice) {
-								micBtn.style.color = '#ff3b30';
-								micBtn.style.opacity = '1';
-								micBtn.style.background = 'rgba(255, 59, 48, 0.14)';
-								micBtn.style.border = 'none';
-								micBtn.style.boxShadow = 'none';
-								micBtn.title = 'Stop recording and transcribe';
-							} else {
-								micBtn.style.color = hovered ? '#38bdf8' : 'var(--vscode-foreground)';
-								micBtn.style.opacity = (hovered || isTranscribingVoice) ? '1' : (isBoxLocked ? '0.28' : '0.65');
-								micBtn.style.background = 'transparent';
-								micBtn.style.border = 'none';
-								micBtn.style.boxShadow = 'none';
-								micBtn.title = isBoxLocked
-									? 'Locked — Unlock this prompt box first to record voice input'
-									: 'Record voice input (Speech-to-Text)';
+						const voiceControl = attachVoiceInput(textareaEl, {
+							buttonHost: voiceControlWrap,
+							barAfter: wrapperEl,
+							isReadOnly: () => isBoxLocked,
+							onInserted: value => {
+								onValueChange(value, true);
+								renderTokenized();
 							}
-						};
-
-						micBtn.onmouseenter = () => applyMicVisualState(true);
-						micBtn.onmouseleave = () => applyMicVisualState(false);
-						micBtn.onmousedown = (e: MouseEvent) => {
-							e.preventDefault();
-							e.stopPropagation();
-							recordSelection();
-						};
-
-						const stopVoiceRecording = () => {
-							if (recordingTimer) {
-								getWindow(micBtn).clearInterval(recordingTimer);
-								recordingTimer = undefined;
-							}
-							if (mediaRecorder && isRecordingVoice) {
-								try {
-									mediaRecorder.stop();
-								} catch { }
-								isRecordingVoice = false;
-							} else {
-								isRecordingVoice = false;
-								if (!isTranscribingVoice) {
-									recordingIndicator.style.display = 'none';
-								}
-							}
-							micBtn.classList.remove('recording');
-							applyMicVisualState(false);
-						};
-
-						const startVoiceRecording = async () => {
-							if (isTranscribingVoice) {
-								return;
-							}
-							recordSelection();
-							try {
-								const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-								activeStream = stream;
-								audioChunks = [];
-								mediaRecorder = new (getWindow(micBtn).MediaRecorder)(stream);
-
-								mediaRecorder.ondataavailable = (e: BlobEvent) => {
-									if (e.data && e.data.size > 0) {
-										audioChunks.push(e.data);
-									}
-								};
-
-								mediaRecorder.onstop = async () => {
-									isTranscribingVoice = true;
-									applyMicVisualState(false);
-									stream.getTracks().forEach(track => track.stop());
-									activeStream = undefined;
-
-									const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
-									recordingIndicator.style.display = 'inline-flex';
-									recordingTimeSpan.textContent = 'Transcribing voice...';
-
-									try {
-										const voiceModelService = this._instantiationService.invokeFunction(accessor => accessor.get(IVoiceModelService));
-										// UI-121: a long recording is sent in parts; show which part is being transcribed
-										const result = await voiceModelService.transcribeAudio(audioBlob, {
-											onProgress: (done, total) => {
-												if (total > 1) {
-													recordingTimeSpan.textContent = `Transcribing ${Math.min(done + 1, total)} / ${total}...`;
-												}
-											}
-										});
-										if (result.text && result.text.trim()) {
-											const transcribed = result.text.trim();
-											const existing = textareaEl.value || '';
-											let start = typeof lastSelectionStart === 'number'
-												? lastSelectionStart
-												: (isEditMode && typeof textareaEl.selectionStart === 'number' ? textareaEl.selectionStart : existing.length);
-											let end = typeof lastSelectionEnd === 'number'
-												? lastSelectionEnd
-												: (isEditMode && typeof textareaEl.selectionEnd === 'number' ? textareaEl.selectionEnd : existing.length);
-
-											if (start < 0 || start > existing.length) { start = existing.length; }
-											if (end < 0 || end > existing.length) { end = existing.length; }
-											if (start > end) { const tmp = start; start = end; end = tmp; }
-
-											const beforeText = existing.substring(0, start);
-											const afterText = existing.substring(end);
-											let insertText = transcribed;
-											if (start > 0 && !/\s$/.test(beforeText) && !/^\s/.test(insertText)) {
-												insertText = ' ' + insertText;
-											}
-											if (end < existing.length && !/^\s/.test(afterText) && !/\s$/.test(insertText)) {
-												insertText = insertText + ' ';
-											}
-
-											textareaEl.value = beforeText + insertText + afterText;
-											const newCursorPos = start + insertText.length;
-											lastSelectionStart = newCursorPos;
-											lastSelectionEnd = newCursorPos;
-											textareaEl.selectionStart = newCursorPos;
-											textareaEl.selectionEnd = newCursorPos;
-
-											onValueChange(textareaEl.value, true);
-											renderTokenized();
-											if (isEditMode) {
-												textareaEl.focus();
-											}
-										}
-										// UI-121: also when part of a long recording failed (the text of the other parts is in the field)
-										if (result.error) {
-											this.notificationService.warn(`Voice Transcription: ${result.error}`);
-										}
-									} catch (err) {
-										console.error('Failed to transcribe voice input:', err);
-										this.notificationService.error(`Voice transcription error: ${(err as Error | undefined)?.message || err}`);
-									} finally {
-										isTranscribingVoice = false;
-										recordingIndicator.style.display = 'none';
-										applyMicVisualState(false);
-									}
-								};
-
-								mediaRecorder.start();
-								isRecordingVoice = true;
-								recordingSeconds = 0;
-								recordingIndicator.style.display = 'inline-flex';
-								recordingTimeSpan.textContent = '0:00 / 5:00';
-								micBtn.classList.add('recording');
-								applyMicVisualState(false);
-
-								recordingTimer = getWindow(micBtn).setInterval(() => {
-									recordingSeconds++;
-									const mins = Math.floor(recordingSeconds / 60);
-									const secs = recordingSeconds % 60;
-									recordingTimeSpan.textContent = `${mins}:${secs < 10 ? '0' : ''}${secs} / 5:00`;
-									if (recordingSeconds >= 300) {
-										stopVoiceRecording();
-									}
-								}, 1000);
-							} catch (err) {
-								console.error('Error accessing microphone:', err);
-								this.notificationService.error(`Microphone access error: ${(err as Error | undefined)?.message || err}`);
-							}
-						};
+						});
+						if (voiceControl) {
+							this._renderCleanupFns.push(() => voiceControl.dispose());
+						}
 
 						const pulseLockBtn = () => {
 							const prevShadow = lockIconBtn.style.boxShadow;
@@ -5965,7 +5797,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							displayEl.title = isBoxLocked
 								? 'Locked (Read-Only, text can be selected & copied) — Click the lock icon in the top-right to unlock and edit'
 								: 'Click to edit prompt';
-							micBtn.style.opacity = isBoxLocked ? '0.28' : '0.65';
+							voiceControl?.refresh();
 						};
 
 						lockIconBtn.onmousedown = (e: MouseEvent) => {
@@ -5988,31 +5820,6 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							syncLockStateUI();
 						};
 
-						micBtn.onclick = (e: MouseEvent) => {
-							e.preventDefault();
-							e.stopPropagation();
-							if (isBoxLocked) {
-								pulseLockBtn();
-								this.notificationService.info('This prompt box is locked. Click the lock icon in the top-right to unlock before recording voice input.');
-								return;
-							}
-							if (isRecordingVoice) {
-								stopVoiceRecording();
-							} else {
-								startVoiceRecording();
-							}
-						};
-
-						this._renderCleanupFns.push(() => {
-							if (recordingTimer) {
-								getWindow(micBtn).clearInterval(recordingTimer);
-								recordingTimer = undefined;
-							}
-							if (activeStream) {
-								activeStream.getTracks().forEach(t => t.stop());
-								activeStream = undefined;
-							}
-						});
 
 						const autoMenu = append(wrapperEl, $('div.prompt-autocomplete-menu', {
 							style: 'display: none; position: absolute; z-index: 50; max-height: 160px; overflow-y: auto; background: #1e293b; border: 1px solid #38bdf8; border-radius: 5px; box-shadow: 0 4px 16px rgba(0,0,0,0.5); width: 280px; padding: 4px;'

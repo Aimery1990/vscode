@@ -247,6 +247,10 @@
 	align-items: flex-start;
 }
 
+.prompt-followup-item > .anyagent-voice-input-frame {
+	flex: 1 1 auto;
+}
+
 .prompt-followup-item textarea {
 	flex: 1 1 auto;
 	min-height: 40px;

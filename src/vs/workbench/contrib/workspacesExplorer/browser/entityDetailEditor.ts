@@ -194,6 +194,7 @@ import { cellInputValue, describeTableRowCounts, describeTableRowStatements, isR
 import { describeTableHeaderPlan, PAGE_SQL_READ_ONLY_MESSAGE, planTableHeaderUpdate, writingSqlStatements } from '../../customModules/common/tableSqlLog.js';
 import { renderHighlightedPythonToDOM, buildPythonLineNumbersText, isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
+import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.js';
 import { parseMediaSubtitlesState, pickMediaSubtitlesState, resolveMediaSubtitlesConfig, IMediaSubtitleFieldProps } from '../../voiceModels/common/subtitleConfig.js';
 import { MediaSubtitlesPanel } from './mediaSubtitles/mediaSubtitlesPanel.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
@@ -8986,6 +8987,8 @@ export class EntityDetailEditor extends EditorPane {
 			textarea.placeholder = `Enter ${fieldKey}...`;
 			textarea.style.cssText = 'width: 100%; box-sizing: border-box; background: var(--vscode-input-background, #1e1e1e); color: var(--vscode-input-foreground, #eee); border: 1px solid var(--vscode-focusBorder, #007acc); border-radius: 6px; padding: 10px 12px; font-size: 12.5px; font-family: var(--vscode-editor-font-family, inherit); line-height: 1.5; outline: none; resize: vertical;';
 			wrapper.appendChild(textarea);
+			// CI-224: talk into the box (the spoken text is saved like typed text, with Save)
+			attachVoiceInput(textarea);
 
 			const btnRow = document.createElement('div');
 			btnRow.style.cssText = 'display: flex; justify-content: flex-end; align-items: center; gap: 8px;';
@@ -9151,6 +9154,15 @@ export class EntityDetailEditor extends EditorPane {
 			if (!isHTMLElement(el)) {
 				return;
 			}
+			if (el.classList.contains('anyagent-voice-input-frame')) {
+				// CI-224: the box gets the shared field look; its mic and the line under it keep their own
+				const box = Array.from(el.children).find(child => child.tagName === 'TEXTAREA');
+				if (isHTMLElement(box)) {
+					box.classList.add('acc-input');
+					box.style.cssText = '';
+				}
+				return;
+			}
 			if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
 				el.classList.add('acc-input');
 				el.style.cssText = '';
@@ -9284,6 +9296,7 @@ export class EntityDetailEditor extends EditorPane {
 		textarea.placeholder = 'Enter description (Markdown supported, one item per line)...';
 		textarea.style.cssText = 'width: 100%; box-sizing: border-box; background: var(--vscode-input-background, #1e1e1e); color: var(--vscode-input-foreground, #eee); border: 1px solid var(--vscode-focusBorder, #007acc); border-radius: 6px; padding: 10px 12px; font-size: 12.5px; font-family: var(--vscode-editor-font-family, inherit); line-height: 1.5; outline: none; resize: vertical;';
 		wrapper.appendChild(textarea);
+		attachVoiceInput(textarea); // CI-224
 
 		const btnRow = document.createElement('div');
 		btnRow.style.cssText = 'display: flex; justify-content: flex-end; align-items: center; gap: 8px;';
@@ -9367,6 +9380,7 @@ export class EntityDetailEditor extends EditorPane {
 		textarea.placeholder = `Enter ${promptKey}...`;
 		textarea.style.cssText = 'width: 100%; box-sizing: border-box; background: var(--vscode-input-background, #1e1e1e); color: var(--vscode-input-foreground, #eee); border: 1px solid var(--vscode-focusBorder, #007acc); border-radius: 6px; padding: 8px 10px; font-size: 12px; font-family: var(--vscode-editor-font-family, inherit); line-height: 1.5; outline: none; resize: vertical;';
 		wrapper.appendChild(textarea);
+		attachVoiceInput(textarea); // CI-224
 
 		const btnRow = document.createElement('div');
 		btnRow.style.cssText = 'display: flex; justify-content: flex-end; align-items: center; gap: 8px;';
@@ -9552,6 +9566,9 @@ export class EntityDetailEditor extends EditorPane {
 		input.placeholder = `Enter ${subKey}...`;
 		input.style.cssText = 'flex: 1; box-sizing: border-box; background: var(--vscode-input-background, #1e1e1e); color: var(--vscode-input-foreground, #eee); border: 1px solid var(--vscode-focusBorder, #007acc); border-radius: 4px; padding: 4px 8px; font-size: 12px; font-family: inherit; outline: none;';
 		wrapper.appendChild(input);
+		if (isMultiline) {
+			attachVoiceInput(input as HTMLTextAreaElement); // CI-224
+		}
 
 		const saveBtn = document.createElement('button');
 		saveBtn.type = 'button';

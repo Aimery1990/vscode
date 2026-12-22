@@ -28,6 +28,7 @@ import { WorkflowEditorInput } from './workflowEditorInput.js';
 import { isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { getGlobalDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { WORKFLOW_ICON } from '../common/workflowIcon.js';
+import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.js';
 
 interface IWorkflowProbeResult {
 	isExisting: boolean;
@@ -495,6 +496,7 @@ export async function createWorkflowDialog(
 								style: 'width: 100%; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; resize: vertical; min-height: 52px; font-family: inherit;'
 							})) as HTMLTextAreaElement;
 							customFieldInputs.push({ label: field.label, collect: (label, ctx) => { ctx.customMetadata[label] = textareaEl.value || ''; } });
+							attachVoiceInput(textareaEl); // CI-224
 						} else if (field.type === 'select') {
 							const select = append(fieldGroup, $('select.monaco-select.custom-field-input', {
 								'data-field-id': field.id,

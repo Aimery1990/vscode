@@ -99,9 +99,29 @@ export class OpenCredentialsSettingsAction extends Action2 {
 	}
 }
 
+/** CI-224: Settings > Voice & Audio Models (the "Open Voice Settings" button of the text box mic). */
+export class OpenVoiceModelsSettingsAction extends Action2 {
+	static readonly ID = 'anyagent.openVoiceModelsSettings';
+	constructor() {
+		super({
+			id: OpenVoiceModelsSettingsAction.ID,
+			title: localize2('openVoiceModelsSettings', "Open Voice & Audio Models Settings"),
+			category: localize2('accounts', "Accounts"),
+			f1: true
+		});
+	}
+
+	public override run(accessor: ServicesAccessor): void {
+		const instantiationService = accessor.get(IInstantiationService);
+		const dialog = instantiationService.createInstance(AccountManagementDialog);
+		dialog.show('VoiceModels');
+	}
+}
+
 // Register actions globally at module load time
 registerAction2(OpenAccountPanelAction);
 registerAction2(OpenCredentialsSettingsAction);
+registerAction2(OpenVoiceModelsSettingsAction);
 registerAction2(SignInOrLogInAction);
 registerAction2(AccountPreferencesAction);
 

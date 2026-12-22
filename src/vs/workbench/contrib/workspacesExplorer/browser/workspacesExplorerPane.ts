@@ -97,6 +97,7 @@ import { computeTicketRevealPath, describeRevealHiddenByFilter, WORKSPACES_AUTO_
 import { buildPrunedTicketTree, describeSearchResult, ITicketMatch, TicketMatchRank, findExactIdMatch, findMatchRange, GO_TO_TICKET_COMMAND_ID, IPrunedTicketTree, ITicketSearchEntry, ITicketSearchResult, normalizeTicketQuery, searchTickets, splitHighlight, TICKET_SEARCH_DEBOUNCE_MS, TICKET_SEARCH_MIN_QUERY_LENGTH } from '../common/ticketSearch.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
+import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.js';
 
 function getTicketTypeBadge(type: string, customModulesMap?: Map<string, { color: string; icon: ThemeIcon }>): { color: string; bg: string } {
 	const t = (type || 'task').toLowerCase();
@@ -3986,6 +3987,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; resize: vertical; font-family: inherit;'
 		})) as HTMLTextAreaElement;
 		descInput.placeholder = 'Brief purpose or detailed description of this workspace...';
+		attachVoiceInput(descInput); // CI-224
 
 		// Ticket Labels (UI-13): the labels tickets of this workspace can carry
 		const labelsCard = append(modalBody, $('.form-group', {
@@ -5057,6 +5059,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; resize: vertical; font-family: inherit;'
 		})) as HTMLTextAreaElement;
 		descInput.placeholder = 'Brief purpose of this entity...';
+		attachVoiceInput(descInput); // CI-224
 
 		// Type Definition Input
 		const typeDefBox = append(modalBody, $('.form-group'));
@@ -5701,12 +5704,14 @@ export class MainWorkspaceViewPane extends ViewPane {
 					append(fieldGroup, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; font-weight: 600;' }, `${field.label}:`));
 
 					if (field.type === 'textarea') {
-						registerFieldControl(append(fieldGroup, $('textarea.monaco-inputbox.custom-field-input', {
+						const fieldTextarea = append(fieldGroup, $('textarea.monaco-inputbox.custom-field-input', {
 							'data-field-id': field.id,
 							'data-field-label': field.label,
 							'data-field-type': field.type,
 							style: 'width: 100%; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; resize: vertical; min-height: 52px; font-family: inherit;'
-						})));
+						})) as HTMLTextAreaElement;
+						registerFieldControl(fieldTextarea);
+						attachVoiceInput(fieldTextarea); // CI-224
 					} else if (field.type === 'select') {
 						const select = append(fieldGroup, $('select.monaco-select.custom-field-input', {
 							'data-field-id': field.id,
