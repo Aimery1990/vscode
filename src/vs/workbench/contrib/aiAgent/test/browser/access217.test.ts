@@ -118,7 +118,8 @@ suite('CI-217 access: levels, workspace grants, the 10 s card, Allow access', ()
 		assert.strictEqual(protectedWaitMsOf('2'), 2000);
 		assert.strictEqual(protectedWaitMsOf(999), 120_000);
 		const r = buildWaitRequest({ id: 'w1', key: 'k', asker: 'central', who: 'Agent Central', tool: 'anyagent_run_command', args: { command: 'grep -rn foo .' }, entries: ['e1'], project: '/p', workspace: 'DEMOW', waitMs: 30 });
-		assert.strictEqual(r.sentence, 'This may touch protected items. Running in 0 s with them left out.'.replace('0 s', `${Math.round(30 / 1000)} s`));
+		assert.strictEqual(r.sentence, 'Running in 0 s with them left out.', 'the title says what it is; the body is only the countdown');
+		assert.strictEqual(r.heading, 'This may touch protected items');
 		assert.ok(!JSON.stringify(r).includes('Vault'), 'no protected path in the card');
 		const auto = await permissionRequests.ask(r, CancellationToken.None);
 		assert.deepStrictEqual(auto, { answer: 'once' }, 'nobody answered: it runs with the items left out');

@@ -636,7 +636,7 @@ export function outsideReadsSummary(lines: readonly string[]): string {
 export function buildWaitRequest(o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly entries: readonly string[]; readonly project?: string; readonly workspace?: string; readonly waitMs: number; readonly level?: 'read' | 'change' }): IPermissionRequest {
 	return {
 		id: o.id, key: o.key, asker: o.asker, who: o.who, action: permissionActionText(o.tool, o.args), kind: 'wait', missing: 'wait', label: 'a moment to allow access',
-		sentence: `This may touch protected items. Running in ${Math.round(o.waitMs / 1000)} s with them left out.`,
+		sentence: `Running in ${Math.round(o.waitMs / 1000)} s with them left out.`,
 		tool: o.tool, args: argsJson(o.args), onceLabel: 'Run now', alwaysLabel: '', alwaysTitle: '', offerAll: false,
 		heading: 'This may touch protected items', autoAnswerMs: o.waitMs, waitEntries: o.entries, ...(o.project ? { project: o.project } : {}), ...(o.workspace ? { workspace: o.workspace } : {}), ...(o.level ? { level: o.level } : {})
 	};

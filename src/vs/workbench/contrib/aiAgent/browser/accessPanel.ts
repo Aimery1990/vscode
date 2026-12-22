@@ -85,36 +85,48 @@ export function renderAccessPanel(parent: HTMLElement, service: IAgentPermission
 				append(label, $('span.anyagent-access-path', { style: 'font-family: var(--monaco-monospace-font);' }, path));
 				boxes.push({ id, input, path });
 			}
-			const line = (title: string) => {
-				const row = append(box, $('div', { style: 'display: flex; flex-wrap: wrap; gap: 10px; align-items: center;' }));
-				append(row, $('span', { style: 'min-width: 70px; opacity: 0.85;' }, title));
-				return row;
+			// each group: the label on the left, its options wrapping beside it (never under the label)
+			const line = (title: string, cls: string) => {
+				const row = append(box, $(`div.anyagent-access-row.${cls}`, { style: 'display: grid; grid-template-columns: 56px minmax(0, 1fr); column-gap: 8px; align-items: start;' }));
+				append(row, $('span.anyagent-access-label', { style: 'opacity: 0.85; line-height: 26px;' }, title));
+				return append(row, $('div.anyagent-access-options', { style: 'display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; min-width: 0; min-height: 26px;' }));
+			};
+			/** the app's select style (follows the theme), the same control as the other settings dropdowns */
+			const select = (parentEl: HTMLElement, cls: string, label: string) => {
+				const wrap = append(parentEl, $('div.acc-select-wrap', { style: 'width: auto; max-width: 100%;' }));
+				const el = append(wrap, $<HTMLSelectElement>(`select.acc-select.${cls}`, { 'aria-label': label }));
+				append(wrap, $(`span.acc-select-chevron${ThemeIcon.asCSSSelector(Codicon.chevronDown)}`, { 'aria-hidden': 'true' }));
+				return el;
 			};
 			// duration
-			const durRow = line('For');
-			const duration = append(durRow, $<HTMLSelectElement>('select.anyagent-access-duration', { 'aria-label': 'For how long' }));
+			const durRow = line('For', 'anyagent-access-for');
+			const duration = select(durRow, 'anyagent-access-duration', 'For how long');
 			const durations: [AccessDuration, string][] = [['once', 'Once'], ['15m', '15 minutes'], ['1h', '1 hour'], ['today', 'Today'], ['until', 'Until a date'], ['always', 'Always']];
 			for (const [v, t] of durations.filter(([v]) => !o.settings || v !== 'once')) {
 				duration.appendChild($<HTMLOptionElement>('option', { value: v }, t));
 			}
-			const date = append(durRow, $<HTMLInputElement>('input.anyagent-access-until', { type: 'date', 'aria-label': 'Until', style: 'display: none;' }));
+			const date = append(durRow, $<HTMLInputElement>('input.acc-input.anyagent-access-until', { type: 'date', 'aria-label': 'Until', style: 'display: none;' }));
 			duration.onchange = () => { date.style.display = duration.value === 'until' ? '' : 'none'; };
 			// scope
-			const scopeRow = line('Where');
+			const scopeRow = line('Where', 'anyagent-access-where');
 			let scope: 'workspace' | 'project' = o.settings ? o.settings.where ?? 'workspace' : o.workspace ? 'workspace' : 'project';
-			const radio = (value: 'workspace' | 'project', text: string) => {
-				const label = append(scopeRow, $('label', { style: 'display: inline-flex; align-items: center; gap: 4px; cursor: pointer;' }));
+			const radio = (value: 'workspace' | 'project', text: string, disabled?: string) => {
+				const label = append(scopeRow, $('label', { style: `display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; cursor: ${disabled ? 'default' : 'pointer'};${disabled ? ' opacity: 0.6;' : ''}` }));
 				const input = append(label, $<HTMLInputElement>(`input.anyagent-access-scope-${value}`, { type: 'radio', name: `access-scope-${Date.now()}`, value }));
 				input.checked = scope === value;
+				input.disabled = !!disabled;
 				input.onchange = () => { if (input.checked) { scope = value; } };
 				append(label, $('span', undefined, text));
+				if (disabled) {
+					append(label, $('span.anyagent-access-hint', { style: 'font-size: 11px; opacity: 0.85;' }, `(${disabled})`));
+				}
 				return label;
 			};
 			let wsPick: HTMLSelectElement | undefined;
 			let projectInput: HTMLInputElement | undefined;
 			if (o.settings) {
 				const ws = radio('workspace', 'A workspace');
-				wsPick = append(ws, $<HTMLSelectElement>('select.anyagent-access-workspace', { 'aria-label': 'Workspace' }));
+				wsPick = select(ws, 'anyagent-access-workspace', 'Workspace');
 				for (const w of o.settings.workspaces) {
 					wsPick.appendChild($<HTMLOptionElement>('option', { value: w }, w));
 				}
@@ -122,15 +134,12 @@ export function renderAccessPanel(parent: HTMLElement, service: IAgentPermission
 				projectInput = append(pr, $<HTMLInputElement>('input.acc-input.anyagent-access-project', { type: 'text', placeholder: 'Full path of the project folder', 'aria-label': 'Project folder', style: 'width: 220px;' }));
 				projectInput.value = o.project ?? '';
 			} else {
-				if (o.workspace) {
-					radio('workspace', `This workspace (${o.workspace})`);
-				}
-				if (o.project) {
-					radio('project', 'This project').title = o.project;
-				}
+				// no workspace known (Agent Central with nothing in focus): shown, but off
+				radio('workspace', o.workspace ? `This workspace (${o.workspace})` : 'This workspace', o.workspace ? undefined : 'No workspace in focus');
+				radio('project', 'This project').title = o.project ?? '';
 			}
 			// level
-			const levelRow = line('Level');
+			const levelRow = line('Level', 'anyagent-access-level');
 			let level: AccessLevel = o.level ?? 'read';
 			for (const [value, text] of [['read', 'Read'], ['change', 'Read and change']] as const) {
 				const label = append(levelRow, $('label', { style: 'display: inline-flex; align-items: center; gap: 4px; cursor: pointer;' }));

@@ -208,12 +208,12 @@ function renderAccessButtons(box: HTMLElement, sentence: HTMLElement, row: HTMLE
 				}
 				return;
 			}
-			sentence.textContent = `This may touch protected items. Running in ${Math.max(0, Math.ceil((end - Date.now()) / 1000))} s with them left out.`;
+			sentence.textContent = `Running in ${Math.max(0, Math.ceil((end - Date.now()) / 1000))} s with them left out.`;
 		};
 		countdown = mainWindow.setInterval(tick, 250);
 		tick();
 	} else if (wait && permissionRequests.isWaiting(r.id)) {
-		sentence.textContent = 'This may touch protected items. It waits for your choice.';
+		sentence.textContent = 'Waiting for your choice.';
 	}
 	const stopCountdown = () => {
 		if (countdown !== undefined) {
@@ -222,7 +222,7 @@ function renderAccessButtons(box: HTMLElement, sentence: HTMLElement, row: HTMLE
 		}
 		permissionRequests.holdCountdown(r.id);
 		if (wait) {
-			sentence.textContent = 'This may touch protected items. It waits for your choice.';
+			sentence.textContent = 'Waiting for your choice.';
 		}
 	};
 	if (wait) {
