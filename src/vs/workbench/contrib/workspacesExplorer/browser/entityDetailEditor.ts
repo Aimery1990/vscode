@@ -87,6 +87,9 @@ import { clampFocusSelection, findFocusRestoreIndex, focusKindOf, focusOrdinalOf
 import { TicketMentionController } from './ticketMentionChips.js';
 import { effectiveScheduleConfig, IScheduleComponentConfig, normalizeScheduleTicketValue, parseScheduleStateFile, pickScheduleConfig, SCHEDULE_STATE_FILE_NAME, scheduleOwnSettings, scheduleStateKey } from '../../customModules/common/scheduleComponent.js';
 import { renderScheduleConfigForm, renderScheduleStatusView } from '../../customModules/browser/scheduleComponentView.js';
+import { effectiveQuizConfig, normalizeQuizTicketValue, pickQuizConfig, QUIZ_TEMPLATE_MEDIA_SUFFIX } from '../../customModules/common/quizComponent.js';
+import { copyMissingTemplateMedia, IQuizEnv } from '../../customModules/browser/quizEngine.js';
+import { mountQuizCard } from '../../customModules/browser/quizComponentView.js';
 import { readTicketFileResolved, ticketFolderOfFile } from './ticketFieldFiles.js';
 import { ticketFieldValueForFile } from '../common/ticketFieldReferences.js';
 import { inputPriceReader, isAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
@@ -416,6 +419,8 @@ interface IEditorParts {
 	checkPrimitiveCards?: HTMLElement[];
 	scheduleCardMount?: HTMLElement;
 	schedulePrimitiveCards?: HTMLElement[];
+	quizCardMount?: HTMLElement;
+	quizPrimitiveCards?: HTMLElement[];
 	ignoredFailureNote?: HTMLElement;
 	sshPrimitiveCards?: HTMLElement[];
 	statusLifecycleInfoBtn?: HTMLButtonElement;
@@ -472,7 +477,7 @@ const SHOW_TICKET_INSTRUCTIONS = false;
 type EditorPartRole = keyof IEditorParts;
 
 /** Roles that keep every element built for them (in build order). */
-const LIST_PART_ROLES: ReadonlySet<string> = new Set<EditorPartRole>(['attachmentCards', 'browserPrimitiveCards', 'inspectorCopyChunkBtns', 'inspectorSourceBtns', 'inspectorTabBtns', 'mediaPlayerPrimitiveCards', 'outputSpecItems', 'promptPrimitiveCards', 'promptUserInputItems', 'promptUserTextareas', 'pythonInsertCtxChips', 'pythonPrimitiveCards', 'sectionCards', 'resultPrimitiveCards', 'httpPrimitiveCards', 'aiEditBtns', 'customFieldCards', 'pres', 'descContentBoxes', 'customFieldViews', 'sshPrimitiveCards', 'gitPrimitiveCards', 'shellPrimitiveCards', 'aiAgentPrimitiveCards', 'checkPrimitiveCards', 'schedulePrimitiveCards', 'tablePrimitiveCards', 'ticketParameterInputs', 'ttsPrimitiveCards', 'voiceInputTextareaWrappers']);
+const LIST_PART_ROLES: ReadonlySet<string> = new Set<EditorPartRole>(['attachmentCards', 'browserPrimitiveCards', 'inspectorCopyChunkBtns', 'inspectorSourceBtns', 'inspectorTabBtns', 'mediaPlayerPrimitiveCards', 'outputSpecItems', 'promptPrimitiveCards', 'promptUserInputItems', 'promptUserTextareas', 'pythonInsertCtxChips', 'pythonPrimitiveCards', 'sectionCards', 'resultPrimitiveCards', 'httpPrimitiveCards', 'aiEditBtns', 'customFieldCards', 'pres', 'descContentBoxes', 'customFieldViews', 'sshPrimitiveCards', 'gitPrimitiveCards', 'shellPrimitiveCards', 'aiAgentPrimitiveCards', 'checkPrimitiveCards', 'schedulePrimitiveCards', 'quizPrimitiveCards', 'tablePrimitiveCards', 'ticketParameterInputs', 'ttsPrimitiveCards', 'voiceInputTextareaWrappers']);
 
 const partRolesOf = new WeakMap<Element, readonly EditorPartRole[]>();
 const builtParts = new WeakMap<Element, IEditorParts>();
@@ -4000,6 +4005,7 @@ export class EntityDetailEditor extends EditorPane {
 		this._hydrateHttpPrimitiveCards();
 		this._hydrateCheckPrimitiveCards();
 		this._hydrateSchedulePrimitiveCards();
+		void this._hydrateQuizPrimitiveCards();
 		this._syncButtonGroupDecisionState();
 		this._renderBrowserCredentialNames();
 		this._appendWorkflowRuntimeBlocks(mod);
@@ -4286,6 +4292,7 @@ export class EntityDetailEditor extends EditorPane {
 			this._hydrateHttpPrimitiveCards();
 			this._hydrateCheckPrimitiveCards();
 			this._hydrateSchedulePrimitiveCards();
+			void this._hydrateQuizPrimitiveCards();
 			this._syncButtonGroupDecisionState();
 			this._renderBrowserCredentialNames();
 			this._applyAttachmentTamperMarks();
@@ -20428,6 +20435,77 @@ ${rawErr}
 		}
 	}
 
+	/**
+	 * Quiz cards (CI-220): Take (the learner) and "Edit questions" (the admin). The ticket's own settings win over the
+	 * template; the questions' media are files under the ticket's attachments/ (a template's media are copied in when
+	 * missing); a submitted quiz is the card's run mark and its output.
+	 */
+	private async _hydrateQuizPrimitiveCards(): Promise<void> {
+		if (!this._container) { return; }
+		const cards = Array.from((this._pageParts.quizPrimitiveCards ?? [])) as HTMLElement[];
+		if (!cards.length) { return; }
+		const entityUri = this._entityUri;
+		const ticketFolder = entityUri && !this._isPreviewMode ? (entityUri.path.endsWith('.md') ? ticketFolderOfFile(entityUri) : entityUri) : undefined;
+		const mod = this._lastCustomModule;
+		const templateMediaRoots: URI[] = [];
+		if (ticketFolder && mod?.id && !isFreestyleTicketType(this._entityType)) {
+			const ws = await this._findWorkspaceRootForTicket(ticketFolder);
+			if (ws) {
+				templateMediaRoots.push(URI.joinPath(ws, '.agents', 'entity_type', `${mod.id}${QUIZ_TEMPLATE_MEDIA_SUFFIX}`), URI.joinPath(ws, '.agents', 'entity_types', `${mod.id}${QUIZ_TEMPLATE_MEDIA_SUFFIX}`));
+			}
+			templateMediaRoots.push(URI.joinPath(this._customModulesService.getGlobalEntityTypeDir(), `${mod.id}${QUIZ_TEMPLATE_MEDIA_SUFFIX}`));
+		}
+		const services = this._instantiationService.invokeFunction(accessor => ({
+			credentialService: (() => { try { return accessor.get(IAgentCredentialService); } catch { return undefined; } })(),
+			voiceModelService: (() => { try { return accessor.get(IVoiceModelService); } catch { return undefined; } })()
+		}));
+		const values = this._lastParsedData?.customMetadata ?? {};
+		for (const card of cards) {
+			const fieldKey = card.getAttribute('data-field-key') || '';
+			const fieldId = card.getAttribute('data-field-id') || '';
+			const mount = partsOf(card).quizCardMount as HTMLElement | null;
+			if (!mount || !fieldKey) { continue; }
+			clearNode(mount);
+			const schemaField = mod?.fields?.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
+			const otherCards = (mod?.fields ?? []).filter(f => f !== schemaField && f.id !== 'title' && f.id !== 'description').map(f => {
+				const key = f.label || f.id;
+				const raw = values[key] ?? values[f.id];
+				return { label: key, type: String(f.type || ''), value: typeof raw === 'string' ? raw : raw === undefined ? '' : JSON.stringify(raw), field: f as unknown as Record<string, unknown> };
+			});
+			const env: IQuizEnv = {
+				fileService: this._fileService,
+				...services,
+				ticketFolder,
+				mediaRoot: ticketFolder ? URI.joinPath(ticketFolder, 'attachments') : undefined,
+				templateMediaRoots,
+				otherCards
+			};
+			const templateConfig = pickQuizConfig(schemaField);
+			const ticketValue = normalizeQuizTicketValue(card.getAttribute('data-quiz-json') || '');
+			if (ticketFolder) {
+				void copyMissingTemplateMedia(env, effectiveQuizConfig(templateConfig, ticketValue).quizQuestions).catch(err => console.warn('[Quiz] Could not copy the template media:', err));
+			}
+			const view = mountQuizCard(mount, {
+				env,
+				templateConfig,
+				ticketValue,
+				mode: 'ticket',
+				readOnly: this._isPreviewMode,
+				sessionKey: `${ticketFolder?.toString() ?? 'preview'}|${fieldId || fieldKey}`,
+				onSave: value => {
+					const str = JSON.stringify(value);
+					card.setAttribute('data-quiz-json', str);
+					if (!this._isPreviewMode) {
+						void this._persistCustomFieldQuietly(fieldKey, str);
+					}
+				},
+				onSubmitted: result => this._markCardOwnRun(card, true, result.durationMs),
+				copyText: text => { void this._clipboardService.writeText(text); }
+			});
+			this._mediaCleanupFns.push(() => view.dispose());
+		}
+	}
+
 	/** Git component cards (CI-24): settings form (ticket values win over the template), Run button, last result. */
 	private _hydrateGitPrimitiveCards(): void {
 		if (!this._container) { return; }
@@ -26441,6 +26519,17 @@ ${rawErr}
 						accFrame.subline,
 						accDivider(),
 						part('scheduleCardMount', $('div.schedule-card-mount', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' })),
+						accFrame.footer
+					))));
+				} else if (fType === 'quiz') {
+					// Quiz card (CI-220): Take (default) / Edit questions and the last result; hydrated by _hydrateQuizPrimitiveCards
+					const quizStored = typeof v === 'string' ? v : (v && typeof v === 'object' ? JSON.stringify(v) : '');
+					const accFrame = this._accCardFrame({ fieldId: fieldItem.id || '', type: 'quiz', title: k, typeLabel: 'Quiz', actions: stepBadge() });
+					customFieldsContent.push(part(['sectionCards', 'quizPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card quiz-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'quiz', 'data-quiz-json': textOf(quizStored) },
+						accFrame.header,
+						accFrame.subline,
+						accDivider(),
+						part('quizCardMount', $('div.quiz-card-mount', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0; min-width: 0;' })),
 						accFrame.footer
 					))));
 				} else if (fType === 'check') {

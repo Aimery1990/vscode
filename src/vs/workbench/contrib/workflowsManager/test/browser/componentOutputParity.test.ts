@@ -197,8 +197,8 @@ suite('CI-48 component outputs: the same variables in a ticket run and in a work
 		return Object.keys(vars).sort().map(k => `${k}: ${kindOf(vars[k])}`);
 	}
 
-	/** Types a workflow node runs through executeNodeComponent (a Sub-Workflow node runs through the workflow engine). */
-	const NODE_RUNTIME_TYPES = Object.values(COMPONENT_SPECS).filter(s => s.type !== 'sub_workflow' && s.type !== 'attachment');
+	/** Types a workflow node runs through executeNodeComponent (a Sub-Workflow node runs through the workflow engine; Quiz is ticket only, CI-220). */
+	const NODE_RUNTIME_TYPES = Object.values(COMPONENT_SPECS).filter(s => s.type !== 'sub_workflow' && s.type !== 'attachment' && s.type !== 'quiz');
 
 	for (const spec of NODE_RUNTIME_TYPES) {
 		test(`${spec.type}: the same variables (names and value kinds) in a ticket and in a node`, async () => {

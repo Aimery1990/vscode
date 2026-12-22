@@ -56,6 +56,7 @@ export const COMPONENT_TAGS: { readonly [T in ComponentType]: readonly MarketTag
 	shell: ['DevOps'],
 	check: ['Testing'],
 	schedule: ['DevOps', 'Tickets'],
+	quiz: ['Documents', 'Input', 'AI'],
 	python: ['Data', 'DevOps'],
 	http_request: ['Web', 'Data', 'Notifications'],
 	table: ['Data'],

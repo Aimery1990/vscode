@@ -1,0 +1,1023 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import './media/quiz.css';
+import { $, addDisposableListener, append, clearNode, getWindow } from '../../../../base/browser/dom.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
+import {
+	applyOpenScore, contentText, countBlanks, describeQuizResult, formatSeconds, IQuizConfig, IQuizOption, IQuizOrderItem, IQuizQuestion,
+	IQuizResult, IQuizTicketValue, isContentEmpty, mediaKindOfFile, QUIZ_QUESTION_TYPES, QUIZ_SOURCE_CHECK_TEXT, QUIZ_TYPE_LABELS, QuizAnswer,
+	QuizContent, QuizContentPart, QuizDifficulty, QuizQuestionType, questionPoints, quizOwnSettings, scoreQuiz, shuffledFor
+} from '../common/quizComponent.js';
+import {
+	chosenMaterials, generateQuizQuestions, IQuizEnv, IQuizMaterialItem, IQuizReadContext, listQuizMaterials, mimeOf, quizModelOf, readChosenMaterials,
+	readQuizMedia, saveQuizMedia, scoreOpenAnswerWithAi
+} from './quizEngine.js';
+import { accButton, accIconButton, accPill, accSection, accSectionHeader } from './componentCardStyles.js';
+
+/*
+ * Quiz card (CI-220): Take (the learner answers, gets the score) and Edit (the admin writes or makes questions with AI,
+ * picks the material, adds media). The same view is used on the ticket page (Take first, "Edit questions" for the
+ * admin) and in the template designer (Edit only). Media are files under the ticket's attachments/ folder, shown from
+ * blob URLs; images enlarge on click; audio / video have their own play buttons so a Play limit can be kept.
+ */
+
+export interface IQuizCardOptions {
+	readonly env: IQuizEnv;
+	/** The template's settings (the Freestyle structure's on a Freestyle ticket). */
+	readonly templateConfig: IQuizConfig;
+	/** The ticket's own value (settings it changed + the learner's state). */
+	readonly ticketValue?: IQuizTicketValue;
+	/** 'template': the designer (Edit only; saves the whole config). */
+	readonly mode: 'ticket' | 'template';
+	readonly readOnly?: boolean;
+	readonly initialView?: 'take' | 'edit';
+	/** ticket: the ticket's own value; template: the field's settings. */
+	readonly onSave: (value: IQuizTicketValue) => void;
+	/** A quiz was submitted (the card's run mark). */
+	readonly onSubmitted?: (result: IQuizResult) => void;
+	readonly copyText?: (text: string) => void;
+	/** Fixed "now" for tests. */
+	readonly now?: () => number;
+	/**
+	 * Keeps the view, the answers being given and the last "Make questions" message while the page draws the card
+	 * again (the ticket page redraws after a save); e.g. "<ticket folder>|<card id>".
+	 */
+	readonly sessionKey?: string;
+}
+
+interface IQuizSession {
+	view: 'take' | 'edit';
+	answers: Record<string, QuizAnswer>;
+	startedAt: number;
+	/** "Try again" was clicked: the last result is not shown under the questions. */
+	retaking: boolean;
+	genNotes: string[];
+	/** Plays used (saved when a clip stops, so a save never cuts a clip off). */
+	plays?: Record<string, number>;
+}
+
+/** Session state of the cards on screen, by sessionKey (only while the window is open; small). */
+const quizSessions = new Map<string, IQuizSession>();
+
+export interface IQuizCard extends IDisposable {
+	readonly element: HTMLElement;
+	/** Shows a view (tests). */
+	setView(view: 'take' | 'edit'): void;
+}
+
+const icon = (i: ThemeIcon) => $(`span${ThemeIcon.asCSSSelector(i)}`, { 'aria-hidden': 'true' });
+
+/** "Original error: ..." kept below the plain sentence. */
+function errorBox(sentence: string, raw?: string): HTMLElement {
+	const box = $('div.quiz-error', { role: 'alert' }, icon(Codicon.error), $('div', undefined, $('div.quiz-error-text', undefined, sentence)));
+	if (raw && raw !== sentence) {
+		append(box.lastChild as HTMLElement, $('div.quiz-error-raw', undefined, `Original error: ${raw}`));
+	}
+	return box;
+}
+
+/** Splits "The plain sentence. Original error: raw" made by the engine. */
+function splitError(e: unknown, fallback: string): { sentence: string; raw?: string } {
+	const msg = (e as Error)?.message ?? String(e);
+	const at = msg.indexOf('Original error:');
+	if (at > 0) {
+		return { sentence: msg.slice(0, at).trim(), raw: msg.slice(at + 'Original error:'.length).trim() };
+	}
+	return { sentence: fallback, raw: msg };
+}
+
+export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): IQuizCard {
+	const store = new DisposableStore();
+	const root = append(parent, $('div.quiz-card', { 'data-quiz-mode': options.mode }));
+	const now = options.now ?? (() => Date.now());
+	const template = options.templateConfig;
+	const own = options.ticketValue ?? {};
+	// the settings in use: the ticket's own win over the template's
+	const config: IQuizConfig = {
+		...template,
+		...Object.fromEntries(Object.entries(own).filter(([k, v]) => v !== undefined && !['quizLastResult', 'quizAttempts', 'quizPlays'].includes(k)))
+	};
+	config.quizQuestions = [...(config.quizQuestions ?? [])];
+	let lastResult: IQuizResult | undefined = own.quizLastResult;
+	let attempts = own.quizAttempts ?? lastResult?.attempt ?? 0;
+	let plays: Record<string, number> = { ...(own.quizPlays ?? {}) };
+	let playsDirty = false;
+	const session: IQuizSession = (options.sessionKey ? quizSessions.get(options.sessionKey) : undefined)
+		?? { view: options.mode === 'template' ? 'edit' : options.initialView ?? 'take', answers: {}, startedAt: now(), retaking: false, genNotes: [] };
+	if (options.sessionKey) {
+		quizSessions.delete(options.sessionKey);
+		quizSessions.set(options.sessionKey, session);
+		while (quizSessions.size > 50) {
+			quizSessions.delete(quizSessions.keys().next().value!);
+		}
+	}
+	let view = session.view;
+	if (session.plays) {
+		plays = session.plays;
+	}
+	// Take: answers of the attempt in progress; `shown` is the result shown under the questions (after Submit)
+	let answers = session.answers;
+	let startedAt = session.startedAt;
+	let shown: IQuizResult | undefined = session.retaking ? undefined : lastResult;
+	const readCache: IQuizReadContext['cache'] = new Map();
+	// the message of the last "Make questions" (shown once after the redraw)
+	let genNotes = session.genNotes;
+	const remember = () => {
+		session.view = view;
+		session.answers = answers;
+		session.startedAt = startedAt;
+		session.retaking = !shown && !!lastResult;
+		session.genNotes = genNotes;
+		session.plays = plays;
+	};
+
+	const save = () => {
+		if (options.readOnly) {
+			return;
+		}
+		const value: IQuizTicketValue = options.mode === 'template'
+			? { ...config }
+			: quizOwnSettings(template, config, { quizLastResult: lastResult, quizAttempts: attempts, quizPlays: plays });
+		options.onSave(value);
+	};
+	let saveTimer: ReturnType<typeof setTimeout> | undefined;
+	const saveNow = () => {
+		if (saveTimer) {
+			clearTimeout(saveTimer);
+			saveTimer = undefined;
+		}
+		save();
+	};
+	const saveSoon = () => {
+		if (saveTimer) {
+			clearTimeout(saveTimer);
+		}
+		saveTimer = setTimeout(() => { saveTimer = undefined; save(); }, 500);
+	};
+	store.add(toDisposable(() => { if (saveTimer || playsDirty) { if (saveTimer) { clearTimeout(saveTimer); } playsDirty = false; save(); } }));
+
+	// ---------------- media (blob URLs) ----------------
+	const urls = new Map<string, Promise<string | undefined>>();
+	store.add(toDisposable(() => { for (const p of urls.values()) { void p.then(u => { if (u) { URL.revokeObjectURL(u); } }); } }));
+	const mediaUrl = (file: string): Promise<string | undefined> => {
+		let p = urls.get(file);
+		if (!p) {
+			p = readQuizMedia(options.env, file).then(bytes => bytes ? URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mimeOf(file) })) : undefined);
+			urls.set(file, p);
+		}
+		return p;
+	};
+
+	const openImage = (src: string, name: string, returnFocus: HTMLElement) => {
+		const host = (root.closest('.monaco-workbench') as HTMLElement | null) ?? getWindow(root).document.body;
+		const overlay = append(host, $('div.quiz-image-viewer', { role: 'dialog', 'aria-modal': 'true', 'aria-label': `Image ${name}`, tabindex: '-1' }));
+		const frame = append(overlay, $('div.quiz-image-viewer-frame'));
+		const img = append(frame, $<HTMLImageElement>('img.quiz-image-viewer-img', { alt: name }));
+		img.src = src;
+		const bar = append(frame, $('div.quiz-image-viewer-bar', undefined, $('span.quiz-image-viewer-name', undefined, name)));
+		const close = append(bar, accButton('Close', 'secondary', { icon: Codicon.close, small: true, className: 'quiz-image-viewer-close', attrs: { title: 'Close (Esc)' } }));
+		const listeners = new DisposableStore();
+		const done = () => { listeners.dispose(); overlay.remove(); if (returnFocus.isConnected) { returnFocus.focus(); } };
+		listeners.add(addDisposableListener(overlay, 'click', e => { if (e.target === overlay || e.target === frame) { done(); } }));
+		listeners.add(addDisposableListener(close, 'click', e => { e.preventDefault(); done(); }));
+		listeners.add(addDisposableListener(overlay, 'keydown', (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(); } }));
+		store.add(listeners);
+		overlay.focus();
+	};
+
+	/** One media part for the learner (images enlarge; audio / video with play buttons and the Play limit). */
+	const renderMedia = (host: HTMLElement, part: Exclude<QuizContentPart, { type: 'text' }>, q: IQuizQuestion | undefined, key: string, submitted: boolean) => {
+		const box = append(host, $(`div.quiz-media.quiz-media-${part.type}`, { 'data-file': part.file }));
+		if (part.type === 'image') {
+			const img = append(box, $<HTMLImageElement>('img.quiz-image', { alt: part.alt || part.file, title: 'Click to enlarge', tabindex: '0', role: 'button', 'aria-label': `Enlarge image ${part.file}` }));
+			void mediaUrl(part.file).then(u => { if (u) { img.src = u; } else { box.replaceChildren(errorBox(`The image ${part.file} is missing from the ticket's attachments.`)); } });
+			const open = (e: Event) => { e.preventDefault(); e.stopPropagation(); if (img.src) { openImage(img.src, part.alt || part.file, img); } };
+			store.add(addDisposableListener(img, 'click', open));
+			store.add(addDisposableListener(img, 'keydown', (e: KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { open(e); } }));
+			return;
+		}
+		const limit = q?.playLimit;
+		const el = part.type === 'audio' ? $<HTMLAudioElement>('audio.quiz-audio-el', { preload: 'auto' }) : $<HTMLVideoElement>('video.quiz-video-el', { preload: 'metadata', playsinline: 'true' });
+		const player = append(box, $('div.quiz-player'));
+		if (part.type === 'video') {
+			append(box, el);
+		} else {
+			append(player, el);
+		}
+		const playBtn = append(player, accButton('Play', 'secondary', { icon: Codicon.play, small: true, className: 'quiz-play-btn' }));
+		const timeEl = append(player, $('span.quiz-player-time'));
+		const leftEl = append(player, $('span.quiz-player-left'));
+		const range = `${part.start !== undefined || part.end !== undefined ? `${formatSeconds(part.start ?? 0)}-${part.end !== undefined ? formatSeconds(part.end) : 'end'}` : ''}`;
+		const start = part.start ?? 0;
+		const used = () => plays[key] ?? 0;
+		const showLeft = () => {
+			const n = used();
+			if (limit && !submitted) {
+				leftEl.textContent = n >= limit ? 'No plays left' : `${limit - n} of ${limit} play${limit === 1 ? '' : 's'} left`;
+				playBtn.disabled = n >= limit && el.paused;
+			} else {
+				leftEl.textContent = n ? `Played ${n} time${n === 1 ? '' : 's'}` : '';
+			}
+		};
+		const showTime = () => { timeEl.textContent = `${formatSeconds(Math.max(0, el.currentTime - start))}${range ? ` (${range})` : ''}`; };
+		const setPlaying = (on: boolean) => {
+			clearNode(playBtn);
+			append(playBtn, icon(on ? Codicon.debugPause : used() > 0 ? Codicon.debugRestart : Codicon.play), $('span', undefined, on ? 'Pause' : used() > 0 ? 'Play again' : 'Play'));
+		};
+		void mediaUrl(part.file).then(u => { if (u) { el.src = u; } else { box.replaceChildren(errorBox(`The ${part.type} file ${part.file} is missing from the ticket's attachments.`)); } });
+		let resumable = false;
+		store.add(addDisposableListener(playBtn, 'click', e => {
+			e.preventDefault();
+			e.stopPropagation();
+			if (!el.paused) {
+				el.pause();
+				return;
+			}
+			if (!resumable) {
+				if (limit && !submitted && used() >= limit) {
+					showLeft();
+					return;
+				}
+				plays = { ...plays, [key]: used() + 1 };
+				session.plays = plays;
+				playsDirty = true;
+				el.currentTime = start;
+			}
+			void el.play().catch(() => { savePlays(); showLeft(); });
+		}));
+		const savePlays = () => {
+			if (playsDirty) {
+				playsDirty = false;
+				saveNow();
+			}
+		};
+		store.add(addDisposableListener(el, 'play', () => { resumable = true; setPlaying(true); showLeft(); }));
+		store.add(addDisposableListener(el, 'pause', () => { setPlaying(false); showLeft(); savePlays(); }));
+		store.add(addDisposableListener(el, 'ended', () => { resumable = false; setPlaying(false); showLeft(); savePlays(); }));
+		store.add(addDisposableListener(el, 'timeupdate', () => {
+			showTime();
+			if (part.end !== undefined && el.currentTime >= part.end) {
+				resumable = false;
+				el.pause();
+			}
+		}));
+		store.add(addDisposableListener(el, 'loadedmetadata', () => { el.currentTime = start; showTime(); }));
+		setPlaying(false);
+		showLeft();
+		showTime();
+		if (part.type === 'audio' && part.transcript) {
+			if (submitted) {
+				append(box, $('div.quiz-transcript', undefined, $('span.quiz-transcript-label', undefined, 'Transcript: '), part.transcript));
+			} else {
+				append(box, $('div.quiz-transcript-hidden', undefined, 'The transcript shows after you submit.'));
+			}
+		}
+	};
+
+	/** A content list for the learner; `fillInputs` replaces each ___ of the text by an input. */
+	const renderContent = (host: HTMLElement, content: QuizContent | undefined, q: IQuizQuestion | undefined, keyBase: string, submitted: boolean, fillInputs?: (index: number) => HTMLElement): HTMLElement => {
+		const box = append(host, $('div.quiz-content'));
+		let blank = 0;
+		let mediaIndex = 0;
+		for (const part of content ?? []) {
+			if (part.type === 'text') {
+				const t = append(box, $('div.quiz-text'));
+				if (fillInputs) {
+					const pieces = part.text.split(/_{3,}/);
+					pieces.forEach((p, i) => {
+						append(t, $('span', undefined, p));
+						if (i < pieces.length - 1) {
+							append(t, fillInputs(blank++));
+						}
+					});
+				} else {
+					t.textContent = part.text;
+				}
+			} else {
+				renderMedia(box, part, q, `${keyBase}#${mediaIndex++}`, submitted);
+			}
+		}
+		return box;
+	};
+
+	// ---------------- layout ----------------
+	const top = append(root, $('div.quiz-top'));
+	const body = append(root, $('div.quiz-body'));
+	const outputHost = append(root, $('div.quiz-output-host'));
+
+	const render = () => {
+		remember();
+		clearNode(top);
+		clearNode(body);
+		const qs = config.quizQuestions ?? [];
+		const total = qs.reduce((s, q) => s + questionPoints(q), 0);
+		append(top, $('span.quiz-summary', undefined, qs.length ? `${qs.length} question${qs.length === 1 ? '' : 's'}, ${total} point${total === 1 ? '' : 's'}` : 'No questions yet'));
+		if (options.mode === 'ticket' && !options.readOnly) {
+			const toggle = view === 'take'
+				? accButton('Edit questions', 'secondary', { icon: Codicon.edit, small: true, className: 'quiz-edit-btn', attrs: { title: 'Write questions, pick the material, or make questions with AI' } })
+				: accButton('Take quiz', 'secondary', { icon: Codicon.mortarBoard, small: true, className: 'quiz-take-btn', attrs: { title: 'Back to answering the questions' } });
+			toggle.onclick = e => { e.preventDefault(); e.stopPropagation(); view = view === 'take' ? 'edit' : 'take'; render(); };
+			append(top, toggle);
+		}
+		if (view === 'take') {
+			renderTake(body);
+		} else {
+			renderEdit(body);
+		}
+		renderOutput();
+	};
+
+	// ---------------- Take ----------------
+	const renderTake = (host: HTMLElement) => {
+		const qs = config.quizQuestions ?? [];
+		if (!qs.length) {
+			append(host, $('div.quiz-empty', undefined, options.mode === 'ticket' && !options.readOnly ? 'No questions yet. Click "Edit questions" to write some or make them with AI.' : 'No questions yet.'));
+			return;
+		}
+		const submitted = !!shown;
+		const list = append(host, $('ol.quiz-take-list'));
+		qs.forEach((q, index) => {
+			const item = append(list, $('li.quiz-q', { 'data-question-id': q.id, 'data-question-type': q.type }));
+			const res = shown?.questions.find(r => r.id === q.id);
+			const head = append(item, $('div.quiz-q-head', undefined, $('span.quiz-q-num', undefined, `${index + 1}.`), accPill(QUIZ_TYPE_LABELS[q.type]), $('span.quiz-q-points', undefined, `${questionPoints(q)} point${questionPoints(q) === 1 ? '' : 's'}`)));
+			if (res) {
+				const label = res.pending ? 'Not scored yet' : res.correct ? 'Correct' : res.score > 0 ? `Partly right: ${res.score} / ${res.max}` : 'Wrong';
+				append(head, accPill(label, res.pending ? 'warning' : res.correct ? 'success' : res.score > 0 ? 'warning' : 'neutral', res.pending ? Codicon.circleSlash : res.correct ? Codicon.pass : res.score > 0 ? Codicon.warning : Codicon.error)).classList.add('quiz-q-mark');
+			}
+			const given = (shown?.answers ?? answers)[q.id];
+			const fillInputs = q.type === 'fill' ? (i: number) => {
+				const inp = $<HTMLInputElement>('input.quiz-blank', { type: 'text', 'aria-label': `Blank ${i + 1}`, 'data-blank': String(i), spellcheck: 'false' });
+				inp.value = Array.isArray(given) ? given[i] ?? '' : '';
+				inp.disabled = submitted || !!options.readOnly;
+				if (submitted && q.blanks?.[i]) {
+					inp.title = `Accepted: ${q.blanks[i].accepted.join(' | ')}`;
+				}
+				store.add(addDisposableListener(inp, 'input', () => {
+					const cur = Array.isArray(answers[q.id]) ? [...answers[q.id] as string[]] : new Array(q.blanks?.length ?? 0).fill('');
+					cur[i] = inp.value;
+					answers[q.id] = cur;
+				}));
+				return inp;
+			} : undefined;
+			renderContent(item, q.stem, q, q.id, submitted, fillInputs);
+			if (q.type === 'fill' && countBlanks(q.stem) === 0) {
+				for (let i = 0; i < (q.blanks?.length ?? 0); i++) {
+					append(item, fillInputs!(i));
+				}
+			}
+			const controls = append(item, $('div.quiz-answer'));
+			if (q.type === 'single' || q.type === 'multiple') {
+				renderChoice(controls, q, given, submitted);
+			} else if (q.type === 'open') {
+				const ta = append(controls, $<HTMLTextAreaElement>('textarea.quiz-open-input', { rows: '4', placeholder: 'Write your answer', 'aria-label': 'Your answer' }));
+				ta.value = typeof given === 'string' ? given : '';
+				ta.disabled = submitted || !!options.readOnly;
+				store.add(addDisposableListener(ta, 'input', () => { answers[q.id] = ta.value; }));
+			} else if (q.type === 'order') {
+				renderOrder(controls, q, given, submitted);
+			}
+			if (submitted) {
+				renderAfterSubmit(item, q, res);
+			}
+		});
+		const actions = append(host, $('div.quiz-actions'));
+		if (!options.readOnly) {
+			if (!submitted) {
+				const submit = append(actions, accButton('Submit answers', 'primary', { icon: Codicon.check, className: 'quiz-submit-btn' }));
+				submit.onclick = e => { e.preventDefault(); e.stopPropagation(); submitQuiz(); };
+			} else {
+				const again = append(actions, accButton('Try again', 'secondary', { icon: Codicon.debugRestart, className: 'quiz-again-btn', attrs: { title: 'Answer the questions again (the last result stays until you submit)' } }));
+				again.onclick = e => { e.preventDefault(); e.stopPropagation(); answers = {}; shown = undefined; plays = {}; startedAt = now(); render(); saveNow(); };
+			}
+		}
+		if (shown) {
+			append(actions, $('span.quiz-score-line', undefined, describeQuizResult(shown)));
+		}
+	};
+
+	const renderChoice = (host: HTMLElement, q: IQuizQuestion, given: QuizAnswer | undefined, submitted: boolean) => {
+		const multi = q.type === 'multiple';
+		const chosen = new Set(typeof given === 'string' ? [given] : given ?? []);
+		const group = `quiz-${q.id}-${Math.random().toString(36).slice(2, 8)}`;
+		if (multi) {
+			append(host, $('div.quiz-hint', undefined, 'Pick all that are right.'));
+		}
+		for (const opt of shuffledFor(q.id, q.options ?? [])) {
+			const row = append(host, $('label.quiz-option', { 'data-option-id': opt.id }));
+			const inp = append(row, $<HTMLInputElement>('input', { type: multi ? 'checkbox' : 'radio', name: group, value: opt.id }));
+			inp.checked = chosen.has(opt.id);
+			inp.disabled = submitted || !!options.readOnly;
+			renderContent(row, opt.content, q, `${q.id}.${opt.id}`, submitted);
+			if (submitted && opt.correct) {
+				row.classList.add('quiz-option-correct');
+				append(row, accPill('Right answer', 'success', Codicon.check));
+			} else if (submitted && chosen.has(opt.id)) {
+				row.classList.add('quiz-option-wrong');
+			}
+			store.add(addDisposableListener(inp, 'change', () => {
+				if (multi) {
+					const cur = new Set(Array.isArray(answers[q.id]) ? answers[q.id] as string[] : []);
+					if (inp.checked) { cur.add(opt.id); } else { cur.delete(opt.id); }
+					answers[q.id] = [...cur];
+				} else if (inp.checked) {
+					answers[q.id] = opt.id;
+				}
+			}));
+		}
+	};
+
+	const renderOrder = (host: HTMLElement, q: IQuizQuestion, given: QuizAnswer | undefined, submitted: boolean) => {
+		const items = q.items ?? [];
+		const byId = new Map(items.map(i => [i.id, i]));
+		let picked: string[] = (Array.isArray(given) ? given : []).filter(id => byId.has(id));
+		append(host, $('div.quiz-hint', undefined, 'Put the needed items in the right order. Some items do not belong: leave them out.'));
+		const wrap = append(host, $('div.quiz-order'));
+		const draw = () => {
+			clearNode(wrap);
+			const mine = append(wrap, $('div.quiz-order-col.quiz-order-mine', undefined, $('div.quiz-order-title', undefined, 'Your order')));
+			const pool = append(wrap, $('div.quiz-order-col.quiz-order-pool', undefined, $('div.quiz-order-title', undefined, 'Items')));
+			if (!picked.length) {
+				append(mine, $('div.quiz-order-empty', undefined, submitted ? 'Nothing was put in order.' : 'Click "Add" on an item to put it here.'));
+			}
+			let dragFrom = -1;
+			picked.forEach((id, i) => {
+				const it = byId.get(id)!;
+				const row = append(mine, $('div.quiz-order-item', { 'data-item-id': id, draggable: submitted ? 'false' : 'true' }, $('span.quiz-order-pos', undefined, `${i + 1}`)));
+				renderContent(row, it.content, q, `${q.id}.${id}`, submitted);
+				if (submitted) {
+					const correctIds = items.filter(x => !x.exclude).map(x => x.id);
+					if (it.exclude) { append(row, accPill('Does not belong', 'warning', Codicon.warning)); } else if (correctIds[i] === id) { append(row, accPill('Right place', 'success', Codicon.check)); }
+					return;
+				}
+				const btns = append(row, $('span.quiz-order-btns'));
+				const up = append(btns, accIconButton(Codicon.arrowUp, 'Move up', undefined, 'quiz-order-up'));
+				const down = append(btns, accIconButton(Codicon.arrowDown, 'Move down', undefined, 'quiz-order-down'));
+				const out = append(btns, accButton('Leave out', 'secondary', { small: true, className: 'quiz-order-out' }));
+				up.disabled = i === 0;
+				down.disabled = i === picked.length - 1;
+				const move = (to: number) => { const next = [...picked]; const [x] = next.splice(i, 1); next.splice(to, 0, x); picked = next; answers[q.id] = picked; draw(); };
+				up.onclick = e => { e.preventDefault(); move(i - 1); };
+				down.onclick = e => { e.preventDefault(); move(i + 1); };
+				out.onclick = e => { e.preventDefault(); picked = picked.filter(x => x !== id); answers[q.id] = picked; draw(); };
+				store.add(addDisposableListener(row, 'dragstart', () => { dragFrom = i; }));
+				store.add(addDisposableListener(row, 'dragover', (e: DragEvent) => { e.preventDefault(); }));
+				store.add(addDisposableListener(row, 'drop', (e: DragEvent) => { e.preventDefault(); if (dragFrom >= 0 && dragFrom !== i) { const next = [...picked]; const [x] = next.splice(dragFrom, 1); next.splice(i, 0, x); picked = next; answers[q.id] = picked; draw(); } }));
+			});
+			const left = shuffledFor(q.id, items).filter(it => !picked.includes(it.id));
+			if (!left.length) {
+				append(pool, $('div.quiz-order-empty', undefined, 'All items are used.'));
+			}
+			for (const it of left) {
+				const row = append(pool, $('div.quiz-order-item', { 'data-item-id': it.id }));
+				renderContent(row, it.content, q, `${q.id}.${it.id}`, submitted);
+				if (submitted) {
+					if (!it.exclude) { append(row, accPill('Was needed', 'warning', Codicon.warning)); }
+					continue;
+				}
+				const add = append(row, accButton('Add', 'secondary', { icon: Codicon.add, small: true, className: 'quiz-order-add' }));
+				add.onclick = e => { e.preventDefault(); picked = [...picked, it.id]; answers[q.id] = picked; draw(); };
+			}
+		};
+		draw();
+	};
+
+	const renderAfterSubmit = (item: HTMLElement, q: IQuizQuestion, res: IQuizResult['questions'][number] | undefined) => {
+		const after = append(item, $('div.quiz-after'));
+		if (q.type === 'fill') {
+			append(after, $('div.quiz-correct-answer', undefined, `Accepted answers: ${(q.blanks ?? []).map((b, i) => `${i + 1}) ${b.accepted.join(' | ')}`).join('   ')}`));
+		}
+		if (q.type === 'order') {
+			append(after, $('div.quiz-correct-answer', undefined, `Right order: ${(q.items ?? []).filter(i => !i.exclude).map((i, n) => `${n + 1}) ${contentText(i.content, true)}`).join('   ')}`));
+		}
+		if (q.type === 'open') {
+			if (q.reference) {
+				append(after, $('div.quiz-ref-label', undefined, 'Reference answer'));
+				renderContent(after, q.reference, q, `${q.id}.ref`, true);
+			}
+			if (q.keyPoints?.length) {
+				append(after, $('div.quiz-ref-label', undefined, 'Key points'));
+				const ol = append(after, $('ol.quiz-key-points'));
+				q.keyPoints.forEach(k => append(ol, $('li', undefined, k)));
+			}
+			if (res?.feedback) {
+				append(after, $('div.quiz-feedback', undefined, `${res.scoredBy ? `AI (${res.scoredBy})` : 'AI'}: ${res.score} / ${res.max}. ${res.feedback}`));
+			}
+			if (!options.readOnly) {
+				const scoreBtn = append(after, accButton(res?.pending ? 'Score with AI' : 'Score again with AI', 'secondary', { icon: Codicon.sparkle, small: true, className: 'quiz-ai-score-btn', attrs: { title: 'The AI compares your answer with the key points and gives a score and a short comment' } }));
+				const status = append(after, $('div.quiz-status'));
+				scoreBtn.onclick = async e => {
+					e.preventDefault();
+					e.stopPropagation();
+					if (!shown) {
+						return;
+					}
+					scoreBtn.disabled = true;
+					status.textContent = 'Scoring with AI...';
+					try {
+						const answer = typeof shown.answers[q.id] === 'string' ? shown.answers[q.id] as string : '';
+						const r = await scoreOpenAnswerWithAi(options.env, config, q, answer);
+						shown = applyOpenScore(shown, q, r);
+						lastResult = shown;
+						save();
+						options.onSubmitted?.(shown);
+						render();
+					} catch (err) {
+						scoreBtn.disabled = false;
+						const se = splitError(err, 'Could not score the answer with AI.');
+						status.replaceChildren(errorBox(se.sentence, se.raw));
+					}
+				};
+			}
+		}
+		if (q.explanation && !isContentEmpty(q.explanation)) {
+			append(after, $('div.quiz-ref-label', undefined, 'Explanation'));
+			renderContent(after, q.explanation, q, `${q.id}.exp`, true);
+		}
+		if (q.source) {
+			append(after, $('div.quiz-source', undefined, `Source: ${q.source.material}${q.source.location ? `, ${q.source.location}` : ''}${q.source.quote ? ` - "${q.source.quote}"` : ''}`));
+		}
+	};
+
+	const submitQuiz = () => {
+		const qs = config.quizQuestions ?? [];
+		attempts += 1;
+		const result = scoreQuiz(qs, answers, { attempt: attempts, startedAt, submittedAt: now() });
+		lastResult = result;
+		shown = result;
+		save();
+		options.onSubmitted?.(result);
+		render();
+	};
+
+	// ---------------- Output ----------------
+	const renderOutput = () => {
+		clearNode(outputHost);
+		const copy = accIconButton(Codicon.copy, 'Copy output', undefined, 'acc-output-copy quiz-output-copy');
+		copy.onclick = e => { e.preventDefault(); e.stopPropagation(); options.copyText?.(lastResult ? JSON.stringify(lastResult, null, 2) : 'Not taken yet.'); };
+		const box = $('div.acc-output.quiz-output');
+		if (!lastResult) {
+			append(box, $('span.acc-output-empty', undefined, 'Not taken yet. Answer the questions and click Submit answers.'));
+		} else {
+			append(box, $('div.quiz-output-line', undefined, describeQuizResult(lastResult)));
+			append(box, $('div.quiz-output-when', undefined, `Submitted ${lastResult.submittedAt.replace('T', ' ').replace(/\.\d+Z$/, ' UTC')}`));
+			const tbl = append(box, $('div.quiz-output-rows'));
+			lastResult.questions.forEach((r, i) => {
+				append(tbl, $('div.quiz-output-row', { 'data-question-id': r.id }, $('span', undefined, `${i + 1}. ${QUIZ_TYPE_LABELS[r.type]}`), $('span', undefined, r.pending ? 'not scored yet' : `${r.score} / ${r.max}`)));
+			});
+		}
+		append(outputHost, accSection('acc-output-section quiz-output-section', ...accSectionHeader('Output', { aside: [copy] }), box));
+	};
+
+	// ---------------- Edit ----------------
+	const renderEdit = (host: HTMLElement) => {
+		const ro = !!options.readOnly;
+		// Material
+		const mat = append(host, accSection('quiz-material-section', ...accSectionHeader('Material', { subtitle: 'Paste text, or tick the files and cards of this ticket to make questions from.' })));
+		const paste = append(mat, $<HTMLTextAreaElement>('textarea.quiz-material-text', { rows: '4', placeholder: 'Paste study text here', 'aria-label': 'Pasted material' }));
+		paste.value = config.quizMaterialText ?? '';
+		paste.disabled = ro;
+		store.add(addDisposableListener(paste, 'input', () => { config.quizMaterialText = paste.value; saveSoon(); }));
+		store.add(addDisposableListener(paste, 'change', () => { saveNow(); void drawMaterials(); }));
+		const matList = append(mat, $('div.quiz-material-list'));
+		const drawMaterials = async () => {
+			let items: IQuizMaterialItem[];
+			try {
+				items = await listQuizMaterials(options.env, config);
+			} catch (e) {
+				matList.replaceChildren(errorBox('Could not list the material.', (e as Error).message));
+				return;
+			}
+			clearNode(matList);
+			if (!items.length) {
+				append(matList, $('div.quiz-hint', undefined, options.env.ticketFolder ? 'No material yet: paste text above, attach a PDF, .md, .txt, .docx, audio or video file to the ticket, or add a text / audio card.' : 'In a template only pasted text is material; tickets also offer their own files and cards.'));
+				return;
+			}
+			const chosen = new Set(chosenMaterials(items, config).map(i => i.id));
+			for (const it of items) {
+				const row = append(matList, $('label.quiz-material-item', { 'data-material-id': it.id }));
+				const cb = append(row, $<HTMLInputElement>('input', { type: 'checkbox' }));
+				cb.checked = chosen.has(it.id);
+				cb.disabled = ro;
+				append(row, icon(it.kind === 'pdf' ? Codicon.filePdf : it.kind === 'audio' ? Codicon.unmute : it.kind === 'video' ? Codicon.deviceCameraVideo : it.kind === 'image' ? Codicon.fileMedia : it.kind === 'card' ? Codicon.symbolField : Codicon.file));
+				append(row, $('span.quiz-material-name', undefined, it.name), $('span.quiz-material-detail', undefined, it.detail));
+				store.add(addDisposableListener(cb, 'change', () => {
+					const now2 = new Set(chosenMaterials(items, config).map(i => i.id));
+					if (cb.checked) { now2.add(it.id); } else { now2.delete(it.id); }
+					config.quizMaterialSources = items.map(i => i.id).filter(id => now2.has(id));
+					saveNow();
+				}));
+			}
+		};
+		void drawMaterials();
+
+		// AI
+		const ai = append(host, accSection('quiz-ai-section', ...accSectionHeader('Make questions with AI')));
+		const gen = config.quizGenerate ?? {};
+		const counts = append(ai, $('div.quiz-counts'));
+		for (const t of QUIZ_QUESTION_TYPES) {
+			const lab = append(counts, $('label.quiz-count', undefined, $('span', undefined, QUIZ_TYPE_LABELS[t])));
+			const inp = append(lab, $<HTMLInputElement>('input.quiz-count-input', { type: 'number', min: '0', max: '50', step: '1', 'data-type': t, 'aria-label': `${QUIZ_TYPE_LABELS[t]}: how many` }));
+			inp.value = String(gen.counts?.[t] ?? 0);
+			inp.disabled = ro;
+			store.add(addDisposableListener(inp, 'change', () => {
+				const n = Math.max(0, Math.min(50, Math.floor(Number(inp.value) || 0)));
+				config.quizGenerate = { ...config.quizGenerate, counts: { ...config.quizGenerate?.counts, [t]: n } };
+				saveNow();
+			}));
+		}
+		const opts = append(ai, $('div.quiz-gen-options'));
+		const diff = append(append(opts, $('label.quiz-gen-opt', undefined, $('span', undefined, 'Difficulty'))), $<HTMLSelectElement>('select.quiz-difficulty.acc-select', { 'aria-label': 'Difficulty' }));
+		for (const d of ['easy', 'medium', 'hard']) {
+			append(diff, $<HTMLOptionElement>('option', { value: d }, d[0].toUpperCase() + d.slice(1)));
+		}
+		diff.value = gen.difficulty ?? 'medium';
+		diff.disabled = ro;
+		store.add(addDisposableListener(diff, 'change', () => { config.quizGenerate = { ...config.quizGenerate, difficulty: diff.value as QuizDifficulty }; saveNow(); }));
+		const lang = append(append(opts, $('label.quiz-gen-opt', undefined, $('span', undefined, 'Language'))), $<HTMLInputElement>('input.quiz-language', { type: 'text', placeholder: 'Same as the material', 'aria-label': 'Language of the questions' }));
+		lang.value = gen.language ?? '';
+		lang.disabled = ro;
+		store.add(addDisposableListener(lang, 'change', () => { config.quizGenerate = { ...config.quizGenerate, language: lang.value.trim() || undefined }; saveNow(); }));
+		const modelRow = append(ai, $('div.quiz-model-row'));
+		const model = quizModelOf(options.env, config);
+		append(modelRow, $('span.quiz-model-label', undefined, 'Model: '), $('span.quiz-model-name', undefined, model ? `${model.providerId ? `${model.providerId} / ` : ''}${model.modelId}${config.targetModel ? '' : ' (Default Model)'}` : 'none (set a Default Model in Settings)'));
+		const modelInput = append(modelRow, $<HTMLInputElement>('input.quiz-model-input', { type: 'text', placeholder: 'Other model ID', 'aria-label': 'Model ID for this card (empty: the Default Model)', title: 'Model ID for this card (empty: the Default Model)' }));
+		modelInput.value = config.targetModel ?? '';
+		modelInput.disabled = ro;
+		store.add(addDisposableListener(modelInput, 'change', () => { config.targetModel = modelInput.value.trim() || undefined; if (!config.targetModel) { config.targetProvider = undefined; config.targetCredentialId = undefined; } saveNow(); render(); }));
+		const onRunRow = append(ai, $('label.quiz-on-run'));
+		const onRun = append(onRunRow, $<HTMLInputElement>('input.quiz-on-run-input', { type: 'checkbox' }));
+		onRun.checked = config.quizGenerateOnRun === true;
+		onRun.disabled = ro;
+		append(onRunRow, $('span', undefined, 'When the ticket runs and this card has no questions yet, make them with AI'));
+		store.add(addDisposableListener(onRun, 'change', () => { config.quizGenerateOnRun = onRun.checked; saveNow(); }));
+		const genBtn = append(ai, accButton('Make questions', 'primary', { icon: Codicon.sparkle, className: 'quiz-generate-btn', attrs: { title: 'Read the ticked material and ask the AI for the questions set above; they are added below as drafts you can change' } }));
+		genBtn.disabled = ro;
+		const genStatus = append(ai, $('div.quiz-status.quiz-generate-status'));
+		if (genNotes.length) {
+			append(genStatus, $('div.quiz-done', undefined, genNotes[0]));
+			for (const p of genNotes.slice(1)) {
+				append(genStatus, $('div.quiz-warn', undefined, icon(Codicon.warning), $('span', undefined, p)));
+			}
+			genNotes = [];
+		}
+		genBtn.onclick = async e => {
+			e.preventDefault();
+			e.stopPropagation();
+			genBtn.disabled = true;
+			clearNode(genStatus);
+			const progress = append(genStatus, $('div.quiz-progress', undefined, 'Reading the material...'));
+			try {
+				const { docs, errors } = await readChosenMaterials(options.env, config, { cache: readCache, onProgress: t => { progress.textContent = t; } });
+				const readNotes = errors.map(err => `Could not read ${err}`);
+				for (const note of readNotes) {
+					append(genStatus, $('div.quiz-warn', undefined, icon(Codicon.warning), $('span', undefined, note)));
+				}
+				const res = await generateQuizQuestions(options.env, config, docs, (config.quizQuestions ?? []).map(q => q.id), t => { progress.textContent = t; });
+				config.quizQuestions = [...(config.quizQuestions ?? []), ...res.questions];
+				genNotes = [`Added ${res.questions.length} question${res.questions.length === 1 ? '' : 's'} made by ${res.model.providerId ? `${res.model.providerId} / ` : ''}${res.model.modelId} (${res.calls} call${res.calls === 1 ? '' : 's'}). Check them below.`, ...readNotes, ...res.problems.slice(0, 8)];
+				save();
+				render();
+			} catch (err) {
+				progress.remove();
+				const se = splitError(err, 'Could not make the questions.');
+				append(genStatus, errorBox(se.sentence, se.raw));
+				genBtn.disabled = false;
+			}
+		};
+
+		// Questions
+		const qSec = append(host, accSection('quiz-questions-section', ...accSectionHeader('Questions')));
+		const qs = config.quizQuestions ?? [];
+		if (!qs.length) {
+			append(qSec, $('div.quiz-hint', undefined, 'No questions yet. Add one below or make them with AI.'));
+		}
+		qs.forEach((q, i) => renderQuestionEditor(qSec, q, i));
+		if (!ro) {
+			const addRow = append(qSec, $('div.quiz-add-row'));
+			const typeSel = append(addRow, $<HTMLSelectElement>('select.quiz-add-type.acc-select', { 'aria-label': 'Type of the new question' }));
+			for (const t of QUIZ_QUESTION_TYPES) {
+				append(typeSel, $<HTMLOptionElement>('option', { value: t }, QUIZ_TYPE_LABELS[t]));
+			}
+			const addBtn = append(addRow, accButton('Add question', 'secondary', { icon: Codicon.add, small: true, className: 'quiz-add-btn' }));
+			addBtn.onclick = e => {
+				e.preventDefault();
+				const t = typeSel.value as QuizQuestionType;
+				const ids = new Set(qs.map(x => x.id));
+				let n = qs.length + 1;
+				while (ids.has(`q${n}`)) { n++; }
+				config.quizQuestions = [...qs, newQuestion(t, `q${n}`)];
+				save();
+				render();
+			};
+		}
+	};
+
+	const updateQuestion = (index: number, next: IQuizQuestion, redraw = false, final = true) => {
+		const qs = [...(config.quizQuestions ?? [])];
+		qs[index] = next;
+		config.quizQuestions = qs;
+		if (final) {
+			saveNow();
+		} else {
+			saveSoon();
+		}
+		if (redraw) {
+			render();
+		}
+	};
+
+	const renderQuestionEditor = (host: HTMLElement, q: IQuizQuestion, index: number) => {
+		const ro = !!options.readOnly;
+		const box = append(host, $('div.quiz-edit-q', { 'data-question-id': q.id, 'data-question-type': q.type }));
+		const head = append(box, $('div.quiz-edit-q-head', undefined, $('span.quiz-q-num', undefined, `Question ${index + 1}`), accPill(QUIZ_TYPE_LABELS[q.type], 'accent')));
+		if (q.generatedBy) {
+			append(head, accPill(`Generated by AI: ${q.generatedBy.provider ? `${q.generatedBy.provider} / ` : ''}${q.generatedBy.model ?? ''}`, 'neutral', Codicon.sparkle)).classList.add('quiz-generated-pill');
+		}
+		if (!ro) {
+			const btns = append(head, $('span.quiz-edit-q-btns'));
+			const up = append(btns, accIconButton(Codicon.arrowUp, 'Move this question up', undefined, 'quiz-q-up'));
+			const down = append(btns, accIconButton(Codicon.arrowDown, 'Move this question down', undefined, 'quiz-q-down'));
+			const del = append(btns, accIconButton(Codicon.trash, 'Delete this question', undefined, 'quiz-q-delete'));
+			const n = (config.quizQuestions ?? []).length;
+			up.disabled = index === 0;
+			down.disabled = index === n - 1;
+			const move = (to: number) => { const qs = [...(config.quizQuestions ?? [])]; const [x] = qs.splice(index, 1); qs.splice(to, 0, x); config.quizQuestions = qs; save(); render(); };
+			up.onclick = e => { e.preventDefault(); move(index - 1); };
+			down.onclick = e => { e.preventDefault(); move(index + 1); };
+			del.onclick = e => { e.preventDefault(); config.quizQuestions = (config.quizQuestions ?? []).filter((_, i) => i !== index); save(); render(); };
+		}
+		if (q.check && q.check !== 'ok') {
+			append(box, $('div.quiz-warn.quiz-source-warn', undefined, icon(Codicon.warning), $('span', undefined, QUIZ_SOURCE_CHECK_TEXT[q.check])));
+		}
+		let cur = q;
+		const set = (patch: Partial<IQuizQuestion>, redraw = false, final = true) => { cur = { ...cur, ...patch }; updateQuestion(index, cur, redraw, final); };
+
+		append(box, $('div.quiz-edit-label', undefined, q.type === 'fill' ? 'Question (mark each blank with ___ )' : 'Question'));
+		// a fill question redraws its blank rows when the number of ___ changed, once the text box is left
+		let drawnBlanks = countBlanks(q.stem);
+		contentEditor(box, q.stem, (next, final) => {
+			const redraw = final && q.type === 'fill' && countBlanks(next) !== drawnBlanks;
+			if (redraw) {
+				drawnBlanks = countBlanks(next);
+			}
+			set({ stem: next }, redraw, final);
+		}, `${q.id}-stem`);
+
+		if (q.type === 'single' || q.type === 'multiple') {
+			append(box, $('div.quiz-edit-label', undefined, q.type === 'single' ? 'Options (tick the right one)' : 'Options (tick every right one)'));
+			const opts = q.options ?? [];
+			const group = `quiz-edit-${q.id}-${Math.random().toString(36).slice(2, 8)}`;
+			opts.forEach((o, oi) => {
+				const row = append(box, $('div.quiz-edit-option', { 'data-option-id': o.id }));
+				const cb = append(row, $<HTMLInputElement>('input.quiz-edit-correct', { type: q.type === 'single' ? 'radio' : 'checkbox', name: group, title: 'Right answer', 'aria-label': `Option ${oi + 1} is right` }));
+				cb.checked = !!o.correct;
+				cb.disabled = ro;
+				store.add(addDisposableListener(cb, 'change', () => {
+					const next: IQuizOption[] = (cur.options ?? []).map((x, xi) => q.type === 'single' ? { ...x, correct: xi === oi } : xi === oi ? { ...x, correct: cb.checked } : x);
+					set({ options: next });
+				}));
+				contentEditor(row, o.content, (c, final) => set({ options: (cur.options ?? []).map((x, xi) => xi === oi ? { ...x, content: c } : x) }, false, final), `${q.id}-opt-${o.id}`);
+				if (!ro) {
+					const rm = append(row, accIconButton(Codicon.trash, 'Remove this option', undefined, 'quiz-edit-option-remove'));
+					rm.onclick = e => { e.preventDefault(); set({ options: (cur.options ?? []).filter((_, xi) => xi !== oi) }, true); };
+				}
+			});
+			if (!ro) {
+				const add = append(box, accButton('Add option', 'secondary', { icon: Codicon.add, small: true, className: 'quiz-edit-add-option' }));
+				add.onclick = e => { e.preventDefault(); const ids = new Set(opts.map(o => o.id)); let c = 97; while (ids.has(String.fromCharCode(c))) { c++; } set({ options: [...(cur.options ?? []), { id: String.fromCharCode(c), content: [{ type: 'text', text: '' }] }] }, true); };
+			}
+		} else if (q.type === 'fill') {
+			const n = countBlanks(cur.stem);
+			append(box, $('div.quiz-edit-label', undefined, n ? 'Accepted answers of each blank (separate several with | ; case and spaces do not matter)' : 'Write ___ in the question where a blank goes.'));
+			for (let bi = 0; bi < n; bi++) {
+				const row = append(box, $('label.quiz-edit-blank', undefined, $('span', undefined, `Blank ${bi + 1}`)));
+				const inp = append(row, $<HTMLInputElement>('input.quiz-edit-blank-input', { type: 'text', 'data-blank': String(bi), 'aria-label': `Accepted answers of blank ${bi + 1}` }));
+				inp.value = (cur.blanks?.[bi]?.accepted ?? []).join(' | ');
+				inp.disabled = ro;
+				store.add(addDisposableListener(inp, 'change', () => {
+					const blanks = Array.from({ length: countBlanks(cur.stem) }, (_, k) => cur.blanks?.[k] ?? { accepted: [] });
+					blanks[bi] = { accepted: inp.value.split('|').map(s => s.trim()).filter(Boolean) };
+					set({ blanks });
+				}));
+			}
+		} else if (q.type === 'order') {
+			append(box, $('div.quiz-edit-label', undefined, 'Items in the right order (tick "Does not belong" for distractors)'));
+			const items = q.items ?? [];
+			items.forEach((it, ii) => {
+				const row = append(box, $('div.quiz-edit-item', { 'data-item-id': it.id }, $('span.quiz-order-pos', undefined, it.exclude ? '-' : String(items.slice(0, ii + 1).filter(x => !x.exclude).length))));
+				contentEditor(row, it.content, (c, final) => set({ items: (cur.items ?? []).map((x, xi) => xi === ii ? { ...x, content: c } : x) }, false, final), `${q.id}-item-${it.id}`);
+				const exLab = append(row, $('label.quiz-edit-exclude'));
+				const ex = append(exLab, $<HTMLInputElement>('input', { type: 'checkbox' }));
+				ex.checked = !!it.exclude;
+				ex.disabled = ro;
+				append(exLab, $('span', undefined, 'Does not belong'));
+				store.add(addDisposableListener(ex, 'change', () => set({ items: (cur.items ?? []).map((x, xi): IQuizOrderItem => xi === ii ? { ...x, exclude: ex.checked || undefined } : x) }, true)));
+				if (!ro) {
+					const up = append(row, accIconButton(Codicon.arrowUp, 'Move up', undefined, 'quiz-edit-item-up'));
+					const rm = append(row, accIconButton(Codicon.trash, 'Remove this item', undefined, 'quiz-edit-item-remove'));
+					up.disabled = ii === 0;
+					up.onclick = e => { e.preventDefault(); const next = [...(cur.items ?? [])]; const [x] = next.splice(ii, 1); next.splice(ii - 1, 0, x); set({ items: next }, true); };
+					rm.onclick = e => { e.preventDefault(); set({ items: (cur.items ?? []).filter((_, xi) => xi !== ii) }, true); };
+				}
+			});
+			if (!ro) {
+				const add = append(box, accButton('Add item', 'secondary', { icon: Codicon.add, small: true, className: 'quiz-edit-add-item' }));
+				add.onclick = e => { e.preventDefault(); const ids = new Set(items.map(i => i.id)); let k = items.length + 1; while (ids.has(`i${k}`)) { k++; } set({ items: [...(cur.items ?? []), { id: `i${k}`, content: [{ type: 'text', text: '' }] }] }, true); };
+			}
+		} else {
+			append(box, $('div.quiz-edit-label', undefined, 'Reference answer'));
+			contentEditor(box, q.reference ?? [], (c, final) => set({ reference: c }, false, final), `${q.id}-ref`);
+			append(box, $('div.quiz-edit-label', undefined, 'Key points (one per line; the AI scores against them)'));
+			const kp = append(box, $<HTMLTextAreaElement>('textarea.quiz-edit-keypoints', { rows: '3', 'aria-label': 'Key points' }));
+			kp.value = (q.keyPoints ?? []).join('\n');
+			kp.disabled = ro;
+			store.add(addDisposableListener(kp, 'change', () => set({ keyPoints: kp.value.split('\n').map(s => s.trim()).filter(Boolean) })));
+		}
+		append(box, $('div.quiz-edit-label', undefined, 'Explanation (shown after submit)'));
+		contentEditor(box, q.explanation ?? [], (c, final) => set({ explanation: c }, false, final), `${q.id}-exp`);
+		const meta = append(box, $('div.quiz-edit-meta'));
+		const pts = append(append(meta, $('label.quiz-edit-opt', undefined, $('span', undefined, 'Points'))), $<HTMLInputElement>('input.quiz-edit-points', { type: 'number', min: '0.5', step: '0.5', 'aria-label': 'Points' }));
+		pts.value = String(questionPoints(q));
+		pts.disabled = ro;
+		store.add(addDisposableListener(pts, 'change', () => set({ points: Number(pts.value) > 0 ? Number(pts.value) : undefined })));
+		const pl = append(append(meta, $('label.quiz-edit-opt', undefined, $('span', undefined, 'Play limit'))), $<HTMLInputElement>('input.quiz-edit-play-limit', { type: 'number', min: '1', step: '1', placeholder: 'None', 'aria-label': 'How often each audio or video of this question may be played (empty: no limit)', title: 'How often each audio or video of this question may be played (empty: no limit)' }));
+		pl.value = q.playLimit ? String(q.playLimit) : '';
+		pl.disabled = ro;
+		store.add(addDisposableListener(pl, 'change', () => set({ playLimit: Number(pl.value) >= 1 ? Math.floor(Number(pl.value)) : undefined })));
+		const src = append(box, $('div.quiz-edit-source'));
+		append(src, $('span.quiz-edit-opt-label', undefined, 'Source'));
+		const srcFields: [keyof NonNullable<IQuizQuestion['source']>, string][] = [['material', 'Material'], ['location', 'Page / section / time'], ['quote', 'Quote']];
+		for (const [key, ph] of srcFields) {
+			const inp = append(src, $<HTMLInputElement>(`input.quiz-edit-source-${key}`, { type: 'text', placeholder: ph, 'aria-label': `Source: ${ph}` }));
+			inp.value = q.source?.[key] ?? '';
+			inp.disabled = ro;
+			store.add(addDisposableListener(inp, 'change', () => {
+				const s = { material: cur.source?.material ?? '', ...cur.source, [key]: inp.value.trim() || undefined };
+				set({ source: s.material ? s : undefined, check: undefined });
+			}));
+		}
+	};
+
+	/**
+	 * The editor of one content list: the text, then its media (file name, start / end of audio and video, the
+	 * transcript of audio) with Replace / Remove, and "Add image, audio or video" (pick a file, paste an image into the
+	 * text) and "Record audio".
+	 */
+	const contentEditor = (host: HTMLElement, content: QuizContent, onChange: (next: QuizContentPart[], final: boolean) => void, key: string) => {
+		const ro = !!options.readOnly;
+		const wrap = append(host, $('div.quiz-content-editor', { 'data-content-key': key }));
+		let parts: QuizContentPart[] = [...content];
+		const textAt = () => { const i = parts.findIndex(p => p.type === 'text'); return i < 0 ? parts.length : i; };
+		const media = () => parts.filter((p): p is Exclude<QuizContentPart, { type: 'text' }> => p.type !== 'text');
+		const ta = append(wrap, $<HTMLTextAreaElement>('textarea.quiz-content-text', { rows: '2', 'aria-label': 'Text' }));
+		ta.value = contentText(parts);
+		ta.disabled = ro;
+		const emit = (final: boolean) => {
+			const at = textAt();
+			const text = ta.value;
+			const before = parts.slice(0, at).filter(p => p.type !== 'text');
+			const after = parts.slice(at).filter(p => p.type !== 'text');
+			parts = [...before, ...(text ? [{ type: 'text' as const, text }] : []), ...after];
+			onChange(parts, final);
+		};
+		store.add(addDisposableListener(ta, 'input', () => emit(false)));
+		store.add(addDisposableListener(ta, 'change', () => emit(true)));
+		const mediaList = append(wrap, $('div.quiz-media-list'));
+		const status = append(wrap, $('div.quiz-status'));
+		const drawMedia = () => {
+			clearNode(mediaList);
+			media().forEach(m => {
+				const row = append(mediaList, $('div.quiz-media-row', { 'data-file': m.file, 'data-kind': m.type }));
+				append(row, icon(m.type === 'image' ? Codicon.fileMedia : m.type === 'audio' ? Codicon.unmute : Codicon.deviceCameraVideo), $('span.quiz-media-file', undefined, m.file));
+				const replacePart = (next: QuizContentPart) => { parts = parts.map(p => p === m ? next : p); onChange(parts, true); drawMedia(); };
+				if (m.type === 'audio' || m.type === 'video') {
+					for (const which of ['start', 'end'] as const) {
+						const inp = append(row, $<HTMLInputElement>(`input.quiz-media-${which}`, { type: 'number', min: '0', step: '1', placeholder: which === 'start' ? 'Start (s)' : 'End (s)', 'aria-label': `${which === 'start' ? 'Start' : 'End'} second of ${m.file}` }));
+						inp.value = m[which] !== undefined ? String(m[which]) : '';
+						inp.disabled = ro;
+						store.add(addDisposableListener(inp, 'change', () => { const v = inp.value === '' ? undefined : Math.max(0, Number(inp.value)); replacePart({ ...m, [which]: v }); }));
+					}
+				}
+				if (!ro) {
+					const rep = append(row, accButton('Replace', 'secondary', { small: true, className: 'quiz-media-replace' }));
+					const rm = append(row, accButton('Remove', 'secondary', { small: true, className: 'quiz-media-remove' }));
+					rep.onclick = e => { e.preventDefault(); pickFile(m.type === 'image' ? 'image/*' : m.type === 'audio' ? 'audio/*' : 'video/*', async (name, bytes) => { const file = await saveQuizMedia(options.env, name, bytes); replacePart({ ...m, file }); }); };
+					rm.onclick = e => { e.preventDefault(); parts = parts.filter(p => p !== m); onChange(parts, true); drawMedia(); };
+				}
+				if (m.type === 'audio') {
+					const tr = append(row, $<HTMLTextAreaElement>('textarea.quiz-media-transcript', { rows: '1', placeholder: 'Transcript (shown after submit)', 'aria-label': `Transcript of ${m.file}` }));
+					tr.value = m.transcript ?? '';
+					tr.disabled = ro;
+					store.add(addDisposableListener(tr, 'change', () => replacePart({ ...m, transcript: tr.value.trim() || undefined })));
+				}
+			});
+		};
+		drawMedia();
+		const addPart = (part: QuizContentPart) => { parts = [...parts, part]; onChange(parts, true); drawMedia(); };
+		const fileInput = append(wrap, $<HTMLInputElement>('input.quiz-file-input', { type: 'file', accept: 'image/*,audio/*,video/*', style: 'display: none;', 'aria-label': 'Media file' }));
+		// a picked file is added as media, unless a Replace asked for it (one time)
+		const addPicked = async (name: string, bytes: Uint8Array) => {
+			const kind = mediaKindOfFile(name, /\.(mp4|m4v|mov|mkv)$/i.test(name)) ?? 'image';
+			const file = await saveQuizMedia(options.env, name, bytes);
+			addPart(kind === 'image' ? { type: 'image', file } : kind === 'audio' ? { type: 'audio', file } : { type: 'video', file });
+		};
+		let onPicked: ((name: string, bytes: Uint8Array) => Promise<void>) | undefined;
+		const pickFile = (accept: string, done: (name: string, bytes: Uint8Array) => Promise<void>) => { fileInput.accept = accept; onPicked = done; fileInput.value = ''; fileInput.click(); };
+		store.add(addDisposableListener(fileInput, 'change', async () => {
+			const f = fileInput.files?.[0];
+			const handler = onPicked ?? addPicked;
+			onPicked = undefined;
+			if (!f) {
+				return;
+			}
+			try {
+				await handler(f.name, new Uint8Array(await f.arrayBuffer()));
+				clearNode(status);
+			} catch (e) {
+				status.replaceChildren(errorBox('Could not add the file.', (e as Error).message));
+			}
+		}));
+		if (ro) {
+			return;
+		}
+		const tools = append(wrap, $('div.quiz-content-tools'));
+		const addMedia = append(tools, accButton('Add image, audio or video', 'secondary', { icon: Codicon.fileMedia, small: true, className: 'quiz-add-media', attrs: { title: 'Pick a file; it is copied into the ticket\'s attachments (quiz folder). You can also paste an image into the text box.' } }));
+		addMedia.onclick = e => {
+			e.preventDefault();
+			pickFile('image/*,audio/*,video/*', addPicked);
+		};
+		const rec = append(tools, accButton('Record audio', 'secondary', { icon: Codicon.mic, small: true, className: 'quiz-record-btn', attrs: { title: 'Record from the microphone; the recording is added as audio' } }));
+		let recorder: MediaRecorder | undefined;
+		rec.onclick = async e => {
+			e.preventDefault();
+			if (recorder) {
+				recorder.stop();
+				return;
+			}
+			try {
+				const win = getWindow(root);
+				const stream = await win.navigator.mediaDevices.getUserMedia({ audio: true });
+				const chunks: Blob[] = [];
+				const r = new win.MediaRecorder(stream);
+				recorder = r;
+				r.ondataavailable = ev => { if (ev.data?.size) { chunks.push(ev.data); } };
+				r.onstop = async () => {
+					recorder = undefined;
+					stream.getTracks().forEach(t => t.stop());
+					clearNode(rec);
+					append(rec, icon(Codicon.mic), $('span', undefined, 'Record audio'));
+					try {
+						const blob = new Blob(chunks, { type: r.mimeType || 'audio/webm' });
+						const ext = /wav/.test(blob.type) ? 'wav' : /mp4|m4a/.test(blob.type) ? 'm4a' : 'webm';
+						const file = await saveQuizMedia(options.env, `recording-${new Date(now()).toISOString().slice(0, 19).replace(/[:T]/g, '-')}.${ext}`, new Uint8Array(await blob.arrayBuffer()));
+						addPart({ type: 'audio', file });
+					} catch (err) {
+						status.replaceChildren(errorBox('Could not save the recording.', (err as Error).message));
+					}
+				};
+				r.start();
+				clearNode(rec);
+				append(rec, icon(Codicon.debugStop), $('span', undefined, 'Stop recording'));
+			} catch (err) {
+				status.replaceChildren(errorBox('Could not use the microphone.', (err as Error).message));
+			}
+		};
+		store.add(addDisposableListener(ta, 'paste', async (e: ClipboardEvent) => {
+			const file = Array.from(e.clipboardData?.files ?? []).find(f => f.type.startsWith('image/'));
+			if (!file) {
+				return;
+			}
+			e.preventDefault();
+			try {
+				const ext = file.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+				const saved = await saveQuizMedia(options.env, file.name && file.name !== 'image.png' ? file.name : `pasted-image.${ext}`, new Uint8Array(await file.arrayBuffer()));
+				addPart({ type: 'image', file: saved });
+			} catch (err) {
+				status.replaceChildren(errorBox('Could not add the pasted image.', (err as Error).message));
+			}
+		}));
+	};
+
+	render();
+	return {
+		element: root,
+		setView: v => { view = v; render(); },
+		dispose: () => { store.dispose(); root.remove(); }
+	};
+}
+
+/** A new empty question of a type (the editor fills it in). */
+export function newQuestion(type: QuizQuestionType, id: string): IQuizQuestion {
+	const stem: QuizContentPart[] = [{ type: 'text', text: type === 'fill' ? 'The capital of France is ___.' : '' }];
+	switch (type) {
+		case 'single': return { id, type, stem, options: [{ id: 'a', content: [], correct: true }, { id: 'b', content: [] }] };
+		case 'multiple': return { id, type, stem, options: [{ id: 'a', content: [], correct: true }, { id: 'b', content: [], correct: true }, { id: 'c', content: [] }] };
+		case 'fill': return { id, type, stem, blanks: [{ accepted: ['Paris'] }] };
+		case 'order': return { id, type, stem, items: [{ id: 'i1', content: [] }, { id: 'i2', content: [] }, { id: 'i3', content: [], exclude: true }] };
+		case 'open': return { id, type, stem, keyPoints: [] };
+	}
+}

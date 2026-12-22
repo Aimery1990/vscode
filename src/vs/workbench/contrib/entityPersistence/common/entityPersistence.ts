@@ -9,6 +9,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { TicketChangeActorInput } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
+import type { IQuizGenerateSettings, IQuizQuestion, IQuizResult } from '../../customModules/common/quizComponent.js';
 
 export type EntityType = 'workspace' | 'job' | 'project' | 'task' | 'workflow' | 'case' | 'agent' | 'issue' | 'analysis' | 'folder' | 'file' | string;
 
@@ -58,6 +59,7 @@ export type CustomFieldType =
 	| 'shell'
 	| 'check'
 	| 'schedule'
+	| 'quiz'
 	| 'sub_workflow'
 	| 'ai_agent';
 
@@ -740,6 +742,20 @@ export interface ICustomField {
 	scheduleWeekdays?: string[];
 	scheduleMonthDays?: string[];
 	schedulePaused?: boolean;
+	/**
+	 * Quiz component (CI-220): the question set (visible JSON; media are files under the ticket's attachments/), the
+	 * pasted material, the ticked material ids ("text", "file:<name>", "card:<title>"), the AI settings (counts per
+	 * type, difficulty, language) and "make questions when the ticket runs".
+	 */
+	quizQuestions?: IQuizQuestion[];
+	quizMaterialText?: string;
+	quizMaterialSources?: string[];
+	quizGenerate?: IQuizGenerateSettings;
+	quizGenerateOnRun?: boolean;
+	/** Quiz (ticket value): the last submitted attempt, the number of attempts, the plays used per clip. */
+	quizLastResult?: IQuizResult;
+	quizAttempts?: number;
+	quizPlays?: Record<string, number>;
 	/** Check component: result of the last run (passed, actual value, expected condition, error). */
 	checkLastResult?: { passed: boolean; actual: string; expected: string; error?: string; at?: string; durationMs?: number };
 	defaultUrl?: string;

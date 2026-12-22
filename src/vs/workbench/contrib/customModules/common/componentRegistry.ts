@@ -974,6 +974,67 @@ export const COMPONENT_SPECS = {
 		nodePalette: { label: 'Schedule', accent: '#38bdf8', icon: Codicon.clock, tooltip: 'Runs this workflow by itself at set times.' }
 	},
 
+	quiz: {
+		type: 'quiz',
+		displayName: 'Quiz',
+		icon: Codicon.mortarBoard,
+		category: 'input',
+		usableIn: ['ticket'],
+		ai: 'exposed',
+		purpose: 'Practice questions from study material: written by hand or made by AI, answered and scored on the card.',
+		description: 'A practice quiz on a ticket. Question types: single, multiple, fill (blanks "___" in the stem), open (reference + keyPoints, scored by AI on request), order (items in the right order; exclude: true marks distractors). A stem, option, item, reference or explanation is a string or a list of parts: {type:"text",text} | {type:"image",file} | {type:"audio",file,transcript?,start?,end?} | {type:"video",file,start?,end?}; files are names under the ticket\'s attachments/ folder. Material for AI: quizMaterialText, the ticket\'s PDF / .md / .txt / .docx / audio / video files, other cards. Example question: {"type":"single","stem":"2+2?","options":[{"id":"a","content":"4","correct":true},{"id":"b","content":"5"}]}.',
+		runtime: 'In a run the card publishes the last quiz result (score, max, attempt, per question). With quizGenerateOnRun true and no questions yet, it first makes questions from the ticked material with the card\'s model (or the Default Model) and saves them on the ticket.',
+		props: [
+			{ name: 'quizQuestions', kind: 'objectArray', ticketValue: true, acceptsJson: true, description: 'The questions: [{id, type, stem, options | blanks | items | reference + keyPoints, explanation?, points?, playLimit?, source?: {material, location, quote}}].' },
+			{ name: 'quizMaterialText', kind: 'string', ticketValue: true, description: 'Study text pasted into the card (material for AI questions).' },
+			{ name: 'quizMaterialSources', kind: 'stringArray', ticketValue: true, description: 'Ticked material: "text", "file:<name under attachments>", "card:<card title>". Not set: all.' },
+			{ name: 'quizGenerate', kind: 'object', ticketValue: true, description: 'AI questions to make: {counts: {single, multiple, fill, open, order}, difficulty: easy | medium | hard, language?}.' },
+			{ name: 'quizGenerateOnRun', kind: 'boolean', default: false, ticketValue: true, description: 'true: when the ticket runs and the card has no questions, make them with AI.' },
+			{ name: 'targetProvider', kind: 'string', ticketValue: true, description: 'Provider of the model for making / scoring questions (empty: the Default Model).' },
+			{ name: 'targetModel', kind: 'string', ticketValue: true, description: 'Model for making / scoring questions (empty: the Default Model).' },
+			{ name: 'targetCredentialId', kind: 'string', role: 'editor', ticketValue: true, description: 'Credential of that model (empty: matched by provider).' },
+			{ name: 'quizLastResult', kind: 'object', role: 'state', description: 'The last submitted attempt: answers, per-question score, score, maxScore, durationMs, attempt.' },
+			{ name: 'quizAttempts', kind: 'number', role: 'state', description: 'How many times the quiz was submitted.' },
+			{ name: 'quizPlays', kind: 'object', role: 'state', description: 'Plays used per audio / video in the current attempt (for playLimit).' }
+		],
+		outputs: [
+			{ name: '{var}', type: 'object', when: 'both', description: 'the last result: {summary, questions, score, maxScore, attempt, durationMs, pending, results}', example: '{"summary": "Score 4 / 5 (attempt 1, 2:10)", "score": 4, "maxScore": 5}' },
+			{ name: '{Label}', type: 'object', when: 'both', description: 'same value in Python, by the card title' }
+		],
+		example: {
+			id: 'quiz_1',
+			label: 'Quiz',
+			type: 'quiz',
+			quizMaterialText: 'Water boils at 100 degrees Celsius at sea level.',
+			quizGenerate: { counts: { single: 2, fill: 1 }, difficulty: 'easy' },
+			quizGenerateOnRun: true
+		},
+		notes: [
+			'Not available in workflow nodes.',
+			'To make questions with AI from a tool: add the card with quizMaterialText (or attach files to the ticket), quizGenerate and quizGenerateOnRun true, then run the ticket (only this card).',
+			'Media files must exist under the ticket\'s attachments/ folder; the card copies the template\'s media into a new ticket.'
+		],
+		help: {
+			badge: 'Learning',
+			summary: 'Practice questions on a ticket: one answer, several answers, fill in the blanks, written answers and putting things in order. Write them yourself or let the AI make them from the ticket\'s material (pasted text, PDF, Word, text, audio and video). Questions can show images and play audio or video.',
+			designerConfig: [
+				{ name: 'Material', desc: 'Pasted text, plus the files and cards of the ticket (ticked in a list).' },
+				{ name: 'Make questions with AI', desc: 'How many of each type, difficulty, language, model. Each question cites its source; ones whose source is not found are marked.' },
+				{ name: 'Questions', desc: 'Change, delete or reorder questions; add an image, audio or video to any part; set points and a Play limit.' }
+			],
+			headline: 'How a Quiz Card Works in a Run',
+			steps: [
+				{ step: '1. Questions', detail: 'With "make questions when the ticket runs" on and no questions yet, the card makes them with AI first.' },
+				{ step: '2. Output', detail: 'The card publishes the last submitted result (score, attempt, time, per question).' }
+			],
+			variableResolution: '{output_var} in the ticket or workflow; TICKET_CONTEXT["<Title>"] or output_var in Python',
+			downstreamPassing: 'Later cards read the score, e.g. a Check on {quiz} or Python on TICKET_CONTEXT["Quiz"]["score"].',
+			syntaxExamples: ['{quiz}', 'TICKET_CONTEXT["Quiz"]'],
+			tips: ['The learner sees the transcript of a listening clip only after submitting.', 'Set Play limit to 2 for an exam-style listening question.']
+		},
+		templatePalette: { defaultName: 'Quiz' }
+	},
+
 	python: {
 		type: 'python',
 		displayName: 'Python (Code Automation)',
@@ -2082,7 +2143,7 @@ export const TEMPLATE_PALETTE_ORDER: readonly ComponentType[] = [
 	'parameters', 'prompt', 'ai_agent', 'tts', 'media_player', 'voice_note', 'browser', 'git', 'shell', 'check', 'schedule', 'python', 'http_request', 'table', 'output',
 	'create_tickets', 'run_tickets', 'get_outputs', 'display', 'sub_workflow', 'ssh',
 	'text', 'textarea', 'number', 'select', 'multiselect', 'switch', 'date', 'time', 'datetime', 'date_range', 'time_range', 'datetime_range',
-	'dynamic_list', 'attachment', 'button_group'
+	'dynamic_list', 'attachment', 'button_group', 'quiz'
 ];
 
 /** Components of the workflow editor "Node Components" palette; shown alphabetically by label (UI-72). Every entry needs `nodePalette`. */

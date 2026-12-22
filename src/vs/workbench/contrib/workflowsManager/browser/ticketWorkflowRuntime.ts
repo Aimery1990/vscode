@@ -26,6 +26,8 @@ import { ICustomModulesService } from '../../customModules/common/customModules.
 import { CredentialRunResolver, ICredentialVaultService, resolveCredentialRefsInPairs } from '../../customModules/common/credentialVault.js';
 import { browserSecretVariableNames, effectiveBrowserVariables, maskBrowserCredentialHeaders, maskBrowserCredentials, maskSecrets, mergeBrowserRequestHeaders, resolveBrowserCredentialUrl } from '../../customModules/common/browserCredentials.js';
 import { effectiveScheduleConfig, normalizeScheduleTicketValue, pickScheduleConfig, scheduleMainOutput } from '../../customModules/common/scheduleComponent.js';
+import { effectiveQuizConfig, normalizeQuizTicketValue, pickQuizConfig, quizMainOutput, quizOwnSettings } from '../../customModules/common/quizComponent.js';
+import { generateQuizQuestions, IQuizEnv, readChosenMaterials } from '../../customModules/browser/quizEngine.js';
 import { filterRunValues, IRemovedValue, isLegacyComponent, isSnapshotTicketType, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot } from '../../customModules/common/templateSnapshot.js';
 import { createDefaultFreestyleSchema, getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { SUB_WORKFLOW_TICKET_TYPE, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
@@ -3163,6 +3165,18 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							contextVariables[fieldLabel] = stepOutput;
 							contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
 							stepDetails = { schedule: stepOutput, paused: scheduleConfig.schedulePaused === true };
+							break;
+						}
+
+						case 'quiz': {
+							// Quiz component (CI-220): makes its questions with AI first when asked to and it has none; then
+							// publishes the last submitted result
+							const runFolder = ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri;
+							const quizRun = await this._runQuizCard(field, fieldLabel, customMetadata, fieldsToRun, runFolder);
+							stepOutput = quizRun.output;
+							contextVariables[fieldLabel] = stepOutput;
+							contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
+							stepDetails = quizRun.details;
 							break;
 						}
 
@@ -6999,6 +7013,42 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		} catch {
 			return undefined;
 		}
+	}
+
+	/**
+	 * CI-220: a Quiz card in a ticket run. With quizGenerateOnRun on and no questions yet, it reads the ticked material
+	 * and makes the questions with AI (saved as the ticket's own value); then it publishes the last submitted result.
+	 */
+	private async _runQuizCard(field: IRuntimeCustomField, fieldLabel: string, customMetadata: Record<string, string>, fields: readonly IRuntimeCustomField[], ticketFolder: URI): Promise<{ output: Record<string, unknown>; details: Record<string, unknown> }> {
+		const own = normalizeQuizTicketValue(customMetadata[fieldLabel] ?? customMetadata[field.id]) ?? {};
+		const template = pickQuizConfig(field);
+		let config = effectiveQuizConfig(template, own);
+		const details: Record<string, unknown> = {};
+		if (config.quizGenerateOnRun === true && !(config.quizQuestions ?? []).length) {
+			const env: IQuizEnv = this.instantiationService.invokeFunction(accessor => ({
+				fileService: this.fileService,
+				credentialService: (() => { try { return accessor.get(IAgentCredentialService); } catch { return undefined; } })(),
+				voiceModelService: (() => { try { return accessor.get(IVoiceModelService); } catch { return undefined; } })(),
+				ticketFolder,
+				mediaRoot: URI.joinPath(ticketFolder, 'attachments'),
+				otherCards: fields.filter(f => f !== field && f.id !== 'title' && f.id !== 'description').map(f => ({ label: f.label || f.id, type: String(f.type || ''), value: String(customMetadata[f.label || f.id] ?? customMetadata[f.id] ?? ''), field: f as unknown as Record<string, unknown> }))
+			}));
+			const { docs, errors } = await readChosenMaterials(env, config);
+			if (!docs.length) {
+				throw new Error(`Quiz '${fieldLabel}': no material to make questions from.${errors.length ? ` ${errors.join(' ')}` : ' Paste text into the card or attach a file to the ticket.'}`);
+			}
+			const res = await generateQuizQuestions(env, config, docs, []);
+			config = { ...config, quizQuestions: res.questions };
+			customMetadata[fieldLabel] = JSON.stringify(quizOwnSettings(template, config, own));
+			details.generated = res.questions.length;
+			details.model = `${res.model.providerId ? `${res.model.providerId} / ` : ''}${res.model.modelId}`;
+			if (res.problems.length || errors.length) {
+				details.problems = [...errors, ...res.problems];
+			}
+			this.logService.info(`[TicketWorkflowRuntime] Quiz '${fieldLabel}': made ${res.questions.length} question(s) with ${details.model} (${res.calls} call(s))`);
+		}
+		const output = quizMainOutput(config, own);
+		return { output, details: { ...details, summary: output.summary } };
 	}
 
 	private async _executePrompt(modelId: string, promptText: string, targetProviderId?: string, credentialId?: string): Promise<string> {

@@ -7,6 +7,7 @@ import { findPlaintextBrowserCredentials, normalizeBrowserCredentials } from './
 import { ConfigPropRole, IComponentConfigProp, getComponentProps, getComponentSpec } from './componentRegistry.js';
 import { IGitComponentConfig, validateGitConfig } from './gitComponent.js';
 import { scheduleConfigProblems } from './scheduleComponent.js';
+import { quizConfigProblems } from './quizComponent.js';
 import { IShellComponentConfig, validateShellConfig } from './shellComponent.js';
 
 /*
@@ -154,6 +155,15 @@ export function validateComponentConfig(type: string, config: Readonly<Record<st
 		// CI-179: times of day, weekdays / month days / date for the chosen repeat (only what was given is checked here)
 		for (const problem of scheduleConfigProblems(config)) {
 			if (!errors.some(e => e.prop === problem.prop) && (config[problem.prop] !== undefined || options.checkRequired !== false)) {
+				errors.push({ code: 'invalidValue', prop: problem.prop, message: `'${label}.${problem.prop}': ${problem.message}` });
+			}
+		}
+	}
+
+	if (spec.type === 'quiz') {
+		// CI-220: every question (types, options / blanks / items, media file names) and the AI settings
+		for (const problem of quizConfigProblems(config)) {
+			if (!errors.some(e => e.prop === problem.prop)) {
 				errors.push({ code: 'invalidValue', prop: problem.prop, message: `'${label}.${problem.prop}': ${problem.message}` });
 			}
 		}

@@ -170,6 +170,11 @@ export function createComponentField(item: IComponentPaletteItem, fields: readon
 			field.schedulePaused = false;
 			break;
 		}
+		case 'quiz':
+			// CI-220: no questions yet; the AI makes a few of each type when asked
+			field.quizQuestions = [];
+			field.quizGenerate = { counts: { single: 3, multiple: 1, fill: 1, open: 1, order: 1 }, difficulty: 'medium' };
+			break;
 		case 'python':
 			field.pythonPath = '';
 			field.pythonEnvMode = 'existing';

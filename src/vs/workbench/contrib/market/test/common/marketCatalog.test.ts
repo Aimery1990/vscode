@@ -92,7 +92,7 @@ suite('marketCatalog (UI-53)', () => {
 		const state = new MarketInstalledState();
 		assert.strictEqual(filterMarketByScope(all, 'installed', state).length, all.length, 'nothing loaded: all installed');
 		state.set({ version: 1, installed: DEFAULT_INSTALLED_COMPONENTS.map(id => ({ kind: 'component', id })), updatedAt: '' });
-		assert.strictEqual(filterMarketByScope(all, 'installed', state).length, 25);
+		assert.strictEqual(filterMarketByScope(all, 'installed', state).length, 26);
 		assert.strictEqual(filterMarketByScope(all, 'anyagent', state).length, all.length);
 		assert.strictEqual(filterMarketByScope(all, 'all', state).length, all.length);
 		const installedAi = marketListEntries(all, { scope: 'installed', tag: 'AI', query: 'agent' }, state).map(e => e.type);
