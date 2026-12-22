@@ -53,10 +53,10 @@ export async function showTemplateVersionHistory(deps: ITemplateVersionHistoryDe
 	const locations = await findTemplateLocations(deps.fileService, deps.globalTemplateDir, workspaceRoot, templateId);
 	const copy = locations.workspaceCopy && locations.workspaceCopy.root.toString() === workspaceRoot.toString() ? locations.workspaceCopy.module : undefined;
 	const current: IHistoryPick = copy
-		? { label: `In use: ${versionLabel(templateVersionOf(copy))}`, description: `this workspace's copy · based on global ${versionLabel(basedOnGlobalVersionOf(copy))}` }
-		: { label: `In use: global ${versionLabel(templateVersionOf(locations.global?.module))}`, description: 'this workspace has no copy of its own' };
+		? { label: `In use: ${versionLabel(templateVersionOf(copy))}`, description: `used in this workspace · based on global ${versionLabel(basedOnGlobalVersionOf(copy))}` }
+		: { label: `In use: global ${versionLabel(templateVersionOf(locations.global?.module))}`, description: 'the global template' };
 	if (entries.length === 0) {
-		deps.notificationService.info(`No earlier versions of "${templateName}" are kept for this workspace yet. A version is kept each time this workspace's copy is replaced.`);
+		deps.notificationService.info(`No earlier versions of "${templateName}" are kept for this workspace yet. A version is kept each time this workspace moves to another version.`);
 		return false;
 	}
 	const picked = await deps.quickInputService.pick<IHistoryPick>([

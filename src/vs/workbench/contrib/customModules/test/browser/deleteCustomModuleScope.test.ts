@@ -132,8 +132,8 @@ suite('CI-124 deleteCustomModule deletes one scope only', () => {
 		setTemplateSource(global, { kind: 'global', uri: globalFile });
 		assert.strictEqual(templateDeleteWorkspaceOf(global), undefined);
 		assert.strictEqual(templateDeleteWorkspaceOf(undefined), undefined);
-		assert.match(templateDeleteConfirmDetail('expense', undefined), /only the global template.*Other workspaces' copies and all existing tickets/);
-		assert.match(templateDeleteConfirmDetail('expense', wsA), /only this workspace's copy.*The global template is kept/);
+		assert.match(templateDeleteConfirmDetail('expense', undefined), /deletes the global template.*Workspaces that use it keep the version they use.*all existing tickets/);
+		assert.match(templateDeleteConfirmDetail('expense', wsA), /version of the template kept in this workspace.*The global template is kept/);
 	});
 
 	test('the descriptions state the one-scope rule', () => {

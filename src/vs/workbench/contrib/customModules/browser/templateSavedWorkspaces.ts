@@ -35,9 +35,9 @@ export interface ISavedWorkspacesResult {
 	readonly notMerged: string[];
 }
 
-/** "Saved as v3. No workspace has its own copy; all tickets use the new version." */
+/** "Saved as v3. No workspace uses an older version; new tickets use the new version." */
 export function noCopiesMessage(global: ICustomModule): string {
-	return `Saved as ${versionLabel(templateVersionOf(global))}. No workspace has its own copy; all tickets use the new version.`;
+	return `Saved as ${versionLabel(templateVersionOf(global))}. No workspace uses an older version; new tickets use the new version.`;
 }
 
 /** Updates the chosen copies: unchanged ones directly, changed ones through the merge panel (one at a time). */

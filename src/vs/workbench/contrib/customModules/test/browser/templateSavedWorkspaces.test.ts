@@ -108,6 +108,6 @@ suite('after "Save Module Schema": the workspaces with a copy (CI-93)', () => {
 		const none = await offerWorkspaceUpdates({ fileService, notificationService: notification, globalTemplateDir: globalDir, workspaces: [{ uri: wsC, name: 'Gamma' }] }, g2, async () => { panelShown = true; return undefined; }, async () => { throw new Error('no merge'); });
 		assert.deepStrictEqual([none.shown, panelShown], [false, false]);
 		assert.deepStrictEqual(notes, [noCopiesMessage(g2)]);
-		assert.strictEqual(noCopiesMessage(g2), 'Saved as v2. No workspace has its own copy; all tickets use the new version.');
+		assert.strictEqual(noCopiesMessage(g2), 'Saved as v2. No workspace uses an older version; new tickets use the new version.');
 	});
 });

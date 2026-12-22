@@ -492,9 +492,9 @@ export function templateDeleteWorkspaceOf(template: object | undefined): URI | u
 /** CI-124: the confirm-dialog text of a UI template delete in that scope. */
 export function templateDeleteConfirmDetail(moduleId: string, workspaceUri: URI | undefined): string {
 	const what = workspaceUri
-		? `This deletes only this workspace's copy of the template (${moduleId}.yaml in ${workspaceUri.fsPath}/.agents/entity_type). The global template is kept.`
-		: `This deletes only the global template (${moduleId}.yaml). The copies of this template saved in workspaces are kept.`;
-	return `${what} Other workspaces' copies and all existing tickets of this type (with their template snapshots) are kept and keep their data.`;
+		? `This deletes the version of the template kept in this workspace (${moduleId}.yaml in ${workspaceUri.fsPath}/.agents/entity_type). The global template is kept.`
+		: `This deletes the global template (${moduleId}.yaml). Workspaces that use it keep the version they use.`;
+	return `${what} Other workspaces and all existing tickets of this type (with their template snapshots) are kept and keep their data.`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -519,13 +519,20 @@ export interface IAvailableTemplateVersion {
 	readonly latest: boolean;
 }
 
-const SOURCE_LABELS: Record<TemplateVersionSource, string> = {
-	workspace: 'workspace current', global: 'global current', workspaceHistory: 'workspace history', globalHistory: 'global history'
-};
+/** UI-203: where a version comes from, naming the workspace ("used in Find-Jobs"), never "workspace current". */
+function sourceLabel(source: TemplateVersionSource, workspaceName: string | undefined): string {
+	const ws = workspaceName ? workspaceName : 'this workspace';
+	switch (source) {
+		case 'workspace': return `used in ${ws}`;
+		case 'workspaceHistory': return `earlier in ${ws}`;
+		case 'global': return 'global template';
+		case 'globalHistory': return 'global history';
+	}
+}
 
-/** "v3 · 2026-11-29 10:12:03 · workspace current, global history" */
-export function describeAvailableVersion(v: IAvailableTemplateVersion): string {
-	return [versionLabel(v.version), ...(v.date ? [v.date] : []), v.sources.map(s => SOURCE_LABELS[s]).join(', ')].join(' · ');
+/** "v3 · 2026-11-29 10:12:03 · used in Find-Jobs, global history" */
+export function describeAvailableVersion(v: IAvailableTemplateVersion, workspaceName?: string): string {
+	return [versionLabel(v.version), ...(v.date ? [v.date] : []), v.sources.map(s => sourceLabel(s, workspaceName)).join(', ')].join(' · ');
 }
 
 function dateOf(mod: ICustomModule | undefined): string | undefined {
@@ -618,13 +625,13 @@ export interface ITicketVersionPick {
  * CI-99: the rows of the ticket's "Change Template Version" pick: the workspace's versions (newest first); the
  * workspace's current template is tagged "Latest", the ticket's own version "Current", the others upgrade / downgrade.
  */
-export function ticketVersionPicks(versions: readonly IAvailableTemplateVersion[], ticketHash: string, ticketVersion: number | undefined): ITicketVersionPick[] {
+export function ticketVersionPicks(versions: readonly IAvailableTemplateVersion[], ticketHash: string, ticketVersion: number | undefined, workspaceName?: string): ITicketVersionPick[] {
 	return versions.map(v => {
 		const current = v.hash === ticketHash;
 		const direction = versionChangeDirection(ticketVersion, v.version);
 		const tags = [...(v.latest ? ['Latest'] : []), ...(current ? ['Current'] : [])];
 		const move = current ? [] : [direction === 'upgrade' ? 'upgrade' : direction === 'downgrade' ? 'downgrade' : 'change'];
-		return { label: describeAvailableVersion(v), description: [...tags, ...move].join(' · '), version: v, current };
+		return { label: describeAvailableVersion(v, workspaceName), description: [...tags, ...move].join(' · '), version: v, current };
 	});
 }
 

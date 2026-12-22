@@ -5,8 +5,8 @@
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ICustomModule } from '../../entityPersistence/common/entityPersistence.js';
-import { findTemplateInDir, globalTemplateHistoryDir, normalizeTemplateFields, templateContentHash, templateVersionOf } from './templateSnapshot.js';
-import { basedOnGlobalVersionOf, listTemplateHistoryDir, templateFromChoices, writeWorkspaceTemplateCopy } from './templateVersions.js';
+import { findTemplateInDir, globalTemplateHistoryDir, normalizeTemplateFields, SAVED_BASE_FILE_NAME, templateContentHash, templateHistoryDir, templateVersionOf } from './templateSnapshot.js';
+import { backupTemplateToDir, basedOnGlobalVersionOf, listTemplateHistoryDir, templateFromChoices, writeWorkspaceTemplateCopy } from './templateVersions.js';
 import { parseTemplateYaml } from './templateYaml.js';
 
 /*
@@ -109,6 +109,13 @@ export async function findWorkspaceTemplateCopies(fileService: IFileService, glo
  */
 export async function updateCopyToGlobal(fileService: IFileService, copy: Pick<IWorkspaceTemplateCopy, 'root' | 'uri'>, global: ICustomModule, now: Date = new Date()): Promise<ICustomModule> {
 	const template = templateFromChoices(global, normalizeTemplateFields(global), new Map());
+	// UI-203: the copy's last saved version kept aside during auto-saves (CI-87) goes to the history too (nothing lost),
+	// and no longer stands for the new content
+	const base = URI.joinPath(templateHistoryDir(copy.root, template.id), SAVED_BASE_FILE_NAME);
+	if (await fileService.exists(base)) {
+		await backupTemplateToDir(fileService, templateHistoryDir(copy.root, template.id), base, now);
+		await fileService.del(base);
+	}
 	await writeWorkspaceTemplateCopy(fileService, copy.root, copy.uri, template, now);
 	return template;
 }

@@ -88,7 +88,7 @@ suite('UI-95 templates deleted from the global templates', () => {
 	});
 
 	test('texts and the available templates', async () => {
-		assert.strictEqual(GLOBAL_DELETED_TEMPLATE_TOOLTIP, 'Deleted from the global templates; this workspace\'s copy is used.');
+		assert.strictEqual(GLOBAL_DELETED_TEMPLATE_TOOLTIP, 'Deleted from the global templates; this workspace still uses the version it had.');
 		assert.match(globalDeletedTemplateNotice('Expense'), /Template 'Expense' was deleted from the global templates/);
 		assert.deepStrictEqual(await listAvailableTemplateLabels(fileService, globalDir, URI.joinPath(wsA, 'EXP-1')), ['Expense (expense)', 'Local (local)']);
 	});
