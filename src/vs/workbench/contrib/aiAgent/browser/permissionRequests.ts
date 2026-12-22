@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { leftOutCallOf } from '../common/leftOutCalls.js';
 import { $, append } from '../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -353,32 +354,8 @@ export function askCardPermission(notifications: INotificationService | undefine
 // CI-217: "Some protected items were left out of this result." -> Allow access… -> Run again
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** CI-217: a call whose result left protected items out; the user may open access and run it again. */
-export interface ILeftOutCall {
-	/** The protected entries (ids, never paths) it left out. */
-	readonly entries: readonly string[];
-	/** The project the access is for. */
-	readonly project?: string;
-	/** The workspace of the run (the "This workspace" scope). */
-	readonly workspace?: string;
-	/** The level the call needed ("change": a command that changes things). */
-	readonly level?: 'read' | 'change';
-	readonly who: string;
-	/** Runs the same call again with these entries allowed once (and any grant just made); the sentence to show. */
-	readonly rerun: (once: readonly string[]) => Promise<string>;
-}
-
-const leftOutCalls = new Map<string, ILeftOutCall>();
-
-/** CI-217: keeps a call that left protected items out (the step shows "Allow access…"); returns its key. */
-export function registerLeftOut(call: ILeftOutCall): string {
-	const key = `leftout-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-	leftOutCalls.set(key, call);
-	while (leftOutCalls.size > 200) {
-		leftOutCalls.delete(leftOutCalls.keys().next().value!);
-	}
-	return key;
-}
+export type { ILeftOutCall } from '../common/leftOutCalls.js';
+export { registerLeftOut } from '../common/leftOutCalls.js';
 
 /** CI-217: the muted note of a step whose result left protected items out (shown to the user only). */
 export const LEFT_OUT_NOTE = 'Some protected items were left out of this result.';
@@ -400,7 +377,7 @@ export function renderLeftOutNote(parent: HTMLElement, key: string): HTMLElement
  * gets the new result as a normal tool result).
  */
 export function openAllowAccessDialog(key: string): void {
-	const call = leftOutCalls.get(key);
+	const call = leftOutCallOf(key);
 	const service = agentPermissionsForViews();
 	const doc = mainWindow.document;
 	const overlay = append(doc.body, $('div.anyagent-allow-access-dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Allow access to protected items', style: 'position: fixed; inset: 0; z-index: 2600; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.35);' }));
