@@ -518,7 +518,7 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 			workLogContent += `- **Update Datetime**: ${fullLogDateTime}\n`;
 			workLogContent += `- **Update By**: User\n\n`;
 			workLogContent += `### User Request\n`;
-			workLogContent += `Initialize standard 4-MD files for ${type} '${snapshot.entityName}'.\n\n`;
+			workLogContent += `Initialize standard files for ${type} '${snapshot.entityName}'.\n\n`;
 			workLogContent += `### Update Summary\n`;
 			workLogContent += `Created standard ticket configuration and documentation files in .agents directory.\n\n`;
 			workLogContent += `### Update Details\n`;
@@ -527,7 +527,7 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 			workLogContent += `- Initialized \`README.md\` with ticket overview.\n`;
 			workLogContent += `- Initialized \`worklog.md\` work log record.\n\n`;
 			workLogContent += `### Update Conclusion\n`;
-			workLogContent += `Standard 4-MD files initialized successfully.\n\n`;
+			workLogContent += `Standard files initialized successfully.\n\n`;
 			workLogContent += `### Commit\n`;
 			workLogContent += `- **Repo**: None\n`;
 			workLogContent += `- **Branch**: None\n`;

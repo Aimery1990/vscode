@@ -414,7 +414,7 @@ export class SetupAgent extends Disposable implements IChatAgentImplementation {
 							worklog_record: {
 								user_request: userPrompt,
 								update_summary: `Created ${ticketType} "${title}"`,
-								update_details: [`Initialized standard 4-MD files for ${ticketType} under ${displayWorkspaceName}`],
+								update_details: [`Initialized standard files for ${ticketType} under ${displayWorkspaceName}`],
 								update_conclusion: `Successfully created ${ticketType}`
 							}
 						},
