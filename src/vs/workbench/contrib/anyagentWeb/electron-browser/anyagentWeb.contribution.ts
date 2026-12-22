@@ -537,6 +537,8 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				return { ok: true, result: await this.actions().stopRun(plan.workspaceId, plan.ticketId, plan.cardId) };
 			case 'resumeWorkflow':
 				return { ok: true, result: await this.actions().resumeWorkflow(plan.workspaceId, plan.ticketId) };
+			case 'answerDecision':
+				return { ok: true, result: await this.actions().answerDecision(plan.workspaceId, plan.ticketId, plan.decisionId, plan.buttonId, plan.stop) };
 		}
 	}
 }

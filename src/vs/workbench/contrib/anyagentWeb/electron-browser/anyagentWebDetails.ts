@@ -9,6 +9,8 @@
  * ticket page's type visual and Work Log entries. Read-only: nothing is written, and only what the app shows anyway.
  */
 
+import { IHumanDecisionService, ticketFolderPathOf, ticketKeyOf } from '../../workflowsManager/common/humanDecision.js';
+import { IWorkflowExecutionService } from '../../workflowsManager/common/workflowExecutionService.js';
 import { relativePath, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
@@ -55,8 +57,29 @@ export class AnyAgentWebDetails {
 	constructor(
 		@IWorkspacesExplorerService private readonly workspacesService: IWorkspacesExplorerService,
 		@ICustomModulesService private readonly customModulesService: ICustomModulesService,
-		@IFileService private readonly fileService: IFileService
+		@IFileService private readonly fileService: IFileService,
+		@IHumanDecisionService private readonly decisions: IHumanDecisionService,
+		@IWorkflowExecutionService private readonly workflowExecution: IWorkflowExecutionService
 	) { }
+
+	/** UI-197: the tickets (folder keys) a decision waits on: its own ticket, and the workflow whose run waits. */
+	private waitingDecisionKeys(): Map<string, number> {
+		const keys = new Map<string, number>();
+		const add = (uri: string | undefined) => {
+			// a workflow run's URI may be its canvas file (<folder>/.agents/workflow_flowchart.json): its folder counts
+			const k = uri ? ticketKeyOf(ticketFolderPathOf(uri)) : '';
+			if (k) {
+				keys.set(k, (keys.get(k) ?? 0) + 1);
+			}
+		};
+		for (const p of this.decisions.getPending()) {
+			add(p.ticketUri);
+			if (p.workflowRunId) {
+				add(this.workflowExecution.getRun(p.workflowRunId)?.workflowUri);
+			}
+		}
+		return keys;
+	}
 
 	/** UI-113: the folder of a managed workspace by its ID (`CODE-0000` or the code), or undefined. */
 	workspaceUriOf(workspaceId: unknown): Promise<URI | undefined> {
@@ -174,6 +197,13 @@ export class AnyAgentWebDetails {
 
 		const types = new Set<string>();
 		const reads: Promise<void>[] = [];
+		const waiting = this.waitingDecisionKeys();
+		const pendingRuns = new Map<string, number>();
+		for (const p of this.decisions.getPending()) {
+			if (p.workflowRunId) {
+				pendingRuns.set(p.workflowRunId, (pendingRuns.get(p.workflowRunId) ?? 0) + 1);
+			}
+		}
 		const visit = (nodes: IAnyAgentWebTreeNode[]) => {
 			for (const node of nodes) {
 				if (node.node_kind === 'folder') {
@@ -194,6 +224,13 @@ export class AnyAgentWebDetails {
 					}
 					if (s.checkRun) {
 						node.check_run = { state: s.checkRun.state, tooltip: maskSecretsInTextForWeb(s.checkRun.tooltip) };
+					}
+					// UI-197: a run waits here for a person's decision (the web answers it on the ticket page)
+					// (a workflow: the decisions of the run its canvas shows, as getRunState finds them)
+					const activeRunId = s.resource && pendingRuns.size ? this.workflowExecution.getActiveRun(s.resource)?.runId : undefined;
+					const waitingCount = (s.resource ? waiting.get(ticketKeyOf(s.resource.toString())) : undefined) || (activeRunId ? pendingRuns.get(activeRunId) : undefined);
+					if (waitingCount) {
+						node.waiting_decisions = waitingCount;
 					}
 					if (s.resource) {
 						const resource = s.resource;

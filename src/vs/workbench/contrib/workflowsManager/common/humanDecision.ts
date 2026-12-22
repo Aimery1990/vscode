@@ -161,7 +161,26 @@ export interface IHumanDecisionService {
 	cancel(id: string): void;
 	cancelForWorkflowRun(runId: string): void;
 	cancelAll(): void;
+	/**
+	 * UI-197: a decision that stopped waiting a short while ago (answered, stopped or cancelled), so another device can
+	 * say who answered it ("Answered on your computer by User"). Kept in memory, the newest {@link ENDED_DECISIONS_KEPT}.
+	 */
+	getEnded(id: string): IEndedHumanDecision | undefined;
+	/** UI-197: the decisions that ended lately, oldest first. */
+	listEnded(): readonly IEndedHumanDecision[];
 }
+
+/** UI-197: how a decision stopped waiting: the chosen button (decision), or none (stopped / cancelled). */
+export interface IEndedHumanDecision {
+	readonly entry: IPendingHumanDecision;
+	readonly decision?: IHumanDecision;
+	/** "Stop this run" ended the run instead of a button. */
+	readonly stopped?: boolean;
+	readonly endedAt: number;
+}
+
+/** UI-197: how many ended decisions are kept for {@link IHumanDecisionService.getEnded}. */
+export const ENDED_DECISIONS_KEPT = 100;
 
 /** Buttons of a Button Group; the same Approve / Reject defaults as the ticket card when none are defined. */
 export function normalizeDecisionButtons(buttons: readonly IActionButton[] | undefined): IDecisionButton[] {
@@ -337,8 +356,30 @@ export function ticketKeyOf(uri: string | undefined): string {
 export class PendingHumanDecisions {
 	private readonly _pending = new Map<string, { readonly entry: IPendingHumanDecision; readonly resolve: (decision: IHumanDecision | undefined) => void; readonly stopRun?: () => void }>();
 	private _counter = 0;
+	/** UI-197: the decisions that ended lately (newest last), see {@link IHumanDecisionService.getEnded}. */
+	private readonly _ended = new Map<string, IEndedHumanDecision>();
 
 	constructor(private readonly _onChange: () => void = () => { }) { }
+
+	ended(id: string): IEndedHumanDecision | undefined {
+		return this._ended.get(id);
+	}
+
+	endedList(): IEndedHumanDecision[] {
+		return [...this._ended.values()];
+	}
+
+	private _remember(ended: IEndedHumanDecision): void {
+		this._ended.delete(ended.entry.id);
+		this._ended.set(ended.entry.id, ended);
+		while (this._ended.size > ENDED_DECISIONS_KEPT) {
+			const oldest = this._ended.keys().next().value;
+			if (oldest === undefined) {
+				break;
+			}
+			this._ended.delete(oldest);
+		}
+	}
 
 	list(): IPendingHumanDecision[] {
 		return Array.from(this._pending.values()).map(p => p.entry);
@@ -375,6 +416,7 @@ export class PendingHumanDecisions {
 		}
 		const decision = buildHumanDecision(button, by, now);
 		this._pending.delete(id);
+		this._remember({ entry: pending.entry, decision, endedAt: now.getTime() });
 		pending.resolve(decision);
 		this._onChange();
 		return decision;
@@ -386,6 +428,7 @@ export class PendingHumanDecisions {
 		if (!pending) {
 			return;
 		}
+		this._remember({ entry: pending.entry, stopped: true, endedAt: Date.now() });
 		try {
 			pending.stopRun?.();
 		} finally {
@@ -397,6 +440,9 @@ export class PendingHumanDecisions {
 		const pending = this._pending.get(id);
 		if (pending) {
 			this._pending.delete(id);
+			if (!this._ended.has(id)) {
+				this._remember({ entry: pending.entry, endedAt: Date.now() });
+			}
 			pending.resolve(undefined);
 			this._onChange();
 		}

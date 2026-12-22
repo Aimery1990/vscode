@@ -29,6 +29,8 @@
  * Agent card's Continue with `continue: true`), `stopRun` stops a run the web may stop (an AI Agent card, a workflow
  * run, a ticket run started from the web) and `resumeWorkflow` goes on with a paused workflow run. They change no
  * setting or value of a ticket; workflow tickets can now be run with `runTicket` too (they run their flowchart).
+ * UI-197 (ANYAG-0949): `answerDecision` answers a waiting Action Buttons (human decision) step with one of its own
+ * options, or stops that run ("Stop this run"), like its buttons on the computer (see anyagentWebDecision.ts).
  */
 import { AgentCentralThinking, parseThinking } from '../../centeredChat/common/agentCentralThinking.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -41,7 +43,7 @@ import { checkWebAudioOffset, checkWebAudioPath, IWebAudioPath } from './anyagen
 import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'runCard', 'stopRun', 'resumeWorkflow'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'runCard', 'stopRun', 'resumeWorkflow', 'answerDecision'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -86,6 +88,8 @@ export type AnyAgentWebPlan =
 	| { readonly kind: 'runCard'; readonly workspaceId: string; readonly ticketId: string; readonly cardId: string; readonly continueRun: boolean }
 	| { readonly kind: 'stopRun'; readonly workspaceId: string; readonly ticketId: string; readonly cardId?: string }
 	| { readonly kind: 'resumeWorkflow'; readonly workspaceId: string; readonly ticketId: string }
+	/** UI-197: answer a waiting human decision (one of its buttons), or "Stop this run" (stop: true) */
+	| { readonly kind: 'answerDecision'; readonly workspaceId: string; readonly ticketId: string; readonly decisionId: string; readonly buttonId?: string; readonly stop: boolean }
 	| { readonly kind: 'error'; readonly error: string };
 
 function str(v: unknown): string | undefined {
@@ -320,6 +324,31 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 			}
 			return { kind: 'ttsAudio', workspaceId, ticketId, audio: audio.value, offset: offset.value };
 		}
+		case 'answerDecision': {
+			const workspaceId = str(p.workspace_id);
+			const ticketId = str(p.ticket_id);
+			const decisionId = typeof p.decision_id === 'string' ? p.decision_id.trim() : '';
+			const buttonId = typeof p.button_id === 'string' ? p.button_id.trim() : '';
+			if (!workspaceId) {
+				return { kind: 'error', error: 'workspace_id is missing.' };
+			}
+			if (!ticketId) {
+				return { kind: 'error', error: 'ticket_id is missing.' };
+			}
+			if (!decisionId) {
+				return { kind: 'error', error: 'decision_id is missing (the waiting decision to answer).' };
+			}
+			if (p.stop !== undefined && typeof p.stop !== 'boolean') {
+				return { kind: 'error', error: 'stop must be true or false.' };
+			}
+			if (p.stop === true) {
+				return buttonId ? { kind: 'error', error: 'Give either button_id or stop: true, not both.' } : { kind: 'answerDecision', workspaceId, ticketId, decisionId, stop: true };
+			}
+			if (!buttonId) {
+				return { kind: 'error', error: 'button_id is missing (the id of the option to choose).' };
+			}
+			return { kind: 'answerDecision', workspaceId, ticketId, decisionId, buttonId, stop: false };
+		}
 		case 'runCard':
 		case 'stopRun':
 		case 'resumeWorkflow': {
@@ -381,6 +410,8 @@ export interface IAnyAgentWebTreeNode {
 	failure?: string;
 	/** last run result of a ticket with Check cards */
 	check_run?: { state: 'passed' | 'failed' | 'notRun'; tooltip: string };
+	/** UI-197: how many decisions a run waits on here (the ticket's own Action Buttons, or its workflow's run) */
+	waiting_decisions?: number;
 	/**
 	 * UI-138 (ANYAG-0694): `'folder'` for a plain folder row (no ticket.md), e.g. a workflow's CI-155 run folder holding
 	 * the tickets one run made. `ticket_id` is then its Ticket Path (unique), `title` its folder name.
