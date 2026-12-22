@@ -11,15 +11,20 @@ import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { CountTokensCallback, ILanguageModelToolsService, IToolData, IToolImpl, IToolInvocation, IToolResult, ToolDataSource, ToolProgress } from '../../chat/common/tools/languageModelToolsService.js';
+import { isMemoryOff, workspaceIdsOf } from '../common/agentMemoryLocation.js';
 import {
-	closeMemoryNames, IAgentMemoryService, IMemoryRecord, isMemoryScope, MEMORY_LIST_TOOL_ID, MEMORY_OFF_MESSAGE, MEMORY_READ_TOOL_ID, MEMORY_TYPES,
-	MEMORY_WRITE_TOOL_ID, MemoryScope, normalizeMemoryName, parseChatSource
+	closeMemoryNames, IAgentMemoryService, IMemoryCallContext, IMemoryRecord, MEMORY_LIST_TOOL_ID, MEMORY_OFF_MESSAGE, MEMORY_READ_TOOL_ID, MEMORY_TYPES,
+	MEMORY_WRITE_TOOL_ID, normalizeMemoryName, parseChatSource
 } from '../common/agentMemory.js';
 
 /*
  * CI-161: the three long-term memory tools of Agent Central (ANYAG-0705 list, ANYAG-0706 read, ANYAG-0707 write).
  * CI-189 / CI-197: an AI Agent card gets list, read and the chat search with "Read memory" (ticked by default) and
  * write with "Change memory".
+ * CI-222 (ANYAG-0944): scopes "chat" (where the chat's memory goes: its own folder, its workspace or a folder the user
+ * picked; the default in a chat), "shared" (the account's Shared memory; "user" is the old word) and "workspace" (the
+ * workspace_id given, else the chat's linked workspace; never a workspace picked by itself). Private memories are only
+ * counted; reading them asks the user (identity check) through Agent Central.
  */
 
 function ok(data: unknown, message: string): IToolResult {
@@ -30,11 +35,18 @@ function fail(error: string, extra: Record<string, unknown> = {}): IToolResult {
 	return { content: [{ kind: 'text', value: JSON.stringify({ success: false, error, ...extra }, undefined, 2) }], toolResultError: error, toolResultMessage: `Error: ${error}` };
 }
 
-const WORKSPACE_ID_PARAM: IJSONSchema = { type: 'string', description: 'Only for scope "workspace": the workspace code (e.g. DEMO), root ticket ID (DEMO-0000), name or folder path. Omitted: the current workspace (the one the system prompt names under Workspace memory).' };
+const WORKSPACE_ID_PARAM: IJSONSchema = { type: 'string', description: 'The workspace the memory is about: code (e.g. DEMO), name or folder; several: "A, B". Omitted: the workspace linked to the chat.' };
+const SCOPE_WORDS = '"chat" (this chat\'s memory), "shared" (the user\'s lasting preferences) or "workspace"';
 
-function summary(m: IMemoryRecord) {
+function summary(m: IMemoryRecord, scope: string) {
 	const chat = parseChatSource(m.source);
-	return { scope: m.scope, name: m.name, description: m.description, type: m.type, updated: m.updated, source: m.source, ...(chat ? { source_chat_session_id: chat.sessionId } : {}) };
+	return { scope, name: m.name, description: m.description, type: m.type, updated: m.updated, source: m.source, ...(chat ? { source_chat_session_id: chat.sessionId } : {}) };
+}
+
+/** CI-222: the scope words the AI may use ("user" is the old word for "shared"). */
+function scopeArg(raw: unknown): string | undefined {
+	const s = raw === undefined || raw === null ? '' : String(raw).trim().toLowerCase();
+	return s === 'user' ? 'shared' : s || undefined;
 }
 
 // -------------------------------------------------------------
@@ -48,15 +60,15 @@ export class MemoryListTool implements IToolImpl {
 			id: MEMORY_LIST_TOOL_ID,
 			toolReferenceName: 'memoryList',
 			displayName: localize('memory.tool.list.displayName', "List Memories"),
-			userDescription: localize('memory.tool.list.userDescription', "List the long-term memories of Agent Central (User and Workspace)"),
-			modelDescription: 'List the long-term memories (short notes kept between conversations). scope "user" = the user\'s own preferences (every workspace), "workspace" = the current workspace\'s conventions and decisions (or the workspace named by workspace_id), "all" (default) = both. Returns for each memory: scope, name, description, type (preference, correction, decision, fact or project), updated (YYYY-MM-DD HH:mm:ss), source (where it came from), plus the folder of each scope. Read one memory\'s full text with anyagent_memory_read. When the user turned off "Use memory", nothing is listed and the result says memory is off.',
+			userDescription: localize('memory.tool.list.userDescription', "List the long-term memories of Agent Central"),
+			modelDescription: 'List long-term memories (name, description, type, updated, source) and each folder. Private memories are only counted.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.book,
 			inputSchema: {
 				type: 'object',
 				properties: {
-					scope: { type: 'string', enum: ['user', 'workspace', 'all'], description: 'Which memories: "user", "workspace" or "all" (default).' },
+					scope: { type: 'string', enum: ['chat', 'shared', 'workspace', 'all'], description: `${SCOPE_WORDS}, or "all" (default).` },
 					workspace_id: WORKSPACE_ID_PARAM
 				}
 			}
@@ -69,33 +81,47 @@ export class MemoryListTool implements IToolImpl {
 				return ok({ success: true, memory_off: true, message: MEMORY_OFF_MESSAGE, memories: [] }, 'Memory is off.');
 			}
 			const p = invocation.parameters ?? {};
-			const scopeArg = p.scope === undefined || p.scope === null || p.scope === '' ? 'all' : String(p.scope);
-			if (scopeArg !== 'all' && !isMemoryScope(scopeArg)) {
-				return fail(`Unknown scope "${scopeArg}". Use "user", "workspace" or "all".`);
+			const ctx = this.memory.callContext(invocation.callId);
+			const ref = ctx?.ref;
+			const wanted = scopeArg(p.scope) ?? 'all';
+			if (!['all', 'chat', 'shared', 'workspace'].includes(wanted)) {
+				return fail(`Unknown scope "${String(p.scope)}". Use ${SCOPE_WORDS} or "all".`);
 			}
-			const scopes: MemoryScope[] = scopeArg === 'all' ? ['user', 'workspace'] : [scopeArg];
+			const workspaceId = p.workspace_id ? String(p.workspace_id) : undefined;
+			// CI-222: "all" = this chat's base memory, Shared, and each workspace of the chat (connected ones)
+			const places = [...new Set([...(workspaceId ? [workspaceId] : []), ...(ref?.workspace ? [ref.workspace] : []), ...(ref?.settings?.places ?? []).filter(x => !x.disconnected).map(x => x.workspace)])];
+			const scopes: { scope: string; id?: string }[] = wanted === 'all' ? [...(ref ? [{ scope: 'chat' }] : []), { scope: 'shared' }, ...places.map(id => ({ scope: 'workspace', id }))] : [{ scope: wanted, id: workspaceId }];
 			const memories: ReturnType<typeof summary>[] = [];
 			const folders: Record<string, string> = {};
 			const notes: string[] = [];
-			for (const scope of scopes) {
-				const s = await this.memory.store(scope, p.workspace_id ? String(p.workspace_id) : undefined);
+			const seen = new Set<string>();
+			let privateCount = 0;
+			for (const { scope, id } of scopes) {
+				const s = await this.memory.storeFor(scope, id, ref);
 				if (!s.ok) {
-					if (scopeArg !== 'all') {
+					if (wanted !== 'all') {
 						return fail(s.error);
 					}
 					notes.push(s.error);
 					continue;
 				}
-				folders[scope] = s.store.folder.fsPath;
-				if (s.workspace) {
-					folders.workspace_name = s.workspace.name;
-					if (s.workspace.code) {
-						folders.workspace_id = s.workspace.code;
-					}
+				if (seen.has(s.store.folder.fsPath)) {
+					continue; // the chat's memory is this workspace's memory
 				}
-				memories.push(...(await s.store.list()).map(summary));
+				seen.add(s.store.folder.fsPath);
+				folders[scope === 'workspace' ? s.label : scope] = `${s.label}: ${s.store.folder.fsPath}`;
+				if (s.workspace) {
+					ctx?.notePlace?.((s.workspace.code || s.workspace.name).toUpperCase());
+				}
+				const all = (await s.store.list()).filter(m => !isMemoryOff(ref?.settings, s.store.folder.fsPath, m.name));
+				const hidden = all.filter(m => m.private).length;
+				privateCount += hidden;
+				if (hidden) {
+					notes.push(`${s.label}: ${hidden} private ${hidden === 1 ? 'memory' : 'memories'} (names not shown; ${MEMORY_READ_TOOL_ID} with private true asks the user).`);
+				}
+				memories.push(...all.filter(m => !m.private).map(m => summary(m, scope)));
 			}
-			return ok({ success: true, count: memories.length, folders, memories, ...(notes.length ? { notes } : {}) }, `Found ${memories.length} memor${memories.length === 1 ? 'y' : 'ies'}.`);
+			return ok({ success: true, count: memories.length, ...(privateCount ? { private_count: privateCount } : {}), folders, memories, ...(notes.length ? { notes } : {}) }, `Found ${memories.length} memor${memories.length === 1 ? 'y' : 'ies'}.`);
 		} catch (err) {
 			return fail(`Failed to list memories: ${(err as Error)?.message || err}`);
 		}
@@ -114,18 +140,19 @@ export class MemoryReadTool implements IToolImpl {
 			toolReferenceName: 'memoryRead',
 			displayName: localize('memory.tool.read.displayName', "Read Memory"),
 			userDescription: localize('memory.tool.read.userDescription', "Read the full text of one long-term memory"),
-			modelDescription: 'Read one long-term memory in full: its text (body) and metadata (scope, name, description, type, created, updated, source, file). name = the memory\'s name from the index (e.g. "reply-in-english"; any case, spaces become "-"). scope "user" or "workspace"; omitted: Workspace memory is looked at first, then User memory. Not found: an error that says so and lists close names. When the user turned off "Use memory", nothing is read and the result says memory is off.',
+			modelDescription: 'Read one memory in full by name. Private memories: private true + a reason; the user must allow it, then you get their full text.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.book,
 			inputSchema: {
 				type: 'object',
 				properties: {
-					name: { type: 'string', description: 'The memory\'s name (its file name without .md).' },
-					scope: { type: 'string', enum: ['user', 'workspace'], description: 'Where the memory is. Omitted: workspace first, then user.' },
-					workspace_id: WORKSPACE_ID_PARAM
-				},
-				required: ['name']
+					name: { type: 'string', description: 'The memory\'s name (its file name without .md). Not needed with private true.' },
+					scope: { type: 'string', enum: ['chat', 'shared', 'workspace'], description: `${SCOPE_WORDS}. Omitted: chat, then workspace, then shared.` },
+					workspace_id: WORKSPACE_ID_PARAM,
+					private: { type: 'boolean', description: 'Ask the user to open the private memories of the scope (default chat).' },
+					reason: { type: 'string', description: 'With private: why the request needs them (shown to the user).' }
+				}
 			}
 		};
 	}
@@ -136,36 +163,72 @@ export class MemoryReadTool implements IToolImpl {
 				return ok({ success: true, memory_off: true, message: MEMORY_OFF_MESSAGE }, 'Memory is off.');
 			}
 			const p = invocation.parameters ?? {};
+			const ctx = this.memory.callContext(invocation.callId);
+			const ref = ctx?.ref;
+			const workspaceId = p.workspace_id ? String(p.workspace_id) : undefined;
+			const given = scopeArg(p.scope);
+			if (given && !['chat', 'shared', 'workspace'].includes(given)) {
+				return fail(`Unknown scope "${String(p.scope)}". Use ${SCOPE_WORDS}.`);
+			}
 			const name = normalizeMemoryName(p.name);
+			if (p.private === true) {
+				return this.readPrivate(given ?? (ref ? 'chat' : 'shared'), workspaceId, name, String(p.reason ?? '').trim(), ctx);
+			}
 			if (!name) {
 				return fail('Give the memory\'s name (see the index in the system prompt or anyagent_memory_list).');
 			}
-			if (p.scope !== undefined && p.scope !== null && p.scope !== '' && !isMemoryScope(p.scope)) {
-				return fail(`Unknown scope "${String(p.scope)}". Use "user" or "workspace".`);
-			}
-			const scopes: MemoryScope[] = isMemoryScope(p.scope) ? [p.scope] : ['workspace', 'user'];
+			const scopes = given ? [given] : [...(ref ? ['chat'] : []), ...(workspaceId || ref?.workspace ? ['workspace'] : []), 'shared'];
 			const allNames: string[] = [];
+			const where: string[] = [];
 			for (const scope of scopes) {
-				const s = await this.memory.store(scope, p.workspace_id ? String(p.workspace_id) : undefined);
+				const s = await this.memory.storeFor(scope, workspaceId, ref);
 				if (!s.ok) {
 					if (scopes.length === 1) {
 						return fail(s.error);
 					}
 					continue;
 				}
-				const m = await s.store.read(name);
+				where.push(s.label);
+				const found = await s.store.read(name);
+				// CI-222: a memory the user disconnected from this chat is not there for it
+				const m = found && isMemoryOff(ref?.settings, s.store.folder.fsPath, found.name) ? undefined : found;
+				if (s.workspace) {
+					ctx?.notePlace?.((s.workspace.code || s.workspace.name).toUpperCase());
+				}
+				if (m?.private) {
+					return fail(`"${name}" is a private memory. Call ${MEMORY_READ_TOOL_ID} with private true and a reason; the user must allow it.`, { private: true });
+				}
 				if (m) {
 					const chat = parseChatSource(m.source);
-					return ok({ success: true, memory: { ...m, ...(chat ? { source_chat_session_id: chat.sessionId } : {}) } }, `Read ${m.scope} memory "${m.name}".`);
+					return ok({ success: true, memory: { ...m, scope, where: s.label, ...(chat ? { source_chat_session_id: chat.sessionId } : {}) } }, `Read memory "${m.name}" (${s.label}).`);
 				}
-				allNames.push(...(await s.store.list()).map(x => x.name));
+				allNames.push(...(await s.store.list()).filter(x => !x.private && !isMemoryOff(ref?.settings, s.store.folder.fsPath, x.name)).map(x => x.name));
 			}
 			const close = closeMemoryNames(name, [...new Set(allNames)]);
-			const where = scopes.length === 1 ? `${scopes[0] === 'user' ? 'User' : 'Workspace'} memory` : 'Workspace or User memory';
-			return fail(`No memory named "${name}" in ${where}.${close.length ? ` Close names: ${close.join(', ')}.` : ' There is no memory with a similar name.'}`, { close_names: close });
+			return fail(`No memory named "${name}" in ${where.join(', ') || 'any memory'}.${close.length ? ` Close names: ${close.join(', ')}.` : ' There is no memory with a similar name.'}`, { close_names: close });
 		} catch (err) {
 			return fail(`Failed to read the memory: ${(err as Error)?.message || err}`);
 		}
+	}
+
+	/** CI-222: the private memories of a scope, after the user allowed it (identity check; once or for this chat). */
+	private async readPrivate(scope: string, workspaceId: string | undefined, name: string, reason: string, ctx: IMemoryCallContext | undefined): Promise<IToolResult> {
+		const s = await this.memory.storeFor(scope, workspaceId, ctx?.ref);
+		if (!s.ok) {
+			return fail(s.error);
+		}
+		const all = (await s.store.list()).filter(m => m.private && (!name || m.name === name) && !isMemoryOff(ctx?.ref?.settings, s.store.folder.fsPath, m.name));
+		if (!all.length) {
+			return fail(name ? `There is no private memory named "${name}" in ${s.label}.` : `There are no private memories in ${s.label}.`);
+		}
+		if (!reason) {
+			return fail('Give a reason (why this request needs the private memories); the user sees it.');
+		}
+		const allowed = ctx?.ref?.settings?.privateAllowed || (ctx?.askPrivate ? await ctx.askPrivate(s.label, all.length, reason) : false);
+		if (!allowed) {
+			return fail(ctx?.askPrivate ? 'The user did not allow reading the private memories. Go on without them.' : 'Private memories can only be opened by the user in an Agent Central chat. Go on without them.', { private_denied: true });
+		}
+		return ok({ success: true, where: s.label, memories: all.map(m => ({ name: m.name, description: m.description, type: m.type, updated: m.updated, body: m.body, private: true })) }, `Read ${all.length} private memor${all.length === 1 ? 'y' : 'ies'} (${s.label}), allowed by the user.`);
 	}
 }
 
@@ -181,23 +244,23 @@ export class MemoryWriteTool implements IToolImpl {
 			toolReferenceName: 'memoryWrite',
 			displayName: localize('memory.tool.write.displayName', "Write Memory"),
 			userDescription: localize('memory.tool.write.userDescription', "Add, update or delete a long-term memory"),
-			modelDescription: 'Add, update or delete one long-term memory (a Markdown file <name>.md in the scope\'s folder; the scope\'s MEMORY.md index is rebuilt every time). action "add": a new memory; when a memory with the same name exists it is updated instead (no duplicate). action "update": change an existing memory (omitted fields keep their values). action "delete": remove it. scope "user" (the user\'s own preferences, every workspace) or "workspace" (this workspace\'s conventions and decisions). name: short, e.g. "reply-in-english" (lower case, spaces become "-"). description: one line for the index. type: preference, correction, decision, fact or project (what was learned about a code folder). body: the memory text (for a correction or decision add a "Why:" and a "How to apply:" line). source: where it came from; in an Agent Central chat the chat (title, date, session id) is recorded automatically. Refused (nothing written): text that looks like a password, API key or token, and any write while the user has turned off "Use memory". Returns what was written (or deleted) and where (file and index file). Tell the user what you saved or deleted and where.',
+			modelDescription: 'Add, update or delete one memory (one .md file; the folder\'s MEMORY.md is rebuilt). Secrets are refused. Tell the user what you saved and where.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.book,
 			inputSchema: {
 				type: 'object',
 				properties: {
-					action: { type: 'string', enum: ['add', 'update', 'delete'], description: 'add, update or delete.' },
-					scope: { type: 'string', enum: ['user', 'workspace'], description: 'user (the user\'s own preferences) or workspace (this workspace\'s conventions).' },
-					name: { type: 'string', description: 'The memory\'s name, e.g. "reply-in-english".' },
-					description: { type: 'string', description: 'One line for the index (add; optional for update).' },
-					type: { type: 'string', enum: [...MEMORY_TYPES], description: 'preference, correction, decision, fact or project (what was learned about a code folder) (add; default fact).' },
-					body: { type: 'string', description: 'The memory text (add; optional for update).' },
-					source: { type: 'string', description: 'Where the memory came from (filled in automatically in an Agent Central chat).' },
+					action: { type: 'string', enum: ['add', 'update', 'delete'], description: 'add (an existing name is updated), update or delete.' },
+					scope: { type: 'string', enum: ['chat', 'shared', 'workspace'], description: `${SCOPE_WORDS}. Default in a chat: workspace_id given -> those workspaces, else chat.` },
+					name: { type: 'string', description: 'Short, e.g. "reply-in-english".' },
+					description: { type: 'string', description: 'One line for the index.' },
+					type: { type: 'string', enum: [...MEMORY_TYPES], description: 'Default fact.' },
+					body: { type: 'string', description: 'The memory text.' },
+					source: { type: 'string', description: 'Where it came from (set by itself in a chat).' },
 					workspace_id: WORKSPACE_ID_PARAM
 				},
-				required: ['action', 'scope', 'name']
+				required: ['action', 'name']
 			}
 		};
 	}
@@ -212,40 +275,82 @@ export class MemoryWriteTool implements IToolImpl {
 			if (action !== 'add' && action !== 'update' && action !== 'delete') {
 				return fail(`Unknown action "${String(p.action ?? '')}". Use add, update or delete.`);
 			}
-			if (!isMemoryScope(p.scope)) {
-				return fail(`Unknown scope "${String(p.scope ?? '')}". Use "user" (the user's own preferences) or "workspace" (this workspace's conventions).`);
+			const ctx = this.memory.callContext(invocation.callId);
+			const ref = ctx?.ref;
+			const given = scopeArg(p.scope);
+			if (given && !['chat', 'shared', 'workspace'].includes(given)) {
+				return fail(`Unknown scope "${String(p.scope ?? '')}". Use ${SCOPE_WORDS}.`);
+			}
+			// CI-222: where it goes, from explicit facts only: the workspace_id(s) of the call (one file in each), the scope;
+			// the chat's linked workspace for scope "workspace" without an id; else the chat's base memory
+			const ids = given === 'shared' ? [] : workspaceIdsOf(p.workspace_id);
+			const targets: { scope: string; workspaceId?: string }[] = ids.length ? ids.map(id => ({ scope: 'workspace', workspaceId: id }))
+				: given ? [{ scope: given }] : ref ? [{ scope: 'chat' }] : [];
+			if (!targets.length) {
+				return fail(`Give the scope: ${SCOPE_WORDS}.`);
 			}
 			const str = (v: unknown) => v === undefined || v === null ? undefined : String(v);
-			const chat = this.memory.chatSourceForCall(invocation.callId);
-			const result = await this.memory.write(p.scope, {
-				action,
-				name: String(p.name ?? ''),
-				description: str(p.description),
-				type: str(p.type),
-				body: str(p.body),
-				source: str(p.source)
-			}, p.workspace_id ? String(p.workspace_id) : undefined, chat);
-			if (!result.ok) {
-				return fail(result.error, result.closeNames ? { close_names: result.closeNames } : {});
+			const chat = ctx?.chat ?? this.memory.chatSourceForCall(invocation.callId);
+			const req = { action: action as 'add' | 'update' | 'delete', name: String(p.name ?? ''), description: str(p.description), type: str(p.type), body: str(p.body), source: str(p.source) };
+			const written: { scope: string; where: string; file: string; done: string; index_file: string; note?: string }[] = [];
+			const notes: string[] = [];
+			let last: Extract<Awaited<ReturnType<IAgentMemoryService['writeIn']>>, { ok: true }> | undefined;
+			for (const t of targets) {
+				let s = await this.memory.storeFor(t.scope, t.workspaceId, ref);
+				if (!s.ok && ref && action !== 'delete' && t.scope !== 'chat') {
+					// a memory is always stored: a workspace that is unknown, not linked or disconnected -> this chat's base memory
+					notes.push(`${s.error} Saved to this chat's base memory instead.`);
+					s = await this.memory.storeFor('chat', undefined, ref);
+				}
+				if (!s.ok) {
+					if (targets.length === 1) {
+						return fail(s.error);
+					}
+					notes.push(s.error);
+					continue;
+				}
+				if (written.some(w => w.file.startsWith(`${s.store.folder.fsPath}/`))) {
+					continue; // two names of the same place
+				}
+				const result = await this.memory.writeIn(s.store, req, chat);
+				if (!result.ok) {
+					if (targets.length === 1) {
+						return fail(result.error, result.closeNames ? { close_names: result.closeNames } : {});
+					}
+					notes.push(`${s.label}: ${result.error}`);
+					continue;
+				}
+				last = result;
+				const m = result.memory;
+				if (s.workspace) {
+					ctx?.notePlace?.((s.workspace.code || s.workspace.name).toUpperCase());
+				}
+				// CI-162: Agent Central shows "Memory updated: <name>" with Undo under the answer (the old file is kept for Undo)
+				this.memory.noteChangeForCall(invocation.callId, {
+					scope: m.scope, folder: dirname(URI.file(m.file)).fsPath, name: m.name, done: result.done, before: result.before, after: result.after, at: Date.now(),
+					label: s.label, workspaceId: s.workspace?.code
+				});
+				written.push({ scope: m.scope === 'user' ? 'shared' : m.scope === 'folder' ? 'chat' : m.scope, where: s.label, file: m.file, done: result.done, index_file: result.indexFile, ...(result.note ? { note: result.note } : {}) });
 			}
-			const m = result.memory;
-			// CI-162: Agent Central shows "Memory updated: <name>" with Undo under the answer (the old file is kept for Undo)
-			this.memory.noteChangeForCall(invocation.callId, {
-				scope: m.scope, folder: dirname(URI.file(m.file)).fsPath, name: m.name, done: result.done, before: result.before, after: result.after, at: Date.now(),
-				workspaceId: m.scope === 'workspace' && p.workspace_id ? String(p.workspace_id) : undefined
-			});
-			const where = `${m.scope === 'user' ? 'User' : 'Workspace'} memory (${m.file})`;
-			const message = result.done === 'deleted' ? `Deleted memory "${m.name}" from ${where}.` : `${result.done === 'added' ? 'Saved' : 'Updated'} memory "${m.name}" in ${where}.`;
+			if (!last) {
+				return fail(notes.join(' ') || 'Nothing was saved.');
+			}
+			const m = last.memory;
+			const verb = last.done === 'deleted' ? 'Deleted' : last.done === 'added' ? 'Saved' : 'Updated';
+			const message = `${verb} memory "${m.name}" ${last.done === 'deleted' ? 'from' : 'in'} ${written.map(w => `${w.where} (${w.file})`).join(' and ')}.`;
 			return ok({
 				success: true,
-				done: result.done,
-				scope: m.scope,
+				done: last.done,
+				scope: written[0].scope,
+				where: written.map(w => w.where).join(', '),
 				name: m.name,
-				file: m.file,
-				index_file: result.indexFile,
-				memory: result.done === 'deleted' ? { name: m.name, description: m.description } : { name: m.name, description: m.description, type: m.type, created: m.created, updated: m.updated, source: m.source, body: m.body },
+				file: written[0].file,
+				...(written.length > 1 ? { files: written.map(w => w.file) } : {}),
+				index_file: last.indexFile,
+				memory: last.done === 'deleted' ? { name: m.name, description: m.description } : { name: m.name, description: m.description, type: m.type, created: m.created, updated: m.updated, source: m.source, body: m.body },
 				message,
-				...(result.note ? { note: result.note } : {})
+				...(last.note ? { note: last.note } : {}),
+				...(notes.length ? { notes } : {})
 			}, message);
 		} catch (err) {
 			return fail(`Failed to write the memory: ${(err as Error)?.message || err}`);

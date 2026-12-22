@@ -13,7 +13,8 @@ import { IClipboardService } from '../../../../platform/clipboard/common/clipboa
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { IAgentMemoryService, IMemoryRecord, MEMORY_TYPES, MemoryFolderStore, MemoryScope, parseChatSource } from '../common/agentMemory.js';
+import { IAgentMemoryService, IMemoryRecord, MEMORY_TYPES, MemoryFolderStore, MemoryScope, memoryScopeWords, parseChatSource } from '../common/agentMemory.js';
+import { IChatMemoryGroup, IChatMemoryItem } from './agentChatMemory.js';
 import {
 	buildCleanupRequest, describeCleanupSuggestion, findNearDuplicateNames, findStaleMentions, IMemoryMentionProblem, MEMORY_CLEANUP_SYSTEM_PROMPT, MemoryCleanupSuggestion,
 	needsCleanupSuggestion, parseCleanupSuggestions
@@ -23,8 +24,17 @@ import {
 export interface IAgentMemoryPanelHost {
 	/** Opens the chat `sessionId`; false when that chat no longer exists. */
 	openChat(sessionId: string): boolean;
-	/** The workspace whose memory the panel shows (undefined: the current workspace). */
-	workspaceId(): string | undefined;
+	/**
+	 * CI-222: the groups to show for the chat on screen: where its memory goes, Shared, and its linked workspace (not with
+	 * `onlyHere`: "Show memories" of the chip).
+	 */
+	groups(onlyHere: boolean): Promise<IChatMemoryGroup[]>;
+	/** CI-222: the exact files of this chat's memories in a place ("Delete all of this chat here" names them). */
+	chatMemoryFiles(key: string): Promise<string[]>;
+	deleteChatMemories(key: string): Promise<number>;
+	/** CI-222: Disconnect / Reconnect a place or one memory from this chat (the files stay). */
+	setPlaceDisconnected(key: string, off: boolean): void;
+	setMemoryOff(store: MemoryFolderStore, name: string, off: boolean): void;
 	/** The top of the panel inside the Agent Central element (below its header). */
 	top(): number;
 	/** CI-162: one plain call of the chat's model (Check memories' clean-up suggestion); throws the original error. */
@@ -60,6 +70,8 @@ export class AgentMemoryPanel extends Disposable {
 	private checkCts: CancellationTokenSource | undefined;
 	/** `${scope}/${name}` -> the item element of the last render (View scrolls to it). */
 	private readonly itemElements = new Map<string, HTMLElement>();
+	/** CI-222: only where this chat saves and Shared ("Show memories" of the chip). */
+	private onlyHere = false;
 
 	constructor(
 		parent: HTMLElement,
@@ -89,7 +101,7 @@ export class AgentMemoryPanel extends Disposable {
 		this._register(addDisposableListener(close, 'click', e => { e.stopPropagation(); this.close(); }));
 
 		const help = append(this.element, $('.agent-memory-help'));
-		help.textContent = 'Notes the AI keeps between chats. Say "remember ..." or "forget ..." in a chat, or manage them here.';
+		help.textContent = 'Notes the AI keeps between chats, one file each. Say "remember ..." or "forget ..." in a chat, or manage them here. A private memory is read by the AI only after you allow it.';
 		this.offNote = append(this.element, $('.agent-memory-off-note'));
 		this.offNote.textContent = 'Memory is off: the AI does not read or save memories. Your notes below are kept.';
 
@@ -119,7 +131,8 @@ export class AgentMemoryPanel extends Disposable {
 		return this.openState;
 	}
 
-	open(): void {
+	open(onlyHere = false): void {
+		this.onlyHere = onlyHere;
 		this.element.style.top = `${this.host.top()}px`;
 		this.element.style.display = 'flex';
 		this.openState = true;
@@ -161,6 +174,13 @@ export class AgentMemoryPanel extends Disposable {
 		}
 	}
 
+	/** CI-222: shows the lists again when the panel is open (the chat's place changed). */
+	refreshIfOpen(): void {
+		if (this.openState) {
+			void this.refresh();
+		}
+	}
+
 	/** Reads both scopes again and shows them. */
 	async refresh(): Promise<void> {
 		const token = ++this.renderToken;
@@ -168,23 +188,7 @@ export class AgentMemoryPanel extends Disposable {
 		this.enabledBox.checked = enabled;
 		this.element.classList.toggle('memory-off', !enabled);
 		this.offNote.style.display = enabled ? 'none' : 'block';
-		const groups: { scope: MemoryScope; label: string; store?: MemoryFolderStore; memories: IMemoryRecord[]; error?: string }[] = [];
-		for (const scope of ['user', 'workspace'] as const) {
-			const s = await this.memory.store(scope, scope === 'workspace' ? this.host.workspaceId() : undefined);
-			if (!s.ok) {
-				groups.push({ scope, label: 'Workspace', memories: [], error: s.error });
-				continue;
-			}
-			let memories: IMemoryRecord[] = [];
-			let error: string | undefined;
-			try {
-				memories = await s.store.list();
-			} catch (err) {
-				error = `Could not read the memories. Original error: ${(err as Error)?.message || err}`;
-			}
-			const label = scope === 'user' ? 'User' : `Workspace: ${s.workspace?.name ?? ''}${s.workspace?.code ? ` (${s.workspace.code})` : ''}`;
-			groups.push({ scope, label, store: s.store, memories, error });
-		}
+		const groups = await this.host.groups(this.onlyHere).catch(err => [{ key: 'chat', scope: 'chat' as MemoryScope, label: 'This chat', memories: [] as IMemoryRecord[], error: `Could not read the memories. Original error: ${(err as Error)?.message || err}`, here: true }] as IChatMemoryGroup[]);
 		if (token !== this.renderToken) {
 			return;
 		}
@@ -192,23 +196,34 @@ export class AgentMemoryPanel extends Disposable {
 		this.itemElements.clear();
 		clearNode(this.body);
 		for (const g of groups) {
-			const group = append(this.body, $('.agent-memory-group', { 'data-scope': g.scope }));
+			const group = append(this.body, $('.agent-memory-group', { 'data-scope': g.scope, 'data-group': g.key }));
 			const gh = append(group, $('.agent-memory-group-header'));
 			append(gh, $('span.agent-memory-group-title', {}, `${g.label} (${g.memories.length})`));
+			if (g.here) {
+				append(gh, $('span.agent-memory-group-here', { title: 'New memories of this chat that are about no workspace go here (the "Memory" chip under the input)' }, 'Base of this chat'));
+			}
+			if (g.linked) {
+				append(gh, $('span.agent-memory-group-here', { title: 'The workspace this chat is linked to now (the "Workspace" chip)' }, 'Linked now'));
+			}
+			if (g.disconnected) {
+				append(gh, $('span.agent-memory-group-off', { title: 'This chat does not read or save memories here. The files are kept.' }, 'Disconnected'));
+			}
 			if (g.store) {
 				const folder = append(gh, $('span.agent-memory-group-folder', { title: g.store.folder.fsPath }));
 				folder.textContent = g.store.folder.fsPath;
 			}
+			group.classList.toggle('disconnected', !!g.disconnected);
+			this.renderPlaceActions(group, g);
 			if (g.error) {
 				append(group, $('.agent-memory-error', {}, g.error));
 				continue;
 			}
 			if (g.memories.length === 0) {
-				append(group, $('.agent-memory-empty', {}, g.scope === 'user' ? 'No user memories yet.' : 'No workspace memories yet.'));
+				append(group, $('.agent-memory-empty', {}, g.here ? 'No memories here yet.' : g.scope === 'user' ? 'No shared memories yet.' : 'No workspace memories yet.'));
 				continue;
 			}
 			for (const m of g.memories) {
-				this.renderItem(group, g.store!, m);
+				this.renderItem(group, g.store!, m, g.key);
 			}
 		}
 		const reveal = this.revealKey;
@@ -222,7 +237,7 @@ export class AgentMemoryPanel extends Disposable {
 				el.scrollIntoView({ block: 'nearest' });
 			} else {
 				this.expanded.delete(reveal);
-				this.notice.textContent = `There is no ${scope === 'user' ? 'User' : 'Workspace'} memory named "${name}" now (it was deleted or renamed).`;
+				this.notice.textContent = `There is no ${memoryScopeWords(scope as MemoryScope)} memory named "${name}" now (it was deleted or renamed).`;
 				this.notice.style.display = 'block';
 			}
 		}
@@ -283,12 +298,10 @@ export class AgentMemoryPanel extends Disposable {
 		append(status, $('span', {}, 'Checking the memories...'));
 		const list = append(this.checkArea, $('.agent-memory-check-list'));
 
-		const scopes: { scope: MemoryScope; label: string; memories: IMemoryRecord[]; workspaceId?: string }[] = [];
-		for (const scope of ['user', 'workspace'] as const) {
-			const workspaceId = scope === 'workspace' ? this.host.workspaceId() : undefined;
-			const s = await this.memory.store(scope, workspaceId);
-			if (s.ok) {
-				scopes.push({ scope, label: scope === 'user' ? 'User memory' : `Workspace memory of "${s.workspace?.name ?? ''}"`, memories: await s.store.list().catch(() => []), workspaceId });
+		const scopes: { scope: MemoryScope; label: string; memories: IMemoryRecord[]; store: MemoryFolderStore }[] = [];
+		for (const g of await this.host.groups(false).catch(() => [] as IChatMemoryGroup[])) {
+			if (g.store) {
+				scopes.push({ scope: g.scope, label: g.label, memories: g.memories.filter(m => !m.private), store: g.store });
 			}
 		}
 		const known = await this.knownNames();
@@ -306,7 +319,7 @@ export class AgentMemoryPanel extends Disposable {
 			const row = append(list, $('.agent-memory-check-item.agent-memory-check-problem', { 'data-name': p.name, 'data-mention': p.mention }));
 			append(row, $('span' + ThemeIcon.asCSSSelector(Codicon.warning)));
 			const text = append(row, $('span.agent-memory-check-text'));
-			text.textContent = `${p.scope === 'user' ? 'User' : 'Workspace'} / ${p.name}: ${p.text}`;
+			text.textContent = `${memoryScopeWords(p.scope)} / ${p.name}: ${p.text}`;
 			const view = append(row, $<HTMLButtonElement>('button.centered-chat-summary-view-btn.agent-memory-check-view', { type: 'button', title: 'Open this memory below to edit or delete it' }, 'View'));
 			this.checkDisposables.add(addDisposableListener(view, 'click', e => { e.stopPropagation(); this.reveal(p.scope, p.name); }));
 		}
@@ -347,7 +360,7 @@ export class AgentMemoryPanel extends Disposable {
 			}
 			append(section, $('.agent-memory-help', {}, 'Nothing changes until you click Apply on an item.'));
 			for (const sug of suggestions) {
-				this.renderSuggestion(section, sc.scope, sc.workspaceId, sc.memories, sug);
+				this.renderSuggestion(section, sc.store, sc.memories, sug);
 			}
 		}
 		status.textContent = '';
@@ -358,7 +371,7 @@ export class AgentMemoryPanel extends Disposable {
 		append(status, $('span.agent-memory-check-summary', {}, done));
 	}
 
-	private renderSuggestion(parent: HTMLElement, scope: MemoryScope, workspaceId: string | undefined, memories: readonly IMemoryRecord[], sug: MemoryCleanupSuggestion): void {
+	private renderSuggestion(parent: HTMLElement, store: MemoryFolderStore, memories: readonly IMemoryRecord[], sug: MemoryCleanupSuggestion): void {
 		const row = append(parent, $('.agent-memory-check-item.agent-memory-suggestion-item', { 'data-action': sug.action }));
 		const text = append(row, $('.agent-memory-check-text'));
 		text.textContent = `${sug.id}. ${describeCleanupSuggestion(sug)}`;
@@ -384,19 +397,19 @@ export class AgentMemoryPanel extends Disposable {
 			e.stopPropagation();
 			apply.disabled = skip.disabled = true;
 			if (sug.action === 'delete') {
-				const r = await this.memory.write(scope, { action: 'delete', name: sug.name }, workspaceId);
+				const r = await this.memory.writeIn(store, { action: 'delete', name: sug.name });
 				result(r.ok ? `Applied: deleted ${sug.name}.` : r.error, !r.ok);
 				return;
 			}
 			const exists = memories.some(m => m.name === sug.into);
-			const w = await this.memory.write(scope, { action: exists ? 'update' : 'add', name: sug.into, description: sug.description, type: sug.type, body: sug.body, source: `Merged by "Check memories" from ${sug.names.join(', ')}` }, workspaceId);
+			const w = await this.memory.writeIn(store, { action: exists ? 'update' : 'add', name: sug.into, description: sug.description, type: sug.type, body: sug.body, source: `Merged by "Check memories" from ${sug.names.join(', ')}` });
 			if (!w.ok) {
 				result(w.error, true);
 				return;
 			}
 			const failed: string[] = [];
 			for (const n of sug.names.filter(x => x !== sug.into)) {
-				const d = await this.memory.write(scope, { action: 'delete', name: n }, workspaceId);
+				const d = await this.memory.writeIn(store, { action: 'delete', name: n });
 				if (!d.ok) {
 					failed.push(`${n}: ${d.error}`);
 				}
@@ -405,7 +418,7 @@ export class AgentMemoryPanel extends Disposable {
 		}));
 	}
 
-	private renderItem(parent: HTMLElement, store: MemoryFolderStore, m: IMemoryRecord): void {
+	private renderItem(parent: HTMLElement, store: MemoryFolderStore, m: IChatMemoryItem, groupKey: string): void {
 		const key = `${m.scope}/${m.name}`;
 		const open = this.expanded.has(key);
 		const item = append(parent, $('.agent-memory-item', { 'data-name': m.name }));
@@ -417,6 +430,17 @@ export class AgentMemoryPanel extends Disposable {
 		const line1 = append(info, $('.agent-memory-item-line'));
 		append(line1, $('span.agent-memory-item-name', {}, m.name));
 		append(line1, $(`span.agent-memory-item-type.type-${m.type}`, {}, m.type));
+		if (m.off) {
+			// CI-222: disconnected from this chat (the file stays)
+			item.classList.add('disconnected');
+			append(line1, $('span.agent-memory-group-off', { title: 'This chat does not read this memory. The file is kept.' }, 'Disconnected'));
+		}
+		if (m.private) {
+			// CI-222: a private memory (the AI reads it only after the user allowed it)
+			const badge = append(line1, $('span.agent-memory-item-private', { title: 'Private: the AI sees only that it exists; it reads it only after you allow it (PIN or Touch ID)' }));
+			append(badge, $('span' + ThemeIcon.asCSSSelector(Codicon.lock)));
+			append(badge, $('span', {}, 'Private'));
+		}
 		append(info, $('.agent-memory-item-desc', { title: m.description }, m.description));
 		append(info, $('.agent-memory-item-meta', {}, `Updated ${m.updated || 'unknown'}`));
 		this.renderDisposables.add(addDisposableListener(head, 'click', () => {
@@ -467,6 +491,20 @@ export class AgentMemoryPanel extends Disposable {
 			return text;
 		};
 		button(Codicon.edit, 'Edit', 'agent-memory-edit', () => { this.editing = key; this.refresh(); });
+		// CI-222: Private on / off (written as `private: true` in the file)
+		button(m.private ? Codicon.unlock : Codicon.lock, m.private ? 'Not private' : 'Private', m.private ? 'agent-memory-unprivate' : 'agent-memory-private', async () => {
+			const r = await store.setPrivate(m.name, !m.private);
+			if (!r.ok) {
+				this.showError(detail, r.error);
+				return;
+			}
+			this.memory.notifyChanged();
+		}).parentElement!.title = m.private ? 'The AI may list and read this memory again' : 'The AI sees only that it exists and reads it only after you allow it (PIN or Touch ID)';
+		// CI-222: Disconnect (this chat stops using it; the file stays) is a different button from Delete (the file goes)
+		button(m.off ? Codicon.plug : Codicon.debugDisconnect, m.off ? 'Reconnect' : 'Disconnect from this chat', m.off ? 'agent-memory-reconnect' : 'agent-memory-disconnect', () => {
+			this.host.setMemoryOff(store, m.name, !m.off);
+		}).parentElement!.title = m.off ? 'This chat may read this memory again' : 'This chat stops reading this memory. The file is kept; Reconnect brings it back.';
+		void groupKey;
 		// UI-177: the copy icon only (the whole memory file)
 		const copyBtn = append(actions, copyIconButton('centered-chat-header-btn agent-memory-copy', `Copy memory ${m.name}`));
 		this.renderDisposables.add(addDisposableListener(copyBtn, 'click', async e => {
@@ -483,7 +521,7 @@ export class AgentMemoryPanel extends Disposable {
 			// the confirmation stays inside the panel (a window dialog would open behind the floating Agent Central)
 			actions.style.display = 'none';
 			const confirm = append(detail, $('.agent-memory-confirm', { role: 'alertdialog' }));
-			append(confirm, $('span.agent-memory-confirm-text', {}, `Delete the memory "${m.name}"? The file ${m.name}.md is removed from ${m.scope === 'user' ? 'User' : 'Workspace'} memory. This cannot be undone.`));
+			append(confirm, $('span.agent-memory-confirm-text', {}, `Delete the memory "${m.name}"? The file ${m.file} is removed. This cannot be undone.`));
 			const row = append(confirm, $('.agent-memory-item-actions'));
 			const yes = append(row, $<HTMLButtonElement>('button.centered-chat-header-btn.agent-memory-confirm-delete', { type: 'button', 'aria-label': `Confirm: delete memory ${m.name}` }));
 			append(yes, $('span' + ThemeIcon.asCSSSelector(Codicon.trash)));
@@ -494,7 +532,7 @@ export class AgentMemoryPanel extends Disposable {
 			this.renderDisposables.add(addDisposableListener(no, 'click', e => { e.stopPropagation(); confirm.remove(); actions.style.display = ''; }));
 			this.renderDisposables.add(addDisposableListener(yes, 'click', async e => {
 				e.stopPropagation();
-				const r = await this.memory.write(m.scope, { action: 'delete', name: m.name }, m.scope === 'workspace' ? this.host.workspaceId() : undefined);
+				const r = await this.memory.writeIn(store, { action: 'delete', name: m.name });
 				if (!r.ok) {
 					this.showError(confirm, r.error);
 					return;
@@ -506,7 +544,7 @@ export class AgentMemoryPanel extends Disposable {
 		});
 	}
 
-	private renderEditor(parent: HTMLElement, _store: MemoryFolderStore, m: IMemoryRecord): void {
+	private renderEditor(parent: HTMLElement, store: MemoryFolderStore, m: IMemoryRecord): void {
 		const form = append(parent, $('.agent-memory-editor'));
 		const row = (label: string) => {
 			const r = append(form, $('label.agent-memory-editor-row'));
@@ -532,7 +570,7 @@ export class AgentMemoryPanel extends Disposable {
 		this.renderDisposables.add(addDisposableListener(cancel, 'click', e => { e.stopPropagation(); this.editing = undefined; this.refresh(); }));
 		this.renderDisposables.add(addDisposableListener(save, 'click', async e => {
 			e.stopPropagation();
-			const r = await this.memory.write(m.scope, { action: 'update', name: m.name, description: desc.value, type: type.value, body: body.value }, m.scope === 'workspace' ? this.host.workspaceId() : undefined);
+			const r = await this.memory.writeIn(store, { action: 'update', name: m.name, description: desc.value, type: type.value, body: body.value });
 			if (!r.ok) {
 				this.showError(form, r.error);
 				return;
@@ -541,6 +579,73 @@ export class AgentMemoryPanel extends Disposable {
 			this.refresh();
 		}));
 		body.focus();
+	}
+
+	/**
+	 * CI-222: the actions of a place: Disconnect / Reconnect (not the base: new memories must go somewhere) and "Delete all
+	 * of this chat here" (asks first and names exactly the files).
+	 */
+	private renderPlaceActions(group: HTMLElement, g: IChatMemoryGroup): void {
+		const row = append(group, $('.agent-memory-item-actions.agent-memory-place-actions'));
+		const btn = (icon: ThemeIcon, label: string, cls: string, title: string) => {
+			const b = append(row, $<HTMLButtonElement>(`button.centered-chat-header-btn.${cls}`, { type: 'button', title, 'aria-label': `${label}: ${g.label}` }));
+			append(b, $('span' + ThemeIcon.asCSSSelector(icon)));
+			append(b, $('span.centered-chat-header-btn-label', {}, label));
+			return b;
+		};
+		if (!g.here) {
+			const b = g.disconnected
+				? btn(Codicon.plug, 'Reconnect', 'agent-memory-place-reconnect', 'This chat may read and save memories here again')
+				: btn(Codicon.debugDisconnect, 'Disconnect', 'agent-memory-place-disconnect', 'This chat stops reading and saving memories here. The files are kept; Reconnect brings it back.');
+			this.renderDisposables.add(addDisposableListener(b, 'click', e => {
+				e.stopPropagation();
+				try {
+					this.host.setPlaceDisconnected(g.key, !g.disconnected);
+				} catch (err) {
+					this.showError(group, (err as Error)?.message || String(err));
+				}
+			}));
+		}
+		const mine = g.memories.filter(m => m.mine).length;
+		if (!(g.here && g.scope === 'chat' ? g.memories.length : mine)) {
+			return;
+		}
+		const del = btn(Codicon.trash, 'Delete this chat\'s memories here', 'agent-memory-delete-all', 'Delete the memory files this chat saved in this place (asks first and lists them)');
+		this.renderDisposables.add(addDisposableListener(del, 'click', async e => {
+			e.stopPropagation();
+			const files = await this.host.chatMemoryFiles(g.key).catch(() => [] as string[]);
+			if (!files.length) {
+				this.showError(group, 'This chat has no memory files here.');
+				return;
+			}
+			row.style.display = 'none';
+			const confirm = append(group, $('.agent-memory-confirm.agent-memory-delete-all-confirm', { role: 'alertdialog' }));
+			append(confirm, $('span.agent-memory-confirm-text', {}, `Delete these ${files.length} ${files.length === 1 ? 'file' : 'files'}? This cannot be undone.`));
+			const list = append(confirm, $('ul.agent-memory-confirm-files'));
+			for (const f of files) {
+				append(list, $('li', { title: f }, f));
+			}
+			const actions = append(confirm, $('.agent-memory-item-actions'));
+			const yes = append(actions, $<HTMLButtonElement>('button.centered-chat-header-btn.agent-memory-confirm-delete-all', { type: 'button' }));
+			append(yes, $('span' + ThemeIcon.asCSSSelector(Codicon.trash)));
+			append(yes, $('span.centered-chat-header-btn-label', {}, `Delete ${files.length} ${files.length === 1 ? 'file' : 'files'}`));
+			const no = append(actions, $<HTMLButtonElement>('button.centered-chat-header-btn.agent-memory-confirm-cancel', { type: 'button' }));
+			append(no, $('span' + ThemeIcon.asCSSSelector(Codicon.close)));
+			append(no, $('span.centered-chat-header-btn-label', {}, 'Cancel'));
+			this.renderDisposables.add(addDisposableListener(no, 'click', ev => { ev.stopPropagation(); confirm.remove(); row.style.display = ''; }));
+			this.renderDisposables.add(addDisposableListener(yes, 'click', async ev => {
+				ev.stopPropagation();
+				yes.disabled = true;
+				try {
+					await this.host.deleteChatMemories(g.key);
+				} catch (err) {
+					this.showError(confirm, `Could not delete them. Original error: ${(err as Error)?.message || err}`);
+					return;
+				}
+				this.refresh();
+			}));
+			yes.focus();
+		}));
 	}
 
 	private readonly errorLines = new WeakMap<HTMLElement, HTMLElement>();

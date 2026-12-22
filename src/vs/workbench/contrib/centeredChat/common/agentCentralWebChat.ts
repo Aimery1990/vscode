@@ -9,6 +9,7 @@ import { chatDisplayName, IAgentCentralSessionUse, lastUsedAt, sessionsByRecentU
 import { splitAnswerAndSteps } from './agentCentralConclusion.js';
 import type { IWebChatAttachmentShown } from './agentCentralWebAttachments.js';
 import type { IWebPermissionAnswered, IWebPermissionRequest } from './agentCentralWebPermission.js';
+import type { MemoryScope } from './agentMemory.js';
 
 /**
  * ANYAG-0573 (UI-108): Agent Central conversations that come from AnyAgent Web (the user's phone browser). The website
@@ -55,6 +56,10 @@ export const AGENT_CENTRAL_WEB_MEMORY_LIST_COMMAND_ID = '_anyagent.agentCentral.
 export const AGENT_CENTRAL_WEB_MEMORY_DELETE_COMMAND_ID = '_anyagent.agentCentral.webMemory.delete';
 /** CI-162: Undo of a memory change shown under a web chat answer ("Memory updated: <name>"). */
 export const AGENT_CENTRAL_WEB_MEMORY_UNDO_COMMAND_ID = '_anyagent.agentCentral.webMemory.undo';
+/** CI-222: a web chat's memory: where it goes, the answer of a "now goes to" line, delete all, Private. */
+export const AGENT_CENTRAL_WEB_MEMORY_CHAT_COMMAND_ID = '_anyagent.agentCentral.webMemory.chat';
+/** CI-222: the folder browser of "Choose folder…" on the web (folders only, read only). */
+export const AGENT_CENTRAL_WEB_FOLDERS_LIST_COMMAND_ID = '_anyagent.agentCentral.webFolders.list';
 
 export function isAgentCentralWebTool(toolId: string): boolean {
 	return AGENT_CENTRAL_WEB_TOOL_IDS.includes(toolId);
@@ -101,15 +106,15 @@ export interface IWebMemoryChangeLine {
 	/** Its place in the answer's list (memory.undo names it by message id + index). */
 	readonly index: number;
 	readonly name: string;
-	readonly scope: 'user' | 'workspace';
+	readonly scope: MemoryScope;
 	readonly done: 'added' | 'updated' | 'deleted';
-	/** "added to User memory", "updated in Workspace memory", ... (the desktop line's words) */
+	/** "added to Shared memory", "updated in Workspace DEMOW", ... (the desktop line's words) */
 	readonly detail: string;
 	readonly undone: boolean;
 }
 
 /** CI-162: the memory change lines of an answer for the website (undefined when it has none). */
-export function webMemoryChangeLines(changes: readonly { readonly name: string; readonly scope: 'user' | 'workspace'; readonly done: 'added' | 'updated' | 'deleted'; readonly undone?: boolean }[] | undefined, describe: (c: { scope: 'user' | 'workspace'; done: 'added' | 'updated' | 'deleted' }) => string): IWebMemoryChangeLine[] | undefined {
+export function webMemoryChangeLines(changes: readonly { readonly name: string; readonly scope: MemoryScope; readonly done: 'added' | 'updated' | 'deleted'; readonly undone?: boolean; readonly label?: string }[] | undefined, describe: (c: { scope: MemoryScope; done: 'added' | 'updated' | 'deleted'; label?: string }) => string): IWebMemoryChangeLine[] | undefined {
 	if (!Array.isArray(changes) || !changes.length) {
 		return undefined;
 	}
@@ -144,6 +149,8 @@ export interface IWebChatPollResult {
 	readonly permission_answered?: IWebPermissionAnswered;
 	/** UI-194: the left-out calls of the chat's latest answers (the step note's "Allow access…") */
 	readonly left_out?: readonly string[];
+	/** CI-222: where this chat's memories go (the "Memory: ..." chip) */
+	readonly memory_location?: IWebChatMemoryLocation;
 }
 
 /** CI-162: what the website needs to show the CI-160 divider "Earlier messages are summarized for the AI" + View summary. */
@@ -192,22 +199,50 @@ export interface IWebMemoryItem {
 	/** The source as the desktop panel shows it: `Chat "<title>" <date>` for a chat, else the source text. */
 	readonly source: string;
 	readonly body: string;
+	/** CI-222: a private memory (the AI reads it only after the user allowed it) */
+	readonly private?: boolean;
+	/** CI-222: the user disconnected it from this chat (shown with Reconnect) */
+	readonly disconnected?: boolean;
+	/** CI-222: this chat wrote it */
+	readonly mine?: boolean;
 }
 
 export interface IWebMemoryGroup {
-	readonly scope: 'user' | 'workspace';
-	/** `User` or `Workspace: <name> (<code>)`, the desktop panel's group title */
+	readonly scope: MemoryScope;
+	/** CI-222: the group as memory.delete / memory.chat name it: "chat" (where the chat saves), "shared", "workspace:<CODE>" */
+	readonly key?: string;
+	/** CI-222: "This chat", "Shared (all chats)", "Workspace DEMOW", "~/Notes/ai": the desktop panel's group title */
 	readonly label: string;
 	/** The folder, with the home folder shown as `~` */
 	readonly folder?: string;
 	readonly memories: readonly IWebMemoryItem[];
 	readonly error?: string;
+	/** CI-222: the chat's base location (new memories about no workspace go here) */
+	readonly here?: boolean;
+	/** CI-222: the user disconnected this place from the chat */
+	readonly disconnected?: boolean;
+	/** CI-222: the workspace the chat is linked to now */
+	readonly linked?: boolean;
 }
 
 export interface IWebMemoryList {
 	/** The desktop's "Use memory" switch (shown read only on the web). */
 	readonly enabled: boolean;
 	readonly groups: readonly IWebMemoryGroup[];
+	/** CI-222: the chat the list is for (its location is the "here" group) */
+	readonly session_id?: string;
+}
+
+/** CI-222: where a web chat's memories go (the "Memory: ..." chip under the input on the website). */
+export interface IWebChatMemoryLocation {
+	/** The base location: "This chat" or "~/Notes/ai" */
+	readonly label: string;
+	/** chat / folder */
+	readonly kind: string;
+	/** The folder with the home folder as `~` (the chip's tooltip) */
+	readonly folder: string;
+	/** The workspaces of the chat (a memory about one goes there) */
+	readonly places?: readonly { readonly key: string; readonly label: string; readonly folder: string; readonly disconnected?: boolean }[];
 }
 
 /** A folder for the website: the home folder becomes `~` (the website never gets the user's account name). */
@@ -399,6 +434,7 @@ export interface IWebChatOpenResult {
 	readonly permission?: IWebPermissionRequest;
 	readonly permission_answered?: IWebPermissionAnswered;
 	readonly left_out?: readonly string[];
+	readonly memory_location?: IWebChatMemoryLocation;
 }
 
 /**

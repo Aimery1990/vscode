@@ -56,7 +56,7 @@ suite('CI-161 long-term memory store', () => {
 		const idx = buildMemoryIndex('user', [{ name: 'old', description: 'o', updated: '2026-12-01 00:00:00' }, { name: 'new', description: 'n', updated: '2026-12-14 00:00:00' }]);
 		const lines = idx.split('\n').filter(l => l.startsWith('- ['));
 		assert.deepStrictEqual(lines, ['- [new](new.md) — n', '- [old](old.md) — o']);
-		assert.ok(idx.startsWith('# User memory'));
+		assert.ok(idx.startsWith('# Shared memory (all chats)'));
 		const many = Array.from({ length: 250 }, (_, i) => `- [m${i}](m${i}.md) — d`);
 		const capped = capMemoryIndexLines(many);
 		assert.strictEqual(capped.length, MEMORY_INDEX_MAX_LINES);
@@ -147,7 +147,7 @@ suite('CI-161 long-term memory store', () => {
 			{ label: 'Workspace memory of "Demo" (workspace_id DEMO)', scope: 'workspace', folder: '/ws/.agents/memory', memories: [] }
 		], 'For Workspace memory pass workspace_id "DEMO".');
 		assert.match(on, /=== LONG-TERM MEMORY ===/);
-		assert.match(on, /User memory \(scope "user", folder \/u, 1 memory\):\n- \[reply-in-english\]\(reply-in-english\.md\) — Reply in English/);
+		assert.match(on, /User memory \(scope "shared", folder \/u, 1 memory\):\n- \[reply-in-english\]\(reply-in-english\.md\) — Reply in English/);
 		assert.match(on, /Workspace memory of "Demo" \(workspace_id DEMO\) \(scope "workspace", folder \/ws\/\.agents\/memory, 0 memories\):\n\(none yet\)/);
 		assert.match(on, /anyagent_memory_read/);
 		assert.match(on, /"remember \.\.\.", "from now on \.\.\."/);

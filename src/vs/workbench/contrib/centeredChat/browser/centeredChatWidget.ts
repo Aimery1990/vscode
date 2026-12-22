@@ -61,7 +61,7 @@ import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecisio
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
 import { AgentCentralProgress, IAgentProgressRecord } from '../common/agentCentralProgress.js';
 import { AgentCentralProgressView, IAgentProgressRowCopy } from './agentCentralProgressView.js';
-import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatImageResult, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webHideHomeFolder, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, webToolRefusal, progressRowCopyTexts, webToolBlockTexts } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_PROMPT, isAgentCentralWebTool, IWebChatMemoryLocation, IWebMemoryList, webFolderPath, webMemorySource, IWebChatImageResult, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webHideHomeFolder, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, webToolRefusal, progressRowCopyTexts, webToolBlockTexts } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { renderIntentTimeline } from '../../aiAgent/browser/intentTimelineView.js';
@@ -95,12 +95,16 @@ import { AGENT_FOCUS_VIEW_LABELS, AgentFocusView, buildFocusContextBlock, buildF
 import { AgentFocusTracker } from './agentFocusTracker.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
-import { CHAT_HISTORY_SEARCH_TOOL_ID, describeMemoryChange, IAgentMemoryService, IMemoryChange, IMemoryChatSource, MEMORY_TOOL_IDS, MEMORY_WRITE_TOOL_ID } from '../common/agentMemory.js';
+import { CHAT_HISTORY_SEARCH_TOOL_ID, describeMemoryChange, IAgentMemoryService, IMemoryChange, IMemoryChatSource, MemoryFolderStore, MEMORY_READ_TOOL_ID, MEMORY_TOOL_IDS, MEMORY_WRITE_TOOL_ID, parseChatSource } from '../common/agentMemory.js';
+import { ChatMemoryController } from './agentChatMemory.js';
+import { AgentMemoryChip } from './agentMemoryChip.js';
+import { IPathService } from '../../../services/path/common/pathService.js';
+import { ChatMemoryChoice, IChatMemorySettings, isPlainFolderName, memorySavedNote } from '../common/agentMemoryLocation.js';
 import { instructionFilesBlock, readInstructionFiles } from '../../aiAgent/common/instructionFiles.js';
 import { AgentMemoryPanel } from './agentMemoryPanel.js';
 import { attachmentsPromptBlock, dragHasFiles, DROP_TO_ATTACH_TEXT, IAttachmentForPrompt, imageMimeType, isTextAttachment, MODEL_IMAGE_MAX_BASE64, MODEL_IMAGE_MAX_SIDE, MODEL_IMAGE_MIME_TYPES, pastedFileName, sentAttachmentsShown, splitDataUrl, VOICE_NOTE_ONLY_TEXT } from '../common/agentCentralAttachments.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
-import { answeredOnText, IWebAccessPanel, IWebPermissionAnswered, IWebPermissionRequest, parseWebAccessChoice, WEB_ACCESS_DURATIONS, WEB_ANSWERED_ON_COMPUTER, WEB_ANSWERED_ON_WEB, WEB_SET_PIN_FIRST, webPermissionAnswer, webPermissionRequest, webPin } from '../common/agentCentralWebPermission.js';
+import { answeredOnText, IWebAccessPanel, IWebPermissionAnswered, IWebPermissionRequest, parseWebAccessChoice, parseWebPrivateChoice, WEB_ACCESS_DURATIONS, WEB_ANSWERED_ON_COMPUTER, WEB_ANSWERED_ON_WEB, WEB_PRIVATE_DURATIONS, WEB_SET_PIN_FIRST, webPermissionAnswer, webPermissionRequest, webPin } from '../common/agentCentralWebPermission.js';
 import { leftOutCallOf, ILeftOutCall } from '../../aiAgent/common/leftOutCalls.js';
 import { agentPermissionsForViews } from '../../aiAgent/browser/agentPermissionsService.js';
 import { isWebChatImageFile, IWebChatAttachment, WEB_IMAGE_SHOW_MAX_BASE64, WEB_IMAGE_SHOW_MAX_SIDE, webUserMessageAttachments } from '../common/agentCentralWebAttachments.js';
@@ -489,6 +493,8 @@ export interface IChatSessionRecord {
 	summary?: IChatSummary;
 	/** CI-160: the last compression that failed (shown in the chat with its original error) */
 	summaryFailure?: IChatSummaryFailure;
+	/** CI-222: where this chat's memories go (base location, its own folder's name, its places, what is disconnected) */
+	memory?: IChatMemorySettings;
 }
 
 /** An object entry of a generic field option list. */
@@ -624,6 +630,10 @@ export class CenteredChatWidget extends Disposable {
 	private messagesScroll: { top: number; atBottom: boolean } | undefined;
 	/** CI-162: the Memory panel of this Agent Central (the chat's "Memory updated" lines open it with View) */
 	private memoryPanel: AgentMemoryPanel | undefined;
+	/** CI-222: the "Memory: <where>" chip under the input */
+	private memoryChip: AgentMemoryChip | undefined;
+	/** CI-222: where each chat's memory goes (also for AnyAgent Web) */
+	private readonly chatMemory: ChatMemoryController;
 
 	// Scoped Disposables to prevent any memory leaks
 	private readonly viewDisposables = this._register(new DisposableStore());
@@ -720,6 +730,14 @@ export class CenteredChatWidget extends Disposable {
 	) {
 		super();
 		this.ticketDataEngine = this.instantiationService.createInstance(TicketDataEngine);
+		// CI-222: the memory location of each chat (kept with the chat)
+		const memoryService = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
+		this.chatMemory = new ChatMemoryController(memoryService, {
+			session: id => { this.ensureSessionsLoaded(); return this.sessions.find(x => x.id === id); },
+			linkedWorkspace: id => this.linkedWorkspaceOf(id),
+			save: id => { if (this.sessions.some(x => x.id === id && hasChatMessages(x))) { this.saveSessions(this.sessions, id); } }
+		});
+		this._register(memoryService.onDidChange(() => { void this.memoryChip?.refresh(); }));
 
 		// UI-182: the chats are shown only once the account is confirmed (never the last window's account meanwhile)
 		this.lastIdentityState = this.identityService.identityState;
@@ -2663,6 +2681,8 @@ export class CenteredChatWidget extends Disposable {
 		};
 		// CI-217: the workspace Agent Central works for now (its grants on protected locations count): always visible
 		const ws = this.centralWorkspaceCode();
+		// CI-222: the chat's memory follows it (when no place was chosen): the chip says where it goes now
+		void this.memoryChip?.refresh();
 		if (ws) {
 			chip('agent-central-workspace-chip', Codicon.folderLibrary, 'Workspace', ws, `Agent Central works for the workspace ${ws} now: protected locations you allowed for this workspace are open to it. It follows the ticket you focus (open a ticket of another workspace to change it).`).setAttribute('data-workspace', ws);
 		}
@@ -2845,7 +2865,12 @@ export class CenteredChatWidget extends Disposable {
 				this.switchSession(sessionId);
 				return true;
 			},
-			workspaceId: () => this.ticketFocus?.workspaceId,
+			// CI-222: where this chat's memory goes, Shared, and its linked workspace
+			groups: (onlyHere: boolean) => this.chatMemory.groups(this.currentSessionId, onlyHere),
+			chatMemoryFiles: (key: string) => this.chatMemory.chatMemoryFiles(this.currentSessionId, key),
+			deleteChatMemories: (key: string) => this.chatMemory.deleteChatMemories(this.currentSessionId, key),
+			setPlaceDisconnected: (key: string, off: boolean) => this.chatMemory.setPlaceDisconnected(this.currentSessionId, key, off),
+			setMemoryOff: (store: MemoryFolderStore, name: string, off: boolean) => this.chatMemory.setMemoryOff(this.currentSessionId, store, name, off),
 			top: () => header.offsetHeight,
 			askModel: (systemPrompt: string, userMessage: string, token: CancellationToken) => this.askChatModel(systemPrompt, userMessage, token)
 		}));
@@ -3055,6 +3080,9 @@ export class CenteredChatWidget extends Disposable {
 			this.sendMessage();
 		}));
 
+		// CI-222: the line under the input: "Memory: <where>" (where this chat's memory goes; click: open, show, change)
+		this.memoryChip = this.viewDisposables.add(new AgentMemoryChip(inputArea, this.memoryChipHost()));
+
 		// Prevent VS Code keybinding intercepting when typing
 		const stopPropagation = (e: KeyboardEvent) => e.stopPropagation();
 		this.viewDisposables.add(addDisposableListener(this.inputField, 'keydown', (e: KeyboardEvent) => {
@@ -3175,6 +3203,7 @@ export class CenteredChatWidget extends Disposable {
 			this.recordingTimeSpan = undefined;
 			this.sendBtn = undefined;
 			this.focusChipsContainer = undefined;
+			this.memoryChip = undefined;
 		}
 	}
 
@@ -3601,8 +3630,12 @@ export class CenteredChatWidget extends Disposable {
 				const by = webPermission.answered.get(sessionId);
 				throw new Error(by?.id === target.id ? answeredOnText(by.by) : 'This request is not waiting any more.');
 			}
-			if (r.kind !== 'protected' && r.kind !== 'wait') {
+			if (r.kind !== 'protected' && r.kind !== 'wait' && r.kind !== 'private') {
 				throw new Error('This request has no "Allow access…".');
+			}
+			if (r.kind === 'private') {
+				// CI-222: private memories: the PIN, then Once / For this chat
+				return { key: `request:${r.id}`, entries: [], level: 'read', who: r.who, request: r };
 			}
 			const entries = r.kind === 'wait' ? [...(r.waitEntries ?? [])] : r.hit ? [r.hit.entry] : [];
 			const level = (r.kind === 'wait' ? r.level : r.hit?.access) === 'change' ? 'change' : 'read';
@@ -3649,6 +3682,11 @@ export class CenteredChatWidget extends Disposable {
 			const now = await service.identityStatus();
 			return { has_pin: true, locked: now.locked, message: problem };
 		}
+		if (t.request?.kind === 'private') {
+			// CI-222: no paths to show: what is asked for, then Once / For this chat
+			webPermission.access = { sessionId, target: t.key, plain: new Map([['private', t.request.action]]), who: t.who, at: Date.now() };
+			return { has_pin: true, locked: false, panel: { private: true, items: [{ id: 'private', path: webSafeText(t.request.action, home) }], durations: WEB_PRIVATE_DURATIONS, duration: 'once', scope: 'project', level: 'read' } };
+		}
 		const plain = await service.revealSome(t.entries);
 		if (!plain || plain.size === 0) {
 			return { has_pin: true, locked: false, message: 'Nothing to allow.' };
@@ -3676,6 +3714,19 @@ export class CenteredChatWidget extends Disposable {
 		const open = webPermission.access;
 		if (!service || !open || open.sessionId !== sessionId || open.target !== t.key) {
 			throw new Error('Enter your PIN again first.');
+		}
+		if (t.request?.kind === 'private') {
+			// CI-222: private memories: Once or For this chat (the PIN was checked by webPermissionAccess)
+			const d = parseWebPrivateChoice(rawChoice);
+			if (!d) {
+				throw new Error('Pick Once or For this chat.');
+			}
+			webPermission.access = undefined;
+			webPermission.answeredIds.add(t.request.id);
+			if (!permissionRequests.answer(t.request.id, { answer: d === 'chat' ? 'always' : 'once' })) {
+				throw new Error(answeredOnText(WEB_ANSWERED_ON_COMPUTER));
+			}
+			return { done: true, status: d === 'chat' ? 'Allowed for this chat.' : 'Allowed once.' };
 		}
 		const parsed = parseWebAccessChoice(rawChoice, [...open.plain.keys()], { workspace: open.workspace, project: open.project }, Date.now());
 		if (!parsed.ok) {
@@ -3870,6 +3921,7 @@ export class CenteredChatWidget extends Disposable {
 
 		this.renderSummaryMarks(session);
 		this.scrollToBottom();
+		void this.memoryChip?.refresh();
 	}
 
 	/**
@@ -4015,6 +4067,26 @@ export class CenteredChatWidget extends Disposable {
 			this.closeHistoryDropdown();
 			this.renderSessionMessages(session);
 		}
+	}
+
+	/** CI-222: "Also delete this chat's memories (N)?" in the History row: Keep them (default) / Delete them too / Cancel. */
+	private askDeleteChatMemories(row: HTMLElement, sessionId: string, count: number): void {
+		const box = append(row, $('.centered-chat-history-delete-ask', { role: 'alertdialog' }));
+		box.onclick = e => e.stopPropagation();
+		append(box, $('span.centered-chat-history-delete-ask-text', undefined, `Also delete this chat's memories (${count})?`));
+		const btn = (cls: string, text: string, title: string, run: () => void) => {
+			const b = append(box, $<HTMLButtonElement>(`button.centered-chat-summary-view-btn.${cls}`, { type: 'button', title }));
+			b.textContent = text;
+			b.onclick = e => { e.stopPropagation(); run(); };
+			return b;
+		};
+		const keep = btn('centered-chat-delete-keep-memories', 'Keep memories', 'Delete the chat only; its memories stay', () => this.deleteSession(sessionId));
+		btn('centered-chat-delete-with-memories', 'Delete them too', `Delete the chat and its ${count} ${count === 1 ? 'memory' : 'memories'}`, async () => {
+			await this.chatMemory.deleteChatMemories(sessionId).catch(err => console.error('Failed to delete the memories of a chat:', err));
+			this.deleteSession(sessionId);
+		});
+		btn('centered-chat-delete-cancel', 'Cancel', 'Keep the chat', () => box.remove());
+		keep.focus();
 	}
 
 	private deleteSession(sessionId: string): void {
@@ -4201,9 +4273,15 @@ export class CenteredChatWidget extends Disposable {
 			const delBtn = append(item, $('.centered-chat-history-item-delete'));
 			append(delBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.trash)));
 			delBtn.title = 'Delete conversation';
-			delBtn.onclick = (e) => {
+			delBtn.onclick = async (e) => {
 				e.stopPropagation();
-				this.deleteSession(session.id);
+				// CI-222: a chat with memories asks whether they go too (the default keeps them)
+				const n = await this.chatMemory.countChatMemories(session.id).catch(() => 0);
+				if (n === 0) {
+					this.deleteSession(session.id);
+					return;
+				}
+				this.askDeleteChatMemories(item, session.id, n);
 			};
 
 			item.onclick = () => {
@@ -4867,7 +4945,7 @@ When the user asks for a new template, form, entity type or approval flow (e.g. 
 
 ${AGENT_CENTRAL_ANSWER_RULE}`;
 
-	private async getDynamicSystemPrompt(web = false): Promise<string> {
+	private async getDynamicSystemPrompt(web = false, sessionId?: string): Promise<string> {
 		let prompt = CenteredChatWidget.ANYAGENT_SYSTEM_PROMPT;
 		// CI-219: "Build workflows by" Code: the code rules in place of the canvas rules, and the code tool's line
 		const buildMode = this.buildWorkflowsBy();
@@ -4916,7 +4994,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 		// CI-199: the instruction.md of the focused workspace (and of the ticket the chat works on)
 		prompt += await this.instructionFilesPromptBlock(web);
-		prompt += await this.memoryPromptBlock(web);
+		prompt += await this.memoryPromptBlock(sessionId ?? this.currentSessionId);
 		if (web) {
 			return `${prompt}\n\n${AGENT_CENTRAL_WEB_PROMPT}`;
 		}
@@ -4956,7 +5034,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	private async instructionFilesPromptBlock(web: boolean): Promise<string> {
 		try {
 			const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
-			const ws = await memory.resolveWorkspace(web ? undefined : this.ticketFocus?.workspaceId);
+			// CI-222: the workspace the chat is linked to (the "Workspace" chip); none: no workspace's instructions
+			const ws = await memory.resolveWorkspace(web ? undefined : (this.ticketFocus?.workspaceId ?? this.centralWorkspaceCode()));
 			let ticketFolder: string | undefined;
 			if (!web && this.ticketFocus && this.ticketFocusEntityUri) {
 				const uri = URI.parse(this.ticketFocusEntityUri);
@@ -4972,13 +5051,15 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	/**
-	 * CI-161: the long-term memory block of the system prompt (User + the workspace's index, or one line when "Use
-	 * memory" is off). Empty when it cannot be built (the chat still works).
+	 * CI-161: the long-term memory block of the system prompt (or one line when "Use memory" is off). Empty when it cannot
+	 * be built (the chat still works). CI-222: the chat's own location ("chat"), Shared, and its linked workspace.
 	 */
-	private async memoryPromptBlock(web: boolean): Promise<string> {
+	private async memoryPromptBlock(sessionId: string): Promise<string> {
 		try {
 			const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
-			return `\n\n${await memory.buildPromptBlock(web ? undefined : this.ticketFocus?.workspaceId)}`;
+			const ref = this.chatMemory.ref(sessionId);
+			// the workspaces it reads become places of the chat (shown under "Memory")
+			return `\n\n${ref ? await memory.buildChatPromptBlock(ref, ws => this.chatMemory.notePlace(sessionId, ws)) : await memory.buildPromptBlock(undefined)}`;
 		} catch (err) {
 			console.warn('Failed to build the memory block of the system prompt:', err);
 			return '';
@@ -4986,9 +5067,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	/** CI-161: the system prompt the next message would get (dev command for automated tests). */
-	public getSystemPromptForDev(web = false): Promise<string> {
+	public getSystemPromptForDev(web = false, sessionId?: string): Promise<string> {
 		this.ensureSessionsLoaded();
-		return this.getDynamicSystemPrompt(web);
+		return this.getDynamicSystemPrompt(web, sessionId);
 	}
 
 	/**
@@ -5688,7 +5769,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const usesMemory = MEMORY_TOOL_IDS.includes(toolId) || toolId === CHAT_HISTORY_SEARCH_TOOL_ID;
 		const memorySource = usesMemory ? this.memoryChatSource(chatSessionId) : undefined;
 		const memory = usesMemory ? this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService)) : undefined;
-		memory?.setChatSourceForCall(callId, memorySource);
+		// CI-222: the memory tools know the chat: where its memory goes, its linked workspace, and how to ask for private ones
+		memory?.setCallContext(callId, {
+			chat: memorySource,
+			ref: chatSessionId ? this.chatMemory.ref(chatSessionId) : undefined,
+			askPrivate: chatSessionId && toolId === MEMORY_READ_TOOL_ID ? (label, count, why) => this.askPrivateMemory(chatSessionId, label, count, why, token, extras?.permissionHost, onToken) : undefined,
+			notePlace: chatSessionId ? (ws: string) => { this.chatMemory.notePlace(chatSessionId, ws); if (chatSessionId === this.currentSessionId) { void this.memoryChip?.refresh(); } } : undefined
+		});
 		try {
 			// CI-216: the AI's reason for the call goes into a request; a read outside the project is listed at the end
 			const ask = extras?.permissionHost && chatSessionId ? {
@@ -5748,9 +5835,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				}
 			}
 			// CI-162: a memory write shows "Memory updated" (with Undo) under the answer; found chats can be opened from it
-			const change = toolId === MEMORY_WRITE_TOOL_ID ? memory?.takeChangeForCall(callId) : undefined;
-			if (change && !error) {
-				extras?.memoryChanges.push(change);
+			const changes = toolId === MEMORY_WRITE_TOOL_ID ? memory?.takeChangesForCall(callId) ?? [] : [];
+			if (changes.length && !error) {
+				extras?.memoryChanges.push(...changes);
+				// CI-222: the step row says where each one went ("Saved to This chat: reply-in-english.md")
+				if (outcome) {
+					outcome.note = changes.map(c => memorySavedNote(c.done, c.label ?? describeMemoryChange(c), `${c.name}.md`)).join('; ');
+				}
 			}
 			if (toolId === CHAT_HISTORY_SEARCH_TOOL_ID && !error && extras) {
 				this.collectFoundChats(resultContent, extras.foundChats);
@@ -5794,7 +5885,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			onToken(`>\n> **Tool Error:** ${err.message || String(err)}\n\n`);
 			return `Tool execution error: ${err.message || String(err)}`;
 		} finally {
-			memory?.setChatSourceForCall(callId, undefined);
+			memory?.setCallContext(callId, undefined);
 		}
 	}
 
@@ -5880,6 +5971,231 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				};
 			}
 		}
+	}
+
+	// ---------------------------------------------------------------------------------------------------------------
+	// CI-222 (ANYAG-0944): where this chat's memory goes (chip, lines, private memories, AnyAgent Web)
+	// ---------------------------------------------------------------------------------------------------------------
+
+	/** CI-222: the workspace a chat is linked to now: the "Workspace" chip for the chat on screen, else the chat's own. */
+	private linkedWorkspaceOf(sessionId: string): string | undefined {
+		if (sessionId === this.currentSessionId) {
+			return this.centralWorkspaceCode();
+		}
+		const id = this.sessions.find(x => x.id === sessionId)?.workspaceId;
+		return id ? id.replace(/-\d+$/, '').trim().toUpperCase() || undefined : undefined;
+	}
+
+	private userHomePath(): string {
+		return this.instantiationService.invokeFunction(a => a.get(IPathService)).userHome({ preferLocal: true }).fsPath;
+	}
+
+	/** CI-222: what the "Memory: ..." chip does for the chat on screen. */
+	private memoryChipHost() {
+		const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
+		return {
+			state: async () => {
+				this.ensureSessionsLoaded();
+				const r = await this.chatMemory.resolve(this.currentSessionId);
+				if (!r.ok) {
+					return { error: r.error };
+				}
+				const places = [];
+				for (const g of (await this.chatMemory.groups(this.currentSessionId)).filter(x => x.workspace)) {
+					places.push({ code: g.workspace!, label: g.label, folder: g.store?.folder.fsPath ?? '', ...(g.disconnected ? { disconnected: true } : {}) });
+				}
+				return { label: r.label, folder: r.store.folder.fsPath, kind: r.location.kind, places };
+			},
+			openFolder: async (folder: string) => {
+				// the folder is made first (a chat that saved nothing yet has none)
+				await this.fileService.createFolder(URI.file(folder)).catch(() => { /* exists */ });
+				await this.commandService.executeCommand('revealFileInOS', URI.file(folder)).catch(err => this.showInlineNotice(`Could not open the folder. Original error: ${err?.message || err}`));
+			},
+			showMemories: () => this.memoryPanel?.open(),
+			saveTo: async (choice: ChatMemoryChoice) => {
+				try {
+					await this.chatMemory.setChoice(this.currentSessionId, choice);
+					this.memoryPanel?.refreshIfOpen();
+					return undefined;
+				} catch (err) {
+					return `Could not change where the memory goes. Original error: ${(err as Error)?.message || err}`;
+				}
+			},
+			checkFolder: (raw: string) => memory.checkCustomFolder(raw),
+			createFolder: (path: string) => memory.createFolder(path),
+			browse: async () => {
+				const picked = await this.fileDialogService.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, title: 'Folder for this chat\'s memories', openLabel: 'Use this folder', defaultUri: URI.file(this.userHomePath()) });
+				return picked?.[0]?.fsPath;
+			},
+			copy: async (text: string) => {
+				try {
+					await this.clipboardService.writeText(text);
+					return true;
+				} catch {
+					return false;
+				}
+			}
+		};
+	}
+
+	/**
+	 * CI-222: the AI asks to read the private memories of a place: the request in the chat (the website shows it too),
+	 * "Allow…" (PIN / Touch ID), then Once or For this chat. True when allowed.
+	 */
+	private async askPrivateMemory(sessionId: string, label: string, count: number, why: string, token: CancellationToken, host: HTMLElement | undefined, onToken: (t: string) => void): Promise<boolean> {
+		const what = `${count} private ${count === 1 ? 'memory' : 'memories'} in ${label}`;
+		const request: IPermissionRequest = {
+			id: generateUuid(), key: `central:${sessionId}`, asker: 'central', who: 'Agent Central', kind: 'private', missing: label, label: 'your PIN or Touch ID',
+			heading: 'Private memories', action: `Read ${what}`, why,
+			sentence: `Agent Central wants to read ${what}. Only you can allow it, with your PIN or Touch ID.`,
+			tool: MEMORY_READ_TOOL_ID, args: JSON.stringify({ private: true, reason: why }), alwaysLabel: '', alwaysTitle: '', offerAll: false
+		};
+		const view = host ? renderPermissionRequest(host, request, a => permissionRequests.answer(request.id, a)) : undefined;
+		view?.scrollIntoView({ block: 'nearest' });
+		const a = await this.whileRequestShown(permissionRequests.ask(request, token)).finally(() => view?.remove());
+		onToken(`>\n> **Permission:** ${permissionNoteText(request, a)}${this.answeredOnWebSuffix(request.id)}\n`);
+		if (a.answer === 'always') {
+			const s = this.sessions.find(x => x.id === sessionId);
+			if (s) {
+				s.memory = { ...(s.memory ?? {}), privateAllowed: true };
+				this.saveSessions(this.sessions, sessionId);
+			}
+		}
+		return a.answer === 'once' || a.answer === 'always';
+	}
+
+	/** CI-222: the website's "Memory: ..." chip for a chat (its base location and its workspaces). */
+	public async webMemoryState(sessionId: string, home?: string): Promise<{ memory_location?: IWebChatMemoryLocation }> {
+		this.ensureSessionsLoaded();
+		if (!this.sessions.some(x => x.id === sessionId)) {
+			return {};
+		}
+		const r = await this.chatMemory.resolve(sessionId).catch(() => undefined);
+		if (!r?.ok) {
+			return {};
+		}
+		const places = (await this.chatMemory.groups(sessionId).catch(() => [])).filter(g => g.workspace).map(g => ({ key: g.key, label: g.label, folder: g.store ? webFolderPath(g.store.folder.fsPath, home) : '', ...(g.disconnected ? { disconnected: true } : {}) }));
+		return { memory_location: { label: webSafeText(r.label, home), kind: r.location.kind, folder: webFolderPath(r.store.folder.fsPath, home), ...(places.length ? { places } : {}) } };
+	}
+
+	/** CI-162 / CI-222: the Memory list of the website: where the chat saves, Shared, the linked workspace. */
+	public async webMemoryList(sessionId: string | undefined, home?: string): Promise<IWebMemoryList> {
+		this.ensureSessionsLoaded();
+		const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
+		const id = sessionId && this.sessions.some(x => x.id === sessionId) ? sessionId : undefined;
+		const groups = [];
+		for (const g of await this.chatMemory.groups(id)) {
+			const memories = [];
+			for (const m of g.memories) {
+				// Copy on the web copies the whole file, like the desktop panel's Copy
+				const fileText = await g.store?.readRaw(m.name).catch(() => undefined);
+				memories.push({ name: m.name, description: m.description, type: m.type, created: m.created, updated: m.updated, file_text: fileText ?? m.body, source: webMemorySource(m.source, parseChatSource), body: m.body, ...(m.private ? { private: true } : {}), ...(m.off ? { disconnected: true } : {}), ...(m.mine ? { mine: true } : {}) });
+			}
+			groups.push({ scope: g.scope, key: g.key, label: webSafeText(g.label, home), ...(g.store ? { folder: webFolderPath(g.store.folder.fsPath, home) } : {}), memories, ...(g.error ? { error: g.error } : {}), ...(g.here ? { here: true } : {}), ...(g.disconnected ? { disconnected: true } : {}), ...(g.linked ? { linked: true } : {}) });
+		}
+		return { enabled: memory.isEnabled(), groups, ...(id ? { session_id: id } : {}) };
+	}
+
+	/** CI-162 / CI-222: the website deletes one memory of a group ("chat", "shared", "workspace:<CODE>"). */
+	public async webMemoryDelete(sessionId: string | undefined, key: string, name: string): Promise<{ deleted: string; group: string }> {
+		this.assertChatsAllowed();
+		this.ensureSessionsLoaded();
+		const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
+		const store = await this.chatMemory.storeOfKey(sessionId, key);
+		const r = await memory.writeIn(store, { action: 'delete', name });
+		if (!r.ok) {
+			throw new Error(r.error);
+		}
+		return { deleted: r.memory.name, group: key };
+	}
+
+	/**
+	 * CI-222: the website changes this chat's memory: `location` (the base: This chat or a folder on this computer; a new
+	 * folder needs `create`), `disconnect` / `reconnect` (a place, or one memory with `name`), `deleteAll` (this chat's
+	 * memories of a place or of all; first without `confirm`: the exact files), `private`.
+	 */
+	public async webMemoryChat(sessionId: string, action: string, args: Record<string, unknown>, home?: string): Promise<unknown> {
+		this.assertChatsAllowed();
+		this.ensureSessionsLoaded();
+		if (!this.sessions.some(x => x.id === sessionId)) {
+			throw new Error('This chat is not on the computer any more. Send a message first.');
+		}
+		const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
+		const done = async () => {
+			this.refreshIfShowing(sessionId);
+			if (sessionId === this.currentSessionId) {
+				void this.memoryChip?.refresh();
+				this.memoryPanel?.refreshIfOpen();
+			}
+			return this.webMemoryState(sessionId, home);
+		};
+		switch (action) {
+			case 'location': {
+				const kind = String(args.kind ?? '');
+				let choice: ChatMemoryChoice;
+				if (kind === 'chat') {
+					choice = { kind: 'chat' };
+				} else if (kind === 'folder') {
+					const typed = String(args.path ?? '');
+					const newName = args.new_folder === undefined ? undefined : String(args.new_folder);
+					if (newName !== undefined && !isPlainFolderName(newName)) {
+						throw new Error('A new folder\'s name may not contain / \\ : * ? " < > | or start with a dot.');
+					}
+					const checked = await memory.checkCustomFolder(newName !== undefined ? `${typed.replace(/\/+$/, '')}/${newName}` : typed);
+					if (!checked.ok) {
+						throw new Error(checked.error);
+					}
+					if (!checked.exists) {
+						if (args.create !== true) {
+							return { needs_create: true, path: webFolderPath(checked.path, home), message: `${webFolderPath(checked.path, home)} does not exist. Make this folder?` };
+						}
+						await memory.createFolder(checked.path);
+					}
+					choice = { kind: 'folder', path: checked.path };
+				} else {
+					throw new Error('kind must be chat or folder.');
+				}
+				await this.chatMemory.setChoice(sessionId, choice);
+				return done();
+			}
+			case 'disconnect':
+			case 'reconnect': {
+				const group = String(args.group ?? '');
+				const off = action === 'disconnect';
+				if (args.name !== undefined) {
+					this.chatMemory.setMemoryOff(sessionId, await this.chatMemory.storeOfKey(sessionId, group), String(args.name), off);
+				} else {
+					this.chatMemory.setPlaceDisconnected(sessionId, group, off);
+				}
+				return done();
+			}
+			case 'deleteAll': {
+				const group = args.group ? String(args.group) : undefined;
+				if (args.confirm !== true) {
+					// the website shows exactly which files go before the user confirms
+					return { files: (await this.chatMemory.chatMemoryFiles(sessionId, group)).map(f => webFolderPath(f, home)) };
+				}
+				const n = await this.chatMemory.deleteChatMemories(sessionId, group);
+				return { deleted: n, ...(await done()) };
+			}
+			case 'private': {
+				const store = await this.chatMemory.storeOfKey(sessionId, String(args.group ?? ''));
+				const r = await store.setPrivate(String(args.name ?? ''), args.private === true);
+				if (!r.ok) {
+					throw new Error(r.error);
+				}
+				memory.notifyChanged();
+				return { name: r.memory.name, private: !!r.memory.private };
+			}
+			default:
+				throw new Error('action must be location, disconnect, reconnect, deleteAll or private.');
+		}
+	}
+
+	/** CI-222: the folder browser of the website ("Choose folder…"): folders only, read only, never protected ones. */
+	public webFolders(path: string | undefined): Promise<unknown> {
+		this.assertChatsAllowed();
+		return this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService)).listFoldersForWeb(path);
 	}
 
 	/** CI-162: Undo of one memory change of an answer; on success the change is saved as undone with the chat. */
@@ -6347,7 +6663,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const progress = options.progress;
 			options.extras.onPermissionWait = waiting => { progress.waitingForPermission = waiting; options.onProgress?.(); };
 		}
-		let systemPrompt = await this.getDynamicSystemPrompt(web);
+		let systemPrompt = await this.getDynamicSystemPrompt(web, options.chatSessionId);
 		// CI-188: with files and commands on, a coding answer may take many steps
 		const codingOn = !web && this.centralCodingTools().includes('anyagent_run_command');
 		// CI-212: a model on the user's own server (no per-token cost): no step limit, a time limit (AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS)

@@ -5,6 +5,7 @@
 import { Event } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { ChatMemoryLocation, IChatMemorySettings, IWebFolderListing } from './agentMemoryLocation.js';
 
 /*
  * CI-161 (ANYAG-0702): long-term memory of Agent Central (memory phase P2).
@@ -22,11 +23,16 @@ import { createDecorator } from '../../../../platform/instantiation/common/insta
  * the unit tests give it a map). Workflow AI Agent / AI Prompt cards never use memory: only Agent Central does.
  */
 
-export type MemoryScope = 'user' | 'workspace';
+/**
+ * CI-222 (ANYAG-0944): where a memory folder belongs. `user` = Shared (all chats; the account's `memory/` root, the user's
+ * lasting preferences), `workspace` = `<workspace>/.agents/memory/`, `chat` = one chat's own folder
+ * (`<account>/memory/chats/<chat-slug>-<short id>/`), `folder` = a folder the user picked for a chat.
+ */
+export type MemoryScope = 'user' | 'workspace' | 'chat' | 'folder';
 /** CI-199: `project` = what the AI learned about a code folder of the workspace (how it is built, where things are). */
 export type MemoryType = 'preference' | 'correction' | 'decision' | 'fact' | 'project';
 
-export const MEMORY_SCOPES: readonly MemoryScope[] = ['user', 'workspace'];
+export const MEMORY_SCOPES: readonly MemoryScope[] = ['user', 'workspace', 'chat', 'folder'];
 export const MEMORY_TYPES: readonly MemoryType[] = ['preference', 'correction', 'decision', 'fact', 'project'];
 export const MEMORY_INDEX_FILE = 'MEMORY.md';
 /** At most this many lines of one scope's index go into the system prompt. */
@@ -65,6 +71,16 @@ export interface IMemoryRecord {
 	readonly body: string;
 	/** The memory file (absolute path). */
 	readonly file: string;
+	/**
+	 * CI-222: a private memory (`private: true` in its front matter): never in the prompt or the index the AI sees; the AI
+	 * reads it only after the user allowed it (PIN / Touch ID).
+	 */
+	readonly private?: boolean;
+}
+
+/** CI-222: the words for a scope in the app ("Shared", "Workspace", "This chat", "Folder"). */
+export function memoryScopeWords(scope: MemoryScope): string {
+	return scope === 'user' ? 'Shared' : scope === 'workspace' ? 'Workspace' : scope === 'chat' ? 'This chat' : 'Folder';
 }
 
 /** The chat a memory was written from (the Memory panel jumps back to it). */
@@ -91,7 +107,7 @@ export function normalizeMemoryName(raw: unknown): string {
 }
 
 export function isMemoryScope(value: unknown): value is MemoryScope {
-	return value === 'user' || value === 'workspace';
+	return value === 'user' || value === 'workspace' || value === 'chat' || value === 'folder';
 }
 
 export function isMemoryType(value: unknown): value is MemoryType {
@@ -133,6 +149,8 @@ export interface IParsedMemoryFile {
 	readonly created?: string;
 	readonly updated?: string;
 	readonly source?: string;
+	/** CI-222: `private: true` */
+	readonly private?: boolean;
 	readonly body: string;
 }
 
@@ -166,7 +184,8 @@ export function parseMemoryFile(text: string): IParsedMemoryFile {
 			fields[kv[1].toLowerCase()] = unquote(kv[2]);
 		}
 	}
-	return { name: fields.name, description: fields.description, type: fields.type, created: fields.created, updated: fields.updated, source: fields.source, body: m[2].replace(/^\n+/, '').replace(/\s+$/, '') };
+	const priv = /^(true|yes)$/i.test((fields.private ?? '').trim());
+	return { name: fields.name, description: fields.description, type: fields.type, created: fields.created, updated: fields.updated, source: fields.source, ...(priv ? { private: true } : {}), body: m[2].replace(/^\n+/, '').replace(/\s+$/, '') };
 }
 
 /** A front matter value on one line; quoted (JSON style) only when YAML would misread it. */
@@ -176,7 +195,7 @@ function fmValue(value: string): string {
 }
 
 /** The text of a memory file. */
-export function serializeMemoryFile(m: Pick<IMemoryRecord, 'name' | 'description' | 'type' | 'created' | 'updated' | 'source' | 'body'>): string {
+export function serializeMemoryFile(m: Pick<IMemoryRecord, 'name' | 'description' | 'type' | 'created' | 'updated' | 'source' | 'body' | 'private'>): string {
 	return [
 		'---',
 		`name: ${fmValue(m.name)}`,
@@ -185,6 +204,8 @@ export function serializeMemoryFile(m: Pick<IMemoryRecord, 'name' | 'description
 		`created: ${fmValue(m.created)}`,
 		`updated: ${fmValue(m.updated)}`,
 		`source: ${fmValue(m.source)}`,
+		// CI-222: visible in the file (the user can also set it by hand)
+		...(m.private ? ['private: true'] : []),
 		'---',
 		m.body.replace(/\r\n/g, '\n').trim(),
 		''
@@ -206,17 +227,33 @@ export function memoryIndexLine(m: Pick<IMemoryRecord, 'name' | 'description'>):
 	return `- [${m.name}](${m.name}.md) — ${description}`;
 }
 
-/** The text of `MEMORY.md`: a heading, one plain line, then one line per memory (newest first). */
-export function buildMemoryIndex(scope: MemoryScope, memories: readonly Pick<IMemoryRecord, 'name' | 'description' | 'updated'>[]): string {
-	const lines = sortMemories(memories).map(memoryIndexLine);
+/** CI-222: the heading of a folder's `MEMORY.md`. */
+function indexHeading(scope: MemoryScope): string {
+	return scope === 'user' ? 'Shared memory (all chats)' : scope === 'workspace' ? 'Workspace memory' : scope === 'chat' ? 'Memory of one chat' : 'Memory';
+}
+
+/**
+ * The text of `MEMORY.md`: a heading, one plain line, then one line per memory (newest first). CI-222: private memories
+ * are not listed (one line says how many there are).
+ */
+export function buildMemoryIndex(scope: MemoryScope, memories: readonly Pick<IMemoryRecord, 'name' | 'description' | 'updated' | 'private'>[]): string {
+	const shown = memories.filter(m => !m.private);
+	const hidden = memories.length - shown.length;
+	const lines = sortMemories(shown).map(memoryIndexLine);
 	return [
-		`# ${scope === 'user' ? 'User' : 'Workspace'} memory`,
+		`# ${indexHeading(scope)}`,
 		'',
 		'One line per memory. AnyAgent rebuilds this list from the memory files whenever a memory is added, changed or deleted.',
+		...(hidden ? ['', privateCountLine(hidden)] : []),
 		'',
 		...lines,
 		''
 	].join('\n');
+}
+
+/** CI-222: "2 private memories are not listed here." */
+export function privateCountLine(n: number): string {
+	return `${n} private ${n === 1 ? 'memory is' : 'memories are'} not listed here.`;
 }
 
 /**
@@ -332,6 +369,8 @@ export interface IMemoryChange {
 	readonly at: number;
 	/** The workspace of a Workspace memory (for the Memory panel). */
 	readonly workspaceId?: string;
+	/** CI-222: where it was saved, in the app's words ("This chat", "Workspace DEMOW", "~/Notes/ai", "Shared"). */
+	readonly label?: string;
 	/** Set once the user clicked Undo. */
 	undone?: boolean;
 }
@@ -369,9 +408,12 @@ export function planMemoryUndo(change: Pick<IMemoryChange, 'name' | 'done' | 'be
 	return { ok: false, error: `Unknown change "${String(change.done)}".` };
 }
 
-/** The words of the chat's line for a change: "added to User memory", "updated in Workspace memory", ... */
-export function describeMemoryChange(change: Pick<IMemoryChange, 'scope' | 'done'>): string {
-	const where = change.scope === 'user' ? 'User memory' : 'Workspace memory';
+/**
+ * The words of the chat's line for a change: "added to Shared memory", "updated in Workspace DEMOW", ... CI-222: the
+ * location's words when the change has them (`label`).
+ */
+export function describeMemoryChange(change: Pick<IMemoryChange, 'scope' | 'done'> & { readonly label?: string }): string {
+	const where = change.label || (change.scope === 'user' ? 'Shared memory' : change.scope === 'workspace' ? 'Workspace memory' : change.scope === 'chat' ? 'This chat' : 'Folder');
 	return change.done === 'added' ? `added to ${where}` : change.done === 'updated' ? `updated in ${where}` : `deleted from ${where}`;
 }
 
@@ -480,7 +522,8 @@ export class MemoryFolderStore {
 			updated: p.updated || p.created || '',
 			source: p.source || '',
 			body: p.body,
-			file: file.fsPath
+			file: file.fsPath,
+			...(p.private ? { private: true } : {})
 		};
 	}
 
@@ -515,7 +558,7 @@ export class MemoryFolderStore {
 		}
 		if (req.action === 'update' && !existing) {
 			const close = closeMemoryNames(name, (await this.list()).map(m => m.name));
-			return { ok: false, error: `No ${this.scope} memory named "${name}" to update.${close.length ? ` Close names: ${close.join(', ')}.` : ''} Use action "add" to make a new one.`, closeNames: close };
+			return { ok: false, error: `No ${memoryScopeWords(this.scope)} memory named "${name}" to update.${close.length ? ` Close names: ${close.join(', ')}.` : ''} Use action "add" to make a new one.`, closeNames: close };
 		}
 		if (req.type !== undefined && req.type !== null && req.type !== '' && !isMemoryType(req.type)) {
 			return { ok: false, error: `Unknown type "${String(req.type)}". Use one of: ${MEMORY_TYPES.join(', ')}.` };
@@ -546,13 +589,15 @@ export class MemoryFolderStore {
 			updated: now,
 			source: oneLine(req.source ?? '') || existing?.source || 'Unknown',
 			body: body || description,
-			file: this.fileOf(name).fsPath
+			file: this.fileOf(name).fsPath,
+			// CI-222: a change keeps the memory private
+			...(existing?.private ? { private: true } : {})
 		};
 		const before = existing ? await this.files.readText(this.fileOf(name)) : undefined;
 		const after = serializeMemoryFile(memory);
 		await this.files.writeText(this.fileOf(name), after);
 		await this.rebuildIndex();
-		const note = req.action === 'add' && existing ? `A ${this.scope} memory named "${name}" already existed, so it was updated instead of adding a duplicate.` : undefined;
+		const note = req.action === 'add' && existing ? `A ${memoryScopeWords(this.scope)} memory named "${name}" already existed, so it was updated instead of adding a duplicate.` : undefined;
 		return { ok: true, done: existing ? 'updated' : 'added', memory, indexFile: this.indexFile.fsPath, note, before, after };
 	}
 
@@ -578,6 +623,75 @@ export class MemoryFolderStore {
 		await this.rebuildIndex();
 		return { ok: true, result: plan.action === 'delete' ? 'removed' : 'restored' };
 	}
+
+	/**
+	 * CI-222: marks a memory private (`private: true` in its front matter) or not; the rest of the file stays as it is.
+	 * The index is rebuilt (a private memory is not listed in it).
+	 */
+	async setPrivate(name: string, on: boolean): Promise<{ ok: true; memory: IMemoryRecord } | { ok: false; error: string }> {
+		const clean = normalizeMemoryName(name);
+		const existing = clean ? await this.read(clean) : undefined;
+		if (!existing) {
+			return { ok: false, error: `No memory named "${clean || name}" in ${this.folder.fsPath}.` };
+		}
+		if (!!existing.private !== on) {
+			await this.files.writeText(this.fileOf(clean), serializeMemoryFile({ ...existing, private: on }));
+			await this.rebuildIndex();
+		}
+		return { ok: true, memory: { ...existing, private: on || undefined } };
+	}
+
+	/**
+	 * CI-222: moves or copies memories (the whole files) to another folder; a name that exists there is skipped (never
+	 * overwritten). Both indexes are rebuilt.
+	 */
+	async transferTo(target: MemoryFolderStore, names: readonly string[], move: boolean): Promise<{ done: string[]; skipped: string[] }> {
+		const done: string[] = [];
+		const skipped: string[] = [];
+		if (target.folder.toString() === this.folder.toString()) {
+			return { done, skipped: [...names] };
+		}
+		for (const raw of names) {
+			const name = normalizeMemoryName(raw);
+			const text = name ? await this.files.readText(this.fileOf(name)) : undefined;
+			if (text === undefined) {
+				continue;
+			}
+			if (await target.files.readText(target.fileOf(name)) !== undefined) {
+				skipped.push(name);
+				continue;
+			}
+			await target.files.writeText(target.fileOf(name), text);
+			if (move) {
+				await this.files.delete(this.fileOf(name));
+			}
+			done.push(name);
+		}
+		if (done.length) {
+			await target.rebuildIndex();
+			if (move) {
+				await this.rebuildIndex();
+			}
+		}
+		return { done, skipped };
+	}
+
+	/** CI-222: deletes some memories (all of them when `names` is undefined); the index is rebuilt once. */
+	async deleteMany(names?: readonly string[]): Promise<string[]> {
+		const all = await this.list();
+		const wanted = names ? new Set(names.map(normalizeMemoryName)) : undefined;
+		const gone: string[] = [];
+		for (const m of all) {
+			if (!wanted || wanted.has(m.name)) {
+				await this.files.delete(this.fileOf(m.name));
+				gone.push(m.name);
+			}
+		}
+		if (gone.length || !wanted) {
+			await this.rebuildIndex();
+		}
+		return gone;
+	}
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -585,17 +699,16 @@ export class MemoryFolderStore {
 // ---------------------------------------------------------------------------------------------------------------
 
 export interface IMemoryPromptScope {
-	/** e.g. `User memory` or `Workspace memory of "Demo" (workspace_id DEMO)` */
+	/** e.g. `Shared memory (all chats)` or `Workspace memory of "Demo" (workspace_id DEMO)` */
 	readonly label: string;
 	readonly scope: MemoryScope;
 	readonly folder: string;
-	readonly memories: readonly Pick<IMemoryRecord, 'name' | 'description' | 'updated'>[];
+	/** CI-222: private ones are counted, never listed. */
+	readonly memories: readonly Pick<IMemoryRecord, 'name' | 'description' | 'updated' | 'private'>[];
+	/** CI-222: the private memories of the folder (left out of `memories`). */
+	readonly privateCount?: number;
 }
 
-/**
- * The long-term memory block of the Agent Central system prompt: the rules and the index of each scope (at most
- * {@link MEMORY_INDEX_MAX_LINES} lines each). With memory off: one line saying so, no index.
- */
 /**
  * CI-197 (ANYAG-0860): what the AI that gets the block may do with memories. Agent Central: everything (the default). An
  * AI Agent card: read (its "Read memory" tick); write only with "Change memory" ticked.
@@ -603,6 +716,8 @@ export interface IMemoryPromptScope {
 export interface IMemoryPromptOptions {
 	/** The AI has the write tool (anyagent_memory_write). Default true. */
 	readonly canChange?: boolean;
+	/** CI-222: an Agent Central chat: where its memory goes ("This chat", "Workspace DEMOW", "~/Notes/ai") and the folder. */
+	readonly chat?: { readonly label: string; readonly folder: string };
 }
 
 /** CI-197: the memories of each scope with their full text, as the prompt blocks are built from them. */
@@ -614,6 +729,16 @@ export interface IMemoryPromptScopes {
 	readonly note?: string;
 }
 
+/** CI-222: the scope word the AI uses in the tools (`shared` for the account's Shared memory). */
+export function scopeToolWord(scope: MemoryScope): string {
+	return scope === 'user' ? 'shared' : scope === 'folder' ? 'chat' : scope;
+}
+
+/**
+ * The long-term memory block of the Agent Central system prompt: the rules and the index of each scope (at most
+ * {@link MEMORY_INDEX_MAX_LINES} lines each). With memory off: one line saying so, no index. CI-222: private memories are
+ * never listed (only "N private memories").
+ */
 export function buildMemoryPromptBlock(enabled: boolean, scopes: readonly IMemoryPromptScope[], workspaceNote?: string, options: IMemoryPromptOptions = {}): string {
 	if (!enabled) {
 		return `=== LONG-TERM MEMORY (OFF) ===
@@ -621,8 +746,11 @@ The user turned off "Use memory" (Agent Central → Memory). Do not read or save
 	}
 	const parts: string[] = [];
 	for (const s of scopes) {
-		const lines = capMemoryIndexLines(sortMemories(s.memories).map(memoryIndexLine));
-		parts.push(`${s.label} (scope "${s.scope}", folder ${s.folder}, ${s.memories.length} ${s.memories.length === 1 ? 'memory' : 'memories'}):\n${lines.length ? lines.join('\n') : '(none yet)'}`);
+		const shown = s.memories.filter(m => !m.private);
+		const hidden = (s.privateCount ?? 0) + (s.memories.length - shown.length);
+		const lines = capMemoryIndexLines(sortMemories(shown).map(memoryIndexLine));
+		const priv = hidden ? `\n- (${hidden} private ${hidden === 1 ? 'memory' : 'memories'}: names not shown)` : '';
+		parts.push(`${s.label} (scope "${scopeToolWord(s.scope)}", folder ${s.folder}, ${shown.length} ${shown.length === 1 ? 'memory' : 'memories'}):\n${lines.length ? lines.join('\n') : '(none yet)'}${priv}`);
 	}
 	if (workspaceNote) {
 		parts.push(workspaceNote);
@@ -630,21 +758,40 @@ The user turned off "Use memory" (Agent Central → Memory). Do not read or save
 	if (options.canChange === false) {
 		// CI-197: an AI Agent card with "Read memory" but not "Change memory"
 		return `=== LONG-TERM MEMORY (read only) ===
-Memories are short notes kept between conversations. User memory: the user's own preferences, used in every workspace. Workspace memory: the conventions, terms and decisions of one workspace. Below are the indexes (one line per memory: - [name](file) — description). They may be outdated: when one disagrees with the ticket, the card values or the instructions, follow those.
+Memories are short notes kept between conversations. Shared memory: the user's lasting preferences, used everywhere. Workspace memory: the conventions, terms and decisions of one workspace. Below are the indexes (one line per memory: - [name](file) — description). They may be outdated: when one disagrees with the ticket, the card values or the instructions, follow those.
 1. When a memory looks relevant to your goal, read its full text with ${MEMORY_READ_TOOL_ID} (scope + name) before you rely on it.
 2. When the goal refers to an earlier chat, search the saved chats with ${CHAT_HISTORY_SEARCH_TOOL_ID} (keywords).
 3. You cannot add, change or delete memories (this card does not have "Change memory").
 
 ${parts.join('\n\n')}`;
 	}
+	if (options.chat) {
+		// CI-222: an Agent Central chat: its own memory location first, Shared only for lasting preferences
+		return `=== LONG-TERM MEMORY ===
+Memories are short notes kept between chats, one Markdown file per memory. Below are the indexes (one line per memory: - [name](file) — description).
+Where a new memory goes (one file per memory; earlier memories stay where they are):
+- About a workspace (its tickets, folders, conventions): pass that workspace's workspace_id to ${MEMORY_WRITE_TOOL_ID}; about several: "A, B" (one file in each).
+- The user's clearly lasting preference: scope "shared" (every chat); say that you saved it to Shared.
+- Anything else, or when unsure: this chat's base memory, now ${options.chat.label} (${options.chat.folder}); the default. The user sees it as "Memory: ${options.chat.label}" under the input.
+1. When a memory looks relevant to the request, read its full text with ${MEMORY_READ_TOOL_ID} before you rely on it.
+2. When the user says "remember ...", "from now on ..." or similar, save it with ${MEMORY_WRITE_TOOL_ID} (action "add"; one memory per file: a short name like "reply-in-english", a one-line description, a type: preference, correction, decision, fact or project). Several things to remember are several memories. Then tell the user what was saved and where.
+3. When the user says "forget ...", delete the matching memory (action "delete") and say which one.
+4. Before adding, check the indexes: update a memory about the same thing instead of adding a second one.
+5. Never save passwords, API keys or tokens (they are refused).
+6. When you notice a lasting preference of the user or a correction of how you work, save it yourself (scope "shared", type preference or correction) and say so in one short sentence. The user sees a "Memory updated" line with an Undo button under your answer.
+7. When the user refers to an earlier chat ("last time", "as we discussed", "the chat about ..."), search the saved chats with ${CHAT_HISTORY_SEARCH_TOOL_ID} (keywords) before you answer, and say which chat you found.
+8. Private memories are not listed. Only when the request clearly needs them, call ${MEMORY_READ_TOOL_ID} with private true and a reason; the user must allow it.
+
+${parts.join('\n\n')}`;
+	}
 	return `=== LONG-TERM MEMORY ===
-Memories are short notes kept between conversations. User memory: the user's own preferences, used in every workspace. Workspace memory: the conventions, terms and decisions of one workspace. Below are the indexes (one line per memory: - [name](file) — description).
+Memories are short notes kept between conversations. Shared memory: the user's lasting preferences, used everywhere. Workspace memory: the conventions, terms and decisions of one workspace. Below are the indexes (one line per memory: - [name](file) — description).
 1. When a memory looks relevant to the request, read its full text with ${MEMORY_READ_TOOL_ID} (scope + name) before you rely on it.
-2. When the user says "remember ...", "from now on ...", "always ..." or similar, save it with ${MEMORY_WRITE_TOOL_ID} (action "add"; scope "user" for the user's own preferences, "workspace" for this workspace's conventions; a short name like "reply-in-english", a one-line description, a type: preference, correction, decision, fact, or project for what you learned about a code folder). Then tell the user what was saved and where (User or Workspace memory, and the file).
+2. When the user says "remember ...", "from now on ...", "always ..." or similar, save it with ${MEMORY_WRITE_TOOL_ID} (action "add"; scope "shared" for the user's own preferences, "workspace" for this workspace's conventions; a short name like "reply-in-english", a one-line description, a type: preference, correction, decision, fact, or project for what you learned about a code folder). Then tell the user what was saved and where.
 3. When the user says "forget ..." or "don't remember ...", delete the matching memory with ${MEMORY_WRITE_TOOL_ID} (action "delete") and tell the user which memory was deleted.
 4. Before adding, check the indexes: when a memory about the same thing exists, update it (action "update" with its name) instead of adding a second one.
 5. Never save passwords, API keys or tokens (they are refused).
-6. When you notice a lasting preference of the user or a correction of how you work (how they want answers, names, formats, tools or steps in general; not the details of this one task), save it yourself with ${MEMORY_WRITE_TOOL_ID} without asking (type preference or correction; update the matching memory when one exists), and say in one short sentence what you saved. The user sees a "Memory updated" line with an Undo button under your answer.
+6. When you notice a lasting preference of the user or a correction of how you work, save it yourself with ${MEMORY_WRITE_TOOL_ID} without asking (type preference or correction), and say in one short sentence what you saved. The user sees a "Memory updated" line with an Undo button under your answer.
 7. When the user refers to an earlier chat ("last time", "as we discussed", "the chat about ..."), search the saved chats with ${CHAT_HISTORY_SEARCH_TOOL_ID} (keywords) before you answer, and say which chat you found.
 
 ${parts.join('\n\n')}`;
@@ -663,6 +810,43 @@ export interface IMemoryWorkspaceTarget {
 
 export type MemoryWorkspaceResolution = { readonly ok: true; readonly target: IMemoryWorkspaceTarget } | { readonly ok: false; readonly error: string };
 
+/** CI-222: the chat a memory call is for, with what decides where its memory goes. */
+export interface IChatMemoryRef {
+	readonly sessionId: string;
+	/** The chat's name (its own folder is named after it the first time it is used). */
+	readonly title: string;
+	readonly settings?: IChatMemorySettings;
+	/** The workspace the chat is linked to now (the "Workspace" chip; undefined: none). */
+	readonly workspace?: string;
+}
+
+/** CI-222: where a chat's memory goes, resolved. */
+export interface IResolvedChatMemory {
+	readonly ok: true;
+	readonly location: ChatMemoryLocation;
+	readonly store: MemoryFolderStore;
+	/** "This chat", "Workspace DEMOW", "~/Notes/ai" */
+	readonly label: string;
+	readonly key: string;
+	readonly workspace?: IMemoryWorkspaceTarget;
+}
+
+/** CI-222: the store of one scope as the tools and the panel use it, with its words. */
+export type MemoryStoreResult = { readonly ok: true; readonly store: MemoryFolderStore; readonly label: string; readonly workspace?: IMemoryWorkspaceTarget } | { readonly ok: false; readonly error: string };
+
+/** CI-222: what a memory tool call of an Agent Central chat knows about its chat (set by Agent Central per call). */
+export interface IMemoryCallContext {
+	readonly chat?: IMemoryChatSource;
+	readonly ref?: IChatMemoryRef;
+	/**
+	 * Asks the user to let the AI read the private memories of a location (the identity check, then Once / For this chat).
+	 * Resolves true when allowed. Undefined: nobody can be asked (the private memories stay closed).
+	 */
+	readonly askPrivate?: (label: string, count: number, reason: string) => Promise<boolean>;
+	/** The chat saved to or read from a workspace: it becomes one of the chat's memory places. */
+	readonly notePlace?: (workspace: string) => void;
+}
+
 export interface IAgentMemoryService {
 	readonly _serviceBrand: undefined;
 	/** A memory was added, changed or deleted here, or "Use memory" changed. */
@@ -672,23 +856,54 @@ export interface IAgentMemoryService {
 	/** CI-199: a memory was written by other code (the project map's note tool): the Memory panel shows it. */
 	notifyChanged(): void;
 	setEnabled(enabled: boolean): void;
-	/** The User memory folder. */
+	/** The Shared memory folder (the account's `memory/`; CI-222: "Shared (all chats)"). */
 	userFolder(): URI;
+	/** CI-222: the folder that holds the chats' own memory folders (`<Shared folder>/chats`). */
+	chatsFolder(): URI;
+	/** CI-222: a store on a folder (the file service). */
+	storeFolder(scope: MemoryScope, folder: URI): MemoryFolderStore;
 	/**
-	 * The workspace of the Workspace scope: `workspaceId` (code, root ticket ID, name or folder path) when given, else
-	 * the current workspace (the one open in the window, else the first in the Workspaces pane).
+	 * The workspace of the Workspace scope: `workspaceId` (code, root ticket ID, name or folder path). CI-222: without one
+	 * there is no Workspace memory (an error; it never picks a workspace by itself).
 	 */
 	resolveWorkspace(workspaceId?: string): Promise<MemoryWorkspaceResolution>;
 	/** The store of one scope (Workspace: of the resolved workspace). */
 	store(scope: MemoryScope, workspaceId?: string): Promise<{ ok: true; store: MemoryFolderStore; workspace?: IMemoryWorkspaceTarget } | { ok: false; error: string }>;
+	/**
+	 * CI-222: the store of a scope as the AI names it: "chat" (the chat's base location), "shared" / "user", "workspace"
+	 * (`workspaceId`, else the chat's linked workspace). A place the user disconnected from the chat is an error.
+	 */
+	storeFor(scope: string, workspaceId: string | undefined, ref: IChatMemoryRef | undefined): Promise<MemoryStoreResult>;
+	/** CI-222: the chat's base location (where a memory goes that is about no workspace). */
+	resolveChatLocation(ref: IChatMemoryRef): Promise<IResolvedChatMemory | { readonly ok: false; readonly error: string }>;
+	/**
+	 * CI-222: the memory block of an Agent Central chat's system prompt: its base location, Shared, its workspaces (the
+	 * linked one and the places it used), without the disconnected places and memories. `read`: the workspaces it reads.
+	 */
+	buildChatPromptBlock(ref: IChatMemoryRef, read?: (workspace: string) => void): Promise<string>;
+	/**
+	 * CI-222: checks a folder the user picked for a chat's memory: a full path, not too wide, not inside AnyAgent's own data
+	 * (the account's memory folder is fine), not a protected location, a folder (not a file). `exists`: false when it would
+	 * be made (the user confirms that first).
+	 */
+	checkCustomFolder(raw: string): Promise<{ readonly ok: true; readonly path: string; readonly exists: boolean } | { readonly ok: false; readonly error: string }>;
+	/** CI-222: makes the checked folder (after the user confirmed it). */
+	createFolder(path: string): Promise<void>;
+	/** CI-222: the folder browser of AnyAgent Web: the folders in one folder (home when none), read only. */
+	listFoldersForWeb(raw?: string): Promise<IWebFolderListing>;
+	/** CI-222: Agent Central tells which chat a memory tool call is for. */
+	setCallContext(callId: string, ctx: IMemoryCallContext | undefined): void;
+	callContext(callId: string): IMemoryCallContext | undefined;
 	/** Adds / updates / deletes a memory; `chat` (the chat the request came from) becomes its source. */
 	write(scope: MemoryScope, req: IMemoryWriteRequest, workspaceId?: string, chat?: IMemoryChatSource): Promise<MemoryWriteResult>;
+	/** CI-222: the same in a given store (a chat's location). */
+	writeIn(store: MemoryFolderStore, req: IMemoryWriteRequest, chat?: IMemoryChatSource): Promise<MemoryWriteResult>;
 	/**
 	 * The long-term memory block of the Agent Central system prompt (see {@link buildMemoryPromptBlock}). CI-197: an AI
 	 * Agent card with "Read memory" ticked gets the same block (`options.canChange` false without "Change memory").
 	 */
 	buildPromptBlock(workspaceId?: string, options?: IMemoryPromptOptions): Promise<string>;
-	/** CI-197: the memories of the User and the Workspace scope with their full text (the AI Prompt card's "Use memory"). */
+	/** CI-197: the memories of the Shared and the Workspace scope with their full text (CI-222: no private ones). */
 	loadPromptScopes(workspaceId?: string): Promise<IMemoryPromptScopes>;
 	/** Agent Central tells which chat a tool call comes from (so a written memory gets that chat as source). */
 	setChatSourceForCall(callId: string, source: IMemoryChatSource | undefined): void;
@@ -696,6 +911,8 @@ export interface IAgentMemoryService {
 	/** CI-162: the memory write tool keeps the change of a call here; Agent Central takes it (once) for the answer. */
 	noteChangeForCall(callId: string, change: IMemoryChange): void;
 	takeChangeForCall(callId: string): IMemoryChange | undefined;
+	/** CI-222: every change of a call (a memory about two workspaces is two files). */
+	takeChangesForCall(callId: string): IMemoryChange[];
 	/** CI-162: undoes a change of a chat answer (see {@link MemoryFolderStore.undo}). */
 	undo(change: IMemoryChange): Promise<{ ok: true; result: 'removed' | 'restored' } | { ok: false; error: string }>;
 }
