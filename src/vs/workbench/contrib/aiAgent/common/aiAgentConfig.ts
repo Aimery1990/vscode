@@ -5,7 +5,7 @@
 import { IIntentTimeline, readIntentTimeline } from './intentPlan.js';
 import { AGENT_EFFORTS, AgentEffort, AgentStopReason, describeStopReason, IAgentUsage } from './agentLoop.js';
 import { IAiAgentChange } from './aiAgentChanges.js';
-import { IAiAgentProgress, IAiAgentRoundTotals, pickAiAgentProgress, pickTotals } from './aiAgentProgress.js';
+import { IAiAgentProgress, IAiAgentRoundTotals, pickAiAgentProgress, pickTotals, progressOfRecord } from './aiAgentProgress.js';
 import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, normalizePermissions } from './aiAgentToolGroups.js';
 
 /*
@@ -1187,7 +1187,7 @@ export function pickAiAgentRunRecord(value: unknown): IAiAgentRunRecord | undefi
 	if (!obj || typeof obj.stopReason !== 'string') {
 		return undefined;
 	}
-	return {
+	const record: IAiAgentRunRecord = {
 		output: obj.output,
 		trace: Array.isArray(obj.trace) ? obj.trace as IAiAgentTraceEntry[] : [],
 		usage: isRecord(obj.usage) ? obj.usage as unknown as IAiAgentUsageRecord : { input: 0, output: 0, total: 0 },
@@ -1215,6 +1215,9 @@ export function pickAiAgentRunRecord(value: unknown): IAiAgentRunRecord | undefi
 		// UI-188: how the agent worked on its Goal (the timeline of the run view)
 		...(readIntentTimeline(obj.intent) ? { intent: readIntentTimeline(obj.intent) } : {})
 	};
+	// CI-247: also a run from before that gave up an item can be continued
+	const progress = progressOfRecord(record);
+	return progress ? { ...record, progress } : record;
 }
 
 /** "12.3k" style token count. */
@@ -1282,7 +1285,8 @@ const STOP_SENTENCES: Readonly<Record<Exclude<AgentStopReason, 'done' | 'error'>
 	max_steps: 'The agent used all its steps before it finished. Raise "Max steps" or make the goal smaller.',
 	timeout: 'The run took longer than the time limit. Raise "Time limit" or make the goal smaller.',
 	token_budget: 'The run used up its token limit. Raise "Token limit" or make the goal smaller.',
-	cancelled: 'The run was stopped before it finished.'
+	cancelled: 'The run was stopped before it finished.',
+	no_progress: 'The agent tried every change of approach and could not get further.'
 };
 
 /**

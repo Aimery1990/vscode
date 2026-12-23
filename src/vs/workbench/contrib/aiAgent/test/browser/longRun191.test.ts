@@ -294,8 +294,8 @@ suite('CI-191 long agent runs', () => {
 		assert.ok(firstMsg.includes(back.progress!.text));
 		assert.strictEqual(second.record.round, 2);
 		assert.strictEqual(second.record.allRounds!.steps, rec.steps + 1);
-		// UI-188: + 100 of the second round's plan call (the fake's default plan reply)
-		assert.strictEqual(second.record.allRounds!.input, rec.usage.input + 3000 + 100);
+		// CI-247: Continue goes on with the saved plan (no second plan call)
+		assert.strictEqual(second.record.allRounds!.input, rec.usage.input + 3000);
 		assert.strictEqual(second.record.progress, undefined, 'a finished run has nothing to continue');
 		assert.strictEqual(second.record.output, 'Final notes written.');
 	});

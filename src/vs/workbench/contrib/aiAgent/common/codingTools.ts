@@ -224,6 +224,8 @@ export interface ICodingToolContext {
 	readonly protectedWaitMs?: number;
 	/** CI-217: the user chose for this call: run with protected items left out now (Run now, or the wait ran out). */
 	readonly protectedWaitDone?: boolean;
+	/** CI-247: files to compare before and after a command that changes things (undefined: nothing is compared). */
+	readonly watchedFiles?: readonly string[];
 	/** CI-216: command lines the user allowed for this one call (Allow once). */
 	readonly approvedCommands?: readonly string[];
 	/** CI-216: protected locations the user allowed for this one call (Allow once). */

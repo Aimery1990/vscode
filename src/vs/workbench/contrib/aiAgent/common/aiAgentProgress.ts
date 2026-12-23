@@ -6,6 +6,7 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
 import { AgentStopReason, IAgentLoopProgress, redactSecret } from './agentLoop.js';
 import { CACHED_INPUT_WEIGHT } from './agentLongRun.js';
 import { IAiAgentChange } from './aiAgentChanges.js';
+import { IIntentResume, IIntentTimeline, mapIntentResume, planOfCappedRun, readIntentResume } from './intentPlan.js';
 import { DELETE_FILE_TOOL, EDIT_FILE_TOOL, LIST_FILES_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL } from './codingTools.js';
 
 /*
@@ -37,6 +38,8 @@ export interface IAiAgentProgress {
 	/** The totals of all rounds so far. */
 	readonly totals: IAiAgentRoundTotals;
 	readonly savedAt: string;
+	/** CI-247: the plan, with the items set aside and the rounds each item had. */
+	readonly plan?: IIntentResume;
 }
 
 /** The progress text is at most this long (it is saved in the card value and sent to the model on Continue). */
@@ -75,7 +78,8 @@ export function pickAiAgentProgress(v: unknown): IAiAgentProgress | undefined {
 		text: o.text,
 		...(typeof o.notes === 'string' && o.notes.trim() ? { notes: o.notes } : {}),
 		totals: pickTotals(o.totals) ?? ZERO_TOTALS,
-		savedAt: typeof o.savedAt === 'string' ? o.savedAt : ''
+		savedAt: typeof o.savedAt === 'string' ? o.savedAt : '',
+		...(readIntentResume(o.plan) ? { plan: readIntentResume(o.plan) } : {})
 	};
 }
 
@@ -212,7 +216,40 @@ export function buildAiAgentProgress(input: {
 	if (text.length > AI_AGENT_PROGRESS_MAX_CHARS) {
 		text = `${text.slice(0, AI_AGENT_PROGRESS_MAX_CHARS)}\n[... progress cut here ...]`;
 	}
-	return { version: 1, rounds: input.rounds, text, ...(notes ? { notes: clean(notes, input.apiKey) } : {}), totals: input.totals, savedAt: new Date().toISOString() };
+	const plan = input.loop ? input.loop.plan : input.earlier?.plan;
+	return { version: 1, rounds: input.rounds, text, ...(plan ? { plan: mapIntentResume(plan, t => clean(t, input.apiKey)) } : {}), ...(notes ? { notes: clean(notes, input.apiKey) } : {}), totals: input.totals, savedAt: new Date().toISOString() };
+}
+
+/** The parts of a saved run record {@link progressOfRecord} reads. */
+interface ISavedRun {
+	readonly progress?: IAiAgentProgress;
+	readonly intent?: IIntentTimeline;
+	readonly output: unknown;
+	readonly trace: readonly ITraceLike[];
+	readonly changes?: readonly IAiAgentChange[];
+	readonly whatWasDone?: string;
+	readonly round?: number;
+	readonly allRounds?: IAiAgentRoundTotals;
+	readonly steps: number;
+	readonly toolCalls: number;
+	readonly durationMs: number;
+	readonly usage: { readonly input: number; readonly output: number; readonly cached?: number };
+}
+
+/**
+ * CI-247: what Continue goes on from: the saved progress. A run from before that gave up an item gets its plan from its
+ * timeline (the item is set aside, not finished), and its progress from its steps when it had saved none.
+ */
+export function progressOfRecord(r: ISavedRun): IAiAgentProgress | undefined {
+	const plan = r.progress?.plan ? undefined : planOfCappedRun(r.intent);
+	if (!plan) {
+		return r.progress;
+	}
+	if (r.progress) {
+		return { ...r.progress, plan };
+	}
+	const totals = r.allRounds ?? { steps: r.steps, toolCalls: r.toolCalls, input: num(r.usage.input), output: num(r.usage.output), cached: num(r.usage.cached), durationMs: r.durationMs };
+	return buildAiAgentProgress({ loop: { recent: '', plan }, partialAnswer: typeof r.output === 'string' ? r.output : JSON.stringify(r.output ?? ''), whatWasDone: r.whatWasDone ?? whatWasDone(r.trace, r.changes ?? []), rounds: r.round ?? 1, totals });
 }
 
 /** The first user message of a Continue round: the task, then the saved progress. */
@@ -221,7 +258,7 @@ export function buildContinueMessage(userMessage: string, progress: IAiAgentProg
 		userMessage.trim(),
 		'',
 		`=== YOUR PROGRESS FROM ${progress.rounds === 1 ? 'THE EARLIER RUN' : `THE EARLIER ${progress.rounds} ROUNDS`} (it stopped before it finished) ===`,
-		'You already worked on this task; the run stopped at a limit or was stopped. Continue from where you stopped: do not redo the work listed below, and re-run a tool only if you need its exact output again. When you are done, give your final answer for the whole task (not only for this round).',
+		'You already worked on this task; the run stopped at a limit, was stopped or could not get further. Continue from where you stopped: do not redo the work listed below, and re-run a tool only if you need its exact output again. When you are done, give your final answer for the whole task (not only for this round).',
 		'',
 		progress.text
 	].join('\n');
@@ -232,7 +269,8 @@ const LIMIT_SENTENCES: Readonly<Record<Exclude<AgentStopReason, 'done'>, string>
 	timeout: 'The run reached its time limit before it finished.',
 	token_budget: 'The run used up its token limit before it finished.',
 	cancelled: 'The run was stopped before it finished.',
-	error: 'The run failed before it finished.'
+	error: 'The run failed before it finished.',
+	no_progress: 'The agent changed its approach several times and could not finish everything.'
 };
 
 /**

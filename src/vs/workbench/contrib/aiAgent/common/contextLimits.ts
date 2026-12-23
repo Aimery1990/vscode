@@ -1,0 +1,92 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { AgentLogItem, IStubOlderToolResults, ITranscriptOptions, NOTES_TRANSCRIPT, toolLabel } from './agentLongRun.js';
+import { DELETE_FILE_TOOL, EDIT_FILE_TOOL, READ_FILE_TOOL, WRITE_FILE_TOOL } from './codingTools.js';
+import { readRangeOf } from './repeatFileReads.js';
+
+/*
+ * CI-247: when a long run folds its older steps into notes, and which file reads stay whole then.
+ *
+ * Every model folds at AGENT_FOLD_AT_CHARS (about 40k tokens), which keeps a paid step cheap. A model on the user's own
+ * server whose context size is known folds at FOLD_AT_CONTEXT of it instead. The characters per token come from the
+ * token count the server reports for the last request, so code, English and Chinese are all measured, not guessed.
+ */
+
+/** Parts of a known context size: where the run folds, where older results become stubs, the largest request. */
+export const FOLD_AT_CONTEXT = 0.6;
+export const STUB_AT_CONTEXT = 0.75;
+export const REQUEST_MAX_CONTEXT = 0.85;
+
+/** Characters per token before the server reported any (low: also safe for Chinese), and the range a report is taken in. */
+export const CHARS_PER_TOKEN_UNKNOWN = 1.5;
+const CHARS_PER_TOKEN_MIN = 1;
+const CHARS_PER_TOKEN_MAX = 4;
+
+/** The characters per token of a request as the server counted it. */
+export function charsPerToken(requestChars: number, inputTokens: number): number {
+	return inputTokens > 0 ? Math.min(CHARS_PER_TOKEN_MAX, Math.max(CHARS_PER_TOKEN_MIN, requestChars / inputTokens)) : CHARS_PER_TOKEN_UNKNOWN;
+}
+
+/** `part` of a known context in characters, never below `usual` (the limit without a known context). */
+export function contextChars(usual: number, contextTokens: number | undefined, part: number, perToken: number): number {
+	return contextTokens ? Math.max(usual, Math.floor(contextTokens * part * perToken)) : usual;
+}
+
+/** The stub settings for a known context (they only cut after a fold was not enough). */
+export function stubsFor(stubs: IStubOlderToolResults, contextTokens: number | undefined, perToken: number): IStubOlderToolResults {
+	return contextTokens ? { ...stubs, minRequestChars: contextChars(stubs.minRequestChars ?? 0, contextTokens, STUB_AT_CONTEXT, perToken) } : stubs;
+}
+
+/** How much of the steps the notes call reads: half of what is folded, so a late fold does not lose its older half unseen. */
+export function notesTranscriptFor(foldAtChars: number): ITranscriptOptions {
+	return { ...NOTES_TRANSCRIPT, maxChars: Math.max(NOTES_TRANSCRIPT.maxChars, Math.floor(foldAtChars / 2)) };
+}
+
+/** The file reads a fold keeps whole take at most this part of the room below the fold threshold, within these numbers. */
+export const KEPT_READS_PART = 0.35;
+export const KEPT_READS_MIN_CHARS = 10000;
+export const KEPT_READS_MAX_CHARS = 200000;
+
+/** `fixedChars`: what every request has anyway (system prompt, tools, task, notes). */
+export function keptReadsBudget(foldAtChars: number, fixedChars: number): number {
+	return Math.min(KEPT_READS_MAX_CHARS, Math.max(KEPT_READS_MIN_CHARS, Math.floor(KEPT_READS_PART * (foldAtChars - fixedChars))));
+}
+
+type ToolLogItem = Extract<AgentLogItem, { kind: 'tool' }>;
+
+function pathOf(args: unknown): string {
+	const p = args && typeof args === 'object' ? (args as { path?: unknown }).path : undefined;
+	return typeof p === 'string' ? p.trim().replace(/\\/g, '/').replace(/^\.\//, '') : '';
+}
+
+/** The newest file reads that fit in `maxChars`, oldest first. Not: a file changed since, a range inside a kept one. */
+export function readsToKeep(log: readonly AgentLogItem[], maxChars: number): ToolLogItem[] {
+	const changed = new Set<string>();
+	const kept: { readonly item: ToolLogItem; readonly path: string; readonly from: number; readonly to: number }[] = [];
+	let left = maxChars;
+	for (let i = log.length - 1; i >= 0; i--) {
+		const item = log[i];
+		if (item.kind !== 'tool' || item.isError) {
+			continue;
+		}
+		const path = pathOf(item.args);
+		if (item.name === WRITE_FILE_TOOL || item.name === EDIT_FILE_TOOL || item.name === DELETE_FILE_TOOL) {
+			changed.add(path);
+			continue;
+		}
+		const range = item.name === READ_FILE_TOOL && path && !changed.has(path) ? readRangeOf(item.text) : undefined;
+		if (!range || item.text.length > left || kept.some(k => k.path === path && k.from <= range.from && k.to >= range.to)) {
+			continue;
+		}
+		kept.push({ item, path, from: range.from, to: range.to });
+		left -= item.text.length;
+	}
+	return kept.reverse().map(k => k.item);
+}
+
+/** The kept reads as text for the first message after a fold (empty without any). */
+export function keptReadsText(reads: readonly ToolLogItem[]): string {
+	return reads.map(r => `Result of ${toolLabel(r.name, r.args)}:\n${r.text}`).join('\n\n');
+}

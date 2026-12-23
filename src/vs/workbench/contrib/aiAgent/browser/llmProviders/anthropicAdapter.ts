@@ -75,6 +75,10 @@ export class AnthropicAdapter implements ILlmAdapter {
 		this.effort = effortParamsFor('anthropic', options.provider.model, options.effort);
 	}
 
+	holds(text: string): boolean {
+		return this.messages.some(m => typeof m.content === 'string' ? m.content.includes(text) : m.content.some(b => [b.content, b.text].some(t => typeof t === 'string' && t.includes(text))));
+	}
+
 	fitInput(maxChars: number, compact?: ToolResultCompaction): IShrinkReport {
 		const lastAssistant = this.messages.reduce((last, m, i) => m.role === 'assistant' && i >= this.historyCount ? i : last, -1);
 		// CI-191: the tool and arguments of each result (for the stub of an older result)

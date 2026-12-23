@@ -14,7 +14,7 @@ import './media/intentTimeline.css';
  * card (its run view): "I understood you want:" with the items (circle: not started, spinner: working, check: answered,
  * filled check: done with evidence, error: could not finish), the order and why, then per item its steps as
  * "why -> verdict", each step folded with its full tool call and result (its Copy copies all of it), the changes of
- * approach and the "already covered" lines. The head's Copy copies the whole timeline with every step in full.
+ * approach (also CI-247: an item set aside for later and the return to it) and the "already covered" lines. The head's Copy copies the whole timeline with every step in full.
  *
  * UI-190 (ANYAG-0923): the overall progress ("1 of 3 items done" with a small bar) and how many calls were sent back
  * for missing parts; each item lane shows its steps' checks (a bar of one segment per step); each step is its chain:
@@ -60,6 +60,7 @@ function itemIcon(t: IIntentTimeline, it: IIntentItem, running: boolean): HTMLEl
 		case 'done': return icon(Codicon.passFilled, 'intent-ok');
 		case 'answered': return icon(Codicon.check, 'intent-ok');
 		case 'failed': return icon(Codicon.error, 'intent-bad');
+		case 'aside': return icon(Codicon.clock, 'intent-part');
 		case 'active': return running && !t.ended ? icon(Codicon.loading, 'intent-run', true) : icon(Codicon.circleLargeOutline);
 		default: return icon(Codicon.circleLargeOutline, t.ended ? 'intent-bad' : 'intent-muted');
 	}
@@ -70,7 +71,7 @@ function entryIcon(e: IIntentEntry, running: boolean): HTMLElement {
 		return e.wrong.fixedIn !== undefined ? icon(Codicon.wrench, 'intent-part') : icon(Codicon.warning, 'intent-bad');
 	}
 	if (e.k === 'replan') {
-		return e.capped ? icon(Codicon.error, 'intent-bad') : icon(Codicon.sync, 'intent-part');
+		return e.capped ? icon(Codicon.error, 'intent-bad') : icon(e.aside ? Codicon.clock : e.back === 'return' ? Codicon.discard : Codicon.sync, 'intent-part');
 	}
 	if (e.k === 'done') {
 		return icon(Codicon.passFilled, 'intent-ok');
@@ -381,7 +382,7 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 				}
 				const words = entryText(t, e);
 				if (e.k !== 'step') {
-					const row = append(sb, $(`.intent-${e.k}`, { 'data-entry': String(index), ...(e.k === 'replan' && e.capped ? { 'data-capped': 'true' } : {}), ...(e.k === 'replan' && e.byModel ? { 'data-by-model': 'true' } : {}) }));
+					const row = append(sb, $(`.intent-${e.k}`, { 'data-entry': String(index), ...(e.k === 'replan' && e.capped ? { 'data-capped': 'true' } : {}), ...(e.k === 'replan' && e.aside ? { 'data-aside': 'true' } : {}), ...(e.k === 'replan' && e.back ? { 'data-back': e.back } : {}), ...(e.k === 'replan' && e.byModel ? { 'data-by-model': 'true' } : {}) }));
 					append(row, entryIcon(e, running));
 					append(row, $('span.intent-entry-text')).textContent = words;
 					continue;

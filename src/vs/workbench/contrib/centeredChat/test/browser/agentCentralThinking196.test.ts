@@ -161,7 +161,7 @@ suite('UI-196 Agent Central Thinking level', () => {
 		const t = new IntentTracker(one, undefined, true);
 		assert.deepStrictEqual(t.gate({}, 1), { run: true, auto: [] });
 		t.onCall('anyagent_get_ticket_data', stripStepFields({ step_why: 'Read', step_expect: 'title' }).fields, 1, { ticket_id: 'U1-0001' });
-		t.onResult(0, 'ok', false, '{"success":true}');
+		t.onResult(0, 'ok', '{"success":true}');
 		t.onCall('anyagent_get_ticket_data', {}, 2, { ticket_id: 'U1-0002' });
 		t.finish('done', true);
 		const step = t.timeline.entries[0] as IIntentStepEntry;

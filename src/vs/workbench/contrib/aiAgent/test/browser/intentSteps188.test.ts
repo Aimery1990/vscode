@@ -136,8 +136,9 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 	test('tracker: no progress (UI-187) makes a re-plan due; re-plans are capped per item, then "could not finish" and the next item', () => {
 		const t = new IntentTracker(plan3());
 		const i = t.onCall('anyagent_read_file', {}, 1);
-		t.onResult(i, 'blocked', true);
-		assert.deepStrictEqual(t.replanDue(), { item: 2, trigger: 'the last calls brought nothing new' });
+		t.onResult(i, 'blocked');
+		assert.strictEqual(t.replanDue(), undefined);
+		assert.deepStrictEqual(t.replanDue(true), { item: 2, trigger: 'the last calls brought nothing new' });
 		for (let n = 0; n < MAX_REPLANS_PER_ITEM; n++) {
 			assert.strictEqual(t.startReplan(2, 'x'), 'call');
 			t.applyReplan(2, { answerNow: false, approach: `Approach ${n}`, why: 'w' });

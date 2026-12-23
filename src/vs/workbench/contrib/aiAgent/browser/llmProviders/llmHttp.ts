@@ -161,6 +161,8 @@ export interface ILlmAdapter {
 	 * first, then earlier turns, then the newest tool results; see shrinkToFit). Returns what it did.
 	 */
 	fitInput(maxChars: number, compact?: ToolResultCompaction): IShrinkReport;
+	/** CI-247: whether `text` (a tool result) is whole in the conversation (not shortened, cut or folded away). */
+	holds(text: string): boolean;
 }
 
 /**
