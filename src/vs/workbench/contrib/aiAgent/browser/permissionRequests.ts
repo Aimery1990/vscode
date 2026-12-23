@@ -352,6 +352,14 @@ const drawnViews = new Map<string, Set<HTMLElement>>();
 
 /** CI-231: the request views whose "Allow access…" panel is open, by request id (kept across redraws of the card). */
 const openAccessViews = new Map<string, HTMLElement>();
+/**
+ * CI-235: whether the "Allow access…" panel of this request is open (PIN, then For / Where / level). A live card does
+ * not redraw while it is: moving it closes an open dropdown and loses the choice.
+ */
+export function isAccessPanelOpen(id: string): boolean {
+	return openAccessViews.has(id);
+}
+
 /** CI-231: the last focused control of such a view (the PIN box), focused again after a redraw moved the view. */
 const lastFocused = new WeakMap<HTMLElement, HTMLElement>();
 
