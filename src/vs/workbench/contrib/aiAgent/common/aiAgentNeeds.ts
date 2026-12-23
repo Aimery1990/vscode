@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { AiAgentScope, IAiAgentToolGrant, normalizeToolGrants } from './aiAgentConfig.js';
+import { AI_AGENT_SCOPE_LABELS, AiAgentScope, IAiAgentToolGrant, normalizeToolGrants } from './aiAgentConfig.js';
 import { AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions, permissionById } from './aiAgentToolGroups.js';
 
 /*
@@ -213,7 +213,7 @@ export function aiAgentPermissionProblem(card: IAiAgentPermissionInput, inWorkfl
 	return { missing, needs, cardNames, scopeFix, fixTools, fixSettings, message: parts.join(' '), ui };
 }
 
-const SCOPE_WORDS: Readonly<Record<AiAgentScope, string>> = { ticket: 'This ticket', children: 'This ticket and its children', workspace: 'Whole workspace' };
+const SCOPE_WORDS = AI_AGENT_SCOPE_LABELS;
 
 /** UI-150: the people-facing text of the warning (see IAiAgentPermissionWarningText). */
 function permissionWarningText(needs: readonly IAiAgentNeed[], missing: readonly AiAgentPermissionId[], cardNames: readonly IAiAgentCardNameUse[], scopeFix: AiAgentScope | undefined, scope: AiAgentScope, hint: IAiAgentNeedsHint | undefined): IAiAgentPermissionWarningText {

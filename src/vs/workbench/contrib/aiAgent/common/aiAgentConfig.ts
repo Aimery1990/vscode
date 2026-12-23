@@ -18,6 +18,8 @@ export type AiAgentScope = 'ticket' | 'children' | 'workspace';
 export type AiAgentAnswerFormat = 'text' | 'json';
 
 export const AI_AGENT_SCOPES: readonly AiAgentScope[] = ['ticket', 'children', 'workspace'];
+/** The words of each "Tickets the agent may change" choice (the card panel, the problem texts and AnyAgent Web). */
+export const AI_AGENT_SCOPE_LABELS: Readonly<Record<AiAgentScope, string>> = { ticket: 'This ticket', children: 'This ticket and its children', workspace: 'Whole workspace' };
 export const AI_AGENT_ANSWER_FORMATS: readonly AiAgentAnswerFormat[] = ['text', 'json'];
 
 export const AI_AGENT_DEFAULTS = {

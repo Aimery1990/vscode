@@ -11,7 +11,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { AGENT_EFFORTS, AgentEffort, describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { isEffortKnownUnsupported } from '../../aiAgent/common/agentEffort.js';
-import { AI_AGENT_DEFAULTS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, insertCardReference, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, insertCardReference, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -74,7 +74,7 @@ const FORMAT_EXPLAINED: readonly AccInfoLine[] = [
 let formSeq = 0;
 
 const EFFORT_LABELS: Readonly<Record<AgentEffort, string>> = { default: 'Model default', low: 'Low', medium: 'Medium', high: 'High' };
-const SCOPE_LABELS: Readonly<Record<AiAgentScope, string>> = { ticket: 'This ticket', children: 'This ticket and its children', workspace: 'Whole workspace' };
+const SCOPE_LABELS = AI_AGENT_SCOPE_LABELS;
 
 /** A credential the model picker offers (no key: the picker never sees secrets). */
 export interface IAiAgentModelChoice {

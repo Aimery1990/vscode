@@ -383,11 +383,19 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 
 	async disconnect(): Promise<void> {
 		this.cancelWaiting();
+		// CI-244 (ANYAG-1004): the server removes this computer from the account too (one record of "connected"), so
+		// the website no longer lists it; offline: disconnected here anyway, the sentence says what is left to do
+		const token = await this.secretStorageService.get(this.tokenKey());
+		const unpaired = token ? await this.webService.unpairDevice(this.serverUrl(), token) : { removed: true };
 		await this.webService.disconnect();
 		await this.secretStorageService.delete(this.tokenKey());
 		this.paired = false;
 		this.updateStatusEntry();
-		this.notificationService.info(localize('anyagentWeb.disconnect.done', "AnyAgent Web: this computer is disconnected and its device token is forgotten. To connect again, click Connect to Web at the bottom right."));
+		if (unpaired.removed) {
+			this.notificationService.info(localize('anyagentWeb.disconnect.done', "AnyAgent Web: this computer is disconnected and removed from your account on the website, and its device token is forgotten. To connect again, click Connect to Web at the bottom right."));
+		} else {
+			this.notificationService.warn(localize('anyagentWeb.disconnect.notOnServer', "AnyAgent Web: this computer is disconnected and its device token is forgotten, but the website could not be told, so it may still list this computer. Remove it on the website's Computers page. {0}", unpaired.error ?? ''));
+		}
 	}
 
 	async showMenu(): Promise<void> {

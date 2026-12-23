@@ -15,7 +15,7 @@ import { InMemoryFileSystemProvider } from '../../../../../platform/files/common
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
-import { IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
+import { IAnyAgentIdentityService } from '../../../accountManagement/common/anyagentIdentity.js';
 import { ICustomModulesService } from '../../../customModules/common/customModules.js';
 import { EntityPersistenceService } from '../../../entityPersistence/browser/entityPersistenceService.js';
 import { ICustomField, ICustomModule } from '../../../entityPersistence/common/entityPersistence.js';
@@ -74,9 +74,9 @@ suite('CI-158 Create Tickets with a long Markdown value', () => {
 		} as ICustomModule;
 		await fileService.writeFile(URI.joinPath(WS, '.agents', 'entity_type', 'vmodel-spec.yaml'), VSBuffer.fromString('id: vmodel-spec\nname: V-Model Spec Document\n'));
 		const storage = { remove: () => { }, get: () => undefined, getBoolean: () => undefined, store: () => { }, onDidChangeValue: () => ({ dispose() { } }) } as unknown as IStorageService;
-		const auth = { onDidChangeSessions: Event.None, onDidRegisterAuthenticationProvider: Event.None, onDidChangeDeclaredProviders: Event.None, declaredProviders: [], getSessions: async () => [] } as unknown as IAuthenticationService;
+		const identity = { identity: undefined, onDidChangeIdentity: Event.None } as unknown as IAnyAgentIdentityService;
 		const env = { userHome: URI.file('/home158') } as unknown as INativeEnvironmentService;
-		const entity = disposables.add(new EntityPersistenceService(storage, fileService, auth, env));
+		const entity = disposables.add(new EntityPersistenceService(storage, fileService, identity, env));
 		const customModules = { getCustomModules: async () => [module], getGlobalEntityTypeDir: () => URI.file('/home158/.anyagent/entity_type') } as unknown as ICustomModulesService;
 		const explorer = {
 			findWorkspaceRootUri: async () => WS,

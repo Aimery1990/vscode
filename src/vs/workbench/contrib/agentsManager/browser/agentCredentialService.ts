@@ -8,8 +8,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { streamToBuffer, decodeBase64 } from '../../../../base/common/buffer.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ISecretStorageService } from '../../../../platform/secrets/common/secrets.js';
-import { AuthenticationSession, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
-import { LatestPassRunner } from '../../../services/authentication/common/latestPass.js';
+import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { ALIYUN_PROVIDER_ID, getDefaultBaseUrl, IAgentCredential, IAgentCredentialService, IAgentModelReference, IPromptHistoryMessage, setGlobalDefaultModel } from '../common/agentsManager.js';
 import { IRequestService, asJson, asText } from '../../../../platform/request/common/request.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
@@ -84,7 +83,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 	constructor(
 		@IStorageService private readonly storageService: IStorageService,
 		@ISecretStorageService private readonly secretStorageService: ISecretStorageService,
-		@IAuthenticationService private readonly authenticationService: IAuthenticationService,
+		@IAnyAgentIdentityService private readonly identityService: IAnyAgentIdentityService,
 		@IMainProcessService private readonly mainProcessService: IMainProcessService
 	) {
 		super();
@@ -101,76 +100,22 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 			}
 		}));
 
-		this._register(this.authenticationService.onDidChangeSessions(async () => {
-			await this.updateActiveUser();
-		}));
-
-		this._register(this.authenticationService.onDidRegisterAuthenticationProvider(async () => {
-			await this.updateActiveUser();
-		}));
-
-		// CI-116: a provider declared later (its extension enabled when the folder is trusted) is asked too
-		this._register(this.authenticationService.onDidChangeDeclaredProviders(async () => {
-			await this.updateActiveUser();
-		}));
-
-		this.initializationPromise = this.updateActiveUser();
+		// CI-244 (ANYAG-1004, audit C15): who is signed in comes from the one identity service (no own scan of the
+		// sign-in providers); the stored data itself is keyed by the window's account (accountStorageKey)
+		this._register(this.identityService.onDidChangeIdentity(() => this.updateActiveUser()));
+		this.updateActiveUser();
+		this.initializationPromise = Promise.resolve();
 	}
 
-	/** CI-116: overlapping passes; only the latest applies its answer (a slow, older one is stale). */
-	private readonly activeUserPasses = new LatestPassRunner();
-
-	private updateActiveUser(): Promise<void> {
-		return this.activeUserPasses.run(isLatest => this.doUpdateActiveUser(isLatest));
-	}
-
-	private async doUpdateActiveUser(isLatest: () => boolean): Promise<void> {
-		try {
-			const providers = ['google', 'github', 'microsoft', 'apple', ...this.authenticationService.declaredProviders.map(p => p.id)];
-			const uniqueProviders = Array.from(new Set(providers));
-
-			const sessionPromises = uniqueProviders.map(async providerId => {
-				let timeoutId: ReturnType<typeof setTimeout> | undefined;
-				try {
-					const sessionsPromise = this.authenticationService.getSessions(providerId, undefined, undefined, true);
-					const timeoutPromise = new Promise<readonly AuthenticationSession[]>(resolve => {
-						timeoutId = setTimeout(() => resolve([]), 5000);
-					});
-					// Some providers also expose the account e-mail at runtime.
-					const sessions: ReadonlyArray<AuthenticationSession & { readonly account: { readonly email?: string } }> = await Promise.race([sessionsPromise, timeoutPromise]);
-					clearTimeout(timeoutId);
-					if (sessions && sessions.length > 0) {
-						return { providerId, session: sessions[0] };
-					}
-				} catch {
-					clearTimeout(timeoutId);
-				}
-				return null;
-			});
-
-			const results = await Promise.all(sessionPromises);
-			if (!isLatest()) {
-				return; // CI-116: a newer pass started meanwhile; its answer wins
-			}
-			const activeResult = results.find(r => r !== null && r !== undefined);
-			let newUserIdentifier = '';
-
-			if (activeResult) {
-				const label = activeResult.session.account.label || activeResult.session.account.email || '';
-				const match = label.match(/\(([^)]+)\)/);
-				newUserIdentifier = (match ? match[1] : label).trim().toLowerCase();
-			}
-
-			// The first time always loads: signed out, '' equals the initial value and the stored credentials were never read
-			if (newUserIdentifier !== this.activeUserEmail || !this._userResolved) {
-				this._userResolved = true;
-				this.activeUserEmail = newUserIdentifier;
-				this._loadCredentials();
-				this._loadDefaultModel();
-				this._onDidChangeCredentials.fire();
-			}
-		} catch (err) {
-			console.error('Failed to update active user in AgentCredentialService:', err);
+	private updateActiveUser(): void {
+		const newUserIdentifier = this.identityService.identity?.email ?? '';
+		// The first time always loads: signed out, '' equals the initial value and the stored credentials were never read
+		if (newUserIdentifier !== this.activeUserEmail || !this._userResolved) {
+			this._userResolved = true;
+			this.activeUserEmail = newUserIdentifier;
+			this._loadCredentials();
+			this._loadDefaultModel();
+			this._onDidChangeCredentials.fire();
 		}
 	}
 
