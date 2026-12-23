@@ -80,9 +80,11 @@ const LOCATE_SKIP = new Set(['.agents', '.git', 'node_modules', 'attachments', '
 /**
  * CI-243: the folder under `root` (breadth first) holding `.agents/ticket.md` with this Ticket ID and a
  * `.agents/run_history.json` (URI string, as ticketRunKey gives it); undefined when none. Hidden folders and
- * dependency folders are skipped.
+ * dependency folders are skipped. `requireRuns: false`: any ticket folder with this Ticket ID (a run in progress
+ * looking for its moved ticket, whose first run record may not be written yet).
  */
-export async function findTicketFolderById(fileService: IFileService, root: URI, ticketId: string): Promise<string | undefined> {
+export async function findTicketFolderById(fileService: IFileService, root: URI, ticketId: string, options?: { readonly requireRuns?: boolean }): Promise<string | undefined> {
+	const requireRuns = options?.requireRuns !== false;
 	const want = ticketId.trim().toUpperCase();
 	if (!want) {
 		return undefined;
@@ -105,7 +107,7 @@ export async function findTicketFolderById(fileService: IFileService, root: URI,
 				try {
 					const md = (await fileService.readFile(URI.joinPath(dir, '.agents', 'ticket.md'), { length: 8192 })).value.toString();
 					const id = (readTopLevelMetadata(md, 'Ticket ID') || '').trim().toUpperCase();
-					if (id === want && await fileService.exists(ticketRunHistoryFile(dir.toString()))) {
+					if (id === want && (!requireRuns || await fileService.exists(ticketRunHistoryFile(dir.toString())))) {
 						return ticketRunKey(dir);
 					}
 				} catch {

@@ -68,9 +68,14 @@ suite('Ignore error (CI-71)', () => {
 			{ fieldLabel: 'Checkout Nope', status: stepFailureOutcome(GIT_ON, 'x', NOPE).status, error: 'git checkout nope: exit 1' },
 			{ fieldLabel: 'Check Nope', status: 'success' }
 		];
-		assert.deepStrictEqual(ticketLastRunRecordFromSteps(steps, at), { status: 'Completed', at: at.toISOString() });
+		// CI-243: the record also keeps each card's latest result (cards); an ignored failure is a success there too
+		const { cards, ...ok } = ticketLastRunRecordFromSteps(steps, at);
+		assert.deepStrictEqual(ok, { status: 'Completed', at: at.toISOString() });
+		assert.deepStrictEqual(cards?.map(c => `${c.label}:${c.status}`), ['Checkout Nope:success', 'Check Nope:success']);
 		const failing = [...steps.slice(0, 1), { fieldLabel: 'Check Nope', status: 'failed', error: 'Expected x, got y' }];
-		assert.deepStrictEqual(ticketLastRunRecordFromSteps(failing, at), { status: 'Failed', at: at.toISOString(), failedStep: 'Check Nope', error: 'Expected x, got y' });
+		const { cards: failingCards, ...failed } = ticketLastRunRecordFromSteps(failing, at);
+		assert.deepStrictEqual(failed, { status: 'Failed', at: at.toISOString(), failedStep: 'Check Nope', error: 'Expected x, got y' });
+		assert.deepStrictEqual(failingCards?.map(c => `${c.label}:${c.status}`), ['Checkout Nope:success', 'Check Nope:failed']);
 	});
 
 	test('the note says what the output variable holds', () => {
