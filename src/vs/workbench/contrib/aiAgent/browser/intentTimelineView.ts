@@ -6,7 +6,7 @@ import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
-import { chainText, entryText, finalEvalLines, groupAnchor, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, intentWords, itemConclusion, itemProgress, itemStateText, itemTitleText, orderLine, overallProgress, reasonCounts, stepChain, timelineText } from '../common/intentPlan.js';
+import { barRuns, chainText, entryText, finalEvalLines, groupAnchor, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, intentWords, itemConclusion, itemProgress, itemStateText, itemTitleText, orderLine, overallProgress, reasonCounts, stepChain, timelineText } from '../common/intentPlan.js';
 import './media/intentTimeline.css';
 
 /*
@@ -126,9 +126,15 @@ export function intentTimelineCopyText(t: IIntentTimeline, stepText: (index: num
 
 /** UI-190: a small bar of segments (`cls` per segment: intent-seg-ok / -part / -bad / -muted). */
 function segmentBar(parent: HTMLElement, segments: readonly string[], label: string): void {
-	const bar = append(parent, $('span.intent-bar', { role: 'img', 'aria-label': label, title: label }));
-	for (const cls of segments) {
-		append(bar, $(`span.intent-seg.${cls}`));
+	// UI-207: many steps are one fixed-width strip (runs of equal checks as one block) so the bar never spills over its text
+	const { dense, runs } = barRuns(segments);
+	const bar = append(parent, $(`span.intent-bar${dense ? '.intent-bar-dense' : ''}`, { role: 'img', 'aria-label': label, title: label, 'data-segments': String(segments.length) }));
+	for (const { cls, n } of runs) {
+		const seg = append(bar, $(`span.intent-seg.${cls}`));
+		if (dense) {
+			seg.style.flexGrow = String(n);
+			seg.dataset.n = String(n);
+		}
 	}
 }
 

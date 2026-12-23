@@ -316,6 +316,27 @@
 	flex: 0 1 auto;
 	min-width: 0;
 	max-width: 160px;
+	/* UI-207: nothing of the bar is ever drawn outside its own box (over the text beside it) */
+	overflow: hidden;
+}
+
+/*
+ * UI-207 (ANYAG-0996): more steps than fit as 10px blocks (13): one continuous strip of fixed width; each run of equal
+ * checks is one block sized by its share (flex-grow set per block), so 47 or 500 steps take the same width.
+ */
+.intent-bar.intent-bar-dense {
+	gap: 0;
+	/* a basis, not a width: the strip adds nothing to the row's smallest width, so a narrow card or side bar shrinks it */
+	flex: 0 1 160px;
+	height: 6px;
+	border-radius: 2px;
+}
+
+.intent-bar.intent-bar-dense > .intent-seg {
+	flex: 1 1 0;
+	width: auto;
+	min-width: 0;
+	border-radius: 0;
 }
 
 /* many steps: the segments get narrower (at least 2px) so the bar never makes the view scroll sideways */
@@ -598,8 +619,16 @@ details[open] > summary > .codicon.intent-chevron {
 	align-items: flex-start;
 }
 
+/* UI-207: when the bar and at least 140px of text do not fit side by side, the text goes on its own line below the bar */
+.intent-timeline .intent-lane-progress,
+.intent-timeline .intent-overall {
+	flex-wrap: wrap;
+	row-gap: 2px;
+}
+
 .intent-timeline .intent-lane-text,
 .intent-timeline .intent-overall-text {
+	flex: 1 1 140px;
 	min-width: 0;
 }
 
