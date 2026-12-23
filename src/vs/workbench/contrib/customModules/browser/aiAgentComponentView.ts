@@ -926,6 +926,8 @@ export interface IAiAgentRunViewState {
 	readonly startedAt?: number;
 	readonly trace: readonly IAiAgentTraceEntry[];
 	readonly notices: readonly string[];
+	/** CI-236: the running run's model, key, thinking and limits (a finished run: `record.usedSettings`). */
+	readonly usedSettings?: string;
 	readonly streamingText?: string;
 	readonly record?: IAiAgentRunRecord;
 	/** CI-141: what the running run changed so far (a finished run: `record.changes`). */
@@ -1331,7 +1333,12 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 		});
 	}
 
-	// 2. notices
+	// 2. CI-236: the model, key, thinking and limits the run really uses (a plain line), then the notices
+	const usedSettings = state.running ? state.usedSettings : rec?.usedSettings;
+	if (usedSettings) {
+		append(root, $('div.ai-agent-run-settings-line', { style: 'display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--vscode-descriptionForeground);' },
+			$(`span${ThemeIcon.asCSSSelector(Codicon.info)}`, { 'aria-hidden': 'true' }), $('span', undefined, usedSettings)));
+	}
 	for (const n of (state.running ? state.notices : (rec?.notices ?? []))) {
 		const answerWarning = n.startsWith('Check the answer:');
 		append(root, $(`div.ai-agent-notice${answerWarning ? '.ai-agent-answer-warning' : ''}`, { style: 'display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--vscode-editorWarning-foreground, #d7ba7d);' },

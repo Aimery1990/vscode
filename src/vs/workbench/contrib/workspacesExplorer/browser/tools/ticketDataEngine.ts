@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { ICustomField, normalizeNumberFieldValue } from '../../../entityPersistence/common/entityPersistence.js';
+import { ICustomField, ICustomModule, normalizeNumberFieldValue } from '../../../entityPersistence/common/entityPersistence.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { basename, dirname, isEqual, relativePath } from '../../../../../base/common/resources.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
@@ -38,7 +38,7 @@ import { expandHomePath, getAnyAgentGlobalFolders, getRetiredGlobalWorkspaceCode
 import { decodeTicketDescription, readTicketBlockValue, readTicketReadmeDescription, replaceTicketBlockValue, replaceTicketReadmeDescription } from '../../common/ticketDescription.js';
 import { normalizeItemLinesValue } from '../../common/textItems.js';
 import { checkRunnableCardValue, isRunnableCardValueType } from '../../../customModules/common/ticketCardValues.js';
-import { floorAiAgentCardValue, IAiLimitAdjustment, settleAiAgentMemoryInValue } from '../../../aiAgent/common/aiAgentConfig.js';
+import { aiAgentValueWithoutSettings, floorAiAgentCardValue, freestyleSettingsAfterValueWrite, IAiLimitAdjustment, parseAiAgentTicketValue, pickAiAgentConfig, setAiAgentSettingsOnField, settleAiAgentMemoryInValue } from '../../../aiAgent/common/aiAgentConfig.js';
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { assertNoParentPath, assertNoUpdateStatusFromDependencies, computeTicketPath, parseTicketIdList, readInvalidRelationIds, ROOT_TICKET_PATH, TICKET_RELATION_FIELDS, TicketRelationField } from '../../common/ticketRelations.js';
@@ -106,6 +106,8 @@ interface ICheckedCustomUpdates {
 	readonly linkRemove: string[];
 	/** CI-176: AI Agent limits asked below the defaults without the user's words: raised to the defaults. */
 	readonly limitsAdjusted: ITicketLimitAdjustment[];
+	/** CI-236: a Freestyle ticket's structure with AI Agent card settings an AI wrote into a card value (saved before the values). */
+	freestyleSchema?: ICustomModule;
 }
 
 /** CI-176: one AI Agent card limit an AI tool asked below the default (the default was kept). */
@@ -1458,7 +1460,7 @@ export class TicketDataEngine {
 	 * CI-208: the cards of a ticket as its page shows them (a Freestyle ticket's own structure, else its template or its
 	 * template snapshot) and its folder, for a copy of a card's setting or an attachment.
 	 */
-	public async readTicketCards(workspaceId: string | undefined, ticketId: string): Promise<{ fields: ICustomField[]; folderUri: URI; ticketId: string; workspaceId: string }> {
+	public async readTicketCards(workspaceId: string | undefined, ticketId: string): Promise<{ fields: ICustomField[]; folderUri: URI; ticketId: string; workspaceId: string; ticketType: string }> {
 		const wsUri = await this.findWorkspaceUri(workspaceId, ticketId);
 		if (!wsUri) {
 			throw new Error(`Workspace '${workspaceId ?? ''}' not found.`);
@@ -1468,7 +1470,7 @@ export class TicketDataEngine {
 			throw new Error(`Ticket '${ticketId}' not found in workspace '${workspaceId || basename(wsUri)}'.`);
 		}
 		const fields = getTemplateFields(await this._readTicketSchema(paths.folderUri, wsUri, paths.ticketType));
-		return { fields, folderUri: paths.folderUri, ticketId: paths.ticketId, workspaceId: paths.workspaceId };
+		return { fields, folderUri: paths.folderUri, ticketId: paths.ticketId, workspaceId: paths.workspaceId, ticketType: paths.ticketType };
 	}
 
 	/** CI-163: makes the ticket's summary now (anyagent_get_ticket_data refresh_summary: true). */
@@ -2160,6 +2162,9 @@ export class TicketDataEngine {
 		// ANYAG-0368: every /Custom/ path is checked before anything is written: its card must exist, input card values
 		// must be valid for the card, and a list / entry path must find what it changes
 		const checkedCustom = await this._checkCustomUpdates(paths, wsUri, ticketContent, updates, textNormalized);
+		if (checkedCustom.freestyleSchema) {
+			await writeFreestyleSchema(this.fileService, paths.folderUri, checkedCustom.freestyleSchema);
+		}
 		const newCustomFields = checkedCustom.newKeys;
 
 		let ticketModified = false;
@@ -2495,6 +2500,18 @@ export class TicketDataEngine {
 				try {
 					const checked = checkCustomFieldValue(fieldDef, updates[rawPath], { stored: stored[storageKey], adjusted: out.limitsAdjusted });
 					updates[rawPath] = textNormalized && isProseCardType(fieldDef.type) ? normalizeItemLinesValue(checked, rawPath, textNormalized) : checked;
+					// CI-236 (ANYAG-0995): a Freestyle card has one set of settings, in its structure: settings written into its
+					// value go there (a copy in the value would never be used and would differ from the panel)
+					const written = freestyle && fieldDef.type === 'ai_agent' ? parseAiAgentTicketValue(updates[rawPath]) : undefined;
+					if (written && schema && Object.keys(pickAiAgentConfig(written)).length > 0) {
+						out.freestyleSchema ??= JSON.parse(JSON.stringify(schema)) as ICustomModule;
+						const target = out.freestyleSchema.fields?.find(f => f.id === fieldDef.id);
+						if (target) {
+							setAiAgentSettingsOnField(target, freestyleSettingsAfterValueWrite(pickAiAgentConfig(target), pickAiAgentConfig(parseAiAgentTicketValue(stored[storageKey])), pickAiAgentConfig(written)));
+							const kept = aiAgentValueWithoutSettings(written);
+							updates[rawPath] = typeof updates[rawPath] === 'string' ? JSON.stringify(kept) : kept;
+						}
+					}
 				} catch (err) {
 					problems.push(`'${rawPath}': ${errorMessageOf(err)}`);
 				}

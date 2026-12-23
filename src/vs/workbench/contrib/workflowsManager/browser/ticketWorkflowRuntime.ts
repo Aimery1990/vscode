@@ -31,7 +31,7 @@ import { effectiveScheduleConfig, normalizeScheduleTicketValue, pickScheduleConf
 import { effectiveQuizConfig, normalizeQuizTicketValue, pickQuizConfig, quizMainOutput, quizOwnSettings } from '../../customModules/common/quizComponent.js';
 import { generateQuizQuestions, IQuizEnv, readChosenMaterials } from '../../customModules/browser/quizEngine.js';
 import { filterRunValues, IRemovedValue, isLegacyComponent, isSnapshotTicketType, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot } from '../../customModules/common/templateSnapshot.js';
-import { createDefaultFreestyleSchema, getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
+import { createDefaultFreestyleSchema, getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema, writeFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { SUB_WORKFLOW_TICKET_TYPE, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { getTemplateCreateTypeError } from '../../customModules/common/templateNameClash.js';
 import { BUILT_IN_TICKET_TYPES, findTicketTypeTemplate, ticketTypeNotFoundError } from '../../customModules/common/ticketTypeChoice.js';
@@ -67,7 +67,7 @@ import { buildDynamicListContextValue } from '../common/dynamicListValue.js';
 import { publishStoredComponentResults, ticketRunDescription, ticketRunOriginOf, ticketRunTitle } from '../common/ticketRunContext.js';
 import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain } from '../common/subWorkflowCallGraph.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
-import { AI_AGENT_TOOLS_VERSION, aiAgentAllowedFolders, aiAgentLimitsSetByCard, buildAiAgentTicketValue, effectiveAiAgentConfig, failedAiAgentRunRecord, hasCredentialReference, IAiAgentRunRecord, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_TOOLS_VERSION, aiAgentAllowedFolders, aiAgentLimitsSetByCard, buildAiAgentTicketValue, effectiveAiAgentConfig, aiAgentRunSettingsMismatch, aiAgentRunSettingsOf, cardAiAgentConfig, failedAiAgentRunRecord, freestyleAiAgentSettings, hasCredentialReference, IAiAgentConfig, IAiAgentRunRecord, IAiAgentRunSettings, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
 import { aiAgentStepDetails, IAiAgentCardDeps, runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
 import { AI_AGENT_NODE_RUNS_DIR, compactAiAgentRecordForNode, nodeFullRunFileName, nodeFullRunFileText } from '../../aiAgent/common/aiAgentOutput.js';
 import { aiAgentReadsMemory, buildCardMemoryText, ICardMemoryText, isCardMemoryOn, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
@@ -314,6 +314,11 @@ export interface ITicketRunOptions {
 	 * saved (a fresh budget for this round). Set only by the card's Continue button, never by AI tools.
 	 */
 	aiAgentContinue?: boolean;
+	/**
+	 * CI-236: with `onlyFieldId` on an AI Agent card started from its Run / Continue button: the model, thinking and
+	 * limits the card's settings panel shows. A run that would use other settings does not start (its error names both).
+	 */
+	aiAgentShown?: IAiAgentRunSettings;
 	/**
 	 * CI-189: the run was started by an AI the user allowed to run commands ("Run commands" on the AI Agent card, Agent
 	 * Central "Files and Commands": full): its Shell scripts run without a person's Confirm (the permission is the
@@ -2595,7 +2600,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								storedValues: customMetadata,
 								cardTitles: fieldsToRun.map(f => f.label || '').filter(Boolean),
 								// CI-191: Continue (only this card, from its button)
-								continueRun: !!options.aiAgentContinue && !!options.onlyFieldId
+								continueRun: !!options.aiAgentContinue && !!options.onlyFieldId,
+								freestyle: isFreestyleTicketType(ticketResult.ticketType),
+								shown: options.onlyFieldId ? options.aiAgentShown : undefined
 							}, isCancelled, message => {
 								try { options.onStepMessage?.({ fieldId: field.id, fieldLabel, fieldType, message }); } catch { }
 							});
@@ -6767,17 +6774,28 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		readonly continueRun?: boolean;
 		/** CI-203: a card in a workflow node: where its settings live (the workflow definition). */
 		readonly node?: { readonly workflowUri: URI; readonly nodeId: string; readonly field: IRuntimeCustomField };
+		/** CI-236: a card of a Freestyle ticket: its settings live in the ticket's structure (one set, see freestyleAiAgentSettings). */
+		readonly freestyle?: boolean;
+		/** CI-236: what the card's settings panel showed when Run / Continue was pressed (see ITicketRunOptions.aiAgentShown). */
+		readonly shown?: IAiAgentRunSettings;
 	}, isCancelled: () => boolean, onMessage?: (message: string) => void): Promise<{ output: unknown; record: IAiAgentRunRecord; ticketValue: Record<string, unknown>; error?: string }> {
-		const ticketConfig = pickAiAgentConfig(parseAiAgentTicketValue(storedValue));
-		const templateConfig = pickAiAgentConfig(field);
+		// CI-236 (ANYAG-0995): a Freestyle card has one set of settings, its structure's: a copy of a setting left in the ticket
+		// value never wins over it (only settings the structure does not have still come from the value, and only those are
+		// written back with the run). A template ticket's value wins over the template's card, as before.
+		const freestyleCard = !!where.freestyle && !!where.ticket;
+		const split = freestyleCard ? freestyleAiAgentSettings(pickAiAgentConfig(field), pickAiAgentConfig(parseAiAgentTicketValue(storedValue))) : undefined;
+		const ticketConfig: IAiAgentConfig = split ? { ...split.fromValue } : pickAiAgentConfig(parseAiAgentTicketValue(storedValue));
+		const templateConfig = split ? split.config : pickAiAgentConfig(field);
 		const resolved = effectiveAiAgentConfig(templateConfig, ticketConfig);
 		// CI-171: in a workflow node (no ticket of its own) a card works on the whole workspace, so its default permissions
 		// (create and run tickets) can work. CI-203 (ANYAG-0879, B3): also when it names "this ticket" / "and its children"
 		// (there is no ticket in a node, so they would allow nothing); anything beyond the workspace asks the user
 		const config = !where.ticket && resolved.agentScope !== 'workspace' ? { ...resolved, agentScope: 'workspace' as const } : resolved;
 		// CI-152: a run that cannot start is stored like any failed run, so the card shows why (not "No answer yet")
-		const notStarted = (message: string) => {
-			const failed = failedAiAgentRunRecord(message, config.targetModel, config.targetProvider);
+		const notStarted = (message: string, keepProgress = false) => {
+			// CI-236: a run stopped by the settings check keeps the saved progress, so Continue still works once fixed
+			const before = keepProgress ? pickAiAgentRunRecord(storedValue) : undefined;
+			const failed: IAiAgentRunRecord = { ...failedAiAgentRunRecord(message, config.targetModel, config.targetProvider), ...(before?.progress ? { progress: before.progress, round: before.round } : {}) };
 			aiAgentLiveRuns.ended(where.cardKey, failed);
 			return { output: failed.output, record: failed, ticketValue: buildAiAgentTicketValue(ticketConfig, failed), error: message };
 		};
@@ -6785,6 +6803,15 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const resume = where.continueRun ? pickAiAgentRunRecord(storedValue)?.progress : undefined;
 		if (where.continueRun && !resume) {
 			return notStarted(`AI Agent '${fieldLabel}' has no saved progress to continue. Press Run to start it.`);
+		}
+		// CI-236 (ANYAG-0995): the safety net: a card on a ticket runs only with what its settings panel shows (the panel the
+		// user pressed Run on, else the panel's own reading of the card); never a silent switch to another model or limit
+		if (where.ticket) {
+			const shown = where.shown ?? aiAgentRunSettingsOf(effectiveAiAgentConfig(cardAiAgentConfig(pickAiAgentConfig(field), pickAiAgentConfig(parseAiAgentTicketValue(storedValue)), freestyleCard), {}));
+			const mismatch = aiAgentRunSettingsMismatch(fieldLabel, shown, aiAgentRunSettingsOf(config));
+			if (mismatch) {
+				return notStarted(mismatch, true);
+			}
 		}
 		if (hasCredentialReference(config.agentGoal) || hasCredentialReference(config.agentInstructions)) {
 			return notStarted(`AI Agent '${fieldLabel}' was not started: an AI Agent cannot receive credentials. Remove the {{credential:...}} reference from its goal or rules.`);
@@ -6897,6 +6924,18 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					Object.assign(f, patch);
 					context = request.kind === 'folder' ? { ...context, allowedFolders: [...new Set([...context.allowedFolders, request.missing])] } : { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
 					await this._patchNodeComponent(where.node.workflowUri, where.node.nodeId, String(f.id || fieldLabel), patch);
+					return;
+				}
+				if (freestyleCard && where.ticket) {
+					// CI-236: a Freestyle card keeps Always allow in its structure (its one set of settings), not in the value
+					const patch: IAiAgentConfig = request.kind === 'folder'
+						? { agentFolders: [...new Set([...(config.agentFolders ?? []), request.missing])] }
+						: { agentTools: [...new Set([...config.agentTools, request.missing as AiAgentPermissionId])], agentToolsVersion: AI_AGENT_TOOLS_VERSION };
+					context = request.kind === 'folder' ? { ...context, allowedFolders: [...new Set([...context.allowedFolders, request.missing])] } : { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
+					const drop: (keyof IAiAgentConfig)[] = request.kind === 'folder' ? ['agentFolders'] : ['agentTools', 'agentToolsVersion', 'useWorkspaceMemory', 'agentToolsGrantedBy'];
+					drop.forEach(k => delete ticketConfig[k]);
+					Object.assign(field, patch);
+					await this._patchFreestyleComponent(where.ticket.folder, String(field.id || fieldLabel), patch as Record<string, unknown>);
 					return;
 				}
 				if (request.kind === 'folder') {
@@ -8370,6 +8409,21 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	 * of a workflow, or a Sub-Workflow's definition), the way the node card's own settings are saved: the user's Confirm of
 	 * a Shell script, or "Always allow" on an AI Agent card in a node. A locked canvas is not changed ('locked').
 	 */
+	/** CI-236: saves `patch` into a component of a Freestyle ticket's structure (`.agents/freestyle_schema.json`). */
+	private async _patchFreestyleComponent(ticketFolder: URI, componentId: string, patch: Record<string, unknown>): Promise<void> {
+		try {
+			const schema = await readFreestyleSchema(this.fileService, ticketFolder);
+			const f = schema?.fields?.find(x => (x.id || '').toLowerCase() === componentId.toLowerCase() || x.label === componentId);
+			if (!schema || !f) {
+				return;
+			}
+			Object.assign(f, patch);
+			await writeFreestyleSchema(this.fileService, ticketFolder, schema);
+		} catch (err) {
+			this.logService.warn(`[TicketWorkflowRuntime] Could not save ${Object.keys(patch).join(', ')} of '${componentId}' into the ticket structure: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
 	async _patchNodeComponent(workflowUri: URI, nodeId: string, componentId: string, patch: Record<string, unknown>): Promise<'saved' | 'locked' | 'not_found'> {
 		const isFile = /\.json$|\.workflow$/.test(workflowUri.path);
 		const dir = isFile ? (workflowUri.path.endsWith('/.agents/workflow_flowchart.json') || workflowUri.path.endsWith('/.agents/sub_workflow.json') ? URI.joinPath(workflowUri, '..', '..') : URI.joinPath(workflowUri, '..')) : workflowUri;

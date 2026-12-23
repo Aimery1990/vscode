@@ -15,7 +15,7 @@ import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentUsage, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolExchange, IAgentToolOutcome, redactSecret } from '../common/agentLoop.js';
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
-import { AI_AGENT_TOOL_RESULT_LIMIT, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer, withOwnServerLimits } from '../common/aiAgentConfig.js';
+import { AI_AGENT_TOOL_RESULT_LIMIT, aiAgentRunStartLine, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer, withOwnServerLimits } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
 import { CODING_TOOL_DEFS, codingGuidance, ICodingToolContext, isCodingTool, READ_FILE_TOOL, unifiedDiff } from '../common/codingTools.js';
 import { chatMessageText, COPY_GUIDE, CopyRead, copiedWords, ICopySeenText, isCopyError, prepareCopyArgs, TicketCopySource, withCopyNotes } from '../common/copyValue.js';
@@ -420,6 +420,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				model = { ...model, provider: { ...model.provider, model: strong } };
 			}
 		}
+		// CI-236: the card shows plainly what this run really uses (provider and model after the key and the automatic
+		// choice are resolved, thinking, limits)
+		const startLine = aiAgentRunStartLine({ provider: model.provider.providerId, model: model.provider.model, keyName: model.credential?.name }, c);
+		live.usedSettings = startLine;
+		aiAgentLiveRuns.changed(input.cardKey);
 		// CI-193: which model does what in this run (the card's switch, the key's Fast model)
 		const routing = agentRoutingFor(model.provider, model.credential, c.agentAutoModel, deps.credentials.getDefaultModel(), deps.priceOf);
 		const exploreToolIds = exploreToolSubset(tools.map(t => t.name));
@@ -1379,6 +1384,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			durationMs: Date.now() - startedAt,
 			model: model.provider.model,
 			provider: model.provider.providerId,
+			usedSettings: startLine,
 			changes: [...live.changes],
 			...(error ? { error } : {}),
 			...(goalNotReached ? { goalNotReached: true } : {}),

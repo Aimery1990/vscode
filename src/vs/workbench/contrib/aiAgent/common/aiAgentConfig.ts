@@ -456,6 +456,8 @@ export interface IAiAgentRunRecord {
 	readonly durationMs: number;
 	readonly model?: string;
 	readonly provider?: string;
+	/** CI-236: the line the card shows: the provider / model, key, thinking and limits the run really used. */
+	readonly usedSettings?: string;
 	readonly error?: string;
 	/** CI-141: what the run really changed (from successful tool results only, see aiAgentChanges.ts). */
 	readonly changes?: readonly IAiAgentChange[];
@@ -797,6 +799,177 @@ export function shownAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAgentC
 	return out;
 }
 
+/**
+ * CI-236: settings that belong together: when the card's own settings set any of `decide`, all of `members` come from
+ * the card (a model with its provider and key; the ticks with their version, old memory switch and who ticked them).
+ */
+const FREESTYLE_SETTING_GROUPS: readonly { readonly decide: readonly (keyof IAiAgentConfig)[]; readonly members: readonly (keyof IAiAgentConfig)[] }[] = [
+	{ decide: ['targetProvider', 'targetModel', 'targetCredentialId'], members: ['targetProvider', 'targetModel', 'targetCredentialId'] },
+	{ decide: ['agentTools', 'useWorkspaceMemory'], members: ['agentTools', 'agentToolsVersion', 'useWorkspaceMemory', 'agentToolsGrantedBy'] }
+];
+
+/** CI-236: every key of an AI Agent card's settings (with the old card list, read only). */
+const ALL_AI_AGENT_SETTING_KEYS: readonly (keyof IAiAgentConfig)[] = [...AI_AGENT_CONFIG_KEYS, 'agentContextCards'];
+
+function isSetValue(v: unknown): boolean {
+	return v !== undefined && v !== null && !(typeof v === 'string' && v.trim() === '');
+}
+
+/**
+ * CI-236 (ANYAG-0995): a Freestyle ticket's AI Agent card has one set of settings: its own (the structure,
+ * freestyle_schema.json, set in its Component settings dialog and its panel). Settings an older version (or an AI tool
+ * before CI-206) copied into the card's ticket value never win over them: a value setting is used only where the
+ * structure has none (nothing it set is lost). `fromValue` is that part: what the value still adds.
+ */
+export function freestyleAiAgentSettings(structure: IAiAgentConfig, value: IAiAgentConfig): { config: IAiAgentConfig; fromValue: IAiAgentConfig } {
+	const config: IAiAgentConfig = { ...structure };
+	const fromValue: IAiAgentConfig = {};
+	const take = (k: keyof IAiAgentConfig) => {
+		if (isSetValue(value[k])) {
+			Reflect.set(config, k, value[k]);
+			Reflect.set(fromValue, k, value[k]);
+		}
+	};
+	const grouped = new Set<keyof IAiAgentConfig>();
+	for (const g of FREESTYLE_SETTING_GROUPS) {
+		g.members.forEach(k => grouped.add(k));
+		if (!g.decide.some(k => isSetValue(structure[k]))) {
+			g.members.forEach(take);
+		}
+	}
+	for (const k of ALL_AI_AGENT_SETTING_KEYS) {
+		if (!grouped.has(k) && k !== 'limitsSetBy' && !isSetValue(structure[k])) {
+			take(k);
+		}
+	}
+	// who set the limits: the structure's record; else the value's, only for the limits the value still sets
+	if (!structure.limitsSetBy && value.limitsSetBy) {
+		const values = Object.fromEntries(Object.entries(value.limitsSetBy.values).filter(([k]) => !isSetValue(Reflect.get(structure, k))));
+		if (Object.keys(values).length) {
+			config.limitsSetBy = { ...value.limitsSetBy, values };
+			fromValue.limitsSetBy = config.limitsSetBy;
+		}
+	}
+	return { config, fromValue };
+}
+
+/**
+ * CI-236: the settings a card's panel shows and a run uses: a Freestyle ticket's card (`freestyle`) with its one set of
+ * settings ({@link freestyleAiAgentSettings}), a template ticket's card with the ticket value over the template.
+ */
+export function cardAiAgentConfig(field: IAiAgentConfig, value: IAiAgentConfig, freestyle: boolean): IAiAgentConfig {
+	return freestyle ? shownAiAgentConfig(freestyleAiAgentSettings(field, value).config, {}) : shownAiAgentConfig(field, value);
+}
+
+/**
+ * CI-236: a card's ticket value without its settings (only the run's output, steps, progress ... stay), for a Freestyle
+ * card whose settings are saved in the structure. `keep`: settings that stay in the value.
+ */
+export function aiAgentValueWithoutSettings(value: Readonly<Record<string, unknown>>, keep: IAiAgentConfig = {}): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	const keys = new Set<string>(ALL_AI_AGENT_SETTING_KEYS);
+	for (const [k, v] of Object.entries(value)) {
+		if (!keys.has(k)) {
+			out[k] = v;
+		}
+	}
+	for (const [k, v] of Object.entries(keep)) {
+		if (isSetValue(v)) {
+			out[k] = v;
+		}
+	}
+	return out;
+}
+
+/**
+ * CI-236: writes `config` as the card's own settings into a structure field (`field`, changed in place): every setting
+ * key is replaced, an unset one removed; the other keys of the field (id, label, type, Enabled ...) stay.
+ */
+export function setAiAgentSettingsOnField(field: object, config: IAiAgentConfig): void {
+	for (const k of ALL_AI_AGENT_SETTING_KEYS) {
+		const v = config[k];
+		if (isSetValue(v)) {
+			Reflect.set(field, k, v);
+		} else {
+			Reflect.deleteProperty(field, k);
+		}
+	}
+}
+
+/**
+ * CI-236: a Freestyle card's settings after an AI wrote a new ticket value for it (anyagent_update_ticket): the card's
+ * current settings (structure, with what the old value still adds) with the settings the new value gives on top (a
+ * model, provider or key given replaces all three; ticks given replace the ticks with their version and record).
+ * The caller saves them in the structure and keeps only the run's keys in the value.
+ */
+export function freestyleSettingsAfterValueWrite(structure: IAiAgentConfig, oldValue: IAiAgentConfig, written: IAiAgentConfig): IAiAgentConfig {
+	const out: IAiAgentConfig = { ...freestyleAiAgentSettings(structure, oldValue).config };
+	for (const g of FREESTYLE_SETTING_GROUPS) {
+		if (g.decide.some(k => isSetValue(written[k]))) {
+			g.members.forEach(k => Reflect.deleteProperty(out, k));
+		}
+	}
+	for (const [k, v] of Object.entries(written)) {
+		if (isSetValue(v)) {
+			Reflect.set(out, k, v);
+		}
+	}
+	return out;
+}
+
+/** CI-236: the settings of a card run that decide what it costs and how long it may go (model, thinking, limits). */
+export interface IAiAgentRunSettings {
+	readonly provider?: string;
+	readonly model?: string;
+	readonly credentialId?: string;
+	readonly effort: string;
+	/** undefined: No limit. */
+	readonly maxSteps?: number;
+	readonly timeLimitSec?: number;
+	readonly maxTokens?: number;
+}
+
+export function aiAgentRunSettingsOf(c: Pick<IResolvedAiAgentConfig, 'targetProvider' | 'targetModel' | 'targetCredentialId' | 'agentEffort' | 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens'>): IAiAgentRunSettings {
+	return {
+		provider: c.targetProvider || undefined, model: c.targetModel || undefined, credentialId: c.targetCredentialId || undefined, effort: c.agentEffort,
+		maxSteps: c.agentMaxSteps, timeLimitSec: c.agentTimeLimitSec, maxTokens: c.agentMaxTokens
+	};
+}
+
+/** CI-236: the limits in plain words ("no step limit, 600 s, no token limit"). */
+function limitsWords(s: Pick<IAiAgentRunSettings, 'maxSteps' | 'timeLimitSec' | 'maxTokens'>): string {
+	const one = (key: AiAgentLimitKey, v: number | undefined) => describeAgentLimit(key, v ?? AI_AGENT_NO_LIMIT);
+	return [one('agentMaxSteps', s.maxSteps), one('agentTimeLimitSec', s.timeLimitSec), one('agentMaxTokens', s.maxTokens)].join(', ');
+}
+
+/** CI-236: the settings of a run in plain words: "custom-openai / gpu-llm, thinking high, no step limit, ...". */
+export function describeAiAgentRunSettings(s: IAiAgentRunSettings): string {
+	const model = s.model || s.provider ? `${s.provider || 'the key\'s provider'} / ${s.model || 'the key\'s first model'}` : 'the default model';
+	return `${model}, thinking ${s.effort}, ${limitsWords(s)}`;
+}
+
+/**
+ * CI-236 (ANYAG-0995): the safety net of a card run: what the run would use against what the card's settings panel
+ * shows. Different: the run must not start (never a silent switch to another model); the error names both. Undefined:
+ * the same.
+ */
+export function aiAgentRunSettingsMismatch(cardTitle: string, shown: IAiAgentRunSettings, run: IAiAgentRunSettings): string | undefined {
+	const keys: (keyof IAiAgentRunSettings)[] = ['provider', 'model', 'credentialId', 'effort', 'maxSteps', 'timeLimitSec', 'maxTokens'];
+	const differs = keys.filter(k => (shown[k] ?? undefined) !== (run[k] ?? undefined));
+	if (!differs.length) {
+		return undefined;
+	}
+	return `AI Agent '${cardTitle}' was not started: it would run with ${describeAiAgentRunSettings(run)}, but its settings show ${describeAiAgentRunSettings(shown)}. Open the card's settings, check them and save, then run it again.`;
+}
+
+/**
+ * CI-236: the line a card shows when its run starts: the provider and model it really uses (after the key and the
+ * automatic choice are resolved), the key, the thinking strength and the limits.
+ */
+export function aiAgentRunStartLine(used: { readonly provider: string; readonly model: string; readonly keyName?: string }, c: Pick<IResolvedAiAgentConfig, 'agentEffort' | 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens'>): string {
+	return `This run uses ${used.provider} / ${used.model}${used.keyName ? ` (key ${used.keyName})` : ''}, thinking ${c.agentEffort}, limits: ${limitsWords({ maxSteps: c.agentMaxSteps, timeLimitSec: c.agentTimeLimitSec, maxTokens: c.agentMaxTokens })}.`;
+}
+
 export function effectiveAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAgentConfig): IResolvedAiAgentConfig {
 	// CI-209: an old "Cards the agent can read" list is a {card title} reference in the goal (the panel shows the same)
 	const { template, ticket } = migrateAiAgentContextCards(template0, ticket0);
@@ -967,6 +1140,7 @@ export function pickAiAgentRunRecord(value: unknown): IAiAgentRunRecord | undefi
 		...(num(obj.round) && num(obj.round)! > 1 ? { round: Math.floor(num(obj.round)!) } : {}),
 		...(pickTotals(obj.allRounds) ? { allRounds: pickTotals(obj.allRounds) } : {}),
 		...(typeof obj.whatWasDone === 'string' && obj.whatWasDone ? { whatWasDone: obj.whatWasDone } : {}),
+		...(typeof obj.usedSettings === 'string' && obj.usedSettings ? { usedSettings: obj.usedSettings } : {}),
 		...(typeof obj.wrappedUp === 'string' && obj.wrappedUp ? { wrappedUp: obj.wrappedUp } : {}),
 		// UI-188: how the agent worked on its Goal (the timeline of the run view)
 		...(readIntentTimeline(obj.intent) ? { intent: readIntentTimeline(obj.intent) } : {})

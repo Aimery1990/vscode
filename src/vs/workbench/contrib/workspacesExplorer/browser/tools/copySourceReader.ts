@@ -5,9 +5,10 @@
 import { URI } from '../../../../../base/common/uri.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { aiAgentStoredSettingName } from '../../../aiAgent/common/aiAgentCardSettings.js';
-import { parseAiAgentTicketValue, pickAiAgentConfig, shownAiAgentConfig } from '../../../aiAgent/common/aiAgentConfig.js';
+import { cardAiAgentConfig, parseAiAgentTicketValue, pickAiAgentConfig } from '../../../aiAgent/common/aiAgentConfig.js';
 import { isLikelySecretPath, looksBinary } from '../../../aiAgent/common/codingTools.js';
 import { CopyRead, TicketCopySource } from '../../../aiAgent/common/copyValue.js';
+import { isFreestyleTicketType } from '../../../customModules/common/freestyleTicket.js';
 import { isPlainAttachmentName } from '../../common/ticketAttachmentOpen.js';
 import { TicketDataEngine } from './ticketDataEngine.js';
 
@@ -80,7 +81,7 @@ export class TicketCopySourceReader {
 		if (field.type === 'ai_agent') {
 			let value: Record<string, unknown> = {};
 			try { value = parseAiAgentTicketValue(await this.engine.getTicketData(t.workspaceId, t.ticketId, `/Custom/${field.label}`)) ?? {}; } catch { value = {}; }
-			const shown: object = shownAiAgentConfig(pickAiAgentConfig(raw), pickAiAgentConfig(value));
+			const shown: object = cardAiAgentConfig(pickAiAgentConfig(raw), pickAiAgentConfig(value), isFreestyleTicketType(t.ticketType));
 			settings = { ...shown };
 		} else {
 			settings = { ...(raw.config && typeof raw.config === 'object' ? raw.config as Record<string, unknown> : {}), ...raw };
