@@ -91,7 +91,7 @@ suite('CI-239 Agent Central: the settings page shows what applies', () => {
 		await draw();
 		const settle = () => new Promise(r => setTimeout(r, 10));
 		const centralCoding = () => coding.centralPermissions().filter(p => CODING.includes(p));
-		return { config, page, draw, settle, coding, centralCoding };
+		return { config, page, draw, settle, coding, centralCoding, permissions };
 	}
 
 	const allRowOf = (page: HTMLElement) => page.querySelector<HTMLElement>('.aas-allow-all-row')!;
@@ -153,6 +153,26 @@ suite('CI-239 Agent Central: the settings page shows what applies', () => {
 		await off.settle();
 		assert.strictEqual(off.config.getValue(CENTRAL_CODING_SETTING), 'off');
 		assert.deepStrictEqual(off.centralCoding(), []);
+	});
+
+	test('project grants count too: "Partly on" names them and says cards ask again; Turn off revokes them', async () => {
+		const t = await setup(store, {});
+		await t.permissions.addProjectGrant('/p', 'change');
+		await t.permissions.addProjectGrant('/p', 'risk:push');
+		await t.draw();
+		const all = allRowOf(t.page);
+		const desc = all.querySelector('.aas-desc')!.textContent ?? '';
+		assert.match(all.textContent ?? '', /Partly on/);
+		assert.match(desc, /In one project it works without asking because of the project grants under "Project grants": changing files and running commands in \/p; git push in \/p\./);
+		assert.match(desc, /Turn off also revokes the project grants, so AI Agent cards that use those projects ask again too\./);
+		assert.strictEqual(all.dataset.applies, 'project:change project:risk:push');
+		all.querySelector<HTMLButtonElement>('.aas-allow-all-off')!.click();
+		await t.settle();
+		assert.deepStrictEqual(t.permissions.grants().filter(g => g.type === 'project'), []);
+		assert.strictEqual(t.permissions.hasProjectGrant('/p', 'change'), false);
+		assert.match(allRowOf(t.page).textContent ?? '', /Off/);
+		assert.strictEqual(allRowOf(t.page).dataset.applies, '');
+		assert.strictEqual(t.page.querySelectorAll('.aas-project-grant-row').length, 0);
 	});
 
 	test('the request answer "Allow all" also clears the single actions', async () => {
