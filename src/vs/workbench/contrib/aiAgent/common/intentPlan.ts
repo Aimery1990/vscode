@@ -2577,6 +2577,7 @@ export interface IntentWords {
 	readonly conclusionsOnly: string;
 	readonly expandAll: string;
 	readonly collapseAll: string;
+	readonly allSteps: string;
 	readonly toolCall: string;
 	readonly runOrder: (k: number) => string;
 	readonly sameAbove: string;
@@ -2652,6 +2653,7 @@ const WORDS: IntentWords = {
 	conclusionsOnly: 'Conclusions only',
 	expandAll: 'Expand all',
 	collapseAll: 'Collapse all',
+	allSteps: 'All steps',
 	toolCall: 'Tool call (parameters and result)',
 	runOrder: (k: number) => `done ${k}${k === 1 ? 'st' : k === 2 ? 'nd' : k === 3 ? 'rd' : 'th'}`,
 	sameAbove: 'same as above',

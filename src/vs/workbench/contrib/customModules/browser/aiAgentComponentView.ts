@@ -22,7 +22,7 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
 import { AccInfoLine, accButton, accChip, accChipRow, accInfoButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
 import { activeToolGrants, aiAgentPermissionProblem, describeToolSources } from '../../aiAgent/common/aiAgentNeeds.js';
 import { IProjectMapFormHost, IProjectMapStatus, PROJECT_MAP_EXPLAINED, projectMapPanelLine, projectPlaceLine } from '../../aiAgent/common/projectMapTools.js';
-import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
+import { aiAgentRunStatus, aiAgentUsageLines, callOfSteps, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
 import { renderRunLog } from './componentOutputView.js';
 import { COMPLETION_CHECK } from '../../aiAgent/common/completionCheck.js';
 import { REFERENCE_CHECK } from '../../aiAgent/common/referenceCheck.js';
@@ -30,8 +30,9 @@ import { ANSWER_CHECK } from '../../aiAgent/common/answerAccuracy.js';
 import { IPermissionHint } from '../../aiAgent/common/permissionHint.js';
 import { IPermissionHintCard } from '../../aiAgent/browser/permissionHintRunner.js';
 import { createModelPickerField } from './modelPickerField.js';
-import { LAZY_FROM, renderIntentTimeline, rowsToDraw } from '../../aiAgent/browser/intentTimelineView.js';
-import { IIntentTimeline, readIntentTimeline, stepCallTexts } from '../../aiAgent/common/intentPlan.js';
+import { intentStepLinks, LAZY_FROM, renderIntentTimeline, rowsToDraw, treeKey } from '../../aiAgent/browser/intentTimelineView.js';
+import { appendAnswerWithStepLinks, appendWithStepLinks, IStepLinks } from '../../aiAgent/browser/stepLinks.js';
+import { IIntentTimeline, readIntentTimeline } from '../../aiAgent/common/intentPlan.js';
 import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, routingStatusLine, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
 import { isOwnServerKey, OWN_SERVER_NO_LIMIT_TEXT } from '../../agentsManager/common/ownServer.js';
 import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.js';
@@ -1420,10 +1421,20 @@ function runViewParts(view: IRunView): IKeyedPart[] {
 		parts.push(still('settings', usedSettings, () => $('div.ai-agent-run-settings-line', { style: 'display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--vscode-descriptionForeground);' },
 			$(`span${ThemeIcon.asCSSSelector(Codicon.info)}`, { 'aria-hidden': 'true' }), $('span', undefined, usedSettings))));
 	}
+	const links = intent ? stepLinksOf(view, intent) : undefined;
+	const noticeText = (n: string) => {
+		const el = $('span');
+		if (links) {
+			appendWithStepLinks(el, n, links);
+		} else {
+			el.textContent = n;
+		}
+		return el;
+	};
 	(state.running ? state.notices : (rec?.notices ?? [])).forEach((n, i) => parts.push(still(`notice${i}`, n, () => {
 		const answerWarning = n.startsWith('Check the answer:');
 		return $(`div.ai-agent-notice${answerWarning ? '.ai-agent-answer-warning' : ''}`, { style: 'display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--vscode-editorWarning-foreground, #d7ba7d);' },
-			$(`span${ThemeIcon.asCSSSelector(answerWarning ? Codicon.warning : Codicon.info)}`, { 'aria-hidden': 'true' }), $('span', undefined, n));
+			$(`span${ThemeIcon.asCSSSelector(answerWarning ? Codicon.warning : Codicon.info)}`, { 'aria-hidden': 'true' }), noticeText(n));
 	})));
 	// CI-217: "Some protected items were left out of this result." with "Allow access…" (for the user only)
 	(state.running ? state.leftOut ?? [] : []).forEach((key, i) => parts.push(still(`left${i}`, key, () => {
@@ -1443,6 +1454,11 @@ function runViewParts(view: IRunView): IKeyedPart[] {
 		parts.push(stillBy('log', '', host => renderRunLog(host, logText, text => view.onCopy(text), 'ai-agent')));
 	}
 	return parts;
+}
+
+/** UI-208: the step numbers in the answer and the notes go to the step in the timeline of the same card. */
+function stepLinksOf(view: IRunView, intent: IIntentTimeline): IStepLinks {
+	return intentStepLinks(intent, () => Array.from(view.root.children).find((el): el is HTMLElement => isHTMLElement(el) && el.classList.contains('ai-agent-intent')));
 }
 
 /** CI-248: the last run was interrupted: what happened, what Continue does, and what it had done. */
@@ -1466,13 +1482,7 @@ function traceOf(state: IAiAgentRunViewState): readonly IAiAgentTraceEntry[] {
 /** The full call and result of step `index` of the timeline. */
 function stepCallText(view: IRunView, intent: IIntentTimeline, index: number): string | undefined {
 	const trace = traceOf(view.state);
-	if (!view.callOfStep) {
-		const calls = trace.map((t, i) => ({ t, i })).filter(({ t }) => (t.kind === 'tool' || t.kind === 'blocked') && !t.sub).map(({ t, i }) => ({ tool: t.tool ?? '', text: String(i) }));
-		// a workflow node keeps only the last steps (UI-173): they line up from the end; the first steps have no text
-		const steps = intent.entries.filter(x => x.k === 'step');
-		const missing = steps.slice(0, Math.max(0, steps.length - calls.length)).map(x => ({ tool: x.k === 'step' ? x.tool : '', text: '-1' }));
-		view.callOfStep = new Map([...stepCallTexts(intent, [...missing, ...calls], false)].map(([step, i]) => [step, Number(i)]));
-	}
+	view.callOfStep ??= callOfSteps(intent, trace);
 	const at = view.callOfStep.get(index);
 	return at === undefined ? undefined : at < 0 ? '' : formatAiAgentStep(trace[at]);
 }
@@ -1542,7 +1552,12 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 			const box = append(answerWrap, $(`div.acc-output.ai-agent-answer${answer.json ? '.ai-agent-answer-json' : ''}`));
 			if (answer.text) {
 				if (!state.running) {
-					box.textContent = answer.text;
+					const intent = readIntentTimeline(rec?.intent);
+					if (intent && !answer.json) {
+						appendAnswerWithStepLinks(box, answer.text, stepLinksOf(view, intent));
+					} else {
+						box.textContent = answer.text;
+					}
 					// UI-175: the answer's copy icon in the top right corner of the answer box (it stays there when the box scrolls)
 					box.style.setProperty('padding-right', '34px', 'important');
 					const copy = append(answerWrap, copyIconButton(view.copy, 'answer', 'Copy answer', 'Copy answer', 'ai-agent-copy-answer', true, () => answer.text));
@@ -1696,7 +1711,8 @@ function openStateOf(parent: HTMLElement, running: boolean): IOpenState {
 	if (old && old.running && running) {
 		return old;
 	}
-	const fresh: IOpenState = { running, rows: new Set(), more: new Set(), intent: new Set() };
+	// UI-208: a run that ends stays in the view the user chose
+	const fresh: IOpenState = { running, rows: new Set(), more: new Set(), intent: new Set(old?.intent.has(treeKey.flat) ? [...old.intent].filter(k => k < treeKey.steps(0) || k === treeKey.flat) : []) };
 	openStates.set(parent, fresh);
 	return fresh;
 }
