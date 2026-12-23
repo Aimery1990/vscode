@@ -243,7 +243,7 @@ export class CenteredChatContribution extends Disposable implements IWorkbenchCo
 			const home = webHome(accessor);
 			const id = String(args?.session_id ?? '');
 			// CI-222: with where the chat's memory goes (the chip) and its "now goes to" lines
-			const r = this.widget.pollWebMessages(id, args?.after ? String(args.after) : undefined, home);
+			const r = await this.widget.pollWebMessages(id, args?.after ? String(args.after) : undefined, home);
 			return { ...r, ...(await this.widget.webMemoryState(r.session_id || id, home)) };
 		}));
 		// UI-156: the website lists this computer's chats and opens one (read only; sending goes through chat.send)
@@ -252,7 +252,7 @@ export class CenteredChatContribution extends Disposable implements IWorkbenchCo
 		}));
 		this._register(CommandsRegistry.registerCommand(AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID, async (accessor, args?: { session_id?: string; before?: string; limit?: number }): Promise<IWebChatOpenResult> => {
 			const home = webHome(accessor);
-			const r = this.widget.openWebChat(String(args?.session_id ?? ''), args?.before ? String(args.before) : undefined, typeof args?.limit === 'number' ? args.limit : undefined, home);
+			const r = await this.widget.openWebChat(String(args?.session_id ?? ''), args?.before ? String(args.before) : undefined, typeof args?.limit === 'number' ? args.limit : undefined, home);
 			return { ...r, ...(await this.widget.webMemoryState(r.session_id, home)) };
 		}));
 

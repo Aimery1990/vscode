@@ -86,6 +86,44 @@ export function validChatModel(choice: IChatModelChoice | undefined, creds: read
 	return cred && modelsOfCredential(cred).includes(choice.modelId) ? choice : undefined;
 }
 
+/** CI-240: the Default Model (Settings > AI LLM Providers), as far as the chat's model needs it. */
+export interface IChatDefaultModel {
+	readonly credentialId?: string;
+	readonly providerId?: string;
+	readonly modelId: string;
+}
+
+/**
+ * CI-240 (ANYAG-1000): THE model of a chat, the one rule for the computer's picker, the computer's sending, the
+ * website's chip and the website's sending (so the model a chat shows is the model it sends with):
+ * 1. the chat's own model (kept with the chat), when its key and model still exist;
+ * 2. else the model chosen last in the picker (the one a new chat starts with), when it still exists;
+ * 3. else that key's Default Model or its first model, when the key still exists;
+ * 4. else the Default Model (its key; the model, else the key's first model);
+ * 5. else the first enabled key's first model; undefined when no key is set up.
+ */
+export function resolveChatModel(own: IChatModelChoice | undefined, creds: readonly IChatModelCredential[], lastPicked: IChatModelChoice | undefined, defaultModel: IChatDefaultModel | undefined): IChatModelChoice | undefined {
+	const enabled = creds.filter(c => c.isEnabled !== false);
+	const valid = validChatModel(own, enabled) ?? validChatModel(lastPicked, enabled);
+	if (valid) {
+		return valid;
+	}
+	const matchesDefault = (c: IChatModelCredential) => !!defaultModel && (defaultModel.credentialId ? c.id === defaultModel.credentialId : c.providerId === defaultModel.providerId);
+	const firstOf = (c: IChatModelCredential): IChatModelChoice | undefined => {
+		const models = modelsOfCredential(c);
+		const model = matchesDefault(c) && models.includes(defaultModel!.modelId) ? defaultModel!.modelId : models[0];
+		return model ? { credentialId: c.id, modelId: model } : undefined;
+	};
+	const picked = lastPicked ? enabled.find(c => c.id === lastPicked.credentialId) : undefined;
+	const cred = picked ?? enabled.find(matchesDefault) ?? enabled[0];
+	return cred ? firstOf(cred) : undefined;
+}
+
+/** CI-240: the same model (key and model). */
+export function sameChatModel(a: IChatModelChoice | undefined, b: IChatModelChoice | undefined): boolean {
+	return !!a && !!b && a.credentialId === b.credentialId && a.modelId === b.modelId;
+}
+
 /** A workspace code ("DEMOW"; "DEMOW-0000" and "demow" too). */
 export function workspaceCodeOf(id: string | undefined): string | undefined {
 	const code = (id ?? '').trim().replace(/-\d+$/, '').toUpperCase();

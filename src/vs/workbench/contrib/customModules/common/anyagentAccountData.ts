@@ -288,6 +288,7 @@ export const PER_ACCOUNT_STORAGE_KEYS: readonly IPerAccountStorageKey[] = [
 	{ base: 'anyagent.quickNotes.defaultConversion', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.PerEmail, what: 'quick notes: remembered conversion' },
 	{ base: 'anyagent.quickNotes.rememberPromptSuppressed', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.PerEmail, what: 'quick notes: "remember" question turned off' },
 	{ base: 'anyagent.centeredChat.sessions.v1', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.Unscoped, what: 'Agent Central chats' },
+	{ base: 'anyagent.centeredChat.deletedSessions.v1', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.Unscoped, what: 'Agent Central chats deleted lately (CI-240: no window brings them back)' },
 	{ base: 'anyagent.centeredChat.activeSessionId.v1', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.Unscoped, what: 'open Agent Central chat' },
 	{ base: 'anyagent.centeredChat.activeCredentialId', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.Unscoped, what: 'Agent Central chosen AI key' },
 	{ base: 'anyagent.centeredChat.activeModelId', scope: StorageScope.PROFILE, legacy: LegacyKeyForm.Unscoped, what: 'Agent Central chosen model' },
