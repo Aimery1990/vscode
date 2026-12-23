@@ -7,9 +7,9 @@ import { CodeWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
-import { itemShortfall } from '../common/deliveryState.js';
-import { barRuns, chainText, entryText, finalEvalLines, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, intentWords, itemConclusion, itemMadeText, itemProgress, itemStateText, itemTitleText, orderLine, overallProgress, producedNothing, reasonCounts, stepChain, timelineText } from '../common/intentPlan.js';
+import { barRuns, chainText, entryText, finalEvalLines, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, intentWords, itemConclusion, itemMadeText, itemProgress, itemStateText, itemTitleText, orderLine, overallProgress, producedNothing, reasonCounts, stepChain, stepVerdict, timelineText } from '../common/intentPlan.js';
 import { DrawBudget, drawKeyed, IKeyedPart } from './liveDraw.js';
+import { itemShortfall } from '../common/deliveryState.js';
 import './media/intentTimeline.css';
 
 /*
@@ -80,14 +80,14 @@ function entryIcon(e: IIntentEntry, running: boolean): HTMLElement {
 	if (e.k === 'done') {
 		return icon(Codicon.passFilled, 'intent-ok');
 	}
-	if (e.verdict === 'met') {
+	if (stepVerdict(e) === 'met') {
 		// CI-249: it met its own expectation but produced nothing: not a green check
 		return icon(Codicon.check, producedNothing(e) ? 'intent-muted' : 'intent-ok');
 	}
-	if (e.verdict === 'partly') {
+	if (stepVerdict(e) === 'partly') {
 		return icon(Codicon.dash, 'intent-part');
 	}
-	if (e.verdict === 'not') {
+	if (stepVerdict(e) === 'not') {
 		return icon(Codicon.close, 'intent-bad');
 	}
 	switch (e.state) {
@@ -148,7 +148,7 @@ function stepSegment(e: IIntentStepEntry): string {
 	if (e.wrong && e.wrong.fixedIn === undefined) {
 		return 'intent-seg-bad';
 	}
-	return e.verdict === 'met' ? (producedNothing(e) ? 'intent-seg-muted' : 'intent-seg-ok') : e.verdict === 'partly' ? 'intent-seg-part' : e.verdict === 'not' || e.state === 'failed' ? 'intent-seg-bad' : 'intent-seg-muted';
+	return stepVerdict(e) === 'met' ? (producedNothing(e) ? 'intent-seg-muted' : 'intent-seg-ok') : stepVerdict(e) === 'partly' ? 'intent-seg-part' : stepVerdict(e) === 'not' || e.state === 'failed' ? 'intent-seg-bad' : 'intent-seg-muted';
 }
 
 /** UI-190: the key of a tree node in `open` (step entries use their index, below these ranges). */
@@ -702,7 +702,7 @@ class TimelineDrawing {
 			// the raw call: one level deeper, looked up only when it is open
 			append(detail, this.rawNode('intent-node.intent-raw', index, e, {}, rh => { append(rh, $('span.intent-raw-title')).textContent = intentWords().toolCall; }));
 		};
-		const step = this.node('intent-step', index, { 'data-entry': String(index), 'data-state': e.state, ...(e.no !== undefined ? { 'data-no': String(e.no) } : {}), ...(e.verdict ? { 'data-verdict': e.verdict } : {}), ...(e.why ? {} : { 'data-no-reason': 'true' }), ...(e.made ? { 'data-made': e.made } : {}), ...(e.wrong ? { 'data-wrong': e.wrong.fixedIn !== undefined ? 'fixed' : 'open' } : {}), ...(e.fixes ? { 'data-fixes': String(e.fixes.step) } : {}) }, fill);
+		const step = this.node('intent-step', index, { 'data-entry': String(index), 'data-state': e.state, ...(e.no !== undefined ? { 'data-no': String(e.no) } : {}), ...(e.verdict ? { 'data-verdict': stepVerdict(e)! } : {}), ...(e.why ? {} : { 'data-no-reason': 'true' }), ...(e.made ? { 'data-made': e.made } : {}), ...(e.wrong ? { 'data-wrong': e.wrong.fixedIn !== undefined ? 'fixed' : 'open' } : {}), ...(e.fixes ? { 'data-fixes': String(e.fixes.step) } : {}) }, fill);
 		// a click opens / closes the step only: its ticket IDs are not made into ticket links on the ticket page (the
 		// NO_TICKET_MENTIONS_ATTRIBUTE of workspacesExplorer/browser/ticketMentionChips.ts); the IDs in the full call are
 		const summary = append(step, $('summary.intent-node-head', { title: 'Click to open this step', 'data-no-ticket-mentions': 'true' }));

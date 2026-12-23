@@ -9,6 +9,15 @@ export interface IFileBeforeAfter {
 	readonly after?: string;
 }
 
+const slashes = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');
+
+/** CI-251: whether two paths name the same file; one of them may be relative. */
+export function isSameFile(a: string, b: string): boolean {
+	const x = slashes(a);
+	const y = slashes(b);
+	return x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`);
+}
+
 function canonical(value: unknown): string {
 	if (Array.isArray(value)) {
 		return `[${value.map(canonical).join(',')}]`;

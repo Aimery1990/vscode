@@ -100,9 +100,9 @@ suite('UI-187 Agent Central: no read loops, answer language, useful answers', ()
 	test('failed change calls are counted (a false claim may be about them); blocked reads are not', () => {
 		const g = new AgentCentralClaimGuard();
 		g.recordCall('anyagent_read_file', 'Not run again', true);
-		assert.strictEqual(g.failedChanges, 0);
+		assert.strictEqual(g.changeCalls().failed, 0);
 		g.recordCall('anyagent_edit_components', '{"success": false, "error": "exists"}');
-		assert.strictEqual(g.failedChanges, 1);
+		assert.strictEqual(g.changeCalls().failed, 1);
 		g.addCorrection('I added the card.');
 		assert.ok(g.finishAnswer('I added the card.').includes(`**${ANSWER_CORRECTION_START} The answer says "I added the card", but no change for it succeeded`));
 	});
