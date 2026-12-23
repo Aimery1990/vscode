@@ -9,7 +9,7 @@ import { dirname, join, sep } from '../../../base/common/path.js';
 import { ILogService } from '../../log/common/log.js';
 import { buildOverview, buildProjectIndex, findSymbols, IIndexFs, IProjectIndex, IProjectMapStats, ISubtreeRequest, ISubtreeResult, PROJECT_MAP_VERSION, sameFiles, statsOf, subtreeText, summaryMarkdown } from '../common/projectMapIndex.js';
 import { IProjectMapNodeService, IProjectMapRequest, IProjectPlaceRequest, ISymbolSearchResult, PROJECT_MAP_MAX_AGE_MS } from '../common/projectMapService.js';
-import { codeMapFileStart, ICodeMapPlace, IProjectFs, placeCodeMap } from '../common/workspaceCodeMaps.js';
+import { codeMapFileStart, folderOfCodeMap, ICodeMapPlace, IProjectFs, isWorkspaceCodeMapFile, placeCodeMap } from '../common/workspaceCodeMaps.js';
 import { excludeIndexFromGit, fallbackIndexFile, folderIndexFile, IFolderIndexPlace } from '../common/folderIndexPlace.js';
 import { closestSymbol, INameRefAnswer, IPathRefAnswer, IReferenceAnswer, IReferenceQuery, REFERENCE_LIMITS, resolveReferences, symbolPlaces, wordLine } from '../common/projectReferences.js';
 
@@ -246,12 +246,38 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 				} else {
 					await nodeProjectFs.touch(request.mapFile);
 				}
+				// CI-245: the folder index now holds the map: the older seed file is a stale copy, removed
+				await this.dropSeed(request);
 			} catch (err) {
 				this.logService.warn(`[ProjectMap] The map of ${request.folder} could not be saved: ${err instanceof Error ? err.message : String(err)}`);
 			}
 		}
 		this.logService.trace(`[ProjectMap] ${request.folder}: ${index.files.length} files in ${index.buildMs} ms (${read} read, ${reused} reused)`);
 		return map;
+	}
+
+	/**
+	 * CI-245 (ANYAG-1005): removes the request's older map file (CI-199, `<workspace>/.agents/cache/code_map_*.json`)
+	 * once the folder index is saved. Only that AnyAgent cache file: its name, its place and the folder it names are
+	 * checked first; anything else is left alone.
+	 */
+	private async dropSeed(request: IProjectMapRequest): Promise<void> {
+		const seed = request.seedFile;
+		if (!seed || !request.mapFile || seed === request.mapFile || !isWorkspaceCodeMapFile(seed)) {
+			return;
+		}
+		const owner = folderOfCodeMap(await nodeProjectFs.readHead(seed, 4096));
+		if (!owner || owner.replace(/[/\\]+$/, '') !== request.folder.replace(/[/\\]+$/, '')) {
+			return;
+		}
+		try {
+			await fs.promises.unlink(seed);
+			this.logService.info(`[ProjectMap] Removed the older map ${seed}: the folder index ${request.mapFile} replaced it.`);
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+				this.logService.warn(`[ProjectMap] The older map ${seed} could not be removed: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		}
 	}
 
 	/** CI-216: the map without the request's hidden paths (protected locations); the held map stays whole. */

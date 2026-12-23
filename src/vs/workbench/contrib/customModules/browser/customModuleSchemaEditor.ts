@@ -102,7 +102,7 @@ import { buildComponentOutputModel } from '../common/componentOutputModel.js';
 import { renderComponentOutputView } from './componentOutputView.js';
 import { renderUndefinedVariablesWarning } from './undefinedVariablesWarning.js';
 import { addVariablesToInputs, findUndefinedCardVariables, ICardUndefinedVariables, inputCandidateNames, usedByMap } from '../common/selfContainedInputs.js';
-import { AI_AGENT_CONFIG_KEYS, IAiAgentRunRecord, migrateAiAgentContextCards, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_CONFIG_KEYS, IAiAgentRunRecord, migrateAiAgentContextCards, pickAiAgentConfig, shownAiAgentMaxSteps } from '../../aiAgent/common/aiAgentConfig.js';
 import { CARD_MEMORY_HELP, CARD_MEMORY_LABEL, isCardMemoryOn } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { AI_PRESS_SETTING_HINT, AI_PRESS_SETTING_LABEL, DEFAULT_WAITING_PROMPT } from '../../workflowsManager/common/humanDecision.js';
 import { buildRunStatusSettingsControl } from '../../workflowsManager/browser/runStatusSettingControl.js';
@@ -4573,7 +4573,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					}));
 					const nodeAgentRun = isFlowchartNodeMode ? aiAgentRunOfNode(field as IRuntimeCustomField) : undefined;
 					renderAiAgentRunView(agentOutPanel, {
-						running: false, maxSteps: Number(field.agentMaxSteps) || 20, trace: [], notices: [],
+						running: false, maxSteps: shownAiAgentMaxSteps(migrateAiAgentContextCards(pickAiAgentConfig(field), {}).template), trace: [], notices: [],
 						record: nodeAgentRun?.record, logText: nodeAgentRun?.log, toolsUsed: nodeAgentRun?.toolsUsed,
 						emptyHint: OUTPUT_EMPTY_HINTS[isFlowchartNodeMode ? 'node' : 'template'], title: field.label || field.id,
 						// UI-173: Copy / Copy all steps copy the full steps of the run (its file), not the node's shortened ones
