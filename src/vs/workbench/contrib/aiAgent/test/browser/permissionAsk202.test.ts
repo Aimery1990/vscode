@@ -164,7 +164,7 @@ suite('CI-202 read files by default, ask and go on', () => {
 		assert.ok(buttons.every(b => b.disabled));
 	});
 
-	test('card request: the notification only while the request is not in view; an answer closes it', async () => {
+	test('card request: the notification only when the request is not in view; it stays until an answer closes it', async () => {
 		const r = buildPermissionRequest({ id: 'n1', key: 'k-n', asker: 'card', who: 'AI Agent "R"', refusal: refusal('folder', '/repo'), tool: 'anyagent_read_file', args: { path: '/repo/a.md' } });
 		const host = document.createElement('div');
 		renderPermissionRequest(host, r, () => { });
@@ -179,6 +179,12 @@ suite('CI-202 read files by default, ask and go on', () => {
 		await new Promise(res => setTimeout(res, 120));
 		assert.strictEqual(shown.length, 1, 'shown once while nobody sees the card');
 		assert.match(shown[0], /The run waits for your answer/);
+		// CI-231: the card comes into view: the notification is not pulled away (it stays in the bell until answered)
+		document.body.appendChild(host);
+		renderPermissionRequest(host, r, () => { });
+		await new Promise(res => setTimeout(res, 120));
+		assert.strictEqual(closed, 0, 'not closed when the card is seen');
+		host.remove();
 		permissionRequests.answer('n1', { answer: 'once' });
 		assert.deepStrictEqual(await p, { answer: 'once' });
 		assert.strictEqual(closed, 1, 'answered: the notification is closed');

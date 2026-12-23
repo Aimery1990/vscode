@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { leftOutCallOf } from '../common/leftOutCalls.js';
-import { $, append } from '../../../../base/browser/dom.js';
+import { $, append, isHTMLElement } from '../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
@@ -82,6 +82,7 @@ class PermissionRequests {
 		}
 		this.pending.delete(id);
 		drawnViews.delete(id);
+		openAccessViews.delete(id);
 		p.resolve(a);
 		this._onDidChange.fire(p.request);
 		return true;
@@ -118,6 +119,17 @@ export const SECONDARY_BUTTON_STYLE = SECONDARY;
  * all for Agent Central" is in Settings, not here.
  */
 export function renderPermissionRequest(parent: HTMLElement, r: IPermissionRequest, onAnswer: (a: IPermissionAnswer) => void): HTMLElement {
+	// CI-231: "Allow access…" is open (PIN / Touch ID, then the access panel): a redraw of the card moves that same view
+	// here, so what is typed and the focus stay (the live card redraws every second)
+	const kept = openAccessViews.get(r.id);
+	if (kept) {
+		parent.appendChild(kept);
+		const last = lastFocused.get(kept);
+		if (last && kept.contains(last) && kept.ownerDocument.activeElement !== last) {
+			last.focus();
+		}
+		return kept;
+	}
 	const box = append(parent, $('div.anyagent-permission-request', {
 		role: 'group', 'aria-label': r.heading ?? 'Permission request', 'data-request-id': r.id, 'data-kind': r.kind, 'data-missing': r.missing,
 		...(r.outside ? { 'data-outside': 'true' } : {}),
@@ -245,9 +257,14 @@ function renderAccessButtons(box: HTMLElement, sentence: HTMLElement, row: HTMLE
 		}
 		stopCountdown();
 		setEnabled(false);
+		openAccessViews.set(r.id, box);
+		const remember = (e: UIEvent) => { if (isHTMLElement(e.target)) { lastFocused.set(box, e.target); } };
+		box.addEventListener('focusin', remember);
+		box.addEventListener('input', remember);
 		const entries = wait ? [...(r.waitEntries ?? [])] : r.hit ? [r.hit.entry] : [];
 		const level = (wait ? r.level : r.hit?.access) === 'change' ? 'change' : 'read';
 		void renderAccessPanel(box, service, { entries, project: r.hit?.project ?? r.project, workspace: r.workspace, level, who: r.who, reason: 'allow access to a protected location' }).then(result => {
+			openAccessViews.delete(r.id);
 			if (result) {
 				answer({ answer: 'once', marks: result.marks, level: result.level });
 			} else {
@@ -333,6 +350,11 @@ export function openPermissionRequestDialog(request: IPermissionRequest): void {
 /** CI-202: the request views drawn so far, by request id (until the request is answered). */
 const drawnViews = new Map<string, Set<HTMLElement>>();
 
+/** CI-231: the request views whose "Allow access…" panel is open, by request id (kept across redraws of the card). */
+const openAccessViews = new Map<string, HTMLElement>();
+/** CI-231: the last focused control of such a view (the PIN box), focused again after a redraw moved the view. */
+const lastFocused = new WeakMap<HTMLElement, HTMLElement>();
+
 /** CI-202: whether a request view of this request is on screen (a card on a ticket page or in node settings). */
 export function isRequestVisible(id: string): boolean {
 	// (the views are dropped when the request is answered)
@@ -340,10 +362,11 @@ export function isRequestVisible(id: string): boolean {
 }
 
 /**
- * CI-202: an AI Agent card's request: shown on the card (aiAgentLiveRuns) and, only while the card's request is not in
+ * CI-202: an AI Agent card's request: shown on the card (aiAgentLiveRuns) and, when the card's request is not in
  * view (no editor shows that card, or the window is not focused), as a notification with the same answers, so a run
- * started by a workflow with nobody looking at the card still reaches the user. An answer in one place removes the
- * other. Waits for the first click.
+ * started by a workflow with nobody looking at the card still reaches the user. CI-231: the notification stays (toast
+ * for the usual time, then in the bell) until the request is answered. An answer in one place removes the other.
+ * Waits for the first click.
  */
 export function askCardPermission(notifications: INotificationService | undefined, request: IPermissionRequest, token: CancellationToken, checkEveryMs = 1500): Promise<IPermissionAnswer> {
 	const answered = permissionRequests.ask(request, token);
@@ -373,7 +396,7 @@ export function askCardPermission(notifications: INotificationService | undefine
 				...(request.alwaysLabel ? [{ label: 'Always allow', run: answer({ answer: 'always' }) }] : []),
 				{ label: request.denyLabel ?? 'Don\'t allow', run: answer({ answer: 'deny' }) },
 				{ label: 'Details', keepOpen: true, run: () => notifications.info(`${request.sentence}${request.kind === 'folder' || request.kind === 'permission' || request.kind === 'scope' ? ` Always allow: ${request.alwaysLabel}.` : ''} The call: ${request.tool} ${request.args}`) }
-			], { sticky: true, priority: NotificationPriority.URGENT });
+			], { priority: NotificationPriority.URGENT });
 			const h = handle;
 			const closed = h.onDidClose(() => {
 				closed.dispose();
@@ -382,11 +405,9 @@ export function askCardPermission(notifications: INotificationService | undefine
 					dismissed = true;
 				}
 			});
-		} else if (seen && handle) {
-			const h = handle;
-			handle = undefined;
-			h.close();
 		}
+		// CI-231: once shown it is never pulled away when the card comes into view (it flashed for a moment and was gone
+		// from the bell too); it hides into the bell after the usual time and closes when the request is answered
 	};
 	// the card draws the request first; then the notification only when it is not in view
 	const timer = mainWindow.setInterval(update, checkEveryMs);

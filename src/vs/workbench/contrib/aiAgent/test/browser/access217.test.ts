@@ -32,7 +32,7 @@ import { buildWaitRequest, grantFor, IOnceGrants, IPermissionRequest } from '../
 
 type IOnceTest = { readonly permissions: readonly string[]; readonly allowedFolders: readonly string[] } & IOnceGrants;
 import { EMPTY_PROTECTION_STATE, protectedGrantFor, protectedWaitMsOf, withGrant } from '../../common/agentProtection.js';
-import { permissionRequests } from '../../browser/permissionRequests.js';
+import { permissionRequests, renderPermissionRequest } from '../../browser/permissionRequests.js';
 import { AgentPermissionsService, IAgentPermissionsService } from '../../browser/agentPermissionsService.js';
 import { CodingToolsService, requestForAsk } from '../../browser/codingToolsService.js';
 
@@ -110,6 +110,35 @@ suite('CI-217 access: levels, workspace grants, the 10 s card, Allow access', ()
 		assert.ok(protectedGrantFor(s, 'e2', '/p/src', now, f, 'change', 'CODE'), 'a project grant: inside the project, any workspace');
 		assert.strictEqual(protectedGrantFor(s, 'e2', '/q', now, f, 'read'), undefined, 'another project');
 		assert.strictEqual(protectedGrantFor(s, 'e2', '/p', now + 2 * 3600_000, f, 'read'), undefined, 'ran out');
+	});
+
+	test('CI-231: the PIN box opened by "Allow access…" stays (with what was typed) when the live card redraws', async () => {
+		await setup(store);
+		const r: IPermissionRequest = { id: 'pin231', key: 'k231', asker: 'card', who: 'AI Agent "R"', kind: 'protected', missing: 'protected', tool: 'anyagent_run_command', args: 'git show HEAD -- a.ts | head', sentence: 'x', heading: 'Protected location', hit: { entry: 'e1', path: '/p/Vault', holds: true } } as unknown as IPermissionRequest;
+		const p = permissionRequests.ask(r, CancellationToken.None);
+		const host1 = document.body.appendChild(document.createElement('div'));
+		const view = renderPermissionRequest(host1, r, a => permissionRequests.answer(r.id, a));
+		(view.querySelector('button.anyagent-permission-access') as HTMLButtonElement).click();
+		await sleep(50);
+		const input = view.querySelector('input') as HTMLInputElement;
+		assert.ok(input, 'the identity check is drawn');
+		input.focus();
+		input.value = '123';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		// the card redraws: its old section goes, a new one is drawn
+		host1.remove();
+		const host2 = document.body.appendChild(document.createElement('div'));
+		const again = renderPermissionRequest(host2, r, a => permissionRequests.answer(r.id, a));
+		assert.strictEqual(again, view, 'the same view is moved into the new section');
+		assert.strictEqual((again.querySelector('input') as HTMLInputElement).value, '123', 'what was typed stays');
+		assert.strictEqual(document.activeElement, input, 'the PIN box keeps the focus');
+		permissionRequests.answer(r.id, { answer: 'deny' });
+		await p;
+		const host3 = document.body.appendChild(document.createElement('div'));
+		const fresh = renderPermissionRequest(host3, r, () => { });
+		assert.notStrictEqual(fresh, view, 'answered: a redraw draws anew');
+		host2.remove();
+		host3.remove();
 	});
 
 	test('the 10 s card: answers itself after the wait; a click or "Allow access…" stops the countdown; the setting', async () => {
