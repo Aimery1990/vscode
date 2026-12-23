@@ -2024,6 +2024,30 @@ export function overallProgress(t: IIntentTimeline): { done: number; total: numb
 	return { done, total: t.items.length, text: intentWords().itemsDone(done, t.items.length) };
 }
 
+/** UI-207: up to this many segments the bar shows one 10px block per step (13 x 10px + 12 x 2px gaps = 154px). */
+export const BAR_SINGLE_MAX = 13;
+
+/**
+ * UI-207 (ANYAG-0996): the blocks of a progress bar. Up to `BAR_SINGLE_MAX` segments: one block per segment. More: one
+ * continuous strip where each run of equal neighbours is one block whose share is its length (`n`), so the bar keeps
+ * its fixed width at any step count and never draws past its own box over the text beside it.
+ */
+export function barRuns(segments: readonly string[], singleMax = BAR_SINGLE_MAX): { dense: boolean; runs: { cls: string; n: number }[] } {
+	if (segments.length <= singleMax) {
+		return { dense: false, runs: segments.map(cls => ({ cls, n: 1 })) };
+	}
+	const runs: { cls: string; n: number }[] = [];
+	for (const cls of segments) {
+		const last = runs[runs.length - 1];
+		if (last && last.cls === cls) {
+			last.n++;
+		} else {
+			runs.push({ cls, n: 1 });
+		}
+	}
+	return { dense: true, runs };
+}
+
 /** UI-190: an item's steps by their check: "3 steps: 2 met, 1 partly, 0 not" (no numbers are made up). */
 export function itemProgress(t: IIntentTimeline, n: number): { steps: number; met: number; partly: number; not: number; text: string; last?: IStepProgress } {
 	const steps = t.entries.filter((e): e is IIntentStepEntry => e.k === 'step' && e.item === n);
