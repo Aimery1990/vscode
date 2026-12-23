@@ -64,9 +64,9 @@ suite('UI-178 Reader helpers', () => {
 	});
 
 	test('readerAudioFileName is a wav with a readable slug', () => {
-		const name = readerAudioFileName('Hello there, world!', new Date(2026, 0, 14, 9, 30, 5).getTime());
-		assert.strictEqual(name, '20260114-093005-hello-there-world.wav');
-		assert.strictEqual(readerAudioFileName(''), `20260114-093005-audio.wav`);
+		const at = new Date(2026, 0, 14, 9, 30, 5).getTime();
+		assert.strictEqual(readerAudioFileName('Hello there, world!', at), '20260114-093005-hello-there-world.wav');
+		assert.strictEqual(readerAudioFileName('', at), `20260114-093005-audio.wav`);
 		assert.ok(audioSlug('A'.repeat(80)).length <= 40);
 	});
 

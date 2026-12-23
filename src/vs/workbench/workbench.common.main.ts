@@ -479,6 +479,7 @@ import './contrib/diagramsManager/browser/diagramsManager.contribution.js';
 
 // Quick Notes (Scratchpad Right Panel)
 import './contrib/quickNotes/browser/quickNotes.contribution.js';
+import './contrib/reader/browser/reader.contribution.js';
 
 // List
 import './contrib/list/browser/list.contribution.js';

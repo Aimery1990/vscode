@@ -80,6 +80,8 @@ export const unicodeFilter = Object.freeze<string[]>([
 	// AnyAgent: vendored pdf.js (minified)
 	'!extensions/media-preview/media/pdf.min.js',
 	'!extensions/media-preview/media/pdf.worker.min.js',
+	'!src/vs/workbench/contrib/reader/browser/media/pdf.min.js',
+	'!src/vs/workbench/contrib/reader/browser/media/pdf.worker.min.js',
 	// AnyAgent: launcher script prints emoji status messages
 	'!launch.sh',
 ]);

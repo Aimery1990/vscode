@@ -1,0 +1,135 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { Action, Separator } from '../../../../base/common/actions.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
+import { URI } from '../../../../base/common/uri.js';
+import { basename } from '../../../../base/common/resources.js';
+import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNotesConversionService.js';
+import { builtInDefaultTicketType } from '../../quickNotes/common/quickNotesConversion.js';
+import { orderSelectionTicketTypes } from '../../quickNotes/common/selectionTicket.js';
+import { buildAskAiPrompt, makeNoteTitle } from '../common/reader.js';
+import { IReaderSelectionContext } from './readerDocumentView.js';
+import { ReaderChatHost } from './readerChatHost.js';
+import { ReaderTts } from './readerTts.js';
+import { IReaderContextMenuService } from './readerWidget.js';
+
+/**
+ * UI-178 Reader: the right-click menu of a text selection (document, note detail or chat):
+ * Ask AI (the quote goes into the embedded chat), Make note (a Note child ticket of the current
+ * ticket), Read aloud (default voice, audio saved under attachments/reader-audio/) and
+ * Make ticket... (a ticket of any workspace template type; the type list comes from the shared
+ * Quick Notes conversion service, the same one UI-177 uses).
+ */
+
+/** Everything a selection menu needs to know (plus the widget parts it acts on). */
+export interface IReaderMenuHost {
+	readonly ticketFolder: URI;
+	readonly chatHost: ReaderChatHost;
+	readonly tts: ReaderTts;
+}
+
+interface ITypeItem extends IQuickPickItem {
+	readonly typeId: string;
+}
+
+/** Shows the Reader selection menu at `x` / `y` (plain menu, codicons only). */
+export class ReaderContextMenu implements IReaderContextMenuService {
+
+	declare readonly _serviceBrand: undefined;
+
+	constructor(
+		@IContextMenuService private readonly contextMenuService: IContextMenuService,
+		@IQuickInputService private readonly quickInputService: IQuickInputService,
+		@INotificationService private readonly notificationService: INotificationService,
+		@IQuickNotesConversionService private readonly conversionService: IQuickNotesConversionService,
+	) { }
+
+	/** The menu of one selection; `host` is the widget that owns the menu. */
+	show(context: IReaderSelectionContext, host: IReaderMenuHost, x: number, y: number): void {
+		const text = context.text;
+		const items: Array<Action | Separator> = [
+			new Action('reader.askAi', 'Ask AI', ThemeIcon.asClassName(Codicon.sparkle), true, async () => {
+				host.chatHost.askAi(buildAskAiPrompt(text, context.fileName, context.page));
+			}),
+			new Separator(),
+			new Action('reader.makeNote', 'Make note', ThemeIcon.asClassName(Codicon.note), true, async () => {
+				await this.makeNote(context, host.ticketFolder, text);
+			}),
+			new Action('reader.readAloud', 'Read aloud', ThemeIcon.asClassName(Codicon.play), true, async () => {
+				await host.tts.readAloud(text, context.fileName);
+			}),
+			new Action('reader.makeTicket', 'Make ticket...', ThemeIcon.asClassName(Codicon.newFile), true, async () => {
+				await this.makeTicket(context, host.ticketFolder, text);
+			})
+		];
+		this.contextMenuService.showContextMenu({
+			getAnchor: () => ({ x, y }),
+			getActions: () => items
+		});
+	}
+
+	/** Makes a Note child ticket of the current ticket from the selection (quote + source + "My notes"). */
+	private async makeNote(context: IReaderSelectionContext, ticketFolder: URI, text: string): Promise<void> {
+		try {
+			const types = await this.conversionService.getTicketTypes(undefined).catch(() => []);
+			const noteType = types.find(t => t.id.toLowerCase() === 'note') ?? types[0];
+			const result = await this.conversionService.createTicketFromText({
+				parent: ticketFolder,
+				ticketType: noteType?.id ?? 'note',
+				title: makeNoteTitle(text),
+				description: noteDescription(text, context.fileName, context.page),
+				userRequest: 'Make a reading note from text selected in the Reader component.',
+				sourceLabel: `the Reader document${context.fileName ? ` "${context.fileName}"` : ''}`,
+				parentLabel: basename(ticketFolder)
+			});
+			this.notificationService.info(`Note ${result.ticketId} created under this ticket.`);
+		} catch (err) {
+			this.notificationService.error(`Could not make the note. Original error: ${(err as Error | undefined)?.message || String(err)}`);
+		}
+	}
+
+	/** Makes a ticket of a workspace template type from the selection (quick pick of the types). */
+	private async makeTicket(context: IReaderSelectionContext, ticketFolder: URI, text: string): Promise<void> {
+		try {
+			const types = await this.conversionService.getTicketTypes(undefined).catch(() => []);
+			const ordered = orderSelectionTicketTypes(types.map((t: { id: string; name: string }) => ({ id: t.id, name: t.name })));
+			const fallback = builtInDefaultTicketType(ordered);
+			if (!ordered.length) {
+				this.notificationService.error('Make ticket needs at least one ticket type in the workspace templates.');
+				return;
+			}
+			const picked = await this.quickInputService.pick(
+				ordered.map((t): ITypeItem => ({ label: t.name, description: t.id, typeId: t.id })),
+				{ placeHolder: `New ticket of which type? Selected: "${text.slice(0, 40)}${text.length > 40 ? '...' : ''}"` }
+			);
+			const typeId = picked?.typeId ?? fallback;
+			if (!typeId) {
+				return; // cancelled
+			}
+			const result = await this.conversionService.createTicketFromText({
+				parent: ticketFolder,
+				ticketType: typeId,
+				title: makeNoteTitle(text),
+				description: text,
+				userRequest: 'Make a ticket from text selected in the Reader component.',
+				sourceLabel: `the Reader document${context.fileName ? ` "${context.fileName}"` : ''}`,
+				parentLabel: basename(ticketFolder)
+			});
+			this.notificationService.info(`Ticket ${result.ticketId} created under this ticket.`);
+		} catch (err) {
+			this.notificationService.error(`Could not make the ticket. Original error: ${(err as Error | undefined)?.message || String(err)}`);
+		}
+	}
+}
+
+/** The note description: the quote with its source line, then an empty "My notes" section. */
+export function noteDescription(text: string, fileName?: string, page?: number): string {
+	const quote = buildAskAiPrompt(text, fileName, page).replace(/\n+$/, '');
+	return `${quote}\n\n## My notes\n`;
+}
