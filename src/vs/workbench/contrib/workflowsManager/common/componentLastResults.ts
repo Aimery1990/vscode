@@ -8,8 +8,9 @@ import { CANVAS_RUNTIME_ONLY_KEYS } from './workflowCanvasLock.js';
  * CI-241 (ANYAG-1001): the last results a workflow canvas shows in each component (output, log, status, HTTP response,
  * AI Agent run, ...) are a copy derived from the run records (`.agents/workflow_runs.json`). The copy is kept in the
  * canvas file so each card shows its output after a restart, but it is marked with the run it came from
- * (`lastResultRunId`) and dropped when that run is gone: deleted from Run History, cleared, or Reset away. So a canvas
- * never shows (or feeds a partial run with) results of a run the user removed.
+ * (`lastResultRunId`) and dropped when the user removes that run: deleted from Run History, cleared, or Reset away. So
+ * a canvas never shows (or feeds a partial run with) results of a run the user removed. A run that only aged out of
+ * the kept history (the last 8 runs) is not removed: its results stay on the canvas.
  */
 
 /** Component keys that hold only the last run's results: the canvas lock list plus the older keys runs also wrote. */
@@ -68,23 +69,29 @@ export function stampComponentResults(node: unknown, runId: string): void {
 }
 
 /**
- * Whether a component's results belong to a run that still counts (`liveRunIds`: the workflow's runs in Run History
- * that were not Reset away). Results without a run mark (written before CI-241) count only while the workflow has such
- * a run at all.
+ * Which runs the user removed: the ids of explicitly deleted runs, or `'all'` (Clear All Run History, Reset of the whole
+ * workflow: every result goes, also older unmarked ones and those of runs that already aged out of the history).
  */
-export function componentResultsAreLive(component: unknown, liveRunIds: ReadonlySet<string>): boolean {
+export type RemovedRuns = ReadonlySet<string> | 'all';
+
+/** Whether a component's results came from a run the user removed. */
+export function resultsBelongToRemovedRun(component: unknown, removed: RemovedRuns): boolean {
 	if (!hasComponentResults(component)) {
+		return false;
+	}
+	if (removed === 'all') {
 		return true;
 	}
 	const stamp = (component as Rec).lastResultRunId;
-	return typeof stamp === 'string' && stamp ? liveRunIds.has(stamp) : liveRunIds.size > 0;
+	return typeof stamp === 'string' && removed.has(stamp);
 }
 
 /**
- * Drops, in place, the results of every component whose run is gone (see {@link componentResultsAreLive}).
- * Returns how many components were cleared.
+ * Drops, in place, the results of every component whose run the user removed (see {@link resultsBelongToRemovedRun}).
+ * Results of runs that only aged out of the kept history (the last 8 runs) stay: a card keeps its output until its run
+ * is deleted, cleared or Reset away. Returns how many components were cleared.
  */
-export function dropResultsOfGoneRuns(canvas: unknown, liveRunIds: ReadonlySet<string>): number {
+export function dropResultsOfRemovedRuns(canvas: unknown, removed: RemovedRuns): number {
 	const nodes = isRec(canvas) ? canvas.nodes : undefined;
 	if (!Array.isArray(nodes)) {
 		return 0;
@@ -92,7 +99,7 @@ export function dropResultsOfGoneRuns(canvas: unknown, liveRunIds: ReadonlySet<s
 	let cleared = 0;
 	for (const node of nodes) {
 		for (const comp of componentsOf(node)) {
-			if (!componentResultsAreLive(comp, liveRunIds) && clearComponentResults(comp)) {
+			if (resultsBelongToRemovedRun(comp, removed) && clearComponentResults(comp)) {
 				cleared++;
 			}
 		}

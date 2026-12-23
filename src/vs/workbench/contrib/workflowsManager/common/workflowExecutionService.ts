@@ -108,12 +108,12 @@ export interface IWorkflowExecutionService {
 	readonly onDidDisplayVariable: Event<IWorkflowDisplayCard>;
 	readonly onDidUpdateNodeComponents: Event<{ workflowUri: string; nodeId: string; node: { pipeline?: unknown } }>;
 	/**
-	 * CI-241: runs of a workflow were deleted, cleared or Reset away. An open canvas drops the component results that came
-	 * from those runs (componentLastResults.ts); without an open canvas the service updates the canvas file itself.
+	 * CI-241: the user removed runs of a workflow: `runIds` deleted from Run History, or every run (no `runIds`: Clear All
+	 * Run History, Reset of the whole workflow). An open canvas drops the component results of those runs
+	 * (componentLastResults.ts); without an open canvas the service updates the canvas file itself. Runs that only age
+	 * out of the kept history are not removed (their results stay).
 	 */
-	readonly onDidRemoveRuns: Event<{ workflowUri: string }>;
-	/** CI-241: the ids of a workflow's runs that still count for its canvas (in Run History and not Reset away). */
-	liveRunIds(workflowUri: URI | string): Set<string>;
+	readonly onDidRemoveRuns: Event<{ workflowUri: string; runIds?: readonly string[] }>;
 	readonly onDidChangeSubWorkflows: Event<void>;
 	/** Fires whenever a running Sub-Workflow run changes (start, node progress, completion / failure). */
 	readonly onDidChangeSubWorkflowRun: Event<IWorkflowExecutionRun>;

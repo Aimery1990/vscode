@@ -67,7 +67,7 @@ import { applyVoiceNoteAudioPlan, hydrateVoiceNoteAudio } from '../common/subWor
 import { chooseRunFolder, formatRunFolderLog, formatRunFolderName, isRunFoldersOn, nextRunFolderNumber, RUN_FOLDER_LOG_FILE_NAME, RUN_FOLDERS_SETTING_KEY, runFolderNameOf } from '../common/workflowRunFolder.js';
 import { serializeFlowchart, stripTransientFields } from '../common/workflowTransientFields.js';
 import { parseCanvasFileText, WorkflowCanvasFileError } from '../common/workflowCanvasFile.js';
-import { COMPONENT_RESULT_MERGE_KEYS, componentResultsAreLive, dropResultsOfGoneRuns, stampComponentResults } from '../common/componentLastResults.js';
+import { COMPONENT_RESULT_MERGE_KEYS, dropResultsOfRemovedRuns, RemovedRuns, stampComponentResults } from '../common/componentLastResults.js';
 import {
 	ISubWorkflowDefinition,
 	SUB_WORKFLOWS_STORAGE_KEY,
@@ -1065,8 +1065,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 	private readonly _onDidUpdateNodeComponents = new Emitter<{ workflowUri: string; nodeId: string; node: IFlowchartNode }>();
 	readonly onDidUpdateNodeComponents: Event<{ workflowUri: string; nodeId: string; node: IFlowchartNode }> = this._onDidUpdateNodeComponents.event;
-	private readonly _onDidRemoveRuns = new Emitter<{ workflowUri: string }>();
-	readonly onDidRemoveRuns: Event<{ workflowUri: string }> = this._onDidRemoveRuns.event;
+	private readonly _onDidRemoveRuns = new Emitter<{ workflowUri: string; runIds?: readonly string[] }>();
+	readonly onDidRemoveRuns: Event<{ workflowUri: string; runIds?: readonly string[] }> = this._onDidRemoveRuns.event;
 
 	private static readonly RESERVED_CONTEXT_ALIAS_KEYS = new Set([
 		'CONTEXT',
@@ -3154,29 +3154,24 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		if (run) {
 			this.persistRunsForWorkflow(run.workflowUri);
 			this._notifyRunChanged(run);
-			this._runsRemoved(run.workflowUri);
+			this._runsRemoved(run.workflowUri, [runId]);
 		}
 	}
 
 	/**
-	 * CI-241: after runs were deleted / cleared / Reset away, the canvas drops the component results of those runs: an
-	 * open canvas does it itself (onDidRemoveRuns), otherwise the canvas file is updated here.
+	 * CI-241: after the user deleted runs (`runIds`) or all runs (Clear All, Reset: no `runIds`), the canvas drops the
+	 * component results of those runs: an open canvas does it itself (onDidRemoveRuns), otherwise the canvas file is
+	 * updated here.
 	 */
-	private _runsRemoved(uriStr: string): void {
-		this._onDidRemoveRuns.fire({ workflowUri: uriStr });
+	private _runsRemoved(uriStr: string, runIds?: readonly string[]): void {
+		this._onDidRemoveRuns.fire({ workflowUri: uriStr, ...(runIds ? { runIds } : {}) });
 		if ((this._flowchartOwnerCounts.get(uriStr) || 0) > 0) {
 			return;
 		}
-		void this._dropGoneRunResultsInFile(uriStr);
+		void this._dropRemovedRunResultsInFile(uriStr, runIds ? new Set(runIds) : 'all');
 	}
 
-	/** The ids of a workflow's runs that still count for the canvas (in Run History and not Reset away). */
-	public liveRunIds(workflowUri: URI | string): Set<string> {
-		const uriStr = typeof workflowUri === 'string' ? workflowUri : workflowUri.toString();
-		return new Set(this._runsNotReset(uriStr).map(r => r.runId));
-	}
-
-	private async _dropGoneRunResultsInFile(uriStr: string): Promise<void> {
+	private async _dropRemovedRunResultsInFile(uriStr: string, removed: RemovedRuns): Promise<void> {
 		try {
 			const uri = URI.parse(uriStr);
 			if (uri.path.endsWith('.json') || uri.path.endsWith('.workflow')) {
@@ -3187,7 +3182,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				return;
 			}
 			const parsed = JSON.parse((await this.fileService.readFile(fileUri)).value.toString());
-			if (dropResultsOfGoneRuns(parsed, this.liveRunIds(uriStr)) === 0) {
+			if (dropResultsOfRemovedRuns(parsed, removed) === 0) {
 				return;
 			}
 			// run-state-only change: allowed into a locked canvas too (CI-100)
@@ -3493,15 +3488,15 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		// that is missing from `inheritedContextVariables` (e.g. from older runs before sidecar archiving), backfill it here so
 		// downstream nodes can immediately consume it without re-running upstream nodes.
 		if (clearedNodeIds && !options?.isSubWorkflowRun) {
-			// CI-241: only results of runs still in Run History (not deleted, cleared or Reset away)
-			const liveRunIds = this.liveRunIds(uriStr);
+			// CI-241: the canvas copy is reused as it is (it needs no run record: results of runs the user removed are
+			// already taken off the canvas; those of runs that aged out of the history stay usable)
 			for (const n of flowchartData.nodes) {
 				if (!n || clearedNodeIds.has(n.id)) {
 					continue;
 				}
 				for (const st of (n.pipeline || [])) {
 					const comp = st?.component;
-					if (!comp || comp.type === 'parameters' || comp.type === 'output' || comp.type === 'display' || !componentResultsAreLive(comp, liveRunIds)) {
+					if (!comp || comp.type === 'parameters' || comp.type === 'output' || comp.type === 'display') {
 						continue;
 					}
 					const savedVal = (comp.type === 'python' && comp.pythonResult !== undefined)

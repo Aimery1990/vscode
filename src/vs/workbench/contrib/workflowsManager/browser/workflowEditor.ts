@@ -23,7 +23,7 @@ import { nodeBadgeGoesBelow } from '../common/workflowNodeBadgePlacement.js';
 import { workflowVariableKeys } from '../common/workflowTemplateInputs.js';
 import { applyNodeText, nodeHoverText, nodePanelName, readNodeText } from '../common/workflowNodeText.js';
 import { canvasFileOpenErrorMessage } from '../common/workflowCanvasFile.js';
-import { clearComponentResults, COMPONENT_RESULT_MERGE_KEYS, dropResultsOfGoneRuns } from '../common/componentLastResults.js';
+import { clearComponentResults, COMPONENT_RESULT_MERGE_KEYS, dropResultsOfRemovedRuns } from '../common/componentLastResults.js';
 import { serializeFlowchart } from '../common/workflowTransientFields.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { $, append, clearNode, h, addDisposableListener, getActiveWindow, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
@@ -1289,8 +1289,6 @@ export class WorkflowEditor extends EditorPane {
 
 			// Migrate renamed component types (e.g. legacy 'result' -> 'output') before anything reads the graph
 			normalizeLegacyFieldTypes(this._data);
-			// CI-241: component results are derived from the run records: those of runs that are gone are not shown
-			const droppedResults = this._dropResultsOfGoneRuns();
 
 			// Initialize history baseline
 			this._undoStack = [];
@@ -1299,9 +1297,6 @@ export class WorkflowEditor extends EditorPane {
 			if (loadedFromDisk !== undefined) {
 				// CI-100: what this canvas knows of its file (its own later writes are recognised by content)
 				this._canvasSync.recordLoaded(loadedFromDisk);
-			}
-			if (droppedResults > 0 && !this._canvasSync.isLocked()) {
-				void this._saveFlowchartData(true);
 			}
 			this._rebindOpenNodeSchemaEditors();
 			this._syncPeerEditors();
@@ -1658,8 +1653,8 @@ export class WorkflowEditor extends EditorPane {
 			this._addDisplayInspectorCard(card);
 		}));
 
-		this._contentDisposables.add(this._workflowExecutionService.onDidRemoveRuns(({ workflowUri }) => {
-			if (!this._workflowUri || workflowUri !== this._workflowUri.toString() || this._dropResultsOfGoneRuns() === 0) {
+		this._contentDisposables.add(this._workflowExecutionService.onDidRemoveRuns(({ workflowUri, runIds }) => {
+			if (!this._workflowUri || workflowUri !== this._workflowUri.toString() || this._dropResultsOfRemovedRuns(runIds ? new Set(runIds) : 'all') === 0) {
 				return;
 			}
 			if (!this._canvasSync.isLocked()) {
@@ -4607,14 +4602,14 @@ export class WorkflowEditor extends EditorPane {
 	}
 
 	/**
-	 * CI-241: drops (in memory) the component results whose run is gone from Run History or was Reset away. Not for a
+	 * CI-241: drops (in memory) the component results of runs the user removed (deleted, cleared, Reset away). Not for a
 	 * Sub-Workflow ticket canvas or a plain diagram (their results come from other runs). Returns how many were dropped.
 	 */
-	private _dropResultsOfGoneRuns(): number {
+	private _dropResultsOfRemovedRuns(removed: ReadonlySet<string> | 'all'): number {
 		if (!this._workflowUri || this._subWorkflowTicket || this._isPureDiagram || !this._data) {
 			return 0;
 		}
-		return dropResultsOfGoneRuns(this._data, this._workflowExecutionService.liveRunIds(this._workflowUri));
+		return dropResultsOfRemovedRuns(this._data, removed);
 	}
 
 	private _clearNodeComponentsExecutionData(node: IFlowchartNode): void {

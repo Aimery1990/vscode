@@ -28,7 +28,7 @@ import { WorkflowExecutionService } from '../../browser/workflowExecutionService
 import { WorkflowsManagerService } from '../../browser/workflowsManagerService.js';
 import { canvasChangedSinceGenerated, computeCanvasFingerprint, ISyncFlowchartData, PythonToWorkflowParser, withCanvasFingerprint, WorkflowToPythonConverter } from '../../browser/workflowPythonSync.js';
 import { parseCanvasFileText, WorkflowCanvasFileError } from '../../common/workflowCanvasFile.js';
-import { clearComponentResults, componentResultsAreLive, dropResultsOfGoneRuns, stampComponentResults } from '../../common/componentLastResults.js';
+import { clearComponentResults, dropResultsOfRemovedRuns, resultsBelongToRemovedRun, stampComponentResults } from '../../common/componentLastResults.js';
 import { folderDisplayName, parseWorkflowTicketIdentity } from '../../common/savedWorkflowIdentity.js';
 import { accountStorageKey } from '../../../customModules/common/anyagentAccountData.js';
 
@@ -200,44 +200,68 @@ suite('CI-241: one source per workflow data', () => {
 	});
 
 	// 4. component last results in the canvas file are derived from the run records
-	test('4a: results are marked with their run and dropped when that run is gone (unmarked ones only while runs exist)', () => {
+	test('4a: results are marked with their run and dropped only when the user removes that run (or all runs)', () => {
 		const data = canvasWithResult(undefined);
 		const comp = () => (data.nodes as { pipeline: { component: Record<string, unknown> }[] }[])[0].pipeline[0].component;
-		stampComponentResults(data.nodes && (data.nodes as unknown[])[0], 'run_1');
+		stampComponentResults((data.nodes as unknown[])[0], 'run_1');
 		assert.strictEqual(comp().lastResultRunId, 'run_1');
-		assert.ok(componentResultsAreLive(comp(), new Set(['run_1'])));
-		assert.strictEqual(dropResultsOfGoneRuns(data, new Set(['run_1', 'run_2'])), 0);
-		assert.strictEqual(dropResultsOfGoneRuns(data, new Set(['run_2'])), 1);
+		assert.ok(!resultsBelongToRemovedRun(comp(), new Set(['run_2'])));
+		assert.strictEqual(dropResultsOfRemovedRuns(data, new Set(['run_2'])), 0, 'deleting another run keeps it');
+		assert.strictEqual(dropResultsOfRemovedRuns(data, new Set(['run_1'])), 1, 'deleting its run drops it');
 		assert.strictEqual(comp().lastExecutionOutput, undefined);
 		assert.strictEqual(comp().lastResultRunId, undefined);
 		assert.strictEqual(comp().pythonCode, 'x = 1', 'settings stay');
 
 		const legacy = canvasWithResult(undefined);
-		assert.strictEqual(dropResultsOfGoneRuns(legacy, new Set(['run_9'])), 0, 'older unmarked results stay while the workflow has runs');
-		assert.strictEqual(dropResultsOfGoneRuns(legacy, new Set()), 1, 'and go when no run is left');
+		assert.strictEqual(dropResultsOfRemovedRuns(legacy, new Set(['run_9'])), 0, 'older unmarked results stay when one run is deleted');
+		assert.strictEqual(dropResultsOfRemovedRuns(legacy, 'all'), 1, 'and go on Clear All / Reset');
 		const c = { lastExecutionOutput: 1, httpResponseBody: 'b', structuredData: {}, label: 'L' };
 		assert.ok(clearComponentResults(c));
 		assert.deepStrictEqual(c, { label: 'L' });
 	});
 
-	test('4b: Clear Run History without an open canvas removes the cleared runs\' results from the canvas file; Reset too', async () => {
+	test('4b: a result from run #1 survives 9+ later runs of other components (run #1 aged out of the kept history)', async () => {
+		const fs = fileSystem();
+		// run #1 produced the result; runs #2..#10 ran other components; only the last 8 runs are kept
+		const later = Array.from({ length: 9 }, (_, i) => run(`run_${i + 2}`, i + 2, 2000 + i * 100)).reverse();
+		await fs.writeFile(RUNS_FILE, VSBuffer.fromString(JSON.stringify(later)));
+		await fs.writeFile(CANVAS, VSBuffer.fromString(JSON.stringify(canvasWithResult('run_1'))));
+		const svc = engine(fs);
+		assert.ok(!(await svc.loadRunsForWorkflow(WF)).some(r => r.runId === 'run_1'), 'run #1 is not in the history any more');
+		await svc.persistRunsForWorkflow(WF);
+		svc.deleteRun('run_5');
+		await new Promise(r => setTimeout(r, 80));
+		const comp = (await readJson(fs, CANVAS)()).nodes[0].pipeline[0].component;
+		assert.strictEqual(comp.lastExecutionOutput, 'old output', 'the card keeps its output');
+		assert.strictEqual(comp.lastResultRunId, 'run_1');
+	});
+
+	test('4c: Delete of its run, then Clear All / Reset without an open canvas remove results from the canvas file', async () => {
 		const fs = fileSystem();
 		await fs.writeFile(RUNS_FILE, VSBuffer.fromString(JSON.stringify([run('run_2', 2, 2000), run('run_1', 1, 1000)])));
 		await fs.writeFile(CANVAS, VSBuffer.fromString(JSON.stringify(canvasWithResult('run_1'))));
 		const svc = engine(fs);
 		await svc.loadRunsForWorkflow(WF);
-		const removed: string[] = [];
-		store.add(svc.onDidRemoveRuns(e => removed.push(e.workflowUri)));
+		const removed: unknown[] = [];
+		store.add(svc.onDidRemoveRuns(e => removed.push(e)));
+		type Canvas = { nodes: { pipeline: { component: Record<string, unknown> }[] }[] };
+		const out = (c: Canvas) => c.nodes[0].pipeline[0].component.lastExecutionOutput;
 
 		svc.deleteRun('run_2');
 		await new Promise(r => setTimeout(r, 50));
-		assert.strictEqual((await readJson(fs, CANVAS)()).nodes[0].pipeline[0].component.lastExecutionOutput, 'old output', 'results of a run still in history stay');
+		assert.strictEqual(out(await readJson(fs, CANVAS)()), 'old output', 'deleting another run keeps it');
+		svc.deleteRun('run_1');
+		await waitFor(readJson(fs, CANVAS), (c: Canvas) => out(c) === undefined, 'result of the deleted run gone');
 
+		await fs.writeFile(CANVAS, VSBuffer.fromString(JSON.stringify(canvasWithResult('run_aged'))));
 		svc.resetWorkflow(WF);
-		const after = await waitFor(readJson(fs, CANVAS), (c: { nodes: { pipeline: { component: Record<string, unknown> }[] }[] }) => c.nodes[0].pipeline[0].component.lastExecutionOutput === undefined, 'canvas file without results');
+		const after = await waitFor(readJson(fs, CANVAS), (c: Canvas) => out(c) === undefined, 'Reset clears every result');
 		assert.strictEqual(after.nodes[0].pipeline[0].component.pythonCode, 'x = 1');
-		assert.deepStrictEqual(removed, [WF, WF], 'an open canvas is told each time');
-		assert.strictEqual(svc.liveRunIds(WF).size, 0);
+
+		await fs.writeFile(CANVAS, VSBuffer.fromString(JSON.stringify(canvasWithResult(undefined))));
+		svc.clearRuns(WF);
+		await waitFor(readJson(fs, CANVAS), (c: Canvas) => out(c) === undefined, 'Clear All clears every result');
+		assert.deepStrictEqual(removed, [{ workflowUri: WF, runIds: ['run_2'] }, { workflowUri: WF, runIds: ['run_1'] }, { workflowUri: WF }, { workflowUri: WF }], 'an open canvas is told which runs');
 	});
 
 	// 5. saved workflows list: names from the workflow ticket files
