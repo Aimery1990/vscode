@@ -5,6 +5,7 @@
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, GOAL_NOT_REACHED_TOOL, IAgentLoopCallbacks, IAgentLoopProgress, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
+import { applyDelivery } from '../common/deliveryState.js';
 import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, NO_PROGRESS_TOOLS_OFF_MESSAGE, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_MESSAGE, TOOLS_OFF_NOTICE, toolsOffDue, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
 import { coerceArgsToSchema, toolArgsErrorForModel } from '../common/toolArgs.js';
 import { failedResult, groupsNotSent, runToolHelp, TOOL_HELP_TOOL, toolHelpTool, withGuideAfterFailure } from '../common/toolSlim.js';
@@ -824,6 +825,10 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	if (tracker) {
 		// UI-188: the item states are final (an item not finished stays open: "not finished")
 		tracker.finish(stopReason === 'no_progress' ? 'done' : stopReason!, !!finalText.trim());
+		if (rounds) {
+			// CI-252: what the review of the finished work left open does not count as done
+			applyDelivery(tracker.timeline, callbacks.delivery?.());
+		}
 		if (rounds && stopReason === 'done' && !wrappedUp && !stalled) {
 			// CI-247: it ended by itself, but an item is not finished: Continue goes on with that item
 			plan = tracker.resumeState(saveAs, unfinishedItems(tracker.timeline));

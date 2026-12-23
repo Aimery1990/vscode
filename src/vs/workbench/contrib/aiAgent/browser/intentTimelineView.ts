@@ -7,6 +7,7 @@ import { CodeWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
+import { itemShortfall } from '../common/deliveryState.js';
 import { barRuns, chainText, entryText, finalEvalLines, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, intentWords, itemConclusion, itemMadeText, itemProgress, itemStateText, itemTitleText, orderLine, overallProgress, producedNothing, reasonCounts, stepChain, timelineText } from '../common/intentPlan.js';
 import { DrawBudget, drawKeyed, IKeyedPart } from './liveDraw.js';
 import './media/intentTimeline.css';
@@ -63,6 +64,7 @@ function itemIcon(t: IIntentTimeline, it: IIntentItem, running: boolean): HTMLEl
 		case 'answered': return icon(Codicon.check, 'intent-ok');
 		case 'failed': return icon(Codicon.error, 'intent-bad');
 		case 'aside': return icon(Codicon.clock, 'intent-part');
+		case 'unchecked': return icon(Codicon.question, 'intent-part');
 		case 'active': return running && !t.ended ? icon(Codicon.loading, 'intent-run', true) : icon(Codicon.circleLargeOutline);
 		default: return icon(Codicon.circleLargeOutline, t.ended ? 'intent-bad' : 'intent-muted');
 	}
@@ -540,11 +542,13 @@ class TimelineDrawing {
 		const entries = this.ofItem.get(it.n) ?? [];
 		// CI-249: what the item has to give and what it really produced so far
 		const made = itemMadeText(this.t, it);
+		const shortfall = itemShortfall(it);
 		const produced = !!it.made && (it.made.changes.length + it.made.checks.length + it.made.found.length) > 0;
 		return [
 			...(it.doneWhen ? [still('done', it.doneWhen, () => $('.intent-done-when', undefined, `${w.doneWhen}${COLON}${it.doneWhen}`))] : []),
 			...(it.whyHere && this.t.items.length > 1 ? [still('why', it.whyHere, () => $('.intent-why-here', undefined, it.whyHere!))] : []),
 			...(made ? [still('made', [made, produced], () => $('.intent-done-when.intent-made', { 'data-produced': String(produced) }, made))] : []),
+			...(shortfall ? [still('shortfall', shortfall, () => $('.intent-done-when.intent-shortfall', undefined, shortfall))] : []),
 			...(entries.length ? [this.stepsNode(it, entries)] : []),
 			...this.conclusionNode(it)
 		];

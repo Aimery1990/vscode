@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { deliveryFinal, itemShortfall } from './deliveryState.js';
 import { SKIPPED_READ_START } from './notRun.js';
 
 /*
@@ -104,8 +105,8 @@ const SAME_ABOVE = /^\s*["'`]?(?:same as above|same as previous|ditto|同上)["'
 // allow-any-unicode-next-line
 const SAME_BELOW = /^\s*["'`]?(?:same as below|同下)["'`.。]?\s*$/i;
 
-/** `aside` (CI-247): set aside for later; the work comes back to it when the other items are finished. */
-export type IntentItemState = 'open' | 'active' | 'aside' | 'done' | 'answered' | 'failed';
+/** `aside` (CI-247): set aside for later; the work comes back to it when the other items are finished. `unchecked` (CI-252): changed, but nothing showed that it works. */
+export type IntentItemState = 'open' | 'active' | 'aside' | 'done' | 'answered' | 'unchecked' | 'failed';
 export type StepVerdict = 'met' | 'partly' | 'not';
 export type IntentStepState = 'running' | 'ok' | 'failed' | 'blocked';
 /** UI-190: how far a step moved its item (coarse; 'forward': moved on, amount not said; 'unknown': not known). */
@@ -162,6 +163,9 @@ export interface IIntentItem {
 	made?: IItemMade;
 	/** CI-249: a change item done without a change of its own: why (the AI's words). */
 	noChange?: string;
+	/** CI-252: the check that is missing (state `unchecked`; also while a later round works on it); the item holds requirements that were left out. */
+	unchecked?: string;
+	readonly leftOut?: readonly string[];
 }
 
 /** UI-190: whether a step moved its item forward (the model's words, else derived in code: `auto`). */
@@ -280,6 +284,8 @@ export interface IIntentTimeline {
 	readonly orderWhy?: string;
 	/** The plan could not be read as asked (the request became one item): why, in plain words. */
 	readonly planNote?: string;
+	/** CI-252: existing tests of changed files that did not run, or failed. */
+	testsNotRun?: string[];
 	readonly entries: IIntentEntry[];
 	/** The run ended (the item states are final). */
 	ended?: boolean;
@@ -1119,6 +1125,9 @@ export interface IIntentResumeItem extends IIntentPlanItem {
 	/** CI-249 */
 	readonly made?: IItemMade;
 	readonly noChange?: string;
+	/** CI-252 */
+	readonly unchecked?: string;
+	readonly leftOut?: readonly string[];
 }
 
 /** The plan of a run that did not finish. `forRequest`: the request it was made from (another request gets a new plan; undefined: read from a record before CI-247). */
@@ -1140,7 +1149,7 @@ const MAX_MADE_CHARS = 200;
 /** A saved plan (undefined when it is not a usable one). */
 export function readIntentResume(value: unknown): IIntentResume | undefined {
 	const r = value as Partial<IIntentResume> | undefined;
-	if (!r || typeof r !== 'object' || r.v !== 1 || !Array.isArray(r.items) || !r.items.length || r.items.length > MAX_RUN_PIECES) {
+	if (!r || typeof r !== 'object' || r.v !== 1 || !Array.isArray(r.items) || !r.items.length || r.items.length > MAX_RUN_PIECES + 1) {
 		return undefined;
 	}
 	const count = (v: unknown, min: number, max: number) => Math.min(max, Math.max(min, Math.floor(Number(v)) || min));
@@ -1163,12 +1172,15 @@ export function readIntentResume(value: unknown): IIntentResume | undefined {
 }
 
 /** CI-249: the output fields of an item, copied (`f`: applied to each text); empty for a plan without them. */
-function outputFields(it: { readonly output?: ItemOutput; readonly made?: IItemMade; readonly noChange?: string }, f: (text: string) => string = t => t): { output?: ItemOutput; made?: IItemMade; noChange?: string } {
+function outputFields(it: Pick<Partial<IIntentResumeItem>, 'output' | 'made' | 'noChange' | 'unchecked' | 'leftOut'>, f: (text: string) => string = t => t): { output?: ItemOutput; made?: IItemMade; noChange?: string; unchecked?: string; leftOut?: string[] } {
 	const list = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').map(f).slice(-MAX_MADE) : [];
 	return {
 		...(it.output === 'change' || it.output === 'answer' ? { output: it.output } : {}),
 		...(it.made && typeof it.made === 'object' ? { made: { changes: list(it.made.changes), checks: list(it.made.checks), found: list(it.made.found) } } : {}),
-		...(typeof it.noChange === 'string' && it.noChange ? { noChange: f(it.noChange) } : {})
+		...(typeof it.noChange === 'string' && it.noChange ? { noChange: f(it.noChange) } : {}),
+		// CI-252
+		...(typeof it.unchecked === 'string' && it.unchecked ? { unchecked: f(it.unchecked) } : {}),
+		...(list(it.leftOut).length ? { leftOut: list(it.leftOut) } : {})
 	};
 }
 
@@ -1179,7 +1191,7 @@ export function mapIntentResume(r: IIntentResume, f: (text: string) => string): 
 
 /** Where a saved plan stands, for the task of the next round (after {@link planBlock}). */
 export function resumedPlanBlock(r: IIntentResume): string {
-	const word = (it: IIntentResumeItem) => it.state === 'aside' ? `set aside after ${MAX_REPLANS_PER_ITEM} changes of approach; you come back to it when the others are finished` : it.state === 'open' ? 'not finished' : `${it.state}${it.evidence ? `: ${it.evidence}` : ''}`;
+	const word = (it: IIntentResumeItem) => it.state === 'aside' ? `set aside after ${MAX_REPLANS_PER_ITEM} changes of approach; you come back to it when the others are finished` : it.state === 'open' ? it.unchecked ? `changed, but not checked: ${it.unchecked}` : 'not finished' : `${it.state}${it.evidence ? `: ${it.evidence}` : ''}`;
 	// CI-249
 	const made = (it: IIntentResumeItem) => `${it.made?.changes.length ? `; changed so far: ${it.made.changes.slice(-10).join(', ')}` : ''}${it.made?.found.length ? `; found so far: ${it.made.found.slice(-5).join(' / ')}` : ''}`;
 	return `\nWhere the plan stands (from the earlier round):\n${r.items.map((it, i) => `${i + 1}. ${word(it)}${made(it)}`).join('\n')}`;
@@ -1344,8 +1356,7 @@ export class IntentTracker {
 			this.rounds.set(it.n, saved.round);
 			this.replans.set(it.n, saved.changes);
 			this.triedBefore.set(it.n, saved.tried);
-			const { made, noChange } = outputFields(saved);
-			Object.assign(it, made ? { made } : {}, noChange ? { noChange } : {});
+			Object.assign(it, outputFields(saved));
 		});
 		this.active = undefined;
 		this.activate(this.nextOpen());
@@ -2473,6 +2484,7 @@ export interface IntentWords {
 	readonly because: string;
 	readonly doneWhen: string;
 	readonly state: Readonly<Record<IntentItemState, string>>;
+	readonly notDone: string;
 	readonly notFinished: string;
 	readonly verdict: Readonly<Record<StepVerdict, string>>;
 	readonly noReason: string;
@@ -2548,7 +2560,8 @@ const WORDS: IntentWords = {
 	order: 'Order',
 	because: 'because',
 	doneWhen: 'done when',
-	state: { open: 'not started', active: 'working on it', aside: 'set aside for later', done: 'done', answered: 'answered', failed: 'could not finish' },
+	state: { open: 'not started', active: 'working on it', aside: 'set aside for later', done: 'done', answered: 'answered', unchecked: 'changed, not checked', failed: 'could not finish' },
+	notDone: 'not done',
 	notFinished: 'not finished',
 	verdict: { met: 'met', partly: 'partly met', not: 'not met' },
 	noReason: 'Step without a reason',
@@ -2628,7 +2641,7 @@ export function intentWords(): IntentWords {
 /** The state words of an item ("done", "could not finish", "not finished" for an open item of an ended run). */
 export function itemStateText(t: IIntentTimeline, it: IIntentItem): string {
 	const w = intentWords();
-	return t.ended && it.state === 'open' ? w.notFinished : w.state[it.state];
+	return t.ended && it.state === 'open' ? it.leftOut ? w.notDone : w.notFinished : w.state[it.state];
 }
 
 /** "Order: 2 → 1 → 3, because ..." (undefined for a one-item plan; the reason is the AI's own words). */
@@ -3013,6 +3026,10 @@ export function timelineText(t: IIntentTimeline): string {
 		if (made) {
 			lines.push(`  ${made}`);
 		}
+		const shortfall = itemShortfall(g.item);
+		if (shortfall) {
+			lines.push(`  ${shortfall}`);
+		}
 		for (const x of g.entries) {
 			if (x.e.k === 'step' && x.e.no !== undefined) {
 				lines.push(`  - ${w.stepNo(x.e.no)} (${x.e.tool})`);
@@ -3063,8 +3080,8 @@ export function stepCallTexts(t: IIntentTimeline, calls: readonly { readonly too
  */
 export function answeredByConclusion(t: IIntentTimeline): IIntentTimeline {
 	const worked = new Set(t.entries.filter(e => e.k === 'step').map(e => e.item));
-	const out = { ...t, items: t.items.map(it => it.state === 'open' && worked.has(it.n) && !lacksChange(it) ? { ...it, state: 'answered' as IntentItemState } : it) };
-	return out.final ? { ...out, final: buildFinalEval(out, undefined) } : out;
+	const out = { ...t, items: t.items.map(it => it.state === 'open' && worked.has(it.n) && !lacksChange(it) && !it.leftOut ? { ...it, state: 'answered' as IntentItemState } : it) };
+	return out.final ? deliveryFinal({ ...out, final: buildFinalEval(out, undefined) }) : out;
 }
 
 /** A saved timeline (undefined when it is not one). */

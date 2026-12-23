@@ -25,6 +25,7 @@ import { IProjectMapFormHost, IProjectMapStatus, PROJECT_MAP_EXPLAINED, projectM
 import { aiAgentRunStatus, aiAgentUsageLines, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
 import { renderRunLog } from './componentOutputView.js';
 import { COMPLETION_CHECK } from '../../aiAgent/common/completionCheck.js';
+import { DELIVERY_CHECK } from '../../aiAgent/common/deliveryCheck.js';
 import { REFERENCE_CHECK } from '../../aiAgent/common/referenceCheck.js';
 import { ANSWER_CHECK } from '../../aiAgent/common/answerAccuracy.js';
 import { IPermissionHint } from '../../aiAgent/common/permissionHint.js';
@@ -1200,6 +1201,10 @@ function stepTitle(t: IAiAgentTraceEntry): { text: string; blocked: boolean; ski
 		// CI-196: the completion check: its verdict in the title, the model as a pill
 		return { text: `Completion check ${t.sub.step}: ${(t.text || '').split('\n')[0].slice(0, 160)}`, blocked: false };
 	}
+	if (t.sub?.tool === DELIVERY_CHECK) {
+		// CI-252: the review of the finished work: what it found in the title ("2 not checked, 1 left out (sent back)")
+		return { text: `Work review ${t.sub.step}: ${(t.text || '').split('\n')[0].slice(0, 160)}`, blocked: false };
+	}
 	if (t.sub?.tool === REFERENCE_CHECK) {
 		// CI-201: the reference check: its counts in the title ("37 checked, 2 not found (sent back)")
 		return { text: `Reference check ${t.sub.step}: ${(t.text || '').split('\n')[0].slice(0, 160)}`, blocked: false };
@@ -1491,7 +1496,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		} else if (rec) {
 			// CI-168: Succeeded / Failed / Goal not reached / Stopped at limit / Stopped
 			const st = aiAgentRunStatus(rec);
-			statusPill = accPill(st.label, done ? 'success' : 'warning', done ? Codicon.check : (st.state === 'failed' ? Codicon.error : Codicon.warning), { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': rec.stopReason, 'data-run-state': st.state, title: rec.stopReason === 'error' ? 'Failed' : describeStopReason(rec.stopReason) });
+			statusPill = accPill(st.label, done && !st.partial ? 'success' : 'warning', done && !st.partial ? Codicon.check : (st.state === 'failed' ? Codicon.error : Codicon.warning), { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': rec.stopReason, 'data-run-state': st.state, title: rec.stopReason === 'error' ? 'Failed' : describeStopReason(rec.stopReason) });
 		} else {
 			statusPill = accPill('Ready', 'neutral', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'none' });
 		}
@@ -1620,7 +1625,7 @@ function traceRow(view: IRunView, t: IAiAgentTraceEntry, index: number): HTMLEle
 		item.style.marginLeft = '18px';
 		const isAnswerCheck = t.sub.tool === ANSWER_CHECK;
 		const isRef = t.sub.tool === REFERENCE_CHECK || isAnswerCheck;
-		const isCheck = t.sub.tool === COMPLETION_CHECK || isRef;
+		const isCheck = t.sub.tool === COMPLETION_CHECK || t.sub.tool === DELIVERY_CHECK || isRef;
 		if (isCheck) {
 			item.classList.add('ai-agent-check-step');
 			item.style.marginLeft = '0';
@@ -1631,7 +1636,7 @@ function traceRow(view: IRunView, t: IAiAgentTraceEntry, index: number): HTMLEle
 			item.classList.add(isAnswerCheck ? 'ai-agent-answer-check-step' : 'ai-agent-reference-check-step');
 		}
 		const refMissing = isAnswerCheck || (isRef && / [1-9]\d* not found/.test((t.text || '').split('\n')[0]));
-		const pill = append(summary, accPill(isRef ? 'No model' : t.sub.model, isCheck ? (t.isError || refMissing ? 'warning' : 'neutral') : 'neutral', isRef ? Codicon.references : isCheck ? Codicon.checklist : Codicon.search, { title: isAnswerCheck ? `${subStepLabel(t.sub)}: files the answer marks as done were looked for in the commits, diffs and file changes of this run, and its estimates were recomputed` : isRef ? `${subStepLabel(t.sub)}: the file paths and code names of the answer and of the documents the agent wrote were looked up in the project map of its folders` : isCheck ? `${subStepLabel(t.sub)}: the answer was checked against the goal by the model ${t.sub.model}` : `${subStepLabel(t.sub)}: this step was made by the Fast model ${t.sub.model}` }));
+		const pill = append(summary, accPill(isRef ? 'No model' : t.sub.model, isCheck ? (t.isError || refMissing ? 'warning' : 'neutral') : 'neutral', isRef ? Codicon.references : isCheck ? Codicon.checklist : Codicon.search, { title: isAnswerCheck ? `${subStepLabel(t.sub)}: files the answer marks as done were looked for in the commits, diffs and file changes of this run, and its estimates were recomputed` : isRef ? `${subStepLabel(t.sub)}: the file paths and code names of the answer and of the documents the agent wrote were looked up in the project map of its folders` : t.sub.tool === DELIVERY_CHECK ? `${subStepLabel(t.sub)}: the plan, the steps and the changes were reviewed against the request, without the agent's own answer` : isCheck ? `${subStepLabel(t.sub)}: the answer was checked against the goal by the model ${t.sub.model}` : `${subStepLabel(t.sub)}: this step was made by the Fast model ${t.sub.model}` }));
 		pill.classList.add('ai-agent-sub-step-model');
 		pill.style.flex = 'none';
 	}
@@ -1657,11 +1662,11 @@ function traceRow(view: IRunView, t: IAiAgentTraceEntry, index: number): HTMLEle
 			return;
 		}
 		if (t.args) {
-			append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === COMPLETION_CHECK ? 'Sent to the check' : t.sub?.tool === REFERENCE_CHECK || t.sub?.tool === ANSWER_CHECK ? 'Checked' : 'Arguments'));
+			append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === COMPLETION_CHECK || t.sub?.tool === DELIVERY_CHECK ? 'Sent to the check' : t.sub?.tool === REFERENCE_CHECK || t.sub?.tool === ANSWER_CHECK ? 'Checked' : 'Arguments'));
 			append(body, $('pre', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow: auto;` }, t.args));
 		}
 		if (t.text) {
-			append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === REFERENCE_CHECK || t.sub?.tool === ANSWER_CHECK ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.sub?.tool === COMPLETION_CHECK ? `Verdict${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.kind === 'blocked' ? 'Why the call was not run' : t.kind === 'tool' ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : 'Text'));
+			append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === REFERENCE_CHECK || t.sub?.tool === ANSWER_CHECK ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.sub?.tool === COMPLETION_CHECK || t.sub?.tool === DELIVERY_CHECK ? `Verdict${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.kind === 'blocked' ? 'Why the call was not run' : t.kind === 'tool' ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : 'Text'));
 			const reason = t.kind === 'blocked' ? notRunReason(notRunOf(t)) : undefined;
 			if (reason) {
 				// CI-246: who or what stopped it: the user, no answer, a setting, a protected location, or a skipped repeat

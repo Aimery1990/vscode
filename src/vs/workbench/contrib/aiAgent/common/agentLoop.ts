@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { IDeliveryVerdict } from './deliveryState.js';
 import { ICompactOlderToolResults } from './toolResultFit.js';
 import { IStubOlderToolResults, ITranscriptOptions, IWrapUpOptions, WrapUpLimit } from './agentLongRun.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
@@ -371,6 +372,8 @@ export interface IAgentLoopCallbacks {
 	 * lets the next answer take its place (like an answer its own check sent back).
 	 */
 	onAnswerSentBack?(): void;
+	/** CI-252: asked once when the run ended: what the review of the finished work left open (it goes into the plan's timeline). */
+	delivery?(): IDeliveryVerdict | undefined;
 	/**
 	 * CI-217: calls the user ran again (with access to protected locations they opened after the result): each goes to
 	 * the model before the next step as a normal tool call with its result. Taken once.

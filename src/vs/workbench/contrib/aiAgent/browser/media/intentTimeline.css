@@ -73,6 +73,11 @@
 	font-size: 11px;
 }
 
+.intent-shortfall {
+	color: var(--vscode-editorWarning-foreground, #d7ba7d);
+	opacity: 1;
+}
+
 .intent-order {
 	padding-left: 18px;
 }

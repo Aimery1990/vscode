@@ -51,6 +51,9 @@ import { NO_PROGRESS_NOTE, NoProgressTracker, RepeatedFileReads } from '../commo
 import { answerNotIn, decidedAnswerLanguageOf, languageRuleFor, rewriteRequest, rewriteSystemPrompt } from '../common/answerLanguage.js';
 import { failedCallsOfTrace, toolsUsedOfTrace } from '../common/aiAgentOutput.js';
 import { runCompletionCheck } from './completionCheckRunner.js';
+import { DeliveryCheck } from './deliveryCheckRunner.js';
+import { DELIVERY_FINISH_NOW } from '../common/deliveryCheck.js';
+import { deliveryText } from '../common/deliveryState.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import { codeWordsOf, extractReferences, IRefSource, SeenInToolResults, isCheckedDocument, judgeReferences, mergeReferenceAnswers, REFERENCE_CHECK, REFERENCE_CHECK_BY, REFERENCE_RECHECKS, referenceCheckMessage, referenceQuery, referenceStepArgs, referenceStepSummary, referenceStepText, referenceUnverifiedNotice } from '../common/referenceCheck.js';
 import { registerLeftOut } from '../common/leftOutCalls.js';
@@ -143,6 +146,11 @@ function withExtraUsage(byModel: Readonly<Record<string, IAgentUsage>>, model: s
 		out[model] = { input: had.input + u.input, output: had.output + u.output, ...(cached ? { cached } : {}), ...(had.estimated || u.estimated ? { estimated: true } : {}) };
 	}
 	return out;
+}
+
+/** CI-252: the tokens per model of two checks of one answer. */
+function addUsage(a: Readonly<Record<string, IAgentUsage>>, b: Readonly<Record<string, IAgentUsage>> | undefined): Record<string, IAgentUsage> {
+	return Object.entries(b ?? {}).reduce((all, [model, u]) => withExtraUsage(all, model, [u]), { ...a });
 }
 
 /** UI-187: a run whose last calls only repeated what it already had was stopped (its tools were turned off). */
@@ -811,6 +819,33 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			if (!deps.checkCompletion || notReached !== undefined || !answerText.trim() || token.isCancellationRequested) {
 				return {};
 			}
+			// CI-252: are the items really checked, and is nothing left out? (a fresh call that does not see this answer)
+			const review = await delivery.onAnswer(budget, token);
+			const entries: IAiAgentTraceEntry[] = [];
+			if (review.retry && !callId && live.text.trim()) {
+				// the answer that was sent back stays in the steps (it is not the final answer)
+				entries.push({ step: live.step, kind: 'text', text: keep(live.text.trim()) });
+				live.text = '';
+			}
+			if (review.entry) {
+				entries.push({ step: live.step, kind: 'text', ...review.entry, args: keep(review.entry.args ?? ''), text: keep(review.entry.text ?? '') });
+				input.onProgress?.(`Step ${live.step} · review of the work (${review.entry.sub?.model})`);
+				if (review.notice && !checkNotices.includes(review.notice)) {
+					checkNotices.push(review.notice);
+					live.notices.push(review.notice);
+					entries.push({ step: live.step, kind: 'notice', text: review.notice });
+				}
+			}
+			if (entries.length) {
+				addCheckEntries(entries, callId);
+			}
+			if (review.retry) {
+				return { retry: lang(review.retry), backToTools: true, ...(review.subUsage ? { subUsage: review.subUsage } : {}) };
+			}
+			const checked = await checkByGoal(answerText, budget, token, callId);
+			return review.subUsage ? { ...checked, subUsage: addUsage(review.subUsage, checked.subUsage) } : checked;
+		};
+		const checkByGoal = async (answerText: string, budget: IAgentToolBudget | undefined, token: CancellationToken, callId?: string): Promise<IAgentAnswerReply> => {
 			const checkProvider = routing.providerFor('agent.check');
 			const n = ++checks;
 			const run = await runCompletionCheck(deps.transport, checkProvider, {
@@ -826,7 +861,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			const confirmed = run.verdict ? confirmFalseClaim(run.verdict, answerText, { succeeded: live.changes.length, failed: failedChanges }) : undefined;
 			const verdict = confirmed?.verdict;
 			const canGoOn = sentBack < COMPLETION_RECHECKS && (budget?.stepsLeft === undefined || budget.stepsLeft >= 1) && (budget?.tokensLeft === undefined || budget.tokensLeft > 0);
-			const goesOn = !!verdict && !verdict.done && canGoOn && (!verdict.falseClaim || claimRounds < FALSE_CLAIM_CORRECTIONS);
+			// CI-252: after the review sent the agent back, only an untrue claim does so again (one limit for the rounds of a run)
+			const goesOn = !!verdict && !verdict.done && canGoOn && (verdict.falseClaim ? claimRounds < FALSE_CLAIM_CORRECTIONS : !delivery.wentBack);
 			const entries: IAiAgentTraceEntry[] = [];
 			if (goesOn && !callId && live.text.trim()) {
 				// the answer that was sent back stays in the steps (it is not the final answer)
@@ -866,6 +902,23 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			return { ...(subUsage ? { subUsage } : {}), ...(verdict?.falseClaim ? { falseClaim: verdict.falseClaim } : {}) };
 		};
+		// CI-252: the review of the finished work: the run's steps with their results, against the request and its documents
+		const delivery = new DeliveryCheck({
+			transport: deps.transport, provider: model.provider, goal: input.goal, rules: input.instructions,
+			allowedFolders: deps.coding?.context.allowedFolders ?? [],
+			timeline: () => live.intent, changes: () => live.changes ?? [],
+			ownFiles: () => ({ created: [...filesBefore].filter(([, text]) => text === undefined).map(([p]) => p), changed: [...filesAfter.keys()], read: [...readFiles] }),
+			readTools: deps.coding && c.agentTools.includes('files.read') ? tools.filter(t => isCodingTool(t.name)) : [],
+			// (never a permission request: what the card may not read is left out of the review)
+			read: async (tool, args, token) => {
+				const r = await deps.coding!.run(tool, args, token, { ...deps.coding!.context, protectedWaitMs: 0 });
+				return { text: r.text, isError: r.isError };
+			},
+			isReadCommand: command => classifyCommand(command, isWindows).kind === 'read',
+			isReadTool: tool => readOnlyTools.has(tool),
+			mask: maskToolText,
+			tokens: () => tokensTowardLimit({ input: live.tokens, output: 0, cached: live.cached })
+		});
 		/** CI-190: the access refusals of this run (a folder outside the allowed ones, a permission not ticked). */
 		const access = new AccessRefusalTracker();
 		let accessStopped = false;
@@ -876,6 +929,12 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const noProgress = new NoProgressTracker();
 		const invokeTool = async (call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome> => {
 			const ends = call.name === GOAL_NOT_REACHED_TOOL || call.name === SUBMIT_FINAL_ANSWER_TOOL;
+			// CI-252: the extra work after the review has a fixed limit
+			const extra = ends ? undefined : delivery.extraWork();
+			if (extra === 'stop') {
+				noProgress.onResult(call.name, DELIVERY_FINISH_NOW, true, call.args);
+				return { text: `Not run. ${lang(DELIVERY_FINISH_NOW)}`, blocked: DELIVERY_FINISH_NOW, notRun: { by: 'rule' } };
+			}
 			const repeat = ends ? undefined : fileReads.check(call.name, call.args, live.step);
 			if (repeat?.kind === 'block') {
 				const remind = noProgress.onResult(call.name, repeat.text, true, call.args) === 'remind';
@@ -883,6 +942,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			let outcome = await invokeToolOnce(call, token, budget);
 			if (!ends) {
+				delivery.note(call, outcome);
 				refSeen.add(outcome.text, !!outcome.isError || !!outcome.blocked, call.args);
 				changeEvidence.add(call.name, call.args, outcome.text, !!outcome.isError || !!outcome.blocked);
 				fileReads.record(call.name, call.args, outcome.text, live.step, !!outcome.isError || !!outcome.blocked, readOnlyTools.has(call.name));
@@ -892,7 +952,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				}
 				// CI-247: a re-read of lost content is no repeat
 				const remind = !outcome.realChange && !(repeat && !repeat.counts) && noProgress.onResult(call.name, outcome.text, !!outcome.blocked || !!repeat?.counts, call.args) === 'remind';
-				const notes = [repeat?.kind === 'reread' ? repeat.text : undefined, remind ? lang(NO_PROGRESS_NOTE) : undefined].filter((n): n is string => !!n);
+				const notes = [repeat?.kind === 'reread' ? repeat.text : undefined, remind ? lang(NO_PROGRESS_NOTE) : undefined, extra ? lang(DELIVERY_FINISH_NOW) : undefined].filter((n): n is string => !!n);
 				if (notes.length) {
 					outcome = { ...outcome, text: `${outcome.text}\n\n${notes.join('\n\n')}` };
 				}
@@ -1240,6 +1300,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					changed();
 				}
 			},
+			delivery: () => delivery.result,
 			onAnswer: async (text: string, budget: IAgentToolBudget, token: CancellationToken): Promise<IAgentAnswerReply> => {
 				const reply = await answerReply(text, budget, token);
 				if (reply.retry !== undefined) {
@@ -1367,6 +1428,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		if (unfixed && finalText.trim()) {
 			finalText = `${finalText.trim()}\n\n${unfixed}`;
 		}
+		// CI-252: what was changed but not checked, and what was asked for but not done: under the answer and saved with it
+		const open = deliveryText(result.intent);
+		if (open && !json && finalText.trim()) {
+			finalText = `${finalText.trim()}\n\n${open}`;
+		}
 		if (noFurther && !json) {
 			// CI-247: always said, whatever the model wrote
 			finalText = `${finalText.trim()}\n\n${notFinishedText(notDone)}`.trim();
@@ -1425,6 +1491,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const notices = [...result.notices, ...checkNotices.filter(n => !result.notices.includes(n))];
 		// CI-216: every read outside the project the user allowed in this run, in the summary
 		const outsideSummary = outsideReadsSummary(outsideReads);
+		if (open && json) {
+			notices.push(open);
+		}
 		if (outsideSummary) {
 			notices.push(outsideSummary);
 		}
