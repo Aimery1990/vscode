@@ -128,6 +128,7 @@ import { AgentWorkspaceChip } from './agentWorkspaceChip.js';
 import { chatWorkspace, chatWorkspacePromptBlock, IChatModelChoice, IWebChatModels, modelsOfCredential, parseWebModelChoice, parseWebWorkspaceChoice, validChatModel, webChatModels, workspaceCodeOf } from '../common/agentCentralChatSettings.js';
 import { AGENT_CENTRAL_THINKING_STORAGE_KEY, AgentCentralThinking, centralRequestParts, chatThinking, DEFAULT_AGENT_CENTRAL_THINKING, parseThinking, quickSystemPrompt, thinkingSettings } from '../common/agentCentralThinking.js';
 import { createThinkingControl, IThinkingControl } from './agentCentralThinkingControl.js';
+import { overlayHostOf } from '../../../browser/overlayHost.js';
 
 interface IAttachment {
 	name: string;
@@ -942,7 +943,7 @@ export class CenteredChatWidget extends Disposable {
 		if (!ancNode || !ancNode.children || ancNode.children.length === 0) { return; }
 
 		const targetDocument = anchorEl.ownerDocument;
-		const menu = append(targetDocument.body, $('.context-breadcrumb-dropdown'));
+		const menu = append(overlayHostOf(targetDocument), $('.context-breadcrumb-dropdown'));
 		menu.style.position = 'fixed';
 		menu.style.zIndex = '100002';
 		menu.style.background = '#1e1e1e';
@@ -7099,7 +7100,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const language = answerLanguageOf(userText);
 		// UI-196: what the level decides: Quick has only the short prompt (who answers, AnyAgent's assistant, the language,
 		// "Standard can look it up") and no tools; Standard / Deep the whole prompt with the identity line (CI-215)
-		const parts = centralRequestParts(think.level, { fullSystemPrompt: systemPrompt, identity, languageRule, tools, request: userText, context: intentContextOf(options.history), zh: isMostlyChinese(userText) });
+		const parts = centralRequestParts(think.level, { fullSystemPrompt: systemPrompt, identity, languageRule, tools, request: userText, context: intentContextOf(options.history) });
 		systemPrompt = parts.systemPrompt;
 		// CI-167: a repeated read is not run again; building raises the step limit. UI-187: also file ranges inside one
 		// already read (one re-read when the earlier result was shortened), and calls that bring nothing new end the reading

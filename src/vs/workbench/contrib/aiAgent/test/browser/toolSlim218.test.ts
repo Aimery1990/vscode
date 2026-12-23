@@ -131,7 +131,7 @@ suite('CI-218 slim tools', () => {
 			{ text: 'Done.' }
 		];
 		const transport = new FakeLlmTransport(replies);
-		const result = await runAgentLoop(transport, req({ toolGroups: { sent: ['core'], onAdded: g => added.push(...g) }, intent: { request: 'Q', zh: false } }), { invokeTool: async c => { ran.push(c.name); return { text: '{"success":true}' }; } }, CancellationToken.None);
+		const result = await runAgentLoop(transport, req({ toolGroups: { sent: ['core'], onAdded: g => added.push(...g) }, intent: { request: 'Q' } }), { invokeTool: async c => { ran.push(c.name); return { text: '{"success":true}' }; } }, CancellationToken.None);
 		assert.strictEqual(result.finalText, 'Done.');
 		assert.deepStrictEqual(names(transport.requests[0]), ['anyagent_get_ticket_data', 'report_goal_not_reached', TOOL_HELP_TOOL]);
 		assert.deepStrictEqual(names(transport.requests[1]), ['anyagent_get_ticket_data', 'anyagent_get_workflow', 'report_goal_not_reached', TOOL_HELP_TOOL]);

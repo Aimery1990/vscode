@@ -112,7 +112,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 	const plan3 = () => parseIntentPlan(PLAN3, 'Q').plan;
 
 	test('tracker: the first item in the order is worked on; the verdict goes to the previous step; 2 "not" in a row make a re-plan due', () => {
-		const t = new IntentTracker(plan3(), false);
+		const t = new IntentTracker(plan3());
 		assert.strictEqual(t.activeItem, 2);
 		const a = t.onCall('anyagent_read_run_log', { why: 'See the errors' }, 1);
 		t.onResult(a, 'ok');
@@ -125,7 +125,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 		const e = t.timeline.entries[0];
 		assert.ok(e.k === 'step' && e.verdict === 'not' && e.verdictWhy === 'no errors in it');
 		// a "met" in between starts over
-		const t2 = new IntentTracker(plan3(), false);
+		const t2 = new IntentTracker(plan3());
 		t2.onCall('x', {}, 1);
 		t2.onCall('x', { verdict: 'not' }, 2);
 		t2.onCall('x', { verdict: 'met' }, 3);
@@ -134,7 +134,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 	});
 
 	test('tracker: no progress (UI-187) makes a re-plan due; re-plans are capped per item, then "could not finish" and the next item', () => {
-		const t = new IntentTracker(plan3(), true);
+		const t = new IntentTracker(plan3());
 		const i = t.onCall('anyagent_read_file', {}, 1);
 		t.onResult(i, 'blocked', true);
 		assert.deepStrictEqual(t.replanDue(), { item: 2, trigger: 'the last calls brought nothing new' });
@@ -148,11 +148,11 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 		assert.strictEqual(t.activeItem, 1, 'the next item in the order');
 		assert.match(t.replanMessage(2, 'cap', 'Answer in Chinese (the user\'s language).'), /^PLAN CHANGE: item 2 \(Read the run log\) could not be finished after 2 changes of approach\. .* Go on with item 1\. Answer in Chinese/);
 		const capped = t.timeline.entries.at(-1)!;
-		assert.strictEqual(entryText(t.timeline, capped), '未能完成：换了 2 次做法仍没有进展');
+		assert.strictEqual(entryText(t.timeline, capped), 'Could not finish: 换了 2 次做法仍没有进展');
 	});
 
 	test('tracker: a re-plan may answer the item with what is known, or change the order of the items left (said so)', () => {
-		const t = new IntentTracker(plan3(), false);
+		const t = new IntentTracker(plan3());
 		t.startReplan(2, 'x');
 		t.applyReplan(2, { answerNow: false, approach: 'Read the work log instead', why: 'the run log is empty', order: [3, 2] });
 		assert.deepStrictEqual(t.timeline.order, [3, 2, 1]);
@@ -166,7 +166,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 	});
 
 	test('tracker: item switching; an item marked done while working on another, with no step of its own, is "already covered by" the item done last (order 2 -> 1 -> 3)', () => {
-		const t = new IntentTracker(plan3(), false);
+		const t = new IntentTracker(plan3());
 		t.onResult(t.onCall('anyagent_read_run_log', { item: 2, why: 'Read the newest runs' }, 1), 'ok');
 		t.onResult(t.onCall('anyagent_read_run_log', { item: 2, why: 'Read the errors', verdict: 'met', done: { item: 2, evidence: '2 runs failed on the reader' } }, 2), 'ok');
 		assert.strictEqual(t.timeline.items[1].state, 'done');
@@ -184,7 +184,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 		t.onResult(t.onCall('x', { item: 3, done: { item: 3, evidence: '3 suggestions' } }, 4), 'ok');
 		assert.strictEqual(t.timeline.items[2].coveredBy, undefined);
 		// a step naming a finished item goes to the item worked on now (none left: it stays with the item it names)
-		const t2 = new IntentTracker(plan3(), false);
+		const t2 = new IntentTracker(plan3());
 		t2.onCall('x', { item: 2, done: { item: 2, evidence: 'e' } }, 1);
 		t2.onCall('y', { item: 2 }, 2);
 		assert.strictEqual(t2.timeline.entries.at(-1)!.item, 1);
@@ -194,7 +194,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 	});
 
 	test('tracker: an unfinished run leaves open items "not finished"; a running step is failed', () => {
-		const t = new IntentTracker(plan3(), false);
+		const t = new IntentTracker(plan3());
 		t.onCall('x', {}, 1);
 		t.finish('timeout', false);
 		assert.deepStrictEqual(t.timeline.items.map(i => i.state), ['open', 'open', 'open']);
@@ -205,11 +205,11 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 	});
 
 	test('timeline: the order line (English / Chinese), the plain text, the step texts matched by tool, a saved timeline is read back', () => {
-		const t = new IntentTracker(plan3(), false);
+		const t = new IntentTracker(plan3());
 		assert.strictEqual(orderLine(t.timeline), 'Order: 2 → 1 → 3, because the run log answers most of item 1');
-		const zh = new IntentTracker(parseIntentPlan(JSON.stringify({ items: [{ title: '总结' }, { title: '建议' }], order: [2, 1], order_why: '建议决定总结重点' }), 'Q').plan, true);
-		assert.strictEqual(orderLine(zh.timeline), '顺序：2 → 1，因为建议决定总结重点');
-		assert.strictEqual(orderLine(new IntentTracker(parseIntentPlan('{"items":[{"title":"x"}]}', 'Q').plan, false).timeline), undefined);
+		const zh = new IntentTracker(parseIntentPlan(JSON.stringify({ items: [{ title: '总结' }, { title: '建议' }], order: [2, 1], order_why: '建议决定总结重点' }), 'Q').plan);
+		assert.strictEqual(orderLine(zh.timeline), 'Order: 2 → 1, because 建议决定总结重点');
+		assert.strictEqual(orderLine(new IntentTracker(parseIntentPlan('{"items":[{"title":"x"}]}', 'Q').plan).timeline), undefined);
 		t.onResult(t.onCall('anyagent_read_run_log', { why: 'Read the runs' }, 1), 'ok');
 		const blocked = t.onCall('anyagent_read_file', { why: 'Again' }, 2);
 		t.onResult(blocked, 'blocked');
@@ -224,7 +224,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 	});
 
 	test('re-plan request: the request word for word, the item and what was tried; the reply is JSON or plain text', () => {
-		const t = new IntentTracker(plan3(), false);
+		const t = new IntentTracker(plan3());
 		t.onCall('anyagent_read_run_log', { why: 'See the errors' }, 1);
 		t.onCall('anyagent_read_run_log', { verdict: 'not', verdictWhy: 'empty' }, 2);
 		const req = buildReplanRequest('你帮我总结一下0116这张票做过的事情，问题是什么', t.timeline, 2, 'the last 2 steps did not meet their reason', 'Answer in Chinese (the user\'s language).');
@@ -239,7 +239,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 
 	test('Agent Central: the plan call is a row in the answer\'s steps; the context of a follow-up question is short', () => {
 		const p = new AgentCentralProgress(40, () => 1000, 0);
-		const t = new IntentTracker(plan3(), false);
+		const t = new IntentTracker(plan3());
 		p.handle({ kind: 'intent', timeline: t.snapshot() });
 		p.handle({ kind: 'intent', timeline: t.snapshot() });
 		assert.strictEqual(p.rows.length, 1);
@@ -267,7 +267,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 			call({ ticket: 'DEMOW-0116', plan_item: 3, step_why: 'Suggestions from the runs', last_result: 'met', item_done: '1: the log lists them' }),
 			{ text: 'Conclusion.\n1. ...\n2. ...\n3. ...' }
 		], { plan: () => ({ text: PLAN3, usage: { input: 300, output: 40 } }), stepFields: 'fill' });
-		const result = await runAgentLoop(transport, req({ intent: { request: 'Q', zh: false }, languageRule: 'Answer in English (the user\'s language).' }), {
+		const result = await runAgentLoop(transport, req({ intent: { request: 'Q' }, languageRule: 'Answer in English (the user\'s language).' }), {
 			invokeTool: async c => { ran.push(c); return { text: '{"runs":2}' }; },
 			onEvent: e => { if (e.kind === 'intent') { timelines.push(e.timeline.entries.length); } }
 		}, CancellationToken.None);
@@ -299,7 +299,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 			call({ plan_item: 2, step_why: 'Read the oldest run', last_result: 'not: empty' }),
 			{ text: 'Done.' }
 		], { plan: r => isPlanRequest(r) ? { text: PLAN3 } : { text: '{"decision":"new_approach","approach":"Read the work log","why":"the runs have no errors"}' }, stepFields: 'fill' });
-		const result = await runAgentLoop(transport, req({ intent: { request: '你帮我总结一下0116这张票做过的事情', zh: true }, languageRule: 'Answer in Chinese (the user\'s language).' }), { invokeTool: async () => ({ text: 'ok' }) }, CancellationToken.None);
+		const result = await runAgentLoop(transport, req({ intent: { request: '你帮我总结一下0116这张票做过的事情' }, languageRule: 'Answer in Chinese (the user\'s language).' }), { invokeTool: async () => ({ text: 'ok' }) }, CancellationToken.None);
 		const replans = transport.planRequests.filter(isReplanRequest);
 		assert.strictEqual(replans.length, 1);
 		assert.ok(String(msgs(replans[0]).at(-1)!.content).includes('你帮我总结一下0116这张票做过的事情'), 'anchored to the request');
@@ -310,13 +310,13 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 		assert.ok(note.startsWith('PLAN CHANGE for item 2 (Read the run log): the last steps did not work. New approach: Read the work log Why: the runs have no errors Do not repeat what was tried. Answer in Chinese (the user\'s language).\n\n[PLAN: 2 working'), note);
 		assert.ok(msgs(after).filter(m => m.role === 'tool').every(m => String(m.content) === 'ok'), 'tool results unchanged');
 		const e = result.intent!.entries.find(x => x.k === 'replan')!;
-		assert.strictEqual(entryText(result.intent!, e), '换了做法：Read the work log，因为the runs have no errors');
+		assert.strictEqual(entryText(result.intent!, e), 'Changed approach: Read the work log, because the runs have no errors');
 	});
 
 	test('engine: the re-plan cap: after 2 re-plans the item is "could not finish" (no third call) and the run moves on', async () => {
 		let n = 0;
 		const transport = new FakeLlmTransport(() => ++n <= 7 ? call({ plan_item: 2, step_why: `Try ${n}`, ...(n > 1 ? { last_result: 'not: nothing' } : {}) }) : n === 8 ? call({ plan_item: 1, step_why: 'Next item', last_result: 'not' }) : { text: 'Answer.' }, { plan: r => isPlanRequest(r) ? { text: PLAN3 } : { text: '{"decision":"new_approach","approach":"Another way","why":"w"}' }, stepFields: 'fill' });
-		const result = await runAgentLoop(transport, req({ intent: { request: 'Q', zh: false } }), { invokeTool: async () => ({ text: 'ok' }) }, CancellationToken.None);
+		const result = await runAgentLoop(transport, req({ intent: { request: 'Q' } }), { invokeTool: async () => ({ text: 'ok' }) }, CancellationToken.None);
 		assert.strictEqual(transport.planRequests.filter(isReplanRequest).length, MAX_REPLANS_PER_ITEM);
 		const t = result.intent!;
 		assert.strictEqual(t.items[1].state, 'failed');
@@ -329,7 +329,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 	test('engine (UI-190 gate): calls without the parts are sent back twice, then run with the parts filled in code; a failed plan call makes one item', async () => {
 		const ran: string[] = [];
 		const transport = new FakeLlmTransport([call({ ticket: 'A' }), call({ ticket: 'A' }), call({ ticket: 'A' }), { text: 'ok' }], { plan: () => ({ status: 500, error: 'plan down' }) });
-		const result = await runAgentLoop(transport, req({ intent: { request: 'Summarize the runs', zh: false } }), { invokeTool: async c => { ran.push(String(c.args.ticket)); return { text: 'r' }; } }, CancellationToken.None);
+		const result = await runAgentLoop(transport, req({ intent: { request: 'Summarize the runs' } }), { invokeTool: async c => { ran.push(String(c.args.ticket)); return { text: 'r' }; } }, CancellationToken.None);
 		assert.deepStrictEqual(ran, ['A'], 'only the third try ran');
 		const t = result.intent!;
 		assert.strictEqual(t.items.length, 1);
@@ -346,7 +346,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 
 	test('engine: a call run with parts filled in code gets a one-line reminder after its results; tool results stay JSON', async () => {
 		const transport = new FakeLlmTransport([call({ ticket: 'A' }), call({ ticket: 'A' }), call({ ticket: 'A' }), { text: 'ok' }], { plan: () => ({ text: '{"items":[{"title":"Summarize the runs","done_when":"listed"}]}' }) });
-		await runAgentLoop(transport, req({ intent: { request: 'Q', zh: false } }), { invokeTool: async c => ({ text: JSON.stringify({ ticket: c.args.ticket }) }) }, CancellationToken.None);
+		await runAgentLoop(transport, req({ intent: { request: 'Q' } }), { invokeTool: async c => ({ text: JSON.stringify({ ticket: c.args.ticket }) }) }, CancellationToken.None);
 		const REMIND = 'Working on item 1: Summarize the runs. Fill plan_item/step_why/step_expect/last_result/last_progress/last_decision on every tool call.';
 		assert.ok(String(msgs(transport.requests[3]).at(-1)!.content).endsWith(REMIND));
 		for (const r of transport.requests) {
@@ -361,18 +361,18 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 	test('CI-214: an answer sent back to work with tools (the reference check) tells the model to keep filling the step fields; other retries stay as they are', async () => {
 		const transport = new FakeLlmTransport([{ text: 'first answer' }, call({ ticket: 'A' }), { text: 'second answer' }], { plan: () => ({ text: '{"items":[{"title":"Summarize the runs","done_when":"listed"}]}' }), stepFields: 'fill' });
 		let answers = 0;
-		await runAgentLoop(transport, req({ intent: { request: 'Q', zh: false } }), { invokeTool: async () => ({ text: 'r' }), onAnswer: () => ++answers === 1 ? { retry: 'A check of the project map found code references ...', backToTools: true } : undefined }, CancellationToken.None);
+		await runAgentLoop(transport, req({ intent: { request: 'Q' } }), { invokeTool: async () => ({ text: 'r' }), onAnswer: () => ++answers === 1 ? { retry: 'A check of the project map found code references ...', backToTools: true } : undefined }, CancellationToken.None);
 		const sentBack = transport.requests.map(r => String(msgs(r).at(-1)!.content)).find(t => t.startsWith('A check of the project map'));
 		assert.strictEqual(sentBack, 'A check of the project map found code references ...\n\nWorking on item 1: Summarize the runs. Fill plan_item/step_why/step_expect/last_result/last_progress/last_decision on every tool call.');
 		// another retry (e.g. the completion check's correction) is sent as it is
 		const t2 = new FakeLlmTransport([{ text: 'first answer' }, { text: 'second answer' }], { plan: () => ({ text: '{"items":[{"title":"Summarize the runs","done_when":"listed"}]}' }) });
 		let n2 = 0;
-		await runAgentLoop(t2, req({ intent: { request: 'Q', zh: false } }), { invokeTool: async () => ({ text: 'r' }), onAnswer: () => ++n2 === 1 ? { retry: 'Correct your final answer.' } : undefined }, CancellationToken.None);
+		await runAgentLoop(t2, req({ intent: { request: 'Q' } }), { invokeTool: async () => ({ text: 'r' }), onAnswer: () => ++n2 === 1 ? { retry: 'Correct your final answer.' } : undefined }, CancellationToken.None);
 		assert.ok(t2.requests.some(r => String(msgs(r).at(-1)!.content) === 'Correct your final answer.'));
 	});
 
 	test('tracker: last_result goes to the newest step of an earlier turn of the item it names; calls of one turn share one verdict', () => {
-		const t = new IntentTracker(plan3(), false);
+		const t = new IntentTracker(plan3());
 		t.onCall('a', { item: 2, why: 'A' }, 1);
 		t.onCall('b', { item: 1, why: 'B' }, 1);
 		// step 2: three calls; the first judges item 2's step; the others (same verdict) change nothing
@@ -420,7 +420,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 		assert.strictEqual(record.stopReason, 'done', record.error);
 		assert.ok(String(msgs(transport.planRequests[0]).at(-1)!.content).includes('判断这个读取器能不能用'));
 		const t = record.intent!;
-		assert.strictEqual(t.zh, true);
+		assert.strictEqual(t.zh, undefined, 'CI-232: the frame is always English; no language flag is saved');
 		assert.deepStrictEqual(t.items.map(i => [i.title, i.state]), [['判断读取器是否可用', 'answered']]);
 		assert.strictEqual(entryText(t, t.entries[0]), '读这张票的运行记录');
 		const traced = record.trace.find(x => x.kind === 'tool');

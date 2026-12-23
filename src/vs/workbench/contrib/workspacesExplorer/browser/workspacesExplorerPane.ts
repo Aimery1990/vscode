@@ -100,6 +100,7 @@ import { buildPrunedTicketTree, describeSearchResult, ITicketMatch, TicketMatchR
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
 import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
 import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.js';
+import { overlayHostOf } from '../../../browser/overlayHost.js';
 
 function getTicketTypeBadge(type: string, customModulesMap?: Map<string, { color: string; icon: ThemeIcon }>): { color: string; bg: string } {
 	const t = (type || 'task').toLowerCase();
@@ -4604,7 +4605,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		MainWorkspaceViewPane.createResourceModalOverlay?.remove();
 
-		const overlay = append(mainWindow.document.body, $('.create-resource-modal-overlay'));
+		const overlay = append(overlayHostOf(mainWindow), $('.create-resource-modal-overlay'));
 		MainWorkspaceViewPane.createResourceModalOverlay = overlay;
 		overlay.style.position = 'fixed';
 		overlay.style.top = '0';

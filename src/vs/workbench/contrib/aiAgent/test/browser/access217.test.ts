@@ -32,7 +32,7 @@ import { buildWaitRequest, grantFor, IOnceGrants, IPermissionRequest } from '../
 
 type IOnceTest = { readonly permissions: readonly string[]; readonly allowedFolders: readonly string[] } & IOnceGrants;
 import { EMPTY_PROTECTION_STATE, protectedGrantFor, protectedWaitMsOf, withGrant } from '../../common/agentProtection.js';
-import { permissionRequests, renderPermissionRequest } from '../../browser/permissionRequests.js';
+import { isAccessPanelOpen, permissionRequests, renderPermissionRequest } from '../../browser/permissionRequests.js';
 import { AgentPermissionsService, IAgentPermissionsService } from '../../browser/agentPermissionsService.js';
 import { CodingToolsService, requestForAsk } from '../../browser/codingToolsService.js';
 
@@ -122,6 +122,7 @@ suite('CI-217 access: levels, workspace grants, the 10 s card, Allow access', ()
 		await sleep(50);
 		const input = view.querySelector('input') as HTMLInputElement;
 		assert.ok(input, 'the identity check is drawn');
+		assert.ok(isAccessPanelOpen(r.id), 'CI-235: the panel is open (a live card holds its redraws)');
 		input.focus();
 		input.value = '123';
 		input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -134,6 +135,7 @@ suite('CI-217 access: levels, workspace grants, the 10 s card, Allow access', ()
 		assert.strictEqual(document.activeElement, input, 'the PIN box keeps the focus');
 		permissionRequests.answer(r.id, { answer: 'deny' });
 		await p;
+		assert.ok(!isAccessPanelOpen(r.id), 'CI-235: answered: redraws go on');
 		const host3 = document.body.appendChild(document.createElement('div'));
 		const fresh = renderPermissionRequest(host3, r, () => { });
 		assert.notStrictEqual(fresh, view, 'answered: a redraw draws anew');

@@ -203,8 +203,8 @@ export interface IGateCounts {
 /** What the user sees (saved with the answer / the card's run; small). */
 export interface IIntentTimeline {
 	readonly v: 1;
-	/** The labels are in Chinese (the user's language). */
-	readonly zh: boolean;
+	/** Old saved records only (CI-232: ignored; the labels are always English). */
+	readonly zh?: boolean;
 	readonly items: IIntentItem[];
 	order: number[];
 	readonly orderWhy?: string;
@@ -634,19 +634,18 @@ export function changeTarget(tool: string, args: Record<string, unknown>): strin
 }
 
 /** The shown name of a change target ("a.ts", "ticket U1-0003"). */
-function targetLabel(target: string, zh: boolean): string {
+function targetLabel(target: string): string {
 	const i = target.indexOf(':');
 	const kind = target.slice(0, i);
 	const name = target.slice(i + 1);
-	// allow-any-unicode-next-line
-	return kind === 'file' ? baseName(name) : kind === 'ticket' ? `${zh ? '票 ' : 'ticket '}${name}` : name;
+	return kind === 'file' ? baseName(name) : kind === 'ticket' ? `ticket ${name}` : name;
 }
 
 /**
  * UI-190: the Action line of a step: what was done, from the tool and its arguments ("Read a.ts lines 10-40",
  * "Searched files for "agentFolders"", "Updated ticket U1-0003 (Status)"). Never the raw arguments.
  */
-export function actionText(tool: string, args: Record<string, unknown>, zh: boolean): string {
+export function actionText(tool: string, args: Record<string, unknown>): string {
 	const a = args ?? {};
 	const f = baseName(a.path ?? a.file_path ?? a.file);
 	const id = ticketOf(a);
@@ -657,70 +656,47 @@ export function actionText(tool: string, args: Record<string, unknown>, zh: bool
 			const s = Number(a.start_line);
 			const e = Number(a.end_line);
 			if (str(a.symbol)) {
-				// allow-any-unicode-next-line
-				return zh ? `读取 ${f} 中的 ${str(a.symbol)}` : `Read ${str(a.symbol)} in ${f}`;
+				return `Read ${str(a.symbol)} in ${f}`;
 			}
 			if (s > 0 && e > 0) {
-				// allow-any-unicode-next-line
-				return zh ? `读取 ${f} 第 ${s}-${e} 行` : `Read ${f} lines ${s}-${e}`;
+				return `Read ${f} lines ${s}-${e}`;
 			}
-			// allow-any-unicode-next-line
-			return s > 0 ? (zh ? `读取 ${f} 第 ${s} 行起` : `Read ${f} from line ${s}`) : (zh ? `读取 ${f}` : `Read ${f}`);
+			return s > 0 ? `Read ${f} from line ${s}` : `Read ${f}`;
 		}
-		// allow-any-unicode-next-line
-		case 'search_files': return zh ? `在文件里搜索 ${q(a.query)}` : `Searched files for ${q(a.query)}`;
-		// allow-any-unicode-next-line
-		case 'list_files': return zh ? `列出 ${baseName(a.folder) || '文件夹'} 里的文件` : `Listed the files in ${baseName(a.folder) || 'the folder'}`;
-		// allow-any-unicode-next-line
-		case 'write_file': return zh ? `写入 ${f}` : `Wrote ${f}`;
-		// allow-any-unicode-next-line
-		case 'edit_file': return zh ? `修改 ${f}` : `Edited ${f}`;
-		// allow-any-unicode-next-line
-		case 'delete_file': return zh ? `删除 ${f}` : `Deleted ${f}`;
-		// allow-any-unicode-next-line
-		case 'file_outline': return zh ? `查看 ${f} 的结构` : `Read the outline of ${f}`;
-		// allow-any-unicode-next-line
-		case 'find_symbol': return zh ? `查找 ${q(a.name ?? a.symbol ?? a.query)}` : `Looked up ${q(a.name ?? a.symbol ?? a.query)}`;
-		// allow-any-unicode-next-line
-		case 'project_map': return zh ? '查看项目地图' : 'Looked at the project map';
-		// allow-any-unicode-next-line
-		case 'get_ticket_data': return zh ? `读取票 ${id}` : `Read ticket ${id}`;
-		// allow-any-unicode-next-line
-		case 'get_ticket_history': return zh ? `读取票 ${id} 的历史` : `Read the history of ticket ${id}`;
+		case 'search_files': return `Searched files for ${q(a.query)}`;
+		case 'list_files': return `Listed the files in ${baseName(a.folder) || 'the folder'}`;
+		case 'write_file': return `Wrote ${f}`;
+		case 'edit_file': return `Edited ${f}`;
+		case 'delete_file': return `Deleted ${f}`;
+		case 'file_outline': return `Read the outline of ${f}`;
+		case 'find_symbol': return `Looked up ${q(a.name ?? a.symbol ?? a.query)}`;
+		case 'project_map': return 'Looked at the project map';
+		case 'get_ticket_data': return `Read ticket ${id}`;
+		case 'get_ticket_history': return `Read the history of ticket ${id}`;
 		case 'update_ticket': {
 			const fields = fieldNames(a.updates);
-			// allow-any-unicode-next-line
-			return zh ? `修改票 ${id}${fields.length ? `（${fields.join('、')}）` : ''}` : `Updated ticket ${id}${fields.length ? ` (${fields.join(', ')})` : ''}`;
+			return `Updated ticket ${id}${fields.length ? ` (${fields.join(', ')})` : ''}`;
 		}
-		// allow-any-unicode-next-line
-		case 'create_ticket': return zh ? `新建票 ${q(a.title)}` : `Created ticket ${q(a.title)}`;
-		// allow-any-unicode-next-line
-		case 'delete_ticket': return zh ? `删除票 ${id}` : `Deleted ticket ${id}`;
-		// allow-any-unicode-next-line
-		case 'move_ticket': return zh ? `移动票 ${id}` : `Moved ticket ${id}`;
-		// allow-any-unicode-next-line
-		case 'run_ticket': return zh ? `运行票 ${id}` : `Ran ticket ${id}`;
-		// allow-any-unicode-next-line
-		case 'read_run_log': return zh ? `读取 ${id || '这张票'} 的运行记录` : `Read the run log of ${id || 'the ticket'}`;
-		// allow-any-unicode-next-line
-		case 'run_command': return zh ? `运行命令 ${q(a.command ?? a.cmd)}` : `Ran the command ${q(a.command ?? a.cmd)}`;
-		// allow-any-unicode-next-line
-		case 'edit_components': return zh ? `修改票 ${id} 的卡片` : `Changed the cards of ticket ${id}`;
+		case 'create_ticket': return `Created ticket ${q(a.title)}`;
+		case 'delete_ticket': return `Deleted ticket ${id}`;
+		case 'move_ticket': return `Moved ticket ${id}`;
+		case 'run_ticket': return `Ran ticket ${id}`;
+		case 'read_run_log': return `Read the run log of ${id || 'the ticket'}`;
+		case 'run_command': return `Ran the command ${q(a.command ?? a.cmd)}`;
+		case 'edit_components': return `Changed the cards of ticket ${id}`;
 	}
 	const words = name.replace(/_/g, ' ');
 	const main = f || id || str(a.query ?? a.name ?? a.type ?? a.component_type ?? a.id ?? a.title ?? a.workspace_id);
-	// allow-any-unicode-next-line
-	return zh ? `执行 ${words}${main ? `（${clip(main, 60)}）` : ''}` : `${words.charAt(0).toUpperCase()}${words.slice(1)}${main ? ` (${clip(main, 60)})` : ''}`;
+	return `${words.charAt(0).toUpperCase()}${words.slice(1)}${main ? ` (${clip(main, 60)})` : ''}`;
 }
 
 /**
  * UI-190: the Result of a step in one plain sentence, made from the tool result: failed and why, or what came back
  * (counts, names); never the raw JSON.
  */
-export function resultSentence(text: string, state: IntentStepState, zh: boolean): string {
+export function resultSentence(text: string, state: IntentStepState): string {
 	if (state === 'blocked') {
-		// allow-any-unicode-next-line
-		return zh ? '没有重复执行：和之前的一次调用相同' : 'Not run again: the same as an earlier call';
+		return 'Not run again: the same as an earlier call';
 	}
 	const t = String(text ?? '').trim();
 	let json: unknown;
@@ -731,14 +707,11 @@ export function resultSentence(text: string, state: IntentStepState, zh: boolean
 	const firstLine = (s: string) => clip(s.split('\n').map(l => l.trim()).find(l => l) ?? '', 140);
 	if (state === 'failed' || o?.success === false) {
 		const err = str(o?.error ?? o?.message ?? o?.reason) || firstLine(t.replace(/^Tool execution error:\s*/i, ''));
-		// allow-any-unicode-next-line
-		return zh ? `失败${err ? `：${clip(err, 140)}` : ''}` : `Failed${err ? `: ${clip(err, 140)}` : ''}`;
+		return `Failed${err ? `: ${clip(err, 140)}` : ''}`;
 	}
-	// allow-any-unicode-next-line
-	const ok = zh ? '成功' : 'OK';
+	const ok = 'OK';
 	if (Array.isArray(json)) {
-		// allow-any-unicode-next-line
-		return zh ? `${ok}：${json.length} 条` : `${ok}: ${json.length} entries`;
+		return `${ok}: ${json.length} entries`;
 	}
 	if (o) {
 		const data = o.data && typeof o.data === 'object' && !Array.isArray(o.data) ? o.data as Record<string, unknown> : o;
@@ -755,26 +728,21 @@ export function resultSentence(text: string, state: IntentStepState, zh: boolean
 				parts.push(`${k} "${clip(v.trim(), 60)}"`);
 			}
 		}
-		// allow-any-unicode-next-line
-		return parts.length ? `${ok}${zh ? '：' : ': '}${parts.join(zh ? '，' : ', ')}` : ok;
+		return parts.length ? `${ok}: ${parts.join(', ')}` : ok;
 	}
 	const lines = t.split('\n').filter(l => l.trim());
 	if (!lines.length) {
-		// allow-any-unicode-next-line
-		return zh ? '没有返回内容' : 'Nothing came back';
+		return 'Nothing came back';
 	}
 	const numbered = lines.filter(l => /^\s*\d+:\s/.test(l)).length;
 	if (numbered >= Math.max(1, lines.length / 2)) {
-		// allow-any-unicode-next-line
-		return zh ? `读到 ${numbered} 行` : `Got ${numbered} lines`;
+		return `Got ${numbered} line${numbered === 1 ? '' : 's'}`;
 	}
 	const matches = lines.filter(l => /^[^:\n]+:\d+:/.test(l)).length;
 	if (matches >= Math.max(1, lines.length / 2)) {
-		// allow-any-unicode-next-line
-		return zh ? `找到 ${matches} 处` : `Found ${matches} matches`;
+		return `Found ${matches} match${matches === 1 ? '' : 'es'}`;
 	}
-	// allow-any-unicode-next-line
-	return zh ? `返回 ${lines.length} 行：“${clip(lines[0].trim(), 100)}”` : `Got ${lines.length} line${lines.length === 1 ? '' : 's'}: "${clip(lines[0].trim(), 100)}"`;
+	return `Got ${lines.length} line${lines.length === 1 ? '' : 's'}: "${clip(lines[0].trim(), 100)}"`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -976,9 +944,9 @@ export class IntentTracker {
 	 * `light` (UI-196, the Standard thinking level): the gate asks only Reason and Expected, and a one-item plan has no
 	 * gate at all.
 	 */
-	constructor(plan: IIntentPlan, zh: boolean, planNote?: string, private readonly light = false) {
+	constructor(plan: IIntentPlan, planNote?: string, private readonly light = false) {
 		this.timeline = {
-			v: 1, zh,
+			v: 1,
 			...(light ? { light: true } : {}),
 			items: plan.items.map((it, i) => ({ n: i + 1, title: it.title, doneWhen: it.doneWhen, ...(it.whyHere ? { whyHere: it.whyHere } : {}), state: 'open' as IntentItemState })),
 			order: [...plan.order],
@@ -1141,7 +1109,6 @@ export class IntentTracker {
 	 * the step's entry index.
 	 */
 	onCall(tool: string, fields: IStepFields, step: number, args: Record<string, unknown> = {}, auto: readonly StepPart[] = []): number {
-		const zh = this.timeline.zh;
 		const no = ++this.stepCount;
 		let judged: IIntentStepEntry | undefined;
 		let judgedTurn: IIntentStepEntry[] = [];
@@ -1191,10 +1158,10 @@ export class IntentTracker {
 		const own = auto.filter(p => p === 'why' || p === 'expect');
 		const entry: IIntentStepEntry = {
 			k: 'step', item: n, tool, ...(fields.why ? { why: fields.why } : {}), state: 'running', step,
-			no, act: actionText(tool, args, zh),
+			no, act: actionText(tool, args),
 			...(fields.expect ? { expect: fields.expect } : {}),
 			...(change ? { change: true } : {}),
-			...(target ? { target: targetLabel(target, zh) } : {}),
+			...(target ? { target: targetLabel(target) } : {}),
 			...(own.length ? { auto: own } : {})
 		};
 		// the decision about the previous step (UI-190): continue / fix N (this call or the next change does it) / change
@@ -1325,11 +1292,11 @@ export class IntentTracker {
 		}
 		if (e.state === 'ok' && e.verdict === 'not') {
 			// allow-any-unicode-next-line
-			this.flag(e, this.timeline.zh ? `核验为未达成${e.verdictWhy ? `：${e.verdictWhy}` : ''}` : `checked "not"${e.verdictWhy ? `: ${e.verdictWhy}` : ''}`,
+			this.flag(e, `checked "not"${e.verdictWhy ? `: ${e.verdictWhy}` : ''}`,
 				`Step ${e.no} (${e.act}) was checked "not". If that change was wrong, send ${STEP_FIELDS.decision} "fix ${e.no}: <why it was wrong>" with the call that fixes it; else say why it can stay.`);
 		} else if (e.state === 'failed' && (e.verdict === 'met' || e.verdict === 'partly')) {
 			// allow-any-unicode-next-line
-			this.flag(e, this.timeline.zh ? '这一步失败了，却被核验为达成' : 'it failed, but was checked met',
+			this.flag(e, 'it failed, but was checked met',
 				`Step ${e.no} (${e.act}) failed, but you checked it "${e.verdict}". Fix it (${STEP_FIELDS.decision} "fix ${e.no}: <why>") or say in the answer that it was not done.`);
 		}
 	}
@@ -1351,7 +1318,7 @@ export class IntentTracker {
 		}
 		e.state = state;
 		if (text !== undefined || state === 'blocked') {
-			e.got = resultSentence(text ?? '', state, this.timeline.zh);
+			e.got = resultSentence(text ?? '', state);
 		}
 		if (noProgress) {
 			this.noProgressItem = e.item;
@@ -1363,7 +1330,6 @@ export class IntentTracker {
 
 	/** UI-190: a change ran: link it to an earlier change of the same target it redoes (a failed one) or overwrites. */
 	private afterChange(e: IIntentStepEntry): void {
-		const zh = this.timeline.zh;
 		const p = this.prints.get(e.no!);
 		if (e.state === 'failed' && e.fixes) {
 			// the fix itself failed: the wrong step is not fixed
@@ -1399,7 +1365,7 @@ export class IntentTracker {
 		const q = this.prints.get(over.no!)!;
 		const reverted = q.oldText !== undefined && p.newText !== undefined && q.oldText === p.newText && p.oldText === q.newText;
 		// allow-any-unicode-next-line
-		const signal = zh ? `第 ${e.no} 步${reverted ? '把它改回去了' : '又改了同一处'}` : `step ${e.no} ${reverted ? 'reverted it' : 'changed the same thing again'}`;
+		const signal = `step ${e.no} ${reverted ? 'reverted it' : 'changed the same thing again'}`;
 		over.wrong = { ...(over.wrong ?? { status: 'suspect' }), signal, fixedIn: e.no, fixAuto: true };
 		e.fixes ??= { step: over.no!, auto: true };
 		this.checks.push(`Step ${e.no} ${reverted ? 'reverted' : 'changed again'} what step ${over.no} (${over.act}) changed. If step ${over.no} was wrong, say why: ${STEP_FIELDS.decision} "fix ${over.no}: <why it was wrong>".`);
@@ -1416,7 +1382,7 @@ export class IntentTracker {
 		}
 		const quote = clip(str(claim), 120);
 		// allow-any-unicode-next-line
-		const signal = this.timeline.zh ? `这一步失败了，答案却说成功了：“${quote}”` : `it failed, but the answer says it succeeded: "${quote}"`;
+		const signal = `it failed, but the answer says it succeeded: "${quote}"`;
 		e.wrong = { ...(e.wrong ?? {}), status: e.wrong?.status ?? 'suspect', signal, failed: true };
 		if (!e.progress || e.progress.auto) {
 			e.progress = { level: 'back', why: signal, auto: true };
@@ -1709,6 +1675,11 @@ export function unfixedSteps(t: IIntentTimeline): IIntentStepEntry[] {
 	return t.entries.filter((e): e is IIntentStepEntry => e.k === 'step' && !!e.wrong && e.wrong.fixedIn === undefined);
 }
 
+/** What is left of a run in words ("item 2, fix step 3, redo step 5"). */
+function leftTextOf(left: readonly { readonly n: number }[], open: readonly { readonly step: number; readonly failed?: boolean }[]): string {
+	return [...left.map(it => `item ${it.n}`), ...open.map(w => w.failed ? `redo step ${w.step}` : `fix step ${w.step}`)].join(', ');
+}
+
 /**
  * UI-190: the final evaluation: what the model's [eval] block said, every missing part filled from the recorded steps
  * (marked auto): per item check and progress from its state; the wrong changes always from the steps; done when every
@@ -1739,9 +1710,7 @@ export function buildFinalEval(t: IIntentTimeline, said: IParsedEval | undefined
 	});
 	const open = wrong.filter(w => w.fixedIn === undefined);
 	const left = t.items.filter(it => it.state !== 'done' && it.state !== 'answered');
-	const zh = t.zh;
-	// allow-any-unicode-next-line
-	const leftText = [...left.map(it => zh ? `第 ${it.n} 项` : `item ${it.n}`), ...open.map(w => w.failed ? (zh ? `重做第 ${w.step} 步` : `redo step ${w.step}`) : zh ? `修正第 ${w.step} 步` : `fix step ${w.step}`)].join(zh ? '、' : ', ');
+	const leftText = leftTextOf(left, open);
 	const doneAuto = !left.length && !open.length;
 	const done = said?.done ? { done: said.done.yes, ...(said.done.why ? { doneWhy: said.done.why } : {}) } : { done: doneAuto, ...(leftText ? { doneWhy: leftText } : {}), doneAuto: true };
 	const next = said?.next ? { ...said.next } : doneAuto ? { kind: 'done' as const, auto: true } : { kind: 'continue' as const, ...(leftText ? { text: leftText } : {}), auto: true };
@@ -1811,205 +1780,88 @@ export interface IntentWords {
 	readonly reasonCounts: (own: number, same: number, auto: number) => string;
 }
 
-const WORDS: { readonly en: IntentWords; readonly zh: IntentWords } = {
-	en: {
-		understood: 'I understood you want:',
-		order: 'Order',
-		because: 'because',
-		doneWhen: 'done when',
-		state: { open: 'not started', active: 'working on it', done: 'done', answered: 'answered', failed: 'could not finish' },
-		notFinished: 'not finished',
-		verdict: { met: 'met', partly: 'partly met', not: 'not met' },
-		noReason: 'Step without a reason',
-		changed: 'Changed approach',
-		answerNow: 'Answer with what is known',
-		capped: 'Could not finish',
-		covered: (n: number) => `Already covered by item ${n}`,
-		doneLine: 'Done',
-		newOrder: 'new order',
-		running: 'running',
-		failed: 'failed',
-		blocked: 'not run again',
-		part: { why: 'Reason', expect: 'Expected', action: 'Action', result: 'Result', check: 'Check', progress: 'Progress', decision: 'Decision' },
-		stepNo: (n: number) => `Step ${n}`,
-		auto: ' (auto)',
-		autoMissing: 'auto (the AI did not give it)',
-		notGiven: 'not given',
-		notChecked: 'not checked yet',
-		level: { back: 'went backwards', none: 'no progress', little: 'moved a little', half: 'about half done', most: 'mostly done', done: 'item done', forward: 'moved forward', unknown: 'not known' },
-		decision: { continue: 'Continue', fix: 'Fix', change: 'Change direction' },
-		fixStep: (n: number) => `Fix step ${n}`,
-		fixDoneIn: (n: number) => `fixed in step ${n}`,
-		fixNotDone: 'not fixed yet',
-		wrongFixed: (n: number) => `Wrong - fixed in step ${n}`,
-		wrongNotFixed: 'Wrong - not fixed',
-		maybeWrongFixed: (n: number) => `Possibly wrong - changed again in step ${n}`,
-		maybeWrongNotFixed: 'Possibly wrong - not checked or fixed',
-		failedRedone: (n: number) => `Failed - done again in step ${n}`,
-		failedNotRedone: 'Failed - not done again',
-		fixing: (n: number) => `Fixing step ${n}`,
-		whyWrong: 'why it was wrong',
-		whyFix: 'why this fix',
-		itemsDone: (done: number, total: number) => `${done} of ${total} item${total === 1 ? '' : 's'} done`,
-		stepCounts: (steps: number, met: number, partly: number, not: number) => `${steps} step${steps === 1 ? '' : 's'}: ${met} met, ${partly} partly, ${not} not`,
-		gateLine: (g: IGateCounts) => `${g.rejected} call${g.rejected === 1 ? '' : 's'} sent back for missing parts${g.complied ? `, ${g.complied} then complied` : ''}${g.capped ? `, ${g.capped} ran with parts filled in by AnyAgent` : ''}`,
-		finalHead: 'Final check',
-		wrongChanges: 'Wrong changes',
-		requestDone: (yes: boolean) => `Request done: ${yes ? 'yes' : 'no'}`,
-		next: { done: 'Next: done', continue: 'Next: continue', new: 'Next: new direction' },
-		modelChanged: 'Change direction',
-		conclusion: 'Conclusion',
-		stepsNode: (n: number) => `Steps (${n})`,
-		conclusionsOnly: 'Conclusions only',
-		expandAll: 'Expand all',
-		collapseAll: 'Collapse all',
-		toolCall: 'Tool call (parameters and result)',
-		runOrder: (k: number) => `done ${k}${k === 1 ? 'st' : k === 2 ? 'nd' : k === 3 ? 'rd' : 'th'}`,
-		sameAbove: 'same as above',
-		actions: (n: number) => `${n} actions`,
-		stepsRange: (a: number, b: number) => `Steps ${a}-${b}`,
-		reasonCounts: (own: number, same: number, auto: number) => `Reasons: ${own} own · ${same} "same as above" · ${auto} filled in automatically`
-	},
-	zh: {
-		// allow-any-unicode-next-line
-		understood: '我理解你要：',
-		// allow-any-unicode-next-line
-		order: '顺序',
-		// allow-any-unicode-next-line
-		because: '因为',
-		// allow-any-unicode-next-line
-		doneWhen: '完成标准',
-		// allow-any-unicode-next-line
-		state: { open: '未开始', active: '进行中', done: '已完成', answered: '已回答', failed: '未能完成' },
-		// allow-any-unicode-next-line
-		notFinished: '未完成',
-		// allow-any-unicode-next-line
-		verdict: { met: '达成', partly: '部分达成', not: '未达成' },
-		// allow-any-unicode-next-line
-		noReason: '这一步没有说明原因',
-		// allow-any-unicode-next-line
-		changed: '换了做法',
-		// allow-any-unicode-next-line
-		answerNow: '用已知信息回答',
-		// allow-any-unicode-next-line
-		capped: '未能完成',
-		// allow-any-unicode-next-line
-		covered: (n: number) => `第 ${n} 项已经覆盖`,
-		// allow-any-unicode-next-line
-		doneLine: '完成',
-		// allow-any-unicode-next-line
-		newOrder: '新顺序',
-		// allow-any-unicode-next-line
-		running: '进行中',
-		// allow-any-unicode-next-line
-		failed: '失败',
-		// allow-any-unicode-next-line
-		blocked: '未重复执行',
-		// allow-any-unicode-next-line
-		part: { why: '理由', expect: '预期', action: '执行', result: '结果', check: '核验', progress: '进展', decision: '决定' },
-		// allow-any-unicode-next-line
-		stepNo: (n: number) => `第 ${n} 步`,
-		// allow-any-unicode-next-line
-		auto: '（自动）',
-		// allow-any-unicode-next-line
-		autoMissing: '自动补充（AI 没有给出）',
-		// allow-any-unicode-next-line
-		notGiven: '没有给出',
-		// allow-any-unicode-next-line
-		notChecked: '还没有核验',
-		// allow-any-unicode-next-line
-		level: { back: '倒退了', none: '没有进展', little: '推进了一点', half: '完成约一半', most: '大部分完成', done: '这一项完成', forward: '有推进', unknown: '不清楚' },
-		// allow-any-unicode-next-line
-		decision: { continue: '继续', fix: '修正', change: '换方向' },
-		// allow-any-unicode-next-line
-		fixStep: (n: number) => `修正第 ${n} 步`,
-		// allow-any-unicode-next-line
-		fixDoneIn: (n: number) => `在第 ${n} 步修正`,
-		// allow-any-unicode-next-line
-		fixNotDone: '还没有修正',
-		// allow-any-unicode-next-line
-		wrongFixed: (n: number) => `错了 - 已在第 ${n} 步修正`,
-		// allow-any-unicode-next-line
-		wrongNotFixed: '错了 - 没有修正',
-		// allow-any-unicode-next-line
-		maybeWrongFixed: (n: number) => `可能有错 - 第 ${n} 步又改了`,
-		// allow-any-unicode-next-line
-		maybeWrongNotFixed: '可能有错 - 没有核实也没有修正',
-		// allow-any-unicode-next-line
-		failedRedone: (n: number) => `失败 - 第 ${n} 步重做`,
-		// allow-any-unicode-next-line
-		failedNotRedone: '失败 - 没有重做',
-		// allow-any-unicode-next-line
-		fixing: (n: number) => `修正第 ${n} 步`,
-		// allow-any-unicode-next-line
-		whyWrong: '错在哪',
-		// allow-any-unicode-next-line
-		whyFix: '为什么这样修',
-		// allow-any-unicode-next-line
-		itemsDone: (done: number, total: number) => `已完成 ${done}/${total} 项`,
-		// allow-any-unicode-next-line
-		stepCounts: (steps: number, met: number, partly: number, not: number) => `${steps} 步：${met} 达成，${partly} 部分，${not} 未达成`,
-		// allow-any-unicode-next-line
-		gateLine: (g: IGateCounts) => `${g.rejected} 次调用因缺少部分被退回${g.complied ? `，${g.complied} 次随后补齐` : ''}${g.capped ? `，${g.capped} 次由 AnyAgent 补齐后运行` : ''}`,
-		// allow-any-unicode-next-line
-		finalHead: '最终核验',
-		// allow-any-unicode-next-line
-		wrongChanges: '改错的地方',
-		// allow-any-unicode-next-line
-		requestDone: (yes: boolean) => `请求完成：${yes ? '是' : '否'}`,
-		// allow-any-unicode-next-line
-		next: { done: '下一步：完成', continue: '下一步：继续', new: '下一步：换方向' },
-		// allow-any-unicode-next-line
-		modelChanged: '换方向',
-		// allow-any-unicode-next-line
-		conclusion: '结论',
-		// allow-any-unicode-next-line
-		stepsNode: (n: number) => `步骤（${n}）`,
-		// allow-any-unicode-next-line
-		conclusionsOnly: '只看结论',
-		// allow-any-unicode-next-line
-		expandAll: '全部展开',
-		// allow-any-unicode-next-line
-		collapseAll: '全部收起',
-		// allow-any-unicode-next-line
-		toolCall: '工具调用（参数和结果）',
-		// allow-any-unicode-next-line
-		runOrder: (k: number) => `第 ${k} 个做`,
-		// allow-any-unicode-next-line
-		sameAbove: '同上',
-		// allow-any-unicode-next-line
-		actions: (n: number) => `${n} 个动作`,
-		// allow-any-unicode-next-line
-		stepsRange: (a: number, b: number) => `第 ${a}-${b} 步`,
-		// allow-any-unicode-next-line
-		reasonCounts: (own: number, same: number, auto: number) => `理由：${own} 步自己写 · ${same} 步「同上」 · ${auto} 步自动补充`
-	}
+const WORDS: IntentWords = {
+	understood: 'I understood you want:',
+	order: 'Order',
+	because: 'because',
+	doneWhen: 'done when',
+	state: { open: 'not started', active: 'working on it', done: 'done', answered: 'answered', failed: 'could not finish' },
+	notFinished: 'not finished',
+	verdict: { met: 'met', partly: 'partly met', not: 'not met' },
+	noReason: 'Step without a reason',
+	changed: 'Changed approach',
+	answerNow: 'Answer with what is known',
+	capped: 'Could not finish',
+	covered: (n: number) => `Already covered by item ${n}`,
+	doneLine: 'Done',
+	newOrder: 'new order',
+	running: 'running',
+	failed: 'failed',
+	blocked: 'not run again',
+	part: { why: 'Reason', expect: 'Expected', action: 'Action', result: 'Result', check: 'Check', progress: 'Progress', decision: 'Decision' },
+	stepNo: (n: number) => `Step ${n}`,
+	auto: ' (auto)',
+	autoMissing: 'auto (the AI did not give it)',
+	notGiven: 'not given',
+	notChecked: 'not checked yet',
+	level: { back: 'went backwards', none: 'no progress', little: 'moved a little', half: 'about half done', most: 'mostly done', done: 'item done', forward: 'moved forward', unknown: 'not known' },
+	decision: { continue: 'Continue', fix: 'Fix', change: 'Change direction' },
+	fixStep: (n: number) => `Fix step ${n}`,
+	fixDoneIn: (n: number) => `fixed in step ${n}`,
+	fixNotDone: 'not fixed yet',
+	wrongFixed: (n: number) => `Wrong - fixed in step ${n}`,
+	wrongNotFixed: 'Wrong - not fixed',
+	maybeWrongFixed: (n: number) => `Possibly wrong - changed again in step ${n}`,
+	maybeWrongNotFixed: 'Possibly wrong - not checked or fixed',
+	failedRedone: (n: number) => `Failed - done again in step ${n}`,
+	failedNotRedone: 'Failed - not done again',
+	fixing: (n: number) => `Fixing step ${n}`,
+	whyWrong: 'why it was wrong',
+	whyFix: 'why this fix',
+	itemsDone: (done: number, total: number) => `${done} of ${total} item${total === 1 ? '' : 's'} done`,
+	stepCounts: (steps: number, met: number, partly: number, not: number) => `${steps} step${steps === 1 ? '' : 's'}: ${met} met, ${partly} partly, ${not} not`,
+	gateLine: (g: IGateCounts) => `${g.rejected} call${g.rejected === 1 ? '' : 's'} sent back for missing parts${g.complied ? `, ${g.complied} then complied` : ''}${g.capped ? `, ${g.capped} ran with parts filled in by AnyAgent` : ''}`,
+	finalHead: 'Final check',
+	wrongChanges: 'Wrong changes',
+	requestDone: (yes: boolean) => `Request done: ${yes ? 'yes' : 'no'}`,
+	next: { done: 'Next: done', continue: 'Next: continue', new: 'Next: new direction' },
+	modelChanged: 'Change direction',
+	conclusion: 'Conclusion',
+	stepsNode: (n: number) => `Steps (${n})`,
+	conclusionsOnly: 'Conclusions only',
+	expandAll: 'Expand all',
+	collapseAll: 'Collapse all',
+	toolCall: 'Tool call (parameters and result)',
+	runOrder: (k: number) => `done ${k}${k === 1 ? 'st' : k === 2 ? 'nd' : k === 3 ? 'rd' : 'th'}`,
+	sameAbove: 'same as above',
+	actions: (n: number) => `${n} actions`,
+	stepsRange: (a: number, b: number) => `Steps ${a}-${b}`,
+	reasonCounts: (own: number, same: number, auto: number) => `Reasons: ${own} own · ${same} "same as above" · ${auto} filled in automatically`
 };
 
-/** The labels of a timeline (English or Chinese). */
-export function intentWords(zh: boolean): IntentWords {
-	return zh ? WORDS.zh : WORDS.en;
+/**
+ * The labels of a timeline. CI-232: always English (the product's language); only what the AI wrote is in the user's
+ * language. Old saved timelines with `zh: true` show these English labels too.
+ */
+export function intentWords(): IntentWords {
+	return WORDS;
 }
 
 /** The state words of an item ("done", "could not finish", "not finished" for an open item of an ended run). */
 export function itemStateText(t: IIntentTimeline, it: IIntentItem): string {
-	const w = intentWords(t.zh);
+	const w = intentWords();
 	return t.ended && it.state === 'open' ? w.notFinished : w.state[it.state];
 }
 
-// allow-any-unicode-next-line
-/** "Order: 2 → 1 → 3, because ..." / "顺序：2 → 1 → 3，因为……" (undefined for a one-item plan). */
+/** "Order: 2 → 1 → 3, because ..." (undefined for a one-item plan; the reason is the AI's own words). */
 export function orderLine(t: IIntentTimeline): string | undefined {
 	if (t.items.length < 2) {
 		return undefined;
 	}
-	const w = intentWords(t.zh);
+	const w = intentWords();
 	const seq = t.order.join(' → ');
-	if (t.zh) {
-		// allow-any-unicode-next-line
-		return `${w.order}：${seq}${t.orderWhy ? `，${w.because}${t.orderWhy}` : ''}`;
-	}
-	return `${w.order}: ${seq}${t.orderWhy ? `, ${w.because} ${t.orderWhy.replace(/^because\s+/i, '')}` : ''}`;
+	// allow-any-unicode-next-line
+	return `${w.order}: ${seq}${t.orderWhy ? `, ${w.because} ${t.orderWhy.replace(/^(?:because\s+|因为\s*)/i, '')}` : ''}`;
 }
 
 /** The words of an item's title row ("1. Summarize the runs"). */
@@ -2017,8 +1869,6 @@ export function itemTitleText(it: IIntentItem): string {
 	return `${it.n}. ${it.title}`;
 }
 
-// allow-any-unicode-next-line
-const colonOf = (zh: boolean) => zh ? '：' : ': ';
 
 /** UI-190: the step with the real reason of `e`'s group (undefined: no group). */
 export function groupAnchor(t: IIntentTimeline, e: IIntentStepEntry): IIntentStepEntry | undefined {
@@ -2034,12 +1884,12 @@ export function reasonCounts(t: IIntentTimeline): { own: number; same: number; a
 	const own = steps.filter(e => !!e.why && !e.same).length;
 	const same = steps.filter(e => e.same).length;
 	const auto = steps.filter(e => !e.why && !e.same).length;
-	return { own, same, auto, text: intentWords(t.zh).reasonCounts(own, same, auto) };
+	return { own, same, auto, text: intentWords().reasonCounts(own, same, auto) };
 }
 
 /** UI-190: the reason of a step: the AI's, else its Action marked auto. */
 function reasonOf(t: IIntentTimeline, e: IIntentStepEntry): string {
-	const w = intentWords(t.zh);
+	const w = intentWords();
 	const anchor = groupAnchor(t, e);
 	if (e.same && anchor?.why) {
 		return `${anchor.why} (${w.sameAbove})`;
@@ -2049,8 +1899,8 @@ function reasonOf(t: IIntentTimeline, e: IIntentStepEntry): string {
 
 /** The one-line words of a timeline entry ("Read the run log to see the errors → not met: no errors in it"). */
 export function entryText(t: IIntentTimeline, e: IIntentEntry): string {
-	const w = intentWords(t.zh);
-	const colon = colonOf(t.zh);
+	const w = intentWords();
+	const colon = ': ';
 	switch (e.k) {
 		case 'step': {
 			const why = reasonOf(t, e);
@@ -2064,7 +1914,7 @@ export function entryText(t: IIntentTimeline, e: IIntentEntry): string {
 			const head = e.answerNow ? w.answerNow : e.byModel ? w.modelChanged : w.changed;
 			const order = e.order ? ` (${w.newOrder}${colon}${e.order.join(' → ')})` : '';
 			// allow-any-unicode-next-line
-			const body = [e.approach, e.why ? `${w.because}${t.zh ? '' : ' '}${e.why}` : ''].filter(Boolean).join(t.zh ? '，' : ', ');
+			const body = [e.approach, e.why ? `${w.because} ${e.why}` : ''].filter(Boolean).join(', ');
 			return `${head}${body ? `${colon}${body}` : ''}${order}`;
 		}
 		case 'done':
@@ -2088,8 +1938,8 @@ export interface IChainLine {
  * not give it)" (warn). A UI-188 step (no `no`) gives only what it has.
  */
 export function stepChain(t: IIntentTimeline, e: IIntentStepEntry): IChainLine[] {
-	const w = intentWords(t.zh);
-	const colon = colonOf(t.zh);
+	const w = intentWords();
+	const colon = ': ';
 	const missing = new Set(e.auto ?? []);
 	const lines: IChainLine[] = [];
 	const ui190 = e.no !== undefined;
@@ -2139,7 +1989,7 @@ export function stepChain(t: IIntentTimeline, e: IIntentStepEntry): IChainLine[]
 			text = `${n !== undefined ? w.fixStep(n) : w.decision.fix}${why}${fixesChange ? ` (${d.fixedBy !== undefined ? w.fixDoneIn(d.fixedBy) : w.fixNotDone})` : ''}`;
 		} else if (d.kind === 'change') {
 			// allow-any-unicode-next-line
-			text = `${w.decision.change}${d.approach || d.why ? colon : ''}${[d.approach, d.why ? `${w.because}${t.zh ? '' : ' '}${d.why}` : ''].filter(Boolean).join(t.zh ? '，' : ', ')}`;
+			text = `${w.decision.change}${d.approach || d.why ? colon : ''}${[d.approach, d.why ? `${w.because} ${d.why}` : ''].filter(Boolean).join(', ')}`;
 		} else {
 			text = `${w.decision.continue}${why}`;
 		}
@@ -2163,7 +2013,7 @@ export function stepChain(t: IIntentTimeline, e: IIntentStepEntry): IChainLine[]
 
 /** UI-190: a chain as plain text lines ("Reason: ..."). */
 export function chainText(t: IIntentTimeline, e: IIntentStepEntry): string[] {
-	const colon = colonOf(t.zh);
+	const colon = ': ';
 	return stepChain(t, e).map(l => `${l.label}${l.text ? `${colon}${l.text}` : ''}`);
 }
 
@@ -2171,7 +2021,7 @@ export function chainText(t: IIntentTimeline, e: IIntentStepEntry): string[] {
 export function overallProgress(t: IIntentTimeline): { done: number; total: number; text: string } {
 	// with the final check: the items it checks "met"; before it: the items done or answered
 	const done = t.final ? t.final.items.filter(i => i.check === 'met').length : t.items.filter(i => i.state === 'done' || i.state === 'answered').length;
-	return { done, total: t.items.length, text: intentWords(t.zh).itemsDone(done, t.items.length) };
+	return { done, total: t.items.length, text: intentWords().itemsDone(done, t.items.length) };
 }
 
 /** UI-190: an item's steps by their check: "3 steps: 2 met, 1 partly, 0 not" (no numbers are made up). */
@@ -2181,7 +2031,7 @@ export function itemProgress(t: IIntentTimeline, n: number): { steps: number; me
 	const partly = steps.filter(e => e.verdict === 'partly').length;
 	const not = steps.filter(e => e.verdict === 'not').length;
 	const last = [...steps].reverse().find(e => e.progress)?.progress;
-	return { steps: steps.length, met, partly, not, text: intentWords(t.zh).stepCounts(steps.length, met, partly, not), ...(last ? { last } : {}) };
+	return { steps: steps.length, met, partly, not, text: intentWords().stepCounts(steps.length, met, partly, not), ...(last ? { last } : {}) };
 }
 
 /** UI-190: the final evaluation as lines (label, text, auto). */
@@ -2190,8 +2040,8 @@ export function finalEvalLines(t: IIntentTimeline): { text: string; kind?: 'auto
 	if (!f) {
 		return [];
 	}
-	const w = intentWords(t.zh);
-	const colon = colonOf(t.zh);
+	const w = intentWords();
+	const colon = ': ';
 	const out: { text: string; kind?: 'auto' | 'wrong' | 'fixed' | 'head' }[] = [];
 	// UI-196 (Standard): no overall check was asked for; only the wrong changes are shown
 	const light = !!t.light;
@@ -2206,8 +2056,12 @@ export function finalEvalLines(t: IIntentTimeline): { text: string; kind?: 'auto
 	if (light) {
 		return out;
 	}
-	out.push({ text: `${w.requestDone(f.done)}${f.doneWhy ? `${colon}${f.doneWhy}` : ''}${f.doneAuto ? `${w.auto}` : ''}`, ...(f.doneAuto ? { kind: 'auto' as const } : {}) });
-	out.push({ text: `${w.next[f.next.kind]}${f.next.text ? `${colon}${f.next.text}` : ''}${f.next.auto ? `${w.auto}` : ''}`, ...(f.next.auto ? { kind: 'auto' as const } : {}) });
+	// the auto texts ("item 1, fix step 3") are made again here: an old record may hold them in another language
+	const left = leftTextOf(t.items.filter(it => it.state !== 'done' && it.state !== 'answered'), f.wrong.filter(x => x.fixedIn === undefined));
+	const doneWhy = f.doneAuto ? left : f.doneWhy;
+	const nextText = f.next.auto ? (f.next.kind === 'continue' ? left : '') : f.next.text;
+	out.push({ text: `${w.requestDone(f.done)}${doneWhy ? `${colon}${doneWhy}` : ''}${f.doneAuto ? `${w.auto}` : ''}`, ...(f.doneAuto ? { kind: 'auto' as const } : {}) });
+	out.push({ text: `${w.next[f.next.kind]}${nextText ? `${colon}${nextText}` : ''}${f.next.auto ? `${w.auto}` : ''}`, ...(f.next.auto ? { kind: 'auto' as const } : {}) });
 	return out;
 }
 
@@ -2217,8 +2071,8 @@ export function itemConclusion(t: IIntentTimeline, n: number): { text: string; t
 	if (!i) {
 		return undefined;
 	}
-	const w = intentWords(t.zh);
-	const colon = colonOf(t.zh);
+	const w = intentWords();
+	const colon = ': ';
 	return {
 		text: i.conclusion ?? w.notGiven,
 		textAuto: !!i.conclusionAuto || !i.conclusion,
@@ -2240,10 +2094,6 @@ export function unfixedChangesText(t: IIntentTimeline): string | undefined {
 	}
 	return open.map(e => {
 		const why = e.wrong?.why ?? e.wrong?.signal;
-		if (t.zh) {
-			// allow-any-unicode-next-line
-			return `**没有修正：**第 ${e.no} 步（${e.act}）${e.wrong?.status === 'wrong' ? '改错了' : '可能改错了'}${why ? `：${why}` : ''}。这一步没有被修正。`;
-		}
 		return `**Not fixed:** step ${e.no} (${e.act}) ${e.wrong?.status === 'wrong' ? 'was wrong' : 'may be wrong'}${why ? `: ${why}` : ''}. It was not fixed.`;
 	}).join('\n\n');
 }
@@ -2259,10 +2109,10 @@ export function groupedTimeline(t: IIntentTimeline): { item: IIntentItem; entrie
 
 /** The timeline as plain text (Copy of the whole timeline; also the steps of a reopened chat in a test). */
 export function timelineText(t: IIntentTimeline): string {
-	const w = intentWords(t.zh);
+	const w = intentWords();
 	const lines = [w.understood];
 	for (const it of t.items) {
-		lines.push(`${itemTitleText(it)} [${itemStateText(t, it)}]${it.doneWhen ? ` (${w.doneWhen}${colonOf(t.zh)}${it.doneWhen})` : ''}`);
+		lines.push(`${itemTitleText(it)} [${itemStateText(t, it)}]${it.doneWhen ? ` (${w.doneWhen}${': '}${it.doneWhen})` : ''}`);
 	}
 	const order = orderLine(t);
 	if (order) {
@@ -2295,7 +2145,7 @@ export function timelineText(t: IIntentTimeline): string {
 		}
 		const c = itemConclusion(t, g.item.n);
 		if (c) {
-			lines.push(`  ${w.conclusion}${colonOf(t.zh)}${c.text}${c.textAuto ? w.auto : ''}`, `    ${c.checkLine}${c.checkAuto ? w.auto : ''}`);
+			lines.push(`  ${w.conclusion}${': '}${c.text}${c.textAuto ? w.auto : ''}`, `    ${c.checkLine}${c.checkAuto ? w.auto : ''}`);
 		}
 	}
 	const fin = finalEvalLines(t);

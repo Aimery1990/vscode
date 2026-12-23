@@ -1119,7 +1119,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			// UI-187: the wrap-up, tools-off and nudge messages name the answer language (from the Goal and Rules)
 			...(languageRule ? { languageRule } : {}),
 			// UI-188: the items the Goal asks for and their order first; every tool call says its item, why and the last verdict
-			intent: { request: input.goal, zh: cardLanguage === 'Chinese' },
+			intent: { request: input.goal },
 			// CI-191: older tool results become stubs (in batches, so the provider cache keeps hitting), a long
 			// conversation is folded into notes, and close to a limit the AI is told to deliver what it has
 			longRun: { stubs: AGENT_LONG_RUN_STUBS, foldAtChars: AGENT_FOLD_AT_CHARS, wrapUp: AGENT_WRAP_UP, baseUserMessage, ...(input.resume?.notes ? { priorNotes: input.resume.notes } : {}) },

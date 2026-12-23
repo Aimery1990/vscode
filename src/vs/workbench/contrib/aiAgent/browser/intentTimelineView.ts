@@ -116,10 +116,9 @@ export function intentTimelineCopyText(t: IIntentTimeline, stepText: (index: num
 	t.entries.forEach((e, i) => {
 		if (e.k === 'step') {
 			const full = stepText(i);
+			const head = e.no !== undefined ? intentWords().stepNo(e.no) : entryText(t, e);
 			// allow-any-unicode-next-line
-			const head = e.no !== undefined ? intentWords(t.zh).stepNo(e.no) : entryText(t, e);
-			// allow-any-unicode-next-line
-			steps.push(`--- ${t.zh ? '第' : 'Item '}${e.item}${t.zh ? ' 项' : ''} · ${head} ---\n${e.no !== undefined ? `${chainText(t, e).join('\n')}\n\n` : ''}${full ?? e.tool}`);
+			steps.push(`--- Item ${e.item} · ${head} ---\n${e.no !== undefined ? `${chainText(t, e).join('\n')}\n\n` : ''}${full ?? e.tool}`);
 		}
 	});
 	return steps.length ? `${timelineText(t)}\n\n${steps.join('\n\n')}` : timelineText(t);
@@ -155,8 +154,7 @@ function renderChain(host: HTMLElement, t: IIntentTimeline, e: IIntentStepEntry,
 	if (!lines.length) {
 		return;
 	}
-	// allow-any-unicode-next-line
-	const colon = t.zh ? '：' : ': ';
+	const colon = ': ';
 	const box = append(host, $('div.intent-chain'));
 	for (const l of lines) {
 		const row = append(box, $(`div.intent-chain-line.intent-chain-${l.part}`, { 'data-part': l.part, ...(l.kind ? { 'data-kind': l.kind } : {}), ...(l.link !== undefined ? { 'data-link': String(l.link) } : {}) }));
@@ -184,11 +182,10 @@ function textButton(label: string, onClick: () => void): HTMLButtonElement {
 /** Draws `t` into `parent` (its content is replaced). */
 export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o: IIntentTimelineViewOptions): void {
 	clearNode(parent);
-	const w = intentWords(t.zh);
+	const w = intentWords();
 	const running = !!o.running && !t.ended;
 	const chained = t.entries.some(e => e.k === 'step' && e.no !== undefined);
-	// allow-any-unicode-next-line
-	const colon = t.zh ? '：' : ': ';
+	const colon = ': ';
 	const redraw = () => renderIntentTimeline(parent, t, o);
 	/** A collapsible node: open = its default unless the user toggled it (`key` in `o.open`). */
 	const node = (host: HTMLElement, cls: string, key: number, def: boolean, attrs: Record<string, string> = {}) => {
@@ -244,8 +241,7 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 		}
 		append(text, $('span.intent-group-count')).textContent = ` · ${w.actions(members.length)}`;
 		const copyText = () => [w.stepsRange(first.e.no ?? 0, last.no ?? 0), `${w.part.why}${colon}${anchor.why ?? ''}`, ...members.map(m => `- ${w.stepNo(m.e.no ?? 0)}: ${m.e.act ?? m.e.tool} -> ${m.e.got ?? ''}\n${o.stepText(m.index) ?? m.e.tool}`), ...chainText(t, last).filter(l => [w.part.result, w.part.check, w.part.progress, w.part.decision].some(label => l.startsWith(label)))].join('\n');
-		// allow-any-unicode-next-line
-		append(summary, copyButton(t.zh ? '复制这组步骤（完整调用和结果）' : 'Copy these steps (full calls and results)', copyText, o));
+		append(summary, copyButton('Copy these steps (full calls and results)', copyText, o));
 		const detail = append(grp, $('.intent-node-body.intent-step-detail'));
 		const box = append(detail, $('div.intent-chain'));
 		const line = (part: string, label: string, value: string, kind?: string) => {
@@ -279,8 +275,7 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 	const head = append(root, $('.intent-head'));
 	append(head, icon(Codicon.checklist));
 	append(head, $('span.intent-head-text')).textContent = w.understood;
-	// allow-any-unicode-next-line
-	append(head, copyButton(t.zh ? '复制完整过程（每一步的调用和结果）' : 'Copy how the AI worked (every step in full)', () => intentTimelineCopyText(t, o.stepText), o));
+	append(head, copyButton('Copy how the AI worked (every step in full)', () => intentTimelineCopyText(t, o.stepText), o));
 	const tools = append(root, $('.intent-tree-tools'));
 	append(tools, textButton(w.conclusionsOnly, () => setAll(k => k === 'item' || k === 'conclusion' || k === 'final'))).dataset.action = 'conclusions';
 	append(tools, textButton(w.expandAll, () => setAll(() => true))).dataset.action = 'expand';
@@ -332,8 +327,7 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 		append(ih, itemIcon(t, it, running));
 		const title = append(ih, $('span.intent-item-text'));
 		append(title, $('span.intent-item-title')).textContent = itemTitleText(it);
-		// allow-any-unicode-next-line
-		append(title, $('span.intent-item-state')).textContent = t.zh ? `（${itemStateText(t, it)}）` : ` (${itemStateText(t, it)})`;
+		append(title, $('span.intent-item-state')).textContent = ` (${itemStateText(t, it)})`;
 		const k = t.order.indexOf(it.n);
 		if (t.items.length > 1 && k >= 0 && t.order.join() !== [...t.order].sort((a, b) => a - b).join()) {
 			append(title, $('span.intent-run-order')).textContent = w.runOrder(k + 1);
@@ -390,8 +384,7 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 				const step = node(sb, 'intent-step', index, false, { 'data-entry': String(index), 'data-state': e.state, ...(e.no !== undefined ? { 'data-no': String(e.no) } : {}), ...(e.verdict ? { 'data-verdict': e.verdict } : {}), ...(e.why ? {} : { 'data-no-reason': 'true' }), ...(e.wrong ? { 'data-wrong': e.wrong.fixedIn !== undefined ? 'fixed' : 'open' } : {}), ...(e.fixes ? { 'data-fixes': String(e.fixes.step) } : {}) });
 				// a click opens / closes the step only: its ticket IDs are not made into ticket links on the ticket page (the
 				// NO_TICKET_MENTIONS_ATTRIBUTE of workspacesExplorer/browser/ticketMentionChips.ts); the IDs in the full call are
-				// allow-any-unicode-next-line
-				const summary = append(step, $('summary.intent-node-head', { title: t.zh ? '点击展开这一步' : 'Click to open this step', 'data-no-ticket-mentions': 'true' }));
+				const summary = append(step, $('summary.intent-node-head', { title: 'Click to open this step', 'data-no-ticket-mentions': 'true' }));
 				chevron(summary);
 				append(summary, entryIcon(e, running));
 				const text = append(summary, $('span.intent-entry-text'));
@@ -411,8 +404,7 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 					append(text, $('span')).textContent = words;
 					append(text, $('span.intent-step-tool')).textContent = e.tool;
 				}
-				// allow-any-unicode-next-line
-				append(summary, copyButton(t.zh ? '复制这一步（完整调用和结果）' : 'Copy this step (full call and result)', () => `${chain ? `${w.stepNo(e.no!)}\n${chainText(t, e).join('\n')}` : words}\n\n${o.stepText(index) ?? e.tool}`, o));
+				append(summary, copyButton('Copy this step (full call and result)', () => `${chain ? `${w.stepNo(e.no!)}\n${chainText(t, e).join('\n')}` : words}\n\n${o.stepText(index) ?? e.tool}`, o));
 				const detail = append(step, $('.intent-node-body.intent-step-detail'));
 				if (chain) {
 					renderChain(detail, t, e);

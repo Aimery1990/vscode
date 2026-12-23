@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IPermissionRequest } from '../../aiAgent/common/permissionRequest.js';
-import { permissionRequests, renderLeftOutNote, renderPermissionRequest } from '../../aiAgent/browser/permissionRequests.js';
+import { permissionRequests, renderLeftOutNote, renderPermissionRequest, isAccessPanelOpen } from '../../aiAgent/browser/permissionRequests.js';
 import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { copyIconButton as sharedCopyIconButton, showCopied } from '../../../browser/copyIconButton.js';
@@ -1233,6 +1233,11 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 	// UI-175: a running card is drawn again each second; a mouse press inside it holds that until the press ends, so a
 	// click on a button (Copy all steps) is never lost to a button drawn again between press and release
 	if (holdWhilePressed(parent, () => renderAiAgentRunView(parent, state, onCopy, onOpen))) {
+		return;
+	}
+	// CI-235: the user is answering a request in its "Allow access…" panel (PIN, For, Where): no redraw until it closes
+	// (the next redraw after it closes draws the new state)
+	if (state.running && state.permissionRequest && isAccessPanelOpen(state.permissionRequest.id) && parent.isConnected && parent.childElementCount > 0) {
 		return;
 	}
 	const kept = openStateOf(parent, state.running);

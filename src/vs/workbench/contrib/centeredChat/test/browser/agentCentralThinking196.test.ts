@@ -66,17 +66,17 @@ suite('UI-196 Agent Central Thinking level', () => {
 	const tool = (name: string): IAgentLoopTool => ({ name, description: name, inputSchema: { type: 'object', properties: { ticket_id: { type: 'string' } } } });
 	const TOOLS = [tool('anyagent_get_ticket_data'), tool('anyagent_update_ticket')];
 	const FULL = 'Agent Central first line.\n' + 'Rules. '.repeat(400);
-	const partsAt = (level: AgentCentralThinking) => centralRequestParts(level, { fullSystemPrompt: FULL, identity: 'IDENTITY', languageRule: 'LANG', tools: TOOLS, request: 'Q', zh: false });
+	const partsAt = (level: AgentCentralThinking) => centralRequestParts(level, { fullSystemPrompt: FULL, identity: 'IDENTITY', languageRule: 'LANG', tools: TOOLS, request: 'Q' });
 
 	test('request parts per level: Quick has no tools, no plan and the short prompt; Standard a light plan; Deep the full one', () => {
 		const q = partsAt('quick');
 		assert.deepStrictEqual([q.tools.length, q.intent, q.effort, q.answerChecks], [0, undefined, 'off', false]);
 		assert.ok(!q.systemPrompt.includes('Rules.') && q.systemPrompt.includes('IDENTITY') && q.systemPrompt.includes('LANG'));
 		const s = partsAt('standard');
-		assert.deepStrictEqual([s.tools.length, s.intent, s.effort, s.answerChecks], [2, { request: 'Q', zh: false, light: true }, 'default', true]);
+		assert.deepStrictEqual([s.tools.length, s.intent, s.effort, s.answerChecks], [2, { request: 'Q', light: true }, 'default', true]);
 		assert.ok(s.systemPrompt.startsWith('Agent Central first line.\nIDENTITY\nRules.'));
 		const d = partsAt('deep');
-		assert.deepStrictEqual([d.tools.length, d.intent, d.effort, d.answerChecks], [2, { request: 'Q', zh: false }, 'high', true]);
+		assert.deepStrictEqual([d.tools.length, d.intent, d.effort, d.answerChecks], [2, { request: 'Q' }, 'high', true]);
 		assert.ok(q.systemPrompt.length * 5 < d.systemPrompt.length);
 	});
 
@@ -158,7 +158,7 @@ suite('UI-196 Agent Central Thinking level', () => {
 
 	test('light tracker and timeline: no gate with one item; the chain and the final evaluation are short', () => {
 		const one = parseIntentPlan('{"items":[{"title":"Item","done_when":"d"}]}', 'Q').plan;
-		const t = new IntentTracker(one, false, undefined, true);
+		const t = new IntentTracker(one, undefined, true);
 		assert.deepStrictEqual(t.gate({}, 1), { run: true, auto: [] });
 		t.onCall('anyagent_get_ticket_data', stripStepFields({ step_why: 'Read', step_expect: 'title' }).fields, 1, { ticket_id: 'U1-0001' });
 		t.onResult(0, 'ok', false, '{"success":true}');
@@ -170,7 +170,7 @@ suite('UI-196 Agent Central Thinking level', () => {
 		assert.ok(t.fieldsReminder().endsWith('Fill plan_item/step_why/step_expect on every tool call.'));
 		assert.ok(!planBlock(one, true).includes('[eval]') && planBlock(one).includes('[eval]'));
 		const two = parseIntentPlan('{"items":[{"title":"A","done_when":"a"},{"title":"B","done_when":"b"}]}', 'Q').plan;
-		const t2 = new IntentTracker(two, false, undefined, true);
+		const t2 = new IntentTracker(two, undefined, true);
 		t2.onCall('anyagent_get_ticket_data', { why: 'w', expect: 'e' }, 1, {});
 		assert.deepStrictEqual(t2.gate({ why: 'w', expect: 'e' }, 2), { run: true, auto: [] }, 'no check asked on the next turn');
 		assert.deepStrictEqual(withStepFields({ type: 'object', properties: {} }, { fields: LIGHT_STEP_FIELDS, required: false }).added, [...LIGHT_STEP_FIELDS]);
