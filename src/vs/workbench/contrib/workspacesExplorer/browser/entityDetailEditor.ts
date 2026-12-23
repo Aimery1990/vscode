@@ -201,6 +201,7 @@ import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { ATTACHMENT_DOWNLOAD_LABEL, ATTACHMENT_DOWNLOAD_TOOLTIP, ATTACHMENT_OPEN_TOOLTIP, attachmentOpenKind, isPlainAttachmentName } from '../common/ticketAttachmentOpen.js';
 import { IMediaSubtitleStore, readMediaSubtitleDocument, writeMediaSubtitleDocument } from '../../voiceModels/browser/mediaSubtitleJob.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
+import { overlayHostOf } from '../../../browser/overlayHost.js';
 
 const ttPolicy = createTrustedTypesPolicy('entityDetailEditor', { createHTML: (value: string) => value })
 	|| createTrustedTypesPolicy('htmlToMarkdown', { createHTML: (value: string) => value });
@@ -8600,7 +8601,7 @@ export class EntityDetailEditor extends EditorPane {
 			await this._applyTicketJsonPayload(parsed, btnEl);
 		};
 
-		mainWindow.document.body.appendChild(overlay);
+		overlayHostOf(mainWindow).appendChild(overlay);
 		setTimeout(() => {
 			textarea.focus();
 			textarea.select();
@@ -13491,7 +13492,7 @@ ${rawErr}
 			}
 		};
 		mainWindow.document.addEventListener('keydown', onKeyDown);
-		mainWindow.document.body.appendChild(overlay);
+		overlayHostOf(mainWindow).appendChild(overlay);
 	}
 
 	private async _savePromptDataFromCard(card: HTMLElement, fieldKey: string, outputOverride?: string, note?: string): Promise<Record<string, unknown>> {
@@ -16841,7 +16842,7 @@ ${rawErr}
 					} else {
 						tipEl.textContent = text;
 					}
-					mainWindow.document.body.appendChild(tipEl);
+					overlayHostOf(mainWindow).appendChild(tipEl);
 					const rect = targetEl.getBoundingClientRect();
 					const tipRect = tipEl.getBoundingClientRect();
 					let left = rect.left + (rect.width / 2) - (tipRect.width / 2);

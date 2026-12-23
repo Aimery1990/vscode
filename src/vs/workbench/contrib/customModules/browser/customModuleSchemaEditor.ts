@@ -123,6 +123,7 @@ import { describeSchedule, IScheduleCardState, parseScheduleStateFile, pickSched
 import { pickCheckConfig } from '../common/checkComponent.js';
 import { canIgnoreError, isIgnoreErrorOn, setIgnoreError } from '../common/ignoreError.js';
 import { WORKFLOW_ICON } from '../../workflowsManager/common/workflowIcon.js';
+import { overlayHostOf } from '../../../browser/overlayHost.js';
 
 
 /**
@@ -14626,7 +14627,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 							const popupWindow = getWindow(targetInp);
 							if (!popupEl) {
-								popupEl = append(popupWindow.document.body, $('div.anyagent-var-autocomplete-popup', {
+								popupEl = append(overlayHostOf(popupWindow), $('div.anyagent-var-autocomplete-popup', {
 									style: 'position: fixed; z-index: 25000; min-width: 240px; max-width: 420px; max-height: 230px; overflow-y: auto; background: #141925; border: 1px solid rgba(56, 189, 248, 0.45); border-radius: 6px; padding: 4px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65); display: flex; flex-direction: column; gap: 2px;'
 								}));
 							}
@@ -14857,7 +14858,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 							const popupWindow = getWindow(targetInp);
 							if (!handlePopupEl) {
-								handlePopupEl = append(popupWindow.document.body, $('div.anyagent-handle-autocomplete-popup', {
+								handlePopupEl = append(overlayHostOf(popupWindow), $('div.anyagent-handle-autocomplete-popup', {
 									style: 'position: fixed; z-index: 25000; min-width: 240px; max-width: 420px; max-height: 220px; overflow-y: auto; background: #171424; border: 1px solid rgba(192, 132, 252, 0.55); border-radius: 6px; padding: 4px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65); display: flex; flex-direction: column; gap: 2px;'
 								}));
 							}
@@ -17518,7 +17519,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 			existing.remove();
 		}
 
-		const overlay = append(getWindow(promptTextarea).document.body, $('div.schema-sent-prompt-modal-overlay', {
+		const overlay = append(overlayHostOf(getWindow(promptTextarea)), $('div.schema-sent-prompt-modal-overlay', {
 			style: 'position: fixed; inset: 0; background: rgba(0, 0, 0, 0.72); z-index: 10000; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(3px); padding: 24px; box-sizing: border-box;'
 		}));
 		activeSentPromptModalOverlay = overlay;
@@ -18306,7 +18307,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 			}
 
 			const targetWindow = getWindow(targetEl);
-			targetWindow.document.body.appendChild(tipEl);
+			overlayHostOf(targetWindow).appendChild(tipEl);
 			const rect = targetEl.getBoundingClientRect();
 			const tipRect = tipEl.getBoundingClientRect();
 			let left = rect.left + (rect.width / 2) - (tipRect.width / 2);

@@ -12,6 +12,7 @@ import { joinPath } from '../../../../base/common/resources.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { diagramEditorIcon } from './diagramEditorInput.js';
+import { overlayHostOf } from '../../../browser/overlayHost.js';
 
 export interface IDiagramDialogResult {
 	name: string;
@@ -269,6 +270,6 @@ export async function createDiagramDialog(
 	};
 
 	activeDiagramDialogOverlay = overlay;
-	mainWindow.document.body.appendChild(overlay);
+	overlayHostOf(mainWindow).appendChild(overlay);
 	setTimeout(() => nameInput.focus(), 50);
 }

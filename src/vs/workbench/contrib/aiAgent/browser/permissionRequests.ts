@@ -10,6 +10,7 @@ import { Emitter, Event } from '../../../../base/common/event.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { INotificationHandle, INotificationService, NotificationPriority, Severity } from '../../../../platform/notification/common/notification.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { closeOnEscapeAndOutsideClick, overlayHostOf } from '../../../browser/overlayHost.js';
 import { IPermissionAnswer, IPermissionRequest, shortRequestSentence } from '../common/permissionRequest.js';
 import { agentPermissionsForViews } from './agentPermissionsService.js';
 import { renderAccessPanel } from './accessPanel.js';
@@ -329,20 +330,24 @@ function renderPrivateButtons(box: HTMLElement, row: HTMLElement, controls: HTML
  * the identity check cannot be done in a notification). Closes when the request is answered.
  */
 export function openPermissionRequestDialog(request: IPermissionRequest): void {
-	const doc = mainWindow.document;
-	const overlay = append(doc.body, $('div.anyagent-permission-dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': request.heading ?? 'Permission request', style: 'position: fixed; inset: 0; z-index: 2600; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.35);' }));
-	const panel = append(overlay, $('div', { style: 'width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 64px); overflow: auto; padding: 4px 12px; border-radius: 6px; background: var(--vscode-editorWidget-background); box-shadow: 0 4px 24px rgba(0, 0, 0, 0.35);' }));
+	// CI-233: inside the workbench container (the theme colours are set there, not on the body)
+	const overlay = append(overlayHostOf(mainWindow), $('div.anyagent-permission-dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': request.heading ?? 'Permission request', style: 'position: fixed; inset: 0; z-index: 2600; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.35);' }));
+	const panel = append(overlay, $('div', { style: 'width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 64px); overflow: auto; padding: 4px 12px; border-radius: 6px; background: var(--vscode-editorWidget-background, #1e1e1e); color: var(--vscode-foreground, #cccccc); box-shadow: 0 4px 24px rgba(0, 0, 0, 0.35);' }));
 	const close = append(panel, $<HTMLButtonElement>('button.anyagent-permission-dialog-close', { type: 'button', title: 'Close (the run keeps waiting for your answer)', 'aria-label': 'Close', style: 'float: right; margin-top: 6px; background: none; border: none; color: var(--vscode-foreground); cursor: pointer;' }));
 	append(close, $(`span${ThemeIcon.asCSSSelector(Codicon.close)}`, { 'aria-hidden': 'true' }));
-	close.onclick = () => overlay.remove();
-	renderPermissionRequest(panel, request, a => {
+	// CI-233: Escape, a click on the dim area and the X only close the dialog: the run keeps waiting for the answer
+	const closeDialog = closeOnEscapeAndOutsideClick(overlay, panel, () => {
+		gone.dispose();
 		overlay.remove();
+	});
+	close.onclick = () => closeDialog();
+	renderPermissionRequest(panel, request, a => {
+		closeDialog();
 		permissionRequests.answer(request.id, a);
 	});
 	const gone = permissionRequests.onDidChange(r => {
 		if (r.id === request.id && !permissionRequests.isWaiting(request.id)) {
-			gone.dispose();
-			overlay.remove();
+			closeDialog();
 		}
 	});
 }
@@ -451,15 +456,17 @@ export function renderLeftOutNote(parent: HTMLElement, key: string): HTMLElement
 export function openAllowAccessDialog(key: string): void {
 	const call = leftOutCallOf(key);
 	const service = agentPermissionsForViews();
-	const doc = mainWindow.document;
-	const overlay = append(doc.body, $('div.anyagent-allow-access-dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Allow access to protected items', style: 'position: fixed; inset: 0; z-index: 2600; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.35);' }));
-	const panel = append(overlay, $('div', { style: 'width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 64px); overflow: auto; padding: 10px 14px; border-radius: 6px; background: var(--vscode-editorWidget-background); color: var(--vscode-foreground); box-shadow: 0 4px 24px rgba(0, 0, 0, 0.35); display: flex; flex-direction: column; gap: 8px; font-size: 12.5px;' }));
+	// CI-233: inside the workbench container (the theme colours are set there, not on the body)
+	const overlay = append(overlayHostOf(mainWindow), $('div.anyagent-allow-access-dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Allow access to protected items', style: 'position: fixed; inset: 0; z-index: 2600; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.35);' }));
+	const panel = append(overlay, $('div', { style: 'width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 64px); overflow: auto; padding: 10px 14px; border-radius: 6px; background: var(--vscode-editorWidget-background, #1e1e1e); color: var(--vscode-foreground, #cccccc); box-shadow: 0 4px 24px rgba(0, 0, 0, 0.35); display: flex; flex-direction: column; gap: 8px; font-size: 12.5px;' }));
 	const head = append(panel, $('div', { style: 'display: flex; align-items: center; gap: 6px; font-weight: 600;' }));
 	append(head, $(`span${ThemeIcon.asCSSSelector(Codicon.lock)}`, { 'aria-hidden': 'true' }));
 	append(head, $('span', { style: 'flex: 1;' }, 'Allow access to protected items'));
 	const close = append(head, $<HTMLButtonElement>('button.anyagent-allow-access-close', { type: 'button', title: 'Close', 'aria-label': 'Close', style: 'background: none; border: none; color: var(--vscode-foreground); cursor: pointer;' }));
 	append(close, $(`span${ThemeIcon.asCSSSelector(Codicon.close)}`, { 'aria-hidden': 'true' }));
-	close.onclick = () => overlay.remove();
+	// CI-233: Escape and a click on the dim area close it too
+	const closeDialog = closeOnEscapeAndOutsideClick(overlay, panel);
+	close.onclick = () => closeDialog();
 	if (!call || !service) {
 		append(panel, $('div', undefined, 'This result can no longer be run again. Run the request again instead.'));
 		return;
@@ -468,7 +475,7 @@ export function openAllowAccessDialog(key: string): void {
 	const status = append(panel, $('div.anyagent-allow-access-status', { role: 'status', style: 'opacity: 0.9;' }));
 	void renderAccessPanel(panel, service, { entries: call.entries, project: call.project, workspace: call.workspace, level: call.level ?? 'read', who: call.who, reason: 'see what was left out' }).then(result => {
 		if (!result) {
-			overlay.remove();
+			closeDialog();
 			return;
 		}
 		status.textContent = result.duration === 'once' ? 'Allowed for the run again only.' : 'Allowed. You can revoke it in Settings > Workspace Permissions.';

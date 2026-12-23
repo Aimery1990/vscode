@@ -128,6 +128,7 @@ import { AgentWorkspaceChip } from './agentWorkspaceChip.js';
 import { chatWorkspace, chatWorkspacePromptBlock, IChatModelChoice, IWebChatModels, modelsOfCredential, parseWebModelChoice, parseWebWorkspaceChoice, validChatModel, webChatModels, workspaceCodeOf } from '../common/agentCentralChatSettings.js';
 import { AGENT_CENTRAL_THINKING_STORAGE_KEY, AgentCentralThinking, centralRequestParts, chatThinking, DEFAULT_AGENT_CENTRAL_THINKING, parseThinking, quickSystemPrompt, thinkingSettings } from '../common/agentCentralThinking.js';
 import { createThinkingControl, IThinkingControl } from './agentCentralThinkingControl.js';
+import { overlayHostOf } from '../../../browser/overlayHost.js';
 
 interface IAttachment {
 	name: string;
@@ -942,7 +943,7 @@ export class CenteredChatWidget extends Disposable {
 		if (!ancNode || !ancNode.children || ancNode.children.length === 0) { return; }
 
 		const targetDocument = anchorEl.ownerDocument;
-		const menu = append(targetDocument.body, $('.context-breadcrumb-dropdown'));
+		const menu = append(overlayHostOf(targetDocument), $('.context-breadcrumb-dropdown'));
 		menu.style.position = 'fixed';
 		menu.style.zIndex = '100002';
 		menu.style.background = '#1e1e1e';
