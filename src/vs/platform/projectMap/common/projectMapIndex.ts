@@ -290,6 +290,23 @@ export async function buildProjectIndex(fs: IIndexFs, folder: string, o: IBuildO
 	return { index, reused, read };
 }
 
+/**
+ * CI-250 (ANYAG-1019): a stored map without the entries `isOut` names (a location that became protected after the map
+ * was made): files, folders left out and guide texts; what the project is and its commands when they came from such a
+ * file (the next build reads them again). Undefined: the map names nothing of it.
+ */
+export function withoutEntries(index: IProjectIndex, isOut: (rel: string) => boolean): IProjectIndex | undefined {
+	const files = index.files.filter(f => !isOut(f.p));
+	const skipped = (index.skipped ?? []).filter(s => !isOut(s.replace(/\/+$/, '')) && !isOut(`${s.replace(/\/+$/, '')}/x`));
+	const guides = (index.guides ?? []).filter(g => !isOut(g.path));
+	const fewerGuides = guides.length !== (index.guides ?? []).length;
+	if (files.length === index.files.length && skipped.length === (index.skipped ?? []).length && !fewerGuides) {
+		return undefined;
+	}
+	const source = fewerGuides || COMMAND_FILES.some(c => isOut(c));
+	return { ...index, files, skipped, guides, ...(source ? { intro: '', commands: [] } : {}) };
+}
+
 /** True when the files of two maps are the same (then nothing needs to be written again). */
 export function sameFiles(a: IProjectIndex, b: IProjectIndex): boolean {
 	if (a.files.length !== b.files.length) {
@@ -338,7 +355,7 @@ export function guidePaths(files: readonly IMapFile[]): string[] {
 	return out;
 }
 
-const COMMAND_FILES: readonly string[] = ['package.json', 'Makefile', 'makefile', 'GNUmakefile', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'justfile', 'Justfile'];
+export const COMMAND_FILES: readonly string[] = ['package.json', 'Makefile', 'makefile', 'GNUmakefile', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'justfile', 'Justfile'];
 
 const SCRIPT_ORDER: readonly string[] = ['build', 'compile', 'test', 'lint', 'typecheck', 'check', 'start', 'dev', 'watch', 'format', 'clean'];
 

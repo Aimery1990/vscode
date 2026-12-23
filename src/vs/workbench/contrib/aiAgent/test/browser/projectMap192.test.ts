@@ -140,6 +140,8 @@ suite('CI-192 project map tools and notes', () => {
 
 	/** The shared-process service of the tests: the same indexer over the file service of the test. */
 	class TestNodeService implements IProjectMapNodeService {
+		async findMaps() { return { files: [], incomplete: false }; }
+		async cleanMap() { return true; }
 		declare readonly _serviceBrand: undefined;
 		readonly held = new Map<string, IProjectIndex>();
 		builds = 0;
