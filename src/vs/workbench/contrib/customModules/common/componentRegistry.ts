@@ -1970,7 +1970,7 @@ export const COMPONENT_SPECS = {
 			{ name: 'readerKind', kind: 'string', role: 'state', description: 'Document kind: pdf | markdown | text.' },
 			{ name: 'readerPage', kind: 'number', role: 'state', description: 'Current PDF page (1-based).' },
 			{ name: 'readerZoom', kind: 'number', role: 'state', description: 'Zoom factor for the PDF view (default 1).' },
-			{ name: 'readerAudioClips', kind: 'objectArray', role: 'state', description: 'Generated read-aloud clips: [{path, text, at?, noteTicketId?}] (audio file path and its text).' }
+			{ name: 'readerAudioClips', kind: 'objectArray', role: 'state', description: 'Generated read-aloud clips: [{fileName, text, source?, createdAt?}] (audio file name inside attachments/reader-audio/ and the text it speaks).' }
 		],
 		outputs: [
 			{ name: '{var}', type: 'object', when: 'both', description: 'the stored reader value (selected file, page, zoom, audio clips)' },

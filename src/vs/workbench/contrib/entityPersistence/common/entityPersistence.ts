@@ -905,8 +905,8 @@ export interface ICustomField {
 	readerPage?: number | string;
 	/** Reader component: zoom factor of the document pane (0.5 - 3). */
 	readerZoom?: number;
-	/** Reader component: generated read-aloud audio files (path relative to the ticket folder + the spoken text). */
-	readerAudioClips?: Array<{ path: string; text: string; at?: string; noteTicketId?: string }>;
+	/** Reader component: generated read-aloud audio files (name inside attachments/reader-audio/ + the spoken text). See `reader/common/reader.ts` IReaderAudioClip. */
+	readerAudioClips?: Array<{ fileName: string; text: string; source?: string; createdAt?: number }>;
 	voiceClips?: IVoiceNoteClip[];
 	voiceTranscript?: string;
 	voiceAutoTranscribe?: boolean;
