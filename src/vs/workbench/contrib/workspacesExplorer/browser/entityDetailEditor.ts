@@ -105,7 +105,7 @@ import { renderComponentOutputView } from '../../customModules/browser/component
 import { OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { TicketDataEngine } from './tools/ticketDataEngine.js';
-import { AI_AGENT_CONFIG_KEYS, AI_AGENT_DEFAULTS, buildAiAgentTicketValue, IAiAgentConfig, migrateAiAgentContextCards, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord, shownAiAgentConfig, ticketContextCardsMarker } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_CONFIG_KEYS, AI_AGENT_DEFAULTS, aiAgentRunSettingsOf, aiAgentValueWithoutSettings, buildAiAgentTicketValue, cardAiAgentConfig, effectiveAiAgentConfig, IAiAgentConfig, migrateAiAgentContextCards, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord, setAiAgentSettingsOnField, ticketContextCardsMarker } from '../../aiAgent/common/aiAgentConfig.js';
 import { buildCardMemoryText, CARD_MEMORY_HELP, CARD_MEMORY_USED_LABEL, ICardMemoryText, isCardMemoryOn, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { ITicketSummaryService } from '../common/ticketSummary.js';
@@ -2273,6 +2273,42 @@ export class EntityDetailEditor extends EditorPane {
 		return this._structureEditChain;
 	}
 
+	/** CI-236: the last save of a Freestyle AI Agent card's settings into the structure (a run waits for it). */
+	private _freestyleSettingsChain: Promise<void> = Promise.resolve();
+
+	/**
+	 * CI-236 (ANYAG-0995): saves the settings of a Freestyle ticket's AI Agent card (edited in its panel on the ticket) into
+	 * the ticket's structure, where its Component settings dialog and a run read them, without drawing the page again.
+	 * Queued after the other structure edits; the structure is read from disk, so a change saved meanwhile (e.g. Always
+	 * allow during a run) is kept.
+	 */
+	private _saveFreestyleAiAgentSettings(ticketFolder: URI, fieldId: string, config: IAiAgentConfig): Promise<void> {
+		const run = async () => {
+			try {
+				const schema = await readFreestyleSchema(this._ownFileService, ticketFolder);
+				const field = schema?.fields?.find(f => (f.id || '').toLowerCase() === fieldId.toLowerCase());
+				if (!schema || !field) {
+					return;
+				}
+				setAiAgentSettingsOnField(field, config);
+				const shown = this._entityUri && (this._entityUri.path.endsWith('.md') ? ticketFolderOfFile(this._entityUri) : this._entityUri).toString() === ticketFolder.toString();
+				if (shown) {
+					this._suppressAutoReloadUntil = Date.now() + 1500;
+					const own = this._freestyleSchema?.fields?.find(f => (f.id || '').toLowerCase() === fieldId.toLowerCase());
+					if (own) {
+						setAiAgentSettingsOnField(own, config);
+					}
+				}
+				await writeFreestyleSchema(this._ownFileService, ticketFolder, schema);
+			} catch (err) {
+				this._notificationService.error(`Failed to save the AI Agent settings: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		};
+		this._structureEditChain = this._structureEditChain.then(run, run);
+		this._freestyleSettingsChain = this._structureEditChain;
+		return this._structureEditChain;
+	}
+
 	/**
 	 * Saves a new structure to `.agents/freestyle_schema.json` and re-renders the page in place (scroll position and
 	 * entered values are kept; a renamed component's value moves to its new label).
@@ -2559,6 +2595,16 @@ export class EntityDetailEditor extends EditorPane {
 			await hydrateVoiceClipList(this._fileService, ticketUri, draftVoiceField.voiceClips);
 		}
 
+		// CI-236 (ANYAG-0995): an AI Agent card's dialog shows its one set of settings, exactly what a run uses: the structure's,
+		// with a setting only the ticket value still has (saved there by an older version); Save keeps them all in the
+		// structure and takes the settings out of the value (its output, steps and progress stay)
+		const agentValueKey = field.type === 'ai_agent' ? this._aiAgentValueKey(label) : undefined;
+		const draftAgentField = agentValueKey !== undefined ? findDraftField(input.draftModule) : undefined;
+		if (agentValueKey !== undefined && draftAgentField) {
+			const value = pickAiAgentConfig(parseAiAgentTicketValue(this._lastParsedData?.customMetadata?.[agentValueKey]));
+			setAiAgentSettingsOnField(draftAgentField, cardAiAgentConfig(pickAiAgentConfig(draftAgentField), value, true));
+		}
+
 		// The player in the dialog shows the media loaded in this ticket (its value), not the structure's default file
 		const mediaCard = field.type === 'media_player' ? this._findMediaPlayerCard(label) : undefined;
 		const ticketMedia = mediaCard ? this._ticketMediaOfCard(mediaCard) : undefined;
@@ -2647,6 +2693,9 @@ export class EntityDetailEditor extends EditorPane {
 			}
 			close();
 			this._queueFreestyleStructureEdit(async () => {
+				if (agentValueKey !== undefined && this._entityUri?.toString() === ticketUri.toString()) {
+					await this._dropAiAgentValueSettings(agentValueKey);
+				}
 				if (changedTicketMedia && mediaCard && this._entityUri?.toString() === ticketUri.toString()) {
 					// Stored under the current name; a rename of this edit then moves the value
 					mediaCard.setAttribute('data-media-path', changedTicketMedia.mediaFilePath);
@@ -2667,6 +2716,28 @@ export class EntityDetailEditor extends EditorPane {
 			close();
 			this._notificationService.error(`Failed to open the component configuration: ${err}`);
 		}
+	}
+
+	/** CI-236: the key of an AI Agent card's value in this ticket's values (its label; undefined: none stored). */
+	private _aiAgentValueKey(label: string): string {
+		const values = this._lastParsedData?.customMetadata ?? {};
+		return Object.keys(values).find(k => k === label) ?? Object.keys(values).find(k => k.toLowerCase() === label.toLowerCase()) ?? label;
+	}
+
+	/**
+	 * CI-236: takes the settings out of a Freestyle AI Agent card's value (saved now in the structure); its output, steps
+	 * and progress stay. Nothing is written when the value holds no settings.
+	 */
+	private async _dropAiAgentValueSettings(key: string): Promise<void> {
+		const stored = parseAiAgentTicketValue(this._lastParsedData?.customMetadata?.[key]);
+		if (!stored) {
+			return;
+		}
+		const kept = aiAgentValueWithoutSettings(stored);
+		if (Object.keys(kept).length === Object.keys(stored).length) {
+			return;
+		}
+		await this._persistCustomFieldQuietly(key, JSON.stringify(kept));
 	}
 
 	/**
@@ -20266,9 +20337,11 @@ ${rawErr}
 			// CI-209: an old "Cards the agent can read" list is shown as {card title} references in the goal (as a run uses it)
 			const migrated = migrateAiAgentContextCards(rawTemplateConfig, pickAiAgentConfig(stored));
 			const templateConfig = migrated.template;
-			// CI-206: a Freestyle ticket's card has no template: its own settings (structure) and the ticket value's together are
-			// what a run uses, so the panel shows them as the card's values (not as grey template hints)
-			let ticketConfig: IAiAgentConfig = isFreestyleTicketType(this._entityType) ? shownAiAgentConfig(rawTemplateConfig, pickAiAgentConfig(stored)) : migrated.ticket;
+			// CI-206: a Freestyle ticket's card has no template: its settings are shown as the card's values (not as grey
+			// template hints). CI-236: they are its one set of settings, the structure's (a copy left in the value never wins),
+			// exactly what a run uses; edits are saved into the structure (see persist)
+			const freestyleCard = isFreestyleTicketType(this._entityType) && !!schemaField;
+			let ticketConfig: IAiAgentConfig = freestyleCard ? cardAiAgentConfig(rawTemplateConfig, pickAiAgentConfig(stored), true) : migrated.ticket;
 			let record = pickAiAgentRunRecord(stored);
 			const entityUri = this._entityUri;
 			const ticketFolder = entityUri ? (entityUri.path.endsWith('.md') ? ticketFolderOfFile(entityUri) : entityUri) : undefined;
@@ -20277,6 +20350,18 @@ ${rawErr}
 			const cardChoices = (index >= 0 ? fields.slice(0, index) : fields).filter(f => f.id !== 'title' && !isBuiltInDescriptionField(f) && f !== schemaField).map(f => f.label || f.id).filter(Boolean);
 
 			const persist = () => {
+				if (freestyleCard) {
+					// CI-236: a Freestyle card's settings go into its structure (where the run reads them); the value keeps
+					// only the run's output, steps and progress
+					const str = JSON.stringify(aiAgentValueWithoutSettings(buildAiAgentTicketValue({}, record)));
+					card.setAttribute('data-ai-agent-json', str);
+					if (!this._isPreviewMode && schemaField && ticketFolder) {
+						setAiAgentSettingsOnField(schemaField, ticketConfig);
+						void this._saveFreestyleAiAgentSettings(ticketFolder, schemaField.id, ticketConfig);
+						void this._persistCustomFieldQuietly(fieldKey, str);
+					}
+					return;
+				}
 				const value = buildAiAgentTicketValue(ticketConfig, record);
 				// CI-209: the old list is dropped; while the template still has one, [] keeps it out of this ticket's own goal
 				const marker = ticketContextCardsMarker(rawTemplateConfig, ticketConfig.agentGoal);
@@ -20370,7 +20455,7 @@ ${rawErr}
 				const maxSteps = live?.maxSteps ?? (ticketConfig.agentMaxSteps ?? templateConfig.agentMaxSteps ?? AI_AGENT_DEFAULTS.agentMaxSteps);
 				return running && live ? {
 					running: true, step: live.step, maxSteps, toolCalls: live.toolCalls, tokens: live.tokens, cached: live.cached, round: live.round, startedAt: live.startedAt,
-					trace: [...live.trace], notices: [...live.notices], streamingText: live.text, changes: live.changes, title: fieldLabel, permissionRequest: live.permissionRequest, leftOut: live.leftOut ? [...live.leftOut] : undefined, intent: live.intent
+					trace: [...live.trace], notices: [...live.notices], usedSettings: live.usedSettings, streamingText: live.text, changes: live.changes, title: fieldLabel, permissionRequest: live.permissionRequest, leftOut: live.leftOut ? [...live.leftOut] : undefined, intent: live.intent
 				} : { running: false, maxSteps, trace: [], notices: [], record, emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel };
 			};
 			const showRun = () => {
@@ -20415,10 +20500,13 @@ ${rawErr}
 				runBtn.disabled = true;
 				continueBtn.style.display = 'none';
 				try {
-					// the value just typed must be on disk before the run reads the ticket
+					// the value just typed must be on disk before the run reads the ticket (CI-236: a Freestyle card's settings too)
+					await this._freestyleSettingsChain.catch(() => undefined);
 					await this._persistCustomFieldQuietly(fieldKey, card.getAttribute('data-ai-agent-json') || '{}');
 					const wsRootUri = await this._workspacesExplorerService?.findWorkspaceRootUri(entityUri);
-					const result = await runtime.runTicket({ workspaceUri: wsRootUri || ticketFolder, ticketIdOrPath: ticketFolder.toString(), onlyFieldId: fieldId || fieldLabel, runBy: 'User', ...(continueRun ? { aiAgentContinue: true } : {}) });
+					// CI-236: what this panel shows: the run does not start with anything else
+					const aiAgentShown = aiAgentRunSettingsOf(freestyleCard ? effectiveAiAgentConfig(ticketConfig, {}) : effectiveAiAgentConfig(templateConfig, ticketConfig));
+					const result = await runtime.runTicket({ workspaceUri: wsRootUri || ticketFolder, ticketIdOrPath: ticketFolder.toString(), onlyFieldId: fieldId || fieldLabel, runBy: 'User', aiAgentShown, ...(continueRun ? { aiAgentContinue: true } : {}) });
 					const step = result.stepResults.find(r => r.fieldType === 'ai_agent');
 					this._markCardOwnRun(card, result.success, step?.durationMs ?? result.durationMs, result.success ? undefined : (step?.error || result.error));
 					if (!result.success) {

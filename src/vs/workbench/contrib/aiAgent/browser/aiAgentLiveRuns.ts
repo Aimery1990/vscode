@@ -29,6 +29,8 @@ export interface IAiAgentLiveRun {
 	round?: number;
 	/** The answer text of the current step, as it streams. */
 	text: string;
+	/** CI-236: the model, key, thinking and limits this run really uses (aiAgentRunStartLine). */
+	usedSettings?: string;
 	readonly trace: IAiAgentTraceEntry[];
 	readonly notices: string[];
 	/** CI-141: what the run changed so far (successful tool results only). */
