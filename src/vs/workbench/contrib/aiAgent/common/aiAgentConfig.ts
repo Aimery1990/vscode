@@ -835,6 +835,14 @@ export function effectiveAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAg
 }
 
 /**
+ * CI-245 (ANYAG-1005): the step limit a card's run view shows ("Step x of N"): the limit its run uses, from the card's
+ * own setting, its template's and then AI_AGENT_DEFAULTS, with the same range rule. 0: No limit (no "of N").
+ */
+export function shownAiAgentMaxSteps(template: IAiAgentConfig, ticket: IAiAgentConfig = {}): number {
+	return effectiveAiAgentConfig(template, ticket).agentMaxSteps ?? AI_AGENT_NO_LIMIT;
+}
+
+/**
  * CI-212: the step and token limits a card (or its template) holds as numbers (undefined: none set; 0: "No limit").
  * The ticket's own value wins over the template's, as in {@link effectiveAiAgentConfig}.
  */

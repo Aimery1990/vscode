@@ -1242,7 +1242,7 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 	}
 	const kept = openStateOf(parent, state.running);
 	clearNode(parent);
-	const root = append(parent, $('div.ai-agent-run-view', { 'data-running': String(state.running), style: 'display: flex; flex-direction: column; gap: 10px; min-width: 0;' }));
+	const root = append(parent, $('div.ai-agent-run-view', { 'data-running': String(state.running), 'data-max-steps': state.maxSteps > 0 ? String(state.maxSteps) : 'none', style: 'display: flex; flex-direction: column; gap: 10px; min-width: 0;' }));
 	const copyCtx: ICopyContext = { scope: parent, onCopy };
 	const rec = state.running ? undefined : state.record;
 	const answer = state.running ? { text: state.streamingText || '', json: false } : formatAiAgentAnswer(rec?.output);
