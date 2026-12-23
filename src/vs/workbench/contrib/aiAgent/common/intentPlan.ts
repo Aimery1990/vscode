@@ -46,7 +46,10 @@ import { SKIPPED_READ_START } from './notRun.js';
  *   the item is never pushed to write and never refused (as before CI-249);
  * - a step's `made`: a real change (fileProgress.ts), a check command that passed, a new finding of an answer item, or
  *   none ("Read only, nothing produced"), whatever the model says about its progress;
- * - a change item is done only with a change of its own, or with the AI's reason why none was needed (`noChange`);
+ * - a change item is done only with a change of its own, or with the AI's words why it has none (`noChange`): none was
+ *   needed, or the change of another item covers it (a model often writes several pieces in one file; a run with the
+ *   real model was told "nothing was changed" for four finished pieces and then added things nobody asked for). While
+ *   the run changed nothing at all, only "no change needed: <why>" counts;
  * - a change item that only reads gets a short reminder after REMIND_TO_WRITE_AFTER steps, then at growing distances.
  */
 
@@ -157,7 +160,7 @@ export interface IIntentItem {
 	/** CI-249 */
 	readonly output?: ItemOutput;
 	made?: IItemMade;
-	/** CI-249: a change item done without a change: why none was needed (the AI's words). */
+	/** CI-249: a change item done without a change of its own: why (the AI's words). */
 	noChange?: string;
 }
 
@@ -325,7 +328,8 @@ Rules:
 2. Split large work into small pieces, at most ${MAX_PLAN_PIECES} items in all. Each piece delivers one result; the first one already works in a simple form and the next ones add to it. Reading and planning are part of the piece that needs them, not items.
 3. output: "change" when files, tickets or templates must be created or edited; "answer" for anything else (findings, a report, something that is only run or checked).
 4. Order: put first the item whose result makes the others easier or already covers part of them; it need not be the order the user said them.
-5. Write titles and lines in the user's language, in plain words.`;
+5. Add nothing the request does not ask for. When it names a file with the details, name that file in done_when; do not guess what it says.
+6. Write titles and lines in the user's language, in plain words.`;
 
 const cut = (t: string, max: number) => t.length > max ? `${t.slice(0, max)}\n... [cut]` : t;
 
@@ -482,6 +486,11 @@ export function lacksChange(it: IIntentItem | undefined): boolean {
 	return it?.output === 'change' && !it.made?.changes.length && !it.noChange;
 }
 
+/** CI-249: whether an item of the run really changed something. */
+function anyChange(t: IIntentTimeline): boolean {
+	return t.items.some(it => !!it.made?.changes.length);
+}
+
 /** CI-249: the reason in "no change needed: <why>" (the words the plan block asks for); undefined: none given. */
 export function noChangeReason(text: string | undefined): string | undefined {
 	// allow-any-unicode-next-line
@@ -524,7 +533,7 @@ export function planBlock(plan: IIntentPlan, light = false, pieces = false): str
 	if (pieces) {
 		// CI-249
 		lines.push([
-			...(plan.items.some(i => i.output === 'change') ? [`A "change" item is done only after a file, ticket or template really changed for it, else send ${STEP_FIELDS.done} "<number>: no change needed: <why>".`] : []),
+			...(plan.items.some(i => i.output === 'change') ? [`A "change" item needs a real change of a file, ticket or template. If none is needed, or another item's change covers it, say so: ${STEP_FIELDS.done} "<number>: no change needed: <why>".`] : []),
 			...(plan.items.some(i => i.output === 'answer') ? [`On an "answer" item, end ${STEP_FIELDS.progress} with "; found: <new fact, where>" when the call gave one.`] : []),
 			`If an item is too large: ${STEP_FIELDS.decision} "split: <piece> | <piece>".`
 		].join(' '));
@@ -1600,7 +1609,7 @@ export class IntentTracker {
 		if (fields.done) {
 			const done = { item: fields.done.item ?? n, evidence: fields.done.evidence, by: n };
 			if (lacksChange(this.item(done.item)) && !noChangeReason(done.evidence)) {
-				// CI-249: this very call may make the change
+				// CI-249: this very call may make the change (or the change that covers it)
 				this.pendingDone.push(done);
 			} else {
 				this.markDone(done.item, done.evidence, done.by);
@@ -1778,6 +1787,19 @@ export class IntentTracker {
 		return lacksChange(this.item(n));
 	}
 
+	/** Why a change item without a change of its own counts as done (the AI's words); undefined: it does not. */
+	private whyNoChange(words: string | undefined): string | undefined {
+		return noChangeReason(words) ?? (anyChange(this.timeline) ? words?.trim() || undefined : undefined);
+	}
+
+	/** The question about change items without a change, before the run ends. */
+	private unchangedText(left: readonly IIntentItem[], reason: string): string {
+		const names = left.map(it => `item ${it.n} (${it.title})`).join(', ');
+		return anyChange(this.timeline)
+			? `no change is recorded for ${names}. If something is missing there, do it now. If other changes cover it, change nothing more: answer again and say what covers it.`
+			: `nothing was changed for ${names}. Make the change now, or ${reason}`;
+	}
+
 	/**
 	 * The reminder to write, when the change item worked on had enough steps without output; undefined: not due. It never
 	 * ends anything; the caller leaves it out while another message about the same stall is due.
@@ -1797,7 +1819,7 @@ export class IntentTracker {
 
 	/** Before a call that ends the run (`done`: its item_done): once, what to do about change items without a change. */
 	endReminder(done?: IStepFields['done']): string | undefined {
-		if (done?.item !== undefined && noChangeReason(done.evidence)) {
+		if (done?.item !== undefined && this.whyNoChange(done.evidence)) {
 			this.markDone(done.item, done.evidence, done.item);
 		}
 		const left = this.timeline.items.filter(it => lacksChange(it) && it.state !== 'failed');
@@ -1805,7 +1827,7 @@ export class IntentTracker {
 			return undefined;
 		}
 		this.finalReminded = true;
-		return `Not yet: nothing was changed for ${left.map(it => `item ${it.n} (${it.title})`).join(', ')}. Make the change now, or send ${STEP_FIELDS.done} "<n>: no change needed: <why>".`;
+		return `Not yet: ${this.unchangedText(left, `send ${STEP_FIELDS.done} "<n>: no change needed: <why>".`)}`;
 	}
 
 	/** Splits item `n`: the first piece keeps its number and what it had, the others get new numbers right after it. */
@@ -1929,7 +1951,8 @@ export class IntentTracker {
 			return undefined;
 		}
 		this.finalReminded = true;
-		const noChange = unchanged.length ? `Nothing was changed for ${unchanged.map(it => `item ${it.n} (${it.title})`).join(', ')}. Make the change now, or give the reason in the [eval] block: "item <n>: met: no change needed: <why>; progress: done".` : '';
+		const ask = unchanged.length ? this.unchangedText(unchanged, 'give the reason in the [eval] block: "item <n>: met: no change needed: <why>; progress: done".') : '';
+		const noChange = ask.charAt(0).toUpperCase() + ask.slice(1);
 		if (!open.length) {
 			return noChange;
 		}
@@ -1944,7 +1967,7 @@ export class IntentTracker {
 		}
 		if (lacksChange(it)) {
 			// CI-249: a change item is not done with nothing changed, unless the AI says why
-			const why = noChangeReason(evidence);
+			const why = this.whyNoChange(evidence);
 			if (!why) {
 				this.checks.push(`Item ${n} is not done yet: no file, ticket or template was changed for it. Make the change, or send ${STEP_FIELDS.done} "${n}: no change needed: <why>".`);
 				return;
@@ -2067,7 +2090,7 @@ export class IntentTracker {
 	/** CI-247: an answer without a tool call came: the set-aside items its [eval] block checks "met" are done; whether others are left. */
 	asideLeftAfterAnswer(): boolean {
 		for (const [n, said] of this.parsedEval?.items ?? []) {
-			if (said.verdict === 'met' && this.isAside(n) && (!lacksChange(this.item(n)) || noChangeReason(said.why))) {
+			if (said.verdict === 'met' && this.isAside(n) && (!lacksChange(this.item(n)) || this.whyNoChange(said.why))) {
 				this.markDone(n, lacksChange(this.item(n)) ? said.why ?? '' : said.conclusion ?? said.why ?? '', n);
 			}
 		}
@@ -2259,8 +2282,9 @@ export class IntentTracker {
 		// CI-249: "item 2: met: no change needed: <why>"
 		this.settleDone();
 		for (const [n, said] of parsed?.items ?? []) {
-			if (said.verdict === 'met' && lacksChange(this.item(n)) && noChangeReason(said.why)) {
-				this.markDone(n, said.why!, n);
+			const words = said.why ?? said.conclusion;
+			if (said.verdict === 'met' && lacksChange(this.item(n)) && this.whyNoChange(words)) {
+				this.markDone(n, words!, n);
 			}
 		}
 		return parsed ? stripFinalEval(text) : text;
@@ -2279,9 +2303,10 @@ export class IntentTracker {
 			}
 		}
 		// CI-247: an item that had both rounds is not done, whatever the answer's own check says
-		// CI-249: nor is a change item without a change
+		// CI-249: nor is a change item without a change (after the question "is something missing?" the answer is taken)
 		this.settleDone();
-		const failed = this.twoRounds ? this.timeline.items.filter(it => it.state === 'failed' || lacksChange(it)) : [];
+		const asked = this.finalReminded && stopReason === 'done' && answered && anyChange(this.timeline);
+		const failed = this.twoRounds ? this.timeline.items.filter(it => it.state === 'failed' || (lacksChange(it) && !asked)) : [];
 		if (failed.length) {
 			const said = new Map(this.parsedEval?.items ?? []);
 			for (const it of failed) {
@@ -2477,6 +2502,7 @@ export interface IntentWords {
 	readonly aiSaid: string;
 	readonly made: Readonly<Record<'change' | 'check' | 'found', string>>;
 	readonly noChangeNeeded: string;
+	readonly noOwnChange: string;
 	readonly idleSteps: (n: number) => string;
 	readonly split: string;
 	readonly remind: (steps: number) => string;
@@ -2550,6 +2576,7 @@ const WORDS: IntentWords = {
 	aiSaid: 'the AI said',
 	made: { change: 'Changed', check: 'Passed', found: 'Found' },
 	noChangeNeeded: 'No change needed',
+	noOwnChange: 'No change of its own',
 	idleSteps: (n: number) => `${n} produced nothing`,
 	split: 'Split into smaller pieces',
 	remind: (steps: number) => `Reminded to write a first version (${steps} steps without a change)`
@@ -2685,7 +2712,7 @@ export function itemMadeText(t: IIntentTimeline, it: IIntentItem): string | unde
 		...(it.made?.changes.length ? [`${w.made.change}${colon}${list(it.made.changes)}`] : []),
 		...(it.made?.checks.length ? [`${w.made.check}${colon}${list(it.made.checks)}`] : []),
 		...(it.made?.found.length ? [`${w.made.found}${colon}${list(it.made.found)}`] : []),
-		...(it.noChange ? [`${w.noChangeNeeded}${colon}${it.noChange}`] : [])
+		...(it.noChange ? [`${anyChange(t) ? w.noOwnChange : w.noChangeNeeded}${colon}${it.noChange}`] : [])
 	];
 	if (!it.output) {
 		return parts.length ? parts.join(' · ') : undefined;

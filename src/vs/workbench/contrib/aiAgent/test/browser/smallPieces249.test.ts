@@ -222,10 +222,28 @@ suite('CI-249 small pieces and progress by real output', () => {
 		assert.deepStrictEqual([noChangeReason('no change needed: it is there'), noChangeReason('no change needed'), noChangeReason('all done')], ['it is there', undefined, undefined]);
 		const byCall = await runCard({ plan: planOf(item('Fix', 'change'), item('Second', 'change')), replies: (_r, n) => n === 0 ? read(1, { plan_item: 1 }) : n === 1 ? write('/proj/b.ts', { plan_item: 2, item_done: '1: no change needed: a.ts already does it' }) : { text: 'ok' } });
 		assert.deepStrictEqual(byCall.record.intent?.items.map(i => [i.state, i.noChange]), [['done', 'a.ts already does it'], ['answered', undefined]]);
-		assert.match(timelineText(byCall.record.intent!), /No change needed: a\.ts already does it/);
+		assert.match(timelineText(byCall.record.intent!), /No change of its own: a\.ts already does it/);
 		const byAnswer = await runCard({ plan: planOf(item('Fix', 'change')), replies: (_r, n) => n === 0 ? read(1) : { text: 'Fine.\n[eval]\nitem 1: met: no change needed: it is right already; progress: done\ndone: yes\nnext: done\n[/eval]' } });
 		assert.strictEqual(byAnswer.transport.requests.length, 2, 'not sent back');
 		assert.deepStrictEqual([byAnswer.record.intent?.items[0].state, byAnswer.record.intent?.items[0].noChange, byAnswer.record.intent?.final?.done], ['done', 'it is right already', true]);
+	});
+
+	test('pieces covered by the change of another item: the AI\'s words count and are shown; the answer is not sent back', async () => {
+		const evals = (more: string) => ({ text: `Built.\n[eval]\nitem 1: met: reader.ts opens files; progress: done\n${more}\ndone: yes\nnext: done\n[/eval]` });
+		const plan = planOf(item('Open', 'change'), item('Search', 'change'), item('Bookmarks', 'change'));
+		const all = await runCard({ plan, replies: (_r, n) => n === 0 ? write('/proj/reader.ts', { plan_item: 1 }) : evals('item 2: met; find() is in reader.ts; progress: done\nitem 3: met: toggle() is in reader.ts; progress: done') });
+		assert.strictEqual(all.transport.requests.length, 2, 'not sent back');
+		assert.deepStrictEqual(all.record.intent?.items.map(i => i.state), ['answered', 'done', 'done']);
+		assert.strictEqual(overallProgress(all.record.intent!).text, '3 of 3 items done');
+		assert.match(timelineText(all.record.intent!), /No change of its own: toggle\(\) is in reader\.ts/);
+		// one piece is not mentioned: asked once, without pushing for a change; the same answer again is taken
+		const one = await runCard({ plan, replies: (_r, n) => n === 0 ? write('/proj/reader.ts', { plan_item: 1 }) : evals('item 2: met: find() is in reader.ts; progress: done') });
+		assert.strictEqual(one.transport.requests.length, 3);
+		assert.match(userTexts(one.transport.requests[2]).at(-1)!, /^No change is recorded for item 3 \(Bookmarks\)\. If something is missing there, do it now\. If other changes cover it, change nothing more/);
+		assert.strictEqual(one.record.intent?.items[2].state, 'answered');
+		// the AI says itself that it is not done
+		const not = await runCard({ plan, replies: (_r, n) => n === 0 ? write('/proj/reader.ts', { plan_item: 1 }) : evals('item 2: met: find() is in reader.ts; progress: done\nitem 3: not: not written; progress: none') });
+		assert.deepStrictEqual([not.transport.requests.length, not.record.intent?.final?.items.map(i => i.check).join()], [2, 'met,met,not']);
 	});
 
 	test('commands: one that passed counts once until something changes; reading with a command or a failed one does not', async () => {
