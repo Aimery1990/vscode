@@ -21,6 +21,7 @@ import { CODING_TOOL_DEFS, codingGuidance, ICodingToolContext, isCodingTool, REA
 import { chatMessageText, COPY_GUIDE, CopyRead, copiedWords, ICopySeenText, isCopyError, prepareCopyArgs, TicketCopySource, withCopyNotes } from '../common/copyValue.js';
 import { isProjectMapTool } from '../common/projectMapTools.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, CARD_CONCLUSION_SYSTEM_PROMPT, cardConclusionRequest, tokensTowardLimit } from '../common/agentLongRun.js';
+import { IAiAgentRunInProgress } from '../common/aiAgentRunInProgress.js';
 import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
 import { ICodingToolRun, requestForAsk } from './codingToolsService.js';
 import { runAskingToolApproval } from '../common/toolApproval.js';
@@ -204,6 +205,8 @@ export interface IAiAgentCardRunInput {
 	readonly limitsSetByCard?: { readonly agentMaxSteps?: number; readonly agentMaxTokens?: number };
 	/** A short progress line for the ticket run (step messages). */
 	onProgress?(message: string): void;
+	/** CI-248: a step ended: `make` gives what is saved of the running run (AiAgentProgressSaver calls it when it writes). */
+	onStepDone?(make: () => IAiAgentRunInProgress): void;
 }
 
 const SCOPE_WORDS: Readonly<Record<AiAgentScope, string>> = {
@@ -1194,6 +1197,14 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				restart: () => { noProgress.restart(); fileReads.approachChanged(); },
 				bind: holds => { fileReads.bind(holds); noProgress.bind(holds); }
 			},
+			// CI-248: the progress is saved while the run goes on, so a crash or restart does not lose it
+			onStepDone: input.onStepDone ? state => input.onStepDone!(() => {
+				const s = state();
+				const done = whatWasDone(trace, live.changes, firstFolder);
+				const totals: IAiAgentRoundTotals = { steps: s.steps, toolCalls: s.toolCalls, input: s.usage.input, output: s.usage.output, cached: s.usage.cached ?? 0, durationMs: Date.now() - startedAt };
+				const progress = buildAiAgentProgress({ loop: s.progress, partialAnswer: '', whatWasDone: done, rounds: round, totals: input.resume ? addTotals(input.resume.totals, totals) : totals, apiKey: model.provider.apiKey, earlier: input.resume });
+				return { version: 1, startedAt: new Date(startedAt).toISOString(), savedAt: progress.savedAt, steps: s.steps, toolCalls: s.toolCalls, model: model.provider.model, provider: model.provider.providerId, whatWasDone: maskSecretsInTextForWeb(redactSecret(done, model.provider.apiKey)), progress };
+			}) : undefined,
 			// UI-190: the loop asked the agent to fix a wrong change first: the answer it had written stays in the steps
 			onAnswerSentBack: () => {
 				if (live.text.trim()) {

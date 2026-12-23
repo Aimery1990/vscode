@@ -81,6 +81,8 @@ import { continuePromptConversation, IPromptConversationResult, IPromptTurn, pro
 import { instructionFilesBlock, readInstructionFiles } from '../../aiAgent/common/instructionFiles.js';
 import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { AiAgentProgressSaver, readInterruptedRun } from '../../aiAgent/browser/aiAgentProgressSaver.js';
+import { IAiAgentRunInProgress } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { AiAgentPermissionId } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from './aiAgentRunTools.js';
@@ -1891,6 +1893,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		let activityRunId: string | undefined;
 		/** CI-243: where the ticket is now (it may be moved or renamed while it runs); every write of the run goes there. */
 		let ticketLocation: TicketRunLocation | undefined;
+		/** CI-248: the AI Agent cards of this run whose progress is saved while they run. */
+		const agentSavers: AiAgentProgressSaver[] = [];
 
 		try {
 			if (isCancelled()) {
@@ -2591,8 +2595,19 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							// CI-140: AI Agent card: the shared agent loop with the card's tools, limits and thinking strength
 							const agentTicketFolder = ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri;
 							const agentKey = aiAgentLiveRuns.cardKey(agentTicketFolder.fsPath, field.id || fieldLabel);
+							const agentFolderNow = async () => (await runLocation.resolve()) ? runLocation.folder : undefined;
+							// CI-248: the progress is saved while the card runs; a card that runs already keeps its own saver
+							const agentCardId = field.id || fieldLabel;
+							const agentRuns = aiAgentLiveRuns.isRunning(agentKey);
+							const interrupted = agentRuns ? undefined : await readInterruptedRun(this.fileService, agentKey, agentTicketFolder, agentCardId, pickAiAgentRunRecord(parseAiAgentTicketValue(customMetadata[fieldLabel]))?.lastExecuted);
+							const agentSaver = agentRuns ? undefined : new AiAgentProgressSaver(agentKey, agentCardId, agentFolderNow, this.fileService, this.logService);
+							if (agentSaver) {
+								agentSavers.push(agentSaver);
+							}
 							const agentRun = await this._runAiAgentField(field, fieldLabel, customMetadata[fieldLabel], contextVariables, {
-								ticket: { id: ticketResult.ticketId, title: ticketResult.title, folder: agentTicketFolder, currentFolder: async () => (await runLocation.resolve()) ? runLocation.folder : undefined },
+								...(agentSaver ? { saver: agentSaver } : {}),
+								...(interrupted ? { interrupted } : {}),
+								ticket: { id: ticketResult.ticketId, title: ticketResult.title, folder: agentTicketFolder, currentFolder: agentFolderNow },
 								workspaceUri: wsUri,
 								callChain: ticketCallChain,
 								cardKey: agentKey,
@@ -4122,6 +4137,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			const templateHasOutput = !!schema?.fields?.some(f => f.type === 'output' && /^output$/i.test((f.label || f.id || '').trim()));
 			if (ticketNow) {
 				await this._persistExecutionState(() => ticketUri, ticketResult, customMetadata, finalOutput, executionStatus, runActor, statusToWrite, templateHasOutput, writeBack);
+				// CI-248: the results of its AI Agent cards are saved now: their progress files go
+				await Promise.all(agentSavers.map(s => s.remove()));
 			}
 			const totalDuration = Date.now() - startTime;
 			this.logService.info(`[TicketWorkflowRuntime] Finished running ticket '${ticketResult.ticketId}' in ${totalDuration}ms (status: ${executionStatus})`);
@@ -4208,6 +4225,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				error: err.message || String(err)
 			};
 		} finally {
+			agentSavers.forEach(s => s.release());
 			ticketLocation?.dispose();
 		}
 	}
@@ -6775,6 +6793,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		readonly freestyle?: boolean;
 		/** CI-236: what the card's settings panel showed when Run / Continue was pressed (see ITicketRunOptions.aiAgentShown). */
 		readonly shown?: IAiAgentRunSettings;
+		/** CI-248: saves the progress of a ticket's card while it runs (the caller removes the file once the result is saved). */
+		readonly saver?: AiAgentProgressSaver;
+		/** CI-248: the card's run that was interrupted (AnyAgent closed or stopped working), newer than the saved result. */
+		readonly interrupted?: IAiAgentRunInProgress;
 	}, isCancelled: () => boolean, onMessage?: (message: string) => void): Promise<{ output: unknown; record: IAiAgentRunRecord; ticketValue: Record<string, unknown>; error?: string }> {
 		// CI-236 (ANYAG-0995): a Freestyle card has one set of settings, its structure's: a copy of a setting left in the ticket
 		// value never wins over it (only settings the structure does not have still come from the value, and only those are
@@ -6795,12 +6817,14 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const notStarted = (message: string, keepProgress = false) => {
 			// CI-236: a run stopped by the settings check keeps the saved progress, so Continue still works once fixed
 			const before = keepProgress ? pickAiAgentRunRecord(storedValue) : undefined;
-			const failed: IAiAgentRunRecord = { ...failedAiAgentRunRecord(message, config.targetModel, config.targetProvider), ...(before?.progress ? { progress: before.progress, round: before.round } : {}) };
+			// CI-248: the progress of an interrupted run moves into the value (its file goes once the value is saved)
+			const kept = where.interrupted ? { progress: where.interrupted.progress, round: where.interrupted.progress.rounds } : before?.progress ? { progress: before.progress, round: before.round } : {};
+			const failed: IAiAgentRunRecord = { ...failedAiAgentRunRecord(message, config.targetModel, config.targetProvider), ...kept };
 			aiAgentLiveRuns.ended(where.cardKey, failed);
 			return { output: failed.output, record: failed, ticketValue: valueAfterRun(failed), error: message };
 		};
 		// CI-191: Continue goes on from the saved progress of the card's stopped run
-		const resume = where.continueRun ? pickAiAgentRunRecord(storedValue)?.progress : undefined;
+		const resume = where.continueRun ? where.interrupted?.progress ?? pickAiAgentRunRecord(storedValue)?.progress : undefined;
 		if (where.continueRun && !resume) {
 			return notStarted(`AI Agent '${fieldLabel}' has no saved progress to continue. Press Run to start it.`);
 		}
@@ -7023,11 +7047,13 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				...(resume ? { resume } : {}),
 				// CI-212: the limits the card holds (with a key on the user's own server, the others are No limit)
 				limitsSetByCard: aiAgentLimitsSetByCard(templateConfig, ticketConfig),
-				onProgress: onMessage
+				onProgress: onMessage,
+				...(where.saver ? { onStepDone: make => where.saver!.stepDone(make) } : {})
 			});
 		} finally {
 			mainWindow.clearInterval(poll);
 			cts.dispose();
+			await where.saver?.end();
 		}
 		this.logService.info(`[TicketWorkflowRuntime] AI Agent '${fieldLabel}': ${summarizeAiAgentRun(record)}`);
 		const ticketValue = valueAfterRun(record);

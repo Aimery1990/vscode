@@ -51,6 +51,9 @@ import { parseTicketMdValues } from '../../workspacesExplorer/common/ticketCusto
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { IWebAudioPath, looksLikeAudio, WEB_AUDIO_FOLDER, webAudioFileRefusal, webAudioPiece } from '../common/anyagentWebAudio.js';
 import { findScheduleField, scheduleCardsForWeb, scheduleValueForTicket, scheduleValueKey, setTicketMdCustomValue, webScheduleRefusal } from '../common/anyagentWebSchedule.js';
+import { readInterruptedRun } from '../../aiAgent/browser/aiAgentProgressSaver.js';
+import { pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
+import { runInProgressPath } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { IHumanDecisionService } from '../../workflowsManager/common/humanDecision.js';
 import { decisionAnswerRefusal, decisionBelongsTo, decisionEndForWeb, decisionForWeb, IDecisionOwner, WEB_DECISION_BY, WEB_DECISION_END_KEPT_MS } from '../common/anyagentWebDecision.js';
@@ -270,8 +273,10 @@ export class AnyAgentWebActions {
 			const content = await readTicketFileResolved(this.fileService, joinPath(t.folder, '.agents', 'ticket.md'), { form: 'exact' });
 			const values = parseTicketMdValues(content).custom;
 			const raw = values[card.label || ''] ?? values[card.id || ''];
-			const parsed: unknown = raw ? JSON.parse(raw) : undefined;
-			return !!parsed && typeof parsed === 'object' && !!(parsed as { progress?: unknown }).progress;
+			const record = raw ? pickAiAgentRunRecord(raw) : undefined;
+			const id = card.id || card.label || '';
+			// CI-248: also the progress of a run that was interrupted
+			return !!record?.progress || !!(await readInterruptedRun(this.fileService, aiAgentLiveRuns.cardKey(t.folder.fsPath, id), t.folder, id, record?.lastExecuted));
 		} catch {
 			return false;
 		}
@@ -444,6 +449,10 @@ export class AnyAgentWebActions {
 			const live = (card.type || '').toLowerCase() === 'ai_agent' ? aiAgentLiveRuns.get(aiAgentLiveRuns.cardKey(t.folder.fsPath, id)) : undefined;
 			const agent = live ? agentCardStateForWeb(live, maskSecretsInTextForWeb) : undefined;
 			if (!web && !agent) {
+				if ((card.type || '').toLowerCase() === 'ai_agent' && await this.fileService.exists(joinPath(t.folder, ...runInProgressPath(id))) && await this.storedAgentProgress(t, card)) {
+					// CI-248: its last run was interrupted (AnyAgent closed or stopped working): Continue goes on from it
+					out[id] = { state: 'stopped', can_continue: true };
+				}
 				continue;
 			}
 			const webState: IWebCardRunState | undefined = web ? {

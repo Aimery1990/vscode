@@ -98,7 +98,7 @@ import { storageJudgeStore } from '../../aiAgent/browser/aiJudgeStore.js';
 import { tableCopyNote } from '../../aiAgent/common/tableCopyCheck.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.js';
-import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
+import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, releaseAiAgentRunView, renderAiAgentConfigForm, renderAiAgentRunView } from '../../customModules/browser/aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { buildComponentOutputModel } from '../../customModules/common/componentOutputModel.js';
 import { renderComponentOutputView } from '../../customModules/browser/componentOutputView.js';
@@ -110,6 +110,9 @@ import { buildCardMemoryText, CARD_MEMORY_HELP, CARD_MEMORY_USED_LABEL, ICardMem
 import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { ITicketSummaryService } from '../common/ticketSummary.js';
 import { ITicketSummarySection, renderTicketSummarySection } from './ticketSummarySection.js';
+import { ThrottledDraw } from '../../aiAgent/browser/liveDraw.js';
+import { readInterruptedRun } from '../../aiAgent/browser/aiAgentProgressSaver.js';
+import { IAiAgentRunInProgress } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
@@ -20652,10 +20655,16 @@ ${rawErr}
 				this._clipboardService.writeText(text);
 				this._notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
 			};
+			/** CI-248: the last run was interrupted (AnyAgent closed or stopped working) and saved its progress. */
+			let interrupted: IAiAgentRunInProgress | undefined;
+			let cardGone = false;
 			/** The run view state now (UI-175: the copy buttons of a running card read it when clicked). */
 			const runViewState = (): IAiAgentRunViewState => {
 				const live = key ? aiAgentLiveRuns.get(key) : undefined;
 				const running = !!live && !live.result;
+				if (live) {
+					interrupted = undefined; // a newer run
+				}
 				if (live?.result) {
 					// CI-238 (F8): the ticket value wins over the result kept in memory unless that one is newer and not saved yet
 					record = shownAiAgentRecord(storedRecord, live.result, valuesReadAt);
@@ -20665,28 +20674,50 @@ ${rawErr}
 				return running && live ? {
 					running: true, step: live.step, maxSteps, toolCalls: live.toolCalls, tokens: live.tokens, cached: live.cached, round: live.round, startedAt: live.startedAt,
 					trace: [...live.trace], notices: [...live.notices], usedSettings: live.usedSettings, streamingText: live.text, changes: live.changes, title: fieldLabel, permissionRequest: live.permissionRequest, leftOut: live.leftOut ? [...live.leftOut] : undefined, intent: live.intent
-				} : { running: false, maxSteps, trace: [], notices: [], record, emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel };
+				} : { running: false, maxSteps, trace: [], notices: [], record, interrupted, emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel };
 			};
 			const showRun = () => {
+				if (cardGone) {
+					return;
+				}
 				const state = runViewState();
 				runBtn.disabled = state.running || this._isPreviewMode;
-				continueBtn.style.display = !state.running && record?.progress && !this._isPreviewMode ? '' : 'none';
+				continueBtn.style.display = !state.running && (interrupted || record?.progress) && !this._isPreviewMode ? '' : 'none';
 				stopBtn.style.display = state.running ? '' : 'none';
 				renderAiAgentRunView(runMount, { ...state, current: runViewState }, copy, change => { void this._openAiAgentChange(change); });
 			};
 			showRun();
-			if (key) {
-				const listener = aiAgentLiveRuns.onDidChange(k => {
-					if (k === key && card.isConnected) {
+			if (key && ticketFolder && !this._isPreviewMode) {
+				void readInterruptedRun(this._fileService, key, ticketFolder, fieldId || fieldLabel, storedRecord?.lastExecuted).then(run => {
+					if (run && card.isConnected && !aiAgentLiveRuns.get(key)) {
+						interrupted = run;
 						showRun();
 					}
 				});
+			}
+			if (key) {
+				// CI-248: the many events of a run are joined; nothing is drawn while the card is not visible
+				const liveDraw = new ThrottledDraw(runMount, showRun);
+				const listener = aiAgentLiveRuns.onDidChange(k => {
+					if (k === key) {
+						liveDraw.request();
+					}
+				});
 				const ticker = mainWindow.setInterval(() => {
-					if (card.isConnected && aiAgentLiveRuns.isRunning(key)) {
-						showRun();
+					if (aiAgentLiveRuns.isRunning(key)) {
+						liveDraw.request();
+					} else {
+						liveDraw.retry();
 					}
 				}, 1000);
-				this._mediaCleanupFns.push(() => { listener.dispose(); mainWindow.clearInterval(ticker); });
+				this._mediaCleanupFns.push(() => {
+					listener.dispose();
+					mainWindow.clearInterval(ticker);
+					liveDraw.dispose();
+					// a run started here holds this card until it ends: not its drawn steps too
+					cardGone = true;
+					releaseAiAgentRunView(runMount);
+				});
 			}
 			stopBtn.onclick = e => {
 				e.preventDefault();

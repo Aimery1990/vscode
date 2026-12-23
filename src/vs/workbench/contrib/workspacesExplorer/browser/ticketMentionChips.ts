@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { isRunInProgressFile } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { $, addDisposableListener, append, EventType, getWindow, isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement } from '../../../../base/browser/dom.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -100,7 +101,8 @@ export class TicketMentionService extends Disposable implements ITicketMentionSe
 				return;
 			}
 			// new / deleted ticket folders, and ticket.md edits (title, status, type)
-			const relevant = e.rawAdded.length > 0 || e.rawDeleted.length > 0 || e.rawUpdated.some(u => /\/ticket\.md$/i.test(u.path));
+			// (CI-248: not the progress file of a running AI Agent card, written again and again)
+			const relevant = e.rawAdded.some(u => !isRunInProgressFile(u.path)) || e.rawDeleted.some(u => !isRunInProgressFile(u.path)) || e.rawUpdated.some(u => /\/ticket\.md$/i.test(u.path));
 			if (relevant) {
 				this._stale = true;
 				this._reload.schedule();
