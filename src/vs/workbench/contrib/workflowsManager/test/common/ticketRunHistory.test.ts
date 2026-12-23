@@ -21,7 +21,7 @@ class MemoryIO implements IRunHistoryIO {
 	async writeTicket(t: string, text: string) { await this.tick(); if (this.gone.has(t)) { return false; } this.tickets.set(t, text); this.writes++; return true; }
 	async readList() { await this.tick(); return this.list; }
 	async writeList(text: string) { await this.tick(); this.list = text; }
-	file(ticket: string) { return parseTicketRunFile(this.tickets.get(`file:///ws/${ticket}`)); }
+	file(ticket: string) { return parseTicketRunFile(this.tickets.get(`file:///ws/${ticket}`), `file:///ws/${ticket}`); }
 }
 
 const T0 = Date.parse('2026-11-29T01:00:00.000Z');

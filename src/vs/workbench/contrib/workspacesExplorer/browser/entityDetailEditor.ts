@@ -165,7 +165,7 @@ import { dismissHintTooltip, isSealedTicketStatus, isTemplateHintDismissed, list
 import { TICKET_PAGE_NARROW_CSS, TICKET_PAGE_WIDTH_CLASSES, ticketPagePadding, ticketPageWidthClasses } from './ticketPageNarrow.js';
 import { OwnFileWrites } from './ownFileWrites.js';
 import { restoreCardRunMarks, sshRunStatus } from '../common/cardRunMarks.js';
-import { parseTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
+import { ITicketLastRunCard, lastRunTicketOutcome, mergeCardRunIntoLastRun, parseTicketLastRunRecord, readTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME, writeTicketLastRunRecord } from '../common/ticketFailure.js';
 import { ICustomValuesMerge, mergeCustomValuesForSave, parseTicketMdValues } from '../common/ticketCustomValues.js';
 import { IPythonRunInfo, PYTHON_RUN_TONE_COLOR, applyPythonExitBadge, pythonRunForSave, pythonRunStatus, readPythonRunInfo } from './pythonRunState.js';
 import { buildChangeTemplateVersionButton, buildRemovedComponentsDisclosure, buildTemplateVersionControls, buildTemplateVersionHint, TEMPLATE_VERSION_HINT_CSS } from './ticketTemplateNotice.js';
@@ -1548,8 +1548,21 @@ export class EntityDetailEditor extends EditorPane {
 		}
 		const lastRun = await this._readLastRunRecord();
 		const runAt = lastRun ? Date.parse(lastRun.at) : NaN;
-		let steps: IPrimitiveExecutionStepResult[] | undefined;
-		if (this._lastExecutionStepResults && (!lastRun || this._lastExecutionRunAt === lastRun.at)) {
+		let steps: (IPrimitiveExecutionStepResult & { at?: number })[] | undefined;
+		if (lastRun?.cards?.length) {
+			// CI-243: the record keeps each card's latest result (the one source the tree dot and Records read too)
+			steps = lastRun.cards.map(c => ({
+				fieldId: c.id || '',
+				fieldLabel: c.label,
+				fieldType: c.type || '',
+				status: c.status === 'failed' ? 'failed' : c.status === 'skipped' ? 'skipped' : 'success',
+				...(c.status === 'ignored' ? { failureIgnored: true } : {}),
+				...(c.status === 'skipped' ? { skipReason: SKIP_REASON_DISABLED } : {}),
+				durationMs: c.durationMs ?? 0,
+				...(c.error ? { error: c.error } : {}),
+				...(Number.isFinite(Date.parse(c.at)) ? { at: Date.parse(c.at) } : {})
+			}));
+		} else if (this._lastExecutionStepResults && (!lastRun || this._lastExecutionRunAt === lastRun.at)) {
 			steps = this._lastExecutionStepResults;
 		} else if (lastRun && Number.isFinite(runAt)) {
 			steps = await this._historyStepsOfRun(lastRun.at, runAt, lastRun.status, lastRun.runBy);
@@ -1614,9 +1627,11 @@ export class EntityDetailEditor extends EditorPane {
 
 	/**
 	 * CI-66: a card was run on its own (Run Script / Run): its run mark shows that run at once (and is what a reopen
-	 * restores from the card's saved result).
+	 * restores from the card's saved result). CI-243: `record` (a card panel's own run, not through the ticket runtime,
+	 * which records its runs itself): the run is also the ticket's last result (last_run.json: the tree dot) and a
+	 * one-card run in the Records view.
 	 */
-	private _markCardOwnRun(card: HTMLElement, ok: boolean, durationMs: number | undefined, error?: string): void {
+	private _markCardOwnRun(card: HTMLElement, ok: boolean, durationMs: number | undefined, error?: string, record = true): void {
 		const fieldId = card.getAttribute('data-field-id') || '';
 		const fieldLabel = card.getAttribute('data-field-label') || card.getAttribute('data-field-key') || '';
 		const fieldType = card.getAttribute('data-field-type') || '';
@@ -1628,6 +1643,49 @@ export class EntityDetailEditor extends EditorPane {
 		const d = durationMs !== undefined && durationMs > 0 ? ` (${durationMs}ms)` : '';
 		this._updateCardStatusBadge(card, ok ? 'success' : 'failed', ok ? `Done${d}` : `Failed${d}`, error);
 		partsOf(card).ignoredFailureNote?.remove();
+		if (record && fieldLabel) {
+			void this._recordCardOwnRun({ id: fieldId, label: fieldLabel, type: fieldType }, ok, durationMs, error).catch(err => console.warn('[CardRun] Could not record the card run:', err));
+		}
+	}
+
+	/** CI-243: a card panel's own run as the ticket's last result (merged into last_run.json) and a one-card Records entry. */
+	private async _recordCardOwnRun(c: { readonly id: string; readonly label: string; readonly type: string }, ok: boolean, durationMs: number | undefined, error: string | undefined): Promise<void> {
+		const folder = this._entityUri;
+		if (!folder || this._isPreviewMode) {
+			return;
+		}
+		const now = Date.now();
+		const card: ITicketLastRunCard = {
+			...(c.id ? { id: c.id } : {}), label: c.label, ...(c.type ? { type: c.type } : {}),
+			status: ok ? 'success' : 'failed', at: new Date(now).toISOString(),
+			...(durationMs !== undefined && Number.isFinite(durationMs) ? { durationMs } : {}),
+			...(!ok && error ? { error: error.slice(0, 500) } : {})
+		};
+		const merged = mergeCardRunIntoLastRun(await readTicketLastRunRecord(this._fileService, folder), card, { by: 'User' });
+		if (merged) {
+			await writeTicketLastRunRecord(this._ownFileService, folder, merged);
+		}
+		const activity = this._runActivityService;
+		if (!activity) {
+			return;
+		}
+		let workspace: string | undefined;
+		try {
+			workspace = (await this._workspacesExplorerService?.findWorkspaceRootUri(folder))?.toString();
+		} catch {
+			workspace = undefined;
+		}
+		const d = this._lastParsedData;
+		const runId = activity.beginRun({
+			kind: 'card', onlyCard: c.label, ticketUri: folder, ...(workspace ? { workspace } : {}), ticketId: d?.ticketId || basename(folder),
+			...(d?.title ? { title: d.title } : {}), ...(d?.ticketType ? { type: d.ticketType } : {}), runBy: 'User', startedAt: now - (durationMs ?? 0)
+		});
+		activity.endRun(runId, {
+			outcome: ok ? 'succeeded' : 'failed', endedAt: now,
+			...(ok ? {} : { failedStep: c.label, ...(error ? { error } : {}) }),
+			steps: [{ label: c.label, type: c.type, status: ok ? 'success' : 'failed', ...(durationMs !== undefined ? { durationMs } : {}), ...(!ok && error ? { error: error.slice(0, 4096) } : {}) }],
+			...lastRunTicketOutcome(merged)
+		});
 	}
 
 	/** CI-109: the file service of the page's own writes (recorded, so the file watcher can tell them from others'). */
@@ -20420,7 +20478,8 @@ ${rawErr}
 					const wsRootUri = await this._workspacesExplorerService?.findWorkspaceRootUri(entityUri);
 					const result = await runtime.runTicket({ workspaceUri: wsRootUri || ticketFolder, ticketIdOrPath: ticketFolder.toString(), onlyFieldId: fieldId || fieldLabel, runBy: 'User', ...(continueRun ? { aiAgentContinue: true } : {}) });
 					const step = result.stepResults.find(r => r.fieldType === 'ai_agent');
-					this._markCardOwnRun(card, result.success, step?.durationMs ?? result.durationMs, result.success ? undefined : (step?.error || result.error));
+					// (the ticket runtime recorded this run: last_run.json and the run history)
+					this._markCardOwnRun(card, result.success, step?.durationMs ?? result.durationMs, result.success ? undefined : (step?.error || result.error), false);
 					if (!result.success) {
 						this._notificationService.warn(`AI Agent '${fieldLabel}' failed: ${step?.error || result.error || 'unknown error'}`);
 					}
@@ -20792,7 +20851,8 @@ ${rawErr}
 						void this._persistCustomFieldQuietly(fieldKey, str);
 					}
 				},
-				onSubmitted: result => this._markCardOwnRun(card, true, result.durationMs),
+				// (a submitted quiz is an answer, not a run of the ticket)
+				onSubmitted: result => this._markCardOwnRun(card, true, result.durationMs, undefined, false),
 				copyText: text => { void this._clipboardService.writeText(text); }
 			});
 			this._mediaCleanupFns.push(() => view.dispose());

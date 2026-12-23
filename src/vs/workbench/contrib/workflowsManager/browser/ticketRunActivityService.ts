@@ -8,14 +8,15 @@ import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
-import { FileSystemProviderCapabilities, IFileService } from '../../../../platform/files/common/files.js';
+import { FileOperation, FileSystemProviderCapabilities, IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { ILiveTicketRun, ITicketRunActivityService, ITicketRunBeginInfo, ITicketRunEndInfo, ITicketRunStateChange, ticketRunKey, workflowTicketFolder } from '../common/ticketRunActivity.js';
-import { IRunHistoryIO, IRunNodeDetail, ITicketRunDetails, ITicketRunRecord, RUN_TICKET_LIST_FILE_NAME, runValueText, TICKET_RUN_HISTORY_FILE_NAME, TicketRunHistoryStore, truncateRunText } from '../common/ticketRunHistory.js';
+import { IRunHistoryIO, IRunNodeDetail, ITicketRunDetails, ITicketRunRecord, movedTicketPath, RUN_TICKET_LIST_FILE_NAME, runValueText, TICKET_RUN_HISTORY_FILE_NAME, TicketRunHistoryStore, truncateRunText } from '../common/ticketRunHistory.js';
 import { IWorkflowExecutionRun } from '../common/workflowExecutionModel.js';
 
 /** CI-199: `<ticket>/.agents/run_history.json` of a ticket folder (URI string). */
@@ -59,6 +60,67 @@ export class FileRunHistoryIO implements IRunHistoryIO {
 	writeList(text: string): Promise<void> {
 		return this._write(this._list, text);
 	}
+	ticketExists(ticketPath: string): Promise<boolean> {
+		return this._fileService.exists(URI.parse(ticketPath));
+	}
+	/** CI-243: the ticket folder of `workspace` whose ticket.md has this Ticket ID and that has runs (searched once, when a listed ticket is missing). */
+	async locateTicket(ticketId: string, workspace: string | undefined): Promise<string | undefined> {
+		if (!workspace) {
+			return undefined;
+		}
+		return findTicketFolderById(this._fileService, URI.parse(workspace), ticketId);
+	}
+}
+
+/** How far {@link findTicketFolderById} looks: folder depth and folders read. */
+const LOCATE_MAX_DEPTH = 12;
+const LOCATE_MAX_FOLDERS = 5000;
+const LOCATE_SKIP = new Set(['.agents', '.git', 'node_modules', 'attachments', 'fields', '__pycache__', '.venv', 'venv']);
+
+/**
+ * CI-243: the folder under `root` (breadth first) holding `.agents/ticket.md` with this Ticket ID and a
+ * `.agents/run_history.json` (URI string, as ticketRunKey gives it); undefined when none. Hidden folders and
+ * dependency folders are skipped.
+ */
+export async function findTicketFolderById(fileService: IFileService, root: URI, ticketId: string): Promise<string | undefined> {
+	const want = ticketId.trim().toUpperCase();
+	if (!want) {
+		return undefined;
+	}
+	let level: URI[] = [root];
+	let read = 0;
+	for (let depth = 0; depth <= LOCATE_MAX_DEPTH && level.length && read < LOCATE_MAX_FOLDERS; depth++) {
+		const next: URI[] = [];
+		for (const dir of level) {
+			if (read++ >= LOCATE_MAX_FOLDERS) {
+				break;
+			}
+			let children: { name: string; resource: URI; isDirectory: boolean }[] = [];
+			try {
+				children = (await fileService.resolve(dir)).children ?? [];
+			} catch {
+				continue;
+			}
+			if (children.some(c => c.isDirectory && c.name === '.agents')) {
+				try {
+					const md = (await fileService.readFile(URI.joinPath(dir, '.agents', 'ticket.md'), { length: 8192 })).value.toString();
+					const id = (readTopLevelMetadata(md, 'Ticket ID') || '').trim().toUpperCase();
+					if (id === want && await fileService.exists(ticketRunHistoryFile(dir.toString()))) {
+						return ticketRunKey(dir);
+					}
+				} catch {
+					// no ticket.md: not a ticket
+				}
+			}
+			for (const c of children) {
+				if (c.isDirectory && !c.name.startsWith('.') && !LOCATE_SKIP.has(c.name)) {
+					next.push(c.resource);
+				}
+			}
+		}
+		level = next;
+	}
+	return undefined;
 }
 
 type IMutableLiveRun = { -readonly [K in keyof ILiveTicketRun]: ILiveTicketRun[K] };
@@ -94,6 +156,32 @@ export class TicketRunActivityService extends Disposable implements ITicketRunAc
 	) {
 		super();
 		this._history = new TicketRunHistoryStore(new FileRunHistoryIO(_fileService, () => this.historyFolder));
+		// CI-243: a ticket folder moved or renamed by the app (tree, AI tool, any file move): its runs follow it
+		this._register(_fileService.onDidRunOperation(e => {
+			if (e.isOperation(FileOperation.MOVE)) {
+				this.ticketMoved(e.resource, e.target.resource);
+			}
+		}));
+	}
+
+	/**
+	 * CI-243: the folder `from` (a ticket, or a folder holding tickets) is now `to`: the runs in progress and the list
+	 * of tickets with runs follow it, so the Records view keeps its runs and a run in progress ends in the new place.
+	 */
+	ticketMoved(from: URI | string, to: URI | string): void {
+		const f = ticketRunKey(from);
+		const t = ticketRunKey(to);
+		if (!f || f === t) {
+			return;
+		}
+		for (const run of this._live.values()) {
+			const moved = movedTicketPath(run.ticketUri, f, t);
+			if (moved) {
+				run.ticketUri = moved;
+				this._fire(run);
+			}
+		}
+		this._track(this._history.relocate(f, t), 'move the runs of a moved ticket');
 	}
 
 	/** CI-199: the account folder holding the list of tickets with runs (`tickets_with_runs.json`); the runs are in the tickets. */
@@ -242,7 +330,7 @@ export class TicketRunActivityService extends Disposable implements ITicketRunAc
 			...(info.steps ? { steps: info.steps } : {}),
 			...(info.nodes ? { nodes: info.nodes } : {})
 		};
-		this._track(this._history.update(runId, { outcome: info.outcome, endedAt, waitingAt: undefined, ...(info.failedStep ? { failedStep: info.failedStep } : {}), ...(error ? { error } : {}), ...(info.runFolder ? { runFolder: info.runFolder } : {}), ...checks }, details), 'record a run end');
+		this._track(this._history.update(runId, { outcome: info.outcome, endedAt, waitingAt: undefined, ...(info.failedStep ? { failedStep: info.failedStep } : {}), ...(error ? { error } : {}), ...(info.runFolder ? { runFolder: info.runFolder } : {}), ...(info.ticketOutcome ? { ticketOutcome: info.ticketOutcome, ticketFailedStep: info.ticketOutcome === 'failed' ? info.ticketFailedStep : undefined } : {}), ...checks }, details), 'record a run end');
 		if (run) {
 			this._onDidChangeRunState.fire({ ticketUri: run.ticketUri, workspace: run.workspace, state: 'ended', run: { ...run }, outcome: info.outcome });
 		}

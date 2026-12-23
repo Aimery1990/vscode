@@ -39,7 +39,15 @@ suite('ticketFailure', () => {
 			{ status: 'failed', fieldLabel: 'Git Push', error: 'remote rejected' },
 			{ status: 'failed', fieldLabel: 'Later' }
 		], at);
-		assert.deepStrictEqual(failed, { status: 'Failed', at: at.toISOString(), failedStep: 'Git Push', error: 'remote rejected' });
+		const when = at.toISOString();
+		// CI-243: each card's result is kept too
+		assert.deepStrictEqual(failed, {
+			status: 'Failed', at: when, failedStep: 'Git Push', error: 'remote rejected', cards: [
+				{ label: 'Fetch', status: 'success', at: when },
+				{ label: 'Git Push', status: 'failed', at: when, error: 'remote rejected' },
+				{ label: 'Later', status: 'failed', at: when }
+			]
+		});
 		assert.deepStrictEqual(parseTicketLastRunRecord(formatTicketLastRunRecord(failed)), failed);
 		assert.deepStrictEqual(ticketLastRunRecordFromSteps([{ status: 'success' }, { status: 'skipped' }], at), { status: 'Completed', at: at.toISOString() });
 		assert.strictEqual(parseTicketLastRunRecord('{"status":"Weird","at":"x"}'), undefined);
@@ -120,7 +128,8 @@ suite('ticketFailure', () => {
 		// the gate's step "failed" because the wait was cancelled, but the person stopped the run
 		const steps = [{ status: 'success', fieldLabel: 'Fetch' }, { status: 'failed', fieldLabel: 'Approve', error: `Stopped: the run was stopped while 'Approve' was waiting for a decision.` }];
 		const stopped = ticketLastRunRecordFromSteps(steps, at, true);
-		assert.deepStrictEqual(stopped, { status: 'Stopped', at: at.toISOString() });
+		// CI-243: the card the person stopped at has no result
+		assert.deepStrictEqual(stopped, { status: 'Stopped', at: at.toISOString(), cards: [{ label: 'Fetch', status: 'success', at: at.toISOString() }] });
 		assert.deepStrictEqual(parseTicketLastRunRecord(formatTicketLastRunRecord(stopped)), stopped);
 		assert.strictEqual(ticketLastRunRecordFromSteps(steps, at).status, 'Failed', 'without the stop flag the same steps are a failure');
 		assert.strictEqual(detectTicketFailure({ status: 'In Progress', removed: false, lastRun: stopped }), undefined);
@@ -338,7 +347,7 @@ suite('ticketFailure', () => {
 	test('CI-72: a run fails only through its steps; a legacy Unsuccessful record (UI-39) reads as a successful run', () => {
 		const at = new Date('2026-11-28T19:02:00Z');
 		const steps = [{ status: 'success', fieldLabel: 'Steps' }, { status: 'success', fieldLabel: 'Result' }];
-		assert.deepStrictEqual(ticketLastRunRecordFromSteps(steps, at), { status: 'Completed', at: at.toISOString() });
+		assert.deepStrictEqual({ ...ticketLastRunRecordFromSteps(steps, at), cards: undefined }, { status: 'Completed', at: at.toISOString(), cards: undefined });
 		assert.strictEqual(ticketLastRunRecordFromSteps([{ status: 'failed', fieldLabel: 'Check' }], at).status, 'Failed');
 		assert.strictEqual(ticketLastRunRecordFromSteps(steps, at, true).status, 'Stopped');
 		// every step of a UI-39 Unsuccessful run succeeded: under CI-72 that is a successful run
@@ -369,7 +378,7 @@ suite('ticketFailure', () => {
 		const steps = [{ status: 'success' }, { status: 'failed', fieldLabel: 'Result Is Pass', error: 'got "Error"' }];
 		// written: runBy (and the name when known) after the outcome fields
 		assert.deepStrictEqual(ticketLastRunRecordFromSteps([{ status: 'success' }], at, false, { by: 'User' }), { status: 'Completed', at: at.toISOString(), runBy: 'User' });
-		assert.deepStrictEqual(ticketLastRunRecordFromSteps(steps, at, false, { by: 'AI Agent', name: 'Claude' }), { status: 'Failed', at: at.toISOString(), failedStep: 'Result Is Pass', error: 'got "Error"', runBy: 'AI Agent', runByName: 'Claude' });
+		assert.deepStrictEqual(ticketLastRunRecordFromSteps(steps, at, false, { by: 'AI Agent', name: 'Claude' }), { status: 'Failed', at: at.toISOString(), failedStep: 'Result Is Pass', error: 'got "Error"', runBy: 'AI Agent', runByName: 'Claude', cards: [{ label: 'Result Is Pass', status: 'failed', at: at.toISOString(), error: 'got "Error"' }] });
 		assert.deepStrictEqual(ticketLastRunRecordFromSteps(steps, at, true, { by: 'Workflow', name: 'Nightly' }), { status: 'Stopped', at: at.toISOString(), runBy: 'Workflow', runByName: 'Nightly' });
 		assert.deepStrictEqual(ticketLastRunRecordFromSteps([{ status: 'success' }], at), { status: 'Completed', at: at.toISOString() }, 'no origin: no runBy key');
 		// round trip through the file text
