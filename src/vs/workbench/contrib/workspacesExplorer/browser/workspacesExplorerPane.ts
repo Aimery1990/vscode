@@ -180,6 +180,30 @@ function ensureCreateWorkspaceDialogFontRule(): void {
 	createCSSRule('.create-workspace-modal-overlay button, .create-workspace-modal-overlay input, .create-workspace-modal-overlay textarea, .create-workspace-modal-overlay select', 'font-family: inherit;');
 }
 
+let createResourceDialogThemeRuleCreated = false;
+/**
+ * UI-206: the New / Create Workspace dialogs (.create-resource-modal) take their colours from the theme. Accent colours
+ * (type, priority, status) are mixed with the theme text colour so they stay readable on light backgrounds too;
+ * placeholders and the focused field use the theme's placeholder and focus border colours.
+ */
+function ensureCreateResourceDialogThemeRule(): void {
+	if (createResourceDialogThemeRuleCreated) {
+		return;
+	}
+	createResourceDialogThemeRuleCreated = true;
+	createCSSRule('.create-resource-modal', '--anyag-dlg-hue: 60%; --anyag-dlg-strong: #ffffff; --anyag-dlg-sunken: rgba(0, 0, 0, 0.2);');
+	createCSSRule('.monaco-workbench.vs .create-resource-modal, .monaco-workbench.hc-light .create-resource-modal', '--anyag-dlg-hue: 30%; --anyag-dlg-strong: var(--vscode-foreground); --anyag-dlg-sunken: rgba(0, 0, 0, 0.04);');
+	createCSSRule('.create-resource-modal input::placeholder, .create-resource-modal textarea::placeholder', 'color: var(--vscode-input-placeholderForeground);');
+	createCSSRule('.create-resource-modal input:focus, .create-resource-modal textarea:focus, .create-resource-modal select:focus', 'border-color: var(--vscode-focusBorder) !important; outline: 1px solid var(--vscode-focusBorder) !important; outline-offset: -1px;');
+	createCSSRule('.create-resource-modal .ticket-action-transition-btn', 'color: color-mix(in srgb, var(--btn-accent-color, var(--vscode-textLink-foreground)) var(--anyag-dlg-hue), var(--vscode-foreground));');
+	createCSSRule('.create-resource-modal .ticket-action-transition-btn:hover', 'color: var(--anyag-dlg-strong);');
+}
+
+/** UI-206: an accent colour as dialog text: mixed with the theme text colour (a little in dark themes, more in light ones). */
+function dialogHueText(color: string): string {
+	return `color-mix(in srgb, ${color} var(--anyag-dlg-hue, 60%), var(--vscode-foreground))`;
+}
+
 function isRefreshablePane(pane: unknown): pane is { refresh(): unknown } {
 	return typeof (pane as { refresh?: unknown } | undefined)?.refresh === 'function';
 }
@@ -3826,6 +3850,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		this.createWorkspaceModalOverlay = overlay;
 		// UI-29: buttons, inputs and text boxes use the workbench font (form controls do not inherit it by default)
 		ensureCreateWorkspaceDialogFontRule();
+		ensureCreateResourceDialogThemeRule();
 		overlay.style.fontFamily = 'var(--vscode-font-family)';
 		overlay.style.position = 'fixed';
 		overlay.style.top = '0';
@@ -3845,7 +3870,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		modal.style.maxWidth = '680px';
 		modal.style.maxHeight = '86vh';
 		modal.style.backgroundColor = 'var(--vscode-editorWidget-background, #1e1e1e)';
-		modal.style.border = '1px solid rgba(255, 255, 255, 0.18)';
+		modal.style.border = '1px solid color-mix(in srgb, var(--vscode-foreground) 18%, transparent)';
 		modal.style.borderRadius = '12px';
 		modal.style.padding = '24px 28px';
 		modal.style.boxShadow = '0 20px 50px rgba(0,0,0,0.75)';
@@ -3862,7 +3887,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		modalHeader.style.flexShrink = '0';
 		modalHeader.style.paddingBottom = '4px';
 
-		const modalTitle = append(modalHeader, $('div', { style: 'font-weight: 600; font-size: 14.5px; color: #38bdf8; display: flex; align-items: center; gap: 8px;' }));
+		const modalTitle = append(modalHeader, $('div', { style: 'font-weight: 600; font-size: 14.5px; color: var(--vscode-textLink-foreground); display: flex; align-items: center; gap: 8px;' }));
 		append(modalTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.rootFolder)));
 		append(modalTitle, $('span', {}, 'Create New Workspace'));
 
@@ -3891,14 +3916,14 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const nameBox = append(row1, $('.form-group'));
 		append(nameBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 5px; font-weight: 500;' }, 'Workspace Name:'));
 		const nameInput = append(nameBox, $('input.monaco-inputbox', {
-			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box;'
+			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
 		})) as HTMLInputElement;
 		nameInput.placeholder = 'e.g., my_workspace';
 
 		const titleBox = append(row1, $('.form-group'));
 		append(titleBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 5px; font-weight: 500;' }, 'Workspace Title:'));
 		const titleInput = append(titleBox, $('input.monaco-inputbox', {
-			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box;'
+			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
 		})) as HTMLInputElement;
 		titleInput.placeholder = 'e.g., My AI Workspace';
 
@@ -3911,14 +3936,14 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const codeBox = append(row2, $('.form-group'));
 		append(codeBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 5px; font-weight: 500;' }, 'Workspace Code Prefix:'));
 		const codeInput = append(codeBox, $('input.monaco-inputbox', {
-			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; text-transform: uppercase;'
+			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; text-transform: uppercase;'
 		})) as HTMLInputElement;
 		codeInput.placeholder = 'e.g., ABCD / FINO3';
 
 		const wsIdBox = append(row2, $('.form-group'));
 		append(wsIdBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 5px; font-weight: 500;' }, 'Workspace ID (Ancestor Origin):'));
 		const wsIdInput = append(wsIdBox, $('input.monaco-inputbox', {
-			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.03); color: #38bdf8; box-sizing: border-box; font-family: inherit; font-weight: 600;'
+			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--vscode-foreground) 10%, transparent); background: color-mix(in srgb, var(--vscode-foreground) 3%, transparent); color: var(--vscode-textLink-foreground); box-sizing: border-box; font-family: inherit; font-weight: 600;'
 		})) as HTMLInputElement;
 		wsIdInput.readOnly = true;
 		wsIdInput.placeholder = 'e.g., ABCD-0000';
@@ -3952,12 +3977,12 @@ export class MainWorkspaceViewPane extends ViewPane {
 		let selectedPathUri: URI | undefined;
 
 		const pathInput = append(pathRow, $('input.monaco-inputbox', {
-			style: 'flex: 1; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box;'
+			style: 'flex: 1; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
 		})) as HTMLInputElement;
 		pathInput.placeholder = 'Select or enter folder path...';
 
 		const browseBtn = append(pathRow, $('button.monaco-button', {
-			style: 'padding: 7px 14px; font-size: 11.5px; border-radius: 6px; cursor: pointer; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); color: inherit; white-space: nowrap;'
+			style: 'padding: 7px 14px; font-size: 11.5px; border-radius: 6px; cursor: pointer; background: var(--vscode-button-secondaryBackground); border: 1px solid var(--vscode-button-border, transparent); color: var(--vscode-button-secondaryForeground); white-space: nowrap;'
 		}));
 		browseBtn.innerText = 'Browse...';
 		browseBtn.onclick = async () => {
@@ -3987,14 +4012,14 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const descBox = append(modalBody, $('.form-group'));
 		append(descBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 5px; font-weight: 500;' }, 'Description:'));
 		const descInput = append(descBox, $('textarea.monaco-inputbox', {
-			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; resize: vertical; font-family: inherit;'
+			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; resize: vertical; font-family: inherit;'
 		})) as HTMLTextAreaElement;
 		descInput.placeholder = 'Brief purpose or detailed description of this workspace...';
 		attachVoiceInput(descInput); // CI-224
 
 		// Ticket Labels (UI-13): the labels tickets of this workspace can carry
 		const labelsCard = append(modalBody, $('.form-group', {
-			style: 'background: rgba(255, 255, 255, 0.02); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 6px; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px;'
+			style: 'background: color-mix(in srgb, var(--vscode-foreground) 2%, transparent); border: 1px solid color-mix(in srgb, var(--vscode-foreground) 8%, transparent); border-radius: 6px; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px;'
 		}));
 		append(labelsCard, $('label', { style: 'font-size: 11.5px; opacity: 0.85; font-weight: 500; color: inherit;' }, 'Ticket Labels (optional):'));
 		const labelsEditor = renderLabelDefinitionsEditor(labelsCard, []);
@@ -4030,9 +4055,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 			pBtn.style.alignItems = 'center';
 			pBtn.style.justifyContent = 'center';
 			pBtn.style.gap = '6px';
-			pBtn.style.border = p.level === selectedPriority ? `1px solid ${p.color}` : '1px solid rgba(255,255,255,0.08)';
-			pBtn.style.backgroundColor = p.level === selectedPriority ? `${p.color}25` : 'rgba(255,255,255,0.03)';
-			pBtn.style.color = p.level === selectedPriority ? p.color : 'inherit';
+			pBtn.style.border = p.level === selectedPriority ? `1px solid ${p.color}` : '1px solid color-mix(in srgb, var(--vscode-foreground) 8%, transparent)';
+			pBtn.style.backgroundColor = p.level === selectedPriority ? `${p.color}25` : 'color-mix(in srgb, var(--vscode-foreground) 3%, transparent)';
+			pBtn.style.color = p.level === selectedPriority ? dialogHueText(p.color) : 'inherit';
 			pBtn.style.transition = 'all 0.15s ease';
 
 			const dot = append(pBtn, $('span.priority-dot'));
@@ -4053,9 +4078,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 					const isSel = priorities[i].level === selectedPriority;
 					const btnEl = priorityButtons[i];
 					const dotEl = priorityDots[i];
-					btnEl.style.border = isSel ? `1px solid ${priorities[i].color}` : '1px solid rgba(255,255,255,0.08)';
-					btnEl.style.backgroundColor = isSel ? `${priorities[i].color}25` : 'rgba(255,255,255,0.03)';
-					btnEl.style.color = isSel ? priorities[i].color : 'inherit';
+					btnEl.style.border = isSel ? `1px solid ${priorities[i].color}` : '1px solid color-mix(in srgb, var(--vscode-foreground) 8%, transparent)';
+					btnEl.style.backgroundColor = isSel ? `${priorities[i].color}25` : 'color-mix(in srgb, var(--vscode-foreground) 3%, transparent)';
+					btnEl.style.color = isSel ? dialogHueText(priorities[i].color) : 'inherit';
 					if (dotEl) {
 						dotEl.style.boxShadow = isSel ? `0 0 6px ${priorities[i].color}` : 'none';
 					}
@@ -4081,16 +4106,16 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		const wsLinkSearchInput = append(wsLinkInputWrapper, $('input.monaco-inputbox', {
 			placeholder: 'Select or search tickets to link...',
-			style: 'width: 100%; padding: 7px 28px 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; outline: none; cursor: pointer;'
+			style: 'width: 100%; padding: 7px 28px 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; outline: none; cursor: pointer;'
 		})) as HTMLInputElement;
 
 		const wsLinkDropdownArrow = append(wsLinkInputWrapper, $('div', {
-			style: 'position: absolute; right: 10px; font-size: 9px; opacity: 0.6; pointer-events: none; user-select: none;'
+			style: 'color: var(--vscode-descriptionForeground); position: absolute; right: 10px; font-size: 9px; pointer-events: none; user-select: none;'
 		}));
 		wsLinkDropdownArrow.textContent = '▼';
 
 		const wsLinkDropdownMenu = append(linkBox, $('.link-dropdown-menu', {
-			style: 'position: absolute; top: 100%; left: 0; right: 0; max-height: 200px; overflow-y: auto; background: var(--vscode-editorWidget-background, #1e1e1e); border: 1px solid var(--vscode-widget-border, rgba(255, 255, 255, 0.15)); border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,0.6); z-index: 100005; display: none; margin-top: 4px; box-sizing: border-box; padding: 4px 0;'
+			style: 'position: absolute; top: 100%; left: 0; right: 0; max-height: 200px; overflow-y: auto; background: var(--vscode-editorWidget-background, #1e1e1e); border: 1px solid var(--vscode-widget-border, color-mix(in srgb, var(--vscode-foreground) 15%, transparent)); border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,0.6); z-index: 100005; display: none; margin-top: 4px; box-sizing: border-box; padding: 4px 0;'
 		}));
 
 		let wsAvailableTickets: Array<{ id: string; code: string; title: string; summary: string; type: string; workspaceId: string; workspaceName: string; uri: string }> = [];
@@ -4107,12 +4132,12 @@ export class MainWorkspaceViewPane extends ViewPane {
 				const ticketObj = wsAvailableTickets.find(t => t.id === ticketId || t.code === ticketId);
 				const badgeInfo = getTicketTypeBadge(ticketObj?.type || 'task');
 				const chip = append(wsLinkChipsContainer, $('.link-chip', {
-					style: `display: inline-flex; align-items: center; gap: 6px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); padding: 3px 8px; border-radius: 5px; font-size: 11px;`
+					style: `display: inline-flex; align-items: center; gap: 6px; background: color-mix(in srgb, var(--vscode-foreground) 6%, transparent); border: 1px solid color-mix(in srgb, var(--vscode-foreground) 12%, transparent); padding: 3px 8px; border-radius: 5px; font-size: 11px;`
 				}));
 
 				if (ticketObj) {
 					const typeBadge = append(chip, $('span', {
-						style: `font-size: 8.5px; font-weight: 700; color: ${badgeInfo.color}; background: ${badgeInfo.bg}; padding: 1px 4px; border-radius: 3px; text-transform: uppercase;`
+						style: `font-size: 8.5px; font-weight: 700; color: ${dialogHueText(badgeInfo.color)}; background: ${badgeInfo.bg}; padding: 1px 4px; border-radius: 3px; text-transform: uppercase;`
 					}));
 					typeBadge.textContent = ticketObj.type;
 				}
@@ -4121,11 +4146,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 				titleSpan.textContent = ticketObj ? `${ticketObj.id} (${ticketObj.title})` : ticketId;
 
 				const removeBtn = append(chip, $('span', {
-					style: 'cursor: pointer; opacity: 0.6; margin-left: 2px; font-size: 11px;'
+					style: 'color: var(--vscode-descriptionForeground); cursor: pointer; margin-left: 2px; font-size: 11px;'
 				}));
 				removeBtn.textContent = '\u2715';
-				removeBtn.onmouseenter = () => { removeBtn.style.opacity = '1.0'; };
-				removeBtn.onmouseleave = () => { removeBtn.style.opacity = '0.6'; };
+				removeBtn.onmouseenter = () => { removeBtn.style.color = 'var(--vscode-foreground)'; };
+				removeBtn.onmouseleave = () => { removeBtn.style.color = 'var(--vscode-descriptionForeground)'; };
 				removeBtn.onclick = (e) => {
 					e.stopPropagation();
 					selectedWsLinkTickets.splice(i, 1);
@@ -4147,7 +4172,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 			if (filtered.length === 0) {
 				const emptyItem = append(wsLinkDropdownMenu, $('.dropdown-empty', {
-					style: 'padding: 10px 14px; font-size: 11.5px; opacity: 0.6; font-style: italic;'
+					style: 'color: var(--vscode-descriptionForeground); padding: 10px 14px; font-size: 11.5px; font-style: italic;'
 				}));
 				emptyItem.textContent = query ? `No tickets matching "${query}". Press Enter to link as custom ID.` : 'No available tickets found in workspace.';
 			} else {
@@ -4156,38 +4181,38 @@ export class MainWorkspaceViewPane extends ViewPane {
 					const badgeInfo = getTicketTypeBadge(ticket.type);
 
 					const item = append(wsLinkDropdownMenu, $('.ticket-dropdown-item', {
-						style: `display: flex; align-items: center; justify-content: space-between; padding: 7px 12px; cursor: pointer; transition: background 0.1s ease; border-bottom: 1px solid rgba(255,255,255,0.03); background: ${isChecked ? 'rgba(56, 189, 248, 0.08)' : 'transparent'};`
+						style: `display: flex; align-items: center; justify-content: space-between; padding: 7px 12px; cursor: pointer; transition: background 0.1s ease; border-bottom: 1px solid color-mix(in srgb, var(--vscode-foreground) 3%, transparent); background: ${isChecked ? 'color-mix(in srgb, var(--vscode-textLink-foreground) 8%, transparent)' : 'transparent'};`
 					}));
 
 					item.onmouseenter = () => {
-						item.style.background = isChecked ? 'rgba(56, 189, 248, 0.15)' : 'var(--vscode-list-hoverBackground, rgba(255,255,255,0.06))';
+						item.style.background = isChecked ? 'color-mix(in srgb, var(--vscode-textLink-foreground) 15%, transparent)' : 'var(--vscode-list-hoverBackground, color-mix(in srgb, var(--vscode-foreground) 6%, transparent))';
 					};
 					item.onmouseleave = () => {
-						item.style.background = isChecked ? 'rgba(56, 189, 248, 0.08)' : 'transparent';
+						item.style.background = isChecked ? 'color-mix(in srgb, var(--vscode-textLink-foreground) 8%, transparent)' : 'transparent';
 					};
 
 					const leftInfo = append(item, $('div', { style: 'display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;' }));
 
 					const checkbox = append(leftInfo, $('input', {
 						type: 'checkbox',
-						style: 'cursor: pointer; accent-color: #38bdf8;'
+						style: 'cursor: pointer; accent-color: var(--vscode-textLink-foreground);'
 					})) as HTMLInputElement;
 					checkbox.checked = isChecked;
 
 					const typeBadge = append(leftInfo, $('span', {
-						style: `font-size: 8.5px; font-weight: 700; color: ${badgeInfo.color}; background: ${badgeInfo.bg}; padding: 1px 5px; border-radius: 3px; text-transform: uppercase; flex-shrink: 0;`
+						style: `font-size: 8.5px; font-weight: 700; color: ${dialogHueText(badgeInfo.color)}; background: ${badgeInfo.bg}; padding: 1px 5px; border-radius: 3px; text-transform: uppercase; flex-shrink: 0;`
 					}));
 					typeBadge.textContent = ticket.type;
 
 					const textCol = append(leftInfo, $('div', { style: 'display: flex; flex-direction: column; min-width: 0;' }));
 					const idTitleRow = append(textCol, $('div', { style: 'display: flex; align-items: center; gap: 6px;' }));
-					append(idTitleRow, $('span', { style: 'font-weight: 600; font-size: 11.5px; color: #38bdf8;' }, ticket.id));
+					append(idTitleRow, $('span', { style: 'font-weight: 600; font-size: 11.5px; color: var(--vscode-textLink-foreground);' }, ticket.id));
 					if (ticket.title) {
 						append(idTitleRow, $('span', { style: 'font-size: 11.5px; opacity: 0.9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;' }, ` - ${ticket.title}`));
 					}
 
 					append(item, $('span', {
-						style: 'font-size: 10px; opacity: 0.5; margin-left: 8px; flex-shrink: 0;'
+						style: 'color: var(--vscode-descriptionForeground); font-size: 10px; margin-left: 8px; flex-shrink: 0;'
 					}, ticket.workspaceName));
 
 					const toggleItem = (e: Event) => {
@@ -4256,16 +4281,16 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const renderAttachmentTags = () => {
 			clearNode(attachTagsContainer);
 			if (selectedAttachments.length === 0) {
-				append(attachTagsContainer, $('span', { style: 'font-size: 11px; opacity: 0.5; font-style: italic;' }, 'No attachments added.'));
+				append(attachTagsContainer, $('span', { style: 'color: var(--vscode-descriptionForeground); font-size: 11px; font-style: italic;' }, 'No attachments added.'));
 			} else {
 				for (let i = 0; i < selectedAttachments.length; i++) {
 					const attUri = selectedAttachments[i];
 					const fileName = attUri.path.split('/').filter(Boolean).pop() || 'file';
 					const tag = append(attachTagsContainer, $('div', {
-						style: 'display: flex; align-items: center; gap: 6px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); padding: 4px 10px; border-radius: 6px; font-size: 11.5px;'
+						style: 'display: flex; align-items: center; gap: 6px; background: color-mix(in srgb, var(--vscode-foreground) 6%, transparent); border: 1px solid color-mix(in srgb, var(--vscode-foreground) 12%, transparent); padding: 4px 10px; border-radius: 6px; font-size: 11.5px;'
 					}));
 					append(tag, $('span', {}, fileName));
-					const delBtn = append(tag, $('span', { style: 'cursor: pointer; opacity: 0.6; margin-left: 4px;' }, '\u2715'));
+					const delBtn = append(tag, $('span', { style: 'color: var(--vscode-descriptionForeground); cursor: pointer; margin-left: 4px;' }, '\u2715'));
 					delBtn.onclick = () => {
 						selectedAttachments.splice(i, 1);
 						renderAttachmentTags();
@@ -4276,7 +4301,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		renderAttachmentTags();
 
 		const addAttachBtn = append(attachRow, $('button.monaco-button', {
-			style: 'align-self: flex-start; padding: 5px 12px; font-size: 11.5px; border-radius: 6px; cursor: pointer; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); color: inherit;'
+			style: 'align-self: flex-start; padding: 5px 12px; font-size: 11.5px; border-radius: 6px; cursor: pointer; background: var(--vscode-button-secondaryBackground); border: 1px solid var(--vscode-button-border, transparent); color: var(--vscode-button-secondaryForeground);'
 		}));
 		addAttachBtn.innerText = '+ Add Attachment File...';
 		addAttachBtn.onclick = async () => {
@@ -4297,7 +4322,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		};
 
 		// Git Configuration Section (Collapsible, Default Collapsed)
-		const gitBox = append(modalBody, $('.form-group', { style: 'background: rgba(0,0,0,0.18); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px;' }));
+		const gitBox = append(modalBody, $('.form-group', { style: 'background: var(--anyag-dlg-sunken); border: 1px solid color-mix(in srgb, var(--vscode-foreground) 8%, transparent); border-radius: 8px; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px;' }));
 
 		const gitHeaderRow = append(gitBox, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none;' }));
 		const gitTitle = append(gitHeaderRow, $('div', { style: 'font-size: 11.5px; opacity: 0.9; font-weight: 600; display: flex; align-items: center; gap: 6px;' }));
@@ -4307,9 +4332,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 		append(gitTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.sourceControl)));
 		append(gitTitle, $('span', {}, 'Git Repository & Branch Binding (Optional)'));
 
-		const gitToggleHint = append(gitHeaderRow, $('span', { style: 'font-size: 10.5px; opacity: 0.6; color: #38bdf8;' }, 'Configure Git...'));
+		const gitToggleHint = append(gitHeaderRow, $('span', { style: 'font-size: 10.5px; color: var(--vscode-textLink-foreground);' }, 'Configure Git...'));
 
-		const gitContent = append(gitBox, $('div', { style: 'display: none; flex-direction: column; gap: 10px; margin-top: 4px; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 10px;' }));
+		const gitContent = append(gitBox, $('div', { style: 'display: none; flex-direction: column; gap: 10px; margin-top: 4px; border-top: 1px solid color-mix(in srgb, var(--vscode-foreground) 6%, transparent); padding-top: 10px;' }));
 
 		let isGitExpanded = false;
 		gitHeaderRow.onclick = () => {
@@ -4321,27 +4346,27 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		// Git Remote URL Input
 		const gitRemoteRow = append(gitContent, $('div'));
-		append(gitRemoteRow, $('label', { style: 'display: block; font-size: 10.5px; opacity: 0.7; margin-bottom: 3px;' }, 'Git Remote URL (e.g. GitHub / GitLab repository URL):'));
+		append(gitRemoteRow, $('label', { style: 'color: var(--vscode-descriptionForeground); display: block; font-size: 10.5px; margin-bottom: 3px;' }, 'Git Remote URL (e.g. GitHub / GitLab repository URL):'));
 		const gitRemoteInput = append(gitRemoteRow, $('input.monaco-inputbox', {
-			style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box;'
+			style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 5px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
 		})) as HTMLInputElement;
 		gitRemoteInput.placeholder = 'e.g. git@github.com:org/repo.git or https://github.com/org/repo.git';
 
 		// Target Branch Input
 		const gitBranchRow = append(gitContent, $('div'));
-		append(gitBranchRow, $('label', { style: 'display: block; font-size: 10.5px; opacity: 0.7; margin-bottom: 3px;' }, 'Target Branch:'));
+		append(gitBranchRow, $('label', { style: 'color: var(--vscode-descriptionForeground); display: block; font-size: 10.5px; margin-bottom: 3px;' }, 'Target Branch:'));
 		const gitBranchInput = append(gitBranchRow, $('input.monaco-inputbox', {
-			style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box;'
+			style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 5px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
 		})) as HTMLInputElement;
 		gitBranchInput.placeholder = 'e.g. main, master, feature/workspace-setup (leave blank for default)';
 
 		// Test & Diagnostic Row
 		const gitActionRow = append(gitContent, $('div', { style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 2px;' }));
 		const testGitBtn = append(gitActionRow, $('button', {
-			style: 'display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 11px; font-weight: 600; border-radius: 6px; cursor: pointer; background: rgba(56, 189, 248, 0.15) !important; color: #38bdf8 !important; border: 1px solid rgba(56, 189, 248, 0.35) !important; outline: none; transition: all 0.15s ease;'
+			style: 'display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 11px; font-weight: 600; border-radius: 6px; cursor: pointer; background: color-mix(in srgb, var(--vscode-textLink-foreground) 10%, transparent) !important; color: var(--vscode-textLink-foreground) !important; border: 1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 35%, transparent) !important; outline: none; transition: all 0.15s ease;'
 		})) as HTMLButtonElement;
-		testGitBtn.onmouseenter = () => { testGitBtn.style.background = 'rgba(56, 189, 248, 0.25) !important'; };
-		testGitBtn.onmouseleave = () => { testGitBtn.style.background = 'rgba(56, 189, 248, 0.15) !important'; };
+		testGitBtn.onmouseenter = () => { testGitBtn.style.background = 'color-mix(in srgb, var(--vscode-textLink-foreground) 18%, transparent) !important'; };
+		testGitBtn.onmouseleave = () => { testGitBtn.style.background = 'color-mix(in srgb, var(--vscode-textLink-foreground) 10%, transparent) !important'; };
 		append(testGitBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.plug)));
 		append(testGitBtn, $('span', {}, 'Test & Verify Git'));
 
@@ -4351,7 +4376,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		// UI-178: the copy icon only (tooltip + aria-label), a check for 2 s after the copy
 		const copyDiagnosticBtn = append(gitActionRow, copyIconButton('btn-secondary', 'Copy the Git diagnostics'));
-		copyDiagnosticBtn.style.cssText = 'display: none; align-items: center; padding: 3px 6px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15);';
+		copyDiagnosticBtn.style.cssText = 'display: none; align-items: center; padding: 3px 6px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: color-mix(in srgb, var(--vscode-foreground) 6%, transparent); color: inherit; border: 1px solid color-mix(in srgb, var(--vscode-foreground) 15%, transparent);';
 
 		let lastGitDiagnosticText = '';
 
@@ -4359,9 +4384,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 			testGitBtn.disabled = true;
 			testGitBtn.style.opacity = '0.6';
 			gitStatusBadge.style.display = 'flex';
-			gitStatusBadge.style.backgroundColor = 'rgba(56, 189, 248, 0.12)';
-			gitStatusBadge.style.color = '#38bdf8';
-			gitStatusBadge.style.border = '1px solid rgba(56, 189, 248, 0.3)';
+			gitStatusBadge.style.backgroundColor = 'color-mix(in srgb, var(--vscode-textLink-foreground) 12%, transparent)';
+			gitStatusBadge.style.color = 'var(--vscode-textLink-foreground)';
+			gitStatusBadge.style.border = '1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 30%, transparent)';
 			gitStatusBadge.textContent = 'Verifying Git repository & branch...';
 			copyDiagnosticBtn.style.display = 'none';
 
@@ -4417,35 +4442,35 @@ export class MainWorkspaceViewPane extends ViewPane {
 				if (hasLocalGit) {
 					if (isBranchAligned) {
 						gitStatusBadge.style.backgroundColor = 'rgba(52, 211, 153, 0.15)';
-						gitStatusBadge.style.color = '#34d399';
+						gitStatusBadge.style.color = 'color-mix(in srgb, #34d399 var(--anyag-dlg-hue), var(--vscode-foreground))';
 						gitStatusBadge.style.border = '1px solid rgba(52, 211, 153, 0.35)';
 						gitStatusBadge.textContent = `Connected: Local Git valid (Active Branch: '${branchName}'${gitConfigRemote ? ` | Remote: ${gitConfigRemote}` : ''})`;
 						lastGitDiagnosticText = `Git Verification Success:\n- Path: ${curr?.fsPath || 'Local'}\n- Active Branch: ${branchName}\n- Remote URL: ${remoteUrl || gitConfigRemote || 'None'}\n- Status: OK / Aligned`;
 					} else {
 						gitStatusBadge.style.backgroundColor = 'rgba(251, 146, 60, 0.15)';
-						gitStatusBadge.style.color = '#fb923c';
+						gitStatusBadge.style.color = 'color-mix(in srgb, #fb923c var(--anyag-dlg-hue), var(--vscode-foreground))';
 						gitStatusBadge.style.border = '1px solid rgba(251, 146, 60, 0.35)';
 						gitStatusBadge.textContent = `Warning: Local branch is '${branchName}', but target is '${targetBranch}'.`;
 						lastGitDiagnosticText = `Git Branch Alert:\n- Local Active Branch: ${branchName}\n- Desired Target Branch: ${targetBranch}\n- Status: Target branch differs from current active branch.`;
 						copyDiagnosticBtn.style.display = 'inline-flex';
 					}
 				} else if (remoteUrl) {
-					gitStatusBadge.style.backgroundColor = 'rgba(56, 189, 248, 0.15)';
-					gitStatusBadge.style.color = '#38bdf8';
-					gitStatusBadge.style.border = '1px solid rgba(56, 189, 248, 0.35)';
+					gitStatusBadge.style.backgroundColor = 'color-mix(in srgb, var(--vscode-textLink-foreground) 15%, transparent)';
+					gitStatusBadge.style.color = 'var(--vscode-textLink-foreground)';
+					gitStatusBadge.style.border = '1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 35%, transparent)';
 					gitStatusBadge.textContent = `Remote Git URL specified: ${remoteUrl} (Target Branch: '${desiredBranch}')`;
 					lastGitDiagnosticText = `Remote Git Configured:\n- Remote URL: ${remoteUrl}\n- Target Branch: ${desiredBranch}\n- Status: Ready to track/clone`;
 				} else {
-					gitStatusBadge.style.backgroundColor = 'rgba(255, 255, 255, 0.05)';
+					gitStatusBadge.style.backgroundColor = 'color-mix(in srgb, var(--vscode-foreground) 5%, transparent)';
 					gitStatusBadge.style.color = 'var(--vscode-foreground)';
-					gitStatusBadge.style.border = '1px solid rgba(255, 255, 255, 0.15)';
+					gitStatusBadge.style.border = '1px solid color-mix(in srgb, var(--vscode-foreground) 15%, transparent)';
 					gitStatusBadge.textContent = `No local .git repository found at target path. Workspace will be initialized as standard directory.`;
 					lastGitDiagnosticText = `No Git Repository:\n- Path: ${curr?.fsPath || 'Not selected'}\n- Note: Leave blank if Git tracking is not required for this workspace.`;
 					copyDiagnosticBtn.style.display = 'inline-flex';
 				}
 			} catch (err) {
 				gitStatusBadge.style.backgroundColor = 'rgba(248, 113, 113, 0.15)';
-				gitStatusBadge.style.color = '#f87171';
+				gitStatusBadge.style.color = 'var(--vscode-errorForeground)';
 				gitStatusBadge.style.border = '1px solid rgba(248, 113, 113, 0.35)';
 				gitStatusBadge.textContent = `Git Check Error: ${(err as Error | undefined)?.message || err}`;
 				lastGitDiagnosticText = `Git Check Error:\n- Error Details: ${(err as Error | undefined)?.stack || (err as Error | undefined)?.message || err}`;
@@ -4467,7 +4492,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const typePromptBox = append(modalBody, $('.form-group'));
 		append(typePromptBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 5px; font-weight: 500;' }, 'Ticket Type Prompt (Workspace Rules):'));
 		const typePromptInput = append(typePromptBox, $('textarea.monaco-inputbox', {
-			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; resize: vertical; font-family: inherit;'
+			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; resize: vertical; font-family: inherit;'
 		})) as HTMLTextAreaElement;
 		typePromptInput.value = 'A workspace is the root environment container. Manage sub-entities, repository structure, and lifecycle.';
 
@@ -4475,7 +4500,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const ticketPromptBox = append(modalBody, $('.form-group'));
 		append(ticketPromptBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 5px; font-weight: 500;' }, 'Ticket Prompt (Specific Instruction / Rule):'));
 		const ticketPromptInput = append(ticketPromptBox, $('textarea.monaco-inputbox', {
-			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; resize: vertical; font-family: inherit;'
+			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; resize: vertical; font-family: inherit;'
 		})) as HTMLTextAreaElement;
 		ticketPromptInput.placeholder = 'Optional custom instruction or rules for this specific workspace...';
 
@@ -4486,11 +4511,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 		actionsRow.style.alignItems = 'center';
 		actionsRow.style.gap = '10px';
 		actionsRow.style.paddingTop = '12px';
-		actionsRow.style.borderTop = '1px solid rgba(255,255,255,0.08)';
+		actionsRow.style.borderTop = '1px solid color-mix(in srgb, var(--vscode-foreground) 8%, transparent)';
 		actionsRow.style.flexShrink = '0';
 
 		const cancelBtn = append(actionsRow, $('button.monaco-button', {
-			style: 'padding: 6px 16px; font-size: 11.5px; border-radius: 6px; cursor: pointer; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); color: inherit;'
+			style: 'padding: 6px 16px; font-size: 11.5px; border-radius: 6px; cursor: pointer; background: var(--vscode-button-secondaryBackground); border: 1px solid var(--vscode-button-border, transparent); color: var(--vscode-button-secondaryForeground);'
 		}));
 		cancelBtn.innerText = 'Cancel';
 		cancelBtn.onclick = () => overlay.remove();
@@ -4629,6 +4654,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			overlay.remove();
 		};
 
+		ensureCreateResourceDialogThemeRule();
 		const modal = append(overlay, $('.create-resource-modal'));
 		modal.style.width = '640px';
 		modal.style.maxWidth = '92vw';
@@ -4637,7 +4663,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		modal.style.color = 'var(--vscode-foreground, #cccccc)';
 		modal.style.fontFamily = 'var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif)';
 		modal.style.fontSize = '12px';
-		modal.style.border = '1px solid rgba(255, 255, 255, 0.18)';
+		modal.style.border = '1px solid color-mix(in srgb, var(--vscode-foreground) 18%, transparent)';
 		modal.style.borderRadius = '12px';
 		modal.style.padding = '24px 28px';
 		modal.style.boxShadow = '0 16px 40px rgba(0,0,0,0.7)';
@@ -4656,7 +4682,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		modalHeader.style.alignItems = 'center';
 		modalHeader.style.justifyContent = 'space-between';
 
-		const modalTitle = append(modalHeader, $('div', { style: 'font-weight: 600; font-size: 14px; color: #38bdf8; display: flex; align-items: center; gap: 8px;' }));
+		const modalTitle = append(modalHeader, $('div', { style: 'font-weight: 600; font-size: 14px; color: var(--vscode-textLink-foreground); display: flex; align-items: center; gap: 8px;' }));
 		append(modalTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.folderActive)));
 		const modalTitleText = append(modalTitle, $('span', {}, modalHeadingText));
 
@@ -4681,7 +4707,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const locationBox = append(modalBody, $('.form-group'));
 		append(locationBox, $('label', { style: 'display: block; margin-bottom: 6px; font-size: 11.5px; opacity: 0.85; font-weight: 500;' }, 'Target Location / Workspace:'));
 		const locationSelect = append(locationBox, $('select.monaco-select', {
-			style: 'width: 100%; padding: 7px 12px; font-size: 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.18); background: rgba(0,0,0,0.3); color: inherit; cursor: pointer; outline: none;'
+			style: 'width: 100%; padding: 7px 12px; font-size: 12px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); cursor: pointer; outline: none;'
 		})) as HTMLSelectElement;
 
 		// Category / Type Selection Row
@@ -4690,11 +4716,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 		append(labelRow, $('label', { style: 'font-size: 11.5px; opacity: 0.85; font-weight: 500;' }, 'Select Sub-Entity Type:'));
 
 		const manageBtn = append(labelRow, $('span', {
-			style: 'font-size: 11px; color: #38bdf8; cursor: pointer; display: flex; align-items: center; gap: 4px; opacity: 0.85; transition: opacity 0.15s ease;'
+			style: 'font-size: 11px; color: var(--vscode-textLink-foreground); cursor: pointer; display: flex; align-items: center; gap: 4px;'
 		}));
 		manageBtn.textContent = 'Manage Custom Modules';
-		manageBtn.onmouseenter = () => manageBtn.style.opacity = '1.0';
-		manageBtn.onmouseleave = () => manageBtn.style.opacity = '0.85';
+		manageBtn.onmouseenter = () => manageBtn.style.textDecoration = 'underline';
+		manageBtn.onmouseleave = () => manageBtn.style.textDecoration = 'none';
 
 		let selectedType: string = initialType || 'job';
 		const categoryGrid = append(categoryBox, $('.category-grid'));
@@ -4712,7 +4738,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 			if (!file) {
 				return;
 			}
-			append(deletedLine, $('span' + ThemeIcon.asCSSSelector(Codicon.warning), { style: 'color: #e5484d; font-size: 12px; flex-shrink: 0;' }));
+			append(deletedLine, $('span' + ThemeIcon.asCSSSelector(Codicon.warning), { style: 'color: var(--vscode-errorForeground); font-size: 12px; flex-shrink: 0;' }));
 			append(deletedLine, $('span.type-deleted-template-text', { style: 'opacity: 0.9;' }, DELETED_TEMPLATE_SELECTED_LINE));
 			const restoreBtn = append(deletedLine, $<HTMLButtonElement>('button.type-deleted-template-restore-btn', {
 				type: 'button',
@@ -4953,8 +4979,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 				btn.style.alignItems = 'center';
 				btn.style.justifyContent = 'center';
 				btn.style.gap = '6px';
-				btn.style.border = t.type === selectedType ? `1px solid ${t.color}` : '1px solid rgba(255,255,255,0.08)';
-				btn.style.backgroundColor = t.type === selectedType ? t.bg : 'rgba(255,255,255,0.03)';
+				btn.style.border = t.type === selectedType ? `1px solid ${t.color}` : '1px solid color-mix(in srgb, var(--vscode-foreground) 8%, transparent)';
+				btn.style.backgroundColor = t.type === selectedType ? t.bg : 'color-mix(in srgb, var(--vscode-foreground) 3%, transparent)';
 				btn.style.transition = 'all 0.15s ease';
 				btn.style.boxSizing = 'border-box';
 				btn.style.width = '100%';
@@ -4992,8 +5018,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 					selectedType = t.type;
 					for (let i = 0; i < typeButtons.length; i++) {
 						const isSelected = typesList[i].type === selectedType;
-						typeButtons[i].style.border = isSelected ? `1px solid ${typesList[i].color}` : '1px solid rgba(255,255,255,0.08)';
-						typeButtons[i].style.backgroundColor = isSelected ? typesList[i].bg : 'rgba(255,255,255,0.03)';
+						typeButtons[i].style.border = isSelected ? `1px solid ${typesList[i].color}` : '1px solid color-mix(in srgb, var(--vscode-foreground) 8%, transparent)';
+						typeButtons[i].style.backgroundColor = isSelected ? typesList[i].bg : 'color-mix(in srgb, var(--vscode-foreground) 3%, transparent)';
 					}
 					updateDeletedLine();
 					// CI-84: a type with the hint opens the compare / merge panel before the ticket is created
@@ -5027,14 +5053,14 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const codeBox = append(modalBody, $('.form-group'));
 		append(codeBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 4px; font-weight: 500;' }, 'Entity Code Prefix (Optional Override):'));
 		const codeInput = append(codeBox, $('input.monaco-inputbox', {
-			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; text-transform: uppercase;'
+			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; text-transform: uppercase;'
 		})) as HTMLInputElement;
 		codeInput.placeholder = 'Inherited from parent (leave blank to inherit)';
 
 		// Ticket ID Live Badge
 		const badgeBox = append(modalBody, $('.form-group'));
 		const previewBadge = append(badgeBox, $('div', {
-			style: 'font-size: 11.5px; font-weight: 600; color: #38bdf8; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 6px; padding: 8px 12px; text-align: center;'
+			style: 'font-size: 11.5px; font-weight: 600; color: var(--vscode-textLink-foreground); background: color-mix(in srgb, var(--vscode-textLink-foreground) 12%, transparent); border: 1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 35%, transparent); border-radius: 6px; padding: 8px 12px; text-align: center;'
 		}));
 		previewBadge.innerText = 'Generated Ticket ID: calculating...';
 
@@ -5043,19 +5069,19 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const nameBox = append(modalBody, $('.form-group'));
 		const nameLabel = append(nameBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 4px; font-weight: 500;' }, 'Entity Folder Name / Ticket ID:'));
 		const nameInput = append(nameBox, $('input.monaco-inputbox', {
-			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box;'
+			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
 		})) as HTMLInputElement;
 
 		// Warning banner element for duplicate or invalid names
 		const warningBanner = append(nameBox, $('div', {
-			style: 'font-size: 11px; color: #ef4444; margin-top: 4px; display: none; line-height: 1.3;'
+			style: 'font-size: 11px; color: var(--vscode-errorForeground); margin-top: 4px; display: none; line-height: 1.3;'
 		}));
 
 		// Title Input
 		const titleBox = append(modalBody, $('.form-group'));
 		const titleLabel = append(titleBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 4px; font-weight: 500;' }, 'Title:'));
 		const titleInput = append(titleBox, $('input.monaco-inputbox', {
-			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box;'
+			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
 		})) as HTMLInputElement;
 		titleInput.placeholder = 'e.g. Core Engine API, Fix Auth Bug, User Authentication';
 
@@ -5063,7 +5089,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const descBox = append(modalBody, $('.form-group'));
 		const descLabel = append(descBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 4px; font-weight: 500;' }, 'Description:'));
 		const descInput = append(descBox, $('textarea.monaco-inputbox', {
-			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; resize: vertical; font-family: inherit;'
+			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; resize: vertical; font-family: inherit;'
 		})) as HTMLTextAreaElement;
 		descInput.placeholder = 'Brief purpose of this entity...';
 		attachVoiceInput(descInput); // CI-224
@@ -5072,7 +5098,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const typeDefBox = append(modalBody, $('.form-group'));
 		append(typeDefBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 4px; font-weight: 500;' }, 'Type Definition:'));
 		const typeDefInput = append(typeDefBox, $('input.monaco-inputbox', {
-			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box;'
+			style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
 		})) as HTMLInputElement;
 		typeDefInput.placeholder = '.agents/entity_type/job.yaml';
 
@@ -5081,11 +5107,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 		append(statusBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 5px; font-weight: 500;' }, 'Status:'));
 		const statusBadgeWrapper = append(statusBox, $('div', { style: 'padding: 2px 0;' }));
 		append(statusBadgeWrapper, $('span', {
-			style: 'display: inline-block; padding: 4px 12px; border-radius: 4px; font-size: 11px; font-weight: 600; background: rgba(129, 140, 248, 0.18); color: #818cf8; border: 1px solid rgba(129, 140, 248, 0.4);'
+			style: 'display: inline-block; padding: 4px 12px; border-radius: 4px; font-size: 11px; font-weight: 600; background: rgba(129, 140, 248, 0.18); color: color-mix(in srgb, #818cf8 var(--anyag-dlg-hue), var(--vscode-foreground)); border: 1px solid rgba(129, 140, 248, 0.4);'
 		}, 'Todo'));
 
 		// Git Configuration Section (Collapsible, Default Collapsed and Hidden unless schema contains git primitive)
-		const gitBox = append(modalBody, $('.form-group', { style: 'background: rgba(0,0,0,0.18); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 10px 14px; display: none; flex-direction: column; gap: 8px;' }));
+		const gitBox = append(modalBody, $('.form-group', { style: 'background: var(--anyag-dlg-sunken); border: 1px solid color-mix(in srgb, var(--vscode-foreground) 8%, transparent); border-radius: 8px; padding: 10px 14px; display: none; flex-direction: column; gap: 8px;' }));
 
 		const gitHeaderRow = append(gitBox, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none;' }));
 		const gitTitle = append(gitHeaderRow, $('div', { style: 'font-size: 11.5px; opacity: 0.9; font-weight: 600; display: flex; align-items: center; gap: 6px;' }));
@@ -5095,9 +5121,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 		append(gitTitle, $('span' + ThemeIcon.asCSSSelector(Codicon.sourceControl)));
 		append(gitTitle, $('span', {}, 'Git Repository & Branch Binding (Optional)'));
 
-		const gitToggleHint = append(gitHeaderRow, $('span', { style: 'font-size: 10.5px; opacity: 0.6; color: #38bdf8;' }, 'Configure Git...'));
+		const gitToggleHint = append(gitHeaderRow, $('span', { style: 'font-size: 10.5px; color: var(--vscode-textLink-foreground);' }, 'Configure Git...'));
 
-		const gitContent = append(gitBox, $('div', { style: 'display: none; flex-direction: column; gap: 10px; margin-top: 4px; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 10px;' }));
+		const gitContent = append(gitBox, $('div', { style: 'display: none; flex-direction: column; gap: 10px; margin-top: 4px; border-top: 1px solid color-mix(in srgb, var(--vscode-foreground) 6%, transparent); padding-top: 10px;' }));
 
 		let isGitExpanded = false;
 		gitHeaderRow.onclick = () => {
@@ -5109,27 +5135,27 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		// Git Remote URL Input
 		const gitRemoteRow = append(gitContent, $('div'));
-		append(gitRemoteRow, $('label', { style: 'display: block; font-size: 10.5px; opacity: 0.7; margin-bottom: 3px;' }, 'Git Remote URL (Leave blank to inherit parent repository):'));
+		append(gitRemoteRow, $('label', { style: 'color: var(--vscode-descriptionForeground); display: block; font-size: 10.5px; margin-bottom: 3px;' }, 'Git Remote URL (Leave blank to inherit parent repository):'));
 		const gitRemoteInput = append(gitRemoteRow, $('input.monaco-inputbox', {
-			style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box;'
+			style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 5px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
 		})) as HTMLInputElement;
 		gitRemoteInput.placeholder = 'e.g. git@github.com:org/repo.git or https://github.com/org/repo.git';
 
 		// Target Branch Input
 		const gitBranchRow = append(gitContent, $('div'));
-		append(gitBranchRow, $('label', { style: 'display: block; font-size: 10.5px; opacity: 0.7; margin-bottom: 3px;' }, 'Target Branch:'));
+		append(gitBranchRow, $('label', { style: 'color: var(--vscode-descriptionForeground); display: block; font-size: 10.5px; margin-bottom: 3px;' }, 'Target Branch:'));
 		const gitBranchInput = append(gitBranchRow, $('input.monaco-inputbox', {
-			style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box;'
+			style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 5px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
 		})) as HTMLInputElement;
 		gitBranchInput.placeholder = 'e.g. main, master, feature/user-auth (leave blank for default)';
 
 		// Test & Diagnostic Row
 		const gitActionRow = append(gitContent, $('div', { style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 2px;' }));
 		const testGitBtn = append(gitActionRow, $('button', {
-			style: 'display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 11px; font-weight: 600; border-radius: 6px; cursor: pointer; background: rgba(56, 189, 248, 0.15) !important; color: #38bdf8 !important; border: 1px solid rgba(56, 189, 248, 0.35) !important; outline: none; transition: all 0.15s ease;'
+			style: 'display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 11px; font-weight: 600; border-radius: 6px; cursor: pointer; background: color-mix(in srgb, var(--vscode-textLink-foreground) 10%, transparent) !important; color: var(--vscode-textLink-foreground) !important; border: 1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 35%, transparent) !important; outline: none; transition: all 0.15s ease;'
 		})) as HTMLButtonElement;
-		testGitBtn.onmouseenter = () => { testGitBtn.style.background = 'rgba(56, 189, 248, 0.25) !important'; };
-		testGitBtn.onmouseleave = () => { testGitBtn.style.background = 'rgba(56, 189, 248, 0.15) !important'; };
+		testGitBtn.onmouseenter = () => { testGitBtn.style.background = 'color-mix(in srgb, var(--vscode-textLink-foreground) 18%, transparent) !important'; };
+		testGitBtn.onmouseleave = () => { testGitBtn.style.background = 'color-mix(in srgb, var(--vscode-textLink-foreground) 10%, transparent) !important'; };
 		append(testGitBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.plug)));
 		append(testGitBtn, $('span', {}, 'Test & Verify Git'));
 
@@ -5139,7 +5165,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		// UI-178: the copy icon only (tooltip + aria-label), a check for 2 s after the copy
 		const copyDiagnosticBtn = append(gitActionRow, copyIconButton('btn-secondary', 'Copy the Git diagnostics'));
-		copyDiagnosticBtn.style.cssText = 'display: none; align-items: center; padding: 3px 6px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: rgba(255,255,255,0.06); color: inherit; border: 1px solid rgba(255,255,255,0.15);';
+		copyDiagnosticBtn.style.cssText = 'display: none; align-items: center; padding: 3px 6px; font-size: 10.5px; border-radius: 4px; cursor: pointer; background: color-mix(in srgb, var(--vscode-foreground) 6%, transparent); color: inherit; border: 1px solid color-mix(in srgb, var(--vscode-foreground) 15%, transparent);';
 
 		let lastGitDiagnosticText = '';
 
@@ -5147,9 +5173,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 			testGitBtn.disabled = true;
 			testGitBtn.style.opacity = '0.6';
 			gitStatusBadge.style.display = 'flex';
-			gitStatusBadge.style.backgroundColor = 'rgba(56, 189, 248, 0.12)';
-			gitStatusBadge.style.color = '#38bdf8';
-			gitStatusBadge.style.border = '1px solid rgba(56, 189, 248, 0.3)';
+			gitStatusBadge.style.backgroundColor = 'color-mix(in srgb, var(--vscode-textLink-foreground) 12%, transparent)';
+			gitStatusBadge.style.color = 'var(--vscode-textLink-foreground)';
+			gitStatusBadge.style.border = '1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 30%, transparent)';
 			gitStatusBadge.textContent = 'Verifying Git repository & branch...';
 			copyDiagnosticBtn.style.display = 'none';
 
@@ -5203,35 +5229,35 @@ export class MainWorkspaceViewPane extends ViewPane {
 				if (hasLocalGit) {
 					if (isBranchAligned) {
 						gitStatusBadge.style.backgroundColor = 'rgba(52, 211, 153, 0.15)';
-						gitStatusBadge.style.color = '#34d399';
+						gitStatusBadge.style.color = 'color-mix(in srgb, #34d399 var(--anyag-dlg-hue), var(--vscode-foreground))';
 						gitStatusBadge.style.border = '1px solid rgba(52, 211, 153, 0.35)';
 						gitStatusBadge.textContent = `Connected: Local Git valid (Active Branch: '${branchName}'${gitConfigRemote ? ` | Remote: ${gitConfigRemote}` : ''})`;
 						lastGitDiagnosticText = `Git Verification Success:\n- Path: ${targetUri.fsPath}\n- Active Branch: ${branchName}\n- Remote URL: ${remoteUrl || gitConfigRemote || 'None'}\n- Status: OK / Aligned`;
 					} else {
 						gitStatusBadge.style.backgroundColor = 'rgba(251, 146, 60, 0.15)';
-						gitStatusBadge.style.color = '#fb923c';
+						gitStatusBadge.style.color = 'color-mix(in srgb, #fb923c var(--anyag-dlg-hue), var(--vscode-foreground))';
 						gitStatusBadge.style.border = '1px solid rgba(251, 146, 60, 0.35)';
 						gitStatusBadge.textContent = `Warning: Local branch is '${branchName}', but target is '${targetBranch}'.`;
 						lastGitDiagnosticText = `Git Branch Alert:\n- Local Active Branch: ${branchName}\n- Desired Target Branch: ${targetBranch}\n- Status: Target branch differs from current active branch.`;
 						copyDiagnosticBtn.style.display = 'inline-flex';
 					}
 				} else if (remoteUrl) {
-					gitStatusBadge.style.backgroundColor = 'rgba(56, 189, 248, 0.15)';
-					gitStatusBadge.style.color = '#38bdf8';
-					gitStatusBadge.style.border = '1px solid rgba(56, 189, 248, 0.35)';
+					gitStatusBadge.style.backgroundColor = 'color-mix(in srgb, var(--vscode-textLink-foreground) 15%, transparent)';
+					gitStatusBadge.style.color = 'var(--vscode-textLink-foreground)';
+					gitStatusBadge.style.border = '1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 35%, transparent)';
 					gitStatusBadge.textContent = `Remote Git URL specified: ${remoteUrl} (Target Branch: '${desiredBranch}')`;
 					lastGitDiagnosticText = `Remote Git Configured:\n- Remote URL: ${remoteUrl}\n- Target Branch: ${desiredBranch}\n- Status: Ready to track/clone`;
 				} else {
-					gitStatusBadge.style.backgroundColor = 'rgba(255, 255, 255, 0.05)';
+					gitStatusBadge.style.backgroundColor = 'color-mix(in srgb, var(--vscode-foreground) 5%, transparent)';
 					gitStatusBadge.style.color = 'var(--vscode-foreground)';
-					gitStatusBadge.style.border = '1px solid rgba(255, 255, 255, 0.15)';
+					gitStatusBadge.style.border = '1px solid color-mix(in srgb, var(--vscode-foreground) 15%, transparent)';
 					gitStatusBadge.textContent = `No local .git repository found at this path. Entity will be created as standard workspace ticket folder.`;
 					lastGitDiagnosticText = `No Git Repository:\n- Path: ${targetUri.fsPath}\n- Note: Leave blank if Git tracking is not required for this folder.`;
 					copyDiagnosticBtn.style.display = 'inline-flex';
 				}
 			} catch (err) {
 				gitStatusBadge.style.backgroundColor = 'rgba(248, 113, 113, 0.15)';
-				gitStatusBadge.style.color = '#f87171';
+				gitStatusBadge.style.color = 'var(--vscode-errorForeground)';
 				gitStatusBadge.style.border = '1px solid rgba(248, 113, 113, 0.35)';
 				gitStatusBadge.textContent = `Git Check Error: ${(err as Error | undefined)?.message || err}`;
 				lastGitDiagnosticText = `Git Check Error:\n- Error Details: ${(err as Error | undefined)?.stack || (err as Error | undefined)?.message || err}`;
@@ -5289,9 +5315,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 			pBtn.style.alignItems = 'center';
 			pBtn.style.justifyContent = 'center';
 			pBtn.style.gap = '6px';
-			pBtn.style.border = p.level === selectedPriority ? `1px solid ${p.color}` : '1px solid rgba(255,255,255,0.08)';
-			pBtn.style.backgroundColor = p.level === selectedPriority ? `${p.color}25` : 'rgba(255,255,255,0.03)';
-			pBtn.style.color = p.level === selectedPriority ? p.color : 'inherit';
+			pBtn.style.border = p.level === selectedPriority ? `1px solid ${p.color}` : '1px solid color-mix(in srgb, var(--vscode-foreground) 8%, transparent)';
+			pBtn.style.backgroundColor = p.level === selectedPriority ? `${p.color}25` : 'color-mix(in srgb, var(--vscode-foreground) 3%, transparent)';
+			pBtn.style.color = p.level === selectedPriority ? dialogHueText(p.color) : 'inherit';
 			pBtn.style.transition = 'all 0.15s ease';
 
 			const dot = append(pBtn, $('span.priority-dot'));
@@ -5312,9 +5338,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 					const isSel = priorities[i].level === selectedPriority;
 					const btnEl = priorityButtons[i];
 					const dotEl = priorityDots[i];
-					btnEl.style.border = isSel ? `1px solid ${priorities[i].color}` : '1px solid rgba(255,255,255,0.08)';
-					btnEl.style.backgroundColor = isSel ? `${priorities[i].color}25` : 'rgba(255,255,255,0.03)';
-					btnEl.style.color = isSel ? priorities[i].color : 'inherit';
+					btnEl.style.border = isSel ? `1px solid ${priorities[i].color}` : '1px solid color-mix(in srgb, var(--vscode-foreground) 8%, transparent)';
+					btnEl.style.backgroundColor = isSel ? `${priorities[i].color}25` : 'color-mix(in srgb, var(--vscode-foreground) 3%, transparent)';
+					btnEl.style.color = isSel ? dialogHueText(priorities[i].color) : 'inherit';
 					if (dotEl) {
 						dotEl.style.boxShadow = isSel ? `0 0 6px ${priorities[i].color}` : 'none';
 					}
@@ -5339,16 +5365,16 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		const linkSearchInput = append(linkInputWrapper, $('input.monaco-inputbox', {
 			placeholder: 'Select or search tickets to link...',
-			style: 'width: 100%; padding: 7px 28px 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; outline: none; cursor: pointer;'
+			style: 'width: 100%; padding: 7px 28px 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; outline: none; cursor: pointer;'
 		})) as HTMLInputElement;
 
 		const linkDropdownArrow = append(linkInputWrapper, $('div', {
-			style: 'position: absolute; right: 10px; font-size: 9px; opacity: 0.6; pointer-events: none; user-select: none;'
+			style: 'color: var(--vscode-descriptionForeground); position: absolute; right: 10px; font-size: 9px; pointer-events: none; user-select: none;'
 		}));
 		linkDropdownArrow.textContent = '▼';
 
 		const linkDropdownMenu = append(linkBox, $('.link-dropdown-menu', {
-			style: 'position: absolute; top: 100%; left: 0; right: 0; max-height: 200px; overflow-y: auto; background: var(--vscode-editorWidget-background, #1e1e1e); border: 1px solid var(--vscode-widget-border, rgba(255, 255, 255, 0.15)); border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,0.6); z-index: 100005; display: none; margin-top: 4px; box-sizing: border-box; padding: 4px 0;'
+			style: 'position: absolute; top: 100%; left: 0; right: 0; max-height: 200px; overflow-y: auto; background: var(--vscode-editorWidget-background, #1e1e1e); border: 1px solid var(--vscode-widget-border, color-mix(in srgb, var(--vscode-foreground) 15%, transparent)); border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,0.6); z-index: 100005; display: none; margin-top: 4px; box-sizing: border-box; padding: 4px 0;'
 		}));
 
 		// A click outside the Link To box closes its dropdown (removed with the dialog)
@@ -5374,12 +5400,12 @@ export class MainWorkspaceViewPane extends ViewPane {
 				const ticketObj = availableTickets.find(t => t.id === ticketId || t.code === ticketId);
 				const badgeInfo = getTicketTypeBadge(ticketObj?.type || 'task');
 				const chip = append(linkChipsContainer, $('.link-chip', {
-					style: `display: inline-flex; align-items: center; gap: 6px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); padding: 3px 8px; border-radius: 5px; font-size: 11px;`
+					style: `display: inline-flex; align-items: center; gap: 6px; background: color-mix(in srgb, var(--vscode-foreground) 6%, transparent); border: 1px solid color-mix(in srgb, var(--vscode-foreground) 12%, transparent); padding: 3px 8px; border-radius: 5px; font-size: 11px;`
 				}));
 
 				if (ticketObj) {
 					const typeBadge = append(chip, $('span', {
-						style: `font-size: 8.5px; font-weight: 700; color: ${badgeInfo.color}; background: ${badgeInfo.bg}; padding: 1px 4px; border-radius: 3px; text-transform: uppercase;`
+						style: `font-size: 8.5px; font-weight: 700; color: ${dialogHueText(badgeInfo.color)}; background: ${badgeInfo.bg}; padding: 1px 4px; border-radius: 3px; text-transform: uppercase;`
 					}));
 					typeBadge.textContent = ticketObj.type;
 				}
@@ -5388,11 +5414,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 				titleSpan.textContent = ticketObj ? `${ticketObj.id} (${ticketObj.title})` : ticketId;
 
 				const removeBtn = append(chip, $('span', {
-					style: 'cursor: pointer; opacity: 0.6; margin-left: 2px; font-size: 11px;'
+					style: 'color: var(--vscode-descriptionForeground); cursor: pointer; margin-left: 2px; font-size: 11px;'
 				}));
 				removeBtn.textContent = '\u2715';
-				removeBtn.onmouseenter = () => { removeBtn.style.opacity = '1.0'; };
-				removeBtn.onmouseleave = () => { removeBtn.style.opacity = '0.6'; };
+				removeBtn.onmouseenter = () => { removeBtn.style.color = 'var(--vscode-foreground)'; };
+				removeBtn.onmouseleave = () => { removeBtn.style.color = 'var(--vscode-descriptionForeground)'; };
 				removeBtn.onclick = (e) => {
 					e.stopPropagation();
 					selectedLinkTickets.splice(i, 1);
@@ -5414,7 +5440,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 			if (filtered.length === 0) {
 				const emptyItem = append(linkDropdownMenu, $('.dropdown-empty', {
-					style: 'padding: 10px 14px; font-size: 11.5px; opacity: 0.6; font-style: italic;'
+					style: 'color: var(--vscode-descriptionForeground); padding: 10px 14px; font-size: 11.5px; font-style: italic;'
 				}));
 				emptyItem.textContent = query ? `No tickets matching "${query}". Press Enter to link as custom ID.` : 'No available tickets found in workspace.';
 			} else {
@@ -5423,38 +5449,38 @@ export class MainWorkspaceViewPane extends ViewPane {
 					const badgeInfo = getTicketTypeBadge(ticket.type);
 
 					const item = append(linkDropdownMenu, $('.ticket-dropdown-item', {
-						style: `display: flex; align-items: center; justify-content: space-between; padding: 7px 12px; cursor: pointer; transition: background 0.1s ease; border-bottom: 1px solid rgba(255,255,255,0.03); background: ${isChecked ? 'rgba(56, 189, 248, 0.08)' : 'transparent'};`
+						style: `display: flex; align-items: center; justify-content: space-between; padding: 7px 12px; cursor: pointer; transition: background 0.1s ease; border-bottom: 1px solid color-mix(in srgb, var(--vscode-foreground) 3%, transparent); background: ${isChecked ? 'color-mix(in srgb, var(--vscode-textLink-foreground) 8%, transparent)' : 'transparent'};`
 					}));
 
 					item.onmouseenter = () => {
-						item.style.background = isChecked ? 'rgba(56, 189, 248, 0.15)' : 'var(--vscode-list-hoverBackground, rgba(255,255,255,0.06))';
+						item.style.background = isChecked ? 'color-mix(in srgb, var(--vscode-textLink-foreground) 15%, transparent)' : 'var(--vscode-list-hoverBackground, color-mix(in srgb, var(--vscode-foreground) 6%, transparent))';
 					};
 					item.onmouseleave = () => {
-						item.style.background = isChecked ? 'rgba(56, 189, 248, 0.08)' : 'transparent';
+						item.style.background = isChecked ? 'color-mix(in srgb, var(--vscode-textLink-foreground) 8%, transparent)' : 'transparent';
 					};
 
 					const leftInfo = append(item, $('div', { style: 'display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;' }));
 
 					const checkbox = append(leftInfo, $('input', {
 						type: 'checkbox',
-						style: 'cursor: pointer; accent-color: #38bdf8;'
+						style: 'cursor: pointer; accent-color: var(--vscode-textLink-foreground);'
 					})) as HTMLInputElement;
 					checkbox.checked = isChecked;
 
 					const typeBadge = append(leftInfo, $('span', {
-						style: `font-size: 8.5px; font-weight: 700; color: ${badgeInfo.color}; background: ${badgeInfo.bg}; padding: 1px 5px; border-radius: 3px; text-transform: uppercase; flex-shrink: 0;`
+						style: `font-size: 8.5px; font-weight: 700; color: ${dialogHueText(badgeInfo.color)}; background: ${badgeInfo.bg}; padding: 1px 5px; border-radius: 3px; text-transform: uppercase; flex-shrink: 0;`
 					}));
 					typeBadge.textContent = ticket.type;
 
 					const textCol = append(leftInfo, $('div', { style: 'display: flex; flex-direction: column; min-width: 0;' }));
 					const idTitleRow = append(textCol, $('div', { style: 'display: flex; align-items: center; gap: 6px;' }));
-					append(idTitleRow, $('span', { style: 'font-weight: 600; font-size: 11.5px; color: #38bdf8;' }, ticket.id));
+					append(idTitleRow, $('span', { style: 'font-weight: 600; font-size: 11.5px; color: var(--vscode-textLink-foreground);' }, ticket.id));
 					if (ticket.title) {
 						append(idTitleRow, $('span', { style: 'font-size: 11.5px; opacity: 0.9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;' }, ` - ${ticket.title}`));
 					}
 
 					append(item, $('span', {
-						style: 'font-size: 10px; opacity: 0.5; margin-left: 8px; flex-shrink: 0;'
+						style: 'color: var(--vscode-descriptionForeground); font-size: 10px; margin-left: 8px; flex-shrink: 0;'
 					}, ticket.workspaceName));
 
 					const toggleItem = (e: Event) => {
@@ -5524,7 +5550,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const typePromptBox = append(modalBody, $('.form-group'));
 		append(typePromptBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 4px; font-weight: 500;' }, 'Ticket Type Prompt (Type Rules):'));
 		const typePromptInput = append(typePromptBox, $('textarea.monaco-inputbox', {
-			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; resize: vertical; font-family: var(--vscode-editor-font-family, monospace);'
+			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; resize: vertical; font-family: var(--vscode-editor-font-family, monospace);'
 		})) as HTMLTextAreaElement;
 		typePromptInput.placeholder = 'Guidelines and prompt for this entity type...';
 
@@ -5532,7 +5558,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		const ruleBox = append(modalBody, $('.form-group'));
 		append(ruleBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 4px; font-weight: 500;' }, 'Ticket Prompt (Specific Instruction / Rule):'));
 		const ruleInput = append(ruleBox, $('textarea.monaco-inputbox', {
-			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; resize: vertical; font-family: inherit;'
+			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; resize: vertical; font-family: inherit;'
 		})) as HTMLTextAreaElement;
 		ruleInput.placeholder = 'e.g. Follow strict code quality rules and execute unit tests for this ticket...';
 
@@ -5544,7 +5570,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 		actionsRow.style.marginTop = '8px';
 
 		const cancelBtn = append(actionsRow, $('button.monaco-button', {
-			style: 'padding: 7px 16px; font-size: 11.5px; border-radius: 6px; cursor: pointer; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); color: inherit;'
+			style: 'padding: 7px 16px; font-size: 11.5px; border-radius: 6px; cursor: pointer; background: var(--vscode-button-secondaryBackground); border: 1px solid var(--vscode-button-border, transparent); color: var(--vscode-button-secondaryForeground);'
 		}));
 		cancelBtn.innerText = 'Cancel';
 		cancelBtn.onclick = () => removeOverlay();
@@ -5653,12 +5679,12 @@ export class MainWorkspaceViewPane extends ViewPane {
 				const seq = await this.workspacesExplorerService.generateNextSequentialName(targetUri, selectedType, customCode);
 				nameInput.value = seq.name;
 				nameInput.readOnly = true;
-				nameInput.style.opacity = '0.65';
+				nameInput.style.opacity = '0.8';
 				nameInput.style.cursor = 'not-allowed';
 				previewBadge.innerText = `Generated Ticket ID: ${seq.name} (Prefix Code: ${seq.code})`;
 				const currentTypeObj = typesList.find(t => t.type === selectedType);
 				const badgeColor = currentTypeObj ? currentTypeObj.color : '#38bdf8';
-				previewBadge.style.color = badgeColor;
+				previewBadge.style.color = dialogHueText(badgeColor);
 				previewBadge.style.borderColor = `${badgeColor}58`;
 
 				const isBuiltIn = !matchingModule;
@@ -5675,7 +5701,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 					typeDefInput.placeholder = `.agents/entity_type/${selectedType}.yaml`;
 				}
 				typeDefInput.readOnly = true;
-				typeDefInput.style.opacity = '0.65';
+				typeDefInput.style.opacity = '0.8';
 				typeDefInput.style.cursor = 'not-allowed';
 				const modPrompt = typeof matchingModule?.prompt === 'string' ? matchingModule.prompt.trim() : '';
 				typePromptInput.value = isFreestyle ? FREESTYLE_TYPE_PROMPT : (modPrompt || builtInTypePrompts[selectedType] || '');
@@ -5713,7 +5739,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 							'data-field-id': field.id,
 							'data-field-label': field.label,
 							'data-field-type': field.type,
-							style: 'width: 100%; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; resize: vertical; min-height: 52px; font-family: inherit;'
+							style: 'width: 100%; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; resize: vertical; min-height: 52px; font-family: inherit;'
 						})) as HTMLTextAreaElement;
 						registerFieldControl(fieldTextarea);
 						attachVoiceInput(fieldTextarea); // CI-224
@@ -5722,7 +5748,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 							'data-field-id': field.id,
 							'data-field-label': field.label,
 							'data-field-type': field.type,
-							style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: inherit; cursor: pointer;'
+							style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); cursor: pointer;'
 						})) as HTMLSelectElement;
 						registerFieldControl(select);
 						(field.options || []).forEach((opt: string) => {
@@ -5733,7 +5759,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 							'data-field-id': field.id,
 							'data-field-label': field.label,
 							'data-field-type': field.type,
-							style: 'display: flex; flex-direction: column; gap: 4px; border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 8px; background: rgba(0,0,0,0.15);'
+							style: 'display: flex; flex-direction: column; gap: 4px; border: 1px solid color-mix(in srgb, var(--vscode-foreground) 8%, transparent); border-radius: 6px; padding: 8px; background: var(--anyag-dlg-sunken);'
 						}));
 						registerFieldControl(container);
 						const checkboxes: HTMLInputElement[] = [];
@@ -5759,7 +5785,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 							'data-field-id': field.id,
 							'data-field-label': field.label,
 							'data-field-type': field.type,
-							style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box;'
+							style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
 						})));
 					} else if (field.type === 'time') {
 						registerFieldControl(append(fieldGroup, $('input.monaco-inputbox.custom-field-input', {
@@ -5767,7 +5793,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 							'data-field-id': field.id,
 							'data-field-label': field.label,
 							'data-field-type': field.type,
-							style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box;'
+							style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
 						})));
 					} else if (field.type === 'datetime') {
 						registerFieldControl(append(fieldGroup, $('input.monaco-inputbox.custom-field-input', {
@@ -5775,7 +5801,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 							'data-field-id': field.id,
 							'data-field-label': field.label,
 							'data-field-type': field.type,
-							style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box;'
+							style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
 						})));
 					} else if (field.type === 'date_range' || field.type === 'time_range' || field.type === 'datetime_range') {
 						const rangeContainer = append(fieldGroup, $('.range-container.custom-field-input', {
@@ -5789,13 +5815,13 @@ export class MainWorkspaceViewPane extends ViewPane {
 						const rangeStart = append(rangeContainer, $<HTMLInputElement>('input.monaco-inputbox.range-start', {
 							type: inputType,
 							placeholder: 'Start',
-							style: 'flex: 1; padding: 7px 10px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit;'
+							style: 'flex: 1; padding: 7px 10px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground);'
 						}));
-						append(rangeContainer, $('span', { style: 'opacity: 0.6; font-size: 12px;' }, '\u2794'));
+						append(rangeContainer, $('span', { style: 'color: var(--vscode-descriptionForeground); font-size: 12px;' }, '\u2794'));
 						const rangeEnd = append(rangeContainer, $<HTMLInputElement>('input.monaco-inputbox.range-end', {
 							type: inputType,
 							placeholder: 'End',
-							style: 'flex: 1; padding: 7px 10px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit;'
+							style: 'flex: 1; padding: 7px 10px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground);'
 						}));
 						fieldParts.set(rangeContainer, { rangeStart, rangeEnd });
 					} else if (field.type === 'dynamic_list') {
@@ -5803,7 +5829,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 							'data-field-id': field.id,
 							'data-field-label': field.label,
 							'data-field-type': field.type,
-							style: 'display: flex; flex-direction: column; gap: 10px; border: 1px solid rgba(56, 189, 248, 0.2); background: rgba(56, 189, 248, 0.03); border-radius: 8px; padding: 12px;'
+							style: 'display: flex; flex-direction: column; gap: 10px; border: 1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 20%, transparent); background: color-mix(in srgb, var(--vscode-textLink-foreground) 3%, transparent); border-radius: 8px; padding: 12px;'
 						}));
 						registerFieldControl(listContainer);
 						const listCards: IDynamicListCard[] = [];
@@ -5815,22 +5841,22 @@ export class MainWorkspaceViewPane extends ViewPane {
 							const currentCount = listCards.length;
 							const idx = currentCount + 1;
 							const itemCard = append(itemsWrapper, $('.dynamic-item-card', {
-								style: 'background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;'
+								style: 'background: var(--anyag-dlg-sunken); border: 1px solid color-mix(in srgb, var(--vscode-foreground) 8%, transparent); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;'
 							}));
 
 							const itemHeader = append(itemCard, $('.item-card-header', { style: 'display: flex; justify-content: space-between; align-items: center;' }));
 							const headerLeft = append(itemHeader, $('div', { style: 'display: flex; align-items: center; gap: 8px; flex: 1;' }));
-							const badgeEl = append(headerLeft, $('span', { style: 'font-size: 10px; font-weight: 700; background: rgba(56, 189, 248, 0.2); color: #38bdf8; padding: 2px 6px; border-radius: 4px;' }, `#${idx}`));
+							const badgeEl = append(headerLeft, $('span', { style: 'font-size: 10px; font-weight: 700; background: color-mix(in srgb, var(--vscode-textLink-foreground) 10%, transparent); color: var(--vscode-textLink-foreground); padding: 2px 6px; border-radius: 4px;' }, `#${idx}`));
 							const titleInput = append(headerLeft, $<HTMLInputElement>('input.monaco-inputbox.item-title-input', {
 								placeholder: `Entry Title (e.g. Company, Project, Milestone)...`,
 								value: itemData?._title || '',
-								style: 'flex: 1; padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.25); color: #fff;'
+								style: 'flex: 1; padding: 4px 8px; font-size: 11px; border-radius: 4px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground);'
 							}));
 							const cardRefs: IDynamicListCard = { cardEl: itemCard, badgeEl, titleInput, subInputs: [] };
 							listCards.push(cardRefs);
 
 							const delItemBtn = append(itemHeader, $('span' + ThemeIcon.asCSSSelector(Codicon.trash), {
-								style: 'color: #ef4444; cursor: pointer; padding: 4px; font-size: 12px; opacity: 0.8;'
+								style: 'color: var(--vscode-errorForeground); cursor: pointer; padding: 4px; font-size: 12px; opacity: 0.8;'
 							}));
 							delItemBtn.onclick = () => {
 								itemCard.remove();
@@ -5849,7 +5875,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 								const subGrid = append(itemCard, $('.subfields-grid', { style: 'display: flex; flex-direction: column; gap: 6px;' }));
 								for (const subF of subFieldsList) {
 									const subRow = append(subGrid, $('.subfield-row', { style: 'display: flex; flex-direction: column; gap: 3px;' }));
-									append(subRow, $('label', { style: 'font-size: 10.5px; opacity: 0.75; font-weight: 500;' }, `${subF.label}:`));
+									append(subRow, $('label', { style: 'color: var(--vscode-descriptionForeground); font-size: 10.5px; font-weight: 500;' }, `${subF.label}:`));
 
 									if (subF.type === 'textarea') {
 										cardRefs.subInputs.push(append(subRow, $('textarea.monaco-inputbox.sub-field-input', {
@@ -5857,14 +5883,14 @@ export class MainWorkspaceViewPane extends ViewPane {
 											'data-subfield-label': subF.label,
 											'data-subfield-type': subF.type,
 											rows: '3',
-											style: 'width: 100%; padding: 6px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.2); color: #fff; resize: vertical; font-family: inherit;'
+											style: 'width: 100%; padding: 6px 8px; font-size: 11px; border-radius: 4px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); resize: vertical; font-family: inherit;'
 										})));
 									} else if (subF.type === 'select') {
 										const sSelect = append(subRow, $('select.monaco-select.sub-field-input', {
 											'data-subfield-id': subF.id,
 											'data-subfield-label': subF.label,
 											'data-subfield-type': subF.type,
-											style: 'width: 100%; padding: 5px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.25); color: #fff;'
+											style: 'width: 100%; padding: 5px 8px; font-size: 11px; border-radius: 4px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground);'
 										})) as HTMLSelectElement;
 										cardRefs.subInputs.push(sSelect);
 										(subF.options || []).forEach(o => append(sSelect, $('option', { value: o }, o)));
@@ -5879,12 +5905,12 @@ export class MainWorkspaceViewPane extends ViewPane {
 										const iType = subF.type === 'date_range' ? 'date' : subF.type === 'time_range' ? 'time' : 'datetime-local';
 										const subRangeStart = append(rBox, $<HTMLInputElement>('input.monaco-inputbox.range-start', {
 											type: iType,
-											style: 'flex: 1; padding: 4px 6px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.2); color: #fff;'
+											style: 'flex: 1; padding: 4px 6px; font-size: 11px; border-radius: 4px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground);'
 										}));
-										append(rBox, $('span', { style: 'font-size: 11px; opacity: 0.6;' }, '\u2794'));
+										append(rBox, $('span', { style: 'color: var(--vscode-descriptionForeground); font-size: 11px; ' }, '\u2794'));
 										const subRangeEnd = append(rBox, $<HTMLInputElement>('input.monaco-inputbox.range-end', {
 											type: iType,
-											style: 'flex: 1; padding: 4px 6px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.2); color: #fff;'
+											style: 'flex: 1; padding: 4px 6px; font-size: 11px; border-radius: 4px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground);'
 										}));
 										fieldParts.set(rBox, { rangeStart: subRangeStart, rangeEnd: subRangeEnd });
 									} else if (subF.type === 'date' || subF.type === 'time' || subF.type === 'datetime') {
@@ -5894,7 +5920,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 											'data-subfield-id': subF.id,
 											'data-subfield-label': subF.label,
 											'data-subfield-type': subF.type,
-											style: 'width: 100%; padding: 5px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.2); color: #fff;'
+											style: 'width: 100%; padding: 5px 8px; font-size: 11px; border-radius: 4px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground);'
 										})));
 									} else if (subF.type === 'switch') {
 										const sLabel = append(subRow, $('label', { style: 'display: flex; align-items: center; gap: 6px; font-size: 11px; cursor: pointer;' }));
@@ -5913,7 +5939,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 											'data-subfield-label': subF.label,
 											'data-subfield-type': subF.type,
 											placeholder: `Enter ${subF.label}...`,
-											style: 'width: 100%; padding: 5px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.2); color: #fff;'
+											style: 'width: 100%; padding: 5px 8px; font-size: 11px; border-radius: 4px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground);'
 										})));
 									} else {
 										cardRefs.subInputs.push(append(subRow, $('input.monaco-inputbox.sub-field-input', {
@@ -5922,7 +5948,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 											'data-subfield-label': subF.label,
 											'data-subfield-type': subF.type,
 											placeholder: `Enter ${subF.label}...`,
-											style: 'width: 100%; padding: 5px 8px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.2); color: #fff;'
+											style: 'width: 100%; padding: 5px 8px; font-size: 11px; border-radius: 4px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground);'
 										})));
 									}
 								}
@@ -5933,7 +5959,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 						renderItemCard();
 
 						const addEntryBtn = append(listContainer, $('button.monaco-button', {
-							style: 'padding: 5px 12px; font-size: 11px; border-radius: 5px; background: rgba(56, 189, 248, 0.12); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.3); cursor: pointer; align-self: flex-start; font-weight: 500;'
+							style: 'padding: 5px 12px; font-size: 11px; border-radius: 5px; background: color-mix(in srgb, var(--vscode-textLink-foreground) 12%, transparent); color: var(--vscode-textLink-foreground); border: 1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 30%, transparent); cursor: pointer; align-self: flex-start; font-weight: 500;'
 						}));
 						addEntryBtn.innerText = `+ Add ${field.label} Entry`;
 						addEntryBtn.onclick = (e) => {
@@ -5965,21 +5991,21 @@ export class MainWorkspaceViewPane extends ViewPane {
 							clearNode(fileListWrapper);
 							if (attachedFiles.length === 0) {
 								append(fileListWrapper, $('div', {
-									style: 'font-size: 11px; opacity: 0.5; font-style: italic;'
+									style: 'color: var(--vscode-descriptionForeground); font-size: 11px; font-style: italic;'
 								}, 'No attachments uploaded yet. Click or drop files below.'));
 							} else {
 								attachedFiles.forEach((f, idx) => {
 									const pill = append(fileListWrapper, $('.attachment-pill', {
-										style: 'display: flex; align-items: center; gap: 6px; padding: 4px 10px; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 14px; font-size: 11px;'
+										style: 'display: flex; align-items: center; gap: 6px; padding: 4px 10px; background: color-mix(in srgb, var(--vscode-foreground) 6%, transparent); border: 1px solid color-mix(in srgb, var(--vscode-foreground) 12%, transparent); border-radius: 14px; font-size: 11px;'
 									}));
 									const isImg = /\.(png|jpe?g|gif|webp|svg)$/i.test(f.name);
 									const isPdf = /\.pdf$/i.test(f.name);
 									const iconClass = isImg ? Codicon.fileMedia : isPdf ? Codicon.filePdf : Codicon.file;
-									append(pill, $('span' + ThemeIcon.asCSSSelector(iconClass), { style: 'font-size: 12px; color: #10b981;' }));
+									append(pill, $('span' + ThemeIcon.asCSSSelector(iconClass), { style: 'font-size: 12px; color: color-mix(in srgb, #10b981 var(--anyag-dlg-hue), var(--vscode-foreground));' }));
 									append(pill, $('span', { style: 'max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' }, f.name));
 									const sizeKb = (f.size / 1024).toFixed(0);
-									append(pill, $('span', { style: 'opacity: 0.5; font-size: 9.5px;' }, `(${sizeKb} KB)`));
-									const removeBtn = append(pill, $('span', { style: 'cursor: pointer; opacity: 0.6; font-size: 11px; margin-left: 2px;' }, '\u2715'));
+									append(pill, $('span', { style: 'color: var(--vscode-descriptionForeground); font-size: 9.5px;' }, `(${sizeKb} KB)`));
+									const removeBtn = append(pill, $('span', { style: 'color: var(--vscode-descriptionForeground); cursor: pointer; font-size: 11px; margin-left: 2px;' }, '\u2715'));
 									removeBtn.onclick = (ev) => {
 										ev.stopPropagation();
 										attachedFiles.splice(idx, 1);
@@ -5991,9 +6017,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 						renderFileList();
 
 						const dropZone = append(attachContainer, $('.attachment-drop-target', {
-							style: 'display: flex; align-items: center; justify-content: center; gap: 8px; padding: 12px; border-radius: 6px; background: rgba(0, 0, 0, 0.2); cursor: pointer; transition: all 0.2s;'
+							style: 'display: flex; align-items: center; justify-content: center; gap: 8px; padding: 12px; border-radius: 6px; background: var(--anyag-dlg-sunken); cursor: pointer; transition: all 0.2s;'
 						}));
-						append(dropZone, $('span' + ThemeIcon.asCSSSelector(Codicon.cloudUpload), { style: 'font-size: 16px; color: #10b981;' }));
+						append(dropZone, $('span' + ThemeIcon.asCSSSelector(Codicon.cloudUpload), { style: 'font-size: 16px; color: color-mix(in srgb, #10b981 var(--anyag-dlg-hue), var(--vscode-foreground));' }));
 						append(dropZone, $('span', { style: 'font-size: 11px; opacity: 0.8;' }, 'Click to browse or drop images, PDFs, files here'));
 
 						const handleFiles = (files: FileList | null) => {
@@ -6026,12 +6052,12 @@ export class MainWorkspaceViewPane extends ViewPane {
 							dropZone.style.background = 'rgba(16, 185, 129, 0.15)';
 						};
 						dropZone.ondragleave = () => {
-							dropZone.style.background = 'rgba(0, 0, 0, 0.2)';
+							dropZone.style.background = 'var(--anyag-dlg-sunken)';
 						};
 						dropZone.ondrop = (e) => {
 							e.preventDefault();
 							e.stopPropagation();
-							dropZone.style.background = 'rgba(0, 0, 0, 0.2)';
+							dropZone.style.background = 'var(--anyag-dlg-sunken)';
 							if (e.dataTransfer?.files) {
 								handleFiles(e.dataTransfer.files);
 							}
@@ -6068,7 +6094,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 								const isSelected = selectedActionLabel === btn.label;
 								const b = append(btnGroupContainer, $('button.ticket-action-transition-btn', {
 									type: 'button',
-									style: `--btn-accent-color: ${btnColor}; ${isSelected ? `background: color-mix(in srgb, ${btnColor} 26%, transparent); border-color: ${btnColor}; color: #ffffff; box-shadow: 0 0 0 1px ${btnColor};` : ''}`,
+									style: `--btn-accent-color: ${btnColor}; ${isSelected ? `background: color-mix(in srgb, ${btnColor} 26%, transparent); border-color: ${btnColor}; color: var(--anyag-dlg-strong); box-shadow: 0 0 0 1px ${btnColor};` : ''}`,
 									title: btn.targetStatus ? `Action: '${btn.label}' (Transitions to '${btn.targetStatus}')` : `Action: '${btn.label}'`
 								}));
 
@@ -6103,11 +6129,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 							...(typeof field.precision === 'number' ? { 'data-precision': String(field.precision) } : {}),
 							step: (field.precision !== undefined && field.precision > 0) ? (1 / Math.pow(10, field.precision)).toString() : 'any',
 							placeholder: field.precision !== undefined && field.precision > 0 ? (0).toFixed(field.precision) : '0',
-							style: 'flex: 1; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box;'
+							style: 'flex: 1; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
 						})));
 						if (field.unit) {
 							append(numWrapper, $('span.number-unit-badge', {
-								style: 'font-size: 11px; padding: 5px 8px; border-radius: 4px; background: rgba(234, 179, 8, 0.15); color: #facc15; border: 1px solid rgba(234, 179, 8, 0.3); font-weight: 600;'
+								style: 'font-size: 11px; padding: 5px 8px; border-radius: 4px; background: rgba(234, 179, 8, 0.15); color: color-mix(in srgb, #facc15 var(--anyag-dlg-hue), var(--vscode-foreground)); border: 1px solid rgba(234, 179, 8, 0.3); font-weight: 600;'
 							}, field.unit));
 						}
 					} else if (field.type === 'browser') {
@@ -6115,7 +6141,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 							'data-field-id': field.id,
 							'data-field-label': field.label,
 							'data-field-type': field.type,
-							style: 'display: flex; flex-direction: column; gap: 8px; border: 1px solid rgba(56, 189, 248, 0.25); background: rgba(56, 189, 248, 0.03); border-radius: 8px; padding: 10px 12px;'
+							style: 'display: flex; flex-direction: column; gap: 8px; border: 1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 25%, transparent); background: color-mix(in srgb, var(--vscode-textLink-foreground) 3%, transparent); border-radius: 8px; padding: 10px 12px;'
 						}));
 						registerFieldControl(browserBox);
 
@@ -6124,19 +6150,19 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 						const urlInputWrapper = append(urlRow, $('div', { style: 'position: relative; width: 100%;' }));
 						const urlDisplayEl = append(urlInputWrapper, $('div.prompt-tokenized-display', {
-							style: 'display: flex; align-items: center; min-height: 29px; padding: 5px 10px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.25); color: #fff; cursor: text; white-space: pre; overflow-x: auto; box-sizing: border-box; font-family: var(--vscode-editor-font-family, monospace);'
+							style: 'display: flex; align-items: center; min-height: 29px; padding: 5px 10px; font-size: 11px; border-radius: 4px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); cursor: text; white-space: pre; overflow-x: auto; box-sizing: border-box; font-family: var(--vscode-editor-font-family, monospace);'
 						}));
 						const urlInput = append(urlInputWrapper, $('input.monaco-inputbox.browser-url-input', {
 							placeholder: 'https://example.com...',
 							value: field.defaultUrl || '',
-							style: 'display: none; width: 100%; min-height: 29px; padding: 6px 10px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.65); background: rgba(0,0,0,0.35); color: #fff; box-sizing: border-box; font-family: var(--vscode-editor-font-family, monospace); outline: none;'
+							style: 'display: none; width: 100%; min-height: 29px; padding: 6px 10px; font-size: 11px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 65%, transparent); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; font-family: var(--vscode-editor-font-family, monospace); outline: none;'
 						})) as HTMLInputElement;
 
 						const renderUrlTokenized = () => {
 							const text = urlInput.value || '';
 							clearNode(urlDisplayEl);
 							if (!text) {
-								append(urlDisplayEl, $('span', { style: 'opacity: 0.45; font-style: italic;' }, urlInput.placeholder));
+								append(urlDisplayEl, $('span', { style: 'color: var(--vscode-descriptionForeground); font-style: italic;' }, urlInput.placeholder));
 								return;
 							}
 							const tokenRegex = /(\{\{[^{}\n]+\}\}|\{[^{}\n]+\}|@[a-zA-Z0-9_\-\u4e00-\u9fa5]+)/g;
@@ -6153,7 +6179,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 								if (cleanTokenName) {
 									const pill = append(urlDisplayEl, $('span.prompt-token-pill', {
 										title: `Reference: ${cleanTokenName}`,
-										style: 'display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; margin: 0 1px; border-radius: 4px; font-size: 11px; font-weight: 600; background: rgba(14, 99, 156, 0.28); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); vertical-align: baseline; user-select: none;'
+										style: 'display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; margin: 0 1px; border-radius: 4px; font-size: 11px; font-weight: 600; background: color-mix(in srgb, var(--vscode-textLink-foreground) 8%, transparent); color: var(--vscode-textLink-foreground); border: 1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 40%, transparent); vertical-align: baseline; user-select: none;'
 									}));
 									append(pill, $('span' + ThemeIcon.asCSSSelector(Codicon.link), { style: 'font-size: 10px;' }));
 									append(pill, $('span', {}, cleanTokenName));
@@ -6192,15 +6218,15 @@ export class MainWorkspaceViewPane extends ViewPane {
 							const credsNote = 'Credentials are set in the template';
 							const credsSection = append(browserBox, $('div', {
 								title: credsNote,
-								style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.06);'
+								style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--vscode-foreground) 6%, transparent);'
 							}));
-							append(credsSection, $('span', { style: 'font-size: 10.5px; opacity: 0.85; font-weight: 600; color: #a78bfa;' }, 'Credentials:'));
+							append(credsSection, $('span', { style: 'font-size: 10.5px; font-weight: 600; color: color-mix(in srgb, #a78bfa var(--anyag-dlg-hue), var(--vscode-foreground));' }, 'Credentials:'));
 							for (const name of credNames) {
 								append(credsSection, $('span', {
-									style: 'font-size: 10.5px; padding: 1px 6px; border-radius: 3px; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.1); font-family: var(--vscode-editor-font-family, monospace);'
+									style: 'font-size: 10.5px; padding: 1px 6px; border-radius: 3px; background: var(--anyag-dlg-sunken); border: 1px solid color-mix(in srgb, var(--vscode-foreground) 10%, transparent); font-family: var(--vscode-editor-font-family, monospace);'
 								}, `${name} = ${MASKED_SECRET}`));
 							}
-							append(credsSection, $('span', { style: 'font-size: 10px; opacity: 0.5; font-style: italic;' }, credsNote));
+							append(credsSection, $('span', { style: 'color: var(--vscode-descriptionForeground); font-size: 10px; font-style: italic;' }, credsNote));
 						}
 
 						fieldParts.set(browserBox, {
@@ -6223,7 +6249,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 						const targetDesc = `Model: ${field.targetModel || resolveDefaultModelId(field.targetProvider, 'gemini-2.5-flash')}`;
 
 						const topRow = append(promptBox, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px;' }));
-						append(topRow, $('span', { style: 'font-size: 10.5px; opacity: 0.85; font-weight: 600; color: #60a5fa;' }, `AI Instruction (${targetDesc})`));
+						append(topRow, $('span', { style: 'font-size: 10.5px; font-weight: 600; color: color-mix(in srgb, #60a5fa var(--anyag-dlg-hue), var(--vscode-foreground));' }, `AI Instruction (${targetDesc})`));
 
 						const preInjectedText = field.defaultContent || '';
 						const isPreInjectedVisible = Boolean(field.promptPreInjectedVisible);
@@ -6233,11 +6259,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 								style: 'display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border-radius: 6px; background: rgba(59, 130, 246, 0.05); border: 1px solid rgba(59, 130, 246, 0.22);'
 							}));
 							const preHeader = append(preInjectedContainer, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 6px;' }));
-							append(preHeader, $('span', { style: 'font-size: 10.5px; font-weight: 600; color: #60a5fa;' }, 'Pre-Injected Prompt (Template Instruction):'));
+							append(preHeader, $('span', { style: 'font-size: 10.5px; font-weight: 600; color: color-mix(in srgb, #60a5fa var(--anyag-dlg-hue), var(--vscode-foreground));' }, 'Pre-Injected Prompt (Template Instruction):'));
 							const preTextarea = append(preInjectedContainer, $('textarea.monaco-inputbox', {
 								readonly: 'readonly',
 								rows: 5,
-								style: 'width: 100%; min-height: 118px; padding: 8px 10px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.25); color: #cbd5e1; box-sizing: border-box; line-height: 1.45; resize: vertical; opacity: 0.9;'
+								style: 'width: 100%; min-height: 118px; padding: 8px 10px; font-size: 11px; border-radius: 4px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; line-height: 1.45; resize: vertical; opacity: 0.9;'
 							})) as HTMLTextAreaElement;
 							preTextarea.value = preInjectedText;
 						}
@@ -6245,12 +6271,12 @@ export class MainWorkspaceViewPane extends ViewPane {
 						const userInputContainer = append(promptBox, $('div', {
 							style: 'display: flex; flex-direction: column; gap: 4px;'
 						}));
-						append(userInputContainer, $('span', { style: 'font-size: 10.5px; font-weight: 600; color: #60a5fa;' }, 'User Prompt / Instructions:'));
+						append(userInputContainer, $('span', { style: 'font-size: 10.5px; font-weight: 600; color: color-mix(in srgb, #60a5fa var(--anyag-dlg-hue), var(--vscode-foreground));' }, 'User Prompt / Instructions:'));
 
 						const promptTextarea = append(userInputContainer, $('textarea.monaco-inputbox.prompt-text-input', {
 							placeholder: 'Enter your prompt or custom instructions here...',
 							rows: 5,
-							style: 'width: 100%; min-height: 118px; padding: 8px 10px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: #fff; box-sizing: border-box; line-height: 1.45; resize: vertical;'
+							style: 'width: 100%; min-height: 118px; padding: 8px 10px; font-size: 11px; border-radius: 4px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; line-height: 1.45; resize: vertical;'
 						})) as HTMLTextAreaElement;
 						promptTextarea.value = field.defaultUserPrompt || '';
 
@@ -6281,22 +6307,22 @@ export class MainWorkspaceViewPane extends ViewPane {
 						registerFieldControl(ttsBox);
 
 						const topRow = append(ttsBox, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px;' }));
-						append(topRow, $('span', { style: 'font-size: 10.5px; opacity: 0.9; font-weight: 600; color: #f472b6;' }, `1. Speech Synthesis Text (Sent to AI Model Only · ${field.targetModel || 'gemini-2.5-flash-preview-tts'} · ${(field.ttsFormat || 'mp3').toUpperCase()})`));
+						append(topRow, $('span', { style: 'font-size: 10.5px; font-weight: 600; color: color-mix(in srgb, #f472b6 var(--anyag-dlg-hue), var(--vscode-foreground));' }, `1. Speech Synthesis Text (Sent to AI Model Only · ${field.targetModel || 'gemini-2.5-flash-preview-tts'} · ${(field.ttsFormat || 'mp3').toUpperCase()})`));
 
 						const ttsTextarea = append(ttsBox, $('textarea.monaco-inputbox.tts-text-input', {
 							placeholder: 'Pure listening text sent to the AI model to synthesize into speech (hidden in ticket view)...',
 							rows: 2,
-							style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(236, 72, 153, 0.3); background: rgba(0,0,0,0.25); color: #fff; box-sizing: border-box; line-height: 1.4; font-family: inherit;'
+							style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(236, 72, 153, 0.3); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; line-height: 1.4; font-family: inherit;'
 						})) as HTMLTextAreaElement;
 						ttsTextarea.value = field.defaultContent || '';
 
 						const displayRow = append(ttsBox, $('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 2px;' }));
-						append(displayRow, $('span', { style: 'font-size: 10.5px; opacity: 0.9; font-weight: 600; color: #38bdf8;' }, '2. Display Text (Shown to Human Reader in Ticket · With Vocabulary Notes)'));
+						append(displayRow, $('span', { style: 'font-size: 10.5px; opacity: 0.9; font-weight: 600; color: var(--vscode-textLink-foreground);' }, '2. Display Text (Shown to Human Reader in Ticket · With Vocabulary Notes)'));
 
 						const ttsDisplayTextarea = append(ttsBox, $('textarea.monaco-inputbox.tts-display-text-input', {
 							placeholder: 'Annotated text shown to the human reader in the ticket (e.g. vocabulary notes not sent to the AI model)...',
 							rows: 3,
-							style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.3); background: rgba(0,0,0,0.25); color: #fff; box-sizing: border-box; line-height: 1.4; font-family: inherit;'
+							style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 30%, transparent); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; line-height: 1.4; font-family: inherit;'
 						})) as HTMLTextAreaElement;
 						ttsDisplayTextarea.value = field.ttsDisplayText || '';
 
@@ -6327,7 +6353,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 						const pyTextarea = append(pyBox, $('textarea.monaco-inputbox.python-code-input', {
 							placeholder: '# Python source code...',
 							rows: 4,
-							style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.25); color: #fff; box-sizing: border-box; font-family: var(--vscode-editor-font-family, monospace); line-height: 1.4;'
+							style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 4px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; font-family: var(--vscode-editor-font-family, monospace); line-height: 1.4;'
 						})) as HTMLTextAreaElement;
 						const pyField: ILegacyPythonField = field;
 						const initialPyCode = pyField.pythonCode || pyField.code || field.defaultContent || '';
@@ -6368,15 +6394,15 @@ export class MainWorkspaceViewPane extends ViewPane {
 								if (!pKey) { continue; }
 								const pRow = append(paramBox, $('div', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
 								const pLabelRow = append(pRow, $('div', { style: 'display: flex; align-items: center; gap: 6px;' }));
-								append(pLabelRow, $('label', { style: 'font-size: 11px; opacity: 0.9; font-weight: 600; color: #c084fc; font-family: var(--vscode-editor-font-family, monospace);' }, `${pKey}:`));
+								append(pLabelRow, $('label', { style: 'font-size: 11px; font-weight: 600; color: color-mix(in srgb, #c084fc var(--anyag-dlg-hue), var(--vscode-foreground)); font-family: var(--vscode-editor-font-family, monospace);' }, `${pKey}:`));
 								append(pLabelRow, $('span', {
-									style: 'font-size: 9.5px; font-family: var(--vscode-editor-font-family, monospace); font-weight: 600; color: #c084fc; background: rgba(168, 85, 247, 0.14); border: 1px solid rgba(168, 85, 247, 0.3); border-radius: 3px; padding: 1px 5px;'
+									style: 'font-size: 9.5px; font-family: var(--vscode-editor-font-family, monospace); font-weight: 600; color: color-mix(in srgb, #c084fc var(--anyag-dlg-hue), var(--vscode-foreground)); background: rgba(168, 85, 247, 0.14); border: 1px solid rgba(168, 85, 247, 0.3); border-radius: 3px; padding: 1px 5px;'
 								}, `{{${pKey}}}`));
 
 								const defaultValStr = p.defaultValue !== undefined && p.defaultValue !== null ? String(p.defaultValue) : '';
 								if (Array.isArray(p.options) && p.options.length > 0) {
 									const pSelect = append(pRow, $('select.monaco-select', {
-										style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.25); color: #fff; box-sizing: border-box; cursor: pointer;'
+										style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 4px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; cursor: pointer;'
 									})) as HTMLSelectElement;
 									for (const opt of p.options) {
 										const optEl = append(pSelect, $('option', { value: String(opt) }, String(opt))) as HTMLOptionElement;
@@ -6390,7 +6416,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 										type: p.type === 'number' ? 'number' : 'text',
 										placeholder: defaultValStr ? `Default: ${defaultValStr}` : `Enter ${pKey}...`,
 										value: defaultValStr,
-										style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.25); color: #fff; box-sizing: border-box; font-family: var(--vscode-editor-font-family, monospace);'
+										style: 'width: 100%; padding: 6px 10px; font-size: 11px; border-radius: 4px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box; font-family: var(--vscode-editor-font-family, monospace);'
 									})) as HTMLInputElement;
 									paramInputsMap[pKey] = pInput;
 								}
@@ -6416,7 +6442,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 							'data-field-id': field.id,
 							'data-field-label': field.label,
 							'data-field-type': field.type,
-							style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box;'
+							style: 'width: 100%; padding: 7px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128,128,128,0.35))); background: var(--vscode-input-background); color: var(--vscode-input-foreground); box-sizing: border-box;'
 						})));
 					}
 				}
