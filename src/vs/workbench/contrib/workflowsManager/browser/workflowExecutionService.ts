@@ -66,6 +66,8 @@ import { externalizeVoiceNoteAudio, IVoiceNoteAudioPlan } from '../common/subWor
 import { applyVoiceNoteAudioPlan, hydrateVoiceNoteAudio } from '../common/subWorkflowVoiceNoteFiles.js';
 import { chooseRunFolder, formatRunFolderLog, formatRunFolderName, isRunFoldersOn, nextRunFolderNumber, RUN_FOLDER_LOG_FILE_NAME, RUN_FOLDERS_SETTING_KEY, runFolderNameOf } from '../common/workflowRunFolder.js';
 import { serializeFlowchart, stripTransientFields } from '../common/workflowTransientFields.js';
+import { parseCanvasFileText, WorkflowCanvasFileError } from '../common/workflowCanvasFile.js';
+import { COMPONENT_RESULT_MERGE_KEYS, dropResultsOfRemovedRuns, RemovedRuns, stampComponentResults } from '../common/componentLastResults.js';
 import {
 	ISubWorkflowDefinition,
 	SUB_WORKFLOWS_STORAGE_KEY,
@@ -1063,6 +1065,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 	private readonly _onDidUpdateNodeComponents = new Emitter<{ workflowUri: string; nodeId: string; node: IFlowchartNode }>();
 	readonly onDidUpdateNodeComponents: Event<{ workflowUri: string; nodeId: string; node: IFlowchartNode }> = this._onDidUpdateNodeComponents.event;
+	private readonly _onDidRemoveRuns = new Emitter<{ workflowUri: string; runIds?: readonly string[] }>();
+	readonly onDidRemoveRuns: Event<{ workflowUri: string; runIds?: readonly string[] }> = this._onDidRemoveRuns.event;
 
 	private static readonly RESERVED_CONTEXT_ALIAS_KEYS = new Set([
 		'CONTEXT',
@@ -2556,20 +2560,13 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		}
 	}
 
-	/** Before CI-199: the second copy of a workflow's runs in the account folder (read only until it is moved into the ticket). */
-	private _getGlobalBackupRunsFileUri(workflowUriStr: string): URI {
-		const safeKey = workflowUriStr.replace(/[^a-zA-Z0-9_-]/g, '_');
-		return URI.joinPath(this._getAnyAgentGlobalFolders().workflowHistory, `${safeKey}_runs.json`);
-	}
-
 	async loadRunsForWorkflow(workflowUri: URI | string): Promise<IWorkflowExecutionRun[]> {
 		const uriStr = typeof workflowUri === 'string' ? workflowUri : workflowUri.toString();
 		const primaryFileUri = this._getWorkflowRunsFileUri(uriStr);
-		const backupFileUri = this._getGlobalBackupRunsFileUri(uriStr);
 
 		let loadedRuns: IWorkflowExecutionRun[] = [];
 
-		// 1. Try primary location (.agents/workflow_runs.json)
+		// The workflow ticket's .agents/workflow_runs.json
 		try {
 			if (await this.fileService.exists(primaryFileUri)) {
 				const content = await this.fileService.readFile(primaryFileUri);
@@ -2582,20 +2579,9 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			this.logService.warn(`[WorkflowExecution] Failed to load runs from primary file ${primaryFileUri.toString()}:`, err);
 		}
 
-		// 2. Fallback to global backup if primary had nothing
-		if (loadedRuns.length === 0) {
-			try {
-				if (await this.fileService.exists(backupFileUri)) {
-					const content = await this.fileService.readFile(backupFileUri);
-					const parsed = JSON.parse(content.value.toString());
-					if (Array.isArray(parsed)) {
-						loadedRuns = parsed;
-					}
-				}
-			} catch (err) {
-				// ignore backup read error
-			}
-		}
+		// CI-241: the ticket's own file is the only source. The old account-folder copies (`workflow_history/*_runs.json`)
+		// are moved into the tickets at start-up (CI-199, runHistoryMove.ts); they are never read here, so runs the user
+		// cleared cannot come back from a copy that was left behind
 
 		if (loadedRuns.length > 0) {
 			let needsPersistCleanup = false;
@@ -3048,7 +3034,23 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			this.logService.warn(`[WorkflowExecution] Failed to write runs to ${primaryFileUri.toString()}:`, err);
 		}
 
-		// CI-199: no second copy in the account folder any more (the workflow ticket's own file is the history)
+		// CI-199: no second copy in the account folder any more (the workflow ticket's own file is the history).
+		// CI-241: an old copy the CI-199 move left behind (it keeps the old folder when something did not arrive and
+		// retries at the next start, adding the runs only the old copy has) gets the same runs, so runs the user deleted
+		// cannot come back through that move
+		const legacyCopy = this._legacyRunsCopyUri(uriStr);
+		try {
+			if (await this.fileService.exists(legacyCopy)) {
+				await this.fileService.writeFile(legacyCopy, buffer);
+			}
+		} catch (err) {
+			this.logService.warn(`[WorkflowExecution] Failed to update the old run copy ${legacyCopy.toString()}:`, err);
+		}
+	}
+
+	/** Before CI-199: the account-folder copy of a workflow's runs (`workflow_history/<key>_runs.json`); never read. */
+	private _legacyRunsCopyUri(workflowUriStr: string): URI {
+		return URI.joinPath(this._getAnyAgentGlobalFolders().workflowHistory, `${workflowUriStr.replace(/[^a-zA-Z0-9_-]/g, '_')}_runs.json`);
 	}
 
 
@@ -3152,6 +3154,42 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		if (run) {
 			this.persistRunsForWorkflow(run.workflowUri);
 			this._notifyRunChanged(run);
+			this._runsRemoved(run.workflowUri, [runId]);
+		}
+	}
+
+	/**
+	 * CI-241: after the user deleted runs (`runIds`) or all runs (Clear All, Reset: no `runIds`), the canvas drops the
+	 * component results of those runs: an open canvas does it itself (onDidRemoveRuns), otherwise the canvas file is
+	 * updated here.
+	 */
+	private _runsRemoved(uriStr: string, runIds?: readonly string[]): void {
+		this._onDidRemoveRuns.fire({ workflowUri: uriStr, ...(runIds ? { runIds } : {}) });
+		if ((this._flowchartOwnerCounts.get(uriStr) || 0) > 0) {
+			return;
+		}
+		void this._dropRemovedRunResultsInFile(uriStr, runIds ? new Set(runIds) : 'all');
+	}
+
+	private async _dropRemovedRunResultsInFile(uriStr: string, removed: RemovedRuns): Promise<void> {
+		try {
+			const uri = URI.parse(uriStr);
+			if (uri.path.endsWith('.json') || uri.path.endsWith('.workflow')) {
+				return;
+			}
+			const fileUri = URI.joinPath(uri, '.agents', 'workflow_flowchart.json');
+			if (!await this.fileService.exists(fileUri)) {
+				return;
+			}
+			const parsed = JSON.parse((await this.fileService.readFile(fileUri)).value.toString());
+			if (dropResultsOfRemovedRuns(parsed, removed) === 0) {
+				return;
+			}
+			// run-state-only change: allowed into a locked canvas too (CI-100)
+			await guardCanvasWrite(this.fileService, fileUri, parsed, { source: 'Run History', allowRunStateOnly: true });
+			await this.fileService.writeFile(fileUri, VSBuffer.fromString(JSON.stringify(parsed, null, 2)));
+		} catch (err) {
+			this.logService.warn(`[WorkflowExecution] Could not remove results of deleted runs from the canvas of ${uriStr}:`, err);
 		}
 	}
 
@@ -3171,6 +3209,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			}
 			this._activeRunsByWorkflow.delete(uriStr);
 			void this.persistRunsForWorkflow(uriStr);
+			this._runsRemoved(uriStr);
 		}
 		if (!workflowUri) {
 			this._runs.clear();
@@ -3234,6 +3273,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		this._activeRunsByWorkflow.delete(uriStr);
 		this.clearDisplayCards(uriStr);
 		void this.persistRunsForWorkflow(uriStr);
+		this._runsRemoved(uriStr);
 
 		const idleRun: IWorkflowExecutionRun = {
 			runId: '',
@@ -3448,6 +3488,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		// that is missing from `inheritedContextVariables` (e.g. from older runs before sidecar archiving), backfill it here so
 		// downstream nodes can immediately consume it without re-running upstream nodes.
 		if (clearedNodeIds && !options?.isSubWorkflowRun) {
+			// CI-241: the canvas copy is reused as it is (it needs no run record: results of runs the user removed are
+			// already taken off the canvas; those of runs that aged out of the history stay usable)
 			for (const n of flowchartData.nodes) {
 				if (!n || clearedNodeIds.has(n.id)) {
 					continue;
@@ -5041,7 +5083,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 								stepComp.lastExecutionDurationMs = Date.now() - stepStartMs;
 								stepComp.lastExecutedAt = new Date().toISOString();
 								stepComp.lastExecutionLog = `>>> ${stopMsg}\nInputs: ${JSON.stringify(resolvedInputs, null, 2)}`;
-								this._onDidUpdateNodeComponents.fire({ workflowUri: this._canvasUriOf(run), nodeId: node.id, node });
+								this._fireNodeComponents(run, node);
 								throw new Error(stopMsg);
 							}
 							if (childRun.status === 'failed') {
@@ -5053,7 +5095,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 								stepComp.lastExecutionDurationMs = Date.now() - stepStartMs;
 								stepComp.lastExecutedAt = new Date().toISOString();
 								stepComp.lastExecutionLog = `>>> ${detailMsg}\nInputs: ${JSON.stringify(resolvedInputs, null, 2)}`;
-								this._onDidUpdateNodeComponents.fire({ workflowUri: this._canvasUriOf(run), nodeId: node.id, node });
+								this._fireNodeComponents(run, node);
 								throw new Error(detailMsg);
 							}
 
@@ -5079,7 +5121,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							stepComp.lastExecutionDurationMs = Date.now() - stepStartMs;
 							stepComp.lastExecutedAt = new Date().toISOString();
 							stepComp.lastExecutionLog = `>>> Sub-Workflow '${subDef.name}' completed in ${stepComp.lastExecutionDurationMs}ms\nInputs: ${JSON.stringify(resolvedInputs)}\nOutputs: ${childOutput === null ? 'None' : JSON.stringify(childOutput, null, 2)}`;
-							this._onDidUpdateNodeComponents.fire({ workflowUri: this._canvasUriOf(run), nodeId: node.id, node });
+							this._fireNodeComponents(run, node);
 							this._emitLog(run, 'info', `[Step #${i + 1}] Sub-Workflow '${subDef.name}' completed (${stepComp.lastExecutionDurationMs}ms) -> ${outVarName} = ${childOutPreview}`, { nodeId: node.id });
 							this._noteStepAssignments(run, step, outVarName);
 							markStepFinished(state, i, step.id, stepOutcome, Date.now());
@@ -6683,9 +6725,15 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 	public async getWorkflowIOContract(workflowUri: URI | string): Promise<IWorkflowIOContract> {
 		const uriStr = typeof workflowUri === 'string' ? workflowUri : workflowUri.toString();
-		const data = await this._loadFlowchartData(uriStr);
+		let data: IFlowchartData | undefined;
+		let loadError: string | undefined;
+		try {
+			data = await this._loadFlowchartData(uriStr);
+		} catch (err) {
+			loadError = err instanceof Error ? err.message : String(err);
+		}
 		if (!data) {
-			const msg = `Unable to load workflow data for '${uriStr}'.`;
+			const msg = loadError ?? `Unable to load workflow data for '${uriStr}'.`;
 			return {
 				isValid: false,
 				inputError: msg,
@@ -6720,48 +6768,32 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			return initialData as IFlowchartData;
 		}
 
-		// 2. Load directly from authoritative .agents/workflow_flowchart.json (or direct .json/.workflow file) on disk
-		try {
-			const uri = URI.parse(uriStr);
-			const isDirectFile = uri.path.endsWith('.json') || uri.path.endsWith('.workflow');
-			const candidateUris: URI[] = isDirectFile
-				? [uri]
-				: [URI.joinPath(uri, '.agents', 'workflow_flowchart.json'), getSubWorkflowDefinitionUri(uri)];
-			for (const candidateUri of candidateUris) {
-				if (await this.fileService.exists(candidateUri)) {
-					const fileContent = await this.fileService.readFile(candidateUri);
-					const parsed = JSON.parse(fileContent.value.toString());
-					if (Array.isArray(parsed.nodes)) {
-						return {
-							nodes: parsed.nodes,
-							links: Array.isArray(parsed.links) ? parsed.links : Array.isArray(parsed.connections) ? parsed.connections : Array.isArray(parsed.edges) ? parsed.edges : [],
-							pythonPath: parsed.pythonPath,
-							...(isRunFoldersOn(parsed) ? { [RUN_FOLDERS_SETTING_KEY]: true } : {})
-						};
-					}
-					if (parsed?.customMetadata?.['flowchartJson']) {
-						return JSON.parse(parsed.customMetadata['flowchartJson']);
-					}
-					if (parsed?.flowchartJson) {
-						return typeof parsed.flowchartJson === 'string' ? JSON.parse(parsed.flowchartJson) : parsed.flowchartJson;
-					}
-				}
+		// 2. The canvas file on disk: .agents/workflow_flowchart.json (or the Sub-Workflow definition / a direct .json file).
+		// CI-241: a file that exists but cannot be read or is broken stops the run with its error; there is no second,
+		// in-memory copy to fall back to (that copy was quietly older than the file the user sees)
+		const uri = URI.parse(uriStr);
+		const isDirectFile = uri.path.endsWith('.json') || uri.path.endsWith('.workflow');
+		const candidateUris: URI[] = isDirectFile
+			? [uri]
+			: [URI.joinPath(uri, '.agents', 'workflow_flowchart.json'), getSubWorkflowDefinitionUri(uri)];
+		for (const candidateUri of candidateUris) {
+			if (!await this.fileService.exists(candidateUri)) {
+				continue;
 			}
-		} catch (e) {
-			this.logService.error('[WorkflowExecution] Failed to load flowchart from file:', e);
-		}
-
-		// 3. Fallback: Load from Entity Persistence Snapshot
-		const snapshot = this.entityPersistenceService.getSnapshot(uriStr);
-		if (snapshot?.customMetadata?.['flowchartJson']) {
+			let text: string;
 			try {
-				const parsed = JSON.parse(snapshot.customMetadata['flowchartJson']);
-				if (Array.isArray(parsed.nodes)) { return parsed; }
+				text = (await this.fileService.readFile(candidateUri)).value.toString();
 			} catch (e) {
-				this.logService.error('[WorkflowExecution] Failed to parse flowchartJson from snapshot:', e);
+				throw new WorkflowCanvasFileError(candidateUri.fsPath, e instanceof Error ? e.message : String(e));
 			}
+			const parsed = parseCanvasFileText(text, candidateUri.fsPath);
+			return {
+				nodes: parsed.nodes as IFlowchartNode[],
+				links: parsed.links as IFlowchartLink[],
+				pythonPath: typeof parsed.pythonPath === 'string' ? parsed.pythonPath : undefined,
+				...(isRunFoldersOn(parsed) ? { [RUN_FOLDERS_SETTING_KEY]: true } : {})
+			};
 		}
-
 		return undefined;
 	}
 
@@ -6957,13 +6989,19 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		return (run as IInternalWorkflowRun)._canvasUri || run.workflowUri;
 	}
 
+	/** Tells an open canvas about a node's new component results. */
+	private _fireNodeComponents(run: IWorkflowExecutionRun, node: IFlowchartNode): void {
+		const canvasUri = this._canvasUriOf(run);
+		if (canvasUri === run.workflowUri) {
+			// CI-241: the canvas copy of these results is marked with its run (dropped when that run is deleted / Reset away)
+			stampComponentResults(node, run.runId);
+		}
+		this._onDidUpdateNodeComponents.fire({ workflowUri: canvasUri, nodeId: node.id, node });
+	}
+
 	private async _persistAndNotifyNodeComponents(run: IWorkflowExecutionRun, node: IFlowchartNode): Promise<void> {
 		const canvasUri = this._canvasUriOf(run);
-		this._onDidUpdateNodeComponents.fire({
-			workflowUri: canvasUri,
-			nodeId: node.id,
-			node
-		});
+		this._fireNodeComponents(run, node);
 		if (canvasUri !== run.workflowUri) {
 			// A Sub-Workflow run: an open canvas of the ticket merges the telemetry itself; its definition file is never
 			// rewritten from here (and the parent workflow's file is never touched)
@@ -7007,15 +7045,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 									// NEVER overwrite user-edited configuration (outputSpecs, parameters, wfDisplayValue, pythonCode, etc.)!
 									// CI-153: the full log (boxes shorten it for display; Copy copies all of it)
 									const persistedLog = srcComp.lastExecutionLog;
-									const runtimeOnlyKeys = [
-										'lastExecutionStatus', 'lastExecutionDurationMs', 'lastExecutedAt',
-										'lastExecutionOutput', 'lastExecutionInputs',
-										'pythonResult', 'pythonOutput', 'lastResolvedUrl', 'lastExecutedUrl',
-										'httpResponseStatus', 'httpResponseStatusText', 'httpResponseHeaders',
-										'httpResponseBody', 'httpResponseData', 'httpLastExecutionTime', 'httpLastDurationMs',
-										'tableLastExecutionTime', 'tableLastDurationMs', 'tableLastSqlOutput', 'lastAiAgentRun', 'lastPromptTurns', 'lastPromptCheck'
-									];
-									for (const rk of runtimeOnlyKeys) {
+									// CI-241: the one shared key list (componentLastResults.ts), incl. the run the results came from
+									for (const rk of COMPONENT_RESULT_MERGE_KEYS) {
 										if (Reflect.get(srcComp, rk) !== undefined) {
 											Reflect.set(dstStep.component, rk, Reflect.get(srcComp, rk));
 										}

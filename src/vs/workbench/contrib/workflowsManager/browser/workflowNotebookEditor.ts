@@ -33,11 +33,13 @@ import { ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
 import {
 	WorkflowToPythonConverter,
 	PythonToWorkflowParser,
+	CANVAS_FINGERPRINT_PREFIX,
 	WorkflowPythonEditorBridge,
 	parseComponentCommentAnchor,
 	IFlowchartData
 } from './workflowPythonSync.js';
 import { WORKFLOW_ICON } from '../common/workflowIcon.js';
+import { parseCanvasFileText, WorkflowCanvasFileError } from '../common/workflowCanvasFile.js';
 
 interface IIpynbCell {
 	cell_type: 'markdown' | 'code';
@@ -285,36 +287,38 @@ export class WorkflowNotebookEditor extends EditorPane {
 		}
 	}
 
+	/** CI-241: only the canvas file; a broken file is reported with its error (no older in-memory copy is shown instead). */
 	private async _loadFlowchartData(): Promise<IFlowchartData | null> {
+		this._loadError = undefined;
 		if (!this._workflowUri) {
 			return null;
 		}
 		const flowchartJsonUri = URI.joinPath(this._workflowUri, '.agents', 'workflow_flowchart.json');
-		if (await this._fileService.exists(flowchartJsonUri)) {
-			try {
-				const raw = await this._fileService.readFile(flowchartJsonUri);
-				return JSON.parse(raw.value.toString());
-			} catch {
-				// fallback below
-			}
+		if (!await this._fileService.exists(flowchartJsonUri)) {
+			return null;
 		}
-		const snapshot = this._entityPersistenceService.getSnapshot(this._workflowUri);
-		if (snapshot?.customMetadata?.flowchartJson) {
-			try {
-				return JSON.parse(snapshot.customMetadata.flowchartJson);
-			} catch {
-				// ignore
-			}
+		try {
+			const raw = await this._fileService.readFile(flowchartJsonUri);
+			return parseCanvasFileText(raw.value.toString(), flowchartJsonUri.fsPath) as unknown as IFlowchartData;
+		} catch (err) {
+			this._loadError = err instanceof WorkflowCanvasFileError
+				? `This workflow's canvas file could not be read: ${err.filePath}.\nOriginal error: ${err.rawError}`
+				: `This workflow's canvas file could not be read: ${flowchartJsonUri.fsPath}.\nOriginal error: ${err instanceof Error ? err.message : String(err)}`;
+			return null;
 		}
-		return null;
 	}
+
+	private _loadError: string | undefined;
+	/** CI-241: fingerprint of the canvas the cells were made from (updated after each successful Sync). */
+	private _canvasFingerprint: string | undefined;
 
 	private async _loadFromWorkflowData(focusNodeId?: string): Promise<void> {
 		const data = await this._loadFlowchartData();
 		if (!data) {
 			if (this._rootContainer) {
 				clearNode(this._rootContainer);
-				append(this._rootContainer, $('div.workflow-notebook-empty', {}, 'Unable to load workflow data.'));
+				const empty = append(this._rootContainer, $('div.workflow-notebook-empty', {}, this._loadError ?? 'Unable to load workflow data.'));
+				empty.style.whiteSpace = 'pre-wrap';
 			}
 			return;
 		}
@@ -336,6 +340,8 @@ export class WorkflowNotebookEditor extends EditorPane {
 		});
 
 		const parsed = PythonToWorkflowParser.parseWorkflowPythonFile(pySource);
+		// CI-241: the canvas this view is made from (Sync to Workflow checks the canvas has not changed since)
+		this._canvasFingerprint = parsed.canvasFingerprint;
 
 		const nodeTypeById = new Map<string, string>();
 		for (const rawNode of data.nodes || []) {
@@ -510,6 +516,9 @@ export class WorkflowNotebookEditor extends EditorPane {
 		];
 		if (this._workflowUri) {
 			headerLines.push(`# WORKFLOW_URI: ${this._workflowUri.toString()}`);
+		}
+		if (this._canvasFingerprint) {
+			headerLines.push(`${CANVAS_FINGERPRINT_PREFIX}${this._canvasFingerprint}`);
 		}
 		headerLines.push(
 			`# ================================================================================`,
@@ -1607,7 +1616,8 @@ export class WorkflowNotebookEditor extends EditorPane {
 			this._fileService,
 			this._notificationService,
 			this._entityPersistenceService,
-			this._ticketRuntimeService
+			this._ticketRuntimeService,
+			{ onCanvasFingerprint: fp => { this._canvasFingerprint = fp; } }
 		);
 	}
 

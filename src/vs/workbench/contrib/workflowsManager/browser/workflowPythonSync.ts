@@ -14,7 +14,7 @@ import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { ICustomField, IEntityPersistenceService, IOutputSpec, IParameterDefinition } from '../../entityPersistence/common/entityPersistence.js';
@@ -108,6 +108,8 @@ export interface IParsedWorkflowPythonFile {
 	workflowId?: string;
 	workflowName?: string;
 	workflowUri?: string;
+	/** CI-241: the fingerprint of the canvas this file was made from (`# CANVAS_FINGERPRINT:`). */
+	canvasFingerprint?: string;
 	nodes: IParsedNodeSection[];
 	connections: IParsedConnectionSection[];
 	errors: { message: string; line: number }[];
@@ -148,6 +150,58 @@ const PYTHON_KEYWORDS = new Set([
 	'try', 'while', 'with', 'yield', 'match', 'case'
 ]);
 
+/** CI-241: the header line that records the canvas a Python file was made from. */
+export const CANVAS_FINGERPRINT_PREFIX = '# CANVAS_FINGERPRINT: ';
+
+/** A short, stable hash of a text (53-bit, hex). */
+function textHash(text: string): string {
+	let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text.charCodeAt(i);
+		h1 = Math.imul(h1 ^ ch, 2654435761);
+		h2 = Math.imul(h2 ^ ch, 1597334677);
+	}
+	h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+	h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+	return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);
+}
+
+/**
+ * CI-241: the fingerprint of everything of a canvas its Python file shows (each component's name, shape and Python
+ * code, each connection's ends, style and condition). Moving components around does not change it. The Python view
+ * records it when it is made; Sync to Workflow compares it with the canvas it is about to change, so a Python view
+ * left open while the canvas was edited (by the user, the AI or another window) cannot overwrite those newer edits.
+ */
+export function computeCanvasFingerprint(data: ISyncFlowchartData): string {
+	const parsed = PythonToWorkflowParser.parseWorkflowPythonFile(WorkflowToPythonConverter.convertWorkflowToPython(data));
+	const nodes = parsed.nodes.map(n => [n.nodeId, n.title, n.shape, n.code.trim()]).sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+	const conns = parsed.connections.map(c => [c.connectionId, c.title, c.sourceNodeId, c.targetNodeId, c.connectionStyle, c.condition, c.code.trim()]).sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+	return textHash(JSON.stringify({ nodes, conns, pythonPath: data.pythonPath || '' }));
+}
+
+/**
+ * CI-241: why Sync to Workflow must not write this Python file back onto `canvas` (undefined: it may). `recorded` is
+ * the file's `# CANVAS_FINGERPRINT:`.
+ */
+export function canvasChangedSinceGenerated(recorded: string | undefined, canvas: ISyncFlowchartData): string | undefined {
+	if (!recorded) {
+		return 'Sync to Workflow stopped: this Python file does not say which version of the canvas it was made from, so syncing could overwrite newer canvas edits. Open the workflow as Python again (it is made from the current canvas) and make your Python edits there, or choose Replace canvas edits.';
+	}
+	if (recorded !== computeCanvasFingerprint(canvas)) {
+		return 'Sync to Workflow stopped: the canvas changed after this Python file was made, and syncing would overwrite those newer canvas edits. Open the workflow as Python again (it is made from the current canvas) and make your Python edits there, or choose Replace canvas edits.';
+	}
+	return undefined;
+}
+
+/** CI-241: `source` with its `# CANVAS_FINGERPRINT:` line set to `fingerprint` (added after `# WORKFLOW_URI:` when missing). */
+export function withCanvasFingerprint(source: string, fingerprint: string): string {
+	const line = `${CANVAS_FINGERPRINT_PREFIX}${fingerprint}`;
+	if (/^#\s*CANVAS_FINGERPRINT:.*$/m.test(source)) {
+		return source.replace(/^#\s*CANVAS_FINGERPRINT:.*$/m, line);
+	}
+	return source.replace(/^(#\s*WORKFLOW_URI:.*)$/m, `$1\n${line}`);
+}
+
 /**
  * Checks whether a comment line is a system-generated metadata or instructional comment
  * (Section 1.3: must never become executable Python Steps or user comments).
@@ -166,7 +220,7 @@ export function isSystemMetadataOrInstructionLine(line: string): boolean {
 	if (/^#\s*>>>\s*WRITE CONNECTION CONDITION CODE BELOW\s*<<<\s*$/i.test(trimmed)) {
 		return true;
 	}
-	if (/^#\s*(?:NODE|NODE_ID|SHAPE|CONNECTION|CONNECTION_ID|SOURCE_NODE_ID|TARGET_NODE_ID|CONDITION|CONNECTION_STYLE|WORKFLOW_ID|WORKFLOW_NAME|WORKFLOW_URI|WORKFLOW_PYTHON_SYNC_V1)\s*:/i.test(trimmed)) {
+	if (/^#\s*(?:NODE|NODE_ID|SHAPE|CONNECTION|CONNECTION_ID|SOURCE_NODE_ID|TARGET_NODE_ID|CONDITION|CONNECTION_STYLE|WORKFLOW_ID|WORKFLOW_NAME|WORKFLOW_URI|CANVAS_FINGERPRINT|WORKFLOW_PYTHON_SYNC_V1)\s*:/i.test(trimmed)) {
 		return true;
 	}
 	return false;
@@ -692,6 +746,10 @@ export class WorkflowToPythonConverter {
 		}
 		if (metadata?.workflowUri) {
 			lines.push(`# WORKFLOW_URI: ${encodeMetadataText(metadata.workflowUri)}`);
+		}
+		if (metadata?.workflowUri) {
+			// CI-241: Sync to Workflow checks that the canvas has not changed since this file was made
+			lines.push(`${CANVAS_FINGERPRINT_PREFIX}${computeCanvasFingerprint(data)}`);
 		}
 		lines.push('# Instructions:');
 		lines.push('# - Write node Python code in the editable area of each # NODE section.');
@@ -1340,6 +1398,7 @@ export class PythonToWorkflowParser {
 						if (kvMap.has('WORKFLOW_ID')) { result.workflowId = decodeMetadataText(kvMap.get('WORKFLOW_ID')); }
 						if (kvMap.has('WORKFLOW_NAME')) { result.workflowName = decodeMetadataText(kvMap.get('WORKFLOW_NAME')); }
 						if (kvMap.has('WORKFLOW_URI')) { result.workflowUri = decodeMetadataText(kvMap.get('WORKFLOW_URI')); }
+						if (kvMap.has('CANVAS_FINGERPRINT')) { result.canvasFingerprint = kvMap.get('CANVAS_FINGERPRINT'); }
 						i = j + 1;
 						continue;
 					}
@@ -2492,7 +2551,13 @@ export class WorkflowPythonEditorBridge {
 		fileService: IFileService,
 		notificationService: INotificationService,
 		entityPersistenceService: IEntityPersistenceService,
-		ticketRuntimeService: ITicketWorkflowRuntimeService
+		ticketRuntimeService: ITicketWorkflowRuntimeService,
+		syncOptions?: {
+			/** CI-241: the user chose Replace canvas edits (the canvas changed since this Python file was made). */
+			readonly replaceNewerCanvasEdits?: boolean;
+			/** CI-241: told the fingerprint of the canvas after a successful sync (the Notebook view keeps it). */
+			readonly onCanvasFingerprint?: (fingerprint: string) => void;
+		}
 	): Promise<boolean> {
 		let pythonSource = '';
 		const activeCodeEditor = isTruthyEditorControl(activeCodeEditorOrControl) ? activeCodeEditorOrControl : undefined;
@@ -2580,6 +2645,21 @@ export class WorkflowPythonEditorBridge {
 			return false;
 		}
 
+		// CI-241: never overwrite canvas edits made after this Python file was made; ask instead
+		const changedReason = syncOptions?.replaceNewerCanvasEdits ? undefined : canvasChangedSinceGenerated(parsedFile.canvasFingerprint, workingData);
+		if (changedReason) {
+			notificationService.prompt(Severity.Warning, changedReason, [{
+				label: 'Replace canvas edits',
+				run: () => {
+					void WorkflowPythonEditorBridge.syncPythonEditorToWorkflow(pyFileUri, activeCodeEditorOrControl, fileService, notificationService, entityPersistenceService, ticketRuntimeService, { ...syncOptions, replaceNewerCanvasEdits: true });
+				}
+			}, {
+				label: 'Cancel',
+				run: () => { }
+			}]);
+			return false;
+		}
+
 		const revealLineInEditor = (lineNo?: number) => {
 			if (lineNo && activeCodeEditor) {
 				if (typeof activeCodeEditor.revealLineInCenter === 'function') {
@@ -2654,13 +2734,26 @@ export class WorkflowPythonEditorBridge {
 				return false;
 			}
 			await fileService.writeFile(flowchartJsonUri, VSBuffer.fromString(JSON.stringify(workingData, null, 2)));
-			const snapshot = entityPersistenceService.getSnapshot(targetWorkflowUri);
-			if (snapshot) {
-				snapshot.customMetadata = {
-					...(snapshot.customMetadata || {}),
-					flowchartJson: JSON.stringify(workingData, null, 2)
-				};
-				await entityPersistenceService.saveSnapshot(snapshot);
+		}
+
+		// CI-241: the Python view now matches this canvas: record its fingerprint, so the next Sync is checked against it
+		const newFingerprint = computeCanvasFingerprint(workingData);
+		syncOptions?.onCanvasFingerprint?.(newFingerprint);
+		const updatedSource = withCanvasFingerprint(pythonSource, newFingerprint);
+		if (updatedSource !== pythonSource) {
+			const model = activeCodeEditor && typeof activeCodeEditor.getModel === 'function' ? activeCodeEditor.getModel() : undefined;
+			const lineIdx = updatedSource.split('\n').findIndex(l => l.startsWith(CANVAS_FINGERPRINT_PREFIX));
+			if (model && typeof model.applyEdits === 'function' && typeof model.getLineCount === 'function' && lineIdx >= 0) {
+				const hadLine = pythonSource.split('\n')[lineIdx]?.startsWith(CANVAS_FINGERPRINT_PREFIX);
+				const lineNo = lineIdx + 1;
+				model.applyEdits([hadLine
+					? { range: { startLineNumber: lineNo, startColumn: 1, endLineNumber: lineNo, endColumn: model.getLineMaxColumn(lineNo) }, text: `${CANVAS_FINGERPRINT_PREFIX}${newFingerprint}` }
+					: { range: { startLineNumber: lineNo, startColumn: 1, endLineNumber: lineNo, endColumn: 1 }, text: `${CANVAS_FINGERPRINT_PREFIX}${newFingerprint}\n` }]);
+			}
+			if (pyFileUri) {
+				try {
+					await fileService.writeFile(pyFileUri, VSBuffer.fromString(updatedSource));
+				} catch { }
 			}
 		}
 

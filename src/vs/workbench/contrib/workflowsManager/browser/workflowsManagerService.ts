@@ -14,6 +14,7 @@ import { IEntityPersistenceService } from '../../entityPersistence/common/entity
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { WorkflowEditorInput } from './workflowEditorInput.js';
 import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
+import { folderDisplayName, readWorkflowTicketIdentity } from '../common/savedWorkflowIdentity.js';
 
 const SAVED_WORKFLOWS_STORAGE_KEY = 'workflowsManager.savedWorkflows';
 const REMOVED_WORKFLOWS_STORAGE_KEY = 'workflowsManager.removedWorkflows';
@@ -132,11 +133,13 @@ export class WorkflowsManagerService extends Disposable implements IWorkflowsMan
 				const key = this.normalizeUriString(item.uri).toLowerCase();
 				if (!seen.has(key)) {
 					seen.add(key);
-					deduped.push(item);
+					deduped.push({ uri: item.uri });
 				}
 			}
-			// Self-heal storage if duplicate records accumulated previously
-			if (deduped.length !== parsed.length) {
+			// Self-heal storage if duplicate records accumulated previously; CI-241: older records also kept a copy of
+			// the name / description / workspace, which is dropped (only the location is stored)
+			const hadCopies = parsed.some(item => item && Object.keys(item).some(k => k !== 'uri'));
+			if (deduped.length !== parsed.length || hadCopies) {
 				const cleanJson = JSON.stringify(deduped);
 				this.storageService.store(this.savedWorkflowsKey, cleanJson, StorageScope.PROFILE, StorageTarget.USER);
 				if (this.storageService.get(SAVED_WORKFLOWS_STORAGE_KEY, StorageScope.PROFILE, '')) {
@@ -161,25 +164,21 @@ export class WorkflowsManagerService extends Disposable implements IWorkflowsMan
 		}
 	}
 
+	/**
+	 * CI-241: remembers only where the workflow is. Its name, title, description and workspace are read from the workflow
+	 * ticket's files when the list is built (savedWorkflowIdentity.ts), so a stored copy can never show an old name.
+	 */
 	async saveWorkflow(record: ISavedWorkflowRecord): Promise<void> {
 		const normUriStr = this.normalizeUriString(record.uri);
 		const normLower = normUriStr.toLowerCase();
 		const saved = this.getSavedWorkflows();
 		const existingIdx = saved.findIndex(w => this.normalizeUriString(w.uri).toLowerCase() === normLower);
-		if (existingIdx >= 0) {
-			const existing = saved[existingIdx];
-			if (existing.name === record.name &&
-				existing.belongsToWorkspaceUri === record.belongsToWorkspaceUri &&
-				existing.belongsToWorkspaceName === record.belongsToWorkspaceName) {
-				return;
-			}
-			saved[existingIdx] = {
-				...existing,
-				...record,
-				uri: record.uri
-			};
-		} else {
-			saved.push(record);
+		const removedBefore = this.getRemovedWorkflowUris();
+		if (existingIdx >= 0 && !removedBefore.some(u => u.toLowerCase() === normLower)) {
+			return;
+		}
+		if (existingIdx < 0) {
+			saved.push({ uri: record.uri });
 		}
 
 		// Also remove from removed list if user reopened it
@@ -282,7 +281,10 @@ export class WorkflowsManagerService extends Disposable implements IWorkflowsMan
 				}
 				const exists = await this.fileService.exists(uri);
 				if (exists) {
-					addWorkflow(uri, item.name, item.description, item.createdAt, item.belongsToWorkspaceUri, item.belongsToWorkspaceName);
+					// CI-241: from the workflow ticket's files, never from a stored copy
+					const identity = await readWorkflowTicketIdentity(this.fileService, uri);
+					const ws = await this._workspaceOf(uri);
+					addWorkflow(uri, folderDisplayName(uri), identity.description ?? '', undefined, ws?.uri ?? '', ws?.name ?? '', identity.ticketId, identity.title);
 				}
 			} catch {
 				// ignore
@@ -292,6 +294,20 @@ export class WorkflowsManagerService extends Disposable implements IWorkflowsMan
 		this._cachedWorkflows = workflows;
 		this._cachedWorkflowsTimestamp = Date.now();
 		return workflows;
+	}
+
+	/** CI-241: the workspace a saved workflow is in (found from the folders, its name from the workspace's files). */
+	private async _workspaceOf(uri: URI): Promise<{ uri: string; name: string } | undefined> {
+		try {
+			const root = await this.workspacesExplorerService.findWorkspaceRootUri(uri);
+			if (!root || this.normalizeUriString(root).toLowerCase() === this.normalizeUriString(uri).toLowerCase()) {
+				return undefined;
+			}
+			const identity = await readWorkflowTicketIdentity(this.fileService, root);
+			return { uri: root.toString(), name: identity.title || folderDisplayName(root) };
+		} catch {
+			return undefined;
+		}
 	}
 
 	async getWorkflowsByWorkspace(workspaceUri: URI): Promise<IWorkflowItem[]> {

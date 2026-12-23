@@ -6,9 +6,13 @@ import { createDecorator } from '../../../../platform/instantiation/common/insta
 import { Event } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
 
+/**
+ * A workflow the user opened that is not in a managed workspace. CI-241: only `uri` is stored; the name, description
+ * and workspace shown in the list are read from the workflow ticket's files (the other fields are ignored).
+ */
 export interface ISavedWorkflowRecord {
 	uri: string; // Workflow directory URI string
-	name: string;
+	name?: string;
 	description?: string;
 	belongsToWorkspaceUri?: string;
 	belongsToWorkspaceName?: string;
