@@ -262,7 +262,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			failed = errorText(err);
 		}
 		const parsed = parseIntentPlan(reply, intent.request);
-		tracker = new IntentTracker(parsed.plan, intent.zh, failed ? `The plan call failed, so the request is one item.\n\nOriginal error: ${failed}` : parsed.fallback, !!intent.light);
+		tracker = new IntentTracker(parsed.plan, failed ? `The plan call failed, so the request is one item.\n\nOriginal error: ${failed}` : parsed.fallback, !!intent.light);
 		planText = planBlock(parsed.plan, !!intent.light);
 		// UI-196: the Standard level adds only Reason / Expected (required only with 2+ items)
 		stepOnly = intent.light ? { fields: LIGHT_STEP_FIELDS, required: parsed.plan.items.length > 1 } : undefined;
@@ -275,9 +275,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	/** UI-188: an item that does not progress: one re-plan call (or the cap); the message for the model. */
 	const replan = async (due: IReplanDue): Promise<string> => {
 		const t = tracker!;
-		const zh = request.intent!.zh;
-		// allow-any-unicode-next-line
-		const capReason = zh ? `换了 ${MAX_REPLANS_PER_ITEM} 次做法仍没有进展` : `no progress after ${MAX_REPLANS_PER_ITEM} changes of approach (${due.trigger})`;
+		const capReason = `no progress after ${MAX_REPLANS_PER_ITEM} changes of approach (${due.trigger})`;
 		if (t.startReplan(due.item, capReason) === 'cap') {
 			emitIntent();
 			return t.replanMessage(due.item, 'cap', request.languageRule);
@@ -289,8 +287,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			if (cts.token.isCancellationRequested) {
 				throw err;
 			}
-			// allow-any-unicode-next-line
-			decision = { answerNow: true, approach: '', why: `${zh ? '重新规划失败' : 'The re-plan call failed'}: ${errorText(err)}` };
+			decision = { answerNow: true, approach: '', why: `The re-plan call failed: ${errorText(err)}` };
 		}
 		t.applyReplan(due.item, decision);
 		emitIntent();

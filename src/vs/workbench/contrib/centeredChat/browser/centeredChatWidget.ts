@@ -7099,7 +7099,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const language = answerLanguageOf(userText);
 		// UI-196: what the level decides: Quick has only the short prompt (who answers, AnyAgent's assistant, the language,
 		// "Standard can look it up") and no tools; Standard / Deep the whole prompt with the identity line (CI-215)
-		const parts = centralRequestParts(think.level, { fullSystemPrompt: systemPrompt, identity, languageRule, tools, request: userText, context: intentContextOf(options.history), zh: isMostlyChinese(userText) });
+		const parts = centralRequestParts(think.level, { fullSystemPrompt: systemPrompt, identity, languageRule, tools, request: userText, context: intentContextOf(options.history) });
 		systemPrompt = parts.systemPrompt;
 		// CI-167: a repeated read is not run again; building raises the step limit. UI-187: also file ranges inside one
 		// already read (one re-read when the earlier result was shortened), and calls that bring nothing new end the reading

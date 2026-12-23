@@ -201,8 +201,6 @@ export interface IAgentIntentOptions {
 	readonly request: string;
 	/** A short text of the conversation before it (Agent Central), so a follow-up question is understood. */
 	readonly context?: string;
-	/** The timeline's words are in Chinese (the user's language). */
-	readonly zh: boolean;
 	/**
 	 * UI-196 (Agent Central's Standard thinking level): the tools get only the Reason / Expected fields, the gate asks
 	 * only those, a one-item plan has no gate, and no [eval] block is asked for.

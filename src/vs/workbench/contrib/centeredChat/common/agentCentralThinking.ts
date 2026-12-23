@@ -124,13 +124,13 @@ export interface ICentralRequestParts<T> {
  * The request parts of an answer at `level`: `fullSystemPrompt` is Agent Central's whole prompt (the identity line goes
  * after its first line; Quick uses the short prompt instead), `tools` its tools.
  */
-export function centralRequestParts<T>(level: AgentCentralThinking, i: { readonly fullSystemPrompt: string; readonly identity: string; readonly languageRule: string; readonly tools: readonly T[]; readonly request: string; readonly context?: string; readonly zh: boolean }): ICentralRequestParts<T> {
+export function centralRequestParts<T>(level: AgentCentralThinking, i: { readonly fullSystemPrompt: string; readonly identity: string; readonly languageRule: string; readonly tools: readonly T[]; readonly request: string; readonly context?: string }): ICentralRequestParts<T> {
 	const s = thinkingSettings(level);
 	return {
 		systemPrompt: s.fullSystemPrompt ? withLineAfterFirst(i.fullSystemPrompt, i.identity) : quickSystemPrompt(i.identity, i.languageRule),
 		tools: s.tools ? i.tools : [],
 		effort: s.effort,
-		...(s.plan !== 'none' ? { intent: { request: i.request, ...(i.context ? { context: i.context } : {}), zh: i.zh, ...(s.plan === 'light' ? { light: true } : {}) } } : {}),
+		...(s.plan !== 'none' ? { intent: { request: i.request, ...(i.context ? { context: i.context } : {}), ...(s.plan === 'light' ? { light: true } : {}) } } : {}),
 		answerChecks: s.answerChecks
 	};
 }
