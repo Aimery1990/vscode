@@ -33,6 +33,10 @@ import { generateQuizQuestions, IQuizEnv, readChosenMaterials } from '../../cust
 import { filterRunValues, IRemovedValue, isLegacyComponent, isSnapshotTicketType, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot } from '../../customModules/common/templateSnapshot.js';
 import { createDefaultFreestyleSchema, getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema, writeFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { SUB_WORKFLOW_TICKET_TYPE, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
+import { promptCardSettings, promptValueAfterRun, promptValueObject } from '../../customModules/common/promptCardSettings.js';
+import { ttsCardSettings, ttsValueAfterRun, ttsValueObject } from '../../customModules/common/ttsCardSettings.js';
+import { pythonCodeOfValue, pythonValueAfterRun } from '../../customModules/common/pythonCardValue.js';
+import { freestyleValueForRun, voiceNoteContent } from '../../customModules/common/freestyleCardSettings.js';
 import { getTemplateCreateTypeError } from '../../customModules/common/templateNameClash.js';
 import { BUILT_IN_TICKET_TYPES, findTicketTypeTemplate, ticketTypeNotFoundError } from '../../customModules/common/ticketTypeChoice.js';
 import { SKIP_REASON_DISABLED } from '../common/stepOutcome.js';
@@ -67,7 +71,7 @@ import { buildDynamicListContextValue } from '../common/dynamicListValue.js';
 import { publishStoredComponentResults, ticketRunDescription, ticketRunOriginOf, ticketRunTitle } from '../common/ticketRunContext.js';
 import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain } from '../common/subWorkflowCallGraph.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
-import { AI_AGENT_TOOLS_VERSION, aiAgentAllowedFolders, aiAgentLimitsSetByCard, buildAiAgentTicketValue, effectiveAiAgentConfig, aiAgentRunSettingsMismatch, aiAgentRunSettingsOf, cardAiAgentConfig, failedAiAgentRunRecord, freestyleAiAgentSettings, hasCredentialReference, IAiAgentConfig, IAiAgentRunRecord, IAiAgentRunSettings, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_TOOLS_VERSION, aiAgentAllowedFolders, aiAgentLimitsSetByCard, aiAgentValueAfterRun, effectiveAiAgentConfig, aiAgentRunSettingsMismatch, aiAgentRunSettingsOf, cardAiAgentConfig, failedAiAgentRunRecord, freestyleAiAgentSettings, hasCredentialReference, IAiAgentConfig, IAiAgentRunRecord, IAiAgentRunSettings, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
 import { aiAgentStepDetails, IAiAgentCardDeps, runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
 import { AI_AGENT_NODE_RUNS_DIR, compactAiAgentRecordForNode, nodeFullRunFileName, nodeFullRunFileText } from '../../aiAgent/common/aiAgentOutput.js';
 import { aiAgentReadsMemory, buildCardMemoryText, ICardMemoryText, isCardMemoryOn, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
@@ -1916,6 +1920,17 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			const schema = ticketResult.schema;
 			// CI-83: values of components removed from the ticket's structure (archived by an update) are never injected
 			const customMetadata = filterRunValues({ ...ticketResult.customMetadata }, schema?.fields ?? [], ticketResult.removedValues ?? []);
+			// CI-238 (ANYAG-0998): a Freestyle card's settings are its structure's: a setting copy left in its value (Shell,
+			// Check, Schedule, Git, Quiz, Table) never wins over it (one that the structure lacks still fills in)
+			if (isFreestyleTicketType(ticketResult.ticketType)) {
+				for (const f of schema?.fields ?? []) {
+					for (const key of new Set([f.label, f.id].filter((k): k is string => !!k))) {
+						if (customMetadata[key] !== undefined) {
+							customMetadata[key] = freestyleValueForRun(f.type, f, customMetadata[key]);
+						}
+					}
+				}
+			}
 			// CI-110: what the file and the run held at the start: the write-back at the end writes only what the run changed
 			const writeBack: IRunWriteBackBase | undefined = await this._readRunWriteBackBase(ticketUri, customMetadata);
 			const inputOverrides = options.inputParams || {};
@@ -2419,62 +2434,37 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 						case 'prompt': {
 							// 3. AI Prompt Primitive: combine Pre-Injected Prompt (field.defaultContent) + User Prompt(s) in order, interpolate variables, and call LLM
-							let preInjectedPrompt = (field.defaultContent || '').trim();
+							// CI-238 (ANYAG-0998): provider, model, key and Pre-injected prompt follow the one rule the card on the
+							// ticket page shows (promptCardSettings): a copy an older run left in the value never wins
+							const promptFreestyle = isFreestyleTicketType(ticketResult.ticketType);
+							const promptSettings = promptCardSettings(field, customMetadata[fieldLabel], promptFreestyle);
+							const preInjectedPrompt = promptSettings.preInjectedPrompt;
 							const isUserInputVisible = field.promptUserInputVisible !== false;
 							let userPrompt = isUserInputVisible ? (field.defaultUserPrompt || '').trim() : '';
 							let userPrompts: string[] = (isUserInputVisible && Array.isArray(field.defaultUserPrompts) && field.defaultUserPrompts.length > 0)
 								? [...field.defaultUserPrompts]
 								: [];
 							let legacySavedPrompt = '';
-							let promptModel = field.targetModel || resolveDefaultModelId(field.targetProvider, 'gpt-4o');
-							let promptProvider = field.targetProvider;
+							const promptModel = promptSettings.model;
+							const promptProvider = promptSettings.provider;
+							const promptCredentialId = promptSettings.credentialId;
 							let existingPromptOutput = '';
 
 							if (customMetadata[fieldLabel]) {
 								const metaVal: unknown = customMetadata[fieldLabel];
-								if (typeof metaVal === 'string') {
-									const trimmed = metaVal.trim();
-									if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-										try {
-											const parsed = JSON.parse(trimmed);
-											if (parsed.preInjectedPrompt !== undefined && String(parsed.preInjectedPrompt).trim()) {
-												preInjectedPrompt = String(parsed.preInjectedPrompt).trim();
-											}
-											if (isUserInputVisible) {
-												if (Array.isArray(parsed.userPrompts)) {
-													userPrompts = parsed.userPrompts.map((item: unknown) => String(item ?? ''));
-												}
-												if (parsed.userPrompt !== undefined) { userPrompt = String(parsed.userPrompt).trim(); }
-											}
-											if (parsed.prompt !== undefined) { legacySavedPrompt = String(parsed.prompt).trim(); }
-											if (parsed.targetModel) { promptModel = String(parsed.targetModel); }
-											if (parsed.targetProvider) { promptProvider = String(parsed.targetProvider); }
-											if (parsed.output) { existingPromptOutput = String(parsed.output); }
-										} catch {
-											legacySavedPrompt = trimmed;
-										}
-									} else {
-										legacySavedPrompt = trimmed;
-									}
-								} else if (isWorkflowRecord(metaVal)) {
-									if (metaVal.preInjectedPrompt !== undefined && String(metaVal.preInjectedPrompt).trim()) {
-										preInjectedPrompt = String(metaVal.preInjectedPrompt).trim();
-									}
+								const parsed = promptValueObject(metaVal);
+								if (parsed) {
 									if (isUserInputVisible) {
-										if (Array.isArray(metaVal.userPrompts)) {
-											userPrompts = metaVal.userPrompts.map((item: unknown) => String(item ?? ''));
+										if (Array.isArray(parsed.userPrompts)) {
+											userPrompts = parsed.userPrompts.map((item: unknown) => String(item ?? ''));
 										}
-										if (metaVal.userPrompt !== undefined) { userPrompt = String(metaVal.userPrompt).trim(); }
+										if (parsed.userPrompt !== undefined) { userPrompt = String(parsed.userPrompt).trim(); }
 									}
-									if (metaVal.prompt !== undefined) { legacySavedPrompt = String(metaVal.prompt).trim(); }
-									if (metaVal.targetModel) { promptModel = String(metaVal.targetModel); }
-									if (metaVal.targetProvider) { promptProvider = String(metaVal.targetProvider); }
-									if (metaVal.output) { existingPromptOutput = String(metaVal.output); }
+									if (parsed.prompt !== undefined && parsed.userPrompt === undefined && !Array.isArray(parsed.userPrompts)) { legacySavedPrompt = String(parsed.prompt).trim(); }
+									if (parsed.output) { existingPromptOutput = String(parsed.output); }
+								} else if (typeof metaVal === 'string') {
+									legacySavedPrompt = metaVal.trim();
 								}
-							}
-							const promptDefaultModel = getGlobalDefaultModel();
-							if (!promptProvider && promptDefaultModel && promptModel === promptDefaultModel.modelId) {
-								promptProvider = promptDefaultModel.providerId;
 							}
 
 							if (!userPrompt && legacySavedPrompt && legacySavedPrompt !== preInjectedPrompt && !legacySavedPrompt.startsWith(preInjectedPrompt)) {
@@ -2506,7 +2496,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							let aiResponse = '';
 							let promptMemory: ICardMemoryText | undefined;
 							// CI-196: rows copied exactly when the prompt only asks for them (judged by meaning, visible note)
-							const tableCopy = await this._aiPromptTableCopy(rawPrompt, contextVariables, customMetadata, { credentialId: field.targetCredentialId, providerId: promptProvider, modelId: promptModel });
+							const tableCopy = await this._aiPromptTableCopy(rawPrompt, contextVariables, customMetadata, { credentialId: promptCredentialId, providerId: promptProvider, modelId: promptModel });
 							if (tableCopy) {
 								this.logService.info(`[TicketWorkflowRuntime] AI Prompt '${fieldLabel}': ${tableCopy.note}`);
 								aiResponse = tableCopy.json;
@@ -2515,7 +2505,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								try {
 									// CI-163 / CI-197: "Use memory" on: the full text of the saved memories before the prompt
 									promptMemory = isCardMemoryOn(field.useWorkspaceMemory) ? await this._promptCardMemory(ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri) : undefined;
-									aiResponse = await this._executePrompt(promptModel, withCardMemory(interpolatedPrompt, promptMemory?.block), promptProvider, field.targetCredentialId);
+									aiResponse = await this._executePrompt(promptModel, withCardMemory(interpolatedPrompt, promptMemory?.block), promptProvider, promptCredentialId);
 								} catch (promptErr) {
 									this.logService.warn(`[TicketWorkflowRuntime] AI Prompt call failed, checking for existing output:`, promptErr);
 								}
@@ -2537,18 +2527,14 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								sent: withCardMemory(interpolatedPrompt, promptMemory?.block),
 								answer: String(stepOutput),
 								at: nowIso
-							}, contextVariables, { modelId: promptModel, providerId: promptProvider, credentialId: field.targetCredentialId }, { workspaceUri: wsUri, ticketUri, runOrigin }) : undefined;
+							}, contextVariables, { modelId: promptModel, providerId: promptProvider, credentialId: promptCredentialId }, { workspaceUri: wsUri, ticketUri, runOrigin }) : undefined;
 							if (promptConversation) {
 								stepOutput = promptConversation.turns[promptConversation.turns.length - 1].answer;
 							}
-							customMetadata[fieldLabel] = JSON.stringify({
-								userPrompt,
-								userPrompts: userPrompts.length > 0 ? userPrompts : [userPrompt],
-								preInjectedPrompt,
-								prompt: rawPrompt,
+							// CI-238: a run writes only its result into the card's value (never settings: the user's prompts, the
+							// ticket's own model and the locks stay as they are)
+							customMetadata[fieldLabel] = JSON.stringify(promptValueAfterRun(field, customMetadata[fieldLabel], {
 								interpolatedPrompt: interpolatedPrompt,
-								targetModel: promptModel,
-								targetProvider: promptProvider,
 								output: stepOutput,
 								...(tableCopy ? { note: tableCopy.note } : promptMemory?.note ? { note: promptMemory.note } : {}),
 								...(promptConversation && promptConversation.turns.length > 1 ? { turns: promptConversation.turns } : {}),
@@ -2558,10 +2544,11 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								lastSentPayload: {
 									model: promptModel,
 									provider: promptProvider || 'auto',
+									...(promptCredentialId ? { credentialId: promptCredentialId } : {}),
 									sentAt: nowIso,
 									combinedPrompt: interpolatedPrompt
 								}
-							});
+							}, promptFreestyle));
 							contextVariables[fieldLabel] = stepOutput;
 							contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
 
@@ -2619,48 +2606,35 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 						case 'tts': {
 							// 3.5 Audio / TTS Primitive: check cached local MP3 file or synthesize speech via LLM API
+							// CI-238 (ANYAG-0998): key, provider, model, voice ... by the one rule the card on the ticket page shows
+							// (ttsCardSettings); a copy an older run left in the value never wins
+							const ttsFreestyle = isFreestyleTicketType(ticketResult.ticketType);
+							const ttsSettings = ttsCardSettings(field, customMetadata[fieldLabel], ttsFreestyle);
 							let rawText = field.defaultContent || '';
 							let displayText = field.ttsDisplayText || '';
-							let targetCredId = field.targetCredentialId || '';
-							let targetProvider = field.targetProvider || 'gemini';
-							let targetModel = field.targetModel || defaultTtsModelFor(targetProvider);
-							let ttsFormat = (field.ttsFormat || 'mp3').toLowerCase();
-							let ttsVoice = field.ttsVoice || defaultTtsVoiceFor(targetProvider);
-							let ttsLanguage = field.ttsLanguage || '';
-							let ttsAutoPlay = Boolean(field.ttsAutoPlay);
+							const targetCredId = ttsSettings.targetCredentialId;
+							const targetProvider = ttsSettings.targetProvider;
+							const targetModel = ttsSettings.targetModel;
+							const ttsFormat = ttsSettings.ttsFormat;
+							const ttsVoice = ttsSettings.ttsVoice;
+							const ttsLanguage = ttsSettings.ttsLanguage;
 							let audioFileName = '';
 							let audioRelativePath = '';
 							let lastGenerated = '';
 							let lastSynthesizedText = '';
 
-							if (customMetadata[fieldLabel]) {
-								const metaVal = customMetadata[fieldLabel];
-								if (typeof metaVal === 'string') {
-									const trimmed = metaVal.trim();
-									if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-										try {
-											const parsed = JSON.parse(trimmed);
-											if (parsed.text !== undefined) { rawText = String(parsed.text); }
-											if (parsed.displayText !== undefined) { displayText = String(parsed.displayText); }
-											else if (parsed.ttsDisplayText !== undefined) { displayText = String(parsed.ttsDisplayText); }
-											if (parsed.targetCredentialId) { targetCredId = String(parsed.targetCredentialId); }
-											if (parsed.targetProvider) { targetProvider = String(parsed.targetProvider); }
-											if (parsed.targetModel) { targetModel = String(parsed.targetModel); }
-											if (parsed.ttsFormat) { ttsFormat = String(parsed.ttsFormat).toLowerCase(); }
-											if (parsed.ttsVoice) { ttsVoice = String(parsed.ttsVoice); }
-											if (parsed.ttsLanguage) { ttsLanguage = String(parsed.ttsLanguage); }
-											if (parsed.ttsAutoPlay !== undefined) { ttsAutoPlay = Boolean(parsed.ttsAutoPlay); }
-											if (parsed.audioFileName) { audioFileName = String(parsed.audioFileName); }
-											if (parsed.audioRelativePath) { audioRelativePath = String(parsed.audioRelativePath); }
-											if (parsed.lastGenerated) { lastGenerated = String(parsed.lastGenerated); }
-											if (parsed.lastSynthesizedText !== undefined) { lastSynthesizedText = String(parsed.lastSynthesizedText); }
-										} catch {
-											rawText = trimmed;
-										}
-									} else {
-										rawText = trimmed;
-									}
-								}
+							const ttsValue = ttsValueObject(customMetadata[fieldLabel]);
+							if (ttsValue) {
+								if (ttsValue.text !== undefined) { rawText = String(ttsValue.text); }
+								if (ttsValue.displayText !== undefined) { displayText = String(ttsValue.displayText); }
+								else if (ttsValue.ttsDisplayText !== undefined) { displayText = String(ttsValue.ttsDisplayText); }
+								if (ttsValue.audioFileName) { audioFileName = String(ttsValue.audioFileName); }
+								if (ttsValue.audioRelativePath) { audioRelativePath = String(ttsValue.audioRelativePath); }
+								if (ttsValue.lastGenerated) { lastGenerated = String(ttsValue.lastGenerated); }
+								if (ttsValue.lastSynthesizedText !== undefined) { lastSynthesizedText = String(ttsValue.lastSynthesizedText); }
+							} else if (typeof customMetadata[fieldLabel] === 'string' && String(customMetadata[fieldLabel]).trim()) {
+								// a plain text value is the card's display text (as the page shows it)
+								displayText = String(customMetadata[fieldLabel]).trim();
 							}
 
 							const effectiveSynthSource = rawText.trim() ? rawText : displayText;
@@ -2716,22 +2690,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								stepOutput = '[TTS Skipped: Empty text]';
 							}
 
-							customMetadata[fieldLabel] = JSON.stringify({
-								text: rawText,
-								displayText: displayText,
-								ttsShowSpeechTextInTicket: Boolean(field.ttsShowSpeechTextInTicket),
-								targetCredentialId: targetCredId,
-								targetProvider,
-								targetModel,
-								ttsFormat,
-								ttsVoice,
-								ttsLanguage,
-								ttsAutoPlay,
-								audioFileName,
-								audioRelativePath,
-								lastGenerated,
-								lastSynthesizedText
-							});
+							// CI-238: a run writes only the audio it made (the text and the settings stay as they are)
+							customMetadata[fieldLabel] = JSON.stringify(ttsValueAfterRun(field, customMetadata[fieldLabel], { audioFileName, audioRelativePath, lastGenerated, lastSynthesizedText }, ttsFreestyle));
 							contextVariables[fieldLabel] = stepOutput;
 							contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
 
@@ -2830,10 +2790,12 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								// Voice Note is commentary-only by default — skip execution
 								continue;
 							}
-							const clips = Array.isArray(field.voiceClips) ? field.voiceClips.filter(c => voiceNoteClipHasAudio(c)) : [];
+							// CI-238: the recordings the card on the page shows: the ticket's (its value) when it has them, else the card's
+							const voiceContent = voiceNoteContent(field, customMetadata[fieldLabel] ?? customMetadata[field.id]);
+							const clips = voiceContent.clips.filter(c => voiceNoteClipHasAudio(c));
 							const rate = typeof field.voicePlaybackRate === 'number' && Number.isFinite(field.voicePlaybackRate) ? field.voicePlaybackRate : 1.0;
 							const playedCount = await this._playVoiceNoteClipsSequentially(clips, rate, ticketUri);
-							const combinedTranscript = (field.voiceTranscript || clips.map(c => (c.transcript || '').trim()).filter(Boolean).join('\n\n')).trim();
+							const combinedTranscript = (voiceContent.transcript || clips.map(c => (c.transcript || '').trim()).filter(Boolean).join('\n\n')).trim();
 							stepOutput = combinedTranscript;
 							contextVariables[fieldLabel] = stepOutput;
 							contextVariables[this._cleanKey(fieldLabel)] = stepOutput;
@@ -2860,8 +2822,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 									if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
 										try {
 											const parsed = JSON.parse(trimmed);
-											if (parsed.code !== undefined) { rawCode = String(parsed.code); }
-											if (parsed.pythonCode !== undefined) { rawCode = String(parsed.pythonCode); }
+											// CI-238: one code key: `code` (what the page shows), the older `pythonCode` only without it
+											if (pythonCodeOfValue(parsed) !== undefined) { rawCode = pythonCodeOfValue(parsed)!; }
 											if (parsed.pythonPath !== undefined) { pythonPath = String(parsed.pythonPath); }
 											if (Array.isArray(parsed.externalScripts)) { externalScripts = parsed.externalScripts; }
 											if (parsed[PYTHON_TIME_LIMIT_KEY] !== undefined) { ticketTimeLimit = parsed[PYTHON_TIME_LIMIT_KEY]; }
@@ -2872,8 +2834,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 										rawCode = trimmed;
 									}
 								} else if (isWorkflowRecord(rawMetaVal)) {
-									if (rawMetaVal.code !== undefined) { rawCode = String(rawMetaVal.code); }
-									if (rawMetaVal.pythonCode !== undefined) { rawCode = String(rawMetaVal.pythonCode); }
+									if (pythonCodeOfValue(rawMetaVal) !== undefined) { rawCode = pythonCodeOfValue(rawMetaVal)!; }
 									if (rawMetaVal.pythonPath !== undefined) {
 										const p = rawMetaVal.pythonPath;
 										if (isWorkflowRecord(p)) {
@@ -2905,19 +2866,16 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							// the console output stays on the card and in {var}_logs
 							const returnVal = execResult.result !== undefined ? execResult.result : null;
 							stepOutput = returnVal;
-							customMetadata[fieldLabel] = JSON.stringify({
-								pythonPath: execResult.pythonPath || pythonPath,
-								externalScripts,
-								// the ticket's own "Time limit" is kept (an empty one stays absent: the template's applies)
-								...(ticketTimeLimit !== undefined && String(ticketTimeLimit).trim() !== '' ? { [PYTHON_TIME_LIMIT_KEY]: ticketTimeLimit } : {}),
-								code: rawCode,
+							// CI-238: a run writes only its result (the code, interpreter, scripts, time limit and lock stay as
+							// they are; an older `pythonCode` becomes `code`): never the template's code copied into the value
+							customMetadata[fieldLabel] = JSON.stringify(pythonValueAfterRun(customMetadata[fieldLabel], {
 								interpolatedCode: interpolatedCode,
 								result: execResult.result,
 								output: execResult.output,
 								exitCode: execResult.exitCode,
 								durationMs: execResult.durationMs,
 								lastExecuted: new Date().toISOString()
-							});
+							}));
 							contextVariables[fieldLabel] = returnVal;
 							contextVariables[this._cleanKey(fieldLabel)] = returnVal;
 							contextVariables[`${this._cleanKey(fieldLabel)}_result`] = execResult.result;
@@ -6785,6 +6743,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const freestyleCard = !!where.freestyle && !!where.ticket;
 		const split = freestyleCard ? freestyleAiAgentSettings(pickAiAgentConfig(field), pickAiAgentConfig(parseAiAgentTicketValue(storedValue))) : undefined;
 		const ticketConfig: IAiAgentConfig = split ? { ...split.fromValue } : pickAiAgentConfig(parseAiAgentTicketValue(storedValue));
+		// CI-238 (F7): what the run started from; the write-back changes only what the run itself changes (aiAgentValueAfterRun)
+		const ticketConfigAtStart: IAiAgentConfig = JSON.parse(JSON.stringify(ticketConfig));
+		const valueAfterRun = (record: IAiAgentRunRecord) => aiAgentValueAfterRun(storedValue, ticketConfigAtStart, ticketConfig, record, freestyleCard);
 		const templateConfig = split ? split.config : pickAiAgentConfig(field);
 		const resolved = effectiveAiAgentConfig(templateConfig, ticketConfig);
 		// CI-171: in a workflow node (no ticket of its own) a card works on the whole workspace, so its default permissions
@@ -6797,7 +6758,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			const before = keepProgress ? pickAiAgentRunRecord(storedValue) : undefined;
 			const failed: IAiAgentRunRecord = { ...failedAiAgentRunRecord(message, config.targetModel, config.targetProvider), ...(before?.progress ? { progress: before.progress, round: before.round } : {}) };
 			aiAgentLiveRuns.ended(where.cardKey, failed);
-			return { output: failed.output, record: failed, ticketValue: buildAiAgentTicketValue(ticketConfig, failed), error: message };
+			return { output: failed.output, record: failed, ticketValue: valueAfterRun(failed), error: message };
 		};
 		// CI-191: Continue goes on from the saved progress of the card's stopped run
 		const resume = where.continueRun ? pickAiAgentRunRecord(storedValue)?.progress : undefined;
@@ -7026,7 +6987,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			cts.dispose();
 		}
 		this.logService.info(`[TicketWorkflowRuntime] AI Agent '${fieldLabel}': ${summarizeAiAgentRun(record)}`);
-		const ticketValue = buildAiAgentTicketValue(ticketConfig, record);
+		const ticketValue = valueAfterRun(record);
 		const failed = record.stopReason !== 'done';
 		return { output: record.output, record, ticketValue, ...(failed ? { error: `AI Agent '${fieldLabel}': ${record.error || record.stopReason}` } : {}) };
 	}

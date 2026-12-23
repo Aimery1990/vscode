@@ -126,7 +126,7 @@ export interface IQuizTicketValue extends IQuizConfig {
 	quizPlays?: Record<string, number>;
 }
 
-const CONFIG_KEYS: readonly (keyof IQuizConfig)[] = ['quizQuestions', 'quizMaterialText', 'quizMaterialSources', 'quizGenerate', 'quizGenerateOnRun', 'quizInstructions', 'targetProvider', 'targetModel', 'targetCredentialId'];
+export const QUIZ_CONFIG_KEYS: readonly (keyof IQuizConfig)[] = ['quizQuestions', 'quizMaterialText', 'quizMaterialSources', 'quizGenerate', 'quizGenerateOnRun', 'quizInstructions', 'targetProvider', 'targetModel', 'targetCredentialId'];
 
 // ---------------------------------------------------------------------------------------------
 // Small helpers
@@ -597,7 +597,7 @@ export function normalizeQuizTicketValue(raw: unknown): IQuizTicketValue | undef
 /** The settings used: the ticket's own value of each setting wins over the template's. */
 export function effectiveQuizConfig(template: IQuizConfig, ticket: IQuizConfig | undefined): IQuizConfig {
 	const out: IQuizConfig = { ...template };
-	for (const k of CONFIG_KEYS) {
+	for (const k of QUIZ_CONFIG_KEYS) {
 		const v = ticket?.[k];
 		if (v !== undefined) {
 			(out as Record<string, unknown>)[k] = v;
@@ -609,7 +609,7 @@ export function effectiveQuizConfig(template: IQuizConfig, ticket: IQuizConfig |
 /** What the ticket keeps of `next` settings: only what differs from the template, plus the learner's state. */
 export function quizOwnSettings(template: IQuizConfig, next: IQuizConfig, state?: Pick<IQuizTicketValue, 'quizLastResult' | 'quizAttempts' | 'quizPlays'>): IQuizTicketValue {
 	const own: IQuizTicketValue = {};
-	for (const k of CONFIG_KEYS) {
+	for (const k of QUIZ_CONFIG_KEYS) {
 		const v = next[k];
 		if (v !== undefined && JSON.stringify(v) !== JSON.stringify(template[k])) {
 			(own as Record<string, unknown>)[k] = v;

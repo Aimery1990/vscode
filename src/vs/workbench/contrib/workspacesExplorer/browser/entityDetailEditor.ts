@@ -58,7 +58,7 @@ import { buildOutputDownloadJson, hasOutputDownloadData, IOutputDownloadEntry, O
 import { clampWorklogShownCount, IWorklogDisplayEntry, nextWorklogShownCount, parseWorklogEntries, WORKLOG_INITIAL_COUNT, worklogEntriesNewestFirst, worklogShowOlderLabel, worklogWindow } from '../common/ticketWorklogPaging.js';
 import { formatWorklogHeadingForDisplay, worklogHeading } from '../common/worklogTime.js';
 import { dirname, basename, isEqual } from '../../../../base/common/resources.js';
-import { IAgentCredential, IAgentCredentialService, isOpenAICompatibleProvider, getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
+import { IAgentCredential, IAgentCredentialService, isOpenAICompatibleProvider, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { defaultTtsModelFor, defaultTtsVoiceFor, pickQwenTtsCredential, QWEN_TTS_LANGUAGES, QWEN_TTS_PROVIDER_LABEL } from '../../agentsManager/common/qwenTts.js';
 import { reconcileTtsSelection, ttsAllowsCustomModelId, ttsFormatsFor, ttsModelsFor, ttsVoicesFor } from '../../agentsManager/common/ttsProviderOptions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -105,7 +105,7 @@ import { renderComponentOutputView } from '../../customModules/browser/component
 import { OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { TicketDataEngine } from './tools/ticketDataEngine.js';
-import { AI_AGENT_CONFIG_KEYS, AI_AGENT_DEFAULTS, aiAgentRunSettingsOf, aiAgentValueWithoutSettings, buildAiAgentTicketValue, cardAiAgentConfig, effectiveAiAgentConfig, IAiAgentConfig, migrateAiAgentContextCards, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord, setAiAgentSettingsOnField, ticketContextCardsMarker } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_CONFIG_KEYS, AI_AGENT_DEFAULTS, aiAgentRunSettingsOf, shownAiAgentRecord, aiAgentValueWithoutSettings, buildAiAgentTicketValue, cardAiAgentConfig, effectiveAiAgentConfig, IAiAgentConfig, migrateAiAgentContextCards, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord, setAiAgentSettingsOnField, ticketContextCardsMarker } from '../../aiAgent/common/aiAgentConfig.js';
 import { buildCardMemoryText, CARD_MEMORY_HELP, CARD_MEMORY_USED_LABEL, ICardMemoryText, isCardMemoryOn, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
 import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { ITicketSummaryService } from '../common/ticketSummary.js';
@@ -148,6 +148,10 @@ import { AI_PROMPT_ICON, getComponentProps, getComponentSpec } from '../../custo
 import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubline, accChip, accChipRow, accDivider, accField, accFilterPill, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShortenedHint, accShowMenu, setShortenedHint, accToggle, accToggleRow, accDialogFrame, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
 import { ACC_ADOPT_PRIMARY_CLASS, accAdoptCardChrome, accAdoptTypeInfo } from '../../customModules/browser/componentCardAdopt.js';
 import { formatPromptCount, formatPromptTargetLine, PROMPT_OUTPUT_PLACEHOLDER, PROMPT_SETTINGS_TITLE } from '../../customModules/common/aiPromptDisplay.js';
+import { PROMPT_FALLBACK_MODEL, promptCardSettings } from '../../customModules/common/promptCardSettings.js';
+import { ITtsCardSettings, ttsCardSettings, ttsOwnSettings, ttsValueObject } from '../../customModules/common/ttsCardSettings.js';
+import { pythonCodeOfValue } from '../../customModules/common/pythonCardValue.js';
+import { applyFieldPatch, cardValueObject, freestyleCardSettings, freestyleSettingKeys, freestyleValueForRun, mergeStructureEdit, splitFreestyleCardValue, valueFirstContentKeys, voiceNoteContent } from '../../customModules/common/freestyleCardSettings.js';
 import { FULL_COPY_HINT, shortenForDisplay } from '../../customModules/common/fullCopyText.js';
 import { IPromptChatSettings, IPromptTurn, IPromptCheckResult, promptCheckFromSaved, promptCheckOf, promptFixMessage, promptFollowUpsOf, promptHistoryMessages, promptRunTimeText, promptTurnsFromSaved, runPromptCheck } from '../../customModules/common/promptChat.js';
 import { createPromptChatElements, IPromptChatElements, renderPromptChat } from '../../customModules/browser/promptChatView.js';
@@ -2276,6 +2280,9 @@ export class EntityDetailEditor extends EditorPane {
 	/** CI-236: the last save of a Freestyle AI Agent card's settings into the structure (a run waits for it). */
 	private _freestyleSettingsChain: Promise<void> = Promise.resolve();
 
+	/** CI-238 (F8): when the page last read the ticket's values from the file (ms). */
+	private _valuesReadAt = 0;
+
 	/**
 	 * CI-236 (ANYAG-0995): saves the settings of a Freestyle ticket's AI Agent card (edited in its panel on the ticket) into
 	 * the ticket's structure, where its Component settings dialog and a run read them, without drawing the page again.
@@ -2310,6 +2317,68 @@ export class EntityDetailEditor extends EditorPane {
 	}
 
 	/**
+	 * CI-238: saves settings of one card of this Freestyle ticket into its structure (`.agents/freestyle_schema.json`, the
+	 * card's one set of settings: where its Component settings dialog and a run read them); an undefined value removes
+	 * the setting. The structure is read from disk (changes saved meanwhile stay), the page is not drawn again.
+	 */
+	private _saveFreestyleCardSettings(fieldId: string, patch: Readonly<Record<string, unknown>>): Promise<void> {
+		const entityUri = this._entityUri;
+		if (!entityUri || this._isPreviewMode) {
+			return Promise.resolve();
+		}
+		const ticketFolder = entityUri.path.endsWith('.md') ? ticketFolderOfFile(entityUri) : entityUri;
+		const apply = (field: object) => {
+			for (const [k, v] of Object.entries(patch)) {
+				if (v === undefined) {
+					Reflect.deleteProperty(field, k);
+				} else {
+					Reflect.set(field, k, v);
+				}
+			}
+		};
+		const run = async () => {
+			try {
+				const schema = await readFreestyleSchema(this._ownFileService, ticketFolder);
+				const field = schema?.fields?.find(f => (f.id || '').toLowerCase() === fieldId.toLowerCase());
+				if (!schema || !field) {
+					return;
+				}
+				apply(field);
+				this._suppressAutoReloadUntil = Date.now() + 1500;
+				// the page's copies (the stored structure and the one it draws from) follow
+				for (const held of [this._freestyleSchema, this._lastCustomModule]) {
+					const own = held?.fields?.find(f => (f.id || '').toLowerCase() === fieldId.toLowerCase());
+					if (own) {
+						apply(own);
+					}
+				}
+				await writeFreestyleSchema(this._ownFileService, ticketFolder, schema);
+			} catch (err) {
+				this._notificationService.error(`Failed to save the card's settings: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		};
+		this._structureEditChain = this._structureEditChain.then(run, run);
+		this._freestyleSettingsChain = this._structureEditChain;
+		return this._structureEditChain;
+	}
+
+	/**
+	 * CI-238 (ANYAG-0998): a Freestyle card's panel saves `value` (its settings and its state): the settings go into the
+	 * card's structure (its one set of settings, where its dialog and a run read them), the rest into the ticket value.
+	 * Returns the value text kept (for the card's data attribute).
+	 */
+	private _persistFreestyleCardValue(type: string, schemaField: ICustomField, fieldKey: string, value: Readonly<Record<string, unknown>>): string {
+		const split = splitFreestyleCardValue(type, value);
+		const str = JSON.stringify(split.value);
+		if (!this._isPreviewMode) {
+			applyFieldPatch(schemaField, split.structure);
+			void this._saveFreestyleCardSettings(schemaField.id, split.structure);
+			void this._persistCustomFieldQuietly(fieldKey, str);
+		}
+		return str;
+	}
+
+	/**
 	 * Saves a new structure to `.agents/freestyle_schema.json` and re-renders the page in place (scroll position and
 	 * entered values are kept; a renamed component's value moves to its new label).
 	 */
@@ -2319,7 +2388,12 @@ export class EntityDetailEditor extends EditorPane {
 			await this._saveChain;
 		} catch { }
 		if (edit.rename && this._lastParsedData) {
-			const values = renameComponentValueKey(this._lastParsedData.customMetadata || {}, edit.rename.oldLabel, edit.rename.newLabel);
+			// CI-238 (F22): the values as the file has them now (a run or an AI may have changed them since the page read
+			// them), renamed; never the page's older copy written back over them
+			const fileUri = this._ticketFileUri;
+			const fileValues = fileUri && !this._isPreviewMode ? parseTicketMdValues(await this._safeReadFile(fileUri)).custom : undefined;
+			const held = this._lastParsedData.customMetadata ?? {};
+			const values = renameComponentValueKey(fileValues && Object.keys(fileValues).length ? fileValues : held, edit.rename.oldLabel, edit.rename.newLabel);
 			this._lastParsedData.customMetadata = values;
 			await this._writeCustomValues(values);
 		}
@@ -2594,6 +2668,40 @@ export class EntityDetailEditor extends EditorPane {
 			// CI-92: the dialog plays and edits the recordings: load the files into its copy (Save writes them back as files)
 			await hydrateVoiceClipList(this._fileService, ticketUri, draftVoiceField.voiceClips);
 		}
+		// CI-238 (F6): what the dialog started from: Save applies only what was changed in it to the structure as it is
+		// then (an AI tool, the card on the page or a run may have changed other cards or settings meanwhile)
+		const draftAtOpen = normalizeFreestyleSchema(JSON.parse(JSON.stringify(input.draftModule)));
+		const cardValueKey = this._aiAgentValueKey(label);
+		const storedCardValue = cardValueObject(this._lastParsedData?.customMetadata?.[cardValueKey]);
+		// CI-238: a Freestyle card's settings are its structure's: one the value still has (an older copy) is shown where
+		// the structure has none, and Save keeps it in the structure and takes the copies out of the value
+		const settingKeys = freestyleSettingKeys(field.type);
+		const draftSettingsField = settingKeys ? findDraftField(input.draftModule) : undefined;
+		if (settingKeys && draftSettingsField && storedCardValue) {
+			for (const k of settingKeys) {
+				const own = Reflect.get(draftSettingsField, k.structure);
+				if ((own === undefined || own === null || own === '') && storedCardValue[k.value] !== undefined) {
+					Reflect.set(draftSettingsField, k.structure, storedCardValue[k.value]);
+				}
+			}
+		}
+		// CI-238: content this ticket keeps in its value (a Voice Note's recordings, a Browser card's URL) is shown as the
+		// card has it here; a change of it in the dialog is saved into the value (the structure keeps its default)
+		const contentKeys = valueFirstContentKeys(field.type) ?? [];
+		const shownContent = new Map<string, unknown>();
+		const draftContentField = contentKeys.length ? findDraftField(input.draftModule) : undefined;
+		if (draftContentField && storedCardValue) {
+			for (const k of contentKeys) {
+				if (storedCardValue[k.value] !== undefined) {
+					const copy: unknown = JSON.parse(JSON.stringify(storedCardValue[k.value]));
+					if (k.structure === 'voiceClips' && Array.isArray(copy)) {
+						await hydrateVoiceClipList(this._fileService, ticketUri, copy);
+					}
+					Reflect.set(draftContentField, k.structure, copy);
+					shownContent.set(k.structure, JSON.parse(JSON.stringify(copy)));
+				}
+			}
+		}
 
 		// CI-236 (ANYAG-0995): an AI Agent card's dialog shows its one set of settings, exactly what a run uses: the structure's,
 		// with a setting only the ticket value still has (saved there by an older version); Save keeps them all in the
@@ -2663,6 +2771,25 @@ export class EntityDetailEditor extends EditorPane {
 					}
 				}
 			}
+			// CI-238: content the ticket keeps in its value: a change goes into the value, the structure keeps its default
+			let changedContent: Record<string, unknown> | undefined;
+			if (draftField) {
+				for (const k of contentKeys) {
+					if (!shownContent.has(k.structure)) {
+						continue;
+					}
+					const now: unknown = Reflect.get(draftField, k.structure);
+					if (JSON.stringify(now) !== JSON.stringify(shownContent.get(k.structure))) {
+						changedContent = { ...changedContent, [k.value]: now };
+					}
+					const own = Reflect.get(field, k.structure);
+					if (own === undefined) {
+						Reflect.deleteProperty(draftField, k.structure);
+					} else {
+						Reflect.set(draftField, k.structure, JSON.parse(JSON.stringify(own)));
+					}
+				}
+			}
 			if (applyFrameToggles) {
 				const toggled = findDraftField(input.draftModule);
 				if (toggled) {
@@ -2693,8 +2820,19 @@ export class EntityDetailEditor extends EditorPane {
 			}
 			close();
 			this._queueFreestyleStructureEdit(async () => {
-				if (agentValueKey !== undefined && this._entityUri?.toString() === ticketUri.toString()) {
+				const sameTicket = this._entityUri?.toString() === ticketUri.toString();
+				if (agentValueKey !== undefined && sameTicket) {
 					await this._dropAiAgentValueSettings(agentValueKey);
+				}
+				// CI-238: the value keeps no copy of the settings (saved in the structure now) and gets the changed content
+				if (sameTicket && (settingKeys || changedContent)) {
+					const valueNow = cardValueObject(this._lastParsedData?.customMetadata?.[cardValueKey]);
+					if (valueNow || changedContent) {
+						const nextValue = { ...(settingKeys && valueNow ? splitFreestyleCardValue(field.type || '', valueNow).value : valueNow ?? {}), ...changedContent };
+						if (JSON.stringify(nextValue) !== JSON.stringify(valueNow ?? {})) {
+							await this._persistCustomFieldQuietly(cardValueKey, JSON.stringify(nextValue));
+						}
+					}
 				}
 				if (changedTicketMedia && mediaCard && this._entityUri?.toString() === ticketUri.toString()) {
 					// Stored under the current name; a rename of this edit then moves the value
@@ -2704,7 +2842,11 @@ export class EntityDetailEditor extends EditorPane {
 					mediaCard.setAttribute('data-media-mime', changedTicketMedia.mediaMimeType);
 					await this._saveMediaPlayerDataFromCard(mediaCard, mediaCard.getAttribute('data-field-key') || label);
 				}
-				return { next: edited, rename, revealFieldId: fieldId };
+				// CI-238 (F6): only the dialog's changes, applied to the structure as it is now on disk
+				const folder = ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri;
+				const current = await readFreestyleSchema(this._ownFileService, folder).catch(() => undefined);
+				const next = current && draftAtOpen ? mergeStructureEdit(draftAtOpen, edited, current) : edited;
+				return { next, rename, revealFieldId: fieldId };
 			});
 		};
 
@@ -2973,7 +3115,8 @@ export class EntityDetailEditor extends EditorPane {
 			const badge = (partsOf(card).promptTargetBadge as HTMLElement | null)?.textContent || '';
 			const badgeModel = /^Model:\s*(.*)$/.exec(badge)?.[1];
 			const model = badgeModel || card.getAttribute('data-target-model') || '';
-			const provider = card.getAttribute('data-target-provider') || (partsOf(card).promptProviderSelect as HTMLSelectElement | null)?.value || '';
+			// CI-238: the run's provider (empty: found by the model), not the picker's starting point
+			const provider = card.getAttribute('data-target-provider') || '';
 			const text = formatPromptTargetLine(provider, model);
 			if (line.textContent !== text) {
 				line.textContent = text;
@@ -3308,7 +3451,7 @@ export class EntityDetailEditor extends EditorPane {
 		if (!fields.length || this._isEmbeddedInWorkflow) {
 			return;
 		}
-		const cards = findUndefinedCardVariables(fields, { storedValues });
+		const cards = findUndefinedCardVariables(fields, { storedValues, freestyle: isFreestyleTicketType(this._entityType) });
 		if (!cards.length) {
 			return;
 		}
@@ -4212,6 +4355,7 @@ export class EntityDetailEditor extends EditorPane {
 			}
 
 			this._lastParsedData = parsed;
+			this._valuesReadAt = Date.now();
 			// CI-109: the values the page's edits start from (a save writes only what changed since)
 			this._customBase = { ...(parsed.customMetadata || {}) };
 			this._entityType = parsed.ticketType || 'task';
@@ -13013,16 +13157,9 @@ ${rawErr}
 		fullInterpolatedPrompt: string;
 		isFromSavedRun: boolean;
 	} {
-		const providerSelect = partsOf(card).promptProviderSelect as HTMLSelectElement | null;
-		const modelSelect = partsOf(card).promptModelSelect as HTMLInputElement | HTMLSelectElement | null;
-		const selectedModelText = partsOf(card).promptSelectedModelText as HTMLElement | null;
-		const customModelInput = partsOf(card).promptCustomModelInput as HTMLInputElement | null;
-
-		const targetProvider = card.getAttribute('data-target-provider') || providerSelect?.value.trim() || 'openai';
-		let targetModel = card.getAttribute('data-target-model') || modelSelect?.value.trim() || selectedModelText?.textContent?.trim() || resolveDefaultModelId(targetProvider, 'gemini-2.5-flash');
-		if (targetModel === 'custom' && customModelInput) {
-			targetModel = customModelInput.value.trim() || resolveDefaultModelId(targetProvider, 'gpt-4o');
-		}
+		// CI-238: the provider / model the card runs with
+		const { modelId: targetModel, providerId: cardProvider } = this._promptCardModel(card);
+		const targetProvider = cardProvider || 'auto';
 
 		const { preInjectedPrompt, userPrompts, combinedRawPrompt, interpolatedPrompt } = this._resolveCombinedPromptFromCard(card);
 		const paramMap = this._buildInterpolationParamMap();
@@ -13568,18 +13705,10 @@ ${rawErr}
 
 	private async _savePromptDataFromCard(card: HTMLElement, fieldKey: string, outputOverride?: string, note?: string): Promise<Record<string, unknown>> {
 		const textarea = partsOf(card).promptInstructionTextarea as HTMLTextAreaElement | null;
-		const providerSelect = partsOf(card).promptProviderSelect as HTMLSelectElement | null;
-		const modelSelect = partsOf(card).promptModelSelect as HTMLInputElement | HTMLSelectElement | null;
-		const selectedModelText = partsOf(card).promptSelectedModelText as HTMLElement | null;
-		const customModelInput = partsOf(card).promptCustomModelInput as HTMLInputElement | null;
 		const rawOutputTa = partsOf(card).promptRawOutput as HTMLTextAreaElement | null;
 		const outputDisplay = partsOf(card).promptOutputDisplay as HTMLElement | null;
 
-		const targetProvider = card.getAttribute('data-target-provider') || providerSelect?.value.trim() || 'openai';
-		let targetModel = card.getAttribute('data-target-model') || modelSelect?.value.trim() || selectedModelText?.textContent?.trim() || resolveDefaultModelId(targetProvider, 'gemini-2.5-flash');
-		if (targetModel === 'custom' && customModelInput) {
-			targetModel = customModelInput.value.trim() || resolveDefaultModelId(targetProvider, 'gpt-4o');
-		}
+		const { modelId: targetModel, providerId: targetProvider, credentialId: targetCredentialId } = this._promptCardModel(card);
 		const userCustomizedTarget = card.getAttribute('data-user-customized-target') === 'true';
 		const userTextareas = Array.from((partsOf(card).promptUserTextareas ?? [])) as HTMLTextAreaElement[];
 		const userPrompts = userTextareas.length > 0
@@ -13609,14 +13738,40 @@ ${rawErr}
 			userPrompt,
 			userPrompts,
 			userPromptsLocked,
-			preInjectedPrompt,
 			prompt: combinedPrompt,
-			targetProvider,
-			targetModel,
-			userCustomizedTarget,
 			output,
 			lastExecuted
 		};
+		// CI-238 (ANYAG-0998): the card's settings are saved where a run reads them (promptCardSettings). A Freestyle
+		// ticket: in its structure (its one set of settings). A template ticket: in the value only when this ticket chose
+		// them itself (its own provider / model / key with userCustomizedTarget, its own Pre-injected prompt with
+		// preInjectedCustomized); otherwise the template's apply and nothing is copied into the value
+		const cardPreInjected = (card.getAttribute('data-card-pre-injected-prompt') ?? '').trim();
+		const preInjectedCustomized = preInjectedPrompt.trim() !== cardPreInjected;
+		const fieldId = card.getAttribute('data-field-id') || '';
+		if (isFreestyleTicketType(this._entityType) && fieldId) {
+			const patch: Record<string, unknown> = {};
+			if (userCustomizedTarget) {
+				Object.assign(patch, { targetProvider: targetProvider || undefined, targetModel, targetCredentialId: targetCredentialId || undefined });
+			}
+			if (preInjectedCustomized) {
+				patch.defaultContent = preInjectedPrompt;
+				card.setAttribute('data-card-pre-injected-prompt', preInjectedPrompt.trim());
+			}
+			if (Object.keys(patch).length) {
+				void this._saveFreestyleCardSettings(fieldId, patch);
+				// saved in the structure: the card's own settings now (later saves do not write them again)
+				card.setAttribute('data-user-customized-target', 'false');
+			}
+		} else {
+			if (userCustomizedTarget) {
+				Object.assign(promptData, { ...(targetProvider ? { targetProvider } : {}), targetModel, ...(targetCredentialId ? { targetCredentialId } : {}), userCustomizedTarget: true });
+			}
+			if (preInjectedCustomized) {
+				Object.assign(promptData, { preInjectedPrompt, preInjectedCustomized: true });
+			}
+		}
+		card.setAttribute('data-pre-injected-customized', preInjectedCustomized && !isFreestyleTicketType(this._entityType) ? 'true' : 'false');
 		// CI-196: the note of an answer made by copying table rows (kept until the next run)
 		const keptNote = note ?? (outputOverride === undefined ? card.getAttribute('data-prompt-note') || undefined : undefined);
 		if (keptNote) {
@@ -13866,14 +14021,8 @@ ${rawErr}
 		card.removeAttribute('data-prompt-check');
 		this._renderPromptChatInCard(card);
 
-		const modelSelect = partsOf(card).promptModelSelect as HTMLInputElement | HTMLSelectElement | null;
-		const selectedModelText = partsOf(card).promptSelectedModelText as HTMLElement | null;
-		const customModelInput = partsOf(card).promptCustomModelInput as HTMLInputElement | null;
-		const modelCardProvider = card.getAttribute('data-target-provider') || (partsOf(card).promptProviderSelect as HTMLSelectElement | null)?.value.trim() || undefined;
-		let modelId = card.getAttribute('data-target-model') || modelSelect?.value.trim() || selectedModelText?.textContent?.trim() || resolveDefaultModelId(modelCardProvider, 'gemini-2.5-flash');
-		if (modelId === 'custom' && customModelInput) {
-			modelId = customModelInput.value.trim() || resolveDefaultModelId(modelCardProvider, 'gpt-4o');
-		}
+		// CI-238: exactly the provider / model / key the card shows (the same rule as a ticket run)
+		const { modelId, providerId: modelCardProvider, credentialId: modelCardCredentialId } = this._promptCardModel(card);
 
 		// CI-196: the rows are copied exactly (no model call) when the prompt only asks for them as JSON: judged by
 		// meaning (cached by the prompt text), shown as a note on the card
@@ -13951,14 +14100,12 @@ ${rawErr}
 				throw new Error('AI Credential service not available.');
 			}
 
-			const providerSelect = partsOf(card).promptProviderSelect as HTMLSelectElement | null;
-			const promptDefaultModel = getGlobalDefaultModel();
-			const targetProviderId = card.getAttribute('data-target-provider') || providerSelect?.value.trim() || (promptDefaultModel && modelId === promptDefaultModel.modelId ? promptDefaultModel.providerId : undefined);
+			const targetProviderId = modelCardProvider;
 			// CI-163 / CI-197: "Use memory" on (card setting): the full text of the saved memories before the prompt
 			const memory = card.getAttribute('data-use-workspace-memory') === 'true' && this._entityUri
 				? await this._promptCardMemory(this._entityUri)
 				: undefined;
-			const res = await credService.executePrompt(modelId, withCardMemory(interpolatedPrompt, memory?.block), undefined, targetProviderId);
+			const res = await credService.executePrompt(modelId, withCardMemory(interpolatedPrompt, memory?.block), undefined, targetProviderId, modelCardCredentialId);
 
 			this._inFlightPromptRuns.delete(fieldKey);
 			mainWindow.clearInterval(elapsedTimer);
@@ -14062,19 +14209,16 @@ ${rawErr}
 	}
 
 	/** CI-221: the model of a card (the same choice as "Run with model"). */
-	private _promptCardModel(card: HTMLElement): { modelId: string; providerId?: string } {
-		const modelSelect = partsOf(card).promptModelSelect as HTMLInputElement | HTMLSelectElement | null;
-		const selectedModelText = partsOf(card).promptSelectedModelText as HTMLElement | null;
-		const customModelInput = partsOf(card).promptCustomModelInput as HTMLInputElement | null;
-		const providerSelect = partsOf(card).promptProviderSelect as HTMLSelectElement | null;
-		const cardProvider = card.getAttribute('data-target-provider') || providerSelect?.value.trim() || undefined;
-		let modelId = card.getAttribute('data-target-model') || modelSelect?.value.trim() || selectedModelText?.textContent?.trim() || resolveDefaultModelId(cardProvider, 'gemini-2.5-flash');
-		if (modelId === 'custom' && customModelInput) {
-			modelId = customModelInput.value.trim() || resolveDefaultModelId(cardProvider, 'gpt-4o');
-		}
-		const promptDefaultModel = getGlobalDefaultModel();
-		const providerId = cardProvider || (promptDefaultModel && modelId === promptDefaultModel.modelId ? promptDefaultModel.providerId : undefined);
-		return { modelId, providerId };
+	/**
+	 * CI-238: the provider, model and key an AI Prompt card runs with: exactly what the card shows (its target attributes,
+	 * set by promptCardSettings when drawn and by the user's own choice in "Change model"). The card's Run, its chat and a
+	 * ticket run all use the same.
+	 */
+	private _promptCardModel(card: HTMLElement): { modelId: string; providerId?: string; credentialId?: string } {
+		const modelId = card.getAttribute('data-target-model') || PROMPT_FALLBACK_MODEL;
+		const providerId = card.getAttribute('data-target-provider') || undefined;
+		const credentialId = card.getAttribute('data-target-cred-id') || undefined;
+		return { modelId, providerId, credentialId };
 	}
 
 	/** CI-221: draws a card's conversation, check result and reply box (`pending`: a message being sent). */
@@ -14124,7 +14268,7 @@ ${rawErr}
 			this._notificationService.warn('Run the prompt first: a reply needs an answer to reply to.');
 			return false;
 		}
-		const { modelId, providerId } = this._promptCardModel(card);
+		const { modelId, providerId, credentialId } = this._promptCardModel(card);
 		this._inFlightPromptRuns.set(fieldKey, { modelId, startedAt: Date.now() });
 		this._renderPromptChatInCard(card, message);
 		const status = partsOf(card).promptStatusText as HTMLElement | null;
@@ -14147,7 +14291,7 @@ ${rawErr}
 			if (memory?.block && history.length) {
 				history[0] = { role: 'user', content: withCardMemory(history[0].content, memory.block) };
 			}
-			const res = await credService.executePrompt(modelId, message, undefined, providerId, undefined, history);
+			const res = await credService.executePrompt(modelId, message, undefined, providerId, credentialId, history);
 			if (!res.success || !res.text) {
 				throw new Error(res.error || 'The model sent no answer.');
 			}
@@ -14348,11 +14492,10 @@ ${rawErr}
 			const modelListEl = partsOf(card).promptModelList as HTMLElement | null;
 			const targetBadge = partsOf(card).promptTargetBadge as HTMLElement | null;
 
-			let activeProvider = card.getAttribute('data-target-provider') || 'openai';
-			let activeModel = card.getAttribute('data-target-model') || modelHiddenInput?.value || selectedModelText?.textContent?.trim() || resolveDefaultModelId(activeProvider, 'gpt-4o');
-			if (activeModel === 'o1-mini' || activeModel === 'o1-preview') {
-				activeModel = 'gpt-4o';
-			}
+			// CI-238: the picker starts at the run's provider / model (data-target-*, set by promptCardSettings); only a
+			// choice the user makes here changes them
+			let activeProvider = card.getAttribute('data-target-provider') || card.getAttribute('data-picker-provider') || 'openai';
+			let activeModel = card.getAttribute('data-target-model') || modelHiddenInput?.value || selectedModelText?.textContent?.trim() || PROMPT_FALLBACK_MODEL;
 
 			const getModelsForProvider = (provId: string): Array<{ id: string; badge?: string }> => {
 				const matchingCreds = loadedCredentials.filter(c => c.providerId === provId || c.id === provId);
@@ -14383,11 +14526,16 @@ ${rawErr}
 				return combined;
 			};
 
-			const syncCardModelUi = (newModel: string, newProvider: string) => {
+			const syncCardModelUi = (newModel: string, newProvider: string, chosen = true) => {
 				activeModel = newModel;
 				activeProvider = newProvider;
-				card.setAttribute('data-target-model', activeModel);
-				card.setAttribute('data-target-provider', activeProvider);
+				if (chosen) {
+					// CI-238: the user chose this provider / model for the ticket: provider, model and key all come from
+					// this choice (the key: the provider's, never the template's key of another choice)
+					card.setAttribute('data-target-model', activeModel);
+					card.setAttribute('data-target-provider', activeProvider);
+					card.removeAttribute('data-target-cred-id');
+				}
 				if (modelHiddenInput) {
 					modelHiddenInput.value = activeModel;
 				}
@@ -14512,7 +14660,7 @@ ${rawErr}
 				});
 			};
 
-			syncCardModelUi(activeModel, activeProvider);
+			syncCardModelUi(activeModel, activeProvider, false);
 			renderModelOptions('');
 
 			if (modelPickerBtn && modelDropdown) {
@@ -15388,9 +15536,8 @@ ${rawErr}
 
 		card.setAttribute('data-llm-text', storedLlmText);
 
-		const ttsData = {
-			text: storedLlmText,
-			displayText: textInput ? textInput.value : '',
+		// the settings the card shows (what its Generate and a run use)
+		const shown: ITtsCardSettings = {
 			ttsShowSpeechTextInTicket: card.getAttribute('data-show-speech-text') === 'true',
 			targetCredentialId: card.getAttribute('data-cred-id') || '',
 			targetProvider: card.getAttribute('data-provider') || 'gemini',
@@ -15399,12 +15546,30 @@ ${rawErr}
 			ttsVoice: voiceSelect?.value || card.getAttribute('data-voice') || 'Kore',
 			ttsLanguage: card.getAttribute('data-language') || '',
 			ttsAutoPlay: autoPlayCheckbox ? autoPlayCheckbox.checked : (card.getAttribute('data-autoplay') === 'true'),
-			ttsPlaybackRate: parseFloat(card.getAttribute('data-playback-rate') || '1') || 1.0,
+			ttsPlaybackRate: parseFloat(card.getAttribute('data-playback-rate') || '1') || 1.0
+		};
+		const ttsData: Record<string, unknown> = {
+			text: storedLlmText,
+			displayText: textInput ? textInput.value : '',
 			audioFileName: overrides?.audioFileName !== undefined ? overrides.audioFileName : (card.getAttribute('data-audio-file') || ''),
 			audioRelativePath: overrides?.audioRelativePath !== undefined ? overrides.audioRelativePath : (card.getAttribute('data-audio-path') || ''),
 			lastGenerated: overrides?.lastGenerated !== undefined ? overrides.lastGenerated : (card.getAttribute('data-last-generated') || ''),
 			lastSynthesizedText: overrides?.lastSynthesizedText !== undefined ? overrides.lastSynthesizedText : (card.getAttribute('data-last-synthesized') || '')
 		};
+		// CI-238 (ANYAG-0998): the settings go where a run reads them (ttsCardSettings). A Freestyle ticket: its structure
+		// (the card's one set of settings). A template ticket: the value keeps only what differs from the template's card
+		const fieldId = card.getAttribute('data-field-id') || '';
+		const schemaField = this._lastCustomModule?.fields?.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
+		if (isFreestyleTicketType(this._entityType) && schemaField && fieldId) {
+			const base = ttsCardSettings(schemaField, undefined, true);
+			const patch = Object.fromEntries(Object.entries(shown).filter(([k, v]) => Reflect.get(base, k) !== v));
+			if (Object.keys(patch).length) {
+				void this._saveFreestyleCardSettings(fieldId, patch);
+			}
+		} else {
+			const own = ttsOwnSettings(schemaField ?? {}, shown);
+			Object.assign(ttsData, own ?? {}, { ttsCustomized: !!own });
+		}
 
 		// CI-109: the shared quiet save (merged with the file, recorded as the page's own write)
 		await this._persistCustomFieldQuietly(fieldKey, JSON.stringify(ttsData));
@@ -16803,7 +16968,10 @@ ${rawErr}
 			// AI changes that wait for Write to Database / Don't Write
 			const tableFieldId = card.getAttribute('data-field-id') || '';
 			const tableSchemaField = this._lastCustomModule?.fields?.find(f => f.type === 'table' && ((tableFieldId && f.id === tableFieldId) || f.label === fieldKey));
-			let ticketAutoWriteDb: boolean | undefined = typeof parsed.autoWriteDb === 'boolean' ? parsed.autoWriteDb : undefined;
+			// CI-238: on a Freestyle ticket the box is a setting of the card's structure (a copy in the value never wins)
+			const tableFreestyle = isFreestyleTicketType(this._entityType) && !!tableSchemaField;
+			const ownAutoWriteDb = tableFreestyle ? freestyleValueForRun('table', tableSchemaField, parsed as Record<string, unknown>).autoWriteDb : parsed.autoWriteDb;
+			let ticketAutoWriteDb: boolean | undefined = typeof ownAutoWriteDb === 'boolean' ? ownAutoWriteDb : undefined;
 			let pendingDbWrites: IPendingTableDbWrite[] = parsePendingTableDbWrites(parsed.pendingDbWrites);
 			let lastDbWrite: ITableDbWriteChoice | undefined = parsed.lastDbWrite;
 			const resolvedPendingIds = new Set<string>();
@@ -17845,7 +18013,14 @@ ${rawErr}
 			};
 			paintAutoWriteState();
 			autoWriteInput.onchange = () => {
-				ticketAutoWriteDb = autoWriteInput.checked;
+				if (tableFreestyle && tableSchemaField) {
+					// CI-238: saved in the structure (where the dialog and a run read it); the value keeps no copy
+					ticketAutoWriteDb = undefined;
+					tableSchemaField.tableAutoWriteDb = autoWriteInput.checked;
+					void this._saveFreestyleCardSettings(tableSchemaField.id, { tableAutoWriteDb: autoWriteInput.checked });
+				} else {
+					ticketAutoWriteDb = autoWriteInput.checked;
+				}
 				paintAutoWriteState();
 				persistNow();
 			};
@@ -20343,6 +20518,8 @@ ${rawErr}
 			const freestyleCard = isFreestyleTicketType(this._entityType) && !!schemaField;
 			let ticketConfig: IAiAgentConfig = freestyleCard ? cardAiAgentConfig(rawTemplateConfig, pickAiAgentConfig(stored), true) : migrated.ticket;
 			let record = pickAiAgentRunRecord(stored);
+			const storedRecord = record;
+			const valuesReadAt = this._valuesReadAt;
 			const entityUri = this._entityUri;
 			const ticketFolder = entityUri ? (entityUri.path.endsWith('.md') ? ticketFolderOfFile(entityUri) : entityUri) : undefined;
 			const key = ticketFolder ? aiAgentLiveRuns.cardKey(ticketFolder.fsPath, fieldId || fieldLabel) : '';
@@ -20450,7 +20627,8 @@ ${rawErr}
 				const live = key ? aiAgentLiveRuns.get(key) : undefined;
 				const running = !!live && !live.result;
 				if (live?.result) {
-					record = live.result;
+					// CI-238 (F8): the ticket value wins over the result kept in memory unless that one is newer and not saved yet
+					record = shownAiAgentRecord(storedRecord, live.result, valuesReadAt);
 				}
 				const maxSteps = live?.maxSteps ?? (ticketConfig.agentMaxSteps ?? templateConfig.agentMaxSteps ?? AI_AGENT_DEFAULTS.agentMaxSteps);
 				return running && live ? {
@@ -20532,10 +20710,13 @@ ${rawErr}
 			if (!mount || !fieldKey) { continue; }
 			clearNode(mount);
 			const schemaField = this._lastCustomModule?.fields?.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
-			const templateConfig = pickShellConfig(schemaField);
+			// CI-238 (ANYAG-0998): a Freestyle card's settings are its structure's, shown as the card's own values and saved
+			// there (the value keeps the Confirm mark and the last result); a template ticket's own settings win over the template
+			const freestyleCard = isFreestyleTicketType(this._entityType) && !!schemaField;
+			const templateConfig = freestyleCard ? {} : pickShellConfig(schemaField);
 			const templateMarker = schemaField?.shellConfirmedHash;
 			const stored = normalizeShellTicketValue(card.getAttribute('data-shell-json') || '');
-			let ticketConfig: IShellComponentConfig = pickShellConfig(stored);
+			let ticketConfig: IShellComponentConfig = freestyleCard ? pickShellConfig(freestyleCardSettings('shell', schemaField, stored)) : pickShellConfig(stored);
 			let ticketMarker: string | undefined = stored?.shellConfirmedHash;
 			let lastResult: IShellRunResult | undefined = stored?.shellLastResult ?? schemaField?.shellLastResult;
 			const effective = () => effectiveShellConfig(templateConfig, ticketConfig);
@@ -20543,9 +20724,9 @@ ${rawErr}
 
 			const persist = () => {
 				const value: IShellTicketValue = buildShellTicketValue({ ...ticketConfig, shellConfirmedHash: ticketMarker }, lastResult);
-				const str = JSON.stringify(value);
+				const str = freestyleCard && schemaField ? this._persistFreestyleCardValue('shell', schemaField, fieldKey, value as Record<string, unknown>) : JSON.stringify(value);
 				card.setAttribute('data-shell-json', str);
-				if (!this._isPreviewMode) {
+				if (!this._isPreviewMode && !freestyleCard) {
 					this._persistCustomFieldQuietly(fieldKey, str);
 				}
 			};
@@ -20700,16 +20881,19 @@ ${rawErr}
 			if (!mount || !fieldKey) { continue; }
 			clearNode(mount);
 			const schemaField = this._lastCustomModule?.fields?.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
-			const templateConfig = pickCheckConfig(schemaField);
+			// CI-238: a Freestyle card's settings are its structure's (shown and saved there); the value keeps the last result
+			const freestyleCard = isFreestyleTicketType(this._entityType) && !!schemaField;
+			const templateConfig = freestyleCard ? {} : pickCheckConfig(schemaField);
 			const stored = normalizeCheckTicketValue(card.getAttribute('data-check-json') || '');
-			let ticketConfig: ICheckComponentConfig = pickCheckConfig(stored);
+			let ticketConfig: ICheckComponentConfig = freestyleCard ? pickCheckConfig(freestyleCardSettings('check', schemaField, stored)) : pickCheckConfig(stored);
 			let lastResult: ICheckRunResult | undefined = stored?.checkLastResult;
 			const effective = () => effectiveCheckConfig(templateConfig, ticketConfig);
 
 			const persist = () => {
-				const str = JSON.stringify(buildCheckTicketValue(ticketConfig, lastResult));
+				const value = buildCheckTicketValue(ticketConfig, lastResult);
+				const str = freestyleCard && schemaField ? this._persistFreestyleCardValue('check', schemaField, fieldKey, value as unknown as Record<string, unknown>) : JSON.stringify(value);
 				card.setAttribute('data-check-json', str);
-				if (!this._isPreviewMode) {
+				if (!this._isPreviewMode && !freestyleCard) {
 					this._persistCustomFieldQuietly(fieldKey, str);
 				}
 			};
@@ -20772,8 +20956,11 @@ ${rawErr}
 			if (!mount || !fieldKey) { continue; }
 			clearNode(mount);
 			const schemaField = this._lastCustomModule?.fields?.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
-			const templateConfig = pickScheduleConfig(schemaField);
-			let ticketConfig: IScheduleComponentConfig = normalizeScheduleTicketValue(card.getAttribute('data-schedule-json') || '') ?? {};
+			// CI-238: a Freestyle card's settings are its structure's (shown and saved there)
+			const freestyleCard = isFreestyleTicketType(this._entityType) && !!schemaField;
+			const templateConfig = freestyleCard ? {} : pickScheduleConfig(schemaField);
+			const storedSchedule = normalizeScheduleTicketValue(card.getAttribute('data-schedule-json') || '') ?? {};
+			let ticketConfig: IScheduleComponentConfig = freestyleCard ? pickScheduleConfig(freestyleCardSettings('schedule', schemaField, storedSchedule)) : storedSchedule;
 			const effective = () => effectiveScheduleConfig(templateConfig, ticketConfig);
 			const stateKey = scheduleStateKey(schemaField?.id || fieldId || fieldKey);
 
@@ -20790,9 +20977,9 @@ ${rawErr}
 			};
 			renderScheduleConfigForm(settings, effective(), next => {
 				ticketConfig = scheduleOwnSettings(templateConfig, next);
-				const str = JSON.stringify(ticketConfig);
+				const str = freestyleCard && schemaField ? this._persistFreestyleCardValue('schedule', schemaField, fieldKey, ticketConfig as Record<string, unknown>) : JSON.stringify(ticketConfig);
 				card.setAttribute('data-schedule-json', str);
-				if (!this._isPreviewMode) {
+				if (!this._isPreviewMode && !freestyleCard) {
 					void this._persistCustomFieldQuietly(fieldKey, str);
 				}
 				void showStatus();
@@ -20860,8 +21047,12 @@ ${rawErr}
 				otherCards,
 				fileDialogService: this._fileDialogService
 			};
-			const templateConfig = pickQuizConfig(schemaField);
-			const ticketValue = normalizeQuizTicketValue(card.getAttribute('data-quiz-json') || '');
+			// CI-238: a Freestyle card's settings (questions, material, model ...) are its structure's: shown as the card's own
+			// and saved there; the value keeps the learner's state (attempts, last result)
+			const freestyleCard = isFreestyleTicketType(this._entityType) && !!schemaField;
+			const templateConfig = freestyleCard ? {} : pickQuizConfig(schemaField);
+			const storedQuiz = normalizeQuizTicketValue(card.getAttribute('data-quiz-json') || '');
+			const ticketValue = freestyleCard ? { ...(storedQuiz ? splitFreestyleCardValue('quiz', storedQuiz as Record<string, unknown>).value : {}), ...pickQuizConfig(freestyleCardSettings('quiz', schemaField, storedQuiz)) } : storedQuiz;
 			if (ticketFolder) {
 				void copyMissingTemplateMedia(env, effectiveQuizConfig(templateConfig, ticketValue).quizQuestions).catch(err => console.warn('[Quiz] Could not copy the template media:', err));
 			}
@@ -20874,9 +21065,9 @@ ${rawErr}
 				title: [this._lastParsedData?.title?.trim(), fieldKey].filter(Boolean).join(' - '),
 				sessionKey: `${ticketFolder?.toString() ?? 'preview'}|${fieldId || fieldKey}`,
 				onSave: value => {
-					const str = JSON.stringify(value);
+					const str = freestyleCard && schemaField ? this._persistFreestyleCardValue('quiz', schemaField, fieldKey, value as Record<string, unknown>) : JSON.stringify(value);
 					card.setAttribute('data-quiz-json', str);
-					if (!this._isPreviewMode) {
+					if (!this._isPreviewMode && !freestyleCard) {
 						void this._persistCustomFieldQuietly(fieldKey, str);
 					}
 				},
@@ -20898,25 +21089,29 @@ ${rawErr}
 			if (!mount || !fieldKey) { continue; }
 			clearNode(mount);
 			const schemaField = this._lastCustomModule?.fields?.find(f => (fieldId && f.id === fieldId) || f.label === fieldKey);
-			const templateConfig = pickGitConfig(schemaField);
+			// CI-238: a Freestyle card's settings are its structure's (shown as the card's own and saved there); the value keeps
+			// the last result
+			const freestyleCard = isFreestyleTicketType(this._entityType) && !!schemaField;
+			const cardConfig = pickGitConfig(schemaField);
+			const templateConfig = freestyleCard ? {} : cardConfig;
 			const stored = normalizeGitTicketValue(card.getAttribute('data-git-json') || '');
-			let ticketConfig: IGitComponentConfig = pickGitConfig(stored);
+			let ticketConfig: IGitComponentConfig = freestyleCard ? pickGitConfig(freestyleCardSettings('git', schemaField, stored)) : pickGitConfig(stored);
 			let lastResult: IGitRunResult | undefined = stored?.gitLastResult ?? schemaField?.gitLastResult;
 			const isNodeView = this._isPreviewMode && !this._isCardPreview; // UI-165: not in a Market preview
 
 			const persist = () => {
 				const value = buildGitTicketValue(ticketConfig, lastResult);
-				const str = JSON.stringify(value);
+				const str = freestyleCard && schemaField ? this._persistFreestyleCardValue('git', schemaField, fieldKey, value as unknown as Record<string, unknown>) : JSON.stringify(value);
 				card.setAttribute('data-git-json', str);
-				if (!this._isPreviewMode) {
+				if (!this._isPreviewMode && !freestyleCard) {
 					this._persistCustomFieldQuietly(fieldKey, str);
 				}
 			};
 
 			// UI-80: "Command" section (the form), the Run button, the "Output" section
 			const gitSection = append(mount, accSection('git-card-section', ...accSectionHeader('Command')));
-			if (isGitReferenceOnly(effectiveGitConfig(templateConfig, ticketConfig)) && templateConfig.gitRemoteUrl) {
-				gitSection.appendChild($('div.acc-section-subtitle', undefined, `Repository: ${templateConfig.gitRemoteUrl}${schemaField?.gitBranch ? ` (${schemaField.gitBranch})` : ''} — pick a command below to run git.`));
+			if (isGitReferenceOnly(effectiveGitConfig(templateConfig, ticketConfig)) && (templateConfig.gitRemoteUrl || (freestyleCard && cardConfig.gitRemoteUrl))) {
+				gitSection.appendChild($('div.acc-section-subtitle', undefined, `Repository: ${templateConfig.gitRemoteUrl || cardConfig.gitRemoteUrl}${schemaField?.gitBranch ? ` (${schemaField.gitBranch})` : ''} — pick a command below to run git.`));
 			}
 			const formBox = append(gitSection, $('div.git-card-form.acc-form'));
 			let saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -25548,8 +25743,8 @@ ${rawErr}
 											pythonPath = s === '[object Object]' ? '' : s;
 										}
 									}
-									if (pObj.code !== undefined) { pythonCode = pObj.code; }
-									if (pObj.pythonCode !== undefined && !pythonCode) { pythonCode = pObj.pythonCode; }
+									// CI-238: one code key, the rule a run uses (`code`, else the older `pythonCode`)
+									if (pythonCodeOfValue(pObj) !== undefined) { pythonCode = pythonCodeOfValue(pObj)!; }
 									if (pObj.locked !== undefined) { pythonLocked = Boolean(pObj.locked); }
 									if (pObj.result !== undefined) { pythonResult = pObj.result; }
 									if (pObj.output !== undefined) { pythonOutput = pObj.output; }
@@ -25575,8 +25770,7 @@ ${rawErr}
 									pythonPath = s === '[object Object]' ? '' : s;
 								}
 							}
-							if (obj.code !== undefined) { pythonCode = String(obj.code); }
-							if (obj.pythonCode !== undefined && !pythonCode) { pythonCode = String(obj.pythonCode); }
+							if (pythonCodeOfValue(obj) !== undefined) { pythonCode = pythonCodeOfValue(obj)!; }
 							if (obj.locked !== undefined) { pythonLocked = Boolean(obj.locked); }
 							if (obj.result !== undefined) { pythonResult = obj.result; }
 							if (obj.output !== undefined) { pythonOutput = String(obj.output); }
@@ -25992,7 +26186,10 @@ ${rawErr}
 						)
 					))));
 				} else if (fType === 'prompt') {
-					const preInjectedPrompt = fieldItem.defaultContent || '';
+					// CI-238 (ANYAG-0998): provider, model, key and Pre-injected prompt by the one rule a run uses
+					// (promptCardSettings): the card shows exactly what runs
+					const promptSettings = promptCardSettings(fieldItem, v, isFreestyleTicketType(this._entityType));
+					const preInjectedPrompt = promptSettings.preInjectedPrompt;
 					const isPreInjectedVisible = Boolean(fieldItem.promptPreInjectedVisible);
 					const isUserInputVisible = fieldItem.promptUserInputVisible !== false;
 					let userPromptText = fieldItem.defaultUserPrompt || '';
@@ -26002,9 +26199,9 @@ ${rawErr}
 					let userPromptsLockedList: (boolean | undefined)[] = [];
 					let preInjectedLockedState: boolean | undefined = undefined;
 					let hasSavedUserPromptsArray = false;
-					let promptProvider = fieldItem.targetProvider || '';
-					let promptModel = fieldItem.targetModel || resolveDefaultModelId(fieldItem.targetProvider, 'gemini-2.5-flash');
-					let userCustomizedTarget = false;
+					const promptProvider = promptSettings.provider || '';
+					const promptModel = promptSettings.model;
+					const userCustomizedTarget = promptSettings.ticketTarget;
 					let promptOutput = '';
 					let lastExecutedText = '';
 					let promptNote = ''; // CI-196: e.g. rows copied from a table with no model call
@@ -26030,14 +26227,6 @@ ${rawErr}
 										userPromptText = String(pObj.userPrompt);
 									} else if (pObj.prompt !== undefined && !preInjectedPrompt) {
 										userPromptText = String(pObj.prompt);
-									}
-									if (pObj.userCustomizedTarget) {
-										userCustomizedTarget = true;
-										if (pObj.targetProvider) { promptProvider = String(pObj.targetProvider); }
-										if (pObj.targetModel) { promptModel = String(pObj.targetModel); }
-									} else {
-										if (!fieldItem.targetProvider && pObj.targetProvider) { promptProvider = String(pObj.targetProvider); }
-										if (!fieldItem.targetModel && pObj.targetModel) { promptModel = String(pObj.targetModel); }
 									}
 									if (pObj.output) { promptOutput = typeof pObj.output === 'string' ? pObj.output : JSON.stringify(pObj.output); }
 									if (pObj.lastExecuted) { lastExecutedText = String(pObj.lastExecuted); }
@@ -26070,14 +26259,6 @@ ${rawErr}
 							} else if (obj.prompt !== undefined && !preInjectedPrompt) {
 								userPromptText = String(obj.prompt);
 							}
-							if (obj.userCustomizedTarget) {
-								userCustomizedTarget = true;
-								if (obj.targetProvider) { promptProvider = String(obj.targetProvider); }
-								if (obj.targetModel) { promptModel = String(obj.targetModel); }
-							} else {
-								if (!fieldItem.targetProvider && obj.targetProvider) { promptProvider = String(obj.targetProvider); }
-								if (!fieldItem.targetModel && obj.targetModel) { promptModel = String(obj.targetModel); }
-							}
 							if (obj.output) { promptOutput = typeof obj.output === 'string' ? obj.output : JSON.stringify(obj.output); }
 							if (obj.lastExecuted) { lastExecutedText = String(obj.lastExecuted); }
 							if (typeof obj.note === 'string') { promptNote = obj.note; }
@@ -26101,24 +26282,11 @@ ${rawErr}
 						userPromptsList = [userPromptText];
 					}
 
-					const promptDefaultModel = getGlobalDefaultModel();
-					if (!promptProvider && promptDefaultModel && promptModel === promptDefaultModel.modelId) {
-						promptProvider = promptDefaultModel.providerId;
-					}
-					if (!promptProvider) {
-						if (promptModel.startsWith('gemini')) { promptProvider = 'gemini'; }
-						else if (promptModel.startsWith('claude')) { promptProvider = 'anthropic'; }
-						else if (promptModel.startsWith('llama') || promptModel.startsWith('qwen') || promptModel.startsWith('mistral') || promptModel.startsWith('deepseek-r1')) { promptProvider = 'ollama'; }
-						else { promptProvider = 'openai'; }
-					}
+					// the provider list of "Change model" starts at the run's provider; with none chosen (the key is found by the
+					// model) at the provider the model's name suggests. The run's settings themselves are not changed here.
+					const pickerProvider = promptProvider || (promptModel.startsWith('gemini') ? 'gemini' : promptModel.startsWith('claude') ? 'anthropic' : 'openai');
 
-					const providerModelsMap = this._getPromptProviderModelsMap();
-					const activeProviderModels = providerModelsMap[promptProvider] || providerModelsMap['openai'];
-					if (this._isModelFromAnotherProvider(promptModel, promptProvider)) {
-						promptModel = activeProviderModels[0]?.id || 'gpt-4o';
-					}
-
-					const targetBadgeText = `Model: ${promptModel || resolveDefaultModelId(promptProvider, 'gemini-2.5-flash')}`;
+					const targetBadgeText = `Model: ${promptModel}`;
 
 					const standardProviders = [
 						{ id: 'openai', label: 'OpenAI' },
@@ -26128,7 +26296,7 @@ ${rawErr}
 						{ id: 'ollama', label: 'Ollama Local' },
 						{ id: 'custom-openai', label: 'Custom Endpoint' }
 					];
-					const providerOptionsNodes = standardProviders.map(sp => $<HTMLOptionElement>('option', { value: textOf(sp.id), selected: sp.id === promptProvider ? true : undefined }, textOf(sp.label)));
+					const providerOptionsNodes = standardProviders.map(sp => $<HTMLOptionElement>('option', { value: textOf(sp.id), selected: sp.id === pickerProvider ? true : undefined }, textOf(sp.label)));
 
 					const promptRefFields: Array<{ label: string }> = [
 						{ label: 'Title' },
@@ -26273,7 +26441,7 @@ ${rawErr}
 					const promptTargetLine = part('promptTargetLine', $('span.acc-card-target.prompt-target-line', undefined, textOf(formatPromptTargetLine(promptProvider, promptModel))));
 					const promptSubline = accCardSubline(promptTargetLine);
 					part('promptVarSlot', promptSubline.varSlot);
-					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-use-workspace-memory': isCardMemoryOn(fieldItem.useWorkspaceMemory) ? 'true' : 'false', 'data-target-provider': textOf(promptProvider), 'data-target-model': textOf(promptModel), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson), ...(promptNote ? { 'data-prompt-note': textOf(promptNote) } : {}), ...(promptTurns.length > 1 ? { 'data-prompt-turns': JSON.stringify(promptTurns) } : {}), ...(promptCheck ? { 'data-prompt-check': JSON.stringify(promptCheck) } : {}) },
+					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-use-workspace-memory': isCardMemoryOn(fieldItem.useWorkspaceMemory) ? 'true' : 'false', 'data-target-provider': textOf(promptProvider), 'data-picker-provider': textOf(pickerProvider), 'data-target-model': textOf(promptModel), 'data-target-cred-id': textOf(promptSettings.credentialId || ''), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-card-pre-injected-prompt': textOf((fieldItem.defaultContent || '').trim()), 'data-pre-injected-customized': promptSettings.ticketPreInjected ? 'true' : 'false', 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson), ...(promptNote ? { 'data-prompt-note': textOf(promptNote) } : {}), ...(promptTurns.length > 1 ? { 'data-prompt-turns': JSON.stringify(promptTurns) } : {}), ...(promptCheck ? { 'data-prompt-check': JSON.stringify(promptCheck) } : {}) },
 						part('sectionTitle', withParts(() => accCardHeader({
 							icon: AI_PROMPT_ICON,
 							title: k,
@@ -26348,90 +26516,42 @@ ${rawErr}
 					this._renderPromptChatInCard(promptCard);
 					customFieldsContent.push(promptCard);
 				} else if (fType === 'tts') {
+					// CI-238 (ANYAG-0998): the settings by the one rule a run uses (ttsCardSettings): the card shows what runs
+					const ttsSettings = ttsCardSettings(fieldItem, v, isFreestyleTicketType(this._entityType));
 					let ttsText = fieldItem.defaultContent || '';
 					let ttsDisplayText = fieldItem.ttsDisplayText || '';
 					let hasExplicitDisplayText = Boolean(fieldItem.ttsDisplayText !== undefined && fieldItem.ttsDisplayText !== '');
-					let ttsShowSpeechTextInTicket = Boolean(fieldItem.ttsShowSpeechTextInTicket);
-					let ttsCredentialId = fieldItem.targetCredentialId || '';
-					let ttsProvider = fieldItem.targetProvider || 'gemini';
-					let ttsModel = fieldItem.targetModel || defaultTtsModelFor(ttsProvider);
-					let ttsFormat = fieldItem.ttsFormat || 'mp3';
-					let ttsVoice = fieldItem.ttsVoice || defaultTtsVoiceFor(ttsProvider);
-					let ttsLanguage = fieldItem.ttsLanguage || '';
-					let ttsAutoPlay = Boolean(fieldItem.ttsAutoPlay);
-					let ttsPlaybackRate = (typeof fieldItem.ttsPlaybackRate === 'number' && fieldItem.ttsPlaybackRate >= 0.25 && fieldItem.ttsPlaybackRate <= 2.5) ? fieldItem.ttsPlaybackRate : 1.0;
+					const ttsShowSpeechTextInTicket = ttsSettings.ttsShowSpeechTextInTicket;
+					const ttsCredentialId = ttsSettings.targetCredentialId;
+					const ttsProvider = ttsSettings.targetProvider;
+					const ttsModel = ttsSettings.targetModel;
+					const ttsFormat = ttsSettings.ttsFormat;
+					const ttsVoice = ttsSettings.ttsVoice;
+					const ttsLanguage = ttsSettings.ttsLanguage;
+					const ttsAutoPlay = ttsSettings.ttsAutoPlay;
+					const ttsPlaybackRate = ttsSettings.ttsPlaybackRate;
 					let audioFileName = '';
 					let audioRelativePath = '';
 					let lastGenerated = '';
 					let lastSynthesizedText = '';
 
-					if (v) {
-						if (typeof v === 'string') {
-							const trimmed = v.trim();
-							if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-								try {
-									const tObj = JSON.parse(trimmed);
-									if (tObj.text !== undefined) { ttsText = String(tObj.text); }
-									if (tObj.displayText !== undefined) {
-										ttsDisplayText = String(tObj.displayText);
-										hasExplicitDisplayText = true;
-									} else if (tObj.ttsDisplayText !== undefined) {
-										ttsDisplayText = String(tObj.ttsDisplayText);
-										hasExplicitDisplayText = true;
-									}
-									if (tObj.ttsShowSpeechTextInTicket !== undefined) {
-										ttsShowSpeechTextInTicket = Boolean(tObj.ttsShowSpeechTextInTicket);
-									}
-									if (tObj.targetCredentialId !== undefined) { ttsCredentialId = String(tObj.targetCredentialId || ''); }
-									if (tObj.targetProvider) { ttsProvider = String(tObj.targetProvider); }
-									if (tObj.targetModel) { ttsModel = String(tObj.targetModel); }
-									if (tObj.ttsFormat) { ttsFormat = String(tObj.ttsFormat); }
-									if (tObj.ttsVoice) { ttsVoice = String(tObj.ttsVoice); }
-									if (tObj.ttsLanguage) { ttsLanguage = String(tObj.ttsLanguage); }
-									if (tObj.ttsAutoPlay !== undefined) { ttsAutoPlay = Boolean(tObj.ttsAutoPlay); }
-									if (tObj.ttsPlaybackRate !== undefined && Number.isFinite(Number(tObj.ttsPlaybackRate))) {
-										ttsPlaybackRate = Math.min(2.5, Math.max(0.25, Number(tObj.ttsPlaybackRate)));
-									}
-									if (tObj.audioFileName) { audioFileName = String(tObj.audioFileName); }
-									if (tObj.audioRelativePath) { audioRelativePath = String(tObj.audioRelativePath); }
-									if (tObj.lastGenerated) { lastGenerated = String(tObj.lastGenerated); }
-									if (tObj.lastSynthesizedText !== undefined) { lastSynthesizedText = String(tObj.lastSynthesizedText); }
-								} catch {
-									ttsDisplayText = trimmed;
-									hasExplicitDisplayText = true;
-								}
-							} else {
-								ttsDisplayText = trimmed;
-								hasExplicitDisplayText = true;
-							}
-						} else if (typeof v === 'object' && v !== null) {
-							const tObj = v as Record<string, unknown>;
-							if (tObj.text !== undefined) { ttsText = String(tObj.text); }
-							if (tObj.displayText !== undefined) {
-								ttsDisplayText = String(tObj.displayText);
-								hasExplicitDisplayText = true;
-							} else if (tObj.ttsDisplayText !== undefined) {
-								ttsDisplayText = String(tObj.ttsDisplayText);
-								hasExplicitDisplayText = true;
-							}
-							if (tObj.ttsShowSpeechTextInTicket !== undefined) {
-								ttsShowSpeechTextInTicket = Boolean(tObj.ttsShowSpeechTextInTicket);
-							}
-							if (tObj.targetCredentialId !== undefined) { ttsCredentialId = String(tObj.targetCredentialId || ''); }
-							if (tObj.targetProvider) { ttsProvider = String(tObj.targetProvider); }
-							if (tObj.targetModel) { ttsModel = String(tObj.targetModel); }
-							if (tObj.ttsFormat) { ttsFormat = String(tObj.ttsFormat); }
-							if (tObj.ttsVoice) { ttsVoice = String(tObj.ttsVoice); }
-							if (tObj.ttsLanguage) { ttsLanguage = String(tObj.ttsLanguage); }
-							if (tObj.ttsAutoPlay !== undefined) { ttsAutoPlay = Boolean(tObj.ttsAutoPlay); }
-							if (tObj.ttsPlaybackRate !== undefined && Number.isFinite(Number(tObj.ttsPlaybackRate))) {
-								ttsPlaybackRate = Math.min(2.5, Math.max(0.25, Number(tObj.ttsPlaybackRate)));
-							}
-							if (tObj.audioFileName) { audioFileName = String(tObj.audioFileName); }
-							if (tObj.audioRelativePath) { audioRelativePath = String(tObj.audioRelativePath); }
-							if (tObj.lastGenerated) { lastGenerated = String(tObj.lastGenerated); }
-							if (tObj.lastSynthesizedText !== undefined) { lastSynthesizedText = String(tObj.lastSynthesizedText); }
+					const tObj = ttsValueObject(v);
+					if (tObj) {
+						if (tObj.text !== undefined) { ttsText = String(tObj.text); }
+						if (tObj.displayText !== undefined) {
+							ttsDisplayText = String(tObj.displayText);
+							hasExplicitDisplayText = true;
+						} else if (tObj.ttsDisplayText !== undefined) {
+							ttsDisplayText = String(tObj.ttsDisplayText);
+							hasExplicitDisplayText = true;
 						}
+						if (tObj.audioFileName) { audioFileName = String(tObj.audioFileName); }
+						if (tObj.audioRelativePath) { audioRelativePath = String(tObj.audioRelativePath); }
+						if (tObj.lastGenerated) { lastGenerated = String(tObj.lastGenerated); }
+						if (tObj.lastSynthesizedText !== undefined) { lastSynthesizedText = String(tObj.lastSynthesizedText); }
+					} else if (typeof v === 'string' && v.trim()) {
+						ttsDisplayText = v.trim();
+						hasExplicitDisplayText = true;
 					}
 
 					if (!hasExplicitDisplayText && !ttsDisplayText && ttsText) {
@@ -26668,24 +26788,10 @@ ${rawErr}
 						))
 					))));
 				} else if (fType === 'voice_note') {
-					let voiceClips: IVoiceNoteClip[] = Array.isArray(fieldItem.voiceClips) ? fieldItem.voiceClips : [];
-					let voiceTranscript: string = fieldItem.voiceTranscript || '';
-					if (v) {
-						if (typeof v === 'string') {
-							const trimmed = v.trim();
-							if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-								try {
-									const vObj = JSON.parse(trimmed);
-									if (Array.isArray(vObj.voiceClips)) { voiceClips = vObj.voiceClips; }
-									if (typeof vObj.voiceTranscript === 'string') { voiceTranscript = vObj.voiceTranscript; }
-								} catch { }
-							}
-						} else if (typeof v === 'object' && v !== null) {
-							const stored = v as IStoredPrimitiveValue;
-							if (Array.isArray(stored.voiceClips)) { voiceClips = stored.voiceClips; }
-							if (typeof stored.voiceTranscript === 'string') { voiceTranscript = stored.voiceTranscript; }
-						}
-					}
+					// CI-238: the one rule a run uses: the ticket's recordings (its value) when it has them, else the card's
+					const voiceContent = voiceNoteContent<IVoiceNoteClip>(fieldItem, v);
+					const voiceClips: IVoiceNoteClip[] = voiceContent.clips;
+					const voiceTranscript: string = voiceContent.transcript;
 					const canEditVoice = !this._isPreviewMode && !!this._entityUri;
 					const clipNodes = voiceClips.length === 0
 						? [$('div', { style: 'font-size: 11.5px; color: rgba(255,255,255,0.5); padding: 8px 10px; border: 1px dashed rgba(148,163,184,0.3); border-radius: 6px;' },

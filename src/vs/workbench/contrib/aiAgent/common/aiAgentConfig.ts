@@ -1095,6 +1095,66 @@ export function buildAiAgentTicketValue(config: IAiAgentConfig, run: IAiAgentRun
 	return out;
 }
 
+/**
+ * CI-238 (ANYAG-0998, F7): the value a run of an AI Agent card writes back. It is the card's value as the run found it
+ * (`start`), not rebuilt from the settings read at the start: only the settings the run itself changed (`configAtStart`
+ * to `configNow`, e.g. Always allow) are applied, the last run's record is replaced by `run`. So a setting the value
+ * holds stays exactly as it was, and the write-back (merged with the file, CI-110) keeps an edit saved during the run.
+ * `freestyle`: a Freestyle card: the value keeps only the settings the run reads from it (`configNow`, the settings the
+ * structure lacks; CI-236), its other setting copies are dropped.
+ */
+export function aiAgentValueAfterRun(start: unknown, configAtStart: IAiAgentConfig, configNow: IAiAgentConfig, run: IAiAgentRunRecord | undefined, freestyle = false): Record<string, unknown> {
+	const before = parseAiAgentTicketValue(start) ?? {};
+	const out: Record<string, unknown> = {};
+	for (const k of ALL_AI_AGENT_SETTING_KEYS) {
+		if (before[k] !== undefined) {
+			out[k] = before[k];
+		}
+	}
+	for (const k of AI_AGENT_CONFIG_KEYS) {
+		if (JSON.stringify(configAtStart[k]) !== JSON.stringify(configNow[k])) {
+			if (isSetValue(configNow[k])) {
+				out[k] = configNow[k];
+			} else {
+				delete out[k];
+			}
+		}
+	}
+	if (freestyle) {
+		for (const k of ALL_AI_AGENT_SETTING_KEYS) {
+			if (!isSetValue(configNow[k])) {
+				delete out[k];
+			}
+		}
+	}
+	if (run) {
+		Object.assign(out, run);
+	}
+	return out;
+}
+
+/**
+ * CI-238 (F8): the run record a card on the page shows when a run of it ended in this window (`live`, kept in memory
+ * until the next run) and the ticket value holds `stored`. The value (the file) wins unless the live result is newer and
+ * the page read the file before that run ended or just after (the run's write-back is still on its way). So a value
+ * changed elsewhere afterwards (another window ran the card, an AI cleared it, a git revert) is what the card shows, and
+ * the old live result is never saved back over it. `readAt`: when the page read the values (ms).
+ */
+export function shownAiAgentRecord(stored: IAiAgentRunRecord | undefined, live: IAiAgentRunRecord | undefined, readAt: number, settleMs = 5000): IAiAgentRunRecord | undefined {
+	if (!live) {
+		return stored;
+	}
+	const liveAt = Date.parse(live.lastExecuted || '');
+	const storedAt = Date.parse(stored?.lastExecuted || '');
+	if (stored && Number.isFinite(storedAt) && (!Number.isFinite(liveAt) || storedAt >= liveAt)) {
+		return stored;
+	}
+	if (Number.isFinite(liveAt) && readAt > liveAt + settleMs) {
+		return stored; // the page read the file well after that run ended: the file is what is true now
+	}
+	return live;
+}
+
 /** The ticket value as an object (stored as JSON text or an object), or undefined. */
 export function parseAiAgentTicketValue(value: unknown): Record<string, unknown> | undefined {
 	if (isRecord(value)) {
