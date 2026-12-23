@@ -103,7 +103,7 @@ export class AgentCentralSideViewPane extends ViewPane {
 			this._widget.show(context.prompt ? { prompt: context.prompt } : undefined);
 			return;
 		}
-		this._widget.show(context ? { ...context, companionMode: false, companionPosition: undefined } : undefined);
+		this._widget.show(context);
 	}
 
 	override dispose(): void {

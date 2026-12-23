@@ -575,8 +575,6 @@ export interface ICenteredChatOpenContext {
 	preInjectedPrompt?: string;
 	options?: unknown[];
 	hierarchyTree?: IContextHierarchyNode[];
-	companionMode?: boolean;
-	companionPosition?: { left: number; top?: string; width: number; height: number };
 	entityUri?: string;
 	autoSend?: boolean;
 }
@@ -2791,9 +2789,6 @@ export class CenteredChatWidget extends Disposable {
 				if (initialContext.prompt !== undefined && this.inputField) {
 					this.inputField.value = initialContext.prompt;
 				}
-				if (initialContext.companionMode || initialContext.companionPosition) {
-					this.restorePosition(initialContext.companionMode, initialContext.companionPosition);
-				}
 				if (initialContext.autoSend) {
 					setTimeout(() => {
 						this.sendMessage();
@@ -3155,7 +3150,7 @@ export class CenteredChatWidget extends Disposable {
 		this.setupDragging(header);
 
 		// Position restores
-		this.restorePosition(initialContext?.companionMode, initialContext?.companionPosition);
+		this.restorePosition();
 
 		// Load Credentials and populate Model Picker
 		this.loadCredentialsAndModels();
@@ -3281,9 +3276,6 @@ export class CenteredChatWidget extends Disposable {
 				}
 				if (initialContext.prompt !== undefined && this.inputField) {
 					this.inputField.value = initialContext.prompt;
-				}
-				if (initialContext.companionMode || initialContext.companionPosition) {
-					this.restorePosition(initialContext.companionMode, initialContext.companionPosition);
 				}
 				if (initialContext.autoSend) {
 					setTimeout(() => {
@@ -4590,37 +4582,8 @@ export class CenteredChatWidget extends Disposable {
 		}
 	}
 
-	private restorePosition(companionMode?: boolean, companionPosition?: { left: number; top?: string; width: number; height: number }): void {
+	private restorePosition(): void {
 		if (!this.element || this.dockedHost) { return; }
-
-		if (companionPosition) {
-			this.element.style.width = `${companionPosition.width}px`;
-			this.element.style.height = `${companionPosition.height}px`;
-			this.element.style.top = companionPosition.top || '50%';
-			this.element.style.left = `${companionPosition.left}px`;
-			this.element.style.transform = companionPosition.top && companionPosition.top !== '50%' ? 'none' : 'translateY(-50%)';
-			return;
-		}
-
-		if (companionMode) {
-			const targetWindow = getWindow(this.element);
-			const vw = targetWindow.innerWidth;
-			const vh = targetWindow.innerHeight;
-			const gap = 12;
-			const maxPairWidth = Math.min(1340, vw - 32);
-			const leftW = Math.floor((maxPairWidth - gap) * 0.52);
-			const rightW = Math.floor((maxPairWidth - gap) * 0.48);
-			const startX = Math.max(12, Math.floor((vw - (leftW + gap + rightW)) / 2));
-			const targetH = Math.min(800, Math.floor(vh * 0.88));
-			const topY = Math.floor((vh - targetH) / 2);
-
-			this.element.style.width = `${rightW}px`;
-			this.element.style.height = `${targetH}px`;
-			this.element.style.top = `${topY}px`;
-			this.element.style.left = `${startX + leftW + gap}px`;
-			this.element.style.transform = 'none';
-			return;
-		}
 
 		if (CenteredChatWidget.lastSize) {
 			const w = Math.max(CenteredChatWidget.lastSize.width, 680);

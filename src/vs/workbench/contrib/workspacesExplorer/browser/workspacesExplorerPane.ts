@@ -70,6 +70,7 @@ import { basedOnGlobalVersionOf, inconsistentNumbersWarning, pickerHint, pickerH
 import { runPickerTemplateUpgrade } from './templatePickerUpgrade.js';
 import { showTemplateMergePanel } from './templateMergePanel.js';
 import { parseYaml } from '../../customModules/common/templateYaml.js';
+import { CustomModulesViewPaneId } from '../../customModules/browser/customModulesPane.js';
 import { MASKED_SECRET, maskBrowserCredentials } from '../../customModules/common/browserCredentials.js';
 import { FREESTYLE_TICKET_COLOR, FREESTYLE_TICKET_LABEL, FREESTYLE_TICKET_TYPE, FREESTYLE_TYPE_PROMPT, isFreestyleTicketType } from '../../customModules/common/freestyleTicket.js';
 import { clashesWithBuiltInTicketType } from '../../customModules/common/templateNameClash.js';
@@ -4660,79 +4661,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		const headerRight = append(modalHeader, $('div', { style: 'display: flex; align-items: center; gap: 12px;' }));
 
-		const computeDualPaneLayout = () => {
-			const vw = mainWindow.innerWidth;
-			const vh = mainWindow.innerHeight;
-			const gap = 12;
-			const maxPairWidth = Math.min(1340, vw - 32);
-			const leftW = Math.floor((maxPairWidth - gap) * 0.52);
-			const rightW = Math.floor((maxPairWidth - gap) * 0.48);
-			const startX = Math.max(12, Math.floor((vw - (leftW + gap + rightW)) / 2));
-			const targetH = Math.min(800, Math.floor(vh * 0.88));
-			const topY = Math.floor((vh - targetH) / 2);
-
-			return {
-				left: { x: startX, y: topY, w: leftW, h: targetH },
-				right: { x: startX + leftW + gap, y: topY, w: rightW, h: targetH }
-			};
-		};
-
-		let isCompanionActive = false;
-		const aiCompanionBtn = append(headerRight, $('button.btn-secondary', {
-			style: 'display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 11px; border-radius: 5px; cursor: pointer; background: rgba(56, 189, 248, 0.12); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); transition: all 0.2s ease;'
-		}));
-		append(aiCompanionBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.sparkleFilled)));
-		append(aiCompanionBtn, $('span', {}, 'AI Co-Pilot'));
-		aiCompanionBtn.title = 'Open Agent Central side-by-side to assist in entity planning';
-		aiCompanionBtn.onclick = () => {
-			isCompanionActive = !isCompanionActive;
-			if (isCompanionActive) {
-				const layout = computeDualPaneLayout();
-
-				overlay.style.alignItems = 'flex-start';
-				overlay.style.justifyContent = 'flex-start';
-				modal.style.position = 'fixed';
-				modal.style.left = `${layout.left.x}px`;
-				modal.style.top = `${layout.left.y}px`;
-				modal.style.width = `${layout.left.w}px`;
-				modal.style.height = `${layout.left.h}px`;
-				modal.style.maxHeight = `${layout.left.h}px`;
-				modal.style.transform = 'none';
-
-				aiCompanionBtn.style.background = 'rgba(56, 189, 248, 0.25)';
-				aiCompanionBtn.style.borderColor = 'rgba(56, 189, 248, 0.6)';
-
-				this.commandService.executeCommand('workbench.action.chat.toggleCenteredChatPopup', {
-					workspaceId: targetName,
-					field: '/Create',
-					label: `Create in ${targetName}`,
-					companionMode: true,
-					companionPosition: {
-						left: layout.right.x,
-						top: `${layout.right.y}px`,
-						width: layout.right.w,
-						height: layout.right.h
-					},
-					prompt: `Help me plan and create a new entity under '${targetName}'. I want to `
-				});
-			} else {
-				overlay.style.alignItems = 'center';
-				overlay.style.justifyContent = 'center';
-				modal.style.position = 'relative';
-				modal.style.left = '';
-				modal.style.top = '';
-				modal.style.width = '640px';
-				modal.style.height = '';
-				modal.style.maxHeight = '88vh';
-				modal.style.transform = 'none';
-
-				aiCompanionBtn.style.background = 'rgba(56, 189, 248, 0.12)';
-				aiCompanionBtn.style.borderColor = 'rgba(56, 189, 248, 0.35)';
-
-				this.commandService.executeCommand('workbench.action.chat.toggleCenteredChatPopup');
-			}
-		};
-
 		const closeIcon = append(headerRight, $('span' + ThemeIcon.asCSSSelector(Codicon.close)));
 		closeIcon.style.cursor = 'pointer';
 		closeIcon.style.fontSize = '14px';
@@ -5088,12 +5016,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 			await refreshNameAndBadge();
 		};
 
+		// UI-205: close this dialog (nothing is created) and bring the Custom Modules view to the front
 		manageBtn.onclick = () => {
-			this._openCustomModulesManager(targetUri, () => {
-				renderTypeGrid().then(() => {
-					refreshNameAndBadge();
-				});
-			});
+			removeOverlay();
+			this._showCustomModulesView();
 		};
 
 		// Entity Code Prefix Override Box
@@ -5620,15 +5546,13 @@ export class MainWorkspaceViewPane extends ViewPane {
 			style: 'padding: 7px 16px; font-size: 11.5px; border-radius: 6px; cursor: pointer; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); color: inherit;'
 		}));
 		cancelBtn.innerText = 'Cancel';
-		cancelBtn.onclick = () => overlay.remove();
+		cancelBtn.onclick = () => removeOverlay();
 
 		const submitBtn = append(actionsRow, $('button.monaco-button', {
 			style: 'padding: 7px 18px; font-size: 11.5px; border-radius: 6px; cursor: pointer; background: var(--vscode-button-background, #007acc); color: var(--vscode-button-foreground, #ffffff); border: none; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 6px;'
 		})) as HTMLButtonElement;
-		clearNode(submitBtn);
-		const sparkleSpan = append(submitBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.sparkleFilled)));
-		sparkleSpan.style.fontSize = '12px';
-		append(submitBtn, $('span', {}, 'Create'));
+		// UI-205: text only, no icon
+		submitBtn.textContent = 'Create';
 
 		const updateValidation = async () => {
 			const inputName = nameInput.value.trim();
@@ -7042,14 +6966,12 @@ export class MainWorkspaceViewPane extends ViewPane {
 		}
 	}
 
-	private async _openCustomModulesManager(targetUri: URI, onUpdate: () => void): Promise<void> {
+	/** Shows the Custom Modules view in the side bar and focuses it (UI-205). */
+	private async _showCustomModulesView(): Promise<void> {
 		try {
-			await this.commandService.executeCommand('workbench.action.customModules.openManager', {
-				workspaceUri: targetUri,
-				onUpdate
-			});
+			await this.viewsService.openView(CustomModulesViewPaneId, true);
 		} catch (e) {
-			console.error('Failed to open custom modules manager:', e);
+			this.notificationService.error(`Could not open Custom Modules. Original error: ${e instanceof Error ? e.message : String(e)}`);
 		}
 	}
 

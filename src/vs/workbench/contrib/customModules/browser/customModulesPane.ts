@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/customModules.css';
-import { $, append, clearNode } from '../../../../base/browser/dom.js';
+import { $, append, clearNode, isAncestorOfActiveElement } from '../../../../base/browser/dom.js';
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
@@ -39,6 +39,9 @@ export class CustomModulesPane extends ViewPane {
 	private renderVersion = 0;
 	private selectedModuleId?: string;
 	private collapsedCategories: Set<string> = new Set<string>();
+	/** UI-205: set by focus(); the search box (rebuilt on every render) takes the focus once it exists */
+	private focusSearchPending = false;
+	private searchInputEl?: HTMLInputElement;
 
 	constructor(
 		options: IViewPaneOptions,
@@ -78,6 +81,17 @@ export class CustomModulesPane extends ViewPane {
 		this.renderContent();
 	}
 
+	/** UI-205: the pane element itself cannot take the focus; the search box does. */
+	override focus(): void {
+		const input = this.searchInputEl;
+		if (input?.isConnected) {
+			input.focus();
+		} else {
+			this.focusSearchPending = true;
+		}
+		super.focus();
+	}
+
 	public async renderContent(): Promise<void> {
 		if (!this.containerEl) {
 			return;
@@ -108,6 +122,8 @@ export class CustomModulesPane extends ViewPane {
 			return;
 		}
 
+		const refocusSearch = this.focusSearchPending || isAncestorOfActiveElement(this.containerEl);
+		this.focusSearchPending = false;
 		clearNode(this.containerEl);
 
 		// Use actual persisted modules directly (sorted by most recently edited first). CI-228: a leftover workflow.yaml is
@@ -122,6 +138,10 @@ export class CustomModulesPane extends ViewPane {
 		const searchInput = append(filterRow, $('input.custom-modules-search-input')) as HTMLInputElement;
 		searchInput.placeholder = 'Search modules by name or description...';
 		searchInput.value = this.filterText;
+		this.searchInputEl = searchInput;
+		if (refocusSearch) {
+			searchInput.focus();
+		}
 		searchInput.style.flex = '1';
 		searchInput.oninput = () => {
 			this.filterText = searchInput.value.toLowerCase().trim();
