@@ -88,7 +88,7 @@ suite('Agent Central live steps (UI-154)', () => {
 			['tool', 'Reading the workflow', 'ok'],
 			['model', 'Model picked 2 tools', 'ok'],
 			['tool', 'Changing the workflow', 'failed'],
-			['tool', 'Reading the workflow (not run again: same read as before)', 'blocked'],
+			['tool', 'Skipped (already read): Reading the workflow', 'blocked'],
 			['model', 'Model answered', 'ok'],
 		]);
 		assert.deepStrictEqual(p.rows.map(r => r.ms), [1500, 3000, 1000, 200, 0, 1000]);

@@ -99,18 +99,18 @@ export async function renderAgentPermissionsSettings(page: HTMLElement, deps: IA
 	row(kindList, 'aas-kind-high', Codicon.warning, 'High-risk commands', 'rm -r, sudo, git push, git reset --hard, git clean, chmod / chown on many files, curl or wget that send data, publishing, other computers, and changes outside the project. They ask each time, unless you always allow that kind in the project ("Always allow git push in this project", "Always allow deleting folders and many files (rm -r) in this project" ...): each kind on its own. "Run commands" ticked on an AI Agent card is your consent for these too. In Agent Central "Allow all" does not cover them.', accPill('Ask, or per kind'));
 	// CI-217: the wait before a command runs with protected items left out (the 10 s card)
 	const waitNow = configuration.getValue<unknown>(PROTECTED_WAIT_SETTING);
-	const waitRow = row(kindList, 'aas-protected-wait-row', Codicon.clock, 'Wait before running with protected items left out', 'When a command or search would leave protected items out of its result, a card shows first: Run now, Allow access…, or wait and it runs with them left out. 0 runs at once without the card.');
+	const waitRow = row(kindList, 'aas-protected-wait-row', Codicon.clock, 'Wait for your answer about protected items', 'A card about protected items counts down these seconds. When a command or search would leave protected items out of its result, it then runs with them left out. When a call needs a protected location, it is then not run and the AI goes on without it. Click the card or Pause to stop the countdown and take your time. 0: no card: the first runs at once, the second is not run.');
 	const waitLabel = append(waitRow.actions, $('label.aas-check', { title: 'Seconds (0 = no wait)' }));
-	const waitInput = append(waitLabel, $<HTMLInputElement>('input.acc-input.aas-protected-wait', { type: 'number', min: '0', max: '120', step: '1', 'aria-label': 'Wait before running with protected items left out, in seconds', style: 'width: 64px;' }));
+	const waitInput = append(waitLabel, $<HTMLInputElement>('input.acc-input.aas-protected-wait', { type: 'number', min: '0', max: '120', step: '1', 'aria-label': 'Wait for your answer about protected items, in seconds', style: 'width: 64px;' }));
 	waitInput.value = String(typeof waitNow === 'number' && Number.isFinite(waitNow) ? waitNow : PROTECTED_WAIT_DEFAULT_SECONDS);
 	append(waitLabel, $('span', undefined, 's'));
 	waitInput.onchange = async () => {
 		const n = Math.max(0, Math.min(120, Math.round(Number(waitInput.value) || 0)));
 		waitInput.value = String(n);
 		await configuration.updateValue(PROTECTED_WAIT_SETTING, n, ConfigurationTarget.USER);
-		notifications.status(n === 0 ? 'Commands run at once with protected items left out.' : `Commands wait ${n} s before running with protected items left out.`, { hideAfter: 3000 });
+		notifications.status(n === 0 ? 'No wait: items are left out at once, and calls that need a protected location are not run.' : `Cards about protected items wait ${n} s for your answer.`, { hideAfter: 3000 });
 	};
-	row(kindList, 'aas-kind-protected', Codicon.lock, 'Protected locations', 'Always ask, also with "Run commands": only you can allow them, after your PIN. A command that would print or copy their contents without naming them (git diff, grep -r, tar ...) has those parts left out of its output, or asks first when that is not possible.', accPill('Always ask'));
+	row(kindList, 'aas-kind-protected', Codicon.lock, 'Protected locations', 'Always ask, also with "Run commands": only you can allow them, after your PIN. No answer in time (the wait above): not allowed. A command that would print or copy their contents without naming them (git diff, grep -r, tar ...) has those parts left out of its output, or asks first when that is not possible.', accPill('Always ask'));
 
 	// 2. Agent Central: allow all (moved here from the permission request)
 	const central = section(page, 'Agent Central', 'aas-central-allow-all');

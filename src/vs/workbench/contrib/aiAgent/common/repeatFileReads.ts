@@ -192,7 +192,7 @@ export class RepeatedFileReads {
 		this.results++;
 		return {
 			kind: 'block',
-			text: this.end(`Not run again: you already read ${what} at step ${prev.step} of this answer, and nothing was changed since, so the content is the same. Its content is in that earlier result. Use it and answer now with what you have; do not read it again.`)
+			text: this.end(`Not run again: you already read ${what} at step ${prev.step} of this answer, and nothing was changed since, so the content is the same. Its content is in that earlier result. Use the earlier result and go on with the task; do not read it again.`)
 		};
 	}
 

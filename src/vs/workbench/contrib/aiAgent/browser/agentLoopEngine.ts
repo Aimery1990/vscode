@@ -702,7 +702,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					outcome = { ...outcome, text: prepared.text };
 				}
 				// CI-218: the first failed call of a tool with a full guide gets that guide once (what it needs, when it needs it)
-				const guide = groupOpts && !call.argsProblem && !outcome.blocked && failedResult(outcome) && !guidesGiven.has(call.name) ? request.tools.find(t => t.name === call.name)?.guide : undefined;
+				const guide = groupOpts && !call.argsProblem && !outcome.blocked && !outcome.notRun && failedResult(outcome) && !guidesGiven.has(call.name) ? request.tools.find(t => t.name === call.name)?.guide : undefined;
 				if (guide) {
 					guidesGiven.add(call.name);
 					outcome = { ...outcome, text: withGuideAfterFailure(outcome.text, guide) };
