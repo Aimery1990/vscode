@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, IAgentLoopCallbacks, IAgentLoopProgress, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
+import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, GOAL_NOT_REACHED_TOOL, IAgentLoopCallbacks, IAgentLoopProgress, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, NO_PROGRESS_TOOLS_OFF_MESSAGE, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_MESSAGE, TOOLS_OFF_NOTICE, toolsOffDue, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
 import { coerceArgsToSchema, toolArgsErrorForModel } from '../common/toolArgs.js';
@@ -11,7 +11,7 @@ import { failedResult, groupsNotSent, runToolHelp, TOOL_HELP_TOOL, toolHelpTool,
 import { hash } from '../../../../base/common/hash.js';
 import { charsPerToken, CHARS_PER_TOKEN_UNKNOWN, contextChars, FOLD_AT_CONTEXT, keptReadsBudget, keptReadsText, notesTranscriptFor, readsToKeep, REQUEST_MAX_CONTEXT, stubsFor } from '../common/contextLimits.js';
 import { ASIDE_ITEMS_LEFT, changedApproachNotice, changeWithoutPlanMessage, GENERIC_APPROACH, MAX_CHANGES_WITHOUT_PLAN, MAX_RETRIES_AFTER_END, NOTHING_LEFT_TO_TRY_NOTICE, nothingLeftToTryMessage, repeatedCallsText } from '../common/approachChange.js';
-import { buildPlanRequest, buildReplanRequest, IIntentResume, IntentTracker, isChangeTool, IReplanDecision, IReplanDue, LIGHT_STEP_FIELDS, MAX_STALLS_PER_ITEM, parseIntentPlan, parseReplan, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, resumedPlanBlock, stripStepFields, unfinishedItems, withStepFields } from '../common/intentPlan.js';
+import { buildPlanRequest, buildReplanRequest, IIntentResume, IntentTracker, isChangeTool, IReplanDecision, IReplanDue, LIGHT_STEP_FIELDS, MAX_STALLS_PER_ITEM, parseIntentPlan, parseReplan, PIECES_PLAN_SYSTEM_PROMPT, PIECES_REPLAN_SYSTEM_PROMPT, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, resumedPlanBlock, stripStepFields, unfinishedItems, withStepFields } from '../common/intentPlan.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { AnthropicAdapter } from './llmProviders/anthropicAdapter.js';
 import { GeminiAdapter } from './llmProviders/geminiAdapter.js';
@@ -201,6 +201,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			emit({ kind: 'usage', step, usage, total: total(), model, byModel: { ...byModel } });
 		}
 	};
+	/** CI-249: whether the run has a tool that can change something (else a reminder to write is useless). */
+	const canChange = request.tools.some(t => isChangeTool(t.name) || /run_command$/.test(t.name));
 	const schemaOf = new Map(request.tools.map(t => [t.name, t.inputSchema]));
 	const stoppedReason = (): AgentStopReason => timedOut ? 'timeout' : 'cancelled';
 	const addUserMessage = (text: string) => {
@@ -218,7 +220,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	 * goes on with the shortened steps; the next try is 10 steps later).
 	 */
 	const foldIntoNotes = async (): Promise<boolean> => {
-		const base = (long?.baseUserMessage ?? request.userMessage) + planText;
+		const base = (long?.baseUserMessage ?? request.userMessage) + planText + (tracker?.splitPlanBlock() ?? '');
 		const items = log.slice(foldedUpTo);
 		// CI-247: a late fold is a long one: the model whose context size is known writes its notes itself
 		const notesProvider = contextTokens ? request.provider : systemProvider;
@@ -293,16 +295,16 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		let reply = '';
 		let failed: string | undefined;
 		try {
-			reply = saved ? '' : await toolFreeCall(PLAN_SYSTEM_PROMPT, buildPlanRequest(intent.request, intent.context, request.languageRule));
+			reply = saved ? '' : await toolFreeCall(rounds ? PIECES_PLAN_SYSTEM_PROMPT : PLAN_SYSTEM_PROMPT, buildPlanRequest(intent.request, intent.context, request.languageRule));
 		} catch (err) {
 			if (cts.token.isCancellationRequested) {
 				throw err;
 			}
 			failed = errorText(err);
 		}
-		const parsed: ReturnType<typeof parseIntentPlan> = saved ? { plan: saved, fallback: 'The plan of the earlier round goes on.' } : parseIntentPlan(reply, intent.request);
+		const parsed: ReturnType<typeof parseIntentPlan> = saved ? { plan: saved, fallback: 'The plan of the earlier round goes on.' } : parseIntentPlan(reply, intent.request, rounds);
 		tracker = new IntentTracker(parsed.plan, failed ? `The plan call failed, so the request is one item.\n\nOriginal error: ${failed}` : parsed.fallback, !!intent.light, rounds);
-		planText = planBlock(parsed.plan, !!intent.light);
+		planText = planBlock(parsed.plan, !!intent.light, rounds);
 		if (saved) {
 			tracker.restore(saved);
 			planText += resumedPlanBlock(saved);
@@ -320,14 +322,17 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		const t = tracker!;
 		let decision: IReplanDecision;
 		try {
-			decision = parseReplan(await toolFreeCall(REPLAN_SYSTEM_PROMPT, buildReplanRequest(request.intent!.request, t.timeline, due.item, due.trigger, request.languageRule, rounds ? { ...(repeated ? { repeated } : {}), ...(back ? { allTried: t.tried(due.item) } : {}) } : undefined)));
+			decision = parseReplan(await toolFreeCall(rounds ? PIECES_REPLAN_SYSTEM_PROMPT : REPLAN_SYSTEM_PROMPT, buildReplanRequest(request.intent!.request, t.timeline, due.item, due.trigger, request.languageRule, rounds ? { ...(repeated ? { repeated } : {}), ...(back ? { allTried: t.tried(due.item) } : {}) } : undefined)));
 		} catch (err) {
 			if (cts.token.isCancellationRequested) {
 				throw err;
 			}
 			decision = { answerNow: !rounds, approach: '', why: `The re-plan call failed: ${errorText(err)}` };
 		}
-		if (rounds && (back || !decision.answerNow) && (decision.answerNow || !decision.approach)) {
+		if (rounds && decision.answerNow && !back && t.needsChange(due.item)) {
+			// CI-249: a change item with nothing changed cannot be answered: it goes on
+			decision = { ...decision, answerNow: false, approach: GENERIC_APPROACH };
+		} else if (rounds && (back || !decision.answerNow) && !decision.pieces && (decision.answerNow || !decision.approach)) {
 			// CI-247: the card goes on: a second round is never "answer now", and a failed call still changes the approach
 			decision = { ...decision, answerNow: false, approach: decision.approach || GENERIC_APPROACH };
 		}
@@ -666,6 +671,14 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 						endHeldBack = true;
 						return { call, outcome: { text: ASIDE_ITEMS_LEFT, isError: true } };
 					}
+					if (rounds && !toolsOff && !wrappedUp && !call.argsProblem && call.name !== GOAL_NOT_REACHED_TOOL && request.endTools?.includes(call.name)) {
+						// CI-249: an answer submitted while a change item has no change is held back once
+						const left = tracker.endReminder(fields?.fields.done);
+						if (left) {
+							emitIntent();
+							return { call, outcome: { text: left, isError: true } };
+						}
+					}
 					stepIndex = tracker.onCall(call.name, fields?.fields ?? {}, step, call.argsProblem ? {} : call.args, gate.auto);
 					if (!call.argsProblem && gate.auto.length) {
 						fieldsMissing = true;
@@ -709,10 +722,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				}
 				stepResults.push(outcome.text);
 				if (tracker && stepIndex !== undefined) {
-					tracker.onResult(stepIndex, outcome.blocked ? 'blocked' : outcome.isError ? 'failed' : 'ok', outcome.text);
-					if (outcome.realChange) {
-						tracker.onRealChange(stepIndex);
-					}
+					// CI-249: what the call produced, as the host decided it (never from the model's words)
+					tracker.onResult(stepIndex, outcome.blocked ? 'blocked' : outcome.isError ? 'failed' : 'ok', outcome.text, { ...(outcome.realChange ? { changed: outcome.made?.length ? outcome.made : [call.name] } : {}), ...(outcome.passed ? { passed: outcome.passed } : {}) });
 					emitIntent();
 				}
 				emit({ kind: 'tool_result', step, call, outcome, durationMs: Date.now() - start });
@@ -749,8 +760,18 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			// reminder to fill the step fields) as its own message after the results, which stay as the tools gave them
 			let planChange: string | undefined;
 			let stepNote: string | undefined;
+			let planMoved = !!tracker?.settleDone();
 			if (results.length > 0 && !results.some(r => r.outcome.final) && !cts.token.isCancellationRequested) {
 				planChange = await nextApproach();
+				if (!planChange && canChange && !toolsOff && !stallEnd && !wrappedUp && !callbacks.noProgress?.repeating?.()) {
+					// CI-249: a change item that only reads: one short reminder (never with another message about the same stall)
+					planChange = tracker?.writeReminder();
+					planMoved ||= !!planChange;
+				}
+				if (planMoved) {
+					// a finished item or a reminder shows at once
+					emitIntent();
+				}
 				stepNote = tracker?.stepNote(step, fieldsMissing);
 			}
 			if (results.length > 0) {

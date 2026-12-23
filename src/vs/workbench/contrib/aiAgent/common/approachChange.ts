@@ -16,6 +16,8 @@ import { MAX_REPLANS_PER_ITEM, PLAN_ROUNDS } from './intentPlan.js';
  * A call that gives a file a new content (fileProgress.ts) starts these counts again for the item it belongs to: a long
  * item that really moves does not use them up. MAX_STALLS_PER_ITEM is never given back: that stall of an item (of the
  * run, without a plan) is its last one whatever was changed in between, so at most 60 stalls for a plan of 3 items.
+ * CI-249: a plan has up to MAX_RUN_PIECES items, so at most 50 stalls when nothing really changes; the pieces of a split go
+ * on with the stalls of their item. A real change of a ticket or template counts like one of a file.
  * After the last one the tools are turned off and the model writes an answer that says what was not done.
  */
 

@@ -989,7 +989,10 @@ export class CodingToolsService implements ICodingToolsService {
 			return g;
 		}
 		if (typeof args.content !== 'string') {
-			return fail('"content" must be the whole new text of the file.');
+			// CI-249: seen with a real model: the same call again and again without its text
+			return fail(args.content === undefined
+				? 'Nothing was written: this call has no "content". Send it again with "content" = the whole new text of the file. Is the file long? Write a short first version, then add the rest with anyagent_edit_file.'
+				: '"content" must be the whole new text of the file.');
 		}
 		if (args.content.length > CODING_LIMITS.writeMaxChars) {
 			return fail(`The content is too long (${args.content.length} characters; at most ${CODING_LIMITS.writeMaxChars}).`);

@@ -16,6 +16,9 @@ import { INotRun } from './notRun.js';
  * are browser/llmProviders/*.
  */
 
+/** CI-167: the AI Agent card's tool for saying that the goal cannot be reached. */
+export const GOAL_NOT_REACHED_TOOL = 'report_goal_not_reached';
+
 /** Reasoning strength of a run: `default` sends nothing (the model's own default). */
 export type AgentEffort = 'default' | 'low' | 'medium' | 'high';
 
@@ -73,6 +76,9 @@ export interface IAgentToolOutcome {
 	readonly subSteps?: number;
 	/** CI-247: the call gave a file a content it did not have before in this run (FileProgress): the item really moved. */
 	readonly realChange?: boolean;
+	/** CI-249: the names of what got a new content (files, tickets, templates); a check command (or ticket run) that passed. */
+	readonly made?: readonly string[];
+	readonly passed?: string;
 	/** CI-216: a short note for the step row (not for the model): "Read-only command, allowed automatically". */
 	readonly note?: string;
 	/** CI-217: protected items were left out of this result: the key of the call (the step row offers "Allow access…"). */
@@ -331,6 +337,8 @@ export interface INoProgressHost {
 	repeated(): readonly string[] | undefined;
 	/** The approach was changed: count again, and let lost content be read once more. */
 	restart(): void;
+	/** CI-249: the last calls were repeats: this host's own note or a change of approach handles that stall. */
+	repeating?(): boolean;
 	/** Called once: `holds` says whether a tool result is still whole in what the model reads. */
 	bind?(holds: (resultText: string) => boolean): void;
 	/**

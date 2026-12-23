@@ -37,6 +37,20 @@ import { SKIPPED_READ_START } from './notRun.js';
  * - The final evaluation: the model ends its answer with a small [eval] block (per item check and progress, the last
  *   step's check, done or not, the next decision); it is parsed, taken out of the answer, and every part it lacks is
  *   filled from the recorded steps and marked auto.
+ *
+ * CI-249 (the AI Agent card, `twoRounds`): the items are small pieces with a result that can be checked, and what counts
+ * as progress is decided by code from what a step produced, never from its check mark:
+ * - the plan call splits large work into at most MAX_PLAN_PIECES items; an item found too large later is split by the
+ *   model (decision "split: a | b") or by the re-plan call, up to MAX_RUN_PIECES items in one run;
+ * - each item has an `output`: change (files, tickets, templates) or answer (findings, a report, something run). Missing:
+ *   the item is never pushed to write and never refused (as before CI-249);
+ * - a step's `made`: a real change (fileProgress.ts), a check command that passed, a new finding of an answer item, or
+ *   none ("Read only, nothing produced"), whatever the model says about its progress;
+ * - a change item is done only with a change of its own, or with the AI's words why it has none (`noChange`): none was
+ *   needed, or the change of another item covers it (a model often writes several pieces in one file; a run with the
+ *   real model was told "nothing was changed" for four finished pieces and then added things nobody asked for). While
+ *   the run changed nothing at all, only "no change needed: <why>" counts;
+ * - a change item that only reads gets a short reminder after REMIND_TO_WRITE_AFTER steps, then at growing distances.
  */
 
 /** The fields every tool call may carry (taken out before the tool runs). */
@@ -50,8 +64,23 @@ export const STEP_FIELDS = {
 	done: 'item_done'
 } as const;
 
-/** At most this many items in a plan. */
+/** At most this many items in a plan (Agent Central). */
 export const MAX_PLAN_ITEMS = 3;
+/**
+ * CI-249 (AI Agent card): the items of the plan call. A job of one run rarely has more results that can be checked one by
+ * one, and the plan's status goes to the model with every step, so it must stay short. More are joined into the last one.
+ */
+export const MAX_PLAN_PIECES = 6;
+/** CI-249: the items of a run after splits (a full plan can still split one large item into MAX_SPLIT_PIECES). */
+export const MAX_RUN_PIECES = 10;
+/** CI-249: the pieces of one split. */
+export const MAX_SPLIT_PIECES = 4;
+/**
+ * CI-249: steps in a row without output on a change item before the model is reminded to write. 30: reading the parts of
+ * a large codebase that one piece needs takes some 10 to 25 calls, so normal study is over before it, and the run that
+ * read 225 steps would have been told at step 30. The distance doubles each time (30, 90, 210 ...).
+ */
+export const REMIND_TO_WRITE_AFTER = 30;
 /** "not" verdicts in a row for one item before a re-plan. */
 export const NOT_VERDICTS_BEFORE_REPLAN = 2;
 /** A reminder to fill the step fields (a call came without them) goes at most once in this many steps. */
@@ -83,13 +112,32 @@ export type IntentStepState = 'running' | 'ok' | 'failed' | 'blocked';
 export type ProgressLevel = 'back' | 'none' | 'little' | 'half' | 'most' | 'done' | 'forward' | 'unknown';
 /** UI-190: the parts of a step the model must give (the others are written by code). */
 export type StepPart = 'why' | 'expect' | 'check' | 'progress' | 'decision';
-export type DecisionKind = 'continue' | 'fix' | 'change';
+export type DecisionKind = 'continue' | 'fix' | 'change' | 'split';
+/** CI-249: what an item has to give: a change (files, tickets, templates) or an answer (anything else). */
+export type ItemOutput = 'change' | 'answer';
+/** CI-249: what a step produced; none: it only read, or its call changed nothing new. */
+export type StepMade = 'change' | 'check' | 'found' | 'none';
+
+/** CI-249: what an item produced so far (names of the changed things, commands that passed, findings). */
+export interface IItemMade {
+	readonly changes: string[];
+	readonly checks: string[];
+	readonly found: string[];
+}
+
+/** CI-249: what one call produced, decided by code. `changed`: the names of what got a new content. */
+export interface IStepOutput {
+	readonly changed?: readonly string[];
+	readonly passed?: string;
+}
 
 export interface IIntentPlanItem {
 	readonly title: string;
 	readonly doneWhen: string;
 	/** Why the item is at its place in the order (what it reuses from the earlier ones). */
 	readonly whyHere?: string;
+	/** CI-249: AI Agent card only; undefined: the plan did not say. */
+	readonly output?: ItemOutput;
 }
 
 export interface IIntentPlan {
@@ -109,6 +157,11 @@ export interface IIntentItem {
 	evidence?: string;
 	/** done without steps of its own: the earlier item that covered it. */
 	coveredBy?: number;
+	/** CI-249 */
+	readonly output?: ItemOutput;
+	made?: IItemMade;
+	/** CI-249: a change item done without a change of its own: why (the AI's words). */
+	noChange?: string;
 }
 
 /** UI-190: whether a step moved its item forward (the model's words, else derived in code: `auto`). */
@@ -184,13 +237,16 @@ export interface IIntentStepEntry {
 	same?: boolean;
 	/** UI-190: the group (the chain number of the step with the real reason) of steps that share one purpose. */
 	group?: number;
+	/** CI-249: what the step produced (undefined: not known, e.g. an older run) and what it was. */
+	made?: StepMade;
+	madeWhat?: string;
 }
 
 /** One entry of the timeline (time order). */
 export type IIntentEntry =
 	| IIntentStepEntry
 	/** CI-247: `aside`: the item was set aside (no new approach yet); `back`: its second round (`only`: at once, it was the only item left). */
-	| { k: 'replan'; item: number; approach: string; why: string; answerNow?: boolean; capped?: boolean; order?: number[]; byModel?: boolean; fromStep?: number; aside?: boolean; back?: 'return' | 'only' }
+	| { k: 'replan'; item: number; approach: string; why: string; answerNow?: boolean; capped?: boolean; order?: number[]; byModel?: boolean; fromStep?: number; aside?: boolean; back?: 'return' | 'only'; /** CI-249: the item (`was`: its title) was split into these item numbers. */ split?: number[]; was?: string; /** CI-249: a reminder to write after this many steps without output. */ remind?: number }
 	| { k: 'done'; item: number; evidence: string; coveredBy?: number };
 
 /** UI-190: the final evaluation (from the [eval] block of the final answer; missing parts filled from the steps). */
@@ -237,6 +293,13 @@ export interface IIntentTimeline {
 	light?: boolean;
 }
 
+/** item_done of a call. `also` (CI-249): more items in the same field ("1: ... 2: ..."). */
+export interface IItemDone {
+	readonly item?: number;
+	readonly evidence: string;
+	readonly also?: readonly { readonly item: number; readonly evidence: string }[];
+}
+
 /** The step fields of one call (all optional). */
 export interface IStepFields {
 	readonly item?: number;
@@ -244,11 +307,11 @@ export interface IStepFields {
 	readonly verdict?: StepVerdict;
 	readonly verdictWhy?: string;
 	/** item_done: the item and its evidence. */
-	readonly done?: { readonly item?: number; readonly evidence: string };
+	readonly done?: IItemDone;
 	/** UI-190 */
 	readonly expect?: string;
-	readonly progress?: { readonly level: ProgressLevel; readonly why?: string };
-	readonly decision?: { readonly kind?: DecisionKind; readonly why?: string; readonly fixStep?: number; readonly fixTarget?: string; readonly approach?: string };
+	readonly progress?: { readonly level: ProgressLevel; readonly why?: string; /** CI-249: a new finding the last call gave. */ readonly found?: string };
+	readonly decision?: { readonly kind?: DecisionKind; readonly why?: string; readonly fixStep?: number; readonly fixTarget?: string; readonly approach?: string; /** CI-249 */ readonly pieces?: readonly IIntentPlanItem[] };
 	/** UI-190: step_why was "same as above" / "same as below" (step_expect may say the same). */
 	readonly same?: 'above' | 'below';
 }
@@ -263,6 +326,17 @@ Rules:
 1. 1 to 3 items, numbered in the order the user said them. A simple question or a single task is 1 item; then leave out order, order_why and why_here.
 2. Order: put first the item whose result makes the others easier or already covers part of them; it need not be the order the user said them.
 3. Write titles and lines in the user's language, in plain words.`;
+
+/** CI-249: the system prompt of the AI Agent card's plan call: small pieces, each with a result and its kind of output. */
+export const PIECES_PLAN_SYSTEM_PROMPT = `Before any work, read the user's request and list what they ask for. Reply with JSON only, no other text:
+{"items":[{"title":"<what is delivered, short>","done_when":"<one result that can be checked: a file with X exists, a command passes, a question is answered with evidence>","output":"change" or "answer","why_here":"<why at this place in the order and what it reuses from the items before it, one line>"}],"order":[<item numbers in the order to do them>],"order_why":"<one line>"}
+Rules:
+1. A simple question or a small task is 1 item: do not pad it. Then leave out order, order_why and why_here.
+2. Split large work into small pieces, at most ${MAX_PLAN_PIECES} items in all. Each piece delivers one result; the first one already works in a simple form and the next ones add to it. Reading and planning are part of the piece that needs them, not items.
+3. output: "change" when files, tickets or templates must be created or edited; "answer" for anything else (findings, a report, something that is only run or checked).
+4. Order: put first the item whose result makes the others easier or already covers part of them; it need not be the order the user said them.
+5. Add nothing the request does not ask for (no extra features, samples or files). You have not read the files it names: done_when refers to such a file by name instead of guessing what it says.
+6. Write titles and lines in the user's language, in plain words.`;
 
 const cut = (t: string, max: number) => t.length > max ? `${t.slice(0, max)}\n... [cut]` : t;
 
@@ -329,19 +403,18 @@ function orderInText(text: string): { order: number[]; why?: string } | undefine
 
 /**
  * The plan of a plan-call reply: its JSON, else numbered lines ("1. title — done when: ..."), else the request as one
- * item (`fallback`: why). Never fails.
+ * item (`fallback`: why). Never fails. `pieces` (CI-249, the AI Agent card): up to MAX_PLAN_PIECES items with their output.
  */
-export function parseIntentPlan(reply: string, request: string): { plan: IIntentPlan; fallback?: string } {
+export function parseIntentPlan(reply: string, request: string, pieces = false): { plan: IIntentPlan; fallback?: string } {
 	const json = jsonObjectIn(reply);
 	if (json && Array.isArray(json.items)) {
-		const items = (json.items as unknown[]).map(x => {
+		const all = (json.items as unknown[]).map((x): IIntentPlanItem => {
 			if (typeof x === 'string') {
 				return { title: str(x), doneWhen: '' };
 			}
-			const o = (x ?? {}) as Record<string, unknown>;
-			const whyHere = str(o.why_here ?? o.whyHere);
-			return { title: str(o.title ?? o.item ?? o.name), doneWhen: str(o.done_when ?? o.doneWhen ?? o.done), ...(whyHere ? { whyHere } : {}) };
-		}).filter(i => i.title).slice(0, MAX_PLAN_ITEMS);
+			return planItemOf(x, pieces);
+		}).filter(i => i.title);
+		const items = pieces ? joinOver(all, MAX_PLAN_PIECES) : all.slice(0, MAX_PLAN_ITEMS);
 		if (items.length) {
 			const orderWhy = str(json.order_why ?? json.orderWhy);
 			return { plan: single({ items, order: validOrder(json.order, items.length), ...(orderWhy ? { orderWhy } : {}) }) };
@@ -364,7 +437,7 @@ export function parseIntentPlan(reply: string, request: string): { plan: IIntent
 		if (title) {
 			items.push({ title, doneWhen: (parts[1] ?? '').trim() });
 		}
-		if (items.length >= MAX_PLAN_ITEMS) {
+		if (items.length >= (pieces ? MAX_PLAN_PIECES : MAX_PLAN_ITEMS)) {
 			break;
 		}
 	}
@@ -382,20 +455,73 @@ function single(plan: IIntentPlan): IIntentPlan {
 	if (plan.items.length !== 1) {
 		return plan;
 	}
-	return { items: [{ title: plan.items[0].title, doneWhen: plan.items[0].doneWhen }], order: [1] };
+	const { title, doneWhen, output } = plan.items[0];
+	return { items: [{ title, doneWhen, ...(output ? { output } : {}) }], order: [1] };
+}
+
+/** One item of a plan / split reply. `withOutput`: CI-249; a value that is neither "change" nor "answer" is left out. */
+function planItemOf(x: unknown, withOutput: boolean): IIntentPlanItem {
+	const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+	const whyHere = str(o.why_here ?? o.whyHere);
+	const said = str(o.output).toLowerCase();
+	return { title: str(o.title ?? o.item ?? o.name), doneWhen: str(o.done_when ?? o.doneWhen ?? o.done), ...(whyHere ? { whyHere } : {}), ...(withOutput && (said === 'change' || said === 'answer') ? { output: said } : {}) };
+}
+
+/** CI-249: at most `max` items: the rest is joined into the last one (nothing the user asked for is dropped). */
+function joinOver(items: readonly IIntentPlanItem[], max: number): readonly IIntentPlanItem[] {
+	if (items.length <= max) {
+		return items;
+	}
+	const rest = items.slice(max - 1);
+	const output = rest.some(i => i.output === 'change') ? 'change' : rest.every(i => i.output === 'answer') ? 'answer' : undefined;
+	return [...items.slice(0, max - 1), { title: rest.map(i => i.title).join('; '), doneWhen: rest.map(i => i.doneWhen).filter(Boolean).join('; '), ...(output ? { output } : {}) }];
+}
+
+/** CI-249: the pieces of a "split:" decision ("first page | search box (done when: it filters)"). */
+function piecesInText(text: string): IIntentPlanItem[] {
+	return text.split('|').map(p => {
+		const m = /^([\s\S]*?)\s*\(?\s*done when\s*:?\s*([\s\S]*?)\)?\s*$/i.exec(p);
+		return { title: (m ? m[1] : p).trim(), doneWhen: m ? m[2].trim() : '' };
+	}).filter(p => p.title);
+}
+
+/** CI-249: the final check of a change item without a change. */
+const NO_CHANGE_MADE = 'nothing was changed for it';
+
+/** CI-249: whether a change item still has neither a change of its own nor a reason why none was needed. */
+export function lacksChange(it: IIntentItem | undefined): boolean {
+	return it?.output === 'change' && !it.made?.changes.length && !it.noChange;
+}
+
+/** CI-249: whether an item of the run really changed something. */
+function anyChange(t: IIntentTimeline): boolean {
+	return t.items.some(it => !!it.made?.changes.length);
+}
+
+/** CI-249: the reason in "no change needed: <why>" (the words the plan block asks for); undefined: none given. */
+export function noChangeReason(text: string | undefined): string | undefined {
+	// allow-any-unicode-next-line
+	const m = /(?:no changes? (?:is |are |was |were )?needed|(?:无需|不需要)(?:修改|改动|更改))\s*[:：,，\-—]*\s*([\s\S]+)$/i.exec(str(text));
+	return m?.[1].trim() || undefined;
 }
 
 
 /** UI-190: the final evaluation block the model ends its answer with (parsed and taken out of the answer). */
 export const EVAL_BLOCK_FORMAT = '[eval]\nitem <n>: met|partly|not: <why>; progress: none|little|half|most|done\nconclusion <n>: <the answer for item n, 1-2 sentences>\nlast: met|partly|not: <why about your last call>; progress: <level>\ndone: yes|no: <why>\nnext: done | continue: <what is left> | new direction: <which, why>\n[/eval]';
 
+/** An item as a line for the model: "2. Search box (change; done when: it filters)". */
+function planItemLine(n: number, it: IIntentPlanItem): string {
+	const notes = [it.output, it.doneWhen ? `done when: ${it.doneWhen}` : ''].filter(Boolean).join('; ');
+	return `${n}. ${it.title}${notes ? ` (${notes})` : ''}`;
+}
+
 /**
  * The block added to the task the model works on: the plan, the order and how to report each step. Kept short (the
  * same lines each run; the plan status is re-sent with the tool results, see {@link IntentTracker.statusLine}).
  */
-export function planBlock(plan: IIntentPlan, light = false): string {
+export function planBlock(plan: IIntentPlan, light = false, pieces = false): string {
 	const lines = ['', '', '=== YOUR PLAN (made from the request; keep to it) ==='];
-	plan.items.forEach((it, i) => lines.push(`${i + 1}. ${it.title}${it.doneWhen ? ` (done when: ${it.doneWhen})` : ''}`));
+	plan.items.forEach((it, i) => lines.push(planItemLine(i + 1, it)));
 	if (plan.items.length > 1) {
 		lines.push(`Order: ${plan.order.join(' → ')}${plan.orderWhy ? ` (${plan.orderWhy})` : ''}`);
 	}
@@ -411,6 +537,14 @@ export function planBlock(plan: IIntentPlan, light = false): string {
 	}
 	// UI-190: the 7-part skeleton; a call without its parts is sent back, not run
 	lines.push(`Every tool call must carry (a call without them is sent back, not run): ${STEP_FIELDS.item}; ${STEP_FIELDS.why} (the reason, in the user's language); ${STEP_FIELDS.expect} (what it should return). From the 2nd call on, about the previous call: ${STEP_FIELDS.last} "met|partly|not: <why>", ${STEP_FIELDS.progress} "none|little|half|most|done: <why>", ${STEP_FIELDS.decision} "continue: <why>" or "fix <step number>: <why that step was wrong>" (this call fixes it) or "change: <new approach>, <why>". Steps are numbered by your calls that ran, from 1. When an item is finished, send ${STEP_FIELDS.done} "<number>: <one-line evidence>"; an item already covered by an earlier one may be marked done at once. Calls with one purpose (e.g. reading several files) may send ${STEP_FIELDS.why} and ${STEP_FIELDS.expect} "same as above" after the first one, which gives them in full (same item, at most ${MAX_GROUP_CALLS} calls, never on a change; their check comes once on the next turn).`);
+	if (pieces) {
+		// CI-249
+		lines.push([
+			...(plan.items.some(i => i.output === 'change') ? [`A "change" item needs a real change of a file, ticket or template. If none is needed, or another item's change covers it, say so: ${STEP_FIELDS.done} "<number>: no change needed: <why>".`] : []),
+			...(plan.items.some(i => i.output === 'answer') ? [`On an "answer" item, end ${STEP_FIELDS.progress} with "; found: <new fact, where>" when the call gave one.`] : []),
+			`If an item is too large: ${STEP_FIELDS.decision} "split: <piece> | <piece>".`
+		].join(' '));
+	}
 	lines.push(plan.items.length > 1
 		? 'Final answer: one conclusion line, then each item by number: its result with specifics, or "not done" and why.'
 		: 'Final answer: start with a one-line conclusion.');
@@ -482,9 +616,19 @@ export function parseVerdict(value: unknown): { verdict?: StepVerdict; why?: str
 }
 
 /** UI-190: a progress text ("half: found the cause", "none", "most - 2 of 3 read") as a coarse level and its reason. */
-export function parseProgress(value: unknown): { level?: ProgressLevel; why?: string } {
+export function parseProgress(value: unknown): { level?: ProgressLevel; why?: string; found?: string } {
+	// CI-249: "little: read the limits; found: the limit is 20 (approachChange.ts)"
 	// allow-any-unicode-next-line
-	const t = str(value).replace(/^\s*(?:progress|进度|进展)\s*[:：]\s*/i, '');
+	const f = /(?:^|[\s;；,，.。(])found\s*[:：]\s*([\s\S]+)$/i.exec(str(value));
+	const found = f && !/^(?:nothing|none|no|n\/a)\b/i.test(f[1]) ? f[1].trim() : undefined;
+	// allow-any-unicode-next-line
+	const rest = parseProgressLevel(f ? str(value).slice(0, f.index).replace(/[\s;；,，]+$/, '') : str(value));
+	return found ? { level: 'little', ...rest, found } : rest;
+}
+
+function parseProgressLevel(value: string): { level?: ProgressLevel; why?: string } {
+	// allow-any-unicode-next-line
+	const t = value.replace(/^\s*(?:progress|进度|进展)\s*[:：]\s*/i, '');
 	if (!t) {
 		return {};
 	}
@@ -518,7 +662,7 @@ export function parseProgress(value: unknown): { level?: ProgressLevel; why?: st
  * UI-190: a decision text as its kind and parts: "continue: why", "fix 3: why it was wrong" ("fix step 3", "fix a.ts:
  * why"), "change: new approach, because why" (and the same words in Chinese). Anything else is a reason without a kind.
  */
-export function parseDecision(value: unknown): { kind?: DecisionKind; why?: string; fixStep?: number; fixTarget?: string; approach?: string } {
+export function parseDecision(value: unknown): { kind?: DecisionKind; why?: string; fixStep?: number; fixTarget?: string; approach?: string; pieces?: IIntentPlanItem[] } {
 	const t = str(value);
 	if (!t) {
 		return {};
@@ -530,6 +674,13 @@ export function parseDecision(value: unknown): { kind?: DecisionKind; why?: stri
 	if (cont) {
 		const why = cont[2].replace(sep, '').trim();
 		return { kind: 'continue', ...(why ? { why } : {}) };
+	}
+	// CI-249: "split: first piece | second piece"
+	// allow-any-unicode-next-line
+	const split = /^\s*["'`]?split["'`]?\s*[:：]\s*([\s\S]*)$/i.exec(t);
+	const pieces = split ? piecesInText(split[1]) : [];
+	if (split && pieces.length > 1) {
+		return { kind: 'split', approach: split[1].trim(), pieces };
 	}
 	// allow-any-unicode-next-line
 	const fix = /^\s*["'`]?(fix|fixing|repair|undo|correct|修正|修复|撤销)["'`]?\s*(?:step\s*|第\s*)?#?(\d+)?\s*(?:步)?([\s\S]*)$/i.exec(t);
@@ -560,8 +711,8 @@ export function parseDecision(value: unknown): { kind?: DecisionKind; why?: stri
 	return { why: t };
 }
 
-/** item_done ("2: the log lists 5 runs", 2, true) as the item and its evidence. */
-export function parseItemDone(value: unknown): { item?: number; evidence: string } | undefined {
+/** item_done ("2: the log lists 5 runs", 2, true; several: "1: ...\n2: ..." or "1: ...; 2: ...") as the item and its evidence. */
+export function parseItemDone(value: unknown): IItemDone | undefined {
 	if (value === undefined || value === null || value === false || value === '') {
 		return undefined;
 	}
@@ -571,13 +722,35 @@ export function parseItemDone(value: unknown): { item?: number; evidence: string
 	if (typeof value === 'number') {
 		return Number.isInteger(value) ? { item: value, evidence: '' } : undefined;
 	}
-	const t = str(value);
+	// the line ends stay: they part the items
+	const t = typeof value === 'string' ? value.trim() : str(value);
 	if (!t) {
 		return undefined;
 	}
 	// allow-any-unicode-next-line
 	const m = /^\s*(?:item\s*)?#?(\d+)\s*(?:[:：\-—,，.]\s*|\s+|$)([\s\S]*)$/i.exec(t);
-	return m ? { item: Number(m[1]), evidence: m[2].trim() } : { evidence: t };
+	if (!m) {
+		return { evidence: str(t) };
+	}
+	// CI-249: the next items, each at the start of a line or after a ";", with a higher number
+	// allow-any-unicode-next-line
+	const parts = m[2].split(/(?:\n|[;；])\s*(?:item\s*)?#?(?=\d{1,2}\s*[:：])/i);
+	const also: { item: number; evidence: string }[] = [];
+	let evidence = str(parts[0]);
+	let last = Number(m[1]);
+	for (const p of parts.slice(1)) {
+		// allow-any-unicode-next-line
+		const next = /^(\d{1,2})\s*[:：]\s*([\s\S]*)$/.exec(p)!;
+		if (Number(next[1]) > last) {
+			last = Number(next[1]);
+			also.push({ item: last, evidence: str(next[2]) });
+		} else if (also.length) {
+			also[also.length - 1].evidence += `; ${str(p)}`;
+		} else {
+			evidence += `; ${str(p)}`;
+		}
+	}
+	return { item: Number(m[1]), evidence, ...(also.length ? { also } : {}) };
 }
 
 /** A call's arguments without the step fields it got (`added`: the fields its schema got), and those fields. */
@@ -609,7 +782,7 @@ export function stripStepFields(args: Record<string, unknown>, added: readonly s
 		...(last.why ? { verdictWhy: last.why } : {}),
 		...(done ? { done } : {}),
 		...(expect ? { expect } : {}),
-		...(progress.level ? { progress: { level: progress.level, ...(progress.why ? { why: progress.why } : {}) } } : {}),
+		...(progress.level ? { progress: { level: progress.level, ...(progress.why ? { why: progress.why } : {}), ...(progress.found ? { found: progress.found } : {}) } } : {}),
 		...(decision.kind || decision.why ? { decision } : {}),
 		...(same ? { same } : {})
 	};
@@ -778,7 +951,7 @@ export function stripFinalEval(text: string): string {
 /** What the model's [eval] block said (each part optional). */
 export interface IParsedEval {
 	readonly items: Map<number, { verdict?: StepVerdict; why?: string; progress?: ProgressLevel; progressWhy?: string; conclusion?: string }>;
-	readonly last?: { verdict?: StepVerdict; why?: string; progress?: ProgressLevel; progressWhy?: string };
+	readonly last?: { verdict?: StepVerdict; why?: string; progress?: ProgressLevel; progressWhy?: string; /** CI-249 */ found?: string };
 	readonly done?: { yes: boolean; why?: string };
 	readonly next?: { kind: 'done' | 'continue' | 'new'; text?: string };
 }
@@ -798,7 +971,7 @@ export function parseFinalEval(text: string): IParsedEval | undefined {
 		const [check, prog] = rest.split(/[;；]\s*(?=(?:progress|进度|进展)\s*[:：])/i);
 		const v = parseVerdict(check);
 		const p = parseProgress(prog ?? '');
-		return { ...(v.verdict ? { verdict: v.verdict } : {}), ...(v.why ? { why: v.why } : {}), ...(p.level ? { progress: p.level } : {}), ...(p.why ? { progressWhy: p.why } : {}) };
+		return { ...(v.verdict ? { verdict: v.verdict } : {}), ...(v.why ? { why: v.why } : {}), ...(p.level ? { progress: p.level } : {}), ...(p.why ? { progressWhy: p.why } : {}), ...(p.found ? { found: p.found } : {}) };
 	};
 	for (const raw of blocks[blocks.length - 1][1].split('\n')) {
 		const line = raw.replace(/^[\s\-*]+/, '').trim();
@@ -863,11 +1036,21 @@ export const REPLAN_SYSTEM_PROMPT = `You check one item of a plan whose steps ar
 Reply with JSON only: {"decision":"new_approach" or "answer","approach":"<one sentence>","why":"<one sentence>","order":[<the item numbers still to do, in the order to do them; optional>]}
 Write approach and why in the user's language, in plain words.`;
 
+/** CI-249: the AI Agent card's re-plan call: an item may also be split. */
+export const PIECES_REPLAN_SYSTEM_PROMPT = REPLAN_SYSTEM_PROMPT
+	.replace('known.\nReply', `known;\n- "split": the item is too large: 2 to ${MAX_SPLIT_PIECES} smaller pieces of it instead, each with one result that can be checked, the first one the simplest that works.\nReply`)
+	.replace('or "answer","approach"', 'or "answer" or "split","approach"')
+	.replace('; optional>]}', '; optional>],"pieces":[{"title":"...","done_when":"...","output":"change" or "answer"}] (split only)}')
+	// a real run was sent the wrong way by a re-plan that made up how the code had to behave
+	+ '\nYou have not seen the files: do not state how something must behave. Say which file to read or what to print to find out, then what to do.';
+
 export interface IReplanDecision {
 	readonly answerNow: boolean;
 	readonly approach: string;
 	readonly why: string;
 	readonly order?: number[];
+	/** CI-249: the pieces the item is split into. */
+	readonly pieces?: readonly IIntentPlanItem[];
 }
 
 /** CI-247: what a re-plan of an AI Agent card's item also gets. */
@@ -881,7 +1064,7 @@ export interface IReplanExtra {
 /** The user message of the re-plan call. */
 export function buildReplanRequest(request: string, timeline: IIntentTimeline, item: number, trigger: string, languageRule: string | undefined, extra?: IReplanExtra): string {
 	const it = timeline.items.find(i => i.n === item);
-	const tried = timeline.entries.filter(e => e.item === item && e.k !== 'done').map(e => e.k === 'step'
+	const tried = timeline.entries.filter(e => e.item === item && e.k !== 'done' && !(e.k === 'replan' && (e.split || e.remind))).map(e => e.k === 'step'
 		? `- ${e.tool}${e.why ? `: ${e.why}` : ''} -> ${e.state === 'failed' ? 'failed' : e.state === 'blocked' ? 'not run (repeat)' : 'ran'}${e.verdict ? `, verdict ${e.verdict}${e.verdictWhy ? ` (${e.verdictWhy})` : ''}` : ''}`
 		: `- changed approach: ${e.k === 'replan' ? e.approach : ''}`);
 	return [
@@ -894,6 +1077,8 @@ export function buildReplanRequest(request: string, timeline: IIntentTimeline, i
 		'',
 		`=== ITEM ${item}: ${it?.title ?? ''} ===`,
 		`Why it is checked now: ${trigger}`,
+		// CI-249
+		...(extra && it?.output === 'change' ? [`Its output is a change. Made so far: ${it.made?.changes.length ? it.made.changes.slice(-10).join(', ') : 'nothing'}.`] : []),
 		...(extra?.repeated?.length ? ['These calls were repeated and brought nothing new:', ...extra.repeated.map(r => `- ${r}`)] : []),
 		extra?.allTried ? 'Everything already tried (oldest first):' : 'What was tried (oldest first):',
 		...(extra?.allTried ? extra.allTried.map(l => `- ${l}`) : tried.length ? tried.slice(-12) : ['- (nothing yet)']),
@@ -910,7 +1095,9 @@ export function parseReplan(reply: string): IReplanDecision {
 	if (json) {
 		const decision = str(json.decision).toLowerCase();
 		const order = Array.isArray(json.order) ? (json.order as unknown[]).map(Number).filter(n => Number.isInteger(n) && n > 0) : undefined;
-		return { answerNow: decision.startsWith('answer'), approach: str(json.approach), why: str(json.why), ...(order?.length ? { order } : {}) };
+		// CI-249
+		const pieces = decision.startsWith('split') && Array.isArray(json.pieces) ? (json.pieces as unknown[]).map(p => typeof p === 'string' ? { title: str(p), doneWhen: '' } : planItemOf(p, true)).filter(p => p.title) : [];
+		return { answerNow: decision.startsWith('answer'), approach: str(json.approach), why: str(json.why), ...(order?.length ? { order } : {}), ...(pieces.length > 1 ? { pieces } : {}) };
 	}
 	const text = stripThinking(reply).replace(/\s+/g, ' ').trim();
 	return text ? { answerNow: false, approach: text.length > 300 ? `${text.slice(0, 297)}...` : text, why: '' } : { answerNow: true, approach: '', why: 'The re-plan call wrote nothing.' };
@@ -929,6 +1116,9 @@ export interface IIntentResumeItem extends IIntentPlanItem {
 	readonly changes: number;
 	/** What was tried for it, one line each (oldest first). */
 	readonly tried: readonly string[];
+	/** CI-249 */
+	readonly made?: IItemMade;
+	readonly noChange?: string;
 }
 
 /** The plan of a run that did not finish. `forRequest`: the request it was made from (another request gets a new plan; undefined: read from a record before CI-247). */
@@ -943,11 +1133,14 @@ export interface IIntentResume {
 /** At most this many lines of what was tried are kept per item, each cut to MAX_TRIED_CHARS. */
 const MAX_TRIED_LINES = 30;
 const MAX_TRIED_CHARS = 300;
+/** CI-249: at most this many names / findings are kept per item, each cut to MAX_MADE_CHARS. */
+const MAX_MADE = 40;
+const MAX_MADE_CHARS = 200;
 
 /** A saved plan (undefined when it is not a usable one). */
 export function readIntentResume(value: unknown): IIntentResume | undefined {
 	const r = value as Partial<IIntentResume> | undefined;
-	if (!r || typeof r !== 'object' || r.v !== 1 || !Array.isArray(r.items) || !r.items.length || r.items.length > MAX_PLAN_ITEMS) {
+	if (!r || typeof r !== 'object' || r.v !== 1 || !Array.isArray(r.items) || !r.items.length || r.items.length > MAX_RUN_PIECES) {
 		return undefined;
 	}
 	const count = (v: unknown, min: number, max: number) => Math.min(max, Math.max(min, Math.floor(Number(v)) || min));
@@ -961,21 +1154,35 @@ export function readIntentResume(value: unknown): IIntentResume | undefined {
 			state: it.state === 'aside' || it.state === 'done' || it.state === 'answered' ? it.state : 'open',
 			...(it.evidence ? { evidence: str(it.evidence) } : {}),
 			round: count(it.round, 1, PLAN_ROUNDS), changes: count(it.changes, 0, MAX_REPLANS_PER_ITEM),
-			tried: Array.isArray(it.tried) ? it.tried.map(str).filter(Boolean).slice(-MAX_TRIED_LINES) : []
+			tried: Array.isArray(it.tried) ? it.tried.map(str).filter(Boolean).slice(-MAX_TRIED_LINES) : [],
+			// CI-249
+			...outputFields(it, str)
 		});
 	}
 	return { v: 1, ...(typeof r.forRequest === 'number' ? { forRequest: r.forRequest } : {}), items, order: validOrder(r.order, items.length), ...(r.orderWhy ? { orderWhy: str(r.orderWhy) } : {}) };
 }
 
+/** CI-249: the output fields of an item, copied (`f`: applied to each text); empty for a plan without them. */
+function outputFields(it: { readonly output?: ItemOutput; readonly made?: IItemMade; readonly noChange?: string }, f: (text: string) => string = t => t): { output?: ItemOutput; made?: IItemMade; noChange?: string } {
+	const list = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').map(f).slice(-MAX_MADE) : [];
+	return {
+		...(it.output === 'change' || it.output === 'answer' ? { output: it.output } : {}),
+		...(it.made && typeof it.made === 'object' ? { made: { changes: list(it.made.changes), checks: list(it.made.checks), found: list(it.made.found) } } : {}),
+		...(typeof it.noChange === 'string' && it.noChange ? { noChange: f(it.noChange) } : {})
+	};
+}
+
 /** The saved plan with `f` applied to its texts (secrets are masked before it is saved). */
 export function mapIntentResume(r: IIntentResume, f: (text: string) => string): IIntentResume {
-	return { ...r, items: r.items.map(it => ({ ...it, title: f(it.title), doneWhen: f(it.doneWhen), ...(it.whyHere ? { whyHere: f(it.whyHere) } : {}), ...(it.evidence ? { evidence: f(it.evidence) } : {}), tried: it.tried.map(f) })), ...(r.orderWhy ? { orderWhy: f(r.orderWhy) } : {}) };
+	return { ...r, items: r.items.map(it => ({ ...it, title: f(it.title), doneWhen: f(it.doneWhen), ...(it.whyHere ? { whyHere: f(it.whyHere) } : {}), ...(it.evidence ? { evidence: f(it.evidence) } : {}), tried: it.tried.map(f), ...outputFields(it, f) })), ...(r.orderWhy ? { orderWhy: f(r.orderWhy) } : {}) };
 }
 
 /** Where a saved plan stands, for the task of the next round (after {@link planBlock}). */
 export function resumedPlanBlock(r: IIntentResume): string {
 	const word = (it: IIntentResumeItem) => it.state === 'aside' ? `set aside after ${MAX_REPLANS_PER_ITEM} changes of approach; you come back to it when the others are finished` : it.state === 'open' ? 'not finished' : `${it.state}${it.evidence ? `: ${it.evidence}` : ''}`;
-	return `\nWhere the plan stands (from the earlier round):\n${r.items.map((it, i) => `${i + 1}. ${word(it)}`).join('\n')}`;
+	// CI-249
+	const made = (it: IIntentResumeItem) => `${it.made?.changes.length ? `; changed so far: ${it.made.changes.slice(-10).join(', ')}` : ''}${it.made?.found.length ? `; found so far: ${it.made.found.slice(-5).join(' / ')}` : ''}`;
+	return `\nWhere the plan stands (from the earlier round):\n${r.items.map((it, i) => `${i + 1}. ${word(it)}${made(it)}`).join('\n')}`;
 }
 
 /** CI-247: the items that could not be finished, each with why. */
@@ -1017,7 +1224,7 @@ export function planOfCappedRun(t: IIntentTimeline | undefined): IIntentResume |
 			title: it.title, doneWhen: it.doneWhen, ...(it.whyHere ? { whyHere: it.whyHere } : {}),
 			state: it.state === 'failed' ? 'aside' : it.state === 'done' || it.state === 'answered' ? it.state : 'open',
 			...(it.evidence && it.state !== 'failed' ? { evidence: it.evidence } : {}),
-			round: 1, changes: it.state === 'failed' ? MAX_REPLANS_PER_ITEM : 0, tried: triedOf(t, it.n)
+			round: 1, changes: it.state === 'failed' ? MAX_REPLANS_PER_ITEM : 0, tried: triedOf(t, it.n), ...outputFields(it)
 		}))
 	});
 }
@@ -1079,6 +1286,12 @@ export class IntentTracker {
 	private rejectedTurnsInRow = 0;
 	private finalReminded = false;
 	private pendingBelow: IIntentStepEntry[] = [];
+	// CI-249
+	/** Per item: its steps since its last output, when the next reminder to write is due, and the distance to it. */
+	private readonly idle = new Map<number, { steps: number; next: number; gap: number }>();
+	/** item_done of change items without a change so far: decided when the results of the step are there. */
+	private pendingDone: { item: number; evidence: string; by: number }[] = [];
+	private wasSplit = false;
 
 	/**
 	 * `light` (UI-196, the Standard thinking level): the gate asks only Reason and Expected, and a one-item plan has no
@@ -1088,7 +1301,7 @@ export class IntentTracker {
 		this.timeline = {
 			v: 1,
 			...(light ? { light: true } : {}),
-			items: plan.items.map((it, i) => ({ n: i + 1, title: it.title, doneWhen: it.doneWhen, ...(it.whyHere ? { whyHere: it.whyHere } : {}), state: 'open' as IntentItemState })),
+			items: plan.items.map((it, i) => ({ n: i + 1, title: it.title, doneWhen: it.doneWhen, ...(it.whyHere ? { whyHere: it.whyHere } : {}), ...(it.output ? { output: it.output } : {}), state: 'open' as IntentItemState })),
 			order: [...plan.order],
 			...(plan.orderWhy ? { orderWhy: plan.orderWhy } : {}),
 			...(planNote ? { planNote } : {}),
@@ -1131,6 +1344,8 @@ export class IntentTracker {
 			this.rounds.set(it.n, saved.round);
 			this.replans.set(it.n, saved.changes);
 			this.triedBefore.set(it.n, saved.tried);
+			const { made, noChange } = outputFields(saved);
+			Object.assign(it, made ? { made } : {}, noChange ? { noChange } : {});
 		});
 		this.active = undefined;
 		this.activate(this.nextOpen());
@@ -1149,7 +1364,7 @@ export class IntentTracker {
 				state: it.state === 'aside' || it.state === 'failed' ? 'aside' : left.includes(it.n) ? 'open' : it.state === 'done' ? 'done' : 'answered',
 				...(it.evidence && it.state !== 'failed' ? { evidence: it.evidence } : {}),
 				round: it.state === 'failed' ? 1 : this.roundOf(it.n), changes: it.state === 'failed' ? MAX_REPLANS_PER_ITEM : this.replansOf(it.n),
-				tried: this.tried(it.n)
+				tried: this.tried(it.n), ...outputFields(it)
 			}))
 		};
 	}
@@ -1257,7 +1472,7 @@ export class IntentTracker {
 			if (!fields.progress) {
 				missing.push('progress');
 			}
-			if (!fields.decision?.kind) {
+			if (!fields.decision?.kind || (fields.decision.kind === 'split' && !this.twoRounds)) {
 				missing.push('decision');
 			}
 		}
@@ -1316,10 +1531,16 @@ export class IntentTracker {
 						s.auto = [...new Set([...(s.auto ?? []), ...missed])];
 					}
 					if (!s.progress || s.progress.auto) {
-						s.progress = fields.progress ? { level: fields.progress.level, ...(fields.progress.why ? { why: fields.progress.why } : {}) } : autoProgress(s);
+						// CI-249: a finding of an item that does not record any stays in the AI's words
+						const p = fields.progress;
+						const why = [p?.why, p?.found && !this.records(s.item) ? p.found : ''].filter(Boolean).join('; ');
+						s.progress = p ? { level: p.level, ...(why ? { why } : {}) } : autoProgress(s);
 					}
 				}
 				// CI-247: a check of a step from before the change of approach says nothing about the new one
+				if (fields.progress?.found) {
+					this.addFinding(prev, fields.progress.found);
+				}
 				if (fields.verdict && !(this.twoRounds && (prev.no ?? 0) <= (this.replanAt.get(prev.item) ?? 0))) {
 					this.notsInRow.set(prev.item, fields.verdict === 'not' ? (this.notsInRow.get(prev.item) ?? 0) + 1 : 0);
 				}
@@ -1358,6 +1579,10 @@ export class IntentTracker {
 				if (wrong?.no !== undefined && wrong.change) {
 					this.markWrong(wrong, d.why, judged, entry, change);
 				}
+			} else if (d?.kind === 'split' && this.twoRounds) {
+				// CI-249: the item this call works on is split (its first piece keeps the number, so this call belongs to it)
+				judged.decision = { kind: 'split', ...(d.approach ? { approach: d.approach } : {}) };
+				this.checks.push(this.splitItem(n, d.pieces ?? [], '', judged.no) ? this.splitText(n) : `Item ${n} was not split: a plan has at most ${MAX_RUN_PIECES} items.`);
 			} else if (d?.kind === 'continue') {
 				judged.decision = { kind: 'continue', ...(d.why ? { why: d.why } : {}) };
 			} else {
@@ -1412,8 +1637,14 @@ export class IntentTracker {
 				...(typeof args.new_text === 'string' ? { newText: args.new_text } : {})
 			});
 		}
-		if (fields.done) {
-			this.markDone(fields.done.item ?? n, fields.done.evidence, n);
+		for (const d of fields.done ? [fields.done, ...(fields.done.also ?? [])] : []) {
+			const done = { item: d.item ?? n, evidence: d.evidence, by: n };
+			if (lacksChange(this.item(done.item)) && !noChangeReason(done.evidence)) {
+				// CI-249: this very call may make the change (or the change that covers it)
+				this.pendingDone.push(done);
+			} else {
+				this.markDone(done.item, done.evidence, done.by);
+			}
 		}
 		return this.lastStep;
 	}
@@ -1489,8 +1720,8 @@ export class IntentTracker {
 		this.checks.push(line);
 	}
 
-	/** A step's result; `text`: the tool result (UI-190: the Result sentence). */
-	onResult(index: number, state: IntentStepState, text?: string): void {
+	/** A step's result; `text`: the tool result (UI-190: the Result sentence); `output`: what it produced (CI-249). */
+	onResult(index: number, state: IntentStepState, text?: string, output?: IStepOutput): void {
 		const e = this.timeline.entries[index];
 		if (e?.k !== 'step') {
 			return;
@@ -1502,6 +1733,174 @@ export class IntentTracker {
 		if (e.change && e.no !== undefined) {
 			this.afterChange(e);
 		}
+		if (this.twoRounds) {
+			this.noteOutput(e, index, output);
+		}
+	}
+
+	// ----- CI-249: what the steps produced -----
+
+	private madeOf(it: IIntentItem): IItemMade {
+		return it.made ??= { changes: [], checks: [], found: [] };
+	}
+
+	private addMade(list: string[], what: string): void {
+		const text = clip(what.replace(/\s+/g, ' ').trim(), MAX_MADE_CHARS);
+		if (text && !list.includes(text)) {
+			list.push(text);
+			list.splice(0, Math.max(0, list.length - MAX_MADE));
+		}
+	}
+
+	private idleOf(n: number): { steps: number; next: number; gap: number } {
+		let idle = this.idle.get(n);
+		if (!idle) {
+			this.idle.set(n, idle = { steps: 0, next: REMIND_TO_WRITE_AFTER, gap: REMIND_TO_WRITE_AFTER });
+		}
+		return idle;
+	}
+
+	private noteOutput(e: IIntentStepEntry, index: number, output: IStepOutput | undefined): void {
+		const it = this.item(e.item);
+		if (!it) {
+			return;
+		}
+		e.made = output?.changed ? 'change' : output?.passed ? 'check' : 'none';
+		if (output?.changed) {
+			const made = this.madeOf(it);
+			output.changed.forEach(c => this.addMade(made.changes, c));
+			e.madeWhat = clip(output.changed.join(', '), MAX_MADE_CHARS);
+			this.onRealChange(index);
+		} else if (output?.passed) {
+			this.addMade(this.madeOf(it).checks, output.passed);
+			e.madeWhat = clip(output.passed, MAX_MADE_CHARS);
+		}
+		// a command that passes before the item changed anything checks nothing of it yet
+		if (output?.changed || (output?.passed && it.made?.changes.length)) {
+			this.idle.delete(e.item);
+		} else {
+			this.idleOf(e.item).steps++;
+		}
+	}
+
+	/** Whether findings are recorded for item `n`: any item of the AI Agent card but a change item. */
+	private records(n: number): boolean {
+		return this.twoRounds && this.item(n)?.output !== 'change';
+	}
+
+	/** A finding the AI named for step `e` of an item that is no change item (the same words again are not new). */
+	private addFinding(e: IIntentStepEntry, found: string): void {
+		const it = this.item(e.item);
+		if (!it || !this.records(it.n)) {
+			return;
+		}
+		const key = (t: string) => t.toLowerCase().replace(/[\s.,;:"'`]+/g, ' ').trim();
+		const made = this.madeOf(it);
+		const text = clip(found.replace(/\s+/g, ' ').trim(), MAX_MADE_CHARS);
+		if (!made.found.some(f => key(f) === key(text))) {
+			this.addMade(made.found, text);
+			if (e.made === 'none') {
+				e.made = 'found';
+				e.madeWhat = text;
+			}
+		}
+	}
+
+	/** After the results of a model turn: the item_done of change items that had no change before it; whether there was any. */
+	settleDone(): boolean {
+		const pending = this.pendingDone.splice(0);
+		pending.forEach(d => this.markDone(d.item, d.evidence, d.by));
+		return pending.length > 0;
+	}
+
+	/** Whether item `n` still needs a change (or the reason why none is needed). */
+	needsChange(n: number): boolean {
+		return lacksChange(this.item(n));
+	}
+
+	/** Why a change item without a change of its own counts as done (the AI's words); undefined: it does not. */
+	private whyNoChange(words: string | undefined): string | undefined {
+		return noChangeReason(words) ?? (anyChange(this.timeline) ? words?.trim() || undefined : undefined);
+	}
+
+	/** The question about change items without a change, before the run ends. */
+	private unchangedText(left: readonly IIntentItem[], reason: string): string {
+		const names = left.map(it => `item ${it.n} (${it.title})`).join(', ');
+		return anyChange(this.timeline)
+			? `no change is recorded for ${names}. If something is missing there, do it now. If other changes cover it, change nothing more: answer again and say what covers it.`
+			: `nothing was changed for ${names}. Make the change now, or ${reason}`;
+	}
+
+	/**
+	 * The reminder to write, when the change item worked on had enough steps without output; undefined: not due. It never
+	 * ends anything; the caller leaves it out while another message about the same stall is due.
+	 */
+	writeReminder(): string | undefined {
+		const it = this.item(this.active);
+		const idle = it && this.idle.get(it.n);
+		if (!this.twoRounds || it?.output !== 'change' || !idle || idle.steps < idle.next) {
+			return undefined;
+		}
+		const again = idle.gap > REMIND_TO_WRITE_AFTER;
+		idle.gap *= 2;
+		idle.next = idle.steps + idle.gap;
+		this.timeline.entries.push({ k: 'replan', item: it.n, approach: '', why: '', remind: idle.steps });
+		return `Item ${it.n} (${it.title}): ${idle.steps} steps ${it.made?.changes.length ? 'since its last change' : 'and no change yet'}. Write a first working version of this piece now with what you know, and look up the rest when you need it.${again ? ` Too large? ${STEP_FIELDS.decision} "split: <piece> | <piece>".` : ''}`;
+	}
+
+	/** Before a call that ends the run (`done`: its item_done): once, what to do about change items without a change. */
+	endReminder(done?: IStepFields['done']): string | undefined {
+		for (const d of done ? [done, ...(done.also ?? [])] : []) {
+			if (d.item !== undefined && this.whyNoChange(d.evidence)) {
+				this.markDone(d.item, d.evidence, d.item);
+			}
+		}
+		const left = this.timeline.items.filter(it => lacksChange(it) && it.state !== 'failed');
+		if (!left.length || this.finalReminded || this.light) {
+			return undefined;
+		}
+		this.finalReminded = true;
+		return `Not yet: ${this.unchangedText(left, `send ${STEP_FIELDS.done} "<n>: no change needed: <why>".`)}`;
+	}
+
+	/** Splits item `n`: the first piece keeps its number and what it had, the others get new numbers right after it. */
+	private splitItem(n: number, wanted: readonly IIntentPlanItem[], why: string, fromStep?: number): boolean {
+		const items = this.timeline.items;
+		const i = items.findIndex(x => x.n === n);
+		const pieces = joinOver(wanted, Math.min(MAX_SPLIT_PIECES, MAX_RUN_PIECES - items.length + 1));
+		if (i < 0 || this.finished(n) || pieces.length < 2) {
+			return false;
+		}
+		const { whyHere: _whyHere, ...old } = items[i];
+		const outputOf = (p: IIntentPlanItem) => p.output ?? old.output;
+		const first = pieces[0];
+		items[i] = { ...old, title: first.title, doneWhen: first.doneWhen, output: outputOf(first) };
+		const numbers = [n];
+		for (const p of pieces.slice(1)) {
+			const next = Math.max(...items.map(x => x.n)) + 1;
+			items.push({ n: next, title: p.title, doneWhen: p.doneWhen, ...(outputOf(p) ? { output: outputOf(p) } : {}), state: 'open' });
+			// a split gives no new stalls (MAX_STALLS_PER_ITEM stays a hard total)
+			this.stalls.set(next, this.stalls.get(n) ?? 0);
+			numbers.push(next);
+		}
+		this.timeline.order.splice(this.timeline.order.indexOf(n) + 1, 0, ...numbers.slice(1));
+		this.timeline.entries.push({ k: 'replan', item: n, approach: '', why, split: numbers, was: old.title, ...(fromStep !== undefined ? { byModel: true, fromStep } : {}) });
+		this.notsInRow.delete(n);
+		this.idle.delete(n);
+		this.wasSplit = true;
+		return true;
+	}
+
+	/** What the model reads about the split of item `n`. */
+	private splitText(n: number): string {
+		const e = [...this.timeline.entries].reverse().find(x => x.k === 'replan' && x.item === n && x.split);
+		const lines = e?.k === 'replan' ? (e.split ?? []).map(k => this.item(k)).filter((x): x is IIntentItem => !!x).map(x => planItemLine(x.n, x)) : [];
+		return `Item ${n} is split into smaller pieces:\n${lines.join('\n')}\nOrder: ${this.timeline.order.join(' → ')}. Finish item ${n} first.`;
+	}
+
+	/** The items as they are now, for the task of a new conversation (empty when nothing was split). */
+	splitPlanBlock(): string {
+		return this.wasSplit ? `\nItems were split since; the plan is now:\n${this.timeline.items.map(x => planItemLine(x.n, x)).join('\n')}\nOrder: ${this.timeline.order.join(' → ')}` : '';
 	}
 
 	/** UI-190: a change ran: link it to an earlier change of the same target it redoes (a failed one) or overwrites. */
@@ -1578,12 +1977,19 @@ export class IntentTracker {
 	finalReminder(): string | undefined {
 		// a failed change: nothing was changed; a claim of it is corrected by the completion check (UI-186)
 		const open = this.unfixed().filter(e => !e.wrong?.failed);
+		// CI-249: a change item without a change, unless the answer itself says it was not done
+		const unchanged = this.timeline.items.filter(it => lacksChange(it) && it.state !== 'failed' && this.parsedEval?.items.get(it.n)?.verdict !== 'not');
 		// UI-196 (Standard): no fix round (the Decision field is not asked for)
-		if (!open.length || this.finalReminded || this.light) {
+		if ((!open.length && !unchanged.length) || this.finalReminded || this.light) {
 			return undefined;
 		}
 		this.finalReminded = true;
-		return open.map(e => `Not fixed: step ${e.no} (${e.act}) ${e.wrong?.why ? `was wrong: ${e.wrong.why}` : `may be wrong: ${e.wrong?.signal ?? ''}`}.`).join(' ') + ` Fix it now (${STEP_FIELDS.decision} "fix <step>: <why it was wrong>"), or say in your answer that it was not fixed and why.`;
+		const ask = unchanged.length ? this.unchangedText(unchanged, 'give the reason in the [eval] block: "item <n>: met: no change needed: <why>; progress: done".') : '';
+		const noChange = ask.charAt(0).toUpperCase() + ask.slice(1);
+		if (!open.length) {
+			return noChange;
+		}
+		return (noChange ? `${noChange} ` : '') + open.map(e => `Not fixed: step ${e.no} (${e.act}) ${e.wrong?.why ? `was wrong: ${e.wrong.why}` : `may be wrong: ${e.wrong?.signal ?? ''}`}.`).join(' ') + ` Fix it now (${STEP_FIELDS.decision} "fix <step>: <why it was wrong>"), or say in your answer that it was not fixed and why.`;
 	}
 
 	/** Marks item `n` done (`by`: the item of the call that said so). */
@@ -1591,6 +1997,15 @@ export class IntentTracker {
 		const it = this.item(n);
 		if (!it || it.state === 'done') {
 			return;
+		}
+		if (lacksChange(it)) {
+			// CI-249: a change item is not done with nothing changed, unless the AI says why
+			const why = this.whyNoChange(evidence);
+			if (!why) {
+				this.checks.push(`Item ${n} is not done yet: no file, ticket or template was changed for it. Make the change, or send ${STEP_FIELDS.done} "${n}: no change needed: <why>".`);
+				return;
+			}
+			it.noChange = clip(why, MAX_MADE_CHARS);
 		}
 		// marked done while working on another item, with no step of its own: covered by the item finished last (else the
 		// item worked on now). A step of its own that finishes it is its own work, not "covered".
@@ -1601,6 +2016,10 @@ export class IntentTracker {
 		}
 		it.state = 'done';
 		it.evidence = evidence;
+		if (it.output === 'answer' && this.twoRounds && evidence && !it.made?.found.length) {
+			// CI-249: its answer is its finding
+			this.addMade(this.madeOf(it).found, evidence);
+		}
 		if (coveredBy !== undefined) {
 			it.coveredBy = coveredBy;
 		}
@@ -1695,8 +2114,10 @@ export class IntentTracker {
 
 	/** CI-247: before a call that ends the run (`done`: its item_done): whether set-aside items are still left. */
 	asideLeft(done?: IStepFields['done']): boolean {
-		if (done?.item !== undefined && this.isAside(done.item)) {
-			this.markDone(done.item, done.evidence, done.item);
+		for (const d of done ? [done, ...(done.also ?? [])] : []) {
+			if (d.item !== undefined && this.isAside(d.item)) {
+				this.markDone(d.item, d.evidence, d.item);
+			}
 		}
 		return this.timeline.items.some(it => it.state === 'aside');
 	}
@@ -1704,8 +2125,8 @@ export class IntentTracker {
 	/** CI-247: an answer without a tool call came: the set-aside items its [eval] block checks "met" are done; whether others are left. */
 	asideLeftAfterAnswer(): boolean {
 		for (const [n, said] of this.parsedEval?.items ?? []) {
-			if (said.verdict === 'met' && this.isAside(n)) {
-				this.markDone(n, said.conclusion ?? said.why ?? '', n);
+			if (said.verdict === 'met' && this.isAside(n) && (!lacksChange(this.item(n)) || this.whyNoChange(said.why))) {
+				this.markDone(n, lacksChange(this.item(n)) ? said.why ?? '' : said.conclusion ?? said.why ?? '', n);
 			}
 		}
 		return this.asideLeft();
@@ -1726,6 +2147,9 @@ export class IntentTracker {
 	startReplan(n: number, reason: string, stalled = false): 'call' | 'cap' | 'aside' | 'fresh' {
 		this.notsInRow.delete(n);
 		this.replanAt.set(n, this.stepCount);
+		// CI-249: a change of approach is a message of its own: the reminder to write waits for a new row of steps
+		const idle = this.idleOf(n);
+		idle.next = Math.max(idle.next, idle.steps + REMIND_TO_WRITE_AFTER);
 		const last = stalled && this.lastStall(n);
 		const total = stalled ? this.stalls : this.notChanges;
 		total.set(n, (total.get(n) ?? 0) + 1);
@@ -1760,6 +2184,13 @@ export class IntentTracker {
 
 	/** The re-plan call's decision for item `n` (a new order of the items still to do is kept when it names them all). */
 	applyReplan(n: number, d: IReplanDecision, back?: 'return' | 'only'): void {
+		// CI-249: the item is split; without room for more items its first piece is the new approach
+		if (d.pieces && this.splitItem(n, d.pieces, d.why)) {
+			return;
+		}
+		if (d.pieces) {
+			d = { ...d, approach: d.approach || d.pieces[0].title };
+		}
 		let order: number[] | undefined;
 		if (d.order?.length) {
 			const left = this.timeline.order.filter(x => !this.finished(x));
@@ -1792,7 +2223,10 @@ export class IntentTracker {
 		const name = `item ${n}${it ? ` (${it.title})` : ''}`;
 		const next = this.active !== undefined && this.active !== n ? ` Go on with item ${this.active}.` : '';
 		let text: string;
-		if (outcome === 'aside') {
+		const last = this.timeline.entries.at(-1);
+		if (typeof outcome === 'object' && last?.k === 'replan' && last.split) {
+			text = `PLAN CHANGE. ${this.splitText(n)}${outcome.why ? ` Why: ${outcome.why}` : ''}`;
+		} else if (outcome === 'aside') {
 			text = `PLAN CHANGE: ${name} is set aside for now after ${MAX_REPLANS_PER_ITEM} changes of approach. It is not given up: you come back to it when the other items are finished.${next}`;
 		} else if (back && outcome !== 'cap') {
 			const tried = this.tried(n).filter(l => l !== clip(`approach: ${outcome.approach}`, MAX_TRIED_CHARS));
@@ -1824,7 +2258,7 @@ export class IntentTracker {
 		}
 		const changes = this.steps().filter(e => e.step === step && e.change && e.state !== 'blocked');
 		if (changes.length) {
-			parts.push(changes.map(e => `[step ${e.no} = ${e.act}]`).join(' '));
+			parts.push(changes.map(e => `[step ${e.no} = ${e.act}${e.state === 'failed' ? ': FAILED' : ''}]`).join(' '));
 		}
 		// UI-196 (Standard): the lines asking for a "fix N" Decision are not sent (that field is not asked for)
 		const checks = this.checks.splice(0);
@@ -1876,6 +2310,17 @@ export class IntentTracker {
 				}
 				this.flagJudged(s);
 			}
+			if (parsed.last.found) {
+				this.addFinding(last, parsed.last.found);
+			}
+		}
+		// CI-249: "item 2: met: no change needed: <why>"
+		this.settleDone();
+		for (const [n, said] of parsed?.items ?? []) {
+			const words = said.why ?? said.conclusion;
+			if (said.verdict === 'met' && lacksChange(this.item(n)) && this.whyNoChange(words)) {
+				this.markDone(n, words!, n);
+			}
 		}
 		return parsed ? stripFinalEval(text) : text;
 	}
@@ -1893,12 +2338,15 @@ export class IntentTracker {
 			}
 		}
 		// CI-247: an item that had both rounds is not done, whatever the answer's own check says
-		const failed = this.twoRounds ? this.timeline.items.filter(it => it.state === 'failed') : [];
+		// CI-249: nor is a change item without a change (after the question "is something missing?" the answer is taken)
+		this.settleDone();
+		const asked = this.finalReminded && stopReason === 'done' && answered && anyChange(this.timeline);
+		const failed = this.twoRounds ? this.timeline.items.filter(it => it.state === 'failed' || (lacksChange(it) && !asked)) : [];
 		if (failed.length) {
 			const said = new Map(this.parsedEval?.items ?? []);
 			for (const it of failed) {
 				const own = said.get(it.n);
-				said.set(it.n, { ...(own?.conclusion ? { conclusion: own.conclusion } : {}), verdict: 'not', ...(own?.verdict !== 'met' && own?.why ? { why: own.why } : it.evidence ? { why: it.evidence } : {}), progress: own?.progress && own.progress !== 'done' ? own.progress : 'none' });
+				said.set(it.n, { ...(own?.conclusion ? { conclusion: own.conclusion } : {}), verdict: 'not', ...(own?.verdict !== 'met' && own?.why ? { why: own.why } : it.evidence ? { why: it.evidence } : lacksChange(it) ? { why: NO_CHANGE_MADE } : {}), progress: own?.progress && own.progress !== 'done' ? own.progress : 'none' });
 			}
 			this.parsedEval = { items: said, ...(this.parsedEval?.last ? { last: this.parsedEval.last } : {}), ...(this.parsedEval?.done?.yes === false ? { done: this.parsedEval.done } : {}), ...(this.parsedEval?.next && this.parsedEval.next.kind !== 'done' ? { next: this.parsedEval.next } : {}) };
 		}
@@ -1948,6 +2396,10 @@ export class IntentTracker {
 function autoProgress(e: IIntentStepEntry): IStepProgress {
 	if (e.wrong) {
 		return { level: 'back', auto: true };
+	}
+	if (e.made === 'none') {
+		// CI-249: it met its expectation, but it produced nothing
+		return { level: 'none', auto: true };
 	}
 	switch (e.verdict) {
 		case 'met': return { level: 'forward', auto: true };
@@ -2076,6 +2528,19 @@ export interface IntentWords {
 	readonly actions: (n: number) => string;
 	readonly stepsRange: (a: number, b: number) => string;
 	readonly reasonCounts: (own: number, same: number, auto: number) => string;
+	// CI-249
+	readonly output: Readonly<Record<ItemOutput, string>>;
+	readonly readOnly: string;
+	readonly nothingProduced: string;
+	readonly noFinding: string;
+	readonly noChangeYet: string;
+	readonly aiSaid: string;
+	readonly made: Readonly<Record<'change' | 'check' | 'found', string>>;
+	readonly noChangeNeeded: string;
+	readonly noOwnChange: string;
+	readonly idleSteps: (n: number) => string;
+	readonly split: string;
+	readonly remind: (steps: number) => string;
 }
 
 const WORDS: IntentWords = {
@@ -2106,7 +2571,7 @@ const WORDS: IntentWords = {
 	notGiven: 'not given',
 	notChecked: 'not checked yet',
 	level: { back: 'went backwards', none: 'no progress', little: 'moved a little', half: 'about half done', most: 'mostly done', done: 'item done', forward: 'moved forward', unknown: 'not known' },
-	decision: { continue: 'Continue', fix: 'Fix', change: 'Change direction' },
+	decision: { continue: 'Continue', fix: 'Fix', change: 'Change direction', split: 'Split into smaller pieces' },
 	fixStep: (n: number) => `Fix step ${n}`,
 	fixDoneIn: (n: number) => `fixed in step ${n}`,
 	fixNotDone: 'not fixed yet',
@@ -2137,7 +2602,19 @@ const WORDS: IntentWords = {
 	sameAbove: 'same as above',
 	actions: (n: number) => `${n} actions`,
 	stepsRange: (a: number, b: number) => `Steps ${a}-${b}`,
-	reasonCounts: (own: number, same: number, auto: number) => `Reasons: ${own} own · ${same} "same as above" · ${auto} filled in automatically`
+	reasonCounts: (own: number, same: number, auto: number) => `Reasons: ${own} own · ${same} "same as above" · ${auto} filled in automatically`,
+	output: { change: 'Output: a change', answer: 'Output: an answer' },
+	readOnly: 'Read only',
+	nothingProduced: 'nothing produced yet',
+	noFinding: 'no new finding',
+	noChangeYet: 'No change made yet',
+	aiSaid: 'the AI said',
+	made: { change: 'Changed', check: 'Passed', found: 'Found' },
+	noChangeNeeded: 'No change needed',
+	noOwnChange: 'No change of its own',
+	idleSteps: (n: number) => `${n} produced nothing`,
+	split: 'Split into smaller pieces',
+	remind: (steps: number) => `Reminded to write a first version (${steps} steps without a change)`
 };
 
 /**
@@ -2217,6 +2694,12 @@ export function entryText(t: IIntentTimeline, e: IIntentEntry): string {
 			if (e.capped) {
 				return `${w.capped}${e.why ? `${colon}${e.why}` : ''}`;
 			}
+			if (e.remind) {
+				return w.remind(e.remind);
+			}
+			if (e.split) {
+				return `${w.split}${colon}${e.split.map(n => t.items.find(i => i.n === n)).filter((i): i is IIntentItem => !!i).map(itemTitleText).join(', ')}${e.was ? ` (was${colon}${e.was})` : ''}${e.why ? `, ${w.because} ${e.why}` : ''}`;
+			}
 			if (e.aside) {
 				return `${w.aside}${e.why ? `${colon}${e.why}` : ''}`;
 			}
@@ -2229,6 +2712,54 @@ export function entryText(t: IIntentTimeline, e: IIntentEntry): string {
 		case 'done':
 			return e.coveredBy !== undefined ? `${w.covered(e.coveredBy)}${e.evidence ? `${colon}${e.evidence}` : ''}` : `${w.doneLine}${e.evidence ? `${colon}${e.evidence}` : ''}`;
 	}
+}
+
+/** CI-249: whether a step only read (its tool neither changes nor runs anything). */
+function onlyRead(e: IIntentStepEntry): boolean {
+	return !e.change && !/(^|_)(run|execute|resume|stop)(_|$)/.test(shortTool(e.tool));
+}
+
+/** CI-249: the steps that produced nothing must not look like progress: their check mark is not green. */
+export function producedNothing(e: IIntentStepEntry): boolean {
+	return e.made === 'none';
+}
+
+/** CI-249: what a step produced ("Changed a.ts", "Read only, nothing produced yet"); undefined: not known. */
+function stepMadeText(t: IIntentTimeline, e: IIntentStepEntry): string | undefined {
+	const w = intentWords();
+	if (!e.made) {
+		return undefined;
+	}
+	if (e.made !== 'none') {
+		return `${w.made[e.made]}${': '}${e.madeWhat ?? ''}`;
+	}
+	const it = t.items.find(i => i.n === e.item);
+	const what = it?.output === 'answer' ? w.noFinding : w.nothingProduced;
+	return onlyRead(e) ? `${w.readOnly}, ${what}` : what.charAt(0).toUpperCase() + what.slice(1);
+}
+
+/** CI-249: an item's kind of output and what it produced so far; undefined: the run has no such record. */
+export function itemMadeText(t: IIntentTimeline, it: IIntentItem): string | undefined {
+	const w = intentWords();
+	const colon = ': ';
+	const list = (items: readonly string[]) => `${items.slice(0, 6).join(', ')}${items.length > 6 ? ` and ${items.length - 6} more` : ''}`;
+	const parts = [
+		...(it.made?.changes.length ? [`${w.made.change}${colon}${list(it.made.changes)}`] : []),
+		...(it.made?.checks.length ? [`${w.made.check}${colon}${list(it.made.checks)}`] : []),
+		...(it.made?.found.length ? [`${w.made.found}${colon}${list(it.made.found)}`] : []),
+		...(it.noChange ? [`${anyChange(t) ? w.noOwnChange : w.noChangeNeeded}${colon}${it.noChange}`] : [])
+	];
+	if (!it.output) {
+		return parts.length ? parts.join(' · ') : undefined;
+	}
+	const steps = t.entries.filter((e): e is IIntentStepEntry => e.k === 'step' && e.item === it.n);
+	// an answered item has its answer in the conclusion
+	const answered = it.output === 'answer' && (it.state === 'done' || it.state === 'answered');
+	if (steps.length && !answered && !(it.output === 'change' ? it.made?.changes.length || it.noChange : parts.length)) {
+		const none = it.output === 'change' ? w.nothingProduced : w.noFinding;
+		parts.push(steps.every(onlyRead) ? `${w.readOnly}, ${none}` : it.output === 'change' ? w.noChangeYet : none.charAt(0).toUpperCase() + none.slice(1));
+	}
+	return [w.output[it.output], ...parts].join(' · ');
 }
 
 /** UI-190: one labelled part of a step's chain. `kind`: auto (filled by code), warn (the AI did not give it), wrong / fix. */
@@ -2281,7 +2812,13 @@ export function stepChain(t: IIntentTimeline, e: IIntentStepEntry): IChainLine[]
 		const derived = e.state === 'failed' ? w.verdict.not : e.state === 'blocked' ? blockedWord(e, w) : '';
 		lines.push(pending ? { part: 'check', label: w.part.check, text: w.notChecked, kind: 'muted' } : { part: 'check', label: w.part.check, text: `${derived || w.notGiven} - ${w.autoMissing}`, kind: 'warn' });
 	}
-	if (e.progress) {
+	const made = stepMadeText(t, e);
+	if (made && !(pending && e.made === 'none')) {
+		// CI-249: what the step really produced, then the AI's own words about it
+		const p = e.progress;
+		const said = p && !p.auto ? `${w.level[p.level]}${p.why ? `${colon}${p.why}` : ''}` : '';
+		lines.push({ part: 'progress', label: w.part.progress, text: `${made}${said ? ` (${w.aiSaid}${colon}${said})` : ''}`, ...(e.made === 'none' ? { kind: 'muted' as const } : {}) });
+	} else if (e.progress) {
 		const p = e.progress;
 		const text = `${w.level[p.level]}${p.why ? `${colon}${p.why}` : ''}`;
 		lines.push({ part: 'progress', label: w.part.progress, text: p.auto ? (missing.has('progress') ? `${text} - ${w.autoMissing}` : `${text}${w.auto}`) : text, ...(p.auto ? { kind: missing.has('progress') ? 'warn' as const : 'auto' as const } : {}) });
@@ -2299,6 +2836,8 @@ export function stepChain(t: IIntentTimeline, e: IIntentStepEntry): IChainLine[]
 		} else if (d.kind === 'change') {
 			// allow-any-unicode-next-line
 			text = `${w.decision.change}${d.approach || d.why ? colon : ''}${[d.approach, d.why ? `${w.because} ${d.why}` : ''].filter(Boolean).join(', ')}`;
+		} else if (d.kind === 'split') {
+			text = `${w.decision.split}${d.approach ? `${colon}${d.approach}` : ''}`;
 		} else {
 			text = `${w.decision.continue}${why}`;
 		}
@@ -2364,7 +2903,9 @@ export function itemProgress(t: IIntentTimeline, n: number): { steps: number; me
 	const partly = steps.filter(e => e.verdict === 'partly').length;
 	const not = steps.filter(e => e.verdict === 'not').length;
 	const last = [...steps].reverse().find(e => e.progress)?.progress;
-	return { steps: steps.length, met, partly, not, text: intentWords().stepCounts(steps.length, met, partly, not), ...(last ? { last } : {}) };
+	// CI-249
+	const idle = steps.filter(producedNothing).length;
+	return { steps: steps.length, met, partly, not, text: `${intentWords().stepCounts(steps.length, met, partly, not)}${idle ? ` · ${intentWords().idleSteps(idle)}` : ''}`, ...(last ? { last } : {}) };
 }
 
 /** UI-190: the final evaluation as lines (label, text, auto). */
@@ -2468,6 +3009,10 @@ export function timelineText(t: IIntentTimeline): string {
 		if (g.entries.some(x => x.e.k === 'step' && x.e.no !== undefined)) {
 			lines.push(`  ${itemProgress(t, g.item.n).text}`);
 		}
+		const made = itemMadeText(t, g.item);
+		if (made) {
+			lines.push(`  ${made}`);
+		}
 		for (const x of g.entries) {
 			if (x.e.k === 'step' && x.e.no !== undefined) {
 				lines.push(`  - ${w.stepNo(x.e.no)} (${x.e.tool})`);
@@ -2518,7 +3063,7 @@ export function stepCallTexts(t: IIntentTimeline, calls: readonly { readonly too
  */
 export function answeredByConclusion(t: IIntentTimeline): IIntentTimeline {
 	const worked = new Set(t.entries.filter(e => e.k === 'step').map(e => e.item));
-	const out = { ...t, items: t.items.map(it => it.state === 'open' && worked.has(it.n) ? { ...it, state: 'answered' as IntentItemState } : it) };
+	const out = { ...t, items: t.items.map(it => it.state === 'open' && worked.has(it.n) && !lacksChange(it) ? { ...it, state: 'answered' as IntentItemState } : it) };
 	return out.final ? { ...out, final: buildFinalEval(out, undefined) } : out;
 }
 

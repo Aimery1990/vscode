@@ -2160,6 +2160,7 @@ export class TicketDataEngine {
 		let ticketContent = await readTicketFileResolved(this.fileService, paths.ticketMdUri);
 		let readmeContent = await this._safeRead(paths.readmeMdUri);
 		let instructionContent = await this._safeRead(paths.instructionMdUri);
+		const asBefore = [ticketContent, readmeContent, instructionContent];
 
 		// ANYAG-0368: every /Custom/ path is checked before anything is written: its card must exist, input card values
 		// must be valid for the card, and a list / entry path must find what it changes
@@ -2337,6 +2338,9 @@ export class TicketDataEngine {
 			}
 		}
 
+		// CI-249: every value was already there (an AI run then does not count it as a change)
+		const nothingChanged = !checkedCustom.freestyleSchema && [ticketContent, readmeContent, instructionContent].every((c, i) => c === asBefore[i]);
+
 		// Update Last Updated At / By in ticket.md
 		const nowFormatted = this._getFormattedDateTime();
 		ticketContent = ticketContent.replace(/^-\s*\*\*Last Updated At\*\*:\s*.*$/m, `- **Last Updated At**: ${nowFormatted}`);
@@ -2375,6 +2379,7 @@ export class TicketDataEngine {
 			ticket_path: ticketPath,
 			...(resolvedNote ? { requested_ticket_id: options.ticket_id, resolved_note: resolvedNote } : {}),
 			...(statusChange ? { status_change: statusChange } : {}),
+			...(nothingChanged ? { nothing_changed: true } : {}),
 			modified_files: [
 				ticketModified ? 'ticket.md' : null,
 				readmeModified ? 'README.md' : null,
