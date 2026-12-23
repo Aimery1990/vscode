@@ -9,6 +9,7 @@ import { ICommandClass, ICommandSegment } from './commandKind.js';
  * names in front of the AI. Before the command runs, the parts that walk folders get excludes, so protected entries
  * never enter their output (and never enter a pipe):
  * - git diff / show / log / grep / whatchanged (revisions only, no `--` of their own): `-- ':/' ':(top,exclude,icase)p'`;
+ *   the same with their own `-- <paths>`: the excludes after those paths (CI-230);
  * - grep -r: `--exclude=<name> --exclude-dir=<name>` right after `grep` (GNU and BSD grep);
  * - rg / ag: `--iglob '!<name>'` right after the name;
  * - find: `\( -ipath '*\/p' -o -iname n \) -prune -o \( <expression> \)` (with -print when it had no action);
@@ -57,10 +58,14 @@ function excludesFor(seg: ICommandSegment, spec: IExcludeSpec): { at: number; te
 	}
 	const head = seg.words[0];
 	if (name === 'git' && seg.gitContent && ['diff', 'show', 'log', 'whatchanged', 'grep'].includes(seg.gitSub ?? '')) {
+		const parts = [...spec.repoRels.map(r => `:(top,exclude,icase)${r}`), ...spec.fileNames.map(n => `:(top,exclude,glob,icase)**/${n}`), ...spec.folderNames.map(n => `:(top,exclude,glob,icase)**/${n}/**`)];
+		if (seg.gitDashDash) {
+			// CI-230: its own `-- <paths>`: the excludes go after them (git takes paths and excludes together)
+			return { at: seg.end, text: parts.length ? ` ${parts.map(q).join(' ')}` : '' };
+		}
 		if (seg.gitDashDash || !seg.gitRevsOnly) {
 			return undefined;
 		}
-		const parts = [...spec.repoRels.map(r => `:(top,exclude,icase)${r}`), ...spec.fileNames.map(n => `:(top,exclude,glob,icase)**/${n}`), ...spec.folderNames.map(n => `:(top,exclude,glob,icase)**/${n}/**`)];
 		return parts.length ? { at: seg.end, text: ` -- ${seg.gitSub === 'grep' ? '.' : q(':/')} ${parts.map(q).join(' ')}` } : { at: seg.end, text: '' };
 	}
 	if (SEARCHERS.has(name)) {
