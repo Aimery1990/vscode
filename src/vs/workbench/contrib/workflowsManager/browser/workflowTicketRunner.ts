@@ -14,6 +14,7 @@ import { IWorkflowExecutionRun } from '../common/workflowExecutionModel.js';
 import { IWorkflowExecutionService } from '../common/workflowExecutionService.js';
 import { ticketOutcomeOfWorkflowRun, workflowNodeStepResults, workflowRunFailure, workflowWaitingNodeLabel, WorkflowTicketRunOutcome } from '../common/workflowTicketRun.js';
 import { workflowNodeDetails } from './ticketRunActivityService.js';
+import { TicketRunLocation } from './ticketRunLocation.js';
 import type { IPrimitiveExecutionStepResult, ITicketRunOptions, ITicketRunResult } from './ticketWorkflowRuntime.js';
 
 /**
@@ -115,6 +116,9 @@ export async function runWorkflowTicket(deps: IWorkflowTicketRunnerDeps, req: IW
 
 	// progress: node start / end, the wait for a person, the last_run record as soon as the run ends
 	const disposables: IDisposable[] = [];
+	// CI-243: the ticket may be moved or renamed while its flowchart runs: last_run.json goes where it is then
+	const location = new TicketRunLocation(deps.fileService, ticketFolder, ticket.ticketId, req.workspace);
+	disposables.push(location);
 	const reported = new Set<string>();
 	const totalNodes = Object.keys(run.nodeStates || {}).length;
 	let startedNode: string | undefined;
@@ -129,7 +133,12 @@ export async function runWorkflowTicket(deps: IWorkflowTicketRunnerDeps, req: IW
 			const steps = failure ? [{ status: 'failed', fieldLabel: failure.node, error: failure.error }] : [];
 			lastRunWrite = (async () => {
 				await deps.whenWriteAllowed?.();
-				await writeTicketLastRunRecord(deps.fileService, ticketFolder, ticketLastRunRecordFromSteps(steps, new Date(ended.completedAt ?? Date.now()), outcome === 'stopped', req.origin));
+				const folderNow = await location.resolve();
+				if (!folderNow) {
+					deps.logService.warn(`[WorkflowTicketRunner] '${ticket.ticketId}' is no longer at ${location.folder.toString()} and was not found in its workspace: last_run.json is not written`);
+					return;
+				}
+				await writeTicketLastRunRecord(deps.fileService, folderNow, ticketLastRunRecordFromSteps(steps, new Date(ended.completedAt ?? Date.now()), outcome === 'stopped', req.origin));
 			})().catch(err => deps.logService.warn('[WorkflowTicketRunner] could not write last_run.json', err));
 		}
 		return lastRunWrite;
@@ -182,7 +191,7 @@ export async function runWorkflowTicket(deps: IWorkflowTicketRunnerDeps, req: IW
 			const failure = outcome === 'failed' ? workflowRunFailure(ended) : undefined;
 			let statusAfter: string | undefined;
 			try {
-				statusAfter = readTicketStatus((await deps.fileService.readFile(URI.joinPath(ticketFolder, '.agents', 'ticket.md'))).value.toString());
+				statusAfter = readTicketStatus((await deps.fileService.readFile(URI.joinPath(location.folder, '.agents', 'ticket.md'))).value.toString());
 			} catch {
 				statusAfter = undefined;
 			}

@@ -58,6 +58,7 @@ import { checkTicketAttachments, withTicketAttachmentChange } from '../../worksp
 import { readTicketFileResolved, resolveTicketFieldValue, ticketFolderOfFile } from '../../workspacesExplorer/browser/ticketFieldFiles.js';
 import { ticketFieldValueForFile } from '../../workspacesExplorer/common/ticketFieldReferences.js';
 import { decideTicketRunStatus } from './runCompletionStatus.js';
+import { TicketRunLocation } from './ticketRunLocation.js';
 import { ITicketChangeActor } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { mergeRunWriteBack, parseTicketMdValues } from '../../workspacesExplorer/common/ticketCustomValues.js';
 import { ITicketLastRunRecord, ITicketRunOrigin, lastRunCardFromStep, lastRunTicketOutcome, mergeCardRunIntoLastRun, readTicketLastRunRecord, ticketLastRunRecordFromSteps, TicketRunBy, writeTicketLastRunRecord } from '../../workspacesExplorer/common/ticketFailure.js';
@@ -1887,6 +1888,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		/** UI-50 / UI-51: the live run (Running chip) and its run history record. */
 		const activity = this._getRunActivityService();
 		let activityRunId: string | undefined;
+		/** CI-243: where the ticket is now (it may be moved or renamed while it runs); every write of the run goes there. */
+		let ticketLocation: TicketRunLocation | undefined;
 
 		try {
 			if (isCancelled()) {
@@ -1898,7 +1901,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			}
 
 			const wsUri = this._toUri(options.workspaceUri);
-			const ticketUri = URI.parse(ticketResult.entityUri);
+			let ticketUri = URI.parse(ticketResult.entityUri);
 			// Attachments changed outside the app since they were recorded are logged before the run uses them.
 			await checkTicketAttachments(this.fileService, ticketUri);
 
@@ -1917,6 +1920,12 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					whenWriteAllowed: () => isAnyAgentWriteAllowed() ? Promise.resolve() : whenAnyAgentWriteAllowed()
 				}, { options, ticket: ticketResult, ticketFolder: runFolder, workspace: wsUri, origin: runOrigin, isCancelled, startTime });
 			}
+			// CI-243: a move or rename of the ticket during the run is followed (ticketUri is always its current place)
+			ticketLocation = new TicketRunLocation(this.fileService, ticketUri, ticketResult.ticketId, wsUri, moved => {
+				this.logService.info(`[TicketWorkflowRuntime] '${ticketResult.ticketId}' was moved while it runs: its results go to ${moved.toString()}`);
+				ticketUri = moved;
+			});
+			const runLocation = ticketLocation;
 			const schema = ticketResult.schema;
 			// CI-83: values of components removed from the ticket's structure (archived by an update) are never injected
 			const customMetadata = filterRunValues({ ...ticketResult.customMetadata }, schema?.fields ?? [], ticketResult.removedValues ?? []);
@@ -2066,6 +2075,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				const stepStart = Date.now();
 				const fieldLabel = field.label || field.id;
 				const fieldType = field.type;
+				// CI-243: a ticket moved outside the app since the last card is found again before this card runs
+				ticketUri = (await runLocation.resolve()) ?? ticketUri;
 
 				try {
 					options.onStepStart?.({
@@ -2580,7 +2591,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							const agentTicketFolder = ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri;
 							const agentKey = aiAgentLiveRuns.cardKey(agentTicketFolder.fsPath, field.id || fieldLabel);
 							const agentRun = await this._runAiAgentField(field, fieldLabel, customMetadata[fieldLabel], contextVariables, {
-								ticket: { id: ticketResult.ticketId, title: ticketResult.title, folder: agentTicketFolder },
+								ticket: { id: ticketResult.ticketId, title: ticketResult.title, folder: agentTicketFolder, currentFolder: async () => (await runLocation.resolve()) ? runLocation.folder : undefined },
 								workspaceUri: wsUri,
 								callChain: ticketCallChain,
 								cardKey: agentKey,
@@ -4061,32 +4072,43 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			// Field changes of this run are recorded in the ticket's work log as the Workflow (CI-50)
 			const callerWorkflow = options.callChain?.frames.find(f => f.kind === 'workflow' || f.kind === 'sub_workflow');
 			const runActor: ITicketChangeActor = { kind: 'Workflow', name: callerWorkflow?.label || 'Ticket Run' };
-			const ticketFolder = ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri;
 			if (!isAnyAgentWriteAllowed()) {
 				// UI-40: signed out during the run: the results are written once the signed-in account is confirmed
 				this.logService.info(`[TicketWorkflowRuntime] Not signed in: the results of '${ticketResult.ticketId}' are saved once the signed-in account is confirmed.`);
 				await whenAnyAgentWriteAllowed();
 			}
+			// CI-243: the results go where the ticket is now (moved or renamed during the run); a ticket that is gone gets
+			// none (writing them at the old place would create an empty copy of the old folder there)
+			const ticketNow = await runLocation.resolve();
+			if (ticketNow) {
+				ticketUri = ticketNow;
+			} else {
+				this.logService.warn(`[TicketWorkflowRuntime] '${ticketResult.ticketId}' is no longer at ${ticketUri.toString()} and was not found in its workspace: the results of this run are not saved.`);
+			}
+			/** The ticket folder now (a move during the writes below is followed too). */
+			const ticketFolderNow = () => ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri;
 			// UI-20: run outcome for the Workspaces tree's failure markers (before ticket.md, whose change triggers the rescan)
 			// a run stopped by a person at a gate is recorded as Stopped: not red, not a failure for dependents
 			// CI-243: a run of one card updates that card's result in the record (the ticket's one last result)
 			let lastRunRecord: ITicketLastRunRecord | undefined;
-			if (!onlyField) {
+			if (!ticketNow) {
+				// gone: nothing is written
+			} else if (!onlyField) {
 				lastRunRecord = ticketLastRunRecordFromSteps(stepResults, new Date(), stoppedByUser, runOrigin);
-				await writeTicketLastRunRecord(this.fileService, ticketFolder, lastRunRecord);
+				await writeTicketLastRunRecord(this.fileService, ticketFolderNow(), lastRunRecord);
 			} else {
 				const cardStep = stoppedByUser ? undefined : (stepResults.find(s => s.fieldId === onlyField.id) ?? stepResults[stepResults.length - 1]);
-				const previous = await readTicketLastRunRecord(this.fileService, ticketFolder);
+				const previous = await readTicketLastRunRecord(this.fileService, ticketFolderNow());
 				lastRunRecord = mergeCardRunIntoLastRun(previous, cardStep ? lastRunCardFromStep(cardStep, new Date().toISOString()) : undefined, runOrigin);
 				if (lastRunRecord && lastRunRecord !== previous) {
-					await writeTicketLastRunRecord(this.fileService, ticketFolder, lastRunRecord);
+					await writeTicketLastRunRecord(this.fileService, ticketFolderNow(), lastRunRecord);
 				}
 			}
 			// CI-58: the status after the run: a Button Group target status, else the "on successful / failed run"
 			// setting (Done / Blocked by default); a stopped run leaves it
 			const explicitStatus = hasFailedSteps ? undefined : decidedStatus;
 			const statusDecision = await decideTicketRunStatus({ fileService: this.fileService, workspacesExplorerService: this.workspacesExplorerService, customModulesService: this.customModulesService, logService: this.logService }, {
-				ticketFolder,
+				ticketFolder: ticketFolderNow(),
 				schema,
 				outcome: stoppedByUser ? 'stopped' : hasFailedSteps ? 'failed' : 'success',
 				statusAtStart: ticketResult.status,
@@ -4097,7 +4119,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			this.logService.info(`[TicketWorkflowRuntime] Status after run of '${ticketResult.ticketId}': ${statusToWrite ? `'${statusToWrite}'` : 'not changed'} (${explicitStatus ? 'set by a step of the run' : statusDecision.reason})`);
 			// CI-106: the run's output is stored in an `Output` value only when the template has an Output component
 			const templateHasOutput = !!schema?.fields?.some(f => f.type === 'output' && /^output$/i.test((f.label || f.id || '').trim()));
-			await this._persistExecutionState(ticketUri, ticketResult, customMetadata, finalOutput, executionStatus, runActor, statusToWrite, templateHasOutput, writeBack);
+			if (ticketNow) {
+				await this._persistExecutionState(() => ticketUri, ticketResult, customMetadata, finalOutput, executionStatus, runActor, statusToWrite, templateHasOutput, writeBack);
+			}
 			const totalDuration = Date.now() - startTime;
 			this.logService.info(`[TicketWorkflowRuntime] Finished running ticket '${ticketResult.ticketId}' in ${totalDuration}ms (status: ${executionStatus})`);
 
@@ -4105,7 +4129,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				// UI-50 / UI-51: the real status chip returns; the run history keeps this run's outcome and details
 				let statusAfter: string | undefined;
 				try {
-					statusAfter = readTicketStatus((await this.fileService.readFile(URI.joinPath(ticketFolder, '.agents', 'ticket.md'))).value.toString());
+					statusAfter = readTicketStatus((await this.fileService.readFile(URI.joinPath(ticketFolderNow(), '.agents', 'ticket.md'))).value.toString());
 				} catch {
 					statusAfter = statusToWrite;
 				}
@@ -4182,6 +4206,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				durationMs: Date.now() - startTime,
 				error: err.message || String(err)
 			};
+		} finally {
+			ticketLocation?.dispose();
 		}
 	}
 
@@ -6731,7 +6757,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	 * set when the card failed (limit, error, Stop): the caller stores the value first, then fails the step.
 	 */
 	private async _runAiAgentField(field: IRuntimeCustomField, fieldLabel: string, storedValue: unknown, contextVariables: Record<string, unknown>, where: {
-		readonly ticket?: { readonly id: string; readonly title?: string; readonly folder: URI };
+		/** `currentFolder` (CI-243): where the ticket is now (moved during the run), undefined when it is gone. */
+		readonly ticket?: { readonly id: string; readonly title?: string; readonly folder: URI; readonly currentFolder?: () => Promise<URI | undefined> };
 		readonly workspaceUri?: URI;
 		readonly callChain?: ISubWorkflowCallChain;
 		readonly cardKey: string;
@@ -6907,7 +6934,11 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					const drop: (keyof IAiAgentConfig)[] = request.kind === 'folder' ? ['agentFolders'] : ['agentTools', 'agentToolsVersion', 'useWorkspaceMemory', 'agentToolsGrantedBy'];
 					drop.forEach(k => delete ticketConfig[k]);
 					Object.assign(field, patch);
-					await this._patchFreestyleComponent(where.ticket.folder, String(field.id || fieldLabel), patch as Record<string, unknown>);
+					// CI-243: into the ticket where it is now (never a copy at the place the run started in)
+					const structureFolder = where.ticket.currentFolder ? await where.ticket.currentFolder() : where.ticket.folder;
+					if (structureFolder) {
+						await this._patchFreestyleComponent(structureFolder, String(field.id || fieldLabel), patch as Record<string, unknown>);
+					}
 					return;
 				}
 				if (request.kind === 'folder') {
@@ -8165,8 +8196,11 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		}
 	}
 
-	private async _persistExecutionState(ticketUri: URI, ticket: ITicketGetResult, runValues: Record<string, string>, finalOutput: unknown, executionStatus: string = 'Completed', actor: ITicketChangeActor = { kind: 'Workflow' }, newStatus?: string, templateHasOutput = false, writeBack?: IRunWriteBackBase): Promise<void> {
+	/** `ticketAt` (CI-243): where the ticket is now; asked before each write, so a move during the writes is followed too. */
+	private async _persistExecutionState(ticketAt: URI | (() => URI), ticket: ITicketGetResult, runValues: Record<string, string>, finalOutput: unknown, executionStatus: string = 'Completed', actor: ITicketChangeActor = { kind: 'Workflow' }, newStatus?: string, templateHasOutput = false, writeBack?: IRunWriteBackBase): Promise<void> {
 		const ticketStatus = newStatus;
+		const where = typeof ticketAt === 'function' ? ticketAt : () => ticketAt;
+		let ticketUri = where();
 		try {
 			// An Output component of the template that did not store its value (e.g. skipped) gets the run's output.
 			// CI-106: never without one: the run's output falls back to the last card's value (e.g. a textarea), which
@@ -8178,7 +8212,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				runValues['Output'] = typeof outPayload === 'object' ? JSON.stringify(outPayload) : String(outPayload);
 			}
 			// CI-110: merged with the file now (page edits made during the run are kept)
-			const customMetadata = await this._mergeRunWriteBack(ticketUri, ticket, runValues, writeBack);
+			const customMetadata = await this._mergeRunWriteBack(where(), ticket, runValues, writeBack);
+			ticketUri = where();
 
 			// 1. Update in-memory snapshot
 			const snapshot = this.entityPersistenceService.getSnapshot(ticketUri) || {
@@ -8196,6 +8231,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				snapshot.status = ticketStatus;
 			}
 			await this.entityPersistenceService.saveSnapshot(snapshot);
+			ticketUri = where();
 
 			// 2. Persist updated customMetadata & Status directly to .agents/ticket.md (and root ticket.md if present)
 			const ticketMdCandidates = [
@@ -8289,6 +8325,12 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			try {
 				const storage = new TicketWorklogStorage(this.fileService);
 				const rawOutSummary = typeof finalOutput === 'object' ? JSON.stringify(finalOutput) : String(finalOutput);
+				// CI-243: the work log goes into the ticket where it is now; never a new folder at a place the ticket left
+				ticketUri = where();
+				const logFolder = ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri;
+				if (!await this.fileService.exists(URI.joinPath(logFolder, '.agents', 'ticket.md'))) {
+					throw new Error(`the ticket is no longer at ${logFolder.toString()}`);
+				}
 				await storage.saveWorklog(ticketUri, {
 					execution_status: executionStatus,
 					output_summary: rawOutSummary,
