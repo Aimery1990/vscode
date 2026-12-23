@@ -368,6 +368,16 @@ export interface IAgentLoopCallbacks {
 	 * the model before the next step as a normal tool call with its result. Taken once.
 	 */
 	takeToolExchanges?(): readonly IAgentToolExchange[];
+	/** CI-248: a step ended (its tool calls ran) and the run goes on. `state` gives, when called, what a run that stops now would leave. */
+	onStepDone?(state: () => IAgentLoopState): void;
+}
+
+/** CI-248: a running loop's progress and totals. */
+export interface IAgentLoopState {
+	readonly progress: IAgentLoopProgress;
+	readonly steps: number;
+	readonly toolCalls: number;
+	readonly usage: IAgentUsage;
 }
 
 /** CI-217: a tool call and its result added to the conversation by the host (a call the user ran again). */

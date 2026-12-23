@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { isRunInProgressFile } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap } from '../../../../base/common/lifecycle.js';
 import { IWorkspacesExplorerService, IWorkspaceItem, IWorkspaceChildItem, IWorkspaceChildrenPage, ICreateResourceOptions, ICreateResourceResult, ICreateWorkspaceResult, ResourceType, IEntityMetadataSnapshot, IWorkspaceLabelsUpdate, IExistingWorkspaceAddResult } from '../common/workspacesExplorer.js';
@@ -209,6 +210,13 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 	 * operations) and re-renders the tree when the change matters to it.
 	 */
 	private _applyFileChanges(added: readonly URI[], updated: readonly URI[], deleted: readonly URI[]): void {
+		// CI-248: the progress file of a running AI Agent card is written again and again; nothing here depends on it
+		if ([...added, ...updated, ...deleted].some(u => isRunInProgressFile(u.path))) {
+			const other = (list: readonly URI[]) => list.filter(u => !isRunInProgressFile(u.path));
+			added = other(added);
+			updated = other(updated);
+			deleted = other(deleted);
+		}
 		const isRelevantMetaFile = (u: URI) => u.path.endsWith('/ticket.md') || u.path.endsWith('/README.md') || u.path.endsWith('/workspace.md');
 		// UI-20: run outcomes read by the sub-tree scan (failing tickets)
 		const isFailureSignalFile = (u: URI) => u.path.endsWith(`/.agents/${TICKET_LAST_RUN_FILE_NAME}`) || u.path.endsWith('/.agents/workflow_runs.json');

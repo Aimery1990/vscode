@@ -71,6 +71,7 @@ import { AGENT_CENTRAL_WEB_PROMPT, IWebChatMemoryLocation, IWebMemoryList, webFo
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { renderIntentTimeline } from '../../aiAgent/browser/intentTimelineView.js';
+import { ThrottledDraw } from '../../aiAgent/browser/liveDraw.js';
 import { answeredByConclusion, IIntentTimeline, readIntentTimeline, stepCallTexts, stripFinalEval, unfixedChangesText } from '../../aiAgent/common/intentPlan.js';
 import { AGENT_CENTRAL_LATEST_MESSAGE_RULE, AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE_SHOWN } from '../common/agentCentralClaimGuard.js';
 import { centralCheckContext, centralCheckGoesOnLine, centralCheckMissingLine, centralRewriteLine } from '../common/agentCentralCompletionCheck.js';
@@ -3708,7 +3709,7 @@ export class CenteredChatWidget extends Disposable {
 					...(webExtras.foundChats.length ? { foundChats: webExtras.foundChats } : {}),
 					...(webExtras.fullTexts.length ? { fullTexts: webExtras.fullTexts } : {}),
 					...(reply.progress.steps > 0 ? { progress: reply.progress.toRecord() } : {}),
-					...(webExtras.intent ? { intent: webExtras.intent } : {})
+					...(webExtras.intent ? { intent: structuredClone(webExtras.intent) } : {})
 				});
 				reply.done = true;
 				webAnsweringSessions.delete(webSessionId);
@@ -5833,7 +5834,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				});
 			}
 		};
-		const progressTimer = mainWindow.setInterval(() => progressView.update(), 1000);
+		const progressTimer = mainWindow.setInterval(() => {
+			progressView.update();
+			intentDraw.retry();
+			textDraw.retry();
+		}, 1000);
 		streamSessionDisposables.add(toDisposable(() => {
 			mainWindow.clearInterval(progressTimer);
 			if (progressFrame !== null) {
@@ -5846,26 +5851,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// UI-188: how the AI works on the request (the items, the order, the steps per item), drawn as the plan changes
 		const intentHost = append(aiMsg, $('.centered-chat-intent'));
 		const intentOpen = new Set<number>();
-		let intentFrame: number | null = null;
 		const drawIntentNow = () => {
 			if (extras.intent) {
 				this.drawIntent(intentHost, extras.intent, () => fullResponseText, () => extras.fullTexts, intentOpen, !finished);
 			}
 		};
-		const updateIntent = () => {
-			if (intentFrame === null) {
-				intentFrame = mainWindow.requestAnimationFrame(() => {
-					intentFrame = null;
-					drawIntentNow();
-				});
-			}
-		};
-		streamSessionDisposables.add(toDisposable(() => {
-			if (intentFrame !== null) {
-				mainWindow.cancelAnimationFrame(intentFrame);
-				intentFrame = null;
-			}
-		}));
+		// CI-248: many changes are one drawing; none while the chat is not visible (progressTimer draws it when it is again)
+		const intentDraw = streamSessionDisposables.add(new ThrottledDraw(intentHost, drawIntentNow));
+		const updateIntent = () => intentDraw.request();
 
 		const aiContent = append(aiMsg, $('.centered-chat-ai-markdown-content'));
 		aiContent.classList.add(RENDERED_MARKDOWN_CLASS); // UI-177: a selection in it becomes Markdown again
@@ -5875,7 +5868,6 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		let fullResponseText = '';
 		// UI-162: the blocks opened with "Show all N lines" stay open while the answer is drawn again and after it ends
 		const expandedBlocks = new Set<number>();
-		let animationFrameId: number | null = null;
 		let isUserScrolledUp = false;
 		let streamRenderDisposable = null as IDisposable | null;
 
@@ -5887,8 +5879,6 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		streamSessionDisposables.add(addDisposableListener(this.messagesContainer, 'scroll', scrollHandler));
 
 		const flushRender = (isFinal = false) => {
-			animationFrameId = null;
-
 			// Clean up previous rendered markdown
 			if (streamRenderDisposable) {
 				streamRenderDisposable.dispose();
@@ -5914,15 +5904,15 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 		};
 
+		// CI-248: a long answer is not drawn again in full for every frame: the pause grows with what a drawing costs
+		const textDraw = streamSessionDisposables.add(new ThrottledDraw(aiContent, () => flushRender(false), 0));
 		const onToken = (delta: string) => {
 			if (finished) {
 				// UI-123: text of a stopped answer that arrives after Stop is not shown
 				return;
 			}
 			fullResponseText += delta;
-			if (!animationFrameId) {
-				animationFrameId = mainWindow.requestAnimationFrame(() => flushRender(false));
-			}
+			textDraw.request();
 		};
 
 		// CI-202: a permission request of this answer shows under its text while the answer waits for the click
@@ -5998,10 +5988,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			finished = true;
 			desktopAnsweringSessions.delete(sessionId);
 			answerStoppers.delete(sessionId);
-			if (animationFrameId) {
-				mainWindow.cancelAnimationFrame(animationFrameId);
-				animationFrameId = null;
-			}
+			textDraw.dispose();
 			if (streamRenderDisposable) {
 				streamRenderDisposable.dispose();
 				streamRenderDisposable = null;
@@ -6053,7 +6040,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				...(extras.foundChats.length ? { foundChats: extras.foundChats } : {}),
 				...(extras.fullTexts.length ? { fullTexts: extras.fullTexts } : {}),
 				...(progress.steps > 0 ? { progress: progress.toRecord() } : {}),
-				...(extras.intent ? { intent: extras.intent } : {})
+				...(extras.intent ? { intent: structuredClone(extras.intent) } : {})
 			};
 			this.expandedBlocks.set(answerRecord, expandedBlocks);
 			this.appendMessageToSession(sessionId, answerRecord);

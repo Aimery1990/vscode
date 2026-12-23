@@ -6,7 +6,10 @@ import { IPermissionRequest } from '../../aiAgent/common/permissionRequest.js';
 import { permissionRequests, renderLeftOutNote, renderPermissionRequest, isAccessPanelOpen, isRequestFocused } from '../../aiAgent/browser/permissionRequests.js';
 import { notRunHead, notRunOf, notRunReason, SKIPPED_READ_WORDS } from '../../aiAgent/common/notRun.js';
 import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
-import { $, append, clearNode } from '../../../../base/browser/dom.js';
+import { $, append, clearNode, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
+import { IAiAgentRunInProgress, interruptedRunText } from '../../aiAgent/common/aiAgentRunInProgress.js';
+import { DrawBudget, drawKeyed, IKeyedPart, objectSig } from '../../aiAgent/browser/liveDraw.js';
+import { CodeWindow } from '../../../../base/browser/window.js';
 import { copyIconButton as sharedCopyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -27,7 +30,7 @@ import { ANSWER_CHECK } from '../../aiAgent/common/answerAccuracy.js';
 import { IPermissionHint } from '../../aiAgent/common/permissionHint.js';
 import { IPermissionHintCard } from '../../aiAgent/browser/permissionHintRunner.js';
 import { createModelPickerField } from './modelPickerField.js';
-import { renderIntentTimeline } from '../../aiAgent/browser/intentTimelineView.js';
+import { LAZY_FROM, renderIntentTimeline, rowsToDraw } from '../../aiAgent/browser/intentTimelineView.js';
 import { IIntentTimeline, readIntentTimeline, stepCallTexts } from '../../aiAgent/common/intentPlan.js';
 import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, routingStatusLine, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
 import { isOwnServerKey, OWN_SERVER_NO_LIMIT_TEXT } from '../../agentsManager/common/ownServer.js';
@@ -956,6 +959,8 @@ export interface IAiAgentRunViewState {
 	readonly current?: () => IAiAgentRunViewState;
 	/** UI-188: a running run: its plan and timeline so far (a finished run: `record.intent`). */
 	readonly intent?: IIntentTimeline;
+	/** CI-248: the last run was interrupted (AnyAgent closed or stopped working): what the card says about it. */
+	readonly interrupted?: IAiAgentRunInProgress;
 }
 
 const CHANGE_ICONS: Readonly<Record<AiAgentChangeKind, ThemeIcon>> = {
@@ -982,73 +987,82 @@ const OPEN_TITLES: Readonly<Record<IAiAgentChange['open'], string>> = {
 };
 
 /** CI-141: "What the agent changed": the changes of the successful tool calls, grouped; each item opens what it names. */
-function renderChanges(root: HTMLElement, changes: readonly IAiAgentChange[], running: boolean, onOpen: ((change: IAiAgentChange) => void) | undefined, copy?: ICopyContext, moreOpen?: Set<string>): void {
-	const box = append(root, $('div.ai-agent-changes', { style: 'display: flex; flex-direction: column; gap: 4px;' }));
-	const head = append(box, $('div', { style: 'display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;' }));
-	append(head, $('span', { style: LABEL_STYLE }, 'What the agent changed'));
-	append(head, $('span', { style: HINT_STYLE }, 'From the tool calls that ran and succeeded, not from the answer.'));
-	if (changes.length === 0) {
-		append(box, $('div.ai-agent-changes-empty', { style: HINT_STYLE }, running ? 'Nothing yet.' : 'The agent changed nothing in this run.'));
-		return;
+function renderChanges(view: IRunView, box: HTMLElement, changes: readonly IAiAgentChange[]): void {
+	const running = view.state.running;
+	const budget = new DrawBudget(view.parent.isConnected ? CHANGES_PER_DRAW : undefined);
+	drawKeyed(box, [
+		still('head', '', () => $('div', { style: 'display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;' },
+			$('span', { style: LABEL_STYLE }, 'What the agent changed'), $('span', { style: HINT_STYLE }, 'From the tool calls that ran and succeeded, not from the answer.'))),
+		...(changes.length ? [] : [still('empty', running, () => $('div.ai-agent-changes-empty', { style: HINT_STYLE }, running ? 'Nothing yet.' : 'The agent changed nothing in this run.'))]),
+		...AI_AGENT_CHANGE_GROUPS.map(group => ({ group, items: changes.filter(c => c.kind === group.kind) })).filter(g => g.items.length).map(({ group, items }): IKeyedPart => ({
+			key: group.kind, sig: '',
+			create: () => $('div.ai-agent-change-group', { 'data-kind': group.kind, style: 'display: flex; flex-direction: column; gap: 2px;' }),
+			update: section => {
+				const open = view.kept.more.has(group.kind);
+				const text = `${group.label} (${items.length})`;
+				drawKeyed(section, [
+					still('label', text, () => $('div', { style: 'font-size: 11.5px; opacity: 0.85;' }, text)),
+					...items.map((c, i): IKeyedPart => ({
+						key: `r${i}`, sig: objectSig(c), row: true, create: () => changeRow(view, c),
+						// UI-174: a long list shows its first entries; "Show all N" shows the rest (per-row Copy stays on every row)
+						update: row => { row.style.display = i < CHANGES_SHOWN || open ? 'flex' : 'none'; }
+					})),
+					...(items.length > CHANGES_SHOWN ? [showAllPart(view, group.kind, items.length, open)] : [])
+				], budget);
+			}
+		}))
+	]);
+	if (budget.more && view.budget) {
+		view.budget.more = true;
 	}
-	for (const group of AI_AGENT_CHANGE_GROUPS) {
-		const items = changes.filter(c => c.kind === group.kind);
-		if (items.length === 0) {
-			continue;
-		}
-		const section = append(box, $('div.ai-agent-change-group', { 'data-kind': group.kind, style: 'display: flex; flex-direction: column; gap: 2px;' }));
-		append(section, $('div', { style: 'font-size: 11.5px; opacity: 0.85;' }, `${group.label} (${items.length})`));
-		const rows: HTMLElement[] = [];
-		for (const c of items) {
-			if (isFileChange(c.kind) || c.kind === 'command' || c.kind === 'component') {
-				rows.push(renderCodingChange(section, c, onOpen, copy));
-				continue;
-			}
-			const row = append(section, $('div.ai-agent-change', { 'data-kind': c.kind, 'data-id': c.id, style: 'display: flex; align-items: center; gap: 6px; font-size: 12px; padding-left: 8px; min-width: 0;' }));
-			append(row, $(`span${ThemeIcon.asCSSSelector(CHANGE_ICONS[c.kind])}`, { 'aria-hidden': 'true', style: 'opacity: 0.75;' }));
-			const label = `${c.id}${c.title ? ` · ${c.title}` : ''}`;
-			if (onOpen && c.target) {
-				const link = append(row, $('a.ai-agent-change-open', { role: 'button', tabindex: '0', title: OPEN_TITLES[c.open], style: 'cursor: pointer; color: var(--vscode-textLink-foreground); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;' }, label));
-				const open = (ev: Event) => { ev.preventDefault(); ev.stopPropagation(); onOpen(c); };
-				link.onclick = open;
-				link.onkeydown = ev => { if (ev.key === 'Enter' || ev.key === ' ') { open(ev); } };
-			} else {
-				append(row, $('span', { style: 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;' }, label));
-			}
-			if (c.what) {
-				append(row, $('span.ai-agent-change-what', { style: `${HINT_STYLE} white-space: nowrap;` }, c.what));
-			}
-			rows.push(row);
-		}
-		if (rows.length > CHANGES_SHOWN) {
-			// UI-174: a long list shows its first entries; "Show all N" shows the rest (per-row Copy stays on every row)
-			const hidden = rows.slice(CHANGES_SHOWN);
-			for (const r of hidden) {
-				r.style.display = 'none';
-			}
-			const more = append(section, accButton(`Show all ${rows.length}`, 'secondary', { small: true, className: 'ai-agent-changes-more', attrs: { 'aria-expanded': 'false' } })) as HTMLButtonElement;
+}
+
+function showAllPart(view: IRunView, kind: string, count: number, open: boolean): IKeyedPart {
+	return {
+		key: 'more', sig: '', create: () => {
+			const more = accButton('', 'secondary', { small: true, className: 'ai-agent-changes-more' }) as HTMLButtonElement;
 			more.style.alignSelf = 'flex-start';
 			more.style.marginLeft = '8px';
-			const label = more.lastElementChild!;
-			const show = (open: boolean) => {
-				for (const r of hidden) {
-					r.style.display = open ? '' : 'none';
-				}
-				more.setAttribute('aria-expanded', String(open));
-				label.textContent = open ? 'Show fewer' : `Show all ${rows.length}`;
-				// UI-175: a running card keeps the list open across its re-renders
-				if (open) { moreOpen?.add(group.kind); } else { moreOpen?.delete(group.kind); }
-			};
-			if (moreOpen?.has(group.kind)) {
-				show(true);
-			}
 			more.onclick = ev => {
 				ev.preventDefault();
 				ev.stopPropagation();
-				show(more.getAttribute('aria-expanded') !== 'true');
+				// UI-175: a running card keeps the list open across its re-renders
+				if (!view.kept.more.delete(kind)) {
+					view.kept.more.add(kind);
+				}
+				drawRunView(view);
 			};
+			return more;
+		},
+		update: more => {
+			more.setAttribute('aria-expanded', String(open));
+			setText(more.lastElementChild ?? more, open ? 'Show fewer' : `Show all ${count}`);
 		}
+	};
+}
+
+/** One change: a file, command or component ({@link renderCodingChange}), else what it names with its link. */
+function changeRow(view: IRunView, c: IAiAgentChange): HTMLElement {
+	const host = $('div');
+	if (isFileChange(c.kind) || c.kind === 'command' || c.kind === 'component') {
+		return renderCodingChange(host, c, view.onOpen, view.copy);
 	}
+	const onOpen = view.onOpen;
+	const row = append(host, $('div.ai-agent-change', { 'data-kind': c.kind, 'data-id': c.id, style: 'display: flex; align-items: center; gap: 6px; font-size: 12px; padding-left: 8px; min-width: 0;' }));
+	append(row, $(`span${ThemeIcon.asCSSSelector(CHANGE_ICONS[c.kind])}`, { 'aria-hidden': 'true', style: 'opacity: 0.75;' }));
+	const label = `${c.id}${c.title ? ` · ${c.title}` : ''}`;
+	if (onOpen && c.target) {
+		const link = append(row, $('a.ai-agent-change-open', { role: 'button', tabindex: '0', title: OPEN_TITLES[c.open], style: 'cursor: pointer; color: var(--vscode-textLink-foreground); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;' }, label));
+		const open = (ev: Event) => { ev.preventDefault(); ev.stopPropagation(); onOpen(c); };
+		link.onclick = open;
+		link.onkeydown = ev => { if (ev.key === 'Enter' || ev.key === ' ') { open(ev); } };
+	} else {
+		append(row, $('span', { style: 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;' }, label));
+	}
+	if (c.what) {
+		append(row, $('span.ai-agent-change-what', { style: `${HINT_STYLE} white-space: nowrap;` }, c.what));
+	}
+	return row;
 }
 
 /**
@@ -1094,14 +1108,21 @@ function renderCodingChange(section: HTMLElement, c: IAiAgentChange, onOpen: ((c
 		const toggle = append(row, accButton('Show diff', 'secondary', { small: true, className: 'ai-agent-show-diff' })) as HTMLButtonElement;
 		toggle.style.flex = 'none';
 		const pre = append(item, $('pre.ai-agent-diff', { style: `${MONO} display: none; font-size: 11px; white-space: pre; margin: 2px 0 4px; max-height: 320px; overflow: auto; padding: 4px 6px; border-radius: 4px; background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.1));` }));
-		for (const line of c.diff.split('\n')) {
-			const color = line.startsWith('+') && !line.startsWith('+++') ? 'var(--vscode-gitDecoration-addedResourceForeground, #81b88b)' : line.startsWith('-') && !line.startsWith('---') ? 'var(--vscode-gitDecoration-deletedResourceForeground, #c74e39)' : line.startsWith('@@') ? 'var(--vscode-textLink-foreground)' : '';
-			append(pre, $('div', { style: color ? `color: ${color};` : '' }, line || ' '));
-		}
+		const diff = c.diff;
+		// CI-248: the lines are made when the diff is shown
+		const fill = () => {
+			for (const line of diff.split('\n')) {
+				const color = line.startsWith('+') && !line.startsWith('+++') ? 'var(--vscode-gitDecoration-addedResourceForeground, #81b88b)' : line.startsWith('-') && !line.startsWith('---') ? 'var(--vscode-gitDecoration-deletedResourceForeground, #c74e39)' : line.startsWith('@@') ? 'var(--vscode-textLink-foreground)' : '';
+				append(pre, $('div', { style: color ? `color: ${color};` : '' }, line || ' '));
+			}
+		};
 		toggle.onclick = ev => {
 			ev.preventDefault();
 			ev.stopPropagation();
 			const open = pre.style.display === 'none';
+			if (open && !pre.firstChild) {
+				fill();
+			}
 			pre.style.display = open ? 'block' : 'none';
 			toggle.textContent = open ? 'Hide diff' : 'Show diff';
 		};
@@ -1146,8 +1167,8 @@ function copyIconButton(ctx: ICopyContext, key: string, label: string, title: st
  * step in full; a workflow node reads its full-run file first). While the run goes on it copies the steps so far
  * (formatAiAgentLiveLog), read at click time from `state.current`, so it never copies an old snapshot.
  */
-function copyRunButton(ctx: ICopyContext, state: IAiAgentRunViewState, key: string, className: string, title: string): HTMLButtonElement {
-	return copyIconButton(ctx, key, 'Copy all steps', title, className, false, () => aiAgentRunCopyText(state));
+function copyRunButton(ctx: ICopyContext, state: () => IAiAgentRunViewState, key: string, className: string, title: string): HTMLButtonElement {
+	return copyIconButton(ctx, key, 'Copy all steps', title, className, false, () => aiAgentRunCopyText(state()));
 }
 
 /** UI-175: the text of "Copy all steps" now: the run so far while it goes on, else the whole stored run. */
@@ -1248,195 +1269,414 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 	if (state.running && state.permissionRequest && (isAccessPanelOpen(state.permissionRequest.id) || isRequestFocused(state.permissionRequest.id, parent)) && parent.isConnected && parent.childElementCount > 0) {
 		return;
 	}
+	const old = runViews.get(parent);
 	const kept = openStateOf(parent, state.running);
-	clearNode(parent);
-	const root = append(parent, $('div.ai-agent-run-view', { 'data-running': String(state.running), 'data-max-steps': state.maxSteps > 0 ? String(state.maxSteps) : 'none', style: 'display: flex; flex-direction: column; gap: 10px; min-width: 0;' }));
-	const copyCtx: ICopyContext = { scope: parent, onCopy };
-	const rec = state.running ? undefined : state.record;
-	const answer = state.running ? { text: state.streamingText || '', json: false } : formatAiAgentAnswer(rec?.output);
-	const done = rec?.stopReason === 'done';
+	let view: IRunView;
+	if (old && old.kept === kept && old.root.parentElement === parent) {
+		// CI-248: the same running card: only what changed is drawn
+		view = old;
+		view.state = state;
+		view.onCopy = onCopy;
+		view.onOpen = onOpen;
+	} else {
+		cancelNextRows(old);
+		clearNode(parent);
+		const root = append(parent, $('div.ai-agent-run-view', { style: 'display: flex; flex-direction: column; gap: 10px; min-width: 0;' }));
+		const created: IRunView = { parent, root, kept, state, onCopy, onOpen, budget: undefined, copy: { scope: parent, onCopy: text => created.onCopy(text) } };
+		view = created;
+		runViews.set(parent, view);
+	}
+	drawRunView(view);
+}
 
-	// 1. Answer (the AI Prompt card's output section)
-	let statusPill: HTMLElement;
-	if (state.running && state.permissionRequest) {
-		statusPill = accPill('Waiting for your permission', 'warning', Codicon.shield, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'waiting' });
-	} else if (state.running) {
-		statusPill = accPill('Running', 'accent', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'running' });
-	} else if (rec) {
-		// CI-168: Succeeded / Failed / Goal not reached / Stopped at limit / Stopped
-		const st = aiAgentRunStatus(rec);
-		statusPill = accPill(st.label, done ? 'success' : 'warning', done ? Codicon.check : (st.state === 'failed' ? Codicon.error : Codicon.warning), { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': rec.stopReason, 'data-run-state': st.state, title: rec.stopReason === 'error' ? 'Failed' : describeStopReason(rec.stopReason) });
-	} else {
-		statusPill = accPill('Ready', 'neutral', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'none' });
+/** CI-248: a drawn run view: kept while its card runs; its elements read the state now from here. */
+interface IRunView {
+	readonly parent: HTMLElement;
+	readonly root: HTMLElement;
+	readonly kept: IOpenState;
+	readonly copy: ICopyContext;
+	state: IAiAgentRunViewState;
+	onCopy: (text: string) => void;
+	onOpen: ((change: IAiAgentChange) => void) | undefined;
+	budget: DrawBudget | undefined;
+	/** The tool call (index in the trace) of each step of the timeline, looked up when it is needed. */
+	callOfStep?: Map<number, number>;
+	/** The next rows of a long list. */
+	frame?: { readonly win: CodeWindow; readonly id: number };
+}
+const runViews = new WeakMap<HTMLElement, IRunView>();
+
+/** CI-248: lets go of what was drawn in `parent` (its card is closed, but the run it started may still hold `parent`). */
+export function releaseAiAgentRunView(parent: HTMLElement): void {
+	cancelNextRows(runViews.get(parent));
+	runViews.delete(parent);
+	clearNode(parent);
+}
+
+/** CI-248: rows (steps, changes) one drawing makes at most; the rest follows in the next frames. */
+const ROWS_PER_DRAW = 60;
+/** CI-248: the same for "What the agent changed" (small rows). */
+const CHANGES_PER_DRAW = 200;
+
+function cancelNextRows(view: IRunView | undefined): void {
+	if (view?.frame) {
+		view.frame.win.cancelAnimationFrame(view.frame.id);
+		view.frame = undefined;
 	}
-	// UI-175 (user): no copy buttons in this header; "Copy answer" sits inside the answer box, "Copy all steps" on the
-	// Steps header only
-	const section = append(root, accSection('acc-output-section ai-agent-answer-box', ...accSectionHeader(state.running ? 'Answer (writing)' : (rec && !done && answer.text ? 'Partial answer' : 'Answer'), { titleExtras: [statusPill] })));
-	section.setAttribute('data-answer-format', answer.json ? 'json' : 'text');
-	if (state.running || rec) {
-		const statusText = state.running
-			? formatRunStatusLine({ step: state.step ?? 0, maxSteps: state.maxSteps, toolCalls: state.toolCalls ?? 0, durationMs: Date.now() - (state.startedAt ?? Date.now()), tokens: state.tokens ?? 0 })
-			: `${rec!.steps} step${rec!.steps === 1 ? '' : 's'} · ${rec!.toolCalls} tool call${rec!.toolCalls === 1 ? '' : 's'} · ${Math.round(rec!.durationMs / 1000)} s · ${formatTokens(rec!.usage.total)} tokens${rec!.usage.estimated ? ' (estimated)' : ''}${rec!.model ? ` · ${rec!.model}` : ''}${rec!.lastExecuted ? ` · Executed: ${formatRunTime(rec!.lastExecuted)}` : ''}`;
-		const statusRow = append(section, $('div.ai-agent-status', { style: `${HINT_STYLE} display: flex; align-items: center; gap: 6px; flex-wrap: wrap;` }));
-		if (state.running) {
-			append(statusRow, $(`span${ThemeIcon.asCSSSelector(Codicon.loading)}.codicon-modifier-spin`, { 'aria-hidden': 'true' }));
-		}
-		append(statusRow, $('span.ai-agent-status-text', undefined, statusText));
-		// CI-191: tokens with the cached part, the rounds of a continued task and the saved progress
-		renderUsageAndProgress(section, state, rec);
-		// CI-168: the tools the run used
-		const tools = state.running ? toolsUsedOfTrace(state.trace) : (rec!.trace.length ? toolsUsedOfTrace(rec!.trace) : (state.toolsUsed ?? []));
-		if (tools.length) {
-			append(section, $('div.ai-agent-tools-used', { style: `${HINT_STYLE} word-break: break-word;` }, `Tools used: ${tools.join(', ')}`));
-		}
+}
+
+/** A part with nothing to update: a new element when `sig` changes. */
+function still(key: string, sig: unknown, create: () => HTMLElement): IKeyedPart {
+	return { key, sig: JSON.stringify(sig), create };
+}
+
+/** The part of a function that appends one element to its parent. */
+function stillBy(key: string, sig: unknown, render: (host: HTMLElement) => void): IKeyedPart {
+	return still(key, sig, () => {
+		const host = $('div');
+		render(host);
+		return isHTMLElement(host.firstElementChild) ? host.firstElementChild : host;
+	});
+}
+
+function setText(el: Element, text: string): void {
+	if (el.textContent !== text) {
+		el.textContent = text;
 	}
-	if (rec && !done) {
-		renderRunError(section, rec);
-	}
-	if (state.running && state.permissionRequest) {
-		// CI-202: the run waits for the user's answer (the same request view as Agent Central)
-		const request = state.permissionRequest;
-		renderPermissionRequest(section, request, a => permissionRequests.answer(request.id, a));
-	}
-	const answerWrap = append(section, $('div.ai-agent-answer-wrap', { style: 'position: relative; min-width: 0;' }));
-	const box = append(answerWrap, $(`div.acc-output.ai-agent-answer${answer.json ? '.ai-agent-answer-json' : ''}`));
-	if (answer.text) {
-		box.textContent = answer.text;
-		if (!state.running) {
-			// UI-175: the answer's copy icon in the top right corner of the answer box (it stays there when the box scrolls)
-			box.style.setProperty('padding-right', '34px', 'important');
-			const copy = append(answerWrap, copyIconButton(copyCtx, 'answer', 'Copy answer', 'Copy answer', 'ai-agent-copy-answer', true, () => answer.text));
-			copy.style.cssText += 'position: absolute; top: 6px; right: 6px;';
-		}
-	} else if (state.running) {
-		append(box, accOutputPlaceholder('The agent is working. The answer appears here when it is done.'));
-	} else if (rec) {
-		append(box, accOutputPlaceholder(done ? 'The agent gave an empty answer.' : 'No answer: the run did not finish. See the error above.'));
-	} else {
-		const empty = append(box, accOutputPlaceholder(state.emptyHint ?? AI_AGENT_NO_ANSWER_TEXT));
-		empty.classList.add('ai-agent-run-empty');
+}
+
+const liveTexts = new WeakMap<HTMLElement, string>();
+
+/** The answer as it is written: new words are added to the text that is there (a selection in it stays). */
+function setLiveText(box: HTMLElement, text: string): void {
+	const before = liveTexts.get(box);
+	if (before === text) {
 		return;
+	}
+	const node = box.firstChild;
+	if (before && text.startsWith(before) && box.childNodes.length === 1 && isText(node) && node.data === before) {
+		node.appendData(text.slice(before.length));
+	} else {
+		box.textContent = text;
+	}
+	liveTexts.set(box, text);
+}
+
+function isText(node: Node | null): node is Text {
+	return node?.nodeType === 3;
+}
+
+/** Draws `view.state`: new and changed parts only. */
+function drawRunView(view: IRunView): void {
+	const { parent, root, state } = view;
+	cancelNextRows(view);
+	view.budget = new DrawBudget(parent.isConnected ? ROWS_PER_DRAW : undefined);
+	view.callOfStep = undefined;
+	root.setAttribute('data-running', String(state.running));
+	root.setAttribute('data-max-steps', state.maxSteps > 0 ? String(state.maxSteps) : 'none');
+	drawKeyed(root, runViewParts(view));
+	if (view.budget.more) {
+		const win = getWindow(parent);
+		view.frame = {
+			win, id: win.requestAnimationFrame(() => {
+				view.frame = undefined;
+				if (parent.isConnected && runViews.get(parent) === view && !holdWhilePressed(parent, () => drawRunView(view))) {
+					drawRunView(view);
+				}
+			})
+		};
+	}
+}
+
+function runViewParts(view: IRunView): IKeyedPart[] {
+	const { state } = view;
+	const rec = state.running ? undefined : state.record;
+	const interrupted = state.running ? undefined : state.interrupted;
+	const parts: IKeyedPart[] = [
+		...(interrupted ? [still('interrupted', '', () => interruptedNote(interrupted, !!rec))] : []),
+		// 1. Answer (the AI Prompt card's output section)
+		{ key: 'answer', sig: '', create: () => accSection('acc-output-section ai-agent-answer-box'), update: section => drawAnswerSection(view, section, rec) }
+	];
+	if (!state.running && !rec) {
+		return parts;
 	}
 
 	// UI-188: how the agent worked on its Goal: the items, the order and the steps per item (the same view as Agent Central)
 	const intent = readIntentTimeline(state.running ? state.intent : rec?.intent);
 	if (intent) {
-		const traceNow = state.running ? state.trace : (rec?.trace ?? []);
-		const host = append(root, $('div.ai-agent-intent'));
-		let texts: Map<number, string> | undefined;
-		renderIntentTimeline(host, intent, {
-			stepText: index => {
-				const calls = traceNow.filter(t => (t.kind === 'tool' || t.kind === 'blocked') && !t.sub).map(t => ({ tool: t.tool ?? '', text: formatAiAgentStep(t) }));
-				// a workflow node keeps only the last steps (UI-173): they line up from the end; the first steps have no text
-				const steps = intent.entries.filter(x => x.k === 'step');
-				const missing = steps.slice(0, Math.max(0, steps.length - calls.length)).map(x => ({ tool: x.k === 'step' ? x.tool : '', text: '' }));
-				texts ??= stepCallTexts(intent, [...missing, ...calls], false);
-				return texts.get(index);
-			},
-			write: text => onCopy(text),
-			open: kept.intent,
-			running: state.running
+		parts.push({
+			key: 'intent', sig: '', create: () => $('div.ai-agent-intent'), update: host => renderIntentTimeline(host, intent, {
+				stepText: index => stepCallText(view, intent, index),
+				write: text => view.onCopy(text),
+				open: view.kept.intent,
+				running: state.running
+			})
 		});
 	}
 
 	// 2. CI-236: the model, key, thinking and limits the run really uses (a plain line), then the notices
 	const usedSettings = state.running ? state.usedSettings : rec?.usedSettings;
 	if (usedSettings) {
-		append(root, $('div.ai-agent-run-settings-line', { style: 'display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--vscode-descriptionForeground);' },
-			$(`span${ThemeIcon.asCSSSelector(Codicon.info)}`, { 'aria-hidden': 'true' }), $('span', undefined, usedSettings)));
+		parts.push(still('settings', usedSettings, () => $('div.ai-agent-run-settings-line', { style: 'display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--vscode-descriptionForeground);' },
+			$(`span${ThemeIcon.asCSSSelector(Codicon.info)}`, { 'aria-hidden': 'true' }), $('span', undefined, usedSettings))));
 	}
-	for (const n of (state.running ? state.notices : (rec?.notices ?? []))) {
+	(state.running ? state.notices : (rec?.notices ?? [])).forEach((n, i) => parts.push(still(`notice${i}`, n, () => {
 		const answerWarning = n.startsWith('Check the answer:');
-		append(root, $(`div.ai-agent-notice${answerWarning ? '.ai-agent-answer-warning' : ''}`, { style: 'display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--vscode-editorWarning-foreground, #d7ba7d);' },
-			$(`span${ThemeIcon.asCSSSelector(answerWarning ? Codicon.warning : Codicon.info)}`, { 'aria-hidden': 'true' }), $('span', undefined, n)));
-	}
+		return $(`div.ai-agent-notice${answerWarning ? '.ai-agent-answer-warning' : ''}`, { style: 'display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--vscode-editorWarning-foreground, #d7ba7d);' },
+			$(`span${ThemeIcon.asCSSSelector(answerWarning ? Codicon.warning : Codicon.info)}`, { 'aria-hidden': 'true' }), $('span', undefined, n));
+	})));
 	// CI-217: "Some protected items were left out of this result." with "Allow access…" (for the user only)
-	for (const key of (state.running ? state.leftOut ?? [] : [])) {
-		renderLeftOutNote(append(root, $('div.ai-agent-left-out', { style: 'display: flex; align-items: center;' })), key);
-	}
+	(state.running ? state.leftOut ?? [] : []).forEach((key, i) => parts.push(still(`left${i}`, key, () => {
+		const el = $('div.ai-agent-left-out', { style: 'display: flex; align-items: center;' });
+		renderLeftOutNote(el, key);
+		return el;
+	})));
 	// 3. what the agent changed
-	renderChanges(root, state.running ? (state.changes ?? []) : (rec?.changes ?? []), state.running, onOpen, copyCtx, kept.more);
+	parts.push({ key: 'changes', sig: '', create: () => $('div.ai-agent-changes', { style: 'display: flex; flex-direction: column; gap: 4px;' }), update: box => renderChanges(view, box, state.running ? (state.changes ?? []) : (rec?.changes ?? [])) });
 	// 4. steps (collapsed list; each step expands)
-	const trace = state.running ? state.trace : (rec?.trace ?? []);
+	const trace = traceOf(state);
 	if (trace.length > 0) {
-		const steps = append(root, $('details.ai-agent-steps', { ...((kept.steps ?? state.running) ? { open: '' } : {}) })) as HTMLDetailsElement;
-		steps.addEventListener('toggle', () => { kept.steps = steps.open; });
-		const callCount = trace.filter(t => (t.kind === 'tool' || t.kind === 'blocked') && !t.sub).length;
-		const stepsSummary = append(steps, $('summary', { style: 'cursor: pointer; font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 8px;' }, $('span', undefined, `Steps (${callCount} tool call${callCount === 1 ? '' : 's'})`)));
-		// CI-168 / UI-173 / UI-174: "Copy all steps" (the whole run); clicking it never opens or closes the list.
-		// UI-175: the only copy-all button of the card, also while the run goes on (every step so far, read at the click)
-		append(stepsSummary, copyRunButton(copyCtx, state, 'steps', 'ai-agent-copy-log ai-agent-copy-all-steps', state.running
-			? 'Copy all steps (so far)'
-			: 'Copy all steps'));
-		const list = append(steps, $('div.ai-agent-step-list', { style: 'display: flex; flex-direction: column; gap: 3px; margin-top: 4px;' }));
-		for (const [index, t] of trace.entries()) {
-			const head = stepTitle(t);
-			const item = append(list, $('details.ai-agent-step', { 'data-kind': t.kind, ...(kept.rows.has(index) ? { open: '' } : {}) })) as HTMLDetailsElement;
-			item.addEventListener('toggle', () => { if (item.open) { kept.rows.add(index); } else { kept.rows.delete(index); } });
-			const summary = append(item, $('summary', { style: 'cursor: pointer; font-size: 12px; display: flex; gap: 6px; align-items: center;' }));
-			if (head.blocked) {
-				const pill = append(summary, head.skipped ? accPill('Skipped', 'neutral', Codicon.debugStepOver, { title: SKIPPED_READ_WORDS }) : accPill('Not allowed', 'warning', Codicon.circleSlash));
-				if (head.skipped) {
-					// neutral, not the blue of the debug toolbar's icon
-					(pill.firstElementChild as HTMLElement).style.color = 'inherit';
-				}
-			}
-			if (t.sub) {
-				// CI-193: nested under the step that called the helper, labelled with the model that made it
-				item.classList.add('ai-agent-sub-step');
-				item.setAttribute('data-sub-model', t.sub.model);
-				item.style.marginLeft = '18px';
-				const isAnswerCheck = t.sub.tool === ANSWER_CHECK;
-				const isRef = t.sub.tool === REFERENCE_CHECK || isAnswerCheck;
-				const isCheck = t.sub.tool === COMPLETION_CHECK || isRef;
-				if (isCheck) {
-					item.classList.add('ai-agent-check-step');
-					item.style.marginLeft = '0';
-				}
-				if (isRef) {
-					// CI-201: the reference check (no model): "Not found" in the warning color when something was missing
-					// CI-215: the answer check (no model) has its own class and is always a warning (it only shows up with a finding)
-					item.classList.add(isAnswerCheck ? 'ai-agent-answer-check-step' : 'ai-agent-reference-check-step');
-				}
-				const refMissing = isAnswerCheck || (isRef && / [1-9]\d* not found/.test((t.text || '').split('\n')[0]));
-				const pill = append(summary, accPill(isRef ? 'No model' : t.sub.model, isCheck ? (t.isError || refMissing ? 'warning' : 'neutral') : 'neutral', isRef ? Codicon.references : isCheck ? Codicon.checklist : Codicon.search, { title: isAnswerCheck ? `${subStepLabel(t.sub)}: files the answer marks as done were looked for in the commits, diffs and file changes of this run, and its estimates were recomputed` : isRef ? `${subStepLabel(t.sub)}: the file paths and code names of the answer and of the documents the agent wrote were looked up in the project map of its folders` : isCheck ? `${subStepLabel(t.sub)}: the answer was checked against the goal by the model ${t.sub.model}` : `${subStepLabel(t.sub)}: this step was made by the Fast model ${t.sub.model}` }));
-				pill.classList.add('ai-agent-sub-step-model');
-				pill.style.flex = 'none';
-			}
-			append(summary, $('span.ai-agent-step-title', { style: `flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;${t.kind === 'thinking' ? ' opacity: 0.7;' : ''}` }, head.text));
-			// UI-173: each step row has a copy button: the step's complete text (arguments and full result), never the
-			// shortened title. UI-175: a small icon button, so the title keeps the width
-			append(summary, copyIconButton(copyCtx, `step:${index}`, 'Copy this step', 'Copy this step', 'ai-agent-step-copy', true, () => {
-				if (state.loadFull && !state.running) {
-					// UI-173: the same step of the full record (a node keeps the last steps; they line up from the end)
-					const shown = trace.length;
-					return state.loadFull().then(full => {
-						const at = full.record.trace.length - shown + index;
-						const step = full.record.trace[at] ?? t;
-						return full.note && isTrimmedStep(step) ? `${formatAiAgentStep(step)}\n\n${full.note}` : formatAiAgentStep(step);
-					});
-				}
-				return formatAiAgentStep(t);
-			}));
-			const body = append(item, $('div', { style: 'display: flex; flex-direction: column; gap: 4px; padding: 4px 0 6px 14px;' }));
-			if (t.args) {
-				append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === COMPLETION_CHECK ? 'Sent to the check' : t.sub?.tool === REFERENCE_CHECK || t.sub?.tool === ANSWER_CHECK ? 'Checked' : 'Arguments'));
-				append(body, $('pre', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow: auto;` }, t.args));
-			}
-			if (t.text) {
-				append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === REFERENCE_CHECK || t.sub?.tool === ANSWER_CHECK ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.sub?.tool === COMPLETION_CHECK ? `Verdict${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.kind === 'blocked' ? 'Why the call was not run' : t.kind === 'tool' ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : 'Text'));
-				const reason = t.kind === 'blocked' ? notRunReason(notRunOf(t)) : undefined;
-				if (reason) {
-					// CI-246: who or what stopped it: the user, no answer, a setting, a protected location, or a skipped repeat
-					append(body, $('div.ai-agent-step-not-run-reason', { style: 'font-size: 12px;' }, reason));
-				}
-				append(body, $('pre', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 240px; overflow: auto;` }, t.text));
-			}
-		}
+		parts.push(stepsPart(view, trace));
 	} else if (rec && state.logText) {
 		// CI-168: a workflow node run from before CI-168 kept only its step log text
-		renderRunLog(root, state.logText, onCopy, 'ai-agent');
+		const logText = state.logText;
+		parts.push(stillBy('log', '', host => renderRunLog(host, logText, text => view.onCopy(text), 'ai-agent')));
 	}
+	return parts;
+}
+
+/** CI-248: the last run was interrupted: what happened, what Continue does, and what it had done. */
+function interruptedNote(run: IAiAgentRunInProgress, hasResult: boolean): HTMLElement {
+	const el = $('div.ai-agent-interrupted', { role: 'status', style: 'display: flex; flex-direction: column; gap: 4px; font-size: 12px; min-width: 0;' },
+		$('div', { style: 'display: flex; gap: 6px; align-items: flex-start;' },
+			$(`span${ThemeIcon.asCSSSelector(Codicon.warning)}`, { 'aria-hidden': 'true', style: 'margin-top: 1px; flex: none; color: var(--vscode-editorWarning-foreground, #d7ba7d);' }),
+			$('span.ai-agent-interrupted-text', { style: 'line-height: 1.45;' }, interruptedRunText(run, formatRunTime(run.savedAt), hasResult))));
+	if (run.whatWasDone) {
+		append(el, $('details.ai-agent-interrupted-done', undefined,
+			$('summary', { style: 'cursor: pointer; font-weight: 600;' }, 'What was done'),
+			$('div', { style: 'white-space: pre-wrap; word-break: break-word; margin: 4px 0 0 18px; max-height: 240px; overflow: auto;' }, run.whatWasDone)));
+	}
+	return el;
+}
+
+function traceOf(state: IAiAgentRunViewState): readonly IAiAgentTraceEntry[] {
+	return state.running ? state.trace : (state.record?.trace ?? []);
+}
+
+/** The full call and result of step `index` of the timeline. */
+function stepCallText(view: IRunView, intent: IIntentTimeline, index: number): string | undefined {
+	const trace = traceOf(view.state);
+	if (!view.callOfStep) {
+		const calls = trace.map((t, i) => ({ t, i })).filter(({ t }) => (t.kind === 'tool' || t.kind === 'blocked') && !t.sub).map(({ t, i }) => ({ tool: t.tool ?? '', text: String(i) }));
+		// a workflow node keeps only the last steps (UI-173): they line up from the end; the first steps have no text
+		const steps = intent.entries.filter(x => x.k === 'step');
+		const missing = steps.slice(0, Math.max(0, steps.length - calls.length)).map(x => ({ tool: x.k === 'step' ? x.tool : '', text: '-1' }));
+		view.callOfStep = new Map([...stepCallTexts(intent, [...missing, ...calls], false)].map(([step, i]) => [step, Number(i)]));
+	}
+	const at = view.callOfStep.get(index);
+	return at === undefined ? undefined : at < 0 ? '' : formatAiAgentStep(trace[at]);
+}
+
+function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRunRecord | undefined): void {
+	const { state } = view;
+	const answer = state.running ? { text: state.streamingText || '', json: false } : formatAiAgentAnswer(rec?.output);
+	const done = rec?.stopReason === 'done';
+	section.setAttribute('data-answer-format', answer.json ? 'json' : 'text');
+	const parts: IKeyedPart[] = [still('header', [state.running, !!state.permissionRequest], () => {
+		let statusPill: HTMLElement;
+		if (state.running && state.permissionRequest) {
+			statusPill = accPill('Waiting for your permission', 'warning', Codicon.shield, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'waiting' });
+		} else if (state.running) {
+			statusPill = accPill('Running', 'accent', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'running' });
+		} else if (rec) {
+			// CI-168: Succeeded / Failed / Goal not reached / Stopped at limit / Stopped
+			const st = aiAgentRunStatus(rec);
+			statusPill = accPill(st.label, done ? 'success' : 'warning', done ? Codicon.check : (st.state === 'failed' ? Codicon.error : Codicon.warning), { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': rec.stopReason, 'data-run-state': st.state, title: rec.stopReason === 'error' ? 'Failed' : describeStopReason(rec.stopReason) });
+		} else {
+			statusPill = accPill('Ready', 'neutral', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'none' });
+		}
+		// UI-175 (user): no copy buttons in this header; "Copy answer" sits inside the answer box, "Copy all steps" on the
+		// Steps header only
+		return accSectionHeader(state.running ? 'Answer (writing)' : (rec && !done && answer.text ? 'Partial answer' : 'Answer'), { titleExtras: [statusPill] })[0];
+	})];
+	if (state.running || rec) {
+		const statusText = state.running
+			? formatRunStatusLine({ step: state.step ?? 0, maxSteps: state.maxSteps, toolCalls: state.toolCalls ?? 0, durationMs: Date.now() - (state.startedAt ?? Date.now()), tokens: state.tokens ?? 0 })
+			: `${rec!.steps} step${rec!.steps === 1 ? '' : 's'} · ${rec!.toolCalls} tool call${rec!.toolCalls === 1 ? '' : 's'} · ${Math.round(rec!.durationMs / 1000)} s · ${formatTokens(rec!.usage.total)} tokens${rec!.usage.estimated ? ' (estimated)' : ''}${rec!.model ? ` · ${rec!.model}` : ''}${rec!.lastExecuted ? ` · Executed: ${formatRunTime(rec!.lastExecuted)}` : ''}`;
+		parts.push({
+			key: 'status', sig: '', create: () => {
+				const statusRow = $('div.ai-agent-status', { style: `${HINT_STYLE} display: flex; align-items: center; gap: 6px; flex-wrap: wrap;` });
+				if (state.running) {
+					append(statusRow, $(`span${ThemeIcon.asCSSSelector(Codicon.loading)}.codicon-modifier-spin`, { 'aria-hidden': 'true' }));
+				}
+				append(statusRow, $('span.ai-agent-status-text'));
+				return statusRow;
+			}, update: row => setText(row.lastElementChild ?? row, statusText)
+		});
+		// CI-191: tokens with the cached part, the rounds of a continued task and the saved progress
+		parts.push(stillBy('usage', [state.round, state.cached], host => renderUsageAndProgress(host, state, rec)));
+		// CI-168: the tools the run used
+		const tools = state.running ? toolsUsedOfTrace(state.trace) : (rec!.trace.length ? toolsUsedOfTrace(rec!.trace) : (state.toolsUsed ?? []));
+		if (tools.length) {
+			parts.push(still('tools', tools, () => $('div.ai-agent-tools-used', { style: `${HINT_STYLE} word-break: break-word;` }, `Tools used: ${tools.join(', ')}`)));
+		}
+	}
+	if (rec && !done) {
+		parts.push(stillBy('error', '', host => renderRunError(host, rec)));
+	}
+	if (state.running && state.permissionRequest) {
+		// CI-202: the run waits for the user's answer (the same request view as Agent Central). CI-248: made once per
+		// request (what the user types in it stays), inside the page (its countdown stops when it is not)
+		const request = state.permissionRequest;
+		parts.push({
+			key: 'permission', sig: request.id, create: () => $('div.ai-agent-permission-host'), update: host => {
+				if (!host.firstChild) {
+					renderPermissionRequest(host, request, a => permissionRequests.answer(request.id, a));
+				}
+			}
+		});
+	}
+	parts.push({
+		key: 'answer', sig: JSON.stringify([!!answer.text, answer.json]), create: () => {
+			const answerWrap = $('div.ai-agent-answer-wrap', { style: 'position: relative; min-width: 0;' });
+			const box = append(answerWrap, $(`div.acc-output.ai-agent-answer${answer.json ? '.ai-agent-answer-json' : ''}`));
+			if (answer.text) {
+				if (!state.running) {
+					box.textContent = answer.text;
+					// UI-175: the answer's copy icon in the top right corner of the answer box (it stays there when the box scrolls)
+					box.style.setProperty('padding-right', '34px', 'important');
+					const copy = append(answerWrap, copyIconButton(view.copy, 'answer', 'Copy answer', 'Copy answer', 'ai-agent-copy-answer', true, () => answer.text));
+					copy.style.cssText += 'position: absolute; top: 6px; right: 6px;';
+				}
+			} else if (state.running) {
+				append(box, accOutputPlaceholder('The agent is working. The answer appears here when it is done.'));
+			} else if (rec) {
+				append(box, accOutputPlaceholder(done ? 'The agent gave an empty answer.' : 'No answer: the run did not finish. See the error above.'));
+			} else {
+				append(box, accOutputPlaceholder(state.emptyHint ?? AI_AGENT_NO_ANSWER_TEXT)).classList.add('ai-agent-run-empty');
+			}
+			return answerWrap;
+		}, update: answerWrap => {
+			if (state.running && answer.text && isHTMLElement(answerWrap.firstElementChild)) {
+				setLiveText(answerWrap.firstElementChild, answer.text);
+			}
+		}
+	});
+	drawKeyed(section, parts);
+}
+
+function stepsPart(view: IRunView, trace: readonly IAiAgentTraceEntry[]): IKeyedPart {
+	const { kept, state } = view;
+	const callCount = trace.filter(t => (t.kind === 'tool' || t.kind === 'blocked') && !t.sub).length;
+	return {
+		key: 'steps', sig: '', create: () => {
+			const steps = $('details.ai-agent-steps', { ...((kept.steps ?? state.running) ? { open: '' } : {}) }) as HTMLDetailsElement;
+			steps.addEventListener('toggle', () => {
+				kept.steps = steps.open;
+				if (steps.open && traceOf(view.state).length > LAZY_FROM && steps.parentElement === view.root) {
+					drawRunView(view); // the rows a closed list left out
+				}
+			});
+			const stepsSummary = append(steps, $('summary', { style: 'cursor: pointer; font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 8px;' }, $('span')));
+			// CI-168 / UI-173 / UI-174: "Copy all steps" (the whole run); clicking it never opens or closes the list.
+			// UI-175: the only copy-all button of the card, also while the run goes on (every step so far, read at the click)
+			append(stepsSummary, copyRunButton(view.copy, () => view.state, 'steps', 'ai-agent-copy-log ai-agent-copy-all-steps', state.running
+				? 'Copy all steps (so far)'
+				: 'Copy all steps'));
+			append(steps, $('div.ai-agent-step-list', { style: 'display: flex; flex-direction: column; gap: 3px; margin-top: 4px;' }));
+			return steps;
+		},
+		update: steps => {
+			const title = steps.firstElementChild?.firstElementChild;
+			if (title) {
+				setText(title, `Steps (${callCount} tool call${callCount === 1 ? '' : 's'})`);
+			}
+			if (isHTMLElement(steps.lastElementChild)) {
+				const rows = trace.map((t, index): IKeyedPart => ({ key: String(index), sig: `${objectSig(t)}:${t.text?.length ?? 0}:${t.args?.length ?? 0}`, row: true, create: () => traceRow(view, t, index) }));
+				drawKeyed(steps.lastElementChild, rowsToDraw(rows, (steps as HTMLDetailsElement).open, steps.lastElementChild), view.budget);
+			}
+		}
+	};
+}
+
+/** One step of the "Steps" list. */
+function traceRow(view: IRunView, t: IAiAgentTraceEntry, index: number): HTMLElement {
+	const { kept, copy: copyCtx } = view;
+	const head = stepTitle(t);
+	const item = $('details.ai-agent-step', { 'data-kind': t.kind, ...(kept.rows.has(index) ? { open: '' } : {}) }) as HTMLDetailsElement;
+	item.addEventListener('toggle', () => { if (item.open) { kept.rows.add(index); } else { kept.rows.delete(index); } });
+	const summary = append(item, $('summary', { style: 'cursor: pointer; font-size: 12px; display: flex; gap: 6px; align-items: center;' }));
+	if (head.blocked) {
+		const pill = append(summary, head.skipped ? accPill('Skipped', 'neutral', Codicon.debugStepOver, { title: SKIPPED_READ_WORDS }) : accPill('Not allowed', 'warning', Codicon.circleSlash));
+		if (head.skipped) {
+			// neutral, not the blue of the debug toolbar's icon
+			(pill.firstElementChild as HTMLElement).style.color = 'inherit';
+		}
+	}
+	if (t.sub) {
+		// CI-193: nested under the step that called the helper, labelled with the model that made it
+		item.classList.add('ai-agent-sub-step');
+		item.setAttribute('data-sub-model', t.sub.model);
+		item.style.marginLeft = '18px';
+		const isAnswerCheck = t.sub.tool === ANSWER_CHECK;
+		const isRef = t.sub.tool === REFERENCE_CHECK || isAnswerCheck;
+		const isCheck = t.sub.tool === COMPLETION_CHECK || isRef;
+		if (isCheck) {
+			item.classList.add('ai-agent-check-step');
+			item.style.marginLeft = '0';
+		}
+		if (isRef) {
+			// CI-201: the reference check (no model): "Not found" in the warning color when something was missing
+			// CI-215: the answer check (no model) has its own class and is always a warning (it only shows up with a finding)
+			item.classList.add(isAnswerCheck ? 'ai-agent-answer-check-step' : 'ai-agent-reference-check-step');
+		}
+		const refMissing = isAnswerCheck || (isRef && / [1-9]\d* not found/.test((t.text || '').split('\n')[0]));
+		const pill = append(summary, accPill(isRef ? 'No model' : t.sub.model, isCheck ? (t.isError || refMissing ? 'warning' : 'neutral') : 'neutral', isRef ? Codicon.references : isCheck ? Codicon.checklist : Codicon.search, { title: isAnswerCheck ? `${subStepLabel(t.sub)}: files the answer marks as done were looked for in the commits, diffs and file changes of this run, and its estimates were recomputed` : isRef ? `${subStepLabel(t.sub)}: the file paths and code names of the answer and of the documents the agent wrote were looked up in the project map of its folders` : isCheck ? `${subStepLabel(t.sub)}: the answer was checked against the goal by the model ${t.sub.model}` : `${subStepLabel(t.sub)}: this step was made by the Fast model ${t.sub.model}` }));
+		pill.classList.add('ai-agent-sub-step-model');
+		pill.style.flex = 'none';
+	}
+	append(summary, $('span.ai-agent-step-title', { style: `flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;${t.kind === 'thinking' ? ' opacity: 0.7;' : ''}` }, head.text));
+	// UI-173: each step row has a copy button: the step's complete text (arguments and full result), never the
+	// shortened title. UI-175: a small icon button, so the title keeps the width
+	append(summary, copyIconButton(copyCtx, `step:${index}`, 'Copy this step', 'Copy this step', 'ai-agent-step-copy', true, () => {
+		const state = view.state;
+		if (state.loadFull && !state.running) {
+			// UI-173: the same step of the full record (a node keeps the last steps; they line up from the end)
+			const shown = traceOf(state).length;
+			return state.loadFull().then(full => {
+				const at = full.record.trace.length - shown + index;
+				const step = full.record.trace[at] ?? t;
+				return full.note && isTrimmedStep(step) ? `${formatAiAgentStep(step)}\n\n${full.note}` : formatAiAgentStep(step);
+			});
+		}
+		return formatAiAgentStep(t);
+	}));
+	const body = append(item, $('div', { style: 'display: flex; flex-direction: column; gap: 4px; padding: 4px 0 6px 14px;' }));
+	const fill = () => {
+		if (body.firstChild) {
+			return;
+		}
+		if (t.args) {
+			append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === COMPLETION_CHECK ? 'Sent to the check' : t.sub?.tool === REFERENCE_CHECK || t.sub?.tool === ANSWER_CHECK ? 'Checked' : 'Arguments'));
+			append(body, $('pre', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow: auto;` }, t.args));
+		}
+		if (t.text) {
+			append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === REFERENCE_CHECK || t.sub?.tool === ANSWER_CHECK ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.sub?.tool === COMPLETION_CHECK ? `Verdict${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.kind === 'blocked' ? 'Why the call was not run' : t.kind === 'tool' ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : 'Text'));
+			const reason = t.kind === 'blocked' ? notRunReason(notRunOf(t)) : undefined;
+			if (reason) {
+				// CI-246: who or what stopped it: the user, no answer, a setting, a protected location, or a skipped repeat
+				append(body, $('div.ai-agent-step-not-run-reason', { style: 'font-size: 12px;' }, reason));
+			}
+			append(body, $('pre', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 240px; overflow: auto;` }, t.text));
+		}
+	};
+	if (index < LAZY_FROM || item.open) {
+		fill();
+	} else {
+		summary.addEventListener('click', fill); // (before it opens, so it never shows empty)
+		item.addEventListener('toggle', fill);
+	}
+	return item;
 }
 
 /** UI-175: what the user opened in a running card (the step list, step rows, "Show all N" lists), kept across re-renders. */

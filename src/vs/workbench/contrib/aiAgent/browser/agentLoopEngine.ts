@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
+import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, IAgentLoopCallbacks, IAgentLoopProgress, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, NO_PROGRESS_TOOLS_OFF_MESSAGE, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_MESSAGE, TOOLS_OFF_NOTICE, toolsOffDue, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
 import { coerceArgsToSchema, toolArgsErrorForModel } from '../common/toolArgs.js';
@@ -208,6 +208,10 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		log.push({ kind: 'user', text });
 	};
 
+	const saveAs = request.intent ? hash(request.intent.request) : 0;
+	/** CI-191: the notes and the steps since the last fold (what Continue goes on from). */
+	const progressNow = (plan: IIntentResume | undefined): IAgentLoopProgress => ({ ...(notes ? { notes } : {}), recent: renderTranscript(log.slice(foldedUpTo), long?.progressTranscript ?? PROGRESS_TRANSCRIPT), ...(plan ? { plan } : {}) });
+
 	/**
 	 * CI-191: folds the steps since the last fold into the running notes (one model call without tools) and goes on
 	 * with a new conversation: the task, the notes and the newest steps. Returns false when the call failed (the run
@@ -273,7 +277,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	};
 	const emitIntent = () => {
 		if (tracker) {
-			emit({ kind: 'intent', timeline: tracker.snapshot() });
+			// CI-248: the timeline itself, not a copy for every step (whoever keeps it copies it at the end)
+			emit({ kind: 'intent', timeline: tracker.timeline });
 		}
 	};
 	const errorText = (err: unknown) => redactSecret(err instanceof Error ? err.message : String(err), request.provider.apiKey);
@@ -769,6 +774,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				stopReason = 'token_budget';
 				break;
 			}
+			callbacks.onStepDone?.(() => ({ progress: progressNow(rounds ? tracker?.resumeState(saveAs) : undefined), steps, toolCalls, usage: total() }));
 		}
 	} catch (err) {
 		if (cts.token.isCancellationRequested) {
@@ -792,7 +798,6 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	if (stopReason === 'done' && (nothingLeft || (rounds && !!tracker?.notDone().length))) {
 		stopReason = 'no_progress';
 	}
-	const saveAs = request.intent ? hash(request.intent.request) : 0;
 	let plan: IIntentResume | undefined = rounds ? tracker?.resumeState(saveAs) : undefined;
 	let unfinished = false;
 	if (tracker) {
@@ -807,6 +812,6 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	}
 	// CI-191: a run that did not finish (or ended early after the wrap-up message) leaves its notes and its steps since
 	// the last fold (Continue goes on from them)
-	const progress = long && (stopReason !== 'done' || wrappedUp || stalled || unfinished) && (log.length > foldedUpTo || notes) ? { ...(notes ? { notes } : {}), recent: renderTranscript(log.slice(foldedUpTo), long.progressTranscript ?? PROGRESS_TRANSCRIPT), ...(plan ? { plan } : {}) } : undefined;
+	const progress = long && (stopReason !== 'done' || wrappedUp || stalled || unfinished) && (log.length > foldedUpTo || notes) ? progressNow(plan) : undefined;
 	return { finalText, stopReason: stopReason!, steps, toolCalls, usage: total(), notices, ...(error ? { error } : {}), ...(emptyAnswer ? { emptyAnswer: true } : {}), ...(wrappedUp ? { wrappedUp } : {}), ...(progress ? { progress } : {}), ...(folds ? { folds } : {}), ...(Object.keys(byModel).length ? { usageByModel: byModel } : {}), ...(subSteps ? { subSteps } : {}), ...(stalled ? { stalled: true } : {}), ...(endedAskingTools ? { endedAskingTools: true } : {}), ...(tracker ? { intent: tracker.snapshot() } : {}) };
 }
