@@ -35,7 +35,7 @@ import { canonicalTreeKey } from '../../workspacesExplorer/common/ticketSearch.j
 import { REVEAL_TICKET_COMMAND_ID } from '../../workspacesExplorer/common/ticketReveal.js';
 import { buildRecentTickets, describeRecentTime, describeRecentTimeTooltip, groupRecentTickets, IRecentTicket, IRecentTicketsResult, isLastRunFileRecord, RECENT_TICKETS_MAX_AGE_DAYS, RECENT_TICKETS_PAGE, recentTicketRunRecord } from '../common/recentTickets.js';
 import { ILiveTicketRun, ITicketRunActivityService, liveRunChipInput } from '../common/ticketRunActivity.js';
-import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, formatAbsoluteRunTime, formatRelativeRunTime, formatRunDuration, groupRunHistory, IRunHistoryTicketGroup, IRunHistoryWorkspaceGroup, isRunInProgress, isRunInterrupted, ITicketRunRecord, RUN_DETAIL_TRUNCATION_TEXT, RUN_HISTORY_RETENTION_TEXT, RunHistoryFilter, runRecordDurationMs, TicketRunOutcome } from '../common/ticketRunHistory.js';
+import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, describeRunRecordTicketResult, formatAbsoluteRunTime, formatRelativeRunTime, formatRunDuration, groupRunHistory, IRunHistoryTicketGroup, IRunHistoryWorkspaceGroup, isRunInProgress, isRunInterrupted, ITicketRunRecord, RUN_DETAIL_TRUNCATION_TEXT, RUN_HISTORY_RETENTION_TEXT, RunHistoryFilter, runRecordDurationMs, TicketRunOutcome } from '../common/ticketRunHistory.js';
 import { RUN_TICKET_COMMAND_ID, RUN_TICKET_WITH_CHILDREN_COMMAND_ID } from './runTicketCommands.js';
 import { RunRecordEditorInput } from './runRecordEditor.js';
 import { openSubWorkflowTicketCanvas } from './subWorkflowLiveView.js';
@@ -88,6 +88,8 @@ const STYLE = `
 .anyag-rec-outcome.waiting, .anyag-rec-outcome.interrupted { color: var(--vscode-editorWarning-foreground, #d97706); }
 .anyag-rec-outcome.stopped { color: var(--vscode-descriptionForeground); }
 .anyag-rec-outcome.running { color: var(--vscode-progressBar-background, #0e70c0); }
+.anyag-rec-ticket-result { white-space: nowrap; }
+.anyag-rec-ticket-result.failed { color: var(--vscode-testing-iconFailed, var(--vscode-errorForeground, #f14c4c)); }
 .anyag-rec-checks { white-space: nowrap; padding: 0 5px; border-radius: 6px; border: 1px solid currentColor; line-height: 13px; font-size: 10px; }
 .anyag-rec-checks.passed { color: var(--vscode-testing-iconPassed, #22c55e); }
 .anyag-rec-checks.failed { color: var(--vscode-testing-iconFailed, var(--vscode-errorForeground, #f14c4c)); }
@@ -680,6 +682,11 @@ export class RunRecordsView extends ViewPane {
 		const outcome = append(container, $(`span.anyag-rec-outcome.${live ? live.state : kind}`, { title: tooltip, 'data-outcome': kind }));
 		append(outcome, $('span' + ThemeIcon.asCSSSelector(OUTCOME_ICONS[live ? live.state : kind]), { 'aria-hidden': 'true' }));
 		append(outcome, $('span.anyag-rec-outcome-text', undefined, text));
+		// CI-243: the ticket's last result, when this run's own outcome does not say it (the tree dot shows the same)
+		const ticketResult = live ? undefined : describeRunRecordTicketResult(r);
+		if (ticketResult) {
+			append(container, $(`span.anyag-rec-ticket-result.${r.ticketOutcome}`, { title: `The ticket's last result: ${ticketResult}`, 'data-ticket-outcome': r.ticketOutcome ?? '' }, ticketResult));
+		}
 		const checks = describeRunRecordChecks(r);
 		if (checks) {
 			const cls = r.checkFailed ? 'failed' : (r.checksPassed ?? 0) >= (r.checksTotal ?? 0) ? 'passed' : 'partial';

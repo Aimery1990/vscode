@@ -56,7 +56,7 @@ import { ticketFieldValueForFile } from '../../workspacesExplorer/common/ticketF
 import { decideTicketRunStatus } from './runCompletionStatus.js';
 import { ITicketChangeActor } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { mergeRunWriteBack, parseTicketMdValues } from '../../workspacesExplorer/common/ticketCustomValues.js';
-import { ITicketRunOrigin, ticketLastRunRecordFromSteps, TicketRunBy, writeTicketLastRunRecord } from '../../workspacesExplorer/common/ticketFailure.js';
+import { ITicketLastRunRecord, ITicketRunOrigin, lastRunCardFromStep, lastRunTicketOutcome, mergeCardRunIntoLastRun, readTicketLastRunRecord, ticketLastRunRecordFromSteps, TicketRunBy, writeTicketLastRunRecord } from '../../workspacesExplorer/common/ticketFailure.js';
 import { IWebContentExtractorService, WebContentExtractResult } from '../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { IRequestService, asText } from '../../../../platform/request/common/request.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
@@ -4111,8 +4111,18 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			}
 			// UI-20: run outcome for the Workspaces tree's failure markers (before ticket.md, whose change triggers the rescan)
 			// a run stopped by a person at a gate is recorded as Stopped: not red, not a failure for dependents
+			// CI-243: a run of one card updates that card's result in the record (the ticket's one last result)
+			let lastRunRecord: ITicketLastRunRecord | undefined;
 			if (!onlyField) {
-				await writeTicketLastRunRecord(this.fileService, ticketFolder, ticketLastRunRecordFromSteps(stepResults, new Date(), stoppedByUser, runOrigin));
+				lastRunRecord = ticketLastRunRecordFromSteps(stepResults, new Date(), stoppedByUser, runOrigin);
+				await writeTicketLastRunRecord(this.fileService, ticketFolder, lastRunRecord);
+			} else {
+				const cardStep = stoppedByUser ? undefined : (stepResults.find(s => s.fieldId === onlyField.id) ?? stepResults[stepResults.length - 1]);
+				const previous = await readTicketLastRunRecord(this.fileService, ticketFolder);
+				lastRunRecord = mergeCardRunIntoLastRun(previous, cardStep ? lastRunCardFromStep(cardStep, new Date().toISOString()) : undefined, runOrigin);
+				if (lastRunRecord && lastRunRecord !== previous) {
+					await writeTicketLastRunRecord(this.fileService, ticketFolder, lastRunRecord);
+				}
 			}
 			// CI-58: the status after the run: a Button Group target status, else the "on successful / failed run"
 			// setting (Done / Blocked by default); a stopped run leaves it
@@ -4148,6 +4158,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					...(hasFailedSteps && !stoppedByUser ? { failedStep: failedStepRes?.fieldLabel, error: failedStepRes?.error } : {}),
 					...(checks ? { checks } : {}),
 					...(statusAfter ? { statusAfter } : {}),
+					...lastRunTicketOutcome(lastRunRecord),
 					steps: runStepDetailsFromResults(stepResults)
 				});
 				activityRunId = undefined;
