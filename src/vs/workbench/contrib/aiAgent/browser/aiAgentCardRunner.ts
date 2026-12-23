@@ -46,11 +46,12 @@ import { FileProgress, IFileBeforeAfter, recordChanges, WATCHED_FILES_MAX } from
 import { serverContextTokens } from './modelContext.js';
 import { canExplore, EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL, EXPLORE_TOOL_DEF, ExploreRepeatGuard, exploreToolSubset, IExploreStep } from '../common/exploreTool.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
-import { COMPLETION_CHECK, COMPLETION_RECHECKS, completionContinueMessage, completionMissingNotice, completionSkippedNotice, completionStepText, confirmFalseClaim, FALSE_CLAIM_CORRECTIONS, FALSE_CLAIM_IGNORED, falseClaimSentence, runActivityList } from '../common/completionCheck.js';
+import { COMPLETION_CHECK, COMPLETION_RECHECKS, completionContinueMessage, completionMissingNotice, completionSkippedNotice, completionStepText, confirmFalseClaim, FALSE_CLAIM_CORRECTIONS, FALSE_CLAIM_IGNORED, falseClaimSentence, runActivityList, unsureClaimMessage, unsureClaimSentence } from '../common/completionCheck.js';
 import { NO_PROGRESS_NOTE, NoProgressTracker, RepeatedFileReads } from '../common/repeatFileReads.js';
 import { answerNotIn, decidedAnswerLanguageOf, languageRuleFor, rewriteRequest, rewriteSystemPrompt } from '../common/answerLanguage.js';
-import { failedCallsOfTrace, toolsUsedOfTrace } from '../common/aiAgentOutput.js';
+import { toolsUsedOfTrace } from '../common/aiAgentOutput.js';
 import { runCompletionCheck } from './completionCheckRunner.js';
+import { commitName, effectText, RunEvidence } from '../common/runEvidence.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import { codeWordsOf, extractReferences, IRefSource, SeenInToolResults, isCheckedDocument, judgeReferences, mergeReferenceAnswers, REFERENCE_CHECK, REFERENCE_CHECK_BY, REFERENCE_RECHECKS, referenceCheckMessage, referenceQuery, referenceStepArgs, referenceStepSummary, referenceStepText, referenceUnverifiedNotice } from '../common/referenceCheck.js';
 import { registerLeftOut } from '../common/leftOutCalls.js';
@@ -670,17 +671,29 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				const item = fileChangeItem(r.file.path, before, r.file.after, call.name, unifiedDiff(shownPath(r.file.path), before, r.file.after), shownPath(r.file.path));
 				live.changes = setFileChange(live.changes, r.file.path, item);
 			}
+			const commandFiles = (r.commandFiles ?? []).filter(f => f.before !== f.after);
+			const commits = (r.commits ?? []).map(x => ({ id: x.id, title: maskToolText(x.title) }));
 			if (r.command) {
-				live.changes = [...live.changes, commandChangeItem(++commandCount, r.command.command, r.command.cwd, r.command.exitCode, r.command.status)];
+				// CI-251: what the files and git show it changed
+				const effect = maskToolText(effectText(commandFiles.map(f => producedName(f.path)), commits));
+				live.changes = [...live.changes, commandChangeItem(++commandCount, r.command.command, r.command.cwd, r.command.exitCode, r.command.status, effect, classifyCommand(r.command.command, isWindows).kind === 'read')];
 			}
 			if (r.component) {
 				live.changes = [...live.changes, componentChangeItem(++componentCount, r.component.type, r.component.label, r.component.status, r.component.durationMs)];
 			}
 			// CI-246: the step says who or what stopped a refused call (no window to ask: a protected location, or a setting)
 			const notRun = r.notRun ?? (!ask && r.ask?.kind === 'protected' ? { by: 'protected' as const } : undefined);
+			const changedFiles = [...(r.file && r.file.before !== r.file.after ? [r.file.path] : []), ...commandFiles.map(f => f.path)];
 			// CI-249: a command that passed counts, unless all it can do is read
 			const passed = r.command?.exitCode === 0 && classifyCommand(r.command.command, isWindows).kind !== 'read' ? maskToolText(r.command.command) : undefined;
-			return { text: maskToolText(r.text), isError: r.isError, ...(notRun ? { notRun } : {}), ...(r.isError ? {} : producedBy([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])], passed)) };
+			return {
+				text: maskToolText(r.text), isError: r.isError, ...(notRun ? { notRun } : {}), ...(r.isError ? {} : {
+					...producedBy([...(r.file ? [r.file] : []), ...commandFiles, ...commits.map(x => ({ path: commitName(x), after: x.id }))], passed),
+					...(changedFiles.length ? { changedFiles } : {}),
+					...(commits.length ? { commits } : {}),
+					...(r.command && r.command.exitCode !== 0 ? { commandFailed: true as const } : {})
+				})
+			};
 		};
 		// CI-196: the completion check (by meaning) of each final answer; at most COMPLETION_RECHECKS times back to work
 		let checks = 0;
@@ -798,6 +811,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		// UI-187 (ANYAG-0915): the tools that only read (a failed one is not a failed change); at most one correction round
 		const readOnlyTools = new Set(AI_AGENT_PERMISSIONS.filter(p => !p.changes).flatMap(p => p.tools));
 		let claimRounds = 0;
+		// CI-251: what the calls really changed, and the failures that were not done again
+		const evidence = new RunEvidence(isWindows);
 		const checkAnswer = async (answerText: string, budget: IAgentToolBudget | undefined, token: CancellationToken, callId?: string): Promise<IAgentAnswerReply> => {
 			// CI-201: first the references (free); a run sent back for them is not judged by the model this time
 			const refs = await checkReferences(answerText, budget, token, callId);
@@ -817,14 +832,15 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				goal: input.goal,
 				rules: input.instructions,
 				answer: answerText,
-				did: runActivityList(live.changes, toolsUsedOfTrace(trace), failedCallsOfTrace(trace)),
+				did: runActivityList(live.changes, toolsUsedOfTrace(trace), evidence.failures()),
 				...(cardLanguage ? { language: cardLanguage } : {})
 			}, token);
 			const subUsage: Record<string, IAgentUsage> | undefined = run.usage ? { [run.model]: run.usage } : undefined;
 			// UI-187: a false-claim flag counts only when its quote is in the answer and no change backs it
-			const failedChanges = failedCallsOfTrace(trace).filter(f => !readOnlyTools.has(f.split(':')[0])).length;
-			const confirmed = run.verdict ? confirmFalseClaim(run.verdict, answerText, { succeeded: live.changes.length, failed: failedChanges }) : undefined;
+			const confirmed = run.verdict ? confirmFalseClaim(run.verdict, answerText, evidence.calls()) : undefined;
 			const verdict = confirmed?.verdict;
+			// CI-251: a sentence that can be neither confirmed nor ruled out is never called untrue
+			const unsure = !!confirmed?.unsure;
 			const canGoOn = sentBack < COMPLETION_RECHECKS && (budget?.stepsLeft === undefined || budget.stepsLeft >= 1) && (budget?.tokensLeft === undefined || budget.tokensLeft > 0);
 			const goesOn = !!verdict && !verdict.done && canGoOn && (!verdict.falseClaim || claimRounds < FALSE_CLAIM_CORRECTIONS);
 			const entries: IAiAgentTraceEntry[] = [];
@@ -838,8 +854,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			// UI-186 (ANYAG-0905): an answer that says a change was made that failed or was never made gets a notice (like
 			// the CI-141 warning of tickets the run never touched)
 			if (verdict?.falseClaim) {
-				const warning = falseClaimSentence(verdict.falseClaim);
-				if (!checkNotices.includes(warning)) {
+				const warning = unsure ? unsureClaimSentence(verdict.falseClaim) : falseClaimSentence(verdict.falseClaim);
+				if (!(unsure && goesOn) && !checkNotices.includes(warning)) {
 					checkNotices.push(warning);
 					live.notices.push(warning);
 					entries.push({ step: live.step, kind: 'notice', text: warning });
@@ -862,9 +878,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				if (verdict!.falseClaim) {
 					claimRounds++;
 				}
-				return { retry: completionContinueMessage(verdict!, false, languageRule || undefined), ...(subUsage ? { subUsage } : {}), ...(verdict?.falseClaim ? { falseClaim: verdict.falseClaim } : {}) };
+				return { retry: unsure ? unsureClaimMessage(verdict!.falseClaim!, languageRule || undefined) : completionContinueMessage(verdict!, false, languageRule || undefined), ...(subUsage ? { subUsage } : {}), ...(verdict?.falseClaim && !unsure ? { falseClaim: verdict.falseClaim } : {}) };
 			}
-			return { ...(subUsage ? { subUsage } : {}), ...(verdict?.falseClaim ? { falseClaim: verdict.falseClaim } : {}) };
+			return { ...(subUsage ? { subUsage } : {}), ...(verdict?.falseClaim && !unsure ? { falseClaim: verdict.falseClaim } : {}) };
 		};
 		/** CI-190: the access refusals of this run (a folder outside the allowed ones, a permission not ticked). */
 		const access = new AccessRefusalTracker();
@@ -884,6 +900,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			let outcome = await invokeToolOnce(call, token, budget);
 			if (!ends) {
 				refSeen.add(outcome.text, !!outcome.isError || !!outcome.blocked, call.args);
+				evidence.record({ tool: call.name, args: call.args, text: outcome.text, failed: !!outcome.isError || !!outcome.blocked, readOnly: readOnlyTools.has(call.name) || call.name === EXPLORE_TOOL, files: outcome.changedFiles, commits: outcome.commits });
 				changeEvidence.add(call.name, call.args, outcome.text, !!outcome.isError || !!outcome.blocked);
 				fileReads.record(call.name, call.args, outcome.text, live.step, !!outcome.isError || !!outcome.blocked, readOnlyTools.has(call.name));
 				if (outcome.realChange) {

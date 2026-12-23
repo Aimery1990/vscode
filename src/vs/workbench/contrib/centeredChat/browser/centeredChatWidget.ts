@@ -26,7 +26,8 @@ import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCe
 import { centralToolGroups, groupsOfTools, slimAgentTool } from '../../aiAgent/common/toolSlim.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { agentCentralChatTools, ANYAGENT_AUTOTEST_BUILD_MODE_ENV, BUILD_WORKFLOWS_BY, BuildWorkflowsBy, effectiveBuildMode, promptForBuildMode, WORKFLOW_CODE_TOOL_ID } from '../common/agentCentralBuildMode.js';
-import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool, READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
+import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool, READ_FILE_TOOL, RUN_COMMAND_TOOL } from '../../aiAgent/common/codingTools.js';
+import { WATCHED_FILES_MAX } from '../../aiAgent/common/fileProgress.js';
 import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, countsDown, endedByItselfText, IAskingRun, refusedRun } from '../../aiAgent/common/permissionRequest.js';
 import { INotRun } from '../../aiAgent/common/notRun.js';
@@ -75,7 +76,8 @@ import { ThrottledDraw } from '../../aiAgent/browser/liveDraw.js';
 import { answeredByConclusion, IIntentTimeline, readIntentTimeline, stepCallTexts, stripFinalEval, unfixedChangesText } from '../../aiAgent/common/intentPlan.js';
 import { AGENT_CENTRAL_LATEST_MESSAGE_RULE, AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE_SHOWN } from '../common/agentCentralClaimGuard.js';
 import { centralCheckContext, centralCheckGoesOnLine, centralCheckMissingLine, centralRewriteLine } from '../common/agentCentralCompletionCheck.js';
-import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText, confirmFalseClaim, FALSE_CLAIM_CORRECTIONS, FALSE_CLAIM_IGNORED } from '../../aiAgent/common/completionCheck.js';
+import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText, confirmFalseClaim, FALSE_CLAIM_CORRECTIONS, FALSE_CLAIM_IGNORED, unsureClaimMessage } from '../../aiAgent/common/completionCheck.js';
+import { ICommitMade } from '../../aiAgent/common/runEvidence.js';
 import { AnswerLanguage, answerLanguageMismatch, answerLanguageOf, answerLanguageRule, rewriteRequest, rewriteSystemPrompt } from '../../aiAgent/common/answerLanguage.js';
 import { runCompletionCheck } from '../../aiAgent/browser/completionCheckRunner.js';
 import { createCentralReferenceCheck } from '../common/agentCentralReferenceCheck.js';
@@ -504,6 +506,8 @@ interface ICentralAsk {
 	readonly onLeftOut?: (key: string) => void;
 	/** CI-246: the call was not run: who or what stopped it (for its step row). */
 	readonly onNotRun?: (notRun: INotRun | undefined) => void;
+	/** CI-251: the files and commits the call made. */
+	readonly onMade?: (made: { readonly changedFiles?: readonly string[]; readonly commits?: readonly ICommitMade[]; readonly commandFailed?: true }) => void;
 }
 
 interface IAnswerExtras {
@@ -6059,7 +6063,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * shown as "Tool Completed Successfully" before), and a call on a different ticket than the conversation's ticket is
 	 * flagged both to the user and to the model.
 	 */
-	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false, chatSessionId?: string, extras?: IAnswerExtras, onUserNotes?: (notes: string[], modelCards?: IToolModelCards) => void, outcome?: { failed?: boolean; why?: string; note?: string; leftOutKey?: string; notRun?: INotRun }): Promise<string> {
+	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false, chatSessionId?: string, extras?: IAnswerExtras, onUserNotes?: (notes: string[], modelCards?: IToolModelCards) => void, outcome?: { failed?: boolean; why?: string; note?: string; leftOutKey?: string; notRun?: INotRun; made?: Parameters<NonNullable<ICentralAsk['onMade']>>[0] }): Promise<string> {
 		// CI-175: shortened for display; the full parameters are kept with the answer (Copy copies all of them)
 		const formattedArgs = shownText(JSON.stringify(args, null, 2), t => cutHeadForChat(t, CHAT_TOOL_TEXT_MAX), extras?.fullTexts);
 		onToken(`\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
@@ -6085,6 +6089,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				host: extras.permissionHost, sessionId: chatSessionId, onToken, why: outcome?.why,
 				onNote: (note: string) => { if (outcome) { outcome.note = note; } },
 				onNotRun: (notRun: INotRun | undefined) => { if (outcome) { outcome.notRun = notRun; } },
+				onMade: (made: Parameters<NonNullable<ICentralAsk['onMade']>>[0]) => { if (outcome) { outcome.made = made; } },
 				onOutside: (line: string) => { (extras.outsideReads ??= []).push(line); },
 				onWait: (waiting: boolean) => extras.onPermissionWait?.(waiting),
 				onLeftOut: (key: string) => {
@@ -6971,7 +6976,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			// CI-217: a call the user ran again after opening access: those entries allowed for it
 			// (no request view: no 10 s card either)
 			context: async () => {
-				const ctx = { ...(await this.centralCodingContext(sessionId)), ...(ask ? {} : { protectedWaitMs: 0 }) };
+				// CI-251: what a command changes is seen from the files and git (the files read in this chat are compared)
+				const watched = toolId === RUN_COMMAND_TOOL ? { watchedFiles: [...(sessionId ? this.copyReadFiles.get(sessionId) ?? [] : [])].slice(-WATCHED_FILES_MAX) } : {};
+				const ctx = { ...(await this.centralCodingContext(sessionId)), ...watched, ...(ask ? {} : { protectedWaitMs: 0 }) };
 				return allowOnce?.length ? { ...ctx, approvedProtected: [...(ctx.approvedProtected ?? []), ...allowOnce] } : ctx;
 			},
 			run: ctx => service.run(toolId, args, ctx, token),
@@ -7015,6 +7022,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			ask?.onNote?.(r.note);
 		}
 		ask?.onNotRun?.(r.notRun);
+		if (!r.isError) {
+			const changedFiles = [...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])].filter(f => f.before !== f.after).map(f => f.path);
+			ask?.onMade?.({ ...(changedFiles.length ? { changedFiles } : {}), ...(r.commits?.length ? { commits: r.commits } : {}), ...(r.command && r.command.exitCode !== 0 ? { commandFailed: true as const } : {}) });
+		}
 		if (r.leftOut?.length && ask) {
 			// CI-217: protected items were left out: the step offers the user "Allow access…" and "Run again"
 			const sessionId = ask.sessionId;
@@ -7186,7 +7197,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				return {};
 			}
 			const run = await runCompletionCheck(this.requestService, routing?.providerFor('agent.check') ?? mainProvider, { goal: prompt, rules: centralCheckContext(options.history), answer: text, did: claimGuard.didList(), ...(language ? { language } : {}) }, token);
-			const confirmed = run.verdict ? confirmFalseClaim(run.verdict, text, { succeeded: claimGuard.successfulChanges, failed: claimGuard.failedChanges }) : undefined;
+			const confirmed = run.verdict ? confirmFalseClaim(run.verdict, text, claimGuard.changeCalls()) : undefined;
 			const verdict = confirmed?.verdict;
 			options.progress?.addCheckRow(run.model, `${completionStepText(verdict, run.error).split('\n')[0]}${confirmed?.ignored ? ` (${FALSE_CLAIM_IGNORED})` : ''}`, !!run.error, run.durationMs);
 			options.onProgress?.();
@@ -7194,11 +7205,19 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			if (verdict?.falseClaim) {
 				// UI-186 (ANYAG-0905): the answer says a change was made that failed or was never made: a correction line.
 				// UI-187: only a sentence really in the answer (confirmFalseClaim), and the AI is asked to correct it once
-				claimGuard.addCorrection(verdict.falseClaim);
-				if (correctionsSent < FALSE_CLAIM_CORRECTIONS && (budget.stepsLeft === undefined || budget.stepsLeft >= 1)) {
+				// CI-251: a sentence that can be neither confirmed nor ruled out: asked once, then "could not check"
+				const unsure = !!confirmed?.unsure;
+				const asks = correctionsSent < FALSE_CLAIM_CORRECTIONS && (budget.stepsLeft === undefined || budget.stepsLeft >= 1);
+				if (!(unsure && asks)) {
+					claimGuard.addCorrection(verdict.falseClaim, unsure);
+				}
+				if (asks) {
 					correctionsSent++;
-					onToken(`\n\n${centralCheckGoesOnLine(verdict)}\n\n`);
-					return { retry: completionContinueMessage(verdict, true, languageRule), ...subUsage, falseClaim: verdict.falseClaim };
+					onToken(`\n\n${centralCheckGoesOnLine(verdict, unsure)}\n\n`);
+					return unsure ? { retry: unsureClaimMessage(verdict.falseClaim, languageRule), ...subUsage } : { retry: completionContinueMessage(verdict, true, languageRule), ...subUsage, falseClaim: verdict.falseClaim };
+				}
+				if (unsure) {
+					return subUsage;
 				}
 				onToken(`\n\n${centralCheckMissingLine(verdict)}`);
 				return { ...subUsage, falseClaim: verdict.falseClaim };
@@ -7293,13 +7312,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				}
 				// CI-218: a tool used in this chat keeps its group sent in the chat's next answers
 				rememberGroups(groupsOfTools([call.name]));
-				const outcome: { failed?: boolean; why?: string; note?: string; leftOutKey?: string; notRun?: INotRun } = { why: call.why };
+				const outcome: { failed?: boolean; why?: string; note?: string; leftOutKey?: string; notRun?: INotRun; made?: Parameters<NonNullable<ICentralAsk['onMade']>>[0] } = { why: call.why };
 				const text = await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
 				repeats.ran(call.name, call.args, text, step, !!outcome.failed);
 				seenInResults.add(text, !!outcome.failed, call.args);
 				changeEvidence.add(call.name, call.args, text, !!outcome.failed);
 				// a failed call is not a successful change (counted like a call that did not run)
-				claimGuard.recordCall(call.name, text, !!outcome.failed);
+				claimGuard.recordCall(call.name, text, !!outcome.failed, { args: call.args, files: outcome.made?.changedFiles, commits: outcome.made?.commits });
 				// UI-185: a read loop (one small piece at a time) gets a reminder to answer now, after the result the model reads
 				const reminder = repeats.readLoopReminder(call.name, call.args);
 				if (reminder) {
@@ -7311,7 +7330,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				// UI-187: a re-read of a shortened result says so
 				const notes = [repeated?.kind === 'reread' ? repeated.text : undefined, reminder, noProgress].filter((n): n is string => !!n);
 				const forModel = notes.length ? `${text}\n\n${notes.join('\n\n')}` : text;
-				return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(outcome.note ? { note: outcome.note } : {}), ...(outcome.leftOutKey ? { leftOutKey: outcome.leftOutKey } : {}), ...(outcome.failed && outcome.notRun ? { notRun: outcome.notRun } : {}) };
+				return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(outcome.note ? { note: outcome.note } : {}), ...(outcome.leftOutKey ? { leftOutKey: outcome.leftOutKey } : {}), ...(outcome.failed && outcome.notRun ? { notRun: outcome.notRun } : {}), ...(outcome.failed ? {} : outcome.made) };
 			},
 			// CI-172: an answer with a typed tool record (structural) is sent back once; CI-196: then the check by meaning
 			// UI-196: Quick has no answer checks

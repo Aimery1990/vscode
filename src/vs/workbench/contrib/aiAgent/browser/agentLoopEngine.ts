@@ -723,7 +723,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				stepResults.push(outcome.text);
 				if (tracker && stepIndex !== undefined) {
 					// CI-249: what the call produced, as the host decided it (never from the model's words)
-					tracker.onResult(stepIndex, outcome.blocked ? 'blocked' : outcome.isError ? 'failed' : 'ok', outcome.text, { ...(outcome.realChange ? { changed: outcome.made?.length ? outcome.made : [call.name] } : {}), ...(outcome.passed ? { passed: outcome.passed } : {}) });
+					tracker.onResult(stepIndex, outcome.blocked ? 'blocked' : outcome.isError ? 'failed' : 'ok', outcome.text, { ...(outcome.realChange ? { changed: outcome.made?.length ? outcome.made : [call.name] } : {}), ...(outcome.passed ? { passed: outcome.passed } : {}), ...(outcome.changedFiles?.length && !outcome.commandFailed ? { files: outcome.changedFiles } : {}) });
 					emitIntent();
 				}
 				emit({ kind: 'tool_result', step, call, outcome, durationMs: Date.now() - start });

@@ -23,6 +23,7 @@ import { AI_AGENT_PERMISSION_IDS, CODING_PERMISSIONS, permissionById } from '../
 import { CENTRAL_REFUSAL_ADVICE, parseAccessRefusal, permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { classifyCommand, CommandKind, ICommandClass, RiskKind } from '../common/commandKind.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
+import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, parseGitState } from '../common/runEvidence.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
 import { builtInNameGlobs, builtInNameRules, normalizeLocation } from '../common/agentProtection.js';
 import { injectExcludes, isContentSource } from '../common/commandInjection.js';
@@ -62,6 +63,8 @@ export interface ICodingToolRun {
 	readonly command?: { readonly command: string; readonly cwd: string; readonly exitCode: number; readonly status: string };
 	/** CI-247: the files a command changed, of the ones it names and ICodingToolContext.watchedFiles. */
 	readonly commandFiles?: readonly IFileBeforeAfter[];
+	/** CI-251: the commits a command made. */
+	readonly commits?: readonly ICommitMade[];
 	/** CI-189: a component the call ran directly. */
 	readonly component?: { readonly type: string; readonly label: string; readonly status: string; readonly durationMs: number };
 	/** CI-216: what the window should ask the user before the call can run (never part of `text`). */
@@ -207,6 +210,18 @@ function isHiddenRel(rel: string, hidden: readonly string[]): boolean {
 const CODING_PERMISSION_IDS: readonly string[] = CODING_PERMISSIONS;
 
 const MAX_DIFF_SOURCE_BYTES = 2 * 1024 * 1024;
+/** CI-251: at most this many files of a repository are compared around a command. */
+const MAX_COMPARED_REPO_FILES = 200;
+/** CI-251: a repository that takes longer to ask for its state is not asked again. */
+const SLOW_GIT_STATE_MS = 2000;
+
+/** CI-251: a repository before a command: its state and when each changed file was last written. */
+interface IRepoBefore {
+	readonly root: string;
+	readonly state: IGitState;
+	readonly stamps: ReadonlyMap<string, string>;
+	readonly at: number;
+}
 
 /** CI-192: a large file read without a range: its outline (at most this much) and a first part of this size. */
 const BIG_FILE_OUTLINE_LINES = 150;
@@ -1438,6 +1453,92 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 	}
 
+	/** CI-251: what git and the files say before a command that may change things, for each repository it works in. */
+	private async reposBefore(svc: ILocalGitService, cls: ICommandClass, checked: { readonly cwd: string; readonly repo?: string }, ctx: ICodingToolContext): Promise<IRepoBefore[]> {
+		const roots = new Set<string>(checked.repo ? [checked.repo] : []);
+		for (const item of cls.paths.filter(x => x.role === 'cd' && this.path.isAbsolute(x.path))) {
+			const g = await this.guard(ctx, item.path, 'path', 'change');
+			const root = isRun(g) ? undefined : await this.gitRootOf(g.real, ctx);
+			if (root) {
+				roots.add(root);
+			}
+		}
+		const out: IRepoBefore[] = [];
+		for (const root of [...roots].slice(0, 3)) {
+			if (this.slowRepos.has(root)) {
+				continue;
+			}
+			const started = Date.now();
+			const state = await this.gitState(svc, root);
+			if (Date.now() - started > SLOW_GIT_STATE_MS) {
+				this.slowRepos.add(root);
+			}
+			if (state) {
+				const stamps = new Map<string, string>();
+				for (const rel of [...state.files.keys()].slice(0, MAX_COMPARED_REPO_FILES)) {
+					stamps.set(rel, (await this.fileStamp(this.path.join(root, rel))).stamp);
+				}
+				out.push({ root, state, stamps, at: Date.now() });
+			}
+		}
+		return out;
+	}
+
+	/** Repositories whose state takes too long to ask for around every command. */
+	private readonly slowRepos = new Set<string>();
+
+	private async gitState(svc: ILocalGitService, root: string): Promise<IGitState | undefined> {
+		try {
+			const r = await svc.exec(generateUuid(), GIT_STATE_ARGS, { cwd: root, timeoutMs: 5000, maxOutputBytes: 1024 * 1024 });
+			return r.exitCode === 0 && !r.stdoutTruncated ? parseGitState(r.stdout) : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	private async fileStamp(path: string): Promise<{ readonly stamp: string; readonly mtime: number }> {
+		try {
+			const s = await this.fileService.stat(URI.file(path));
+			return { stamp: `${s.mtime}|${s.size}`, mtime: s.mtime };
+		} catch {
+			return { stamp: '', mtime: 0 };
+		}
+	}
+
+	/** CI-251: the files a command changed in a repository (without `known`, compared by their contents) and its commits. */
+	private async changedInRepo(svc: ILocalGitService, before: IRepoBefore, isProtected: ProtectedPathTest, known: ReadonlySet<string>): Promise<{ files: IFileBeforeAfter[]; commits: readonly ICommitMade[] }> {
+		const now = await this.gitState(svc, before.root);
+		if (!now) {
+			return { files: [], commits: [] };
+		}
+		const moved = now.head !== before.state.head;
+		const files: IFileBeforeAfter[] = [];
+		for (const rel of new Set([...before.stamps.keys(), ...now.files.keys()])) {
+			if (files.length >= MAX_COMPARED_REPO_FILES) {
+				break;
+			}
+			const path = this.path.join(before.root, rel);
+			const stamp = before.stamps.get(rel);
+			if (known.has(path) || (stamp === undefined && before.state.files.has(rel))) {
+				continue;
+			}
+			const s = await this.fileStamp(path);
+			// a file listed only now: changed, unless only the commit it is compared with moved
+			const changed = stamp !== undefined ? s.stamp !== stamp : !moved || !s.stamp || s.mtime >= before.at - 1000;
+			if (changed && !isProtected(rel, 'repo') && !isProjectMapIndexPath(path)) {
+				files.push({ path, ...(stamp === '' || now.files.get(rel)?.isNew && stamp === undefined ? {} : { before: '(its content before the command)' }), after: s.stamp ? await this.contentForDiff(path) : undefined });
+			}
+		}
+		let commits: readonly ICommitMade[] = [];
+		if (moved) {
+			try {
+				const log = await svc.exec(generateUuid(), GIT_HEAD_LOG_ARGS, { cwd: before.root, timeoutMs: 5000, maxOutputBytes: 64 * 1024 });
+				commits = log.exitCode === 0 ? newCommits(log.stdout, before.state.head) : [];
+			} catch { /* not known */ }
+		}
+		return { files, commits };
+	}
+
 	private async runCommand(args: Record<string, unknown>, ctx: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun> {
 		const command = (str(args.command) ?? '').trim();
 		if (!command) {
@@ -1541,6 +1642,7 @@ export class CodingToolsService implements ICodingToolsService {
 			// CI-217 / CI-234: what the excludes or the listing filter really leave out (checked before it runs)
 			const leftBefore = script !== command || listing ? await this.wouldLeaveOut(cls, checked, ctx, script !== command) : [];
 			const compared = ctx.watchedFiles && kind !== 'read' ? await this.contentsOf([...(checked.files ?? []), ...ctx.watchedFiles], ctx) : undefined;
+			const repos = compared ? await this.reposBefore(svc, cls, checked, ctx) : [];
 			const r = await svc.execShell(opId, {
 				shell: isMacintosh ? 'zsh' : 'bash',
 				platformShell: true,
@@ -1567,7 +1669,13 @@ export class CodingToolsService implements ICodingToolsService {
 					commandFiles.push({ path, before, after });
 				}
 			}
-			return { text: JSON.stringify(data, undefined, 2), isError: false, command: { command, cwd: g.real, exitCode: r.exitCode, status: String(data.status) }, ...(commandFiles.length ? { commandFiles } : {}), ...(note ? { note } : {}), ...(leftOut.size ? { leftOut: [...leftOut] } : {}) };
+			const commits: ICommitMade[] = [];
+			for (const repo of repos) {
+				const found = await this.changedInRepo(svc, repo, this.outputTest(look, checked.cwd, repo.root), new Set(compared?.keys()));
+				commandFiles.push(...found.files);
+				commits.push(...found.commits);
+			}
+			return { text: JSON.stringify(data, undefined, 2), isError: false, command: { command, cwd: g.real, exitCode: r.exitCode, status: String(data.status) }, ...(commandFiles.length ? { commandFiles } : {}), ...(commits.length ? { commits } : {}), ...(note ? { note } : {}), ...(leftOut.size ? { leftOut: [...leftOut] } : {}) };
 		} finally {
 			listener.dispose();
 		}

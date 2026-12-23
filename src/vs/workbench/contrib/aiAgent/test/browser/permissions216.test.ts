@@ -135,6 +135,45 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		assert.strictEqual(none.commandFiles, undefined);
 	});
 
+	test('CI-251: in a repository a command reports every file it changed and its commits, seen from git and not from its words', async () => {
+		const { files, write, coding, inst } = await setup(store);
+		await write('/p/.git/HEAD', 'ref: refs/heads/main\n');
+		await write('/p/dirty.txt', 'mine');
+		const h = (n: number) => String(n).repeat(40);
+		let head = h(1);
+		let status = ['? dirty.txt'];
+		let effect = async () => { };
+		const gitCalls: string[] = [];
+		inst.stub(ILocalGitService, {
+			execShell: async (): Promise<IGitExecResult> => { await effect(); return { exitCode: 0, stdout: 'done\n', stderr: '', durationMs: 1, timedOut: false }; },
+			exec: async (_id: string, args: string[]): Promise<IGitExecResult> => {
+				gitCalls.push(args.includes('status') ? 'status' : args[0]);
+				const stdout = args.includes('status') ? [`# branch.oid ${head}`, ...status, ''].join('\0') : args[0] === 'log' ? `${h(2)}\t2222222\tcommit: Add it\tAdd it\n${h(1)}\t1111111\tcommit: Old\tOld` : '';
+				return { exitCode: 0, stdout, stderr: '', durationMs: 1, timedOut: false };
+			},
+			cancel: async () => { }
+		} as unknown as ILocalGitService);
+		const c = ctx({ permissions: ['files.read', 'commands.run'], watchedFiles: [] });
+		const run = (command: string) => coding.run('anyagent_run_command', { command, cwd: '/p' }, c, CancellationToken.None);
+		// a script whose text names no file
+		effect = async () => { await files.writeFile(URI.file('/p/src/a.ts'), VSBuffer.fromString('export const a = 22;\n')); status = ['? dirty.txt', `1 .M N... 100644 100644 100644 ${h(3)} ${h(3)} src/a.ts`]; };
+		const changed = await run('python3 patch.py');
+		assert.deepStrictEqual(changed.commandFiles?.map(f => [f.path, f.after]), [['/p/src/a.ts', 'export const a = 22;\n']], changed.text);
+		assert.strictEqual(changed.commits, undefined);
+		// a commit: no file changes, one commit
+		effect = async () => { head = h(2); status = ['? dirty.txt']; };
+		const commit = await run('python3 save.py');
+		assert.deepStrictEqual([commit.commits, commit.commandFiles], [[{ id: '2222222', title: 'Add it' }], undefined]);
+		// nothing changed, although the words say so
+		effect = async () => { };
+		const nothing = await run('echo "git commit" | python3 -');
+		assert.deepStrictEqual([nothing.commits, nothing.commandFiles], [undefined, undefined]);
+		// a command that only reads asks git nothing
+		gitCalls.length = 0;
+		await run('cat src/a.ts');
+		assert.deepStrictEqual(gitCalls.filter(x => x === 'status'), []);
+	});
+
 	test('ask and go on: the result says what to ask; Allow once allows only that command / location in that call; confirm can still refuse', async () => {
 		const answers: IPermissionAnswer[] = [{ answer: 'once' }];
 		const seen: ICodingToolContext[] = [];
