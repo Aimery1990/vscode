@@ -72,7 +72,7 @@ suite('UI-169 Agent Central: Copy on each step row', () => {
 		assert.ok(texts[1].includes('END-UI169-RESULT') && texts[1].includes(LONG_RESULT) && !texts[1].includes('not shown here'));
 		assert.ok(texts[1].endsWith('**Tool Completed Successfully**'));
 		// a blocked row (not run again): its words with the tool id
-		assert.strictEqual(texts[2], 'Reading a ticket (not run again: same read as before) (anyagent_get_ticket_data)');
+		assert.strictEqual(texts[2], 'Skipped (already read): Reading a ticket (anyagent_get_ticket_data)');
 		// a failed row: the whole error, home folder kept (it stays on this computer)
 		assert.ok(texts[3].includes(LONG_ERROR) && texts[3].includes(`${HOME}/x END-UI169-ERROR`) && texts[3].endsWith('**Tool Failed:** The run log could not be read.'));
 		assert.ok(texts[3].length > rows[3].label.length + 5000);

@@ -32,7 +32,7 @@ suite('UI-190 thinking chain', () => {
 		assert.strictEqual(resultSentence('{"success":true,"data":{"title":"Reader","runs":[1,2,3],"status":"Todo"}}', 'ok'), 'OK: title "Reader", 3 runs, status "Todo"');
 		assert.strictEqual(resultSentence('1: a\n2: b\n3: c', 'ok'), 'Got 3 lines');
 		assert.strictEqual(resultSentence('src/a.ts:3: x\nsrc/b.ts:9: y', 'ok'), 'Found 2 matches');
-		assert.strictEqual(resultSentence('anything', 'blocked'), 'Not run again: the same as an earlier call');
+		assert.strictEqual(resultSentence('Not run again: you already read lines 1-9 of a.ts', 'blocked'), 'Skipped: the same as an earlier call');
 		assert.ok(isChangeTool('anyagent_write_file') && isChangeTool('anyagent_update_ticket') && isChangeTool('anyagent_edit_components') && !isChangeTool('anyagent_read_file') && !isChangeTool('anyagent_run_ticket'));
 	});
 

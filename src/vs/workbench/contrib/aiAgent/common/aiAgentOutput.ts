@@ -10,6 +10,7 @@ import { formatUsageByModel } from './modelRouting.js';
 import { COMPLETION_CHECK } from './completionCheck.js';
 import { REFERENCE_CHECK } from './referenceCheck.js';
 import { ANSWER_CHECK } from './answerAccuracy.js';
+import { notRunHead, notRunOf, notRunReason } from './notRun.js';
 
 /*
  * CI-168: what the AI Agent card's Output area shows, the same on the ticket page, in a workflow node's component
@@ -100,7 +101,7 @@ function traceLine(t: IAiAgentTraceEntry): string {
 	}
 	switch (t.kind) {
 		case 'tool': return `Step ${t.step} · Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}`;
-		case 'blocked': return `Step ${t.step} · Not allowed: ${t.tool}`;
+		case 'blocked': return `Step ${t.step} · ${notRunHead(notRunOf(t))}: ${t.tool}`;
 		case 'thinking': return `Step ${t.step} · Thinking:`;
 		case 'notice': return 'Note:';
 		case 'text': return `Step ${t.step} · Said:`;
@@ -128,7 +129,9 @@ export function formatAiAgentStep(t: IAiAgentTraceEntry): string {
 		if (t.kind === 'tool') {
 			lines.push(t.isError ? 'Error:' : 'Result:');
 		} else if (t.kind === 'blocked') {
-			lines.push('Why the call was not run:');
+			// CI-246: who or what stopped it, then the text the model got
+			const reason = notRunReason(notRunOf(t));
+			lines.push('Why the call was not run:', ...(reason ? [reason] : []));
 		}
 		lines.push(t.text);
 	}

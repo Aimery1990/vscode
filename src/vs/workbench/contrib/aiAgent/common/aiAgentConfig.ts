@@ -5,6 +5,7 @@
 import { IIntentTimeline, readIntentTimeline } from './intentPlan.js';
 import { AGENT_EFFORTS, AgentEffort, AgentStopReason, describeStopReason, IAgentUsage } from './agentLoop.js';
 import { IAiAgentChange } from './aiAgentChanges.js';
+import { INotRun } from './notRun.js';
 import { IAiAgentProgress, IAiAgentRoundTotals, pickAiAgentProgress, pickTotals } from './aiAgentProgress.js';
 import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, normalizePermissions } from './aiAgentToolGroups.js';
 
@@ -430,6 +431,8 @@ export interface IAiAgentTraceEntry {
 	readonly text?: string;
 	readonly isError?: boolean;
 	readonly durationMs?: number;
+	/** CI-246 blocked: who or what stopped the call (steps saved before CI-246 have none: see notRunOf). */
+	readonly notRun?: INotRun;
 	/**
 	 * CI-193: a step of a sub-task (anyagent_explore) of the step `step`: the tool that ran the sub-task, the model that
 	 * made this step and the sub-task's own step number. The entries of one call follow that call's own entry.

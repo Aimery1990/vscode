@@ -5,13 +5,14 @@
 import { leftOutCallOf } from '../common/leftOutCalls.js';
 import { $, append, isHTMLElement } from '../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { toAction } from '../../../../base/common/actions.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { INotificationHandle, INotificationService, NotificationPriority, Severity } from '../../../../platform/notification/common/notification.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { closeOnEscapeAndOutsideClick, overlayHostOf } from '../../../browser/overlayHost.js';
-import { IPermissionAnswer, IPermissionRequest, shortRequestSentence } from '../common/permissionRequest.js';
+import { countdownAnswer, countdownText, countsDown, IPermissionAnswer, IPermissionRequest, PAUSED_TEXT, shortRequestSentence } from '../common/permissionRequest.js';
 import { agentPermissionsForViews } from './agentPermissionsService.js';
 import { renderAccessPanel } from './accessPanel.js';
 import { renderIdentityCheck } from './identityCheckView.js';
@@ -19,7 +20,10 @@ import { renderIdentityCheck } from './identityCheckView.js';
 /*
  * CI-202 (ANYAG-0873): the permission requests waiting for the user in this window (Agent Central chats and AI Agent
  * card runs alike), and the one request view both show. A run that asks waits on `ask` until the user clicks a button
- * (or the run stops: Stop, its time limit). Only a click answers a request: nothing the model sends can.
+ * (or the run stops: Stop, its time limit). Only a click allows a request: nothing the model sends can. CI-246: the 10 s
+ * card and a protected location's request count down; when nobody answers the first runs with the items left out, the
+ * second is not run ("timeout": nothing is allowed). A click on the card, Pause or Tab into it stops the countdown, for
+ * every view of the request; every other kind waits until it is answered.
  */
 
 interface IPending {
@@ -34,16 +38,26 @@ class PermissionRequests {
 	/** Fires with a request when it is shown and when it is answered. */
 	readonly onDidChange: Event<IPermissionRequest> = this._onDidChange.event;
 
+	private readonly _onDidEndByItself = new Emitter<IPermissionRequest>();
+	/** CI-246: fires with a request whose countdown ended with no answer (before onDidChange). */
+	readonly onDidEndByItself: Event<IPermissionRequest> = this._onDidEndByItself.event;
+
 	/** Shows the request and waits for the answer ("cancelled" when `token` is cancelled first). */
 	ask(request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> {
 		if (token.isCancellationRequested) {
 			return Promise.resolve({ answer: 'cancelled' });
 		}
+		const wait = countsDown(request) ? request.autoAnswerMs! : undefined;
+		if (wait !== undefined && wait <= 0) {
+			// CI-246: the setting is 0: no card (a protected location: not run at once)
+			return Promise.resolve(countdownAnswer(request));
+		}
 		return new Promise<IPermissionAnswer>(resolve => {
 			const sub = token.onCancellationRequested(() => this.answer(request.id, { answer: 'cancelled' }));
-			// CI-217: the 10 s card runs by itself (protected items left out) when nobody answers it
-			if (request.autoAnswerMs !== undefined) {
-				this.timers.set(request.id, { handle: mainWindow.setTimeout(() => this.answer(request.id, { answer: 'once' }), request.autoAnswerMs), end: Date.now() + request.autoAnswerMs });
+			// CI-217: the 10 s card runs by itself (protected items left out) when nobody answers it. CI-246: a protected
+			// location is not run
+			if (wait !== undefined) {
+				this.timers.set(request.id, { handle: mainWindow.setTimeout(() => this.endByItself(request), wait), end: Date.now() + wait });
 			}
 			this.pending.set(request.id, {
 				request, resolve: a => {
@@ -56,7 +70,17 @@ class PermissionRequests {
 		});
 	}
 
-	/** CI-217: stops the countdown of a 10 s card (the user opened "Allow access…"): it waits for the click now. */
+	private endByItself(request: IPermissionRequest): void {
+		if (this.pending.has(request.id) && this.timers.has(request.id)) {
+			this._onDidEndByItself.fire(request);
+			this.answer(request.id, countdownAnswer(request));
+		}
+	}
+
+	/**
+	 * CI-217 / CI-246: stops the countdown of a request (a click on its card, Pause, "Allow access…"; here or on AnyAgent
+	 * Web): it waits for the answer with no time limit now.
+	 */
 	holdCountdown(id: string): void {
 		const t = this.timers.get(id);
 		if (t !== undefined) {
@@ -134,7 +158,9 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 	const box = append(parent, $('div.anyagent-permission-request', {
 		role: 'group', 'aria-label': r.heading ?? 'Permission request', 'data-request-id': r.id, 'data-kind': r.kind, 'data-missing': r.missing,
 		...(r.outside ? { 'data-outside': 'true' } : {}),
-		style: 'display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; margin: 6px 0; border: 1px solid var(--vscode-editorWarning-foreground, #cca700); border-radius: 4px; background: var(--vscode-editorWidget-background); color: var(--vscode-foreground); font-size: 12.5px; min-width: 0;'
+		// (tabindex: a click or Pause leaves the focus on the card, so the live card keeps it: isRequestFocused)
+		...(countsDown(r) ? { tabindex: '-1' } : {}),
+		style: 'display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; margin: 6px 0; border: 1px solid var(--vscode-editorWarning-foreground, #cca700); border-radius: 4px; background: var(--vscode-editorWidget-background); color: var(--vscode-foreground); font-size: 12.5px; min-width: 0; outline: none;'
 	}));
 	let views = drawnViews.get(r.id);
 	if (!views) {
@@ -147,6 +173,8 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 	append(head, $(`span${ThemeIcon.asCSSSelector(headIcon)}`, { 'aria-hidden': 'true', style: 'color: var(--vscode-editorWarning-foreground, #cca700);' }));
 	append(head, $('span', undefined, r.heading ?? 'Permission needed'));
 	const sentence = append(box, $('div.anyagent-permission-request-sentence', { style: 'line-height: 1.45; word-break: break-word;' }, r.sentence));
+	// CI-246: the countdown line of a protected location (the 10 s card's sentence is its countdown)
+	const countdown = countsDown(r) ? (r.kind === 'wait' ? sentence : append(box, $('div.anyagent-permission-request-countdown', { style: 'line-height: 1.45; font-weight: 600;' }))) : undefined;
 	if (r.why) {
 		append(box, $('div.anyagent-permission-request-why', { style: 'line-height: 1.4; word-break: break-word; opacity: 0.9;' }, `The AI's reason: ${r.why}`));
 	}
@@ -178,7 +206,7 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 		return b;
 	};
 	if (r.kind === 'protected' || r.kind === 'wait') {
-		renderAccessButtons(box, sentence, row, r, controls, setEnabled, a => { answered = true; onAnswer(a); }, () => answered);
+		renderAccessButtons(box, countdown, row, r, controls, setEnabled, a => { answered = true; onAnswer(a); }, () => answered);
 		return box;
 	}
 	if (r.kind === 'private') {
@@ -195,12 +223,66 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 }
 
 /**
+ * CI-246: the countdown of a request view: the line with the seconds left, the "Pause" button, and what pauses it: a
+ * click anywhere on the card, or the user moving the keyboard focus into it (Tab, or a key in it). A redraw or a focus
+ * set by code never pauses: neither comes with a click or a key. The state is the request's own (permissionRequests), so
+ * a redrawn view and every other view show it too. Returns what pauses.
+ */
+function renderCountdown(box: HTMLElement, line: HTMLElement, row: HTMLElement, r: IPermissionRequest): () => void {
+	const pauseButton = append(row, $<HTMLButtonElement>('button.anyagent-permission-pause', { type: 'button', title: 'Stop the countdown and wait for your choice', style: SECONDARY }));
+	append(pauseButton, $(`span${ThemeIcon.asCSSSelector(Codicon.debugPause)}`, { 'aria-hidden': 'true', style: 'color: inherit;' }));
+	append(pauseButton, $('span', undefined, 'Pause'));
+	let waited = false;
+	let ticks = 0;
+	const draw = () => {
+		const end = permissionRequests.countdownEnd(r.id);
+		const waiting = permissionRequests.isWaiting(r.id);
+		waited ||= waiting;
+		if (waiting || !waited) {
+			const text = !waiting ? countdownText(r.kind, r.autoAnswerMs ?? 0) : end !== undefined ? countdownText(r.kind, end - Date.now()) : PAUSED_TEXT;
+			if (line.textContent !== text) {
+				line.textContent = text;
+			}
+			const paused = waiting && end === undefined;
+			box.dataset.countdown = paused ? 'paused' : 'counting';
+			if (paused && pauseButton.style.display !== 'none') {
+				if (pauseButton.ownerDocument.activeElement === pauseButton) {
+					box.focus();
+				}
+				pauseButton.style.display = 'none';
+			}
+		}
+	};
+	const timer = mainWindow.setInterval(() => {
+		draw();
+		// counting only (it never starts again after a pause); also while its chat is not on screen: the same view may come back
+		if (!permissionRequests.isCounting(r.id) && (waited || ++ticks > 8)) {
+			mainWindow.clearInterval(timer);
+		}
+	}, 250);
+	draw();
+	const pause = () => {
+		if (permissionRequests.isCounting(r.id)) {
+			permissionRequests.holdCountdown(r.id);
+		}
+		draw();
+	};
+	pauseButton.onclick = e => { e.stopPropagation(); pause(); };
+	box.addEventListener('click', pause);
+	// Tab that brought the focus in ends (keyup) inside the card; a key pressed in it is the user too
+	box.addEventListener('keyup', e => { if (e.key === 'Tab') { pause(); } });
+	box.addEventListener('keydown', pause);
+	return pause;
+}
+
+/**
  * CI-217: the buttons of a protected location request and of the 10 s card. Protected: "Allow access…" (the identity
  * check, then the one access panel: duration, scope, level) and "Don't allow". The 10 s card: a countdown, "Run now",
  * "Allow access…" and "Don't ask again in this chat" (this run, on a card); nobody answering runs it with the protected
- * items left out. The panel shows the paths only after the check; the request itself never does.
+ * items left out. The panel shows the paths only after the check; the request itself never does. CI-246: both have a
+ * countdown (`countdown`: its line) with "Pause"; a protected location nobody answers is not run.
  */
-function renderAccessButtons(box: HTMLElement, sentence: HTMLElement, row: HTMLElement, r: IPermissionRequest, controls: HTMLButtonElement[], setEnabled: (on: boolean) => void, answer: (a: IPermissionAnswer) => void, isAnswered: () => boolean): void {
+function renderAccessButtons(box: HTMLElement, countdown: HTMLElement | undefined, row: HTMLElement, r: IPermissionRequest, controls: HTMLButtonElement[], setEnabled: (on: boolean) => void, answer: (a: IPermissionAnswer) => void, isAnswered: () => boolean): void {
 	const add = (cls: string, text: string, title: string, style: string, icon: ThemeIcon | undefined, run: () => void) => {
 		const b = append(row, $<HTMLButtonElement>(`button.${cls}`, { type: 'button', title, style }));
 		if (icon) {
@@ -218,34 +300,7 @@ function renderAccessButtons(box: HTMLElement, sentence: HTMLElement, row: HTMLE
 		return b;
 	};
 	const wait = r.kind === 'wait';
-	let countdown: number | undefined;
-	const end = permissionRequests.countdownEnd(r.id);
-	if (wait && end !== undefined) {
-		// the sentence counts down (the request answers itself when it reaches 0)
-		const tick = () => {
-			if (!box.isConnected || !permissionRequests.isCounting(r.id)) {
-				if (countdown !== undefined) {
-					mainWindow.clearInterval(countdown);
-				}
-				return;
-			}
-			sentence.textContent = `Running in ${Math.max(0, Math.ceil((end - Date.now()) / 1000))} s with them left out.`;
-		};
-		countdown = mainWindow.setInterval(tick, 250);
-		tick();
-	} else if (wait && permissionRequests.isWaiting(r.id)) {
-		sentence.textContent = 'Waiting for your choice.';
-	}
-	const stopCountdown = () => {
-		if (countdown !== undefined) {
-			mainWindow.clearInterval(countdown);
-			countdown = undefined;
-		}
-		permissionRequests.holdCountdown(r.id);
-		if (wait) {
-			sentence.textContent = 'Waiting for your choice.';
-		}
-	};
+	let stopCountdown = () => permissionRequests.holdCountdown(r.id);
 	if (wait) {
 		add('anyagent-permission-once', 'Run now', 'Run it now with the protected items left out', PRIMARY, Codicon.play, () => { setEnabled(false); stopCountdown(); answer({ answer: 'once' }); });
 	}
@@ -278,6 +333,9 @@ function renderAccessButtons(box: HTMLElement, sentence: HTMLElement, row: HTMLE
 		add('anyagent-permission-no-wait', `Don't ask again ${where}`, `Run with the protected items left out at once, without this wait, ${where}`, SECONDARY, undefined, () => { setEnabled(false); stopCountdown(); answer({ answer: 'once', noWaitAgain: true }); });
 	} else {
 		add('anyagent-permission-deny', r.denyLabel ?? 'Don\'t allow', 'Do not run it; the agent goes on without it', SECONDARY, Codicon.close, () => { setEnabled(false); answer({ answer: 'deny' }); });
+	}
+	if (countdown) {
+		stopCountdown = renderCountdown(box, countdown, row, r);
 	}
 }
 
@@ -365,6 +423,15 @@ export function isAccessPanelOpen(id: string): boolean {
 	return openAccessViews.has(id);
 }
 
+/**
+ * CI-246: whether the user's focus is on a view of this request inside `parent` (after a click or Tab). A live card does
+ * not redraw while it is: a redraw would take the focus away from the button the user is about to press.
+ */
+export function isRequestFocused(id: string, parent: HTMLElement): boolean {
+	const active = parent.ownerDocument.activeElement;
+	return !!active && parent.contains(active) && [...(drawnViews.get(id) ?? [])].some(el => el.contains(active));
+}
+
 /** CI-231: the last focused control of such a view (the PIN box), focused again after a redraw moved the view. */
 const lastFocused = new WeakMap<HTMLElement, HTMLElement>();
 
@@ -390,21 +457,44 @@ export function askCardPermission(notifications: INotificationService | undefine
 	/** the user closed the notification without answering: not shown again (the card still shows the request) */
 	let dismissed = false;
 	const answer = (a: IPermissionAnswer) => () => permissionRequests.answer(request.id, a);
+	// CI-246: a request that ends by itself says so; "Pause" (and "Review") stop its countdown
+	const counting = () => permissionRequests.isCounting(request.id);
+	const seconds = Math.round((request.autoAnswerMs ?? 0) / 1000);
+	const message = () => `${shortRequestSentence(request)} ${counting()
+		? request.kind === 'wait' ? `If you do not answer in ${seconds} s, it runs with the protected items left out.` : `If you do not answer in ${seconds} s, it is not run and the AI goes on without it.`
+		: `${countsDown(request) ? 'Paused. ' : ''}The run waits for your answer.`}`;
+	const review = () => { permissionRequests.holdCountdown(request.id); openPermissionRequestDialog(request); };
+	const pause = { label: 'Pause', keepOpen: true, run: () => { permissionRequests.holdCountdown(request.id); showPaused(); } };
+	/** the buttons without "Pause", once the countdown is stopped */
+	let afterPause: { readonly label: string; readonly run: () => void }[] = [];
+	let toldCounting = false;
+	const showPaused = () => {
+		const h = handle;
+		if (!h || !toldCounting || counting()) {
+			return;
+		}
+		toldCounting = false;
+		h.updateMessage(message());
+		h.updateActions({ primary: afterPause.map(c => toAction({ id: `anyagent.permission.${c.label}`, label: c.label, run: () => { c.run(); h.close(); } })) });
+	};
 	const update = () => {
 		if (!permissionRequests.isWaiting(request.id)) {
 			return;
 		}
+		showPaused();
 		const seen = isRequestVisible(request.id) && mainWindow.document.hasFocus();
 		if (!seen && !handle && !dismissed) {
 			// CI-203: one short sentence (no full paths) so the buttons stay on screen; the full request is in "Details"
 			// CI-216: a protected location needs the identity check: "Review" opens the request in a small dialog
-			handle = notifications.prompt(Severity.Warning, `${shortRequestSentence(request)} The run waits for your answer.`, request.kind === 'protected' ? [
-				{ label: 'Review', run: () => openPermissionRequestDialog(request) },
+			afterPause = request.kind === 'protected' ? [
+				{ label: 'Review', run: review },
 				{ label: 'Don\'t allow', run: answer({ answer: 'deny' }) }
 			] : request.kind === 'wait' ? [
 				{ label: 'Run now', run: answer({ answer: 'once' }) },
-				{ label: 'Allow access…', run: () => openPermissionRequestDialog(request) }
-			] : [
+				{ label: 'Allow access…', run: review }
+			] : [];
+			toldCounting = counting();
+			handle = notifications.prompt(Severity.Warning, message(), afterPause.length ? [...afterPause, ...(toldCounting ? [pause] : [])] : [
 				{ label: request.onceLabel ?? 'Allow once', run: answer({ answer: 'once' }) },
 				...(request.alwaysLabel ? [{ label: 'Always allow', run: answer({ answer: 'always' }) }] : []),
 				{ label: request.denyLabel ?? 'Don\'t allow', run: answer({ answer: 'deny' }) },

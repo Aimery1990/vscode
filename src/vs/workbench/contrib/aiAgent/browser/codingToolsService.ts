@@ -127,9 +127,10 @@ export interface ICodingToolsService {
 /**
  * CI-216: the permission request of a refused call that says itself what to ask (ICodingToolRun.ask): a change in a
  * project, a high-risk command, a protected location, or a read-only command reading outside the project (its folder
- * request, shown as "Outside this project"). Undefined: the host asks from the refusal text as before.
+ * request, shown as "Outside this project"). Undefined: the host asks from the refusal text as before. CI-246:
+ * `protectedWaitMs`: how long a protected location's request waits before the call is not run (the wait setting).
  */
-export function requestForAsk(result: { readonly ask?: ICodingAsk; readonly text: string }, o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly why?: string; readonly folder?: (missing: string) => Promise<string | undefined> }): Promise<IPermissionRequest | undefined> | IPermissionRequest | undefined {
+export function requestForAsk(result: { readonly ask?: ICodingAsk; readonly text: string }, o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly why?: string; readonly folder?: (missing: string) => Promise<string | undefined>; readonly protectedWaitMs?: number }): Promise<IPermissionRequest | undefined> | IPermissionRequest | undefined {
 	const a = result.ask;
 	switch (a?.kind) {
 		case 'change':
@@ -137,7 +138,7 @@ export function requestForAsk(result: { readonly ask?: ICodingAsk; readonly text
 		case 'high':
 			return buildRiskRequest({ ...o, project: a.project, command: a.command, reason: a.reason, risks: a.risks });
 		case 'protected':
-			return buildProtectedRequest({ ...o, hit: a.hit, neutralFolder: a.neutralFolder, ...(a.workspace ? { workspace: a.workspace } : {}) });
+			return buildProtectedRequest({ ...o, hit: a.hit, neutralFolder: a.neutralFolder, ...(a.workspace ? { workspace: a.workspace } : {}), ...(o.protectedWaitMs !== undefined ? { waitMs: o.protectedWaitMs } : {}) });
 		case 'wait':
 			return buildWaitRequest({ ...o, entries: a.entries, waitMs: a.waitMs, level: a.level, ...(a.project ? { project: a.project } : {}), ...(a.workspace ? { workspace: a.workspace } : {}) });
 		case 'outside': {

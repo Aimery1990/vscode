@@ -18,7 +18,7 @@
  * This file holds the pure parts: what the website gets, and the checks of what it sends.
  */
 
-import type { IPermissionAnswer, IPermissionRequest } from '../../aiAgent/common/permissionRequest.js';
+import { countdownTemplate, countdownText, countsDown, IPermissionAnswer, IPermissionRequest, PAUSED_TEXT } from '../../aiAgent/common/permissionRequest.js';
 
 /** A button of a request on the website (its words and what it answers). */
 export interface IWebPermissionButton {
@@ -43,8 +43,24 @@ export interface IWebPermissionRequest {
 	/** the folded box under the sentence ("The call: <tool>" and its parameters) */
 	readonly details?: { readonly summary: string; readonly text: string; readonly open: boolean };
 	readonly buttons: readonly IWebPermissionButton[];
-	/** the 10 s card: the seconds left (undefined: not counting any more) */
+	/** the 10 s card: the seconds left (undefined: not counting any more); kept for a website older than `countdown` */
 	readonly countdown_ms?: number;
+	/**
+	 * CI-246: the countdown of the 10 s card and of a protected location (a website that does not know it shows
+	 * `sentence`, which says the same): `ms` left (undefined: paused), its line (`text`; "{s}": the seconds) and the
+	 * sentence without it ('': the line is the sentence). While it counts the website offers Pause (action "pause").
+	 */
+	readonly countdown?: { readonly ms?: number; readonly text: string; readonly sentence: string };
+}
+
+/** CI-246: the countdown of a request for the website (undefined: this kind waits until it is answered). */
+function webCountdown(r: IPermissionRequest, end: number | undefined, now: number, sentence: string): { sentence: string; countdown?: IWebPermissionRequest['countdown'] } {
+	if (!countsDown(r)) {
+		return { sentence };
+	}
+	const ms = end !== undefined ? Math.max(0, end - now) : undefined;
+	const line = ms !== undefined ? countdownText(r.kind, ms) : PAUSED_TEXT;
+	return { sentence: sentence ? `${sentence} ${line}` : line, countdown: { ...(ms !== undefined ? { ms } : {}), text: ms !== undefined ? countdownTemplate(r.kind) : PAUSED_TEXT, sentence } };
 }
 
 /** Who answered a request of this chat last (the website shows "Answered on <device>"). */
@@ -52,6 +68,13 @@ export interface IWebPermissionAnswered {
 	readonly id: string;
 	/** "your computer" or "AnyAgent Web" */
 	readonly by: string;
+	/** CI-246: nobody answered it: what happened then (shown instead of "Answered on ...") */
+	readonly note?: string;
+}
+
+/** CI-246: what a website is told about a request that is not waiting any more. */
+export function answeredNote(a: IWebPermissionAnswered): string {
+	return a.note ?? answeredOnText(a.by);
 }
 
 export const WEB_ANSWERED_ON_COMPUTER = 'your computer';
@@ -95,7 +118,7 @@ export function webPermissionRequest(r: IPermissionRequest, countdownEnd: number
 	if (r.kind === 'protected') {
 		return {
 			...base,
-			sentence: `${r.who} wants to ${verbOf(r.tool)} a protected location. Only you can allow it, with your PIN. "Allow access…" shows what it is.`,
+			...webCountdown(r, countdownEnd, now, `${r.who} wants to ${verbOf(r.tool)} a protected location. Only you can allow it, with your PIN. "Allow access…" shows what it is.`),
 			buttons: [{ action: 'access', label: 'Allow access…', title: 'Enter your PIN, then see what it is and choose what to allow, for how long and where', primary: true, icon: 'unlock' }, deny]
 		};
 	}
@@ -105,7 +128,7 @@ export function webPermissionRequest(r: IPermissionRequest, countdownEnd: number
 		const left = countdownEnd !== undefined ? Math.max(0, countdownEnd - now) : undefined;
 		return {
 			...base,
-			sentence: left !== undefined ? `Running in ${Math.ceil(left / 1000)} s with them left out.` : 'Waiting for your choice.',
+			...webCountdown(r, countdownEnd, now, ''),
 			details,
 			buttons: [
 				{ action: 'run_now', label: 'Run now', title: 'Run it now with the protected items left out', primary: true, icon: 'play' },

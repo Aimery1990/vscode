@@ -4,6 +4,7 @@
 
 import type { CopyRead, TicketCopySource } from '../../aiAgent/common/copyValue.js';
 import { PROTECTED_WAIT_SETTING, protectedWaitMsOf } from '../../aiAgent/common/agentProtection.js';
+import { notRunHead, notRunOf } from '../../aiAgent/common/notRun.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IComponentRunRequest, IComponentRunResult } from '../../aiAgent/browser/componentToolsRun.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
@@ -4594,7 +4595,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						// CI-203: "Always allow" on this card is saved into the workflow definition (the card's own settings)
 						...(humanDecisionContext?.workflowNodeId ? { node: { workflowUri: wsUri, nodeId: humanDecisionContext.workflowNodeId, field } } : {})
 					}, () => this._cancelEpoch !== startEpoch);
-					const traceLines = agentRun.record.trace.map(t => `Step ${t.step} · ${t.kind === 'tool' ? `Used tool: ${t.tool}` : t.kind === 'blocked' ? `Not allowed: ${t.tool}` : t.kind === 'notice' ? `Note: ${t.text}` : t.kind === 'thinking' ? `Thinking: ${(t.text || '').slice(0, 160)}` : (t.text || '').slice(0, 160)}`);
+					const traceLines = agentRun.record.trace.map(t => `Step ${t.step} · ${t.kind === 'tool' ? `Used tool: ${t.tool}` : t.kind === 'blocked' ? `${notRunHead(notRunOf(t))}: ${t.tool}` : t.kind === 'notice' ? `Note: ${t.text}` : t.kind === 'thinking' ? `Thinking: ${(t.text || '').slice(0, 160)}` : (t.text || '').slice(0, 160)}`);
 					const changeLines = (agentRun.record.changes ?? []).map(ch => `Changed · ${ch.kind} ${ch.id}${ch.title ? ` "${ch.title}"` : ''}${ch.what ? `: ${ch.what}` : ''}`);
 					field.lastExecutionLog = [`>>> AI Agent "${fieldLabel}": ${summarizeAiAgentRun(agentRun.record)}`, ...traceLines, ...changeLines, ...agentRun.record.notices.map(n => `Note: ${n}`), '', typeof agentRun.output === 'string' ? agentRun.output : JSON.stringify(agentRun.output, null, 2)].join('\n');
 					// CI-168: the run record, shown in the node's component settings (Output area)

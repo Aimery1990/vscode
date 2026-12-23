@@ -28,7 +28,8 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { agentCentralChatTools, ANYAGENT_AUTOTEST_BUILD_MODE_ENV, BUILD_WORKFLOWS_BY, BuildWorkflowsBy, effectiveBuildMode, promptForBuildMode, WORKFLOW_CODE_TOOL_ID } from '../common/agentCentralBuildMode.js';
 import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool, READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
 import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
-import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, deniedResultText, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, unansweredResultText } from '../../aiAgent/common/permissionRequest.js';
+import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, countsDown, endedByItselfText, IAskingRun, refusedRun } from '../../aiAgent/common/permissionRequest.js';
+import { INotRun } from '../../aiAgent/common/notRun.js';
 import { runAskingToolApproval, withoutToolApproval } from '../../aiAgent/common/toolApproval.js';
 import { DELETE_TICKET_TOOL, userAskedToDelete } from '../common/agentCentralDeleteAsk.js';
 import { permissionRequests, registerLeftOut, renderPermissionRequest, SECONDARY_BUTTON_STYLE } from '../../aiAgent/browser/permissionRequests.js';
@@ -109,7 +110,7 @@ import { instructionFilesBlock, readInstructionFiles } from '../../aiAgent/commo
 import { AgentMemoryPanel } from './agentMemoryPanel.js';
 import { attachmentsPromptBlock, dragHasFiles, DROP_TO_ATTACH_TEXT, IAttachmentForPrompt, imageMimeType, isTextAttachment, MODEL_IMAGE_MAX_BASE64, MODEL_IMAGE_MAX_SIDE, MODEL_IMAGE_MIME_TYPES, pastedFileName, sentAttachmentsShown, splitDataUrl, VOICE_NOTE_ONLY_TEXT } from '../common/agentCentralAttachments.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
-import { answeredOnText, IWebAccessPanel, IWebPermissionAnswered, IWebPermissionRequest, parseWebAccessChoice, parseWebPrivateChoice, WEB_ACCESS_DURATIONS, WEB_ANSWERED_ON_COMPUTER, WEB_ANSWERED_ON_WEB, WEB_PRIVATE_DURATIONS, WEB_SET_PIN_FIRST, webPermissionAnswer, webPermissionRequest, webPin } from '../common/agentCentralWebPermission.js';
+import { answeredNote, answeredOnText, IWebAccessPanel, IWebPermissionAnswered, IWebPermissionRequest, parseWebAccessChoice, parseWebPrivateChoice, WEB_ACCESS_DURATIONS, WEB_ANSWERED_ON_COMPUTER, WEB_ANSWERED_ON_WEB, WEB_PRIVATE_DURATIONS, WEB_SET_PIN_FIRST, webPermissionAnswer, webPermissionRequest, webPin } from '../common/agentCentralWebPermission.js';
 import { leftOutCallOf, ILeftOutCall } from '../../aiAgent/common/leftOutCalls.js';
 import { agentPermissionsForViews } from '../../aiAgent/browser/agentPermissionsService.js';
 import { isWebChatImageFile, IWebChatAttachment, WEB_IMAGE_SHOW_MAX_BASE64, WEB_IMAGE_SHOW_MAX_SIDE, webUserMessageAttachments } from '../common/agentCentralWebAttachments.js';
@@ -418,9 +419,11 @@ function sessionStoreFor(storageService: IStorageService): AgentCentralSessionSt
 const webPermission: {
 	readonly answered: Map<string, IWebPermissionAnswered>;
 	readonly answeredIds: Set<string>;
+	/** CI-246: the requests nobody answered in time, with what happened then */
+	readonly endedNotes: Map<string, string>;
 	readonly leftOut: Map<string, string[]>;
 	access?: { readonly sessionId: string; readonly target: string; readonly plain: Map<string, string>; readonly project?: string; readonly workspace?: string; readonly who: string; readonly at: number };
-} = { answered: new Map(), answeredIds: new Set(), leftOut: new Map() };
+} = { answered: new Map(), answeredIds: new Set(), endedNotes: new Map(), leftOut: new Map() };
 
 const desktopAnsweringSessions = new Set<string>();
 /** CI-223: the chats a message from AnyAgent Web is being answered in (by any Agent Central of this window). */
@@ -498,6 +501,8 @@ interface ICentralAsk {
 	readonly onWait?: (waiting: boolean) => void;
 	/** CI-217: the result left protected items out (the key of the call, for the step's "Allow access…"). */
 	readonly onLeftOut?: (key: string) => void;
+	/** CI-246: the call was not run: who or what stopped it (for its step row). */
+	readonly onNotRun?: (notRun: INotRun | undefined) => void;
 }
 
 interface IAnswerExtras {
@@ -657,10 +662,12 @@ export class CenteredChatWidget extends Disposable {
 	/** CI-223: the side bar and the popup both show the running reply (and its permission requests) of a chat on screen */
 	readonly webReplyWatch = this._register(onWebReplyChanged.event(id => this.refreshIfShowing(id)));
 	/** UI-194: who answered each chat's request (the website shows "Answered on <device>") */
+	readonly permissionEndWatch = this._register(permissionRequests.onDidEndByItself(r => webPermission.endedNotes.set(r.id, endedByItselfText(r))));
 	readonly permissionWatch = this._register(permissionRequests.onDidChange(r => {
 		if (r.key.startsWith('central:') && !permissionRequests.isWaiting(r.id)) {
 			const sessionId = r.key.slice('central:'.length);
-			webPermission.answered.set(sessionId, { id: r.id, by: webPermission.answeredIds.has(r.id) ? WEB_ANSWERED_ON_WEB : WEB_ANSWERED_ON_COMPUTER });
+			const note = webPermission.endedNotes.get(r.id);
+			webPermission.answered.set(sessionId, { id: r.id, by: webPermission.answeredIds.has(r.id) ? WEB_ANSWERED_ON_WEB : WEB_ANSWERED_ON_COMPUTER, ...(note ? { note } : {}) });
 			if (webPermission.access?.target === `request:${r.id}`) {
 				webPermission.access = undefined;
 			}
@@ -3830,12 +3837,17 @@ export class CenteredChatWidget extends Disposable {
 	}
 
 	/** UI-194: a button of a permission request tapped on the website; the first answer wins. */
-	public answerWebPermission(sessionId: string, requestId: string, action: string): { answered: true } {
+	public answerWebPermission(sessionId: string, requestId: string, action: string): { answered: true } | { paused: true } {
 		this.assertChatsAllowed();
 		const r = permissionRequests.waitingFor(`central:${sessionId}`);
 		if (!r || r.id !== requestId) {
 			const by = webPermission.answered.get(sessionId);
-			throw new Error(by?.id === requestId ? answeredOnText(by.by) : 'This request is not waiting any more.');
+			throw new Error(by?.id === requestId ? answeredNote(by) : 'This request is not waiting any more.');
+		}
+		if (action === 'pause' && countsDown(r)) {
+			// CI-246: the countdown stops here, so every view of the request waits
+			permissionRequests.holdCountdown(r.id);
+			return { paused: true };
 		}
 		const a = webPermissionAnswer(r, action);
 		if (!a) {
@@ -3855,7 +3867,7 @@ export class CenteredChatWidget extends Disposable {
 			const r = permissionRequests.waitingFor(`central:${sessionId}`);
 			if (!r || r.id !== target.id) {
 				const by = webPermission.answered.get(sessionId);
-				throw new Error(by?.id === target.id ? answeredOnText(by.by) : 'This request is not waiting any more.');
+				throw new Error(by?.id === target.id ? answeredNote(by) : 'This request is not waiting any more.');
 			}
 			if (r.kind !== 'protected' && r.kind !== 'wait' && r.kind !== 'private') {
 				throw new Error('This request has no "Allow access…".');
@@ -4263,6 +4275,12 @@ export class CenteredChatWidget extends Disposable {
 		}
 		el.scrollTop = memory.top;
 		getWindow(el).requestAnimationFrame(() => { el.scrollTop = memory.top; });
+	}
+
+	/** CI-246: a card with a countdown must be in sight, buttons too: the steps drawn above it right after it push it down once more */
+	private showPermissionCard(view: HTMLElement | undefined): void {
+		view?.scrollIntoView({ block: 'nearest' });
+		setTimeout(() => { if (view?.isConnected) { view.scrollIntoView({ block: 'nearest' }); } }, 400);
 	}
 
 	private scrollToBottom(): void {
@@ -6054,7 +6072,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * shown as "Tool Completed Successfully" before), and a call on a different ticket than the conversation's ticket is
 	 * flagged both to the user and to the model.
 	 */
-	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false, chatSessionId?: string, extras?: IAnswerExtras, onUserNotes?: (notes: string[], modelCards?: IToolModelCards) => void, outcome?: { failed?: boolean; why?: string; note?: string; leftOutKey?: string }): Promise<string> {
+	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false, chatSessionId?: string, extras?: IAnswerExtras, onUserNotes?: (notes: string[], modelCards?: IToolModelCards) => void, outcome?: { failed?: boolean; why?: string; note?: string; leftOutKey?: string; notRun?: INotRun }): Promise<string> {
 		// CI-175: shortened for display; the full parameters are kept with the answer (Copy copies all of them)
 		const formattedArgs = shownText(JSON.stringify(args, null, 2), t => cutHeadForChat(t, CHAT_TOOL_TEXT_MAX), extras?.fullTexts);
 		onToken(`\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
@@ -6079,6 +6097,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const ask = extras?.permissionHost && chatSessionId ? {
 				host: extras.permissionHost, sessionId: chatSessionId, onToken, why: outcome?.why,
 				onNote: (note: string) => { if (outcome) { outcome.note = note; } },
+				onNotRun: (notRun: INotRun | undefined) => { if (outcome) { outcome.notRun = notRun; } },
 				onOutside: (line: string) => { (extras.outsideReads ??= []).push(line); },
 				onWait: (waiting: boolean) => extras.onPermissionWait?.(waiting),
 				onLeftOut: (key: string) => {
@@ -6356,7 +6375,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			tool: MEMORY_READ_TOOL_ID, args: JSON.stringify({ private: true, reason: why }), alwaysLabel: '', alwaysTitle: '', offerAll: false
 		};
 		const view = host ? renderPermissionRequest(host, request, a => permissionRequests.answer(request.id, a)) : undefined;
-		view?.scrollIntoView({ block: 'nearest' });
+		this.showPermissionCard(view);
 		const a = await this.whileRequestShown(permissionRequests.ask(request, token)).finally(() => view?.remove());
 		onToken(`>\n> **Permission:** ${permissionNoteText(request, a)}${this.answeredOnWebSuffix(request.id)}\n`);
 		if (a.answer === 'always') {
@@ -6718,7 +6737,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	/** CI-202 / CI-203: shows a permission request in this answer and waits for the user's click. */
 	private askInChat(ask: Pick<ICentralAsk, 'host' | 'onToken' | 'onWait'>, request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> {
 		const view = renderPermissionRequest(ask.host, request, a => permissionRequests.answer(request.id, a));
-		view.scrollIntoView({ block: 'nearest' });
+		this.showPermissionCard(view);
 		return this.whileRequestShown(permissionRequests.ask(request, token).then(a => {
 			ask.onToken(`>\n> **Permission:** ${permissionNoteText(request, a)}${this.answeredOnWebSuffix(request.id)}\n`);
 			return a;
@@ -6819,9 +6838,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			// D4: the AI decided on its own to delete
 			const request = buildOnceRequest({ id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, args, action: `Delete the ticket ${typeof args.ticket_id === 'string' ? args.ticket_id : ''}`.trim(), why: 'You did not ask to delete it in your message, so it needs your OK.', needs: 'your OK to delete this ticket' });
 			const a = await this.askInChat(ask, request, token);
-			if (a.answer !== 'once' && a.answer !== 'always') {
-				const text = a.answer === 'deny' ? deniedResultText(request) : unansweredResultText(request);
-				return { content: [{ kind: 'text', value: text }], toolResultError: String(JSON.parse(text).error) };
+			if (!isAllowAnswer(a)) {
+				const refused = refusedRun(request, a);
+				ask.onNotRun?.(refused.notRun);
+				return { content: [{ kind: 'text', value: refused.text }], toolResultError: String(JSON.parse(refused.text).error) };
 			}
 		}
 		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
@@ -6829,10 +6849,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			args: params, run: invokeOnce,
 			ask: async need => {
 				const a = await this.askInChat(ask, toolApprovalRequest(need, { id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, args: params }), token);
-				return a.answer === 'cancelled' ? 'cancelled' : a.answer === 'deny' ? 'deny' : 'allow';
+				return a.answer === 'cancelled' ? 'cancelled' : isAllowAnswer(a) ? 'allow' : 'deny';
 			}
 		});
-		const r = attachmentPathsOf(toolId, args).length > 0 ? await runAskingPermission({
+		const r: IAskingRun = attachmentPathsOf(toolId, args).length > 0 ? await runAskingPermission({
 			tool: toolId, args,
 			context: () => this.centralCodingContext(ask.sessionId),
 			run: async ctx => (await service.checkAttachments(toolId, args, ctx)) ?? invokeAsking(args),
@@ -6840,11 +6860,12 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			// the file's own folder is offered (not a wider project folder)
 			request: async refusal => refusal.kind === 'folder' ? buildPermissionRequest({ id: generateUuid(), key, asker: 'central', who: 'Agent Central', refusal, tool: toolId, args }) : undefined,
 			// CI-216: a file to attach in a protected location asks with the identity check
-			special: async result => requestForAsk(result as Partial<ICodingToolRun> & { text: string }, { id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, args, why: ask.why }),
+			special: async result => requestForAsk(result as Partial<ICodingToolRun> & { text: string }, { id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, args, why: ask.why, protectedWaitMs: this.protectedWaitMs() }),
 			confirm: (request, a) => service.confirmAnswer(request, a, 'Agent Central'),
 			ask: request => this.askInChat(ask, request, token),
 			persist: (request, a) => service.applyCentralAnswer(request, a)
 		}) : await invokeAsking(args);
+		ask.onNotRun?.(r.notRun);
 		if (last && asText(last).text === r.text) {
 			return last;
 		}
@@ -6877,8 +6898,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const ctx = await service.centralContext(focused ? [focused] : [], focused);
 		// CI-217: the workspace shown in the "Workspace" chip: its grants on protected locations count here
 		const workspaceCode = this.answerWorkspaceCode(sessionId);
-		const wait = this.noWaitChats.has(sessionId ?? this.currentSessionId) ? 0 : protectedWaitMsOf(this.instantiationService.invokeFunction(a => a.get(IConfigurationService)).getValue<unknown>(PROTECTED_WAIT_SETTING));
+		const wait = this.noWaitChats.has(sessionId ?? this.currentSessionId) ? 0 : this.protectedWaitMs();
 		return { ...ctx, ...(workspaceCode ? { workspaceCode } : {}), protectedWaitMs: wait };
+	}
+
+	/** CI-217 / CI-246: how long a card about protected items waits for an answer (the setting). */
+	private protectedWaitMs(): number {
+		return protectedWaitMsOf(this.instantiationService.invokeFunction(a => a.get(IConfigurationService)).getValue<unknown>(PROTECTED_WAIT_SETTING));
 	}
 
 	/** CI-223: whether chat `sessionId` is answering a message from AnyAgent Web now. */
@@ -6953,7 +6979,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// runs again (the answer goes on without a new message); the user's click is the only approval
 		// CI-216: a change in a project, a high-risk command, a protected location and a read outside the project ask too
 		const key = ask ? `central:${ask.sessionId}` : '';
-		const r: Partial<ICodingToolRun> & { text: string; isError: boolean } = await runAskingPermission({
+		const r: Partial<ICodingToolRun> & IAskingRun = await runAskingPermission({
 			tool: toolId, args,
 			// CI-217: a call the user ran again after opening access: those entries allowed for it
 			// (no request view: no 10 s card either)
@@ -6965,7 +6991,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			parse: parseAccessRefusal,
 			special: async result => ask ? requestForAsk(result as Partial<ICodingToolRun> & { text: string }, {
 				id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, args, why: ask.why,
-				folder: missing => service.suggestFolder(missing)
+				folder: missing => service.suggestFolder(missing),
+				// CI-246: also after "Don't ask again in this chat" (that is about items left out only)
+				protectedWaitMs: this.protectedWaitMs()
 			}) : undefined,
 			request: async refusal => ask ? buildPermissionRequest({
 				id: generateUuid(), key, asker: 'central', who: 'Agent Central', refusal, tool: toolId, args, why: ask.why,
@@ -6973,7 +7001,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}) : undefined,
 			ask: request => {
 				const view = renderPermissionRequest(ask!.host, request, a => permissionRequests.answer(request.id, a));
-				view.scrollIntoView({ block: 'nearest' });
+				this.showPermissionCard(view);
 				return this.whileRequestShown(permissionRequests.ask(request, token), ask).finally(() => view.remove());
 			},
 			confirm: (request, a) => service.confirmAnswer(request, a, 'Agent Central'),
@@ -6999,6 +7027,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (r.note) {
 			ask?.onNote?.(r.note);
 		}
+		ask?.onNotRun?.(r.notRun);
 		if (r.leftOut?.length && ask) {
 			// CI-217: protected items were left out: the step offers the user "Allow access…" and "Run again"
 			const sessionId = ask.sessionId;
@@ -7274,11 +7303,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					// UI-187: calls in a row that bring nothing new: a reminder, then the tools are turned off (wrapUpNow)
 					const reminder = this.centralNoProgressReminder(repeats, call.name, repeated.text, true, options.progress, options.onProgress);
 					// UI-188: the reminder also re-plans the item (noProgress)
-					return { text: reminder ? `${repeated.text}\n\n${reminder}` : repeated.text, blocked: repeated.text, ...(reminder ? { noProgress: true } : {}) };
+					return { text: reminder ? `${repeated.text}\n\n${reminder}` : repeated.text, blocked: repeated.text, notRun: { by: 'skipped' }, ...(reminder ? { noProgress: true } : {}) };
 				}
 				// CI-218: a tool used in this chat keeps its group sent in the chat's next answers
 				rememberGroups(groupsOfTools([call.name]));
-				const outcome: { failed?: boolean; why?: string; note?: string; leftOutKey?: string } = { why: call.why };
+				const outcome: { failed?: boolean; why?: string; note?: string; leftOutKey?: string; notRun?: INotRun } = { why: call.why };
 				const text = await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
 				repeats.ran(call.name, call.args, text, step, !!outcome.failed);
 				seenInResults.add(text, !!outcome.failed, call.args);
@@ -7295,7 +7324,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				// UI-187: a re-read of a shortened result says so
 				const notes = [repeated?.kind === 'reread' ? repeated.text : undefined, reminder, noProgress].filter((n): n is string => !!n);
 				const forModel = notes.length ? `${text}\n\n${notes.join('\n\n')}` : text;
-				return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(noProgress ? { noProgress: true } : {}), ...(outcome.note ? { note: outcome.note } : {}), ...(outcome.leftOutKey ? { leftOutKey: outcome.leftOutKey } : {}) };
+				return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(noProgress ? { noProgress: true } : {}), ...(outcome.note ? { note: outcome.note } : {}), ...(outcome.leftOutKey ? { leftOutKey: outcome.leftOutKey } : {}), ...(outcome.failed && outcome.notRun ? { notRun: outcome.notRun } : {}) };
 			},
 			// CI-172: an answer with a typed tool record (structural) is sent back once; CI-196: then the check by meaning
 			// UI-196: Quick has no answer checks

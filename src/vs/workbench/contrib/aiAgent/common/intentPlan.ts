@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { SKIPPED_READ_START } from './notRun.js';
+
 /*
  * UI-188 (ANYAG-0916): "What matters is seeing how the AI thinks, not which tools it called."
  *
@@ -690,13 +692,17 @@ export function actionText(tool: string, args: Record<string, unknown>): string 
 	return `${words.charAt(0).toUpperCase()}${words.slice(1)}${main ? ` (${clip(main, 60)})` : ''}`;
 }
 
+/** The Result of a step whose call was a repeat of an earlier read. */
+const SKIPPED_STEP_RESULT = 'Skipped: the same as an earlier call';
+
 /**
  * UI-190: the Result of a step in one plain sentence, made from the tool result: failed and why, or what came back
  * (counts, names); never the raw JSON.
  */
 export function resultSentence(text: string, state: IntentStepState): string {
 	if (state === 'blocked') {
-		return 'Not run again: the same as an earlier call';
+		// CI-246: a skipped repeat is no refusal; a refused call says why
+		return !text || text.startsWith(SKIPPED_READ_START) ? SKIPPED_STEP_RESULT : resultSentence(text, 'failed').replace(/^Failed: /, '');
 	}
 	const t = String(text ?? '').trim();
 	let json: unknown;
@@ -1738,6 +1744,7 @@ export interface IntentWords {
 	readonly running: string;
 	readonly failed: string;
 	readonly blocked: string;
+	readonly skipped: string;
 	// UI-190
 	readonly part: Readonly<Record<'why' | 'expect' | 'action' | 'result' | 'check' | 'progress' | 'decision', string>>;
 	readonly stepNo: (n: number) => string;
@@ -1797,7 +1804,8 @@ const WORDS: IntentWords = {
 	newOrder: 'new order',
 	running: 'running',
 	failed: 'failed',
-	blocked: 'not run again',
+	blocked: 'not allowed',
+	skipped: 'skipped (already read)',
 	part: { why: 'Reason', expect: 'Expected', action: 'Action', result: 'Result', check: 'Check', progress: 'Progress', decision: 'Decision' },
 	stepNo: (n: number) => `Step ${n}`,
 	auto: ' (auto)',
@@ -1897,6 +1905,11 @@ function reasonOf(t: IIntentTimeline, e: IIntentStepEntry): string {
 	return e.why ?? (e.act ? `${e.act}${w.auto}` : w.noReason);
 }
 
+/** CI-246: a blocked step: a skipped repeated read (also as saved before CI-246), or a call that was refused. */
+function blockedWord(e: IIntentStepEntry, w: IntentWords): string {
+	return !e.got || e.got === SKIPPED_STEP_RESULT || e.got.startsWith('Not run again:') ? w.skipped : w.blocked;
+}
+
 /** The one-line words of a timeline entry ("Read the run log to see the errors → not met: no errors in it"). */
 export function entryText(t: IIntentTimeline, e: IIntentEntry): string {
 	const w = intentWords();
@@ -1904,7 +1917,7 @@ export function entryText(t: IIntentTimeline, e: IIntentEntry): string {
 	switch (e.k) {
 		case 'step': {
 			const why = reasonOf(t, e);
-			const result = e.verdict ? `${w.verdict[e.verdict]}${e.verdictWhy ? `${colon}${e.verdictWhy}` : ''}` : e.state === 'running' ? w.running : e.state === 'failed' ? w.failed : e.state === 'blocked' ? w.blocked : '';
+			const result = e.verdict ? `${w.verdict[e.verdict]}${e.verdictWhy ? `${colon}${e.verdictWhy}` : ''}` : e.state === 'running' ? w.running : e.state === 'failed' ? w.failed : e.state === 'blocked' ? blockedWord(e, w) : '';
 			return result ? `${why} → ${result}` : why;
 		}
 		case 'replan': {
@@ -1969,7 +1982,7 @@ export function stepChain(t: IIntentTimeline, e: IIntentStepEntry): IChainLine[]
 		// the AI's reason is already the Result line: the Check says the verdict only (no repeat)
 		lines.push({ part: 'check', label: w.part.check, text: `${w.verdict[e.verdict]}${e.verdictWhy && !byAi ? `${colon}${e.verdictWhy}` : ''}` });
 	} else if (ui190) {
-		const derived = e.state === 'failed' ? w.verdict.not : e.state === 'blocked' ? w.blocked : '';
+		const derived = e.state === 'failed' ? w.verdict.not : e.state === 'blocked' ? blockedWord(e, w) : '';
 		lines.push(pending ? { part: 'check', label: w.part.check, text: w.notChecked, kind: 'muted' } : { part: 'check', label: w.part.check, text: `${derived || w.notGiven} - ${w.autoMissing}`, kind: 'warn' });
 	}
 	if (e.progress) {

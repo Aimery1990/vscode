@@ -48,7 +48,7 @@ suite('UI-187 no read loops, answer language, no false corrections', () => {
 		const again = read({ path: FILE, start_line: 27400, end_line: 27461 }, 2);
 		assert.ok(again?.kind === 'block');
 		assert.match(again!.text, /^Not run again: you already read lines 27400-27461 of \/proj\/src\/entityDetailEditor\.ts .* at step 1 of this answer/);
-		assert.match(again!.text, /answer now with what you have; do not read it again\. Answer in Chinese \(the user's language\)\.$/);
+		assert.match(again!.text, /Use the earlier result and go on with the task; do not read it again\. Answer in Chinese \(the user's language\)\.$/);
 		// 27440-... (to the end) is inside 27400-27461
 		assert.ok(read({ path: FILE, start_line: 27440 }, 3), 'a range inside one already read');
 		assert.ok(read({ path: FILE, start_line: 27440, end_line: 99999 }, 3), 'an end past the file is the file end');

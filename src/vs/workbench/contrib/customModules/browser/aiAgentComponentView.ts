@@ -3,7 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IPermissionRequest } from '../../aiAgent/common/permissionRequest.js';
-import { permissionRequests, renderLeftOutNote, renderPermissionRequest, isAccessPanelOpen } from '../../aiAgent/browser/permissionRequests.js';
+import { permissionRequests, renderLeftOutNote, renderPermissionRequest, isAccessPanelOpen, isRequestFocused } from '../../aiAgent/browser/permissionRequests.js';
+import { notRunHead, notRunOf, notRunReason, SKIPPED_READ_WORDS } from '../../aiAgent/common/notRun.js';
 import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { copyIconButton as sharedCopyIconButton, showCopied } from '../../../browser/copyIconButton.js';
@@ -1173,7 +1174,7 @@ export function aiAgentRunCopyText(state: IAiAgentRunViewState): string | Promis
 const CHANGES_SHOWN = 5;
 
 
-function stepTitle(t: IAiAgentTraceEntry): { text: string; blocked: boolean } {
+function stepTitle(t: IAiAgentTraceEntry): { text: string; blocked: boolean; skipped?: boolean } {
 	if (t.sub?.tool === COMPLETION_CHECK) {
 		// CI-196: the completion check: its verdict in the title, the model as a pill
 		return { text: `Completion check ${t.sub.step}: ${(t.text || '').split('\n')[0].slice(0, 160)}`, blocked: false };
@@ -1193,7 +1194,11 @@ function stepTitle(t: IAiAgentTraceEntry): { text: string; blocked: boolean } {
 	}
 	switch (t.kind) {
 		case 'tool': return { text: `Step ${t.step} · Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}`, blocked: false };
-		case 'blocked': return { text: `Step ${t.step} · Not allowed: ${t.tool}`, blocked: true };
+		case 'blocked': {
+			// CI-246: a repeated read that was skipped is no refusal; a refused call says when nobody answered
+			const n = notRunOf(t);
+			return { text: `Step ${t.step} · ${notRunHead(n)}: ${t.tool}`, blocked: true, skipped: n?.by === 'skipped' };
+		}
 		case 'thinking': return { text: `Step ${t.step} · Thinking: ${(t.text || '').replace(/\s+/g, ' ').slice(0, 120)}`, blocked: false };
 		case 'notice': return { text: `Note: ${t.text}`, blocked: false };
 		case 'text': return { text: `Step ${t.step} · Said: ${(t.text || '').replace(/\s+/g, ' ').slice(0, 120)}`, blocked: false };
@@ -1239,7 +1244,8 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 	}
 	// CI-235: the user is answering a request in its "Allow access…" panel (PIN, For, Where): no redraw until it closes
 	// (the next redraw after it closes draws the new state)
-	if (state.running && state.permissionRequest && isAccessPanelOpen(state.permissionRequest.id) && parent.isConnected && parent.childElementCount > 0) {
+	// CI-246: nor while the user's focus is on the request (after Pause, a click or Tab)
+	if (state.running && state.permissionRequest && (isAccessPanelOpen(state.permissionRequest.id) || isRequestFocused(state.permissionRequest.id, parent)) && parent.isConnected && parent.childElementCount > 0) {
 		return;
 	}
 	const kept = openStateOf(parent, state.running);
@@ -1369,7 +1375,11 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 			item.addEventListener('toggle', () => { if (item.open) { kept.rows.add(index); } else { kept.rows.delete(index); } });
 			const summary = append(item, $('summary', { style: 'cursor: pointer; font-size: 12px; display: flex; gap: 6px; align-items: center;' }));
 			if (head.blocked) {
-				append(summary, accPill('Not allowed', 'warning', Codicon.circleSlash));
+				const pill = append(summary, head.skipped ? accPill('Skipped', 'neutral', Codicon.debugStepOver, { title: SKIPPED_READ_WORDS }) : accPill('Not allowed', 'warning', Codicon.circleSlash));
+				if (head.skipped) {
+					// neutral, not the blue of the debug toolbar's icon
+					(pill.firstElementChild as HTMLElement).style.color = 'inherit';
+				}
 			}
 			if (t.sub) {
 				// CI-193: nested under the step that called the helper, labelled with the model that made it
@@ -1415,6 +1425,11 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 			}
 			if (t.text) {
 				append(body, $('div', { style: LABEL_STYLE }, t.sub?.tool === REFERENCE_CHECK || t.sub?.tool === ANSWER_CHECK ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.sub?.tool === COMPLETION_CHECK ? `Verdict${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.kind === 'blocked' ? 'Why the call was not run' : t.kind === 'tool' ? `Result${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : 'Text'));
+				const reason = t.kind === 'blocked' ? notRunReason(notRunOf(t)) : undefined;
+				if (reason) {
+					// CI-246: who or what stopped it: the user, no answer, a setting, a protected location, or a skipped repeat
+					append(body, $('div.ai-agent-step-not-run-reason', { style: 'font-size: 12px;' }, reason));
+				}
 				append(body, $('pre', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 240px; overflow: auto;` }, t.text));
 			}
 		}
