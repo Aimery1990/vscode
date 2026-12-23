@@ -268,11 +268,13 @@ export class ProjectMapService implements IProjectMapService {
 	}
 
 	/** CI-216: the protected locations inside the folder: every answer of the map leaves them out without a word. */
-	private async hiddenOf(real: string): Promise<{ hidden?: readonly string[]; hiddenIgnoreCase?: boolean; hideSecret?: boolean }> {
+	private async hiddenOf(real: string): Promise<{ hidden?: readonly string[]; leaveOut?: readonly string[]; hiddenIgnoreCase?: boolean; hideSecret?: boolean }> {
 		try {
 			const perms = this.instantiationService.invokeFunction(a => a.get(IAgentPermissionsService));
 			const hidden = await perms.hiddenInside(real, [real]);
-			return { hideSecret: true, ...(hidden.length ? { hidden, hiddenIgnoreCase: perms.flavor().caseInsensitive } : {}) };
+			// CI-234: the map is built without every protected location (allowed or not): the index holds nothing protected
+			const leaveOut = await perms.hiddenInside(real, [real], undefined, undefined, true);
+			return { hideSecret: true, ...(hidden.length || leaveOut.length ? { hiddenIgnoreCase: perms.flavor().caseInsensitive } : {}), ...(hidden.length ? { hidden } : {}), ...(leaveOut.length ? { leaveOut } : {}) };
 		} catch {
 			return {};
 		}

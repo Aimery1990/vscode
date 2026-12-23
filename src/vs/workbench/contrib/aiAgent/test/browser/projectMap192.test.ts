@@ -354,7 +354,7 @@ suite('CI-192 project map tools and notes', () => {
 		const host = t.map.forWorkspace('/ws');
 		await host.status('/p', true);
 		const status = await host.status('/p');
-		assert.deepStrictEqual([status.state, status.files, status.outlined], ['ready', 6, 3]);
+		assert.deepStrictEqual([status.state, status.files, status.outlined], ['ready', 5, 3]); // CI-234: .env is not in the map
 		assert.deepStrictEqual(await host.place('/p'), { mapFile: '/p/.anyagent/index/code_index.json', inFolder: true, savedIn: '/p/.anyagent', memoryFolder: '/ws/.agents/memory' });
 		const builds = t.node.builds;
 		assert.strictEqual((await host.rebuild('/p')).state, 'ready');

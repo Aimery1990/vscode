@@ -289,6 +289,17 @@ export function isNeverReadablePath(path: string): boolean {
 	return /(^|\/)\.anyagent\/accounts(\/|$)/.test(joined) || /(^|\/)library\/keychains(\/|$)/.test(joined);
 }
 
+/**
+ * CI-234 (ANYAG-0987): the project map index (`<project>/.anyagent/index`, and the `.anyagent` folder that holds it).
+ * The AI may read it like any file of the project; only AnyAgent's map builder writes it.
+ */
+export function isProjectMapIndexPath(path: string): boolean {
+	return /(^|[\\/])\.anyagent(?:[\\/]+index(?:[\\/]|$)|[\\/]*$)/i.test(path);
+}
+
+/** CI-234: the answer to a write, edit, delete or move under the project map index (no PIN: nobody can allow it). */
+export const PROJECT_MAP_WRITE_REFUSED = 'Not done: AnyAgent keeps this project map itself (.anyagent/index); it is rebuilt automatically. Do not change or delete files there.';
+
 /** The words of tokens of a command (a best-effort scan for paths it does not name as arguments, e.g. inside a script). */
 export function commandTokens(command: string): string[] {
 	return command.split(/[\s'"`;|&<>()=,]+/).map(t => t.trim()).filter(t => t && !/^-/.test(t));

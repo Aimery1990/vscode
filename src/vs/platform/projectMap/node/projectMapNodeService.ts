@@ -229,7 +229,9 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		}
 		const before = force ? undefined : await this.load(request);
 		const head = await gitHeadOf(request.folder);
-		const { index, reused, read } = await buildProjectIndex(nodeIndexFs, request.folder, { previous: before?.index, isSecret: this.secretTest(request), now: Date.now(), head });
+		const leaveOut = (request.leaveOut ?? []).filter(Boolean).map(x => request.hiddenIgnoreCase ? x.toLowerCase() : x);
+		const isLeftOut = (rel: string) => { const n = request.hiddenIgnoreCase ? rel.toLowerCase() : rel; return leaveOut.some(h => n === h || n.startsWith(`${h}/`)); };
+		const { index, reused, read } = await buildProjectIndex(nodeIndexFs, request.folder, { previous: before?.index, isSecret: this.secretTest(request), ...(leaveOut.length ? { isLeftOut } : {}), now: Date.now(), head });
 		const map: IHeldMap = { index, stats: statsOf(index, reused, read, request.mapFile), checkedAt: Date.now() };
 		this.hold(request.folder, map);
 		if (request.mapFile) {

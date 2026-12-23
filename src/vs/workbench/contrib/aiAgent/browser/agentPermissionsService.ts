@@ -116,7 +116,8 @@ export interface IAgentPermissionsService {
 	 * decrypted from the secret storage now, kept only in the returned object, and gone when the caller drops it.
 	 * Nothing of the plain list is kept in the service, in a cache, a log or anything a model reads.
 	 */
-	lookup(scope: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string): Promise<IProtectedLookup>;
+	/** `ignoreGrants` (CI-234): every protected location counts, allowed or not (what the project map leaves out). */
+	lookup(scope: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string, ignoreGrants?: boolean): Promise<IProtectedLookup>;
 	/**
 	 * CI-217: a protected location inside `realFolder` (a listing, a copy or a search of it would show it), also files
 	 * protected by their name (.env, keys ...) found by a short bounded walk; undefined when none (or all allowed).
@@ -130,7 +131,7 @@ export interface IAgentPermissionsService {
 	/** CI-217: the built-in locations matched by name that are not allowed in this project (for search excludes). */
 	ungrantedBuiltIns(project: string | undefined, allowOnce?: readonly string[], workspace?: string): string[];
 	/** The protected locations inside `realFolder` as paths relative to it ('/'-separated), for the project map. */
-	hiddenInside(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string): Promise<string[]>;
+	hiddenInside(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string, ignoreGrants?: boolean): Promise<string[]>;
 	/** True when there is no user entry at all (listings can skip the hash checks). */
 	hasNoEntries(): boolean;
 
@@ -450,7 +451,7 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 		return { ...hit, access, ...(readOnly ? { readOnly: true } : {}) };
 	}
 
-	async lookup(scope: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string): Promise<IProtectedLookup> {
+	async lookup(scope: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string, ignoreGrants?: boolean): Promise<IProtectedLookup> {
 		const f = this._flavor;
 		const near = normalizeLocation(scope, f);
 		const projects = this.projectsOf(allowedFolders);
@@ -472,7 +473,7 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 			}
 		}
 		const builtInFolders = BUILT_IN_PROTECTED.filter(b => !b.never).flatMap(b => b.paths.map(raw => ({ id: b.id, label: b.label, loc: normalizeLocation(raw, f), shown: raw.replace(/^~/, f.home) }))).filter((x): x is { id: string; label: string; loc: string; shown: string } => !!x.loc);
-		const free = (id: string, project: string | undefined) => allowedOnce(allowOnce, id) || !!protectedGrantFor(state, id, project, now, f, 'read', workspace);
+		const free = (id: string, project: string | undefined) => !ignoreGrants && (allowedOnce(allowOnce, id) || !!protectedGrantFor(state, id, project, now, f, 'read', workspace));
 		const sep = f.windows ? '\\' : '/';
 		const insideList = (realFolder: string) => {
 			const folder = normalizeLocation(realFolder, f);
@@ -528,8 +529,8 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 		};
 	}
 
-	async hiddenInside(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string): Promise<string[]> {
-		return (await this.lookup(realFolder, allowedFolders, allowOnce, workspace)).hiddenInside(realFolder);
+	async hiddenInside(realFolder: string, allowedFolders: readonly string[], allowOnce?: readonly string[], workspace?: string, ignoreGrants?: boolean): Promise<string[]> {
+		return (await this.lookup(realFolder, allowedFolders, allowOnce, workspace, ignoreGrants)).hiddenInside(realFolder);
 	}
 
 	ungrantedBuiltIns(project: string | undefined, allowOnce?: readonly string[], workspace?: string): string[] {

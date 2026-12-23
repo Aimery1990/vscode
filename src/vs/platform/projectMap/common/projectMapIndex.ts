@@ -8,14 +8,15 @@ import { countLines, formatOutline, hasOutlineRules, languageOf, looksGenerated,
 /*
  * CI-192 (ANYAG-0848): the project map of one folder: every file with its size, line count, language and outline, the
  * project's guide files and its build / test commands. Built with no model call by walking the folder (the rules of
- * .gitignore are followed; dependencies, build output and binary files are left out; files that likely hold secrets
- * are listed by name only and never read). A later build reads only the files whose size or change time is new.
+ * .gitignore are followed; dependencies, build output and binary files are left out; CI-234: files that likely hold
+ * secrets and the user's protected locations are not in the map at all, so the index file holds nothing protected). A later build reads only the files whose size or change time is new.
  * From the map come: the short "project overview" every AI run starts with, the folder tree and the symbol search of
  * the map tools. Everything here is pure (the file access is given), so the same input gives the same bytes.
  */
 
 /** Raised when the stored form changes (an older cache is then rebuilt). */
-export const PROJECT_MAP_VERSION = 3;
+/** CI-234: 4 = protected entries (secret files, the user's protected locations) are no longer in the map at all. */
+export const PROJECT_MAP_VERSION = 4;
 
 export const PROJECT_MAP_LIMITS = {
 	/** Files in one map; more are left out and the map says so. */
@@ -107,8 +108,10 @@ export interface IIndexFs {
 
 export interface IBuildOptions {
 	readonly previous?: IProjectIndex;
-	/** True for a path (relative, "/" separators) that likely holds secrets: listed, never read. */
+	/** True for a path (relative, "/" separators) that likely holds secrets: CI-234: left out of the map (not listed, not read). */
 	isSecret(rel: string): boolean;
+	/** CI-234: true for a path (relative, "/" separators) in a protected location the user added: left out of the map. */
+	isLeftOut?(rel: string): boolean;
 	readonly now: number;
 	readonly head?: string;
 }
@@ -165,8 +168,8 @@ export async function buildProjectIndex(fs: IIndexFs, folder: string, o: IBuildO
 			return;
 		}
 		const base = { p: rel, s: st.size, m: Math.floor(st.mtime) };
-		if (o.isSecret(rel)) {
-			files.push({ ...base, f: 's' });
+		if (o.isSecret(rel) || o.isLeftOut?.(rel)) {
+			// CI-234: protected: not in the map (the index file names nothing protected)
 			return;
 		}
 		if (isBinaryName(name)) {
@@ -226,6 +229,10 @@ export async function buildProjectIndex(fs: IIndexFs, folder: string, o: IBuildO
 			const child = rel ? `${rel}/${e.name}` : e.name;
 			if (e.kind === 'dir' && e.name === FOLDER_INDEX_DIR) {
 				// UI-181: the folder's own index (`<folder>/.anyagent`) is never indexed (nor listed as left out)
+				continue;
+			}
+			if (o.isLeftOut?.(child) || (e.kind === 'dir' && o.isSecret(`${child}/x`))) {
+				// CI-234: a protected location (or a folder that likely holds secrets: .ssh, .aws ...): not in the map
 				continue;
 			}
 			if (e.kind === 'dir') {

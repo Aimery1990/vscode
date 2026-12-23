@@ -40,7 +40,12 @@ export interface IProjectMapRequest {
 	 * the map is the same for everyone, the answers skip these without a word.
 	 */
 	readonly hidden?: readonly string[];
-	/** CI-216: compare `hidden` without case (macOS, Windows). */
+	/**
+	 * CI-234: every protected location the user added inside the folder ('/'-separated, relative), allowed or not:
+	 * the map is built without them, so the index file (`<folder>/.anyagent/index`) holds nothing protected.
+	 */
+	readonly leaveOut?: readonly string[];
+	/** CI-216: compare `hidden` (and `leaveOut`) without case (macOS, Windows). */
 	readonly hiddenIgnoreCase?: boolean;
 	/** CI-217: leave the files that likely hold secrets (.env, keys ...: protected locations) out of every answer too. */
 	readonly hideSecret?: boolean;

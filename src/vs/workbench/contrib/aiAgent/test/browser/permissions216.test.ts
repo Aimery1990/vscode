@@ -101,7 +101,7 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		assert.strictEqual(two.alwaysLabel, 'Always allow git push and deleting folders and many files (rm -r) in this project');
 		const prot = buildProtectedRequest({ ...base, tool: 'anyagent_read_file', args: { path: '/p/private/secret.txt' }, hit: { entry: 'e1', path: '/p/private/secret.txt', project: '/p' }, neutralFolder: '/p/private', why: 'read the plan' });
 		assert.strictEqual(prot.heading, 'Protected location');
-		assert.match(prot.sentence, /protected locations/);
+		assert.match(prot.sentence, /one of the folders or files you protected/);
 		// what goes back to the chat and the model is the same as for any path outside the folders
 		const out = buildPermissionRequest({ ...base, tool: 'anyagent_read_file', args: { path: '/p/private/secret.txt' }, refusal: { kind: 'folder', missing: '/p/private', whereToAdd: 'w', error: 'x' } });
 		assert.strictEqual(permissionNoteText(prot, { answer: '15m' }), permissionNoteText(out, { answer: 'once' }));

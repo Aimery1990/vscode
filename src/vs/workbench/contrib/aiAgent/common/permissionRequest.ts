@@ -7,6 +7,7 @@ import { permissionById } from './aiAgentToolGroups.js';
 import { componentReadsFilesOnly, RUN_COMPONENT_TOOL } from './componentTools.js';
 import { IToolApprovalNeed } from './toolApproval.js';
 import { RISK_KIND_WORDS, RiskKind } from './commandKind.js';
+import { protectedPlaceWords } from './agentProtection.js';
 
 /*
  * CI-202 (ANYAG-0873): ask and go on. A tool call refused because a permission or a folder is missing does not end the
@@ -294,7 +295,7 @@ export function buildProtectedRequest(o: { readonly id: string; readonly key: st
 	const action = permissionActionText(o.tool, o.args);
 	return {
 		id: o.id, key: o.key, asker: o.asker, who: o.who, action, kind: 'protected', missing: 'protected', label: 'your OK for a protected location',
-		sentence: `${o.who} wants to ${action.charAt(0).toLowerCase()}${action.slice(1)}. ${o.hit.holds ? `It reads a folder that holds a protected location${o.hit.builtIn ? ` (${o.hit.builtIn})` : ''}.` : o.hit.builtIn ? `This is in ${o.hit.builtIn}, a protected location.` : 'This is in one of your protected locations.'}${o.hit.readOnly ? ' You allowed reading it; this would change it, so it needs "Read and change".' : ''} Only you can allow it, on this computer, after your PIN or Touch ID.`,
+		sentence: `${o.who} wants to ${action.charAt(0).toLowerCase()}${action.slice(1)}. ${o.hit.holds ? `It reads a folder that holds a protected location: ${protectedPlaceWords(o.hit)}.` : `This is a protected location: ${protectedPlaceWords(o.hit)}.`}${o.hit.readOnly ? ' You allowed reading it; this would change it, so it needs "Read and change".' : ''} Only you can allow it, on this computer, after your PIN or Touch ID.`,
 		tool: o.tool, args: argsJson(o.args),
 		alwaysLabel: 'Always allow in this project', alwaysTitle: 'Allow this location for every AI run in this project until you revoke it in Settings > Workspace Permissions',
 		offerAll: false, heading: o.hit.holds ? 'Reads a folder that holds a protected location' : 'Protected location', hit: o.hit,
@@ -607,7 +608,7 @@ export function attachmentPathsOf(tool: string, args: Readonly<Record<string, un
  * screen): absolute paths become "<name> in folder <its folder's name>"; the full request stays in "Details".
  * E.g. 'AI Agent "Node Reader" wants to read n.md in folder outsidenode (outside its folders).'
  */
-export function shortRequestSentence(r: Pick<IPermissionRequest, 'who' | 'action' | 'kind' | 'label'>): string {
+export function shortRequestSentence(r: Pick<IPermissionRequest, 'who' | 'action' | 'kind' | 'label' | 'hit'>): string {
 	const shorten = (t: string) => t.replace(/(^|[\s:])((?:[A-Za-z]:)?[\\/][^\s"'(),;]+)/g, (_m, pre: string, p: string) => {
 		const parts = p.split(/[\\/]+/).filter(Boolean);
 		return parts.length < 2 ? `${pre}${p}` : `${pre}${parts[parts.length - 1]} in folder ${parts[parts.length - 2]}`;
@@ -617,6 +618,10 @@ export function shortRequestSentence(r: Pick<IPermissionRequest, 'who' | 'action
 		folder: 'outside its folders', project: 'needs your OK in this project', risk: 'a high-risk command', protected: 'a protected location',
 		permission: `needs "${r.label ?? 'a permission'}"`, scope: 'outside the tickets it may change', confirm: 'a person must confirm the script'
 	};
+	if (r.kind === 'protected' && r.hit) {
+		// CI-234: which location first (the command text is cut after it, so the name always shows)
+		return `${r.who} needs your OK for a protected location, ${protectedPlaceWords(r.hit)}, to ${cut(action, 100)}.`;
+	}
 	const why = whyOf[r.kind] ?? 'needs your OK';
 	return `${r.who} wants to ${cut(action, 140)} (${why}).`;
 }
