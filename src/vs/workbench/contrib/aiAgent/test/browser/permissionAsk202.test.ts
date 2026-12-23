@@ -16,7 +16,7 @@ import { buildPermissionRequest, centralSettingForPermission, grantFor, IPermiss
 import { parsePermissionHint, PERMISSION_HINT_SYSTEM_PROMPT } from '../../common/permissionHint.js';
 import { smallestGuardGrant } from '../../common/aiAgentGuard.js';
 import { DEFAULT_AI_AGENT_PERMISSIONS } from '../../common/aiAgentToolGroups.js';
-import { centralModeOf } from '../../browser/codingToolsService.js';
+import { centralModeOf } from '../../common/agentCentralSettings.js';
 import { runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
 import { askCardPermission, isRequestVisible, permissionRequests, renderPermissionRequest } from '../../browser/permissionRequests.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';

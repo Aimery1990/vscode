@@ -17,6 +17,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { accountSecretKey, accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
+import { CENTRAL_CODING_FOLDERS_SETTING } from '../common/agentCentralSettings.js';
 import { onDidRemoveAnyAgentWorkspace } from '../../workspacesExplorer/common/workspaceRemoved.js';
 import {
 	AccessLevel, allowedOnce, builtInProtectedOf, BUILT_IN_PROTECTED, EMPTY_PROTECTION_STATE, entryApplies, fromHex, grantUntil, hashIndex, IAgentGrant, IPathFlavor, IProtectedEntry,
@@ -182,7 +183,6 @@ const SECRET_HMAC = 'anyagent.agentPermissions.key';
 const SECRET_PLAIN = 'anyagent.agentPermissions.protectedPaths';
 const SECRET_PIN = 'anyagent.agentPermissions.pin';
 const SECRET_LOG = 'anyagent.agentPermissions.log';
-const CODING_FOLDERS_SETTING = 'anyagent.agentCentral.codingFolders';
 
 /** A successful identity check counts for this long (one answer or one Show). */
 const VERIFIED_FOR_MS = 2 * 60_000;
@@ -261,7 +261,7 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 		// F: a folder removed from "Agent Central: Coding Folders"
 		this.codingFolders = this.readCodingFolders();
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
-			if (!e.affectsConfiguration(CODING_FOLDERS_SETTING)) {
+			if (!e.affectsConfiguration(CENTRAL_CODING_FOLDERS_SETTING)) {
 				return;
 			}
 			const now = this.readCodingFolders();
@@ -309,7 +309,7 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 	}
 
 	private readCodingFolders(): string[] {
-		const v = this.configurationService.getValue<unknown>(CODING_FOLDERS_SETTING);
+		const v = this.configurationService.getValue<unknown>(CENTRAL_CODING_FOLDERS_SETTING);
 		return (Array.isArray(v) ? v : []).map(x => String(x ?? '').trim()).filter(Boolean);
 	}
 

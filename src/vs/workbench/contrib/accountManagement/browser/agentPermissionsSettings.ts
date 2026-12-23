@@ -12,6 +12,7 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
 import { renderIdentityCheck } from '../../aiAgent/browser/identityCheckView.js';
 import { BUILT_IN_PROTECTED, grantLengthWords, grantScopeWords, IAgentGrant, MASKED_LOCATION, projectGrantWords, PROTECTED_WAIT_DEFAULT_SECONDS, PROTECTED_WAIT_SETTING } from '../../aiAgent/common/agentProtection.js';
+import { CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, centralAlsoAllowedOf, centralAlsoAllowedWords, centralModeOf } from '../../aiAgent/common/agentCentralSettings.js';
 import { renderAccessPanel } from '../../aiAgent/browser/accessPanel.js';
 import { RISK_KIND_WORDS } from '../../aiAgent/common/commandKind.js';
 import { PIN_RECOVERY_TEXT } from '../../aiAgent/common/identityPin.js';
@@ -29,10 +30,6 @@ import { accButton, accPill } from '../../customModules/browser/componentCardSty
  * 6. The identity check: set or change the PIN (the old PIN is needed), Touch ID, how a forgotten PIN is reset; the
  *    private access log after the check.
  */
-
-const CENTRAL_MODE_SETTING = 'anyagent.agentCentral.filesAndCommands';
-const CENTRAL_SSH_SETTING = 'anyagent.agentCentral.sshComponents';
-const CENTRAL_WEB_SETTING = 'anyagent.agentCentral.webRequests';
 
 /** How long Show keeps the plain paths visible. */
 const SHOW_FOR_MS = 20_000;
@@ -118,12 +115,30 @@ export async function renderAgentPermissionsSettings(page: HTMLElement, deps: IA
 	// 2. Agent Central: allow all (moved here from the permission request)
 	const central = section(page, 'Agent Central', 'aas-central-allow-all');
 	const centralList = append(central, $('div.aas-list'));
-	const mode = configuration.getValue<unknown>(CENTRAL_MODE_SETTING);
+	// CI-239 (ANYAG-0999): the row shows what applies: Allow all, or the single actions always allowed (each its own row
+	// with Remove); Turn off clears both, so Agent Central asks again before every change
+	const mode = centralModeOf(configuration.getValue<unknown>(CENTRAL_CODING_SETTING));
 	const full = mode === 'full';
-	const allRow = row(centralList, 'aas-allow-all-row', Codicon.shield, 'Allow all for Agent Central', full
-		? 'On: Agent Central may read, create, change and delete files in its folders and run change commands without asking. High-risk commands still ask (unless that kind is always allowed in the project), and protected locations always ask.'
-		: 'Off: Agent Central reads files in its folders and asks before it changes anything. Turn it on to let it change files and run change commands without asking (high-risk commands still ask unless that kind is always allowed in the project; protected locations always ask).',
-		accPill(full ? 'On' : 'Off', full ? 'success' : 'neutral'));
+	const also = full ? [] : centralAlsoAllowedOf(configuration.getValue<unknown>(CENTRAL_ALSO_ALLOWED_SETTING));
+	// the project grants let Agent Central (and every AI Agent card) work without asking in that project: they count too
+	const grants = permissions.grants();
+	const projectGrants = grants.filter((g): g is Extract<IAgentGrant, { type: 'project' }> => g.type === 'project');
+	const grantWords = projectGrants.map(g => `${projectGrantWords(g.what, RISK_KIND_WORDS).toLowerCase()} in ${g.project}`);
+	const projectCount = new Set(projectGrants.map(g => g.project)).size;
+	const grantsLine = projectGrants.length
+		? ` ${also.length ? 'And in' : 'In'} ${projectCount === 1 ? 'one project' : `${projectCount} projects`} it works without asking because of the project grant${projectGrants.length === 1 ? '' : 's'} under "Project grants": ${grantWords.join('; ')}.`
+		: '';
+	const turnOffCards = projectGrants.length ? ' Turn off also revokes the project grants, so AI Agent cards that use those projects ask again too.' : '';
+	const partly = also.length > 0 || projectGrants.length > 0;
+	const reads = mode === 'off' ? 'Reading files is off, and Agent Central asks before it reads, changes or runs anything.' : 'Agent Central reads files in its folders.';
+	const desc = full
+		? `On: Agent Central may read, create, change and delete files in its folders and run change commands without asking. High-risk commands still ask (unless that kind is always allowed in the project), and protected locations always ask.${grantsLine}${turnOffCards}`
+		: partly
+			? `Partly on: ${reads}${also.length ? ` It also does ${also.length === 1 ? 'this' : 'these'} without asking, because you clicked "Always allow" in a request: ${also.map(id => centralAlsoAllowedWords(id).name.replace(/ without asking$/, '').toLowerCase()).join(', ')} (listed below).` : ''}${grantsLine} Turn off makes it ask again before every change.${turnOffCards}`
+			: `Off: ${reads} ${mode === 'off' ? '' : 'It asks before it changes anything. '}Turn it on to let it change files and run change commands without asking (high-risk commands still ask unless that kind is always allowed in the project; protected locations always ask).`;
+	const allRow = row(centralList, 'aas-allow-all-row', Codicon.shield, 'Allow all for Agent Central', desc,
+		accPill(full ? 'On' : partly ? 'Partly on' : 'Off', full ? 'success' : 'neutral'));
+	allRow.row.dataset.applies = [...(full ? ['all'] : also), ...projectGrants.map(g => `project:${g.what}`)].join(' ');
 	const ssh = append(allRow.actions, $('label.aas-check', { title: 'Also SSH components (commands on other computers)' }));
 	const sshBox = append(ssh, $<HTMLInputElement>('input.aas-allow-all-ssh', { type: 'checkbox' }));
 	sshBox.checked = configuration.getValue<boolean>(CENTRAL_SSH_SETTING) === true;
@@ -134,17 +149,47 @@ export async function renderAgentPermissionsSettings(page: HTMLElement, deps: IA
 	append(web, $('span', undefined, 'also web requests'));
 	sshBox.onchange = async () => { await configuration.updateValue(CENTRAL_SSH_SETTING, sshBox.checked, ConfigurationTarget.USER); deps.redraw(); };
 	webBox.onchange = async () => { await configuration.updateValue(CENTRAL_WEB_SETTING, webBox.checked, ConfigurationTarget.USER); deps.redraw(); };
-	const toggle = append(allRow.actions, button(full ? 'Turn off' : 'Allow all', full ? 'secondary' : 'primary', 'aas-allow-all-btn'));
-	toggle.onclick = async () => {
-		await configuration.updateValue(CENTRAL_MODE_SETTING, full ? undefined : 'full', ConfigurationTarget.USER);
-		notifications.status(full ? 'Agent Central asks again before it changes things.' : 'Agent Central may change files and run change commands without asking.', { hideAfter: 3000 });
-		deps.redraw();
-	};
+	if (!full) {
+		const allow = append(allRow.actions, button('Allow all', 'primary', 'aas-allow-all-btn'));
+		allow.onclick = async () => {
+			// Allow all covers the single actions: they are cleared, so there is one record of what applies
+			await configuration.updateValue(CENTRAL_CODING_SETTING, 'full', ConfigurationTarget.USER);
+			await configuration.updateValue(CENTRAL_ALSO_ALLOWED_SETTING, undefined, ConfigurationTarget.USER);
+			notifications.status('Agent Central may change files and run change commands without asking.', { hideAfter: 3000 });
+			deps.redraw();
+		};
+	}
+	if (full || partly) {
+		const off = append(allRow.actions, button('Turn off', 'secondary', 'aas-allow-all-off', undefined, projectGrants.length ? 'Agent Central asks again before it changes files or runs commands; the project grants are revoked, so AI Agent cards that use those projects ask again too' : 'Agent Central asks again before it changes files or runs commands'));
+		off.onclick = async () => {
+			// "off" (no reading) stays off; "full" goes back to the default (reading only)
+			if (full) {
+				await configuration.updateValue(CENTRAL_CODING_SETTING, undefined, ConfigurationTarget.USER);
+			}
+			await configuration.updateValue(CENTRAL_ALSO_ALLOWED_SETTING, undefined, ConfigurationTarget.USER);
+			// the project grants are shared with the AI Agent cards: they ask again in those projects too (said on the page)
+			for (const g of projectGrants) {
+				await permissions.revokeGrant(g.id);
+			}
+			notifications.status(projectGrants.length ? 'Agent Central asks again before it changes things. The project grants are revoked: AI Agent cards in those projects ask again too.' : 'Agent Central asks again before it changes things.', { hideAfter: 3000 });
+			deps.redraw();
+		};
+	}
+	for (const id of also) {
+		const w = centralAlsoAllowedWords(id);
+		const r = row(centralList, 'aas-also-allowed-row', Codicon.check, w.name, `${w.desc} Added when you clicked "Always allow" in a request.`);
+		r.row.dataset.permission = id;
+		const remove = append(r.actions, button('Remove', 'danger', 'aas-also-allowed-remove', undefined, 'Agent Central asks again before it does this'));
+		remove.onclick = async () => {
+			const left = centralAlsoAllowedOf(configuration.getValue<unknown>(CENTRAL_ALSO_ALLOWED_SETTING)).filter(p => p !== id);
+			await configuration.updateValue(CENTRAL_ALSO_ALLOWED_SETTING, left.length ? left : undefined, ConfigurationTarget.USER);
+			notifications.status(`Agent Central asks again before it does this: ${w.name.replace(/ without asking$/, '').toLowerCase()}.`, { hideAfter: 3000 });
+			deps.redraw();
+		};
+	}
 
 	// 3. project grants
 	const missing = new Set(await permissions.missingProjects());
-	const grants = permissions.grants();
-	const projectGrants = grants.filter(g => g.type === 'project');
 	const projects = section(page, 'Project grants', 'aas-project-grants');
 	const projectList = append(projects, $('div.aas-list'));
 	if (projectGrants.length === 0) {
