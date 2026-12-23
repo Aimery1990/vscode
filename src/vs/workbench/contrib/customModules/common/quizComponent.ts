@@ -108,6 +108,11 @@ export interface IQuizConfig {
 	quizMaterialSources?: string[];
 	quizGenerate?: IQuizGenerateSettings;
 	quizGenerateOnRun?: boolean;
+	/**
+	 * CI-229: "Instructions for the AI" written by the author (e.g. "more scenario questions", "questions 3-5 about the
+	 * contract clauses"). Sent with the material when the AI makes or regenerates questions; empty: not sent.
+	 */
+	quizInstructions?: string;
 	targetProvider?: string;
 	targetModel?: string;
 	targetCredentialId?: string;
@@ -121,7 +126,7 @@ export interface IQuizTicketValue extends IQuizConfig {
 	quizPlays?: Record<string, number>;
 }
 
-const CONFIG_KEYS: readonly (keyof IQuizConfig)[] = ['quizQuestions', 'quizMaterialText', 'quizMaterialSources', 'quizGenerate', 'quizGenerateOnRun', 'targetProvider', 'targetModel', 'targetCredentialId'];
+const CONFIG_KEYS: readonly (keyof IQuizConfig)[] = ['quizQuestions', 'quizMaterialText', 'quizMaterialSources', 'quizGenerate', 'quizGenerateOnRun', 'quizInstructions', 'targetProvider', 'targetModel', 'targetCredentialId'];
 
 // ---------------------------------------------------------------------------------------------
 // Small helpers
@@ -448,6 +453,9 @@ export function quizConfigProblems(config: Readonly<Record<string, unknown>>): {
 			}
 		}
 	}
+	if (config.quizInstructions !== undefined && typeof config.quizInstructions !== 'string') {
+		out.push({ prop: 'quizInstructions', message: 'must be text (the instructions for the AI, e.g. "Make 3 of the questions about the contract clauses")' });
+	}
 	if (config.quizGenerate !== undefined) {
 		const g = config.quizGenerate;
 		if (!isRecord(g)) {
@@ -521,6 +529,9 @@ export function pickQuizConfig(field: unknown): IQuizConfig {
 	}
 	if (typeof field.quizGenerateOnRun === 'boolean') {
 		out.quizGenerateOnRun = field.quizGenerateOnRun;
+	}
+	if (typeof field.quizInstructions === 'string') {
+		out.quizInstructions = field.quizInstructions;
 	}
 	for (const k of ['targetProvider', 'targetModel', 'targetCredentialId'] as const) {
 		const v = str(field[k]).trim();
@@ -879,13 +890,36 @@ export const QUIZ_GENERATE_SYSTEM = [
 	'Use only facts from the material. Do not invent sources.'
 ].join('\n');
 
-export function buildGeneratePrompt(batch: readonly IQuizChunk[], counts: Partial<Record<QuizQuestionType, number>>, settings: IQuizGenerateSettings, media: IQuizMaterialDoc['media'] = []): string {
+/** Longest author instructions sent to the model (the rest is cut). */
+export const QUIZ_INSTRUCTIONS_MAX_CHARS = 4000;
+
+/**
+ * CI-229: the author's instructions as prompt lines, right after the settings lines: their requests first; what they do
+ * not cover is the model's choice within the settings; a conflict with the settings is decided for the instructions,
+ * with a one-sentence "note" in the answer (shown to the author). Empty instructions: no lines.
+ */
+export function instructionsPromptLines(instructions: string | undefined): string[] {
+	const text = (instructions ?? '').trim();
+	if (!text) {
+		return [];
+	}
+	return [
+		'INSTRUCTIONS FROM THE QUIZ AUTHOR (follow them as far as you can):',
+		text.slice(0, QUIZ_INSTRUCTIONS_MAX_CHARS),
+		'Do what these instructions ask first. Anything they do not cover is your choice, within the settings above (question types and how many, difficulty, language).',
+		'If an instruction conflicts with the settings above, follow the instruction and add "note" next to "questions" in your JSON: one short plain sentence for the author saying what differs from the settings, e.g. {"questions": [...], "note": "Made 4 scenario questions as asked; that is more than the 2 \'One answer\' questions set on the card."}. Leave out "note" when nothing conflicts.',
+		''
+	];
+}
+
+export function buildGeneratePrompt(batch: readonly IQuizChunk[], counts: Partial<Record<QuizQuestionType, number>>, settings: IQuizGenerateSettings, media: IQuizMaterialDoc['media'] = [], instructions?: string): string {
 	const want = QUIZ_QUESTION_TYPES.filter(t => (counts[t] ?? 0) > 0).map(t => `${counts[t]} x "${t}"`).join(', ');
 	const lines = [
 		`Write exactly these questions: ${want}.`,
 		`Difficulty: ${settings.difficulty ?? 'medium'}.`,
 		settings.language ? `Write the questions in ${settings.language}.` : 'Write the questions in the language of the material.',
-		''
+		'',
+		...instructionsPromptLines(instructions)
 	];
 	if (media?.length) {
 		lines.push('Media files you may use (file names exactly as written):');
@@ -945,17 +979,18 @@ export function questionSummary(q: IQuizQuestion): string {
  * question of the same type, difficulty and language, from the same material part when there is material, else about
  * the same topic as the old question; never like the other questions; the user's note is followed.
  */
-export function buildRegeneratePrompt(old: IQuizQuestion, others: readonly IQuizQuestion[], settings: IQuizGenerateSettings, batch: readonly IQuizChunk[], media: IQuizMaterialDoc['media'] = [], note?: string): string {
+export function buildRegeneratePrompt(old: IQuizQuestion, others: readonly IQuizQuestion[], settings: IQuizGenerateSettings, batch: readonly IQuizChunk[], media: IQuizMaterialDoc['media'] = [], note?: string, instructions?: string): string {
 	const lines: string[] = [];
 	if (batch.length) {
-		lines.push(buildGeneratePrompt(batch, { [old.type]: 1 }, settings, media), '');
+		lines.push(buildGeneratePrompt(batch, { [old.type]: 1 }, settings, media, instructions), '');
 	} else {
 		lines.push(
 			`Write exactly these questions: 1 x "${old.type}".`,
 			`Difficulty: ${settings.difficulty ?? 'medium'}.`,
 			settings.language ? `Write the questions in ${settings.language}.` : 'Write the question in the language of the old question.',
 			'There is no study material: write the new question about the same topic as the old question below. Leave out "source".',
-			''
+			'',
+			...instructionsPromptLines(instructions)
 		);
 	}
 	lines.push(`REPLACE THIS QUESTION with a new, different "${old.type}" question${old.source?.material ? ` from the same material (${old.source.material}${old.source.location ? `, ${old.source.location}` : ''})` : ''}:`, `- ${questionSummary(old)}`, '');
@@ -967,6 +1002,9 @@ export function buildRegeneratePrompt(old: IQuizQuestion, others: readonly IQuiz
 	const n = (note ?? '').trim();
 	if (n) {
 		lines.push(`NOTE FROM THE TEACHER for the new question: ${n.slice(0, 500)}`, '');
+		if ((instructions ?? '').trim()) {
+			lines.push('Where this note and the author\'s instructions differ, follow the note for this question.', '');
+		}
 	}
 	lines.push(`Answer with {"questions": [ONE question of type "${old.type}"]}.`);
 	return lines.join('\n');
@@ -1009,7 +1047,7 @@ export interface IQuizParsedQuestion { readonly question: IQuizQuestion; readonl
  * The questions of a model answer. `ok` is false (with the problems) when the JSON is missing or a question cannot be
  * used; the caller then asks once more with the problems.
  */
-export function parseGeneratedQuestions(text: string, allowedMedia?: ReadonlySet<string>): { ok: boolean; questions: IQuizParsedQuestion[]; problems: string[] } {
+export function parseGeneratedQuestions(text: string, allowedMedia?: ReadonlySet<string>): { ok: boolean; questions: IQuizParsedQuestion[]; problems: string[]; note?: string } {
 	let data: unknown;
 	try {
 		data = extractJson(text);
@@ -1036,7 +1074,9 @@ export function parseGeneratedQuestions(text: string, allowedMedia?: ReadonlySet
 		const tts = isRecord(raw) ? str(raw.tts).trim() : '';
 		questions.push({ question: res.question, ...(tts ? { tts } : {}) });
 	});
-	return { ok: questions.length > 0 && problems.length === 0, questions, problems };
+	// CI-229: the model's one-sentence note when it followed the author's instructions over the card's settings
+	const note = isRecord(data) ? str(data.note).replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+	return { ok: questions.length > 0 && problems.length === 0, questions, problems, ...(note ? { note } : {}) };
 }
 
 /** The retry message after an invalid answer. */

@@ -199,7 +199,8 @@ export const COMPONENT_USER_GUIDES: Partial<Record<CustomFieldType, IComponentUs
 			'One answer, several answers, fill in the blanks, written answers, put in order (with items that do not belong).',
 			'Images, audio and video in any part of a question; a play limit for listening questions.',
 			'Written answers scored by the AI against key points.',
-			'Every AI question shows where it came from; questions whose source is not found are marked.'
+			'Every AI question shows where it came from; questions whose source is not found are marked.',
+			'Tell the AI what you want in "Instructions for the AI" (type or use the mic), e.g. more scenario questions.'
 		],
 		sample: { quizQuestions: [{ id: 'q1', type: 'single', stem: [{ type: 'text', text: 'At what temperature does water boil at sea level?' }], options: [{ id: 'a', content: [{ type: 'text', text: '100 degrees Celsius' }], correct: true }, { id: 'b', content: [{ type: 'text', text: '90 degrees Celsius' }] }] }] }
 	},

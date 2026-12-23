@@ -752,6 +752,8 @@ export interface ICustomField {
 	quizMaterialSources?: string[];
 	quizGenerate?: IQuizGenerateSettings;
 	quizGenerateOnRun?: boolean;
+	/** Quiz (CI-229): "Instructions for the AI", sent with the material when the AI makes questions; a template value is the default of new tickets. */
+	quizInstructions?: string;
 	/** Quiz (ticket value): the last submitted attempt, the number of attempts, the plays used per clip. */
 	quizLastResult?: IQuizResult;
 	quizAttempts?: number;

@@ -7109,7 +7109,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			if (res.problems.length || errors.length) {
 				details.problems = [...errors, ...res.problems];
 			}
-			this.logService.info(`[TicketWorkflowRuntime] Quiz '${fieldLabel}': made ${res.questions.length} question(s) with ${details.model} (${res.calls} call(s))`);
+			if (res.notes.length) {
+				details.aiNotes = res.notes; // CI-229: where the AI followed the card's instructions over its settings
+			}
+			this.logService.info(`[TicketWorkflowRuntime] Quiz '${fieldLabel}': made ${res.questions.length} question(s) with ${details.model} (${res.calls} call(s))${res.notes.length ? `; note from the AI: ${res.notes.join(' ')}` : ''}`);
 		}
 		const output = quizMainOutput(config, own);
 		return { output, details: { ...details, summary: output.summary } };
