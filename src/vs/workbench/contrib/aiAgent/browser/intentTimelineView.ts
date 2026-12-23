@@ -6,7 +6,7 @@ import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
-import { barRuns, chainText, entryText, finalEvalLines, groupAnchor, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, intentWords, itemConclusion, itemProgress, itemStateText, itemTitleText, orderLine, overallProgress, reasonCounts, stepChain, timelineText } from '../common/intentPlan.js';
+import { barRuns, chainText, entryText, finalEvalLines, groupAnchor, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, intentWords, itemConclusion, itemMadeText, itemProgress, itemStateText, itemTitleText, orderLine, overallProgress, producedNothing, reasonCounts, stepChain, timelineText } from '../common/intentPlan.js';
 import './media/intentTimeline.css';
 
 /*
@@ -71,13 +71,14 @@ function entryIcon(e: IIntentEntry, running: boolean): HTMLElement {
 		return e.wrong.fixedIn !== undefined ? icon(Codicon.wrench, 'intent-part') : icon(Codicon.warning, 'intent-bad');
 	}
 	if (e.k === 'replan') {
-		return e.capped ? icon(Codicon.error, 'intent-bad') : icon(e.aside ? Codicon.clock : e.back === 'return' ? Codicon.discard : Codicon.sync, 'intent-part');
+		return e.capped ? icon(Codicon.error, 'intent-bad') : icon(e.split ? Codicon.listTree : e.remind ? Codicon.edit : e.aside ? Codicon.clock : e.back === 'return' ? Codicon.discard : Codicon.sync, 'intent-part');
 	}
 	if (e.k === 'done') {
 		return icon(Codicon.passFilled, 'intent-ok');
 	}
 	if (e.verdict === 'met') {
-		return icon(Codicon.check, 'intent-ok');
+		// CI-249: it met its own expectation but produced nothing: not a green check
+		return icon(Codicon.check, producedNothing(e) ? 'intent-muted' : 'intent-ok');
 	}
 	if (e.verdict === 'partly') {
 		return icon(Codicon.dash, 'intent-part');
@@ -143,7 +144,7 @@ function stepSegment(e: IIntentStepEntry): string {
 	if (e.wrong && e.wrong.fixedIn === undefined) {
 		return 'intent-seg-bad';
 	}
-	return e.verdict === 'met' ? 'intent-seg-ok' : e.verdict === 'partly' ? 'intent-seg-part' : e.verdict === 'not' || e.state === 'failed' ? 'intent-seg-bad' : 'intent-seg-muted';
+	return e.verdict === 'met' ? (producedNothing(e) ? 'intent-seg-muted' : 'intent-seg-ok') : e.verdict === 'partly' ? 'intent-seg-part' : e.verdict === 'not' || e.state === 'failed' ? 'intent-seg-bad' : 'intent-seg-muted';
 }
 
 /** UI-190: the key of a tree node in `open` (step entries use their index, below these ranges). */
@@ -346,6 +347,11 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 		if (it.whyHere && t.items.length > 1) {
 			append(body, $('.intent-why-here')).textContent = it.whyHere;
 		}
+		// CI-249: what the item has to give and what it really produced so far
+		const made = itemMadeText(t, it);
+		if (made) {
+			append(body, $('.intent-done-when.intent-made', { 'data-produced': String(!!it.made && (it.made.changes.length + it.made.checks.length + it.made.found.length) > 0) })).textContent = made;
+		}
 		// the steps group
 		const stepsOf = g.entries.map(x => x.e).filter((e): e is IIntentStepEntry => e.k === 'step');
 		if (g.entries.length) {
@@ -357,7 +363,7 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 				const p = itemProgress(t, it.n);
 				const lane = append(sh, $('span.intent-lane-progress'));
 				segmentBar(lane, stepsOf.map(stepSegment), p.text);
-				append(lane, $('span.intent-lane-text')).textContent = `${p.text}${p.last ? ` · ${w.part.progress}${colon}${w.level[p.last.level]}` : ''}`;
+				append(lane, $('span.intent-lane-text')).textContent = `${p.text}${p.last && !it.output ? ` · ${w.part.progress}${colon}${w.level[p.last.level]}` : ''}`;
 			}
 			const sb = append(stepsNode, $('.intent-node-body'));
 			const consumed = new Set<number>();
@@ -382,13 +388,13 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 				}
 				const words = entryText(t, e);
 				if (e.k !== 'step') {
-					const row = append(sb, $(`.intent-${e.k}`, { 'data-entry': String(index), ...(e.k === 'replan' && e.capped ? { 'data-capped': 'true' } : {}), ...(e.k === 'replan' && e.aside ? { 'data-aside': 'true' } : {}), ...(e.k === 'replan' && e.back ? { 'data-back': e.back } : {}), ...(e.k === 'replan' && e.byModel ? { 'data-by-model': 'true' } : {}) }));
+					const row = append(sb, $(`.intent-${e.k}`, { 'data-entry': String(index), ...(e.k === 'replan' && e.capped ? { 'data-capped': 'true' } : {}), ...(e.k === 'replan' && e.aside ? { 'data-aside': 'true' } : {}), ...(e.k === 'replan' && e.split ? { 'data-split': e.split.join(',') } : {}), ...(e.k === 'replan' && e.remind ? { 'data-remind': String(e.remind) } : {}), ...(e.k === 'replan' && e.back ? { 'data-back': e.back } : {}), ...(e.k === 'replan' && e.byModel ? { 'data-by-model': 'true' } : {}) }));
 					append(row, entryIcon(e, running));
 					append(row, $('span.intent-entry-text')).textContent = words;
 					continue;
 				}
 				const chain = e.no !== undefined;
-				const step = node(sb, 'intent-step', index, false, { 'data-entry': String(index), 'data-state': e.state, ...(e.no !== undefined ? { 'data-no': String(e.no) } : {}), ...(e.verdict ? { 'data-verdict': e.verdict } : {}), ...(e.why ? {} : { 'data-no-reason': 'true' }), ...(e.wrong ? { 'data-wrong': e.wrong.fixedIn !== undefined ? 'fixed' : 'open' } : {}), ...(e.fixes ? { 'data-fixes': String(e.fixes.step) } : {}) });
+				const step = node(sb, 'intent-step', index, false, { 'data-entry': String(index), 'data-state': e.state, ...(e.no !== undefined ? { 'data-no': String(e.no) } : {}), ...(e.verdict ? { 'data-verdict': e.verdict } : {}), ...(e.why ? {} : { 'data-no-reason': 'true' }), ...(e.made ? { 'data-made': e.made } : {}), ...(e.wrong ? { 'data-wrong': e.wrong.fixedIn !== undefined ? 'fixed' : 'open' } : {}), ...(e.fixes ? { 'data-fixes': String(e.fixes.step) } : {}) });
 				// a click opens / closes the step only: its ticket IDs are not made into ticket links on the ticket page (the
 				// NO_TICKET_MENTIONS_ATTRIBUTE of workspacesExplorer/browser/ticketMentionChips.ts); the IDs in the full call are
 				const summary = append(step, $('summary.intent-node-head', { title: 'Click to open this step', 'data-no-ticket-mentions': 'true' }));

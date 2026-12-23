@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { isWindows } from '../../../../base/common/platform.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
 import { isOwnServerKey } from '../../agentsManager/common/ownServer.js';
@@ -13,7 +14,7 @@ import { env as processEnv } from '../../../../base/common/process.js';
 import { AGENT_WORK_GUIDE, isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
 import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
-import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentUsage, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolExchange, IAgentToolOutcome, redactSecret } from '../common/agentLoop.js';
+import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentUsage, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolExchange, IAgentToolOutcome, redactSecret, GOAL_NOT_REACHED_TOOL } from '../common/agentLoop.js';
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, aiAgentRunStartLine, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer, withOwnServerLimits } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
@@ -39,7 +40,8 @@ import { accuracyCheckMessage, accuracyStepText, accuracySummary, accuracyUnveri
 import { agentRoutingFor, defaultModelIdOf } from './agentModelRouting.js';
 import { tierModelsOf } from '../common/modelRouting.js';
 import { runExplore } from './exploreRunner.js';
-import { FileProgress, WATCHED_FILES_MAX } from '../common/fileProgress.js';
+import { classifyCommand } from '../common/commandKind.js';
+import { FileProgress, IFileBeforeAfter, recordChanges, WATCHED_FILES_MAX } from '../common/fileProgress.js';
 import { serverContextTokens } from './modelContext.js';
 import { canExplore, EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL, EXPLORE_TOOL_DEF, ExploreRepeatGuard, exploreToolSubset, IExploreStep } from '../common/exploreTool.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
@@ -157,7 +159,7 @@ export const SUBMIT_FINAL_ANSWER_TOOL = 'submit_final_answer';
  * CI-167: the tool every AI Agent ends a run with when it could not reach its goal (a tool it needs is missing or
  * refused, the data is not there ...). The card then FAILS with the reason; the agent's own answer is kept.
  */
-export const GOAL_NOT_REACHED_TOOL = 'report_goal_not_reached';
+export { GOAL_NOT_REACHED_TOOL };
 
 /** CI-167: the plain sentence of a run whose agent said it could not reach the goal. */
 export function goalNotReachedSentence(reason: string): string {
@@ -533,6 +535,25 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const filesAfter = new Map<string, string | undefined>();
 		/** CI-247: whether the run really changes files (its changes of approach then start again). */
 		const fileProgress = new FileProgress();
+		/** CI-249: a changed file's name: its path inside the first folder, or "<folder>/<path>" inside another folder of the card. */
+		const producedName = (p: string) => {
+			const inFirst = shownPath(p);
+			const other = inFirst === p ? deps.coding?.context.allowedFolders.map(f => f.replace(/[/\\]+$/, '')).find(f => f && (p.startsWith(`${f}/`) || p.startsWith(`${f}\\`))) : undefined;
+			return other ? p.slice(other.length - (other.split(/[/\\]/).pop() ?? '').length) : inFirst;
+		};
+		/** CI-249: the commands and ticket runs that passed since the last real change (again without a change is nothing new). */
+		const passedChecks = new Set<string>();
+		const producedBy = (files: readonly IFileBeforeAfter[], passed: string | undefined): Pick<IAgentToolOutcome, 'realChange' | 'made' | 'passed'> => {
+			const made = [...new Set(fileProgress.fresh(files).map(p => producedName(p).replace(/^((?:ticket|template) \S+) \/.*$/, '$1')))];
+			if (made.length) {
+				passedChecks.clear();
+			}
+			const fresh = !!passed && !passedChecks.has(passed);
+			if (fresh) {
+				passedChecks.add(passed);
+			}
+			return { ...(made.length ? { realChange: true, made } : {}), ...(fresh ? { passed } : {}) };
+		};
 		let commandCount = 0;
 		let componentCount = 0;
 		const firstFolder = deps.coding?.context.allowedFolders[0]?.replace(/[/\\]+$/, '');
@@ -650,8 +671,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			if (r.component) {
 				live.changes = [...live.changes, componentChangeItem(++componentCount, r.component.type, r.component.label, r.component.status, r.component.durationMs)];
 			}
-			const realChange = !r.isError && fileProgress.changed([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])]);
-			return { text: maskToolText(r.text), isError: r.isError, ...(realChange ? { realChange } : {}) };
+			// CI-249: a command that passed counts, unless all it can do is read
+			const passed = r.command?.exitCode === 0 && classifyCommand(r.command.command, isWindows).kind !== 'read' ? maskToolText(r.command.command) : undefined;
+			return { text: maskToolText(r.text), isError: r.isError, ...(r.isError ? {} : producedBy([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])], passed)) };
 		};
 		// CI-196: the completion check (by meaning) of each final answer; at most COMPLETION_RECHECKS times back to work
 		let checks = 0;
@@ -1107,12 +1129,16 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				for (const id of ticketIdsInText(`${JSON.stringify(parameters)}\n${text}`)) {
 					touchedIds.add(id.toUpperCase());
 				}
+				let produced: ReturnType<typeof producedBy> = {};
 				if (!isError) {
 					// CI-141: "What the agent changed" comes only from calls that ran and succeeded
 					const found = changesFromToolResult(call.name, parameters, text);
 					if (found.length > 0) {
 						live.changes = mergeAiAgentChanges(live.changes, found);
 					}
+					// CI-249: ticket and template changes count like file changes
+					const ran = found.filter(f => f.kind === 'ran' && f.open === 'ticket');
+					produced = producedBy(recordChanges(call.name, parameters, text), ran.length && ran.every(f => f.what?.startsWith('succeeded')) ? `ticket ${ran.map(f => f.id).join(', ')} ran` : undefined);
 					if (call.name === 'anyagent_execute_workflow') {
 						found.forEach(f => startedWorkflowRunIds.add(f.id));
 					} else if (call.name === 'anyagent_run_ticket') {
@@ -1123,7 +1149,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 						}
 					}
 				}
-				return { text: withCopyNotes(maskToolText(text), copyNotes), isError };
+				return { text: withCopyNotes(maskToolText(text), copyNotes), isError, ...produced };
 			} catch (err) {
 				return { text: `Tool execution error: ${maskToolText(err instanceof Error ? err.message : String(err))}`, isError: true };
 			}
@@ -1185,6 +1211,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			noProgress: {
 				repeated: () => noProgress.repeated,
 				restart: () => { noProgress.restart(); fileReads.approachChanged(); },
+				repeating: () => noProgress.repeatsInARow > 0,
 				bind: holds => { fileReads.bind(holds); noProgress.bind(holds); }
 			},
 			// UI-190: the loop asked the agent to fix a wrong change first: the answer it had written stays in the steps
