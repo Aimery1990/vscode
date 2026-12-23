@@ -5,6 +5,7 @@
 import { AgentLoopEvent, AgentStopReason, IAgentUsage } from '../../aiAgent/common/agentLoop.js';
 import { formatUsageByModel } from '../../aiAgent/common/modelRouting.js';
 import { toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
+import { notRunRowReason, SKIPPED_READ_WORDS } from '../../aiAgent/common/notRun.js';
 import { AgentCentralThinking, parseThinking, thinkingSummaryLabel } from './agentCentralThinking.js';
 
 /*
@@ -240,7 +241,8 @@ export function stepRowLabel(row: IAgentStepRow, activity?: AgentProgressActivit
 		if (row.reason) {
 			return `${name}, not run: ${row.reason}`;
 		}
-		return row.state === 'blocked' ? `${name} (not run again: same read as before)` : name;
+		// CI-246: the same words as the AI Agent card's step
+		return row.state === 'blocked' ? `${SKIPPED_READ_WORDS}: ${name}` : name;
 	}
 	if (row.state === 'running') {
 		return activity === 'thinking' ? 'Thinking' : activity === 'writing' ? 'Writing' : 'Waiting for the model';
@@ -395,6 +397,9 @@ export class AgentCentralProgress {
 					row.ms = e.durationMs;
 					if (e.call.argsProblem) {
 						row.reason = toolArgsProblemSummary(e.call.argsProblem);
+					} else if (e.outcome.notRun && !e.outcome.blocked) {
+						// CI-246: "Running a command, not run: no answer in 10 s"
+						row.reason = notRunRowReason(e.outcome.notRun);
 					}
 					if (e.outcome.note) {
 						row.note = e.outcome.note;

@@ -27,7 +27,7 @@ import { runAskingToolApproval } from '../common/toolApproval.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, GuardGrant, guardGrantsNeeded, IAiAgentGuardContext, withGuardGrant, withOwnWorkspace } from '../common/aiAgentGuard.js';
 import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
 import { AI_AGENT_PERMISSIONS, allowedToolIds, permissionById, isTemplateChangeTool, notAllowedToolText, permissionsChangeThings, permissionsOfTool } from '../common/aiAgentToolGroups.js';
-import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, IShellConfirmAsk, deniedResultText, IPermissionAnswer, IPermissionRequest, isAllowAnswer, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, unansweredResultText } from '../common/permissionRequest.js';
+import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, IShellConfirmAsk, IAskingRun, IPermissionAnswer, IPermissionRequest, isAllowAnswer, outsideReadLine, outsideReadsSummary, permissionNoteText, refusedRun, runAskingPermission } from '../common/permissionRequest.js';
 import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE, IAccessRefusal, parseAccessRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { notFinishedText } from '../common/approachChange.js';
@@ -580,7 +580,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			// CI-247: a command may change the files the run read or changed
 			const watched = call.name === RUN_COMMAND_TOOL ? { watchedFiles: [...new Set([...readFiles, ...filesAfter.keys()])].slice(-WATCHED_FILES_MAX) } : {};
 			const codingContext = () => ({ ...coding.context, ...watched, ...(ask && !noWait ? {} : { protectedWaitMs: 0 }) });
-			const r: Partial<ICodingToolRun> & { text: string; isError: boolean } = ask ? await runAskingPermission({
+			const r: Partial<ICodingToolRun> & IAskingRun = ask ? await runAskingPermission({
 				tool: call.name, args: call.args,
 				context: codingContext,
 				run: ctx => coding.run(call.name, call.args, token, ctx),
@@ -588,7 +588,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				// CI-216: a change in a project, a high-risk command, a protected location, a read outside the project
 				special: async result => requestForAsk(result as Partial<ICodingToolRun> & { text: string }, {
 					id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: call.args, why: call.why,
-					folder: async missing => coding.suggestFolder ? coding.suggestFolder(missing) : undefined
+					folder: async missing => coding.suggestFolder ? coding.suggestFolder(missing) : undefined,
+					// CI-246: also after "Don't ask again in this run" (that is about items left out only)
+					protectedWaitMs: coding.context.protectedWaitMs
 				}),
 				request: async refusal => buildPermissionRequest({
 					id: generateUuid(), key: input.cardKey, asker: 'card', who, refusal, tool: call.name, args: call.args, why: call.why,
@@ -651,7 +653,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				live.changes = [...live.changes, componentChangeItem(++componentCount, r.component.type, r.component.label, r.component.status, r.component.durationMs)];
 			}
 			const realChange = !r.isError && fileProgress.changed([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])]);
-			return { text: maskToolText(r.text), isError: r.isError, ...(realChange ? { realChange } : {}) };
+			// CI-246: the step says who or what stopped a refused call (no window to ask: a protected location, or a setting)
+			const notRun = r.notRun ?? (!ask && r.ask?.kind === 'protected' ? { by: 'protected' as const } : undefined);
+			return { text: maskToolText(r.text), isError: r.isError, ...(notRun ? { notRun } : {}), ...(realChange ? { realChange } : {}) };
 		};
 		// CI-196: the completion check (by meaning) of each final answer; at most COMPLETION_RECHECKS times back to work
 		let checks = 0;
@@ -850,7 +854,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			const repeat = ends ? undefined : fileReads.check(call.name, call.args, live.step);
 			if (repeat?.kind === 'block') {
 				const remind = noProgress.onResult(call.name, repeat.text, true, call.args) === 'remind';
-				return { text: remind ? `${repeat.text}\n\n${lang(NO_PROGRESS_NOTE)}` : repeat.text, blocked: repeat.text };
+				return { text: remind ? `${repeat.text}\n\n${lang(NO_PROGRESS_NOTE)}` : repeat.text, blocked: repeat.text, notRun: { by: 'skipped' } };
 			}
 			let outcome = await invokeToolOnce(call, token, budget);
 			if (!ends) {
@@ -904,8 +908,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				for (const grant of grants) {
 					const request = guardGrantRequest(grant, { id: generateUuid(), key: input.cardKey, who, tool: call.name, args: call.args, error: refused, workspace: input.workspace?.code });
 					const a = await askOnCard(request, token);
-					if (a.answer === 'deny' || a.answer === 'cancelled') {
-						return { ok: false, outcome: { text: a.answer === 'deny' ? deniedResultText(request) : unansweredResultText(request), isError: true } };
+					if (!isAllowAnswer(a)) {
+						return { ok: false, outcome: refusedRun(request, a) };
 					}
 					if (a.answer === 'always' && (grant.kind === 'permission' || grant.kind === 'scope')) {
 						await deps.persistGrant?.(request);
@@ -919,7 +923,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				// CI-190: a tool whose permission is not ticked: what is missing, where to tick it, and to stop
 				const perm = refused === notAllowedToolText(call.name) ? permissionsOfTool(call.name)[0] : undefined;
 				const text = perm ? refusalResultFor({ whereToAdd: CARD_PERMISSIONS_WHERE, refusalAdvice: CARD_REFUSAL_ADVICE }, { kind: 'permission', missing: perm.id, label: perm.label, whereToAdd: CARD_PERMISSIONS_WHERE, error: refused }) : refused;
-				return { ok: false, outcome: { text, blocked: refused, isError: true } };
+				// CI-246: something the card's settings could allow, or a fixed rule (deleting its own ticket, running itself ...)
+				const by = perm || (await guardGrantsNeeded(callCtx, call.name, call.args))?.length ? 'setting' : 'rule';
+				return { ok: false, outcome: { text, blocked: refused, isError: true, notRun: { by } } };
 			}
 			return { ok: true, callCtx };
 		};
@@ -1085,13 +1091,13 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					args: params, run: invokeOnce,
 					ask: async need => {
 						const a = await askOnCard(toolApprovalRequest(need, { id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: params }), token);
-						return a.answer === 'cancelled' ? 'cancelled' : a.answer === 'deny' ? 'deny' : 'allow';
+						return a.answer === 'cancelled' ? 'cancelled' : isAllowAnswer(a) ? 'allow' : 'deny';
 					}
 				}) : invokeOnce(params);
 				const coding = deps.coding;
 				// CI-204 (ANYAG-0880): files to attach only from the folders this card may use; outside: ask (Allow once / add
 				// the folder / Don't allow), then the same call
-				const { text, isError } = coding?.checkAttachments && deps.askPermission && attachmentPathsOf(call.name, parameters).length > 0 ? await runAskingPermission({
+				const ran: IAskingRun = coding?.checkAttachments && deps.askPermission && attachmentPathsOf(call.name, parameters).length > 0 ? await runAskingPermission({
 					tool: call.name, args: parameters,
 					context: () => coding.context,
 					run: async ctx => (await coding.checkAttachments!(call.name, parameters, ctx)) ?? invokeAsking(parameters),
@@ -1099,11 +1105,12 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					// the file's own folder is offered (not a wider project folder)
 					request: async refusal => refusal.kind === 'folder' ? buildPermissionRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who, refusal, tool: call.name, args: parameters }) : undefined,
 					// CI-216: a file to attach in a protected location asks with the identity check
-					special: async result => requestForAsk(result as Partial<ICodingToolRun> & { text: string }, { id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: parameters, why: call.why }),
+					special: async result => requestForAsk(result as Partial<ICodingToolRun> & { text: string }, { id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: parameters, why: call.why, protectedWaitMs: coding.context.protectedWaitMs }),
 					confirm: async (request, a) => coding.confirmAnswer ? coding.confirmAnswer(request, a, who) : request.kind !== 'protected',
 					ask: request => askOnCard(request, token),
 					persist: async request => { await deps.persistGrant?.(request); }
 				}) : await invokeAsking(parameters);
+				const { text, isError, notRun } = ran;
 				for (const id of ticketIdsInText(`${JSON.stringify(parameters)}\n${text}`)) {
 					touchedIds.add(id.toUpperCase());
 				}
@@ -1123,7 +1130,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 						}
 					}
 				}
-				return { text: withCopyNotes(maskToolText(text), copyNotes), isError };
+				return { text: withCopyNotes(maskToolText(text), copyNotes), isError, ...(notRun ? { notRun } : {}) };
 			} catch (err) {
 				return { text: `Tool execution error: ${maskToolText(err instanceof Error ? err.message : String(err))}`, isError: true };
 			}
@@ -1236,12 +1243,14 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 						}
 						trace.push({
 							step: e.step,
-							kind: e.outcome.blocked ? 'blocked' : 'tool',
+							// CI-246: a call the user (or no answer) stopped was not run either
+							kind: e.outcome.blocked || e.outcome.notRun ? 'blocked' : 'tool',
 							tool: e.call.name,
 							// CI-175: arguments that were not valid JSON: what the AI sent (the call was not run)
 							args: keep(maskToolText(e.call.argsProblem ? e.call.argsProblem.raw : JSON.stringify(sentParameters.get(e.call.id) ?? e.call.args))),
 							text: keep(e.call.argsProblem ? `${toolArgsProblemSummary(e.call.argsProblem)}, so the tool was not run.\nOriginal error: ${e.call.argsProblem.parserError}` : (e.outcome.blocked ?? e.outcome.text)),
-							...(e.outcome.isError && !e.outcome.blocked ? { isError: true } : {}),
+							...(e.outcome.isError && !e.outcome.blocked && !e.outcome.notRun ? { isError: true } : {}),
+							...(e.outcome.notRun ? { notRun: e.outcome.notRun } : {}),
 							durationMs: e.durationMs
 						});
 						// CI-193: the helper's own steps, nested under its call (each with the model that made it)

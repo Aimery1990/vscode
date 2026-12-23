@@ -39,6 +39,13 @@ suite('UI-194: permission requests answered from AnyAgent Web', () => {
 		assert.strictEqual(w.icon, 'lock');
 		assert.deepStrictEqual(w.buttons.map(b => b.action), ['access', 'deny']);
 		assert.strictEqual(webPermissionAnswer(r, 'once'), undefined, 'allowed only with the PIN');
+		assert.strictEqual(w.countdown, undefined, 'no wait given: it waits until it is answered');
+		// CI-246: with the wait: an older website reads the countdown in the sentence and never "Running in ..." (no countdown_ms)
+		const c = webPermissionRequest({ ...r, autoAnswerMs: 10_000 }, 9_000, 1_500, safe);
+		assert.match(c.sentence, /shows what it is\. Not run in 8 s if you do not answer; the AI goes on without it\.$/);
+		assert.strictEqual(c.countdown_ms, undefined);
+		assert.deepStrictEqual([c.countdown?.ms, c.countdown?.text], [7_500, 'Not run in {s} s if you do not answer; the AI goes on without it.']);
+		assert.ok(!/Not run/.test(c.countdown!.sentence));
 		assert.deepStrictEqual(webPermissionAnswer(r, 'deny'), { answer: 'deny' });
 	});
 
@@ -48,7 +55,10 @@ suite('UI-194: permission requests answered from AnyAgent Web', () => {
 		assert.strictEqual(w.countdown_ms, 7_500);
 		assert.strictEqual(w.sentence, 'Running in 8 s with them left out.');
 		assert.deepStrictEqual(w.buttons.map(b => b.label), ['Run now', 'Allow access…', 'Don\'t ask again in this chat']);
-		assert.strictEqual(webPermissionRequest(r, undefined, 0, safe).sentence, 'Waiting for your choice.');
+		assert.strictEqual(webPermissionRequest(r, undefined, 0, safe).sentence, 'Paused. Waiting for your choice.');
+		// CI-246: a website that can pause gets the countdown on its own
+		assert.deepStrictEqual(w.countdown, { ms: 7_500, text: 'Running in {s} s with them left out.', sentence: '' });
+		assert.deepStrictEqual(webPermissionRequest(r, undefined, 0, safe).countdown, { text: 'Paused. Waiting for your choice.', sentence: '' });
 		assert.deepStrictEqual(webPermissionAnswer(r, 'run_now'), { answer: 'once' });
 		assert.deepStrictEqual(webPermissionAnswer(r, 'no_wait'), { answer: 'once', noWaitAgain: true });
 		assert.strictEqual(webPermissionAnswer(r, 'deny'), undefined);

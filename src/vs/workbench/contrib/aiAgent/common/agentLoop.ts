@@ -7,6 +7,7 @@ import { IStubOlderToolResults, ITranscriptOptions, IWrapUpOptions, WrapUpLimit 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IToolArgsProblem } from './toolArgs.js';
 import { IIntentResume, IIntentTimeline } from './intentPlan.js';
+import { INotRun } from './notRun.js';
 
 /*
  * CI-140: the shared "model + tools" loop of AnyAgent (Agent Central and the AI Agent card use the same one).
@@ -60,6 +61,8 @@ export interface IAgentToolOutcome {
 	readonly isError?: boolean;
 	/** Set when the call was not run (not allowed, outside the change scope, recursion ...): the reason. */
 	readonly blocked?: string;
+	/** CI-246: who or what stopped a call that was not run, for its step (the model reads `text`). */
+	readonly notRun?: INotRun;
 	/** CI-141: the call gave the final answer (submit_final_answer accepted): the run ends after this step. */
 	readonly final?: boolean;
 	/**

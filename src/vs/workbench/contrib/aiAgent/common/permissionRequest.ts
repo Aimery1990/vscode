@@ -8,6 +8,7 @@ import { componentReadsFilesOnly, RUN_COMPONENT_TOOL } from './componentTools.js
 import { IToolApprovalNeed } from './toolApproval.js';
 import { RISK_KIND_WORDS, RiskKind } from './commandKind.js';
 import { protectedPlaceWords } from './agentProtection.js';
+import { INotRun, noAnswerWords } from './notRun.js';
 
 /*
  * CI-202 (ANYAG-0873): ask and go on. A tool call refused because a permission or a folder is missing does not end the
@@ -77,7 +78,10 @@ export interface IPermissionRequest {
 	readonly hit?: { readonly entry: string; readonly path: string; readonly project?: string; readonly builtIn?: string; readonly holds?: boolean; readonly access?: 'read' | 'change'; readonly readOnly?: boolean };
 	/** CI-217 protected: the level the user chose (set with the answer, for the same call). */
 	readonly level?: 'read' | 'change';
-	/** CI-217 wait: answered by itself with "Run now" after this many ms (the countdown). */
+	/**
+	 * CI-217 wait: answered by itself with "Run now" after this many ms (the countdown). CI-246 protected: ends by itself
+	 * with "timeout" (the call is not run, nothing is allowed); 0: at once. No other kind of request counts down.
+	 */
 	readonly autoAnswerMs?: number;
 	/** CI-217 wait: the protected entries (ids) the call would leave out. */
 	readonly waitEntries?: readonly string[];
@@ -93,7 +97,7 @@ export interface IPermissionRequest {
 }
 
 /** CI-216: '15m' / '1h' / 'today': a protected location allowed for that long ('always' there: always in this project). */
-export type PermissionAnswerKind = 'once' | 'always' | 'all' | 'deny' | 'cancelled' | '15m' | '1h' | 'today';
+export type PermissionAnswerKind = 'once' | 'always' | 'all' | 'deny' | 'cancelled' | 'timeout' | '15m' | '1h' | 'today';
 
 export interface IPermissionAnswer {
 	readonly answer: PermissionAnswerKind;
@@ -103,6 +107,8 @@ export interface IPermissionAnswer {
 	readonly marks?: readonly string[];
 	/** CI-217 wait: "Don't ask again in this chat". */
 	readonly noWaitAgain?: boolean;
+	/** CI-246 timeout: how long the request waited (seconds; 0: the setting says not to wait). */
+	readonly waitedSec?: number;
 	/** "all": also SSH components / web requests that send data (ticked in the request). */
 	readonly ssh?: boolean;
 	readonly web?: boolean;
@@ -116,6 +122,7 @@ export function permissionAnswerWords(a: IPermissionAnswer): string {
 		case 'all': return `Allowed all for Agent Central by you${a.ssh || a.web ? ` (also ${[a.ssh ? 'SSH components' : '', a.web ? 'web requests that send data' : ''].filter(Boolean).join(' and ')})` : ''}`;
 		case 'deny': return 'Not allowed by you';
 		case 'cancelled': return 'Not answered (the run stopped)';
+		case 'timeout': return `${noAnswerWords(a.waitedSec)}, so it was not run`;
 		case '15m': return 'Allowed for 15 minutes by you';
 		case '1h': return 'Allowed for 1 hour by you';
 		case 'today': return 'Allowed for today by you';
@@ -124,7 +131,7 @@ export function permissionAnswerWords(a: IPermissionAnswer): string {
 
 /** CI-216: true when the answer allows the call (once, always, for a while). */
 export function isAllowAnswer(a: IPermissionAnswer): boolean {
-	return a.answer !== 'deny' && a.answer !== 'cancelled';
+	return a.answer !== 'deny' && a.answer !== 'cancelled' && a.answer !== 'timeout';
 }
 
 /**
@@ -137,7 +144,7 @@ export function permissionNoteText(r: IPermissionRequest, a: IPermissionAnswer):
 		return `${r.action}: ${a.answer === 'always' ? 'Allowed for this chat by you' : permissionAnswerWords(a)}.`;
 	}
 	if (r.kind === 'protected' && r.neutral) {
-		const words = a.answer === 'deny' || a.answer === 'cancelled' ? permissionAnswerWords(a) : permissionAnswerWords({ answer: 'once' });
+		const words = isAllowAnswer(a) ? permissionAnswerWords({ answer: 'once' }) : permissionAnswerWords(a);
 		return `${r.neutral.action} (needs ${r.neutral.needs}): ${words}.`;
 	}
 	return `${r.action} (needs ${needsWords(r)}): ${permissionAnswerWords(a)}.`;
@@ -289,9 +296,9 @@ export function buildRiskRequest(o: { readonly id: string; readonly key: string;
 /**
  * CI-216: a protected location. Shown only on this computer with the real path and the AI's reason; every choice needs
  * the identity check first. `neutralFolder`: the folder the chat and the model are told about (as for any path outside
- * the folders).
+ * the folders). CI-246: `waitMs`: with no answer after it, the call is not run (undefined: it waits until answered).
  */
-export function buildProtectedRequest(o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly hit: NonNullable<IPermissionRequest['hit']>; readonly neutralFolder: string; readonly why?: string; readonly workspace?: string }): IPermissionRequest {
+export function buildProtectedRequest(o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly hit: NonNullable<IPermissionRequest['hit']>; readonly neutralFolder: string; readonly why?: string; readonly workspace?: string; readonly waitMs?: number }): IPermissionRequest {
 	const action = permissionActionText(o.tool, o.args);
 	return {
 		id: o.id, key: o.key, asker: o.asker, who: o.who, action, kind: 'protected', missing: 'protected', label: 'your OK for a protected location',
@@ -301,6 +308,7 @@ export function buildProtectedRequest(o: { readonly id: string; readonly key: st
 		offerAll: false, heading: o.hit.holds ? 'Reads a folder that holds a protected location' : 'Protected location', hit: o.hit,
 		neutral: { action, needs: o.neutralFolder ? `the folder ${o.neutralFolder}` : 'your OK' },
 		details: { summary: 'The protected path', text: o.hit.path, open: true },
+		...(o.waitMs !== undefined ? { autoAnswerMs: Math.max(0, o.waitMs) } : {}),
 		...(o.workspace ? { workspace: o.workspace } : {}),
 		...(o.why?.trim() ? { why: cut(o.why, 400) } : {})
 	};
@@ -366,6 +374,31 @@ export function deniedResultText(r: IPermissionRequest): string {
 		user_answer: 'not allowed',
 		what_to_do: 'Go on with the rest of the task without it. Do not try it another way (other tools, Shell, Python or other components) and do not ask for it again in this run. At the end, say what you could not do because of it.'
 	}, undefined, 2);
+}
+
+/**
+ * CI-246: the tool result when nobody answered in time (a protected location): not run, and not a "no" of the user. Like
+ * every text of such a request it does not say that the location is protected (CI-216).
+ */
+export function noAnswerResultText(r: IPermissionRequest, a: Pick<IPermissionAnswer, 'waitedSec'>): string {
+	const what = `(${r.neutral?.action ?? r.action}; it needs ${needsWords(r)})`;
+	return JSON.stringify({
+		success: false,
+		error: a.waitedSec
+			? `Not run: nobody answered the permission request in ${a.waitedSec} s ${what}. The user did not say no; they may be away.`
+			: `Not run: this needs the user's permission ${what}, and their settings say not to wait for an answer. The user did not say no.`,
+		user_answer: 'no answer',
+		what_to_do: 'Go on with the task another way that does not use this location. Do not try to reach the same location with other tools, Shell, Python or other components, and do not make this call again in this run. At the end, say what you could not do because nobody answered.'
+	}, undefined, 2);
+}
+
+/** CI-246: the tool result of a request that did not allow the call, and why the call was not run (for its step). */
+export function refusedRun(r: IPermissionRequest, a: IPermissionAnswer): IAskingRun {
+	switch (a.answer) {
+		case 'timeout': return { text: noAnswerResultText(r, a), isError: true, notRun: { by: 'no_answer', sec: a.waitedSec ?? 0 } };
+		case 'cancelled': return { text: unansweredResultText(r), isError: true };
+		default: return { text: deniedResultText(r), isError: true, notRun: { by: 'user' } };
+	}
 }
 
 /** CI-202: the tool result when the run stopped while the request waited (Stop, time limit). */
@@ -454,13 +487,16 @@ export function grantFor<T extends { readonly permissions: readonly string[]; re
 export interface IAskingRun {
 	readonly text: string;
 	readonly isError: boolean;
+	/** CI-246: the call was not run: who or what stopped it (for the step; not part of `text`). */
+	readonly notRun?: INotRun;
 }
 
 /**
  * CI-202: runs a tool call; when it is refused for a missing permission or folder, asks the user (`ask` waits for the
  * click) and, on Allow, runs the SAME call again with it granted (once: only for this call; always / all: `persist`
  * stores it first). A call can need more than one thing (a permission, then a folder): at most 3 requests per call.
- * Don't allow: the model reads deniedResultText; the run stopped while waiting: unansweredResultText.
+ * Don't allow: the model reads deniedResultText; the run stopped while waiting: unansweredResultText; CI-246: no answer
+ * in time: noAnswerResultText (nothing is stored, the call does not run).
  * CI-216: `special` builds the request of a result that says itself what to ask (a command in a project, a high-risk
  * command, a protected location: the coding tools service's `ask`, never seen by the model); `confirm` is called with
  * every Allow and may still refuse it (a protected location: the identity check was not passed).
@@ -497,11 +533,8 @@ export async function runAskingPermission<C extends { readonly permissions: read
 			a = { answer: 'deny' };
 		}
 		o.onAnswer?.(r, a);
-		if (a.answer === 'deny') {
-			return { text: deniedResultText(r), isError: true };
-		}
-		if (a.answer === 'cancelled') {
-			return { text: unansweredResultText(r), isError: true };
+		if (!isAllowAnswer(a)) {
+			return refusedRun(r, a);
 		}
 		if ((a.answer === 'always' || a.answer === 'all') && r.kind !== 'protected') {
 			await o.persist(r, a);
@@ -649,4 +682,36 @@ export function buildWaitRequest(o: { readonly id: string; readonly key: string;
 		tool: o.tool, args: argsJson(o.args), onceLabel: 'Run now', alwaysLabel: '', alwaysTitle: '', offerAll: false,
 		heading: 'This may touch protected items', autoAnswerMs: o.waitMs, waitEntries: o.entries, ...(o.project ? { project: o.project } : {}), ...(o.workspace ? { workspace: o.workspace } : {}), ...(o.level ? { level: o.level } : {})
 	};
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// CI-246: the countdown of a request (the computer's cards and AnyAgent Web use the same words)
+// ---------------------------------------------------------------------------------------------------------------------
+
+export const PAUSED_TEXT = 'Paused. Waiting for your choice.';
+
+/** Whether a request ends by itself when nobody answers: only the 10 s card and a protected location, never another kind. */
+export function countsDown(r: Pick<IPermissionRequest, 'kind' | 'autoAnswerMs'>): boolean {
+	return r.autoAnswerMs !== undefined && (r.kind === 'wait' || r.kind === 'protected');
+}
+
+/** The answer a request gets when its countdown ends. A protected location is never allowed by it. */
+export function countdownAnswer(r: Pick<IPermissionRequest, 'kind' | 'autoAnswerMs'>): IPermissionAnswer {
+	return r.kind === 'wait' ? { answer: 'once' } : { answer: 'timeout', waitedSec: Math.round((r.autoAnswerMs ?? 0) / 1000) };
+}
+
+/** The countdown line of a request; "{s}" stands for the seconds left. */
+export function countdownTemplate(kind: IPermissionRequest['kind']): string {
+	return kind === 'wait' ? 'Running in {s} s with them left out.' : 'Not run in {s} s if you do not answer; the AI goes on without it.';
+}
+
+/** The countdown line with the seconds left ("Not run in 8 s if you do not answer; the AI goes on without it."). */
+export function countdownText(kind: IPermissionRequest['kind'], leftMs: number): string {
+	return countdownTemplate(kind).replace('{s}', String(Math.max(0, Math.ceil(leftMs / 1000))));
+}
+
+/** What happened to a request that ended by itself, for AnyAgent Web. */
+export function endedByItselfText(r: Pick<IPermissionRequest, 'kind' | 'autoAnswerMs'>): string {
+	const words = noAnswerWords(Math.round((r.autoAnswerMs ?? 0) / 1000));
+	return r.kind === 'wait' ? `${words}, so it ran with the protected items left out.` : `${words}, so it was not run.`;
 }
