@@ -335,7 +335,7 @@ Rules:
 2. Split large work into small pieces, at most ${MAX_PLAN_PIECES} items in all. Each piece delivers one result; the first one already works in a simple form and the next ones add to it. Reading and planning are part of the piece that needs them, not items.
 3. output: "change" when files, tickets or templates must be created or edited; "answer" for anything else (findings, a report, something that is only run or checked).
 4. Order: put first the item whose result makes the others easier or already covers part of them; it need not be the order the user said them.
-5. Add nothing the request does not ask for (no extra features, samples or files). You have not read the files it names: write "as <file> says" in done_when instead of guessing.
+5. Add nothing the request does not ask for (no extra features, samples or files). You have not read the files it names: done_when refers to such a file by name instead of guessing what it says.
 6. Write titles and lines in the user's language, in plain words.`;
 
 const cut = (t: string, max: number) => t.length > max ? `${t.slice(0, max)}\n... [cut]` : t;
