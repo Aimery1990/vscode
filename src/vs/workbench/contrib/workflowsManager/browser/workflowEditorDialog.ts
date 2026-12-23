@@ -29,6 +29,7 @@ import { isCommentKeybinding, togglePythonComment } from '../../customModules/br
 import { getGlobalDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { WORKFLOW_ICON } from '../common/workflowIcon.js';
 import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.js';
+import { overlayHostOf } from '../../../browser/overlayHost.js';
 
 interface IWorkflowProbeResult {
 	isExisting: boolean;
@@ -149,7 +150,7 @@ export async function createWorkflowDialog(
 		}
 
 		// 2. Create Modal Overlay (Blur backdrop)
-		const overlay = append(mainWindow.document.body, $('.create-workflow-modal-overlay'));
+		const overlay = append(overlayHostOf(mainWindow), $('.create-workflow-modal-overlay'));
 		activeWorkflowModalOverlay = overlay;
 		overlay.style.position = 'fixed';
 		overlay.style.top = '0';

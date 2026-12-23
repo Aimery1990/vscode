@@ -103,6 +103,7 @@ import {
 } from '../common/workflowExecutionModel.js';
 import { WORKFLOW_ICON } from '../common/workflowIcon.js';
 import { attachInputSuggestions, IInputSuggestion } from '../../customModules/browser/modelPickerField.js';
+import { overlayHostOf } from '../../../browser/overlayHost.js';
 
 export interface INodeVariable {
 	name: string;
@@ -5404,7 +5405,7 @@ export class WorkflowEditor extends EditorPane {
 					return;
 				}
 				const rect = targetEl.getBoundingClientRect();
-				const tip = append(this._targetWindow.document.body, $('div.workflow-toolbox-instant-tooltip', {
+				const tip = append(overlayHostOf(this._targetWindow), $('div.workflow-toolbox-instant-tooltip', {
 					style: `position: fixed; z-index: 100000; pointer-events: none; font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif); background: rgba(15, 23, 42, 0.96); border: 1px solid ${accentColor}; border-left: 3px solid ${accentColor}; border-radius: 7px; padding: 7px 11px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.75); max-width: 260px; display: flex; flex-direction: column; gap: 3px; backdrop-filter: blur(6px);`
 				}));
 				append(tip, $('div', {
@@ -5464,7 +5465,7 @@ export class WorkflowEditor extends EditorPane {
 			};
 		}
 
-		this._targetWindow.document.body.appendChild(popover);
+		overlayHostOf(this._targetWindow).appendChild(popover);
 
 		const dismiss = (e: MouseEvent) => {
 			if (!popover.contains(e.target as Node) && e.target !== anchorEl) {
@@ -5574,7 +5575,7 @@ export class WorkflowEditor extends EditorPane {
 		if (!this._ticketHoverPopoverEl) {
 			this._ticketHoverPopoverEl = document.createElement('div');
 			this._ticketHoverPopoverEl.className = 'workflow-ticket-popover';
-			this._targetWindow.document.body.appendChild(this._ticketHoverPopoverEl);
+			overlayHostOf(this._targetWindow).appendChild(this._ticketHoverPopoverEl);
 
 			this._ticketHoverPopoverEl.addEventListener('mouseenter', () => {
 				if (this._ticketHoverTimeout) {
@@ -5986,7 +5987,7 @@ export class WorkflowEditor extends EditorPane {
 		if (!this._pythonStepHoverPopoverEl) {
 			this._pythonStepHoverPopoverEl = document.createElement('div');
 			this._pythonStepHoverPopoverEl.className = 'workflow-python-step-popover';
-			this._targetWindow.document.body.appendChild(this._pythonStepHoverPopoverEl);
+			overlayHostOf(this._targetWindow).appendChild(this._pythonStepHoverPopoverEl);
 
 			this._pythonStepHoverPopoverEl.addEventListener('mouseenter', () => {
 				if (this._pythonStepHoverHideTimeout) {
@@ -6968,7 +6969,7 @@ export class WorkflowEditor extends EditorPane {
 				}
 				dropdownEl = document.createElement('div');
 				dropdownEl.className = 'pipeline-autocomplete-dropdown';
-				this._targetWindow.document.body.appendChild(dropdownEl);
+				overlayHostOf(this._targetWindow).appendChild(dropdownEl);
 				this._activePipelineDropdown = dropdownEl;
 			}
 
@@ -10165,7 +10166,7 @@ export class WorkflowEditor extends EditorPane {
 					if (compStyle.color) {
 						ghostEl.style.color = compStyle.color;
 					}
-					this._targetWindow.document.body.appendChild(ghostEl);
+					overlayHostOf(this._targetWindow).appendChild(ghostEl);
 				}
 
 				if (!isDragging) {
@@ -17322,7 +17323,7 @@ export class WorkflowEditor extends EditorPane {
 	private _showContextMenu(x: number, y: number, targetType: 'node' | 'link' | 'canvas', targetId: string): void {
 		this._closeContextMenu();
 
-		const menu = append(this._targetWindow.document.body, $('.workflow-context-menu'));
+		const menu = append(overlayHostOf(this._targetWindow), $('.workflow-context-menu'));
 		this._contextMenuEl = menu;
 		menu.style.position = 'fixed';
 		menu.style.left = `${x}px`;
@@ -19063,7 +19064,7 @@ export class WorkflowEditor extends EditorPane {
 			return;
 		}
 
-		const menu = append(this._targetWindow.document.body, $('.workflow-context-menu'));
+		const menu = append(overlayHostOf(this._targetWindow), $('.workflow-context-menu'));
 		this._contextMenuEl = menu;
 		menu.style.position = 'fixed';
 		menu.style.left = `${x}px`;
@@ -20348,7 +20349,7 @@ export class WorkflowEditor extends EditorPane {
 		}
 
 		const rect = anchorEl.getBoundingClientRect();
-		const menuEl = append(this._targetWindow.document.body, $('.workflow-export-floating-menu'));
+		const menuEl = append(overlayHostOf(this._targetWindow), $('.workflow-export-floating-menu'));
 		wfExportFloatingMenus.set(targetDocument, menuEl);
 		menuEl.style.position = 'fixed';
 		menuEl.style.top = `${rect.bottom + 6}px`;

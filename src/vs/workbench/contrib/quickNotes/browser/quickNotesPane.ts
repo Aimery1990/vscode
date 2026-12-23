@@ -35,6 +35,7 @@ import { defaultNoteConversion, FILE_FORMAT_LABELS, pickDefaultTicketStatus, QUI
 import { applyQuickNoteClick, deleteNotesLabel, deleteNotesQuestion, EMPTY_QUICK_NOTE_SELECTION, IQuickNoteSelection, notesToDelete, pruneQuickNoteSelection, selectAllQuickNotes } from '../common/quickNotesSelection.js';
 import { IQuickNoteTicketType } from './quickNotesDialogs.js';
 import { IQuickNotesConversionService } from './quickNotesConversionService.js';
+import { overlayHostOf } from '../../../browser/overlayHost.js';
 
 /** UI-88: the value of the card's type select for a file conversion. */
 const FILE_CONVERSION_VALUE = '__file__';
@@ -851,7 +852,7 @@ export class QuickNotesPane extends ViewPane {
 		};
 		overlay.addEventListener('click', close);
 		mainWindow.addEventListener('keydown', onKeyDown, true);
-		mainWindow.document.body.appendChild(overlay);
+		overlayHostOf(mainWindow).appendChild(overlay);
 	}
 
 	/** UI-90: whether the type / status row of a note is open (the convert icon in the header toggles it). */
