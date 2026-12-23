@@ -55,8 +55,9 @@ import { commitName, effectText, RunEvidence } from '../common/runEvidence.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import { codeWordsOf, extractReferences, IRefSource, SeenInToolResults, isCheckedDocument, judgeReferences, mergeReferenceAnswers, REFERENCE_CHECK, REFERENCE_CHECK_BY, REFERENCE_RECHECKS, referenceCheckMessage, referenceQuery, referenceStepArgs, referenceStepSummary, referenceStepText, referenceUnverifiedNotice } from '../common/referenceCheck.js';
 import { DeliveryCheck } from './deliveryCheckRunner.js';
+import { IRepoChanges, IRepoSnapshot } from './repoEvidence.js';
 import { DELIVERY_FINISH_NOW } from '../common/deliveryCheck.js';
-import { deliveryText } from '../common/deliveryState.js';
+import { deliveryText, runShortfall } from '../common/deliveryState.js';
 import { registerLeftOut } from '../common/leftOutCalls.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE, AI_CALLER_PARAM } from '../../workflowsManager/common/humanDecision.js';
@@ -114,6 +115,9 @@ export interface IAiAgentCardDeps {
 		suggestFolder?(folder: string): Promise<string>;
 		/** CI-201: looks up the paths and names of the final answer (and the documents the run wrote) in the folders' project map; no model call. */
 		checkReferences?(query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined>;
+		/** CI-252: the repositories of the folders before the run's first change, and what differs since. */
+		repoSnapshot?(): Promise<IRepoSnapshot | undefined>;
+		repoChanges?(start: IRepoSnapshot, commits: readonly string[]): Promise<IRepoChanges>;
 		/** CI-204: the refusal of a call's attachment paths outside `ctx`'s folders (or a secret file); undefined: all fine. */
 		checkAttachments?(toolId: string, args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun | undefined>;
 		/** CI-216: stores a grant Agent Central and the cards share (a project's changes, git push); true when it was one. */
@@ -923,6 +927,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			transport: deps.transport, provider: model.provider, goal: input.goal, rules: input.instructions,
 			allowedFolders: deps.coding?.context.allowedFolders ?? [],
 			timeline: () => live.intent, changes: () => live.changes ?? [],
+			shown: producedName,
+			...(deps.coding?.repoSnapshot && deps.coding.repoChanges ? { repoSnapshot: () => deps.coding!.repoSnapshot!(), repoChanges: (start: IRepoSnapshot, commits: readonly string[]) => deps.coding!.repoChanges!(start, commits) } : {}),
 			ownFiles: () => ({ created: [...filesBefore].filter(([, text]) => text === undefined).map(([p]) => p), changed: [...filesAfter.keys()], read: [...readFiles] }),
 			readTools: deps.coding && c.agentTools.includes('files.read') ? tools.filter(t => isCodingTool(t.name)) : [],
 			// (never a permission request: what the card may not read is left out of the review)
@@ -955,6 +961,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			if (repeat?.kind === 'block') {
 				const remind = noProgress.onResult(call.name, repeat.text, true, call.args) === 'remind';
 				return { text: remind ? `${repeat.text}\n\n${lang(NO_PROGRESS_NOTE)}` : repeat.text, blocked: repeat.text, notRun: { by: 'skipped' } };
+			}
+			if (!ends) {
+				await delivery.beforeCall(call);
 			}
 			let outcome = await invokeToolOnce(call, token, budget);
 			if (!ends) {
@@ -1633,6 +1642,8 @@ export function aiAgentStepDetails(record: IAiAgentRunRecord): Record<string, un
 		notices: record.notices,
 		changes: record.changes ?? [],
 		// CI-167: a reported "goal not reached" (ignore-able with "Ignore error"; never retried automatically)
-		...(record.goalNotReached ? { goalNotReached: true } : {})
+		...(record.goalNotReached ? { goalNotReached: true } : {}),
+		// CI-252: "Finished, not all done": the status after a successful run is not applied
+		...(record.stopReason === 'done' && runShortfall(record.intent) ? { openWork: runShortfall(record.intent) } : {})
 	};
 }

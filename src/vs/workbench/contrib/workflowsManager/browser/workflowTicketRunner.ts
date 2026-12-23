@@ -9,6 +9,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { ITicketRunOrigin, ticketLastRunRecordFromSteps, writeTicketLastRunRecord } from '../../workspacesExplorer/common/ticketFailure.js';
 import { readTicketStatus } from '../../workspacesExplorer/common/workspaceLifecycle.js';
+import { openWorkOfRun, openWorkStatusNote } from '../common/runCompletionStatus.js';
 import { ITicketRunActivityService } from '../common/ticketRunActivity.js';
 import { IWorkflowExecutionRun } from '../common/workflowExecutionModel.js';
 import { IWorkflowExecutionService } from '../common/workflowExecutionService.js';
@@ -206,6 +207,7 @@ export async function runWorkflowTicket(deps: IWorkflowTicketRunnerDeps, req: IW
 					...(ended.runFolderUri ? { runFolder: ended.runFolderUri } : {})
 				});
 			}
+			const openWork = outcome === 'success' ? openWorkOfRun(ended) : undefined;
 			const lastOutput = [...stepResults].reverse().find(s => s.status === 'success' && s.output !== undefined)?.output;
 			const output = ended.workflowOutputs && Object.keys(ended.workflowOutputs).length > 0 ? ended.workflowOutputs : lastOutput;
 			deps.logService.info(`[WorkflowTicketRunner] Workflow ticket '${ticket.ticketId}' run #${ended.runNumber ?? '?'} ended: ${outcome}${failure?.node ? ` at '${failure.node}'` : ''}; status after run: ${statusAfter ?? '?'}`);
@@ -218,6 +220,7 @@ export async function runWorkflowTicket(deps: IWorkflowTicketRunnerDeps, req: IW
 				contextVariables: ended.contextVariables || {},
 				durationMs: Date.now() - req.startTime,
 				workflowRunId: ended.runId,
+				...(openWork ? { openWork, ...(statusAfter === ticket.status ? { statusNote: openWorkStatusNote(openWork) } : {}) } : {}),
 				...(ended.runNumber !== undefined ? { workflowRunNumber: ended.runNumber } : {}),
 				...(failure ? { error: failure.error, ...(failure.node ? { failedStep: failure.node } : {}) } : {}),
 				...(outcome === 'stopped' ? { error: 'The workflow run was stopped' } : {})

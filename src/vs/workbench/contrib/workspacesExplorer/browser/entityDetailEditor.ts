@@ -8690,7 +8690,12 @@ export class EntityDetailEditor extends EditorPane {
 					setRunBtnState(liveBtn, result.success ? Codicon.check : Codicon.warning, result.success ? 'font-size: 14px;' : 'font-size: 14px; color: var(--vscode-editorWarning-foreground, #f87171);', result.success ? 'Workflow run done' : result.status === 'waiting' ? 'Workflow waiting for a person' : 'Workflow run did not succeed');
 				}
 			} else if (result.success && failedStepsCount === 0) {
-				this._notificationService.status(`Ticket '${ticketId}' executed successfully (${describeStepCounts(countStepOutcomes(result.stepResults))}).`, { hideAfter: 3000 });
+				if (result.statusNote) {
+					// CI-252: the run left work open: its status setting was not applied
+					this._notificationService.info(`Ticket '${ticketId}' finished. ${result.statusNote}`);
+				} else {
+					this._notificationService.status(`Ticket '${ticketId}' executed successfully (${describeStepCounts(countStepOutcomes(result.stepResults))}).`, { hideAfter: 3000 });
+				}
 				if (liveBtn) {
 					setRunBtnState(liveBtn, Codicon.check, 'font-size: 14px;', 'Ticket run done');
 				}

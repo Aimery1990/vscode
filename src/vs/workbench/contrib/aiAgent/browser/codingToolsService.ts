@@ -24,6 +24,7 @@ import { CENTRAL_REFUSAL_ADVICE, parseAccessRefusal, permissionRefusal, refusalR
 import { classifyCommand, CommandKind, ICommandClass, RiskKind } from '../common/commandKind.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, parseGitState } from '../common/runEvidence.js';
+import { IRepoChanges, IRepoEvidenceHost, IRepoSnapshot, repoChangesSince, takeRepoSnapshot } from './repoEvidence.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
 import { builtInNameGlobs, builtInNameRules, normalizeLocation } from '../common/agentProtection.js';
 import { injectExcludes, isContentSource } from '../common/commandInjection.js';
@@ -113,6 +114,10 @@ export interface ICodingToolsService {
 	checkReferences(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>, query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined>;
 	/** CI-202: the folder to offer for a refused path's folder: its git project root, else the folder itself. */
 	suggestFolder(folder: string): Promise<string>;
+	/** CI-252: the repositories of the folders of `ctx` now, to compare with {@link repoChanges} later (undefined: none). */
+	repoSnapshot(ctx: ICodingToolContext): Promise<IRepoSnapshot | undefined>;
+	/** CI-252: what differs since the snapshot, and the files of these commits; protected locations are left out. */
+	repoChanges(ctx: ICodingToolContext, start: IRepoSnapshot, commits: readonly string[]): Promise<IRepoChanges>;
 	/** CI-202: stores Agent Central's "Always allow" / "Allow all" of a permission request (the user's click only). */
 	applyCentralAnswer(request: IPermissionRequest, answer: IPermissionAnswer): Promise<void>;
 	/**
@@ -655,6 +660,55 @@ export class CodingToolsService implements ICodingToolsService {
 			return undefined;
 		}
 		return { ...fail(`Not run: this Shell script needs the user's OK (it ${kind.reason}).`), ask: { kind: 'high', project, command: script, risks: kind.risks, reason: kind.reason } };
+	}
+
+	/** CI-252 */
+	async repoSnapshot(ctx: ICodingToolContext): Promise<IRepoSnapshot | undefined> {
+		const roots = new Set<string>();
+		for (const folder of ctx.allowedFolders) {
+			const g = await this.guard(ctx, folder, 'folder');
+			const root = isRun(g) ? undefined : await this.gitRootOf(g.real, ctx);
+			if (root) {
+				roots.add(root);
+			}
+		}
+		const host = roots.size ? this.repoEvidenceHost(ctx) : undefined;
+		return host && takeRepoSnapshot(host, [...roots].slice(0, 3));
+	}
+
+	/** CI-252 */
+	async repoChanges(ctx: ICodingToolContext, start: IRepoSnapshot, commits: readonly string[]): Promise<IRepoChanges> {
+		const host = this.repoEvidenceHost(ctx);
+		return host ? repoChangesSince(host, start, commits) : { files: [], commits: new Map(), more: 0 };
+	}
+
+	private repoEvidenceHost(ctx: ICodingToolContext): IRepoEvidenceHost | undefined {
+		let git: ILocalGitService;
+		try {
+			git = this.instantiationService.invokeFunction(a => a.get(ILocalGitService));
+		} catch {
+			return undefined;
+		}
+		const tests = new Map<string, Promise<ProtectedPathTest>>();
+		return {
+			git: async (args, cwd) => {
+				try {
+					return await git.exec(generateUuid(), args, { cwd, timeoutMs: 10_000, maxOutputBytes: MAX_DIFF_SOURCE_BYTES });
+				} catch {
+					return undefined;
+				}
+			},
+			read: path => this.contentForDiff(path),
+			join: (root, rel) => this.path.join(root, rel),
+			isProtected: async (root, rel) => {
+				let test = tests.get(root);
+				if (!test) {
+					test = this.lookupFor(root, ctx).then(look => this.outputTest(look, root, root));
+					tests.set(root, test);
+				}
+				return isLikelySecretPath(rel) || isProjectMapIndexPath(this.path.join(root, rel)) || (await test)(rel, 'repo');
+			}
+		};
 	}
 
 	/** CI-217: the protected locations near `folder`, for this one call (dropped with it). */

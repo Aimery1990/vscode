@@ -4,15 +4,16 @@
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { describeStopReason, IAgentLoopProvider, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
-import { IAiAgentChange } from '../common/aiAgentChanges.js';
+import { fileChangeItem, IAiAgentChange, setFileChange } from '../common/aiAgentChanges.js';
 import { IAiAgentTraceEntry } from '../common/aiAgentConfig.js';
-import { LIST_FILES_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL } from '../common/codingTools.js';
+import { LIST_FILES_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, unifiedDiff } from '../common/codingTools.js';
 import { callWorked, coveringTests, coveringTestsSearch, DELIVERY_CHECK, DELIVERY_EXTRA_CALLS, DELIVERY_EXTRA_TOKENS, DELIVERY_GRACE_CALLS, DELIVERY_MAX_REVIEWS, DELIVERY_REVIEW_STEPS, DELIVERY_REVIEW_TOKENS, DELIVERY_SYSTEM_PROMPT, DELIVERY_TIMEOUT_MS, deliveryMessage, deliveryRequest, deliverySkippedNotice, deliveryStepText, documentsNamedIn, goesBack, IDeliveryDocument, IDeliveryStep, isNamedFile, needsDeliveryCheck, readDeliveryReply, withoutNewWork } from '../common/deliveryCheck.js';
 import { IDeliveryVerdict } from '../common/deliveryState.js';
 import { IIntentTimeline } from '../common/intentPlan.js';
 import { isCheckedDocument } from '../common/referenceCheck.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
+import { IRepoChanges, IRepoSnapshot } from './repoEvidence.js';
 
 /*
  * CI-252: the review of an AI Agent card's finished work (common/deliveryCheck.ts), one object per run. It records the
@@ -29,6 +30,11 @@ export interface IDeliveryHost {
 	readonly allowedFolders: readonly string[];
 	timeline(): IIntentTimeline | undefined;
 	changes(): readonly IAiAgentChange[];
+	/** The name a file has in the plan and the steps. */
+	shown(path: string): string;
+	/** The repositories before the first change, and what differs since (none: only the file tools' changes are known). */
+	repoSnapshot?(): Promise<IRepoSnapshot | undefined>;
+	repoChanges?(start: IRepoSnapshot, commits: readonly string[]): Promise<IRepoChanges>;
 	/** The files the run created or changed itself, and the files it read. */
 	ownFiles(): { readonly created: readonly string[]; readonly changed: readonly string[]; readonly read: readonly string[] };
 	/** The read tools the card has (never one that asks the user: what is refused is not read). */
@@ -65,6 +71,9 @@ export class DeliveryCheck {
 	private extraTokens = 0;
 	private extraCalls = 0;
 	private callsAfterLimit = 0;
+	private start: Promise<IRepoSnapshot | undefined> | undefined;
+	/** The files and commits of the steps, by step number. */
+	private readonly made = new Map<number, { readonly files: readonly string[]; readonly commits: readonly string[] }>();
 
 	constructor(private readonly host: IDeliveryHost) { }
 
@@ -78,6 +87,67 @@ export class DeliveryCheck {
 		return this.sentBack > 0;
 	}
 
+	/** Before a call that may change something for the first time: how the repositories are now. */
+	async beforeCall(call: IAgentToolCall): Promise<void> {
+		if (this.start || !this.host.repoSnapshot || (call.name === RUN_COMMAND_TOOL ? this.host.isReadCommand(String(call.args.command ?? '')) : this.host.isReadTool(call.name))) {
+			return;
+		}
+		this.start = this.host.repoSnapshot().catch(() => undefined);
+		await this.start;
+	}
+
+	/**
+	 * What commands changed goes into the steps and the changes: the text before the run against the text now, for each
+	 * file a step of this run changed or committed. What else differs (somebody else, a pull) is only named.
+	 */
+	private async withCommandChanges(): Promise<{ changes: readonly IAiAgentChange[]; created: string[]; changed: string[]; others: string[] }> {
+		const { host, steps, made } = this;
+		const own = host.ownFiles();
+		const none = { changes: host.changes(), created: [...own.created], changed: [...own.changed], others: [] };
+		const start = await this.start;
+		const commits = [...made.values()].flatMap(m => m.commits);
+		if (!start || !host.repoChanges) {
+			return none;
+		}
+		let found: IRepoChanges;
+		try {
+			found = await host.repoChanges(start, commits);
+		} catch {
+			return none;
+		}
+		const dirty = new Set(start.repos.flatMap(r => [...r.texts.keys()].map(rel => `${r.root.replace(/[/\\]+$/, '')}/${rel}`)));
+		const mine = new Set(own.changed);
+		steps.forEach((s, i) => {
+			const m = made.get(s.no);
+			m?.files.forEach(f => mine.add(f));
+			// "edit and commit" in one command: a committed file no step is known to have changed was changed by it
+			const fresh = (m?.commits ?? []).flatMap(id => found.commits.get(id) ?? []).filter(f => !mine.has(f) && !dirty.has(f.replace(/\\/g, '/')) && found.files.some(x => x.path === f));
+			if (fresh.length) {
+				fresh.forEach(f => mine.add(f));
+				steps[i] = { ...s, changed: [...new Set([...s.changed, ...fresh.map(f => host.shown(f))])] };
+			}
+		});
+		let changes = host.changes();
+		const others: string[] = [];
+		for (const f of found.files) {
+			const shown = host.shown(f.path);
+			if (mine.has(f.path)) {
+				changes = setFileChange(changes, f.path, fileChangeItem(f.path, f.before, f.after, RUN_COMMAND_TOOL, unifiedDiff(shown, f.before, f.after), shown));
+			} else {
+				others.push(shown);
+			}
+		}
+		if (found.more) {
+			others.push(`and ${found.more} more`);
+		}
+		const real = found.files.filter(f => mine.has(f.path));
+		return {
+			changes, others,
+			created: [...new Set([...own.created, ...real.filter(f => f.before === undefined).map(f => f.path)])],
+			changed: [...new Set([...own.changed, ...real.map(f => f.path)])]
+		};
+	}
+
 	/** Records a tool call of the agent that ran. */
 	note(call: IAgentToolCall, outcome: IAgentToolOutcome): void {
 		const last = this.host.timeline()?.entries.filter(e => e.k === 'step').at(-1);
@@ -85,6 +155,9 @@ export class DeliveryCheck {
 			return;
 		}
 		const command = call.name === RUN_COMMAND_TOOL && typeof call.args.command === 'string' ? call.args.command : undefined;
+		if (outcome.changedFiles?.length || outcome.commits?.length) {
+			this.made.set(last.no, { files: command !== undefined ? outcome.changedFiles ?? [] : [], commits: (outcome.commits ?? []).map(c => c.id) });
+		}
 		this.steps.push({
 			no: last.no, tool: call.name,
 			call: this.host.mask((command ?? JSON.stringify(call.args)).slice(0, 4000)),
@@ -154,8 +227,9 @@ export class DeliveryCheck {
 			return { notice: deliverySkippedNotice(error), ...(usage ? { subUsage: { [model]: usage } } : {}), entry: { args: shown, text: deliveryStepText(undefined, false, error), isError: true, durationMs: Date.now() - started, sub: { tool: DELIVERY_CHECK, model, step: n } } };
 		};
 		try {
-			const [documents, tests] = await Promise.all([this.documents(token), this.existingTests(token)]);
-			const input = { goal: host.goal, rules: host.rules, documents, timeline: t, steps, changes: host.changes(), tests };
+			const own = await this.withCommandChanges();
+			const [documents, tests] = await Promise.all([this.documents(own.changed, token), this.existingTests(own, token)]);
+			const input = { goal: host.goal, rules: host.rules, documents, timeline: t, steps, changes: own.changes, otherChanges: own.others, tests };
 			const request = deliveryRequest(input);
 			shown = host.mask(request.shown);
 			const text = host.mask(request.text);
@@ -191,28 +265,31 @@ export class DeliveryCheck {
 	}
 
 	/** The documents the request names, whole; not those the run itself wrote. One that may not be read is left out. */
-	private async documents(token: CancellationToken): Promise<IDeliveryDocument[]> {
+	private async documents(changed: readonly string[], token: CancellationToken): Promise<IDeliveryDocument[]> {
 		const { host } = this;
 		if (!host.readTools.some(x => x.name === READ_FILE_TOOL)) {
 			return [];
 		}
 		const own = host.ownFiles();
-		const names = documentsNamedIn(`${host.goal}\n${host.rules}`).filter(d => !own.changed.some(p => isNamedFile(p, d)));
-		const paths = [...new Set(names.map(d => own.read.find(p => isCheckedDocument(p) && isNamedFile(p, d)) ?? d))].slice(0, MAX_DOCUMENTS);
+		const names = documentsNamedIn(`${host.goal}\n${host.rules}`).filter(d => !changed.some(p => isNamedFile(p, d)));
 		const out: IDeliveryDocument[] = [];
-		for (const path of paths) {
-			const text = await this.readJson(READ_FILE_TOOL, { path, whole_text: true }, token);
-			if (typeof text?.text === 'string' && text.text.trim()) {
-				out.push({ name: path, text: text.text });
+		for (const d of names) {
+			// the file the agent read under this name, else the name as it is, else in the card's folders
+			const read = own.read.find(p => isCheckedDocument(p) && isNamedFile(p, d));
+			for (const path of read ? [read] : /^(?:[/~\\]|[A-Za-z]:)/.test(d) ? [d] : host.allowedFolders.map(f => `${f.replace(/[/\\]+$/, '')}/${d.replace(/^\.\//, '')}`)) {
+				const text = out.length < MAX_DOCUMENTS && !out.some(x => x.name === path) ? await this.readJson(READ_FILE_TOOL, { path, whole_text: true }, token) : undefined;
+				if (typeof text?.text === 'string' && text.text.trim()) {
+					out.push({ name: path, text: text.text });
+					break;
+				}
 			}
 		}
 		return out;
 	}
 
 	/** Existing test files that name a file this run changed (looked up in the project; no model call). */
-	private async existingTests(token: CancellationToken): Promise<string[]> {
+	private async existingTests(own: { readonly created: readonly string[]; readonly changed: readonly string[] }, token: CancellationToken): Promise<string[]> {
 		const { host } = this;
-		const own = host.ownFiles();
 		const search = coveringTestsSearch(own.changed.filter(p => !own.created.includes(p)));
 		if (!search || !host.readTools.some(x => x.name === SEARCH_FILES_TOOL)) {
 			return [];

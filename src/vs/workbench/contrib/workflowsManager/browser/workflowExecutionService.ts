@@ -97,6 +97,7 @@ import { isWindows } from '../../../../base/common/platform.js';
 import { buildInitialRunStates, dropContextVariables, nodesClearedByRun, variablesProducedOnlyByClearedNodes } from '../common/workflowRunStates.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
 import { applyStatusAfterWorkflowRun } from './runCompletionStatus.js';
+import { carriedOpenWork, noteOpenWork, openWorkOfRun, openWorkOfSteps } from '../common/runCompletionStatus.js';
 import { guardCanvasWrite, reportBlockedCanvasWrite } from './workflowCanvasLockGuard.js';
 import { WorkflowLockedError, applyCanvasLock, isWorkflowLockedError, readCanvasLock } from '../common/workflowCanvasLock.js';
 
@@ -1325,7 +1326,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				subWorkflowName: subDef.name,
 				resolvedInputs,
 				output: this._extractSubWorkflowOutput(childRun),
-				durationMs: Date.now() - startedAt
+				durationMs: Date.now() - startedAt,
+				...(openWorkOfRun(childRun) ? { openWork: openWorkOfRun(childRun) } : {})
 			};
 		} catch (err) {
 			const message = chain.abort.error || (err instanceof Error ? err.message : String(err));
@@ -3546,6 +3548,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 			contextVariables: { ...inheritedContextVariables, ...(options?.initialInputs || {}) },
 			nodeStates: initialStates.nodeStates,
 			linkStates: initialStates.linkStates,
+			...(clearedNodeIds ? carriedOpenWork(priorStateSource, clearedNodeIds) : {}),
 			executionPath: [],
 			logs: [],
 			...(options?.historyRecordId ? { historyRecordId: options.historyRecordId } : {}),
@@ -4527,7 +4530,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					}
 					run.status = 'completed';
 					this._emitLog(run, 'info', `Workflow '${run.workflowName}' executed successfully to completion in ${(run.durationMs / 1000).toFixed(1)}s!`);
-					if (!run.isSubWorkflowRun) {
+					if (!run.isSubWorkflowRun && !openWorkOfRun(run)) {
 						this.notificationService.info(`Workflow '${run.workflowName}' completed successfully (${(run.durationMs / 1000).toFixed(1)}s).`);
 					}
 				} else {
@@ -4552,7 +4555,13 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		} finally {
 			if (!run.isSubWorkflowRun && (run.status === 'completed' || run.status === 'failed')) {
 				// CI-58: the workflow ticket moves to its "on successful / failed run" status (Done / Blocked by default); a stopped run changes nothing
-				this._emitLog(run, 'info', await applyStatusAfterWorkflowRun({ fileService: this.fileService, workspacesExplorerService: this.workspacesExplorerService, customModulesService: this.customModulesService, logService: this.logService }, run.workflowUri, run.workflowName, run.startedAt, run.status === 'completed' ? 'success' : 'failed'));
+				const openWork = run.status === 'completed' ? openWorkOfRun(run) : undefined;
+				const statusLine = await applyStatusAfterWorkflowRun({ fileService: this.fileService, workspacesExplorerService: this.workspacesExplorerService, customModulesService: this.customModulesService, logService: this.logService }, run.workflowUri, run.workflowName, run.startedAt, run.status === 'completed' ? 'success' : 'failed', openWork);
+				this._emitLog(run, 'info', statusLine);
+				if (openWork) {
+					// CI-252: instead of "completed successfully"
+					this.notificationService.info(`Workflow '${run.workflowName}' finished. ${statusLine}`);
+				}
 			}
 			await this._shutdownPythonKernel(run.runId);
 		}
@@ -4940,6 +4949,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					throw new Error(ticketChainAbort);
 				}
 
+				noteOpenWork(run, node.id, execResult.ticketId || ticketName, execResult.openWork);
 				const ticketRecord: IExecutedTicketRecord = {
 					ticketId: execResult.ticketId || ticketUri || ticketName,
 					ticketName: execResult.ticketName || ticketName,
@@ -5099,6 +5109,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 								throw new Error(detailMsg);
 							}
 
+							noteOpenWork(run, node.id, step.id, openWorkOfRun(childRun));
 							const childOutput = this._extractSubWorkflowOutput(childRun);
 							const outVarName = (stepComp.outputVariableName || '').trim() || generateSmartPythonVarName(stepComp.label || subDef.name, 'sub_workflow');
 							if (outVarName) {
@@ -5164,6 +5175,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 							if (this._cancelledRuns.has(run.runId) || run.status === 'stopped') {
 								throw new Error('Workflow execution was stopped');
 							}
+							noteOpenWork(run, node.id, step.id, openWorkOfSteps([{ fieldLabel: stepComp.label || node.label, details: compRes.details }]));
 							if (step.targetVariable && compRes.output !== undefined && stepComp.type !== 'parameters' && stepComp.type !== 'output' && stepComp.type !== 'display') {
 								const cleanTargetVar = step.targetVariable.trim().replace(/^@/, '');
 								if (cleanTargetVar) {

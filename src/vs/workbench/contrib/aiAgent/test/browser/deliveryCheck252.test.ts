@@ -17,6 +17,8 @@ import { answeredByConclusion, IIntentTimeline, IntentTracker, itemStateText, ov
 import { ITEMS_LEFT_NOTICE, runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
 import { renderIntentTimeline } from '../../browser/intentTimelineView.js';
 import { FakeLlmTransport, IRecordedRequest, ScriptedReply } from './fakeLlmTransport.js';
+import { ICodingToolRun } from '../../browser/codingToolsService.js';
+import { IRepoChanges, IRepoEvidenceHost, IRepoSnapshot, repoChangesSince, takeRepoSnapshot } from '../../browser/repoEvidence.js';
 
 /*
  * CI-252: when the work is done. A compile and tests of helpers do not prove how a program behaves, a requirement of the
@@ -50,6 +52,9 @@ suite('CI-252 review of the finished work', () => {
 		readonly goal?: string;
 		readonly resume?: IAiAgentProgress;
 		readonly commandOutput?: (cmd: string) => string;
+		/** What a command did to files and commits (as codingToolsService reports it). */
+		readonly commandEffect?: (cmd: string) => Pick<ICodingToolRun, 'commandFiles' | 'commits'>;
+		readonly repo?: { readonly start: IRepoSnapshot; readonly now: IRepoChanges };
 	}
 	async function runCard(o: IRun) {
 		const reviews: string[] = [];
@@ -81,6 +86,7 @@ suite('CI-252 review of the finished work', () => {
 			resolveTicketFolder: async () => undefined,
 			coding: {
 				context: { allowedFolders: ['/proj'], permissions: agentTools!, who: 'This AI Agent', whereToAdd: 'the card' },
+				...(o.repo ? { repoSnapshot: async () => { ran.push('snapshot'); return o.repo!.start; }, repoChanges: async (_: IRepoSnapshot, ids: readonly string[]) => { ran.push(`since ${ids.join()}`); return o.repo!.now; } } : {}),
 				run: async (toolId: string, args: Record<string, unknown>) => {
 					const path = String(args.path);
 					ran.push(`${toolId} ${args.path ?? args.command ?? args.query}`);
@@ -93,7 +99,7 @@ suite('CI-252 review of the finished work', () => {
 						case 'anyagent_run_command': {
 							const cmd = String(args.command);
 							const exitCode = cmd.includes('fails') ? 1 : 0;
-							return { text: JSON.stringify({ success: !exitCode, exit_code: exitCode, stdout: o.commandOutput?.(cmd) ?? `output of ${cmd}` }), isError: false, command: { command: cmd, cwd: '/proj', exitCode, status: exitCode ? 'failed' : 'succeeded' } };
+							return { text: JSON.stringify({ success: !exitCode, exit_code: exitCode, stdout: o.commandOutput?.(cmd) ?? `output of ${cmd}` }), isError: false, command: { command: cmd, cwd: '/proj', exitCode, status: exitCode ? 'failed' : 'succeeded' }, ...o.commandEffect?.(cmd) };
 						}
 						case 'anyagent_search_files': return { text: JSON.stringify({ success: true, matches: ['test/palette.test.ts:3: import palette', 'test/palette.test.ts:9: palette()', 'src/a.ts:1: palette'] }), isError: false };
 						default: return disk.has(path) ? { text: JSON.stringify({ success: true, path, text: disk.get(path) }), isError: false } : { text: JSON.stringify({ success: false, error: 'not found' }), isError: true };
@@ -295,5 +301,83 @@ suite('CI-252 review of the finished work', () => {
 		assert.strictEqual(coveringTestsSearch(['notes.md']), undefined);
 		assert.deepStrictEqual(coveringTests(['t/a.test.ts:1: x', 't/b.test.ts:1: x', 't/b.test.ts:2: x', 'src/c.ts:1: x', 't/own.test.ts:1: x'], ['/p/t/own.test.ts']), ['t/b.test.ts', 't/a.test.ts']);
 		assert.match(deliveryMessage({ unchecked: [{ n: 1, missing: 'm', tried: 4 }], leftOut: [], tests: [] }, false), /- item 1: m \(step 4 tried it and could not\)/);
+	});
+
+	test('work done only by commands: the review sees the changes, the new files and the commits; an earlier check is too old; others are only named', async () => {
+		const start: IRepoSnapshot = { at: 0, repos: [{ root: '/proj', state: { head: 'h1', files: new Map([['mine.ts', { isNew: false }]]) }, texts: new Map([['mine.ts', 'user text']]) }] };
+		const now: IRepoChanges = { files: [{ path: '/proj/src/viewer.ts', after: 'open the text file' }, { path: '/proj/src/palette.ts', before: 'old', after: 'old\nviewer' }, { path: '/proj/other.ts', before: 'a', after: 'b' }], commits: new Map([['c1', ['/proj/src/palette.ts', '/proj/mine.ts']]]), more: 0 };
+		const steps = [
+			command('ls', { plan_item: 1 }),
+			command('python3 write_viewer.py', { plan_item: 1 }),
+			command('node viewer.js a.txt', { plan_item: 1 }),
+			command('python3 edit.py && git commit -am x', { plan_item: 2 }),
+			command('npm test', { plan_item: 3 }),
+			// the program was run before this change of the same file
+			command('python3 fix_viewer.py', { plan_item: 1 })
+		];
+		const effects: Record<string, Pick<ICodingToolRun, 'commandFiles' | 'commits'>> = {
+			'python3 write_viewer.py': { commandFiles: [{ path: '/proj/src/viewer.ts', after: 'v1' }] },
+			'python3 edit.py && git commit -am x': { commits: [{ id: 'c1', title: 'Add the viewer' }] },
+			'python3 fix_viewer.py': { commandFiles: [{ path: '/proj/src/viewer.ts', before: '(its content before the command)', after: 'open the text file' }] }
+		};
+		const { reviews, agent, ran } = await runCard({
+			goal: 'Build the viewer as docs/viewer.md says.', replies: n => steps[n] ?? DONE, repo: { start, now }, commandEffect: cmd => effects[cmd] ?? {},
+			review: () => ({ items: [{ n: 1, proof: [3], missing: '' }, { n: 2, proof: [4], missing: '' }, { n: 3, proof: [5], missing: '' }], left_out: [], tests: [] })
+		});
+		assert.deepStrictEqual(ran.slice(0, 3), ['anyagent_run_command ls', 'snapshot', 'anyagent_run_command python3 write_viewer.py'], 'the state before the first command that may change something');
+		assert.strictEqual(ran.filter(x => x.startsWith('since')).at(-1), 'since c1');
+		const q = reviews[0];
+		assert.match(q, /=== DOCUMENT \/proj\/docs\/viewer\.md ===/, 'named by its path in the project, and the agent never read it');
+		assert.match(q, /--- src\/viewer\.ts \(new file\)\n[\s\S]*\+open the text file/);
+		assert.match(q, /--- src\/palette\.ts \(changed\)\n[\s\S]*\+viewer/);
+		assert.match(q, /4\. \[item 2\] CHANGED commit c1 "Add the viewer", src\/palette\.ts with anyagent_run_command/);
+		assert.ok(!q.includes('its content before the command') && !q.includes('user text') && !q.includes('--- other.ts'), q);
+		assert.match(q, /=== ALSO CHANGED SINCE THE START[^\n]*===\nother\.ts/);
+		assert.match(q, /=== EXISTING TESTS[^\n]*===\n- test\/palette\.test\.ts/, 'tests of a file changed by a command');
+		const back = userTexts(agent[steps.length + 1]).at(-1)!;
+		assert.match(back, /- item 1: check it again: the last check was before the last change/);
+		assert.ok(!/item [23]:/.test(back), back);
+	});
+
+	test('a check is not too old after a note, a new test, a report the run wrote or a commit', async () => {
+		const steps = [write('/proj/src/viewer.ts', { plan_item: 1 }), command('node viewer.js a.txt', { plan_item: 1 }), write('/proj/src/viewer.test.ts', { plan_item: 1 }), write('/proj/docs/log.md', { plan_item: 1 }), command('git commit -am x', { plan_item: 1 }), command('node report.js', { plan_item: 1 })];
+		const { agent } = await runCard({
+			plan: PLAN.slice(0, 2), replies: n => steps[n] ?? DONE,
+			commandEffect: cmd => cmd.startsWith('git') ? { commits: [{ id: 'c1', title: 'x' }] } : cmd.includes('report') ? { commandFiles: [{ path: '/proj/out/report.json', after: '{}' }] } : {},
+			review: () => ({ items: [{ n: 1, proof: [2], missing: '' }], left_out: [], tests: [] })
+		});
+		assert.strictEqual(agent.length, steps.length + 1, 'nothing sent back');
+	});
+
+	test('what git says since the start: the text before and after, commits of this run only, no protected file, nothing that was there before', async () => {
+		const h = (n: number) => String(n).repeat(40);
+		const disk = new Map([['/p/dirty.ts', 'mine'], ['/p/dirty2.ts', 'mine 2'], ['/p/.env', 'KEY=1']]);
+		let head = h(1);
+		let state = ['? dirty.ts', '? dirty2.ts', '? .env'];
+		const reads: string[] = [];
+		const args: string[] = [];
+		const host: IRepoEvidenceHost = {
+			git: async a => {
+				args.push(a.includes('status') ? 'status' : a[0]);
+				const ok = (stdout: string) => ({ exitCode: 0, stdout });
+				if (a.includes('status')) { return ok([`# branch.oid ${head}`, ...state, ''].join('\0')); }
+				if (a[0] === 'show' && a[1] === '-s') { return ok(a[3] === 'new' ? '9999999999\n' : '1000\n'); }
+				if (a[0] === 'show') { return a[2] === `${h(1)}:src/a.ts` ? ok('one\r\n') : a[2] === `${h(1)}:src/same.ts` ? ok('same\r\n') : { exitCode: 128, stdout: '' }; }
+				return ok((a.at(-1) === 'new' || a.at(-1) === head ? ['src/a.ts', 'src/new.ts', 'src/same.ts'] : ['pulled.ts']).join('\0') + '\0');
+			},
+			read: async p => { reads.push(p); return disk.get(p); },
+			join: (root, rel) => `${root}/${rel}`,
+			isProtected: async (_root, rel) => rel === '.env'
+		};
+		const start = await takeRepoSnapshot(host, ['/p']);
+		// the run changes one file that was changed before, and commits two others in one command; .env changes too
+		disk.set('/p/dirty.ts', 'mine and the run').set('/p/src/a.ts', 'two').set('/p/src/new.ts', 'n').set('/p/src/same.ts', 'same\n').set('/p/.env', 'KEY=2');
+		head = h(2);
+		state = ['? dirty.ts', '? dirty2.ts', '? .env'];
+		const r = await repoChangesSince(host, start, ['new', 'old']);
+		assert.deepStrictEqual([...r.files].sort((a, b) => a.path < b.path ? -1 : 1), [{ path: '/p/dirty.ts', before: 'mine', after: 'mine and the run' }, { path: '/p/src/a.ts', before: 'one\r\n', after: 'two' }, { path: '/p/src/new.ts', after: 'n' }]);
+		assert.deepStrictEqual([...r.commits], [['new', ['/p/src/a.ts', '/p/src/new.ts', '/p/src/same.ts']]]);
+		assert.ok(!reads.includes('/p/.env'));
+		assert.ok(args.every(a => ['status', 'show', 'diff-tree'].includes(a)), 'git only reads');
 	});
 });

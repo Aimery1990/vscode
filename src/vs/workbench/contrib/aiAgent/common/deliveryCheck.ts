@@ -15,7 +15,7 @@ import { isCheckedDocument } from './referenceCheck.js';
  * Before a run with two or more plan items ends, a fresh model call reviews it. It sees the request, the documents the
  * request names, the plan, the recorded steps with their real results and the changes; never the agent's own words. It
  * names, per change item, the steps that prove its "done when", and what was asked for but left out. Code then checks
- * those claims: a proof must be a step of this run that succeeded, not older than the item's last change of a code file;
+ * those claims: a proof must be a step of this run that succeeded, not older than the item's last change of a code file (also by a command);
  * a left-out requirement must quote the request or a document word for word.
  *
  * What is open goes back to the agent (at most DELIVERY_ROUNDS times). What stays open is shown: the item gets the state
@@ -44,10 +44,10 @@ const LIMITS = { goal: 12_000, rules: 4_000, spec: 40_000, steps: 45_000, change
 
 export const DELIVERY_SYSTEM_PROMPT = [
 	'You review work that an AI agent calls finished. You see the request, the documents it names, the plan, the agent\'s recorded steps with their real results, and the changes. Judge only from these.',
-	'items: for each item to judge, compare its "done when" with the steps. "proof": the numbers of the steps whose result really shows it, made after the last change that matters to it. How a running program behaves is shown only by a step that ran the program, or a test that drives that behaviour; a compile, a lint, a commit or a test of something else does not show it. That a file, text or ticket exists is shown by the step that made it. A failed step proves nothing. All shown: "missing" is "". Else "missing": the check still to do, in a few plain words, and "tried": the number of a step that really tried it and could not (0: none).',
-	'left_out: what the request or a document asks for in this work and the changes do not have. Look for it in the changes first. Leave out of this list: optional or later parts, wording and style, and whatever you cannot see (marked [cut] or "earlier round") and did not look up. "quote": its words, copied exactly.',
+	'items: for each item to judge, compare its "done when" with the steps. "proof": the numbers of the steps whose result really shows it, made after the last change that matters to it. How a running program behaves is shown only by a step that ran the program, or a test that drives that behaviour; a compile, a lint, a commit or a test of something else does not show it. That a file, text or ticket exists is shown by the step that made it. A failed step proves nothing. All shown: "missing" is "". Else "missing": the check still to do, in a few plain words, and "tried": the number of a step that made this very check and was stopped by an error (0: no step did; a compile is no try).',
+	'left_out: what the request or a document asks for in this work and the changes do not have. Go through the request and each document from the first line to the last, one requirement at a time (each control, option, place and rule is one), and look for each in the changes. Do not list: optional or later parts, wording and style, and whatever you cannot see (marked [cut] or "earlier round") and did not look up. "quote": its words, copied exactly.',
 	'tests: listed existing tests that cover a changed file and did not run after its last change, or that failed.',
-	'Not sure about left_out or tests: do not list it. Write "missing" and "what" in the language of the request. Reply with JSON only:',
+	'List in left_out and tests only what you looked for and did not find. Write "missing" and "what" in the language of the request. Reply with JSON only:',
 	'{"items":[{"n":1,"proof":[12],"missing":"","tried":0}],"left_out":[{"what":"","quote":""}],"tests":[]}'
 ].join('\n');
 
@@ -160,6 +160,8 @@ export interface IDeliveryInput {
 	readonly timeline: IIntentTimeline;
 	readonly steps: readonly IDeliveryStep[];
 	readonly changes: readonly IAiAgentChange[];
+	/** Files that differ since the start, but no step of this run is known to have changed them. */
+	readonly otherChanges?: readonly string[];
 	readonly tests: readonly string[];
 }
 
@@ -272,12 +274,13 @@ export function deliveryRequest(input: IDeliveryInput): { text: string; shown: s
 		{ title: 'STEPS (in order)', text: stepsText(input.timeline, input.steps) },
 		...(input.tests.length ? [{ title: 'EXISTING TESTS THAT NAME A CHANGED FILE', text: input.tests.map(f => `- ${f}`).join('\n') }] : []),
 		...(earlier.length ? [{ title: 'CHANGED IN AN EARLIER ROUND (not shown)', text: earlier.join(', ') }] : []),
-		{ title: 'CHANGES', text: changes.text, long: true }
+		{ title: 'CHANGES', text: changes.text, long: true },
+		...(input.otherChanges?.length ? [{ title: 'ALSO CHANGED SINCE THE START (not by a step that is known; not shown)', text: clip(input.otherChanges.join(', '), 4000) }] : [])
 	];
 	return {
 		text: [...parts.map(p => `=== ${p.title} ===\n${p.text}`), 'Review it now. JSON only.'].join('\n\n'),
 		shown: parts.map(p => `=== ${p.title} ===\n${p.long ? `(${p.text.length} characters)` : p.text}`).join('\n\n'),
-		lookUp: changes.cut || earlier.length > 0 || specLeft < 0
+		lookUp: changes.cut || earlier.length > 0 || specLeft < 0 || !!input.otherChanges?.length
 	};
 }
 
@@ -310,7 +313,7 @@ export function readDeliveryReply(reply: string, input: Pick<IDeliveryInput, 'go
 			// not judged: nothing is claimed about it
 			continue;
 		}
-		const lastChange = input.steps.reduce((last, s, i) => s.ok && itemOf.get(s.no) === it.n && s.changed.some(isCodeName) ? i : last, -1);
+		const lastChange = input.steps.reduce((last, s, i) => itemOf.get(s.no) === it.n && s.changed.some(n => isCodeName(n, s.tool)) ? i : last, -1);
 		const proof = (Array.isArray(r.proof) ? r.proof : [r.proof]).map(int).map(n => at.get(n)).filter((i): i is number => i !== undefined && input.steps[i].ok);
 		const missing = clip(str(r.missing), LIMITS.text);
 		if (!missing && proof.some(i => i >= lastChange)) {
@@ -336,9 +339,12 @@ export function readDeliveryReply(reply: string, input: Pick<IDeliveryInput, 'go
 	return { unchecked, leftOut, tests };
 }
 
-/** A changed file that is no document (a note or log written after the checks makes them no older); tickets and templates neither. */
-function isCodeName(name: string): boolean {
-	return !/^(?:ticket|template|workflow)\b/.test(name) && !isCheckedDocument(name);
+/**
+ * A changed file that makes an earlier check too old: no document, test, commit, ticket or template written after it. Of a
+ * command's files only code: a run or a test may write reports and data.
+ */
+function isCodeName(name: string, tool: string): boolean {
+	return !/^(?:ticket|template|workflow|commit) /.test(name) && !isCheckedDocument(name) && !isTestFile(name) && (!/run_command$/.test(tool) || CODE_EXT.test(name));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
