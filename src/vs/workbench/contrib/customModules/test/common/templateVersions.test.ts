@@ -102,7 +102,7 @@ suite('template versions (CI-84)', () => {
 		assert.strictEqual(loc.workspaceCopy?.root.path, '/wsA');
 		const state = globalNewerState(loc.global?.module, loc.workspaceCopy?.module);
 		assert.deepStrictEqual([state?.globalVersion, state?.workspaceVersion, state?.newer], [4, 3, true]);
-		assert.strictEqual(globalNewerMessage('Task', 4, 3), 'Global template "Task" has a new version (v4). This workspace uses v3.');
+		assert.strictEqual(globalNewerMessage('Task', 4, 3), '"Task" has a new version (v4). This workspace uses v3.');
 		assert.strictEqual(ticketVersionHint(4, 3), 'A newer template version is available (v4). This ticket uses v3.');
 		// same content, or already based on v4: not newer
 		assert.strictEqual(globalNewerState(tpl(F2, { version: 4 }), tpl(F2, { version: 1 }))?.newer, false);
@@ -267,7 +267,7 @@ suite('template versions (CI-84)', () => {
 		const v4Text = (await fileService.readFile(copy)).value.toString();
 		let history = await listTemplateHistory(fileService, wsA, 'ci84-case');
 		assert.deepStrictEqual(history.map(h => [h.fileName, h.version, h.basedOnGlobalVersion, h.savedAt]), [['v3_20261129-100000.yaml', 3, 3, '2026-11-29 10:00:00']]);
-		assert.strictEqual(describeHistoryEntry(history[0]), 'v3 · saved 2026-11-29 10:00:00 · based on global v3');
+		assert.strictEqual(describeHistoryEntry(history[0]), 'v3 · 2026-11-29 10:00:00');
 		assert.strictEqual((await fileService.readFile(history[0].uri)).value.toString(), v3Text);
 		// "Use This Version": v3 back; the v4 in use is kept first
 		await restoreTemplateVersion(fileService, wsA, 'ci84-case', history[0], copy, t1);

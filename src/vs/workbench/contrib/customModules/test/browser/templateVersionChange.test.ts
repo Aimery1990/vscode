@@ -177,6 +177,6 @@ suite('change a ticket to any template version (CI-85)', () => {
 		await fileService.writeFile(URI.joinPath(ws, '.agents', 'entity_type', 'ci85-case.yaml'), VSBuffer.fromString(stringifyYaml(tpl(V2, 2)) + '\n'));
 		const available = await listAvailableTemplateVersions(fileService, globalDir, ticket, 'ci85-case');
 		assert.deepStrictEqual(available.map(v => [v.version, v.sources.join('+'), v.latest]), [[2, 'workspace', true]]);
-		assert.match(describeAvailableVersion(available[0]), /^v2 · .*used in this workspace$/);
+		assert.match(describeAvailableVersion(available[0]), /^v2 · .*in use in this workspace$/);
 	});
 });

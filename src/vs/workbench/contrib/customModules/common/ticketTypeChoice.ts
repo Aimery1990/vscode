@@ -136,7 +136,7 @@ export function buildTicketTypeChoice(templates: readonly ITicketTypeTemplate[],
 			return {
 				options,
 				missing: value,
-				warning: `No template has the Ticket Type "${value}" (not in this workspace and not in the global templates). ${opts.consequence} Choose a Ticket Type from the list, or create a template with this id.`
+				warning: `No template has the Ticket Type "${value}" (not in Custom Modules). ${opts.consequence} Choose a Ticket Type from the list, or create a template with this id.`
 			};
 		}
 	}
@@ -154,5 +154,5 @@ export function ticketTypeNotFoundError(value: string, templates: readonly ITick
 	}
 	const ids = withBuiltInTicketTypes(templates).filter(t => t && t.id && !clashesWithBuiltInTicketType(t)).map(t => t.id);
 	const shown = ids.slice(0, 20).join(', ') + (ids.length > 20 ? `, and ${ids.length - 20} more` : '');
-	return `Ticket type "${value}" was not found: no template in this workspace or in the global templates has this id or name, so no ticket was created. Choose an existing Ticket Type${ids.length ? ` (${shown})` : ''} or create a template with this id first.`;
+	return `Ticket type "${value}" was not found: no template in Custom Modules has this id or name, so no ticket was created. Choose an existing Ticket Type${ids.length ? ` (${shown})` : ''} or create a template with this id first.`;
 }

@@ -84,9 +84,9 @@ export function inconsistentNumbersWarning(templateId: string, state: IGlobalNew
 	return `[templateVersions] "${templateId}": the workspace copy says it is based on global ${versionLabel(basedOnGlobalVersion)}, the global template is ${versionLabel(state.globalVersion)} with other content; offering the merge.`;
 }
 
-/** `Global template "Task" has a new version (v4). This workspace uses v3.` */
+/** `"Task" has a new version (v4). This workspace uses v3.` */
 export function globalNewerMessage(templateName: string, globalVersion: number, workspaceVersion: number): string {
-	return `Global template "${templateName}" has a new version (${versionLabel(globalVersion)}). This workspace uses ${versionLabel(workspaceVersion)}.`;
+	return `"${templateName}" has a new version (${versionLabel(globalVersion)}). This workspace uses ${versionLabel(workspaceVersion)}.`;
 }
 
 /** The quiet hint of a ticket on an older version: `A newer template version is available (v4). This ticket uses v3.` */
@@ -361,9 +361,9 @@ export async function listTemplateHistoryDir(fileService: IFileService, dir: URI
 	return entries.sort((a, b) => b.savedAt.localeCompare(a.savedAt) || b.fileName.localeCompare(a.fileName, undefined, { numeric: true }));
 }
 
-/** One line of the Version History list: "v3 · saved 2026-11-29 10:12:03 · based on global v3". */
+/** One line of the Version History list: "v3 · 2026-11-29 10:12:03" (UI-204: versions and dates only). */
 export function describeHistoryEntry(entry: ITemplateHistoryEntry): string {
-	return `${versionLabel(entry.version)} · saved ${entry.savedAt}${entry.basedOnGlobalVersion !== undefined ? ` · based on global ${versionLabel(entry.basedOnGlobalVersion)}` : ''}`;
+	return `${versionLabel(entry.version)} · ${entry.savedAt}`;
 }
 
 /** A module as written to a workspace copy (bookkeeping kept, run state dropped by the caller's normalisation). */
@@ -492,8 +492,8 @@ export function templateDeleteWorkspaceOf(template: object | undefined): URI | u
 /** CI-124: the confirm-dialog text of a UI template delete in that scope. */
 export function templateDeleteConfirmDetail(moduleId: string, workspaceUri: URI | undefined): string {
 	const what = workspaceUri
-		? `This deletes the version of the template kept in this workspace (${moduleId}.yaml in ${workspaceUri.fsPath}/.agents/entity_type). The global template is kept.`
-		: `This deletes the global template (${moduleId}.yaml). Workspaces that use it keep the version they use.`;
+		? `This deletes the version of the template saved in this workspace (${moduleId}.yaml in ${workspaceUri.fsPath}/.agents/entity_type). The template in Custom Modules is kept.`
+		: `This deletes the template (${moduleId}.yaml). Workspaces that have it keep the version they have.`;
 	return `${what} Other workspaces and all existing tickets of this type (with their template snapshots) are kept and keep their data.`;
 }
 
@@ -519,20 +519,22 @@ export interface IAvailableTemplateVersion {
 	readonly latest: boolean;
 }
 
-/** UI-203: where a version comes from, naming the workspace ("used in Find-Jobs"), never "workspace current". */
-function sourceLabel(source: TemplateVersionSource, workspaceName: string | undefined): string {
-	const ws = workspaceName ? workspaceName : 'this workspace';
+/**
+ * UI-204: what a version row says besides its number and date: "in use in this workspace" (the workspace's version),
+ * "latest" (the template's current version); an earlier version says nothing more.
+ */
+function sourceLabel(source: TemplateVersionSource): string | undefined {
 	switch (source) {
-		case 'workspace': return `used in ${ws}`;
-		case 'workspaceHistory': return `earlier in ${ws}`;
-		case 'global': return 'global template';
-		case 'globalHistory': return 'global history';
+		case 'workspace': return 'in use in this workspace';
+		case 'global': return 'latest';
+		default: return undefined;
 	}
 }
 
-/** "v3 · 2026-11-29 10:12:03 · used in Find-Jobs, global history" */
-export function describeAvailableVersion(v: IAvailableTemplateVersion, workspaceName?: string): string {
-	return [versionLabel(v.version), ...(v.date ? [v.date] : []), v.sources.map(s => sourceLabel(s, workspaceName)).join(', ')].join(' · ');
+/** "v4 · 2026-11-30 03:43:00 · latest" / "v3 · 2026-11-29 10:12:03 · in use in this workspace" / "v2 · 2026-11-28 09:00:00" */
+export function describeAvailableVersion(v: IAvailableTemplateVersion): string {
+	const tags = [...new Set(v.sources.map(sourceLabel).filter((t): t is string => !!t))];
+	return [versionLabel(v.version), ...(v.date ? [v.date] : []), ...tags].join(' · ');
 }
 
 function dateOf(mod: ICustomModule | undefined): string | undefined {
@@ -623,15 +625,16 @@ export interface ITicketVersionPick {
 
 /**
  * CI-99: the rows of the ticket's "Change Template Version" pick: the workspace's versions (newest first); the
- * workspace's current template is tagged "Latest", the ticket's own version "Current", the others upgrade / downgrade.
+ * ticket's own version is tagged "Current", the others upgrade / downgrade.
  */
-export function ticketVersionPicks(versions: readonly IAvailableTemplateVersion[], ticketHash: string, ticketVersion: number | undefined, workspaceName?: string): ITicketVersionPick[] {
+export function ticketVersionPicks(versions: readonly IAvailableTemplateVersion[], ticketHash: string, ticketVersion: number | undefined): ITicketVersionPick[] {
 	return versions.map(v => {
 		const current = v.hash === ticketHash;
 		const direction = versionChangeDirection(ticketVersion, v.version);
-		const tags = [...(v.latest ? ['Latest'] : []), ...(current ? ['Current'] : [])];
+		// UI-204: "latest" / "in use in this workspace" are in the label already
+		const tags = current ? ['Current'] : [];
 		const move = current ? [] : [direction === 'upgrade' ? 'upgrade' : direction === 'downgrade' ? 'downgrade' : 'change'];
-		return { label: describeAvailableVersion(v, workspaceName), description: [...tags, ...move].join(' · '), version: v, current };
+		return { label: describeAvailableVersion(v), description: [...tags, ...move].join(' · '), version: v, current };
 	});
 }
 

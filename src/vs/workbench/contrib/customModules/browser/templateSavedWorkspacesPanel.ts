@@ -10,8 +10,8 @@ import { SavedWorkspacesPanel } from './templateSavedWorkspaces.js';
 
 /*
  * CI-93: the panel after "Save Module Schema" made a new global version: a card at the top right of the window (the
- * designer stays usable). Every workspace with its own copy is a row, none checked: name, its copy's version and the
- * global version it is based on, "Unchanged" or "Changed locally". "Select all unchanged", "Later", "Update Selected (n)".
+ * designer stays usable). Every workspace that has the template is a row, none checked: name, the version it uses
+ * (UI-204: no "based on global"), "Unchanged" or "Changed locally". "Select all unchanged", "Later", "Update Selected (n)".
  */
 
 const BTN = 'padding: 5px 12px; font-size: 12px; border-radius: 5px; cursor: pointer;';
@@ -50,10 +50,10 @@ export function createSavedWorkspacesPanel(themeSource?: HTMLElement): SavedWork
 			boxes.push({ copy, cb });
 			append(row, $('span', { style: 'flex: 1; min-width: 0; display: flex; flex-direction: column;' },
 				$('span.template-saved-ws-name', { style: 'font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' }, copy.label),
-				$('span', { style: 'opacity: 0.7; font-size: 11.5px;' }, `uses ${versionLabel(copy.version)} · based on global ${versionLabel(copy.basedOnGlobalVersion)}`)));
+				$('span', { style: 'opacity: 0.7; font-size: 11.5px;' }, `uses ${versionLabel(copy.version)}`)));
 			const color = copy.unchanged ? '#34d399' : '#fbbf24';
 			append(row, $('span.template-saved-ws-state', {
-				title: copy.unchanged ? 'The copy is still the global version it was taken from: it can take the new version as it is.' : 'The copy was changed in this workspace: updating opens the comparison, change by change.',
+				title: copy.unchanged ? `Not changed in this workspace since ${versionLabel(copy.basedOnGlobalVersion)}: it can take the new version as it is.` : 'Changed in this workspace: updating opens the comparison, change by change.',
 				style: `font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 4px; color: ${color}; border: 1px solid ${color}; flex-shrink: 0;`
 			}, copy.unchanged ? 'Unchanged' : 'Changed locally'));
 		}

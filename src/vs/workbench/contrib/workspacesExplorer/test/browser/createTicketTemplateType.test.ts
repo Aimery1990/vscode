@@ -70,7 +70,7 @@ suite('CI-154 createTicket and the ticket type', () => {
 
 	test('a type no template has: refused with the plain sentence listing the template ids; nothing created', async () => {
 		const res = await invoke('ghost-type');
-		assert.match(String(res.toolResultError), /Ticket type "ghost-type" was not found: no template in this workspace or in the global templates has this id or name, so no ticket was created\. Choose an existing Ticket Type \(.*vmodel-spec.*local.*task.*workflow.*\)/);
+		assert.match(String(res.toolResultError), /Ticket type "ghost-type" was not found: no template in Custom Modules has this id or name, so no ticket was created\. Choose an existing Ticket Type \(.*vmodel-spec.*local.*task.*workflow.*\)/);
 		assert.strictEqual(created.length, 0);
 	});
 

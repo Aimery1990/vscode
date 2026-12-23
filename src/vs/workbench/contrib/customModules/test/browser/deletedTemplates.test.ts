@@ -19,12 +19,13 @@ import { IStorageService } from '../../../../../platform/storage/common/storage.
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { CustomModulesService } from '../../browser/customModulesService.js';
-import { DELETED_GLOBAL_TEMPLATES_FILE, deletedTemplateStatus, globalDeletedTemplateNotice, GLOBAL_DELETED_TEMPLATE_TOOLTIP, listAvailableTemplateLabels, readDeletedGlobalTemplates } from '../../common/deletedTemplates.js';
+import { DELETED_GLOBAL_TEMPLATES_FILE, DELETED_TEMPLATE_SELECTED_LINE, deletedTemplateStatus, globalDeletedTemplateNotice, GLOBAL_DELETED_TEMPLATE_TOOLTIP, listAvailableTemplateLabels, readDeletedGlobalTemplates, RESTORE_TO_CUSTOM_MODULES_LABEL, restoreToCustomModulesConfirm } from '../../common/deletedTemplates.js';
 import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../common/anyagentAccountData.js';
 
 /*
- * UI-95 (ANYAG-0389): deleting a global template records it; the new-ticket picker then marks a workspace copy still in
- * use (red dot) and does not offer a template whose workspace copy is gone too. A workspace-only template is never marked.
+ * UI-95 (ANYAG-0389) / UI-204: deleting a template records it (.deleted_templates.json); it is gone from the Custom
+ * Modules list; a workspace that still has its saved version offers it with a red dot and "Restore to Custom Modules";
+ * a workspace without one does not offer it. A workspace-only template is never marked.
  */
 suite('UI-95 templates deleted from the global templates', () => {
 	// CI-186: AnyAgent global data lives in the signed-in account's folder (accounts/<key>)
@@ -87,9 +88,16 @@ suite('UI-95 templates deleted from the global templates', () => {
 		assert.strictEqual(await deletedTemplateStatus(fileService, globalDir, wsA, 'expense'), undefined);
 	});
 
-	test('texts and the available templates', async () => {
-		assert.strictEqual(GLOBAL_DELETED_TEMPLATE_TOOLTIP, 'Deleted from the global templates; this workspace still uses the version it had.');
-		assert.match(globalDeletedTemplateNotice('Expense'), /Template 'Expense' was deleted from the global templates/);
+	test('texts (no "global") and the available templates', async () => {
+		assert.strictEqual(GLOBAL_DELETED_TEMPLATE_TOOLTIP, 'Deleted from Custom Modules. This workspace still has its saved version, so you can still use it.');
+		assert.strictEqual(DELETED_TEMPLATE_SELECTED_LINE, 'This template was deleted from Custom Modules. This workspace still has its saved version.');
+		assert.strictEqual(RESTORE_TO_CUSTOM_MODULES_LABEL, 'Restore to Custom Modules');
+		assert.strictEqual(globalDeletedTemplateNotice('Expense'), `Template 'Expense' was deleted from Custom Modules; this ticket was created from the version this workspace still has.`);
+		const confirm = restoreToCustomModulesConfirm('Expense', 2);
+		assert.strictEqual(confirm.message, 'Restore "Expense" v2 to Custom Modules?');
+		for (const t of [GLOBAL_DELETED_TEMPLATE_TOOLTIP, DELETED_TEMPLATE_SELECTED_LINE, globalDeletedTemplateNotice('X'), confirm.message, confirm.detail]) {
+			assert.doesNotMatch(t, /global|used in|workspace copy/i);
+		}
 		assert.deepStrictEqual(await listAvailableTemplateLabels(fileService, globalDir, URI.joinPath(wsA, 'EXP-1')), ['Expense (expense)', 'Local (local)']);
 	});
 });

@@ -161,7 +161,6 @@ import { isBuiltInTemplate, isRetiredTemplateId } from '../../customModules/comm
 import { computeTemplateChangeState, findTemplateLocations, IRemovedValue, isSnapshotTicketType, ITemplateChangeState, ITemplateSnapshot, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot, snapshotContentHash, versionLabel } from '../../customModules/common/templateSnapshot.js';
 import { findUndefinedCardVariables } from '../../customModules/common/selfContainedInputs.js';
 import { renderUndefinedVariablesWarning } from '../../customModules/browser/undefinedVariablesWarning.js';
-import { workspaceLabelOf } from '../../customModules/common/templateLocations.js';
 import { dismissHintTooltip, isSealedTicketStatus, isTemplateHintDismissed, listAvailableTemplateVersions, ticketStatusOf, ticketVersionHintState, ticketVersionPicks } from '../../customModules/common/templateVersions.js';
 import { TICKET_PAGE_NARROW_CSS, TICKET_PAGE_WIDTH_CLASSES, ticketPagePadding, ticketPageWidthClasses } from './ticketPageNarrow.js';
 import { OwnFileWrites } from './ownFileWrites.js';
@@ -24513,16 +24512,12 @@ ${rawErr}
 			return;
 		}
 		const globalDir = getAnyAgentGlobalFolders(this._storageService, this._environmentService.userHome).entityType;
-		// CI-99: only the versions of this ticket's workspace (newest first; "Latest" = the workspace's template)
+		// CI-99: only the versions of this ticket's workspace (newest first)
 		const versions = await listAvailableTemplateVersions(this._fileService, globalDir, ticketUri, this._entityType).catch(() => []);
 		const ticketVersion = this._templateChange?.state.ticketVersion;
 		if (!target) {
-			// UI-203: the versions are this workspace's: name it ("used in Find-Jobs")
-			let wsName: string | undefined;
-			try {
-				wsName = workspaceLabelOf(await this._workspacesExplorerService.findWorkspaceRootUri(ticketUri), await this._workspacesExplorerService.getWorkspaces());
-			} catch { /* "this workspace" */ }
-			const picks: IVersionPick[] = ticketVersionPicks(versions, snapshotContentHash(snapshot), ticketVersion, wsName).map(p => ({
+			// UI-204: rows say versions and dates only ("v4 · 2026-11-30 03:43:00 · latest")
+			const picks: IVersionPick[] = ticketVersionPicks(versions, snapshotContentHash(snapshot), ticketVersion).map(p => ({
 				label: p.label,
 				description: p.description,
 				template: p.version.template

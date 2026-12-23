@@ -76,13 +76,13 @@ suite('CI-124-T createTicket and deleted templates', () => {
 		assert.strictEqual(res.toolResultError, undefined);
 		const out = json(res);
 		assert.strictEqual(created.length, 1);
-		assert.match(String(out.template_warning), /Template 'Expense' was deleted from the global templates \(2026-12-05T10:00:00\.000Z\); this ticket was created from this workspace's copy \(.*expense\.yaml\)/);
+		assert.match(String(out.template_warning), /Template 'Expense' was deleted \(2026-12-05T10:00:00\.000Z\); this ticket was created from the version this workspace still has \(.*expense\.yaml\)/);
 	});
 
 	test('deleted and no workspace copy: an error naming it and listing the available templates; nothing created', async () => {
 		for (const type of ['gone', 'Gone Type']) {
 			const res = await invoke(type);
-			assert.match(String(res.toolResultError), /Nothing was created: template 'Gone Type' \(id 'gone'\) was deleted from the global templates .* and workspace 'DEL-0000' has no copy of it\. Available templates: .*Expense \(expense\).*Kept \(kept\).*Local \(local\)/, type);
+			assert.match(String(res.toolResultError), /Nothing was created: template 'Gone Type' \(id 'gone'\) was deleted .* and workspace 'DEL-0000' has no saved version of it\. Available templates: .*Expense \(expense\).*Kept \(kept\).*Local \(local\)/, type);
 		}
 		assert.strictEqual(created.length, 0);
 	});

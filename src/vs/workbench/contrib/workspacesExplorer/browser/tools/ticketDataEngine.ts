@@ -1679,10 +1679,10 @@ export class TicketDataEngine {
 			if (deleted?.kind === 'deleted') {
 				const label = deleted.entry.name && deleted.entry.name !== deleted.entry.id ? `'${deleted.entry.name}' (id '${deleted.entry.id}')` : `'${deleted.entry.id}'`;
 				const available = await listAvailableTemplateLabels(this.fileService, globalDir, parentFolderUri);
-				throw new Error(`Nothing was created: template ${label} was deleted from the global templates (${deleted.entry.deletedAt}) and workspace '${options.workspace_id}' has no copy of it. Available templates: ${available.length ? available.join(', ') : 'none'}.`);
+				throw new Error(`Nothing was created: template ${label} was deleted (${deleted.entry.deletedAt}) and workspace '${options.workspace_id}' has no saved version of it. Available templates: ${available.length ? available.join(', ') : 'none'}.`);
 			}
 			if (deleted?.kind === 'globalDeleted') {
-				templateWarning = `Template '${deleted.entry.name || deleted.entry.id}' was deleted from the global templates (${deleted.entry.deletedAt}); this ticket was created from this workspace's copy (${deleted.workspaceCopy?.fsPath}).`;
+				templateWarning = `Template '${deleted.entry.name || deleted.entry.id}' was deleted (${deleted.entry.deletedAt}); this ticket was created from the version this workspace still has (${deleted.workspaceCopy?.fsPath}).`;
 			}
 			// CI-154: a type no template has (id, name or spelling) is refused; a name or other spelling is stored as the
 			// template id. Built-in types (Task, Workflow, ...) are known even without their template file.

@@ -15,7 +15,7 @@ import { ITicketVersionPanelInput, TicketVersionPanelResult } from './ticketTemp
  * CI-84 / UI-57 / UI-61: the compare panel of the new-ticket type picker (see templatePickerUpgrade.ts), also used for
  * the CI-93 push of a locally changed workspace copy. It is part of the page (not a modal dialog) so it sits above the
  * new-ticket dialog.
- * - A read-only, aligned comparison (like Beyond Compare): "This workspace (v1)" left, "Global (v3)" right, one line
+ * - A read-only, aligned comparison (like Beyond Compare): "This workspace (v1)" left, "New version (v3)" right, one line
  *   per component / status / changed setting (templateMergeAlignment.ts). An item on one side only has a hatched
  *   placeholder on the other. Changed lines are tinted (green new, red deleted, amber modified / renamed) and carry the
  *   badges (New / Modified / Renamed / Deleted) and what changed. Header: "3 new · 4 changed · 1 deleted".
@@ -241,7 +241,7 @@ function openPanel(input: Parameters<MergePanel>[0], themeSource: HTMLElement | 
 	if (rows.length === 0) {
 		append(box, $('div', { style: 'opacity: 0.75;' }, `No difference: "Update to ${gv}" records that this workspace uses the new version.`));
 	}
-	const { table, refresh } = buildAlignedTable(lines, { leftTitle: `This workspace (${wv})`, rightTitle: `Global (${gv})`, choiceOf, choices });
+	const { table, refresh } = buildAlignedTable(lines, { leftTitle: `This workspace (${wv})`, rightTitle: `New version (${gv})`, choiceOf, choices });
 	append(box, table);
 	refresh();
 	append(box, $('div.template-merge-rollback-note', { style: 'opacity: 0.75; font-size: 11.5px;' }, 'The current version is kept in Version History: open it and choose "Use This Version" to go back.'));
@@ -319,8 +319,8 @@ export function showTicketVersionComparePanel(input: ITicketVersionPanelInput, t
 const TICKET_CHOICE_TEXT: Record<TicketRowChoice, [string, string]> = {
 	apply: ['Replace', 'Replace with the {to} version: settings this ticket never changed take the template\'s value, settings it changed are kept'],
 	skip: ['Keep current', 'Keep this ticket\'s version of the component'],
-	hide: ['Hide (archived)', 'The card is no longer shown and its value is archived, not used in runs (it comes back if the ticket moves to a version that has the component again)'],
-	legacy: ['Keep as Legacy', 'The card stays visible and read-only with a "Legacy" badge; its value is kept but not used in runs']
+	hide: ['Hide (archived)', 'The card is no longer shown and its value is archived and runs ignore it (it comes back if the ticket moves to a version that has the component again)'],
+	legacy: ['Keep as Legacy', 'The card stays visible and read-only with a "Legacy" badge; its value is kept but runs ignore it']
 };
 /** A component the target lacks: "Skip" keeps it as it is for now. */
 const SKIP_DELETED_TEXT: [string, string] = ['Skip', 'Keep the component as it is for now'];

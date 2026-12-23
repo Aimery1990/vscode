@@ -63,9 +63,9 @@ import { ICustomModule, ICustomField, IParameterDefinition, IActionButton, resol
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { stringifyYaml } from '../../customModules/browser/customModulesService.js';
-import { findTemplateLocations, templateVersionOf } from '../../customModules/common/templateSnapshot.js';
-import { typeTemplateTooltip } from '../../customModules/common/templateLocations.js';
-import { deletedTemplateStatus, findDeletedGlobalTemplate, GLOBAL_DELETED_TEMPLATE_TOOLTIP, globalDeletedTemplateNotice, IDeletedGlobalTemplate, readDeletedGlobalTemplates } from '../../customModules/common/deletedTemplates.js';
+import { findTemplateLocations, readTemplateFile, templateVersionOf } from '../../customModules/common/templateSnapshot.js';
+import { DELETED_TEMPLATE_SELECTED_LINE, deletedTemplateStatus, findDeletedGlobalTemplate, GLOBAL_DELETED_TEMPLATE_TOOLTIP, globalDeletedTemplateNotice, IDeletedGlobalTemplate, readDeletedGlobalTemplates, RESTORE_TO_CUSTOM_MODULES_LABEL, restoreToCustomModulesConfirm } from '../../customModules/common/deletedTemplates.js';
+import { restoreDeletedTemplate } from '../../customModules/common/templateLocations.js';
 import { basedOnGlobalVersionOf, inconsistentNumbersWarning, pickerHint, pickerHintTooltip, templateContentHash } from '../../customModules/common/templateVersions.js';
 import { runPickerTemplateUpgrade } from './templatePickerUpgrade.js';
 import { showTemplateMergePanel } from './templateMergePanel.js';
@@ -4463,7 +4463,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		// Ticket Type Prompt (Pre-populated)
 		const typePromptBox = append(modalBody, $('.form-group'));
-		append(typePromptBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 5px; font-weight: 500;' }, 'Ticket Type Prompt (Global Workspace Rules):'));
+		append(typePromptBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 5px; font-weight: 500;' }, 'Ticket Type Prompt (Workspace Rules):'));
 		const typePromptInput = append(typePromptBox, $('textarea.monaco-inputbox', {
 			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; resize: vertical; font-family: inherit;'
 		})) as HTMLTextAreaElement;
@@ -4769,6 +4769,68 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		let selectedType: string = initialType || 'job';
 		const categoryGrid = append(categoryBox, $('.category-grid'));
+		// UI-204: under the grid, when the selected type's template was deleted from Custom Modules but this workspace still
+		// has its saved version: one line + "Restore to Custom Modules"
+		const deletedTypeFiles = new Map<string, URI>();
+		const deletedLine = append(categoryBox, $('.type-deleted-template-line', {
+			style: 'display: none; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; font-size: 11.5px;'
+		}));
+		let onTemplateRestored: () => Promise<void> = async () => { };
+		const updateDeletedLine = () => {
+			clearNode(deletedLine);
+			const file = deletedTypeFiles.get(selectedType);
+			deletedLine.style.display = file ? 'flex' : 'none';
+			if (!file) {
+				return;
+			}
+			append(deletedLine, $('span' + ThemeIcon.asCSSSelector(Codicon.warning), { style: 'color: #e5484d; font-size: 12px; flex-shrink: 0;' }));
+			append(deletedLine, $('span.type-deleted-template-text', { style: 'opacity: 0.9;' }, DELETED_TEMPLATE_SELECTED_LINE));
+			const restoreBtn = append(deletedLine, $<HTMLButtonElement>('button.type-deleted-template-restore-btn', {
+				type: 'button',
+				style: 'background: transparent; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,0.35)); border-radius: 4px; padding: 2px 8px; cursor: pointer; color: var(--vscode-textLink-foreground, #3794ff); font-size: 11.5px;'
+			}, RESTORE_TO_CUSTOM_MODULES_LABEL));
+			// the confirm is part of the dialog (a modal dialog would open behind it): message, detail, Restore / Cancel
+			restoreBtn.onclick = async e => {
+				e.preventDefault();
+				e.stopPropagation();
+				const saved = await readTemplateFile(this.fileService, file);
+				if (!saved) {
+					this.notificationService.error(`Could not read the saved version of "${selectedType}". Original error: ${file.fsPath} is not a template file.`);
+					return;
+				}
+				const text = restoreToCustomModulesConfirm(saved.name || saved.id, templateVersionOf(saved));
+				clearNode(deletedLine);
+				const box = append(deletedLine, $('.type-deleted-template-confirm', {
+					role: 'alertdialog',
+					style: 'display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,0.35)); background: rgba(229, 72, 77, 0.06);'
+				}));
+				append(box, $('div.type-deleted-template-confirm-message', { style: 'font-weight: 600;' }, text.message));
+				for (const l of text.detail.split('\n')) {
+					append(box, $('div', { style: 'opacity: 0.85;' }, l));
+				}
+				const row = append(box, $('div', { style: 'display: flex; gap: 8px; justify-content: flex-end;' }));
+				const cancel = append(row, $<HTMLButtonElement>('button.type-deleted-template-cancel-btn', {
+					type: 'button',
+					style: 'padding: 3px 10px; font-size: 11.5px; border-radius: 4px; cursor: pointer; background: transparent; color: var(--vscode-foreground); border: 1px solid var(--vscode-widget-border, rgba(128,128,128,0.35));'
+				}, 'Cancel'));
+				const ok = append(row, $<HTMLButtonElement>('button.type-deleted-template-confirm-btn', {
+					type: 'button',
+					style: 'padding: 3px 10px; font-size: 11.5px; border-radius: 4px; cursor: pointer; background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #ffffff); border: 1px solid transparent;'
+				}, text.primaryButton));
+				cancel.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); updateDeletedLine(); };
+				ok.onclick = async ev => {
+					ev.preventDefault();
+					ev.stopPropagation();
+					ok.disabled = true;
+					if (await this._restoreDeletedTemplate(saved)) {
+						await onTemplateRestored();
+					} else {
+						updateDeletedLine();
+					}
+				};
+				ok.focus();
+			};
+		};
 
 		const initLocationSelector = async () => {
 			clearNode(locationSelect);
@@ -4831,10 +4893,6 @@ export class MainWorkspaceViewPane extends ViewPane {
 			typeTooltip.style.top = `${top}px`;
 		};
 
-		// UI-95: the types whose template was deleted from the global templates (this workspace's copy is used)
-		const globalDeletedTypes = new Set<string>();
-		// UI-203: "Job: template v4 (this workspace uses v3)" when the versions differ
-		const typeTooltips = new Map<string, string>();
 		const renderTypeGrid = async () => {
 			hideTypeTooltip();
 			clearNode(categoryGrid);
@@ -4953,9 +5011,9 @@ export class MainWorkspaceViewPane extends ViewPane {
 			}
 
 			const templateVersionHints = new Map<string, HTMLElement>();
-			typeTooltips.clear();
-			globalDeletedTypes.clear();
 			const deletedGlobalTemplates = await readDeletedGlobalTemplates(this.fileService, this._getGlobalEntityTypeDir());
+			deletedTypeFiles.clear();
+			updateDeletedLine();
 			for (const t of typesList) {
 				const btn = append(categoryGrid, $('.type-option-btn'));
 				btn.style.padding = '8px 6px';
@@ -4974,7 +5032,8 @@ export class MainWorkspaceViewPane extends ViewPane {
 				btn.style.minWidth = '0';
 				btn.style.minHeight = '34px';
 				btn.setAttribute('aria-label', t.label);
-				btn.addEventListener('mouseenter', () => showTypeTooltip(btn, globalDeletedTypes.has(t.type) ? `${t.label}: ${GLOBAL_DELETED_TEMPLATE_TOOLTIP}` : (typeTooltips.get(t.type) ?? t.label)));
+				// UI-204: the tooltip is just the type name; a deleted template this workspace still has also says so
+				btn.addEventListener('mouseenter', () => showTypeTooltip(btn, deletedTypeFiles.has(t.type) ? `${t.label}: ${GLOBAL_DELETED_TEMPLATE_TOOLTIP}` : t.label));
 				btn.addEventListener('mouseleave', hideTypeTooltip);
 
 				const iconSpan = append(btn, $('span' + ThemeIcon.asCSSSelector(t.icon)));
@@ -4988,11 +5047,16 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 				// CI-84: "New template version available (v4)": a small dot on the type (never blocks)
 				if (!isFreestyleTicketType(t.type) && t.type !== 'folder' && t.type !== 'file') {
-					void this._addTemplateVersionHint(btn, targetUri, t.type, templateVersionHints, t.label, typeTooltips);
+					void this._addTemplateVersionHint(btn, targetUri, t.type, templateVersionHints);
 				}
-				// UI-95: a template deleted from the global templates whose workspace copy is still used: a red dot
+				// UI-95 / UI-204: a deleted template whose saved version this workspace still has: a red dot (the update dot is blue)
 				if (!isFreestyleTicketType(t.type) && t.type !== 'folder' && t.type !== 'file') {
-					void this._addGlobalDeletedMarker(btn, targetUri, t.type, deletedGlobalTemplates, globalDeletedTypes);
+					void this._addGlobalDeletedMarker(btn, targetUri, t.type, deletedGlobalTemplates).then(file => {
+						if (file) {
+							deletedTypeFiles.set(t.type, file);
+							updateDeletedLine();
+						}
+					});
 				}
 
 				btn.onclick = async () => {
@@ -5002,6 +5066,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 						typeButtons[i].style.border = isSelected ? `1px solid ${typesList[i].color}` : '1px solid rgba(255,255,255,0.08)';
 						typeButtons[i].style.backgroundColor = isSelected ? typesList[i].bg : 'rgba(255,255,255,0.03)';
 					}
+					updateDeletedLine();
 					// CI-84: a type with the hint opens the compare / merge panel before the ticket is created
 					const hint = templateVersionHints.get(t.type);
 					if (hint) {
@@ -5016,6 +5081,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 				typeButtons.push(btn);
 			}
+		};
+
+		onTemplateRestored = async () => {
+			await renderTypeGrid();
+			await refreshNameAndBadge();
 		};
 
 		manageBtn.onclick = () => {
@@ -5525,11 +5595,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 
 		// Ticket Type Prompt Input
 		const typePromptBox = append(modalBody, $('.form-group'));
-		append(typePromptBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 4px; font-weight: 500;' }, 'Ticket Type Prompt (Global Type Rules):'));
+		append(typePromptBox, $('label', { style: 'display: block; font-size: 11.5px; opacity: 0.85; margin-bottom: 4px; font-weight: 500;' }, 'Ticket Type Prompt (Type Rules):'));
 		const typePromptInput = append(typePromptBox, $('textarea.monaco-inputbox', {
 			style: 'width: 100%; height: 56px; padding: 8px 12px; font-size: 11.5px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: inherit; box-sizing: border-box; resize: vertical; font-family: var(--vscode-editor-font-family, monospace);'
 		})) as HTMLTextAreaElement;
-		typePromptInput.placeholder = 'Global guidelines and prompt for this entity type...';
+		typePromptInput.placeholder = 'Guidelines and prompt for this entity type...';
 
 		// Agent Rule / Ticket Prompt Input
 		const ruleBox = append(modalBody, $('.form-group'));
@@ -6739,10 +6809,11 @@ export class MainWorkspaceViewPane extends ViewPane {
 				const wsRootUri = await this.workspacesExplorerService.findWorkspaceRootUri(targetUri);
 				const isSubEntity = wsRootUri.path !== targetUri.path;
 
-				// UI-95: creating from a template deleted from the global templates (this workspace's copy) is allowed, with a notice
+				// UI-95: creating from a deleted template (the version this workspace still has) is allowed, with a notice
 				const deletedStatus = (isFreestyleTicketType(selectedType) || selectedType === 'folder' || selectedType === 'file')
 					? undefined
 					: await deletedTemplateStatus(this.fileService, this._getGlobalEntityTypeDir(), targetUri, selectedType).catch(() => undefined);
+
 				const createResult = await this.workspacesExplorerService.createResourceUnderWorkspace({
 					workspaceUri: wsRootUri,
 					targetParentUri: isSubEntity ? targetUri : undefined,
@@ -6773,7 +6844,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 					this.notificationService.info(`'${name}' already exists in ${targetName}. Opened existing ${selectedType} files.`);
 				} else {
 					this.notificationService.status(`Created ${selectedType} '${name}' standard files in ${targetName}`, { hideAfter: 3000 });
-					// UI-95: the template was deleted from the global templates; the workspace copy was used
+					// UI-95: the template was deleted from Custom Modules; the version this workspace still has was used
 					if (deletedStatus?.kind === 'globalDeleted') {
 						this.notificationService.warn(globalDeletedTemplateNotice(matchingModule?.name || deletedStatus.entry.name || selectedType));
 					}
@@ -6888,17 +6959,10 @@ export class MainWorkspaceViewPane extends ViewPane {
 	}
 
 	/** CI-84: the new-ticket picker's hint on a type whose global template is newer than this workspace's copy. */
-	private async _addTemplateVersionHint(btn: HTMLElement, targetUri: URI, typeId: string, hints: Map<string, HTMLElement>, label?: string, tooltips?: Map<string, string>): Promise<void> {
+	private async _addTemplateVersionHint(btn: HTMLElement, targetUri: URI, typeId: string, hints: Map<string, HTMLElement>): Promise<void> {
 		try {
 			const root = await this.workspacesExplorerService.findWorkspaceRootUri(targetUri);
 			const loc = await findTemplateLocations(this.fileService, this._getGlobalEntityTypeDir(), root, typeId);
-			if (tooltips && label && loc.global && loc.workspaceCopy) {
-				const text = typeTemplateTooltip(label, templateVersionOf(loc.global.module), templateVersionOf(loc.workspaceCopy.module));
-				if (text !== label) {
-					tooltips.set(typeId, text);
-					btn.setAttribute('data-template-tooltip', text);
-				}
-			}
 			const hint = pickerHint(loc.global?.module, loc.workspaceCopy?.module);
 			if (!hint || !btn.isConnected) {
 				return;
@@ -6917,17 +6981,16 @@ export class MainWorkspaceViewPane extends ViewPane {
 		} catch { /* no hint */ }
 	}
 
-	/** UI-95: the red dot of a type whose global template was deleted while this workspace's copy is still used. */
-	private async _addGlobalDeletedMarker(btn: HTMLElement, targetUri: URI, typeId: string, deleted: readonly IDeletedGlobalTemplate[], marked: Set<string>): Promise<void> {
+	/** UI-95: the red dot of a deleted template whose saved version this workspace still has. Returns that saved file. */
+	private async _addGlobalDeletedMarker(btn: HTMLElement, targetUri: URI, typeId: string, deleted: readonly IDeletedGlobalTemplate[]): Promise<URI | undefined> {
 		try {
 			if (!findDeletedGlobalTemplate(deleted, typeId)) {
-				return;
+				return undefined;
 			}
 			const status = await deletedTemplateStatus(this.fileService, this._getGlobalEntityTypeDir(), targetUri, typeId, deleted);
-			if (status?.kind !== 'globalDeleted' || !btn.isConnected) {
-				return;
+			if (status?.kind !== 'globalDeleted' || !status.workspaceCopy || !btn.isConnected) {
+				return undefined;
 			}
-			marked.add(typeId);
 			btn.style.position = 'relative';
 			btn.setAttribute('aria-label', `${btn.getAttribute('aria-label') || typeId}: ${GLOBAL_DELETED_TEMPLATE_TOOLTIP}`);
 			append(btn, $('span.type-global-deleted-marker', {
@@ -6935,7 +6998,22 @@ export class MainWorkspaceViewPane extends ViewPane {
 				'aria-label': GLOBAL_DELETED_TEMPLATE_TOOLTIP,
 				style: 'position: absolute; top: 3px; left: 4px; width: 7px; height: 7px; border-radius: 50%; background: #e5484d; box-shadow: 0 0 0 1px var(--vscode-editorWidget-background, transparent);'
 			}));
-		} catch { /* no marker */ }
+			return status.workspaceCopy;
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** UI-204: "Restore to Custom Modules" (after the inline confirm): puts this workspace's saved version back. True when restored. */
+	private async _restoreDeletedTemplate(saved: ICustomModule): Promise<boolean> {
+		try {
+			await restoreDeletedTemplate(this.fileService, this._getGlobalEntityTypeDir(), saved);
+			this.notificationService.info(`"${saved.name || saved.id}" v${templateVersionOf(saved)} is back in Custom Modules.`);
+			return true;
+		} catch (err) {
+			this.notificationService.error(`Could not restore "${saved.name || saved.id}". Original error: ${err instanceof Error ? err.message : String(err)}`);
+			return false;
+		}
 	}
 
 	/** CI-84: the compare / merge panel of the new-ticket picker (manual creation only). */

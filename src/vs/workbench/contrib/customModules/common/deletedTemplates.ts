@@ -13,8 +13,10 @@ import { isRetiredTemplateId } from './builtInTemplates.js';
  * CI-124 (UI-95 / CI-124-T): a template deleted from the global templates is remembered in a small record in the global
  * template folder (`.deleted_templates.json`, written by deleteCustomModule). A template that never had a global file
  * (created for one workspace only) is never in it, so it is never shown as "deleted from global".
- * - deleted from global, the workspace still has its own copy: offered with a red dot; creating uses the copy, with a notice
- * - neither global nor the workspace copy exists: not offered; the AI tool refuses to create the ticket
+ * - UI-204: a deleted template is gone from the Custom Modules list. A workspace that still has its saved version offers
+ *   it in the new-ticket dialog with a red dot; selected, a line says so with "Restore to Custom Modules"; creating
+ *   uses that version, with a notice. The record also stops the app from adding the template back by itself.
+ * - deleted and no saved version: not offered; the AI tool refuses to create the ticket
  */
 
 export const DELETED_GLOBAL_TEMPLATES_FILE = '.deleted_templates.json';
@@ -26,10 +28,27 @@ export interface IDeletedGlobalTemplate {
 	readonly deletedAt: string;
 }
 
-export const GLOBAL_DELETED_TEMPLATE_TOOLTIP = 'Deleted from the global templates; this workspace still uses the version it had.';
+/** UI-95 / UI-204: the red dot of a deleted template this workspace still has (the CI-84 update dot is blue). */
+export const GLOBAL_DELETED_TEMPLATE_TOOLTIP = 'Deleted from Custom Modules. This workspace still has its saved version, so you can still use it.';
+/** UI-204: the line under the new-ticket dialog's type grid when such a type is selected. */
+export const DELETED_TEMPLATE_SELECTED_LINE = 'This template was deleted from Custom Modules. This workspace still has its saved version.';
+export const RESTORE_TO_CUSTOM_MODULES_LABEL = 'Restore to Custom Modules';
 
 export function globalDeletedTemplateNotice(label: string): string {
-	return `Template '${label}' was deleted from the global templates; this ticket was created from the version this workspace still has.`;
+	return `Template '${label}' was deleted from Custom Modules; this ticket was created from the version this workspace still has.`;
+}
+
+/** UI-204: the confirmation of "Restore to Custom Modules". */
+export function restoreToCustomModulesConfirm(templateName: string, version: number): { message: string; detail: string; primaryButton: string } {
+	const v = `v${version}`;
+	return {
+		message: `Restore "${templateName}" ${v} to Custom Modules?`,
+		detail: [
+			`This workspace's saved version (${v}) goes back into Custom Modules, and every workspace can use it again.`,
+			'Existing tickets are not changed.'
+		].join('\n'),
+		primaryButton: 'Restore'
+	};
 }
 
 export async function readDeletedGlobalTemplates(fileService: IFileService, globalDir: URI): Promise<IDeletedGlobalTemplate[]> {

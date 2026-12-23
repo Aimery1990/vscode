@@ -180,7 +180,7 @@ export function getTemplateDetail(mod: ICustomModule): IComponentDetail {
 		group: mod.category || '',
 		builtIn: false,
 		publisher: mod.storageScope === 'workspace' ? 'This workspace' : 'You',
-		source: mod.storageScope === 'workspace' ? 'Template of this workspace' : 'Global template on this computer',
+		source: mod.storageScope === 'workspace' ? 'Template of this workspace' : 'Template on this computer',
 		tagline: mod.description?.trim() || `A ticket template with ${cards.length} card${cards.length === 1 ? '' : 's'}.`,
 		about: mod.description?.trim() || 'A ticket template: every ticket made from it starts with the cards shown below.',
 		howToUse: [

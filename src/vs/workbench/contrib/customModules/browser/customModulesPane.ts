@@ -28,7 +28,7 @@ import { setTemplateSource, templateDeleteConfirmDetail, templateDeleteWorkspace
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { ITemplateCopyInfo, listAllTemplateCopies, readTemplateIds, restoreAsGlobalTemplate, restoreGlobalButtonLabel, restoreGlobalConfirm, templateLocationSummary } from '../common/templateLocations.js';
+import { ITemplateCopyInfo, listAllTemplateCopies, readTemplateIds } from '../common/templateLocations.js';
 import { findDeletedGlobalTemplate, IDeletedGlobalTemplate, readDeletedGlobalTemplates } from '../common/deletedTemplates.js';
 
 export const CustomModulesViewPaneId = 'workbench.view.customModules.pane';
@@ -93,9 +93,11 @@ export class CustomModulesPane extends ViewPane {
 			this.customModulesService.getCategories(),
 			this._templateUsage()
 		]);
-		// UI-203: a template that only another workspace still has (its global template was deleted) is listed too
+		// UI-203: a template that only a workspace has (never in the template folder) is listed too. UI-204: a deleted
+		// template is not listed, also when a workspace still has its saved version (that copy keeps its tickets working)
+		const isDeleted = (id: string) => !usage.globalIds.has(id.toLowerCase()) && !!findDeletedGlobalTemplate(usage.deleted, id);
 		for (const [id, copies] of usage.copies) {
-			if (!usage.globalIds.has(id) && !isRetiredTemplateId(id) && !isBuiltInCanvasTypeId(id) && !customModules.some(m => m.id.toLowerCase() === id) && copies[0]) {
+			if (!usage.globalIds.has(id) && !isDeleted(id) && !isRetiredTemplateId(id) && !isBuiltInCanvasTypeId(id) && !customModules.some(m => m.id.toLowerCase() === id) && copies[0]) {
 				const mod: ICustomModule = JSON.parse(JSON.stringify(copies[0].module));
 				setTemplateSource(mod, { kind: 'workspace', uri: copies[0].uri });
 				customModules.push(mod);
@@ -110,7 +112,7 @@ export class CustomModulesPane extends ViewPane {
 
 		// Use actual persisted modules directly (sorted by most recently edited first). CI-228: a leftover workflow.yaml is
 		// not a template: Workflow is listed once, as the built-in canvas type
-		const allModules = customModules.filter(m => !isBuiltInCanvasTypeId(m.id));
+		const allModules = customModules.filter(m => !isBuiltInCanvasTypeId(m.id) && !isDeleted(m.id));
 
 		// Update native pane title cleanly (e.g. "Custom Modules (11)")
 		this.updateTitle(`Custom Modules (${allModules.length})`);
@@ -197,9 +199,6 @@ export class CustomModulesPane extends ViewPane {
 			if (typeof m.description === 'string' && m.description.trim()) {
 				append(card, $('.custom-module-desc', {}, m.description));
 			}
-
-			// UI-203: which workspaces use it; a template only a workspace still has can be restored as a global template
-			this._renderLocation(card, m, usage);
 
 			// Footer row: clean field count on left
 			const footer = append(card, $('.custom-module-card-footer'));
@@ -512,7 +511,7 @@ export class CustomModulesPane extends ViewPane {
 		card.onclick = () => this.notificationService.info(WORKFLOW_BUILT_IN_DESCRIPTION);
 	}
 
-	/** UI-203: the global template ids, the workspaces using each template (their copies) and the deleted-template record. */
+	/** UI-203: the template ids, the versions saved in workspaces (to find deleted templates a workspace still has) and the deleted-template record. */
 	private async _templateUsage(): Promise<{ globalIds: Set<string>; copies: Map<string, ITemplateCopyInfo[]>; deleted: IDeletedGlobalTemplate[] }> {
 		const globalDir = this.customModulesService.getGlobalEntityTypeDir();
 		try {
@@ -526,49 +525,6 @@ export class CustomModulesPane extends ViewPane {
 		} catch {
 			return { globalIds: new Set(), copies: new Map(), deleted: [] };
 		}
-	}
-
-	/** UI-203: "Used in Find-Jobs, aimeryWorkspace" / "Only in workspace X (global template deleted)" + "Restore as global template". */
-	private _renderLocation(card: HTMLElement, m: ICustomModule, usage: { globalIds: Set<string>; copies: Map<string, ITemplateCopyInfo[]>; deleted: IDeletedGlobalTemplate[] }): void {
-		const id = m.id.toLowerCase();
-		const copies = usage.copies.get(id) ?? [];
-		const hasGlobal = usage.globalIds.has(id);
-		const globalDeleted = !hasGlobal && !!findDeletedGlobalTemplate(usage.deleted, m.id);
-		const text = templateLocationSummary(hasGlobal, copies, globalDeleted);
-		if (!text) {
-			return;
-		}
-		// UI-203: the location text on its own full-width line; a restore button goes on the line below
-		const row = append(card, $('.custom-module-location', {
-			style: 'display: flex; flex-direction: column; align-items: flex-start; gap: 4px; font-size: 11px; opacity: 0.85; margin-top: 4px;'
-		}));
-		const line = append(row, $('div', { style: 'display: flex; align-items: flex-start; gap: 6px; width: 100%;' }));
-		append(line, $('span' + ThemeIcon.asCSSSelector(hasGlobal ? Codicon.globe : Codicon.warning), { style: `font-size: 11px; flex-shrink: 0; margin-top: 1px; ${hasGlobal ? '' : 'color: #fbbf24;'}` }));
-		append(line, $('span.custom-module-location-text', { style: 'flex: 1; min-width: 0;' }, text));
-		const source = copies[0];
-		if (hasGlobal || !source) {
-			return;
-		}
-		const btn = append(row, $<HTMLButtonElement>('button.custom-module-restore-global-btn', {
-			type: 'button',
-			title: `Copy the version used in ${source.workspaceName} to the global templates`,
-			style: 'background: transparent; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,0.35)); border-radius: 4px; padding: 1px 7px; cursor: pointer; color: var(--vscode-textLink-foreground, #3794ff); font-size: 11px;'
-		}, restoreGlobalButtonLabel(globalDeleted)));
-		btn.onclick = async e => {
-			e.stopPropagation();
-			const text = restoreGlobalConfirm(m.name || m.id, source.workspaceName, source.version, globalDeleted);
-			const res = await this.dialogService.confirm({ message: text.message, detail: text.detail, primaryButton: text.primaryButton });
-			if (!res.confirmed) {
-				return;
-			}
-			try {
-				const file = await restoreAsGlobalTemplate(this.fileService, this.customModulesService.getGlobalEntityTypeDir(), source);
-				this.notificationService.info(`"${m.name || m.id}" is a global template again (${file.fsPath}).`);
-			} catch (err) {
-				this.notificationService.error(`Could not restore "${m.name || m.id}" as a global template. Original error: ${err instanceof Error ? err.message : String(err)}`);
-			}
-			await this.renderContent();
-		};
 	}
 
 	/*

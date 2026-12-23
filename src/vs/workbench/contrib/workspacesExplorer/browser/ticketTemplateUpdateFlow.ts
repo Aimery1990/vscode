@@ -63,7 +63,7 @@ function stepDetail(step: ITemplateUpdateStep, to: string): string {
 	switch (step.kind) {
 		case 'added': return 'Added automatically.';
 		case 'modified': return `Replace with the ${to} version${step.renamedFrom ? ` (its value moves from "${step.renamedFrom}" to "${step.label}")` : ''}: settings this ticket never changed take the template's value, settings it changed are kept.\nKeep current: this ticket keeps its version of the component.`;
-		case 'deleted': return `${to} has no "${step.label}".\nHide (keep data archived): the card is no longer shown and its value is archived, not used in runs (it comes back if the ticket moves to a version that has the component again).\nKeep as Legacy: the card stays visible and read-only with a "Legacy" badge; its value is kept but not used in runs.\nSkip: keep the component as it is for now.`;
+		case 'deleted': return `${to} has no "${step.label}".\nHide (keep data archived): the card is no longer shown and its value is archived and runs ignore it (it comes back if the ticket moves to a version that has the component again).\nKeep as Legacy: the card stays visible and read-only with a "Legacy" badge; its value is kept but runs ignore it.\nSkip: keep the component as it is for now.`;
 	}
 }
 
@@ -310,9 +310,9 @@ export async function askNewTicketsChoice(deps: INewTicketsChoiceDeps, target: I
 		{ label: 'All workspaces', run: () => 'allWorkspaces' }
 	];
 	const detail = [
-		`New ${typeName} tickets in this workspace use ${current ? versionLabel(templateVersionOf(current)) : 'the global template'} now.`,
+		`New ${typeName} tickets in this workspace use ${current ? versionLabel(templateVersionOf(current)) : 'the latest version'} now.`,
 		'This workspace: new tickets here use the template with your choices.',
-		'All workspaces: the same for every workspace that has its own copy of this template.',
+		'All workspaces: the same for every workspace that has this template.',
 		'Not now: new tickets keep using the template they use now.',
 		...(preselected === 'notNow' ? [`This workspace already uses ${versionLabel(copyVersion)}, so "Not now" is suggested.`] : [])
 	].join('\n');

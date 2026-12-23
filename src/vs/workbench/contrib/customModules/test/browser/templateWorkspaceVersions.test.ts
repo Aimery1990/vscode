@@ -64,14 +64,18 @@ suite('a ticket only sees its workspace\'s template versions (CI-99)', () => {
 		const versions = await listAvailableTemplateVersions(fileService, globalDir, ticket, ID);
 		assert.deepStrictEqual(versions.map(v => [v.version, v.sources.join('+'), v.latest]), [[2, 'workspace', true], [1, 'workspaceHistory', false]]);
 		const picks = ticketVersionPicks(versions, hashOf(1), 1);
-		assert.deepStrictEqual(picks.map(p => [p.version.version, p.description, p.current]), [[2, 'Latest · upgrade', false], [1, 'Current', true]]);
+		assert.deepStrictEqual(picks.map(p => [p.version.version, p.description, p.current]), [[2, 'upgrade', false], [1, 'Current', true]]);
+		// UI-204: versions and dates only
+		assert.match(picks[0].label, /^v2 · .*in use in this workspace$/);
+		assert.doesNotMatch(picks.map(p => p.label).join('\n'), /global|used in|workspace copy/i);
 	});
 
 	test('no workspace copy: the global template (Latest) and the global history', async () => {
 		await fileService.del(workspaceCopyUri(ws, ID));
 		const versions = await listAvailableTemplateVersions(fileService, globalDir, ticket, ID);
 		assert.deepStrictEqual(versions.map(v => [v.version, v.sources.join('+'), v.latest]), [[4, 'global', true], [3, 'globalHistory', false], [2, 'globalHistory', false], [1, 'globalHistory', false]]);
-		assert.deepStrictEqual(ticketVersionPicks(versions, hashOf(1), 1).map(p => p.description), ['Latest · upgrade', 'upgrade', 'upgrade', 'Current']);
+		assert.deepStrictEqual(ticketVersionPicks(versions, hashOf(1), 1).map(p => p.description), ['upgrade', 'upgrade', 'upgrade', 'Current']);
+		assert.match(ticketVersionPicks(versions, hashOf(1), 1)[0].label, /^v4 · .*latest$/);
 	});
 
 	test('after the workspace accepts v4: v4 is Latest; the earlier workspace versions stay listed', async () => {
@@ -121,7 +125,7 @@ suite('a ticket only sees its workspace\'s template versions (CI-99)', () => {
 		await writeWorkspaceTemplateCopy(fileService, ws, copy, tpl(3), new Date(2026, 10, 21, 10, 0, 0));
 		await writeWorkspaceTemplateCopy(fileService, ws, copy, tpl(2), new Date(2026, 10, 22, 10, 0, 0));
 		const versions = await listAvailableTemplateVersions(fileService, globalDir, ticket, ID);
-		assert.deepStrictEqual(ticketVersionPicks(versions, hashOf(3), 3).map(p => [p.version.version, p.description]), [[3, 'Current'], [2, 'Latest · downgrade'], [1, 'downgrade']]);
+		assert.deepStrictEqual(ticketVersionPicks(versions, hashOf(3), 3).map(p => [p.version.version, p.description]), [[3, 'Current'], [2, 'downgrade'], [1, 'downgrade']]);
 	});
 
 	test('"Change Tickets to a Version" on the global template only reaches workspaces that have the picked version', async () => {
@@ -133,7 +137,7 @@ suite('a ticket only sees its workspace\'s template versions (CI-99)', () => {
 		const quickInputService = {
 			pick: async (items: (IQuickPickItem & { version?: { version: number } })[]) => {
 				if (items.some(i => i.version)) {
-					shown.push(items.map(i => `v${i.version!.version}${i.description ? ` ${i.description}` : ''}`));
+					shown.push(items.map(i => i.label.replace(/ · \d{4}-\d\d-\d\d \d\d:\d\d:\d\d/, '')));
 					return items.find(i => i.version?.version === 4);
 				}
 				shown.push(items.filter(i => i.label && (i as { type?: string }).type !== 'separator').map(i => i.label));
@@ -148,10 +152,10 @@ suite('a ticket only sees its workspace\'s template versions (CI-99)', () => {
 			workspacesExplorerService: { getWorkspaces: async () => [{ uri: ws }, { uri: wsB }] } as unknown as IWorkspacesExplorerService
 		};
 		await changeTicketsToVersion(deps, ID, 'CI99 Case', undefined);
-		assert.deepStrictEqual(shown, [['v4 Latest', 'v3', 'v2', 'v1'], ['WSB-0001']], 'global v4: only the workspace without a copy');
+		assert.deepStrictEqual(shown, [['v4 · latest', 'v3', 'v2', 'v1'], ['WSB-0001']], 'global v4: only the workspace without a copy');
 		// opened for a workspace: its versions and its tickets
 		shown.length = 0;
 		await changeTicketsToVersion(deps, ID, 'CI99 Case', ws);
-		assert.deepStrictEqual(shown, [['v2 Latest', 'v1']]);
+		assert.deepStrictEqual(shown, [['v2 · in use in this workspace', 'v1']]);
 	});
 });

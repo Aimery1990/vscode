@@ -149,7 +149,7 @@ function renderMarketBar(headerText: HTMLElement, market: IComponentDetailMarket
 	for (const tag of market.tags) {
 		append(tags, $('span.anyag-cdt-tag', { 'data-tag': tag, title: `Tag: ${tag}` })).textContent = tag;
 	}
-	const usageEl = append(headerText, $('div.anyag-cdt-usage', { title: 'Templates (global and workspace copies) and workflow canvases on this computer that have a card of this component' }));
+	const usageEl = append(headerText, $('div.anyag-cdt-usage', { title: 'Templates and workflow canvases on this computer that have a card of this component' }));
 	usageEl.textContent = 'Checking where it is used...';
 	let usageSeq = 0;
 	const refreshUsage = () => {

@@ -185,7 +185,7 @@ export async function changeTicketsToVersion(deps: ITemplateTicketsUpdateDeps, t
 	if (!root) {
 		return 0;
 	}
-	// UI-203: the picker names the workspace whose versions it lists
+	// UI-203 / UI-204: a picker for one workspace names it in its title; rows say versions and dates only
 	const wsName = workspaceUri ? workspaceLabelOf(workspaceUri, workspaces) : undefined;
 	const versions = workspaceUri
 		? await listAvailableTemplateVersions(deps.fileService, deps.globalTemplateDir, workspaceUri, templateId)
@@ -194,8 +194,8 @@ export async function changeTicketsToVersion(deps: ITemplateTicketsUpdateDeps, t
 		deps.notificationService.warn(`Template "${templateName}" was not found.`);
 		return 0;
 	}
-	const picked = await deps.quickInputService.pick(versions.map(v => ({ label: describeAvailableVersion(v, wsName), description: v.latest ? 'Latest' : undefined, version: v })), {
-		title: wsName ? `Change tickets of "${templateName}" in workspace ${wsName} to a version` : `Change tickets of "${templateName}" to a version`,
+	const picked = await deps.quickInputService.pick(versions.map(v => ({ label: describeAvailableVersion(v), version: v })), {
+		title: wsName ? `Change tickets of "${templateName}" in ${wsName} to a version` : `Change tickets of "${templateName}" to a version`,
 		placeHolder: wsName
 			? `Pick the version (the tickets of ${wsName} on other versions are listed next)`
 			: 'Pick the version (the tickets of the workspaces that have it are listed next)'
@@ -205,7 +205,7 @@ export async function changeTicketsToVersion(deps: ITemplateTicketsUpdateDeps, t
 	}
 	const ticketRoots = workspaceUri ? [workspaceUri] : await workspacesWithVersion(deps, roots, templateId, picked.version);
 	if (ticketRoots.length === 0) {
-		deps.notificationService.info(`No workspace uses ${describeAvailableVersion(picked.version).split(' · ')[0]} of "${templateName}". A workspace takes a new global version first (the "+" new-ticket picker or "Update All Workspaces").`);
+		deps.notificationService.info(`No workspace has ${versionLabel(picked.version.version)} of "${templateName}" yet. A workspace takes a new version first (the "+" new-ticket picker or "Update All Workspaces").`);
 		return 0;
 	}
 	return showTicketsUsingTemplate(deps, templateId, templateName, workspaceUri ?? ticketRoots[0], picked.version.template, ticketRoots);
