@@ -5,12 +5,12 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
-import { dirname, join, sep } from '../../../base/common/path.js';
+import { basename, dirname, join, sep } from '../../../base/common/path.js';
 import { ILogService } from '../../log/common/log.js';
-import { buildOverview, buildProjectIndex, findSymbols, IIndexFs, IProjectIndex, IProjectMapStats, ISubtreeRequest, ISubtreeResult, PROJECT_MAP_VERSION, sameFiles, statsOf, subtreeText, summaryMarkdown } from '../common/projectMapIndex.js';
-import { IProjectMapNodeService, IProjectMapRequest, IProjectPlaceRequest, ISymbolSearchResult, PROJECT_MAP_MAX_AGE_MS } from '../common/projectMapService.js';
-import { codeMapFileStart, folderOfCodeMap, ICodeMapPlace, IProjectFs, isWorkspaceCodeMapFile, placeCodeMap } from '../common/workspaceCodeMaps.js';
-import { excludeIndexFromGit, fallbackIndexFile, folderIndexFile, IFolderIndexPlace } from '../common/folderIndexPlace.js';
+import { buildOverview, buildProjectIndex, findSymbols, IIndexFs, IProjectIndex, IProjectMapStats, ISubtreeRequest, ISubtreeResult, PROJECT_MAP_VERSION, sameFiles, statsOf, subtreeText, summaryMarkdown, withoutEntries } from '../common/projectMapIndex.js';
+import { ICleanMapRequest, IFindMapsRequest, IFindMapsResult, IFoundMapFile, IMapProtection, IProjectMapNodeService, IProjectMapRequest, IProjectPlaceRequest, ISymbolSearchResult, PROJECT_MAP_MAX_AGE_MS } from '../common/projectMapService.js';
+import { codeMapFileStart, folderOfCodeMap, ICodeMapPlace, IProjectFs, isWorkspaceCodeMapFile, placeCodeMap, WORKSPACE_CACHE_SUBPATH } from '../common/workspaceCodeMaps.js';
+import { excludeIndexFromGit, FALLBACK_INDEX_FOLDER, fallbackIndexFile, FOLDER_INDEX_FILE, FOLDER_INDEX_SUBPATH, folderIndexFile, IFolderIndexPlace } from '../common/folderIndexPlace.js';
 import { closestSymbol, INameRefAnswer, IPathRefAnswer, IReferenceAnswer, IReferenceQuery, REFERENCE_LIMITS, resolveReferences, symbolPlaces, wordLine } from '../common/projectReferences.js';
 
 /*
@@ -149,7 +149,14 @@ interface IHeldMap {
 	index: IProjectIndex;
 	stats: IProjectMapStats;
 	checkedAt: number;
+	/** CI-250: the protection list the map was built with (IMapProtection.sig). */
+	sig?: string;
 }
+
+/** CI-250: how far a folder is searched for map files, and how long the found ones are used. */
+const FIND_MAPS = { maxFolders: 60000, maxMs: 4000, ttlMs: 5 * 60000, concurrency: 32, leftoverMs: 10 * 60000 } as const;
+
+const trimmed = (folder: string) => folder.replace(/[/\\]+$/, '') || folder;
 
 const MAX_HELD = 6;
 
@@ -164,7 +171,228 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 
 	constructor(@ILogService private readonly logService: ILogService) { }
 
-	private secretTest(request: IProjectMapRequest): (rel: string) => boolean {
+	/** CI-250: the newest protection list seen for each folder. */
+	private readonly newest = new Map<string, IMapProtection>();
+	/** CI-250: the map files known to be clean: the list they were checked against, and the file as it was then. */
+	private readonly checked = new Map<string, { readonly sig: string; readonly mtime: number; readonly size: number }>();
+	/** CI-250: one write or clean at a time per map file. */
+	private readonly queues = new Map<string, Promise<unknown>>();
+	private readonly found = new Map<string, { job: Promise<{ files: string[]; incomplete: boolean }>; readonly at: number; readonly sig: string }>();
+	/** The map files this process wrote (a search of a folder may be older than them). */
+	private readonly written = new Set<string>();
+
+	private note(folder: string, p: IMapProtection | undefined): void {
+		const known = this.newest.get(trimmed(folder));
+		if (p && (!known || p.at >= known.at)) {
+			this.newest.set(trimmed(folder), p);
+		}
+	}
+
+	/** True when the request was made from an older protection list than the newest one known. */
+	private outdated(request: IProjectMapRequest): boolean {
+		const known = this.newest.get(trimmed(request.folder));
+		return !!known && known.sig !== request.protection?.sig;
+	}
+
+	private queued<T>(file: string, fn: () => Promise<T>): Promise<T> {
+		const job = (this.queues.get(file) ?? Promise.resolve()).then(fn, fn);
+		const done = job.then(() => undefined, () => undefined).then(() => { if (this.queues.get(file) === done) { this.queues.delete(file); } });
+		this.queues.set(file, done);
+		return job;
+	}
+
+	private async markChecked(file: string, sig: string): Promise<void> {
+		const st = await nodeIndexFs.stat(file);
+		if (st) {
+			this.checked.set(file, { sig, mtime: st.mtime, size: st.size });
+		} else {
+			this.checked.delete(file);
+		}
+	}
+
+	private leftOutTest(request: { readonly leaveOut?: readonly string[]; readonly hiddenIgnoreCase?: boolean }): ((rel: string) => boolean) | undefined {
+		const leaveOut = (request.leaveOut ?? []).filter(Boolean).map(x => request.hiddenIgnoreCase ? x.toLowerCase() : x);
+		return leaveOut.length ? rel => { const n = request.hiddenIgnoreCase ? rel.toLowerCase() : rel; return leaveOut.some(h => n === h || n.startsWith(`${h}/`)); } : undefined;
+	}
+
+	/** CI-250: see IProjectMapNodeService.cleanMap. The entries are filtered in the file; nothing of the folder is read. */
+	cleanMap(request: ICleanMapRequest): Promise<boolean> {
+		for (const f of request.folders) {
+			this.note(f, request.protection);
+			const held = this.held.get(trimmed(f));
+			if (held && held.sig !== request.protection.sig) {
+				this.held.delete(trimmed(f));
+			}
+		}
+		return this.queued(request.file, () => this.cleanNow(request));
+	}
+
+	private async cleanNow(request: Omit<ICleanMapRequest, 'folders'>): Promise<boolean> {
+		const { file, protection } = request;
+		const st = await nodeIndexFs.stat(file);
+		if (!st) {
+			this.checked.delete(file);
+			return true;
+		}
+		const known = this.checked.get(file);
+		if (!request.remove && known && known.sig === protection.sig && known.mtime === st.mtime && known.size === st.size) {
+			return true;
+		}
+		try {
+			await this.dropLeftovers(file);
+			let data: { folder?: string; index?: IProjectIndex; stats?: IProjectMapStats } | undefined;
+			try {
+				data = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+			} catch {
+				data = undefined;
+			}
+			if (request.remove || !data || typeof data !== 'object' || (data.index && !Array.isArray(data.index.files))) {
+				// protected as a whole, or not readable: a map is a cache, it is built again when it is needed
+				await fs.promises.rm(file, { force: true });
+				this.checked.delete(file);
+				return true;
+			}
+			const isSecret = this.secretTest(request);
+			const isLeftOut = this.leftOutTest(request);
+			const index = data.index ? withoutEntries(data.index, rel => isSecret(rel) || !!isLeftOut?.(rel)) : undefined;
+			if (index) {
+				await this.writeMap(file, index, { ...statsOf(index, 0, 0, file), buildMs: data.stats?.buildMs ?? index.buildMs });
+				this.logService.info('[ProjectMap] Took entries out of a project map: the protection list changed.');
+			}
+			await this.markChecked(file, protection.sig);
+			return true;
+		} catch (err) {
+			// no path in the log (CI-217)
+			this.logService.warn(`[ProjectMap] A project map could not be checked against the protection list (${(err as NodeJS.ErrnoException)?.code ?? 'error'}).`);
+			return false;
+		}
+	}
+
+	/** Temporary files a stopped write left next to a map (they hold the map too). */
+	private async dropLeftovers(file: string): Promise<void> {
+		const dir = dirname(file);
+		const start = `${basename(file)}.`;
+		for (const e of await nodeProjectFs.list(dir)) {
+			if (e.kind === 'file' && e.name.startsWith(start) && e.name.endsWith('.tmp')) {
+				const st = await nodeIndexFs.stat(join(dir, e.name));
+				if (st && Date.now() - st.mtime > FIND_MAPS.leftoverMs) {
+					await fs.promises.rm(join(dir, e.name), { force: true });
+				}
+			}
+		}
+	}
+
+	/** CI-199: one file: the folder first (its name is found from the first bytes), the numbers, then the map. */
+	private async writeMap(file: string, index: IProjectIndex, stats: IProjectMapStats): Promise<void> {
+		await fs.promises.mkdir(dirname(file), { recursive: true });
+		const tmp = `${file}.${process.pid}.tmp`;
+		try {
+			await fs.promises.writeFile(tmp, `${codeMapFileStart(trimmed(index.folder))},"stats":${JSON.stringify(stats)},"index":${JSON.stringify(index)}}\n`);
+			await fs.promises.rename(tmp, file);
+		} catch (err) {
+			await fs.promises.rm(tmp, { force: true }).catch(() => undefined);
+			throw err;
+		}
+	}
+
+	/** CI-250: see IProjectMapNodeService.findMaps. A folder is searched once for a protection list, then every 5 minutes. */
+	async findMaps(request: IFindMapsRequest): Promise<IFindMapsResult> {
+		const sig = request.protection.sig;
+		const files = new Set<string>();
+		let incomplete = false;
+		for (const raw of new Set(request.roots)) {
+			let root: string;
+			try {
+				root = await fs.promises.realpath(raw);
+			} catch {
+				continue;
+			}
+			// the root's own maps are always looked at, the ones further down after a search
+			files.add(folderIndexFile(root));
+			const cache = join(root, ...WORKSPACE_CACHE_SUBPATH);
+			(await nodeProjectFs.list(cache)).map(c => join(cache, c.name)).filter(isWorkspaceCodeMapFile).forEach(f => files.add(f));
+			if (!request.shallow) {
+				const known = this.found.get(root);
+				let job = known?.sig === sig ? known.job : undefined;
+				if (!job || Date.now() - known!.at > FIND_MAPS.ttlMs) {
+					// an old search is still used while the folder is searched again
+					const next = this.searchMaps(root);
+					job ??= next;
+					const entry = { job, at: Date.now(), sig };
+					this.found.set(root, entry);
+					void next.then(() => { entry.job = next; });
+				}
+				const r = await job;
+				r.files.forEach(f => files.add(f));
+				incomplete ||= r.incomplete;
+			}
+			// maps made since the search
+			this.written.forEach(f => { if (f.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)) { files.add(f); } });
+		}
+		if (request.ownData) {
+			const dir = join(os.homedir(), '.anyagent', FALLBACK_INDEX_FOLDER);
+			(await nodeProjectFs.list(dir)).filter(e => e.kind === 'file' && e.name.endsWith('.json')).forEach(e => files.add(join(dir, e.name)));
+		}
+		const out: IFoundMapFile[] = [];
+		for (const file of files) {
+			const st = await nodeIndexFs.stat(file);
+			if (!st) {
+				continue;
+			}
+			const known = this.checked.get(file);
+			if (known && known.sig === sig && known.mtime === st.mtime && known.size === st.size) {
+				out.push({ file, folders: [], clean: true });
+				continue;
+			}
+			const owner = folderOfCodeMap(await nodeProjectFs.readHead(file, 8192));
+			const lies = basename(file) === FOLDER_INDEX_FILE ? dirname(dirname(dirname(file))) : undefined;
+			out.push({ file, folders: [...new Set([owner, lies].filter((x): x is string => !!x).map(trimmed))], clean: false });
+		}
+		return { files: out, incomplete };
+	}
+
+	/** The map files below `root`: `.anyagent/index/code_index.json` and the older `.agents/cache/code_map_*.json`. */
+	private async searchMaps(root: string): Promise<{ files: string[]; incomplete: boolean }> {
+		const files: string[] = [];
+		const home = os.homedir();
+		if (root === home || home.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)) {
+			// the home folder (or a disk): never searched as a whole
+			return { files, incomplete: true };
+		}
+		const deadline = Date.now() + FIND_MAPS.maxMs;
+		let level = [root];
+		let seen = 0;
+		while (level.length) {
+			const next: string[] = [];
+			for (let i = 0; i < level.length; i += FIND_MAPS.concurrency) {
+				if (seen > FIND_MAPS.maxFolders || Date.now() > deadline) {
+					return { files, incomplete: true };
+				}
+				const batch = level.slice(i, i + FIND_MAPS.concurrency);
+				seen += batch.length;
+				await Promise.all(batch.map(async dir => {
+					for (const e of await nodeProjectFs.list(dir)) {
+						if (e.kind !== 'dir' || e.name === 'node_modules' || e.name === '.git') {
+							continue;
+						}
+						if (e.name === FOLDER_INDEX_SUBPATH[0]) {
+							files.push(join(dir, ...FOLDER_INDEX_SUBPATH, FOLDER_INDEX_FILE));
+						} else {
+							if (e.name === WORKSPACE_CACHE_SUBPATH[0]) {
+								const cache = join(dir, ...WORKSPACE_CACHE_SUBPATH);
+								(await nodeProjectFs.list(cache)).map(c => join(cache, c.name)).filter(isWorkspaceCodeMapFile).forEach(f => files.push(f));
+							}
+							next.push(join(dir, e.name));
+						}
+					}
+				}));
+			}
+			level = next;
+		}
+		return { files, incomplete: false };
+	}
+
+	private secretTest(request: { readonly secretFile: string; readonly secretFolder: string }): (rel: string) => boolean {
 		// the caller's rules (the ones of the file tools); when they cannot be used, the built-in ones: never no rule
 		let file = DEFAULT_SECRET_FILE;
 		let folder = DEFAULT_SECRET_FOLDER;
@@ -208,12 +436,13 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 	}
 
 	private get(request: IProjectMapRequest, options?: { readonly force?: boolean; readonly maxAgeMs?: number }): Promise<IHeldMap> {
+		this.note(request.folder, request.protection);
 		const mem = this.held.get(request.folder);
 		const maxAge = options?.maxAgeMs ?? PROJECT_MAP_MAX_AGE_MS;
-		if (mem && !options?.force && Date.now() - mem.checkedAt < maxAge) {
+		if (mem && mem.sig === request.protection?.sig && !options?.force && Date.now() - mem.checkedAt < maxAge) {
 			return Promise.resolve(mem);
 		}
-		const key = `${request.folder}\n${options?.force ? 'force' : ''}`;
+		const key = `${request.folder}\n${options?.force ? 'force' : ''}\n${request.protection?.sig ?? ''}`;
 		let job = this.running.get(key);
 		if (!job) {
 			job = this.build(request, !!options?.force).finally(() => this.running.delete(key));
@@ -227,25 +456,39 @@ export class ProjectMapNodeService implements IProjectMapNodeService {
 		if (!st.isDirectory()) {
 			throw new Error(`"${request.folder}" is not a folder.`);
 		}
+		if (request.mapFile && request.protection) {
+			// CI-250: the file first: a build of a large folder takes a while, and only a changed map is written after it
+			const { protection, mapFile } = request;
+			await this.queued(mapFile, () => this.cleanNow({ file: mapFile, leaveOut: request.leaveOut ?? [], hiddenIgnoreCase: request.hiddenIgnoreCase, secretFile: request.secretFile, secretFolder: request.secretFolder, protection }));
+		}
 		const before = force ? undefined : await this.load(request);
 		const head = await gitHeadOf(request.folder);
-		const leaveOut = (request.leaveOut ?? []).filter(Boolean).map(x => request.hiddenIgnoreCase ? x.toLowerCase() : x);
-		const isLeftOut = (rel: string) => { const n = request.hiddenIgnoreCase ? rel.toLowerCase() : rel; return leaveOut.some(h => n === h || n.startsWith(`${h}/`)); };
-		const { index, reused, read } = await buildProjectIndex(nodeIndexFs, request.folder, { previous: before?.index, isSecret: this.secretTest(request), ...(leaveOut.length ? { isLeftOut } : {}), now: Date.now(), head });
-		const map: IHeldMap = { index, stats: statsOf(index, reused, read, request.mapFile), checkedAt: Date.now() };
+		const isLeftOut = this.leftOutTest(request);
+		const { index, reused, read } = await buildProjectIndex(nodeIndexFs, request.folder, { previous: before?.index, isSecret: this.secretTest(request), ...(isLeftOut ? { isLeftOut } : {}), now: Date.now(), head });
+		const map: IHeldMap = { index, stats: statsOf(index, reused, read, request.mapFile), checkedAt: Date.now(), sig: request.protection?.sig };
+		if (this.outdated(request)) {
+			// CI-250: the protection list changed while this was built: neither kept nor saved (the caller asks again)
+			return map;
+		}
 		this.hold(request.folder, map);
 		if (request.mapFile) {
 			try {
-				// CI-199: one file: the folder first (its name is found from the first bytes), the numbers, then the map
-				const unchanged = !!before && sameFiles(before.index, index) && !!(await readMapFile(request))?.index;
-				if (!unchanged) {
-					await fs.promises.mkdir(dirname(request.mapFile), { recursive: true });
-					const tmp = `${request.mapFile}.${process.pid}.tmp`;
-					await fs.promises.writeFile(tmp, `${codeMapFileStart(request.folder.replace(/[/\\]+$/, ''))},"stats":${JSON.stringify(map.stats)},"index":${JSON.stringify(index)}}\n`);
-					await fs.promises.rename(tmp, request.mapFile);
-				} else {
-					await nodeProjectFs.touch(request.mapFile);
-				}
+				const mapFile = request.mapFile;
+				await this.queued(mapFile, async () => {
+					const unchanged = !!before && sameFiles(before.index, index) && !!(await readMapFile(request))?.index;
+					if (this.outdated(request)) {
+						return;
+					}
+					if (!unchanged) {
+						await this.writeMap(mapFile, index, map.stats);
+						this.written.add(mapFile);
+					} else {
+						await nodeProjectFs.touch(mapFile);
+					}
+					if (request.protection) {
+						await this.markChecked(mapFile, request.protection.sig);
+					}
+				});
 				// CI-245: the folder index now holds the map: the older seed file is a stale copy, removed
 				await this.dropSeed(request);
 			} catch (err) {

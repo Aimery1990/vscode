@@ -47,8 +47,56 @@ export interface IProjectMapRequest {
 	readonly leaveOut?: readonly string[];
 	/** CI-216: compare `hidden` (and `leaveOut`) without case (macOS, Windows). */
 	readonly hiddenIgnoreCase?: boolean;
+	/**
+	 * CI-250: which protection list `leaveOut` was made from (`sig`: the ids of its entries, never a path) and when it was
+	 * read. A map built from an older list than the newest one known for the folder is neither kept nor saved.
+	 */
+	readonly protection?: IMapProtection;
 	/** CI-217: leave the files that likely hold secrets (.env, keys ...: protected locations) out of every answer too. */
 	readonly hideSecret?: boolean;
+}
+
+/** CI-250: names a state of the protection list without telling what it holds. */
+export interface IMapProtection {
+	readonly sig: string;
+	readonly at: number;
+}
+
+/** CI-250: a map file on disk and the folders its entries are relative to (the one it names, and the one it lies in). */
+export interface IFoundMapFile {
+	readonly file: string;
+	readonly folders: readonly string[];
+	/** True: checked against this protection list already and not changed since. */
+	readonly clean: boolean;
+}
+
+export interface IFindMapsRequest {
+	/** Folders searched for maps (in them and in their sub-folders). */
+	readonly roots: readonly string[];
+	/** Only the folders themselves, not their sub-folders (quick). */
+	readonly shallow?: boolean;
+	/** Also the maps in AnyAgent's own data folder (folders that cannot be written to). */
+	readonly ownData?: boolean;
+	readonly protection: IMapProtection;
+}
+
+export interface IFindMapsResult {
+	readonly files: readonly IFoundMapFile[];
+	/** Roots too large to search completely: a map in them may not be in `files`. */
+	readonly incomplete: boolean;
+}
+
+export interface ICleanMapRequest {
+	readonly file: string;
+	readonly folders: readonly string[];
+	/** Protected locations inside `folders` ('/'-separated, relative). */
+	readonly leaveOut: readonly string[];
+	readonly hiddenIgnoreCase?: boolean;
+	readonly secretFile: string;
+	readonly secretFolder: string;
+	/** The mapped folder itself is protected: the map file is deleted (it is a cache). */
+	readonly remove?: boolean;
+	readonly protection: IMapProtection;
 }
 
 export interface ISymbolSearchResult {
@@ -79,6 +127,10 @@ export interface IProjectMapNodeService {
 	folderPlace(request: { readonly folder: string }): Promise<IFolderIndexPlace>;
 	/** CI-201: whether the paths and names an AI wrote exist in the folder (map + a bounded text search; no model). */
 	checkReferences(request: IProjectMapRequest, query: IReferenceQuery): Promise<IReferenceAnswer>;
+	/** CI-250: the map files in some folders, and which of them still have to be checked against the protection list. */
+	findMaps(request: IFindMapsRequest): Promise<IFindMapsResult>;
+	/** CI-250: takes the protected entries out of one map file (no rebuild). False: it could not be done. */
+	cleanMap(request: ICleanMapRequest): Promise<boolean>;
 }
 
 export interface IProjectPlaceRequest {

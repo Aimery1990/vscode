@@ -166,3 +166,21 @@ export class AgentPermissionsStartContribution implements IWorkbenchContribution
 	}
 }
 registerWorkbenchContribution2(AgentPermissionsStartContribution.ID, AgentPermissionsStartContribution, WorkbenchPhase.Eventually);
+
+/**
+ * CI-250 (ANYAG-1019): the project maps name nothing protected: the maps of the folders AnyAgent knows are checked once
+ * after the window started (maps made earlier) and as soon as the protection list changes. Maps elsewhere are checked
+ * before a tool may read them (CodingToolsService).
+ */
+export class ProjectMapProtectionContribution extends Disposable implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.anyagentProjectMapProtection';
+
+	constructor(@IProjectMapService projectMap: IProjectMapService, @IAgentPermissionsService permissions: IAgentPermissionsService, @ILogService logService: ILogService) {
+		super();
+		// no path in the log (CI-217)
+		const check = () => projectMap.checkKnownMaps().catch(() => logService.warn('[ProjectMap] Checking the project maps against the protection list failed.'));
+		this._register(permissions.onDidChange(() => void check()));
+		void whenAnyAgentAccountFolderReady().then(check, check);
+	}
+}
+registerWorkbenchContribution2(ProjectMapProtectionContribution.ID, ProjectMapProtectionContribution, WorkbenchPhase.Eventually);

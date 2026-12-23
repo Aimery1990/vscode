@@ -299,6 +299,29 @@ export function isProjectMapIndexPath(path: string): boolean {
 	return /(^|[\\/])\.anyagent(?:[\\/]+index(?:[\\/]|$)|[\\/]*$)/i.test(path);
 }
 
+/**
+ * CI-250: a tool's result (JSON) without the lines that come from (or name) a project map file: used when a map could not
+ * be checked against the protection list. A result that is not JSON is filtered line by line.
+ */
+export function withoutMapLines(text: string): string {
+	const isMap = (line: string) => /^(?:[A-Za-z]:[\\/])?[^:]*(?:code_index\.json|[\\/]?code_map_[^\\/:]*\.json)/.test(line);
+	const lines = (s: string) => s.split('\n').filter(l => !isMap(l)).join('\n');
+	const walk = (v: unknown): unknown => {
+		if (typeof v === 'string') {
+			return lines(v);
+		}
+		if (Array.isArray(v)) {
+			return v.filter(x => typeof x !== 'string' || !isMap(x)).map(walk);
+		}
+		return v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v;
+	};
+	try {
+		return JSON.stringify(walk(JSON.parse(text)), undefined, 2);
+	} catch {
+		return lines(text);
+	}
+}
+
 /** CI-234: the answer to a write, edit, delete or move under the project map index (no PIN: nobody can allow it). */
 export const PROJECT_MAP_WRITE_REFUSED = 'Not done: AnyAgent keeps this project map itself (.anyagent/index); it is rebuilt automatically. Do not change or delete files there.';
 

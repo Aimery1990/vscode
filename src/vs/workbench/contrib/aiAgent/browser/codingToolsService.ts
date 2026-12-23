@@ -40,7 +40,7 @@ import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectM
 import {
 	applyExactEdit, CODING_LIMITS, codingToolDef, commandNamesNeverReadable, commandTimeoutSec, commandTokens, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
 	ICodingToolContext, IPathRefusal, IProtectedPathHit, IResolvedPath, isLikelySecretPath, LIST_FILES_TOOL, looksBinary, numberedLines, READ_FILE_TOOL, resolveAllowedPath, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL,
-	writePermissionFor, isProjectMapIndexPath, PROJECT_MAP_WRITE_REFUSED
+	withoutMapLines, writePermissionFor, isProjectMapIndexPath, PROJECT_MAP_WRITE_REFUSED
 } from '../common/codingTools.js';
 
 /*
@@ -470,9 +470,76 @@ export class CodingToolsService implements ICodingToolsService {
 	}
 
 	async run(toolId: string, args: Record<string, unknown>, ctxIn: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun> {
-		const r = await this.runInner(toolId, args, ctxIn, token);
+		const r = await this.runWithCleanMaps(toolId, args, ctxIn, token);
 		// CI-217: the request of a protected location knows the run's workspace (the "This workspace" scope)
 		return r.ask?.kind === 'protected' && ctxIn.workspaceCode ? { ...r, ask: { ...r.ask, workspace: ctxIn.workspaceCode } } : r;
+	}
+
+	/**
+	 * CI-250 (ANYAG-1019): a project map made before a location was protected still names its files. The maps a call may
+	 * read are cleaned before it runs; a map that could not be cleaned (or found: a huge folder) is left out of the call.
+	 */
+	private async runWithCleanMaps(toolId: string, args: Record<string, unknown>, ctx: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun> {
+		let maps: IProjectMapService | undefined;
+		try {
+			maps = this.instantiationService.invokeFunction(a => a.get(IProjectMapService));
+		} catch {
+			maps = undefined;
+		}
+		if (!maps || toolId === WRITE_FILE_TOOL || toolId === EDIT_FILE_TOOL || toolId === DELETE_FILE_TOOL) {
+			return this.runInner(toolId, args, ctx, token);
+		}
+		const reads = toolId === LIST_FILES_TOOL || toolId === READ_FILE_TOOL || toolId === SEARCH_FILES_TOOL || toolId === FILE_OUTLINE_TOOL;
+		for (let i = 0; ; i++) {
+			const sig = maps.protectionSig();
+			const { folders, namesMap } = await this.foldersRead(args, ctx);
+			const checked = await maps.checkMaps(folders);
+			if (!checked.clean && namesMap) {
+				return fail('Not run: the project map (.anyagent/index) is being brought up to date. Use anyagent_project_map, or try again in a moment.');
+			}
+			const r = await this.runInner(toolId, args, ctx, token);
+			const changed = maps.protectionSig() !== sig;
+			if (changed && reads && i < 2) {
+				continue;
+			}
+			return changed || !checked.clean || !checked.complete ? { ...r, text: withoutMapLines(r.text) } : r;
+		}
+	}
+
+	/** The folders whose maps a call may read: the allowed ones and the ones its arguments name. */
+	private async foldersRead(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<{ readonly folders: string[]; readonly namesMap: boolean }> {
+		const texts: string[] = [];
+		const collect = (v: unknown, depth: number): void => {
+			if (typeof v === 'string') {
+				texts.push(v.slice(0, 20_000));
+			} else if (v && typeof v === 'object' && depth < 5) {
+				Object.values(v).forEach(x => collect(x, depth + 1));
+			}
+		};
+		collect(args, 0);
+		const folders = new Set(ctx.allowedFolders);
+		const home = processEnv['HOME'] || processEnv['USERPROFILE'] || '';
+		const tokens = new Set(texts.flatMap(t => [t.trim(), ...commandTokens(t)]).filter(t => t.length < 1000 && !t.includes('\n') && /^(?:~|\.\.|\/|[A-Za-z]:[\\/])|\.anyagent|code_(?:map_|index)/.test(t)));
+		for (const raw of [...tokens].slice(0, 40)) {
+			const p = /^~(?:[\\/]|$)/.test(raw) ? home + raw.slice(1) : raw;
+			const real = await this.realpath(this.path.isAbsolute(p) ? p : this.path.join(ctx.allowedFolders[0] ?? home, p));
+			if (!real || real === this.path.sep) {
+				continue;
+			}
+			const map = /^(.*?)[\\/]\.(?:anyagent|agents)(?:[\\/]|$)/.exec(real);
+			if (map) {
+				folders.add(map[1] || this.path.sep);
+			} else {
+				try {
+					if ((await this.fileService.stat(URI.file(real))).isDirectory) {
+						folders.add(real);
+					}
+				} catch {
+					// gone meanwhile
+				}
+			}
+		}
+		return { folders: [...folders], namesMap: texts.some(t => /\.anyagent|code_index|code_map_|\.agents[\\/]+cache/i.test(t)) };
 	}
 
 	/** CI-217: true when the 10 s card may be shown for this call (a host that can show it, not shown yet). */

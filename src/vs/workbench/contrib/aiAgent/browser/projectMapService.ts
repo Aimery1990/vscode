@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { VSBuffer } from '../../../../base/common/buffer.js';
+import { StringSHA1 } from '../../../../base/common/hash.js';
 import { IPath, posix, win32 } from '../../../../base/common/path.js';
 import { isWindows } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -10,7 +11,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IProjectMapStats } from '../../../../platform/projectMap/common/projectMapIndex.js';
-import { IProjectMapNodeService, IProjectMapRequest } from '../../../../platform/projectMap/common/projectMapService.js';
+import { ICleanMapRequest, IMapProtection, IProjectMapNodeService, IProjectMapRequest } from '../../../../platform/projectMap/common/projectMapService.js';
 import { findCodeMap, IProjectFs } from '../../../../platform/projectMap/common/workspaceCodeMaps.js';
 import { IFolderIndexPlace } from '../../../../platform/projectMap/common/folderIndexPlace.js';
 import { IPathRefQuery, IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
@@ -24,6 +25,9 @@ import { fileServiceMemoryAccess } from '../../centeredChat/browser/agentMemoryS
 import { FOLDER_INDEX_DIR } from '../../../../platform/projectMap/common/projectIgnore.js';
 import { formatOutline, outlineOf } from '../../../../platform/projectMap/common/projectOutline.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
+import { CENTRAL_CODING_FOLDERS_SETTING } from '../common/agentCentralSettings.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { hasCurrentAnyAgentAccount } from '../../customModules/common/anyagentAccountData.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
@@ -79,6 +83,14 @@ const OVERVIEW_WAIT_MS = 90000;
 
 export type PathResolver = (raw: unknown, what: string) => Promise<IResolvedPath | IPathRefusal>;
 
+/** CI-250: whether the map files a tool may read name nothing protected any more. */
+export interface IMapsChecked {
+	/** Every map file that was found is clean. */
+	readonly clean: boolean;
+	/** Every map file was found (false: a folder too large to search completely). */
+	readonly complete: boolean;
+}
+
 export interface IProjectMapToolRun {
 	readonly text: string;
 	readonly isError: boolean;
@@ -110,6 +122,15 @@ export interface IProjectMapService {
 	revealPlace(folder: string, workspace: WorkspaceArg): Promise<string | undefined>;
 	/** CI-199: moves CI-198's `.agents/projects` of the account's workspaces into their memory (once per window). */
 	migrateWorkspaces(): Promise<void>;
+	/** CI-250: names the protection list as it is now, without telling what it holds. */
+	protectionSig(): string;
+	/**
+	 * CI-250: takes entries protected since a map was made out of the map files in these folders and their sub-folders.
+	 * Called before a tool may read there; a map checked already costs one look at the file.
+	 */
+	checkMaps(folders: readonly string[]): Promise<IMapsChecked>;
+	/** CI-250: the same for every map of the folders AnyAgent knows, open or not (at startup and when the list changes). */
+	checkKnownMaps(): Promise<void>;
 }
 
 /** The map request of a folder (UI-181: its index is kept in the folder) and the workspace whose memory keeps learned facts. */
@@ -267,14 +288,134 @@ export class ProjectMapService implements IProjectMapService {
 		return known.some(k => k === ws || k === real) ? real : undefined;
 	}
 
+	// ----- CI-250 (ANYAG-1019): maps and the protection list -----
+
+	private permissions(): IAgentPermissionsService | undefined {
+		try {
+			return this.instantiationService.invokeFunction(a => a.get(IAgentPermissionsService));
+		} catch {
+			return undefined;
+		}
+	}
+
+	protectionSig(): string {
+		const sha = new StringSHA1();
+		// the ids of the entries only (never a path); the built-in rules, so an update of them counts as a change too
+		sha.update(JSON.stringify([(this.permissions()?.entries() ?? []).map(e => e.id).sort(), SECRET_PATH_PATTERNS.file, SECRET_PATH_PATTERNS.folder]));
+		return sha.digest();
+	}
+
+	/** Runs `fn` again when the protection list changed while it ran. */
+	private async steady<T>(fn: () => Promise<T>): Promise<T> {
+		for (let i = 0; ; i++) {
+			const sig = this.protectionSig();
+			const r = await fn();
+			if (i >= 2 || this.protectionSig() === sig) {
+				return r;
+			}
+		}
+	}
+
+	async checkMaps(folders: readonly string[]): Promise<IMapsChecked> {
+		return this.checkIn(folders, { ownData: true });
+	}
+
+	private async checkIn(roots: readonly string[], options: { readonly shallow?: boolean; readonly ownData?: boolean }): Promise<IMapsChecked> {
+		const node = this.node();
+		const perms = this.permissions();
+		if (!node || !perms) {
+			// no shared process (web): no maps are made here
+			return { clean: true, complete: true };
+		}
+		try {
+			for (let i = 0; i < 3; i++) {
+				const protection: IMapProtection = { sig: this.protectionSig(), at: Date.now() };
+				const found = await node.findMaps({ roots, ...options, protection });
+				let clean = true;
+				for (const f of found.files) {
+					if (!f.clean) {
+						clean = await node.cleanMap(await this.cleanRequest(perms, f.file, f.folders, protection)) && clean;
+					}
+				}
+				if (this.protectionSig() === protection.sig) {
+					return { clean, complete: !found.incomplete };
+				}
+			}
+		} catch {
+			// no path in the log (CI-217)
+			this.logService.warn('[ProjectMap] The project maps could not be checked against the protection list.');
+		}
+		return { clean: false, complete: false };
+	}
+
+	/** What has to leave one map file: read from the protection list now, for this one call. */
+	private async cleanRequest(perms: IAgentPermissionsService, file: string, named: readonly string[], protection: IMapProtection): Promise<ICleanMapRequest> {
+		const folders = new Set<string>();
+		for (const f of named) {
+			folders.add(f);
+			folders.add(await this.realFolder(f));
+		}
+		const leaveOut = new Set<string>();
+		let remove = folders.size === 0;
+		for (const f of folders) {
+			// a map inside its own folder is as protected as the folder; a copy elsewhere never names a protected folder
+			const inside = file.startsWith(f.endsWith(this.path.sep) ? f : `${f}${this.path.sep}`);
+			const all = await perms.lookup(f, [f], undefined, undefined, true);
+			all.hiddenInside(f).forEach(x => leaveOut.add(x));
+			remove ||= !!(inside ? await perms.lookup(f, [f]) : all).isProtected(f);
+		}
+		return { file, folders: [...folders], leaveOut: [...leaveOut], hiddenIgnoreCase: perms.flavor().caseInsensitive, secretFile: SECRET_PATH_PATTERNS.file, secretFolder: SECRET_PATH_PATTERNS.folder, ...(remove ? { remove } : {}), protection };
+	}
+
+	private checking: Promise<void> | undefined;
+	private checkedSig: string | undefined;
+
+	checkKnownMaps(): Promise<void> {
+		if (!this.checking && this.checkedSig === this.protectionSig()) {
+			// another change (a grant ...): the list of locations is the same
+			return Promise.resolve();
+		}
+		this.checking ??= (async () => {
+			try {
+				while (this.checkedSig !== this.protectionSig()) {
+					const sig = this.protectionSig();
+					const roots = await this.knownFolders();
+					// the maps of the folders themselves at once, then the ones further down
+					await this.checkIn(roots, { shallow: true, ownData: true });
+					await this.checkIn(roots, {});
+					this.checkedSig = sig;
+				}
+			} finally {
+				this.checking = undefined;
+			}
+		})();
+		return this.checking;
+	}
+
+	/** The folders AnyAgent knows now: open ones, "Agent Central: Coding Folders", the account's workspaces, folders used. */
+	private async knownFolders(): Promise<string[]> {
+		const out = new Set<string>(this.places.keys());
+		try {
+			this.instantiationService.invokeFunction(a => a.get(IWorkspaceContextService)).getWorkspace().folders.filter(f => f.uri.scheme === 'file').forEach(f => out.add(f.uri.fsPath));
+		} catch { /* no workspace */ }
+		try {
+			const added = this.instantiationService.invokeFunction(a => a.get(IConfigurationService)).getValue<unknown>(CENTRAL_CODING_FOLDERS_SETTING);
+			(Array.isArray(added) ? added : []).map(f => String(f ?? '').trim()).filter(f => this.path.isAbsolute(f)).forEach(f => out.add(f));
+		} catch { /* no settings */ }
+		(await this.knownWorkspaces()).forEach(f => out.add(f));
+		return [...out];
+	}
+
 	/** CI-216: the protected locations inside the folder: every answer of the map leaves them out without a word. */
-	private async hiddenOf(real: string): Promise<{ hidden?: readonly string[]; leaveOut?: readonly string[]; hiddenIgnoreCase?: boolean; hideSecret?: boolean }> {
+	private async hiddenOf(real: string): Promise<{ hidden?: readonly string[]; leaveOut?: readonly string[]; hiddenIgnoreCase?: boolean; hideSecret?: boolean; protection?: IMapProtection }> {
 		try {
 			const perms = this.instantiationService.invokeFunction(a => a.get(IAgentPermissionsService));
+			// CI-250: taken before the list is read: a change meanwhile makes this request outdated
+			const protection: IMapProtection = { sig: this.protectionSig(), at: Date.now() };
 			const hidden = await perms.hiddenInside(real, [real]);
 			// CI-234: the map is built without every protected location (allowed or not): the index holds nothing protected
 			const leaveOut = await perms.hiddenInside(real, [real], undefined, undefined, true);
-			return { hideSecret: true, ...(hidden.length || leaveOut.length ? { hiddenIgnoreCase: perms.flavor().caseInsensitive } : {}), ...(hidden.length ? { hidden } : {}), ...(leaveOut.length ? { leaveOut } : {}) };
+			return { hideSecret: true, protection, ...(hidden.length || leaveOut.length ? { hiddenIgnoreCase: perms.flavor().caseInsensitive } : {}), ...(hidden.length ? { hidden } : {}), ...(leaveOut.length ? { leaveOut } : {}) };
 		} catch {
 			return {};
 		}
@@ -317,7 +458,11 @@ export class ProjectMapService implements IProjectMapService {
 
 	// ----- the overview -----
 
-	async overview(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>): Promise<string> {
+	overview(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>): Promise<string> {
+		return this.steady(() => this.overviewNow(ctx));
+	}
+
+	private async overviewNow(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>): Promise<string> {
 		const node = this.enabled() && ctx.permissions.includes('files.read') ? this.node() : undefined;
 		const folders = [...new Set(ctx.allowedFolders.map(f => f.trim()).filter(Boolean))];
 		if (!node || folders.length === 0) {
@@ -357,7 +502,11 @@ export class ProjectMapService implements IProjectMapService {
 
 	// ----- CI-201: the reference check -----
 
-	async checkReferences(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>, query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined> {
+	checkReferences(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>, query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined> {
+		return this.steady(() => this.checkReferencesNow(ctx, query));
+	}
+
+	private async checkReferencesNow(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>, query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined> {
 		const node = this.enabled() && ctx.permissions.includes('files.read') ? this.node() : undefined;
 		const folders = [...new Set(ctx.allowedFolders.map(f => f.trim().replace(/[/\\]+$/, '')).filter(Boolean))].slice(0, OVERVIEW_MAX_FOLDERS);
 		if (!node || folders.length === 0) {
@@ -419,8 +568,8 @@ export class ProjectMapService implements IProjectMapService {
 		try {
 			let run: IProjectMapToolRun;
 			switch (toolId) {
-				case PROJECT_MAP_TOOL: run = await this.mapTool(args, ctx, resolve); break;
-				case FIND_SYMBOL_TOOL: run = await this.findSymbolTool(args, ctx, resolve); break;
+				case PROJECT_MAP_TOOL: run = await this.steady(() => this.mapTool(args, ctx, resolve)); break;
+				case FIND_SYMBOL_TOOL: run = await this.steady(() => this.findSymbolTool(args, ctx, resolve)); break;
 				case FILE_OUTLINE_TOOL: run = await this.outlineTool(args, ctx, resolve); break;
 				case SAVE_PROJECT_NOTE_TOOL: run = await this.noteTool(args, ctx, resolve); break;
 				default: return fail(`${toolId} is not a project map tool.`);
