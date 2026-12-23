@@ -37,6 +37,7 @@ import { expandHomePath, getAnyAgentGlobalFolders, getRetiredGlobalWorkspaceCode
 import { decodeTicketDescription, readTicketBlockValue, readTicketReadmeDescription, replaceTicketBlockValue, replaceTicketReadmeDescription } from '../../common/ticketDescription.js';
 import { normalizeItemLinesValue } from '../../common/textItems.js';
 import { checkRunnableCardValue, isRunnableCardValueType } from '../../../customModules/common/ticketCardValues.js';
+import { aiWrittenCardValue, applyFieldPatch, cardValueObject } from '../../../customModules/common/freestyleCardSettings.js';
 import { aiAgentValueWithoutSettings, floorAiAgentCardValue, freestyleSettingsAfterValueWrite, IAiLimitAdjustment, parseAiAgentTicketValue, pickAiAgentConfig, setAiAgentSettingsOnField, settleAiAgentMemoryInValue } from '../../../aiAgent/common/aiAgentConfig.js';
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -2476,6 +2477,22 @@ export class TicketDataEngine {
 							setAiAgentSettingsOnField(target, freestyleSettingsAfterValueWrite(pickAiAgentConfig(target), pickAiAgentConfig(parseAiAgentTicketValue(stored[storageKey])), pickAiAgentConfig(written)));
 							const kept = aiAgentValueWithoutSettings(written);
 							updates[rawPath] = typeof updates[rawPath] === 'string' ? JSON.stringify(kept) : kept;
+						}
+					}
+					// CI-238 (ANYAG-0998): the other card types follow their one rule too: on a Freestyle ticket the settings
+					// written go into the structure; on a template ticket an AI Prompt / TTS setting written is the ticket's own
+					const writtenObj = fieldDef.type !== 'ai_agent' ? cardValueObject(updates[rawPath]) : undefined;
+					if (writtenObj) {
+						const adjusted = aiWrittenCardValue(fieldDef.type, writtenObj, freestyle);
+						if (adjusted.structurePatch && schema) {
+							out.freestyleSchema ??= JSON.parse(JSON.stringify(schema)) as ICustomModule;
+							const target = out.freestyleSchema.fields?.find(f => f.id === fieldDef.id);
+							if (target) {
+								applyFieldPatch(target, adjusted.structurePatch);
+							}
+						}
+						if (JSON.stringify(adjusted.value) !== JSON.stringify(writtenObj)) {
+							updates[rawPath] = typeof updates[rawPath] === 'string' ? JSON.stringify(adjusted.value) : adjusted.value;
 						}
 					}
 				} catch (err) {

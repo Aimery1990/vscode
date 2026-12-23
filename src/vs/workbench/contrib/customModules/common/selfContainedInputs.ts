@@ -3,7 +3,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ICustomField, IParameterDefinition } from '../../entityPersistence/common/entityPersistence.js';
-import { effectiveAiAgentConfig, parseAiAgentTicketValue, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
+import { cardAiAgentConfig, effectiveAiAgentConfig, parseAiAgentTicketValue, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
+import { freestyleValueForRun } from './freestyleCardSettings.js';
+import { promptCardSettings, promptValueObject } from './promptCardSettings.js';
+import { pythonValueObject, pythonValueWithOneCodeKey } from './pythonCardValue.js';
 import { outputVariableNameOf, resolveOutputVariableNames } from './outputVariable.js';
 import { isTitleComponent, isDescriptionComponent } from './componentSchemaEdits.js';
 
@@ -190,9 +193,11 @@ function parseStoredObject(stored: unknown): Record<string, unknown> | undefined
 
 /**
  * The texts of a runnable card that the run fills `{variables}` into. With `storedValue` (the ticket's value of the
- * card) the ticket's own non-empty settings win over the template's, as in a run.
+ * card) the card's settings follow the same rule as a run (CI-238): on a template ticket the ticket's own non-empty
+ * settings win over the template's; on a Freestyle ticket (`freestyle`) the structure's settings win and a value
+ * setting only fills one the structure lacks; an AI Prompt card's model / Pre-injected prompt follow promptCardSettings.
  */
-export function runnableCardTexts(field: ICustomField, storedValue?: unknown): string[] {
+export function runnableCardTexts(field: ICustomField, storedValue?: unknown, freestyle = false): string[] {
 	const type = (field.type || '').toLowerCase();
 	const out: string[] = [];
 	if (type === 'output') {
@@ -207,10 +212,21 @@ export function runnableCardTexts(field: ICustomField, storedValue?: unknown): s
 	if (!keys) {
 		return out;
 	}
-	const own = storedValue === undefined ? undefined : parseStoredObject(storedValue);
 	if (type === 'ai_agent') {
-		const config = effectiveAiAgentConfig(pickAiAgentConfig(field), pickAiAgentConfig(parseAiAgentTicketValue(storedValue)));
+		// CI-238: the one rule of the card's panel and its run (CI-236: a Freestyle structure wins over a value copy)
+		const config = effectiveAiAgentConfig(cardAiAgentConfig(pickAiAgentConfig(field), pickAiAgentConfig(parseAiAgentTicketValue(storedValue)), freestyle), {});
 		return [config.agentGoal, config.agentInstructions].filter(t => !!t);
+	}
+	let own = storedValue === undefined ? undefined : parseStoredObject(freestyle ? freestyleValueForRun(type, field, storedValue) : storedValue);
+	if (type === 'prompt' && storedValue !== undefined) {
+		// CI-238: the Pre-injected prompt a run sends (a copy an older run left in the value does not count)
+		const promptOwn = { ...(promptValueObject(storedValue) ?? {}) };
+		promptOwn.preInjectedPrompt = promptCardSettings(field, storedValue, freestyle).preInjectedPrompt;
+		own = promptOwn;
+	} else if (type === 'python' && storedValue !== undefined) {
+		// CI-238: one code key (`code`; the older `pythonCode` only without it)
+		const py = pythonValueObject(storedValue);
+		own = py ? pythonValueWithOneCodeKey(py) : own;
 	}
 	const settings: Record<string, unknown> = {};
 	for (const key of keys) {
@@ -235,6 +251,8 @@ export function runnableCardTexts(field: ICustomField, storedValue?: unknown): s
 export interface IUndefinedVariablesOptions {
 	/** The ticket's stored values by card title (a ticket's own settings win; stored keys without a card are values too). */
 	readonly storedValues?: Readonly<Record<string, unknown>>;
+	/** CI-238: a Freestyle ticket: its structure's settings win over setting copies in the values (as in a run). */
+	readonly freestyle?: boolean;
 }
 
 export interface ICardUndefinedVariables {
@@ -348,7 +366,7 @@ export function findUndefinedCardVariables(fields: readonly ICustomField[], opti
 		const variables: string[] = [];
 		const ambiguous: string[] = [];
 		const seen = new Set<string>();
-		for (const text of runnableCardTexts(field, stored)) {
+		for (const text of runnableCardTexts(field, stored, !!options.freestyle)) {
 			const pyLocal = isPython ? pythonLocalNames(text) : undefined;
 			for (const ref of extractVariableReferences(text, { python: isPython })) {
 				const key = variableKey(ref.root);

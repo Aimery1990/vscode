@@ -165,14 +165,16 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 		keys: {
 			userPrompts: { kind: 'textList', note: 'the user prompt(s), sent in order; the page and runs use this list when present' },
 			userPrompt: { kind: 'text', note: 'one user prompt; used only when there is no userPrompts list (on the ticket or the template\'s defaultUserPrompts)' },
-			targetProvider: { kind: 'text', note: 'e.g. openai, gemini, anthropic' },
+			targetProvider: { kind: 'text', note: 'e.g. openai, gemini, anthropic; this ticket\'s own choice (provider, model and key always together; the page and runs use them)' },
 			targetModel: { kind: 'text' },
-			userCustomizedTarget: { kind: 'boolean', note: 'true: the page shows this ticket\'s targetProvider / targetModel; runs use them whenever set' },
-			preInjectedPrompt: { kind: 'text', note: 'a run uses it instead of the template\'s pre-injected prompt when not empty; the page always shows (and saves back) the template\'s' },
+			targetCredentialId: { kind: 'text', note: 'the key of this ticket\'s own provider / model (empty: the provider\'s key)' },
+			userCustomizedTarget: { kind: 'boolean', note: 'true (set when a provider / model / key is written): this ticket\'s targetProvider / targetModel / targetCredentialId are used and shown; false or absent: the template\'s' },
+			preInjectedPrompt: { kind: 'text', note: 'this ticket\'s own pre-injected prompt (shown on the page and used by runs) instead of the template\'s' },
+			preInjectedCustomized: { kind: 'boolean', note: 'true (set when preInjectedPrompt is written): preInjectedPrompt is used; false or absent: the template\'s' },
 			userPromptsLocked: { kind: 'list', note: 'true / false per user prompt (page lock)', check: v => (v as unknown[]).every(x => x === null || typeof x === 'boolean') ? undefined : 'must be a list of true / false' },
 			preInjectedLocked: { kind: 'boolean', note: 'page lock' }
 		},
-		runKeys: ['output', 'lastExecuted', 'executedAt', 'lastSentPayload', 'prompt', 'interpolatedPrompt'],
+		runKeys: ['output', 'lastExecuted', 'executedAt', 'lastSentPayload', 'prompt', 'interpolatedPrompt', 'note', 'turns', 'check'],
 		plainText: 'read as the user prompt (the page shows it only when the template has no pre-injected prompt); write {userPrompts: [...]} instead'
 	},
 	ai_agent: {
@@ -215,7 +217,7 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 		olderKeys: ['pythonCode'],
 		plainText: 'the code',
 		checkAll: v => v.code !== undefined && v.pythonCode !== undefined && String(v.code) !== String(v.pythonCode)
-			? ['\'code\' and \'pythonCode\' differ (the page uses code, a run uses pythonCode): write only \'code\'']
+			? ['\'code\' and \'pythonCode\' differ (pythonCode is an older name of code; the page and runs use code): write only \'code\'']
 			: []
 	},
 	shell: {
@@ -300,11 +302,12 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			targetCredentialId: { kind: 'text' },
 			ttsAutoPlay: { kind: 'boolean' },
 			ttsPlaybackRate: { kind: 'number', note: '0.25 - 2.5' },
-			ttsShowSpeechTextInTicket: { kind: 'boolean' }
+			ttsShowSpeechTextInTicket: { kind: 'boolean' },
+			ttsCustomized: { kind: 'boolean', note: 'true (set when a setting is written): the settings in this value are this ticket\'s own (key, provider, model and voice together); false: the template\'s apply' }
 		},
 		runKeys: ['audioFileName', 'audioRelativePath', 'lastGenerated', 'lastSynthesizedText'],
 		olderKeys: ['ttsDisplayText'],
-		plainText: 'shown by the page as the display text and spoken by a run (write {text} instead)'
+		plainText: 'the display text on the page and in a run (spoken only when there is no text); write {text} for the spoken text'
 	},
 	media_player: {
 		keys: {
