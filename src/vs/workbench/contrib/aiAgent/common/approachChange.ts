@@ -8,11 +8,14 @@ import { MAX_REPLANS_PER_ITEM, PLAN_ROUNDS } from './intentPlan.js';
  * CI-247: a run whose calls bring nothing new changes its approach and goes on (it is not ended).
  *
  * A stall is NO_PROGRESS_STALL_AFTER calls in a row with nothing new (repeatFileReads.ts). Each stall uses up one
- * change of approach, and nothing gives one back, so the number of stalls in a run is limited:
+ * change of approach. Without a real change in between, the number of stalls is limited:
  * - with a plan: an item has PLAN_ROUNDS rounds of MAX_REPLANS_PER_ITEM changes; the stall after the first round sets it
  *   aside (or starts its second round at once when it is the only item left), the stall after the second round ends it.
  *   So at most 5 stalls per item, 15 for a plan of 3 items;
  * - without a plan: MAX_CHANGES_WITHOUT_PLAN changes, the 5th stall ends the run.
+ * A call that gives a file a new content (fileProgress.ts) starts these counts again for the item it belongs to: a long
+ * item that really moves does not use them up. MAX_STALLS_PER_ITEM is never given back: that stall of an item (of the
+ * run, without a plan) is its last one whatever was changed in between, so at most 60 stalls for a plan of 3 items.
  * After the last one the tools are turned off and the model writes an answer that says what was not done.
  */
 

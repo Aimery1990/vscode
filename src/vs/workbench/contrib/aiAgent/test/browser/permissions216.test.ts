@@ -83,7 +83,7 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		const svc = s.add(inst.createInstance(AgentPermissionsService));
 		inst.stub(IAgentPermissionsService, svc);
 		const coding = inst.createInstance(CodingToolsService);
-		return { files, write, storage, secrets, config, identity, ran, svc, coding };
+		return { files, write, storage, secrets, config, identity, ran, svc, coding, inst };
 	}
 
 	const ctx = (o: Partial<ICodingToolContext> = {}): ICodingToolContext => ({ allowedFolders: ['/p'], permissions: ['files.read'], who: 'this AI Agent', whereToAdd: 'w', ...o });
@@ -116,6 +116,23 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 		}
 		assert.strictEqual(outsideReadsSummary([outsideReadLine(out), outsideReadLine({ action: 'Read /o/x.md', why: 'compare' })]), 'Read outside this project (allowed by you):\n1. Read /p/private/secret.txt\n2. Read /o/x.md (the AI\'s reason: compare)');
 		assert.strictEqual(outsideReadsSummary([]), '');
+	});
+
+	test('CI-247: a changing command reports the files it really changed, of the ones it names and the watched ones; a read-only one compares nothing', async () => {
+		const { files, write, coding, inst } = await setup(store);
+		inst.stub(ILocalGitService, {
+			execShell: async (): Promise<IGitExecResult> => { await files.writeFile(URI.file('/p/src/a.ts'), VSBuffer.fromString('export const a = 2;\n')); await files.writeFile(URI.file('/p/out.txt'), VSBuffer.fromString('new')); return { exitCode: 1, stdout: '', stderr: '', durationMs: 1, timedOut: false }; },
+			cancel: async () => { }
+		} as unknown as ILocalGitService);
+		await write('/p/same.txt', 'same');
+		const c = ctx({ permissions: ['files.read', 'commands.run'], watchedFiles: ['/p/src/a.ts', '/p/same.txt', '/other/o.txt'] });
+		const r = await coding.run('anyagent_run_command', { command: 'node build.js > out.txt', cwd: '/p' }, c, CancellationToken.None);
+		assert.deepStrictEqual(r.commandFiles, [{ path: '/p/out.txt', before: undefined, after: 'new' }, { path: '/p/src/a.ts', before: 'export const a = 1;\n', after: 'export const a = 2;\n' }], r.text);
+		assert.ok(!r.text.includes('export const'), 'not in the text for the model');
+		const again = await coding.run('anyagent_run_command', { command: 'node build.js > out.txt', cwd: '/p' }, c, CancellationToken.None);
+		assert.strictEqual(again.commandFiles, undefined, 'the same contents again');
+		const none = await coding.run('anyagent_run_command', { command: 'cat src/a.ts', cwd: '/p' }, c, CancellationToken.None);
+		assert.strictEqual(none.commandFiles, undefined);
 	});
 
 	test('ask and go on: the result says what to ask; Allow once allows only that command / location in that call; confirm can still refuse', async () => {

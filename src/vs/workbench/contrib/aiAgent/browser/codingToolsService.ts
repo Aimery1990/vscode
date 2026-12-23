@@ -22,6 +22,7 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
 import { AI_AGENT_PERMISSION_IDS, CODING_PERMISSIONS, permissionById } from '../common/aiAgentToolGroups.js';
 import { CENTRAL_REFUSAL_ADVICE, parseAccessRefusal, permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { classifyCommand, CommandKind, ICommandClass, RiskKind } from '../common/commandKind.js';
+import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
 import { builtInNameGlobs, builtInNameRules, normalizeLocation } from '../common/agentProtection.js';
 import { injectExcludes, isContentSource } from '../common/commandInjection.js';
@@ -57,8 +58,10 @@ export interface ICodingToolRun {
 	readonly text: string;
 	readonly isError: boolean;
 	/** A file the call created / changed / deleted: its content before and after (undefined: did not exist / deleted). */
-	readonly file?: { readonly path: string; readonly before?: string; readonly after?: string };
+	readonly file?: IFileBeforeAfter;
 	readonly command?: { readonly command: string; readonly cwd: string; readonly exitCode: number; readonly status: string };
+	/** CI-247: the files a command changed, of the ones it names and ICodingToolContext.watchedFiles. */
+	readonly commandFiles?: readonly IFileBeforeAfter[];
 	/** CI-189: a component the call ran directly. */
 	readonly component?: { readonly type: string; readonly label: string; readonly status: string; readonly durationMs: number };
 	/** CI-216: what the window should ask the user before the call can run (never part of `text`). */
@@ -900,6 +903,18 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 	}
 
+	/** CI-247: the contents of files the tools may change here (others are left out), by real path. */
+	private async contentsOf(paths: readonly string[], ctx: ICodingToolContext): Promise<Map<string, string | undefined>> {
+		const out = new Map<string, string | undefined>();
+		for (const path of new Set(paths)) {
+			const g = await this.guard(ctx, path, 'path', 'change');
+			if (!isRun(g) && !out.has(g.real)) {
+				out.set(g.real, await this.contentForDiff(g.real));
+			}
+		}
+		return out;
+	}
+
 	private async writeFile(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun> {
 		const g = await this.guard(ctx, args.path, 'path', 'change');
 		if (isRun(g)) {
@@ -984,8 +999,9 @@ export class CodingToolsService implements ICodingToolsService {
 	 * that reads outside the project asks like a file read ("Outside this project"); a changing command that touches
 	 * anything outside the project becomes high risk (`outside`).
 	 */
-	private async checkCommandPaths(command: string, cls: ICommandClass, cwd: string, ctx: ICodingToolContext): Promise<{ readonly run?: ICodingToolRun; readonly outside: boolean; readonly cwd: string; readonly repo?: string }> {
+	private async checkCommandPaths(command: string, cls: ICommandClass, cwd: string, ctx: ICodingToolContext): Promise<{ readonly run?: ICodingToolRun; readonly outside: boolean; readonly cwd: string; readonly repo?: string; readonly files?: readonly string[] }> {
 		const p = this.path;
+		const files: string[] = [];
 		const home = this.permissionsService.flavor().home;
 		const isGlob = (t: string) => /[*?[\]{}]/.test(t);
 		const abs = (dir: string, raw: string): string => {
@@ -1042,6 +1058,9 @@ export class CodingToolsService implements ICodingToolsService {
 				outside = true;
 				continue;
 			}
+			if (item.role === 'read' || item.role === 'write' || item.role === 'repo') {
+				files.push(r.real);
+			}
 			// CI-234: nothing under the project map index is written, deleted or moved by commands (AnyAgent rebuilds it)
 			if (item.role === 'write' && isProjectMapIndexPath(r.real)) {
 				return { run: fail(PROJECT_MAP_WRITE_REFUSED), outside, cwd: effCwd, repo };
@@ -1069,7 +1088,7 @@ export class CodingToolsService implements ICodingToolsService {
 				return { run: holds(inside), outside, cwd: effCwd, repo };
 			}
 		}
-		return { outside, cwd: effCwd, repo };
+		return { outside, cwd: effCwd, repo, files };
 	}
 
 	/**
@@ -1450,6 +1469,7 @@ export class CodingToolsService implements ICodingToolsService {
 			}
 			// CI-217 / CI-234: what the excludes or the listing filter really leave out (checked before it runs)
 			const leftBefore = script !== command || listing ? await this.wouldLeaveOut(cls, checked, ctx, script !== command) : [];
+			const compared = ctx.watchedFiles && kind !== 'read' ? await this.contentsOf([...(checked.files ?? []), ...ctx.watchedFiles], ctx) : undefined;
 			const r = await svc.execShell(opId, {
 				shell: isMacintosh ? 'zsh' : 'bash',
 				platformShell: true,
@@ -1469,7 +1489,14 @@ export class CodingToolsService implements ICodingToolsService {
 			const stderr = filterProtectedOutput(r.stderr, test, { listing }).text;
 			const data = formatCommandResult({ ...r, stdout, stderr, cancelled }, command, g.real, timeoutSec);
 			leftOut.delete('');
-			return { text: JSON.stringify(data, undefined, 2), isError: false, command: { command, cwd: g.real, exitCode: r.exitCode, status: String(data.status) }, ...(note ? { note } : {}), ...(leftOut.size ? { leftOut: [...leftOut] } : {}) };
+			const commandFiles: IFileBeforeAfter[] = [];
+			for (const [path, before] of compared ?? []) {
+				const after = await this.contentForDiff(path);
+				if (after !== before) {
+					commandFiles.push({ path, before, after });
+				}
+			}
+			return { text: JSON.stringify(data, undefined, 2), isError: false, command: { command, cwd: g.real, exitCode: r.exitCode, status: String(data.status) }, ...(commandFiles.length ? { commandFiles } : {}), ...(note ? { note } : {}), ...(leftOut.size ? { leftOut: [...leftOut] } : {}) };
 		} finally {
 			listener.dispose();
 		}

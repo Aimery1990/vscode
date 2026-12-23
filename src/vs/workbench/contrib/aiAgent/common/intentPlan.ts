@@ -58,6 +58,12 @@ export const REMINDER_EVERY_STEPS = 3;
 export const MAX_REPLANS_PER_ITEM = 2;
 /** CI-247 (AI Agent card): the rounds of an item, each with MAX_REPLANS_PER_ITEM changes of approach (the fresh one of round 2 counts). */
 export const PLAN_ROUNDS = 2;
+/**
+ * CI-247: the stalls of one item in one run. A real change of a file starts the changes of approach of the item again,
+ * but this total is never given back (a model that writes something trivial between its stalls still ends). Also the
+ * most changes of approach an item gets for its "not" checks.
+ */
+export const MAX_STALLS_PER_ITEM = 20;
 /** UI-190: at most this many model turns in a row are sent back for missing parts; then the calls run (parts auto). */
 export const MAX_GATE_REJECTIONS = 2;
 /** UI-190: at most this many calls share one reason ("same as above"), within one model turn and the next. */
@@ -1046,6 +1052,9 @@ export class IntentTracker {
 	/** CI-247: the round of each item (none: 1), the step count at its last re-plan, what earlier rounds of the run tried. */
 	private readonly rounds = new Map<number, number>();
 	private readonly replanAt = new Map<number, number>();
+	/** CI-247: per item, never given back: its stalls, and its changes of approach for "not" checks. */
+	private readonly stalls = new Map<number, number>();
+	private readonly notChanges = new Map<number, number>();
 	private readonly triedBefore = new Map<number, readonly string[]>();
 	private lastStep: number | undefined;
 	/** The step of the last reminder to fill the step fields. */
@@ -1600,7 +1609,7 @@ export class IntentTracker {
 	replanDue(stalled = false): IReplanDue | undefined {
 		for (const [n, count] of this.notsInRow) {
 			// CI-247: in the last round only a stall gives an item up; "not" checks alone still bring something new
-			const lastChange = this.twoRounds && this.roundOf(n) >= PLAN_ROUNDS && this.replansOf(n) >= MAX_REPLANS_PER_ITEM;
+			const lastChange = this.twoRounds && ((this.roundOf(n) >= PLAN_ROUNDS && this.replansOf(n) >= MAX_REPLANS_PER_ITEM) || (this.notChanges.get(n) ?? 0) >= MAX_STALLS_PER_ITEM);
 			if (count >= NOT_VERDICTS_BEFORE_REPLAN && !this.finished(n) && (stalled || !lastChange)) {
 				return { item: n, trigger: `the last ${count} steps did not meet their reason` };
 			}
@@ -1615,8 +1624,25 @@ export class IntentTracker {
 		return this.rounds.get(n) ?? 1;
 	}
 
+	/** CI-247: a step of item `n` really changed a file: its changes of approach start again (MAX_STALLS_PER_ITEM does not). */
+	onRealChange(index: number): void {
+		const e = this.timeline.entries[index];
+		if (this.twoRounds && e?.k === 'step' && !this.finished(e.item) && !this.isAside(e.item)) {
+			this.rounds.delete(e.item);
+			this.replans.delete(e.item);
+		}
+	}
+
+	/** CI-247: whether the next stall of item `n` is its last one, whatever it changed in between. */
+	private lastStall(n: number): boolean {
+		return this.twoRounds && (this.stalls.get(n) ?? 0) + 1 >= MAX_STALLS_PER_ITEM;
+	}
+
 	/** Why item `n` gets no further change of approach now. */
-	capReason(n: number, trigger: string): string {
+	capReason(n: number, trigger: string, stalled = false): string {
+		if (stalled && this.lastStall(n)) {
+			return `no progress ${MAX_STALLS_PER_ITEM} times in this run (${trigger})`;
+		}
 		const second = this.roundOf(n) > 1;
 		return `no progress after ${second ? `${PLAN_ROUNDS} rounds with ` : ''}${second ? PLAN_ROUNDS * MAX_REPLANS_PER_ITEM : MAX_REPLANS_PER_ITEM} changes of approach (${trigger})`;
 	}
@@ -1688,14 +1714,18 @@ export class IntentTracker {
 	 * A re-plan of item `n` is due: 'call' (make the re-plan call, then {@link applyReplan}) or 'cap' (the item had
 	 * MAX_REPLANS_PER_ITEM already: it is now "could not finish" and the next item is active). CI-247 (`twoRounds`), after
 	 * the first round: 'aside' (it waits until the others are finished) or, as the only item left, 'fresh' (its second
-	 * round starts now: make the call with everything tried).
+	 * round starts now: make the call with everything tried). `stalled`: the calls brought nothing new (counted toward
+	 * MAX_STALLS_PER_ITEM), else its checks said "not".
 	 */
-	startReplan(n: number, reason: string): 'call' | 'cap' | 'aside' | 'fresh' {
+	startReplan(n: number, reason: string, stalled = false): 'call' | 'cap' | 'aside' | 'fresh' {
 		this.notsInRow.delete(n);
 		this.replanAt.set(n, this.stepCount);
-		if (this.replansOf(n) >= MAX_REPLANS_PER_ITEM) {
+		const last = stalled && this.lastStall(n);
+		const total = stalled ? this.stalls : this.notChanges;
+		total.set(n, (total.get(n) ?? 0) + 1);
+		if (last || this.replansOf(n) >= MAX_REPLANS_PER_ITEM) {
 			const it = this.item(n);
-			if (this.twoRounds && it && this.roundOf(n) < PLAN_ROUNDS) {
+			if (!last && this.twoRounds && it && this.roundOf(n) < PLAN_ROUNDS) {
 				if (!this.timeline.items.some(x => x.n !== n && !this.finished(x.n))) {
 					this.startSecondRound(n);
 					return 'fresh';
@@ -1762,7 +1792,7 @@ export class IntentTracker {
 			const tried = this.tried(n).filter(l => l !== clip(`approach: ${outcome.approach}`, MAX_TRIED_CHARS));
 			text = `${back === 'return' ? `BACK TO ${name}, which was set aside.` : `PLAN CHANGE for ${name}: ${MAX_REPLANS_PER_ITEM} changes of approach did not work.`} Work on it now with a fresh approach: ${outcome.approach}${outcome.why ? ` Why: ${outcome.why}` : ''}\nAlready tried for it, do not repeat it:\n${tried.map(l => `- ${l}`).join('\n')}`;
 		} else if (outcome === 'cap') {
-			text = `PLAN CHANGE: ${name} could not be finished after ${this.roundOf(n) > 1 ? `${PLAN_ROUNDS} rounds with ${PLAN_ROUNDS * MAX_REPLANS_PER_ITEM}` : MAX_REPLANS_PER_ITEM} changes of approach. Stop working on it; in the final answer say it was not done and why.${next}`;
+			text = `PLAN CHANGE: ${name} could not be finished${(this.stalls.get(n) ?? 0) >= MAX_STALLS_PER_ITEM ? `: no progress ${MAX_STALLS_PER_ITEM} times` : ` after ${this.roundOf(n) > 1 ? `${PLAN_ROUNDS} rounds with ${PLAN_ROUNDS * MAX_REPLANS_PER_ITEM}` : MAX_REPLANS_PER_ITEM} changes of approach`}. Stop working on it; in the final answer say it was not done and why.${next}`;
 		} else if (outcome.answerNow) {
 			text = `PLAN CHANGE: answer ${name} now with what is known${outcome.why ? ` (${outcome.why})` : ''}; no more calls for it.${next}`;
 		} else {

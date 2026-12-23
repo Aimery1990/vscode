@@ -17,7 +17,7 @@ import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentUsage, IA
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, aiAgentRunStartLine, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer, withOwnServerLimits } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
-import { CODING_TOOL_DEFS, codingGuidance, ICodingToolContext, isCodingTool, READ_FILE_TOOL, unifiedDiff } from '../common/codingTools.js';
+import { CODING_TOOL_DEFS, codingGuidance, ICodingToolContext, isCodingTool, READ_FILE_TOOL, RUN_COMMAND_TOOL, unifiedDiff } from '../common/codingTools.js';
 import { chatMessageText, COPY_GUIDE, CopyRead, copiedWords, ICopySeenText, isCopyError, prepareCopyArgs, TicketCopySource, withCopyNotes } from '../common/copyValue.js';
 import { isProjectMapTool } from '../common/projectMapTools.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, CARD_CONCLUSION_SYSTEM_PROMPT, cardConclusionRequest, tokensTowardLimit } from '../common/agentLongRun.js';
@@ -39,6 +39,7 @@ import { accuracyCheckMessage, accuracyStepText, accuracySummary, accuracyUnveri
 import { agentRoutingFor, defaultModelIdOf } from './agentModelRouting.js';
 import { tierModelsOf } from '../common/modelRouting.js';
 import { runExplore } from './exploreRunner.js';
+import { FileProgress, WATCHED_FILES_MAX } from '../common/fileProgress.js';
 import { serverContextTokens } from './modelContext.js';
 import { canExplore, EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL, EXPLORE_TOOL_DEF, ExploreRepeatGuard, exploreToolSubset, IExploreStep } from '../common/exploreTool.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
@@ -530,6 +531,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const filesBefore = new Map<string, string | undefined>();
 		/** CI-201: each file's content after this run's last change (undefined: deleted). */
 		const filesAfter = new Map<string, string | undefined>();
+		/** CI-247: whether the run really changes files (its changes of approach then start again). */
+		const fileProgress = new FileProgress();
 		let commandCount = 0;
 		let componentCount = 0;
 		const firstFolder = deps.coding?.context.allowedFolders[0]?.replace(/[/\\]+$/, '');
@@ -574,7 +577,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			// CI-202: a refused call asks the user and, on Allow, runs again; Don't allow: the agent goes on without it
 			const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
 			// CI-217: the 10 s card only where it can be shown (and not after "Don't ask again in this run")
-			const codingContext = () => ask && !noWait ? coding.context : { ...coding.context, protectedWaitMs: 0 };
+			// CI-247: a command may change the files the run read or changed
+			const watched = call.name === RUN_COMMAND_TOOL ? { watchedFiles: [...new Set([...readFiles, ...filesAfter.keys()])].slice(-WATCHED_FILES_MAX) } : {};
+			const codingContext = () => ({ ...coding.context, ...watched, ...(ask && !noWait ? {} : { protectedWaitMs: 0 }) });
 			const r: Partial<ICodingToolRun> & { text: string; isError: boolean } = ask ? await runAskingPermission({
 				tool: call.name, args: call.args,
 				context: codingContext,
@@ -645,7 +650,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			if (r.component) {
 				live.changes = [...live.changes, componentChangeItem(++componentCount, r.component.type, r.component.label, r.component.status, r.component.durationMs)];
 			}
-			return { text: maskToolText(r.text), isError: r.isError };
+			const realChange = !r.isError && fileProgress.changed([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])]);
+			return { text: maskToolText(r.text), isError: r.isError, ...(realChange ? { realChange } : {}) };
 		};
 		// CI-196: the completion check (by meaning) of each final answer; at most COMPLETION_RECHECKS times back to work
 		let checks = 0;
@@ -851,8 +857,12 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				refSeen.add(outcome.text, !!outcome.isError || !!outcome.blocked, call.args);
 				changeEvidence.add(call.name, call.args, outcome.text, !!outcome.isError || !!outcome.blocked);
 				fileReads.record(call.name, call.args, outcome.text, live.step, !!outcome.isError || !!outcome.blocked, readOnlyTools.has(call.name));
+				if (outcome.realChange) {
+					// CI-247: something new, also when the tool's own words are the same (an edit of the same file)
+					noProgress.restart();
+				}
 				// CI-247: a re-read of lost content is no repeat
-				const remind = !(repeat && !repeat.counts) && noProgress.onResult(call.name, outcome.text, !!outcome.blocked || !!repeat?.counts, call.args) === 'remind';
+				const remind = !outcome.realChange && !(repeat && !repeat.counts) && noProgress.onResult(call.name, outcome.text, !!outcome.blocked || !!repeat?.counts, call.args) === 'remind';
 				const notes = [repeat?.kind === 'reread' ? repeat.text : undefined, remind ? lang(NO_PROGRESS_NOTE) : undefined].filter((n): n is string => !!n);
 				if (notes.length) {
 					outcome = { ...outcome, text: `${outcome.text}\n\n${notes.join('\n\n')}` };

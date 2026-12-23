@@ -68,6 +68,8 @@ export interface IAgentToolOutcome {
 	 */
 	readonly subUsage?: Readonly<Record<string, IAgentUsage>>;
 	readonly subSteps?: number;
+	/** CI-247: the call gave a file a content it did not have before in this run (FileProgress): the item really moved. */
+	readonly realChange?: boolean;
 	/** CI-216: a short note for the step row (not for the model): "Read-only command, allowed automatically". */
 	readonly note?: string;
 	/** CI-217: protected items were left out of this result: the key of the call (the step row offers "Allow access…"). */

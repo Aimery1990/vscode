@@ -11,7 +11,7 @@ import { failedResult, groupsNotSent, runToolHelp, TOOL_HELP_TOOL, toolHelpTool,
 import { hash } from '../../../../base/common/hash.js';
 import { charsPerToken, CHARS_PER_TOKEN_UNKNOWN, contextChars, FOLD_AT_CONTEXT, keptReadsBudget, keptReadsText, notesTranscriptFor, readsToKeep, REQUEST_MAX_CONTEXT, stubsFor } from '../common/contextLimits.js';
 import { ASIDE_ITEMS_LEFT, changedApproachNotice, changeWithoutPlanMessage, GENERIC_APPROACH, MAX_CHANGES_WITHOUT_PLAN, MAX_RETRIES_AFTER_END, NOTHING_LEFT_TO_TRY_NOTICE, nothingLeftToTryMessage, repeatedCallsText } from '../common/approachChange.js';
-import { buildPlanRequest, buildReplanRequest, IIntentResume, IntentTracker, isChangeTool, IReplanDecision, IReplanDue, LIGHT_STEP_FIELDS, parseIntentPlan, parseReplan, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, resumedPlanBlock, stripStepFields, unfinishedItems, withStepFields } from '../common/intentPlan.js';
+import { buildPlanRequest, buildReplanRequest, IIntentResume, IntentTracker, isChangeTool, IReplanDecision, IReplanDue, LIGHT_STEP_FIELDS, MAX_STALLS_PER_ITEM, parseIntentPlan, parseReplan, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, resumedPlanBlock, stripStepFields, unfinishedItems, withStepFields } from '../common/intentPlan.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { AnthropicAdapter } from './llmProviders/anthropicAdapter.js';
 import { GeminiAdapter } from './llmProviders/geminiAdapter.js';
@@ -141,6 +141,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	const rounds = !!callbacks.noProgress && !callbacks.noProgress.once;
 	/** Changes of approach made for a stall; the tools go off before the next step; no change of approach is left. */
 	let changesMade = 0;
+	/** The stalls of a run without a plan (never given back). */
+	let stalls = 0;
 	let stallEnd = false;
 	let nothingLeft = false;
 	let retriesAfterEnd = 0;
@@ -340,7 +342,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	/** UI-188: an item that does not progress: a re-plan call, or the cap / set aside (CI-247); the message for the model. */
 	const replan = async (due: IReplanDue, repeated: readonly string[] | undefined): Promise<string> => {
 		const t = tracker!;
-		const next = t.startReplan(due.item, t.capReason(due.item, due.trigger));
+		const next = t.startReplan(due.item, t.capReason(due.item, due.trigger, !!repeated), !!repeated);
 		if (next === 'call' || next === 'fresh') {
 			return callReplan(due, repeated, next === 'fresh' ? 'only' : undefined);
 		}
@@ -377,7 +379,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				stallEnd = true;
 				return undefined;
 			}
-			if (!tracker && rounds && changesMade >= MAX_CHANGES_WITHOUT_PLAN) {
+			stalls++;
+			if (!tracker && rounds && (changesMade >= MAX_CHANGES_WITHOUT_PLAN || stalls >= MAX_STALLS_PER_ITEM)) {
 				stallEnd = nothingLeft = true;
 				return undefined;
 			}
@@ -392,7 +395,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			stallEnd = !message;
 		} else {
 			message = lang(changeWithoutPlanMessage(repeated!));
-			notice(changedApproachNotice(changesMade));
+			notice(changedApproachNotice(stalls));
 		}
 		callbacks.noProgress?.restart();
 		return message;
@@ -695,9 +698,16 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				addSubUsage(outcome.subUsage, step);
 				subSteps += outcome.subSteps ?? 0;
 				toolCalls++;
+				if (outcome.realChange && rounds) {
+					// CI-247: the work really moves: the changes of approach start again
+					changesMade = 0;
+				}
 				stepResults.push(outcome.text);
 				if (tracker && stepIndex !== undefined) {
 					tracker.onResult(stepIndex, outcome.blocked ? 'blocked' : outcome.isError ? 'failed' : 'ok', outcome.text);
+					if (outcome.realChange) {
+						tracker.onRealChange(stepIndex);
+					}
 					emitIntent();
 				}
 				emit({ kind: 'tool_result', step, call, outcome, durationMs: Date.now() - start });

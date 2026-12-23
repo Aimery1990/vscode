@@ -13,7 +13,8 @@ import { charsPerToken, contextChars, FOLD_AT_CONTEXT, keptReadsBudget, readsToK
 import { effectiveAiAgentConfig, IAiAgentConfig, pickAiAgentRunRecord } from '../../common/aiAgentConfig.js';
 import { aiAgentRunStatus } from '../../common/aiAgentOutput.js';
 import { IAiAgentProgress, pickAiAgentProgress } from '../../common/aiAgentProgress.js';
-import { IIntentTimeline, IntentTracker, timelineText } from '../../common/intentPlan.js';
+import { IIntentTimeline, IntentTracker, MAX_STALLS_PER_ITEM, timelineText } from '../../common/intentPlan.js';
+import { FileProgress } from '../../common/fileProgress.js';
 import { LOST_REREADS_FREE, NO_PROGRESS_NOTE, NoProgressTracker, RepeatedFileReads } from '../../common/repeatFileReads.js';
 import { createLlmAdapter, runAgentLoop } from '../../browser/agentLoopEngine.js';
 import { ITEMS_LEFT_NOTICE, runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
@@ -51,6 +52,7 @@ suite('CI-247 change the approach and go on', () => {
 		const transport = new FakeLlmTransport(o.replies, { plan: o.plan ?? (r => isReplanRequest(r) ? { text: '{"decision":"new_approach","approach":"Write the file from what you have.","why":"reading again brings nothing"}' } : planOf('Write out.txt')), stepFields: 'fill', ...(o.models ? { models: o.models } : {}) });
 		const cred: IAgentCredential = { id: 'c1', name: 'K', providerId: 'custom-openai', customUrl: o.own ? 'http://127.0.0.1:9/v1' : 'https://llm.example.com/v1', createdAt: 0, cachedModels: ['big'] };
 		const calls: string[] = [];
+		const disk = new Map<string, string>();
 		const record = await runAiAgentCard({
 			credentials: { getCredentials: async () => [cred], getDefaultModel: () => ({ providerId: 'custom-openai', modelId: 'big', credentialId: 'c1' }), getApiKey: async () => 'key-of-test' } as unknown as IAgentCredentialService,
 			transport,
@@ -63,6 +65,15 @@ suite('CI-247 change the approach and go on', () => {
 				context: { allowedFolders: ['/proj'], permissions: ['files.read', 'files.create'], who: 'This AI Agent', whereToAdd: 'the card' },
 				run: async (toolId: string, args: Record<string, unknown>) => {
 					calls.push(`${toolId} ${args.path}`);
+					if (toolId === 'anyagent_write_file') {
+						const path = String(args.path);
+						if (path.includes('refused')) {
+							return { text: JSON.stringify({ success: false, error: 'read-only file' }), isError: true };
+						}
+						const before = disk.get(path);
+						disk.set(path, String(args.content));
+						return { text: JSON.stringify({ success: true, path }), isError: false, file: { path, before, after: String(args.content) } };
+					}
 					const body = `${args.path} `.repeat(Math.ceil((o.fileChars ?? 60) / (String(args.path).length + 1)));
 					return { text: toolId === 'anyagent_read_file' ? JSON.stringify({ success: true, path: args.path, lines: '1-10 of 10', content: body }) : JSON.stringify({ success: true, path: args.path }), isError: false };
 				}
@@ -167,6 +178,97 @@ suite('CI-247 change the approach and go on', () => {
 		const text = timelineText(record.intent!);
 		assert.match(text, /Set aside for later/);
 		assert.match(text, /Back to this item with a fresh approach: Another way\./);
+	});
+
+	/** Repeats for ever; after every 6 repeats one write of `next(k)`. */
+	const stallAndWrite = (next: (k: number) => ScriptedReply, more: Record<string, unknown> = {}) => {
+		let n = 0;
+		let k = 0;
+		return (r: IRecordedRequest): ScriptedReply => !r.body.tools ? { text: 'Stopped.' } : n++ === 0 ? read('/proj/a.txt', { ...met, ...more }) : (n - 1) % 7 === 0 ? next(k++) : read('/proj/a.txt', { ...met, ...more });
+	};
+	const kinds = (t: IIntentTimeline | undefined) => replans(t).map(e => e.back ?? (e.capped ? 'capped' : e.aside ? 'aside' : 'change'));
+
+	test('a real change of a file starts the changes of approach again; the total of 20 stalls ends the run anyway', async () => {
+		assert.strictEqual(MAX_STALLS_PER_ITEM, 20);
+		const { record, transport } = await runCard({ replies: stallAndWrite(k => write('/proj/out.txt', { ...met, content: `text ${k}` })) });
+		assert.strictEqual(record.stopReason, 'no_progress');
+		assert.deepStrictEqual(kinds(record.intent), [...Array(19).fill('change'), 'capped'], 'every change is a first one: never set aside, never a second round');
+		assert.strictEqual(transport.planRequests.filter(isReplanRequest).length, 19);
+		assert.strictEqual(record.trace.filter(t => t.kind === 'blocked').length <= 20 * 6, true);
+		assert.match(String(record.output), /Not finished:\n1\. item 1 \(Write out\.txt\): no progress 20 times in this run/);
+		// Continue: a fresh round, with a fresh total
+		const next = await runCard({ resume: record.progress, replies: stallAndWrite(() => read('/proj/a.txt', met)) });
+		assert.deepStrictEqual(kinds(next.record.intent), ['return', 'change', 'capped']);
+	});
+
+	test('no new start for a write with the same content, a content the file had before, or a failed write', async () => {
+		for (const next of [
+			() => write('/proj/out.txt', { ...met, content: 'same' }),
+			(k: number) => write('/proj/out.txt', { ...met, content: k % 2 ? 'A' : 'B' }),
+			(k: number) => write('/proj/refused.txt', { ...met, content: `text ${k}` })
+		]) {
+			let first = true;
+			const script = stallAndWrite(next);
+			// the first writes happen before any stall, so nothing in the loop is new later
+			const { record } = await runCard({ replies: (r, n) => first && n < 2 ? next(n) : (first = false, script(r)) });
+			assert.strictEqual(record.stopReason, 'no_progress');
+			assert.deepStrictEqual(kinds(record.intent), ['change', 'change', 'only', 'change', 'capped']);
+		}
+	});
+
+	test('a set-aside item that changes files on its return gets its changes of approach again; the change counts for its own item only', () => {
+		const t = new IntentTracker({ items: [{ title: 'A', doneWhen: 'x' }, { title: 'B', doneWhen: 'y' }], order: [1, 2] }, undefined, false, true);
+		let step = 0;
+		const work = (item: number, change: boolean) => {
+			const i = t.onCall('anyagent_write_file', { item, why: 'w' }, ++step, { path: 'f' });
+			t.onResult(i, 'ok');
+			if (change) {
+				t.onRealChange(i);
+			}
+		};
+		const stall = () => t.startReplan(t.replanDue(true)!.item, 'r', true);
+		work(1, false);
+		assert.deepStrictEqual([stall(), stall(), stall()], ['call', 'call', 'aside']);
+		work(2, true);
+		assert.strictEqual(t.replansOf(1), 2, 'a change for item 2 gives item 1 nothing');
+		t.onCall('x', { item: 2, done: { item: 2, evidence: 'ok' } }, ++step);
+		assert.strictEqual(t.takeReturn(true), 1);
+		work(1, false);
+		assert.strictEqual(t.replansOf(1), 1);
+		work(1, true);
+		assert.strictEqual(t.replansOf(1), 0);
+		assert.deepStrictEqual([stall(), stall()], ['call', 'call']);
+	});
+
+	test('without a plan: a real change starts the 4 changes again; the 20th stall ends the run', async () => {
+		const run = async (realChange: boolean) => {
+			const provider: IAgentLoopProvider = { providerId: 'custom-openai', model: 'm', apiKey: 'k', baseUrl: 'http://127.0.0.1:1/v1' };
+			const t = new NoProgressTracker();
+			let stalls = 0;
+			const transport = new FakeLlmTransport(r => r.body.tools ? read('/a') : { text: 'So far.' });
+			const result = await runAgentLoop(transport, { provider, systemPrompt: 'S', userMessage: 'Q', tools: [{ name: 'anyagent_read_file', description: 'r', inputSchema: { type: 'object', properties: {} } }], effort: 'default', maxSteps: Infinity }, {
+				invokeTool: async c => { t.onResult(c.name, 'same', false, c.args); return { text: 'same', ...(realChange ? { realChange } : {}) }; },
+				noProgress: { repeated: () => { const r = t.repeated; stalls += r ? 1 : 0; return r; }, restart: () => t.restart() }
+			}, CancellationToken.None);
+			return [result.stopReason, stalls];
+		};
+		assert.deepStrictEqual(await run(false), ['no_progress', 5]);
+		assert.deepStrictEqual(await run(true), ['no_progress', 20]);
+	});
+
+	test('edits of one file with the same tool result but new contents are no repeats', async () => {
+		const { record } = await runCard({ replies: (_r, n) => n < 12 ? write('/proj/out.txt', { ...met, content: `text ${n}` }) : { text: 'Done.' } });
+		assert.strictEqual(record.stopReason, 'done');
+		assert.deepStrictEqual(kinds(record.intent), []);
+	});
+
+	test('file progress: only a content a file did not have before in the run', () => {
+		const p = new FileProgress();
+		assert.deepStrictEqual([
+			p.changed([]), p.changed([{ path: 'a', before: '1', after: '1' }]), p.changed([{ path: 'a', before: '1', after: '2' }]),
+			p.changed([{ path: 'a', before: '2', after: '1' }]), p.changed([{ path: 'n', after: 'x' }]), p.changed([{ path: 'n', before: 'x' }]),
+			p.changed([{ path: 'a', before: '1' }]), p.changed([{ path: 'a', before: '1', after: '2' }, { path: 'b', before: '1', after: '2' }])
+		], [false, false, true, false, true, false, true, true]);
 	});
 
 	test('an answer while an item is still set aside goes back to that item first', async () => {
