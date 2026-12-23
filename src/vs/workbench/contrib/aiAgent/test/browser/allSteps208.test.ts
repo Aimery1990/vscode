@@ -118,6 +118,22 @@ suite('UI-208: all steps in one list, step numbers that go to the step', () => {
 		assert.strictEqual(goToIntentStep(host, 999), false);
 	}));
 
+	test('the card: "All steps" stays chosen when its page is drawn anew; another card has its own view', () => {
+		const t = timeline(4);
+		const show = (viewKey: string) => {
+			const host = mainWindow.document.createElement('div');
+			renderAiAgentRunView(host, { running: true, step: 4, maxSteps: 0, notices: [], trace: [], intent: t, viewKey }, () => { });
+			return host;
+		};
+		const flat = (host: HTMLElement) => !!host.querySelector('.intent-flat');
+		const first = show('208-a');
+		press(first, 'all');
+		assert.deepStrictEqual([flat(first), flat(show('208-a')), flat(show('208-b'))], [true, true, false]);
+		const again = show('208-a');
+		press(again, 'collapse');
+		assert.strictEqual(flat(show('208-a')), false);
+	});
+
 	test('the card: the "Not fixed" line of the answer and the notes are clickable, the AI\'s own "Step 1" is not; the view stays when the run ends', () => attached(async host => {
 		const t = timeline(4);
 		const trace: IAiAgentTraceEntry[] = [1, 2, 3, 4].map(n => ({ step: n, kind: 'tool', tool: 'read_file', args: '{}', text: `text ${n}` }));

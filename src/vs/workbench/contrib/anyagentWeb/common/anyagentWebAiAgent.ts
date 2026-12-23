@@ -40,6 +40,30 @@ export function aiAgentSettingsForWeb(field: unknown, value: unknown, freestyle:
 	};
 }
 
+/** What a run saves for the computer only: the website reads the steps with agent.steps (UI-208). */
+const RUN_DETAILS: readonly string[] = ['trace', 'intent'];
+
+/**
+ * UI-208: a ticket for the website without the step data of its AI Agent runs (a run of some hundred steps is several
+ * hundred KB; the page shows the answer and the numbers of the run). Other values stay as they are.
+ */
+export function withoutRunDetailsForWeb(ticket: Record<string, unknown>): Record<string, unknown> {
+	const data = isRecord(ticket.self_defined_data) ? ticket.self_defined_data : {};
+	const out: Record<string, unknown> = {};
+	for (const [name, value] of Object.entries(data)) {
+		const run = parseAiAgentTicketValue(value);
+		if (!isRecord(run) || typeof run.stopReason !== 'string') {
+			out[name] = value;
+			continue;
+		}
+		const short = Object.fromEntries(Object.entries(run).filter(([k]) => !RUN_DETAILS.includes(k)));
+		// the page only asks whether Continue has something to go on from
+		const slim = run.progress ? { ...short, progress: { saved: true } } : short;
+		out[name] = typeof value === 'string' ? JSON.stringify(slim) : slim;
+	}
+	return { ...ticket, self_defined_data: out };
+}
+
 function isRecord(v: unknown): v is Record<string, unknown> {
 	return !!v && typeof v === 'object' && !Array.isArray(v);
 }

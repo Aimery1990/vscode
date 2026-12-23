@@ -945,6 +945,8 @@ export interface IAiAgentRunViewState {
 	readonly emptyHint?: string;
 	/** CI-168: the card title (first line of Copy log). */
 	readonly title?: string;
+	/** UI-208: the card this is: "All steps" stays chosen when its page is drawn anew (a run that ends saves the ticket). */
+	readonly viewKey?: string;
 	/**
 	 * UI-173: a workflow node: the full record of the shown run (its file), or the node record with a note that it was
 	 * trimmed. Copy and Copy all steps use it, so they copy the full steps although the node keeps shortened ones.
@@ -1271,7 +1273,7 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 		return;
 	}
 	const old = runViews.get(parent);
-	const kept = openStateOf(parent, state.running);
+	const kept = openStateOf(parent, state.running, state.viewKey);
 	let view: IRunView;
 	if (old && old.kept === kept && old.root.parentElement === parent) {
 		// CI-248: the same running card: only what changed is drawn
@@ -1704,16 +1706,26 @@ interface IOpenState {
 	readonly intent: Set<number>;
 }
 const openStates = new WeakMap<HTMLElement, IOpenState>();
+/** UI-208: the same per card, for a page that is drawn anew. */
+const lastOpenStates = new Map<string, IOpenState>();
 
 /** UI-175: the open state of `parent`'s run view: kept while the card stays running, new otherwise. */
-function openStateOf(parent: HTMLElement, running: boolean): IOpenState {
-	const old = openStates.get(parent);
-	if (old && old.running && running) {
-		return old;
+function openStateOf(parent: HTMLElement, running: boolean, viewKey: string | undefined): IOpenState {
+	const mine = openStates.get(parent);
+	if (mine && mine.running && running) {
+		return mine;
 	}
+	const old = mine ?? (viewKey ? lastOpenStates.get(viewKey) : undefined);
 	// UI-208: a run that ends stays in the view the user chose
 	const fresh: IOpenState = { running, rows: new Set(), more: new Set(), intent: new Set(old?.intent.has(treeKey.flat) ? [...old.intent].filter(k => k < treeKey.steps(0) || k === treeKey.flat) : []) };
 	openStates.set(parent, fresh);
+	if (viewKey) {
+		lastOpenStates.delete(viewKey);
+		lastOpenStates.set(viewKey, fresh);
+		if (lastOpenStates.size > 50) {
+			lastOpenStates.delete([...lastOpenStates.keys()][0]);
+		}
+	}
 	return fresh;
 }
 

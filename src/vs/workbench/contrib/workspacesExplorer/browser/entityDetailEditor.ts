@@ -20684,7 +20684,7 @@ ${rawErr}
 				runBtn.disabled = state.running || this._isPreviewMode;
 				continueBtn.style.display = !state.running && (interrupted || record?.progress) && !this._isPreviewMode ? '' : 'none';
 				stopBtn.style.display = state.running ? '' : 'none';
-				renderAiAgentRunView(runMount, { ...state, current: runViewState }, copy, change => { void this._openAiAgentChange(change); });
+				renderAiAgentRunView(runMount, { ...state, current: runViewState, viewKey: key }, copy, change => { void this._openAiAgentChange(change); });
 			};
 			showRun();
 			if (key && ticketFolder && !this._isPreviewMode) {

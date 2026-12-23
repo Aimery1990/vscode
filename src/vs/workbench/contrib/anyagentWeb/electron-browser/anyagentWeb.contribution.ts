@@ -503,7 +503,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				}
 				const data = toolTextToResult(text);
 				// UI-112: the workspaces in the Managed Workspaces panel's order (pinned first, like the panel; read only)
-				const answer: unknown = method === 'getTree' ? treeResultForWeb(data)
+				let answer: unknown = method === 'getTree' ? treeResultForWeb(data)
 					: method === 'listWorkspaces' ? workspacesResultForWeb(data, this.storageService.get(accountStorageKey(WORKSPACE_PINS_STORAGE_KEY, this.storageService), StorageScope.PROFILE))
 						: data;
 				// UI-111: what the website needs to draw the tree and the ticket page like this app (never fails the answer)
@@ -512,6 +512,9 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 					if (method === 'getTree') {
 						await this.details.addTreeDetails(answer as Parameters<AnyAgentWebDetails['addTreeDetails']>[0]);
 					} else if (method === 'getTicket' && answer && typeof answer === 'object' && !Array.isArray(answer) && typeof (answer as Record<string, unknown>).ticket_id === 'string') {
+						if ((answer as Record<string, unknown>).overview === true) {
+							answer = await this.details.wholeTicket(answer as Record<string, unknown>);
+						}
 						await this.details.addTicketDetails(answer as Record<string, unknown>);
 					}
 				} catch {
