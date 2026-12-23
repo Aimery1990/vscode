@@ -71,13 +71,15 @@ import { AgentCentralProgressView, IAgentProgressRowCopy } from './agentCentralP
 import { AGENT_CENTRAL_WEB_PROMPT, IWebChatMemoryLocation, IWebMemoryList, webFolderPath, webMemorySource, IWebChatImageResult, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webHideHomeFolder, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, progressRowCopyTexts, webToolBlockTexts } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
-import { renderIntentTimeline } from '../../aiAgent/browser/intentTimelineView.js';
+import { intentStepLinks, renderIntentTimeline } from '../../aiAgent/browser/intentTimelineView.js';
+import { linkOwnStepLines } from '../../aiAgent/browser/stepLinks.js';
 import { ThrottledDraw } from '../../aiAgent/browser/liveDraw.js';
 import { answeredByConclusion, IIntentTimeline, readIntentTimeline, stepCallTexts, stripFinalEval, unfixedChangesText } from '../../aiAgent/common/intentPlan.js';
 import { AGENT_CENTRAL_LATEST_MESSAGE_RULE, AGENT_CENTRAL_REAL_TOOLS_RULE, AgentCentralClaimGuard, FAKE_CLAIM_NUDGE_SHOWN } from '../common/agentCentralClaimGuard.js';
 import { centralCheckContext, centralCheckGoesOnLine, centralCheckMissingLine, centralRewriteLine } from '../common/agentCentralCompletionCheck.js';
 import { COMPLETION_RECHECKS, completionContinueMessage, completionStepText, confirmFalseClaim, FALSE_CLAIM_CORRECTIONS, FALSE_CLAIM_IGNORED, unsureClaimMessage } from '../../aiAgent/common/completionCheck.js';
 import { ICommitMade } from '../../aiAgent/common/runEvidence.js';
+import { IWebSteps, IWebStepsRequest, webStepsOf } from '../../aiAgent/common/webSteps.js';
 import { AnswerLanguage, answerLanguageMismatch, answerLanguageOf, answerLanguageRule, rewriteRequest, rewriteSystemPrompt } from '../../aiAgent/common/answerLanguage.js';
 import { runCompletionCheck } from '../../aiAgent/browser/completionCheckRunner.js';
 import { createCentralReferenceCheck } from '../common/agentCentralReferenceCheck.js';
@@ -453,6 +455,8 @@ interface IWebReply {
 	readonly cts: CancellationTokenSource;
 	/** CI-223: where its permission requests show on the computer (inside its bubble when the chat is shown) */
 	readonly permissionHost: HTMLElement;
+	/** UI-208: the answer's timeline so far */
+	readonly intent: () => IIntentTimeline | undefined;
 	/** CI-223: redraws its bubble on the computer (set while the chat is shown) */
 	onProgress?: () => void;
 }
@@ -3655,7 +3659,7 @@ export class CenteredChatWidget extends Disposable {
 		// website and in this reply's bubble on the computer; the first answer wins), the same limits and no time-out
 		const badge = `${model.modelId || 'default model'} (${model.cred.providerId.toUpperCase()})`;
 		const cts = new CancellationTokenSource();
-		const reply: IWebReply = { messageId: generateUuid(), text: '', done: false, progress: new AgentCentralProgress(AGENT_CENTRAL_MAX_STEPS), fullTexts: [], badge, cts, permissionHost: $('.centered-chat-permission-requests') };
+		const reply: IWebReply = { messageId: generateUuid(), text: '', done: false, progress: new AgentCentralProgress(AGENT_CENTRAL_MAX_STEPS), fullTexts: [], badge, cts, permissionHost: $('.centered-chat-permission-requests'), intent: () => webExtras.intent };
 		const webExtras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: reply.fullTexts, claimGuard: new AgentCentralClaimGuard(), permissionHost: reply.permissionHost, userWords: content };
 		this.webReplies.set(session.id, reply);
 		webAnsweringSessions.add(session.id);
@@ -4021,6 +4025,22 @@ export class CenteredChatWidget extends Disposable {
 		};
 	}
 
+	/** UI-208: the steps of one answer (also of the one being written) for the website. */
+	public webChatSteps(sessionId: string, messageId: string, request: IWebStepsRequest, home: string | undefined): IWebSteps {
+		this.assertChatsAllowed();
+		this.ensureSessionsLoaded();
+		const session = this.sessions.find(s => s.id === sessionId && (s.source === 'web' || hasChatMessages(s)));
+		const reply = this.webReplies.get(sessionId);
+		const live = reply && !reply.done && reply.messageId === messageId ? reply : undefined;
+		const saved = live ? undefined : session?.messages.find((m, i) => webMessageId(m, i) === messageId);
+		if (!session || (!live && !saved)) {
+			throw new Error('This answer is not on the computer any more.');
+		}
+		const timeline = live ? live.intent() : readIntentTimeline(saved?.intent);
+		const texts = timeline ? stepCallTexts(timeline, webToolBlockTexts(expandFullTexts(live?.text ?? saved?.content ?? '', live?.fullTexts ?? saved?.fullTexts)), true) : undefined;
+		return webStepsOf(timeline, i => texts?.get(i), !!live, request, t => webSafeText(webImagePlaceholders(t), home));
+	}
+
 	/** The messages of a saved chat as the website shows them, with the reply the computer is writing now. */
 	private webChatMessages(sessionId: string, home: string | undefined): { session: IChatSessionRecord; messages: IWebChatMessage[]; busy: boolean } {
 		this.assertChatsAllowed();
@@ -4031,6 +4051,7 @@ export class CenteredChatWidget extends Disposable {
 		}
 		// UI-160: complete texts for the website's Copy (home as ~, secrets masked, pictures as placeholders)
 		const safe = (t: string) => webSafeText(webImagePlaceholders(t), home);
+		const stepCount = (t: IIntentTimeline | undefined) => { const n = t?.entries.filter(e => e.k === 'step').length; return n ? { step_count: n } : {}; };
 		const messages: IWebChatMessage[] = session.messages.map((m, i) => {
 			// CI-162: the "Memory updated" lines of an answer (Undo through memory.undo)
 			const lines = m.role === 'assistant' ? webMemoryChangeLines(m.memoryChanges, describeMemoryChange) : undefined;
@@ -4046,14 +4067,14 @@ export class CenteredChatWidget extends Disposable {
 			return {
 				id: webMessageId(m, i), role: m.role, text, ...(copy !== undefined ? { copy_text: copy } : {}), done: true, ...(attachments ? { attachments } : {}),
 				...(m.timestamp ? { time: m.timestamp } : {}), ...(m.locatorTag ? { tag: webSafeText(m.locatorTag, home) } : {}),
-				...(lines ? { memory_changes: lines } : {}), ...(progress ? { progress } : {})
+				...(lines ? { memory_changes: lines } : {}), ...(progress ? { progress } : {}), ...stepCount(readIntentTimeline(m.intent))
 			};
 		});
 		const reply = this.webReplies.get(sessionId);
 		const busy = (!!reply && !reply.done) || webAnsweringSessions.has(sessionId) || desktopAnsweringSessions.has(sessionId);
 		if (reply && !reply.done) {
 			// UI-154: what the computer is doing right now (status line, step rows); UI-160: the rows' whole texts so far
-			messages.push({ id: reply.messageId, role: 'assistant', text: webChatText('assistant', reply.text, home), done: false, progress: webProgressWithFullTexts(reply.progress.toWeb(), reply.text, reply.fullTexts, safe) });
+			messages.push({ id: reply.messageId, role: 'assistant', text: webChatText('assistant', reply.text, home), done: false, progress: webProgressWithFullTexts(reply.progress.toWeb(), reply.text, reply.fullTexts, safe), ...stepCount(reply.intent()) });
 		}
 		// CI-160: a failed compression is shown on the web above the answer it concerns (the saved answer is not changed)
 		const failure = session.summaryFailure;
@@ -4162,8 +4183,9 @@ export class CenteredChatWidget extends Disposable {
 				}
 				// UI-188: how the AI worked: the items it understood, the order and the steps per item (also after a restart)
 				const savedIntent = readIntentTimeline(msg.intent);
+				let savedIntentHost: HTMLElement | undefined;
 				if (savedIntent) {
-					this.drawIntent(append(aiMsg, $('.centered-chat-intent')), savedIntent, () => msg.content, () => msg.fullTexts, new Set<number>(), false);
+					this.drawIntent(savedIntentHost = append(aiMsg, $('.centered-chat-intent')), savedIntent, () => msg.content, () => msg.fullTexts, new Set<number>(), false);
 				}
 				const aiContent = append(aiMsg, $('.centered-chat-ai-markdown-content'));
 				aiContent.classList.add(RENDERED_MARKDOWN_CLASS); // UI-177: a selection in it becomes Markdown again
@@ -4177,6 +4199,10 @@ export class CenteredChatWidget extends Disposable {
 				this.messageDisposables.add(this.renderAnswerText(aiContent, msg.content || '...', expanded));
 				this.injectCopyButtons(aiContent, msg.fullTexts);
 				this.foldLongBlocks(aiContent, expanded);
+				if (savedIntent) {
+					// UI-208: "Not fixed: step 3 ..." goes to the step
+					linkOwnStepLines(aiContent, intentStepLinks(savedIntent, () => savedIntentHost));
+				}
 
 				const aiFooter = append(aiMsg, $('.centered-chat-msg-footer'));
 				aiFooter.style.display = 'flex';
@@ -6015,6 +6041,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				typingCursor.remove();
 			} catch { }
 			this.injectCopyButtons(aiContent, extras.fullTexts);
+			if (extras.intent) {
+				linkOwnStepLines(aiContent, intentStepLinks(extras.intent, () => intentHost));
+			}
 
 			// AI Message Footer with Time and Bottom Copy Button
 			const aiFooter = append(aiMsg, $('.centered-chat-msg-footer'));

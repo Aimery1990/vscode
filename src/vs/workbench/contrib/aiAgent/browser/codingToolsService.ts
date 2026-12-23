@@ -24,7 +24,7 @@ import { CENTRAL_REFUSAL_ADVICE, parseAccessRefusal, permissionRefusal, refusalR
 import { classifyCommand, CommandKind, ICommandClass, RiskKind } from '../common/commandKind.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, parseGitState } from '../common/runEvidence.js';
-import { IRepoChanges, IRepoEvidenceHost, IRepoSnapshot, repoChangesSince, takeRepoSnapshot } from './repoEvidence.js';
+import { filesOfNewCommits, GitRead, sameText, textInCommit } from './repoEvidence.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
 import { builtInNameGlobs, builtInNameRules, normalizeLocation } from '../common/agentProtection.js';
 import { injectExcludes, isContentSource } from '../common/commandInjection.js';
@@ -114,10 +114,6 @@ export interface ICodingToolsService {
 	checkReferences(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>, query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined>;
 	/** CI-202: the folder to offer for a refused path's folder: its git project root, else the folder itself. */
 	suggestFolder(folder: string): Promise<string>;
-	/** CI-252: the repositories of the folders of `ctx` now, to compare with {@link repoChanges} later (undefined: none). */
-	repoSnapshot(ctx: ICodingToolContext): Promise<IRepoSnapshot | undefined>;
-	/** CI-252: what differs since the snapshot, and the files of these commits; protected locations are left out. */
-	repoChanges(ctx: ICodingToolContext, start: IRepoSnapshot, commits: readonly string[]): Promise<IRepoChanges>;
 	/** CI-202: stores Agent Central's "Always allow" / "Allow all" of a permission request (the user's click only). */
 	applyCentralAnswer(request: IPermissionRequest, answer: IPermissionAnswer): Promise<void>;
 	/**
@@ -219,12 +215,18 @@ const MAX_DIFF_SOURCE_BYTES = 2 * 1024 * 1024;
 const MAX_COMPARED_REPO_FILES = 200;
 /** CI-251: a repository that takes longer to ask for its state is not asked again. */
 const SLOW_GIT_STATE_MS = 2000;
+/** CI-252: the texts kept of the files that were changed before a command, together (characters). */
+const MAX_TEXTS_BEFORE = 8 * 1024 * 1024;
+/** Stands for a text that is not read: a file that may hold secrets. */
+const NOT_READ = '(not shown: it may hold secrets)';
 
 /** CI-251: a repository before a command: its state and when each changed file was last written. */
 interface IRepoBefore {
 	readonly root: string;
 	readonly state: IGitState;
 	readonly stamps: ReadonlyMap<string, string>;
+	/** CI-252: the text of those files (not of protected ones, nor beyond MAX_TEXTS_BEFORE). */
+	readonly texts: ReadonlyMap<string, string | undefined>;
 	readonly at: number;
 }
 
@@ -660,55 +662,6 @@ export class CodingToolsService implements ICodingToolsService {
 			return undefined;
 		}
 		return { ...fail(`Not run: this Shell script needs the user's OK (it ${kind.reason}).`), ask: { kind: 'high', project, command: script, risks: kind.risks, reason: kind.reason } };
-	}
-
-	/** CI-252 */
-	async repoSnapshot(ctx: ICodingToolContext): Promise<IRepoSnapshot | undefined> {
-		const roots = new Set<string>();
-		for (const folder of ctx.allowedFolders) {
-			const g = await this.guard(ctx, folder, 'folder');
-			const root = isRun(g) ? undefined : await this.gitRootOf(g.real, ctx);
-			if (root) {
-				roots.add(root);
-			}
-		}
-		const host = roots.size ? this.repoEvidenceHost(ctx) : undefined;
-		return host && takeRepoSnapshot(host, [...roots].slice(0, 3));
-	}
-
-	/** CI-252 */
-	async repoChanges(ctx: ICodingToolContext, start: IRepoSnapshot, commits: readonly string[]): Promise<IRepoChanges> {
-		const host = this.repoEvidenceHost(ctx);
-		return host ? repoChangesSince(host, start, commits) : { files: [], commits: new Map(), more: 0 };
-	}
-
-	private repoEvidenceHost(ctx: ICodingToolContext): IRepoEvidenceHost | undefined {
-		let git: ILocalGitService;
-		try {
-			git = this.instantiationService.invokeFunction(a => a.get(ILocalGitService));
-		} catch {
-			return undefined;
-		}
-		const tests = new Map<string, Promise<ProtectedPathTest>>();
-		return {
-			git: async (args, cwd) => {
-				try {
-					return await git.exec(generateUuid(), args, { cwd, timeoutMs: 10_000, maxOutputBytes: MAX_DIFF_SOURCE_BYTES });
-				} catch {
-					return undefined;
-				}
-			},
-			read: path => this.contentForDiff(path),
-			join: (root, rel) => this.path.join(root, rel),
-			isProtected: async (root, rel) => {
-				let test = tests.get(root);
-				if (!test) {
-					test = this.lookupFor(root, ctx).then(look => this.outputTest(look, root, root));
-					tests.set(root, test);
-				}
-				return isLikelySecretPath(rel) || isProjectMapIndexPath(this.path.join(root, rel)) || (await test)(rel, 'repo');
-			}
-		};
 	}
 
 	/** CI-217: the protected locations near `folder`, for this one call (dropped with it). */
@@ -1508,7 +1461,7 @@ export class CodingToolsService implements ICodingToolsService {
 	}
 
 	/** CI-251: what git and the files say before a command that may change things, for each repository it works in. */
-	private async reposBefore(svc: ILocalGitService, cls: ICommandClass, checked: { readonly cwd: string; readonly repo?: string }, ctx: ICodingToolContext): Promise<IRepoBefore[]> {
+	private async reposBefore(svc: ILocalGitService, cls: ICommandClass, checked: { readonly cwd: string; readonly repo?: string }, look: IProtectedLookup, ctx: ICodingToolContext): Promise<IRepoBefore[]> {
 		const roots = new Set<string>(checked.repo ? [checked.repo] : []);
 		for (const item of cls.paths.filter(x => x.role === 'cd' && this.path.isAbsolute(x.path))) {
 			const g = await this.guard(ctx, item.path, 'path', 'change');
@@ -1529,10 +1482,19 @@ export class CodingToolsService implements ICodingToolsService {
 			}
 			if (state) {
 				const stamps = new Map<string, string>();
+				const texts = new Map<string, string | undefined>();
+				const isProtected = this.outputTest(look, checked.cwd, root);
+				let left = MAX_TEXTS_BEFORE;
 				for (const rel of [...state.files.keys()].slice(0, MAX_COMPARED_REPO_FILES)) {
-					stamps.set(rel, (await this.fileStamp(this.path.join(root, rel))).stamp);
+					const path = this.path.join(root, rel);
+					stamps.set(rel, (await this.fileStamp(path)).stamp);
+					if (left > 0 && !isLikelySecretPath(rel) && !isProtected(rel, 'repo')) {
+						const text = await this.contentForDiff(path);
+						texts.set(rel, text);
+						left -= text?.length ?? 0;
+					}
 				}
-				out.push({ root, state, stamps, at: Date.now() });
+				out.push({ root, state, stamps, texts, at: Date.now() });
 			}
 		}
 		return out;
@@ -1565,9 +1527,20 @@ export class CodingToolsService implements ICodingToolsService {
 		if (!now) {
 			return { files: [], commits: [] };
 		}
+		const git: GitRead = async args => {
+			try {
+				return await svc.exec(generateUuid(), args, { cwd: before.root, timeoutMs: 5000, maxOutputBytes: MAX_DIFF_SOURCE_BYTES });
+			} catch {
+				return undefined;
+			}
+		};
 		const moved = now.head !== before.state.head;
+		const log = moved ? await git(GIT_HEAD_LOG_ARGS) : undefined;
+		const commits = log?.exitCode === 0 ? newCommits(log.stdout, before.state.head) : [];
+		// "edit and commit" in one command: git lists such a file in the commit only
+		const committed = new Set(await filesOfNewCommits(git, commits, before.at));
 		const files: IFileBeforeAfter[] = [];
-		for (const rel of new Set([...before.stamps.keys(), ...now.files.keys()])) {
+		for (const rel of new Set([...before.stamps.keys(), ...now.files.keys(), ...committed])) {
 			if (files.length >= MAX_COMPARED_REPO_FILES) {
 				break;
 			}
@@ -1578,17 +1551,19 @@ export class CodingToolsService implements ICodingToolsService {
 			}
 			const s = await this.fileStamp(path);
 			// a file listed only now: changed, unless only the commit it is compared with moved
-			const changed = stamp !== undefined ? s.stamp !== stamp : !moved || !s.stamp || s.mtime >= before.at - 1000;
-			if (changed && !isProtected(rel, 'repo') && !isProjectMapIndexPath(path)) {
-				files.push({ path, ...(stamp === '' || now.files.get(rel)?.isNew && stamp === undefined ? {} : { before: '(its content before the command)' }), after: s.stamp ? await this.contentForDiff(path) : undefined });
+			const changed = stamp !== undefined ? s.stamp !== stamp : !moved || !s.stamp || committed.has(rel) || s.mtime >= before.at - 1000;
+			if (!changed || isProtected(rel, 'repo') || isProjectMapIndexPath(path)) {
+				continue;
 			}
-		}
-		let commits: readonly ICommitMade[] = [];
-		if (moved) {
-			try {
-				const log = await svc.exec(generateUuid(), GIT_HEAD_LOG_ARGS, { cwd: before.root, timeoutMs: 5000, maxOutputBytes: 64 * 1024 });
-				commits = log.exitCode === 0 ? newCommits(log.stdout, before.state.head) : [];
-			} catch { /* not known */ }
+			const secret = isLikelySecretPath(rel);
+			const old = stamp === '' || (stamp === undefined && now.files.get(rel)?.isNew) ? undefined
+				: secret ? NOT_READ
+					: stamp === undefined ? await textInCommit(git, before.state.head, rel)
+						: before.texts.has(rel) ? before.texts.get(rel) : '(its content before the command)';
+			const text = !s.stamp ? undefined : secret ? `${NOT_READ} (changed)` : await this.contentForDiff(path);
+			if (!sameText(old, text)) {
+				files.push({ path, ...(old !== undefined ? { before: old } : {}), after: text });
+			}
 		}
 		return { files, commits };
 	}
@@ -1696,7 +1671,7 @@ export class CodingToolsService implements ICodingToolsService {
 			// CI-217 / CI-234: what the excludes or the listing filter really leave out (checked before it runs)
 			const leftBefore = script !== command || listing ? await this.wouldLeaveOut(cls, checked, ctx, script !== command) : [];
 			const compared = ctx.watchedFiles && kind !== 'read' ? await this.contentsOf([...(checked.files ?? []), ...ctx.watchedFiles], ctx) : undefined;
-			const repos = compared ? await this.reposBefore(svc, cls, checked, ctx) : [];
+			const repos = compared ? await this.reposBefore(svc, cls, checked, look, ctx) : [];
 			const r = await svc.execShell(opId, {
 				shell: isMacintosh ? 'zsh' : 'bash',
 				platformShell: true,

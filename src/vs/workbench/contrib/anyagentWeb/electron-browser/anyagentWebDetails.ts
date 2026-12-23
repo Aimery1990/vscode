@@ -14,6 +14,9 @@ import { IWorkflowExecutionService } from '../../workflowsManager/common/workflo
 import { relativePath, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { compactToolData } from '../../aiAgent/common/toolResultFit.js';
+import { TicketDataEngine } from '../../workspacesExplorer/browser/tools/ticketDataEngine.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { buildCustomModulesVisualMap, CustomModulesVisualMap, resolveTicketTypeVisual } from '../../workspacesExplorer/browser/ticketRowVisuals.js';
@@ -27,12 +30,14 @@ import { EntityDetailEditor } from '../../workspacesExplorer/browser/entityDetai
 import { readTicketLabels } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { readTicketMdForFields } from '../../workspacesExplorer/common/ticketMdRead.js';
 import { IWorkspaceItem, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { addAiAgentSettingsForWeb } from '../common/anyagentWebAiAgent.js';
+import { addAiAgentSettingsForWeb, withoutRunDetailsForWeb } from '../common/anyagentWebAiAgent.js';
 import { addWebFolderNodes, IAnyAgentWebCountPill, IAnyAgentWebProblemTicket, IAnyAgentWebTreeNode, webFolderNodes } from '../common/anyagentWebRequests.js';
 
 /** At most this many Work Log entries (newest first) and characters per entry go to the website. */
 const WORKLOG_MAX_ENTRIES = 30;
 const WORKLOG_MAX_BODY = 6000;
+/** UI-208: a ticket longer than this is shown as an overview (the relay takes at most 5 MB per answer). */
+const MAX_TICKET_CHARS = 1_000_000;
 
 const NOTHING_HIDDEN = new Set<never>();
 
@@ -60,7 +65,8 @@ export class AnyAgentWebDetails {
 		@ICustomModulesService private readonly customModulesService: ICustomModulesService,
 		@IFileService private readonly fileService: IFileService,
 		@IHumanDecisionService private readonly decisions: IHumanDecisionService,
-		@IWorkflowExecutionService private readonly workflowExecution: IWorkflowExecutionService
+		@IWorkflowExecutionService private readonly workflowExecution: IWorkflowExecutionService,
+		@IInstantiationService private readonly instantiationService: IInstantiationService
 	) { }
 
 	/** UI-197: the tickets (folder keys) a decision waits on: its own ticket, and the workflow whose run waits. */
@@ -256,6 +262,18 @@ export class AnyAgentWebDetails {
 			}
 		}
 	}
+
+	/**
+	 * UI-208: the whole ticket for the page. The tool gives the AI an overview without values when a ticket is large (e.g.
+	 * after a long AI Agent run), and the page then had no cards at all.
+	 */
+	async wholeTicket(overview: Record<string, unknown>): Promise<Record<string, unknown>> {
+		this.ticketEngine ??= this.instantiationService.createInstance(TicketDataEngine);
+		const data = compactToolData(await this.ticketEngine.getTicketDataForTool(String(overview.workspace_id ?? ''), String(overview.ticket_path ?? overview.ticket_id ?? '')));
+		const whole = withoutRunDetailsForWeb(data as unknown as Record<string, unknown>);
+		return JSON.stringify(whole).length > MAX_TICKET_CHARS ? overview : whole;
+	}
+	private ticketEngine: TicketDataEngine | undefined;
 
 	/** Adds the type visual and the Work Log entries (newest first) to a getTicket answer. */
 	async addTicketDetails(result: Record<string, unknown>): Promise<void> {

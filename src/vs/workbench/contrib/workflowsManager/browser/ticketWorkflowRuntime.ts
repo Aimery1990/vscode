@@ -6930,9 +6930,6 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				run: (toolId, args, token, ctx) => codingService.run(toolId, args, ctx ?? context, token),
 				overview: () => codingService.projectOverview(context),
 				suggestFolder: folder => codingService.suggestFolder(folder),
-				// CI-252: what commands changed, for the review of the finished work
-				repoSnapshot: () => codingService.repoSnapshot(context),
-				repoChanges: (start, commits) => codingService.repoChanges(context, start, commits),
 				// CI-201: the paths and names of the final answer and the documents it wrote are looked up (no model call)
 				checkReferences: query => codingService.checkReferences(context, query),
 				// CI-204: files to attach only from the card's folders (checked against the folders at that moment)

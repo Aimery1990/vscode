@@ -160,8 +160,6 @@ export interface IDeliveryInput {
 	readonly timeline: IIntentTimeline;
 	readonly steps: readonly IDeliveryStep[];
 	readonly changes: readonly IAiAgentChange[];
-	/** Files that differ since the start, but no step of this run is known to have changed them. */
-	readonly otherChanges?: readonly string[];
 	readonly tests: readonly string[];
 }
 
@@ -274,13 +272,12 @@ export function deliveryRequest(input: IDeliveryInput): { text: string; shown: s
 		{ title: 'STEPS (in order)', text: stepsText(input.timeline, input.steps) },
 		...(input.tests.length ? [{ title: 'EXISTING TESTS THAT NAME A CHANGED FILE', text: input.tests.map(f => `- ${f}`).join('\n') }] : []),
 		...(earlier.length ? [{ title: 'CHANGED IN AN EARLIER ROUND (not shown)', text: earlier.join(', ') }] : []),
-		{ title: 'CHANGES', text: changes.text, long: true },
-		...(input.otherChanges?.length ? [{ title: 'ALSO CHANGED SINCE THE START (not by a step that is known; not shown)', text: clip(input.otherChanges.join(', '), 4000) }] : [])
+		{ title: 'CHANGES', text: changes.text, long: true }
 	];
 	return {
 		text: [...parts.map(p => `=== ${p.title} ===\n${p.text}`), 'Review it now. JSON only.'].join('\n\n'),
 		shown: parts.map(p => `=== ${p.title} ===\n${p.long ? `(${p.text.length} characters)` : p.text}`).join('\n\n'),
-		lookUp: changes.cut || earlier.length > 0 || specLeft < 0 || !!input.otherChanges?.length
+		lookUp: changes.cut || earlier.length > 0 || specLeft < 0
 	};
 }
 

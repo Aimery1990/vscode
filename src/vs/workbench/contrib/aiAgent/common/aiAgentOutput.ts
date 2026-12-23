@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { IIntentTimeline, stepCallTexts } from './intentPlan.js';
 import { AgentStopReason } from './agentLoop.js';
 import { explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, IAiAgentRunRecord, IAiAgentTraceEntry, pickAiAgentRunRecord } from './aiAgentConfig.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -73,6 +74,15 @@ export function toolsUsedOfTrace(trace: readonly IAiAgentTraceEntry[]): string[]
 		}
 	}
 	return [...counts].map(([tool, n]) => n > 1 ? `${tool} ×${n}` : tool);
+}
+
+/** The tool call (its place in the trace; -1: not kept) of each step entry of a card's timeline. */
+export function callOfSteps(intent: IIntentTimeline, trace: readonly IAiAgentTraceEntry[]): Map<number, number> {
+	const calls = trace.map((t, i) => ({ t, i })).filter(({ t }) => (t.kind === 'tool' || t.kind === 'blocked') && !t.sub).map(({ t, i }) => ({ tool: t.tool ?? '', text: String(i) }));
+	// a workflow node keeps only the last steps (UI-173): they line up from the end; the first steps have no text
+	const steps = intent.entries.filter(x => x.k === 'step');
+	const missing = steps.slice(0, Math.max(0, steps.length - calls.length)).map(x => ({ tool: x.k === 'step' ? x.tool : '', text: '-1' }));
+	return new Map([...stepCallTexts(intent, [...missing, ...calls], false)].map(([step, i]) => [step, Number(i)]));
 }
 
 /** UI-186: the agent's own calls that failed or were not run: "anyagent_edit_components: <first words of the error>". */

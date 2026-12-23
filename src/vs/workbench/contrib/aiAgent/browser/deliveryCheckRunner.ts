@@ -9,11 +9,11 @@ import { IAiAgentTraceEntry } from '../common/aiAgentConfig.js';
 import { LIST_FILES_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, unifiedDiff } from '../common/codingTools.js';
 import { callWorked, coveringTests, coveringTestsSearch, DELIVERY_CHECK, DELIVERY_EXTRA_CALLS, DELIVERY_EXTRA_TOKENS, DELIVERY_GRACE_CALLS, DELIVERY_MAX_REVIEWS, DELIVERY_REVIEW_STEPS, DELIVERY_REVIEW_TOKENS, DELIVERY_SYSTEM_PROMPT, DELIVERY_TIMEOUT_MS, deliveryMessage, deliveryRequest, deliverySkippedNotice, deliveryStepText, documentsNamedIn, goesBack, IDeliveryDocument, IDeliveryStep, isNamedFile, needsDeliveryCheck, readDeliveryReply, withoutNewWork } from '../common/deliveryCheck.js';
 import { IDeliveryVerdict } from '../common/deliveryState.js';
+import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { IIntentTimeline } from '../common/intentPlan.js';
 import { isCheckedDocument } from '../common/referenceCheck.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
-import { IRepoChanges, IRepoSnapshot } from './repoEvidence.js';
 
 /*
  * CI-252: the review of an AI Agent card's finished work (common/deliveryCheck.ts), one object per run. It records the
@@ -32,9 +32,8 @@ export interface IDeliveryHost {
 	changes(): readonly IAiAgentChange[];
 	/** The name a file has in the plan and the steps. */
 	shown(path: string): string;
-	/** The repositories before the first change, and what differs since (none: only the file tools' changes are known). */
-	repoSnapshot?(): Promise<IRepoSnapshot | undefined>;
-	repoChanges?(start: IRepoSnapshot, commits: readonly string[]): Promise<IRepoChanges>;
+	/** The files commands changed (CI-251's evidence), by path: the text before the run's first change of each, and now. */
+	commandFiles(): ReadonlyMap<string, IFileBeforeAfter>;
 	/** The files the run created or changed itself, and the files it read. */
 	ownFiles(): { readonly created: readonly string[]; readonly changed: readonly string[]; readonly read: readonly string[] };
 	/** The read tools the card has (never one that asks the user: what is refused is not read). */
@@ -71,9 +70,6 @@ export class DeliveryCheck {
 	private extraTokens = 0;
 	private extraCalls = 0;
 	private callsAfterLimit = 0;
-	private start: Promise<IRepoSnapshot | undefined> | undefined;
-	/** The files and commits of the steps, by step number. */
-	private readonly made = new Map<number, { readonly files: readonly string[]; readonly commits: readonly string[] }>();
 
 	constructor(private readonly host: IDeliveryHost) { }
 
@@ -87,64 +83,20 @@ export class DeliveryCheck {
 		return this.sentBack > 0;
 	}
 
-	/** Before a call that may change something for the first time: how the repositories are now. */
-	async beforeCall(call: IAgentToolCall): Promise<void> {
-		if (this.start || !this.host.repoSnapshot || (call.name === RUN_COMMAND_TOOL ? this.host.isReadCommand(String(call.args.command ?? '')) : this.host.isReadTool(call.name))) {
-			return;
-		}
-		this.start = this.host.repoSnapshot().catch(() => undefined);
-		await this.start;
-	}
-
-	/**
-	 * What commands changed goes into the steps and the changes: the text before the run against the text now, for each
-	 * file a step of this run changed or committed. What else differs (somebody else, a pull) is only named.
-	 */
-	private async withCommandChanges(): Promise<{ changes: readonly IAiAgentChange[]; created: string[]; changed: string[]; others: string[] }> {
-		const { host, steps, made } = this;
+	/** The changes of the file tools and of commands together. */
+	private withCommandChanges(): { changes: readonly IAiAgentChange[]; created: string[]; changed: string[] } {
+		const { host } = this;
 		const own = host.ownFiles();
-		const none = { changes: host.changes(), created: [...own.created], changed: [...own.changed], others: [] };
-		const start = await this.start;
-		const commits = [...made.values()].flatMap(m => m.commits);
-		if (!start || !host.repoChanges) {
-			return none;
-		}
-		let found: IRepoChanges;
-		try {
-			found = await host.repoChanges(start, commits);
-		} catch {
-			return none;
-		}
-		const dirty = new Set(start.repos.flatMap(r => [...r.texts.keys()].map(rel => `${r.root.replace(/[/\\]+$/, '')}/${rel}`)));
-		const mine = new Set(own.changed);
-		steps.forEach((s, i) => {
-			const m = made.get(s.no);
-			m?.files.forEach(f => mine.add(f));
-			// "edit and commit" in one command: a committed file no step is known to have changed was changed by it
-			const fresh = (m?.commits ?? []).flatMap(id => found.commits.get(id) ?? []).filter(f => !mine.has(f) && !dirty.has(f.replace(/\\/g, '/')) && found.files.some(x => x.path === f));
-			if (fresh.length) {
-				fresh.forEach(f => mine.add(f));
-				steps[i] = { ...s, changed: [...new Set([...s.changed, ...fresh.map(f => host.shown(f))])] };
-			}
-		});
+		const files = [...host.commandFiles().values()].filter(f => f.before !== f.after);
 		let changes = host.changes();
-		const others: string[] = [];
-		for (const f of found.files) {
+		for (const f of files) {
 			const shown = host.shown(f.path);
-			if (mine.has(f.path)) {
-				changes = setFileChange(changes, f.path, fileChangeItem(f.path, f.before, f.after, RUN_COMMAND_TOOL, unifiedDiff(shown, f.before, f.after), shown));
-			} else {
-				others.push(shown);
-			}
+			changes = setFileChange(changes, f.path, fileChangeItem(f.path, f.before, f.after, RUN_COMMAND_TOOL, unifiedDiff(shown, f.before, f.after), shown));
 		}
-		if (found.more) {
-			others.push(`and ${found.more} more`);
-		}
-		const real = found.files.filter(f => mine.has(f.path));
 		return {
-			changes, others,
-			created: [...new Set([...own.created, ...real.filter(f => f.before === undefined).map(f => f.path)])],
-			changed: [...new Set([...own.changed, ...real.map(f => f.path)])]
+			changes,
+			created: [...new Set([...own.created, ...files.filter(f => f.before === undefined).map(f => f.path)])],
+			changed: [...new Set([...own.changed, ...files.map(f => f.path)])]
 		};
 	}
 
@@ -155,9 +107,6 @@ export class DeliveryCheck {
 			return;
 		}
 		const command = call.name === RUN_COMMAND_TOOL && typeof call.args.command === 'string' ? call.args.command : undefined;
-		if (outcome.changedFiles?.length || outcome.commits?.length) {
-			this.made.set(last.no, { files: command !== undefined ? outcome.changedFiles ?? [] : [], commits: (outcome.commits ?? []).map(c => c.id) });
-		}
 		this.steps.push({
 			no: last.no, tool: call.name,
 			call: this.host.mask((command ?? JSON.stringify(call.args)).slice(0, 4000)),
@@ -227,9 +176,9 @@ export class DeliveryCheck {
 			return { notice: deliverySkippedNotice(error), ...(usage ? { subUsage: { [model]: usage } } : {}), entry: { args: shown, text: deliveryStepText(undefined, false, error), isError: true, durationMs: Date.now() - started, sub: { tool: DELIVERY_CHECK, model, step: n } } };
 		};
 		try {
-			const own = await this.withCommandChanges();
+			const own = this.withCommandChanges();
 			const [documents, tests] = await Promise.all([this.documents(own.changed, token), this.existingTests(own, token)]);
-			const input = { goal: host.goal, rules: host.rules, documents, timeline: t, steps, changes: own.changes, otherChanges: own.others, tests };
+			const input = { goal: host.goal, rules: host.rules, documents, timeline: t, steps, changes: own.changes, tests };
 			const request = deliveryRequest(input);
 			shown = host.mask(request.shown);
 			const text = host.mask(request.text);

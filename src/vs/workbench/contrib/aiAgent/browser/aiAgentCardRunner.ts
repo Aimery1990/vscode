@@ -55,7 +55,6 @@ import { commitName, effectText, RunEvidence } from '../common/runEvidence.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import { codeWordsOf, extractReferences, IRefSource, SeenInToolResults, isCheckedDocument, judgeReferences, mergeReferenceAnswers, REFERENCE_CHECK, REFERENCE_CHECK_BY, REFERENCE_RECHECKS, referenceCheckMessage, referenceQuery, referenceStepArgs, referenceStepSummary, referenceStepText, referenceUnverifiedNotice } from '../common/referenceCheck.js';
 import { DeliveryCheck } from './deliveryCheckRunner.js';
-import { IRepoChanges, IRepoSnapshot } from './repoEvidence.js';
 import { DELIVERY_FINISH_NOW } from '../common/deliveryCheck.js';
 import { deliveryText, runShortfall } from '../common/deliveryState.js';
 import { registerLeftOut } from '../common/leftOutCalls.js';
@@ -115,9 +114,6 @@ export interface IAiAgentCardDeps {
 		suggestFolder?(folder: string): Promise<string>;
 		/** CI-201: looks up the paths and names of the final answer (and the documents the run wrote) in the folders' project map; no model call. */
 		checkReferences?(query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined>;
-		/** CI-252: the repositories of the folders before the run's first change, and what differs since. */
-		repoSnapshot?(): Promise<IRepoSnapshot | undefined>;
-		repoChanges?(start: IRepoSnapshot, commits: readonly string[]): Promise<IRepoChanges>;
 		/** CI-204: the refusal of a call's attachment paths outside `ctx`'s folders (or a secret file); undefined: all fine. */
 		checkAttachments?(toolId: string, args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun | undefined>;
 		/** CI-216: stores a grant Agent Central and the cards share (a project's changes, git push); true when it was one. */
@@ -547,6 +543,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const changed = () => aiAgentLiveRuns.changed(input.cardKey);
 		/** CI-188: each file's content before this run first touched it (undefined: it did not exist). */
 		const filesBefore = new Map<string, string | undefined>();
+		/** CI-252: the files commands changed: the text before the run's first change, and now. */
+		const commandChanged = new Map<string, IFileBeforeAfter>();
 		/** CI-201: each file's content after this run's last change (undefined: deleted). */
 		const filesAfter = new Map<string, string | undefined>();
 		/** CI-247: whether the run really changes files (its changes of approach then start again). */
@@ -684,6 +682,14 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				live.changes = setFileChange(live.changes, r.file.path, item);
 			}
 			const commandFiles = (r.commandFiles ?? []).filter(f => f.before !== f.after);
+			for (const f of commandFiles) {
+				// CI-252: for the review: the text before the run's first change of it, and now
+				const first = commandChanged.get(f.path) ?? (filesBefore.has(f.path) ? { before: filesBefore.get(f.path) } : f);
+				commandChanged.set(f.path, { path: f.path, ...(first.before !== undefined ? { before: first.before } : {}), ...(f.after !== undefined ? { after: f.after } : {}) });
+			}
+			if (r.file && commandChanged.has(r.file.path)) {
+				commandChanged.set(r.file.path, { ...commandChanged.get(r.file.path)!, after: r.file.after });
+			}
 			const commits = (r.commits ?? []).map(x => ({ id: x.id, title: maskToolText(x.title) }));
 			if (r.command) {
 				// CI-251: what the files and git show it changed
@@ -928,7 +934,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			allowedFolders: deps.coding?.context.allowedFolders ?? [],
 			timeline: () => live.intent, changes: () => live.changes ?? [],
 			shown: producedName,
-			...(deps.coding?.repoSnapshot && deps.coding.repoChanges ? { repoSnapshot: () => deps.coding!.repoSnapshot!(), repoChanges: (start: IRepoSnapshot, commits: readonly string[]) => deps.coding!.repoChanges!(start, commits) } : {}),
+			commandFiles: () => commandChanged,
 			ownFiles: () => ({ created: [...filesBefore].filter(([, text]) => text === undefined).map(([p]) => p), changed: [...filesAfter.keys()], read: [...readFiles] }),
 			readTools: deps.coding && c.agentTools.includes('files.read') ? tools.filter(t => isCodingTool(t.name)) : [],
 			// (never a permission request: what the card may not read is left out of the review)
@@ -961,9 +967,6 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			if (repeat?.kind === 'block') {
 				const remind = noProgress.onResult(call.name, repeat.text, true, call.args) === 'remind';
 				return { text: remind ? `${repeat.text}\n\n${lang(NO_PROGRESS_NOTE)}` : repeat.text, blocked: repeat.text, notRun: { by: 'skipped' } };
-			}
-			if (!ends) {
-				await delivery.beforeCall(call);
 			}
 			let outcome = await invokeToolOnce(call, token, budget);
 			if (!ends) {
