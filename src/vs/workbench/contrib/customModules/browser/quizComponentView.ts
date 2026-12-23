@@ -19,6 +19,7 @@ import {
 import { canDownloadQuizPdf, downloadQuiz } from './quizDownload.js';
 import { QuizExportFormat } from '../common/quizExport.js';
 import { accButton, accIconButton, accPill, accSection, accSectionHeader } from './componentCardStyles.js';
+import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.js';
 
 /*
  * Quiz card (CI-220): Take (the learner answers, gets the score) and Edit (the admin writes or makes questions with AI,
@@ -60,6 +61,10 @@ interface IQuizSession {
 	/** "Try again" was clicked: the last result is not shown under the questions. */
 	retaking: boolean;
 	genNotes: string[];
+	/** CI-229: the AI's notes of the last "Make questions" (it followed the instructions over the settings), shown once. */
+	genAiNotes?: string[];
+	/** When those messages were made: they are shown in the redraws right after, not when the ticket is opened later. */
+	genAt?: number;
 	/** Plays used (saved when a clip stops, so a save never cuts a clip off). */
 	plays?: Record<string, number>;
 	/** CI-226: per question id, the question before its last Regenerate (one-step Undo) and the Regenerate state. */
@@ -72,7 +77,15 @@ interface IQuizRegenState {
 	progress?: string;
 	error?: { sentence: string; raw?: string };
 	undo?: IQuizQuestion;
+	/** CI-229: the AI's note on the last new version (it followed the instructions over the settings). */
+	aiNote?: string;
 }
+
+/** How long the message of a "Make questions" is shown again when the card is drawn again (the page redraws after a save). */
+const GEN_MESSAGE_MS = 15000;
+
+/** Unique ids that tie each "Instructions for the AI" label to its box. */
+let instructionsIds = 0;
 
 /** Session state of the cards on screen, by sessionKey (only while the window is open; small). */
 const quizSessions = new Map<string, IQuizSession>();
@@ -140,6 +153,10 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 	const readCache: IQuizReadContext['cache'] = new Map();
 	// the message of the last "Make questions" (shown once after the redraw)
 	let genNotes = session.genNotes;
+	let genAiNotes = session.genAiNotes ?? [];
+	let genAt = session.genAt ?? 0;
+	// mics of the boxes drawn by the last render (CI-229)
+	const renderStore = store.add(new DisposableStore());
 	const regen: Record<string, IQuizRegenState> = session.regen ??= {};
 	const remember = () => {
 		session.view = view;
@@ -147,6 +164,8 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		session.startedAt = startedAt;
 		session.retaking = !shown && !!lastResult;
 		session.genNotes = genNotes;
+		session.genAiNotes = genAiNotes;
+		session.genAt = genAt;
 		session.plays = plays;
 	};
 
@@ -338,6 +357,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 
 	const render = () => {
 		remember();
+		renderStore.clear();
 		clearNode(top);
 		clearNode(body);
 		const qs = config.quizQuestions ?? [];
@@ -741,6 +761,22 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		lang.value = gen.language ?? '';
 		lang.disabled = ro;
 		store.add(addDisposableListener(lang, 'change', () => { config.quizGenerate = { ...config.quizGenerate, language: lang.value.trim() || undefined }; saveNow(); }));
+		// CI-229: the author's instructions, sent with the material (Make questions, Regenerate, a ticket run)
+		const instrBox = append(ai, $('div.quiz-instructions'));
+		append(instrBox, $('label.quiz-instructions-label', { for: `quiz-instructions-${instructionsIds++}` }, 'Instructions for the AI (optional)'));
+		append(instrBox, $('div.quiz-hint.quiz-instructions-hint', undefined, 'The AI does these first and decides the rest within the settings above.'));
+		const instr = append(instrBox, $<HTMLTextAreaElement>('textarea.quiz-instructions-text', {
+			id: `quiz-instructions-${instructionsIds - 1}`, rows: '3', 'aria-label': 'Instructions for the AI (optional)',
+			placeholder: 'e.g. More scenario questions. Questions 3-5 about the contract clauses.'
+		}));
+		instr.value = config.quizInstructions ?? '';
+		instr.disabled = ro;
+		store.add(addDisposableListener(instr, 'input', () => { config.quizInstructions = instr.value; saveSoon(); }));
+		store.add(addDisposableListener(instr, 'change', () => saveNow()));
+		const mic = attachVoiceInput(instr, { isReadOnly: () => ro }); // CI-224: talk instead of typing
+		if (mic) {
+			renderStore.add(mic);
+		}
 		const modelRow = append(ai, $('div.quiz-model-row'));
 		const model = quizModelOf(options.env, config);
 		append(modelRow, $('span.quiz-model-label', undefined, 'Model: '), $('span.quiz-model-name', undefined, model ? `${model.providerId ? `${model.providerId} / ` : ''}${model.modelId}${config.targetModel ? '' : ' (Default Model)'}` : 'none (set a Default Model in Settings)'));
@@ -757,6 +793,10 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		const genBtn = append(ai, accButton('Make questions', 'primary', { icon: Codicon.sparkle, className: 'quiz-generate-btn', attrs: { title: 'Read the ticked material and ask the AI for the questions set above; they are added below as drafts you can change' } }));
 		genBtn.disabled = ro;
 		const genStatus = append(ai, $('div.quiz-status.quiz-generate-status'));
+		if (Date.now() - genAt > GEN_MESSAGE_MS) {
+			genNotes = [];
+			genAiNotes = [];
+		}
 		if (genNotes.length) {
 			append(genStatus, $('div.quiz-done', undefined, genNotes[0]));
 			for (const p of genNotes.slice(1)) {
@@ -764,6 +804,10 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			}
 			genNotes = [];
 		}
+		for (const n of genAiNotes) {
+			append(genStatus, $('div.quiz-ai-note', undefined, icon(Codicon.info), $('span', undefined, `Note from the AI: ${n}`)));
+		}
+		genAiNotes = [];
 		genBtn.onclick = async e => {
 			e.preventDefault();
 			e.stopPropagation();
@@ -778,6 +822,8 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 				}
 				const res = await generateQuizQuestions(options.env, config, docs, (config.quizQuestions ?? []).map(q => q.id), t => { progress.textContent = t; });
 				config.quizQuestions = [...(config.quizQuestions ?? []), ...res.questions];
+				genAiNotes = res.notes;
+				genAt = Date.now();
 				genNotes = [`Added ${res.questions.length} question${res.questions.length === 1 ? '' : 's'} made by ${res.model.providerId ? `${res.model.providerId} / ` : ''}${res.model.modelId} (${res.calls} call${res.calls === 1 ? '' : 's'}). Check them below.`, ...readNotes, ...res.problems.slice(0, 8)];
 				save();
 				render();
@@ -839,6 +885,9 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			const undo = append(row, accButton('Undo', 'secondary', { icon: Codicon.discard, small: true, className: 'quiz-regen-undo', attrs: { title: 'Put back the question as it was before Regenerate' } }));
 			undo.onclick = e => { e.preventDefault(); e.stopPropagation(); undoRegenerate(q.id); };
 		}
+		if (st.aiNote && !st.busy) {
+			append(box, $('div.quiz-ai-note.quiz-regen-ai-note', undefined, icon(Codicon.info), $('span', undefined, `Note from the AI: ${st.aiNote}`)));
+		}
 		if (st.busy && st.progress) {
 			regenProgressEls.set(q.id, append(box, $('div.quiz-progress.quiz-regen-progress', undefined, st.progress)));
 		}
@@ -876,6 +925,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		}
 		st.busy = true;
 		st.error = undefined;
+		st.aiNote = undefined;
 		st.progress = 'Reading the material...';
 		const redraw = () => { if (!store.isDisposed) { render(); } };
 		redraw();
@@ -899,6 +949,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			config.quizQuestions = list;
 			st.undo = old;
 			st.note = '';
+			st.aiNote = res.aiNote;
 			save();
 		} catch (err) {
 			st.error = splitError(err, 'Could not make a new question.');
@@ -920,6 +971,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		config.quizQuestions = list;
 		st.undo = undefined;
 		st.error = undefined;
+		st.aiNote = undefined;
 		save();
 		render();
 	};

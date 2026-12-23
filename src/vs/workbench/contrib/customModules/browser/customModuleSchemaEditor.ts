@@ -4574,6 +4574,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							field.quizMaterialSources = value.quizMaterialSources;
 							field.quizGenerate = value.quizGenerate;
 							field.quizGenerateOnRun = value.quizGenerateOnRun === true ? true : undefined;
+							field.quizInstructions = value.quizInstructions?.trim() ? value.quizInstructions : undefined; // CI-229
 							field.targetModel = value.targetModel;
 							field.targetProvider = value.targetProvider;
 							field.targetCredentialId = value.targetCredentialId;

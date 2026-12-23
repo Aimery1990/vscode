@@ -493,6 +493,8 @@ export interface IQuizGenerateResult {
 	readonly problems: string[];
 	readonly model: IQuizModel;
 	readonly calls: number;
+	/** CI-229: the model's notes where it followed the card's "Instructions for the AI" over the settings (shown after making). */
+	readonly notes: string[];
 }
 
 /** Makes a TTS clip for a listening question; returns the audio part. */
@@ -535,6 +537,7 @@ export async function generateQuizQuestions(env: IQuizEnv, config: IQuizConfig, 
 	const problems: string[] = [];
 	const out: IQuizQuestion[] = [];
 	const ids = new Set(existingIds);
+	const notes: string[] = [];
 	let calls = 0;
 	const at = new Date().toISOString();
 	for (let b = 0; b < batches.length; b++) {
@@ -543,7 +546,7 @@ export async function generateQuizQuestions(env: IQuizEnv, config: IQuizConfig, 
 			continue;
 		}
 		onProgress?.(`Asking ${model.modelId} for questions (${b + 1} of ${batches.length})...`);
-		const prompt = buildGeneratePrompt(batches[b], want, config.quizGenerate ?? {}, media);
+		const prompt = buildGeneratePrompt(batches[b], want, config.quizGenerate ?? {}, media, config.quizInstructions);
 		let answer = await callModel(env, model, prompt, QUIZ_GENERATE_SYSTEM);
 		calls++;
 		let parsed = parseGeneratedQuestions(answer, allowed);
@@ -557,6 +560,9 @@ export async function generateQuizQuestions(env: IQuizEnv, config: IQuizConfig, 
 			}
 			parsed = second.questions.length >= parsed.questions.length ? second : parsed;
 		}
+		if (parsed.note && !notes.includes(parsed.note)) {
+			notes.push(parsed.note);
+		}
 		for (const pq of parsed.questions) {
 			out.push(await finishGenerated(env, pq, model, at, ids, materials, problems, onProgress));
 		}
@@ -564,7 +570,7 @@ export async function generateQuizQuestions(env: IQuizEnv, config: IQuizConfig, 
 	if (!out.length) {
 		throw new Error(`The model gave no usable questions. Original problems: ${problems.slice(0, 6).join('; ') || 'none listed'}`);
 	}
-	return { questions: out, problems, model, calls };
+	return { questions: out, problems, model, calls, notes };
 }
 
 async function finishGenerated(env: IQuizEnv, pq: IQuizParsedQuestion, model: IQuizModel, at: string, ids: Set<string>, materials: ReadonlyMap<string, string>, problems: string[], onProgress?: (text: string) => void): Promise<IQuizQuestion> {
@@ -591,7 +597,7 @@ async function finishGenerated(env: IQuizEnv, pq: IQuizParsedQuestion, model: IQ
  * through the same model call, answer check, retry and source check as "Make questions". The new question keeps the
  * old id, points and play limit. `docs` may be empty (a question written by hand without material).
  */
-export async function regenerateQuizQuestion(env: IQuizEnv, config: IQuizConfig, docs: readonly IQuizMaterialDoc[], old: IQuizQuestion, others: readonly IQuizQuestion[], note?: string, onProgress?: (text: string) => void): Promise<{ question: IQuizQuestion; problems: string[]; model: IQuizModel; calls: number; prompt: string }> {
+export async function regenerateQuizQuestion(env: IQuizEnv, config: IQuizConfig, docs: readonly IQuizMaterialDoc[], old: IQuizQuestion, others: readonly IQuizQuestion[], note?: string, onProgress?: (text: string) => void): Promise<{ question: IQuizQuestion; problems: string[]; model: IQuizModel; calls: number; prompt: string; aiNote?: string }> {
 	const model = quizModelOf(env, config);
 	if (!model) {
 		throw new Error('No model to use. Choose a model on the card, or set a Default Model in Settings.');
@@ -601,7 +607,7 @@ export async function regenerateQuizQuestion(env: IQuizEnv, config: IQuizConfig,
 	const media = docs.filter(d => usedNames.has(d.name)).flatMap(d => d.media ?? []);
 	const allowed = new Set(media.map(m => m.file));
 	const materials = new Map(docs.map(d => [d.name, d.sections.map(x => x.text).join('\n\n')]));
-	const prompt = buildRegeneratePrompt(old, others, config.quizGenerate ?? {}, batch, media, note);
+	const prompt = buildRegeneratePrompt(old, others, config.quizGenerate ?? {}, batch, media, note, config.quizInstructions);
 	const pick = (text: string) => {
 		const parsed = parseGeneratedQuestions(text, allowed);
 		const same = parsed.questions.find(x => x.question.type === old.type);
@@ -609,7 +615,7 @@ export async function regenerateQuizQuestion(env: IQuizEnv, config: IQuizConfig,
 		if (!same && parsed.questions.length) {
 			problems.push(`The question must be of type "${old.type}".`);
 		}
-		return { same, problems };
+		return { same, problems, note: parsed.note };
 	};
 	onProgress?.(`Asking ${model.modelId} for a new question...`);
 	let answer = await callModel(env, model, prompt, QUIZ_GENERATE_SYSTEM);
@@ -633,7 +639,7 @@ export async function regenerateQuizQuestion(env: IQuizEnv, config: IQuizConfig,
 		const { check: _check, source: _source, ...rest } = q;
 		q = rest;
 	}
-	return { question: q, problems, model, calls, prompt };
+	return { question: q, problems, model, calls, prompt, ...(got.note ? { aiNote: got.note } : {}) };
 }
 
 /** Scores a written answer against the key points with the AI. */

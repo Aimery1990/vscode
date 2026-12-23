@@ -7,7 +7,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IAgentCredentialService } from '../../../agentsManager/common/agentsManager.js';
 import { readDocxText, readPdf, textOfContentStream } from '../../common/quizDocuments.js';
-import { cardMaterial, generateQuizQuestions, inflateRaw, inflateZlib, IQuizEnv, scoreOpenAnswerWithAi, splitSections } from '../../browser/quizEngine.js';
+import { cardMaterial, generateQuizQuestions, inflateRaw, inflateZlib, IQuizEnv, regenerateQuizQuestion, scoreOpenAnswerWithAi, splitSections } from '../../browser/quizEngine.js';
 
 const enc = (s: string) => new Uint8Array(Array.from(s, c => c.charCodeAt(0) & 0xff));
 
@@ -126,5 +126,21 @@ suite('quizEngine (CI-220)', () => {
 		const r = await scoreOpenAnswerWithAi(env, {}, { id: 'q5', type: 'open', stem: [{ type: 'text', text: 'Why does ice float?' }], points: 4, keyPoints: ['less dense'] }, 'It is lighter');
 		assert.deepStrictEqual(r, { score: 3, feedback: 'Name the hydrogen bonds.', scoredBy: 'fake-provider / fake-model' });
 		assert.match(calls[0].prompt, /Key points:\n1\. less dense/);
+	});
+
+	test('CI-229: instructions reach Make questions and Regenerate; the AI note comes back', async () => {
+		const calls: { prompt: string; system?: string }[] = [];
+		const q = '{"type":"single","stem":"A tenant pays on day 5. What applies?","options":[{"id":"a","content":"Clause 3","correct":true},{"id":"b","content":"Nothing"}],"source":{"material":"Pasted text","quote":"rent on the first day"}}';
+		const env = fakeEnv([`{"questions":[${q},${q}],"note":"Made 2 scenario questions as asked."}`, `{"questions":[${q}],"note":"Kept it a scenario question."}`], calls);
+		const docs = [{ name: 'Pasted text', sections: [{ location: '', text: 'Clause 3: the tenant pays rent on the first day.' }] }];
+		const config = { quizGenerate: { counts: { single: 1 } }, quizInstructions: 'Scenario questions only.' };
+		const res = await generateQuizQuestions(env, config, docs, []);
+		assert.match(calls[0].prompt, /INSTRUCTIONS FROM THE QUIZ AUTHOR[^\n]*\nScenario questions only\./);
+		assert.deepStrictEqual(res.notes, ['Made 2 scenario questions as asked.']);
+		assert.strictEqual(res.questions.length, 2, 'the questions the instructions asked for are kept');
+		const regen = await regenerateQuizQuestion(env, config, docs, res.questions[0], [res.questions[1]], 'shorter');
+		assert.match(calls[1].prompt, /Scenario questions only\./);
+		assert.match(calls[1].prompt, /shorter/);
+		assert.strictEqual(regen.aiNote, 'Kept it a scenario question.');
 	});
 });

@@ -244,6 +244,7 @@
 
 .quiz-open-input,
 .quiz-material-text,
+.quiz-instructions-text,
 .quiz-content-text,
 .quiz-edit-keypoints,
 .quiz-media-transcript {
@@ -497,6 +498,33 @@
 
 .quiz-error {
 	color: var(--vscode-errorForeground);
+}
+
+/* CI-229: the AI's note when it followed the author's instructions over the settings */
+.quiz-ai-note {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	margin-top: 4px;
+	padding: 6px 8px;
+	font-size: 12px;
+	border-left: 2px solid var(--vscode-textLink-foreground);
+	border-radius: var(--acc-radius-sm, 4px);
+	background: var(--vscode-textBlockQuote-background);
+	color: var(--vscode-foreground);
+}
+
+/* CI-229: "Instructions for the AI (optional)" */
+.quiz-instructions {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin: 8px 0;
+}
+
+.quiz-instructions-label {
+	font-size: 12px;
+	font-weight: 600;
 }
 
 .quiz-error-raw {
