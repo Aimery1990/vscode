@@ -15,7 +15,8 @@ import { describeTicketCheckRun, detectTicketFailure, hasCheckComponent, ITicket
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ITicketLabelDefinition, parseLabelDefinitions, renameTicketLabels, serializeLabelDefinitions, TICKET_LABELS_METADATA_KEY } from '../common/ticketLabels.js';
-import { readTicketLabels, readTicketStatus, setTicketLabelsLine, setTicketStatusLine, upsertWorkspaceMetadata } from '../common/workspaceLifecycle.js';
+import { readTicketMdIdentity, readTicketTitle } from '../common/ticketIdentity.js';
+import { readTicketLabels, readTicketStatus, readTopLevelMetadata, setTicketLabelsLine, setTicketStatusLine, upsertWorkspaceMetadata } from '../common/workspaceLifecycle.js';
 import { buildTemplateStatusUnion, buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITemplateStatusSource, ITemplateStatusUnion, ITicketStatusInfo } from '../common/templateStatuses.js';
 import { templateSourceOf } from '../../customModules/common/templateVersions.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
@@ -1170,13 +1171,13 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		fallbackName: string
 	): Promise<{ type: ResourceType; status?: string; labels?: string[]; ticketId?: string; title?: string; headTruncated?: boolean; independent?: boolean; recency?: ITicketRecency }> {
 		const cacheKey = this.normalizeUriString(childUri);
-		const snap = this.getMetadataSnapshot(childUri);
 		const cached = this._childEntityMetaCache.get(cacheKey);
 		if (cached && (Date.now() - cached.timestamp) < 300000) {
-			const resolvedId = cached.ticketId || snap?.ticketId || fallbackName;
-			const resolvedTitle = cached.title || (snap?.title && snap.title !== resolvedId && snap.title !== fallbackName ? snap.title : undefined);
+			// CI-242: the files are the only source (the in-memory snapshot is no fallback)
+			const resolvedId = cached.ticketId || fallbackName;
+			const resolvedTitle = cached.title;
 			return {
-				type: cached.type !== 'folder' ? cached.type : (snap?.entityType || cached.type),
+				type: cached.type,
 				status: cached.status,
 				labels: cached.labels,
 				ticketId: resolvedId,
@@ -1194,8 +1195,6 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		let detectedStatus: string | undefined;
 		let detectedLabels: string[] | undefined;
 		let ticketIdFromTicket = '';
-		let titleFromTicket = '';
-		let foundTicketFile = false;
 		let headTruncated = false;
 		let independent = false;
 		let recency: ITicketRecency | undefined;
@@ -1206,19 +1205,17 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 				// stored card results): a cut head that lacks one of them is followed by a full read
 				const read = await readTicketMdForFields(this.fileService, uri, TICKET_MD_TREE_FIELDS);
 				const text = read.text;
-				foundTicketFile = true;
 				// only a file beyond the full-read cap leaves the CI-64 flag undecided
 				headTruncated = read.truncated && !read.headAndTail && !hasTopLevelTicketField(text, INDEPENDENT_FROM_PARENT_FIELD_KEY);
 				independent = readIndependentFromParent(text);
 				recency = readTicketRecency(text);
 
-				const typeMatch = text.match(/-\s+\*\*Ticket\s+Type\*\*:\s*([^\r\n]+)/i) || text.match(/-\s+\*\*Entity\s+Type\*\*:\s*([^\r\n]+)/i);
-				if (typeMatch && typeMatch[1]) {
-					const cleaned = typeMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '').trim();
-					if (cleaned && cleaned.toLowerCase() !== 'none') {
-						detectedType = cleaned.toLowerCase() as ResourceType;
-					}
+				// CI-242: Ticket ID and Ticket Type come from ticket.md only (README / instruction / worklog repeat them for people)
+				const identity = readTicketMdIdentity(text);
+				if (identity.ticketType) {
+					detectedType = identity.ticketType.toLowerCase() as ResourceType;
 				}
+				ticketIdFromTicket = identity.ticketId ?? '';
 
 				// the top-level line first (a card titled "Status" in the data block is no ticket status), else an
 				// indented one as before
@@ -1228,103 +1225,46 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 					detectedLabels = labels;
 				}
 
-				const idMatch = text.match(/-\s+\*\*(?:Ticket|Entity)\s+ID\*\*:\s*([^\r\n]+)/i);
-				if (idMatch && idMatch[1]) {
-					const v = idMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
-					if (v && v !== 'None') {
-						ticketIdFromTicket = v;
-					}
-				}
-
-				const tMatch = text.match(/-\s+\*\*Title\*\*:\s*([^\r\n]+)/i);
-				if (tMatch && tMatch[1]) {
-					const v = tMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
-					if (v && v !== 'None') {
-						titleFromTicket = v;
-					}
-				}
 				break;
 			} catch {
 				// file does not exist or unreadable, try next
 			}
 		}
 
-		let ticketIdFromReadme = '';
+		// CI-242: the title comes from README.md only (no ticket.md Title line, snapshot or H1 fallback)
 		let titleFromReadme = '';
-		let h1FromReadme = '';
-
-		// Only read README.md if ticket.md did not already supply both ticketId and title
-		if (!foundTicketFile || !ticketIdFromTicket || !titleFromTicket) {
-			const readmeUris = [URI.joinPath(configDir, 'README.md'), URI.joinPath(childUri, 'README.md')];
-			for (const uri of readmeUris) {
-				try {
-					const content = await readFileRange(this.fileService, uri, { length: 8192 });
-					const text = content.value.toString();
-					const idMatch = text.match(/-\s+\*\*(?:Ticket|Entity)\s+ID\*\*:\s*([^\r\n]+)/i);
-					if (idMatch && idMatch[1]) {
-						const v = idMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
-						if (v && v !== 'None') {
-							ticketIdFromReadme = v;
-						}
-					}
-					const tMatch = text.match(/-\s+\*\*Title\*\*:\s*([^\r\n]+)/i);
-					if (tMatch && tMatch[1]) {
-						const v = tMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
-						if (v && v !== 'None') {
-							titleFromReadme = v;
-						}
-					}
-					const h1Match = text.match(/^#\s+([^\r\n]+)/m);
-					if (h1Match && h1Match[1]) {
-						const v = h1Match[1].trim();
-						if (v && v !== 'None') {
-							h1FromReadme = v;
-						}
-					}
-					break;
-				} catch {
-					// ignore
-				}
+		for (const uri of [URI.joinPath(configDir, 'README.md'), URI.joinPath(childUri, 'README.md')]) {
+			try {
+				const content = await readFileRange(this.fileService, uri, { length: 8192 });
+				titleFromReadme = readTicketTitle(content.value.toString()) ?? '';
+				break;
+			} catch {
+				// ignore
 			}
 		}
 
 		if (!detectedType) {
-			if (snap?.entityType && snap.entityType !== 'folder') {
-				detectedType = snap.entityType;
-			} else {
-				try {
-					const stat = await this.fileService.resolve(configDir);
-					if (stat.children) {
-						for (const child of stat.children) {
-							if (!child.isDirectory && child.name.endsWith('.md')) {
-								const nameLower = child.name.toLowerCase();
-								if (nameLower !== 'instruction.md' && nameLower !== 'readme.md' && nameLower !== 'work_log.md' && nameLower !== 'worklog.md' && nameLower !== 'ticket.md' && nameLower !== 'tickets.md') {
-									detectedType = child.name.substring(0, child.name.length - 3) as ResourceType;
-									break;
-								}
+			try {
+				const stat = await this.fileService.resolve(configDir);
+				if (stat.children) {
+					for (const child of stat.children) {
+						if (!child.isDirectory && child.name.endsWith('.md')) {
+							const nameLower = child.name.toLowerCase();
+							if (nameLower !== 'instruction.md' && nameLower !== 'readme.md' && nameLower !== 'work_log.md' && nameLower !== 'worklog.md' && nameLower !== 'ticket.md' && nameLower !== 'tickets.md') {
+								detectedType = child.name.substring(0, child.name.length - 3) as ResourceType;
+								break;
 							}
 						}
 					}
-				} catch {
-					// ignore
 				}
+			} catch {
+				// ignore
 			}
 		}
 
 		const finalType: ResourceType = detectedType || 'folder';
-		const resolvedTicketId = ticketIdFromTicket || ticketIdFromReadme || snap?.ticketId || fallbackName;
-		let resolvedTitle = '';
-		if (titleFromReadme && titleFromReadme !== resolvedTicketId && titleFromReadme !== fallbackName) {
-			resolvedTitle = titleFromReadme;
-		} else if (titleFromTicket && titleFromTicket !== resolvedTicketId && titleFromTicket !== fallbackName) {
-			resolvedTitle = titleFromTicket;
-		} else if (snap?.title && snap.title !== resolvedTicketId && snap.title !== fallbackName) {
-			resolvedTitle = snap.title;
-		} else if (h1FromReadme && h1FromReadme !== resolvedTicketId && h1FromReadme !== fallbackName) {
-			resolvedTitle = h1FromReadme;
-		} else {
-			resolvedTitle = titleFromReadme || titleFromTicket || snap?.title || '';
-		}
+		const resolvedTicketId = ticketIdFromTicket || fallbackName;
+		const resolvedTitle = titleFromReadme;
 
 		const entry = {
 			type: finalType,
@@ -1969,7 +1909,8 @@ export class WorkspacesExplorerService extends Disposable implements IWorkspaces
 		for (const uri of [URI.joinPath(root, '.agents', 'ticket.md'), URI.joinPath(root, 'ticket.md')]) {
 			try {
 				const content = (await this.fileService.readFile(uri, { length: 8192 })).value.toString();
-				labels = parseLabelDefinitions(content.match(/-\s+\*\*Ticket\s+Labels\*\*:\s*([^\r\n]+)/i)?.[1]);
+				// CI-242: the one top-level line (a copy in Self Defined Data is no second source)
+				labels = parseLabelDefinitions(readTopLevelMetadata(content, TICKET_LABELS_METADATA_KEY));
 				break;
 			} catch {
 				// file does not exist

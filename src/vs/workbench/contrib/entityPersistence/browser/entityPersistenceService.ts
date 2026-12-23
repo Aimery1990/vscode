@@ -370,13 +370,15 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		mainMdContent += `- **Last Updated By**: User\n\n`;
 
 		mainMdContent += `### Self Defined Data (If any)\n`;
+		// CI-242: a workspace's label definitions are its Profile Data line above, written once (not a value too)
+		const customValues = Object.entries(snapshot.customMetadata || {}).filter(([k]) => !(type === 'workspace' && k === 'Ticket Labels'));
 		const schemaRelPath = (validTypeDef && validTypeDef !== 'Built-in (System)' && validTypeDef !== 'None')
 			? validTypeDef
-			: ((snapshot.customMetadata && Object.keys(snapshot.customMetadata).length > 0) ? `.agents/entity_type/${type}.yaml` : 'None');
-		if (schemaRelPath !== 'None' && snapshot.customMetadata && Object.keys(snapshot.customMetadata).length > 0) {
+			: (customValues.length > 0 ? `.agents/entity_type/${type}.yaml` : 'None');
+		if (schemaRelPath !== 'None' && customValues.length > 0) {
 			mainMdContent += `- **Self Defined Data Structure**: ${schemaRelPath}\n`;
 			mainMdContent += `- **Self Defined Data Value**:\n`;
-			for (const [k, v] of Object.entries(snapshot.customMetadata)) {
+			for (const [k, v] of customValues) {
 				// CI-158: a multi-line value (Markdown with `---`, headings, tables) goes in its exact one line form; the
 				// write keeps it in `.agents/fields/<key>.txt` (it used to be written as raw lines: cut at its first `---`,
 				// the rest became sections of ticket.md)
@@ -471,6 +473,10 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		instructionContent += `- **Ticket Path**: ${ticketPath}\n`;
 		instructionContent += `- **Ticket Type**: ${type}\n`;
 		instructionContent += `- **Ticket Type Prompt**: ${typePromptStr}\n`;
+		if (!validSnapshotPrompt) {
+			// CI-242: the prompt is the template's (a creator's own text gets its source on the first read: see ticketTypePrompt.ts)
+			instructionContent += `- **Ticket Type Prompt Source**: Template\n`;
+		}
 		instructionContent += `- **Ticket Prompt**: ${ticketFieldValueForFile('instruction.md', ticketPromptStr)}\n`;
 		if (snapshot.git && (snapshot.git.remoteUrl || snapshot.git.branch)) {
 			instructionContent += `- **Git Remote URL**: ${snapshot.git.remoteUrl || 'Inherited'}\n`;

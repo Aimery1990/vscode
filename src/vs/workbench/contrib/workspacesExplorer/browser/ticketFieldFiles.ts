@@ -322,6 +322,16 @@ export async function planTicketFileWrites(fileService: IFileService, configDir:
 			items.push(untracked!);
 			continue;
 		}
+		// CI-242: a value moved to another key of the same file with its reference kept (a renamed card) keeps its field
+		// file: the claim of the old key by the previous content goes to the new key
+		const newIds = new Set(p.slots.map(s => s.span.id));
+		for (const slot of p.slots) {
+			const key = slot.ref?.fieldKey;
+			const owner = key ? claimed.get(key) : undefined;
+			if (key && owner?.startsWith(`${p.source}:`) && !otherKeys.has(key) && !newIds.has(owner.slice(p.source.length + 1)) && previousKeysOf.get(p)?.get(owner.slice(p.source.length + 1)) === key) {
+				claimed.set(key, `${p.source}:${slot.span.id}`);
+			}
+		}
 		const { externalize, inline } = planTicketFieldSlots(p.source, p.slots, claimed, previousKeysOf.get(p));
 		const byId = new Map(p.slots.map(s => [s.span.id, s]));
 		const refs = new Map<string, string>(inline);

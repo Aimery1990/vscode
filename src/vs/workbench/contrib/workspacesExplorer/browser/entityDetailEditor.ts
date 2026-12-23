@@ -67,7 +67,7 @@ import { buildTicketStatusInfo, DEFAULT_TICKET_STATUS_INFO, ITicketStatusInfo } 
 import { getLabelColor, hasTicketLabel, ITicketLabelDefinition, isDefinedLabel, parseTicketLabels, TICKET_LABELS_FIELD_KEY, toggleTicketLabel } from '../common/ticketLabels.js';
 import { ensureThemedControlRules, openWorkspaceLabelsDialog, THEMED_DESCRIPTION_COLOR, THEMED_MENU_COLORS, themedOverlayHost } from './workspaceLabelsEditor.js';
 import { DEPENDS_ON_FIELD_KEY, parseDependsOnEntries } from '../common/ticketDependencies.js';
-import { editRelationIds, formatRelationEntry, ITicketRelationEntry, parseTicketIdList, parseTicketRelationEntries } from '../common/ticketRelations.js';
+import { formatRelationEntry, ITicketRelationEntry, parseTicketRelationEntries } from '../common/ticketRelations.js';
 import { IWorkspaceTicket, RelationRefResolution, relationEditorError, TicketRelationOps, TicketRelationValidationError } from './ticketRelationOps.js';
 import { buildTicketRelationChips, markTicketRelationChipOtherWorkspace, TICKET_RELATION_CHIP_CSS } from './ticketRelationChips.js';
 import { addDynamicListEntry, DynamicListEntry, dynamicListSubFieldLabels, removeDynamicListEntry, renameDynamicListEntry } from '../common/dynamicListEdit.js';
@@ -167,6 +167,9 @@ import { OwnFileWrites } from './ownFileWrites.js';
 import { restoreCardRunMarks, sshRunStatus } from '../common/cardRunMarks.js';
 import { parseTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME } from '../common/ticketFailure.js';
 import { ICustomValuesMerge, mergeCustomValuesForSave, parseTicketMdValues } from '../common/ticketCustomValues.js';
+import { applyCardValueKeyMoves } from '../common/ticketCardValueKeys.js';
+import { editTicketTypePrompt, resolveTicketTypePrompt, syncTicketTypePromptCopy, TicketTypePromptSource } from '../common/ticketTypePrompt.js';
+import { repairTicketCardValueKeys } from './ticketCardValueKeys.js';
 import { IPythonRunInfo, PYTHON_RUN_TONE_COLOR, applyPythonExitBadge, pythonRunForSave, pythonRunStatus, readPythonRunInfo } from './pythonRunState.js';
 import { buildChangeTemplateVersionButton, buildRemovedComponentsDisclosure, buildTemplateVersionControls, buildTemplateVersionHint, TEMPLATE_VERSION_HINT_CSS } from './ticketTemplateNotice.js';
 import { dismissTemplateVersionHint, ticketMdUriOf } from './ticketTemplateUpdate.js';
@@ -1322,6 +1325,8 @@ export class EntityDetailEditor extends EditorPane {
 	/** The open Status / Priority dropdown (UI-18) and how to close it. */
 	private _attributePicker: { readonly anchor: HTMLElement; readonly close: (restoreFocus: boolean) => void } | undefined;
 	private _lastCustomModule: ITicketTemplateModule | null | undefined;
+	/** CI-242: whether the shown Ticket Type Prompt is the template's or this ticket's own (see `ticketTypePrompt.ts`). */
+	private _typePromptSource: TicketTypePromptSource | undefined;
 	/** CI-83: the ticket's template snapshot vs. the live template (undefined: no snapshot, old live behaviour). */
 	private _templateChange: { state: ITemplateChangeState; liveIsGlobal?: boolean } | undefined;
 	/** CI-84: the ticket's status is terminal (Done, Removed, ...): sealed, no template hint. */
@@ -4257,6 +4262,35 @@ export class EntityDetailEditor extends EditorPane {
 				}
 			}
 			this._lastCustomModule = customModule;
+			// CI-242: a value written under a card's old title (or its id) is that card's: moved to its current title in
+			// the file (e.g. the card was renamed by the AI or in its template), so a rename never leaves it behind
+			if (customModule && Array.isArray(customModule.fields) && this._ticketFileUri && parsed.customMetadata) {
+				try {
+					const moves = await repairTicketCardValueKeys(this._ownFileService, this._ticketFileUri, customModule.fields, 'System');
+					if (moves.length > 0) {
+						parsed.customMetadata = applyCardValueKeyMoves(parsed.customMetadata, moves);
+						this._customBase = { ...parsed.customMetadata };
+					}
+				} catch (err) {
+					console.warn('[EntityDetailEditor] Failed to move values of renamed cards:', err);
+				}
+			}
+			// CI-242: the Ticket Type Prompt is the template's unless this ticket changed it; the copy in instruction.md
+			// (for people and agents reading the file) follows the template and says which
+			{
+				const templatePrompt = freestyleSchema ? undefined : customModule?.prompt;
+				const typePrompt = resolveTicketTypePrompt(instructionContent, templatePrompt);
+				parsed.typePrompt = typePrompt.text || 'None';
+				this._typePromptSource = typePrompt.templatePrompt ? typePrompt.source : undefined;
+				const synced = this._instructionUri ? syncTicketTypePromptCopy(instructionContent, templatePrompt) : undefined;
+				if (synced !== undefined && this._instructionUri) {
+					try {
+						await writeTicketFile(this._ownFileService, this._instructionUri, synced, 'System');
+					} catch (err) {
+						console.warn('[EntityDetailEditor] Failed to refresh the Ticket Type Prompt copy:', err);
+					}
+				}
+			}
 			this._inheritedRunStatus = freestyleSchema ? undefined : await loadInheritedRunStatusSettings(this._fileService, this._entityUri, this._entityType, customModule ?? undefined).catch(() => undefined);
 			// Kept apart from `customModule` (which rendering may adjust): structure edits start from what is stored
 			this._freestyleSchema = freestyleSchema ? JSON.parse(JSON.stringify(freestyleSchema)) : undefined;
@@ -4302,6 +4336,11 @@ export class EntityDetailEditor extends EditorPane {
 			}
 
 			const allTickets = await this._loadAllAvailableTickets();
+			// CI-242: the two sides of this ticket's links are repaired when it is read (a fix rewrites the file; the page
+			// reloads with it)
+			if (this._entityUri && (parsed.linkTo !== 'None' || parsed.linkedBy !== 'None')) {
+				void this._relationOps.repairLinkPairs(this._entityUri, 'System').catch(err => console.warn('[EntityDetailEditor] Link repair failed:', err));
+			}
 
 			// 2.5 Resolve hierarchical breadcrumb segments from root workspace down to current entity
 			const breadcrumbSegments: Array<{ label: string; uri?: string }> = [];
@@ -7651,20 +7690,12 @@ export class EntityDetailEditor extends EditorPane {
 		// 2. Parse README.md
 		let readmeTitle = '';
 		let readmeDesc = '';
-		let readmeWorkspaceId = '';
-		let readmeTicketId = '';
 		const readmeNotesLines: string[] = [];
 		let isPastReadmeMeta = false;
 		const readmeLines = readmeContent.split(/\r?\n/);
 		for (const line of readmeLines) {
-			const wsMatch = line.match(/^\s*-\s*\*\*Workspace ID\*\*:\s*(.*)$/i);
-			if (wsMatch) {
-				readmeWorkspaceId = wsMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
-				continue;
-			}
-			const tidMatch = line.match(/^\s*-\s*\*\*Ticket ID\*\*:\s*(.*)$/i);
-			if (tidMatch) {
-				readmeTicketId = tidMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
+			// CI-242: the Workspace ID / Ticket ID lines repeat ticket.md's for people (not read back)
+			if (/^\s*-\s*\*\*(?:Workspace|Ticket) ID\*\*:/i.test(line)) {
 				continue;
 			}
 			const titleMatch = line.match(/^\s*-\s*\*\*Title\*\*:\s*(.*)$/i);
@@ -7688,8 +7719,6 @@ export class EntityDetailEditor extends EditorPane {
 		// 3. Parse instruction.md
 		let typePrompt = '';
 		let ticketPrompt = '';
-		let instWorkspaceId = '';
-		let instTicketId = '';
 		let instGitRemote = '';
 		let instGitBranch = '';
 		let instLocalPath = '';
@@ -7697,14 +7726,8 @@ export class EntityDetailEditor extends EditorPane {
 		let isPastInstMeta = false;
 		const instLines = instructionContent.split(/\r?\n/);
 		for (const line of instLines) {
-			const wsMatch = line.match(/^\s*-\s*\*\*Workspace ID\*\*:\s*(.*)$/i);
-			if (wsMatch) {
-				instWorkspaceId = wsMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
-				continue;
-			}
-			const tidMatch = line.match(/^\s*-\s*\*\*Ticket ID\*\*:\s*(.*)$/i);
-			if (tidMatch) {
-				instTicketId = tidMatch[1].trim().replace(/^[`'"]+|[`'"]+$/g, '');
+			// CI-242: the Workspace ID / Ticket ID lines repeat ticket.md's for people (not read back)
+			if (/^\s*-\s*\*\*(?:Workspace|Ticket) ID\*\*:/i.test(line)) {
 				continue;
 			}
 			// UI-94: a prompt keeps its continuation lines (one item per line), read below with readTicketBlockValue
@@ -7738,11 +7761,13 @@ export class EntityDetailEditor extends EditorPane {
 		ticketPrompt = (readTicketBlockValue(instructionContent, 'Ticket Prompt') ?? '').replace(/^[`'"]+|[`'"]+$/g, '');
 
 		const rawFolderId = this._entityUri ? basename(this._entityUri) : '';
-		const ticketId = metadata['Ticket ID'] || instTicketId || readmeTicketId || (rawFolderId && !rawFolderId.includes(' ') ? rawFolderId : '') || this._entityName || '';
-		const workspaceId = metadata['Workspace ID'] || instWorkspaceId || readmeWorkspaceId || '';
+		// CI-242: one source each: ID / Workspace ID / Type from ticket.md (README / instruction.md repeat them for
+		// people and are not read back), Title / Description from README.md (no ticket.md line or card value fallback)
+		const ticketId = metadata['Ticket ID'] || (rawFolderId && !rawFolderId.includes(' ') ? rawFolderId : '') || this._entityName || '';
+		const workspaceId = metadata['Workspace ID'] || '';
 		const ticketType = metadata['Ticket Type'] || this._entityType || 'job';
-		const title = readmeTitle || metadata['Title'] || customMetadata['Title'] || customMetadata['title'] || this._entityName || ticketId;
-		const description = (readmeDesc && readmeDesc !== 'None') ? readmeDesc : decodeTicketDescription(metadata['Description'] || customMetadata['Description'] || customMetadata['description'] || '');
+		const title = (readmeTitle && readmeTitle !== 'None' ? readmeTitle : '') || ticketId;
+		const description = (readmeDesc && readmeDesc !== 'None') ? readmeDesc : '';
 
 		const resolvedGitRemote = metadata['Git Remote URL'] ||
 			metadata['Git Repository'] ||
@@ -9910,10 +9935,12 @@ export class EntityDetailEditor extends EditorPane {
 
 	private _updateInstructionContent(content: string, updates: { [key: string]: string }): string {
 		// UI-94: a prompt is written with one line per line of its value, replacing its old continuation lines
-		for (const key of ['Ticket Prompt', 'Ticket Type Prompt']) {
-			if (updates[key] !== undefined) {
-				content = replaceTicketBlockValue(content, key, updates[key]).content;
-			}
+		if (updates['Ticket Prompt'] !== undefined) {
+			content = replaceTicketBlockValue(content, 'Ticket Prompt', updates['Ticket Prompt']).content;
+		}
+		if (updates['Ticket Type Prompt'] !== undefined) {
+			// CI-242: this ticket's own prompt, or the template's again when set to the template text / empty
+			content = editTicketTypePrompt(content, updates['Ticket Type Prompt'], this._lastCustomModule && !isFreestyleTicketType(this._entityType) ? this._lastCustomModule.prompt : undefined);
 		}
 		const newLines = content.split(/\r?\n/);
 
@@ -10170,84 +10197,29 @@ export class EntityDetailEditor extends EditorPane {
 	}
 
 	/**
-	 * CI-118: the Link To targets added by an edit that are missing or Removed. When there are any, the caller shows the
-	 * error and does not save the new Link To.
+	 * CI-118 / CI-242: a Link To edit of a JSON paste or AI edit save goes through the relation logic (both sides written
+	 * together, like the Link To editor); it is taken out of `metadata`, so the page save never writes Link To itself
+	 * (the shared ticket write path keeps Link To / Linked By as they are for every other writer).
 	 */
-	private async _invalidLinkToTargets(oldLinkToRaw: string, newLinkToRaw: string): Promise<string[]> {
-		const oldList = parseTicketIdList(oldLinkToRaw);
-		const added = parseTicketIdList(newLinkToRaw).filter(id => !oldList.some(o => o.toLowerCase() === id.toLowerCase()));
-		const bad: string[] = [];
-		const resolve = this._relationTargetResolver(added);
-		for (const id of added) {
-			const target = await resolve(id);
-			if (!target.ticket) {
-				bad.push(`${id} (not found)`);
-			} else if (target.ticket.removed) {
-				bad.push(`${id} (Removed)`);
-			}
-		}
-		return bad;
-	}
-
-	/**
-	 * Keeps the targets' Linked By in step with this ticket's Link To edit. CI-118: returns the failures (target missing,
-	 * write failed) instead of only logging them; the caller shows them.
-	 */
-	private async _syncBidirectionalLinks(sourceTicketId: string, oldLinkToRaw: string, newLinkToRaw: string): Promise<string[]> {
-		if (!sourceTicketId) { return []; }
-
-		const oldList = parseTicketIdList(oldLinkToRaw);
-		const newList = parseTicketIdList(newLinkToRaw);
-		const has = (list: string[], id: string) => list.some(x => x.toLowerCase() === id.toLowerCase());
-		const added = newList.filter(id => !has(oldList, id));
-		const removed = oldList.filter(id => !has(newList, id));
-		const failures: string[] = [];
-
-		const resolve = this._relationTargetResolver([...added, ...removed]);
-		const update = async (targetId: string, op: 'add' | 'remove') => {
-			const target = (await resolve(targetId)).ticket;
-			if (!target) {
-				if (op === 'add') {
-					failures.push(`${targetId}: ticket not found, its Linked By was not updated`);
-				}
-				return;
-			}
-			try {
-				const content = await this._safeReadFile(target.ticketMdUri);
-				const r = editRelationIds(content, 'Linked By', op === 'add' ? { add: [sourceTicketId] } : { remove: [sourceTicketId] });
-				if (r.changed) {
-					await writeTicketFile(this._fileService, target.ticketMdUri, r.text, 'User');
-				}
-			} catch (err) {
-				failures.push(`${targetId}: could not write its Linked By (${err instanceof Error ? err.message : String(err)})`);
-			}
-		};
-		for (const targetId of added) {
-			await update(targetId, 'add');
-		}
-		for (const targetId of removed) {
-			await update(targetId, 'remove');
-		}
-		return failures;
-	}
-
-	/** CI-118: validates and syncs a Link To edit of a save; drops it from `metadata` when a target is missing or Removed. */
 	private async _applyLinkToEdit(metadata: { [key: string]: string } | undefined): Promise<void> {
 		if (!metadata || metadata['Link To'] === undefined) {
 			return;
 		}
-		const oldLinkTo = this._lastParsedData?.linkTo || 'None';
 		const newLinkTo = metadata['Link To'];
-		const bad = await this._invalidLinkToTargets(oldLinkTo, newLinkTo);
-		if (bad.length > 0) {
-			delete metadata['Link To'];
-			this._notificationService.error(`Link To was not saved: ${bad.join(', ')}. Pick existing, active tickets.`);
+		delete metadata['Link To'];
+		const folder = this._entityUri;
+		const root = folder ? await this._relationOps.workspaceRootOf(folder) : undefined;
+		if (!folder || !root) {
+			this._notificationService.error('Link To was not saved: this ticket is in no workspace.');
 			return;
 		}
-		const currentTicketId = this._lastParsedData?.ticketId || this._entityName || '';
-		const failures = await this._syncBidirectionalLinks(currentTicketId, oldLinkTo, newLinkTo);
-		if (failures.length > 0) {
-			this._notificationService.error(`Link To saved, but the linked tickets were not all updated: ${failures.join('; ')}`);
+		try {
+			const r = await this._relationOps.editTicketLinkTo(root, folder, newLinkTo === 'None' ? '' : newLinkTo, 'User');
+			if (r.failed.length > 0) {
+				this._notificationService.error(`Link To saved, but the linked tickets were not all updated: ${r.failed.map(f => `${f.ticket_id}: ${f.error}`).join('; ')}`);
+			}
+		} catch (err) {
+			this._notificationService.error(err instanceof TicketRelationValidationError ? relationEditorError('Link To', err) : `Link To was not saved: ${err instanceof Error ? err.message : String(err)}`);
 		}
 	}
 
@@ -27679,7 +27651,9 @@ ${rawErr}
 								$('div.instruction-item', { style: 'border-left: 3px solid #a78bfa; background: rgba(167, 139, 250, 0.04); padding: 12px 16px; border-radius: 0 6px 6px 0; border: 1px solid rgba(167, 139, 250, 0.15); border-left-width: 3px;' },
 									$('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;' },
 										$('div', { style: 'font-size: 0.78em; font-weight: 700; color: #a78bfa; letter-spacing: 0.04em; text-transform: uppercase;' },
-											'Ticket Type Prompt'
+											'Ticket Type Prompt',
+											// CI-242: whose prompt this is (a ticket with a template prompt to follow)
+											...(this._typePromptSource ? [$('span', { class: 'ticket-type-prompt-source', style: 'margin-left: 8px; font-weight: 500; text-transform: none; letter-spacing: 0; opacity: 0.75;' }, this._typePromptSource === 'template' ? 'From the template' : 'Changed on this ticket')] : [])
 										),
 										part(['aiEditBtn', 'aiEditBtns'], $<HTMLButtonElement>('button.ai-edit-btn', { type: 'button', 'data-ai-field': '/Instructions/Ticket Type Prompt', 'data-ai-field-type': 'textarea', 'data-ai-field-label': 'Ticket Type Prompt', 'data-ai-current-value': textOf(typePromptDisplay || ''), title: 'Edit Ticket Type Prompt with AI' },
 											$.SVG('svg', { width: '11', height: '11', viewBox: '0 0 16 16', fill: 'currentColor' },

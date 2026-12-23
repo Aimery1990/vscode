@@ -21019,9 +21019,10 @@ export class WorkflowEditor extends EditorPane {
 			return undefined;
 		}
 
-		const snapshot = this._entityPersistenceService.getSnapshot(this._workflowUri);
-		const workflowId = snapshot?.ticketId || (this.input as WorkflowEditorInput)?.workflowName || this._workflowUri.path.split('/').pop() || 'workflow';
-		const workflowName = snapshot?.entityName || (this.input as WorkflowEditorInput)?.workflowName || workflowId;
+		// CI-242: the file is named after the workflow's folder (its Ticket Path), never after the in-memory snapshot
+		// (a stale snapshot used to make a second .workflow.py)
+		const workflowId = this._workflowUri.path.split('/').filter(Boolean).pop() || (this.input as WorkflowEditorInput)?.workflowName || 'workflow';
+		const workflowName = (this.input as WorkflowEditorInput)?.workflowName || workflowId;
 		const safeId = workflowId.replace(/[^a-zA-Z0-9_-]/g, '_');
 
 		const pyFileUri = this._isPureDiagram

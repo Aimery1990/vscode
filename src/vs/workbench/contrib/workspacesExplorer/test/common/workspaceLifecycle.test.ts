@@ -36,29 +36,30 @@ const WORKSPACE_TICKET = [
 suite('workspaceLifecycle', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('upsert replaces both places of existing lifecycle lines', () => {
-		const out = upsertWorkspaceMetadata(WORKSPACE_TICKET, 'Ticket Statuses', 'Todo, Done, Removed');
+	test('CI-242: upsert writes the key once (Profile Data) and drops the old copy and the legacy status lines', () => {
+		const withCopy = WORKSPACE_TICKET.replace('  - **Removed Status**: Removed', '  - **Removed Status**: Removed\n  - **Ticket Labels**: [{"name":"old"}]');
+		const out = upsertWorkspaceMetadata(withCopy, 'Ticket Labels', '[]');
 		const lines = out.split('\n');
-		assert.ok(lines.includes('- **Ticket Statuses**: Todo, Done, Removed'));
-		assert.ok(lines.includes('  - **Ticket Statuses**: Todo, Done, Removed'));
-		assert.strictEqual(out.split('Todo, In Progress, Done, Blocked, Removed').length, 1);
-		assert.strictEqual(lines.length, WORKSPACE_TICKET.split('\n').length);
-	});
-
-	test('upsert adds a missing key in both places', () => {
-		const out = upsertWorkspaceMetadata(WORKSPACE_TICKET, 'Ticket Labels', '[]');
-		const lines = out.split('\n');
-		assert.strictEqual(lines[lines.indexOf('- **Removed Status**: Removed') + 1], '- **Ticket Labels**: []');
-		assert.strictEqual(lines[lines.indexOf('  - **Removed Status**: Removed') + 1], '  - **Ticket Labels**: []');
+		assert.strictEqual(lines.filter(l => l.includes('**Ticket Labels**')).length, 1);
+		assert.strictEqual(lines[lines.indexOf('- **Created By**: User') + 1], '- **Ticket Labels**: []');
 		assert.strictEqual(readTopLevelMetadata(out, 'Ticket Labels'), '[]');
+		assert.ok(!/Ticket Statuses|Status Mapping|Removed Status/.test(out), 'legacy status lines are dropped');
+		assert.ok(lines.includes('- **Self Defined Data Value**: None'), 'the emptied value list reads None');
 		// the ticket's own status is untouched
 		assert.strictEqual(readTicketStatus(out), 'Todo');
+	});
+
+	test('upsert replaces an existing top-level line in place', () => {
+		const once = upsertWorkspaceMetadata(WORKSPACE_TICKET, 'Ticket Labels', '[]');
+		const twice = upsertWorkspaceMetadata(once, 'Ticket Labels', '[{"name":"bug"}]');
+		assert.strictEqual(twice.split('\n').length, once.split('\n').length);
+		assert.strictEqual(readTopLevelMetadata(twice, 'Ticket Labels'), '[{"name":"bug"}]');
 	});
 
 	test('upsert into a ticket without lifecycle lines and an empty Self Defined Data Value', () => {
 		const text = ['### Profile Data', '- **Created By**: User', '- **Last Updated At**: x', '', '### Self Defined Data (If any)', '- **Self Defined Data Structure**: None', '- **Self Defined Data Value**: None', '', '- **Status**: Todo'].join('\n');
 		const out = upsertWorkspaceMetadata(text, 'Ticket Labels', '[]').split('\n');
-		assert.deepStrictEqual(out, ['### Profile Data', '- **Created By**: User', '- **Ticket Labels**: []', '- **Last Updated At**: x', '', '### Self Defined Data (If any)', '- **Self Defined Data Structure**: None', '- **Self Defined Data Value**:', '  - **Ticket Labels**: []', '', '- **Status**: Todo']);
+		assert.deepStrictEqual(out, ['### Profile Data', '- **Created By**: User', '- **Ticket Labels**: []', '- **Last Updated At**: x', '', '### Self Defined Data (If any)', '- **Self Defined Data Structure**: None', '- **Self Defined Data Value**: None', '', '- **Status**: Todo']);
 	});
 
 	test('ticket status and labels lines', () => {

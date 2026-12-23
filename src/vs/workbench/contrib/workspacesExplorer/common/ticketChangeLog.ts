@@ -461,6 +461,11 @@ export interface ITicketFieldChange {
 	readonly source: TicketFieldSource;
 	readonly oldValue: string;
 	readonly newValue: string;
+	/**
+	 * CI-242: the field's file key in `.agents/fields/` (the key of its current value file), so its full versions go to
+	 * the same `<key>.versions/` folder; unset for a field without a value file (the key is derived then).
+	 */
+	readonly fieldKey?: string;
 }
 
 /**
@@ -1123,6 +1128,8 @@ export interface ICoalescedFieldState {
 	newValue: string;
 	/** Time of the latest change. */
 	at: number;
+	/** CI-242: see {@link ITicketFieldChange.fieldKey}. */
+	fieldKey?: string;
 }
 
 export interface ITicketChangeEntryState {
@@ -1181,7 +1188,7 @@ export class TicketChangeCoalescer {
 	start(ticketKey: string, entry: { filename: string; timestamp: string }, actor: ITicketChangeActor, changes: readonly ITicketFieldChange[], now: number): ITicketChangeEntryState {
 		const fields = new Map<string, ICoalescedFieldState>();
 		for (const c of changes) {
-			fields.set(c.field, { field: c.field, label: c.label, source: c.source, oldValue: c.oldValue, newValue: c.newValue, at: now });
+			fields.set(c.field, { field: c.field, label: c.label, source: c.source, oldValue: c.oldValue, newValue: c.newValue, at: now, fieldKey: c.fieldKey });
 		}
 		const state: ITicketChangeEntryState = { filename: entry.filename, timestamp: entry.timestamp, actor, startedAt: now, lastAt: now, fields };
 		if (hasDiscreteTicketFieldChange(changes)) {
@@ -1198,10 +1205,11 @@ export class TicketChangeCoalescer {
 		for (const c of changes) {
 			const existing = state.fields.get(c.field);
 			if (!existing) {
-				state.fields.set(c.field, { field: c.field, label: c.label, source: c.source, oldValue: c.oldValue, newValue: c.newValue, at: now });
+				state.fields.set(c.field, { field: c.field, label: c.label, source: c.source, oldValue: c.oldValue, newValue: c.newValue, at: now, fieldKey: c.fieldKey });
 				continue;
 			}
 			existing.newValue = c.newValue;
+			existing.fieldKey = c.fieldKey ?? existing.fieldKey;
 			existing.label = c.label;
 			existing.at = now;
 			// a discrete field round trip (never merged by mergeTarget anyway) is history, not a no-op
