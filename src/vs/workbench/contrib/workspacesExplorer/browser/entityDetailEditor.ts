@@ -115,6 +115,9 @@ import { IWorkspaceContextService } from '../../../../platform/workspace/common/
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
+import { ReaderWidget } from '../../reader/browser/readerWidget.js';
+import { parseReaderCardValue, stringifyReaderCardValue } from '../../reader/common/reader.js';
 
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { parseYaml } from '../../customModules/common/templateYaml.js';
@@ -303,6 +306,8 @@ interface IEditorParts {
 	mediaPlayerCardMount?: HTMLElement;
 	mediaPlayerHeaderBadge?: HTMLElement;
 	mediaPlayerPrimitiveCards?: HTMLElement[];
+	readerCardMountHost?: HTMLElement;
+	readerPrimitiveCards?: HTMLElement[];
 	attachmentCards?: HTMLElement[];
 	outputItemFormatSelector?: HTMLSelectElement;
 	outputItemRawContent?: HTMLTextAreaElement;
@@ -480,7 +485,7 @@ const SHOW_TICKET_INSTRUCTIONS = false;
 type EditorPartRole = keyof IEditorParts;
 
 /** Roles that keep every element built for them (in build order). */
-const LIST_PART_ROLES: ReadonlySet<string> = new Set<EditorPartRole>(['attachmentCards', 'browserPrimitiveCards', 'inspectorCopyChunkBtns', 'inspectorSourceBtns', 'inspectorTabBtns', 'mediaPlayerPrimitiveCards', 'outputSpecItems', 'promptPrimitiveCards', 'promptUserInputItems', 'promptUserTextareas', 'pythonInsertCtxChips', 'pythonPrimitiveCards', 'sectionCards', 'resultPrimitiveCards', 'httpPrimitiveCards', 'aiEditBtns', 'customFieldCards', 'pres', 'descContentBoxes', 'customFieldViews', 'sshPrimitiveCards', 'gitPrimitiveCards', 'shellPrimitiveCards', 'aiAgentPrimitiveCards', 'checkPrimitiveCards', 'schedulePrimitiveCards', 'quizPrimitiveCards', 'tablePrimitiveCards', 'ticketParameterInputs', 'ttsPrimitiveCards', 'voiceInputTextareaWrappers']);
+const LIST_PART_ROLES: ReadonlySet<string> = new Set<EditorPartRole>(['attachmentCards', 'browserPrimitiveCards', 'inspectorCopyChunkBtns', 'inspectorSourceBtns', 'inspectorTabBtns', 'mediaPlayerPrimitiveCards', 'readerPrimitiveCards', 'outputSpecItems', 'promptPrimitiveCards', 'promptUserInputItems', 'promptUserTextareas', 'pythonInsertCtxChips', 'pythonPrimitiveCards', 'sectionCards', 'resultPrimitiveCards', 'httpPrimitiveCards', 'aiEditBtns', 'customFieldCards', 'pres', 'descContentBoxes', 'customFieldViews', 'sshPrimitiveCards', 'gitPrimitiveCards', 'shellPrimitiveCards', 'aiAgentPrimitiveCards', 'checkPrimitiveCards', 'schedulePrimitiveCards', 'quizPrimitiveCards', 'tablePrimitiveCards', 'ticketParameterInputs', 'ttsPrimitiveCards', 'voiceInputTextareaWrappers']);
 
 const partRolesOf = new WeakMap<Element, readonly EditorPartRole[]>();
 const builtParts = new WeakMap<Element, IEditorParts>();
@@ -3880,6 +3885,15 @@ export class EntityDetailEditor extends EditorPane {
 					mediaPlaybackRate: typeof f.mediaPlaybackRate === 'number' ? f.mediaPlaybackRate : 1.0,
 					mediaAutoPlay: !!f.mediaAutoPlay
 				});
+			} else if (fType === 'reader') {
+				customMetadata[fLabel] = JSON.stringify(parseReaderCardValue({
+					filePath: f.readerFilePath,
+					fileName: f.readerFileName,
+					kind: f.readerKind,
+					page: f.readerPage,
+					zoom: f.readerZoom,
+					audioClips: f.readerAudioClips
+				}));
 			} else if (fType === 'voice_note') {
 				const clips = Array.isArray(f.voiceClips) ? f.voiceClips : [];
 				customMetadata[fLabel] = JSON.stringify({
@@ -4003,6 +4017,7 @@ export class EntityDetailEditor extends EditorPane {
 		await this._hydratePromptPrimitiveCards();
 		await this._hydrateTtsPrimitiveCards();
 		await this._hydrateMediaPlayerPrimitiveCards();
+		await this._hydrateReaderPrimitiveCards();
 		await this._hydrateTablePrimitiveCards();
 		await this._hydrateSshPrimitiveCards();
 		this._hydrateGitPrimitiveCards();
@@ -4290,6 +4305,7 @@ export class EntityDetailEditor extends EditorPane {
 			await this._hydratePromptPrimitiveCards();
 			await this._hydrateTtsPrimitiveCards();
 			await this._hydrateMediaPlayerPrimitiveCards();
+			await this._hydrateReaderPrimitiveCards();
 			await this._hydrateTablePrimitiveCards();
 			await this._hydrateSshPrimitiveCards();
 			this._hydrateGitPrimitiveCards();
@@ -15369,6 +15385,42 @@ ${rawErr}
 
 		// CI-109: the shared quiet save (merged with the file, recorded as the page's own write)
 		await this._persistCustomFieldQuietly(fieldKey, JSON.stringify(mediaData));
+	}
+
+	/** UI-178 Reader: each reader card mounts a ReaderWidget (document left, notes and chat right). */
+	private async _hydrateReaderPrimitiveCards(): Promise<void> {
+		if (!this._container) { return; }
+		const cards = Array.from((this._pageParts.readerPrimitiveCards ?? [])) as HTMLElement[];
+		if (cards.length === 0) { return; }
+		const ticketFolder = this._entityUri;
+		if (!ticketFolder) { return; }
+		const workspaceRoot = await this._findWorkspaceRootForTicket(ticketFolder);
+		for (const card of cards) {
+			const fieldKey = card.getAttribute('data-field-key') || '';
+			const mount = partsOf(card).readerCardMountHost as HTMLElement | null;
+			if (!mount || !fieldKey) { continue; }
+			clearNode(mount);
+			const stored = parseReaderCardValue(card.getAttribute('data-reader-json') || '');
+			const widget = new ReaderWidget(mount, {
+				ticketFolder,
+				workspaceRoot,
+				instantiationService: this._instantiationService,
+				fileService: this._fileService,
+				notificationService: this._notificationService,
+				workspacesExplorerService: this._workspacesExplorerService,
+				credentialService: (() => { try { return this._instantiationService.invokeFunction(a => a.get(IAgentCredentialService)); } catch { return undefined!; } })(),
+				logService: (() => { try { return this._instantiationService.invokeFunction(a => a.get(ILogService)); } catch { return undefined!; } })(),
+				fileDialogService: this._fileDialogService,
+				onSave: value => {
+					const str = stringifyReaderCardValue(value);
+					card.setAttribute('data-reader-json', str);
+					if (!this._isPreviewMode) {
+						void this._persistCustomFieldQuietly(fieldKey, str);
+					}
+				}
+			}, stored);
+			this._mediaCleanupFns.push(() => widget.dispose());
+		}
 	}
 
 	private async _hydrateMediaPlayerPrimitiveCards(): Promise<void> {
@@ -26577,6 +26629,20 @@ ${rawErr}
 						part(['customFieldView', 'customFieldViews'], $('div.custom-field-view', { style: 'display: flex; flex-direction: column; gap: 10px; padding: 4px 0;' },
 							part('mediaPlayerCardMount', $('div.media-player-card-mount', { style: 'width: 100%; display: flex; flex-direction: column; gap: 10px;' }))
 						))
+					))));
+				} else if (fType === 'reader') {
+					const readerValue = parseReaderCardValue(v);
+					customFieldsContent.push(part(['sectionCards', 'readerPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card reader-primitive-card${stepCardClass}`, 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'reader', 'data-field-key': textOf(rawKey), 'data-reader-json': textOf(stringifyReaderCardValue(readerValue)), style: 'background: rgba(56, 189, 248, 0.04); border: 1px solid rgba(56, 189, 248, 0.22); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-height: 560px;' },
+						part('sectionTitle', withParts(() => $('div.section-title', undefined,
+							$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' },
+								$('span', undefined, k),
+								$('span', { style: 'font-size: 0.72em; padding: 2px 7px; border-radius: 4px; background: rgba(56, 189, 248, 0.14); color: #38bdf8; font-weight: 600;' },
+									'READER'
+								)
+							),
+							...stepBadge()
+						))),
+						part(['customFieldView', 'customFieldViews', 'readerCardMountHost'], $('div.reader-card-mount', { style: 'flex: 1; min-height: 480px; display: flex; flex-direction: column;' }))
 					))));
 				} else if (fType === 'voice_note') {
 					let voiceClips: IVoiceNoteClip[] = Array.isArray(fieldItem.voiceClips) ? fieldItem.voiceClips : [];
