@@ -22,7 +22,9 @@ import { checkLinkCondition, ILinkConditionProblem, linkConditionErrorSentence }
 import { nodeBadgeGoesBelow } from '../common/workflowNodeBadgePlacement.js';
 import { workflowVariableKeys } from '../common/workflowTemplateInputs.js';
 import { applyNodeText, nodeHoverText, nodePanelName, readNodeText } from '../common/workflowNodeText.js';
-import { serializeFlowchart, withoutTransientFields } from '../common/workflowTransientFields.js';
+import { canvasFileOpenErrorMessage } from '../common/workflowCanvasFile.js';
+import { clearComponentResults, COMPONENT_RESULT_MERGE_KEYS, dropResultsOfGoneRuns } from '../common/componentLastResults.js';
+import { serializeFlowchart } from '../common/workflowTransientFields.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { $, append, clearNode, h, addDisposableListener, getActiveWindow, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { AnyAgentEditorAccessGate } from '../../accountManagement/browser/anyagentEditorAccessGate.js';
@@ -1154,7 +1156,9 @@ export class WorkflowEditor extends EditorPane {
 				let parsed: IRawFlowchartFile | null | undefined;
 				try {
 					parsed = JSON.parse(content.value.toString());
-				} catch {
+				} catch (err) {
+					// CI-241: said, not hidden (the canvas shows empty; a run reads the file and stops with the same error)
+					this._notificationService.error(canvasFileOpenErrorMessage(this._flowchartJsonUri.fsPath, err instanceof Error ? err.message : String(err)));
 					parsed = {};
 				}
 				if (this._subWorkflowTicket && this._workflowUri && Array.isArray(parsed?.nodes)) {
@@ -1252,69 +1256,41 @@ export class WorkflowEditor extends EditorPane {
 					}
 				}
 
-				// Sync back to snapshot if missing in snapshot (a Sub-Workflow ticket keeps its definition file only)
-				if (this._workflowUri && !this._subWorkflowTicket) {
-					const snapshot = this._entityPersistenceService.getSnapshot(this._workflowUri);
-					if (snapshot && (!snapshot.customMetadata || !snapshot.customMetadata['flowchartJson'])) {
-						snapshot.customMetadata = {
-							...(snapshot.customMetadata || {}),
-							flowchartJson: serializeFlowchart(this._data, 2)
-						};
-						await this._entityPersistenceService.saveSnapshot(snapshot);
-					}
-				}
 			} else if (this._subWorkflowTicket) {
 				// A Sub-Workflow ticket without a definition file: an empty canvas, written on the first edit
 				this._data = { nodes: [], links: [], routingMode: 'orthogonal' };
 				this._activeRoutingMode = 'orthogonal';
 			} else {
-				// Check if snapshot has flowchartJson backup first
-				let restored = false;
-				if (this._workflowUri) {
-					const snapshot = this._entityPersistenceService.getSnapshot(this._workflowUri);
-					if (snapshot?.customMetadata?.['flowchartJson']) {
-						try {
-							const parsed = JSON.parse(snapshot.customMetadata['flowchartJson']);
-							if (Array.isArray(parsed.nodes) && Array.isArray(parsed.links)) {
-								this._data = parsed;
-								restored = true;
-							}
-						} catch {
-							// ignore
-						}
-					}
-				}
-
-				if (!restored) {
-					// No existing flowchart, create a standard ProcessOn templates structure!
-					this._data = {
-						nodes: [
-							{ id: 'start', type: 'circle', x: 100, y: 150, width: 60, height: 60, label: 'Start' },
-							{ id: 'task1', type: 'round-rect', x: 230, y: 145, width: 100, height: 50, label: 'Initialize' },
-							{ id: 'decision', type: 'diamond', x: 400, y: 130, width: 80, height: 80, label: 'Is Approved?' },
-							{ id: 'opt1', type: 'rect', x: 550, y: 80, width: 90, height: 45, label: 'Option 1' },
-							{ id: 'opt2', type: 'rect', x: 550, y: 210, width: 90, height: 45, label: 'Option 2' },
-							{ id: 'end', type: 'circle', x: 720, y: 150, width: 60, height: 60, label: 'End' }
-						],
-						links: [
-							{ id: 'link1', from: 'start', to: 'task1', style: 'arrow-single' },
-							{ id: 'link2', from: 'task1', to: 'decision', style: 'arrow-single' },
-							{ id: 'link3', from: 'decision', to: 'opt1', style: 'arrow-single', label: 'Yes' },
-							{ id: 'link4', from: 'decision', to: 'opt2', style: 'arrow-single', label: 'No' },
-							{ id: 'link5', from: 'opt1', to: 'end', style: 'arrow-single' },
-							{ id: 'link6', from: 'opt2', to: 'end', style: 'arrow-single' }
-						],
-						routingMode: 'orthogonal',
-						// CI-155: a new workflow puts each run's results in its own folder
-						runFolders: true
-					};
-				}
+				// No canvas file yet: a starter canvas (CI-241: there is no second, in-memory copy of a canvas to restore from)
+				this._data = {
+					nodes: [
+						{ id: 'start', type: 'circle', x: 100, y: 150, width: 60, height: 60, label: 'Start' },
+						{ id: 'task1', type: 'round-rect', x: 230, y: 145, width: 100, height: 50, label: 'Initialize' },
+						{ id: 'decision', type: 'diamond', x: 400, y: 130, width: 80, height: 80, label: 'Is Approved?' },
+						{ id: 'opt1', type: 'rect', x: 550, y: 80, width: 90, height: 45, label: 'Option 1' },
+						{ id: 'opt2', type: 'rect', x: 550, y: 210, width: 90, height: 45, label: 'Option 2' },
+						{ id: 'end', type: 'circle', x: 720, y: 150, width: 60, height: 60, label: 'End' }
+					],
+					links: [
+						{ id: 'link1', from: 'start', to: 'task1', style: 'arrow-single' },
+						{ id: 'link2', from: 'task1', to: 'decision', style: 'arrow-single' },
+						{ id: 'link3', from: 'decision', to: 'opt1', style: 'arrow-single', label: 'Yes' },
+						{ id: 'link4', from: 'decision', to: 'opt2', style: 'arrow-single', label: 'No' },
+						{ id: 'link5', from: 'opt1', to: 'end', style: 'arrow-single' },
+						{ id: 'link6', from: 'opt2', to: 'end', style: 'arrow-single' }
+					],
+					routingMode: 'orthogonal',
+					// CI-155: a new workflow puts each run's results in its own folder
+					runFolders: true
+				};
 				this._activeRoutingMode = this._data.routingMode || 'orthogonal';
 				await this._saveFlowchartData(true);
 			}
 
 			// Migrate renamed component types (e.g. legacy 'result' -> 'output') before anything reads the graph
 			normalizeLegacyFieldTypes(this._data);
+			// CI-241: component results are derived from the run records: those of runs that are gone are not shown
+			const droppedResults = this._dropResultsOfGoneRuns();
 
 			// Initialize history baseline
 			this._undoStack = [];
@@ -1323,6 +1299,9 @@ export class WorkflowEditor extends EditorPane {
 			if (loadedFromDisk !== undefined) {
 				// CI-100: what this canvas knows of its file (its own later writes are recognised by content)
 				this._canvasSync.recordLoaded(loadedFromDisk);
+			}
+			if (droppedResults > 0 && !this._canvasSync.isLocked()) {
+				void this._saveFlowchartData(true);
 			}
 			this._rebindOpenNodeSchemaEditors();
 			this._syncPeerEditors();
@@ -1454,18 +1433,6 @@ export class WorkflowEditor extends EditorPane {
 			this._syncPeerEditors();
 
 			if (this._workflowUri) {
-				// 2. Persist lightweight structural copy into Entity Persistence Snapshot (strip multi-MB voice audioDataUrl already saved in workflow_flowchart.json)
-				const snapshot = this._entityPersistenceService.getSnapshot(this._workflowUri);
-				if (snapshot) {
-					const lightFlowchartJson = jsonStr.length > 500_000
-						? JSON.stringify(this._data, (key, value) => key === 'audioDataUrl' ? undefined : withoutTransientFields(key, value))
-						: jsonStr;
-					snapshot.customMetadata = {
-						...(snapshot.customMetadata || {}),
-						flowchartJson: lightFlowchartJson
-					};
-					await this._entityPersistenceService.saveSnapshot(snapshot);
-				}
 				void this._reportSubWorkflowCallCycle(this._workflowUri);
 			}
 		} catch (err) {
@@ -1691,6 +1658,20 @@ export class WorkflowEditor extends EditorPane {
 			this._addDisplayInspectorCard(card);
 		}));
 
+		this._contentDisposables.add(this._workflowExecutionService.onDidRemoveRuns(({ workflowUri }) => {
+			if (!this._workflowUri || workflowUri !== this._workflowUri.toString() || this._dropResultsOfGoneRuns() === 0) {
+				return;
+			}
+			if (!this._canvasSync.isLocked()) {
+				this._saveFlowchartData(true);
+			}
+			this._renderNodes();
+			this._drawLinks();
+			if (this._inspectorEl) {
+				this._renderInspector(this._inspectorEl);
+			}
+		}));
+
 		this._contentDisposables.add(this._workflowExecutionService.onDidUpdateNodeComponents(({ workflowUri, nodeId, node }) => {
 			if (!this._workflowUri || workflowUri !== this._workflowUri.toString()) {
 				return;
@@ -1712,15 +1693,8 @@ export class WorkflowEditor extends EditorPane {
 						}
 						if (dstStep.component) {
 							// Merge ONLY runtime execution telemetry — NEVER overwrite user-edited configuration (outputSpecs, parameters, wfDisplayValue, pythonCode, etc.)
-							const runtimeOnlyKeys = [
-								'lastExecutionStatus', 'lastExecutionDurationMs', 'lastExecutedAt',
-								'lastExecutionOutput', 'lastExecutionLog', 'lastExecutionInputs',
-								'pythonResult', 'pythonOutput', 'lastResolvedUrl', 'lastExecutedUrl',
-								'httpResponseStatus', 'httpResponseStatusText', 'httpResponseHeaders',
-								'httpResponseBody', 'httpResponseData', 'httpLastExecutionTime', 'httpLastDurationMs',
-								'tableLastExecutionTime', 'tableLastDurationMs', 'tableLastSqlOutput', 'debugPromptOutput', 'lastAiAgentRun', 'lastPromptTurns', 'lastPromptCheck'
-							];
-							for (const rk of runtimeOnlyKeys) {
+							// CI-241: the one shared key list (componentLastResults.ts), incl. the run the results came from
+							for (const rk of COMPONENT_RESULT_MERGE_KEYS) {
 								const runtimeValue: unknown = Reflect.get(srcComp, rk);
 								if (runtimeValue !== undefined) {
 									Object.assign(dstStep.component, { [rk]: runtimeValue });
@@ -4632,31 +4606,23 @@ export class WorkflowEditor extends EditorPane {
 		this._switchDrawerTab(this._activeDrawerTab);
 	}
 
+	/**
+	 * CI-241: drops (in memory) the component results whose run is gone from Run History or was Reset away. Not for a
+	 * Sub-Workflow ticket canvas or a plain diagram (their results come from other runs). Returns how many were dropped.
+	 */
+	private _dropResultsOfGoneRuns(): number {
+		if (!this._workflowUri || this._subWorkflowTicket || this._isPureDiagram || !this._data) {
+			return 0;
+		}
+		return dropResultsOfGoneRuns(this._data, this._workflowExecutionService.liveRunIds(this._workflowUri));
+	}
+
 	private _clearNodeComponentsExecutionData(node: IFlowchartNode): void {
 		if (!Array.isArray(node.pipeline)) {
 			return;
 		}
 		for (const step of node.pipeline) {
-			const comp = wfComponent(step?.component);
-			if (!comp) { continue; }
-			delete comp.lastExecutionOutput;
-			delete comp.lastExecutionLog;
-			delete comp.lastExecutionStatus;
-			delete comp.lastExecutionDurationMs;
-			delete comp.lastExecutedAt;
-			delete comp.lastExecutionExitCode;
-			delete comp.lastAiAgentRun;
-			delete comp.lastPromptTurns;
-			delete comp.lastPromptCheck;
-			delete comp.lastExecutionInputs;
-			delete comp.lastSentPrompt;
-			delete comp.pythonOutput;
-			delete comp.pythonResult;
-			delete comp.pythonStructuredData;
-			delete comp.structuredData;
-			delete comp.debugPromptOutput;
-			delete comp.debugSqlOutput;
-			delete comp.debugOutput;
+			clearComponentResults(step?.component);
 		}
 		const schemaInput = this._nodeEditorInputsByNodeId.get(node.id);
 		if (schemaInput && !schemaInput.isDisposed() && schemaInput.draftModule) {
@@ -18434,15 +18400,7 @@ export class WorkflowEditor extends EditorPane {
 		const clonedStep: INodePipelineStep = JSON.parse(JSON.stringify(step));
 		if (clonedStep.component) {
 			const compAny = wfComponent(clonedStep.component);
-			delete compAny.lastExecutionLog;
-			delete compAny.lastExecutionOutput;
-			delete compAny.lastExecutionStatus;
-			delete compAny.lastExecutionDurationMs;
-			delete compAny.lastExecutedAt;
-			delete compAny.lastExecutionExitCode;
-			delete compAny.lastAiAgentRun;
-			delete compAny.lastPromptTurns;
-			delete compAny.lastPromptCheck;
+			clearComponentResults(compAny);
 		}
 		const varNames = this._extractStepVariableNames(clonedStep);
 		const sourceVars: Array<{ name: string; initialValue: string; expression?: string }> = [];
@@ -18675,15 +18633,7 @@ export class WorkflowEditor extends EditorPane {
 		// Strip transient runtime execution logs/status from copied component while preserving all config & params
 		if (clonedStep.component) {
 			const compAny = wfComponent(clonedStep.component);
-			delete compAny.lastExecutionLog;
-			delete compAny.lastExecutionOutput;
-			delete compAny.lastExecutionStatus;
-			delete compAny.lastExecutionDurationMs;
-			delete compAny.lastExecutedAt;
-			delete compAny.lastExecutionExitCode;
-			delete compAny.lastAiAgentRun;
-			delete compAny.lastPromptTurns;
-			delete compAny.lastPromptCheck;
+			clearComponentResults(compAny);
 		}
 
 		const varNames = this._extractStepVariableNames(clonedStep);

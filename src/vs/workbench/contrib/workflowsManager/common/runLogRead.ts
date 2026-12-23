@@ -13,7 +13,7 @@ import { parseRunFolderName, runFolderNameOf } from './workflowRunFolder.js';
  *   with their last 500 log lines): the lines of the workflow editor's Execution Logs, the runs of its History tab;
  * - `run-log.txt` in a run folder (CI-155, written when the run ends, every line): older runs, or a run whose saved copy
  *   kept only its last lines;
- * - the run history (`~/.anyagent/run_history`, the Records view): every run of a ticket, workflow or card with who ran
+ * - the run history (each ticket's `.agents/run_history.json`, CI-199; the Records view): every run of a ticket, workflow or card with who ran
  *   it, the result, the failed step and its error; for runs without log lines (plain ticket runs) the steps of its
  *   details (status, output, error, log tail) become the lines.
  */

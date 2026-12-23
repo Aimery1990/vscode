@@ -549,47 +549,42 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 		if (type === 'workflow') {
 			const flowchartUri = URI.joinPath(configDir, 'workflow_flowchart.json');
 			if (!await this.fileService.exists(flowchartUri)) {
-				let flowchartContent: string;
-				if (snapshot.customMetadata && snapshot.customMetadata['flowchartJson']) {
-					flowchartContent = snapshot.customMetadata['flowchartJson'];
-				} else {
-					const initialFlowchart = {
-						nodes: [
-							{
-								id: 'start',
-								type: 'circle',
-								x: 80,
-								y: 150,
-								width: 64,
-								height: 64,
-								label: 'Start'
-							},
-							{
-								id: 'step1',
-								type: 'round-rect',
-								x: 240,
-								y: 142,
-								width: 180,
-								height: 80,
-								label: '1. Process Pipeline'
-							}
-						],
-						links: [
-							{
-								id: 'link1',
-								from: 'start',
-								to: 'step1',
-								style: 'arrow-single',
-								label: 'Proceed'
-							}
-						],
-						routingMode: 'orthogonal',
-						// CI-155: a new workflow puts each run's results in its own folder (a canvas without it is off)
-						runFolders: true
-					};
-					flowchartContent = JSON.stringify(initialFlowchart, null, 2);
-				}
-				await this.fileService.writeFile(flowchartUri, VSBuffer.fromString(flowchartContent));
+				// CI-241: a missing canvas file gets the starter canvas (a canvas lives only in its file, no in-memory copy)
+				const initialFlowchart = {
+					nodes: [
+						{
+							id: 'start',
+							type: 'circle',
+							x: 80,
+							y: 150,
+							width: 64,
+							height: 64,
+							label: 'Start'
+						},
+						{
+							id: 'step1',
+							type: 'round-rect',
+							x: 240,
+							y: 142,
+							width: 180,
+							height: 80,
+							label: '1. Process Pipeline'
+						}
+					],
+					links: [
+						{
+							id: 'link1',
+							from: 'start',
+							to: 'step1',
+							style: 'arrow-single',
+							label: 'Proceed'
+						}
+					],
+					routingMode: 'orthogonal',
+					// CI-155: a new workflow puts each run's results in its own folder (a canvas without it is off)
+					runFolders: true
+				};
+				await this.fileService.writeFile(flowchartUri, VSBuffer.fromString(JSON.stringify(initialFlowchart, null, 2)));
 			}
 		}
 
