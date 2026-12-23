@@ -7,8 +7,10 @@ import { CodeWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
-import { barRuns, chainText, entryText, finalEvalLines, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, intentWords, itemConclusion, itemMadeText, itemProgress, itemStateText, itemTitleText, orderLine, overallProgress, producedNothing, reasonCounts, stepChain, timelineText } from '../common/intentPlan.js';
+import { barRuns, chainText, entryText, finalEvalLines, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, intentWords, itemConclusion, itemMadeText, itemProgress, itemStateText, itemTitleText, orderLine, overallProgress, producedNothing, reasonCounts, stepChain, stepVerdict, timelineText } from '../common/intentPlan.js';
 import { DrawBudget, drawKeyed, IKeyedPart } from './liveDraw.js';
+import { deliveryText, itemShortfall } from '../common/deliveryState.js';
+import { appendWithStepLinks, IStepLinks } from './stepLinks.js';
 import './media/intentTimeline.css';
 
 /*
@@ -31,6 +33,9 @@ import './media/intentTimeline.css';
  * part of the final answer, from the [eval] block, else from its evidence, marked auto). The final check is the last
  * node. Text buttons: Conclusions only / Expand all / Collapse all. Open / closed is kept per answer while the view is
  * open (`open`: the nodes toggled away from their default); default: items and conclusions open, steps closed.
+ *
+ * UI-208 (ANYAG-1026): "All steps": every step in number order in one list instead of the tree, with one Copy for all of
+ * them; a step number in a text goes to that step, in the view that is shown.
  */
 
 export interface IIntentTimelineViewOptions {
@@ -63,6 +68,7 @@ function itemIcon(t: IIntentTimeline, it: IIntentItem, running: boolean): HTMLEl
 		case 'answered': return icon(Codicon.check, 'intent-ok');
 		case 'failed': return icon(Codicon.error, 'intent-bad');
 		case 'aside': return icon(Codicon.clock, 'intent-part');
+		case 'unchecked': return icon(Codicon.question, 'intent-part');
 		case 'active': return running && !t.ended ? icon(Codicon.loading, 'intent-run', true) : icon(Codicon.circleLargeOutline);
 		default: return icon(Codicon.circleLargeOutline, t.ended ? 'intent-bad' : 'intent-muted');
 	}
@@ -78,14 +84,14 @@ function entryIcon(e: IIntentEntry, running: boolean): HTMLElement {
 	if (e.k === 'done') {
 		return icon(Codicon.passFilled, 'intent-ok');
 	}
-	if (e.verdict === 'met') {
+	if (stepVerdict(e) === 'met') {
 		// CI-249: it met its own expectation but produced nothing: not a green check
 		return icon(Codicon.check, producedNothing(e) ? 'intent-muted' : 'intent-ok');
 	}
-	if (e.verdict === 'partly') {
+	if (stepVerdict(e) === 'partly') {
 		return icon(Codicon.dash, 'intent-part');
 	}
-	if (e.verdict === 'not') {
+	if (stepVerdict(e) === 'not') {
 		return icon(Codicon.close, 'intent-bad');
 	}
 	switch (e.state) {
@@ -128,6 +134,14 @@ export function intentTimelineCopyText(t: IIntentTimeline, stepText: (index: num
 	return steps.length ? `${timelineText(t)}\n\n${steps.join('\n\n')}` : timelineText(t);
 }
 
+/** UI-208: every step in order with its full call and result (the Copy of "All steps"). */
+export function allStepsCopyText(t: IIntentTimeline, stepText: (index: number) => string | undefined): string {
+	const open = t.ended ? deliveryText(t) : undefined;
+	return [...t.entries.flatMap((e, i) => e.k !== 'step' ? [] : [
+		`--- ${e.no !== undefined ? intentWords().stepNo(e.no) : entryText(t, e)} (item ${e.item}) ---\n${e.no !== undefined ? `${chainText(t, e).join('\n')}\n\n` : ''}${stepText(i) || e.tool}`
+	]), ...(open ? [open] : [])].join('\n\n');
+}
+
 /** UI-190: a small bar of segments (`cls` per segment: intent-seg-ok / -part / -bad / -muted). */
 function segmentBar(parent: HTMLElement, segments: readonly string[], label: string): void {
 	// UI-207: many steps are one fixed-width strip (runs of equal checks as one block) so the bar never spills over its text
@@ -146,7 +160,7 @@ function stepSegment(e: IIntentStepEntry): string {
 	if (e.wrong && e.wrong.fixedIn === undefined) {
 		return 'intent-seg-bad';
 	}
-	return e.verdict === 'met' ? (producedNothing(e) ? 'intent-seg-muted' : 'intent-seg-ok') : e.verdict === 'partly' ? 'intent-seg-part' : e.verdict === 'not' || e.state === 'failed' ? 'intent-seg-bad' : 'intent-seg-muted';
+	return stepVerdict(e) === 'met' ? (producedNothing(e) ? 'intent-seg-muted' : 'intent-seg-ok') : stepVerdict(e) === 'partly' ? 'intent-seg-part' : stepVerdict(e) === 'not' || e.state === 'failed' ? 'intent-seg-bad' : 'intent-seg-muted';
 }
 
 /** UI-190: the key of a tree node in `open` (step entries use their index, below these ranges). */
@@ -155,11 +169,13 @@ export const treeKey = {
 	steps: (item: number) => 2_000_000 + item,
 	item: (item: number) => 3_000_000 + item,
 	conclusion: (item: number) => 4_000_000 + item,
-	final: 5_000_000
+	final: 5_000_000,
+	/** UI-208: "All steps" is shown instead of the tree. */
+	flat: 6_000_000
 } as const;
 
 /** UI-190: the chain lines of a step (all 7 parts, then the wrong / fixing marks). */
-function renderChain(host: HTMLElement, t: IIntentTimeline, e: IIntentStepEntry, skip: readonly string[] = []): void {
+function renderChain(host: HTMLElement, t: IIntentTimeline, e: IIntentStepEntry, links: IStepLinks, skip: readonly string[] = []): void {
 	const lines = stepChain(t, e).filter(l => !skip.includes(l.part));
 	if (!lines.length) {
 		return;
@@ -171,8 +187,8 @@ function renderChain(host: HTMLElement, t: IIntentTimeline, e: IIntentStepEntry,
 		if (l.part === 'wrong' || l.part === 'fixing') {
 			append(row, icon(l.part === 'fixing' ? Codicon.wrench : l.kind === 'fixed' ? Codicon.wrench : Codicon.warning, l.kind === 'wrong' ? 'intent-bad' : 'intent-part'));
 		}
-		append(row, $('span.intent-chain-label')).textContent = l.part === 'wrong' || l.part === 'fixing' ? `${l.label}${l.text ? colon : ''}` : l.label;
-		append(row, $('span.intent-chain-text')).textContent = l.text;
+		appendWithStepLinks(append(row, $('span.intent-chain-label')), l.part === 'wrong' || l.part === 'fixing' ? `${l.label}${l.text ? colon : ''}` : l.label, links);
+		appendWithStepLinks(append(row, $('span.intent-chain-text')), l.text, links);
 	}
 }
 
@@ -258,6 +274,12 @@ class TimelineDrawing {
 	private byNo = new Map<number, IIntentStepEntry>();
 	private ofItem = new Map<number, IRowEntry[]>();
 	private lastStep = -1;
+	/** The highest step number so far. */
+	private lastNo = 0;
+
+	/** UI-208: the step to go to: its row may need some frames until it is drawn. */
+	private target: { readonly index: number; readonly key: number; tries: number } | undefined;
+	private readonly links: IStepLinks = { has: no => no >= 1 && no <= this.lastNo, go: no => { this.goTo(no); } };
 
 	private readonly writer = { write: (text: string) => this.o.write(text) };
 
@@ -309,6 +331,7 @@ class TimelineDrawing {
 		for (const fill of [...this.waiting.values()]) {
 			fill();
 		}
+		this.reachTarget();
 		this.byNo = new Map();
 		this.ofItem = new Map();
 		this.drawing = false;
@@ -327,9 +350,11 @@ class TimelineDrawing {
 
 	private lookUp(): void {
 		this.lastStep = -1;
+		this.lastNo = 0;
 		this.t.entries.forEach((e, index) => {
 			if (e.k === 'step') {
 				this.lastStep = Math.max(this.lastStep, e.step);
+				this.lastNo = Math.max(this.lastNo, e.no ?? 0);
 				if (e.no !== undefined && !this.byNo.has(e.no)) {
 					this.byNo.set(e.no, e);
 				}
@@ -427,6 +452,96 @@ class TimelineDrawing {
 		this.draw(this.t, this.o);
 	}
 
+	/** UI-208: every step in one list. */
+	private showAllSteps(): void {
+		this.o.open.add(treeKey.flat);
+		this.applyOpen = true;
+		this.draw(this.t, this.o);
+	}
+
+	private get flat(): boolean {
+		return this.o.open.has(treeKey.flat);
+	}
+
+	// --- going to a step (UI-208)
+
+	/** Opens step `no` in the view that is shown and makes it visible. */
+	goTo(no: number): boolean {
+		const index = this.t.entries.findIndex(e => e.k === 'step' && e.no === no);
+		if (index < 0 || !this.parent.isConnected) {
+			return false;
+		}
+		const open = (key: number) => {
+			if (openByDefault(key, this.running)) {
+				this.o.open.delete(key);
+			} else {
+				this.o.open.add(key);
+			}
+		};
+		const e = this.t.entries[index];
+		let key = index;
+		if (!this.flat) {
+			open(treeKey.item(e.item));
+			open(treeKey.steps(e.item));
+			const group = this.groupOf(index);
+			if (group !== undefined) {
+				open(group);
+				key = treeKey.raw(index);
+			}
+		}
+		open(key);
+		this.target = { index, key, tries: 0 };
+		this.applyOpen = true;
+		this.draw(this.t, this.o);
+		return true;
+	}
+
+	/** The first step of the group that step `index` is shown in, if it is in one of more than one step. */
+	private groupOf(index: number): number | undefined {
+		const e = this.t.entries[index];
+		if (e.k !== 'step' || e.group === undefined) {
+			return undefined;
+		}
+		const list = this.t.entries.map((x, i) => ({ x, i })).filter(({ x }) => x.item === e.item);
+		const same = (at: number) => { const x = list[at]?.x; return x?.k === 'step' && x.group === e.group; };
+		const at = list.findIndex(({ i }) => i === index);
+		let first = at;
+		while (same(first - 1)) {
+			first--;
+		}
+		return first < at || same(at + 1) ? list[first].i : undefined;
+	}
+
+	private reachTarget(): void {
+		const target = this.target;
+		if (!target) {
+			return;
+		}
+		const d = this.nodes.get(target.key)?.d;
+		if (!d?.isConnected || !d.open || this.applyOpen) {
+			// its row (or a list around it) comes with the next frames
+			if (target.tries++ < 300) {
+				this.budget.more = true;
+			} else {
+				this.target = undefined;
+			}
+			return;
+		}
+		this.target = undefined;
+		for (let el = d.parentElement; el; el = el.parentElement) {
+			if (el.tagName === 'DETAILS') {
+				(el as HTMLDetailsElement).open = true;
+			}
+		}
+		const head = d.firstElementChild;
+		if (isHTMLElement(head)) {
+			head.scrollIntoView({ block: 'center' });
+			head.focus({ preventScroll: true });
+		}
+		d.classList.add('intent-target');
+		setTimeout(() => d.classList.remove('intent-target'), 2000);
+	}
+
 	// --- the parts
 
 	private parts(): IKeyedPart[] {
@@ -441,13 +556,21 @@ class TimelineDrawing {
 				append(head, copyButton('Copy how the AI worked (every step in full)', () => intentTimelineCopyText(this.t, i => this.o.stepText(i)), this.writer));
 				return head;
 			}),
-			still('tools', '', () => {
-				const tools = $('.intent-tree-tools');
-				append(tools, textButton(w.conclusionsOnly, () => this.setAll(k => k === 'item' || k === 'conclusion' || k === 'final'))).dataset.action = 'conclusions';
-				append(tools, textButton(w.expandAll, () => this.setAll(() => true))).dataset.action = 'expand';
-				append(tools, textButton(w.collapseAll, () => this.setAll(() => false))).dataset.action = 'collapse';
-				return tools;
-			})
+			{
+				key: 'tools', sig: '', create: () => {
+					const tools = $('.intent-tree-tools');
+					append(tools, textButton(w.conclusionsOnly, () => this.setAll(k => k === 'item' || k === 'conclusion' || k === 'final'))).dataset.action = 'conclusions';
+					append(tools, textButton(w.expandAll, () => this.setAll(() => true))).dataset.action = 'expand';
+					append(tools, textButton(w.collapseAll, () => this.setAll(() => false))).dataset.action = 'collapse';
+					append(tools, textButton(w.allSteps, () => this.showAllSteps())).dataset.action = 'all';
+					return tools;
+				},
+				update: tools => {
+					if (isHTMLElement(tools.lastElementChild)) {
+						setAttr(tools.lastElementChild, 'aria-pressed', String(this.flat));
+					}
+				}
+			}
 		];
 		const order = orderLine(t);
 		if (order) {
@@ -482,12 +605,43 @@ class TimelineDrawing {
 		if (t.planNote) {
 			parts.push(this.note('plan', '', () => icon(Codicon.info), t.planNote));
 		}
+		if (this.flat) {
+			// CI-252: what the work review left open, after the last step (the tree shows it at the items)
+			const open = t.ended ? deliveryText(t) : undefined;
+			return [...parts, this.flatList(), ...(open ? [this.note('review', '.intent-review-open', () => icon(Codicon.question, 'intent-part'), open)] : [])];
+		}
 		const fin = finalEvalLines(t);
 		parts.push({
 			key: 'tree', sig: '', create: () => $('.intent-tree'),
 			update: tree => drawKeyed(tree, [...[...t.items].sort((a, b) => a.n - b.n).map(it => this.itemNode(it)), ...(fin.length ? [this.finalNode(fin)] : [])])
 		});
 		return parts;
+	}
+
+	/** UI-208: every step in number order, whatever its item, and one Copy for all of them. */
+	private flatList(): IKeyedPart {
+		const steps = this.t.entries.map((e, index) => ({ e, index })).filter((x): x is IRowEntry<IIntentStepEntry> => x.e.k === 'step');
+		return {
+			key: 'flat', sig: '', create: () => $('.intent-tree.intent-flat'),
+			update: host => drawKeyed(host, [
+				{
+					key: 'head', sig: '', create: () => {
+						const head = $('.intent-flat-head');
+						append(head, $('span.intent-steps-title'));
+						append(head, copyButton('Copy all steps (every call and result in full)', () => allStepsCopyText(this.t, i => this.o.stepText(i)), this.writer)).classList.add('intent-copy-all');
+						return head;
+					},
+					update: head => {
+						const title = head.firstElementChild;
+						const text = intentWords().stepsNode(steps.length);
+						if (title && title.textContent !== text) {
+							title.textContent = text;
+						}
+					}
+				},
+				{ key: 'rows', sig: '', create: () => $('.intent-flat-rows'), update: rows => drawKeyed(rows, steps.map(x => this.stepRow(x.e, x.index)), this.budget) }
+			])
+		};
 	}
 
 	private note(key: string, cls: string, i: (() => HTMLElement) | undefined, text: string, attrs: Record<string, string> = {}): IKeyedPart {
@@ -540,11 +694,13 @@ class TimelineDrawing {
 		const entries = this.ofItem.get(it.n) ?? [];
 		// CI-249: what the item has to give and what it really produced so far
 		const made = itemMadeText(this.t, it);
+		const shortfall = itemShortfall(it);
 		const produced = !!it.made && (it.made.changes.length + it.made.checks.length + it.made.found.length) > 0;
 		return [
 			...(it.doneWhen ? [still('done', it.doneWhen, () => $('.intent-done-when', undefined, `${w.doneWhen}${COLON}${it.doneWhen}`))] : []),
 			...(it.whyHere && this.t.items.length > 1 ? [still('why', it.whyHere, () => $('.intent-why-here', undefined, it.whyHere!))] : []),
 			...(made ? [still('made', [made, produced], () => $('.intent-done-when.intent-made', { 'data-produced': String(produced) }, made))] : []),
+			...(shortfall ? [still('shortfall', shortfall, () => $('.intent-done-when.intent-shortfall', undefined, shortfall))] : []),
 			...(entries.length ? [this.stepsNode(it, entries)] : []),
 			...this.conclusionNode(it)
 		];
@@ -602,8 +758,8 @@ class TimelineDrawing {
 			append(chd, c.check === 'met' ? icon(Codicon.passFilled, 'intent-ok') : c.check === 'partly' ? icon(Codicon.dash, 'intent-part') : icon(Codicon.close, 'intent-bad'));
 			append(chd, $('span.intent-conclusion-title')).textContent = w.conclusion;
 			const cb = append(cn, $('.intent-node-body'));
-			append(cb, $('.intent-conclusion-text', { ...(c.textAuto ? { 'data-kind': 'auto' } : {}) })).textContent = `${c.text}${c.textAuto ? w.auto : ''}`;
-			append(cb, $('.intent-conclusion-check', { ...(c.checkAuto ? { 'data-kind': 'auto' } : {}) })).textContent = `${c.checkLine}${c.checkAuto ? w.auto : ''}`;
+			appendWithStepLinks(append(cb, $('.intent-conclusion-text', { ...(c.textAuto ? { 'data-kind': 'auto' } : {}) })), `${c.text}${c.textAuto ? w.auto : ''}`, this.links);
+			appendWithStepLinks(append(cb, $('.intent-conclusion-check', { ...(c.checkAuto ? { 'data-kind': 'auto' } : {}) })), `${c.checkLine}${c.checkAuto ? w.auto : ''}`, this.links);
 			return cn;
 		})];
 	}
@@ -623,7 +779,7 @@ class TimelineDrawing {
 				if (l.kind === 'wrong' || l.kind === 'fixed') {
 					append(row, icon(l.kind === 'wrong' ? Codicon.warning : Codicon.wrench, l.kind === 'wrong' ? 'intent-bad' : 'intent-part'));
 				}
-				append(row, $('span.intent-entry-text')).textContent = l.text;
+				appendWithStepLinks(append(row, $('span.intent-entry-text')), l.text, this.links);
 			}
 			return fn;
 		});
@@ -670,7 +826,7 @@ class TimelineDrawing {
 			key: `e${index}`, sig: this.entrySig(e), row: true, create: () => {
 				const row = $(`.intent-${e.k}`, { 'data-entry': String(index), ...(e.k === 'replan' && e.capped ? { 'data-capped': 'true' } : {}), ...(e.k === 'replan' && e.aside ? { 'data-aside': 'true' } : {}), ...(e.k === 'replan' && e.split ? { 'data-split': e.split.join(',') } : {}), ...(e.k === 'replan' && e.remind ? { 'data-remind': String(e.remind) } : {}), ...(e.k === 'replan' && e.back ? { 'data-back': e.back } : {}), ...(e.k === 'replan' && e.byModel ? { 'data-by-model': 'true' } : {}) });
 				append(row, entryIcon(e, this.running));
-				append(row, $('span.intent-entry-text')).textContent = entryText(this.t, e);
+				appendWithStepLinks(append(row, $('span.intent-entry-text')), entryText(this.t, e), this.links);
 				return row;
 			}
 		};
@@ -693,12 +849,12 @@ class TimelineDrawing {
 			}
 			made = true;
 			if (chain) {
-				renderChain(detail, this.t, e);
+				renderChain(detail, this.t, e, this.links);
 			}
 			// the raw call: one level deeper, looked up only when it is open
 			append(detail, this.rawNode('intent-node.intent-raw', index, e, {}, rh => { append(rh, $('span.intent-raw-title')).textContent = intentWords().toolCall; }));
 		};
-		const step = this.node('intent-step', index, { 'data-entry': String(index), 'data-state': e.state, ...(e.no !== undefined ? { 'data-no': String(e.no) } : {}), ...(e.verdict ? { 'data-verdict': e.verdict } : {}), ...(e.why ? {} : { 'data-no-reason': 'true' }), ...(e.made ? { 'data-made': e.made } : {}), ...(e.wrong ? { 'data-wrong': e.wrong.fixedIn !== undefined ? 'fixed' : 'open' } : {}), ...(e.fixes ? { 'data-fixes': String(e.fixes.step) } : {}) }, fill);
+		const step = this.node('intent-step', index, { 'data-entry': String(index), 'data-state': e.state, ...(e.no !== undefined ? { 'data-no': String(e.no) } : {}), ...(e.verdict ? { 'data-verdict': stepVerdict(e)! } : {}), ...(e.why ? {} : { 'data-no-reason': 'true' }), ...(e.made ? { 'data-made': e.made } : {}), ...(e.wrong ? { 'data-wrong': e.wrong.fixedIn !== undefined ? 'fixed' : 'open' } : {}), ...(e.fixes ? { 'data-fixes': String(e.fixes.step) } : {}) }, fill);
 		// a click opens / closes the step only: its ticket IDs are not made into ticket links on the ticket page (the
 		// NO_TICKET_MENTIONS_ATTRIBUTE of workspacesExplorer/browser/ticketMentionChips.ts); the IDs in the full call are
 		const summary = append(step, $('summary.intent-node-head', { title: 'Click to open this step', 'data-no-ticket-mentions': 'true' }));
@@ -840,7 +996,7 @@ class TimelineDrawing {
 			// the group's own lines: Result / Check / Progress / Decision (the reason and expected are above)
 			still('own', this.entrySig(last), () => {
 				const host = $('div');
-				renderChain(host, this.t, { ...last, why: anchor.why, expect: anchor.expect, same: false, group: undefined }, ['why', 'expect', 'action']);
+				renderChain(host, this.t, { ...last, why: anchor.why, expect: anchor.expect, same: false, group: undefined }, this.links, ['why', 'expect', 'action']);
 				return isHTMLElement(host.firstElementChild) ? host.firstElementChild : $('div', { style: 'display: none' });
 			})
 		];
@@ -868,4 +1024,22 @@ export function renderIntentTimeline(parent: HTMLElement, t: IIntentTimeline, o:
 		drawings.set(parent, drawing);
 	}
 	drawing.draw(t, o);
+}
+
+/** UI-208: goes to step `no` of the timeline drawn in `parent`, opens it and makes it visible. False: there is none. */
+export function goToIntentStep(parent: HTMLElement, no: number): boolean {
+	return drawings.get(parent)?.goTo(no) ?? false;
+}
+
+/** UI-208: the step numbers of `t` in a text beside the timeline drawn in `parent()`. */
+export function intentStepLinks(t: IIntentTimeline, parent: () => HTMLElement | undefined): IStepLinks {
+	return {
+		has: no => t.entries.some(e => e.k === 'step' && e.no === no),
+		go: no => {
+			const host = parent();
+			if (host) {
+				goToIntentStep(host, no);
+			}
+		}
+	};
 }

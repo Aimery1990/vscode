@@ -102,7 +102,7 @@ import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAi
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { buildComponentOutputModel } from '../../customModules/common/componentOutputModel.js';
 import { renderComponentOutputView } from '../../customModules/browser/componentOutputView.js';
-import { OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
+import { aiAgentRunStatus, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { TicketDataEngine } from './tools/ticketDataEngine.js';
 import { AI_AGENT_CONFIG_KEYS, aiAgentRunSettingsOf, aiAgentValueWithoutSettings, buildAiAgentTicketValue, cardAiAgentConfig, effectiveAiAgentConfig, IAiAgentConfig, migrateAiAgentContextCards, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord, setAiAgentSettingsOnField, shownAiAgentMaxSteps, shownAiAgentRecord, ticketContextCardsMarker } from '../../aiAgent/common/aiAgentConfig.js';
@@ -8384,7 +8384,7 @@ export class EntityDetailEditor extends EditorPane {
 		refreshParts(card);
 	}
 
-	private _updateCardStatusBadge(cardEl: HTMLElement, status: 'running' | 'success' | 'failed' | 'ignored' | 'skipped', text: string, tooltip?: string): void {
+	private _updateCardStatusBadge(cardEl: HTMLElement, status: 'running' | 'success' | 'open' | 'failed' | 'ignored' | 'skipped', text: string, tooltip?: string): void {
 		const titleEl = partsOf(cardEl).sectionTitle;
 		if (!titleEl) { return; }
 
@@ -8411,6 +8411,8 @@ export class EntityDetailEditor extends EditorPane {
 			icon = $('span', { class: `${ThemeIcon.asClassName(Codicon.loading)} codicon-modifier-spin`, style: 'font-size: 11px;' });
 		} else if (status === 'success') {
 			icon = $('span', { class: ThemeIcon.asClassName(Codicon.check), style: 'font-size: 11px;' });
+		} else if (status === 'open') {
+			icon = $('span', { class: ThemeIcon.asClassName(Codicon.warning), style: 'font-size: 11px;' });
 		} else if (status === 'ignored') {
 			icon = $('span', { class: ThemeIcon.asClassName(Codicon.debugContinue), style: 'font-size: 11px;' });
 		} else if (status === 'skipped') {
@@ -8419,13 +8421,19 @@ export class EntityDetailEditor extends EditorPane {
 			icon = $('span', { class: ThemeIcon.asClassName(Codicon.error), style: 'font-size: 11px;' });
 		}
 
-		reset(badgeContainer, $('span', { class: `ticket-step-badge ${status}`, title: tooltip ? textOf(tooltip) : undefined },
+		reset(badgeContainer, $('span', { class: `ticket-step-badge ${status === 'open' ? 'ignored' : status}`, title: tooltip ? textOf(tooltip) : undefined },
 			' ',
 			icon,
 			' ',
 			$('span', undefined, textOf(text)),
 			' '
 		));
+	}
+
+	/** CI-252: an AI Agent run that ended with work not done or not checked: its card says so, not a green "Done". */
+	private _showOpenWork(cardEl: HTMLElement, openWork: string, durationMs: number | undefined): void {
+		cardEl.classList.remove('ticket-step-success');
+		this._updateCardStatusBadge(cardEl, 'open', durationMs ? `${openWork} (${durationMs}ms)` : openWork, 'The card ran, but not all of the work is done or checked: see its answer');
 	}
 
 	/** CI-71: the ignored-failure / not-ignored note under the title of a card during a run. */
@@ -8654,6 +8662,8 @@ export class EntityDetailEditor extends EditorPane {
 							// CI-78: a disabled card did not run: neutral "Skipped (disabled)", never "Done"
 							cardEl.classList.add('ticket-step-skipped');
 							this._updateCardStatusBadge(cardEl, 'skipped', skippedBadgeText(stepSkipReason(stepRes)), 'This card did not run');
+						} else if (stepRes.status === 'success' && typeof stepRes.details?.openWork === 'string') {
+							this._showOpenWork(cardEl, stepRes.details.openWork, stepRes.durationMs);
 						} else if (stepRes.status === 'success') {
 							cardEl.classList.add('ticket-step-success');
 							this._updateCardStatusBadge(cardEl, 'success', `Done (${stepRes.durationMs}ms)`);
@@ -8690,7 +8700,12 @@ export class EntityDetailEditor extends EditorPane {
 					setRunBtnState(liveBtn, result.success ? Codicon.check : Codicon.warning, result.success ? 'font-size: 14px;' : 'font-size: 14px; color: var(--vscode-editorWarning-foreground, #f87171);', result.success ? 'Workflow run done' : result.status === 'waiting' ? 'Workflow waiting for a person' : 'Workflow run did not succeed');
 				}
 			} else if (result.success && failedStepsCount === 0) {
-				this._notificationService.status(`Ticket '${ticketId}' executed successfully (${describeStepCounts(countStepOutcomes(result.stepResults))}).`, { hideAfter: 3000 });
+				if (result.statusNote) {
+					// CI-252: the run left work open: its status setting was not applied
+					this._notificationService.info(`Ticket '${ticketId}' finished. ${result.statusNote}`);
+				} else {
+					this._notificationService.status(`Ticket '${ticketId}' executed successfully (${describeStepCounts(countStepOutcomes(result.stepResults))}).`, { hideAfter: 3000 });
+				}
 				if (liveBtn) {
 					setRunBtnState(liveBtn, Codicon.check, 'font-size: 14px;', 'Ticket run done');
 				}
@@ -20684,7 +20699,11 @@ ${rawErr}
 				runBtn.disabled = state.running || this._isPreviewMode;
 				continueBtn.style.display = !state.running && (interrupted || record?.progress) && !this._isPreviewMode ? '' : 'none';
 				stopBtn.style.display = state.running ? '' : 'none';
-				renderAiAgentRunView(runMount, { ...state, current: runViewState }, copy, change => { void this._openAiAgentChange(change); });
+				renderAiAgentRunView(runMount, { ...state, current: runViewState, viewKey: key }, copy, change => { void this._openAiAgentChange(change); });
+				const status = !state.running && record ? aiAgentRunStatus(record) : undefined;
+				if (status?.partial && card.classList.contains('ticket-step-success')) {
+					this._showOpenWork(card, status.label, record?.durationMs);
+				}
 			};
 			showRun();
 			if (key && ticketFolder && !this._isPreviewMode) {

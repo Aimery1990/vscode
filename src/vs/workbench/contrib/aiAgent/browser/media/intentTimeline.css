@@ -73,6 +73,11 @@
 	font-size: 11px;
 }
 
+.intent-shortfall {
+	color: var(--vscode-editorWarning-foreground, #d7ba7d);
+	opacity: 1;
+}
+
 .intent-order {
 	padding-left: 18px;
 }
@@ -553,6 +558,59 @@ details[open] > summary > .codicon.intent-chevron {
 	outline-offset: 1px;
 }
 
+/* UI-208: the list of all steps, and the step numbers in the texts */
+.intent-timeline .intent-tree-btn[aria-pressed="true"] {
+	background: var(--vscode-toolbar-activeBackground, rgba(128, 128, 128, 0.2));
+	font-weight: 600;
+}
+
+.intent-flat {
+	gap: 2px;
+}
+
+.intent-flat-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 11px;
+	font-weight: 600;
+}
+
+.intent-flat-rows {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.intent-flat .intent-step {
+	padding-left: 0;
+}
+
+.intent-flat-head:hover .intent-copy {
+	opacity: 0.8;
+}
+
+.intent-step-link {
+	color: var(--vscode-textLink-foreground, #3794ff);
+	cursor: pointer;
+}
+
+.intent-step-link:hover {
+	color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground, #3794ff));
+	text-decoration: underline;
+}
+
+.intent-step-link:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.intent-target > summary {
+	border-radius: 3px;
+	background: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.33));
+}
+
 .intent-steps-title,
 .intent-conclusion-title {
 	white-space: nowrap;
@@ -636,4 +694,9 @@ details[open] > summary > .codicon.intent-chevron {
 .intent-timeline .intent-steps-title,
 .intent-timeline .intent-conclusion-title {
 	flex: 0 0 auto;
+}
+
+/* CI-252: what the work review left open, under "All steps" */
+.intent-review-open .intent-entry-text {
+	white-space: pre-line;
 }

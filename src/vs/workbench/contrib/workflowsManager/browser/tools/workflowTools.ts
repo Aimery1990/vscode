@@ -739,6 +739,8 @@ export interface IRunTicketToolSummary {
 	readonly output?: string;
 	/** The ticket's Status after the run (the "After a run" setting may have changed it), when it could be read. */
 	readonly statusAfterRun?: string;
+	/** CI-252: why the "After a run" setting was not applied: not all of the work is done or checked. */
+	readonly statusNote?: string;
 }
 
 /** The part of a ticket run result the summary reads (ITicketRunResult). */
@@ -754,6 +756,7 @@ export interface IRunTicketResultLike {
 	readonly waitingAt?: string;
 	/** CI-144: the workflow run's ID (a workflow ticket only). */
 	readonly workflowRunId?: string;
+	readonly statusNote?: string;
 	readonly title?: string;
 	readonly durationMs: number;
 	readonly output?: unknown;
@@ -828,6 +831,9 @@ export function summarizeTicketRunForTool(result: IRunTicketResultLike, runBy: s
 	}
 	if (statusAfterRun) {
 		summary.statusAfterRun = statusAfterRun;
+	}
+	if (result.statusNote) {
+		summary.statusNote = result.statusNote;
 	}
 	return summary;
 }

@@ -2,12 +2,15 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { IIntentTimeline, stepCallTexts } from './intentPlan.js';
 import { AgentStopReason } from './agentLoop.js';
 import { explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, IAiAgentRunRecord, IAiAgentTraceEntry, pickAiAgentRunRecord } from './aiAgentConfig.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AI_AGENT_CHANGE_GROUPS, IAiAgentChange } from './aiAgentChanges.js';
 import { formatUsageByModel } from './modelRouting.js';
 import { COMPLETION_CHECK } from './completionCheck.js';
+import { DELIVERY_CHECK } from './deliveryCheck.js';
+import { runShortfall } from './deliveryState.js';
 import { REFERENCE_CHECK } from './referenceCheck.js';
 import { ANSWER_CHECK } from './answerAccuracy.js';
 import { notRunHead, notRunOf, notRunReason } from './notRun.js';
@@ -38,10 +41,12 @@ export const OUTPUT_EMPTY_HINTS: Readonly<Record<OutputPlace, string>> = {
 export type AiAgentRunState = 'succeeded' | 'failed' | 'goal_not_reached' | 'limit' | 'stopped';
 
 /** The run's status in plain words. */
-export function aiAgentRunStatus(rec: Pick<IAiAgentRunRecord, 'stopReason' | 'goalNotReached' | 'error'>): { readonly state: AiAgentRunState; readonly label: string } {
+export function aiAgentRunStatus(rec: Pick<IAiAgentRunRecord, 'stopReason' | 'goalNotReached' | 'error' | 'intent'>): { readonly state: AiAgentRunState; readonly label: string; readonly partial?: boolean } {
 	const reason: AgentStopReason = rec.stopReason;
 	if (reason === 'done' && !rec.goalNotReached) {
-		return { state: 'succeeded', label: 'Succeeded' };
+		// CI-252: it ended by itself, but something is not checked or not done (no failure: a workflow goes on)
+		const open = runShortfall(rec.intent);
+		return open ? { state: 'succeeded', label: open, partial: true } : { state: 'succeeded', label: 'Succeeded' };
 	}
 	if (rec.goalNotReached || (reason === 'error' && /(did not|could not) reach (its|the) goal|goal (was )?not reached/i.test(rec.error || ''))) {
 		return { state: 'goal_not_reached', label: 'Goal not reached' };
@@ -71,6 +76,15 @@ export function toolsUsedOfTrace(trace: readonly IAiAgentTraceEntry[]): string[]
 	return [...counts].map(([tool, n]) => n > 1 ? `${tool} ×${n}` : tool);
 }
 
+/** The tool call (its place in the trace; -1: not kept) of each step entry of a card's timeline. */
+export function callOfSteps(intent: IIntentTimeline, trace: readonly IAiAgentTraceEntry[]): Map<number, number> {
+	const calls = trace.map((t, i) => ({ t, i })).filter(({ t }) => (t.kind === 'tool' || t.kind === 'blocked') && !t.sub).map(({ t, i }) => ({ tool: t.tool ?? '', text: String(i) }));
+	// a workflow node keeps only the last steps (UI-173): they line up from the end; the first steps have no text
+	const steps = intent.entries.filter(x => x.k === 'step');
+	const missing = steps.slice(0, Math.max(0, steps.length - calls.length)).map(x => ({ tool: x.k === 'step' ? x.tool : '', text: '-1' }));
+	return new Map([...stepCallTexts(intent, [...missing, ...calls], false)].map(([step, i]) => [step, Number(i)]));
+}
+
 /** UI-186: the agent's own calls that failed or were not run: "anyagent_edit_components: <first words of the error>". */
 export function failedCallsOfTrace(trace: readonly IAiAgentTraceEntry[]): string[] {
 	return trace.filter(t => t.tool && !t.sub && (t.kind === 'blocked' || (t.kind === 'tool' && t.isError)))
@@ -82,6 +96,10 @@ export function subStepLabel(sub: NonNullable<IAiAgentTraceEntry['sub']>): strin
 	if (sub.tool === COMPLETION_CHECK) {
 		// CI-196: the completion check of a final answer, with the model that made it
 		return `Completion check ${sub.step} (${sub.model})`;
+	}
+	if (sub.tool === DELIVERY_CHECK) {
+		// CI-252: the review of the finished work, with the model that made it
+		return `Work review ${sub.step} (${sub.model})`;
 	}
 	if (sub.tool === REFERENCE_CHECK) {
 		// CI-201: the reference check of a final answer (done by AnyAgent, no model call)
@@ -98,7 +116,7 @@ function traceLine(t: IAiAgentTraceEntry): string {
 	if (t.sub) {
 		// CI-193: nested under the calling step, labelled with the model that made it
 		const head = `Step ${t.step} · ${subStepLabel(t.sub)} · `;
-		if (t.sub.tool === COMPLETION_CHECK || t.sub.tool === REFERENCE_CHECK || t.sub.tool === ANSWER_CHECK) {
+		if (t.sub.tool === COMPLETION_CHECK || t.sub.tool === DELIVERY_CHECK || t.sub.tool === REFERENCE_CHECK || t.sub.tool === ANSWER_CHECK) {
 			return `Step ${t.step} · ${subStepLabel(t.sub)}${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}`;
 		}
 		return t.kind === 'tool' ? `${head}Used tool: ${t.tool}${t.isError ? ' (failed)' : ''}${t.durationMs !== undefined ? ` (${t.durationMs} ms)` : ''}` : t.kind === 'notice' ? `${head}Note:` : `${head}Said:`;
@@ -121,7 +139,7 @@ export function formatAiAgentStep(t: IAiAgentTraceEntry): string {
 	if (t.args) {
 		lines.push(`Arguments: ${t.args}`);
 	}
-	if (t.sub?.tool === COMPLETION_CHECK) {
+	if (t.sub?.tool === COMPLETION_CHECK || t.sub?.tool === DELIVERY_CHECK) {
 		// CI-196: what was sent to the check, then its verdict
 		return [lines[0], ...(t.args ? ['Sent to the check:', t.args] : []), ...(t.text ? ['Verdict:', t.text] : [])].join('\n');
 	}

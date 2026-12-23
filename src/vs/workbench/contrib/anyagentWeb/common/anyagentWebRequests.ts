@@ -36,8 +36,10 @@
  * lists the folders of one folder for "Choose folder…" (read only, folders only, never protected ones).
  * UI-197 (ANYAG-0949): `answerDecision` answers a waiting Action Buttons (human decision) step with one of its own
  * options, or stops that run ("Stop this run"), like its buttons on the computer (see anyagentWebDecision.ts).
+ * UI-208 (ANYAG-1026): `agent.steps` reads the steps of one chat answer or one AI Agent card (read only).
  */
 import { AgentCentralThinking, parseThinking } from '../../centeredChat/common/agentCentralThinking.js';
+import { IWebStepsRequest } from '../../aiAgent/common/webSteps.js';
 import { URI } from '../../../../base/common/uri.js';
 import { orderByPins, parseWorkspacePins } from '../../workspacesExplorer/common/workspacePins.js';
 import { ITicketSubtreeFolder, ITicketSubtreeNode } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
@@ -50,7 +52,7 @@ import { checkWebAudioOffset, checkWebAudioPath, IWebAudioPath } from './anyagen
 import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'runCard', 'stopRun', 'resumeWorkflow', 'memory.chat', 'folders.list', 'answerDecision', 'chat.transcribe', 'chat.models', 'chat.settings', 'chat.stop'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'runCard', 'stopRun', 'resumeWorkflow', 'memory.chat', 'folders.list', 'answerDecision', 'chat.transcribe', 'chat.models', 'chat.settings', 'chat.stop', 'agent.steps'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -123,6 +125,8 @@ export type AnyAgentWebPlan =
 	| { readonly kind: 'resumeWorkflow'; readonly workspaceId: string; readonly ticketId: string }
 	/** UI-197: answer a waiting human decision (one of its buttons), or "Stop this run" (stop: true) */
 	| { readonly kind: 'answerDecision'; readonly workspaceId: string; readonly ticketId: string; readonly decisionId: string; readonly buttonId?: string; readonly stop: boolean }
+	/** UI-208: the steps of a chat answer or of an AI Agent card (read only) */
+	| { readonly kind: 'agentSteps'; readonly of: { readonly sessionId: string; readonly messageId: string } | { readonly workspaceId: string; readonly ticketId: string; readonly cardId: string }; readonly request: IWebStepsRequest }
 	| { readonly kind: 'error'; readonly error: string };
 
 function str(v: unknown): string | undefined {
@@ -392,6 +396,18 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 				return { kind: 'error', error: 'index must be a whole number from 0.' };
 			}
 			return { kind: 'memoryUndo', sessionId, messageId, index };
+		}
+		case 'agent.steps': {
+			const sessionId = str(p.session_id), messageId = str(p.message_id), workspaceId = str(p.workspace_id), ticketId = str(p.ticket_id), cardId = str(p.card_id);
+			const of = sessionId && messageId ? { sessionId, messageId } : workspaceId && ticketId && cardId ? { workspaceId, ticketId, cardId } : undefined;
+			if (!of) {
+				return { kind: 'error', error: 'session_id and message_id, or workspace_id, ticket_id and card_id, are missing.' };
+			}
+			const from = num(p.from), step = num(p.step);
+			if ([from, step].some(n => n !== undefined && (!Number.isInteger(n) || n < 0))) {
+				return { kind: 'error', error: 'from and step must be whole numbers.' };
+			}
+			return { kind: 'agentSteps', of, request: { ...(from !== undefined ? { from } : {}), ...(step !== undefined ? { step } : {}), ...(p.full === true ? { full: true } : {}) } };
 		}
 		case 'getBoard':
 		case 'runTicket':

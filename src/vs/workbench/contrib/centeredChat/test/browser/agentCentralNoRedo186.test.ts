@@ -53,7 +53,7 @@ suite('UI-186 Agent Central: earlier requests are history; untrue claims are cor
 			'2. Called anyagent_edit_components: failed (nothing changed): \'operations\' is text that is not valid JSON',
 			'3. Called anyagent_edit_components: not run (nothing changed): Error: a card titled "AI Agent 2" already exists'
 		].join('\n'));
-		assert.strictEqual(g.successfulChanges, 0);
+		assert.strictEqual(g.changeCalls().succeeded, 0);
 		const answer = 'You added the second AI Agent card to DEMOW-9116.';
 		assert.strictEqual(g.finishAnswer(answer), answer, 'no correction without a flag');
 		g.addCorrection('The second AI Agent card was added to DEMOW-9116.');

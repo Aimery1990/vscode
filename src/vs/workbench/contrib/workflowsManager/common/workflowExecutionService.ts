@@ -84,6 +84,8 @@ export interface ISubWorkflowInvocationResult {
 	output?: unknown;
 	durationMs: number;
 	error?: string;
+	/** CI-252: work its AI Agent cards left open. */
+	openWork?: string;
 	/** Set when a recursion / depth guard stopped the call: the whole calling run must stop too. */
 	callChainError?: string;
 }

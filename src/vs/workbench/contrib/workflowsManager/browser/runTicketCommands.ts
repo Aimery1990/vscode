@@ -72,7 +72,7 @@ registerAction2(class RunTicketFromTreeAction extends Action2 {
 		notifications.status(`Running Ticket '${name}'...`, { hideAfter: 3000 });
 		const result = await runtime.runTicket({ workspaceUri: await workspaceOf(deps, folder), ticketIdOrPath: folder.toString(), runBy: 'User' });
 		const summary = summarizeTicketRunForTool({ ...result, ticketId: result.ticketId || name }, 'User');
-		notifications.notify({ severity: result.success || result.status === 'waiting' ? Severity.Info : Severity.Warning, message: describeTicketRunForTool(summary) });
+		notifications.notify({ severity: result.success || result.status === 'waiting' ? Severity.Info : Severity.Warning, message: `${describeTicketRunForTool(summary)}${summary.statusNote ? `. ${summary.statusNote}` : ''}` });
 	}
 });
 

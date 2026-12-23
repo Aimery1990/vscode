@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { cardAiAgentConfig, effectiveAiAgentConfig, pickAiAgentConfig } from '../../../aiAgent/common/aiAgentConfig.js';
 import { DEFAULT_AI_AGENT_PERMISSIONS, summarizePermissions } from '../../../aiAgent/common/aiAgentToolGroups.js';
-import { addAiAgentSettingsForWeb, aiAgentSettingsForWeb } from '../../common/anyagentWebAiAgent.js';
+import { addAiAgentSettingsForWeb, aiAgentSettingsForWeb, withoutRunDetailsForWeb } from '../../common/anyagentWebAiAgent.js';
 
 suite('AnyAgent Web: AI Agent card settings come resolved from the computer (CI-244 / C5)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -59,5 +59,13 @@ suite('AnyAgent Web: AI Agent card settings come resolved from the computer (CI-
 		const noSchema: Record<string, unknown> = { ticket_type: 'task', self_defined_data: {} };
 		addAiAgentSettingsForWeb(noSchema);
 		assert.deepStrictEqual(noSchema.ai_agent_settings, {});
+	});
+
+	test('UI-208: a large ticket goes without the step data of its runs; the answer, the numbers and Continue stay', () => {
+		const run = { stopReason: 'timeout', output: 'Partial.', steps: 1000, toolCalls: 1000, trace: [{ text: 'x'.repeat(1000) }], intent: { v: 1 }, progress: { text: 'y'.repeat(1000) } };
+		const slim = { stopReason: 'timeout', output: 'Partial.', steps: 1000, toolCalls: 1000, progress: { saved: true } };
+		const other = '{"trace":["not a run"]}';
+		const out = withoutRunDetailsForWeb({ ticket_id: 'A-0001', self_defined_data: { Agent: run, Text: JSON.stringify(run), Other: other, Note: 'n' } });
+		assert.deepStrictEqual(out, { ticket_id: 'A-0001', self_defined_data: { Agent: slim, Text: JSON.stringify(slim), Other: other, Note: 'n' } });
 	});
 });

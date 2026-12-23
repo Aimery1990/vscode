@@ -29,6 +29,8 @@ export const AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID = '_anyagent.agentCentral.we
 export const AGENT_CENTRAL_WEB_CHAT_OPEN_COMMAND_ID = '_anyagent.agentCentral.webChat.open';
 /** UI-193: one image kept with a chat, for the website (read only). */
 export const AGENT_CENTRAL_WEB_CHAT_IMAGE_COMMAND_ID = '_anyagent.agentCentral.webChat.image';
+/** UI-208: the steps of one answer. */
+export const AGENT_CENTRAL_WEB_CHAT_STEPS_COMMAND_ID = '_anyagent.agentCentral.webChat.steps';
 /** UI-201: the model list of a chat, and a new model / workspace for a chat. */
 export const AGENT_CENTRAL_WEB_CHAT_MODELS_COMMAND_ID = '_anyagent.agentCentral.webChat.models';
 export const AGENT_CENTRAL_WEB_CHAT_SETTINGS_COMMAND_ID = '_anyagent.agentCentral.webChat.settings';
@@ -72,6 +74,8 @@ export interface IWebChatMessage {
 	 * and the finished rows; when it is done the summary line ("8 steps · 12 tool calls · 46 s · 31k tokens").
 	 */
 	readonly progress?: IWebChatProgress;
+	/** UI-208: how many steps the answer has so far (agent.steps gives them) */
+	readonly step_count?: number;
 	/** UI-156: the time the computer shows under the message ("14:02") */
 	readonly time?: string;
 	/** UI-156: the tag above a user message on the computer (e.g. "AnyAgent Web", or the ticket it was about) */

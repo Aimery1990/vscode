@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { isSameFile } from './fileProgress.js';
+import { deliveryFinal, itemShortfall } from './deliveryState.js';
 import { SKIPPED_READ_START } from './notRun.js';
 
 /*
@@ -104,8 +106,8 @@ const SAME_ABOVE = /^\s*["'`]?(?:same as above|same as previous|ditto|同上)["'
 // allow-any-unicode-next-line
 const SAME_BELOW = /^\s*["'`]?(?:same as below|同下)["'`.。]?\s*$/i;
 
-/** `aside` (CI-247): set aside for later; the work comes back to it when the other items are finished. */
-export type IntentItemState = 'open' | 'active' | 'aside' | 'done' | 'answered' | 'failed';
+/** `aside` (CI-247): set aside for later; the work comes back to it when the other items are finished. `unchecked` (CI-252): changed, but nothing showed that it works. */
+export type IntentItemState = 'open' | 'active' | 'aside' | 'done' | 'answered' | 'unchecked' | 'failed';
 export type StepVerdict = 'met' | 'partly' | 'not';
 export type IntentStepState = 'running' | 'ok' | 'failed' | 'blocked';
 /** UI-190: how far a step moved its item (coarse; 'forward': moved on, amount not said; 'unknown': not known). */
@@ -129,6 +131,8 @@ export interface IItemMade {
 export interface IStepOutput {
 	readonly changed?: readonly string[];
 	readonly passed?: string;
+	/** CI-251: the paths of the files it changed (new content or not). */
+	readonly files?: readonly string[];
 }
 
 export interface IIntentPlanItem {
@@ -162,6 +166,9 @@ export interface IIntentItem {
 	made?: IItemMade;
 	/** CI-249: a change item done without a change of its own: why (the AI's words). */
 	noChange?: string;
+	/** CI-252: the check that is missing (state `unchecked`; also while a later round works on it); the item holds requirements that were left out. */
+	unchecked?: string;
+	readonly leftOut?: readonly string[];
 }
 
 /** UI-190: whether a step moved its item forward (the model's words, else derived in code: `auto`). */
@@ -280,6 +287,8 @@ export interface IIntentTimeline {
 	readonly orderWhy?: string;
 	/** The plan could not be read as asked (the request became one item): why, in plain words. */
 	readonly planNote?: string;
+	/** CI-252: existing tests of changed files that did not run, or failed. */
+	testsNotRun?: string[];
 	readonly entries: IIntentEntry[];
 	/** The run ended (the item states are final). */
 	ended?: boolean;
@@ -1065,7 +1074,7 @@ export interface IReplanExtra {
 export function buildReplanRequest(request: string, timeline: IIntentTimeline, item: number, trigger: string, languageRule: string | undefined, extra?: IReplanExtra): string {
 	const it = timeline.items.find(i => i.n === item);
 	const tried = timeline.entries.filter(e => e.item === item && e.k !== 'done' && !(e.k === 'replan' && (e.split || e.remind))).map(e => e.k === 'step'
-		? `- ${e.tool}${e.why ? `: ${e.why}` : ''} -> ${e.state === 'failed' ? 'failed' : e.state === 'blocked' ? 'not run (repeat)' : 'ran'}${e.verdict ? `, verdict ${e.verdict}${e.verdictWhy ? ` (${e.verdictWhy})` : ''}` : ''}`
+		? `- ${e.tool}${e.why ? `: ${e.why}` : ''} -> ${e.state === 'failed' ? 'failed' : e.state === 'blocked' ? 'not run (repeat)' : 'ran'}${e.verdict ? `, verdict ${stepVerdict(e)}${e.verdictWhy ? ` (${e.verdictWhy})` : ''}` : ''}`
 		: `- changed approach: ${e.k === 'replan' ? e.approach : ''}`);
 	return [
 		'=== THE USER\'S REQUEST (word for word) ===',
@@ -1119,6 +1128,9 @@ export interface IIntentResumeItem extends IIntentPlanItem {
 	/** CI-249 */
 	readonly made?: IItemMade;
 	readonly noChange?: string;
+	/** CI-252 */
+	readonly unchecked?: string;
+	readonly leftOut?: readonly string[];
 }
 
 /** The plan of a run that did not finish. `forRequest`: the request it was made from (another request gets a new plan; undefined: read from a record before CI-247). */
@@ -1140,7 +1152,7 @@ const MAX_MADE_CHARS = 200;
 /** A saved plan (undefined when it is not a usable one). */
 export function readIntentResume(value: unknown): IIntentResume | undefined {
 	const r = value as Partial<IIntentResume> | undefined;
-	if (!r || typeof r !== 'object' || r.v !== 1 || !Array.isArray(r.items) || !r.items.length || r.items.length > MAX_RUN_PIECES) {
+	if (!r || typeof r !== 'object' || r.v !== 1 || !Array.isArray(r.items) || !r.items.length || r.items.length > MAX_RUN_PIECES + 1) {
 		return undefined;
 	}
 	const count = (v: unknown, min: number, max: number) => Math.min(max, Math.max(min, Math.floor(Number(v)) || min));
@@ -1163,12 +1175,15 @@ export function readIntentResume(value: unknown): IIntentResume | undefined {
 }
 
 /** CI-249: the output fields of an item, copied (`f`: applied to each text); empty for a plan without them. */
-function outputFields(it: { readonly output?: ItemOutput; readonly made?: IItemMade; readonly noChange?: string }, f: (text: string) => string = t => t): { output?: ItemOutput; made?: IItemMade; noChange?: string } {
+function outputFields(it: Pick<Partial<IIntentResumeItem>, 'output' | 'made' | 'noChange' | 'unchecked' | 'leftOut'>, f: (text: string) => string = t => t): { output?: ItemOutput; made?: IItemMade; noChange?: string; unchecked?: string; leftOut?: string[] } {
 	const list = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').map(f).slice(-MAX_MADE) : [];
 	return {
 		...(it.output === 'change' || it.output === 'answer' ? { output: it.output } : {}),
 		...(it.made && typeof it.made === 'object' ? { made: { changes: list(it.made.changes), checks: list(it.made.checks), found: list(it.made.found) } } : {}),
-		...(typeof it.noChange === 'string' && it.noChange ? { noChange: f(it.noChange) } : {})
+		...(typeof it.noChange === 'string' && it.noChange ? { noChange: f(it.noChange) } : {}),
+		// CI-252
+		...(typeof it.unchecked === 'string' && it.unchecked ? { unchecked: f(it.unchecked) } : {}),
+		...(list(it.leftOut).length ? { leftOut: list(it.leftOut) } : {})
 	};
 }
 
@@ -1179,7 +1194,7 @@ export function mapIntentResume(r: IIntentResume, f: (text: string) => string): 
 
 /** Where a saved plan stands, for the task of the next round (after {@link planBlock}). */
 export function resumedPlanBlock(r: IIntentResume): string {
-	const word = (it: IIntentResumeItem) => it.state === 'aside' ? `set aside after ${MAX_REPLANS_PER_ITEM} changes of approach; you come back to it when the others are finished` : it.state === 'open' ? 'not finished' : `${it.state}${it.evidence ? `: ${it.evidence}` : ''}`;
+	const word = (it: IIntentResumeItem) => it.state === 'aside' ? `set aside after ${MAX_REPLANS_PER_ITEM} changes of approach; you come back to it when the others are finished` : it.state === 'open' ? it.unchecked ? `changed, but not checked: ${it.unchecked}` : 'not finished' : `${it.state}${it.evidence ? `: ${it.evidence}` : ''}`;
 	// CI-249
 	const made = (it: IIntentResumeItem) => `${it.made?.changes.length ? `; changed so far: ${it.made.changes.slice(-10).join(', ')}` : ''}${it.made?.found.length ? `; found so far: ${it.made.found.slice(-5).join(' / ')}` : ''}`;
 	return `\nWhere the plan stands (from the earlier round):\n${r.items.map((it, i) => `${i + 1}. ${word(it)}${made(it)}`).join('\n')}`;
@@ -1197,7 +1212,7 @@ function triedOf(t: IIntentTimeline, n: number): string[] {
 		if (e.item !== n || e.k === 'done' || (e.k === 'replan' && !e.approach)) {
 			continue;
 		}
-		const line = e.k === 'replan' ? `approach: ${e.approach}` : `${e.act ?? e.tool}${e.why ? ` (${e.why})` : ''} -> ${e.state === 'failed' ? 'failed' : e.state === 'blocked' ? 'not run (repeat)' : 'ran'}${e.verdict ? `, ${e.verdict}${e.verdictWhy ? `: ${e.verdictWhy}` : ''}` : ''}`;
+		const line = e.k === 'replan' ? `approach: ${e.approach}` : `${e.act ?? e.tool}${e.why ? ` (${e.why})` : ''} -> ${e.state === 'failed' ? 'failed' : e.state === 'blocked' ? 'not run (repeat)' : 'ran'}${e.verdict ? `, ${stepVerdict(e)}${e.verdictWhy ? `: ${e.verdictWhy}` : ''}` : ''}`;
 		lines.set(line, (lines.get(line) ?? 0) + 1);
 	}
 	return [...lines].map(([l, k]) => clip((k > 1 ? `${l} (${k} times)` : l).replace(/\s+/g, ' ').trim(), MAX_TRIED_CHARS)).slice(-MAX_TRIED_LINES);
@@ -1344,8 +1359,7 @@ export class IntentTracker {
 			this.rounds.set(it.n, saved.round);
 			this.replans.set(it.n, saved.changes);
 			this.triedBefore.set(it.n, saved.tried);
-			const { made, noChange } = outputFields(saved);
-			Object.assign(it, made ? { made } : {}, noChange ? { noChange } : {});
+			Object.assign(it, outputFields(saved));
 		});
 		this.active = undefined;
 		this.activate(this.nextOpen());
@@ -1669,7 +1683,7 @@ export class IntentTracker {
 	/** UI-190: the AI said step `wrong` was wrong (`why`); the call now (`entry`, a change) or the next change fixes it. */
 	private markWrong(wrong: IIntentStepEntry, why: string | undefined, decided: IIntentStepEntry, entry: IIntentStepEntry, entryChanges: boolean): void {
 		const had = wrong.wrong;
-		wrong.wrong = { ...(had ?? {}), status: 'wrong', ...(why ? { why } : {}) };
+		wrong.wrong = { ...(had ?? {}), status: 'wrong', ...(why ? { why } : {}), ...(wrong.state === 'failed' ? { failed: true } : {}) };
 		if (had?.fixedIn !== undefined && had.fixedIn <= (entry.no ?? 0)) {
 			// already changed again by a later step (linked in code): the AI now says why; that step stays the fix
 			wrong.wrong.fixAuto = false;
@@ -1732,6 +1746,9 @@ export class IntentTracker {
 		}
 		if (e.change && e.no !== undefined) {
 			this.afterChange(e);
+		}
+		if (state === 'ok') {
+			this.linkFixed(e, output?.files ?? []);
 		}
 		if (this.twoRounds) {
 			this.noteOutput(e, index, output);
@@ -1911,6 +1928,11 @@ export class IntentTracker {
 			const mark = this.stepNo(e.fixes.step)?.wrong;
 			if (mark && mark.fixedIn === e.no) {
 				delete mark.fixedIn;
+				for (const s of this.steps()) {
+					if (s.decision?.fixedBy === e.no) {
+						delete s.decision!.fixedBy;
+					}
+				}
 			}
 			return;
 		}
@@ -1944,6 +1966,40 @@ export class IntentTracker {
 		over.wrong = { ...(over.wrong ?? { status: 'suspect' }), signal, fixedIn: e.no, fixAuto: true };
 		e.fixes ??= { step: over.no!, auto: true };
 		this.checks.push(`Step ${e.no} ${reverted ? 'reverted' : 'changed again'} what step ${over.no} (${over.act}) changed. If step ${over.no} was wrong, say why: ${STEP_FIELDS.decision} "fix ${over.no}: <why it was wrong>".`);
+	}
+
+	/**
+	 * CI-251: a step (also a command) that changed `files`, or the target of an earlier step, settles every earlier change
+	 * of the same target that failed or was wrong.
+	 */
+	private linkFixed(e: IIntentStepEntry, files: readonly string[]): void {
+		const own = e.no !== undefined ? this.prints.get(e.no)?.target : undefined;
+		if (e.no === undefined || (!files.length && !own)) {
+			return;
+		}
+		for (const s of this.steps()) {
+			const target = s.no !== undefined && s.no < e.no ? this.prints.get(s.no)?.target : undefined;
+			if (!target || s.wrong?.fixedIn !== undefined || (s.state !== 'failed' && !s.wrong)) {
+				continue;
+			}
+			if (target !== own && !(target.startsWith('file:') && files.some(f => isSameFile(f, target.slice('file:'.length))))) {
+				continue;
+			}
+			const failed = s.state === 'failed';
+			s.wrong = { ...(s.wrong ?? { status: 'wrong', why: s.got }), ...(failed ? { failed: true } : {}), fixedIn: e.no, fixAuto: true };
+			for (const d of this.steps()) {
+				if (d.decision?.kind === 'fix' && d.decision.fixStep === s.no) {
+					d.decision.fixedBy = e.no;
+				}
+			}
+			// the newest one it settles
+			if (!e.fixes || (e.fixes.auto && e.fixes.step < s.no!)) {
+				e.fixes = { step: s.no!, auto: true };
+			}
+			if (this.pendingFix?.step === s.no) {
+				this.pendingFix = undefined;
+			}
+		}
 	}
 
 	/**
@@ -2392,6 +2448,16 @@ export class IntentTracker {
 	}
 }
 
+/** CI-251: whether a step's call failed or was refused (a repeated read that was skipped is neither). */
+function callFailed(e: IIntentStepEntry): boolean {
+	return e.state === 'failed' || (e.state === 'blocked' && blockedWord(e, WORDS) === WORDS.blocked);
+}
+
+/** CI-251: the check of a step: a failed call never met anything, whatever the AI said (also in runs saved before). */
+export function stepVerdict(e: IIntentStepEntry): StepVerdict | undefined {
+	return e.verdict === 'met' && callFailed(e) ? 'not' : e.verdict;
+}
+
 /** UI-190: the coarse progress of a step derived from its check (marked auto): met: moved forward, not: none. */
 function autoProgress(e: IIntentStepEntry): IStepProgress {
 	if (e.wrong) {
@@ -2401,7 +2467,7 @@ function autoProgress(e: IIntentStepEntry): IStepProgress {
 		// CI-249: it met its expectation, but it produced nothing
 		return { level: 'none', auto: true };
 	}
-	switch (e.verdict) {
+	switch (stepVerdict(e)) {
 		case 'met': return { level: 'forward', auto: true };
 		case 'partly': return { level: 'little', auto: true };
 		case 'not': return { level: 'none', auto: true };
@@ -2473,6 +2539,7 @@ export interface IntentWords {
 	readonly because: string;
 	readonly doneWhen: string;
 	readonly state: Readonly<Record<IntentItemState, string>>;
+	readonly notDone: string;
 	readonly notFinished: string;
 	readonly verdict: Readonly<Record<StepVerdict, string>>;
 	readonly noReason: string;
@@ -2522,6 +2589,7 @@ export interface IntentWords {
 	readonly conclusionsOnly: string;
 	readonly expandAll: string;
 	readonly collapseAll: string;
+	readonly allSteps: string;
 	readonly toolCall: string;
 	readonly runOrder: (k: number) => string;
 	readonly sameAbove: string;
@@ -2548,7 +2616,8 @@ const WORDS: IntentWords = {
 	order: 'Order',
 	because: 'because',
 	doneWhen: 'done when',
-	state: { open: 'not started', active: 'working on it', aside: 'set aside for later', done: 'done', answered: 'answered', failed: 'could not finish' },
+	state: { open: 'not started', active: 'working on it', aside: 'set aside for later', done: 'done', answered: 'answered', unchecked: 'changed, not checked', failed: 'could not finish' },
+	notDone: 'not done',
 	notFinished: 'not finished',
 	verdict: { met: 'met', partly: 'partly met', not: 'not met' },
 	noReason: 'Step without a reason',
@@ -2597,6 +2666,7 @@ const WORDS: IntentWords = {
 	conclusionsOnly: 'Conclusions only',
 	expandAll: 'Expand all',
 	collapseAll: 'Collapse all',
+	allSteps: 'All steps',
 	toolCall: 'Tool call (parameters and result)',
 	runOrder: (k: number) => `done ${k}${k === 1 ? 'st' : k === 2 ? 'nd' : k === 3 ? 'rd' : 'th'}`,
 	sameAbove: 'same as above',
@@ -2628,7 +2698,7 @@ export function intentWords(): IntentWords {
 /** The state words of an item ("done", "could not finish", "not finished" for an open item of an ended run). */
 export function itemStateText(t: IIntentTimeline, it: IIntentItem): string {
 	const w = intentWords();
-	return t.ended && it.state === 'open' ? w.notFinished : w.state[it.state];
+	return t.ended && it.state === 'open' ? it.leftOut ? w.notDone : w.notFinished : w.state[it.state];
 }
 
 /** "Order: 2 → 1 → 3, because ..." (undefined for a one-item plan; the reason is the AI's own words). */
@@ -2687,7 +2757,10 @@ export function entryText(t: IIntentTimeline, e: IIntentEntry): string {
 	switch (e.k) {
 		case 'step': {
 			const why = reasonOf(t, e);
-			const result = e.verdict ? `${w.verdict[e.verdict]}${e.verdictWhy ? `${colon}${e.verdictWhy}` : ''}` : e.state === 'running' ? w.running : e.state === 'failed' ? w.failed : e.state === 'blocked' ? blockedWord(e, w) : '';
+			const verdict = stepVerdict(e);
+			// CI-251: a failed call: what came back, not the AI's words for a success
+			const said = verdict === e.verdict ? e.verdictWhy : e.got;
+			const result = verdict ? `${w.verdict[verdict]}${said ? `${colon}${said}` : ''}` : e.state === 'running' ? w.running : e.state === 'failed' ? w.failed : e.state === 'blocked' ? blockedWord(e, w) : '';
 			return result ? `${why} → ${result}` : why;
 		}
 		case 'replan': {
@@ -2805,9 +2878,10 @@ export function stepChain(t: IIntentTimeline, e: IIntentStepEntry): IChainLine[]
 		lines.push({ part: 'result', label: w.part.result, text: result ? (byAi ? result : `${result}${w.auto}`) : e.state === 'running' ? w.running : w.notGiven, ...(byAi ? {} : { kind: 'muted' as const }) });
 	}
 	const pending = !e.verdict && !t.ended && (e.state === 'running' || !t.entries.some(x => x.k === 'step' && x.step > e.step));
-	if (e.verdict) {
+	const verdict = stepVerdict(e);
+	if (verdict) {
 		// the AI's reason is already the Result line: the Check says the verdict only (no repeat)
-		lines.push({ part: 'check', label: w.part.check, text: `${w.verdict[e.verdict]}${e.verdictWhy && !byAi ? `${colon}${e.verdictWhy}` : ''}` });
+		lines.push({ part: 'check', label: w.part.check, text: `${w.verdict[verdict]}${e.verdictWhy && !byAi && verdict === e.verdict ? `${colon}${e.verdictWhy}` : ''}` });
 	} else if (ui190) {
 		const derived = e.state === 'failed' ? w.verdict.not : e.state === 'blocked' ? blockedWord(e, w) : '';
 		lines.push(pending ? { part: 'check', label: w.part.check, text: w.notChecked, kind: 'muted' } : { part: 'check', label: w.part.check, text: `${derived || w.notGiven} - ${w.autoMissing}`, kind: 'warn' });
@@ -2846,7 +2920,7 @@ export function stepChain(t: IIntentTimeline, e: IIntentStepEntry): IChainLine[]
 	}
 	if (e.wrong) {
 		const m = e.wrong;
-		const head = m.failed && m.fixedIn !== undefined && m.status === 'wrong' && !m.signal ? w.failedRedone(m.fixedIn)
+		const head = m.failed && m.fixedIn !== undefined ? w.failedRedone(m.fixedIn)
 			: m.failed && m.fixedIn === undefined ? w.failedNotRedone
 				: m.status === 'wrong' ? (m.fixedIn !== undefined ? w.wrongFixed(m.fixedIn) : w.wrongNotFixed)
 					: (m.fixedIn !== undefined ? w.maybeWrongFixed(m.fixedIn) : w.maybeWrongNotFixed);
@@ -2899,9 +2973,9 @@ export function barRuns(segments: readonly string[], singleMax = BAR_SINGLE_MAX)
 /** UI-190: an item's steps by their check: "3 steps: 2 met, 1 partly, 0 not" (no numbers are made up). */
 export function itemProgress(t: IIntentTimeline, n: number): { steps: number; met: number; partly: number; not: number; text: string; last?: IStepProgress } {
 	const steps = t.entries.filter((e): e is IIntentStepEntry => e.k === 'step' && e.item === n);
-	const met = steps.filter(e => e.verdict === 'met').length;
+	const met = steps.filter(e => stepVerdict(e) === 'met').length;
 	const partly = steps.filter(e => e.verdict === 'partly').length;
-	const not = steps.filter(e => e.verdict === 'not').length;
+	const not = steps.filter(e => stepVerdict(e) === 'not').length;
 	const last = [...steps].reverse().find(e => e.progress)?.progress;
 	// CI-249
 	const idle = steps.filter(producedNothing).length;
@@ -2962,11 +3036,15 @@ export function itemConclusion(t: IIntentTimeline, n: number): { text: string; t
  */
 export function unfixedChangesText(t: IIntentTimeline): string | undefined {
 	// a failed change changed nothing: its flag stays in the chain and the final check; a claim of it gets the UI-186 line
-	const open = unfixedSteps(t).filter(e => !e.wrong?.failed);
+	// CI-251: unless the AI decided to do it again and did not
+	const open = unfixedSteps(t).filter(e => !e.wrong?.failed || (e.wrong.status === 'wrong' && !e.wrong.signal));
 	if (!open.length) {
 		return undefined;
 	}
 	return open.map(e => {
+		if (e.wrong?.failed) {
+			return `**Not done:** step ${e.no} (${e.act}) failed${e.got ? `: ${e.got.replace(/^Failed: /, '').replace(/[.\u3002]+$/, '')}` : ''}. No later step is known to have done it.`;
+		}
 		const why = e.wrong?.why ?? e.wrong?.signal;
 		return `**Not fixed:** step ${e.no} (${e.act}) ${e.wrong?.status === 'wrong' ? 'was wrong' : 'may be wrong'}${why ? `: ${why}` : ''}. It was not fixed.`;
 	}).join('\n\n');
@@ -3012,6 +3090,10 @@ export function timelineText(t: IIntentTimeline): string {
 		const made = itemMadeText(t, g.item);
 		if (made) {
 			lines.push(`  ${made}`);
+		}
+		const shortfall = itemShortfall(g.item);
+		if (shortfall) {
+			lines.push(`  ${shortfall}`);
 		}
 		for (const x of g.entries) {
 			if (x.e.k === 'step' && x.e.no !== undefined) {
@@ -3063,8 +3145,8 @@ export function stepCallTexts(t: IIntentTimeline, calls: readonly { readonly too
  */
 export function answeredByConclusion(t: IIntentTimeline): IIntentTimeline {
 	const worked = new Set(t.entries.filter(e => e.k === 'step').map(e => e.item));
-	const out = { ...t, items: t.items.map(it => it.state === 'open' && worked.has(it.n) && !lacksChange(it) ? { ...it, state: 'answered' as IntentItemState } : it) };
-	return out.final ? { ...out, final: buildFinalEval(out, undefined) } : out;
+	const out = { ...t, items: t.items.map(it => it.state === 'open' && worked.has(it.n) && !lacksChange(it) && !it.leftOut ? { ...it, state: 'answered' as IntentItemState } : it) };
+	return out.final ? deliveryFinal({ ...out, final: buildFinalEval(out, undefined) }) : out;
 }
 
 /** A saved timeline (undefined when it is not one). */

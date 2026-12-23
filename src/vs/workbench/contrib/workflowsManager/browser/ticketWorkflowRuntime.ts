@@ -59,6 +59,7 @@ import { checkTicketAttachments, withTicketAttachmentChange } from '../../worksp
 import { readTicketFileResolved, resolveTicketFieldValue, ticketFolderOfFile } from '../../workspacesExplorer/browser/ticketFieldFiles.js';
 import { ticketFieldValueForFile } from '../../workspacesExplorer/common/ticketFieldReferences.js';
 import { decideTicketRunStatus } from './runCompletionStatus.js';
+import { openWorkOfSteps, openWorkStatusNote } from '../common/runCompletionStatus.js';
 import { TicketRunLocation } from './ticketRunLocation.js';
 import { ITicketChangeActor } from '../../workspacesExplorer/common/ticketChangeLog.js';
 import { mergeRunWriteBack, parseTicketMdValues } from '../../workspacesExplorer/common/ticketCustomValues.js';
@@ -436,6 +437,10 @@ export interface ITicketRunResult {
 	error?: string;
 	/** CI-80: `workflow` when the ticket is a workflow and its flowchart ran. */
 	kind?: 'ticket' | 'workflow';
+	/** CI-252: a successful run whose AI Agent cards left work open ('"Builder": Finished, not all done'). */
+	openWork?: string;
+	/** CI-252: said to the person when that kept the status as it was. */
+	statusNote?: string;
 	/** CI-80: the failing node of a failed workflow run. */
 	failedStep?: string;
 	/** CI-80: the node a waiting workflow run waits at. */
@@ -3905,7 +3910,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						case 'sub_workflow': {
 							// Call Sub-Workflow (CI-38): same execution path as the workflow node step
 							const invocation = await this._invokeSubWorkflowField(field, fieldLabel, contextVariables, ticketUri, ticketCallChain);
-							stepDetails = { subWorkflowId: field.subWorkflowId, subWorkflowName: invocation.subWorkflowName, inputs: invocation.resolvedInputs, output: invocation.output };
+							stepDetails = { subWorkflowId: field.subWorkflowId, subWorkflowName: invocation.subWorkflowName, inputs: invocation.resolvedInputs, output: invocation.output, ...(invocation.openWork ? { openWork: invocation.openWork } : {}) };
 							field.lastExecutionStatus = invocation.success ? 'success' : 'failed';
 							field.lastExecutionDurationMs = invocation.durationMs;
 							field.lastExecutionOutput = invocation.output;
@@ -4123,20 +4128,23 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			// CI-58: the status after the run: a Button Group target status, else the "on successful / failed run"
 			// setting (Done / Blocked by default); a stopped run leaves it
 			const explicitStatus = hasFailedSteps ? undefined : decidedStatus;
+			const openWork = hasFailedSteps ? undefined : openWorkOfSteps(stepResults);
 			const statusDecision = await decideTicketRunStatus({ fileService: this.fileService, workspacesExplorerService: this.workspacesExplorerService, customModulesService: this.customModulesService, logService: this.logService }, {
 				ticketFolder: ticketFolderNow(),
 				schema,
 				outcome: stoppedByUser ? 'stopped' : hasFailedSteps ? 'failed' : 'success',
 				statusAtStart: ticketResult.status,
-				explicitStatus
+				explicitStatus,
+				openWork
 			});
 			// CI-140: running one card never changes the ticket's status
 			const statusToWrite = onlyField ? undefined : (explicitStatus || (statusDecision.action === 'set' ? statusDecision.status : undefined));
 			this.logService.info(`[TicketWorkflowRuntime] Status after run of '${ticketResult.ticketId}': ${statusToWrite ? `'${statusToWrite}'` : 'not changed'} (${explicitStatus ? 'set by a step of the run' : statusDecision.reason})`);
+			const statusNote = !onlyField && statusDecision.action === 'keep' && statusDecision.openWork ? openWorkStatusNote(statusDecision.openWork) : undefined;
 			// CI-106: the run's output is stored in an `Output` value only when the template has an Output component
 			const templateHasOutput = !!schema?.fields?.some(f => f.type === 'output' && /^output$/i.test((f.label || f.id || '').trim()));
 			if (ticketNow) {
-				await this._persistExecutionState(() => ticketUri, ticketResult, customMetadata, finalOutput, executionStatus, runActor, statusToWrite, templateHasOutput, writeBack);
+				await this._persistExecutionState(() => ticketUri, ticketResult, customMetadata, finalOutput, statusNote ? `${executionStatus}. ${statusNote}` : executionStatus, runActor, statusToWrite, templateHasOutput, writeBack);
 				// CI-248: the results of its AI Agent cards are saved now: their progress files go
 				await Promise.all(agentSavers.map(s => s.remove()));
 			}
@@ -4197,7 +4205,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				outputSpecs: outField?.outputSpecs || [],
 				stepResults: stepResults,
 				contextVariables: contextVariables,
-				durationMs: totalDuration
+				durationMs: totalDuration,
+				...(openWork ? { openWork } : {}),
+				...(statusNote ? { statusNote } : {})
 			};
 		} catch (err) {
 			this.logService.error(`[TicketWorkflowRuntime] Execution failed:`, err);

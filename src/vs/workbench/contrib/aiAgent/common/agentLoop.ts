@@ -2,8 +2,10 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import type { ICommitMade } from './runEvidence.js';
 import { ICompactOlderToolResults } from './toolResultFit.js';
 import { IStubOlderToolResults, ITranscriptOptions, IWrapUpOptions, WrapUpLimit } from './agentLongRun.js';
+import { IDeliveryVerdict } from './deliveryState.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IToolArgsProblem } from './toolArgs.js';
 import { IIntentResume, IIntentTimeline } from './intentPlan.js';
@@ -79,6 +81,12 @@ export interface IAgentToolOutcome {
 	/** CI-249: the names of what got a new content (files, tickets, templates); a check command (or ticket run) that passed. */
 	readonly made?: readonly string[];
 	readonly passed?: string;
+	/** CI-251: the paths of the files the call changed (also a command). */
+	readonly changedFiles?: readonly string[];
+	/** CI-251: a command that ended with an error (what it changed does not count as the fix of an earlier step). */
+	readonly commandFailed?: true;
+	/** CI-251: the commits a command made. */
+	readonly commits?: readonly ICommitMade[];
 	/** CI-216: a short note for the step row (not for the model): "Read-only command, allowed automatically". */
 	readonly note?: string;
 	/** CI-217: protected items were left out of this result: the key of the call (the step row offers "Allow access…"). */
@@ -371,6 +379,8 @@ export interface IAgentLoopCallbacks {
 	 * lets the next answer take its place (like an answer its own check sent back).
 	 */
 	onAnswerSentBack?(): void;
+	/** CI-252: asked once when the run ended: what the review of the finished work left open (it goes into the plan's timeline). */
+	delivery?(): IDeliveryVerdict | undefined;
 	/**
 	 * CI-217: calls the user ran again (with access to protected locations they opened after the result): each goes to
 	 * the model before the next step as a normal tool call with its result. Taken once.

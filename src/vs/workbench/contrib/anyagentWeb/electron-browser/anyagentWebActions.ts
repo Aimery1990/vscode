@@ -52,7 +52,10 @@ import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { IWebAudioPath, looksLikeAudio, WEB_AUDIO_FOLDER, webAudioFileRefusal, webAudioPiece } from '../common/anyagentWebAudio.js';
 import { findScheduleField, scheduleCardsForWeb, scheduleValueForTicket, scheduleValueKey, setTicketMdCustomValue, webScheduleRefusal } from '../common/anyagentWebSchedule.js';
 import { readInterruptedRun } from '../../aiAgent/browser/aiAgentProgressSaver.js';
-import { pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
+import { IAiAgentRunRecord, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
+import { callOfSteps, formatAiAgentStep } from '../../aiAgent/common/aiAgentOutput.js';
+import { readIntentTimeline } from '../../aiAgent/common/intentPlan.js';
+import { IWebSteps, IWebStepsRequest, webStepsOf } from '../../aiAgent/common/webSteps.js';
 import { runInProgressPath } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { IHumanDecisionService } from '../../workflowsManager/common/humanDecision.js';
@@ -264,16 +267,36 @@ export class AnyAgentWebActions {
 		return { started: true, ticket_id: t.ticketId, card_id: id, continue: continueRun, started_at: new Date(run.startedAt).toISOString() };
 	}
 
+	/** agent.steps (UI-208): the steps of an AI Agent card's run: the one going on, else the last one. Read only. */
+	async agentSteps(workspaceId: string, ticketId: string, cardId: string, request: IWebStepsRequest): Promise<IWebSteps> {
+		const t = await this.find(workspaceId, ticketId);
+		const card = findWebCard(await this.cardsOf(t), cardId);
+		if (!card || (card.type || '').toLowerCase() !== 'ai_agent') {
+			throw new Error(`Ticket ${t.ticketId} has no AI Agent card '${cardId}'.`);
+		}
+		const live = aiAgentLiveRuns.get(aiAgentLiveRuns.cardKey(t.folder.fsPath, card.id || card.label || ''));
+		const running = !!live && !live.result;
+		const record = running ? undefined : live?.result ?? await this.storedAgentRecord(t, card);
+		const timeline = readIntentTimeline(running ? live.intent : record?.intent);
+		const trace = running ? live.trace : record?.trace ?? [];
+		const calls = timeline ? callOfSteps(timeline, trace) : undefined;
+		return webStepsOf(timeline, i => { const at = calls?.get(i); return at === undefined || at < 0 ? undefined : formatAiAgentStep(trace[at]); }, running, request, maskSecretsInTextForWeb);
+	}
+
+	private async storedAgentRecord(t: IFoundTicket, card: IWebRunnableCard): Promise<IAiAgentRunRecord | undefined> {
+		const content = await readTicketFileResolved(this.fileService, joinPath(t.folder, '.agents', 'ticket.md'), { form: 'exact' });
+		const values = parseTicketMdValues(content).custom;
+		const raw = values[card.label || ''] ?? values[card.id || ''];
+		return raw ? pickAiAgentRunRecord(raw) : undefined;
+	}
+
 	/** CI-191: whether the AI Agent card's saved value holds the progress of a stopped run (what Continue goes on from). */
 	private async storedAgentProgress(t: IFoundTicket, card: IWebRunnableCard | undefined): Promise<boolean> {
 		if (!card || (card.type || '').toLowerCase() !== 'ai_agent') {
 			return false;
 		}
 		try {
-			const content = await readTicketFileResolved(this.fileService, joinPath(t.folder, '.agents', 'ticket.md'), { form: 'exact' });
-			const values = parseTicketMdValues(content).custom;
-			const raw = values[card.label || ''] ?? values[card.id || ''];
-			const record = raw ? pickAiAgentRunRecord(raw) : undefined;
+			const record = await this.storedAgentRecord(t, card);
 			const id = card.id || card.label || '';
 			// CI-248: also the progress of a run that was interrupted
 			return !!record?.progress || !!(await readInterruptedRun(this.fileService, aiAgentLiveRuns.cardKey(t.folder.fsPath, id), t.folder, id, record?.lastExecuted));
