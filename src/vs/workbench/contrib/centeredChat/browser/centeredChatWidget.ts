@@ -39,7 +39,8 @@ import { AI_AGENT_PERMISSIONS, DEFAULT_AI_AGENT_PERMISSIONS } from '../../aiAgen
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from '../../workflowsManager/browser/aiAgentRunTools.js';
 import { createSubWorkflowCallChain } from '../../workflowsManager/common/subWorkflowCallGraph.js';
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
-import { CENTRAL_CODING_FOLDERS_SETTING, ICodingToolRun, ICodingToolsService, requestForAsk } from '../../aiAgent/browser/codingToolsService.js';
+import { ICodingToolRun, ICodingToolsService, requestForAsk } from '../../aiAgent/browser/codingToolsService.js';
+import { CENTRAL_CODING_FOLDERS_SETTING } from '../../aiAgent/common/agentCentralSettings.js';
 // CI-193: model routing (the Fast model for look-ups and summaries) and the anyagent_explore helper
 import { agentRoutingFor, inputPriceReader, isAutoModelOn, pickContextFor, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
 import { EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';

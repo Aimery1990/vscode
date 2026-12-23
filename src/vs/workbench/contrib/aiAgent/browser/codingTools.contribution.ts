@@ -20,7 +20,8 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { IProjectMapService, ProjectMapService } from './projectMapService.js';
 import { AgentPermissionsService, IAgentPermissionsService } from './agentPermissionsService.js';
 import { PROTECTED_WAIT_DEFAULT_SECONDS, PROTECTED_WAIT_SETTING } from '../common/agentProtection.js';
-import { CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, CodingToolsService, ICodingToolsService } from './codingToolsService.js';
+import { CodingToolsService, ICodingToolsService } from './codingToolsService.js';
+import { CENTRAL_ALSO_ALLOWED_IDS, CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING } from '../common/agentCentralSettings.js';
 
 /*
  * CI-188 (ANYAG-0829): the seven file and command tools are registered once as AnyAgent tools (Agent Central gives every
@@ -55,7 +56,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		// CI-202 (C1): single actions allowed one by one from a permission request ("Always allow changing files" ...)
 		[CENTRAL_ALSO_ALLOWED_SETTING]: {
 			type: 'array',
-			items: { type: 'string', enum: ['files.create', 'files.change', 'files.delete', 'commands.run'], enumDescriptions: ['Create files', 'Change files', 'Delete files', 'Run commands'] },
+			items: { type: 'string', enum: [...CENTRAL_ALSO_ALLOWED_IDS], enumDescriptions: ['Create files', 'Change files', 'Delete files', 'Run commands'] },
 			uniqueItems: true,
 			default: [],
 			scope: ConfigurationScope.APPLICATION,

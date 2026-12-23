@@ -30,6 +30,7 @@ import { IAgentPermissionsService, IProtectedLookup } from './agentPermissionsSe
 import { isComponentTool } from '../common/componentTools.js';
 import { attachmentPathsOf, buildPermissionRequest, buildProjectRequest, buildProtectedRequest, buildWaitRequest, buildRiskRequest, centralSettingForPermission, IPermissionAnswer, IPermissionRequest, nearestProjectFolder, PermissionAsker, PROJECT_CHANGE_PERMISSIONS } from '../common/permissionRequest.js';
 import { runComponentToolById } from './componentToolsRun.js';
+import { CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, centralAlsoAllowedOf, CentralCodingMode, centralCodingPermissionsOf, centralModeOf } from '../common/agentCentralSettings.js';
 import { formatOutline, outlineOf } from '../../../../platform/projectMap/common/projectOutline.js';
 import { symbolsNamed } from '../../../../platform/projectMap/common/projectMapIndex.js';
 import { FILE_OUTLINE_TOOL, isProjectMapTool, projectMapEnabled } from '../common/projectMapTools.js';
@@ -49,24 +50,6 @@ import {
  */
 
 export const ICodingToolsService = createDecorator<ICodingToolsService>('anyagentCodingToolsService');
-
-/** Agent Central: "Files and commands" (CI-202: default read; off: no file access; full: also changes and commands). */
-export const CENTRAL_CODING_SETTING = 'anyagent.agentCentral.filesAndCommands';
-/** CI-202 (C1): Agent Central: single actions the user always allowed (create / change / delete files, run commands). */
-export const CENTRAL_ALSO_ALLOWED_SETTING = 'anyagent.agentCentral.alsoAllowed';
-export const CENTRAL_ALSO_ALLOWED_IDS: readonly string[] = ['files.create', 'files.change', 'files.delete', 'commands.run'];
-/** Agent Central: folders it may use besides the open workspace folders. */
-export const CENTRAL_CODING_FOLDERS_SETTING = 'anyagent.agentCentral.codingFolders';
-/** CI-189: Agent Central may run SSH components (commands on other computers). Default off. */
-export const CENTRAL_SSH_SETTING = 'anyagent.agentCentral.sshComponents';
-/** CI-189: Agent Central may run Browser components and HTTP requests that send data. Default off. */
-export const CENTRAL_WEB_SETTING = 'anyagent.agentCentral.webRequests';
-export type CentralCodingMode = 'off' | 'read' | 'full';
-
-/** CI-202: the mode of a setting value: "off" and "full" as set; anything else (not set, unknown) is the default "read". */
-export function centralModeOf(v: unknown): CentralCodingMode {
-	return v === 'off' || v === 'full' ? v : 'read';
-}
 
 /** What one tool call did (the caller records the file / command change). */
 export interface ICodingToolRun {
@@ -288,10 +271,8 @@ export class CodingToolsService implements ICodingToolsService {
 	}
 
 	centralPermissions(): string[] {
-		const mode = this.centralMode();
-		const also = this.configurationService.getValue<unknown>(CENTRAL_ALSO_ALLOWED_SETTING);
-		const extra = (Array.isArray(also) ? also : []).filter((p): p is string => typeof p === 'string' && CENTRAL_ALSO_ALLOWED_IDS.includes(p));
-		const coding = mode === 'full' ? CODING_PERMISSION_IDS : [...(mode === 'read' ? ['files.read'] : []), ...extra];
+		// CI-239: the same rule as Settings > Workspace Permissions shows (agentCentralSettings.ts)
+		const coding = centralCodingPermissionsOf(this.centralMode(), centralAlsoAllowedOf(this.configurationService.getValue<unknown>(CENTRAL_ALSO_ALLOWED_SETTING)));
 		const ssh = this.configurationService.getValue<boolean>(CENTRAL_SSH_SETTING) === true;
 		const web = this.configurationService.getValue<boolean>(CENTRAL_WEB_SETTING) === true;
 		return AI_AGENT_PERMISSION_IDS.filter(id => CODING_PERMISSION_IDS.includes(id) ? coding.includes(id) : id === 'ssh.run' ? ssh : id === 'web.request' ? web : true);
@@ -330,6 +311,8 @@ export class CodingToolsService implements ICodingToolsService {
 		const set = (key: string, value: unknown) => this.configurationService.updateValue(key, value, ConfigurationTarget.USER);
 		if (answer.answer === 'all') {
 			await set(CENTRAL_CODING_SETTING, 'full');
+			// CI-239: Allow all covers the single actions; no second copy is kept (Turn off then leaves nothing behind)
+			await set(CENTRAL_ALSO_ALLOWED_SETTING, undefined);
 			if (answer.ssh) {
 				await set(CENTRAL_SSH_SETTING, true);
 			}
