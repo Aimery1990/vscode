@@ -13,9 +13,31 @@ export class GoogleAuthenticationProvider implements vscode.AuthenticationProvid
 		private readonly oauthService: GoogleOAuthService
 	) { }
 
+	/** CI-183: when each session's token was last renewed (at most one try per session every 5 minutes). */
+	private readonly lastRefreshTry = new Map<string, number>();
+
 	public async getSessions(_scopes?: readonly string[]): Promise<vscode.AuthenticationSession[]> {
 		const storedSessions = await this.oauthService.getStoredSessions();
-		return storedSessions.map(session => this.convertToVscodeSession(session));
+		const fresh = await Promise.all(storedSessions.map(session => this.renewIfExpired(session)));
+		return fresh.map(session => this.convertToVscodeSession(session));
+	}
+
+	/** A session whose access token ran out gets a new one; if that fails the stored session is kept as it is. */
+	private async renewIfExpired(session: GoogleOAuthSession): Promise<GoogleOAuthSession> {
+		if (!session.refreshToken || session.expiresAt > Date.now() + 60_000) {
+			return session;
+		}
+		const last = this.lastRefreshTry.get(session.id) || 0;
+		if (Date.now() - last < 5 * 60_000) {
+			return session;
+		}
+		this.lastRefreshTry.set(session.id, Date.now());
+		try {
+			return await this.oauthService.refreshSession(session);
+		} catch (err: any) {
+			console.warn(`[Google Authentication] Could not renew the Google sign-in of ${session.account.email}. Original error: ${err?.message || err}`);
+			return session;
+		}
 	}
 
 	public async createSession(scopes: readonly string[]): Promise<vscode.AuthenticationSession> {

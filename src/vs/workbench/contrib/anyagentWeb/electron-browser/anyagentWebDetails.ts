@@ -27,6 +27,7 @@ import { EntityDetailEditor } from '../../workspacesExplorer/browser/entityDetai
 import { readTicketLabels } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { readTicketMdForFields } from '../../workspacesExplorer/common/ticketMdRead.js';
 import { IWorkspaceItem, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { addAiAgentSettingsForWeb } from '../common/anyagentWebAiAgent.js';
 import { addWebFolderNodes, IAnyAgentWebCountPill, IAnyAgentWebProblemTicket, IAnyAgentWebTreeNode, webFolderNodes } from '../common/anyagentWebRequests.js';
 
 /** At most this many Work Log entries (newest first) and characters per entry go to the website. */
@@ -258,6 +259,8 @@ export class AnyAgentWebDetails {
 
 	/** Adds the type visual and the Work Log entries (newest first) to a getTicket answer. */
 	async addTicketDetails(result: Record<string, unknown>): Promise<void> {
+		// CI-244: each AI Agent card's settings as the card's panel and its run resolve them (the website only shows them)
+		addAiAgentSettingsForWeb(result);
 		const wsUri = await this.workspaceUri(result.workspace_id);
 		if (!wsUri) {
 			return;

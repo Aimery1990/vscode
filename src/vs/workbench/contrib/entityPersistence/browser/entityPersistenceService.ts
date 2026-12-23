@@ -10,8 +10,6 @@ import { IStorageService, StorageScope } from '../../../../platform/storage/comm
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { INativeEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { IEntityPersistenceService, IBaseEntitySnapshot } from '../common/entityPersistence.js';
-import { AuthenticationSession, AuthenticationSessionAccount, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
-import { LatestPassRunner } from '../../../services/authentication/common/latestPass.js';
 import { dirname } from '../../../../base/common/resources.js';
 import { BUILT_IN_TYPE_DEFINITIONS, BUILT_IN_TYPE_PROMPTS } from '../../customModules/common/builtInTemplates.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
@@ -25,7 +23,7 @@ import { ROOT_TICKET_PATH } from '../../workspacesExplorer/common/ticketRelation
 import { formatTicketDescriptionValue } from '../../workspacesExplorer/common/ticketDescription.js';
 import { formatWorklogTime, worklogHeading } from '../../workspacesExplorer/common/worklogTime.js';
 import { ticketFieldValueForFile } from '../../workspacesExplorer/common/ticketFieldReferences.js';
-import { assertAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
+import { assertAnyAgentWriteAllowed, IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { accountStorageKey } from '../../customModules/common/anyagentAccountData.js';
 
 const SNAPSHOTS_STORAGE_KEY = 'anyagent.entityPersistence.snapshots';
@@ -43,7 +41,7 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 	constructor(
 		@IStorageService private readonly storageService: IStorageService,
 		@IFileService private readonly fileService: IFileService,
-		@IAuthenticationService private readonly authenticationService: IAuthenticationService,
+		@IAnyAgentIdentityService private readonly identityService: IAnyAgentIdentityService,
 		@INativeEnvironmentService private readonly environmentService: INativeEnvironmentService
 	) {
 		super();
@@ -56,73 +54,16 @@ export class EntityPersistenceService extends Disposable implements IEntityPersi
 			// ignore cleanup error
 		}
 
-		this._register(this.authenticationService.onDidChangeSessions(async () => {
-			await this.updateActiveUser();
-		}));
-
-		this._register(this.authenticationService.onDidRegisterAuthenticationProvider(async () => {
-			await this.updateActiveUser();
-		}));
-
-		// CI-116: a provider declared later (its extension enabled when the folder is trusted) is asked too
-		this._register(this.authenticationService.onDidChangeDeclaredProviders(async () => {
-			await this.updateActiveUser();
-		}));
-
+		// CI-244 (ANYAG-1004, audit C15): who is signed in comes from the one identity service (no own scan)
+		this._register(this.identityService.onDidChangeIdentity(() => this.updateActiveUser()));
 		this.updateActiveUser();
 	}
 
-	/** CI-116: overlapping passes; only the latest applies its answer (a slow, older one is stale). */
-	private readonly activeUserPasses = new LatestPassRunner();
-
-	private updateActiveUser(): Promise<void> {
-		return this.activeUserPasses.run(isLatest => this.doUpdateActiveUser(isLatest));
-	}
-
-	private async doUpdateActiveUser(isLatest: () => boolean): Promise<void> {
-		try {
-			const providers = ['google', 'github', 'microsoft', 'apple', ...this.authenticationService.declaredProviders.map(p => p.id)];
-			const uniqueProviders = Array.from(new Set(providers));
-
-			const sessionPromises = uniqueProviders.map(async providerId => {
-				let timeoutId: ReturnType<typeof setTimeout> | undefined;
-				try {
-					const sessionsPromise = this.authenticationService.getSessions(providerId, undefined, undefined, true);
-					const timeoutPromise = new Promise<readonly AuthenticationSession[]>(resolve => {
-						timeoutId = setTimeout(() => resolve([]), 5000);
-					});
-					const sessions = await Promise.race([sessionsPromise, timeoutPromise]);
-					clearTimeout(timeoutId);
-					if (sessions && sessions.length > 0) {
-						return { providerId, session: sessions[0] };
-					}
-				} catch {
-					clearTimeout(timeoutId);
-				}
-				return null;
-			});
-
-			const results = await Promise.all(sessionPromises);
-			if (!isLatest()) {
-				return; // CI-116: a newer pass started meanwhile; its answer wins
-			}
-			const activeResult = results.find(r => r !== null && r !== undefined);
-			let newUserIdentifier = '';
-
-			if (activeResult) {
-				// Some providers attach an `email` to the account at runtime.
-				const account: AuthenticationSessionAccount & { readonly email?: string } = activeResult.session.account;
-				const label = account.label || account.email || '';
-				const match = label.match(/\(([^)]+)\)/);
-				newUserIdentifier = (match ? match[1] : label).trim().toLowerCase();
-			}
-
-			if (newUserIdentifier !== this.activeUserEmail) {
-				this.activeUserEmail = newUserIdentifier;
-				this._onDidChangeSnapshots.fire();
-			}
-		} catch (err) {
-			console.error('Failed to update active user in EntityPersistenceService:', err);
+	private updateActiveUser(): void {
+		const newUserIdentifier = this.identityService.identity?.email ?? '';
+		if (newUserIdentifier !== this.activeUserEmail) {
+			this.activeUserEmail = newUserIdentifier;
+			this._onDidChangeSnapshots.fire();
 		}
 	}
 

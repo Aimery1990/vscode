@@ -1,0 +1,63 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { cardAiAgentConfig, effectiveAiAgentConfig, pickAiAgentConfig } from '../../../aiAgent/common/aiAgentConfig.js';
+import { DEFAULT_AI_AGENT_PERMISSIONS, summarizePermissions } from '../../../aiAgent/common/aiAgentToolGroups.js';
+import { addAiAgentSettingsForWeb, aiAgentSettingsForWeb } from '../../common/anyagentWebAiAgent.js';
+
+suite('AnyAgent Web: AI Agent card settings come resolved from the computer (CI-244 / C5)', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const structure = { id: 'agent', label: 'Agent', type: 'ai_agent', agentGoal: 'Structure goal', agentTools: ['tickets.read'], agentToolsVersion: 2, agentScope: 'ticket', agentMaxSteps: 7 };
+	const staleValue = JSON.stringify({ agentGoal: 'Old copied goal', agentTools: ['tickets.read', 'commands.run'], agentToolsVersion: 2, agentScope: 'workspace', agentMaxSteps: 99, output: 'hi', stopReason: 'done' });
+
+	test('a Freestyle card: the structure wins over settings copied into the value (CI-236 rule)', () => {
+		const s = aiAgentSettingsForWeb(structure, staleValue, true);
+		assert.deepStrictEqual(s, { goal: 'Structure goal', tools: ['tickets.read'], tools_summary: 'Tickets: read', scope: 'ticket', scope_label: 'This ticket', max_steps: 7 });
+	});
+
+	test('a template ticket: the ticket value wins over the template', () => {
+		const s = aiAgentSettingsForWeb(structure, staleValue, false);
+		assert.strictEqual(s.goal, 'Old copied goal');
+		assert.deepStrictEqual(s.tools, ['tickets.read', 'commands.run']);
+		assert.strictEqual(s.scope_label, 'Whole workspace');
+		assert.strictEqual(s.max_steps, 99);
+	});
+
+	test('the same as the panel and the run compute (one rule)', () => {
+		for (const freestyle of [true, false]) {
+			const run = effectiveAiAgentConfig(cardAiAgentConfig(pickAiAgentConfig(structure), pickAiAgentConfig(JSON.parse(staleValue)), freestyle), {});
+			const s = aiAgentSettingsForWeb(structure, staleValue, freestyle);
+			assert.deepStrictEqual(s.tools, run.agentTools);
+			assert.strictEqual(s.goal, run.agentGoal);
+			assert.strictEqual(s.max_steps, run.agentMaxSteps ?? null);
+		}
+	});
+
+	test('nothing set: the desktop defaults, No limit is null', () => {
+		const s = aiAgentSettingsForWeb({ id: 'a', type: 'ai_agent' }, undefined, false);
+		assert.deepStrictEqual(s.tools, [...DEFAULT_AI_AGENT_PERMISSIONS]);
+		assert.strictEqual(s.tools_summary, summarizePermissions(DEFAULT_AI_AGENT_PERMISSIONS));
+		assert.strictEqual(s.scope, 'children');
+		assert.strictEqual(s.max_steps, null);
+		assert.strictEqual(s.goal, '');
+	});
+
+	test('a getTicket answer gets ai_agent_settings keyed by card id (value read by title, then id)', () => {
+		const result: Record<string, unknown> = {
+			ticket_type: 'freestyle',
+			schema_definition: { fields: [{ id: 'notes', label: 'Notes', type: 'text' }, structure] },
+			self_defined_data: { Agent: staleValue }
+		};
+		addAiAgentSettingsForWeb(result);
+		const map = result.ai_agent_settings as Record<string, { goal: string }>;
+		assert.deepStrictEqual(Object.keys(map), ['agent']);
+		assert.strictEqual(map.agent.goal, 'Structure goal');
+		const noSchema: Record<string, unknown> = { ticket_type: 'task', self_defined_data: {} };
+		addAiAgentSettingsForWeb(noSchema);
+		assert.deepStrictEqual(noSchema.ai_agent_settings, {});
+	});
+});
