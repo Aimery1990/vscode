@@ -1058,6 +1058,57 @@ export class TicketRelationOps {
 		return resolved.flatMap(r => r.ticket && !r.ticket.removed && !r.ticket.isWorkspaceRoot && readRelationIds(r.ticket.content, 'Link To').some(x => sameTicketId(x, ownId)) ? [r.ticket] : []);
 	}
 
+	/**
+	 * CI-242: repairs the two sides of the links of the ticket in `folder` when it is read (a ticket.md edited outside the
+	 * app, a copied ticket). Link To is the source: a ticket this one links to that lacks it in its Linked By gets it;
+	 * an entry of this ticket's Linked By whose ticket does not link here (any more) is removed. Entries naming no
+	 * ticket are left to the relation check (they may be another workspace's, or marked Invalid). Every fix goes
+	 * through the relation write (recorded as `actor`). Returns the fixes made (none: nothing is written).
+	 */
+	async repairLinkPairs(folder: URI, actor: TicketChangeActorInput = 'System'): Promise<{ ticket_id: string; field: 'Linked By'; added: string[]; removed: string[] }[]> {
+		const root = await this.workspaceRootOf(folder);
+		const ownUri = (await this.fileService.exists(URI.joinPath(folder, '.agents', 'ticket.md'))) ? URI.joinPath(folder, '.agents', 'ticket.md') : URI.joinPath(folder, 'ticket.md');
+		const text = await readText(this.fileService, ownUri);
+		if (!root || text === undefined) {
+			return [];
+		}
+		const ownId = (text.match(/^-\s*\*\*Ticket ID\*\*:\s*(.+)$/m)?.[1] || '').trim();
+		const linkTo = readRelationIds(text, 'Link To');
+		const linkedBy = readRelationIds(text, 'Linked By');
+		if (!ownId || ownId === 'None' || (linkTo.length === 0 && linkedBy.length === 0)) {
+			return [];
+		}
+		const refs = [...new Set([...linkTo, ...linkedBy].map(r => r.toUpperCase()))];
+		const resolved = new Map<string, IWorkspaceTicket | undefined>();
+		(await this.resolveRelationRefs(root, refs).catch(() => [] as RelationRefResolution[])).forEach((r, i) => resolved.set(refs[i], r.ticket));
+		const fixes: { ticket_id: string; field: 'Linked By'; added: string[]; removed: string[] }[] = [];
+		const write = async (t: Pick<IWorkspaceTicket, 'id' | 'ticketMdUri'>, edit: { add?: string[]; remove?: string[] }) => {
+			const current = await readTicketFileResolved(this.fileService, t.ticketMdUri);
+			const r = editRelationIds(current, 'Linked By', { add: edit.add ?? [], remove: edit.remove ?? [], keepInvalid: true });
+			if (r.changed) {
+				await writeTicketFile(this.fileService, t.ticketMdUri, r.text, actor, { relations: true });
+				fixes.push({ ticket_id: t.id, field: 'Linked By', added: edit.add ?? [], removed: edit.remove ?? [] });
+			}
+		};
+		for (const id of linkTo) {
+			const target = resolved.get(id.toUpperCase());
+			if (target && !target.isWorkspaceRoot && !readRelationIds(await readText(this.fileService, target.ticketMdUri) ?? target.content, 'Linked By').some(x => sameTicketId(x, ownId))) {
+				await write(target, { add: [ownId] });
+			}
+		}
+		const stale: string[] = [];
+		for (const id of linkedBy) {
+			const source = resolved.get(id.toUpperCase());
+			if (source && !readRelationIds(await readText(this.fileService, source.ticketMdUri) ?? source.content, 'Link To').some(x => sameTicketId(x, ownId))) {
+				stale.push(id);
+			}
+		}
+		if (stale.length > 0) {
+			await write({ id: ownId, ticketMdUri: ownUri }, { remove: stale });
+		}
+		return fixes;
+	}
+
 	/** UI-102: the root ticket ID of a ticket's workspace when it is not `workspaceRoot`, for result entries. */
 	private _foreign(t: IWorkspaceTicket, workspaceRoot: URI): { workspace_id?: string } {
 		return isEqual(t.workspaceRoot, workspaceRoot) ? {} : { workspace_id: t.workspaceId };
@@ -1098,7 +1149,7 @@ export class TicketRelationOps {
 			const current = await readTicketFileResolved(this.fileService, t.ticketMdUri);
 			const r = markIdsInvalidInRelations(current, ids);
 			if (r.marked.length > 0) {
-				await writeTicketFile(this.fileService, t.ticketMdUri, r.text, actor);
+				await writeTicketFile(this.fileService, t.ticketMdUri, r.text, actor, { relations: true });
 			}
 			return { invalidated: r.marked.map(m => ({ ...where, field: m.field, id: m.id })), failed: [] };
 		} catch (err) {
@@ -1339,7 +1390,7 @@ export class TicketRelationOps {
 				return { t, p, outcome: 'unchanged' as const };
 			}
 			try {
-				await writeTicketFile(this.fileService, t.ticketMdUri, p.text, actor);
+				await writeTicketFile(this.fileService, t.ticketMdUri, p.text, actor, { relations: true });
 				return { t, p, outcome: 'written' as const };
 			} catch (err) {
 				return { t, p, outcome: 'failed' as const, error: errorText(err) };
@@ -1746,7 +1797,7 @@ export class TicketRelationOps {
 					changes.push(`Ticket Path: ${old ?? '(missing)'} -> ${fix.ticketPath}`);
 				}
 				if (text !== before) {
-					await writeTicketFile(this.fileService, t.ticketMdUri, text, actor);
+					await writeTicketFile(this.fileService, t.ticketMdUri, text, actor, { relations: true });
 					result.fixed.push({ ticket_id: t.id, ticket_path: t.ticketPath, ...this._foreign(t, workspaceRoot), changes });
 				}
 			} catch (err) {

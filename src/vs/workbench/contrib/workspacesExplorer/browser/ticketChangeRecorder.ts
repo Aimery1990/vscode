@@ -6,11 +6,12 @@ import { URI } from '../../../../base/common/uri.js';
 import { basename, dirname } from '../../../../base/common/resources.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import {
-	diffTicketFieldMaps, ITicketChangeActor, ITicketChangeRecord, ITicketFieldChange, locateTicketFieldSpans, planTicketFieldChange,
+	diffTicketFieldMaps, replaceTicketFieldValues, ITicketChangeActor, ITicketChangeRecord, ITicketFieldChange, locateTicketFieldSpans, planTicketFieldChange,
 	renderTicketChangeEntry, TICKET_CHANGE_ENTRY_KIND, TicketChangeActorInput,
 	TicketChangeCoalescer, ticketChangeCoalescer, toTicketChangeActor
 } from '../common/ticketChangeLog.js';
 import { isTicketFieldVersionRelativePath } from '../common/ticketFieldStore.js';
+import { collectTicketFieldReferences } from '../common/ticketFieldReferences.js';
 import { ensureExternalizedVersions, executeTicketFileWritePlan, gunzip, ITicketFileWritePlan, ITicketFileWritePlanItem, planTicketFileWrites, storeTicketFieldVersion, ticketConfigDirOf } from './ticketFieldFiles.js';
 import { formatTicketTimestamp, readTicketRecency, stampTicketLastUpdated, ticketMdUntrackedText } from '../common/ticketRecency.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
@@ -84,9 +85,23 @@ export async function flushTicketChangeRecorder(): Promise<void> {
 	await Promise.all([...ticketQueues.values()]);
 }
 
+/** Options of a ticket file write. */
+export interface ITicketWriteOptions {
+	/**
+	 * CI-242: the write is the relation logic's (`TicketRelationOps`), which writes both sides of a link together: only
+	 * such a write may change Link To / Linked By of an existing ticket.md. Any other writer (a page save holding values
+	 * it loaded earlier, a template update, the file writer of a run) keeps the file's current Link To / Linked By, so
+	 * the two sides of a link can never be changed apart.
+	 */
+	readonly relations?: boolean;
+}
+
+/** CI-242: the ticket.md fields only the relation logic writes (see {@link ITicketWriteOptions.relations}). */
+const RELATION_PAIR_FIELDS: readonly string[] = ['link_to', 'linked_by'];
+
 /** Writes one ticket file and records its field changes. See {@link writeTicketFiles}. */
-export function writeTicketFile(fileService: IFileService, uri: URI, content: string, actor?: TicketChangeActorInput): Promise<void> {
-	return writeTicketFiles(fileService, [{ uri, content }], actor);
+export function writeTicketFile(fileService: IFileService, uri: URI, content: string, actor?: TicketChangeActorInput, options?: ITicketWriteOptions): Promise<void> {
+	return writeTicketFiles(fileService, [{ uri, content }], actor, options);
 }
 
 /**
@@ -94,7 +109,7 @@ export function writeTicketFile(fileService: IFileService, uri: URI, content: st
  * changed field values of existing files into the ticket's work log. A newly created file records nothing.
  * `actor` defaults to User.
  */
-export async function writeTicketFiles(fileService: IFileService, writes: readonly ITicketFileWrite[], actorInput?: TicketChangeActorInput): Promise<void> {
+export async function writeTicketFiles(fileService: IFileService, writes: readonly ITicketFileWrite[], actorInput?: TicketChangeActorInput, options?: ITicketWriteOptions): Promise<void> {
 	// UI-40: no ticket change before the signed-in account is confirmed (the file write guard refuses it too)
 	assertAnyAgentWriteAllowed();
 	const actor = toTicketChangeActor(actorInput);
@@ -107,15 +122,20 @@ export async function writeTicketFiles(fileService: IFileService, writes: readon
 		}
 		groups.get(key)!.writes.push(w);
 	}
-	await Promise.all([...groups.entries()].map(([key, g]) => enqueue(key, () => writeGroup(fileService, g.configDir, g.writes, actor))));
+	await Promise.all([...groups.entries()].map(([key, g]) => enqueue(key, () => writeGroup(fileService, g.configDir, g.writes, actor, options))));
 }
 
-async function writeGroup(fileService: IFileService, configDir: URI, writes: readonly ITicketFileWrite[], actor: ITicketChangeActor): Promise<void> {
+async function writeGroup(fileService: IFileService, configDir: URI, writes: readonly ITicketFileWrite[], actor: ITicketChangeActor, options?: ITicketWriteOptions): Promise<void> {
 	const plan = await planTicketFileWrites(fileService, configDir, writes);
+	if (!options?.relations) {
+		keepRelationPairs(plan);
+	}
 	const changes: ITicketFieldChange[] = [];
 	for (const item of plan.items) {
 		if (item.source && item.oldFields !== undefined) {
-			changes.push(...diffTicketFieldMaps(item.oldFields, item.newFields));
+			// CI-242: a change's versions are kept in the folder of the field's value file (one key per field)
+			const keys = ticketFieldKeysOfPlanItem(item);
+			changes.push(...diffTicketFieldMaps(item.oldFields, item.newFields).map(c => keys.has(c.field) ? { ...c, fieldKey: keys.get(c.field) } : c));
 		}
 	}
 	// UI-68: a content change sets Last Updated At / By of ticket.md (a no-op write or a re-serialization does not)
@@ -143,6 +163,61 @@ async function writeGroup(fileService: IFileService, configDir: URI, writes: rea
 	} catch (err) {
 		console.warn('[TicketChangeRecorder] Failed to store versions of externalized field values:', err);
 	}
+}
+
+/**
+ * CI-242: the file key of each field of a planned write that has a value file: the key it is written to now, else the
+ * key it had before (a long value made short or removed). The same key names the field's `<key>.versions/` folder, so
+ * the current value file and the history of a field are never in two folders (they were: `ai_agent` / `ai_agent_2`).
+ */
+export function ticketFieldKeysOfPlanItem(item: ITicketFileWritePlanItem): Map<string, string> {
+	const keys = new Map<string, string>();
+	if (item.source && item.oldRaw !== undefined) {
+		for (const r of collectTicketFieldReferences(item.source, item.oldRaw)) {
+			keys.set(r.fieldId, r.ref.fieldKey);
+		}
+	}
+	if (item.source) {
+		for (const r of collectTicketFieldReferences(item.source, item.finalContent)) {
+			keys.set(r.fieldId, r.ref.fieldKey);
+		}
+	}
+	for (const e of item.externalized) {
+		keys.set(e.fieldId, e.fieldKey);
+	}
+	return keys;
+}
+
+/**
+ * CI-242: puts the file's current Link To / Linked By back into the ticket.md items of a write that is not the relation
+ * logic's (see {@link ITicketWriteOptions.relations}). A new ticket.md is written as given.
+ */
+function keepRelationPairs(plan: ITicketFileWritePlan): void {
+	plan.items.forEach((item, idx) => {
+		if (item.source !== 'ticket.md' || item.oldRaw === undefined || !item.oldFields) {
+			return;
+		}
+		const restore = new Map<string, string>();
+		for (const id of RELATION_PAIR_FIELDS) {
+			const before = item.oldFields.get(id)?.value;
+			const after = item.newFields.get(id)?.value;
+			if (before !== undefined && after !== undefined && before !== after) {
+				restore.set(id, before);
+			}
+		}
+		if (restore.size === 0) {
+			return;
+		}
+		const put = (text: string) => replaceTicketFieldValues('ticket.md', text, span => restore.get(span.id));
+		const newFields = new Map(item.newFields);
+		for (const [id, value] of restore) {
+			const f = newFields.get(id);
+			if (f) {
+				newFields.set(id, { ...f, value });
+			}
+		}
+		plan.items[idx] = { ...item, newFields, finalContent: put(item.finalContent), inlineContent: put(item.inlineContent) };
+	});
 }
 
 /** UI-68: an existing ticket.md whose lines outside the tracked field values changed (e.g. Follow Children, sections). */
@@ -240,12 +315,12 @@ async function buildRecords(fileService: IFileService, configDir: URI, changes: 
 		const at = new Date(c.at);
 		const planned = planTicketFieldChange(c, actor, at);
 		if (planned.blobs.old !== undefined) {
-			const v = await storeTicketFieldVersion(fileService, configDir, { id: c.field, label: c.label }, planned.blobs.old, at);
+			const v = await storeTicketFieldVersion(fileService, configDir, { id: c.field, label: c.label, key: c.fieldKey }, planned.blobs.old, at);
 			planned.record.oldHash = v.hash;
 			planned.record.oldPath = v.path;
 		}
 		if (planned.blobs.new !== undefined) {
-			const v = await storeTicketFieldVersion(fileService, configDir, { id: c.field, label: c.label }, planned.blobs.new, at);
+			const v = await storeTicketFieldVersion(fileService, configDir, { id: c.field, label: c.label, key: c.fieldKey }, planned.blobs.new, at);
 			planned.record.newHash = v.hash;
 			planned.record.newPath = v.path;
 		}

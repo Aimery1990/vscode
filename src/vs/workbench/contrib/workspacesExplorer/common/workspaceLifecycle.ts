@@ -8,9 +8,10 @@ import { parseTicketLabels, serializeTicketLabels, TICKET_LABELS_FIELD_KEY } fro
 /**
  * Status categories and the `ticket.md` metadata line helpers (ticket status / labels, workspace labels UI-13).
  *
- * The workspace root `ticket.md` keeps `Ticket Labels` twice: as a top-level line in "Profile Data" and as a
- * `  - **Key**: value` entry of "Self Defined Data Value". CI-95: workspaces have no status list of their own any more
- * (the UI-14 `Ticket Statuses` / `Status Mapping` / `Removed Status` lines are gone); a ticket's statuses come from its
+ * The workspace root `ticket.md` keeps `Ticket Labels` once: a top-level line in "Profile Data" (CI-242: it used to be
+ * written a second time as a `  - **Key**: value` entry of "Self Defined Data Value", which nothing read). CI-95:
+ * workspaces have no status list of their own any more; the UI-14 `Ticket Statuses` / `Status Mapping` /
+ * `Removed Status` lines are dropped when the workspace settings are saved (CI-242); a ticket's statuses come from its
  * template (`templateStatuses.ts`).
  */
 
@@ -79,34 +80,42 @@ export function readTopLevelMetadata(text: string, key: string): string | undefi
 	return undefined;
 }
 
+/** CI-95 / CI-242: workspace lines nothing reads any more (dropped when the workspace settings are saved). */
+export const LEGACY_WORKSPACE_METADATA_KEYS: readonly string[] = ['Ticket Statuses', 'Status Mapping', 'Removed Status'];
+
 /**
- * Sets a workspace metadata entry in both places of a workspace `ticket.md`: the top-level line in
- * "Profile Data" and the `  - **key**:` entry of "Self Defined Data Value". Existing lines are replaced in place
- * (all of them); a missing line is added (Profile Data: after the labels line, before "Last Updated At").
+ * Sets a workspace metadata entry of a workspace `ticket.md`: its ONE top-level line in "Profile Data", replaced in
+ * place (added after the labels line, before "Last Updated At", when missing). CI-242: a copy of the entry in
+ * "Self Defined Data Value" (written there before) is removed, so an edit of that copy can never be a second,
+ * ignored value; so are the legacy status list lines ({@link LEGACY_WORKSPACE_METADATA_KEYS}).
  */
 export function upsertWorkspaceMetadata(text: string, key: string, value: string): string {
 	const eol = text.includes('\r\n') ? '\r\n' : '\n';
-	const lines = text.split(/\r?\n/);
 	const topRe = metadataLineRegex(key, false);
 	const nestedRe = metadataLineRegex(key, true);
+	const legacy = LEGACY_WORKSPACE_METADATA_KEYS.filter(k => k.toLowerCase() !== key.toLowerCase()).flatMap(k => [metadataLineRegex(k, false), metadataLineRegex(k, true)]);
 	let hasTop = false;
-	let hasNested = false;
-	for (let i = 0; i < lines.length; i++) {
-		if (topRe.test(lines[i])) {
-			lines[i] = `- **${key}**: ${value}`;
-			hasTop = true;
-		} else if (nestedRe.test(lines[i])) {
-			const indent = lines[i].match(/^\s+/)?.[0] ?? '  ';
-			lines[i] = `${indent}- **${key}**: ${value}`;
-			hasNested = true;
+	const lines: string[] = [];
+	for (const line of text.split(/\r?\n/)) {
+		if (topRe.test(line)) {
+			if (!hasTop) {
+				lines.push(`- **${key}**: ${value}`);
+				hasTop = true;
+			}
+			continue;
 		}
+		if (nestedRe.test(line) || legacy.some(re => re.test(line))) {
+			continue;
+		}
+		lines.push(line);
 	}
-
 	if (!hasTop) {
 		insertProfileLine(lines, `- **${key}**: ${value}`);
 	}
-	if (!hasNested) {
-		insertSelfDefinedEntry(lines, `  - **${key}**: ${value}`);
+	// a "Self Defined Data Value" list left empty by the removed copy reads "None" again
+	const valueIdx = lines.findIndex(l => /^-\s*\*\*Self Defined Data Value\*\*:\s*$/i.test(l));
+	if (valueIdx !== -1 && !/^\s+-\s*\*\*/.test(lines[valueIdx + 1] ?? '')) {
+		lines[valueIdx] = '- **Self Defined Data Value**: None';
 	}
 	return lines.join(eol);
 }
@@ -140,24 +149,6 @@ function insertProfileLine(lines: string[], newLine: string): void {
 		insertAt = lastUpdated !== -1 ? lastUpdated : end;
 	}
 	lines.splice(insertAt, 0, newLine);
-}
-
-function insertSelfDefinedEntry(lines: string[], newEntry: string): void {
-	const valueIdx = lines.findIndex(l => /^-\s*\*\*Self Defined Data Value\*\*:/i.test(l));
-	if (valueIdx === -1) {
-		return;
-	}
-	const rest = lines[valueIdx].replace(/^-\s*\*\*Self Defined Data Value\*\*:/i, '').trim();
-	if (rest && rest.toLowerCase() !== 'none') {
-		// An inline value that is not a list: leave it alone
-		return;
-	}
-	lines[valueIdx] = '- **Self Defined Data Value**:';
-	let insertAt = valueIdx + 1;
-	while (insertAt < lines.length && /^\s+\S/.test(lines[insertAt])) {
-		insertAt++;
-	}
-	lines.splice(insertAt, 0, newEntry);
 }
 
 /**

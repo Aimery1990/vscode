@@ -5,7 +5,6 @@
 import { ICustomField, ICustomModule, normalizeNumberFieldValue } from '../../../entityPersistence/common/entityPersistence.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { basename, dirname, isEqual, relativePath } from '../../../../../base/common/resources.js';
-import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { IFileService, IFileStat } from '../../../../../platform/files/common/files.js';
 import { IWorkspaceChildItem, IWorkspacesExplorerService } from '../../common/workspacesExplorer.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -43,6 +42,7 @@ import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanv
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { assertNoParentPath, assertNoUpdateStatusFromDependencies, computeTicketPath, parseTicketIdList, readInvalidRelationIds, ROOT_TICKET_PATH, TICKET_RELATION_FIELDS, TicketRelationField } from '../../common/ticketRelations.js';
 import { TicketRelationOps } from '../ticketRelationOps.js';
+import { editTicketTypePrompt, resolveTicketTypePrompt } from '../../common/ticketTypePrompt.js';
 import { readDependsOn } from '../../common/ticketDependencies.js';
 import { coerceRunAfterInput, readRunAfterChildren, readRunAfterDependencies, setRunAfterChildrenLine, setRunAfterDependenciesLine } from '../../common/ticketAutoRun.js';
 import { parseMultiselectValue, splitRangeValue, toNativeDateValue } from '../../../customModules/common/inputComponentDisplay.js';
@@ -90,6 +90,12 @@ function itemIdentity(item: object): unknown {
 /** Whether a tool-provided object looks like a file/attachment reference (has `name`, `file` or `uri`, own or inherited). */
 function isAttachmentLike(obj: object): obj is { name?: unknown; file?: unknown; uri?: unknown } {
 	return 'name' in obj || 'file' in obj || 'uri' in obj;
+}
+
+/** CI-242: the prompt of a ticket's template (a Freestyle structure has none to follow). */
+function templatePromptOf(schema: object | null): string | undefined {
+	const prompt = schema ? (schema as { prompt?: unknown; id?: unknown }).prompt : undefined;
+	return typeof prompt === 'string' && (schema as { id?: unknown }).id !== 'freestyle' ? prompt : undefined;
 }
 
 /** CI-136: the `/Custom/...` updates of an updateTicket call, checked before anything is written. */
@@ -1521,6 +1527,12 @@ export class TicketDataEngine {
 		const paths = await this.resolveTicketPaths(wsUri, ticketId);
 		if (!paths) { throw new Error(`Ticket '${ticketId}' not found in workspace '${workspaceId}'.`); }
 
+		// CI-242: the two sides of this ticket's links are repaired first (Link To is the source of Linked By)
+		try {
+			await this.relationOps.repairLinkPairs(paths.folderUri, 'System');
+		} catch (err) {
+			console.warn('[TicketDataEngine] Link repair failed:', err);
+		}
 		// Read files (CI-158: component values exact, so a multi-line value is returned in full, not joined by spaces)
 		const ticketContent = await readTicketFileResolved(this.fileService, paths.ticketMdUri, { form: 'exact' });
 		const readmeContent = await this._safeRead(paths.readmeMdUri);
@@ -1547,23 +1559,10 @@ export class TicketDataEngine {
 
 		// Load the ticket's template (type) definition, if any, as a plain object
 		const schemaDefinition = await this._readTicketSchema(paths.folderUri, wsUri, paths.ticketType);
+		const typePrompt = resolveTicketTypePrompt(instructionContent, templatePromptOf(schemaDefinition));
 
-		// Also merge customMetadata from .agents/entity_snapshot.json if present (e.g. Workflows)
+		// CI-242: ticket.md is the only source of the values (a legacy .agents/entity_snapshot.json is no fallback)
 		const mergedSelfDefinedData: Record<string, unknown> = { ...parsedTicket.selfDefinedData };
-		const snapshotUri = URI.joinPath(paths.folderUri, '.agents', 'entity_snapshot.json');
-		if (await this.fileService.exists(snapshotUri)) {
-			try {
-				const snapRaw = (await this.fileService.readFile(snapshotUri)).value.toString();
-				const snapObj = JSON.parse(snapRaw);
-				if (snapObj && snapObj.customMetadata && typeof snapObj.customMetadata === 'object') {
-					for (const [k, v] of Object.entries(snapObj.customMetadata)) {
-						if (mergedSelfDefinedData[k] === undefined) {
-							mergedSelfDefinedData[k] = v;
-						}
-					}
-				}
-			} catch { }
-		}
 
 		const fullData = {
 			workspace_id: paths.workspaceId,
@@ -1595,7 +1594,9 @@ export class TicketDataEngine {
 			run_after_children: readRunAfterChildren(ticketContent),
 			attachments: parsedTicket.attachments,
 			prompts: {
-				ticket_type_prompt: parsedInstruction.typePrompt || '',
+				// CI-242: the template's prompt unless the ticket changed it (the source says which)
+				ticket_type_prompt: typePrompt.text,
+				ticket_type_prompt_source: typePrompt.source === 'template' ? 'Template' : 'This ticket',
 				ticket_prompt: parsedInstruction.ticketPrompt || ''
 			},
 			status_flow: {
@@ -2295,7 +2296,9 @@ export class TicketDataEngine {
 				instructionModified = true;
 			}
 			else if (path === '/Instructions/Ticket Type Prompt' || path === '/Ticket Type Prompt') {
-				instructionContent = replaceTicketBlockValue(instructionContent, 'Ticket Type Prompt', String(rawVal || 'None')).content;
+				// CI-242: the ticket's own prompt ("This ticket"), or its template's again when set to the template text / empty
+				const templatePrompt = templatePromptOf(await this._readTicketSchema(paths.folderUri, wsUri, paths.ticketType));
+				instructionContent = editTicketTypePrompt(instructionContent, String(rawVal ?? ''), templatePrompt);
 				instructionModified = true;
 			}
 			else if (path === '/Instructions/Instruction Notes' || path === '/Instruction Notes' || path === '/Instructions') {
@@ -2348,43 +2351,6 @@ export class TicketDataEngine {
 		}
 		if (instructionModified) {
 			await writeTicketFile(this.fileService, paths.instructionMdUri, instructionContent, 'AI Agent');
-		}
-
-		// Sync .agents/entity_snapshot.json if present (e.g. Workflows or snapshots)
-		const snapshotUri = URI.joinPath(paths.folderUri, '.agents', 'entity_snapshot.json');
-		if (await this.fileService.exists(snapshotUri)) {
-			try {
-				const snapRaw = (await this.fileService.readFile(snapshotUri)).value.toString();
-				const snapObj = JSON.parse(snapRaw);
-				if (snapObj && typeof snapObj === 'object') {
-					let snapModified = false;
-					if (!snapObj.customMetadata || typeof snapObj.customMetadata !== 'object') {
-						snapObj.customMetadata = {};
-					}
-					for (const [rawPath, rawVal] of Object.entries(updates)) {
-						const p = rawPath.trim();
-						if (p === '/Title' || p === 'Title' || p === '/README/Title') {
-							if (rawVal) { snapObj.title = String(rawVal); snapModified = true; }
-						} else if (p === '/Description' || p === 'Description' || p === '/README/Description') {
-							snapObj.description = String(rawVal || ''); snapModified = true;
-						} else if (p === '/Status' || p === '/Attributes/Status' || p === 'Status') {
-							if (rawVal) { snapObj.status = String(rawVal); snapModified = true; }
-						} else if (p === '/Priority' || p === '/Attributes/Priority' || p === 'Priority') {
-							if (rawVal) { snapObj.priority = String(rawVal); snapModified = true; }
-						} else if (p.startsWith('/Custom/') || p.startsWith('Custom/')) {
-							const cleanKey = p.replace(/^\/?Custom\//, '').split('/')[0];
-							if (cleanKey) {
-								snapObj.customMetadata[cleanKey] = (typeof rawVal === 'object' && rawVal !== null) ? JSON.stringify(rawVal) : String(rawVal ?? '');
-								snapModified = true;
-							}
-						}
-					}
-					if (snapModified) {
-						snapObj.updatedAt = new Date().toISOString();
-						await this.fileService.writeFile(snapshotUri, VSBuffer.fromString(JSON.stringify(snapObj, null, 2)));
-					}
-				}
-			} catch { }
 		}
 
 		// CI-53: a status change must really be in the file; otherwise report the failure instead of success
