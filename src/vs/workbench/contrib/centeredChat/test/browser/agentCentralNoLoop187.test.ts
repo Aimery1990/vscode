@@ -11,6 +11,7 @@ import { AGENT_CENTRAL_ANSWER_RULE, buildConclusionRequest, needsConclusionCall,
 import { AgentCentralClaimGuard, ANSWER_CORRECTION_START } from '../../common/agentCentralClaimGuard.js';
 import { CENTRAL_CHECK_LINE_START, centralRewriteLine, withoutCheckLines } from '../../common/agentCentralCompletionCheck.js';
 import { AgentCentralProgress } from '../../common/agentCentralProgress.js';
+import { NO_PROGRESS_NOTE } from '../../../aiAgent/common/repeatFileReads.js';
 import { AgentCentralRepeatedReads, NO_PROGRESS_REMINDER, READ_LOOP_REMINDER } from '../../common/agentCentralRepeatReads.js';
 
 /*
@@ -62,11 +63,14 @@ suite('UI-187 Agent Central: no read loops, answer language, useful answers', ()
 		assert.ok(c?.kind === 'reread' && c.text.endsWith(LANG), JSON.stringify(c));
 	});
 
-	test('calls with nothing new: the reminder (with the language) at 3, stalled at 6; the steps say why', () => {
+	test('calls with nothing new: a note (with the language) at 3, a stall at 6; after the change of approach the reminder to answer; the steps say why', () => {
 		const r = new AgentCentralRepeatedReads(undefined, LANG);
 		const actions = Array.from({ length: 6 }, () => r.afterCall('anyagent_read_file', 'Not run again', true));
-		assert.deepStrictEqual(actions, [undefined, undefined, 'remind', undefined, undefined, 'wrap-up']);
-		assert.strictEqual(r.stalled, true);
+		assert.deepStrictEqual(actions, [undefined, undefined, 'remind', undefined, undefined, 'stalled']);
+		assert.deepStrictEqual(r.repeated, ['anyagent_read_file (6 times)']);
+		assert.strictEqual(r.noProgressReminder, `${NO_PROGRESS_NOTE} ${LANG}`);
+		r.approachChanged();
+		assert.strictEqual(r.repeated, undefined, 'the count starts again');
 		assert.strictEqual(r.noProgressReminder, `${NO_PROGRESS_REMINDER} ${LANG}`);
 		assert.strictEqual(wrapUpRowLabel(NO_PROGRESS_TOOLS_OFF_NOTICE), 'Nothing new in the last calls: tools turned off, the AI writes its answer');
 		// tools off and no words after: the conclusion call writes the answer

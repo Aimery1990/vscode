@@ -132,6 +132,10 @@ export interface ITranscriptOptions {
 	readonly recentResults: number;
 	readonly recentResultChars: number;
 	readonly olderResultChars: number;
+	/** CI-247: a cut result says that the call may be run again for the rest. */
+	readonly runAgainNote?: boolean;
+	/** CI-247: results that are given whole elsewhere in the same message. */
+	readonly givenWhole?: ReadonlySet<AgentLogItem>;
 }
 
 export const NOTES_TRANSCRIPT: ITranscriptOptions = { maxChars: 100000, recentResults: 6, recentResultChars: 4000, olderResultChars: 2500 };
@@ -141,6 +145,14 @@ function cut(text: string, max: number): string {
 	const t = String(text ?? '');
 	return t.length > max ? `${t.slice(0, max)}\n... [${t.length - max} more characters]` : t;
 }
+
+/** CI-247: a cut result the model may get again. */
+function cutRunAgain(text: string, max: number): string {
+	return text.length > max ? `${text.slice(0, max)}\n... [cut here: ${text.length - max} more characters are not shown. Run this call again if you need them.]` : text;
+}
+
+/** CI-247: the heading of the file reads a fold keeps whole. */
+export const KEPT_READS_TITLE = '"FILES YOU READ LAST"';
 
 /** The log as plain text (for the notes call and the saved progress). */
 export function renderTranscript(items: readonly AgentLogItem[], o: ITranscriptOptions): string {
@@ -153,7 +165,10 @@ export function renderTranscript(items: readonly AgentLogItem[], o: ITranscriptO
 				return `Agent:${it.text.trim() ? ` ${cut(it.text.trim(), 2000)}` : ''}${calls ? `\n${calls}` : ''}`;
 			}
 			case 'tool':
-				return `Result of ${toolLabel(it.name, it.args)}${it.isError ? ' (failed)' : ''}:\n${cut(it.text, recent.has(i) ? o.recentResultChars : o.olderResultChars)}`;
+				if (o.givenWhole?.has(it)) {
+					return `Result of ${toolLabel(it.name, it.args)}: whole, under ${KEPT_READS_TITLE}`;
+				}
+				return `Result of ${toolLabel(it.name, it.args)}${it.isError ? ' (failed)' : ''}:\n${(o.runAgainNote ? cutRunAgain : cut)(it.text, recent.has(i) ? o.recentResultChars : o.olderResultChars)}`;
 			case 'user':
 				return `Message to the agent: ${cut(it.text, 1500)}`;
 		}
@@ -207,8 +222,11 @@ export function finalizeNotes(reply: string): string {
 }
 
 /** The first user message after a fold: the task, then the notes (and the newest steps word for word). */
-export function messageWithNotes(userMessage: string, notes: string, recentSteps?: string): string {
+export function messageWithNotes(userMessage: string, notes: string, recentSteps?: string, keptReads?: string): string {
 	const parts = [userMessage.trim(), '', '=== YOUR NOTES FROM YOUR EARLIER STEPS ===', '(Your earlier steps are no longer sent to you; these notes replace them. Do not redo work listed here; re-run a tool only if you need its exact output again.)', notes.trim()];
+	if (keptReads) {
+		parts.push('', `=== ${KEPT_READS_TITLE.replace(/"/g, '')} (whole, as they were when you read them) ===`, keptReads);
+	}
 	if (recentSteps?.trim()) {
 		parts.push('', '=== YOUR MOST RECENT STEPS ===', recentSteps.trim());
 	}
@@ -258,7 +276,7 @@ export const NO_PROGRESS_TOOLS_OFF_NOTICE = 'The AI kept repeating reads that br
 export const CARD_CONCLUSION_SYSTEM_PROMPT = 'You are an AI agent. Your run was stopped because your last tool calls only repeated what you already had, and you did not write your answer. Write your final answer now from the steps below only; you cannot call tools. Start with a one-sentence conclusion, then what you found (one point per line), then what is still left to do. Never invent facts the steps do not show.';
 
 /** UI-187: the user message of the card's conclusion call: the goal and what was read. */
-export function cardConclusionRequest(goal: string, progress: { readonly notes?: string; readonly recent: string } | undefined, languageRule?: string): string {
+export function cardConclusionRequest(goal: string, progress: { readonly notes?: string; readonly recent: string } | undefined, languageRule?: string, notDone: readonly string[] = []): string {
 	const g = String(goal ?? '').trim();
 	return [
 		'=== YOUR GOAL ===',
@@ -268,6 +286,7 @@ export function cardConclusionRequest(goal: string, progress: { readonly notes?:
 		'=== WHAT YOU READ (oldest first) ===',
 		progress?.recent?.trim() || '(nothing was read)',
 		'',
+		...(notDone.length ? ['=== NOT FINISHED (say so in the answer, with why) ===', ...notDone.map(x => `- ${x}`), ''] : []),
 		languageRule ? `Write your final answer now. ${languageRule}` : 'Write your final answer now.'
 	].join('\n');
 }

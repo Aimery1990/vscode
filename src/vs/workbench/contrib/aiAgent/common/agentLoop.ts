@@ -6,7 +6,7 @@ import { ICompactOlderToolResults } from './toolResultFit.js';
 import { IStubOlderToolResults, ITranscriptOptions, IWrapUpOptions, WrapUpLimit } from './agentLongRun.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IToolArgsProblem } from './toolArgs.js';
-import { IIntentTimeline } from './intentPlan.js';
+import { IIntentResume, IIntentTimeline } from './intentPlan.js';
 
 /*
  * CI-140: the shared "model + tools" loop of AnyAgent (Agent Central and the AI Agent card use the same one).
@@ -68,8 +68,6 @@ export interface IAgentToolOutcome {
 	 */
 	readonly subUsage?: Readonly<Record<string, IAgentUsage>>;
 	readonly subSteps?: number;
-	/** UI-188: the caller's UI-187 check says the calls bring nothing new (a re-plan of the item is due). */
-	readonly noProgress?: boolean;
 	/** CI-216: a short note for the step row (not for the model): "Read-only command, allowed automatically". */
 	readonly note?: string;
 	/** CI-217: protected items were left out of this result: the key of the call (the step row offers "Allow access…"). */
@@ -187,6 +185,8 @@ export interface IAgentLoopRequest {
 	 * Undefined: every tool of `tools` is sent (as before), without anyagent_tool_help.
 	 */
 	readonly toolGroups?: IAgentToolGroupOptions;
+	/** CI-247: the tools that end the run (a submitted answer, "goal not reached"): held back while items are still set aside. */
+	readonly endTools?: readonly string[];
 }
 
 /** CI-218: which tool groups a run sends (see IAgentLoopRequest.toolGroups). */
@@ -206,6 +206,8 @@ export interface IAgentIntentOptions {
 	 * only those, a one-item plan has no gate, and no [eval] block is asked for.
 	 */
 	readonly light?: boolean;
+	/** CI-247 (Continue): the plan of the earlier round and how far each item got; used when the request is the same. */
+	readonly resume?: IIntentResume;
 }
 
 /** CI-191: how a long run saves tokens and ends with a result (see agentLongRun.ts). */
@@ -214,6 +216,8 @@ export interface IAgentLongRunOptions {
 	readonly stubs?: IStubOlderToolResults;
 	/** When a request is longer than this (characters) after the stubs, the older steps are folded into notes. */
 	readonly foldAtChars?: number;
+	/** CI-247: the context size (tokens) of a model on the user's own server: it folds much later (contextLimits.ts). */
+	readonly contextTokens?: number;
 	/** Close to a limit, the model is told to finish now. */
 	readonly wrapUp?: IWrapUpOptions;
 	/** The task without earlier progress (the first message after a fold is this plus the notes). Undefined: userMessage. */
@@ -230,9 +234,12 @@ export interface IAgentLoopProgress {
 	readonly notes?: string;
 	/** The steps after the last fold as plain text (older tool results shortened). */
 	readonly recent: string;
+	/** CI-247: the plan with its unfinished and set-aside items (undefined: no plan, or nothing left in it). */
+	readonly plan?: IIntentResume;
 }
 
-export type AgentStopReason = 'done' | 'max_steps' | 'timeout' | 'token_budget' | 'cancelled' | 'error';
+/** `no_progress` (CI-247): every change of approach was used and the work still did not get further. */
+export type AgentStopReason = 'no_progress' | 'done' | 'max_steps' | 'timeout' | 'token_budget' | 'cancelled' | 'error';
 
 export interface IAgentUsage {
 	readonly input: number;
@@ -280,7 +287,7 @@ export interface IAgentLoopResult {
 	readonly usageByModel?: Readonly<Record<string, IAgentUsage>>;
 	/** CI-193: model calls made inside tool calls (anyagent_explore); they count toward the step limit. */
 	readonly subSteps?: number;
-	/** UI-187: the tools were turned off early because the model's calls brought nothing new (`wrapUpNow`). */
+	/** UI-187: the tools were turned off early because the model's calls brought nothing new (`noProgress`). */
 	readonly stalled?: boolean;
 	/** UI-188: the plan of the answer and how it went (`request.intent`). */
 	readonly intent?: IIntentTimeline;
@@ -313,6 +320,21 @@ export interface IAgentAnswerReply {
 	readonly falseClaim?: string;
 }
 
+/** CI-247: the caller's count of calls that brought nothing new (NoProgressTracker, RepeatedFileReads). */
+export interface INoProgressHost {
+	/** Checked after every step: the repeated calls when they are a stall, else undefined. */
+	repeated(): readonly string[] | undefined;
+	/** The approach was changed: count again, and let lost content be read once more. */
+	restart(): void;
+	/** Called once: `holds` says whether a tool result is still whole in what the model reads. */
+	bind?(holds: (resultText: string) => boolean): void;
+	/**
+	 * Agent Central (the user is there): one change of approach, then the tools are turned off and the model answers.
+	 * Undefined (the AI Agent card): the rounds of approachChange.ts.
+	 */
+	readonly once?: boolean;
+}
+
 /** What the caller of a loop provides. */
 export interface IAgentLoopCallbacks {
 	/** Runs one tool call. The caller decides whether it may run (allow-list, scope, recursion). Must not throw. */
@@ -329,11 +351,8 @@ export interface IAgentLoopCallbacks {
 	 * builds a workflow.
 	 */
 	stepLimit?(): number | undefined;
-	/**
-	 * UI-187: checked before every step: true turns the tools off now (NO_PROGRESS_TOOLS_OFF_MESSAGE) so the model writes
-	 * its answer with what it has (its tool calls only repeated what it already had). Once on, it stays on.
-	 */
-	wrapUpNow?(): boolean;
+	/** CI-247: the caller counts the calls that bring nothing new; the loop then changes the approach. */
+	readonly noProgress?: INoProgressHost;
 	/**
 	 * UI-190: the loop sent the answer just written back to the model itself (a wrong change is not fixed): the caller
 	 * lets the next answer take its place (like an answer its own check sent back).
@@ -383,6 +402,7 @@ export function conversationTurns(history: readonly IAgentHistoryMessage[] | und
 export function describeStopReason(reason: AgentStopReason, error?: string): string {
 	switch (reason) {
 		case 'done': return 'Done';
+		case 'no_progress': return 'Stopped: no more progress';
 		case 'max_steps': return 'Stopped at step limit';
 		case 'timeout': return 'Time limit reached';
 		case 'token_budget': return 'Token limit reached';

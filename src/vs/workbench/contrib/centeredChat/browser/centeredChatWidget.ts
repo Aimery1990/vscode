@@ -7271,10 +7271,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				const repeated = repeats.checkCall(call.name, call.args, step);
 				if (repeated?.kind === 'block') {
 					claimGuard.recordCall(call.name, repeated.text, true);
-					// UI-187: calls in a row that bring nothing new: a reminder, then the tools are turned off (wrapUpNow)
-					const reminder = this.centralNoProgressReminder(repeats, call.name, repeated.text, true, options.progress, options.onProgress);
-					// UI-188: the reminder also re-plans the item (noProgress)
-					return { text: reminder ? `${repeated.text}\n\n${reminder}` : repeated.text, blocked: repeated.text, ...(reminder ? { noProgress: true } : {}) };
+					// UI-187: calls in a row that bring nothing new: a note, then the loop changes the approach (CI-247)
+					const reminder = this.centralNoProgressReminder(repeats, call.name, repeated.text, true, options.progress, options.onProgress, false, call.args);
+					return { text: reminder ? `${repeated.text}\n\n${reminder}` : repeated.text, blocked: repeated.text };
 				}
 				// CI-218: a tool used in this chat keeps its group sent in the chat's next answers
 				rememberGroups(groupsOfTools([call.name]));
@@ -7291,11 +7290,12 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					options.progress?.addReferenceRow('Reminder to the AI: it has enough to answer, answer now', reminder, 0);
 					options.onProgress?.();
 				}
-				const noProgress = this.centralNoProgressReminder(repeats, call.name, text, false, options.progress, options.onProgress, !!reminder);
+				// CI-247: a re-read of content the model no longer has is no repeat
+				const noProgress = repeated && !repeated.counts ? undefined : this.centralNoProgressReminder(repeats, call.name, text, !!repeated?.counts, options.progress, options.onProgress, !!reminder, call.args);
 				// UI-187: a re-read of a shortened result says so
 				const notes = [repeated?.kind === 'reread' ? repeated.text : undefined, reminder, noProgress].filter((n): n is string => !!n);
 				const forModel = notes.length ? `${text}\n\n${notes.join('\n\n')}` : text;
-				return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(noProgress ? { noProgress: true } : {}), ...(outcome.note ? { note: outcome.note } : {}), ...(outcome.leftOutKey ? { leftOutKey: outcome.leftOutKey } : {}) };
+				return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(outcome.note ? { note: outcome.note } : {}), ...(outcome.leftOutKey ? { leftOutKey: outcome.leftOutKey } : {}) };
 			},
 			// CI-172: an answer with a typed tool record (structural) is sent back once; CI-196: then the check by meaning
 			// UI-196: Quick has no answer checks
@@ -7321,8 +7321,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				return checkAnswer(text, budget, token);
 			},
 			stepLimit: () => repeats.stepLimit(centralMaxSteps),
-			// UI-187: the calls only repeat what the AI already read: tools off, it writes its answer
-			wrapUpNow: () => repeats.stalled,
+			// CI-247: the calls only repeat what the AI already read: one change of approach, then (UI-187) tools off and it answers
+			noProgress: { once: true, repeated: () => repeats.repeated, restart: () => repeats.approachChanged(), bind: holds => repeats.bind(holds) },
 			// CI-217: calls the user ran again after opening access reach the AI as normal tool results
 			takeToolExchanges: () => {
 				const sid = options.chatSessionId;
@@ -7460,17 +7460,17 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	/**
-	 * UI-187: after each tool call of an Agent Central answer: several calls in a row that brought nothing new get the
-	 * reminder to answer now (returned, for the model, with a row in the steps); `already`: another reminder was given
-	 * for this call. The tools are turned off by the loop (wrapUpNow) when the model still goes on.
+	 * UI-187: after each tool call of an Agent Central answer: several calls in a row that brought nothing new get a
+	 * note (returned, for the model, with a row in the steps); `already`: another reminder was given
+	 * for this call. CI-247: when the model still goes on, the loop changes the approach once, then turns the tools off.
 	 */
-	private centralNoProgressReminder(repeats: AgentCentralRepeatedReads, toolId: string, text: string, blocked: boolean, progress: AgentCentralProgress | undefined, onProgress: (() => void) | undefined, already = false): string | undefined {
-		const action = repeats.afterCall(toolId, text, blocked);
+	private centralNoProgressReminder(repeats: AgentCentralRepeatedReads, toolId: string, text: string, blocked: boolean, progress: AgentCentralProgress | undefined, onProgress: (() => void) | undefined, already = false, args?: unknown): string | undefined {
+		const action = repeats.afterCall(toolId, text, blocked, args);
 		if (action !== 'remind' || already) {
 			return undefined;
 		}
 		const reminder = repeats.noProgressReminder;
-		progress?.addReferenceRow('Reminder to the AI: its last calls brought nothing new, answer now', reminder, 0);
+		progress?.addReferenceRow(repeats.noProgressRow, reminder, 0);
 		onProgress?.();
 		return reminder;
 	}

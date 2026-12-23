@@ -22,6 +22,13 @@ export function geminiStreamUrl(model: string): string {
 	return `${GEMINI_API_BASE}/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
 }
 
+/** A tool result as Gemini wants it: an object (a JSON object as it is, any other text wrapped). */
+function functionResponseOf(text: string): object {
+	let response: unknown;
+	try { response = JSON.parse(text); } catch { response = undefined; }
+	return response && typeof response === 'object' && !Array.isArray(response) ? response : { response: text };
+}
+
 export class GeminiAdapter implements ILlmAdapter {
 	private readonly contents: { role: 'user' | 'model'; parts: IPart[] }[];
 	/** CI-148: the earlier turns at the start of `contents` (the current user message follows them). */
@@ -37,6 +44,20 @@ export class GeminiAdapter implements ILlmAdapter {
 		this.images = options.userImages ?? [];
 		this.contents[this.contents.length - 1].parts.push(...this.images.map(i => ({ inline_data: { mime_type: i.mimeType, data: i.base64 } })));
 		this.effort = effortParamsFor('gemini', options.provider.model, options.effort);
+	}
+
+	holds(text: string): boolean {
+		// a JSON result is kept as an object, so it is compared as JSON (the notes after a result make it a text)
+		const json = JSON.stringify(functionResponseOf(text));
+		const inside = JSON.stringify(text).slice(1, -1);
+		return this.contents.some(c => c.parts.some(p => {
+			if (typeof p.text === 'string') {
+				return p.text.includes(text);
+			}
+			const response = (p.functionResponse as { response?: unknown } | undefined)?.response;
+			const sent = response === undefined ? '' : JSON.stringify(response);
+			return !!sent && (sent === json || sent.includes(inside));
+		}));
 	}
 
 	fitInput(maxChars: number, compact?: ToolResultCompaction): IShrinkReport {
@@ -170,12 +191,7 @@ export class GeminiAdapter implements ILlmAdapter {
 		this.contents.push({
 			role: 'user',
 			parts: results.map(r => {
-				let response: unknown;
-				try { response = JSON.parse(r.outcome.text); } catch { response = undefined; }
-				if (!response || typeof response !== 'object' || Array.isArray(response)) {
-					response = { response: r.outcome.text };
-				}
-				return { functionResponse: { name: r.call.name, ...(r.call.id.startsWith('gemini_') ? {} : { id: r.call.id }), response } };
+				return { functionResponse: { name: r.call.name, ...(r.call.id.startsWith('gemini_') ? {} : { id: r.call.id }), response: functionResponseOf(r.outcome.text) } };
 			})
 		});
 	}

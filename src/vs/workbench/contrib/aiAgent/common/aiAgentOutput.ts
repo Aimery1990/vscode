@@ -48,6 +48,10 @@ export function aiAgentRunStatus(rec: Pick<IAiAgentRunRecord, 'stopReason' | 'go
 	if (reason === 'max_steps' || reason === 'timeout' || reason === 'token_budget') {
 		return { state: 'limit', label: 'Stopped at limit' };
 	}
+	if (reason === 'no_progress') {
+		// CI-247: every change of approach was used and something is not done
+		return { state: 'goal_not_reached', label: 'Goal not reached' };
+	}
 	if (reason === 'cancelled') {
 		return { state: 'stopped', label: 'Stopped' };
 	}

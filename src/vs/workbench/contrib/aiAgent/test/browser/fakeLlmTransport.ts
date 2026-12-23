@@ -131,6 +131,8 @@ export interface IFakeLlmOptions {
 	 * before. 'as-is': the calls are sent exactly as scripted (the UI-188 / UI-190 tests).
 	 */
 	readonly stepFields?: 'fill' | 'as-is';
+	/** CI-247: the entries of the server's model list (GET <base>/models). Default: the server has no such list (404). */
+	readonly models?: readonly Record<string, unknown>[];
 }
 
 /** UI-190: a scripted reply with the gate's step parts filled in (only the ones it lacks). */
@@ -155,6 +157,10 @@ export class FakeLlmTransport implements ILlmTransport {
 	constructor(private readonly replies: ScriptedReply[] | ((req: IRecordedRequest, n: number) => ScriptedReply), private readonly options: IFakeLlmOptions = {}) { }
 
 	async request(options: IRequestOptions, token: CancellationToken): Promise<IRequestContext> {
+		if (options.type === 'GET' && options.url?.endsWith('/models')) {
+			// CI-247: asked for the context size of a model on the user's own server (not part of the script)
+			return this.options.models ? response(200, JSON.stringify({ data: this.options.models })) : response(404, '');
+		}
 		const req: IRecordedRequest = { url: options.url || '', headers: { ...(options.headers as Record<string, string>) }, body: JSON.parse(options.data || '{}') };
 		const plan = this.options.plan ?? 'default';
 		let reply: ScriptedReply;

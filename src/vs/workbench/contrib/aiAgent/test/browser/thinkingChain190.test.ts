@@ -81,7 +81,7 @@ suite('UI-190 thinking chain', () => {
 	test('gate: after 2 turns sent back the call runs; the missing parts are filled in code and marked', () => {
 		const t = new IntentTracker(plan());
 		t.onCall('anyagent_read_file', full, 1, { path: 'a.ts' });
-		t.onResult(0, 'ok', false, '1: x');
+		t.onResult(0, 'ok', '1: x');
 		assert.strictEqual(t.gate({}, 2).run, false);
 		assert.strictEqual(t.gate({}, 3).run, false);
 		const g = t.gate({}, 4);
@@ -102,22 +102,22 @@ suite('UI-190 thinking chain', () => {
 	test('the chain of a step has the 7 parts in order; the Result comes from the AI\'s check when it gave one', () => {
 		const t = new IntentTracker(plan());
 		const i = t.onCall('anyagent_read_file', { why: 'Find the save code', expect: 'the save function' }, 1, { path: 'a.ts', start_line: 1, end_line: 40 });
-		t.onResult(i, 'ok', false, '1: a\n2: b');
+		t.onResult(i, 'ok', '1: a\n2: b');
 		t.onCall('anyagent_read_file', judged('met', 'continue: the save code is there'), 2, { path: 'b.ts' });
 		const e = t.timeline.entries[0] as IIntentStepEntry;
 		assert.deepStrictEqual(stepChain(t.timeline, e).map(l => l.part), ['why', 'expect', 'action', 'result', 'check', 'progress', 'decision']);
 		assert.deepStrictEqual(chainText(t.timeline, e), ['Reason: Find the save code', 'Expected: the save function', 'Action: Read a.ts lines 1-40', 'Result: seen', 'Check: met', 'Progress: about half done: two of four', 'Decision: Continue: the save code is there']);
 		// without the AI's words the Result is made by code (auto)
 		const t2 = new IntentTracker(plan());
-		t2.onResult(t2.onCall('anyagent_read_file', { why: 'x', expect: 'y' }, 1, { path: 'a.ts' }), 'ok', false, '1: a');
+		t2.onResult(t2.onCall('anyagent_read_file', { why: 'x', expect: 'y' }, 1, { path: 'a.ts' }), 'ok', '1: a');
 		assert.ok(chainText(t2.timeline, t2.timeline.entries[0] as IIntentStepEntry).includes('Result: Got 1 line (auto)'));
 	});
 
 	test('fix: a step decides "fix N": the wrong step shows fixed in the fix step, with why it was wrong and why the fix', () => {
 		const t = new IntentTracker(plan());
-		t.onResult(t.onCall('anyagent_update_ticket', { why: 'Set the title', expect: 'title changed' }, 1, { ticket_id: 'U1-0003', updates: { '/Title': 'Wrong' } }), 'ok', false, '{"success":true}');
-		t.onResult(t.onCall('anyagent_get_ticket_data', judged('met', 'continue: saved'), 2, { ticket_id: 'U1-0003' }), 'ok', false, '{"success":true,"data":{"title":"Wrong"}}');
-		t.onResult(t.onCall('anyagent_update_ticket', { ...judged('not', 'fix 1: the title must be Reader, not Wrong'), why: 'Put the right title back' }, 3, { ticket_id: 'U1-0003', updates: { '/Title': 'Reader' } }), 'ok', false, '{"success":true}');
+		t.onResult(t.onCall('anyagent_update_ticket', { why: 'Set the title', expect: 'title changed' }, 1, { ticket_id: 'U1-0003', updates: { '/Title': 'Wrong' } }), 'ok', '{"success":true}');
+		t.onResult(t.onCall('anyagent_get_ticket_data', judged('met', 'continue: saved'), 2, { ticket_id: 'U1-0003' }), 'ok', '{"success":true,"data":{"title":"Wrong"}}');
+		t.onResult(t.onCall('anyagent_update_ticket', { ...judged('not', 'fix 1: the title must be Reader, not Wrong'), why: 'Put the right title back' }, 3, { ticket_id: 'U1-0003', updates: { '/Title': 'Reader' } }), 'ok', '{"success":true}');
 		const [s1, s2, s3] = t.timeline.entries as IIntentStepEntry[];
 		assert.deepStrictEqual(s1.wrong, { status: 'wrong', why: 'the title must be Reader, not Wrong', fixedIn: 3 });
 		assert.deepStrictEqual(s3.fixes, { step: 1, why: 'the title must be Reader, not Wrong' });
@@ -131,7 +131,7 @@ suite('UI-190 thinking chain', () => {
 
 	test('not fixed: a change checked "not" is flagged, the AI is asked once, and the answer says it was not fixed', () => {
 		const t = new IntentTracker(plan());
-		t.onResult(t.onCall('anyagent_update_ticket', full, 1, { ticket_id: 'U1-0004', updates: { '/Status': 'Done' } }), 'ok', false, '{"success":true}');
+		t.onResult(t.onCall('anyagent_update_ticket', full, 1, { ticket_id: 'U1-0004', updates: { '/Status': 'Done' } }), 'ok', '{"success":true}');
 		t.onCall('anyagent_get_ticket_data', judged('not', 'continue: move on'), 2, { ticket_id: 'U1-0004' });
 		const s1 = t.timeline.entries[0] as IIntentStepEntry;
 		assert.deepStrictEqual(s1.wrong, { status: 'suspect', signal: 'checked "not": seen' });
@@ -147,7 +147,7 @@ suite('UI-190 thinking chain', () => {
 
 	test('a failed change checked "met" is flagged; a false claim marks the failed change; a retry that works is linked', () => {
 		const t = new IntentTracker(plan());
-		t.onResult(t.onCall('anyagent_update_ticket', full, 1, { ticket_id: 'U1-0999', updates: { '/Status': 'Done' } }), 'failed', false, '{"success":false,"error":"Ticket U1-0999 was not found."}');
+		t.onResult(t.onCall('anyagent_update_ticket', full, 1, { ticket_id: 'U1-0999', updates: { '/Status': 'Done' } }), 'failed', '{"success":false,"error":"Ticket U1-0999 was not found."}');
 		t.onCall('anyagent_get_ticket_data', judged('met', 'continue: done'), 2, { ticket_id: 'U1-0001' });
 		const s1 = t.timeline.entries[0] as IIntentStepEntry;
 		assert.strictEqual(s1.got, 'Failed: Ticket U1-0999 was not found.');
@@ -156,8 +156,8 @@ suite('UI-190 thinking chain', () => {
 		assert.strictEqual(s1.wrong?.signal, 'it failed, but the answer says it succeeded: "The status of U1-0999 is now Done."');
 		// a retry on the same target that works fixes a failed change
 		const t2 = new IntentTracker(plan());
-		t2.onResult(t2.onCall('anyagent_write_file', full, 1, { path: 'a.ts', content: 'x' }), 'failed', false, 'Tool execution error: no permission');
-		t2.onResult(t2.onCall('anyagent_write_file', judged('not', 'continue: try again'), 2, { path: 'a.ts', content: 'x' }), 'ok', false, '{"success":true}');
+		t2.onResult(t2.onCall('anyagent_write_file', full, 1, { path: 'a.ts', content: 'x' }), 'failed', 'Tool execution error: no permission');
+		t2.onResult(t2.onCall('anyagent_write_file', judged('not', 'continue: try again'), 2, { path: 'a.ts', content: 'x' }), 'ok', '{"success":true}');
 		const [f1, f2] = t2.timeline.entries as IIntentStepEntry[];
 		assert.deepStrictEqual([f1.wrong?.fixedIn, f1.wrong?.failed, f2.fixes], [2, true, { step: 1, auto: true }]);
 		assert.ok(chainText(t2.timeline, f1).includes('Failed - done again in step 2: Failed: no permission'));
@@ -165,8 +165,8 @@ suite('UI-190 thinking chain', () => {
 
 	test('a later change that overwrites or reverts an earlier one is flagged and linked both ways; the AI\'s reason is kept', () => {
 		const t = new IntentTracker(plan());
-		t.onResult(t.onCall('anyagent_edit_file', full, 1, { path: 'a.ts', old_text: 'const a = 1;', new_text: 'const a = 2; // new' }), 'ok', false, '{"success":true}');
-		t.onResult(t.onCall('anyagent_edit_file', judged('met', 'continue: ok'), 2, { path: 'a.ts', old_text: 'const a = 2; // new', new_text: 'const a = 1;' }), 'ok', false, '{"success":true}');
+		t.onResult(t.onCall('anyagent_edit_file', full, 1, { path: 'a.ts', old_text: 'const a = 1;', new_text: 'const a = 2; // new' }), 'ok', '{"success":true}');
+		t.onResult(t.onCall('anyagent_edit_file', judged('met', 'continue: ok'), 2, { path: 'a.ts', old_text: 'const a = 2; // new', new_text: 'const a = 1;' }), 'ok', '{"success":true}');
 		const [s1, s2] = t.timeline.entries as IIntentStepEntry[];
 		assert.deepStrictEqual(s1.wrong, { status: 'suspect', signal: 'step 2 reverted it', fixedIn: 2, fixAuto: true });
 		assert.deepStrictEqual(s2.fixes, { step: 1, auto: true });
@@ -203,7 +203,7 @@ suite('UI-190 thinking chain', () => {
 		assert.deepStrictEqual(parseFinalEval('x\n[eval]\nnext: continue: item 2 is left\n[/eval]')!.next, { kind: 'continue', text: 'item 2 is left' });
 
 		const t = new IntentTracker(plan(2));
-		t.onResult(t.onCall('anyagent_read_file', { ...full, item: 1 }, 1, { path: 'a.ts' }), 'ok', false, '1: a');
+		t.onResult(t.onCall('anyagent_read_file', { ...full, item: 1 }, 1, { path: 'a.ts' }), 'ok', '1: a');
 		assert.strictEqual(t.onAnswer(answer), 'Conclusion: done.\n\n1. Read.');
 		const last = t.timeline.entries[0] as IIntentStepEntry;
 		assert.deepStrictEqual([last.verdict, last.progress], ['met', { level: 'done', why: 'all read' }]);
@@ -251,7 +251,7 @@ suite('UI-190 thinking chain', () => {
 
 	test('"fix N" about a read (e.g. a failed read done again) is a plain decision: no wrong-change mark', () => {
 		const t = new IntentTracker(plan());
-		t.onResult(t.onCall('anyagent_read_run_log', full, 1, { ticket_id: 'U1-0001' }), 'failed', false, '{"success":false,"error":"no runs yet"}');
+		t.onResult(t.onCall('anyagent_read_run_log', full, 1, { ticket_id: 'U1-0001' }), 'failed', '{"success":false,"error":"no runs yet"}');
 		t.onCall('anyagent_read_run_log', judged('not', 'fix 1: add the missing fields'), 2, { ticket_id: 'U1-0001' });
 		const s1 = t.timeline.entries[0] as IIntentStepEntry;
 		assert.strictEqual(s1.wrong, undefined);
@@ -377,7 +377,7 @@ suite('UI-190 thinking chain', () => {
 		const zhPlan = parseIntentPlan(JSON.stringify({ items: [{ title: '检查读取器', done_when: '有运行结果' }, { title: '给出建议', done_when: '写出建议' }], order: [2, 1], order_why: '因为建议决定检查重点' }), 'Q').plan;
 		const t = new IntentTracker(zhPlan);
 		const i = t.onCall('anyagent_read_file', { item: 1, why: '读代码看结构', expect: '导出的名字' }, 1, { path: 'a.ts', start_line: 1, end_line: 9 });
-		t.onResult(i, 'ok', false, '1: a\n2: b');
+		t.onResult(i, 'ok', '1: a\n2: b');
 		t.onCall('anyagent_update_ticket', { item: 1, why: '改状态', expect: '状态是 Done', verdict: 'met', verdictWhy: '看到了导出', progress: { level: 'half', why: '读完一半' }, decision: { kind: 'continue', why: '继续' } }, 2, { ticket_id: 'U1-0004', updates: { '/Attributes/Status': 'Done' } });
 		t.finish('max_steps', false);
 		for (const timeline of [t.timeline, { ...t.timeline, zh: true }]) {

@@ -116,6 +116,10 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 		this.effort = effort ?? effortParamsFor(options.provider.providerId, options.provider.model, options.effort);
 	}
 
+	holds(text: string): boolean {
+		return this.input.some(i => [i.output, i.content].some(t => typeof t === 'string' && t.includes(text)));
+	}
+
 	fitInput(maxChars: number, compact?: ToolResultCompaction): IShrinkReport {
 		const lastCall = this.input.reduce((last, item, i) => item.type === 'function_call' ? i : last, -1);
 		// CI-191: the tool and arguments of each result (for the stub of an older result)
@@ -279,6 +283,10 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		this.current.content = chatContent(this.currentText, this.images);
 		this.effort = effortParamsFor(options.provider.providerId, options.provider.model, options.effort);
 		this.cacheMarkers = options.provider.providerId === 'aliyun' && aliyunExplicitCacheModel(options.provider.model);
+	}
+
+	holds(text: string): boolean {
+		return this.responses ? this.responses.holds(text) : this.messages.some(m => typeof m.content === 'string' && m.content.includes(text));
 	}
 
 	fitInput(maxChars: number, compact?: ToolResultCompaction): IShrinkReport {

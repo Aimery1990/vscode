@@ -12,7 +12,8 @@ import { AGENT_WRAP_UP, CARD_CONCLUSION_SYSTEM_PROMPT, NO_PROGRESS_TOOLS_OFF_MES
 import { effectiveAiAgentConfig } from '../../common/aiAgentConfig.js';
 import { answerLanguageMismatch, answerLanguageOf, answerLanguageRule, decidedAnswerLanguageOf, rewriteRequest, rewriteSystemPrompt } from '../../common/answerLanguage.js';
 import { COMPLETION_CHECK_SYSTEM_PROMPT, completionCheckRequest, completionContinueMessage, confirmFalseClaim, falseClaimSentence, parseCompletionVerdict, quoteInAnswer } from '../../common/completionCheck.js';
-import { NO_PROGRESS_REMIND_AFTER, NO_PROGRESS_REMINDER, NO_PROGRESS_WRAP_UP_AFTER, NoProgressTracker, readRangeOf, RepeatedFileReads } from '../../common/repeatFileReads.js';
+import { NO_PROGRESS_REMIND_AFTER, NO_PROGRESS_REMINDER, NO_PROGRESS_STALL_AFTER, NoProgressTracker, readRangeOf, RepeatedFileReads } from '../../common/repeatFileReads.js';
+import { NOTHING_LEFT_TO_TRY_NOTICE } from '../../common/approachChange.js';
 import { runAgentLoop } from '../../browser/agentLoopEngine.js';
 import { runAiAgentCard, STALLED_NOTICE } from '../../browser/aiAgentCardRunner.js';
 import { FakeLlmTransport, IRecordedRequest, ScriptedReply } from './fakeLlmTransport.js';
@@ -87,7 +88,7 @@ suite('UI-187 no read loops, answer language, no false corrections', () => {
 		assert.strictEqual(r.check('anyagent_list_files', { folder: '/proj' }, 7), undefined);
 	});
 
-	test('a read whose earlier result was shortened since may run once more, with a note; then it is blocked', () => {
+	test('a read whose earlier result was shortened since is read again, with a note; while it is whole it is blocked', () => {
 		const r = new RepeatedFileReads({ keepRecent: 2, maxChars: 100 });
 		const args = { path: FILE, start_line: 1290, end_line: 1320 };
 		r.record('anyagent_read_file', args, readResult(1290, 1320), 1, false, true);
@@ -96,12 +97,11 @@ suite('UI-187 no read loops, answer language, no false corrections', () => {
 		r.record('anyagent_get_ticket_data', { ticket_id: 'X' }, '{}', 3, false, true);
 		const c2 = r.check('anyagent_read_file', args, 4);
 		assert.ok(c2?.kind === 'reread', JSON.stringify(c2));
-		assert.match(c2!.text, /earlier result was shortened to save room, so it was read once more\. It will not be read again/);
+		assert.match(c2!.text, /earlier result was shortened to save room, so it was read again\. Take what you need from it now and go on with the task/);
 		r.record('anyagent_read_file', args, readResult(1290, 1320), 4, false, true);
-		r.record('anyagent_get_ticket_data', { ticket_id: 'Y' }, '{}', 5, false, true);
-		r.record('anyagent_get_ticket_data', { ticket_id: 'Z' }, '{}', 6, false, true);
-		const c3 = r.check('anyagent_read_file', args, 7);
-		assert.ok(c3?.kind === 'block' && /It was read once more after it was shortened/.test(c3.text), JSON.stringify(c3));
+		assert.strictEqual(r.check('anyagent_read_file', args, 5)?.kind, 'block', 'the new copy is whole');
+		r.record('anyagent_get_ticket_data', { ticket_id: 'Y' }, '{}', 6, false, true);
+		assert.strictEqual(r.check('anyagent_read_file', args, 7)?.kind, 'reread', 'shortened once more');
 	});
 
 	test('the real case: 482 reads of 4 ranges run only 4 times', () => {
@@ -121,9 +121,9 @@ suite('UI-187 no read loops, answer language, no false corrections', () => {
 		assert.strictEqual(ran, 4);
 	});
 
-	test('calls in a row with nothing new: a reminder at 3, the tools off at 6; something new starts over', () => {
+	test('calls in a row with nothing new: a note at 3, a stall at 6; something new starts over', () => {
 		assert.strictEqual(NO_PROGRESS_REMIND_AFTER, 3);
-		assert.strictEqual(NO_PROGRESS_WRAP_UP_AFTER, 6);
+		assert.strictEqual(NO_PROGRESS_STALL_AFTER, 6);
 		const t = new NoProgressTracker();
 		assert.strictEqual(t.onResult('anyagent_read_file', 'A', false), undefined, 'new');
 		assert.strictEqual(t.onResult('anyagent_read_file', 'A', false), undefined, 'same result: 1');
@@ -132,7 +132,7 @@ suite('UI-187 no read loops, answer language, no false corrections', () => {
 		assert.strictEqual(t.onResult('anyagent_read_file', 'A', false), undefined, '4');
 		assert.strictEqual(t.onResult('anyagent_read_file', 'A', false), undefined, '5');
 		assert.strictEqual(t.stalled, false);
-		assert.strictEqual(t.onResult('anyagent_read_file', 'A', false), 'wrap-up', '6');
+		assert.strictEqual(t.onResult('anyagent_read_file', 'A', false), 'stalled', '6');
 		assert.strictEqual(t.stalled, true);
 		const u = new NoProgressTracker();
 		u.onResult('x', 'A', true);
@@ -148,18 +148,24 @@ suite('UI-187 no read loops, answer language, no false corrections', () => {
 	const req = (over: Partial<IAgentLoopRequest> = {}): IAgentLoopRequest => ({ provider: own, systemPrompt: 'SYS', userMessage: 'Q', tools, effort: 'default' as AgentEffort, maxSteps: Number.POSITIVE_INFINITY, ...over });
 	const msgs = (r: IRecordedRequest) => (r.body.messages as { role: string; content: unknown }[]);
 
-	test('engine: wrapUpNow turns the tools off with a message in the answer language; the run says it stalled', async () => {
+	const once = (stalled: () => boolean): IAgentLoopCallbacks['noProgress'] => {
+		let changed = 0;
+		return { once: true, repeated: () => stalled() ? ['anyagent_read_file (6 times)'] : undefined, restart: () => { changed++; assert.strictEqual(changed, 1, 'one change of approach'); } };
+	};
+
+	test('engine (Agent Central): a stall changes the approach once; the second one turns the tools off with a message in the answer language; the run says it stalled', async () => {
 		let calls = 0;
 		const transport = new FakeLlmTransport(r => r.body.tools ? { tools: [{ name: 'anyagent_read_file', args: { path: 'a' } }] } : { text: '\u7b54\u6848' });
 		const notices: string[] = [];
-		const callbacks: IAgentLoopCallbacks = { invokeTool: async () => ({ text: 'same' }), wrapUpNow: () => ++calls > 3, onEvent: e => { if (e.kind === 'notice') { notices.push(e.text); } } };
+		const callbacks: IAgentLoopCallbacks = { invokeTool: async () => ({ text: 'same' }), noProgress: once(() => ++calls >= 3), onEvent: e => { if (e.kind === 'notice') { notices.push(e.text); } } };
 		const result = await runAgentLoop(transport, req({ languageRule: 'Answer in Chinese (the user\'s language).', longRun: { progressTranscript: { maxChars: 4000, recentResults: 2, recentResultChars: 200, olderResultChars: 50 } } }), callbacks, CancellationToken.None);
 		assert.strictEqual(result.stopReason, 'done');
 		assert.strictEqual(result.stalled, true);
 		assert.strictEqual(result.finalText, '\u7b54\u6848');
 		assert.ok(notices.includes(NO_PROGRESS_TOOLS_OFF_NOTICE));
 		const last = transport.requests[transport.requests.length - 1];
-		assert.strictEqual(last.body.tools, undefined, 'no tools in the request after the wrap-up');
+		assert.strictEqual(last.body.tools, undefined, 'no tools in the request after the second stall');
+		assert.strictEqual(msgs(last).filter(m => m.role === 'user' && String(m.content).startsWith('CHANGE YOUR APPROACH')).length, 1);
 		assert.strictEqual(String(msgs(last).at(-1)!.content), `${NO_PROGRESS_TOOLS_OFF_MESSAGE} Answer in Chinese (the user's language).`);
 		assert.ok(result.progress?.recent, 'what was read is kept for a conclusion call');
 	});
@@ -168,11 +174,11 @@ suite('UI-187 no read loops, answer language, no false corrections', () => {
 		let ran = 0;
 		let stall = false;
 		const transport = new FakeLlmTransport(() => ({ tools: [{ name: 'anyagent_read_file', args: { path: 'a' } }] }));
-		const result = await runAgentLoop(transport, req(), { invokeTool: async () => { ran++; if (ran >= 3) { stall = true; } return { text: 'same' }; }, wrapUpNow: () => stall }, CancellationToken.None);
+		const result = await runAgentLoop(transport, req(), { invokeTool: async () => { ran++; if (ran >= 3) { stall = true; } return { text: 'same' }; }, noProgress: once(() => stall) }, CancellationToken.None);
 		assert.strictEqual(result.stopReason, 'done');
 		assert.strictEqual(result.stalled, true);
-		assert.strictEqual(ran, 3, 'no call runs after the tools were turned off');
-		assert.strictEqual(transport.requests.length, 4);
+		assert.strictEqual(ran, 4, 'the call after the change of approach; none after the tools were turned off');
+		assert.strictEqual(transport.requests.length, 5);
 	});
 
 	test('engine: the wrap-up, the tools-off step and the empty-answer nudge end with the language rule', async () => {
@@ -291,13 +297,16 @@ suite('UI-187 no read loops, answer language, no false corrections', () => {
 		assert.strictEqual(a, 3, 'one correction reply, no more');
 	});
 
-	test('AI Agent card: the same range read again is blocked; repeats end with the tools off and an answer', async () => {
+	test('AI Agent card: the same range read again is blocked; after every change of approach the tools are off and it answers, not as complete', async () => {
 		let a = 0;
-		const { record, reads, transport } = await runCard(r => isCheck(r) ? { text: JSON.stringify({ done: true, missing: '', reason: 'ok' }) } : (++a <= 20 && (r.body.tools as unknown[] | undefined)?.length ? { tools: [{ name: 'anyagent_read_file', args: { path: FILE, start_line: 1290, end_line: 1320 } }] } : { text: 'The reader works.' }));
+		const { record, reads, transport } = await runCard(r => isCheck(r) ? { text: JSON.stringify({ done: true, missing: '', reason: 'ok' }) } : (++a <= 60 && (r.body.tools as unknown[] | undefined)?.length ? { tools: [{ name: 'anyagent_read_file', args: { path: FILE, start_line: 1290, end_line: 1320 } }] } : { text: 'The reader works.' }));
 		assert.strictEqual(reads.filter(x => x.startsWith('anyagent_read_file')).length, 1, reads.join('\n'));
-		assert.strictEqual(record.output, 'The reader works.');
-		assert.ok(record.notices.includes(NO_PROGRESS_TOOLS_OFF_NOTICE), JSON.stringify(record.notices));
-		assert.ok(transport.requests.filter(r => !isCheck(r)).length <= 9, `${transport.requests.length} requests`);
+		assert.match(String(record.output), /^The reader works\.\n\nNot finished:\n1\. item 1 \(The request\): /);
+		assert.ok(record.notices.includes(NOTHING_LEFT_TO_TRY_NOTICE), JSON.stringify(record.notices));
+		assert.strictEqual(record.stopReason, 'no_progress');
+		assert.strictEqual(record.goalNotReached, true);
+		// at most 1 read, 5 stalls of 6 repeats and the answer (here "not" checks change the approach earlier)
+		assert.ok(transport.requests.filter(r => !isCheck(r)).length <= 32, `${transport.requests.length} requests`);
 		assert.ok(record.trace.some(t => t.kind === 'blocked' && /^Not run again: you already read lines 1290-1320/.test(t.text ?? '')));
 	});
 	// ----- UI-187 follow-up: the card's own language and a stalled card run -----
@@ -316,23 +325,23 @@ suite('UI-187 no read loops, answer language, no false corrections', () => {
 		assert.strictEqual(decidedAnswerLanguageOf('1234'), undefined);
 	});
 
-	test('stalled card run: tools off with the language, the model still asks for tools: one conclusion call, the stall notice, progress saved, not a failure', async () => {
+	test('card run that gets no further: tools off with the language, the model still asks for tools: one conclusion call, what is not finished, progress saved', async () => {
 		const { record, transport, reads } = await runCard(r => isCheck(r) ? { text: '{"done": true, "missing": "", "reason": "ok"}' }
 			// allow-any-unicode-next-line
 			: isCardConclusion(r) ? { text: '结论：读取组件能用。END-CONC' }
 				: { tools: [{ name: 'anyagent_read_file', args: { path: FILE, start_line: 1290, end_line: 1320 } }] }, undefined, ZH_GOAL);
 		assert.strictEqual(reads.filter(x => x.startsWith('anyagent_read_file')).length, 1);
 		const all = transport.requests.flatMap(r => msgs(r).filter(m => m.role === 'user' || m.role === 'tool').map(m => String(m.content)));
-		assert.ok(all.some(t => t === `${NO_PROGRESS_TOOLS_OFF_MESSAGE} ${ZH_RULE}`), 'tools-off message names the language');
+		assert.ok(all.some(t => t.startsWith('Your tools are now turned off: every change of approach was used') && t.endsWith(ZH_RULE)), 'tools-off message names the language');
 		assert.ok(all.some(t => t.startsWith('Not run again') && t.endsWith(ZH_RULE)), 'block text names the language');
 		const conc = transport.requests.filter(isCardConclusion);
 		assert.strictEqual(conc.length, 1);
 		assert.strictEqual(conc[0].body.tools, undefined);
 		assert.ok(String(msgs(conc[0]).at(-1)!.content).endsWith(`Write your final answer now. ${ZH_RULE}`));
-		assert.strictEqual(record.stopReason, 'done');
-		assert.strictEqual(record.goalNotReached, undefined, 'like the wrap-up: not "goal not reached"');
-		assert.ok(String(record.output).includes('END-CONC'));
-		assert.ok(record.notices.includes(STALLED_NOTICE), JSON.stringify(record.notices));
+		assert.strictEqual(record.stopReason, 'no_progress');
+		assert.strictEqual(record.goalNotReached, true, 'CI-247: not presented as complete');
+		assert.ok(String(record.output).includes('END-CONC') && String(record.output).includes('Not finished:'));
+		assert.match(record.error ?? '', /^The agent changed its approach several times and could not finish everything\. .*press Continue/);
 		assert.match(STALLED_NOTICE, /^Stopped: its last calls brought nothing new\. Its progress was saved: press Continue/);
 		assert.ok(record.progress, 'Continue appears');
 		assert.strictEqual(transport.requests.filter(isRewrite).length, 0, 'the conclusion is already in Chinese');
