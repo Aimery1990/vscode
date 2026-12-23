@@ -10,7 +10,7 @@ import { IToolData, ToolDataSource } from '../../../chat/common/tools/languageMo
 import { effectiveAiAgentConfig, IAiAgentConfig, pickAiAgentRunRecord } from '../../common/aiAgentConfig.js';
 import { IAiAgentProgress } from '../../common/aiAgentProgress.js';
 import { recordChanges, FileProgress } from '../../common/fileProgress.js';
-import { IIntentPlan, IIntentTimeline, IntentTracker, itemMadeText, MAX_PLAN_ITEMS, MAX_PLAN_PIECES, MAX_RUN_PIECES, noChangeReason, overallProgress, parseDecision, parseIntentPlan, parseProgress, parseReplan, PIECES_PLAN_SYSTEM_PROMPT, PIECES_REPLAN_SYSTEM_PROMPT, planBlock, readIntentTimeline, REMIND_TO_WRITE_AFTER, REPLAN_SYSTEM_PROMPT, stepChain, stripStepFields, timelineText } from '../../common/intentPlan.js';
+import { IIntentPlan, IIntentTimeline, IntentTracker, itemMadeText, MAX_PLAN_ITEMS, MAX_PLAN_PIECES, MAX_RUN_PIECES, noChangeReason, overallProgress, parseDecision, parseIntentPlan, parseItemDone, parseProgress, parseReplan, PIECES_PLAN_SYSTEM_PROMPT, PIECES_REPLAN_SYSTEM_PROMPT, planBlock, readIntentTimeline, REMIND_TO_WRITE_AFTER, REPLAN_SYSTEM_PROMPT, stepChain, stripStepFields, timelineText } from '../../common/intentPlan.js';
 import { NO_PROGRESS_NOTE } from '../../common/repeatFileReads.js';
 import { ITEMS_LEFT_NOTICE, runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
 import { renderIntentTimeline } from '../../browser/intentTimelineView.js';
@@ -244,6 +244,18 @@ suite('CI-249 small pieces and progress by real output', () => {
 		// the AI says itself that it is not done
 		const not = await runCard({ plan, replies: (_r, n) => n === 0 ? write('/proj/reader.ts', { plan_item: 1 }) : evals('item 2: met: find() is in reader.ts; progress: done\nitem 3: not: not written; progress: none') });
 		assert.deepStrictEqual([not.transport.requests.length, not.record.intent?.final?.items.map(i => i.check).join()], [2, 'met,met,not']);
+	});
+
+	test('several items in one item_done are all read; a failed change is not told to the model as done', () => {
+		assert.deepStrictEqual(parseItemDone('1: a.ts is there; ok\n2: find() works, 3: is a number\n3: saved'), { item: 1, evidence: 'a.ts is there; ok', also: [{ item: 2, evidence: 'find() works, 3: is a number' }, { item: 3, evidence: 'saved' }] });
+		assert.deepStrictEqual(parseItemDone('2: checks pass; 1: is not the next item'), { item: 2, evidence: 'checks pass; 1: is not the next item' });
+		const t = trackerOf(change('A'), change('B'), change('C'));
+		t.onResult(t.onCall('anyagent_write_file', { item: 1 }, 1, { path: 'a.ts' }), 'ok', '{}', { changed: ['a.ts'] });
+		t.onResult(t.onCall('anyagent_write_file', { item: 1, ...{ done: parseItemDone('1: written\n2: in a.ts too') } }, 2, { path: 'b.ts' }), 'failed', '{}');
+		t.settleDone();
+		assert.deepStrictEqual(t.timeline.items.map(i => i.state), ['done', 'done', 'active']);
+		assert.match(t.stepNote(1, false) ?? '', /\[step 1 = Wrote a\.ts\]/);
+		assert.match(t.stepNote(2, false) ?? '', /\[step 2 = Wrote b\.ts: FAILED\]/);
 	});
 
 	test('commands: one that passed counts once until something changes; reading with a command or a failed one does not', async () => {

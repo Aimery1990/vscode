@@ -293,6 +293,13 @@ export interface IIntentTimeline {
 	light?: boolean;
 }
 
+/** item_done of a call. `also` (CI-249): more items in the same field ("1: ... 2: ..."). */
+export interface IItemDone {
+	readonly item?: number;
+	readonly evidence: string;
+	readonly also?: readonly { readonly item: number; readonly evidence: string }[];
+}
+
 /** The step fields of one call (all optional). */
 export interface IStepFields {
 	readonly item?: number;
@@ -300,7 +307,7 @@ export interface IStepFields {
 	readonly verdict?: StepVerdict;
 	readonly verdictWhy?: string;
 	/** item_done: the item and its evidence. */
-	readonly done?: { readonly item?: number; readonly evidence: string };
+	readonly done?: IItemDone;
 	/** UI-190 */
 	readonly expect?: string;
 	readonly progress?: { readonly level: ProgressLevel; readonly why?: string; /** CI-249: a new finding the last call gave. */ readonly found?: string };
@@ -328,7 +335,7 @@ Rules:
 2. Split large work into small pieces, at most ${MAX_PLAN_PIECES} items in all. Each piece delivers one result; the first one already works in a simple form and the next ones add to it. Reading and planning are part of the piece that needs them, not items.
 3. output: "change" when files, tickets or templates must be created or edited; "answer" for anything else (findings, a report, something that is only run or checked).
 4. Order: put first the item whose result makes the others easier or already covers part of them; it need not be the order the user said them.
-5. Add nothing the request does not ask for. When it names a file with the details, name that file in done_when; do not guess what it says.
+5. Add nothing the request does not ask for (no extra features, samples or files). You have not read the files it names: write "as <file> says" in done_when instead of guessing.
 6. Write titles and lines in the user's language, in plain words.`;
 
 const cut = (t: string, max: number) => t.length > max ? `${t.slice(0, max)}\n... [cut]` : t;
@@ -704,8 +711,8 @@ export function parseDecision(value: unknown): { kind?: DecisionKind; why?: stri
 	return { why: t };
 }
 
-/** item_done ("2: the log lists 5 runs", 2, true) as the item and its evidence. */
-export function parseItemDone(value: unknown): { item?: number; evidence: string } | undefined {
+/** item_done ("2: the log lists 5 runs", 2, true; several: "1: ...\n2: ..." or "1: ...; 2: ...") as the item and its evidence. */
+export function parseItemDone(value: unknown): IItemDone | undefined {
 	if (value === undefined || value === null || value === false || value === '') {
 		return undefined;
 	}
@@ -715,13 +722,35 @@ export function parseItemDone(value: unknown): { item?: number; evidence: string
 	if (typeof value === 'number') {
 		return Number.isInteger(value) ? { item: value, evidence: '' } : undefined;
 	}
-	const t = str(value);
+	// the line ends stay: they part the items
+	const t = typeof value === 'string' ? value.trim() : str(value);
 	if (!t) {
 		return undefined;
 	}
 	// allow-any-unicode-next-line
 	const m = /^\s*(?:item\s*)?#?(\d+)\s*(?:[:：\-—,，.]\s*|\s+|$)([\s\S]*)$/i.exec(t);
-	return m ? { item: Number(m[1]), evidence: m[2].trim() } : { evidence: t };
+	if (!m) {
+		return { evidence: str(t) };
+	}
+	// CI-249: the next items, each at the start of a line or after a ";", with a higher number
+	// allow-any-unicode-next-line
+	const parts = m[2].split(/(?:\n|[;；])\s*(?:item\s*)?#?(?=\d{1,2}\s*[:：])/i);
+	const also: { item: number; evidence: string }[] = [];
+	let evidence = str(parts[0]);
+	let last = Number(m[1]);
+	for (const p of parts.slice(1)) {
+		// allow-any-unicode-next-line
+		const next = /^(\d{1,2})\s*[:：]\s*([\s\S]*)$/.exec(p)!;
+		if (Number(next[1]) > last) {
+			last = Number(next[1]);
+			also.push({ item: last, evidence: str(next[2]) });
+		} else if (also.length) {
+			also[also.length - 1].evidence += `; ${str(p)}`;
+		} else {
+			evidence += `; ${str(p)}`;
+		}
+	}
+	return { item: Number(m[1]), evidence, ...(also.length ? { also } : {}) };
 }
 
 /** A call's arguments without the step fields it got (`added`: the fields its schema got), and those fields. */
@@ -1011,7 +1040,9 @@ Write approach and why in the user's language, in plain words.`;
 export const PIECES_REPLAN_SYSTEM_PROMPT = REPLAN_SYSTEM_PROMPT
 	.replace('known.\nReply', `known;\n- "split": the item is too large: 2 to ${MAX_SPLIT_PIECES} smaller pieces of it instead, each with one result that can be checked, the first one the simplest that works.\nReply`)
 	.replace('or "answer","approach"', 'or "answer" or "split","approach"')
-	.replace('; optional>]}', '; optional>],"pieces":[{"title":"...","done_when":"...","output":"change" or "answer"}] (split only)}');
+	.replace('; optional>]}', '; optional>],"pieces":[{"title":"...","done_when":"...","output":"change" or "answer"}] (split only)}')
+	// a real run was sent the wrong way by a re-plan that made up how the code had to behave
+	+ '\nYou have not seen the files: do not state how something must behave. Say which file to read or what to print to find out, then what to do.';
 
 export interface IReplanDecision {
 	readonly answerNow: boolean;
@@ -1606,8 +1637,8 @@ export class IntentTracker {
 				...(typeof args.new_text === 'string' ? { newText: args.new_text } : {})
 			});
 		}
-		if (fields.done) {
-			const done = { item: fields.done.item ?? n, evidence: fields.done.evidence, by: n };
+		for (const d of fields.done ? [fields.done, ...(fields.done.also ?? [])] : []) {
+			const done = { item: d.item ?? n, evidence: d.evidence, by: n };
 			if (lacksChange(this.item(done.item)) && !noChangeReason(done.evidence)) {
 				// CI-249: this very call may make the change (or the change that covers it)
 				this.pendingDone.push(done);
@@ -1819,8 +1850,10 @@ export class IntentTracker {
 
 	/** Before a call that ends the run (`done`: its item_done): once, what to do about change items without a change. */
 	endReminder(done?: IStepFields['done']): string | undefined {
-		if (done?.item !== undefined && this.whyNoChange(done.evidence)) {
-			this.markDone(done.item, done.evidence, done.item);
+		for (const d of done ? [done, ...(done.also ?? [])] : []) {
+			if (d.item !== undefined && this.whyNoChange(d.evidence)) {
+				this.markDone(d.item, d.evidence, d.item);
+			}
 		}
 		const left = this.timeline.items.filter(it => lacksChange(it) && it.state !== 'failed');
 		if (!left.length || this.finalReminded || this.light) {
@@ -2081,8 +2114,10 @@ export class IntentTracker {
 
 	/** CI-247: before a call that ends the run (`done`: its item_done): whether set-aside items are still left. */
 	asideLeft(done?: IStepFields['done']): boolean {
-		if (done?.item !== undefined && this.isAside(done.item)) {
-			this.markDone(done.item, done.evidence, done.item);
+		for (const d of done ? [done, ...(done.also ?? [])] : []) {
+			if (d.item !== undefined && this.isAside(d.item)) {
+				this.markDone(d.item, d.evidence, d.item);
+			}
 		}
 		return this.timeline.items.some(it => it.state === 'aside');
 	}
@@ -2223,7 +2258,7 @@ export class IntentTracker {
 		}
 		const changes = this.steps().filter(e => e.step === step && e.change && e.state !== 'blocked');
 		if (changes.length) {
-			parts.push(changes.map(e => `[step ${e.no} = ${e.act}]`).join(' '));
+			parts.push(changes.map(e => `[step ${e.no} = ${e.act}${e.state === 'failed' ? ': FAILED' : ''}]`).join(' '));
 		}
 		// UI-196 (Standard): the lines asking for a "fix N" Decision are not sent (that field is not asked for)
 		const checks = this.checks.splice(0);
