@@ -54,7 +54,8 @@ import { isOwnServerKey } from '../../agentsManager/common/ownServer.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { env as processEnv } from '../../../../base/common/process.js';
 import { AGENT_CENTRAL_ANSWER_RULE, buildConclusionRequest, centralLongRun, CONCLUSION_SYSTEM_PROMPT, finalizeConclusion, intentContextOf, isMostlyChinese, needsConclusionCall, splitAnswerAndSteps, stepsFoldLabel, wrapUpRowLabel } from '../common/agentCentralConclusion.js';
-import { AGENT_CENTRAL_SESSIONS_STORAGE_KEY, chatDisplayName, hasChatMessages, normalizeChatName, parseSavedSessions, pickSessionToOpen, serializeSessions, sessionsByRecentUse } from '../common/agentCentralSessions.js';
+import { chatDisplayName, hasChatMessages, normalizeChatName, pickSessionToOpen, sessionsByRecentUse } from '../common/agentCentralSessions.js';
+import { AgentCentralSessionStore, profileSessionStorage, syncWithOtherWindows } from '../common/agentCentralSessionSync.js';
 import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentHistoryMessage, IAgentImage, IAgentLoopProgress, IAgentLoopProvider, IAgentToolBudget, IAgentToolExchange, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
 import { IToolArgsProblem, toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
 import { cutHeadForChat, cutMiddleForChat, expandFullTexts, fullTextOf, IChatFullText, shownText } from '../common/agentCentralFullText.js';
@@ -125,7 +126,7 @@ import { RENDERED_MARKDOWN_CLASS } from '../../quickNotes/browser/selectionMarkd
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { onceMark, PROTECTED_WAIT_SETTING, ProtectedGrantLength, protectedWaitMsOf } from '../../aiAgent/common/agentProtection.js';
 import { AgentWorkspaceChip } from './agentWorkspaceChip.js';
-import { chatWorkspace, chatWorkspacePromptBlock, IChatModelChoice, IWebChatModels, modelsOfCredential, parseWebModelChoice, parseWebWorkspaceChoice, validChatModel, webChatModels, workspaceCodeOf } from '../common/agentCentralChatSettings.js';
+import { chatWorkspace, chatWorkspacePromptBlock, IChatModelChoice, IWebChatModels, modelsOfCredential, parseWebModelChoice, parseWebWorkspaceChoice, resolveChatModel, sameChatModel, webChatModels, workspaceCodeOf } from '../common/agentCentralChatSettings.js';
 import { AGENT_CENTRAL_THINKING_STORAGE_KEY, AgentCentralThinking, centralRequestParts, chatThinking, DEFAULT_AGENT_CENTRAL_THINKING, parseThinking, quickSystemPrompt, thinkingSettings } from '../common/agentCentralThinking.js';
 import { createThinkingControl, IThinkingControl } from './agentCentralThinkingControl.js';
 import { overlayHostOf } from '../../../browser/overlayHost.js';
@@ -365,7 +366,6 @@ function chatLoopProvider(providerId: string, modelId: string, apiKey: string, c
 }
 
 const STORAGE_KEY_MODEL_ID = 'anyagent.centeredChat.activeModelId';
-const STORAGE_KEY_SESSIONS = AGENT_CENTRAL_SESSIONS_STORAGE_KEY;
 const STORAGE_KEY_ACTIVE_SESSION = 'anyagent.centeredChat.activeSessionId.v1';
 /** How long a small confirmation stays above the chat input (UI-120). */
 const CENTERED_CHAT_NOTICE_MS = 2500;
@@ -395,7 +395,15 @@ interface IVoiceRecording {
  * CI-147: the conversations are shared by every Agent Central (the centered one and the one in the side bar): one list
  * in memory, saved to the same storage; a change in one is shown by the other.
  */
-const sharedSessions: { sessions: IChatSessionRecord[]; loaded: boolean } = { sessions: [], loaded: false };
+let sharedSessions: AgentCentralSessionStore<IChatSessionRecord> | undefined;
+/**
+ * CI-240 (ANYAG-1000): the one list of this window's chats, kept in step with the saved list every window of the account
+ * writes (see agentCentralSessionSync.ts: a save merges, another window's save is merged in, deletes are remembered).
+ */
+function sessionStoreFor(storageService: IStorageService): AgentCentralSessionStore<IChatSessionRecord> {
+	sharedSessions ??= new AgentCentralSessionStore<IChatSessionRecord>(profileSessionStorage(storageService, base => accountStorageKey(base, storageService)));
+	return sharedSessions;
+}
 /** UI-156: the chats an Agent Central on this computer is answering in now (the website does not send into them meanwhile). */
 /**
  * UI-194: the website's permission state, shared by every Agent Central of this window (the floating one and the side
@@ -441,7 +449,8 @@ interface IWebReply {
 	/** CI-223: redraws its bubble on the computer (set while the chat is shown) */
 	onProgress?: () => void;
 }
-const onDidChangeSharedSessions = new Emitter<{ readonly from: object; readonly sessionId?: string }>();
+/** CI-240: `external`: chats changed by another window (merged in from storage) */
+const onDidChangeSharedSessions = new Emitter<{ readonly from: object; readonly sessionId?: string; readonly external?: boolean }>();
 
 export interface IChatMessageRecord {
 	/** ANYAG-0573: messages of AnyAgent Web conversations carry an id (the website polls by it) */
@@ -538,6 +547,8 @@ export interface IChatSessionRecord {
 	model?: IChatModelChoice;
 	/** UI-201: the workspace this chat is about: a code, '' for None; unset: it follows the ticket in focus */
 	workspaceChoice?: string;
+	/** CI-240: when the chat was last changed in any window (the later change wins its settings; messages are merged) */
+	changedAt?: number;
 }
 
 /** An object entry of a generic field option list. */
@@ -628,10 +639,8 @@ export class CenteredChatWidget extends Disposable {
 	}
 
 	// Session Management
-	private get sessions(): IChatSessionRecord[] { return sharedSessions.sessions; }
-	private set sessions(value: IChatSessionRecord[]) { sharedSessions.sessions = value; }
-	private get sessionsLoaded(): boolean { return sharedSessions.loaded; }
-	private set sessionsLoaded(value: boolean) { sharedSessions.loaded = value; }
+	private get sessions(): IChatSessionRecord[] { return sessionStoreFor(this.storageService).sessions; }
+	private set sessions(value: IChatSessionRecord[]) { sessionStoreFor(this.storageService).sessions = value; }
 
 	// CI-147: Agent Central in the side bar (docked in a view instead of floating over the window)
 	private dockedHost: HTMLElement | undefined;
@@ -814,6 +823,14 @@ export class CenteredChatWidget extends Disposable {
 
 		// CI-147: the other Agent Central changed a conversation: show it when it is the one on screen
 		this._register(onDidChangeSharedSessions.event(e => {
+			if (e.external && this.element && this.chatRendered && !this.isStreaming && !this.sessions.some(x => x.id === this.currentSessionId)) {
+				// CI-240: the chat on screen was deleted in another window: open the chat used last (or a new one)
+				this.renderSessionMessages(this.getOrCreateCurrentSession());
+			}
+			if (e.external && this.element) {
+				// CI-240: another window (or the website) may have changed the model of the chat on screen: the picker shows it
+				this.showChatModel();
+			}
 			if (e.from !== this && this.element) {
 				// UI-132: a chat renamed in another Agent Central shows its new name here too
 				this.updateChatName();
@@ -828,6 +845,11 @@ export class CenteredChatWidget extends Disposable {
 				}
 			}
 		}));
+
+		// CI-240: another window saved the chats: they are merged into this window's (and shown)
+		// (each Agent Central of the window listens; the first one merges, the others find nothing new)
+		const sessionStore = sessionStoreFor(this.storageService);
+		this._register(syncWithOtherWindows(this.storageService, base => accountStorageKey(base, this.storageService), sessionStore, () => onDidChangeSharedSessions.fire({ from: sessionStore, external: true })));
 
 		// Load saved active selection
 		this.activeCredentialId = this.storageService.get(accountStorageKey(STORAGE_KEY_CREDENTIAL_ID, this.storageService), StorageScope.PROFILE, '');
@@ -3071,7 +3093,7 @@ export class CenteredChatWidget extends Disposable {
 			isOn: () => isAutoModelOn(this.storageService),
 			setOn: on => setAutoModelOn(this.storageService, on),
 			context: async () => {
-				const m = await this.resolveWebModel();
+				const m = await this.resolveWebModel(this.sessions.find(s => s.id === this.currentSessionId)?.model);
 				return m ? pickContextFor(m.cred, m.modelId, isAutoModelOn(this.storageService), this.agentCredentialService.getDefaultModel(), inputPriceReader(this.storageService)) : undefined;
 			}
 		});
@@ -3298,19 +3320,21 @@ export class CenteredChatWidget extends Disposable {
 		}
 	}
 
-	/** UI-127: conversations without messages (saved by older versions) are not read back. */
-	private loadSessions(): IChatSessionRecord[] {
-		return parseSavedSessions<IChatSessionRecord>(this.storageService.get(accountStorageKey(STORAGE_KEY_SESSIONS, this.storageService), StorageScope.PROFILE, '[]'));
-	}
-
-	/** UI-127: only conversations with messages are saved; a new, empty one stays in memory until its first message. */
-	private saveSessions(sessions: IChatSessionRecord[], sessionId?: string): void {
+	/**
+	 * UI-127: only conversations with messages are saved; a new, empty one stays in memory until its first message.
+	 * CI-240: chat `sessionId` changed here; the save merges what other windows saved meanwhile (their chats show here).
+	 */
+	private saveSessions(_sessions: IChatSessionRecord[], sessionId?: string): void {
+		let merged: string[] = [];
 		try {
-			this.storageService.store(accountStorageKey(STORAGE_KEY_SESSIONS, this.storageService), serializeSessions(sessions), StorageScope.PROFILE, StorageTarget.USER);
+			merged = sessionStoreFor(this.storageService).save(sessionId);
 		} catch (err) {
 			console.error('Failed to save chat sessions:', err);
 		}
 		onDidChangeSharedSessions.fire({ from: this, sessionId });
+		if (merged.length) {
+			onDidChangeSharedSessions.fire({ from: sharedSessions!, external: true });
+		}
 	}
 
 	private getOrCreateCurrentSession(initialContext?: { workspaceId?: string; ticketId?: string }): IChatSessionRecord {
@@ -3360,14 +3384,14 @@ export class CenteredChatWidget extends Disposable {
 	private appendMessageToSession(sessionId: string, msg: IChatMessageRecord): void {
 		const session = this.sessions.find(s => s.id === sessionId);
 		if (session) {
+			// CI-240: every message has an id (two windows merging a chat tell its messages apart by it)
+			msg.id ??= generateUuid();
 			session.messages.push(msg);
 			session.updatedAt = Date.now();
 			// UI-196: a chat keeps the level it started with (a later choice for another chat does not change it)
 			session.thinking ??= this.lastThinking();
-			// UI-201: and the model it started with
-			if (!session.model && this.activeCredentialId && this.activeModelId && this.activeModelId !== 'No Model') {
-				session.model = { credentialId: this.activeCredentialId, modelId: this.activeModelId };
-			}
+			// UI-201: and the model it started with (CI-240: set by the sender, the computer's picker or the website: the
+			// model the answer runs with)
 			if (session.messages.length === 1 && msg.role === 'user') {
 				const cleanTitle = msg.content.replace(/^\[.*?\]\s*/g, '').trim().substring(0, 32);
 				if (cleanTitle) {
@@ -3499,30 +3523,34 @@ export class CenteredChatWidget extends Disposable {
 
 	private ensureSessionsLoaded(): void {
 		// UI-182: before the account is confirmed the window's account key is the LAST window's: never read the chats then
-		if (!this.sessionsLoaded && this.chatAccess() === 'allowed') {
-			this.sessions = this.loadSessions();
-			this.sessionsLoaded = true;
+		// UI-127: conversations without messages (saved by older versions) are not read back
+		const store = sessionStoreFor(this.storageService);
+		if (!store.loaded && this.chatAccess() === 'allowed') {
+			store.load();
 		}
 	}
 
-	/** The model a web message uses: the one picked in Agent Central, else the Default Model, else the first credential. */
+	/** CI-240: the model chosen last in the picker (a new chat starts with it); read from storage, the same in every window. */
+	private lastPickedModel(): IChatModelChoice | undefined {
+		const credentialId = this.storageService.get(accountStorageKey(STORAGE_KEY_CREDENTIAL_ID, this.storageService), StorageScope.PROFILE, '');
+		const modelId = this.storageService.get(accountStorageKey(STORAGE_KEY_MODEL_ID, this.storageService), StorageScope.PROFILE, '');
+		return credentialId && modelId && modelId !== 'No Model' ? { credentialId, modelId } : undefined;
+	}
+
+	/** CI-240: the model of a chat with its own model `own` (see resolveChatModel: the one rule of the picker, sending and the website). */
+	private chatModelChoice(own: IChatModelChoice | undefined, creds: readonly IAgentCredential[]): IChatModelChoice | undefined {
+		return resolveChatModel(own, creds, this.lastPickedModel(), this.agentCredentialService.getDefaultModel());
+	}
+
+	/** The model a web message uses: the chat's own (CI-240: the same rule as the computer's picker, resolveChatModel). */
 	private async resolveWebModel(sessionModel?: IChatModelChoice): Promise<{ cred: IAgentCredential; apiKey: string | undefined; modelId: string } | undefined> {
 		const creds = (await this.agentCredentialService.getCredentials()).filter(c => c.isEnabled !== false);
-		// UI-201: the chat's own model (chosen on the website or the computer)
-		const own = validChatModel(sessionModel, creds);
-		const ownCred = own ? creds.find(c => c.id === own.credentialId) : undefined;
-		if (own && ownCred) {
-			return { cred: ownCred, apiKey: await this.agentCredentialService.getApiKey(ownCred.id), modelId: own.modelId };
-		}
-		const defaultModel = this.agentCredentialService.getDefaultModel();
-		const matchesDefault = (c: IAgentCredential) => !!defaultModel && (defaultModel.credentialId ? c.id === defaultModel.credentialId : c.providerId === defaultModel.providerId);
-		const cred = creds.find(c => c.id === this.activeCredentialId) || creds.find(matchesDefault) || creds[0];
-		if (!cred) {
+		const choice = this.chatModelChoice(sessionModel, creds);
+		const cred = choice ? creds.find(c => c.id === choice.credentialId) : undefined;
+		if (!choice || !cred) {
 			return undefined;
 		}
-		const picked = cred.id === this.activeCredentialId && this.activeModelId && this.activeModelId !== 'No Model' ? this.activeModelId : '';
-		const modelId = picked || (matchesDefault(cred) ? defaultModel!.modelId : '') || cred.cachedModels?.[0] || '';
-		return { cred, apiKey: await this.agentCredentialService.getApiKey(cred.id), modelId };
+		return { cred, apiKey: await this.agentCredentialService.getApiKey(cred.id), modelId: choice.modelId };
 	}
 
 	/**
@@ -3583,9 +3611,8 @@ export class CenteredChatWidget extends Disposable {
 			}
 			this.sessions.unshift(session);
 		}
-		if (modelChoice.choice) {
-			session.model = modelChoice.choice;
-		}
+		// CI-240: the chat keeps the model this answer runs with (the website's choice, else the chat's own)
+		session.model = { credentialId: model.cred.id, modelId: model.modelId };
 		if (workspaceChoice.choice !== undefined) {
 			session.workspaceChoice = workspaceChoice.choice;
 		}
@@ -3681,13 +3708,17 @@ export class CenteredChatWidget extends Disposable {
 				onWebReplyChanged.fire(webSessionId);
 			}
 		})();
-		return { session_id: webSessionId, message_id: userMessage.id!, ...(sent.length ? { attachments_received: sent.length } : {}), thinking: this.thinkingOf(webSessionId), ...this.webChatSettingsOf(webSessionId) };
+		return { session_id: webSessionId, message_id: userMessage.id!, ...(sent.length ? { attachments_received: sent.length } : {}), thinking: this.thinkingOf(webSessionId), ...(await this.webChatSettingsOf(webSessionId)) };
 	}
 
-	/** UI-201: the model and workspace of a chat for the website (its own, else what it would use now). */
-	private webChatSettingsOf(sessionId: string): { model?: { credential_id: string; model_id: string }; workspace: string | null } {
+	/**
+	 * UI-201: the model and workspace of a chat for the website. CI-240: the model it runs with now (resolveChatModel, as
+	 * the computer's picker shows it), not a saved value that may be gone.
+	 */
+	private async webChatSettingsOf(sessionId: string): Promise<{ model?: { credential_id: string; model_id: string }; workspace: string | null }> {
+		const creds = (await this.agentCredentialService.getCredentials()).filter(c => c.isEnabled !== false);
 		const session = this.sessions.find(s => s.id === sessionId);
-		const m = session?.model;
+		const m = this.chatModelChoice(session?.model, creds);
 		return { ...(m ? { model: { credential_id: m.credentialId, model_id: m.modelId } } : {}), workspace: this.linkedWorkspaceOf(sessionId) ?? null };
 	}
 
@@ -3728,7 +3759,7 @@ export class CenteredChatWidget extends Disposable {
 			this.updateChatName();
 			this.renderFocusChips();
 		}
-		return this.webChatSettingsOf(session.id);
+		return await this.webChatSettingsOf(session.id);
 	}
 
 	/**
@@ -3770,11 +3801,11 @@ export class CenteredChatWidget extends Disposable {
 	}
 
 	/** The messages of the chat `sessionId` after the message `after` (see {@link webChatMessagesAfter}). */
-	public pollWebMessages(sessionId: string, after?: string, home?: string): IWebChatPollResult {
+	public async pollWebMessages(sessionId: string, after?: string, home?: string): Promise<IWebChatPollResult> {
 		const { session, messages, busy } = this.webChatMessages(sessionId, home);
 		// CI-162: the divider "Earlier messages are summarized for the AI" + View summary on the web too
 		const summary = webChatSummary(session.messages.map((m, i) => ({ id: webMessageId(m, i) })), session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, home);
-		return { session_id: sessionId, busy, messages: webChatMessagesAfter(messages, after), ...(summary ? { summary } : {}), ...this.webPermissionState(sessionId, home), thinking: this.thinkingOf(sessionId), ...this.webChatSettingsOf(sessionId) };
+		return { session_id: sessionId, busy, messages: webChatMessagesAfter(messages, after), ...(summary ? { summary } : {}), ...this.webPermissionState(sessionId, home), thinking: this.thinkingOf(sessionId), ...(await this.webChatSettingsOf(sessionId)) };
 	}
 
 	/**
@@ -3960,7 +3991,7 @@ export class CenteredChatWidget extends Disposable {
 	 * UI-156: one chat for the website: its newest messages (or the ones before the message `before`, for "Show earlier
 	 * messages"), shown like Agent Central (tool blocks as one line, the steps summary, pictures as placeholders).
 	 */
-	public openWebChat(sessionId: string, before?: string, limit?: number, home?: string): IWebChatOpenResult {
+	public async openWebChat(sessionId: string, before?: string, limit?: number, home?: string): Promise<IWebChatOpenResult> {
 		const { session, messages, busy } = this.webChatMessages(sessionId, home);
 		const window = webChatWindow(messages, before, limit);
 		const summary = webChatSummary(session.messages.map((m, i) => ({ id: webMessageId(m, i) })), session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, home);
@@ -3968,7 +3999,7 @@ export class CenteredChatWidget extends Disposable {
 			session_id: session.id, title: webSafeText(chatDisplayName(session), home), started_on: session.source === 'web' ? 'web' : 'computer',
 			busy, messages: window.messages, earlier_count: window.earlier_count, ...(summary ? { summary } : {}), ...this.webPermissionState(session.id, home),
 			// UI-196: the chat's Thinking level (the website shows it and can change it with the next message)
-			thinking: this.thinkingOf(session.id), ...this.webChatSettingsOf(session.id)
+			thinking: this.thinkingOf(session.id), ...(await this.webChatSettingsOf(session.id))
 		};
 	}
 
@@ -4322,8 +4353,13 @@ export class CenteredChatWidget extends Disposable {
 	}
 
 	private deleteSession(sessionId: string): void {
-		this.sessions = this.sessions.filter(s => s.id !== sessionId);
-		this.saveSessions(this.sessions);
+		// CI-240: deleted in every window (another window that still has it does not bring it back)
+		try {
+			sessionStoreFor(this.storageService).delete(sessionId);
+		} catch (err) {
+			console.error('Failed to delete the chat:', err);
+		}
+		onDidChangeSharedSessions.fire({ from: this });
 		// UI-167: its kept images go with it
 		this.forgetChatImageUrls(sessionId);
 		deleteChatImages(this.fileService, this.chatImagesRoot, sessionId).then(ok => {
@@ -4654,6 +4690,8 @@ export class CenteredChatWidget extends Disposable {
 			}
 
 			this.updateActiveModelSelection();
+			// CI-240: the picker shows the model of the chat on screen (the one it sends with)
+			this.showChatModel();
 		} catch (err) {
 			console.error('Failed to load credentials in CenteredChatWidget:', err);
 		}
@@ -4694,11 +4732,21 @@ export class CenteredChatWidget extends Disposable {
 		}
 	}
 
-	/** UI-201: the chat on screen has its own model: the picker shows it (and new chats start with it). */
+	/**
+	 * UI-201: the chat on screen has its own model: the picker shows it (and new chats start with it).
+	 * CI-240: the picker shows exactly the model the chat sends with (resolveChatModel); a chat without a model that still
+	 * exists (a new chat, an older chat, a deleted key) gets the one shown, so it is the one it sends with.
+	 */
 	private showChatModel(): void {
 		const session = this.sessions.find(s => s.id === this.currentSessionId);
-		const own = validChatModel(session?.model, this.availableCredentials);
-		if (!own || (own.credentialId === this.activeCredentialId && own.modelId === this.activeModelId)) {
+		const own = this.availableCredentials.length ? this.chatModelChoice(session?.model, this.availableCredentials) : undefined;
+		if (!own) {
+			return;
+		}
+		if (session && !sameChatModel(session.model, own)) {
+			session.model = own;
+		}
+		if (own.credentialId === this.activeCredentialId && own.modelId === this.activeModelId) {
 			return;
 		}
 		this.activeCredentialId = own.credentialId;
@@ -5357,6 +5405,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			return;
 		}
 
+		// CI-240: the chat is sent with its own model, the one the picker shows (made sure here: another window or the
+		// website may have changed it)
+		this.showChatModel();
 		// Ensure we have a valid model/credential
 		const cred = await this.agentCredentialService.getCredential(this.activeCredentialId);
 		if (!cred) {
@@ -5732,6 +5783,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const cts = new CancellationTokenSource();
 		this.activeCts = cts;
 		const sessionId = this.currentSessionId;
+		// CI-240: the chat's model (the one its picker shows; the picker may show another chat's while this answer runs)
+		const modelId = this.activeModelId;
 		let finished = false;
 		this.setStreamingButtonState(true);
 		desktopAnsweringSessions.add(sessionId);
@@ -5745,7 +5798,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 		const aiHeader = append(aiMsg, $('.centered-chat-msg-ai-header'));
 		const modelBadge = append(aiHeader, $('.centered-chat-msg-model-badge'));
-		modelBadge.textContent = `${this.activeModelId} (${cred.providerId.toUpperCase()})`;
+		modelBadge.textContent = `${modelId} (${cred.providerId.toUpperCase()})`;
 
 		// UI-154: what the answer is doing right now (status line + step rows), above the answer text
 		const progress = new AgentCentralProgress(AGENT_CENTRAL_MAX_STEPS);
@@ -5859,7 +5912,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		try {
 			// CI-160: summarize the earlier messages first when the chat has grown long (only then the user waits for it)
 			let summarizing: HTMLElement | undefined;
-			const history = await this.historyBefore(sessionId, this.taskProvider('chat.compaction', cred, chatLoopProvider(cred.providerId, this.activeModelId, apiKey || '', cred.customUrl)), cts.token, () => {
+			const history = await this.historyBefore(sessionId, this.taskProvider('chat.compaction', cred, chatLoopProvider(cred.providerId, modelId, apiKey || '', cred.customUrl)), cts.token, () => {
 				summarizing = $('span.centered-chat-summarizing');
 				summarizing.textContent = 'Summarizing earlier messages for the AI...';
 				aiContent.insertBefore(summarizing, typingCursor);
@@ -5871,7 +5924,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 			const request = this.executeLlmStreamRequest({
 				providerId: cred.providerId,
-				modelId: this.activeModelId,
+				modelId,
 				prompt,
 				apiKey: apiKey || '',
 				customUrl: cred.customUrl,
@@ -5976,7 +6029,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				role: 'assistant',
 				content: fullResponseText,
 				timestamp: aiTimeFormatted,
-				modelBadge: `${this.activeModelId} (${cred.providerId.toUpperCase()})`,
+				modelBadge: `${modelId} (${cred.providerId.toUpperCase()})`,
 				...(extras.memoryChanges.length ? { memoryChanges: extras.memoryChanges } : {}),
 				...(extras.foundChats.length ? { foundChats: extras.foundChats } : {}),
 				...(extras.fullTexts.length ? { fullTexts: extras.fullTexts } : {}),
@@ -6557,7 +6610,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * in Agent Central, else the Default Model. Throws the provider's error.
 	 */
 	private async askChatModel(systemPrompt: string, userMessage: string, token: CancellationToken): Promise<string> {
-		const model = await this.resolveWebModel();
+		// CI-240: the model of the chat on screen (the one its picker shows)
+		const model = await this.resolveWebModel(this.sessions.find(s => s.id === this.currentSessionId)?.model);
 		if (!model) {
 			throw new Error('No AI model is set up in Agent Central.');
 		}
