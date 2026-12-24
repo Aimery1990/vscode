@@ -25,6 +25,9 @@ export interface IProcessInfo {
 	readonly startedAt: number;
 	/** Path (or name) of the program. */
 	readonly exe: string;
+	/** CI-263: memory in RAM (bytes) and the CPU time it used so far (ms). */
+	readonly rss?: number;
+	readonly cpuMs?: number;
 }
 
 export interface IProcessDetails {
@@ -57,23 +60,29 @@ function ps(args: string[]): Promise<string> {
 	});
 }
 
-/** Parses `ps -axo pid=,ppid=,pgid=,uid=,state=,lstart=,comm=` (C locale, UTC). */
+/** CI-263: "1:02.50" / "3:01:02.50" / "1-03:01:02" in ms. */
+function cpuTime(text: string): number {
+	const [days, rest] = text.includes('-') ? text.split('-') : ['0', text];
+	return Math.round((rest.split(':').reduce((sum, part) => sum * 60 + Number(part), 0) + Number(days) * 86400) * 1000);
+}
+
+/** Parses `ps -axo pid=,ppid=,pgid=,uid=,state=,rss=,time=,lstart=,comm=` (C locale, UTC). */
 export function parsePsList(text: string): IProcessInfo[] {
 	const out: IProcessInfo[] = [];
 	for (const line of text.split('\n')) {
-		const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]{8}\s+\d{4})\s+(.*)$/.exec(line);
+		const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\d+)\s+([\d:.-]+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]{8}\s+\d{4})\s+(.*)$/.exec(line);
 		if (!m || m[5].startsWith('Z')) {
 			continue;
 		}
-		const start = m[6].replace(/\s+/g, ' ');
-		out.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), uid: Number(m[4]), start, startedAt: Date.parse(`${start} UTC`), exe: m[7].trim() });
+		const start = m[8].replace(/\s+/g, ' ');
+		out.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), uid: Number(m[4]), start, startedAt: Date.parse(`${start} UTC`), exe: m[9].trim(), rss: Number(m[6]) * 1024, cpuMs: cpuTime(m[7]) });
 	}
 	return out;
 }
 
 class PsReader implements IProcessReader {
 	async list(): Promise<IProcessInfo[]> {
-		const list = parsePsList(await ps(['-axo', 'pid=,ppid=,pgid=,uid=,state=,lstart=,comm=']));
+		const list = parsePsList(await ps(['-axo', 'pid=,ppid=,pgid=,uid=,state=,rss=,time=,lstart=,comm=']));
 		if (!list.length) {
 			throw new Error('ps listed no processes');
 		}
@@ -102,10 +111,23 @@ const TICKS = 100;
 
 export class ProcReader implements IProcessReader {
 	private bootMs: number | undefined;
+	private pageBytes: Promise<number> | undefined;
 
 	constructor(private readonly root = '/proc') { }
 
+	/** The size of a memory page: how much RAM this process uses, in kB and in pages (4096 when that cannot be read). */
+	private async pageSize(): Promise<number> {
+		try {
+			const kb = Number(/^VmRSS:\s+(\d+) kB/m.exec(await fs.readFile(`${this.root}/self/status`, 'utf8'))?.[1]);
+			const pages = Number((await fs.readFile(`${this.root}/self/statm`, 'utf8')).split(' ')[1]);
+			return [4096, 16384, 65536].reduce((best, size) => Math.abs(size * pages - kb * 1024) < Math.abs(best * pages - kb * 1024) ? size : best);
+		} catch {
+			return 4096;
+		}
+	}
+
 	async list(): Promise<IProcessInfo[]> {
+		const pageBytes = await (this.pageBytes ??= this.pageSize());
 		this.bootMs ??= Number(/^btime (\d+)$/m.exec(await fs.readFile(`${this.root}/stat`, 'utf8'))?.[1] ?? 0) * 1000;
 		const out: IProcessInfo[] = [];
 		await Promise.all((await fs.readdir(this.root)).filter(n => /^\d+$/.test(n)).map(async n => {
@@ -121,7 +143,7 @@ export class ProcReader implements IProcessReader {
 				try {
 					exe = await fs.readlink(`${this.root}/${n}/exe`);
 				} catch { /* another user's process: its name only */ }
-				out.push({ pid: Number(n), ppid: Number(f[1]), pgid: Number(f[2]), sid: Number(f[3]), uid: owner.uid, start: f[19], startedAt: this.bootMs! + Number(f[19]) * 1000 / TICKS, exe });
+				out.push({ pid: Number(n), ppid: Number(f[1]), pgid: Number(f[2]), sid: Number(f[3]), uid: owner.uid, start: f[19], startedAt: this.bootMs! + Number(f[19]) * 1000 / TICKS, exe, rss: Number(f[21]) * pageBytes, cpuMs: (Number(f[11]) + Number(f[12])) * 1000 / TICKS });
 			} catch { /* ended meanwhile */ }
 		}));
 		if (!out.length) {

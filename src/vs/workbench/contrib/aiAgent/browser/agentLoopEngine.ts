@@ -215,7 +215,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 
 	const saveAs = request.intent ? hash(request.intent.request) : 0;
 	/** CI-191: the notes and the steps since the last fold (what Continue goes on from). */
-	const progressNow = (plan: IIntentResume | undefined): IAgentLoopProgress => ({ ...(notes ? { notes } : {}), recent: renderTranscript(log.slice(foldedUpTo), long?.progressTranscript ?? PROGRESS_TRANSCRIPT), ...(plan ? { plan } : {}) });
+	const progressNow = (plan: IIntentResume | undefined): IAgentLoopProgress => ({ ...(notes ? { notes } : {}), recent: renderTranscript(log.slice(foldedUpTo), long?.progressTranscript ?? PROGRESS_TRANSCRIPT), ...(callbacks.maskSaved ? { recentSaved: renderTranscript(log.slice(foldedUpTo), { ...(long?.progressTranscript ?? PROGRESS_TRANSCRIPT), saved: callbacks.maskSaved }) } : {}), ...(plan ? { plan } : {}) });
 
 	/**
 	 * CI-191: folds the steps since the last fold into the running notes (one model call without tools) and goes on
@@ -562,7 +562,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				const call: IAgentToolCall = { id: `rerun_${generateUuid().slice(0, 8)}`, name: x.name, args: x.args };
 				const outcome: IAgentToolOutcome = { text: x.text, ...(x.isError ? { isError: true } : {}) };
 				adapter.addToolExchange(call, outcome);
-				log.push({ kind: 'tool', name: call.name, args: call.args, text: outcome.text, ...(outcome.isError ? { isError: true } : {}) });
+				log.push({ kind: 'tool', name: call.name, args: call.args, text: outcome.text, ...(outcome.isError ? { isError: true } : {}), ...(x.protected ? { protected: true } : {}) });
 			}
 			const turnContext = {
 				token: cts.token,
@@ -613,8 +613,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			lastStepTokens = tokensTowardLimit(stepUsage);
 			countFor(request.provider.model, stepUsage);
 			emit({ kind: 'usage', step, usage: stepUsage, total: total(), model: request.provider.model, byModel: { ...byModel } });
+			const asked: { name: string; args: unknown; running?: boolean; protected?: boolean }[] = turn.toolCalls.map(c => ({ name: c.name, args: c.argsProblem ? c.argsProblem.raw : c.args, running: true }));
 			if (turn.text || turn.toolCalls.length > 0) {
-				log.push({ kind: 'assistant', text: turn.text, calls: turn.toolCalls.map(c => ({ name: c.name, args: c.argsProblem ? c.argsProblem.raw : c.args })) });
+				log.push({ kind: 'assistant', text: turn.text, calls: asked });
 			}
 			if (turn.text) {
 				finalText = turn.text;
@@ -735,7 +736,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					// turns in a row, then it runs with the parts filled in code). No events: it is no step of the run.
 					// a tool that is not in the list (not allowed / unknown) has no step fields, and with the tools off (UI-185) the
 					// model saw no fields: neither is gated (they are handled as before)
-					const gate = call.argsProblem || toolsOff || unsentGroup || !stepFieldsOf.has(call.name) ? { run: true as const, auto: [] } : tracker.gate(fields?.fields ?? {}, step, call.name, !!laterReason.get(sent));
+					const gate = call.argsProblem || toolsOff || unsentGroup || !stepFieldsOf.has(call.name) ? { run: true as const, auto: [] } : tracker.gate(fields?.fields ?? {}, step, call.name, !!laterReason.get(sent), call.args);
 					if (!gate.run) {
 						emitIntent();
 						emit({ kind: 'sent_back', step, call, text: gate.message });
@@ -801,7 +802,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				stepResults.push(outcome.text);
 				if (tracker && stepIndex !== undefined) {
 					// CI-249: what the call produced, as the host decided it (never from the model's words)
-					tracker.onResult(stepIndex, outcome.blocked ? 'blocked' : outcome.isError ? 'failed' : 'ok', outcome.text, { ...(outcome.realChange ? { changed: outcome.made?.length ? outcome.made : [call.name] } : {}), ...(outcome.passed ? { passed: outcome.passed } : {}), ...(outcome.changedFiles?.length && !outcome.commandFailed ? { files: outcome.changedFiles } : {}) });
+					tracker.onResult(stepIndex, outcome.blocked ? 'blocked' : outcome.isError ? 'failed' : 'ok', outcome.text, { ...(outcome.realChange ? { changed: outcome.made?.length ? outcome.made : [call.name] } : {}), ...(outcome.passed ? { passed: outcome.passed } : {}), ...(outcome.changedFiles?.length && !outcome.commandFailed ? { files: outcome.changedFiles } : {}), ...(outcome.protected ? { protected: true } : {}) });
 					if (outcome.wentBack) {
 						tracker.noteRestore('wentBack', outcome.wentBack);
 					}
@@ -831,9 +832,11 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				}
 				const batch = turn.toolCalls.slice(i, end);
 				const done = batch.length === 1 ? [await runCall(batch[0], 1)] : await Promise.all(batch.map(c => runCall(c, batch.length)));
-				for (const r of done) {
+				for (const [k, r] of done.entries()) {
 					results.push(r);
-					log.push({ kind: 'tool', name: r.call.name, args: r.call.argsProblem ? r.call.argsProblem.raw : r.call.args, text: r.outcome.text, ...(r.outcome.isError ? { isError: true } : {}) });
+					asked[i + k].running = false;
+					asked[i + k].protected = r.outcome.protected;
+					log.push({ kind: 'tool', name: r.call.name, args: r.call.argsProblem ? r.call.argsProblem.raw : r.call.args, text: r.outcome.text, ...(r.outcome.isError ? { isError: true } : {}), ...(r.outcome.protected ? { protected: true } : {}) });
 				}
 				i = end;
 			}

@@ -43,10 +43,14 @@ suite('CI-215 answer accuracy', () => {
 
 	test('model identity line: model, key, own server; after the first line of a prompt', () => {
 		const own = modelIdentityLine({ model: 'gpu-llm', keyName: 'GPU box', providerId: 'custom-openai', ownServer: true });
-		assert.strictEqual(own, 'You are gpu-llm via the key "GPU box" (custom-openai), on the user\'s own server: no per-token cost. When you name yourself, use this model name.');
+		// CI-271: who are you = AnyAgent's assistant; the model name only when asked; the key, server and cost never unasked
+		assert.match(own, /^Who you are: .*you are AnyAgent's AI assistant.*do not name a model\. Only when asked which model you are: the model name set here is "gpu-llm"; never claim another version\./);
+		assert.ok(own.endsWith('Setup (key "GPU box"; it runs on the user\'s own server, no per-token cost): never bring it up yourself, use it only when the user asks about the key, the server or the cost.'));
+		assert.ok(!own.includes('custom-openai') && !own.includes('\n'));
 		const auto = modelIdentityLine({ model: 'qwen4-max', providerId: 'aliyun', auto: true });
-		assert.match(auto, /^You are qwen4-max \(the main model, chosen automatically\) via aliyun\./);
+		assert.ok(auto.includes('"qwen4-max"') && auto.includes('Setup (the model was chosen automatically; provider aliyun)'));
 		assert.ok(!/own server/.test(auto));
+		assert.ok(!modelIdentityLine({ model: 'm' }).includes('Setup'));
 		assert.strictEqual(withLineAfterFirst('A\nB', 'X'), 'A\nX\nB');
 		assert.strictEqual(withLineAfterFirst('A', 'X'), 'A\nX');
 	});
@@ -59,7 +63,7 @@ suite('CI-215 answer accuracy', () => {
 		assert.ok(parts[0].startsWith('You are an AI Agent card in AnyAgent.'));
 		assert.strictEqual(parts[1], id);
 		assert.ok(prompt.includes(EVIDENCE_RULE) && prompt.includes(ESTIMATE_RULE));
-		assert.ok(!buildAiAgentSystemPrompt({ config, cardLabel: 'Agent', instructions: '' }, []).includes('You are gpu-llm'));
+		assert.ok(!buildAiAgentSystemPrompt({ config, cardLabel: 'Agent', instructions: '' }, []).includes('gpu-llm'));
 	});
 
 	test('Agent Central answer rules: evidence, estimates with arithmetic, earlier messages from the summary', () => {

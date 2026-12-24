@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { failureLines, failureStopMessage, FAILURE_STOP_AT, IFailureRecord, mapFailures, readFailures } from './sameFailure.js';
+
 /*
  * CI-255: what was tried for a goal, and whether it gets nearer, for the whole run.
  *
@@ -54,8 +56,10 @@ export interface IGoalRecord {
 	/** Changes of strategy since it got nearer; returns to a failed approach since the last one. */
 	misses: number;
 	circles: number;
-	/** Back at this failed approach: its cause has to be found first (`since`: the newest step then). */
-	cause?: { readonly approach: number; since: number; refused: number; diagnosed: number };
+	/** CI-269: the same failures its results showed, counted by code (sameFailure.ts); only what the results show ends a count. */
+	failures?: IFailureRecord[];
+	/** Back at this failed approach (or, CI-269, the same failure again: `failure`): its cause has to be found first (`since`: the newest step then). */
+	cause?: { readonly approach?: number; readonly failure?: true; since: number; refused: number; diagnosed: number };
 }
 
 /** Steps for one goal without getting nearer before the strategy changes. An edit, compile, fix, run cycle takes 4 to 6. */
@@ -98,7 +102,9 @@ export function spentText(g: IGoalRecord): string {
 /** The goal got nearer: every count starts again. `atLimit`: in the window that just ended, so the next one is longer. */
 export function gotNearer(g: IGoalRecord, atLimit: boolean): void {
 	g.steps = g.ms = g.misses = g.circles = 0;
-	delete g.cause;
+	if (!g.cause?.failure) {
+		delete g.cause;
+	}
 	if (atLimit) {
 		g.stretch = Math.min(MAX_STRETCH, g.stretch * 2);
 	}
@@ -178,7 +184,8 @@ const OUTCOME: Readonly<Record<ApproachOutcome, string>> = { failed: 'failed', w
 export function approachLines(g: IGoalRecord): string[] {
 	return [
 		...g.approaches.map(a => `${a.n}. ${a.what}: ${OUTCOME[a.outcome]}${a.why ? ` (${a.why})` : ''}${a.tries > 1 ? `, tried ${a.tries} times` : ''}`),
-		...g.causes.map(c => `Cause found: ${c}`)
+		...g.causes.map(c => `Cause found: ${c}`),
+		...failureLines(g.failures)
 	];
 }
 
@@ -186,6 +193,18 @@ export function approachLines(g: IGoalRecord): string[] {
 export function approachesText(g: IGoalRecord): string {
 	const lines = approachLines(g);
 	return lines.length ? `Tried so far for "${oneLine(g.title, 120)}":\n${lines.join('\n')}` : '';
+}
+
+/** CI-269: the failure whose cause has to be found: the newest one that came often enough. */
+export function failureToExplain(g: IGoalRecord): IFailureRecord | undefined {
+	return (g.failures ?? []).filter(r => r.times >= FAILURE_STOP_AT && !r.causeShown).sort((a, b) => (b.seen.at(-1)?.no ?? 0) - (a.seen.at(-1)?.no ?? 0))[0];
+}
+
+/** What has to be done first for the goal (a new conversation gets it again). */
+export function causeWantedText(g: IGoalRecord): string | undefined {
+	const failure = g.cause?.failure ? failureToExplain(g) : undefined;
+	const back = g.approaches.find(a => a.n === g.cause?.approach);
+	return failure ? failureStopMessage(failure, c => c) : back ? findCauseMessage(g, back) : undefined;
 }
 
 /** Back at a failed approach: what the model has to do first. */
@@ -213,13 +232,14 @@ export function readGoals(value: unknown): IGoalRecord[] | undefined {
 		})),
 		causes: (Array.isArray(g.causes) ? g.causes : []).map(str).filter(Boolean).slice(-MAX_CAUSES),
 		steps: num(g.steps), ms: num(g.ms), stretch: Math.max(1, num(g.stretch, MAX_STRETCH)), misses: num(g.misses), circles: num(g.circles),
-		...(g.cause && Number.isInteger(g.cause.approach) ? { cause: { approach: g.cause.approach, since: 0, refused: 0, diagnosed: num(g.cause.diagnosed) } } : {})
+		...(readFailures(g.failures).length ? { failures: readFailures(g.failures) } : {}),
+		...(g.cause && (Number.isInteger(g.cause.approach) || g.cause.failure) ? { cause: { ...(Number.isInteger(g.cause.approach) ? { approach: g.cause.approach } : {}), ...(g.cause.failure ? { failure: true as const } : {}), since: 0, refused: 0, diagnosed: num(g.cause.diagnosed) } } : {})
 	}));
-	goals.forEach(g => { if (!g.approaches.some(a => a.n === g.cause?.approach)) { delete g.cause; } });
+	goals.forEach(g => { if (!g.approaches.some(a => a.n === g.cause?.approach) && !(g.cause?.failure && failureToExplain(g))) { delete g.cause; } });
 	return goals.length ? goals : undefined;
 }
 
 /** A copy with `f` applied to its texts (secrets are masked before it is saved). */
 export function mapGoals(goals: readonly IGoalRecord[], f: (text: string) => string): IGoalRecord[] {
-	return goals.map(g => ({ ...g, title: f(g.title), doneWhen: f(g.doneWhen), approaches: g.approaches.map(a => ({ ...a, what: f(a.what), ...(a.why ? { why: f(a.why) } : {}) })), causes: g.causes.map(f), ...(g.cause ? { cause: { ...g.cause } } : {}) }));
+	return goals.map(g => ({ ...g, title: f(g.title), doneWhen: f(g.doneWhen), approaches: g.approaches.map(a => ({ ...a, what: f(a.what), ...(a.why ? { why: f(a.why) } : {}) })), causes: g.causes.map(f), ...(g.failures ? { failures: mapFailures(g.failures, f) } : {}), ...(g.cause ? { cause: { ...g.cause } } : {}) }));
 }

@@ -7,6 +7,7 @@ import { AgentStopReason, IAgentLoopProgress, redactSecret } from './agentLoop.j
 import { CACHED_INPUT_WEIGHT } from './agentLongRun.js';
 import { IAiAgentChange } from './aiAgentChanges.js';
 import { IIntentResume, IIntentTimeline, mapIntentResume, planOfCappedRun, readIntentResume } from './intentPlan.js';
+import { PROTECTED_NOT_RECORDED, PROTECTED_ON_CONTINUE } from './protectedRecord.js';
 import { DELETE_FILE_TOOL, EDIT_FILE_TOOL, LIST_FILES_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL } from './codingTools.js';
 
 /*
@@ -127,6 +128,8 @@ export function whatWasDone(trace: readonly ITraceLike[], changes: readonly IAiA
 	const listed: string[] = [];
 	const other = new Map<string, number>();
 	let failed = 0;
+	// (a call that touched a protected location: that it was made, not what)
+	const what = (t: ITraceLike, key: string) => t.args === PROTECTED_NOT_RECORDED ? PROTECTED_NOT_RECORDED.replace(/\.$/, '') : argOf(t.args, key);
 	for (const t of trace) {
 		if (t.kind !== 'tool' || !t.tool) {
 			continue;
@@ -135,10 +138,10 @@ export function whatWasDone(trace: readonly ITraceLike[], changes: readonly IAiA
 			failed++;
 		}
 		switch (t.tool) {
-			case READ_FILE_TOOL: read.push(short(argOf(t.args, 'path') ?? '(a file)')); break;
-			case RUN_COMMAND_TOOL: if (!argOf(t.args, 'background_id')) { commands.push(argOf(t.args, 'command') ?? '(a command)'); } break;
-			case SEARCH_FILES_TOOL: searches.push(argOf(t.args, 'query') ?? ''); break;
-			case LIST_FILES_TOOL: listed.push(short(argOf(t.args, 'folder') ?? '.')); break;
+			case READ_FILE_TOOL: read.push(short(what(t, 'path') ?? '(a file)')); break;
+			case RUN_COMMAND_TOOL: if (!argOf(t.args, 'background_id')) { commands.push(what(t, 'command') ?? '(a command)'); } break;
+			case SEARCH_FILES_TOOL: searches.push(what(t, 'query') ?? ''); break;
+			case LIST_FILES_TOOL: listed.push(short(what(t, 'folder') ?? '.')); break;
 			// the files written are listed from the changes
 			case WRITE_FILE_TOOL: case EDIT_FILE_TOOL: case DELETE_FILE_TOOL: break;
 			default: other.set(t.tool, (other.get(t.tool) ?? 0) + 1);
@@ -209,8 +212,9 @@ export function buildAiAgentProgress(input: {
 		parts.push(`=== EARLIER ROUNDS ===\n${input.earlier.text.slice(0, Math.floor(AI_AGENT_PROGRESS_MAX_CHARS / 3))}`);
 	}
 	parts.push(`=== WHAT WAS DONE IN ROUND ${input.rounds} ===\n${input.whatWasDone}`);
-	if (input.loop?.recent.trim()) {
-		parts.push(`=== LAST STEPS OF ROUND ${input.rounds} (older tool output shortened) ===\n${input.loop.recent.trim()}`);
+	const recent = (input.loop?.recentSaved ?? input.loop?.recent)?.trim();
+	if (recent) {
+		parts.push(`=== LAST STEPS OF ROUND ${input.rounds} (older tool output shortened) ===\n${recent}`);
 	}
 	if (input.partialAnswer.trim()) {
 		parts.push(`=== YOUR LAST ANSWER (unfinished) ===\n${input.partialAnswer.trim().slice(0, 6000)}`);
@@ -262,6 +266,7 @@ export function buildContinueMessage(userMessage: string, progress: IAiAgentProg
 		'',
 		`=== YOUR PROGRESS FROM ${progress.rounds === 1 ? 'THE EARLIER RUN' : `THE EARLIER ${progress.rounds} ROUNDS`} (it stopped before it finished) ===`,
 		'You already worked on this task; the run stopped at a limit, was stopped or could not get further. Continue from where you stopped: do not redo the work listed below, and re-run a tool only if you need its exact output again. When you are done, give your final answer for the whole task (not only for this round).',
+		...(progress.text.includes(PROTECTED_NOT_RECORDED) ? [PROTECTED_ON_CONTINUE] : []),
 		'',
 		progress.text
 	].join('\n');

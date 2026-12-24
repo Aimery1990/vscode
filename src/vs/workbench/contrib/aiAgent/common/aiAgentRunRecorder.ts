@@ -26,6 +26,8 @@ export interface IRunLogCall {
 	readonly protected?: boolean;
 	/** The user has allowed protected locations, so its result may show one (set by the writer). */
 	granted?: boolean;
+	/** CI-264: whether it touches something protected, when the run has checked that already. */
+	readonly judged?: boolean;
 }
 
 export interface IRunLogRaw {
@@ -170,7 +172,7 @@ export class AiAgentRunRecorder {
 		}, {
 			tool: e.call.name, args: e.call.argsProblem ? e.call.argsProblem.raw : sentArgs ?? e.call.args,
 			result: e.call.argsProblem ? `The arguments were not valid JSON, so the tool was not run. ${e.call.argsProblem.parserError}` : o.blocked ?? o.text,
-			...(notRun ? { notRun: true } : {}), ...(s?.protected ? { protected: true } : {})
+			...(notRun ? { notRun: true } : {}), ...(s?.protected ? { protected: true } : {}), ...(o.protected !== undefined ? { judged: o.protected } : {})
 		});
 	}
 
@@ -199,7 +201,7 @@ export class AiAgentRunRecorder {
 				change(e.item, 'done', { evidence: e.evidence, covered_by_item: e.coveredBy });
 			} else {
 				const by = e.byModel ? { by: 'the agent' } : {};
-				const kind = e.split ? 'split' : e.remind ? 'reminded' : e.aside ? 'set_aside' : e.capped ? 'gave_up' : e.back ? 'back' : 'new_approach';
+				const kind = e.split ? 'split' : e.remind ? 'reminded' : e.aside ? 'set_aside' : e.capped ? 'gave_up' : e.back ? 'back' : e.note === 'again' || e.note === 'failure' ? 'same_failure' : 'new_approach';
 				change(e.item, kind, { ...by, why: e.why || undefined, approach: e.approach || undefined, ...(e.split ? { into: e.split } : {}) });
 			}
 		}

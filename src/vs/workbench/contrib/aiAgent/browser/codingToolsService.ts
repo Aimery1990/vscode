@@ -15,7 +15,7 @@ import { ConfigurationTarget, IConfigurationService } from '../../../../platform
 import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { IFileService, IFileStat } from '../../../../platform/files/common/files.js';
 import { ISyntaxCheckResult, ISyntaxCheckService, syntaxLanguageOf } from '../../../../platform/syntaxCheck/common/syntaxCheck.js';
-import { IGitExecResult, ILocalGitService, IRunningProgram, IStartedProcess } from '../../../../platform/git/common/localGitService.js';
+import { IGitExecResult, ILocalGitService, IProgramNews, IRunningProgram, IStartedProcess } from '../../../../platform/git/common/localGitService.js';
 import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
@@ -29,10 +29,13 @@ import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, 
 import { filesOfNewCommits, GitRead, LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, notCommittedFiles, sameText, textInCommit } from './repoEvidence.js';
 import { RestorePointRun } from './restorePointRun.js';
 import { RESTORE_POINTS_TOOL } from '../common/restorePoints.js';
+import { PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
+import { RunLogProtection } from './runLogProtection.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
 import { CommandTimes, newOutput, outputFileText, slowParts, timeLimitAdvice, wholeLines } from '../common/slowCommands.js';
 import { changeFeedback } from '../common/changeFeedback.js';
 import { closedByNumberNote, closesByName, IKillByNumber, judgeKills, killReason, KillPlatform, killsOf, notRunBecauseOfKill, scriptsOf, withoutKills } from '../common/killTargets.js';
+import { commandUseFields, programNewsText } from '../common/commandUseText.js';
 import { commandProcessesNote, runProcessesNote, shortProcessLabel } from '../common/startedProcessesText.js';
 import { builtInNameGlobs, builtInNameRules, isInsideLocation, normalizeLocation } from '../common/agentProtection.js';
 import { injectExcludes, isContentSource } from '../common/commandInjection.js';
@@ -296,6 +299,8 @@ interface ICommandJob {
 	finished: Promise<void>;
 	result?: IGitExecResult;
 	file?: string;
+	/** CI-264: its output holds something protected: it is in no file. */
+	protectedOutput?: boolean;
 	/** The agent got its result / was told that it ended. */
 	told?: boolean;
 	announced?: boolean;
@@ -365,7 +370,10 @@ export class CodingToolsService implements ICodingToolsService {
 		try {
 			const end = await this.instantiationService.invokeFunction(a => a.get(ILocalGitService)).endCommandRun(runId);
 			// not checked against the protected locations here: the program's name only
-			return runProcessesNote(end, p => labels.get(`${p.pid}|${p.startedAt}`) ?? shortProcessLabel(p, false));
+			const left = runProcessesNote(end, p => labels.get(`${p.pid}|${p.startedAt}`) ?? shortProcessLabel(p, false));
+			// CI-263: stopped to protect this computer, and no later step could say it
+			const stopped = end.news?.stopped.length ? programNewsText({ ...end.news, heavy: [] }, p => p.name) : undefined;
+			return [stopped, left].filter(Boolean).join(' ') || undefined;
 		} catch (err) {
 			return `Could not check what the commands of this run left running. Original error: ${errText(err)}`;
 		}
@@ -745,7 +753,7 @@ export class CodingToolsService implements ICodingToolsService {
 	async run(toolId: string, args: Record<string, unknown>, ctxIn: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun> {
 		// CI-253: reading may also use the workspace of the run
 		const ctx = await this.contextFor(toolId, args, ctxIn);
-		const r = this.withEndedJobs(ctx, this.closedAsFolder(ctx, await this.runWithCleanMaps(toolId, args, ctx, token)));
+		const r = await this.withProgramNews(ctx, this.withEndedJobs(ctx, this.closedAsFolder(ctx, await this.runWithCleanMaps(toolId, args, ctx, token))));
 		this.noteOwnChange(ctx, r.file);
 		// CI-217: the request of a protected location knows the run's workspace (the "This workspace" scope)
 		return r.ask?.kind === 'protected' && ctxIn.workspaceCode ? { ...r, ask: { ...r.ask, workspace: ctxIn.workspaceCode } } : r;
@@ -1078,8 +1086,19 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		// (git diff / show / log name each file they print: the caller sees those names in the output, unless a pipe drops them)
 		const named = cls.segments.length === 1 && ['diff', 'show', 'log', 'whatchanged'].includes(cls.segments[0].gitSub ?? '');
-		if (cls.segments.some(s => s.gitContent) && !named && await this.insideDeep(checked.repo ?? checked.cwd, ctx)) {
-			return true;
+		const git = named ? [] : cls.segments.filter(s => s.gitContent);
+		if (git.length) {
+			// CI-270: git itself says which files the same command shows, not whether the repository holds a protected one
+			const repo = checked.repo ?? checked.cwd;
+			if (ctx.closedPaths?.some(c => closedPathOf(this.path, [{ path: repo }], c.path))) {
+				return true;
+			}
+			const look = await this.lookupFor(checked.cwd, ctx);
+			for (const seg of git) {
+				if ((await this.gitLeftOut(seg, checked, look, ctx)).length) {
+					return true;
+				}
+			}
 		}
 		return (await this.wouldLeaveOut({ ...cls, segments: cls.segments.filter(s => !s.gitContent) }, checked, ctx, false)).length > 0;
 	}
@@ -1984,9 +2003,10 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		const q = (v: string) => /^[A-Za-z0-9_./:=@^~+-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`;
 		const words = seg.words.map(w => w.v).filter(v => !/^(?:-p|--patch|-u|--stat|--numstat|--shortstat|--name-status|--raw|--patch-with-stat|--oneline)$/.test(v));
-		const dd = words.indexOf('--');
 		const extra = sub === 'diff' ? ['--name-only'] : ['--name-only', '--format='];
-		const line = dd >= 0 ? [...words.slice(0, dd), ...extra, ...words.slice(dd)] : [...words, ...extra];
+		// (right after the git command: behind a path git refuses it, which counted every protected location of the repository)
+		const at = words.indexOf(sub) + 1;
+		const line = [...words.slice(0, at), ...extra, ...words.slice(at)];
 		try {
 			const r = await service.execShell(generateUuid(), { shell: isMacintosh ? 'zsh' : 'bash', platformShell: true, script: `${line.map(q).join(' ')} 2>/dev/null`, cwd: checked.cwd, ...(processEnv['PATH'] ? { env: { PATH: processEnv['PATH'] } } : {}), timeoutMs: 5000, maxOutputBytes: 2 * 1024 * 1024, removeSecretEnv: { keep: [] } });
 			if (r.timedOut || r.cancelled || r.exitCode !== 0) {
@@ -2284,7 +2304,7 @@ export class CodingToolsService implements ICodingToolsService {
 				r = { exitCode: -1, stdout: '', stderr: '', durationMs: Date.now() - job.startedAt, timedOut: false, error: errText(err) };
 			}
 			if (!r.cancelled && r.exitCode !== -1) {
-				run.times.add(parts, r.durationMs, r.timedOut ? 'stopped' : r.exitCode === 0 ? 'passed' : 'failed');
+				run.times.add(parts, r.durationMs, r.timedOut || r.stoppedFor ? 'stopped' : r.exitCode === 0 ? 'passed' : 'failed');
 			}
 			job.changed = await this.changedByCommand(job);
 			for (const other of run.jobs.values()) {
@@ -2368,16 +2388,19 @@ export class CodingToolsService implements ICodingToolsService {
 		};
 		const processes = commandProcessesNote(r, label, !!ctx.commandRunId);
 		const all = formatCommandResult({ ...r, stdout, stderr, cancelled }, command, job.cwd, job.timeoutSec);
-		const file = await this.saveOutput(job, stdout, stderr, String(all.status));
+		const file = await this.saveOutput(job, stdout, stderr, r.stoppedFor ? 'stopped by AnyAgent' : String(all.status));
 		const fresh = job.id ? this.freshOutput(job, stdout, stderr) : undefined;
 		const data: Record<string, unknown> = {
 			...formatCommandResult({ ...r, stdout, stderr, cancelled }, command, job.cwd, job.timeoutSec, file),
 			...(fresh ?? {}),
+			...(job.protectedOutput ? { output_file: PROTECTED_NOT_RECORDED } : {}),
 			...(job.id ? { background_id: job.id, ...(cancelled ? { status: 'stopped as you asked' } : {}) } : {}),
 			...(r.timedOut ? { advice: timeLimitAdvice(r) } : {}),
 			...(job.edited.size ? { changed_meanwhile: `While it ran you changed ${[...job.edited].slice(-5).join(', ')}: it may have used the older version.` } : {}),
 			...(job.closedNote ? { closed_programs: job.closedNote } : {}),
-			...(processes ? { processes } : {})
+			...(processes ? { processes } : {}),
+			// CI-263: memory and CPU of its programs when they stand out, a crash, a stop to protect this computer
+			...commandUseFields({ ...r, cancelled }, p => label({ ...p, startedAt: 0 }), isMacintosh)
 		};
 		leftOut.delete('');
 		leftOut.delete(CLOSED_ENTRY);
@@ -2403,14 +2426,30 @@ export class CodingToolsService implements ICodingToolsService {
 		return run;
 	}
 
+	/** CI-264: whether the output of a command holds something protected, also when the user allowed it: then it is in no file. */
+	private async showsProtected(job: ICommandJob, output: string): Promise<boolean> {
+		return job.protectedOutput ||= !!job.ctx.approvedProtected?.length || await new RunLogProtection({
+			permissions: this.permissionsService, fileService: this.fileService, context: () => job.ctx, mayShowProtected: (tool, args, ctx) => this.mayShowProtected(tool, args, ctx)
+		}).judge({ tool: RUN_COMMAND_TOOL, args: { command: job.command, cwd: job.cwd }, result: output });
+	}
+
 	/** Keeps the whole (filtered, masked) output in a file of the run; undefined: short enough to be in the result, or not kept. */
 	private async saveOutput(job: ICommandJob, stdout: string, stderr: string, status: string): Promise<string | undefined> {
-		// what the user allowed for one call only is not kept
-		if (job.ctx.approvedProtected?.length || (!job.id && stdout.length + stderr.length < OUTPUT_FILE_MIN_CHARS)) {
+		if (!job.id && stdout.length + stderr.length < OUTPUT_FILE_MIN_CHARS) {
 			return undefined;
 		}
 		const run = job.run;
 		try {
+			if (await this.showsProtected(job, `${stdout}\n${stderr}`)) {
+				if (job.file) {
+					// (an earlier look at it showed nothing protected yet)
+					const old = job.file;
+					job.file = undefined;
+					run.files.splice(run.files.indexOf(old), 1);
+					await this.fileService.del(URI.file(old));
+				}
+				return undefined;
+			}
 			const folder = await (run.folder ??= job.svc.createCommandOutputFolder());
 			job.file ??= this.path.join(folder, `${++run.lastFile}.log`);
 			await this.fileService.writeFile(URI.file(job.file), VSBuffer.fromString(outputFileText(maskSecretsInTextForWeb(job.command), job.cwd, status, stdout, stderr)));
@@ -2447,7 +2486,7 @@ export class CodingToolsService implements ICodingToolsService {
 			background_id: job.id, command: job.command, status,
 			running_for_sec: Math.round(r.durationMs / 1000), time_limit_sec: job.timeoutSec,
 			...(r.lastOutputMs !== undefined ? { last_output_sec_ago: Math.round((r.durationMs - r.lastOutputMs) / 1000) } : {}),
-			...(file ? { output_file: file } : {}),
+			...(file || job.protectedOutput ? { output_file: file ?? PROTECTED_NOT_RECORDED } : {}),
 			...this.freshOutput(job, stdout, stderr),
 			next: `Go on with other work. Later: background_id "${job.id}" with wait_sec waits for its end, with stop: true stops it. ${job.ctx.commandRunId ? 'It is stopped when this run ends.' : 'It is stopped at its time limit or when this window closes.'}`
 		});
@@ -2496,6 +2535,25 @@ export class CodingToolsService implements ICodingToolsService {
 		} catch {
 			return r;
 		}
+	}
+
+	/** CI-263: programs of this run in the background that use very much, or were stopped to protect this computer: said once. */
+	private async withProgramNews(ctx: ICodingToolContext, r: ICodingToolRun): Promise<ICodingToolRun> {
+		if (r.ask || !(ctx.commandRunId ? this.commandRuns.has(ctx.commandRunId) : this.runStates.has(CENTRAL_RUN))) {
+			return r;
+		}
+		try {
+			const data = JSON.parse(r.text);
+			const news = await this.instantiationService.invokeFunction(a => a.get(ILocalGitService)).programNews(ctx.commandRunId ?? this.centralCommands);
+			return news ? { ...r, text: JSON.stringify({ ...data, background_programs: await this.newsText(news, ctx) }, undefined, 2) } : r;
+		} catch {
+			return r;
+		}
+	}
+
+	private async newsText(news: IProgramNews, ctx: ICodingToolContext): Promise<string> {
+		const label = this.programLabel(await this.lookupFor(ctx.allowedFolders[0] ?? '', ctx));
+		return programNewsText(news, p => label({ ...p, ppid: 0, pgid: 0, start: '', of: 'run' }));
 	}
 
 	/** Stops what a run still has in the background; the sentence for its log. */

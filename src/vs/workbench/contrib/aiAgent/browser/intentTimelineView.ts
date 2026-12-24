@@ -79,7 +79,7 @@ function entryIcon(e: IIntentEntry, running: boolean): HTMLElement {
 		return e.wrong.fixedIn !== undefined ? icon(Codicon.wrench, 'intent-part') : icon(Codicon.warning, 'intent-bad');
 	}
 	if (e.k === 'replan') {
-		return e.capped ? icon(Codicon.error, 'intent-bad') : icon(e.split ? Codicon.listTree : e.remind ? Codicon.edit : e.aside ? Codicon.clock : e.note === 'circle' ? Codicon.search : e.note === 'kept' ? Codicon.save : e.note === 'wentBack' ? Codicon.discard : e.back === 'return' ? Codicon.discard : Codicon.sync, 'intent-part');
+		return e.capped ? icon(Codicon.error, 'intent-bad') : icon(e.split ? Codicon.listTree : e.remind ? Codicon.edit : e.aside ? Codicon.clock : e.note === 'circle' || e.note === 'failure' ? Codicon.search : e.note === 'again' ? Codicon.history : e.note === 'kept' ? Codicon.save : e.note === 'wentBack' ? Codicon.discard : e.back === 'return' ? Codicon.discard : Codicon.sync, 'intent-part');
 	}
 	if (e.k === 'done') {
 		return icon(Codicon.passFilled, 'intent-ok');

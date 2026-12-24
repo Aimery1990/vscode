@@ -60,6 +60,7 @@ import { readIntentTimeline } from '../../aiAgent/common/intentPlan.js';
 import { IWebSteps, IWebStepsRequest, webStepsOf } from '../../aiAgent/common/webSteps.js';
 import { runInProgressPath } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { mapRecordTexts } from '../../aiAgent/common/protectedRecord.js';
 import { permissionRequests } from '../../aiAgent/browser/permissionRequests.js';
 import { WebAccessTarget, webPermissionAnswers } from '../../aiAgent/browser/webPermissionAnswers.js';
 import { AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, IWebChatListResult, webSafeText } from '../../centeredChat/common/agentCentralWebChat.js';
@@ -289,10 +290,13 @@ export class AnyAgentWebActions {
 		const live = aiAgentLiveRuns.get(aiAgentLiveRuns.cardKey(t.folder.fsPath, card.id || card.label || ''));
 		const running = !!live && !live.result;
 		const record = running ? undefined : live?.result ?? await this.storedAgentRecord(t, card);
-		const timeline = readIntentTimeline(running ? live.intent : record?.intent);
+		// CI-264: a running card's steps still hold what came from protected locations: it never leaves this computer
+		const mask = running ? await live.masker?.() : undefined;
+		const shown = readIntentTimeline(running ? live.intent : record?.intent);
+		const timeline = mask ? mapRecordTexts(shown, mask) : shown;
 		const trace = running ? live.trace : record?.trace ?? [];
 		const calls = timeline ? callOfSteps(timeline, trace) : undefined;
-		return webStepsOf(timeline, i => { const at = calls?.get(i); return at === undefined || at < 0 ? undefined : formatAiAgentStep(trace[at]); }, running, request, maskSecretsInTextForWeb);
+		return webStepsOf(timeline, i => { const at = calls?.get(i); return at === undefined || at < 0 ? undefined : formatAiAgentStep(trace[at]); }, running, request, t => maskSecretsInTextForWeb(mask ? mask(t) : t));
 	}
 
 	private async storedAgentRecord(t: IFoundTicket, card: IWebRunnableCard): Promise<IAiAgentRunRecord | undefined> {
@@ -628,7 +632,8 @@ export class AnyAgentWebActions {
 			const web = this.webCardRuns.get(`${key}#${id}`);
 			const live = (card.type || '').toLowerCase() === 'ai_agent' ? aiAgentLiveRuns.get(aiAgentLiveRuns.cardKey(t.folder.fsPath, id)) : undefined;
 			const permission = live ? cardPermissionForWeb(webPermissionAnswers.state(live.key, this.home())) : {};
-			const agent = live ? { ...agentCardStateForWeb(live, maskSecretsInTextForWeb), ...permission } : undefined;
+			const mask = live && !live.result ? await live.masker?.() : undefined;
+			const agent = live ? { ...agentCardStateForWeb(live, text => maskSecretsInTextForWeb(mask ? mask(text) : text)), ...permission } : undefined;
 			if (!web && !agent) {
 				if ((card.type || '').toLowerCase() === 'ai_agent' && await this.fileService.exists(joinPath(t.folder, ...runInProgressPath(id))) && await this.storedAgentProgress(t, card)) {
 					// CI-248: its last run was interrupted (AnyAgent closed or stopped working): Continue goes on from it

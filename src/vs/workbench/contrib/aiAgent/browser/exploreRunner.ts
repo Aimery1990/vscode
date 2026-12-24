@@ -93,7 +93,7 @@ export async function runExplore(host: IExploreHost, rawArgs: Record<string, unk
 					push({ step: e.step, kind: 'text', text: said.trim(), model });
 					said = '';
 				}
-				push({ step: e.step, kind: 'tool', tool: e.call.name, args: JSON.stringify(e.call.argsProblem ? e.call.argsProblem.raw : e.call.args), text: e.outcome.blocked ?? e.outcome.text, ...(e.outcome.isError ? { isError: true } : {}), durationMs: e.durationMs, model });
+				push({ step: e.step, kind: 'tool', tool: e.call.name, args: JSON.stringify(e.call.argsProblem ? e.call.argsProblem.raw : e.call.args), text: e.outcome.blocked ?? e.outcome.text, ...(e.outcome.isError ? { isError: true } : {}), ...(e.outcome.protected ? { protected: true } : {}), durationMs: e.durationMs, model });
 			}
 		}
 	}, token);

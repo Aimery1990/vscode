@@ -6,7 +6,7 @@ import { SeenInToolResults } from './referenceCheck.js';
 
 /*
  * CI-215 (ANYAG-0926): an answer of the user's own-server model (DEMOW-0116) scored 6/10:
- * 1. it named another model as itself: the system prompt now says which model and key answer ({@link modelIdentityLine});
+ * 1. it named another model as itself: the system prompt now says who it is and which model answers ({@link modelIdentityLine});
  * 2. it listed a file as "done" in a table of committed files, but the commit did not have it: a claim that a file is
  *    done / committed needs a tool result of this run that lists commits, diffs or file changes with that file
  *    ({@link ChangeEvidence}, {@link findUnprovenDoneClaims});
@@ -41,10 +41,17 @@ export interface IModelIdentity {
 	readonly auto?: boolean;
 }
 
-/** "You are gpu-llm via the key "GPU box" (custom-openai), on the user's own server: no per-token cost." */
+/**
+ * CI-215: the model must not claim to be another model. CI-271: it is AnyAgent's assistant to the user, who may be a
+ * customer: the model name only when asked, the key, server and cost only when the question is about them.
+ */
 export function modelIdentityLine(id: IModelIdentity): string {
-	const via = id.keyName?.trim() ? `the key "${id.keyName.trim()}"${id.providerId ? ` (${id.providerId})` : ''}` : (id.providerId || 'the selected key');
-	return `You are ${id.model}${id.auto ? ' (the main model, chosen automatically)' : ''} via ${via}${id.ownServer ? ', on the user\'s own server: no per-token cost' : ''}. When you name yourself, use this model name.`;
+	const setup = [
+		id.auto ? 'the model was chosen automatically' : '',
+		id.keyName?.trim() ? `key "${id.keyName.trim()}"` : (id.providerId ? `provider ${id.providerId}` : ''),
+		id.ownServer ? 'it runs on the user\'s own server, no per-token cost' : ''
+	].filter(Boolean).join('; ');
+	return `Who you are: asked who you are, or greeted, say in one short natural sentence that you are AnyAgent's AI assistant and offer help; do not name a model. Only when asked which model you are: the model name set here is "${id.model}"; never claim another version.${setup ? ` Setup (${setup}): never bring it up yourself, use it only when the user asks about the key, the server or the cost.` : ''}`;
 }
 
 /** Puts `line` after the first line of `prompt` (the prompt's own first line keeps its place). */
