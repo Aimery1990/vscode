@@ -153,10 +153,11 @@ suite('CI-202 read files by default, ask and go on', () => {
 		const r = buildPermissionRequest({ id: 'v1', key: 'k', asker: 'central', who: 'Agent Central', refusal: refusal('folder', '/repo'), tool: 'anyagent_read_file', args: { path: '/repo/a.md' } });
 		const got: IPermissionAnswer[] = [];
 		const box = renderPermissionRequest(host, r, a => got.push(a));
-		const buttons = Array.from(box.getElementsByTagName('button'));
-		assert.deepStrictEqual(buttons.map(b => b.textContent), ['Allow once', 'Always allow: add folder /repo (read and change)', 'Don\'t allow']);
-		assert.match(box.textContent ?? '', /Agent Central wants to read \/repo\/a\.md/);
-		assert.match(box.textContent ?? '', /Outside this project/, 'CI-216: a read outside the project says so');
+		const buttons = Array.from(box.querySelectorAll<HTMLButtonElement>('.anyagent-permission-request-buttons button'));
+		assert.deepStrictEqual(buttons.map(b => b.textContent), ['Allow once', 'Always allow', 'Don\'t allow']);
+		assert.match(box.getElementsByClassName('anyagent-permission-request-covers')[0].textContent ?? '', /\/repo/, 'UI-210: what it covers is under the buttons');
+		assert.match(box.textContent ?? '', /Agent Central asks for your permission[\s\S]*Wants to look at a file[\s\S]*Look at\/repo\/a\.md/);
+		assert.match(box.textContent ?? '', /outside this project/, 'CI-216: a read outside the project says so');
 		buttons[1].click();
 		assert.deepStrictEqual(got, [{ answer: 'always' }]);
 		buttons[0].click();

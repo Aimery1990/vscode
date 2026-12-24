@@ -10,7 +10,7 @@ import { Disposable } from '../../base/common/lifecycle.js';
 import { isCancellationError } from '../../base/common/errors.js';
 import { Action } from '../../base/common/actions.js';
 import { equals } from '../../base/common/arrays.js';
-import { parseLinkedText, LinkedText } from '../../base/common/linkedText.js';
+import { ILink, parseLinkedText, LinkedText } from '../../base/common/linkedText.js';
 import { mapsStrictEqualIgnoreOrder } from '../../base/common/map.js';
 import { IConfigurationService } from '../../platform/configuration/common/configuration.js';
 
@@ -443,11 +443,14 @@ export interface INotificationMessage {
 	raw: string;
 	original: NotificationMessage;
 	linkedText: LinkedText;
+	/** UI-210: the line breaks of the message are shown. */
+	lines?: boolean;
 }
 
 export class NotificationViewItem extends Disposable implements INotificationViewItem {
 
 	private static readonly MAX_MESSAGE_LENGTH = 1000;
+	private static readonly MAX_LINES_LENGTH = 3000;
 
 	private _expanded: boolean | undefined;
 	private _visible: boolean = false;
@@ -479,7 +482,7 @@ export class NotificationViewItem extends Disposable implements INotificationVie
 			severity = Severity.Info;
 		}
 
-		const message = NotificationViewItem.parseNotificationMessage(notification.message);
+		const message = NotificationViewItem.parseNotificationMessage(notification.message, notification.plainLines);
 		if (!message) {
 			return undefined; // we need a message to show
 		}
@@ -500,10 +503,10 @@ export class NotificationViewItem extends Disposable implements INotificationVie
 			}
 		}
 
-		return new NotificationViewItem(notification.id, severity, notification.sticky, priority, message, notification.source, notification.progress, actions);
+		return new NotificationViewItem(notification.id, severity, notification.sticky, priority, message, notification.source, notification.progress, actions, notification.plainLines);
 	}
 
-	private static parseNotificationMessage(input: NotificationMessage): INotificationMessage | undefined {
+	private static parseNotificationMessage(input: NotificationMessage, plainLines?: INotification['plainLines']): INotificationMessage | undefined {
 		let message: string | undefined;
 		if (input instanceof Error) {
 			message = toErrorMessage(input, false);
@@ -516,6 +519,19 @@ export class NotificationViewItem extends Disposable implements INotificationVie
 		}
 
 		const raw = message;
+
+		if (plainLines) {
+			// UI-210: only the links the caller names; everything else is text as it is
+			const nodes: (string | ILink)[] = [];
+			const lines = raw.slice(0, NotificationViewItem.MAX_LINES_LENGTH).split(/\r\n|\n|\r/);
+			lines.forEach((line, i) => {
+				nodes.push(plainLines.links?.find(l => l.label === line) ?? line);
+				if (i < lines.length - 1) {
+					nodes.push('\n');
+				}
+			});
+			return { raw, linkedText: new LinkedText(nodes), original: input, lines: true };
+		}
 
 		// Make sure message is in the limits
 		if (message.length > NotificationViewItem.MAX_MESSAGE_LENGTH) {
@@ -539,7 +555,8 @@ export class NotificationViewItem extends Disposable implements INotificationVie
 		private _message: INotificationMessage,
 		private _source: string | INotificationSource | undefined,
 		progress: INotificationProgressProperties | undefined,
-		actions?: INotificationActions
+		actions?: INotificationActions,
+		private readonly _plainLines?: INotification['plainLines']
 	) {
 		super();
 
@@ -659,7 +676,7 @@ export class NotificationViewItem extends Disposable implements INotificationVie
 	}
 
 	updateMessage(input: NotificationMessage): void {
-		const message = NotificationViewItem.parseNotificationMessage(input);
+		const message = NotificationViewItem.parseNotificationMessage(input, this._plainLines);
 		if (!message || message.raw === this._message.raw) {
 			return;
 		}

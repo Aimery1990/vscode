@@ -34,6 +34,8 @@ import { INotRun } from '../../aiAgent/common/notRun.js';
 import { runAskingToolApproval, withoutToolApproval } from '../../aiAgent/common/toolApproval.js';
 import { DELETE_TICKET_TOOL, userAskedToDelete } from '../common/agentCentralDeleteAsk.js';
 import { permissionRequests, registerLeftOut, renderPermissionRequest, SECONDARY_BUTTON_STYLE } from '../../aiAgent/browser/permissionRequests.js';
+import { fillRequestWords } from '../../aiAgent/browser/requestWordsRunner.js';
+import { maskToolText } from '../../aiAgent/browser/runLogProtection.js';
 import { AGENT_WORK_GUIDE, isComponentTool } from '../../aiAgent/common/componentTools.js';
 import { isProjectMapTool } from '../../aiAgent/common/projectMapTools.js';
 import { agentToolEntry, toolAllowedBy, writesText } from '../../aiAgent/common/agentToolRegistry.js';
@@ -482,6 +484,8 @@ interface ICentralAsk {
 	readonly onToken: (t: string) => void;
 	/** CI-216: the AI's reason for the call (its step_why). */
 	readonly why?: string;
+	/** UI-210: asks for the AI's own sentence of a request that is shown now. */
+	readonly sayWhy?: (request: IPermissionRequest, token: CancellationToken) => void;
 	/** CI-216: a short note for the call's step row. */
 	readonly onNote?: (note: string) => void;
 	/** CI-216: a read outside the project the user allowed (listed at the end of the answer). */
@@ -507,6 +511,8 @@ interface IAnswerExtras {
 	readonly permissionHost?: HTMLElement;
 	/** CI-203 (D4): the user's own message this answer answers (deleting a ticket they did not ask to delete asks first) */
 	readonly userWords?: string;
+	/** UI-210: the model that writes the AI's sentence of a permission request */
+	wordsProvider?: IAgentLoopProvider;
 	/** UI-188: the plan of this answer and its timeline (saved with the answer) */
 	intent?: IIntentTimeline;
 	/** UI-188: called when the timeline changed (the answer draws it again) */
@@ -5918,17 +5924,24 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const usesMemory = MEMORY_TOOL_IDS.includes(toolId) || toolId === CHAT_HISTORY_SEARCH_TOOL_ID;
 		const memorySource = usesMemory ? this.memoryChatSource(chatSessionId) : undefined;
 		const memory = usesMemory ? this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService)) : undefined;
+		// UI-210: the AI's own sentence in a permission request of this call
+		const sayWhy = (request: IPermissionRequest, askToken: CancellationToken) => {
+			if (extras?.wordsProvider) {
+				const task = maskToolText(extras.userWords ?? '');
+				void fillRequestWords(this.requestService, extras.wordsProvider, { request, task, why: maskToolText(request.why ?? outcome?.why ?? ''), language: answerLanguageOf(task) }, askToken);
+			}
+		};
 		// CI-222: the memory tools know the chat: where its memory goes, its linked workspace, and how to ask for private ones
 		memory?.setCallContext(callId, {
 			chat: memorySource,
 			ref: chatSessionId ? this.chatMemory.ref(chatSessionId) : undefined,
-			askPrivate: chatSessionId && toolId === MEMORY_READ_TOOL_ID ? (label, count, why) => this.askPrivateMemory(chatSessionId, label, count, why, token, extras?.permissionHost, onToken) : undefined,
+			askPrivate: chatSessionId && toolId === MEMORY_READ_TOOL_ID ? (label, count, why) => this.askPrivateMemory(chatSessionId, label, count, why, token, extras?.permissionHost, onToken, sayWhy) : undefined,
 			notePlace: chatSessionId ? (ws: string) => { this.chatMemory.notePlace(chatSessionId, ws); if (chatSessionId === this.currentSessionId) { void this.memoryChip?.refresh(); } } : undefined
 		});
 		try {
 			// CI-216: the AI's reason for the call goes into a request; a read outside the project is listed at the end
 			const ask = extras?.permissionHost && chatSessionId ? {
-				host: extras.permissionHost, sessionId: chatSessionId, onToken, why: outcome?.why,
+				host: extras.permissionHost, sessionId: chatSessionId, onToken, why: outcome?.why, sayWhy,
 				onNote: (note: string) => { if (outcome) { outcome.note = note; } },
 				onNotRun: (notRun: INotRun | undefined) => { if (outcome) { outcome.notRun = notRun; } },
 				onMade: (made: Parameters<NonNullable<ICentralAsk['onMade']>>[0]) => { if (outcome) { outcome.made = made; } },
@@ -6200,7 +6213,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * CI-222: the AI asks to read the private memories of a place: the request in the chat (the website shows it too),
 	 * "Allow…" (PIN / Touch ID), then Once or For this chat. True when allowed.
 	 */
-	private async askPrivateMemory(sessionId: string, label: string, count: number, why: string, token: CancellationToken, host: HTMLElement | undefined, onToken: (t: string) => void): Promise<boolean> {
+	private async askPrivateMemory(sessionId: string, label: string, count: number, why: string, token: CancellationToken, host: HTMLElement | undefined, onToken: (t: string) => void, sayWhy: NonNullable<ICentralAsk['sayWhy']>): Promise<boolean> {
 		const what = `${count} private ${count === 1 ? 'memory' : 'memories'} in ${label}`;
 		const request: IPermissionRequest = {
 			id: generateUuid(), key: `central:${sessionId}`, asker: 'central', who: 'Agent Central', kind: 'private', missing: label, label: 'your PIN or Touch ID',
@@ -6210,7 +6223,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		};
 		const view = host ? renderPermissionRequest(host, request, a => permissionRequests.answer(request.id, a)) : undefined;
 		this.showPermissionCard(view);
-		const a = await this.whileRequestShown(permissionRequests.ask(request, token)).finally(() => view?.remove());
+		const asked = permissionRequests.ask(request, token);
+		sayWhy(request, token);
+		const a = await this.whileRequestShown(asked).finally(() => view?.remove());
 		onToken(`>\n> **Permission:** ${permissionNoteText(request, a)}${webAnsweredRequests.suffix(request.id)}\n`);
 		if (a.answer === 'always') {
 			const s = this.sessions.find(x => x.id === sessionId);
@@ -6569,10 +6584,12 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	}
 
 	/** CI-202 / CI-203: shows a permission request in this answer and waits for the user's click. */
-	private askInChat(ask: Pick<ICentralAsk, 'host' | 'onToken' | 'onWait'>, request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> {
+	private askInChat(ask: Pick<ICentralAsk, 'host' | 'onToken' | 'onWait' | 'sayWhy'>, request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> {
 		const view = renderPermissionRequest(ask.host, request, a => permissionRequests.answer(request.id, a));
 		this.showPermissionCard(view);
-		return this.whileRequestShown(permissionRequests.ask(request, token).then(a => {
+		const asked = permissionRequests.ask(request, token);
+		ask.sayWhy?.(request, token);
+		return this.whileRequestShown(asked.then(a => {
 			ask.onToken(`>\n> **Permission:** ${permissionNoteText(request, a)}${webAnsweredRequests.suffix(request.id)}\n`);
 			return a;
 		}), ask).finally(() => view.remove());
@@ -6733,7 +6750,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-217: the workspace shown in the "Workspace" chip: its grants on protected locations count here
 		const workspaceCode = this.answerWorkspaceCode(sessionId);
 		const wait = this.noWaitChats.has(sessionId ?? this.currentSessionId) ? 0 : this.protectedWaitMs();
-		return { ...ctx, ...(workspaceCode ? { workspaceCode } : {}), protectedWaitMs: wait };
+		return { ...ctx, ...(workspaceCode ? { workspaceCode } : {}), protectedWaitMs: wait, chatId: sessionId ?? this.currentSessionId };
 	}
 
 	/** CI-217 / CI-246: how long a card about protected items waits for an answer (the setting). */
@@ -6838,7 +6855,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			ask: request => {
 				const view = renderPermissionRequest(ask!.host, request, a => permissionRequests.answer(request.id, a));
 				this.showPermissionCard(view);
-				return this.whileRequestShown(permissionRequests.ask(request, token), ask).finally(() => view.remove());
+				const asked = permissionRequests.ask(request, token);
+				ask!.sayWhy?.(request, token);
+				return this.whileRequestShown(asked, ask).finally(() => view.remove());
 			},
 			confirm: (request, a) => service.confirmAnswer(request, a, 'Agent Central'),
 			persist: async (request, a) => {
@@ -7002,6 +7021,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// is chosen automatically, the key has a Fast model and Agent Central may read files (never in AnyAgent Web)
 		const mainProvider = chatLoopProvider(providerId, modelId, apiKey, customUrl);
 		const routing = options.credential ? agentRoutingFor(mainProvider, options.credential, isAutoModelOn(this.storageService), this.agentCredentialService.getDefaultModel(), inputPriceReader(this.storageService)) : undefined;
+		if (options.extras) {
+			options.extras.wordsProvider = routing?.providerFor('agent.requestWords') ?? mainProvider;
+		}
 		let exploreFolders: readonly string[] = [];
 		if (routing?.active && allTools.some(t => t.name === EXPLORE_TOOL)) {
 			try { exploreFolders = (await this.centralCodingContext(options.chatSessionId)).allowedFolders; } catch { /* no folders */ }

@@ -78,6 +78,8 @@ export interface IPermissionRequest {
 	readonly risks?: readonly RiskKind[];
 	/** CI-216 protected: what was hit (the window keeps it; never sent to the model). */
 	readonly hit?: { readonly entry: string; readonly path: string; readonly project?: string; readonly builtIn?: string; readonly holds?: boolean; readonly access?: 'read' | 'change'; readonly readOnly?: boolean };
+	/** UI-210: where the call runs, and the programs it would close (for the plain words of the request; never sent to the model). */
+	readonly place?: IRequestPlace;
 	/** CI-217 protected: the level the user chose (set with the answer, for the same call). */
 	readonly level?: 'read' | 'change';
 	/**
@@ -96,6 +98,14 @@ export interface IPermissionRequest {
 	 * outside the folders, so nothing tells that the location is protected.
 	 */
 	readonly neutral?: { readonly action: string; readonly needs: string };
+}
+
+/** UI-210: what the window knows about where a call runs: relative paths and ~ become whole paths with it. */
+export interface IRequestPlace {
+	readonly cwd?: string;
+	readonly home?: string;
+	/** The programs of others the command would close ("node server.js (number 300)"). */
+	readonly programs?: readonly string[];
 }
 
 /** CI-216: '15m' / '1h' / 'today': a protected location allowed for that long ('always' there: always in this project). */
@@ -517,6 +527,8 @@ export interface IAskingRun {
 	readonly isError: boolean;
 	/** CI-246: the call was not run: who or what stopped it (for the step; not part of `text`). */
 	readonly notRun?: INotRun;
+	/** UI-210: where the call would run (for its permission request; not part of `text`). */
+	readonly place?: IRequestPlace;
 }
 
 /**
@@ -555,6 +567,9 @@ export async function runAskingPermission<C extends { readonly permissions: read
 		}
 		if (!r) {
 			break;
+		}
+		if (result.place) {
+			r = { ...r, place: result.place };
 		}
 		let a = await o.ask(r);
 		if (isAllowAnswer(a) && o.confirm && !(await o.confirm(r, a))) {

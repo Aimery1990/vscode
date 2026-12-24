@@ -25,6 +25,7 @@ import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, CARD_CONCLUSI
 import { IAiAgentRunInProgress } from '../common/aiAgentRunInProgress.js';
 import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
 import { ICodingToolRun, requestForAsk } from './codingToolsService.js';
+import { fillRequestWords } from './requestWordsRunner.js';
 import { maskToolText, RunLogProtection } from './runLogProtection.js';
 import { AiAgentRunRecorder, IRunLogRaw } from '../common/aiAgentRunRecorder.js';
 import { mapRecordTexts, PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
@@ -626,11 +627,23 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const shownPath = (p: string) => firstFolder && (p.startsWith(`${firstFolder}/`) || p.startsWith(`${firstFolder}\\`)) ? p.slice(firstFolder.length + 1) : p;
 		/** CI-216: the reads outside the project the user allowed in this run (the summary lists them). */
 		const outsideReads: string[] = [];
+		/** UI-210: the tokens of the sentences in this run's permission requests. */
+		const wordsUsage: { readonly model: string; readonly usage: IAgentUsage }[] = [];
 		/** CI-217: "Don't ask again in this run" on the 10 s card. */
 		let noWait = false;
 		/** CI-202: shows a permission request on the card ("Waiting for your permission") and waits for the click. */
-		const askOnCard = async (request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> => {
+		const askOnCard = async (request: IPermissionRequest, token: CancellationToken, why?: string): Promise<IPermissionAnswer> => {
 			live.permissionRequest = request;
+			if (deps.askPermission) {
+				// UI-210: the AI's own sentence for the user, filled into the request while it is shown (it waits for nothing)
+				void fillRequestWords(deps.transport, routing.providerFor('agent.requestWords'), {
+					request, task: protection.maskSeen(input.goal), why: protection.maskSeen(request.why ?? why ?? ''), ...(cardLanguage ? { language: cardLanguage } : {})
+				}, token).then(r => {
+					if (r) {
+						wordsUsage.push({ model: r.provider.model, usage: r.usage });
+					}
+				});
+			}
 			log(r => r.waitStart(request));
 			input.onProgress?.(`Step ${live.step} · Waiting for your permission`);
 			changed();
@@ -710,7 +723,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					id: generateUuid(), key: input.cardKey, asker: 'card', who, refusal, tool: call.name, args: call.args, why: call.why,
 					folders: await foldersToOffer(refusal, folder => coding.suggestFolder?.(folder) ?? Promise.resolve(undefined))
 				}),
-				ask: request => askOnCard(request, token),
+				ask: request => askOnCard(request, token, call.why),
 				confirm: async (request, a) => coding.confirmAnswer ? coding.confirmAnswer(request, a, who) : request.kind !== 'protected',
 				onAnswer: (request, a) => {
 					if (request.kind === 'protected' || a.marks?.length) {
@@ -1124,7 +1137,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
 				for (const grant of grants) {
 					const request = guardGrantRequest(grant, { id: generateUuid(), key: input.cardKey, who, tool: call.name, args: call.args, error: refused, workspace: input.workspace?.code });
-					const a = await askOnCard(request, token);
+					const a = await askOnCard(request, token, call.why);
 					if (!isAllowAnswer(a)) {
 						return { ok: false, outcome: refusedRun(request, a) };
 					}
@@ -1309,7 +1322,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				sentParameters.set(call.id, parameters);
 				const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
 				// CI-203 (B5): an AI-written Shell script in a ticket this agent runs asks a person's Confirm on the card
-				const askShell = deps.askPermission ? async (shell: IShellConfirmAsk) => askOnCard(buildShellConfirmRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, shell }), token) : undefined;
+				const askShell = deps.askPermission ? async (shell: IShellConfirmAsk) => askOnCard(buildShellConfirmRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, shell }), token, call.why) : undefined;
 				const invokeOnce = async (params: Record<string, unknown>) => {
 					const invocation = { callId: call.id || generateUuid(), toolId: call.name, parameters: params, context: undefined };
 					return toolResultText(await (deps.invokeWithCallChain?.(call.name, params, token, askShell) ?? deps.tools.invokeTool(invocation, async t => Math.ceil(t.length / 4), token)));
@@ -1319,7 +1332,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				const invokeAsking = (params: Record<string, unknown>) => deps.askPermission ? runAskingToolApproval({
 					args: params, run: invokeOnce,
 					ask: async need => {
-						const a = await askOnCard(toolApprovalRequest(need, { id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: params }), token);
+						const a = await askOnCard(toolApprovalRequest(need, { id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: params }), token, call.why);
 						return a.answer === 'cancelled' ? 'cancelled' : isAllowAnswer(a) ? 'allow' : 'deny';
 					}
 				}) : invokeOnce(params);
@@ -1336,7 +1349,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					// CI-216: a file to attach in a protected location asks with the identity check
 					special: async result => requestForAsk(result as Partial<ICodingToolRun> & { text: string }, { id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: parameters, why: call.why, protectedWaitMs: coding.context.protectedWaitMs }),
 					confirm: async (request, a) => coding.confirmAnswer ? coding.confirmAnswer(request, a, who) : request.kind !== 'protected',
-					ask: request => askOnCard(request, token),
+					ask: request => askOnCard(request, token, call.why),
 					onAnswer: request => {
 						if (request.kind === 'protected') {
 							askedProtected.add(call.id);
@@ -1641,7 +1654,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		// CI-191: a run that stopped before it finished keeps its partial answer plus "What was done" (from the
 		// steps), and a ticket card saves its progress for Continue
 		// UI-187: the conclusion and rewrite calls count toward the run's usage
-		const usageAll: IAgentUsage = extraUsage.reduce<IAgentUsage>((a, u) => ({ input: a.input + u.input, output: a.output + u.output, ...((a.cached ?? 0) + (u.cached ?? 0) ? { cached: (a.cached ?? 0) + (u.cached ?? 0) } : {}), ...(a.estimated || u.estimated ? { estimated: true } : {}) }), result.usage);
+		const usageAll: IAgentUsage = [...extraUsage, ...wordsUsage.map(w => w.usage)].reduce<IAgentUsage>((a, u) => ({ input: a.input + u.input, output: a.output + u.output, ...((a.cached ?? 0) + (u.cached ?? 0) ? { cached: (a.cached ?? 0) + (u.cached ?? 0) } : {}), ...(a.estimated || u.estimated ? { estimated: true } : {}) }), result.usage);
 		const towardLimit = tokensTowardLimit(usageAll);
 		const roundTotals: IAiAgentRoundTotals = { steps: result.steps, toolCalls: result.toolCalls, input: usageAll.input, output: usageAll.output, cached: usageAll.cached ?? 0, durationMs: Date.now() - startedAt };
 		const allRounds = input.resume ? addTotals(input.resume.totals, roundTotals) : roundTotals;
@@ -1719,7 +1732,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		record = {
 			output,
 			trace: [...trace],
-			usage: { input: usageAll.input, output: usageAll.output, total: usageAll.input + usageAll.output, ...(usageAll.cached ? { cached: usageAll.cached } : {}), towardLimit, ...(usageAll.estimated ? { estimated: true } : {}), ...(result.usageByModel ? { byModel: withExtraUsage(result.usageByModel, model.provider.model, extraUsage) } : {}) },
+			usage: { input: usageAll.input, output: usageAll.output, total: usageAll.input + usageAll.output, ...(usageAll.cached ? { cached: usageAll.cached } : {}), towardLimit, ...(usageAll.estimated ? { estimated: true } : {}), ...(result.usageByModel ? { byModel: wordsUsage.reduce((all, w) => withExtraUsage(all, w.model, [w.usage]), withExtraUsage(result.usageByModel, model.provider.model, extraUsage)) } : {}) },
 			stopReason,
 			notices,
 			lastExecuted: new Date().toISOString(),
