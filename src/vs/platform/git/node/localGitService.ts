@@ -6,7 +6,7 @@
 import * as cp from 'child_process';
 import { CancellationError } from '../../../base/common/errors.js';
 import { generateUuid } from '../../../base/common/uuid.js';
-import { ICommandRunEnd, IGitExecOptions, IGitExecResult, IGitPullOptions, ILocalGitService, IShellExecRequest } from '../common/localGitService.js';
+import { ICommandRunEnd, IGitExecOptions, IGitExecResult, IGitPullOptions, ILocalGitService, IRunningProgram, IShellExecRequest } from '../common/localGitService.js';
 import { IRunningGitCommand, startGitCommand } from './gitCommandRunner.js';
 import { processReader } from './processSnapshot.js';
 import { startShellCommand } from './shellCommandRunner.js';
@@ -188,7 +188,8 @@ export class LocalGitService implements ILocalGitService {
 			return { exitCode: -1, stdout: '', stderr: '', durationMs: 0, timedOut: false, cancelled: true, error: 'Cancelled' };
 		}
 		// CI-257: the AI Agent's commands are followed: what they start is known, also when it left the process group
-		const followId = runId ?? generateUuid();
+		// (keepId, CI-265: remembered as started by the same agent, never closed)
+		const followId = runId ?? request.follow?.keepId ?? generateUuid();
 		const followed = request.follow ? this._started?.follow(followId, generateUuid(), request.script) : undefined;
 		const running = startShellCommand(followed ? { ...request, env: { ...request.env, ...followed.env } } : request, followed);
 		this._runningCommands.set(operationId, running);
@@ -205,7 +206,7 @@ export class LocalGitService implements ILocalGitService {
 				return { ...result, ...(stillRunning.length ? { stillRunning } : {}), ...(closed.length ? { closedProcesses: closed } : {}) };
 			} finally {
 				this._runningCommands.delete(operationId);
-				if (followed && !runId) {
+				if (followed && !runId && !request.follow?.keepId) {
 					this._started?.forget(followId);
 				}
 			}
@@ -236,6 +237,14 @@ export class LocalGitService implements ILocalGitService {
 			this._logService.info(`[LocalGitService] The commands of a run left processes behind. Closed: ${end.closed.map(p => `${p.name} (${p.pid})`).join(', ') || 'none'}. Left open: ${end.stillRunning.map(p => `${p.name} (${p.pid})`).join(', ') || 'none'}.`);
 		}
 		return end;
+	}
+
+	async runningPrograms(id: string): Promise<readonly IRunningProgram[] | undefined> {
+		return this._started?.programs(id);
+	}
+
+	async closePrograms(id: string, programs: readonly Pick<IRunningProgram, 'pid' | 'start'>[], signal: string): Promise<readonly number[]> {
+		return await this._started?.closeByNumber(id, programs, signal) ?? [];
 	}
 
 	async cancel(operationId: string): Promise<void> {
