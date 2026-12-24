@@ -29,6 +29,7 @@ import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '
 import { ICodingToolContext } from '../../common/codingTools.js';
 import { effectiveAiAgentConfig, IAiAgentConfig } from '../../common/aiAgentConfig.js';
 import { IAiAgentProgress, pickAiAgentProgress } from '../../common/aiAgentProgress.js';
+import { IAiAgentRunInProgress } from '../../common/aiAgentRunInProgress.js';
 import { buildPlanRequest, IntentTracker, parseIntentPlan } from '../../common/intentPlan.js';
 import { contentsAt, dropPoint, holdsSecret, IRestoreIndex, newRestoreIndex, parseRestoreIndex, RESTORE_LIMITS, RESTORE_POINTS_TOOL, RESTORE_POINTS_TOOL_DEF } from '../../common/restorePoints.js';
 import { AgentPermissionsService, IAgentPermissionsService } from '../../browser/agentPermissionsService.js';
@@ -460,6 +461,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 		const cred: IAgentCredential = { id: 'c1', name: 'K', providerId: 'custom-openai', customUrl: 'https://llm.example.com/v1', createdAt: 0, cachedModels: ['big'] };
 		const agentTools = o.agentTools ?? ['files.read', 'files.create', 'files.change', 'commands.run'];
 		const ctx = context({ permissions: agentTools });
+		const saved: IAiAgentRunInProgress[] = [];
 		const record = await runAiAgentCard({
 			credentials: { getCredentials: async () => [cred], getDefaultModel: () => ({ providerId: 'custom-openai', modelId: 'big', credentialId: 'c1' }), getApiKey: async () => 'key-of-test' } as unknown as IAgentCredentialService,
 			transport,
@@ -478,13 +480,20 @@ suite('CI-259 restore points of the files a run changed', () => {
 			cardLabel: 'AI Agent', cardKey: '/ws/U1-0001#agent-1',
 			ticket: { id: 'U1-0001', title: 'T', path: '/U1-0001', folder: '/ws/U1-0001' }, workspace: { folder: '/ws', code: 'U1' },
 			goal: 'Do it.', instructions: o.instructions ?? '', contextCards: [], chainTicketIds: [], agentFramesOnChain: [], token: CancellationToken.None,
-			...(o.resume ? { resume: o.resume } : {})
+			...(o.resume ? { resume: o.resume } : {}),
+			onStepDone: make => { saved.push(make()); } // as AiAgentProgressSaver does, while the run goes on
 		});
 		const told = transport.requests.map(r => JSON.stringify(r.body));
 		const notes = record.intent?.entries.flatMap(e => e.k === 'replan' && (e.note === 'kept' || e.note === 'wentBack') ? [`${e.note}: ${e.why}`] : []) ?? [];
-		return { record, transport, told, notes, git };
+		return { record, transport, told, notes, git, saved };
 	}
 	const COMMIT = /The task asks for commits/;
+
+	test('CI-248: what is saved after a step can be made while the run goes on, and names the restore points', async () => {
+		const run = await card(disk(), { replies: (_r, n) => [write('/proj/a.ts', '1', { plan_item: 1 }), write('/proj/b.ts', '2', { plan_item: 1 })][n] ?? { text: 'Done.' } });
+		assert.ok(run.saved.length >= 2);
+		assert.ok(run.saved.every(x => x.whatWasDone && x.progress.restorePoints));
+	});
 
 	test('a run: a point after each finished item, going back, and both on the timeline; without a request for commits nothing about them', async () => {
 		const d = disk();
