@@ -1,0 +1,376 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import * as os from 'os';
+import { IClosedProcess, ICommandRunEnd, IStartedProcess } from '../common/localGitService.js';
+import { envValue, IProcessInfo, IProcessReader } from './processSnapshot.js';
+
+/*
+ * CI-257 (ANYAG-1038): which processes the commands of a run started, also those that left the command's process group
+ * or lost their parent (a test app whose harness died), and closing them.
+ *
+ * A process counts as started by a command only with a proof:
+ * - the environment it was started with holds the command's own mark (STARTED_BY_ENV), or
+ * - it is in the command's process group (or session), as long as that group is known to have lived on, or
+ * - it was seen as a child (at any depth) of a process that is proven.
+ * A proven process is remembered with its pid AND start time, and both are read again right before any signal.
+ * Never touched: AnyAgent (this process and all its parents), apps opened with `open` (the system starts them; they
+ * inherit the mark, but have a service name of their own), apps of /Applications, shared background programs (tmux,
+ * gpg-agent ...). Not seen: a program whose environment the system hides (macOS: /bin/sh, /bin/sleep ...) that left the
+ * group and whose parent was gone before one of the few looks during the command. It is left alone.
+ */
+
+/** The mark in a command's environment: "<run>/<command>;" (a run inside a run adds its own behind it). */
+export const STARTED_BY_ENV = 'ANYAGENT_STARTED_BY';
+
+/** How long a process has to end by itself after it was asked to. */
+const CLOSE_GRACE_MS = 3000;
+/** After a command ended, processes that are just ending get this long before they count as left behind. */
+const SETTLE_MS = 300;
+/** Looks at the process tree while a command runs (then every 30 s). */
+const LOOKS_MS = [1000, 3000, 8000, 20000];
+const LOOK_EVERY_MS = 30000;
+
+/** Programs that serve the whole login session, whoever started them first. */
+const SHARED_PROGRAMS = new Set(['tmux', 'screen', 'gpg-agent', 'keyboxd', 'dirmngr', 'scdaemon', 'ssh-agent', 'watchman', 'adb']);
+
+interface IKnown {
+	readonly info: IProcessInfo;
+	readonly command: string;
+	readonly commandId: string;
+	readonly kept?: 'app' | 'shared';
+}
+
+interface ICommandState {
+	rootPid?: number;
+	/** When the command's shell ended. */
+	exitedAt?: number;
+	running: boolean;
+	readonly opensApps: boolean;
+}
+
+interface IRunState {
+	readonly id: string;
+	readonly startedAt: number;
+	readonly commands: Map<string, ICommandState>;
+	known: Map<string, IKnown>;
+	queue: Promise<unknown>;
+	ended?: boolean;
+}
+
+/** One command that is being followed. */
+export interface IFollowedCommand {
+	/** Environment the command gets (its mark). */
+	readonly env: Readonly<Record<string, string>>;
+	/** The command's shell was started. */
+	started(pid: number): void;
+	/** The command's shell ended (its output may still be open). */
+	exited(): void;
+	/** Looks at the tree once more, before the command is killed (at most 500 ms). */
+	beforeKill(): Promise<void>;
+	/** The command was killed: closes what it started outside its process group. */
+	killed(): void;
+	/** The command ended: what it left running, or (after a kill) what was closed. */
+	ended(): Promise<{ readonly stillRunning: IStartedProcess[]; readonly closed: IClosedProcess[] }>;
+}
+
+export interface IStartedProcessesOptions {
+	readonly signal?: (pid: number, signal: NodeJS.Signals) => void;
+	readonly graceMs?: number;
+	readonly settleMs?: number;
+	readonly onError?: (message: string) => void;
+	readonly uid?: number;
+	readonly pid?: number;
+	readonly platform?: NodeJS.Platform;
+	readonly env?: Readonly<Record<string, string | undefined>>;
+	readonly home?: string;
+}
+
+const keyOf = (p: IProcessInfo) => `${p.pid}|${p.start}`;
+const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+const baseName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path;
+
+export class StartedProcesses {
+	private readonly runs = new Map<string, IRunState>();
+	private readonly signal: (pid: number, signal: NodeJS.Signals) => void;
+	private readonly platform: NodeJS.Platform;
+	private readonly env: Readonly<Record<string, string | undefined>>;
+
+	constructor(private readonly reader: IProcessReader, private readonly options: IStartedProcessesOptions = {}) {
+		this.signal = options.signal ?? ((pid, s) => { process.kill(pid, s); });
+		this.platform = options.platform ?? process.platform;
+		this.env = options.env ?? process.env;
+	}
+
+	/** Follows one command of run `runId`. */
+	follow(runId: string, commandId: string, script: string): IFollowedCommand {
+		let run = this.runs.get(runId);
+		if (!run) {
+			run = { id: runId, startedAt: Date.now(), commands: new Map(), known: new Map(), queue: Promise.resolve() };
+			this.runs.set(runId, run);
+		}
+		const r = run;
+		// Linux: xdg-open starts the user's browser or viewer as its own child: such a command's leftovers are not closed
+		const state: ICommandState = { running: true, opensApps: this.platform === 'linux' && /(?:^|[\s;&|(/])(?:xdg-open|gio\s+(?:open|launch)|gnome-open|kde-open5?|exo-open|sensible-browser|x-www-browser)\b/.test(script) };
+		r.commands.set(commandId, state);
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let looks = 0;
+		const look = () => {
+			timer = setTimeout(async () => {
+				if (state.running) {
+					await this.refresh(r, false);
+					if (state.running) {
+						look();
+					}
+				}
+			}, LOOKS_MS[looks] !== undefined ? LOOKS_MS[looks] - (LOOKS_MS[looks - 1] ?? 0) : LOOK_EVERY_MS);
+			looks++;
+		};
+		let closing: Promise<IClosedProcess[]> | undefined;
+		const close = () => closing ??= this.close(r, k => k.commandId === commandId);
+		return {
+			env: { [STARTED_BY_ENV]: `${this.env[STARTED_BY_ENV] ?? ''}${runId}/${commandId};` },
+			started: pid => {
+				state.rootPid = pid;
+				look();
+			},
+			exited: () => { state.exitedAt ??= Date.now(); },
+			beforeKill: () => Promise.race([this.refresh(r, true).then(() => undefined), wait(500)]),
+			killed: () => { close().catch(() => undefined); },
+			ended: async () => {
+				clearTimeout(timer);
+				const mine = () => [...r.known.values()].filter(k => k.commandId === commandId);
+				let closed: IClosedProcess[] = [];
+				try {
+					await this.refresh(r, true);
+					state.running = false;
+					if (closing) {
+						closed = await closing;
+						// started while the first ones were being closed
+						closed = [...closed, ...await this.close(r, k => k.commandId === commandId)];
+					} else if (mine().length) {
+						await wait(this.options.settleMs ?? SETTLE_MS);
+						await this.refresh(r, true);
+					}
+				} finally {
+					state.running = false;
+				}
+				if (!mine().length) {
+					r.commands.delete(commandId);
+				}
+				return { stillRunning: this.describe(mine()), closed };
+			}
+		};
+	}
+
+	/** Forgets a run without closing anything (Agent Central: what its commands start stays open). */
+	forget(runId: string): void {
+		this.runs.delete(runId);
+	}
+
+	/** The run is over: closes what its commands left running. */
+	async endRun(runId: string): Promise<ICommandRunEnd> {
+		const run = this.runs.get(runId);
+		if (!run || run.ended) {
+			return { closed: [], stillRunning: [] };
+		}
+		run.ended = true;
+		try {
+			const closed = await this.close(run, () => true);
+			return { closed, stillRunning: this.describe([...run.known.values()]) };
+		} finally {
+			this.runs.delete(runId);
+		}
+	}
+
+	/** Reads the processes again; `deep`: also the marks of processes without a known parent. False: could not be read. */
+	private refresh(run: IRunState, deep: boolean): Promise<boolean> {
+		const next = run.queue.then(async () => {
+			try {
+				await this.refreshNow(run, deep);
+				return true;
+			} catch (err) {
+				this.options.onError?.(`Could not read the processes: ${err instanceof Error ? err.message : String(err)}`);
+				return false;
+			}
+		});
+		run.queue = next;
+		return next;
+	}
+
+	private async refreshNow(run: IRunState, deep: boolean): Promise<void> {
+		const list = await this.reader.list();
+		const uid = this.options.uid ?? process.getuid?.();
+		const byPid = new Map(list.map(p => [p.pid, p]));
+		// AnyAgent itself and everything above it is never one of them
+		const own = new Set<number>();
+		for (let p = byPid.get(this.options.pid ?? process.pid); p && !own.has(p.pid); p = byPid.get(p.ppid)) {
+			own.add(p.pid);
+		}
+		own.add(this.options.pid ?? process.pid).add(0).add(1);
+		const proven = new Map<number, { commandId: string; kept?: 'app' | 'shared' }>();
+		const roots = new Set<number>();
+		for (const k of run.known.values()) {
+			if (byPid.get(k.info.pid)?.start === k.info.start) {
+				proven.set(k.info.pid, k);
+			}
+		}
+		for (const [commandId, c] of run.commands) {
+			const pid = c.rootPid;
+			if (pid === undefined) {
+				continue;
+			}
+			const inGroup = (p: IProcessInfo) => p.pgid === pid || p.sid === pid;
+			// the shell's number can be given to another program after it ended: only what started before that counts, or
+			// while a known member of the group lives (then the number is still taken)
+			const before = (p: IProcessInfo) => c.exitedAt === undefined || p.startedAt <= c.exitedAt;
+			const root = byPid.get(pid);
+			if (root && c.exitedAt === undefined && !own.has(pid)) {
+				roots.add(pid);
+				proven.set(pid, { commandId });
+			}
+			const lives = [...run.known.values()].some(k => k.commandId === commandId && inGroup(k.info) && proven.has(k.info.pid));
+			list.filter(p => inGroup(p) && (lives || before(p)) && !own.has(p.pid) && !proven.has(p.pid)).forEach(p => proven.set(p.pid, { commandId }));
+		}
+		const children = new Map<number, IProcessInfo[]>();
+		for (const p of list) {
+			children.set(p.ppid, [...(children.get(p.ppid) ?? []), p]);
+		}
+		const addChildren = () => {
+			const todo = [...proven.keys()];
+			for (let pid = todo.pop(); pid !== undefined; pid = todo.pop()) {
+				for (const c of children.get(pid) ?? []) {
+					const from = proven.get(pid)!;
+					if (!own.has(c.pid) && (!proven.has(c.pid) || (from.kept && !proven.get(c.pid)!.kept))) {
+						proven.set(c.pid, { commandId: from.commandId, ...(from.kept ? { kept: from.kept } : {}) });
+						todo.push(c.pid);
+					}
+				}
+			}
+		};
+		addChildren();
+		const mark = `${run.id}/`;
+		const unknown = deep ? list.filter(p => p.uid === uid && !own.has(p.pid) && !proven.has(p.pid) && p.startedAt >= run.startedAt - 2000) : [];
+		const fresh = [...proven.keys()].map(pid => byPid.get(pid)!).filter(p => !roots.has(p.pid) && !run.known.has(keyOf(p)));
+		const details = await this.reader.details([...unknown, ...fresh].map(p => p.pid));
+		for (const p of unknown) {
+			const env = details.get(p.pid)?.env;
+			const mine = envValue(env, STARTED_BY_ENV)?.split(';').find(m => m.startsWith(mark));
+			if (mine) {
+				proven.set(p.pid, { commandId: mine.slice(mark.length), ...(this.openedByTheSystem(env) ? { kept: 'app' as const } : {}) });
+			}
+		}
+		for (const [pid, v] of proven) {
+			const p = byPid.get(pid)!;
+			if (!v.kept && !roots.has(pid) && !run.known.has(keyOf(p))) {
+				const kept = this.keep(p, details.get(pid)?.command ?? '', run.commands.get(v.commandId));
+				if (kept) {
+					proven.set(pid, { ...v, kept });
+				}
+			}
+		}
+		addChildren();
+		const missing = [...proven.keys()].filter(pid => !details.has(pid) && !roots.has(pid) && !run.known.has(keyOf(byPid.get(pid)!)));
+		for (const [pid, d] of await this.reader.details(missing)) {
+			details.set(pid, d);
+		}
+		const known = new Map<string, IKnown>();
+		for (const [pid, v] of proven) {
+			const info = byPid.get(pid)!;
+			if (roots.has(pid) || (uid !== undefined && info.uid !== uid)) {
+				continue;
+			}
+			const command = details.get(pid)?.command ?? run.known.get(keyOf(info))?.command;
+			if (command === undefined) {
+				continue; // it ended between the two looks
+			}
+			known.set(keyOf(info), { info, command, commandId: v.commandId, ...(v.kept ? { kept: v.kept } : {}) });
+		}
+		run.known = known;
+	}
+
+	/** An app the system started for `open` (macOS) / a desktop launcher (Linux): it has a launch name of its own. */
+	private openedByTheSystem(env: string | undefined): boolean {
+		return ['XPC_SERVICE_NAME', 'GIO_LAUNCHED_DESKTOP_FILE'].some(name => {
+			const v = envValue(env, name);
+			return v !== undefined && v !== '0' && v !== this.env[name]?.split(/\s/)[0];
+		});
+	}
+
+	/** Why a started process is left open although it is the command's: when in doubt it is the user's. */
+	private keep(p: IProcessInfo, command: string, state: ICommandState | undefined): 'app' | 'shared' | undefined {
+		const name = baseName(p.exe).toLowerCase();
+		if (SHARED_PROGRAMS.has(name) || /^(?:ssh: .*\[mux\]|tmux: server)/.test(command) || (name === 'git' && /fsmonitor--daemon|credential-cache--daemon/.test(command))) {
+			return 'shared';
+		}
+		const home = this.options.home ?? os.homedir();
+		const installed = ['/Applications/', '/System/Applications/', `${home}/Applications/`].some(f => p.exe.startsWith(f)) && /^[^.]*(?:\.(?!app\/)[^.]*)*\.app\/Contents\/MacOS\/[^/]+$/.test(p.exe);
+		if (installed && !/\s--(?:headless|user-data-dir|remote-debugging-port|remote-debugging-pipe|enable-automation)\b/.test(command)) {
+			return 'app';
+		}
+		return state?.opensApps ? 'app' : undefined;
+	}
+
+	/** Asks the processes to end (the topmost ones first), and ends by force what is still there after the grace time. */
+	private async close(run: IRunState, which: (k: IKnown) => boolean): Promise<IClosedProcess[]> {
+		const asked = new Map<string, IKnown>();
+		const forced = new Set<string>();
+		const seen = new Map<string, IKnown>();
+		const grace = this.options.graceMs ?? CLOSE_GRACE_MS;
+		const started = Date.now();
+		for (let step = 0; ; step++) {
+			if (!await this.refresh(run, true)) {
+				break; // nothing is signalled that was not just seen
+			}
+			const live = [...run.known.entries()].filter(([, k]) => !k.kept && which(k));
+			if (!live.length || Date.now() - started > grace * 2 + 1000) {
+				break;
+			}
+			live.forEach(([key, k]) => seen.set(key, k));
+			const force = Date.now() - started >= grace;
+			const pids = new Set(live.map(([, k]) => k.info.pid));
+			for (const [key, k] of live) {
+				if (force ? forced.has(key) : asked.has(key) || pids.has(k.info.ppid)) {
+					continue; // a child is asked only when its parent is gone: most programs end their own children
+				}
+				try {
+					this.signal(k.info.pid, force ? 'SIGKILL' : 'SIGTERM');
+				} catch { /* it ended just now */ }
+				asked.set(key, k);
+				if (force) {
+					forced.add(key);
+				}
+			}
+			await wait(step < 3 ? 100 : 300);
+		}
+		const gone = [...seen.entries()].filter(([key]) => !run.known.has(key));
+		return group(gone.map(([, k]) => k)).map(g => ({ ...g.process, ...(gone.some(([key, k]) => forced.has(key) && (k === g.top || g.members.includes(k))) ? { forced: true } : {}) }));
+	}
+
+	private describe(list: readonly IKnown[]): IStartedProcess[] {
+		return group(list).map(g => g.process);
+	}
+}
+
+/** The topmost processes, each with the number of its children (an app and its helpers are one entry). */
+function group(list: readonly IKnown[]): { readonly top: IKnown; readonly members: IKnown[]; readonly process: IStartedProcess }[] {
+	const byPid = new Map(list.map(k => [k.info.pid, k]));
+	const topOf = (k: IKnown): IKnown => {
+		const seen = new Set<IKnown>();
+		for (let up = byPid.get(k.info.ppid); up && !seen.has(up); up = byPid.get(k.info.ppid)) {
+			seen.add(up);
+			k = up;
+		}
+		return k;
+	};
+	const groups = new Map<IKnown, IKnown[]>();
+	for (const k of list) {
+		const top = topOf(k);
+		groups.set(top, [...(groups.get(top) ?? []), ...(top === k ? [] : [k])]);
+	}
+	return [...groups].map(([top, members]) => ({
+		top, members,
+		process: { pid: top.info.pid, name: baseName(top.info.exe), command: top.command.slice(0, 2000), startedAt: top.info.startedAt, ...(members.length ? { children: members.length } : {}), ...(top.kept ? { kept: top.kept } : {}) }
+	})).sort((a, b) => a.process.startedAt - b.process.startedAt || a.process.pid - b.process.pid);
+}

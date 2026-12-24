@@ -6930,12 +6930,15 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				// CI-190: a refusal says where the user adds the folder / permission, and the agent stops (never grants itself)
 				whereToAddPermission: () => CARD_PERMISSIONS_WHERE,
 				refusalAdvice: CARD_REFUSAL_ADVICE,
-				workspaceFolder: wsFolder
+				workspaceFolder: wsFolder,
+				// CI-257: what the commands of this run leave running is closed when it ends
+				commandRunId: generateUuid()
 			};
 			// CI-254: what the log of the run never shows
 			const permissions = this.instantiationService.invokeFunction(a => a.get(IAgentPermissionsService));
 			logProtection = new RunLogProtection({ permissions, fileService: this.fileService, context: () => context, mayShowProtected: (toolId, args, ctx) => codingService.mayShowProtected(toolId, args, ctx) });
 			coding = {
+				endCommands: () => codingService.endCommandRun(context.commandRunId!),
 				get context() { return context; },
 				run: (toolId, args, token, ctx) => codingService.run(toolId, args, ctx ?? context, token),
 				overview: () => codingService.projectOverview(context),
@@ -7082,6 +7085,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		} finally {
 			mainWindow.clearInterval(poll);
 			cts.dispose();
+			// CI-257: also when the run failed before its end (nothing to do after a normal end)
+			await coding?.endCommands?.();
 			await runLog?.end();
 			await where.saver?.end();
 		}

@@ -156,7 +156,7 @@ export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 	},
 	{
 		id: RUN_COMMAND_TOOL, displayName: 'Run Command', permissions: ['commands.run'], changes: true,
-		description: `Runs a command line with this computer's shell (zsh / bash on macOS and Linux, cmd.exe on Windows) in cwd (an allowed folder; for a read-only command any folder you may read), with the user's own permissions, no input and no terminal. Returns exit_code, stdout and stderr (long output: its start and its end, with the total size). Stops it and its child processes after timeout_sec (default ${CODING_LIMITS.commandDefaultTimeoutSec}, at most ${CODING_LIMITS.commandMaxTimeoutSec}). Variables whose names look like secrets are not passed on.`,
+		description: `Runs a command line with this computer's shell (zsh / bash on macOS and Linux, cmd.exe on Windows) in cwd (an allowed folder; for a read-only command any folder you may read), with the user's own permissions, no input and no terminal. Returns exit_code, stdout and stderr (long output: its start and its end, with the total size). Stops it and its child processes after timeout_sec (default ${CODING_LIMITS.commandDefaultTimeoutSec}, at most ${CODING_LIMITS.commandMaxTimeoutSec}). To keep a server running for later calls, end the line with "> server.log 2>&1 &"; the result names what still runs. Variables whose names look like secrets are not passed on.`,
 		use: 'Run a shell command in an allowed folder (build, tests, git ...); returns exit code and output.',
 		inputSchema: {
 			type: 'object',
@@ -239,6 +239,8 @@ export interface ICodingToolContext {
 	readonly watchedFiles?: readonly string[];
 	/** CI-259: keeps the contents of the files the run changes (undefined: Agent Central, or a call outside a run). */
 	readonly restore?: IRestoreWatch;
+	/** CI-257: the run the commands belong to: what they leave running is closed when it ends. Undefined: it stays open. */
+	readonly commandRunId?: string;
 	/** CI-216: command lines the user allowed for this one call (Allow once). */
 	readonly approvedCommands?: readonly string[];
 	/** CI-216: protected locations the user allowed for this one call (Allow once). */

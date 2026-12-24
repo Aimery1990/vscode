@@ -17,6 +17,7 @@ import { PROJECT_MAP_TOOL_DEFS, projectMapEnabled } from '../common/projectMapTo
 import { whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 import { whenAnyAgentAccountFolderReady } from '../../customModules/common/anyagentAccountData.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { IProjectMapService, ProjectMapService } from './projectMapService.js';
 import { AgentPermissionsService, IAgentPermissionsService } from './agentPermissionsService.js';
 import { PROTECTED_WAIT_DEFAULT_SECONDS, PROTECTED_WAIT_SETTING } from '../common/agentProtection.js';
@@ -114,9 +115,17 @@ export class CodingToolsContribution extends Disposable implements IWorkbenchCon
 
 	constructor(
 		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
-		@ICodingToolsService service: ICodingToolsService
+		@ICodingToolsService service: ICodingToolsService,
+		@ILifecycleService lifecycleService: ILifecycleService
 	) {
 		super();
+		// CI-257: a run that is still going ends with its window: what its commands started is closed first
+		this._register(lifecycleService.onWillShutdown(e => {
+			const closing = service.endAllCommandRuns();
+			if (closing) {
+				e.join(closing, { id: 'join.anyagentCommandRuns', label: localize('anyagent.commandRuns.closing', "Closing what the AI Agent's commands started") });
+			}
+		}));
 		// CI-192: the project map tools run through the same service (and the same folder guard)
 		for (const def of [...CODING_TOOL_DEFS, ...COMPONENT_TOOL_DEFS, ...(projectMapEnabled() ? PROJECT_MAP_TOOL_DEFS : [])]) {
 			if (toolsService.getTool(def.id)) {
