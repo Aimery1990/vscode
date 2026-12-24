@@ -11,6 +11,7 @@ import { IToolArgsProblem } from './toolArgs.js';
 import { IIntentResume, IIntentTimeline } from './intentPlan.js';
 import type { IRestoreKept } from './restorePoints.js';
 import { INotRun } from './notRun.js';
+import type { IReachPolicy, IReachState } from './modelReach.js';
 
 /*
  * CI-140: the shared "model + tools" loop of AnyAgent (Agent Central and the AI Agent card use the same one).
@@ -161,6 +162,8 @@ export interface IAgentLoopRequest {
 	readonly history?: readonly IAgentHistoryMessage[];
 	readonly tools: readonly IAgentLoopTool[];
 	readonly effort: AgentRequestEffort;
+	/** UI-212: how long a model that cannot be reached is tried again (event `reach`). Undefined: the call fails at once. */
+	readonly reach?: IReachPolicy;
 	/** One step = one model call. */
 	readonly maxSteps: number;
 	/** Undefined: no time limit. */
@@ -285,6 +288,8 @@ export type AgentLoopEvent =
 	| { readonly kind: 'tool_call'; readonly step: number; readonly call: IAgentToolCall }
 	| { readonly kind: 'tool_result'; readonly step: number; readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome; readonly durationMs: number }
 	| { readonly kind: 'notice'; readonly text: string }
+	/** UI-212: the model cannot be reached; the same call is tried again (IReachPolicy), or it answers again. */
+	| { readonly kind: 'reach'; readonly step: number; readonly reach: IReachState }
 	/** CI-254: a call that was not taken (its step fields are missing, items are left): the model gets `text`; no step of the run */
 	| { readonly kind: 'sent_back'; readonly step: number; readonly call: IAgentToolCall; readonly text: string }
 	/** UI-188: the plan and its timeline changed (a copy of it) */
@@ -311,6 +316,8 @@ export interface IAgentLoopResult {
 	readonly wrappedUp?: WrapUpLimit;
 	/** CI-191: a run that did not end with 'done', or ended after the wrap-up message (with `longRun`): what to go on from. */
 	readonly progress?: IAgentLoopProgress;
+	/** UI-212: `error` only: the model could not be reached (the same request can be sent again later). */
+	readonly unreachable?: boolean;
 	/** CI-191: the times the older steps were folded into notes. */
 	readonly folds?: number;
 	/** CI-193: the tokens per model name (the main model, the Fast model of notes and sub-tasks). */

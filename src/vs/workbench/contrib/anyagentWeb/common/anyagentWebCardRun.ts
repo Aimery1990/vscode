@@ -13,6 +13,7 @@
  * The pure parts are here (tested); the work is in anyagentWebActions.ts. Settings and values stay read-only.
  */
 
+import { IReachState, reachStatusText } from '../../aiAgent/common/modelReach.js';
 import { IWebPermissionAnswered, IWebPermissionRequest, IWebPermissionState } from '../../centeredChat/common/agentCentralWebPermission.js';
 
 /** The cards a web user can run, with the words of their Run button on the computer. */
@@ -108,6 +109,7 @@ export interface IWebAgentLive {
 	readonly text: string;
 	readonly permissionRequest?: { readonly label?: string; readonly kind?: string; readonly folders?: readonly string[] };
 	readonly earlierSteps?: number;
+	readonly reach?: IReachState;
 	readonly result?: { readonly stopReason?: string; readonly error?: string; readonly progress?: unknown };
 }
 
@@ -127,6 +129,8 @@ export interface IWebCardRunState {
 	tool_calls?: number;
 	tokens?: number;
 	text?: string;
+	/** UI-212: the model cannot be reached now, the run tries again: the sentence and the original error */
+	no_model?: { readonly text: string; readonly error: string };
 	/** AI Agent card: the run waits for a permission; `request` is the request as the computer shows it (UI-209) */
 	waiting_permission?: boolean;
 	permission?: string;
@@ -203,6 +207,7 @@ export function agentCardStateForWeb(live: IWebAgentLive, mask: (text: string) =
 			tool_calls: live.toolCalls,
 			tokens: live.tokens,
 			...(text ? { text: mask(text) } : {}),
+			...(live.reach ? { no_model: { text: mask(reachStatusText(live.reach, Date.now())), error: mask(live.reach.error) } } : {}),
 			...(live.permissionRequest ? { waiting_permission: true, permission: mask(live.permissionRequest.label || (live.permissionRequest.kind === 'folder' ? `to use ${live.permissionRequest.folders ? `${live.permissionRequest.folders.length} folders` : 'a folder'}` : 'a permission')) } : {}),
 			can_stop: true
 		};

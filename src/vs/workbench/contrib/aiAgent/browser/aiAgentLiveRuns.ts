@@ -7,6 +7,7 @@ import { Emitter, Event } from '../../../../base/common/event.js';
 import { IAiAgentChange } from '../common/aiAgentChanges.js';
 import { IAiAgentRunRecord, IAiAgentTraceEntry } from '../common/aiAgentConfig.js';
 import { IPermissionRequest } from '../common/permissionRequest.js';
+import { IReachState } from '../common/modelReach.js';
 import { IIntentTimeline } from '../common/intentPlan.js';
 
 /*
@@ -41,6 +42,8 @@ export interface IAiAgentLiveRun {
 	permissionRequest?: IPermissionRequest;
 	/** CI-217: calls whose result left protected items out (keys of registerLeftOut; the card offers "Allow access…"). */
 	leftOut?: string[];
+	/** UI-212: the model cannot be reached now; the run waits and tries the same call again. */
+	reach?: IReachState;
 	/** UI-188: the plan of the run and its timeline so far. */
 	intent?: IIntentTimeline;
 	/** CI-264: masks what came from protected locations in the texts above, for whoever sends or saves them (`result` has none). */

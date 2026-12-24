@@ -52,6 +52,7 @@ import { classifyCommand } from '../common/commandKind.js';
 import { FileProgress, IFileBeforeAfter, recordChanges, WATCHED_FILES_MAX } from '../common/fileProgress.js';
 import { serverContextTokens } from './modelContext.js';
 import { canExplore, EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL, EXPLORE_TOOL_DEF, ExploreRepeatGuard, exploreToolSubset, IExploreStep } from '../common/exploreTool.js';
+import { CARD_REACH, reachStatusText, reachStepText } from '../common/modelReach.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
 import { COMPLETION_CHECK, COMPLETION_RECHECKS, completionContinueMessage, completionMissingNotice, completionSkippedNotice, completionStepText, confirmFalseClaim, FALSE_CLAIM_CORRECTIONS, FALSE_CLAIM_IGNORED, falseClaimSentence, runActivityList, unsureClaimMessage, unsureClaimSentence } from '../common/completionCheck.js';
 import { NO_PROGRESS_NOTE, NoProgressTracker, RepeatedFileReads } from '../common/repeatFileReads.js';
@@ -1422,6 +1423,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			toolGroups,
 			effort: c.agentEffort,
 			// CI-191: a limit set to No limit is not passed (the run goes on until done, Stop or an error)
+			// UI-212: a model that restarts does not fail the run: it waits and tries again
+			reach: CARD_REACH,
 			maxSteps: c.agentMaxSteps ?? Number.POSITIVE_INFINITY,
 			timeLimitMs: c.agentTimeLimitSec ? c.agentTimeLimitSec * 1000 : undefined,
 			maxTotalTokens: c.agentMaxTokens,
@@ -1539,6 +1542,15 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 						live.notices.push(e.text);
 						trace.push({ step: live.step, kind: 'notice', text: e.text });
 						break;
+					case 'reach': {
+						const over = e.reach.state === 'reached' || e.reach.state === 'gave_up';
+						live.reach = over ? undefined : e.reach;
+						if (over) {
+							trace.push({ step: Math.max(1, live.step), kind: 'notice', text: `${reachStepText(e.reach, Date.now())}\nOriginal error: ${e.reach.error}` });
+						}
+						input.onProgress?.(over ? `Step ${Math.max(1, live.step)}` : reachStatusText(e.reach, Date.now()));
+						break;
+					}
 					case 'usage':
 						live.tokens = e.total.input + e.total.output;
 						live.cached = e.total.cached;

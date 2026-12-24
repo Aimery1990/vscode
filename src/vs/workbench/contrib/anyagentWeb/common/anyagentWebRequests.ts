@@ -104,6 +104,7 @@ export type AnyAgentWebPlan =
 	| { readonly kind: 'chatModels'; readonly sessionId?: string }
 	/** CI-223: stop the running answer of a chat (its Stop on the website) */
 	| { readonly kind: 'chatStop'; readonly sessionId: string }
+	| { readonly kind: 'chatTryAgain'; readonly sessionId: string; readonly messageId: string }
 	| { readonly kind: 'chatSettings'; readonly sessionId: string; readonly settings: IWebChatSettingsParams }
 	/** UI-194 / UI-209: a permission request of a chat or of a ticket (or a step's left-out call): answer / PIN / grant */
 	| ({ readonly kind: 'permissionAnswer'; readonly requestId: string; readonly action: string } & WebPermissionOwner)
@@ -211,6 +212,11 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 			return { kind: 'tool', toolId: 'anyagent_get_ticket_history', parameters: pick({ workspace_id: str(p.workspace_id), ticket_id: ticketId, since: str(p.since), field: str(p.field), limit: limit !== undefined ? Math.max(1, Math.min(500, Math.floor(limit))) : undefined }) };
 		}
 		case 'chat.send': {
+			// UI-212: no new message: the last answer once more (the computer checks that it may)
+			if (p.try_again !== undefined) {
+				const [sessionId, messageId] = [str(p.session_id), str(p.try_again)];
+				return sessionId && messageId ? { kind: 'chatTryAgain', sessionId, messageId } : { kind: 'error', error: 'session_id or try_again is missing.' };
+			}
 			const text = typeof p.text === 'string' ? p.text.trim() : '';
 			// UI-193: images and files sent with the message (a message may be only files)
 			const files = parseWebChatAttachments(p.attachments);

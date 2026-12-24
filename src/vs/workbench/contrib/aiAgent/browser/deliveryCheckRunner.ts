@@ -13,6 +13,7 @@ import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { IIntentTimeline } from '../common/intentPlan.js';
 import { isCheckedDocument } from '../common/referenceCheck.js';
 import { runAgentLoop } from './agentLoopEngine.js';
+import { CHAT_REACH } from '../common/modelReach.js';
 import { ILlmTransport } from './llmProviders/llmHttp.js';
 
 /*
@@ -188,7 +189,7 @@ export class DeliveryCheck {
 			}
 			const tools = request.lookUp ? host.readTools.filter(x => x.name === READ_FILE_TOOL || x.name === SEARCH_FILES_TOOL || x.name === LIST_FILES_TOOL) : [];
 			const r = await runAgentLoop(host.transport, {
-				provider: host.provider, systemPrompt: DELIVERY_SYSTEM_PROMPT, userMessage: text, tools, effort: 'default',
+				provider: host.provider, systemPrompt: DELIVERY_SYSTEM_PROMPT, userMessage: text, tools, effort: 'default', reach: CHAT_REACH,
 				maxSteps: tools.length ? DELIVERY_REVIEW_STEPS : 1, timeLimitMs: DELIVERY_TIMEOUT_MS,
 				maxTotalTokens: Math.min(DELIVERY_REVIEW_TOKENS, budget?.tokensLeft ?? DELIVERY_REVIEW_TOKENS),
 				...(tools.length ? { longRun: { wrapUp: { fraction: 0.85, reserveSteps: 1, toolsOffAtStepsLeft: 1 } } } : {})

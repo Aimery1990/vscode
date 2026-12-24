@@ -4,6 +4,7 @@
 
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, GOAL_NOT_REACHED_TOOL, IAgentLoopCallbacks, IAgentLoopProgress, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
+import { timeout } from '../../../../base/common/async.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { applyDelivery } from '../common/deliveryState.js';
 import { AGENT_NOTES_SYSTEM_PROMPT, AgentLogItem, buildNotesRequest, finalizeNotes, messageWithNotes, PROGRESS_TRANSCRIPT, renderTranscript, tokensTowardLimit, NO_PROGRESS_TOOLS_OFF_MESSAGE, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_MESSAGE, TOOLS_OFF_NOTICE, toolsOffDue, WrapUpLimit, wrapUpDue, wrapUpMessage, wrapUpNotice } from '../common/agentLongRun.js';
@@ -16,9 +17,10 @@ import { buildPlanRequest, buildReplanRequest, IIntentResume, IntentTracker, isC
 import { commitReminder } from '../common/restorePoints.js';
 import { buildStepCheckRequest, parseStepCheckReply, STEP_CHECK_SYSTEM_PROMPT } from '../common/stepCheck.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
+import { isModelUnreachable, IReachState, ModelUnreachableError, nextReachWait, unreachableSentence, unreachableWhat } from '../common/modelReach.js';
 import { AnthropicAdapter } from './llmProviders/anthropicAdapter.js';
 import { GeminiAdapter } from './llmProviders/geminiAdapter.js';
-import { ILlmAdapter, ILlmAdapterOptions, ILlmTransport, IModelTurn, LlmHttpError } from './llmProviders/llmHttp.js';
+import { ILlmAdapter, ILlmAdapterOptions, ILlmTransport, IModelTurn, ITurnContext, LlmHttpError } from './llmProviders/llmHttp.js';
 import { OpenAiChatAdapter } from './llmProviders/openaiAdapter.js';
 
 /*
@@ -161,6 +163,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	let nudged = false;
 	let emptyAnswer = false;
 	let stopReason: AgentStopReason | undefined;
+	let unreachable = false;
 	let error: string | undefined;
 	const total = (): IAgentUsage => ({ input, output, ...(cached ? { cached } : {}), ...(estimated ? { estimated: true } : {}) });
 	/** CI-191: the tokens that count toward the limit (cached input counts less, see tokensTowardLimit). */
@@ -272,10 +275,57 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		}
 	};
 
+	/**
+	 * UI-212: one model call; a model that cannot be reached is tried again (request.reach) while nothing of its answer
+	 * has arrived. Only this call is made again: its tools have not run yet. Without a policy the error is thrown as it is.
+	 */
+	const callModel = async (to: ILlmAdapter, ctx: Pick<ITurnContext, 'onText' | 'onThinking' | 'onNotice'>): Promise<IModelTurn> => {
+		let failed = 0;
+		let since = 0;
+		let what = '';
+		let original = '';
+		const report = (state: IReachState['state'], nextAt?: number) => emit({ kind: 'reach', step: steps, reach: { state, what, error: original, failed, since, ...(nextAt ? { nextAt } : {}) } });
+		for (; ;) {
+			let began = false;
+			try {
+				const turn = await to.runTurn({
+					token: cts.token,
+					onText: t => { began = true; ctx.onText(t); },
+					onThinking: t => { began = true; ctx.onThinking(t); },
+					onNotice: t => ctx.onNotice(t)
+				});
+				if (failed) {
+					report('reached');
+				}
+				return turn;
+			} catch (err) {
+				const status = err instanceof LlmHttpError ? err.status : undefined;
+				if (!request.reach || cts.token.isCancellationRequested || !isModelUnreachable(err instanceof Error ? err.message : String(err), status)) {
+					if (failed && !cts.token.isCancellationRequested) {
+						report('reached');
+					}
+					throw err;
+				}
+				since ||= Date.now();
+				failed++;
+				what = unreachableWhat(request.provider, status);
+				original = errorText(err);
+				const wait = began ? undefined : nextReachWait(request.reach, failed, Date.now() - since);
+				if (wait === undefined) {
+					report('gave_up');
+					throw new ModelUnreachableError(unreachableSentence(what, status), original);
+				}
+				report('waiting', Date.now() + wait);
+				await timeout(wait, cts.token);
+				report('trying', Date.now());
+			}
+		}
+	};
+
 	/** UI-188: a call without tools (the plan, a re-plan): its reply text; its tokens count toward the run. */
 	const toolFreeCall = async (systemPrompt: string, userMessage: string): Promise<string> => {
 		const caller = createLlmAdapter({ transport, provider: request.provider, systemPrompt, userMessage, tools: [], effort: 'default' });
-		const turn = await caller.runTurn({ token: cts.token, onText: () => { }, onThinking: () => { }, onNotice: () => { } });
+		const turn = await callModel(caller, { onText: () => { }, onThinking: () => { }, onNotice: () => { } });
 		const usage: IAgentUsage = turn.usage ? { input: turn.usage.input, output: turn.usage.output, ...(turn.usage.cached ? { cached: turn.usage.cached } : {}) } : { input: estimateTokens(systemPrompt) + estimateTokens(userMessage), output: estimateTokens(turn.text), estimated: true };
 		addSubUsage({ [request.provider.model]: usage }, steps);
 		return turn.text;
@@ -300,7 +350,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		try {
 			reply = saved ? '' : await toolFreeCall(rounds ? PIECES_PLAN_SYSTEM_PROMPT : PLAN_SYSTEM_PROMPT, buildPlanRequest(intent.request, intent.context, request.languageRule, intent.rules));
 		} catch (err) {
-			if (cts.token.isCancellationRequested) {
+			if (cts.token.isCancellationRequested || err instanceof ModelUnreachableError) {
 				throw err;
 			}
 			failed = errorText(err);
@@ -359,7 +409,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		try {
 			decision = parseReplan(await toolFreeCall(rounds ? PIECES_REPLAN_SYSTEM_PROMPT : REPLAN_SYSTEM_PROMPT, buildReplanRequest(request.intent!.request, t.timeline, due.item, due.trigger, request.languageRule, rounds ? { ...(repeated ? { repeated } : {}), ...(back ? { allTried: t.tried(due.item) } : {}) } : undefined)));
 		} catch (err) {
-			if (cts.token.isCancellationRequested) {
+			if (cts.token.isCancellationRequested || err instanceof ModelUnreachableError) {
 				throw err;
 			}
 			decision = { answerNow: !rounds, approach: '', why: `The re-plan call failed: ${errorText(err)}` };
@@ -386,7 +436,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		try {
 			reply = await toolFreeCall(STEP_CHECK_SYSTEM_PROMPT, buildStepCheckRequest(due));
 		} catch (err) {
-			if (cts.token.isCancellationRequested) {
+			if (cts.token.isCancellationRequested || err instanceof ModelUnreachableError) {
 				throw err;
 			}
 			notice(`Could not compare the last steps with what they expected.\n\nOriginal error: ${errorText(err)}`);
@@ -565,14 +615,13 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				log.push({ kind: 'tool', name: call.name, args: call.args, text: outcome.text, ...(outcome.isError ? { isError: true } : {}), ...(x.protected ? { protected: true } : {}) });
 			}
 			const turnContext = {
-				token: cts.token,
 				onText: (text: string) => emit({ kind: 'text_delta', step, text }),
 				onThinking: (text: string) => emit({ kind: 'thinking', step, text }),
 				onNotice: notice
 			};
 			let turn: IModelTurn;
 			try {
-				turn = await adapter.runTurn(turnContext);
+				turn = await callModel(adapter, turnContext);
 			} catch (err) {
 				// CI-148: the provider still says the input is too long: once more with half of it, then a plain message
 				if (!(err instanceof LlmHttpError) || !isInputTooLongError(err.message, err.status) || cts.token.isCancellationRequested) {
@@ -583,7 +632,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					throw new InputTooLongError(err.message);
 				}
 				try {
-					turn = await adapter.runTurn(turnContext);
+					turn = await callModel(adapter, turnContext);
 				} catch (again) {
 					if (again instanceof LlmHttpError && isInputTooLongError(again.message, again.status)) {
 						throw new InputTooLongError(again.message);
@@ -893,6 +942,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			error = original ? `${INPUT_TOO_LONG_MESSAGE}\n\nOriginal error: ${original}` : INPUT_TOO_LONG_MESSAGE;
 		} else {
 			stopReason = 'error';
+			unreachable = err instanceof ModelUnreachableError;
 			error = redactSecret(err instanceof Error ? err.message : String(err), request.provider.apiKey);
 		}
 	} finally {
@@ -925,5 +975,5 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	// CI-191: a run that did not finish (or ended early after the wrap-up message) leaves its notes and its steps since
 	// the last fold (Continue goes on from them)
 	const progress = long && (stopReason !== 'done' || wrappedUp || stalled || unfinished) && (log.length > foldedUpTo || notes) ? progressNow(plan) : undefined;
-	return { finalText, stopReason: stopReason!, steps, toolCalls, usage: total(), notices, ...(error ? { error } : {}), ...(emptyAnswer ? { emptyAnswer: true } : {}), ...(wrappedUp ? { wrappedUp } : {}), ...(progress ? { progress } : {}), ...(folds ? { folds } : {}), ...(Object.keys(byModel).length ? { usageByModel: byModel } : {}), ...(subSteps ? { subSteps } : {}), ...(stalled ? { stalled: true } : {}), ...(endedAskingTools ? { endedAskingTools: true } : {}), ...(tracker ? { intent: tracker.snapshot() } : {}) };
+	return { finalText, stopReason: stopReason!, steps, toolCalls, usage: total(), notices, ...(error ? { error } : {}), ...(unreachable ? { unreachable: true } : {}), ...(emptyAnswer ? { emptyAnswer: true } : {}), ...(wrappedUp ? { wrappedUp } : {}), ...(progress ? { progress } : {}), ...(folds ? { folds } : {}), ...(Object.keys(byModel).length ? { usageByModel: byModel } : {}), ...(subSteps ? { subSteps } : {}), ...(stalled ? { stalled: true } : {}), ...(endedAskingTools ? { endedAskingTools: true } : {}), ...(tracker ? { intent: tracker.snapshot() } : {}) };
 }

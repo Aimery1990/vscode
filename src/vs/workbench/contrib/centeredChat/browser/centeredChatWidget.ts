@@ -73,6 +73,9 @@ import { AgentCentralProgress, IAgentProgressRecord } from '../common/agentCentr
 import { AgentCentralProgressView, IAgentProgressRowCopy } from './agentCentralProgressView.js';
 import { AGENT_CENTRAL_WEB_PROMPT, IWebChatMemoryLocation, IWebMemoryList, webFolderPath, webMemorySource, IWebChatImageResult, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, progressRowCopyTexts, webToolBlockTexts } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
+import { LRUCache } from '../../../../base/common/map.js';
+import { CHAT_REACH, ModelUnreachableError, unreachableFrom } from '../../aiAgent/common/modelReach.js';
+import { chatErrorText, DoneActions, ITryAgain, tryAgainQuestion, TryAgainMark } from '../common/agentCentralTryAgain.js';
 import { runAgentLoop } from '../../aiAgent/browser/agentLoopEngine.js';
 import { intentStepLinks, renderIntentTimeline } from '../../aiAgent/browser/intentTimelineView.js';
 import { linkOwnStepLines } from '../../aiAgent/browser/stepLinks.js';
@@ -424,6 +427,8 @@ const sharedWebReplies = new Map<string, IWebReply>();
 const onWebReplyChanged = new Emitter<string>();
 /** CI-223: how to stop the running answer of each chat (a web reply or a desktop answer): the website's Stop uses it. */
 const answerStoppers = new Map<string, () => void>();
+/** UI-212: what Try again needs, by the id of the failed answer (the newest ones; every window part shares it). */
+const tryAgainOf = new LRUCache<string, ITryAgain>(20);
 /** CI-223: the computer's message when the user sends while it answers a message from AnyAgent Web in the same chat. */
 const WEB_ANSWER_RUNNING_TEXT = 'This chat is answering a message from AnyAgent Web. Send yours when that answer is done (or press Stop on it).';
 
@@ -468,6 +473,8 @@ export interface IChatMessageRecord {
 	images?: IChatImageRecord[];
 	/** UI-188: how the AI worked on this answer: the items it understood, their order and the steps per item */
 	intent?: IIntentTimeline;
+	/** UI-212: the answer ended because its model could not be reached: it has Try again (while it is the last message) */
+	tryAgain?: TryAgainMark;
 }
 
 /** CI-162: an earlier chat found by the chat history search, shown under the answer. */
@@ -522,6 +529,18 @@ interface IAnswerExtras {
 	outsideReads?: string[];
 	/** CI-216: a permission request of this answer waits / was answered (the steps and AnyAgent Web say so) */
 	onPermissionWait?: (waiting: boolean) => void;
+	/** UI-212: the calls of this answer that ran, with their results (Try again goes on from them); first those of the answer it tries again */
+	readonly done: IAgentToolExchange[];
+	/** UI-212: the actions of the answer this one tries again (none is done twice) */
+	readonly doneBefore?: DoneActions;
+}
+
+/** UI-212: an answer that tries an earlier one again. */
+interface IAnswerAgain extends ITryAgain {
+	/** The place of its question in the chat. */
+	readonly question: number;
+	/** The failed answer the new one takes the place of; undefined: that one stays (its tools ran). */
+	readonly replaces?: IChatMessageRecord;
 }
 
 export interface IChatSessionRecord {
@@ -3630,14 +3649,20 @@ export class CenteredChatWidget extends Disposable {
 			session.title = `Web: ${words || sent[0].name.substring(0, 32)}`;
 			this.saveSessions(this.sessions, session.id);
 		}
+		this.answerFromWeb(session, model, content, forModel?.images ?? []);
+		return { session_id: session.id, message_id: userMessage.id!, ...(sent.length ? { attachments_received: sent.length } : {}), thinking: this.thinkingOf(session.id), ...(await this.webChatSettingsOf(session.id)) };
+	}
+
+	/** Writes the answer to a message (or, `again`, to a question once more) from AnyAgent Web, in the background. */
+	private answerFromWeb(session: IChatSessionRecord, model: { readonly cred: IAgentCredential; readonly apiKey: string | undefined; readonly modelId: string }, content: string, images: readonly IAgentImage[], again?: IAnswerAgain): string {
 		// UI-154: the reply's steps (chat.poll gives them to the website while it is written)
 		// UI-160: the reply's shortened tool texts (its step rows' Copy on the website copies them whole while it is written)
 		// CI-223: the same answer as on the computer: every tool, the tool groups, the permission requests (shown on the
 		// website and in this reply's bubble on the computer; the first answer wins), the same limits and no time-out
 		const badge = `${model.modelId || 'default model'} (${model.cred.providerId.toUpperCase()})`;
 		const cts = new CancellationTokenSource();
-		const reply: IWebReply = { messageId: generateUuid(), text: '', done: false, progress: new AgentCentralProgress(AGENT_CENTRAL_MAX_STEPS), fullTexts: [], badge, cts, permissionHost: $('.centered-chat-permission-requests'), intent: () => webExtras.intent };
-		const webExtras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: reply.fullTexts, claimGuard: new AgentCentralClaimGuard(), permissionHost: reply.permissionHost, userWords: content };
+		const reply: IWebReply = { messageId: again?.replaces?.id ?? generateUuid(), text: '', done: false, progress: new AgentCentralProgress(AGENT_CENTRAL_MAX_STEPS), fullTexts: [], badge, cts, permissionHost: $('.centered-chat-permission-requests'), intent: () => webExtras.intent };
+		const webExtras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: reply.fullTexts, claimGuard: new AgentCentralClaimGuard(), permissionHost: reply.permissionHost, userWords: again?.userWords ?? content, ...this.againExtras(session.id, again) };
 		this.webReplies.set(session.id, reply);
 		webAnsweringSessions.add(session.id);
 		answerStoppers.set(session.id, () => cts.cancel());
@@ -3646,9 +3671,10 @@ export class CenteredChatWidget extends Disposable {
 		const webSessionId = session.id;
 		(async () => {
 			let endReason: AgentStopReason = 'done';
+			let failed: unknown;
 			try {
 				// CI-160: the same history as the desktop chat (summary + newest turns), summarized by the same model
-				const history = await this.historyBefore(webSessionId, this.taskProvider('chat.compaction', model.cred, chatLoopProvider(model.cred.providerId, model.modelId, model.apiKey || '', model.cred.customUrl)), cts.token);
+				const history = await this.historyBefore(webSessionId, this.taskProvider('chat.compaction', model.cred, chatLoopProvider(model.cred.providerId, model.modelId, model.apiKey || '', model.cred.customUrl)), cts.token, undefined, again?.question);
 				endReason = await this.executeLlmStreamRequest({
 					providerId: model.cred.providerId,
 					modelId: model.modelId,
@@ -3667,7 +3693,7 @@ export class CenteredChatWidget extends Disposable {
 					extras: webExtras,
 					progress: reply.progress,
 					onProgress: () => reply.onProgress?.(),
-					...(forModel?.images.length ? { images: forModel.images } : {})
+					...(images.length ? { images } : {})
 				});
 				if (cts.token.isCancellationRequested) {
 					endReason = 'cancelled';
@@ -3681,29 +3707,161 @@ export class CenteredChatWidget extends Disposable {
 					reply.text = withStoppedNote(reply.text);
 				} else {
 					endReason = 'error';
-					reply.text += `\n\n**Error:** ${err?.message || String(err)}`;
+					failed = err;
+					reply.text += chatErrorText(err);
 				}
 			} finally {
 				cts.dispose();
 				reply.progress.finish(endReason);
 				reply.onProgress = undefined;
 				reply.permissionHost.remove();
-				this.appendMessageToSession(webSessionId, {
-					id: reply.messageId, role: 'assistant', content: reply.text, timestamp: time(), modelBadge: badge,
+				this.saveAnswer(webSessionId, {
+					id: reply.messageId, ...this.tryAgainMark(reply.messageId, failed, webExtras, { prompt: content, images }), role: 'assistant', content: reply.text, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), modelBadge: badge,
 					...(webExtras.memoryChanges.length ? { memoryChanges: webExtras.memoryChanges } : {}),
 					...(webExtras.foundChats.length ? { foundChats: webExtras.foundChats } : {}),
 					...(webExtras.fullTexts.length ? { fullTexts: webExtras.fullTexts } : {}),
 					...(reply.progress.steps > 0 ? { progress: reply.progress.toRecord() } : {}),
 					...(webExtras.intent ? { intent: structuredClone(webExtras.intent) } : {})
-				});
+				}, again?.replaces);
 				reply.done = true;
 				webAnsweringSessions.delete(webSessionId);
 				answerStoppers.delete(webSessionId);
 				onWebReplyChanged.fire(webSessionId);
 			}
 		})();
-		return { session_id: webSessionId, message_id: userMessage.id!, ...(sent.length ? { attachments_received: sent.length } : {}), thinking: this.thinkingOf(webSessionId), ...(await this.webChatSettingsOf(webSessionId)) };
+		return reply.messageId;
 	}
+
+	/** UI-212: what the answer's extras need when it tries another one again. */
+	private againExtras(sessionId: string, again: IAnswerAgain | undefined): Pick<IAnswerExtras, 'done' | 'doneBefore'> {
+		if (!again?.done.length) {
+			return { done: [] };
+		}
+		// the calls go to the model as they were made, with their results, before its first step
+		this.toolExchanges.set(sessionId, [...again.done, ...(this.toolExchanges.get(sessionId) ?? [])]);
+		return { done: [...again.done], doneBefore: new DoneActions(again.done) };
+	}
+
+	/** UI-212: the mark of an answer that ended because its model could not be reached (and what Try again needs of it). */
+	private tryAgainMark(id: string, err: unknown, extras: IAnswerExtras, question: Pick<ITryAgain, 'prompt' | 'images'>): { tryAgain?: TryAgainMark } {
+		if (!(err instanceof ModelUnreachableError)) {
+			return {};
+		}
+		tryAgainOf.set(id, { ...question, userWords: extras.userWords, done: extras.done });
+		return { tryAgain: extras.done.length ? 2 : 1 };
+	}
+
+	/** UI-212: saves a finished answer: a new message, or in the place of the failed answer it tried again. */
+	private saveAnswer(sessionId: string, record: IChatMessageRecord, replaces?: IChatMessageRecord): void {
+		const session = this.sessions.find(s => s.id === sessionId);
+		const at = session && replaces?.id ? session.messages.findIndex(m => m.id === replaces.id) : -1;
+		if (!session || at < 0) {
+			this.appendMessageToSession(sessionId, record);
+			return;
+		}
+		record.id = replaces!.id;
+		session.messages[at] = record;
+		session.updatedAt = Date.now();
+		this.saveSessions(this.sessions, sessionId);
+	}
+
+	/** UI-212: Try again on the answer `messageId`: its question and what was done; undefined: not offered (any more). */
+	private async answerAgain(session: IChatSessionRecord, messageId: string): Promise<IAnswerAgain | undefined> {
+		const kept = tryAgainOf.get(messageId);
+		const question = tryAgainQuestion(session.messages, messageId, !!kept);
+		if (question === undefined) {
+			return undefined;
+		}
+		const failed = session.messages[session.messages.length - 1];
+		const asked = session.messages[question];
+		let images = kept?.images;
+		if (!images) {
+			// after a restart: the images kept with the question
+			const read: IAgentImage[] = [];
+			for (const r of parseChatImageRecords(asked.images)) {
+				const data = await readChatImage(this.fileService, this.chatImagesRoot, session.id, r);
+				const image = data ? await imageForModel(r.name, r.mimeType || 'image/png', encodeBase64(data)) : undefined;
+				if (image) {
+					read.push(image);
+				}
+			}
+			images = read;
+		}
+		// an answer whose own tools ran stays; the new one goes on under it
+		const ownCalls = AgentCentralProgress.fromRecord(failed.progress)?.toolCalls ?? 0;
+		if (ownCalls) {
+			delete failed.tryAgain;
+			this.saveSessions(this.sessions, session.id);
+		}
+		return { prompt: kept?.prompt ?? asked.content, userWords: kept?.userWords ?? asked.content, images, done: kept?.done ?? [], question, ...(ownCalls ? {} : { replaces: failed }) };
+	}
+
+	/** UI-212: Try again from the website, for the last answer of a chat that ended because the model could not be reached. */
+	public async tryAgainFromWeb(sessionId: string, messageId: string): Promise<{ session_id: string; after: string; message_id: string }> {
+		this.assertChatsAllowed();
+		this.ensureSessionsLoaded();
+		const session = this.sessions.find(s => s.id === sessionId);
+		if (!session) {
+			throw new Error('This conversation is not on the computer any more. Start a new one.');
+		}
+		const busy = () => webAnsweringSessions.has(sessionId) || desktopAnsweringSessions.has(sessionId);
+		if (busy()) {
+			throw new Error('The computer is still answering the last message. Wait for the answer first.');
+		}
+		const model = await this.resolveWebModel(session.model);
+		if (!model) {
+			throw new Error('No AI model is set up in Agent Central on the computer.');
+		}
+		const again = busy() ? undefined : await this.answerAgain(session, messageId);
+		if (!again || busy()) {
+			throw new Error('This answer cannot be tried again any more. Send the question once more.');
+		}
+		const before = session.messages.length - (again.replaces ? 2 : 1);
+		const reply = this.answerFromWeb(session, model, again.prompt, again.images ?? [], again);
+		return { session_id: sessionId, after: webMessageId(session.messages[before], before), message_id: reply };
+	}
+
+	/** UI-212: the Try again button under an answer that ended because its model could not be reached. */
+	private renderTryAgain(aiMsg: HTMLElement, sessionId: string, record: IChatMessageRecord): void {
+		const session = this.sessions.find(s => s.id === sessionId);
+		if (!record.id || !session || sessionId !== this.currentSessionId || webAnsweringSessions.has(sessionId) || tryAgainQuestion(session.messages, record.id, tryAgainOf.has(record.id)) === undefined) {
+			return;
+		}
+		const btn = $<HTMLButtonElement>('button.centered-chat-try-again', { type: 'button', title: 'Ask the same question again', style: `${SECONDARY_BUTTON_STYLE} margin: 4px 0; align-self: flex-start;` });
+		btn.textContent = 'Try again';
+		const footer = Array.from(aiMsg.children).find(el => el.classList.contains('centered-chat-msg-footer'));
+		aiMsg.insertBefore(btn, footer ?? null);
+		this.tryAgainButton = btn;
+		btn.onclick = async e => {
+			e.stopPropagation();
+			if (this.isSending || this.isStreaming || this.isTranscribing || this.isRecording) {
+				return;
+			}
+			this.isSending = true;
+			this.updateSendButtonState();
+			try {
+				// CI-240: the chat's own model, the one the picker shows (another one may have been picked meanwhile)
+				this.showChatModel();
+				const cred = await this.agentCredentialService.getCredential(this.activeCredentialId);
+				if (!cred) {
+					this.notificationService.warn('Please select a valid AI Provider & Model in Agent Central first.');
+					return;
+				}
+				const apiKey = await this.agentCredentialService.getApiKey(cred.id);
+				const again = await this.answerAgain(session, record.id!);
+				if (!again || sessionId !== this.currentSessionId || webAnsweringSessions.has(sessionId)) {
+					this.showInlineNotice('This answer cannot be tried again any more. Send the question once more.');
+					return;
+				}
+				(again.replaces ? aiMsg : btn).remove();
+				await this.startStreamingResponse(again.prompt, cred, apiKey, again.images, undefined, again.userWords, again);
+			} finally {
+				this.isSending = false;
+				this.updateSendButtonState();
+			}
+		};
+	}
+	private tryAgainButton: HTMLElement | undefined;
 
 	/**
 	 * UI-201: the model and workspace of a chat for the website. CI-240: the model it runs with now (resolveChatModel, as
@@ -3872,6 +4030,9 @@ export class CenteredChatWidget extends Disposable {
 		// UI-160: complete texts for the website's Copy (home as ~, secrets masked, pictures as placeholders)
 		const safe = (t: string) => webSafeText(webImagePlaceholders(t), home);
 		const stepCount = (t: IIntentTimeline | undefined) => { const n = t?.entries.filter(e => e.k === 'step').length; return n ? { step_count: n } : {}; };
+		const live = this.webReplies.get(sessionId);
+		const last = session.messages[session.messages.length - 1];
+		const again = tryAgainQuestion(session.messages, last?.id, !!last?.id && tryAgainOf.has(last.id)) !== undefined;
 		const messages: IWebChatMessage[] = session.messages.map((m, i) => {
 			// CI-162: the "Memory updated" lines of an answer (Undo through memory.undo)
 			const lines = m.role === 'assistant' ? webMemoryChangeLines(m.memoryChanges, describeMemoryChange) : undefined;
@@ -3886,13 +4047,17 @@ export class CenteredChatWidget extends Disposable {
 			const copy = webChatCopyText(m.role, m.content, m.role === 'assistant' ? m.fullTexts : undefined, text, home);
 			return {
 				id: webMessageId(m, i), role: m.role, text, ...(copy !== undefined ? { copy_text: copy } : {}), done: true, ...(attachments ? { attachments } : {}),
+				...(again && m === last ? { try_again: true as const } : {}),
 				...(m.timestamp ? { time: m.timestamp } : {}), ...(m.locatorTag ? { tag: webSafeText(m.locatorTag, home) } : {}),
 				...(lines ? { memory_changes: lines } : {}), ...(progress ? { progress } : {}), ...stepCount(readIntentTimeline(m.intent))
 			};
 		});
-		const reply = this.webReplies.get(sessionId);
+		const reply = live;
 		const busy = (!!reply && !reply.done) || webAnsweringSessions.has(sessionId) || desktopAnsweringSessions.has(sessionId);
 		if (reply && !reply.done) {
+			if (messages[messages.length - 1]?.id === reply.messageId) {
+				messages.pop(); // UI-212: the failed answer it takes the place of
+			}
 			// UI-154: what the computer is doing right now (status line, step rows); UI-160: the rows' whole texts so far
 			messages.push({ id: reply.messageId, role: 'assistant', text: webChatText('assistant', reply.text, home), done: false, progress: webProgressWithFullTexts(reply.progress.toWeb(), reply.text, reply.fullTexts, safe), ...stepCount(reply.intent()) });
 		}
@@ -3961,7 +4126,11 @@ export class CenteredChatWidget extends Disposable {
 			return;
 		}
 
+		const running = this.webReplies.get(session.id);
 		for (const msg of session.messages) {
+			if (running && !running.done && msg.id === running.messageId) {
+				continue; // UI-212: the failed answer the running one takes the place of
+			}
 			if (msg.role === 'user') {
 				const userMsg = append(this.messagesContainer, $('.centered-chat-msg.centered-chat-msg-user.centered-chat-msg-record'));
 				if (msg.locatorTag) {
@@ -5291,6 +5460,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			return;
 		}
 
+		this.tryAgainButton?.remove();
 		// 1. Render User Message Bubble
 		const userMsg = append(this.messagesContainer, $('.centered-chat-msg.centered-chat-msg-user.centered-chat-msg-record'));
 		const userHeader = append(userMsg, $('.centered-chat-msg-user-header'));
@@ -5645,7 +5815,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * `images` go with the prompt (UI-145); when the model cannot read images the answer says so in one sentence and
 	 * `imageAttachments` are put back into the input so they can be sent again with another model.
 	 */
-	private async startStreamingResponse(prompt: string, cred: IAgentCredential, apiKey: string | undefined, images?: readonly IAgentImage[], imageAttachments?: readonly IAttachment[], userWords?: string): Promise<void> {
+	private async startStreamingResponse(prompt: string, cred: IAgentCredential, apiKey: string | undefined, images?: readonly IAgentImage[], imageAttachments?: readonly IAttachment[], userWords?: string, again?: IAnswerAgain): Promise<void> {
 		if (!this.messagesContainer) { return; }
 
 		this.isStreaming = true;
@@ -5767,7 +5937,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 		// CI-202: a permission request of this answer shows under its text while the answer waits for the click
 		const permissionHost = append(aiMsg, $('.centered-chat-permission-requests'));
-		const extras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard(), permissionHost, userWords: userWords ?? prompt, onIntent: updateIntent };
+		const extras: IAnswerExtras = { memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard(), permissionHost, userWords: userWords ?? prompt, onIntent: updateIntent, ...this.againExtras(sessionId, again) };
+		let failed: unknown;
 		try {
 			// CI-160: summarize the earlier messages first when the chat has grown long (only then the user waits for it)
 			let summarizing: HTMLElement | undefined;
@@ -5775,7 +5946,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				summarizing = $('span.centered-chat-summarizing');
 				summarizing.textContent = 'Summarizing earlier messages for the AI...';
 				aiContent.insertBefore(summarizing, typingCursor);
-			});
+			}, again?.question);
 			summarizing?.remove();
 			const historySession = this.sessions.find(s => s.id === sessionId);
 			if (historySession && sessionId === this.currentSessionId) {
@@ -5832,7 +6003,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			} else {
 				endReason = 'error';
 				console.error('Streaming request error:', err);
-				fullResponseText += `\n\n**Error:** ${err?.message || err}`;
+				failed = err;
+				fullResponseText += chatErrorText(err);
 			}
 		} finally {
 			finished = true;
@@ -5884,7 +6056,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			};
 
 			// Append AI message to the conversation it answers (UI-123: also when another one is shown now)
+			const answerId = again?.replaces?.id ?? generateUuid();
 			const answerRecord: IChatMessageRecord = {
+				id: answerId,
+				...this.tryAgainMark(answerId, failed, extras, { prompt, images }),
 				role: 'assistant',
 				content: fullResponseText,
 				timestamp: aiTimeFormatted,
@@ -5896,7 +6071,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				...(extras.intent ? { intent: structuredClone(extras.intent) } : {})
 			};
 			this.expandedBlocks.set(answerRecord, expandedBlocks);
-			this.appendMessageToSession(sessionId, answerRecord);
+			this.saveAnswer(sessionId, answerRecord, again?.replaces);
 			// CI-162: "Memory updated: <name>" (View / Undo) and the found chats, under this answer
 			this.renderAnswerExtras(aiMsg, sessionId, answerRecord);
 
@@ -6077,6 +6252,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	private renderAnswerExtras(aiMsg: HTMLElement, sessionId: string, record: IChatMessageRecord): void {
 		for (const old of Array.from(aiMsg.children).filter(el => el.classList.contains('centered-chat-answer-extras'))) {
 			old.remove();
+		}
+		if (!this.tryAgainButton || !aiMsg.contains(this.tryAgainButton)) {
+			this.renderTryAgain(aiMsg, sessionId, record);
 		}
 		const changes = Array.isArray(record.memoryChanges) ? record.memoryChanges : [];
 		const found = Array.isArray(record.foundChats) ? record.foundChats : [];
@@ -7146,6 +7324,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			history: options.history,
 			tools: parts.tools,
 			...(toolGroups && parts.tools.length ? { toolGroups } : {}),
+			// UI-212: a model that cannot be reached is tried again for a short while
+			reach: CHAT_REACH,
 			// UI-196: the thinking of the chosen level (Quick off / lowest, Standard the model's default, Deep high)
 			effort: parts.effort,
 			maxSteps: centralMaxSteps,
@@ -7162,6 +7342,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			...(codingOn ? { compactOlderToolResults: AGENT_CODING_COMPACTION } : {})
 		}, {
 			invokeTool: async (call, token, budget) => {
+				// UI-212: an action of the answer being tried again is not done twice
+				const already = options.extras?.doneBefore?.take(call);
+				if (already) {
+					return { text: already };
+				}
 				if (call.name === EXPLORE_TOOL && explore) {
 					// CI-193: the helper on the Fast model, with Agent Central's own read tools and folders
 					const o = await explore.invoke(call, token, budget);
@@ -7252,6 +7437,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					options.extras.intent = e.timeline;
 					options.extras.onIntent?.();
 				}
+				if (e.kind === 'tool_result' && !e.outcome.blocked && !e.outcome.notRun && !e.call.argsProblem) {
+					options.extras?.done.push({ name: e.call.name, args: e.call.args, text: e.outcome.text, ...(e.outcome.isError ? { isError: true } : {}), ...(e.outcome.protected ? { protected: true } : {}) });
+				}
 				if (e.kind === 'text_delta') {
 					onToken(e.text);
 				} else if (e.kind === 'tool_result' && e.call.argsProblem) {
@@ -7270,7 +7458,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 		}, cancellationTokenSource.token);
 		if (result.stopReason === 'error') {
-			throw new Error(result.error || 'The AI model call failed.');
+			throw unreachableFrom(result) ?? new Error(result.error || 'The AI model call failed.');
 		}
 		// UI-185: stopped at the step limit with no words after the last tool call: one call without tools writes the
 		// conclusion from what was read (a failed call leaves the step limit line alone, as before)
@@ -7411,12 +7599,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * chat. A failure is saved too (the chat shows it) and the newest turns are sent as before. Nothing extra is called
 	 * below the limit.
 	 */
-	private async historyBefore(sessionId: string | undefined, provider: IAgentLoopProvider, token: CancellationToken, onSummarizing?: () => void): Promise<IAgentHistoryMessage[]> {
+	private async historyBefore(sessionId: string | undefined, provider: IAgentLoopProvider, token: CancellationToken, onSummarizing?: () => void, question?: number): Promise<IAgentHistoryMessage[]> {
 		const session = this.sessions.find(s => s.id === sessionId);
 		if (!session || session.messages.length < 2) {
 			return [];
 		}
-		const earlier = session.messages.slice(0, -1);
+		// UI-212: `question`: the place of the message being answered (Try again); else the last one
+		const earlier = session.messages.slice(0, question ?? -1);
 		const prepared = await prepareAgentCentralHistory(earlier, session.summary, async (systemPrompt, userMessage, t) => {
 			onSummarizing?.();
 			const result = await runAgentLoop(this.requestService, {
@@ -7438,7 +7627,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			this.saveSessions(this.sessions, session.id);
 		} else if (prepared.error) {
 			// shown before the answer to the message being sent (the next message of the chat)
-			session.summaryFailure = { beforeIndex: session.messages.length, error: prepared.error, at: Date.now() };
+			session.summaryFailure = { beforeIndex: question !== undefined ? question + 1 : session.messages.length, error: prepared.error, at: Date.now() };
 			this.saveSessions(this.sessions, session.id);
 		}
 		return prepared.history;

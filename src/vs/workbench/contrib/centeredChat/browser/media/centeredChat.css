@@ -2127,9 +2127,9 @@ Streaming & Markdown Output Styles
 	min-width: 0;
 	font-weight: 600;
 	color: var(--vscode-foreground);
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	/* UI-212: "Could not reach the model ..." is read whole, beside the icon */
+	max-width: calc(100% - 20px);
+	overflow-wrap: anywhere;
 }
 
 .centered-chat-progress-meta {
@@ -2255,6 +2255,7 @@ Streaming & Markdown Output Styles
 .centered-chat-progress-row.wrap .centered-chat-progress-label {
 	order: 10;
 	flex: 1 0 100%;
+	box-sizing: border-box;
 	padding-left: 18px;
 	white-space: normal;
 	overflow-wrap: break-word;

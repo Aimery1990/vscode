@@ -6,6 +6,7 @@ import { AgentLoopEvent, AgentStopReason, IAgentUsage } from '../../aiAgent/comm
 import { formatUsageByModel } from '../../aiAgent/common/modelRouting.js';
 import { toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
 import { notRunRowReason, SKIPPED_READ_WORDS } from '../../aiAgent/common/notRun.js';
+import { IReachState, reachStatusText, reachStepText } from '../../aiAgent/common/modelReach.js';
 import { AgentCentralThinking, parseThinking, thinkingSummaryLabel } from './agentCentralThinking.js';
 
 /*
@@ -111,7 +112,7 @@ export interface IAgentStepRow {
 	/** CI-175: tool rows that were not run: why, in plain words ("The AI's tool request was not valid JSON (…)"). */
 	reason?: string;
 	/** CI-205: a row with no tool call (the reference check): its whole text, what the row's Copy copies. */
-	readonly detail?: string;
+	detail?: string;
 	/** CI-216: a short muted note after the words ("Read-only command, allowed automatically"). */
 	note?: string;
 	/** CI-217: the result left protected items out: the key of the call (the row offers "Allow access…"; never saved). */
@@ -284,6 +285,9 @@ export class AgentCentralProgress {
 	private planRow = false;
 	/** CI-216: a permission request waits for the user (on the computer). */
 	waitingForPermission = false;
+	/** UI-212: the model cannot be reached now: what the status line says (the same call is tried again). */
+	private reach: IReachState | undefined;
+	private reachRow: IAgentStepRow | undefined;
 	/** CI-193: tokens per model name (the selected model; the Fast model of look-ups and summaries). */
 	byModel: Readonly<Record<string, IAgentUsage>> = {};
 	/** UI-196: the Thinking level the answer used (first in the summary line). */
@@ -347,6 +351,25 @@ export class AgentCentralProgress {
 				if (row) {
 					row.wrote = true;
 				}
+				break;
+			}
+			case 'reach': {
+				// one row for the whole time the model is away; its Copy has the original error
+				const r = e.reach;
+				const over = r.state === 'reached' || r.state === 'gave_up';
+				if (!this.reachRow) {
+					this.reachRow = { kind: 'tool', step: this.step, at: this.elapsedAt(), state: 'running' };
+					this.rows.push(this.reachRow);
+				}
+				const row = this.reachRow;
+				row.label = reachStepText(r, this.now());
+				row.detail = `${row.label}\n\nOriginal error: ${r.error}`;
+				if (over) {
+					row.state = r.state === 'reached' ? 'ok' : 'failed';
+					row.ms = this.elapsedAt() - row.at;
+					this.reachRow = undefined;
+				}
+				this.reach = over ? undefined : r;
 				break;
 			}
 			case 'usage': {
@@ -441,6 +464,9 @@ export class AgentCentralProgress {
 		if (this.waitingForPermission && !this.done) {
 			// CI-216: AnyAgent Web shows this too; CI-223: the request is answered on the computer or on the website
 			return AGENT_CENTRAL_PERMISSION_WAIT_TEXT;
+		}
+		if (this.reach && !this.done) {
+			return reachStatusText(this.reach, this.now());
 		}
 		switch (this.activity) {
 			case 'waiting': return 'Waiting for the model…';

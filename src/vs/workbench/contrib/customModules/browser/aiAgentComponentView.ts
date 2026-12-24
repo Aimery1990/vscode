@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { IReachState, reachStatusText } from '../../aiAgent/common/modelReach.js';
 import { IPermissionRequest } from '../../aiAgent/common/permissionRequest.js';
 import { permissionRequests, renderLeftOutNote, renderPermissionRequest, isAccessPanelOpen, isRequestFocused } from '../../aiAgent/browser/permissionRequests.js';
 import { notRunHead, notRunOf, notRunReason, SKIPPED_READ_WORDS } from '../../aiAgent/common/notRun.js';
@@ -924,6 +925,8 @@ export interface IAiAgentRunViewState {
 	readonly running: boolean;
 	/** CI-202: the permission request the running run waits on (shown with its buttons; status "Waiting for your permission"). */
 	readonly permissionRequest?: IPermissionRequest;
+	/** UI-212: the model cannot be reached now; the run tries again (the status line says it, with the original error). */
+	readonly reach?: IReachState;
 	/** CI-217: calls of the running run that left protected items out (each shows the note with "Allow access…"). */
 	readonly leftOut?: readonly string[];
 	readonly step?: number;
@@ -1251,6 +1254,12 @@ function formatRunTime(iso: string): string {
 	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
+/** "Original error:" and the error as it came. */
+function appendOriginalError(box: HTMLElement, original: string): void {
+	append(box, $('div.ai-agent-error-original-label', { style: HINT_STYLE }, 'Original error:'));
+	append(box, $('pre.ai-agent-error-original', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow: auto; opacity: 0.9;` }, maskSecretsInTextForWeb(original)));
+}
+
 /**
  * CI-152: a failed / stopped run's error: one plain sentence first, then "Original error:" with the error as it came
  * (secrets masked), never left out.
@@ -1261,8 +1270,7 @@ function renderRunError(parent: HTMLElement, rec: IAiAgentRunRecord): void {
 	append(box, $('div.ai-agent-error-sentence', { style: 'display: flex; gap: 6px; align-items: flex-start; color: var(--vscode-errorForeground);' },
 		$(`span${ThemeIcon.asCSSSelector(Codicon.error)}`, { 'aria-hidden': 'true', style: 'margin-top: 1px;' }), $('span', undefined, sentence)));
 	if (original) {
-		append(box, $('div.ai-agent-error-original-label', { style: HINT_STYLE }, 'Original error:'));
-		append(box, $('pre.ai-agent-error-original', { style: `${MONO} font-size: 11px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow: auto; opacity: 0.9;` }, maskSecretsInTextForWeb(original)));
+		appendOriginalError(box, original);
 	}
 }
 
@@ -1506,10 +1514,12 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 	const answer = state.running ? { text: state.streamingText || '', json: false } : formatAiAgentAnswer(rec?.output);
 	const done = rec?.stopReason === 'done';
 	section.setAttribute('data-answer-format', answer.json ? 'json' : 'text');
-	const parts: IKeyedPart[] = [still('header', [state.running, !!state.permissionRequest], () => {
+	const parts: IKeyedPart[] = [still('header', [state.running, !!state.permissionRequest, !!state.reach], () => {
 		let statusPill: HTMLElement;
 		if (state.running && state.permissionRequest) {
 			statusPill = accPill('Waiting for your permission', 'warning', Codicon.shield, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'waiting' });
+		} else if (state.running && state.reach) {
+			statusPill = accPill('Waiting for the model', 'warning', Codicon.debugDisconnect, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'no_model' });
 		} else if (state.running) {
 			statusPill = accPill('Running', 'accent', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'running' });
 		} else if (rec) {
@@ -1560,6 +1570,17 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 			}
 			return row;
 		}));
+	}
+	if (state.running && state.reach) {
+		const reach = state.reach;
+		parts.push({
+			key: 'reach', sig: reach.error, create: () => {
+				const box = $('div.ai-agent-reach', { role: 'status', style: 'display: flex; flex-direction: column; gap: 4px; font-size: 12px;' });
+				append(box, $('div.ai-agent-reach-text', { style: 'overflow-wrap: anywhere;' }));
+				appendOriginalError(box, reach.error);
+				return box;
+			}, update: box => setText(box.firstElementChild ?? box, reachStatusText(reach, Date.now()))
+		});
 	}
 	if (rec && !done) {
 		parts.push(stillBy('error', '', host => renderRunError(host, rec)));

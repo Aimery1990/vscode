@@ -20700,7 +20700,7 @@ ${rawErr}
 				const maxSteps = live?.maxSteps ?? shownAiAgentMaxSteps(templateConfig, ticketConfig);
 				return running && live ? {
 					running: true, step: live.step, maxSteps, toolCalls: live.toolCalls, tokens: live.tokens, cached: live.cached, round: live.round, startedAt: live.startedAt,
-					trace: [...live.trace], notices: [...live.notices], usedSettings: live.usedSettings, streamingText: live.text, changes: live.changes, title: fieldLabel, permissionRequest: live.permissionRequest, leftOut: live.leftOut ? [...live.leftOut] : undefined, intent: live.intent, earlierSteps: live.earlierSteps
+					trace: [...live.trace], notices: [...live.notices], usedSettings: live.usedSettings, streamingText: live.text, changes: live.changes, title: fieldLabel, permissionRequest: live.permissionRequest, reach: live.reach, leftOut: live.leftOut ? [...live.leftOut] : undefined, intent: live.intent, earlierSteps: live.earlierSteps
 				} : { running: false, maxSteps, trace: [], notices: [], record, interrupted, emptyHint: OUTPUT_EMPTY_HINTS.ticket, title: fieldLabel };
 			};
 			const showRun = () => {
