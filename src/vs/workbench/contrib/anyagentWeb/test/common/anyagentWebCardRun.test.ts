@@ -78,6 +78,8 @@ suite('AnyAgent Web: card Run, Stop and workflow Resume (UI-195 / ANYAG-0940)', 
 		assert.ok(running.text!.length <= WEB_LIVE_TEXT_MAX);
 		const waiting = agentCardStateForWeb({ ...live, text: '', permissionRequest: { label: 'Read files' } }, mask);
 		assert.deepStrictEqual([waiting.state, waiting.waiting_permission, waiting.permission, waiting.text], ['waiting', true, 'Read files', undefined]);
+		assert.strictEqual(agentCardStateForWeb({ ...live, permissionRequest: { kind: 'folder' } }, mask).permission, 'to use a folder');
+		assert.strictEqual(agentCardStateForWeb({ ...live, permissionRequest: { kind: 'folder', folders: ['/x', '/y', '/z'] } }, mask).permission, 'to use 3 folders', 'CI-253');
 		const stopped = agentCardStateForWeb({ ...live, result: { stopReason: 'cancelled', progress: { steps: 2 } } }, mask);
 		assert.deepStrictEqual([stopped.state, stopped.can_continue, stopped.can_stop], ['stopped', true, undefined]);
 		const done = agentCardStateForWeb({ ...live, result: { stopReason: 'done' } }, mask);

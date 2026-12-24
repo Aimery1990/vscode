@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { IAccessRefusal } from './aiAgentAccessRefusal.js';
+import { IAccessRefusal, outermostFolders } from './aiAgentAccessRefusal.js';
 import { permissionById } from './aiAgentToolGroups.js';
 import { componentReadsFilesOnly, RUN_COMPONENT_TOOL } from './componentTools.js';
 import { IToolApprovalNeed } from './toolApproval.js';
@@ -41,6 +41,8 @@ export interface IPermissionRequest {
 	readonly kind: 'folder' | 'permission' | 'scope' | 'once' | 'confirm' | 'project' | 'risk' | 'protected' | 'wait' | 'private';
 	/** permission: its ID (files.read ...); folder: the folder to add (the nearest sensible one). */
 	readonly missing: string;
+	/** CI-253 folder: every folder the call needs, when it needs more than one: each answer is for all of them. */
+	readonly folders?: readonly string[];
 	/** permission: its label ("Read files"). */
 	readonly label?: string;
 	/** The plain sentence: "Agent Central wants to read /a/b/notes.md. This needs the permission "Read files"." */
@@ -208,13 +210,32 @@ export const PROJECT_CHANGE_PERMISSIONS: readonly string[] = ['files.create', 'f
 export const ALWAYS_IN_PROJECT_LABEL = 'Always allow changing files and running commands in this project';
 export const ALWAYS_PUSH_IN_PROJECT_LABEL = 'Always allow git push in this project';
 
+/** CI-253: the folders a folder request is about. */
+export function requestFolders(r: Pick<IPermissionRequest, 'missing' | 'folders'>): readonly string[] {
+	return r.folders ?? [r.missing];
+}
+
+/** CI-253: the folders to offer for a folder refusal (`suggest`: the nearest sensible one of each, see nearestProjectFolder). */
+export async function foldersToOffer(refusal: IAccessRefusal, suggest?: (folder: string) => Promise<string | undefined>): Promise<string[] | undefined> {
+	if (refusal.kind !== 'folder') {
+		return undefined;
+	}
+	const all: string[] = [];
+	for (const f of refusal.folders ?? [refusal.missing]) {
+		all.push((await suggest?.(f)) || f);
+	}
+	return outermostFolders(all);
+}
+
 /**
  * CI-202: the request for an access refusal of a tool call. `folder`: the folder to offer for a folder refusal (the
- * nearest sensible one, see nearestProjectFolder; default the refusal's own folder). CI-216: `outside` marks a read
+ * nearest sensible one, see nearestProjectFolder; default the refusal's own folder). CI-253: `folders`: every folder the
+ * call needs (see foldersToOffer); one request names them all. A folder on the list may be read and changed, so Always
+ * allow of a read says so. CI-216: `outside` marks a read
  * outside the project ("Outside this project"; the read tools are always that); `why` is the AI's reason. "Allow all for
  * Agent Central" is in Settings now (Workspace Permissions), not on the request.
  */
-export function buildPermissionRequest(o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly refusal: IAccessRefusal; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly folder?: string; readonly why?: string; readonly outside?: boolean }): IPermissionRequest {
+export function buildPermissionRequest(o: { readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string; readonly refusal: IAccessRefusal; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly folder?: string; readonly folders?: readonly string[]; readonly why?: string; readonly outside?: boolean }): IPermissionRequest {
 	const action = permissionActionText(o.tool, o.args);
 	const lower = action.charAt(0).toLowerCase() + action.slice(1);
 	const central = o.asker === 'central';
@@ -226,14 +247,18 @@ export function buildPermissionRequest(o: { readonly id: string; readonly key: s
 	}
 	const why = o.why?.trim() ? { why: cut(o.why, 400) } : {};
 	if (o.refusal.kind === 'folder') {
-		const folder = o.folder || o.refusal.missing;
+		const folders = outermostFolders(o.folders?.length ? o.folders : o.folder ? [o.folder] : o.refusal.folders ?? [o.refusal.missing]);
+		const folder = folders[0];
+		const many = folders.length > 1;
 		const outside = o.outside ?? READ_TOOLS.includes(o.tool);
 		return {
-			id: o.id, key: o.key, asker: o.asker, who: o.who, action, kind: 'folder', missing: folder,
-			sentence: `${o.who} wants to ${lower}. This is outside the folders it may use, so it needs the folder ${folder}.`,
+			id: o.id, key: o.key, asker: o.asker, who: o.who, action, kind: 'folder', missing: folder, ...(many ? { folders } : {}),
+			sentence: many
+				? `${o.who} wants to ${lower}. This is outside the folders it may use, so it needs these ${folders.length} folders:\n${folders.map((f, i) => `${i + 1}. ${f}`).join('\n')}`
+				: `${o.who} wants to ${lower}. This is outside the folders it may use, so it needs the folder ${folder}.`,
 			tool: o.tool, args: argsText,
-			alwaysLabel: `Always allow: add folder ${folder}`,
-			alwaysTitle: central ? `Add ${folder} to "Agent Central: Coding Folders" in Settings` : `Add ${folder} to "Folders the agent may use" on this card`,
+			alwaysLabel: `Always allow: add ${many ? `these ${folders.length} folders` : `folder ${folder}`}${outside ? ' (read and change)' : ''}`,
+			alwaysTitle: `Add ${folders.join(', ')} to ${central ? '"Agent Central: Coding Folders" in Settings' : '"Folders the agent may use" on this card'}${outside ? `. ${central ? 'Agent Central' : 'The agent'} can then also change files there, as far as ${central ? 'its settings allow' : 'the ticked tools allow'}.` : ''}`,
 			offerAll: false,
 			...(outside ? { outside: true, heading: 'Outside this project' } : {}),
 			...why
@@ -356,14 +381,14 @@ export function centralSettingForPermission(permission: string): { readonly key:
 }
 
 /** CI-202: what a request needs, in words ("the folder /a/b", "\"Read files\""). */
-export function needsWords(r: Pick<IPermissionRequest, 'kind' | 'missing' | 'label' | 'neutral'>): string {
+export function needsWords(r: Pick<IPermissionRequest, 'kind' | 'missing' | 'folders' | 'label' | 'neutral'>): string {
 	if (r.kind === 'protected') {
 		return r.neutral?.needs ?? 'your OK';
 	}
 	if (r.kind === 'once' || r.kind === 'confirm' || r.kind === 'project' || r.kind === 'risk' || r.kind === 'private') {
 		return r.label ?? 'your OK';
 	}
-	return r.kind === 'folder' ? `the folder ${r.missing}` : `"${r.label ?? r.missing}"`;
+	return r.kind === 'folder' ? (r.folders ? `the folders ${r.folders.join(', ')}` : `the folder ${r.missing}`) : `"${r.label ?? r.missing}"`;
 }
 
 /** CI-202: the tool result the model gets when the user said no: go on without it, never another way. */
@@ -448,7 +473,7 @@ export interface IOnceGrants {
  * commands" for that one call. CI-216: a command (project / risk) is allowed by its exact text; a protected location by
  * its entry; a project request without a command (a file change) gets its permission for the call.
  */
-export function grantFor<T extends { readonly permissions: readonly string[]; readonly allowedFolders: readonly string[] } & IOnceGrants>(ctx: T, r: Pick<IPermissionRequest, 'kind' | 'missing' | 'tool' | 'command' | 'hit' | 'level' | 'marks'>, args: Readonly<Record<string, unknown>>): T {
+export function grantFor<T extends { readonly permissions: readonly string[]; readonly allowedFolders: readonly string[] } & IOnceGrants>(ctx: T, r: Pick<IPermissionRequest, 'kind' | 'missing' | 'folders' | 'tool' | 'command' | 'hit' | 'level' | 'marks'>, args: Readonly<Record<string, unknown>>): T {
 	if (r.kind === 'scope' || r.kind === 'once' || r.kind === 'confirm') {
 		return ctx;
 	}
@@ -471,7 +496,8 @@ export function grantFor<T extends { readonly permissions: readonly string[]; re
 		return ctx;
 	}
 	if (r.kind === 'folder') {
-		return ctx.allowedFolders.includes(r.missing) ? ctx : { ...ctx, allowedFolders: [...ctx.allowedFolders, r.missing] };
+		const add = requestFolders(r).filter(f => !ctx.allowedFolders.includes(f));
+		return add.length ? { ...ctx, allowedFolders: [...ctx.allowedFolders, ...add] } : ctx;
 	}
 	const add = [r.missing];
 	if (r.missing === 'files.read' && r.tool === RUN_COMPONENT_TOOL) {
@@ -518,7 +544,7 @@ export async function runAskingPermission<C extends { readonly permissions: read
 }): Promise<R | IAskingRun> {
 	let ctx = await o.context();
 	let result: R | IAskingRun = await o.run(ctx);
-	const once: Pick<IPermissionRequest, 'kind' | 'missing' | 'tool' | 'command' | 'hit' | 'level' | 'marks'>[] = [];
+	const once: Pick<IPermissionRequest, 'kind' | 'missing' | 'folders' | 'tool' | 'command' | 'hit' | 'level' | 'marks'>[] = [];
 	for (let i = 0; i < 3 && result.isError; i++) {
 		let r = o.special ? await o.special(result) : undefined;
 		if (!r) {

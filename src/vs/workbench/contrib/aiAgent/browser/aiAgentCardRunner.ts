@@ -29,7 +29,7 @@ import { runAskingToolApproval } from '../common/toolApproval.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, GuardGrant, guardGrantsNeeded, IAiAgentGuardContext, withGuardGrant, withOwnWorkspace } from '../common/aiAgentGuard.js';
 import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
 import { AI_AGENT_PERMISSIONS, allowedToolIds, permissionById, isTemplateChangeTool, notAllowedToolText, permissionsChangeThings, permissionsOfTool } from '../common/aiAgentToolGroups.js';
-import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, IShellConfirmAsk, IAskingRun, IPermissionAnswer, IPermissionRequest, isAllowAnswer, outsideReadLine, outsideReadsSummary, permissionNoteText, refusedRun, runAskingPermission } from '../common/permissionRequest.js';
+import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, foldersToOffer, IShellConfirmAsk, IAskingRun, IPermissionAnswer, IPermissionRequest, isAllowAnswer, outsideReadLine, outsideReadsSummary, permissionNoteText, refusedRun, runAskingPermission } from '../common/permissionRequest.js';
 import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE, IAccessRefusal, parseAccessRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { notFinishedText } from '../common/approachChange.js';
@@ -234,7 +234,7 @@ const GET_TICKET_DATA_TOOL = 'anyagent_get_ticket_data';
 export const AI_AGENT_SHORTEST_WAY = 'Take the shortest way: prefer one tool call or script over many reasoning turns, and stop as soon as the goal is met.';
 
 /** The card's system prompt (not the Agent Central one). */
-export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'config' | 'cardLabel' | 'ticket' | 'workspace' | 'instructions' | 'memoryBlock' | 'instructionFiles'>, toolIds: readonly string[], codingFolders?: readonly string[], projectOverview?: string, identity?: string): string {
+export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'config' | 'cardLabel' | 'ticket' | 'workspace' | 'instructions' | 'memoryBlock' | 'instructionFiles'>, toolIds: readonly string[], codingFolders?: readonly string[], projectOverview?: string, identity?: string, readFolders?: readonly string[]): string {
 	const c = input.config;
 	const lines: string[] = [];
 	lines.push('You are an AI Agent card in AnyAgent. You work on your own, step by step: call tools to look things up or make changes, read their results, then decide the next step. When the goal is reached, reply WITHOUT calling a tool: that reply is your final answer and becomes the card\'s result.');
@@ -287,7 +287,7 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 	}
 	if (toolIds.some(isCodingTool)) {
 		// CI-188: how to write code with the file and command tools, and in which folders
-		lines.push(codingGuidance({ allowedFolders: codingFolders ?? [], permissions: c.agentTools }));
+		lines.push(codingGuidance({ allowedFolders: codingFolders ?? [], permissions: c.agentTools, readFolders }));
 		// CI-202: what is not ticked is asked for when the call is made (never worked around)
 		lines.push(ASK_PERMISSION_GUIDANCE);
 		if (projectOverview) {
@@ -486,7 +486,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 		}
 		const systemPrompt = buildAiAgentSystemPrompt({ ...input, config: c }, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview,
-			modelIdentityLine({ model: model.provider.model, keyName: model.credential?.name, providerId: model.provider.providerId, ownServer: isOwnServerKey(model.credential), auto: !c.targetModel?.trim() && c.agentAutoModel }));
+			modelIdentityLine({ model: model.provider.model, keyName: model.credential?.name, providerId: model.provider.providerId, ownServer: isOwnServerKey(model.credential), auto: !c.targetModel?.trim() && c.agentAutoModel }), deps.coding?.context.readFolders);
 		const schemaProps = new Map(toolData.map(t => [t.id, Object.keys((t.inputSchema as { properties?: object } | undefined)?.properties ?? {})]));
 		/** CI-167: the "not reached" reason the agent gave (report_goal_not_reached). */
 		let notReached: string | undefined;
@@ -572,6 +572,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		let commandCount = 0;
 		let componentCount = 0;
 		const firstFolder = deps.coding?.context.allowedFolders[0]?.replace(/[/\\]+$/, '');
+		/** CI-253: the folders the agent may read: the allowed ones and the workspace of its ticket. */
+		const readableFolders = () => [...deps.coding?.context.allowedFolders ?? [], ...deps.coding?.context.readFolders ?? []];
 		const shownPath = (p: string) => firstFolder && (p.startsWith(`${firstFolder}/`) || p.startsWith(`${firstFolder}\\`)) ? p.slice(firstFolder.length + 1) : p;
 		/** CI-216: the reads outside the project the user allowed in this run (the summary lists them). */
 		const outsideReads: string[] = [];
@@ -631,7 +633,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				}),
 				request: async refusal => buildPermissionRequest({
 					id: generateUuid(), key: input.cardKey, asker: 'card', who, refusal, tool: call.name, args: call.args, why: call.why,
-					folder: refusal.kind === 'folder' && coding.suggestFolder ? await coding.suggestFolder(refusal.missing) : undefined
+					folders: await foldersToOffer(refusal, folder => coding.suggestFolder?.(folder) ?? Promise.resolve(undefined))
 				}),
 				ask: request => askOnCard(request, token),
 				confirm: async (request, a) => coding.confirmAnswer ? coding.confirmAnswer(request, a, who) : request.kind !== 'protected',
@@ -933,7 +935,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		// CI-252: the review of the finished work: the run's steps with their results, against the request and its documents
 		const delivery = new DeliveryCheck({
 			transport: deps.transport, provider: model.provider, goal: input.goal, rules: input.instructions,
-			allowedFolders: deps.coding?.context.allowedFolders ?? [],
+			allowedFolders: readableFolders(),
 			timeline: () => live.intent, changes: () => live.changes ?? [],
 			shown: producedName,
 			commandFiles: () => commandChanged,
@@ -1166,7 +1168,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					transport: deps.transport,
 					provider: routing.providerFor('agent.explore'),
 					tools: exploreTools,
-					allowedFolders: deps.coding?.context.allowedFolders ?? [],
+					allowedFolders: readableFolders(),
 					guard: exploreGuard,
 					invoke: (sub, t) => invokeToolOnce({ ...sub, id: `${call.id}/${sub.id}` }, t),
 					onStep: s => input.onProgress?.(`Step ${live.step} · ${EXPLORE_TOOL} (${s.model}) · ${s.tool ?? 'answer'}`)

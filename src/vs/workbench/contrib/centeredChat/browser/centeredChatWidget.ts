@@ -29,7 +29,7 @@ import { agentCentralChatTools, ANYAGENT_AUTOTEST_BUILD_MODE_ENV, BUILD_WORKFLOW
 import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, isCodingTool, READ_FILE_TOOL, RUN_COMMAND_TOOL } from '../../aiAgent/common/codingTools.js';
 import { WATCHED_FILES_MAX } from '../../aiAgent/common/fileProgress.js';
 import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
-import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, IAskingRun, refusedRun } from '../../aiAgent/common/permissionRequest.js';
+import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, foldersToOffer, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, IAskingRun, refusedRun } from '../../aiAgent/common/permissionRequest.js';
 import { INotRun } from '../../aiAgent/common/notRun.js';
 import { runAskingToolApproval, withoutToolApproval } from '../../aiAgent/common/toolApproval.js';
 import { DELETE_TICKET_TOOL, userAskedToDelete } from '../common/agentCentralDeleteAsk.js';
@@ -6833,7 +6833,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}) : undefined,
 			request: async refusal => ask ? buildPermissionRequest({
 				id: generateUuid(), key, asker: 'central', who: 'Agent Central', refusal, tool: toolId, args, why: ask.why,
-				folder: refusal.kind === 'folder' ? await service.suggestFolder(refusal.missing) : undefined
+				folders: await foldersToOffer(refusal, folder => service.suggestFolder(folder))
 			}) : undefined,
 			ask: request => {
 				const view = renderPermissionRequest(ask!.host, request, a => permissionRequests.answer(request.id, a));

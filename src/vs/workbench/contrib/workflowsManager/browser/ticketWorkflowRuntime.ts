@@ -9,7 +9,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { IComponentRunRequest, IComponentRunResult } from '../../aiAgent/browser/componentToolsRun.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { ICodingToolContext } from '../../aiAgent/common/codingTools.js';
-import { IPermissionAnswer, IShellConfirmAsk } from '../../aiAgent/common/permissionRequest.js';
+import { IPermissionAnswer, IShellConfirmAsk, requestFolders } from '../../aiAgent/common/permissionRequest.js';
 import { readCanvasLock } from '../common/workflowCanvasLock.js';
 import { CARD_FOLDERS_WHERE, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -74,7 +74,7 @@ import { buildDynamicListContextValue } from '../common/dynamicListValue.js';
 import { publishStoredComponentResults, ticketRunDescription, ticketRunOriginOf, ticketRunTitle } from '../common/ticketRunContext.js';
 import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain } from '../common/subWorkflowCallGraph.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
-import { AI_AGENT_TOOLS_VERSION, aiAgentAllowedFolders, aiAgentLimitsSetByCard, aiAgentValueAfterRun, effectiveAiAgentConfig, aiAgentRunSettingsMismatch, aiAgentRunSettingsOf, cardAiAgentConfig, failedAiAgentRunRecord, freestyleAiAgentSettings, hasCredentialReference, IAiAgentConfig, IAiAgentRunRecord, IAiAgentRunSettings, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_TOOLS_VERSION, aiAgentAllowedFolders, aiAgentReadFolders, aiAgentLimitsSetByCard, aiAgentValueAfterRun, effectiveAiAgentConfig, aiAgentRunSettingsMismatch, aiAgentRunSettingsOf, cardAiAgentConfig, failedAiAgentRunRecord, freestyleAiAgentSettings, hasCredentialReference, IAiAgentConfig, IAiAgentRunRecord, IAiAgentRunSettings, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
 import { aiAgentStepDetails, IAiAgentCardDeps, runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
 import { AI_AGENT_NODE_RUNS_DIR, compactAiAgentRecordForNode, nodeFullRunFileName, nodeFullRunFileText } from '../../aiAgent/common/aiAgentOutput.js';
 import { aiAgentReadsMemory, buildCardMemoryText, ICardMemoryText, isCardMemoryOn, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
@@ -6910,6 +6910,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			const codingService = this.instantiationService.invokeFunction(accessor => accessor.get(ICodingToolsService));
 			let context: ICodingToolContext = {
 				allowedFolders: aiAgentAllowedFolders(config, wsFolder),
+				// CI-253: the workspace of the ticket (or the node) can always be read
+				readFolders: aiAgentReadFolders(config, wsFolder),
 				protectedFolders: await codingService.protectedFolders(),
 				permissions: config.agentTools,
 				keepEnvNames: config.agentKeepEnv,
@@ -6953,19 +6955,19 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					// (shown on the card afterwards); the run goes on with it right away
 					const f = where.node.field as IRuntimeCustomField & { agentFolders?: string[]; agentTools?: AiAgentPermissionId[]; agentToolsVersion?: number };
 					const patch: Record<string, unknown> = request.kind === 'folder'
-						? { agentFolders: [...new Set([...(Array.isArray(f.agentFolders) ? f.agentFolders : config.agentFolders ?? []), request.missing])] }
+						? { agentFolders: [...new Set([...(Array.isArray(f.agentFolders) ? f.agentFolders : config.agentFolders ?? []), ...requestFolders(request)])] }
 						: { agentTools: [...new Set([...(Array.isArray(f.agentTools) ? f.agentTools : config.agentTools), request.missing as AiAgentPermissionId])], agentToolsVersion: AI_AGENT_TOOLS_VERSION };
 					Object.assign(f, patch);
-					context = request.kind === 'folder' ? { ...context, allowedFolders: [...new Set([...context.allowedFolders, request.missing])] } : { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
+					context = request.kind === 'folder' ? { ...context, allowedFolders: [...new Set([...context.allowedFolders, ...requestFolders(request)])] } : { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
 					await this._patchNodeComponent(where.node.workflowUri, where.node.nodeId, String(f.id || fieldLabel), patch);
 					return;
 				}
 				if (freestyleCard && where.ticket) {
 					// CI-236: a Freestyle card keeps Always allow in its structure (its one set of settings), not in the value
 					const patch: IAiAgentConfig = request.kind === 'folder'
-						? { agentFolders: [...new Set([...(config.agentFolders ?? []), request.missing])] }
+						? { agentFolders: [...new Set([...(config.agentFolders ?? []), ...requestFolders(request)])] }
 						: { agentTools: [...new Set([...config.agentTools, request.missing as AiAgentPermissionId])], agentToolsVersion: AI_AGENT_TOOLS_VERSION };
-					context = request.kind === 'folder' ? { ...context, allowedFolders: [...new Set([...context.allowedFolders, request.missing])] } : { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
+					context = request.kind === 'folder' ? { ...context, allowedFolders: [...new Set([...context.allowedFolders, ...requestFolders(request)])] } : { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
 					const drop: (keyof IAiAgentConfig)[] = request.kind === 'folder' ? ['agentFolders'] : ['agentTools', 'agentToolsVersion', 'useWorkspaceMemory', 'agentToolsGrantedBy'];
 					drop.forEach(k => delete ticketConfig[k]);
 					Object.assign(field, patch);
@@ -6977,8 +6979,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					return;
 				}
 				if (request.kind === 'folder') {
-					ticketConfig.agentFolders = [...new Set([...(ticketConfig.agentFolders ?? config.agentFolders ?? []), request.missing])];
-					context = { ...context, allowedFolders: [...new Set([...context.allowedFolders, request.missing])] };
+					ticketConfig.agentFolders = [...new Set([...(ticketConfig.agentFolders ?? config.agentFolders ?? []), ...requestFolders(request)])];
+					context = { ...context, allowedFolders: [...new Set([...context.allowedFolders, ...requestFolders(request)])] };
 				} else {
 					ticketConfig.agentTools = [...new Set([...(ticketConfig.agentTools ?? config.agentTools), request.missing as AiAgentPermissionId])];
 					ticketConfig.agentToolsVersion = AI_AGENT_TOOLS_VERSION;

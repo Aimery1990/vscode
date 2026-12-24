@@ -96,7 +96,7 @@ const PERMISSION_DEFS: readonly Omit<IAiAgentPermission, 'tools'>[] = [
 	// CI-188 (ANYAG-0829): files of the allowed folders ("Folders the agent may use") and commands; CI-202: Read files on by default, the rest off
 	{
 		id: 'files.read', subject: 'files', action: 'read', label: 'Read files', changes: false, scoped: false,
-		help: 'The agent can list, read and search the files in the folders it may use. Files that likely hold secrets (.env, keys) are never read.'
+		help: 'The agent can list, read and search the files in the folders it may use and in the workspace of its ticket. Files that likely hold secrets (.env, keys) are never read.'
 	},
 	{
 		id: 'files.create', subject: 'files', action: 'create', label: 'Create files', changes: true, scoped: false,

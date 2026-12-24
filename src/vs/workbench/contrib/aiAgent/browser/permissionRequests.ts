@@ -172,7 +172,7 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 	const headIcon = r.kind === 'protected' || r.kind === 'wait' || r.kind === 'private' ? Codicon.lock : r.kind === 'risk' ? Codicon.warning : r.outside ? Codicon.folderOpened : Codicon.shield;
 	append(head, $(`span${ThemeIcon.asCSSSelector(headIcon)}`, { 'aria-hidden': 'true', style: 'color: var(--vscode-editorWarning-foreground, #cca700);' }));
 	append(head, $('span', undefined, r.heading ?? 'Permission needed'));
-	const sentence = append(box, $('div.anyagent-permission-request-sentence', { style: 'line-height: 1.45; word-break: break-word;' }, r.sentence));
+	const sentence = append(box, $('div.anyagent-permission-request-sentence', { style: 'line-height: 1.45; word-break: break-word; white-space: pre-line;' }, r.sentence));
 	// CI-246: the countdown line of a protected location (the 10 s card's sentence is its countdown)
 	const countdown = countsDown(r) ? (r.kind === 'wait' ? sentence : append(box, $('div.anyagent-permission-request-countdown', { style: 'line-height: 1.45; font-weight: 600;' }))) : undefined;
 	if (r.why) {

@@ -106,7 +106,7 @@ export interface IWebAgentLive {
 	readonly toolCalls: number;
 	readonly tokens: number;
 	readonly text: string;
-	readonly permissionRequest?: { readonly label?: string };
+	readonly permissionRequest?: { readonly label?: string; readonly kind?: string; readonly folders?: readonly string[] };
 	readonly result?: { readonly stopReason?: string; readonly error?: string; readonly progress?: unknown };
 }
 
@@ -199,7 +199,7 @@ export function agentCardStateForWeb(live: IWebAgentLive, mask: (text: string) =
 			tool_calls: live.toolCalls,
 			tokens: live.tokens,
 			...(text ? { text: mask(text) } : {}),
-			...(live.permissionRequest ? { waiting_permission: true, permission: mask(live.permissionRequest.label || 'a permission') } : {}),
+			...(live.permissionRequest ? { waiting_permission: true, permission: mask(live.permissionRequest.label || (live.permissionRequest.kind === 'folder' ? `to use ${live.permissionRequest.folders ? `${live.permissionRequest.folders.length} folders` : 'a folder'}` : 'a permission')) } : {}),
 			can_stop: true
 		};
 	}
