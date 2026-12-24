@@ -7076,6 +7076,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				// CI-212: the limits the card holds (with a key on the user's own server, the others are No limit)
 				limitsSetByCard: aiAgentLimitsSetByCard(templateConfig, ticketConfig),
 				onProgress: onMessage,
+				// CI-264: what came from protected locations is not saved with the card
+				...(logProtection ? { protection: logProtection } : {}),
 				...(where.saver ? { onStepDone: make => where.saver!.stepDone(make) } : {}),
 				...(runLog ? {
 					runLog: { add: raw => runLog.add(raw), setSecret: apiKey => { runLog.protection.secret = apiKey; } },

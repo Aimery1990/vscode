@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IFileBeforeAfter } from './fileProgress.js';
+import { PROTECTED_NOT_RECORDED } from './protectedRecord.js';
 
 /*
  * CI-259 (ANYAG-1040): restore points of the files an AI Agent card changes. A real run changed 12 files over 600 steps
@@ -71,6 +72,8 @@ export interface IRestoreFile {
 	why?: string;
 	/** Never copied (protected, may hold secrets). */
 	never?: boolean;
+	/** CI-264: in a protected location: its name is not saved either (known only while the run goes on). */
+	protected?: boolean;
 	/** The newest point before a change by somebody else that the run then built on. */
 	others?: number;
 }
@@ -86,12 +89,20 @@ export interface IRestoreIndex {
 	points: IRestorePoint[];
 	/** Files changed after RESTORE_LIMITS.files others. */
 	more?: string[];
+	/** CI-264: the marker, when files in protected locations were changed too. */
+	leftOut?: string;
 	/** The bytes of each kept content. */
 	sizes: Record<string, number>;
 }
 
 export function newRestoreIndex(id: string, key: string, at: string): IRestoreIndex {
 	return { v: 1, id, key, startedAt: at, usedAt: at, files: {}, points: [{ n: 1, kind: 'start', title: '', at, files: {} }], sizes: {} };
+}
+
+/** The record as it is saved: without the names of files in protected locations; the marker says that there were some. */
+export function savedRestoreIndex(index: IRestoreIndex): IRestoreIndex {
+	const files = Object.entries(index.files).filter(([, f]) => !f.protected);
+	return files.length === Object.keys(index.files).length ? index : { ...index, files: Object.fromEntries(files), leftOut: PROTECTED_NOT_RECORDED };
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

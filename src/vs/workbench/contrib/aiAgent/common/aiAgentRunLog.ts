@@ -19,9 +19,6 @@ export interface IRunLogLine {
 	readonly [key: string]: unknown;
 }
 
-/** How a line says what was left out because it is (or shows) something protected. */
-export const LEFT_OUT_OF_LOG = '[left out of this log]';
-
 // ----- names -----
 
 /** The first part of a card's log names (a ticket's card; a workflow node's card: node and card). */

@@ -25,8 +25,9 @@ import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, CARD_CONCLUSI
 import { IAiAgentRunInProgress } from '../common/aiAgentRunInProgress.js';
 import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
 import { ICodingToolRun, requestForAsk } from './codingToolsService.js';
-import { maskToolText } from './runLogProtection.js';
+import { maskToolText, RunLogProtection } from './runLogProtection.js';
 import { AiAgentRunRecorder, IRunLogRaw } from '../common/aiAgentRunRecorder.js';
+import { mapRecordTexts, PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
 import { TEXT_NOT_KNOWN } from './repoEvidence.js';
 import { RestorePointRun } from './restorePointRun.js';
 import { isRestoreLookup, RESTORE_POINTS_TOOL, RESTORE_POINTS_TOOL_DEF } from '../common/restorePoints.js';
@@ -227,10 +228,12 @@ export interface IAiAgentCardRunInput {
 	/** A short progress line for the ticket run (step messages). */
 	onProgress?(message: string): void;
 	/** CI-248: a step ended: `make` gives what is saved of the running run (AiAgentProgressSaver calls it when it writes). */
-	onStepDone?(make: () => IAiAgentRunInProgress): void;
+	onStepDone?(make: () => Promise<IAiAgentRunInProgress>): void;
 	/** CI-254: the log of this run (aiAgentRunLogWriter.ts): takes a line at once, never throws. `apiKey`: masked in it. */
 	readonly runLog?: { add(raw: IRunLogRaw): void; setSecret(apiKey: string | undefined): void };
 	onLogProblem?(err: unknown): void;
+	/** CI-264: keeps what came from protected locations out of the steps, the answer and the progress that are saved. */
+	readonly protection?: RunLogProtection;
 }
 
 const SCOPE_WORDS: Readonly<Record<AiAgentScope, string>> = {
@@ -409,6 +412,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 	}
 	const cts = new CancellationTokenSource(input.token);
 	const live = aiAgentLiveRuns.start(input.cardKey, c.agentMaxSteps ?? 0, cts);
+	const protection = input.protection ?? new RunLogProtection();
+	live.masker = () => protection.masker();
 	let record: IAiAgentRunRecord | undefined;
 	let logged: ((f: (r: AiAgentRunRecorder) => void) => void) | undefined;
 	let lastThinking: (() => string | undefined) | undefined;
@@ -552,13 +557,16 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		/** UI-173: step texts are kept whole (as the model saw them) up to the trace budget, so Copy copies them whole. */
 		let traceChars = 0;
 		const keep = (text: string) => {
-			const kept = cutText(text, traceTextLimit(traceChars));
+			const whole = protection.maskSeen(text);
+			const kept = cutText(whole, traceTextLimit(traceChars));
 			traceChars += kept.length;
-			if (kept !== text) {
-				log(r => r.cutTo(kept, text));
+			if (kept !== whole) {
+				log(r => r.cutTo(kept, whole));
 			}
 			return kept;
 		};
+		/** CI-264: what a review was given quotes the steps and their results: not kept once the run used something protected. */
+		const checkedArgs = (text: string) => protection.used ? PROTECTED_NOT_RECORDED : keep(text);
 		const thinking = new Map<number, string>();
 		// CI-254: the log of the run; a problem with it never touches the run
 		const recorder = input.runLog ? new AiAgentRunRecorder(raw => input.runLog!.add(raw)) : undefined;
@@ -574,6 +582,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		logged = log;
 		lastThinking = () => [...thinking.values()].join('\n\n');
 		input.runLog?.setSecret(model.provider.apiKey);
+		protection.secret = model.provider.apiKey;
 		log(r => r.start({
 			card: input.cardLabel, ticket: input.ticket?.id, goal: input.goal, rules: input.instructions, model: model.provider.model, provider: model.provider.providerId, settings: startLine,
 			limits: { steps: c.agentMaxSteps, seconds: c.agentTimeLimitSec, tokens: c.agentMaxTokens }, round
@@ -649,6 +658,28 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		/** CI-217: calls the user ran again after opening access (they reach the AI as normal tool results). */
 		const exchanges: IAgentToolExchange[] = [];
 		let ended = false;
+		/** CI-264: the calls (by id; the reads made for a call are "<id>/copy1") that touch a protected location, and those the user was asked about one for. */
+		const touching = new Set<string>();
+		const askedProtected = new Set<string>();
+		/** The changed files in protected locations: how the list of changes calls them. */
+		const protectedFiles = new Map<string, string>();
+		let taskKnown = false;
+		const judge = async (call: IAgentToolCall, args: Record<string, unknown>, result: string, notRun: boolean): Promise<boolean> => {
+			if (!input.protection) {
+				return false;
+			}
+			if (!taskKnown) {
+				taskKnown = true;
+				await protection.setOwnWords([input.goal, input.instructions, live.intent?.items.map(i => [i.title, i.doneWhen])]);
+			}
+			// (a text copied from a protected file, or a helper that read one)
+			const inside = [...touching].some(id => id.startsWith(`${call.id}/`));
+			const touched = await protection.judge({ tool: call.name, args, result, ...(notRun ? { notRun } : {}), ...(inside || askedProtected.has(call.id) ? { protected: true } : {}) });
+			if (touched && !call.id.endsWith('/seen')) {
+				touching.add(call.id);
+			}
+			return touched;
+		};
 		const runCoding = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
 			if (!deps.coding) {
 				return { text: JSON.stringify({ success: false, error: `${call.name} cannot run here (files and commands are only available in the desktop app).` }), isError: true };
@@ -682,6 +713,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				ask: request => askOnCard(request, token),
 				confirm: async (request, a) => coding.confirmAnswer ? coding.confirmAnswer(request, a, who) : request.kind !== 'protected',
 				onAnswer: (request, a) => {
+					if (request.kind === 'protected' || a.marks?.length) {
+						askedProtected.add(call.id);
+					}
 					// CI-216: every read outside the project is listed in the run's summary
 					if (request.outside && isAllowAnswer(a)) {
 						outsideReads.push(outsideReadLine(request));
@@ -706,7 +740,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 						const base = codingContext();
 						const again = await coding.run(call.name, call.args, CancellationToken.None, { ...base, restore: undefined, protectedWaitMs: 0, approvedProtected: [...(base.approvedProtected ?? []), ...once] });
 						log(r => r.ranAgain(call.name, call.args, again.text));
-						exchanges.push({ name: call.name, args: call.args, text: maskToolText(again.text), ...(again.isError ? { isError: true } : {}) });
+						await protection.judge({ tool: call.name, args: call.args, result: maskToolText(again.text), protected: true });
+						exchanges.push({ name: call.name, args: call.args, text: maskToolText(again.text), protected: true, ...(again.isError ? { isError: true } : {}) });
 						return 'Ran again. The AI gets the new result in its next step.';
 					}
 				})];
@@ -721,6 +756,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				// CI-208: a file the AI read (the safety net compares long retyped texts with it)
 				readFiles.add(call.args.path);
 			}
+			const touched = await judge(call, call.args, maskToolText(r.text), !!r.notRun || !!r.ask);
 			for (const file of r.file ? [r.file] : r.restored?.files ?? []) {
 				if (!filesBefore.has(file.path)) {
 					const first = r.restored ? commandChanged.get(file.path)?.before : undefined;
@@ -729,7 +765,13 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				const before = filesBefore.get(file.path);
 				filesAfter.set(file.path, file.after);
 				const item = fileChangeItem(file.path, before, file.after, call.name, unifiedDiff(shownPath(file.path), before, file.after), shownPath(file.path));
-				live.changes = setFileChange(live.changes, file.path, item);
+				if (input.protection && await protection.holds(file.path)) {
+					const id = protectedFiles.get(file.path) ?? `protected-${protectedFiles.size + 1}`;
+					protectedFiles.set(file.path, id);
+					live.changes = setFileChange(live.changes, id, item && { kind: item.kind, id, title: PROTECTED_NOT_RECORDED, open: item.open, target: '', tool: item.tool, what: item.what });
+				} else {
+					live.changes = setFileChange(live.changes, file.path, item);
+				}
 				if (r.restored && commandChanged.has(file.path)) {
 					commandChanged.set(file.path, { ...commandChanged.get(file.path)!, after: file.after });
 				}
@@ -754,7 +796,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			if (r.command) {
 				// CI-251: what the files and git show it changed
 				const effect = maskToolText(effectText(commandFiles.map(f => producedName(f.path)), commits));
-				live.changes = [...live.changes, commandChangeItem(++commandCount, r.command.command, r.command.cwd, r.command.exitCode, r.command.status, effect, classifyCommand(r.command.command, isWindows).kind === 'read')];
+				live.changes = [...live.changes, commandChangeItem(++commandCount, touched ? PROTECTED_NOT_RECORDED : r.command.command, r.command.cwd, r.command.exitCode, r.command.status, effect, classifyCommand(r.command.command, isWindows).kind === 'read')];
 			}
 			if (r.component) {
 				live.changes = [...live.changes, componentChangeItem(++componentCount, r.component.type, r.component.label, r.component.status, r.component.durationMs)];
@@ -765,7 +807,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			// CI-249: a command that passed counts, unless all it can do is read
 			const passed = r.command?.exitCode === 0 && classifyCommand(r.command.command, isWindows).kind !== 'read' ? maskToolText(r.command.command) : undefined;
 			return {
-				text: maskToolText(r.text), isError: r.isError, ...(notRun ? { notRun } : {}), ...(r.isError ? {} : {
+				text: maskToolText(r.text), isError: r.isError, ...(input.protection ? { protected: touched } : {}), ...(notRun ? { notRun } : {}), ...(r.isError ? {} : {
 					...producedBy([...(r.file ? [r.file] : []), ...commandFiles, ...(r.restored?.files ?? []), ...commits.map(x => ({ path: commitName(x), after: x.id }))], passed),
 					...(changedFiles.length ? { changedFiles } : {}),
 					...(commits.length ? { commits } : {}),
@@ -831,7 +873,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				entries.push({ step: live.step, kind: 'text', text: keep(live.text.trim()) });
 				live.text = '';
 			}
-			entries.push({ step: live.step, kind: 'text', args: keep(referenceStepArgs(result, deps.coding?.context.allowedFolders ?? [])), text: keep(referenceStepText(result, goesOn)), durationMs: Date.now() - started, sub: { tool: REFERENCE_CHECK, model: REFERENCE_CHECK_BY, step: n } });
+			entries.push({ step: live.step, kind: 'text', args: checkedArgs(referenceStepArgs(result, deps.coding?.context.allowedFolders ?? [])), text: keep(referenceStepText(result, goesOn)), durationMs: Date.now() - started, sub: { tool: REFERENCE_CHECK, model: REFERENCE_CHECK_BY, step: n } });
 			input.onProgress?.(`Step ${live.step} · reference check: ${referenceStepSummary(result, goesOn)}`);
 			if (result.missing.length > 0 && !goesOn) {
 				const note = referenceUnverifiedNotice(result);
@@ -914,7 +956,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				live.text = '';
 			}
 			if (review.entry) {
-				entries.push({ step: live.step, kind: 'text', ...review.entry, args: keep(review.entry.args ?? ''), text: keep(review.entry.text ?? '') });
+				entries.push({ step: live.step, kind: 'text', ...review.entry, args: checkedArgs(review.entry.args ?? ''), text: keep(review.entry.text ?? '') });
 				input.onProgress?.(`Step ${live.step} · review of the work (${review.entry.sub?.model})`);
 				if (review.notice && !checkNotices.includes(review.notice)) {
 					checkNotices.push(review.notice);
@@ -956,7 +998,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				entries.push({ step: live.step, kind: 'text', text: keep(live.text.trim()) });
 				live.text = '';
 			}
-			entries.push({ step: live.step, kind: 'text', args: keep(run.request), text: keep(`${completionStepText(verdict, run.error)}${confirmed?.ignored ? `\n${FALSE_CLAIM_IGNORED}` : ''}`), ...(run.error ? { isError: true } : {}), durationMs: run.durationMs, sub: { tool: COMPLETION_CHECK, model: run.model, step: n } });
+			entries.push({ step: live.step, kind: 'text', args: checkedArgs(run.request), text: keep(`${completionStepText(verdict, run.error)}${confirmed?.ignored ? `\n${FALSE_CLAIM_IGNORED}` : ''}`), ...(run.error ? { isError: true } : {}), durationMs: run.durationMs, sub: { tool: COMPLETION_CHECK, model: run.model, step: n } });
 			input.onProgress?.(`Step ${live.step} · completion check (${run.model})`);
 			// UI-186 (ANYAG-0905): an answer that says a change was made that failed or was never made gets a notice (like
 			// the CI-141 warning of tickets the run never touched)
@@ -1029,7 +1071,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				const remind = noProgress.onResult(call.name, repeat.text, true, call.args) === 'remind';
 				return { text: remind ? `${repeat.text}\n\n${lang(NO_PROGRESS_NOTE)}` : repeat.text, blocked: repeat.text, notRun: { by: 'skipped' } };
 			}
-			let outcome = await invokeToolOnce(call, token, budget);
+			let outcome = await invokeJudged(call, token, budget);
 			if (!ends) {
 				delivery.note(call, outcome);
 				refSeen.add(outcome.text, !!outcome.isError || !!outcome.blocked, call.args);
@@ -1181,6 +1223,14 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			return { ok: true, call: { ...call, args: prepared.args }, notes: prepared.notes };
 		};
+		/** CI-264: runs a call and says whether it touches a protected location. */
+		const invokeJudged = async (call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome> => {
+			const o = await invokeToolOnce(call, token, budget);
+			if (!input.protection || o.protected !== undefined || call.name === GOAL_NOT_REACHED_TOOL || call.name === SUBMIT_FINAL_ANSWER_TOOL) {
+				return o;
+			}
+			return { ...o, protected: await judge(call, sentParameters.get(call.id) ?? call.args, o.text, !!o.blocked || !!o.notRun) };
+		};
 		const invokeToolOnce = async (call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome> => {
 			if (json && call.name === SUBMIT_FINAL_ANSWER_TOOL) {
 				if (!Object.prototype.hasOwnProperty.call(call.args, 'answer')) {
@@ -1231,7 +1281,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					tools: exploreTools,
 					allowedFolders: readableFolders(),
 					guard: exploreGuard,
-					invoke: (sub, t) => invokeToolOnce({ ...sub, id: `${call.id}/${sub.id}` }, t),
+					invoke: (sub, t) => invokeJudged({ ...sub, id: `${call.id}/${sub.id}` }, t),
 					onStep: s => input.onProgress?.(`Step ${live.step} · ${EXPLORE_TOOL} (${s.model}) · ${s.tool ?? 'answer'}`)
 				}, call.args, token, budget);
 				exploreSteps.set(call.id, run.steps);
@@ -1287,6 +1337,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					special: async result => requestForAsk(result as Partial<ICodingToolRun> & { text: string }, { id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: parameters, why: call.why, protectedWaitMs: coding.context.protectedWaitMs }),
 					confirm: async (request, a) => coding.confirmAnswer ? coding.confirmAnswer(request, a, who) : request.kind !== 'protected',
 					ask: request => askOnCard(request, token),
+					onAnswer: request => {
+						if (request.kind === 'protected') {
+							askedProtected.add(call.id);
+						}
+					},
 					persist: async request => { await deps.persistGrant?.(request); }
 				}) : await invokeAsking(parameters);
 				const { text, isError, notRun } = ran;
@@ -1379,14 +1434,17 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				bind: holds => { fileReads.bind(holds); noProgress.bind(holds); }
 			},
 			// CI-259: a restore point after each finished item; the reminder when the task asks for commits
-			...(restore ? { onItemFinished: (item: string) => restore.keep(item), ...(allowed.has(RUN_COMMAND_TOOL) ? { notCommitted: () => restore.notCommitted() } : {}) } : {}),
+			...(restore ? { onItemFinished: async (item: string) => restore.keep((await protection.masker())(item)), ...(allowed.has(RUN_COMMAND_TOOL) ? { notCommitted: () => restore.notCommitted() } : {}) } : {}),
 			// CI-248: the progress is saved while the run goes on, so a crash or restart does not lose it
-			onStepDone: input.onStepDone ? state => input.onStepDone!(() => {
+			// CI-264: without what came from protected locations
+			...(input.protection ? { maskSaved: (text: string) => protection.maskSeen(text) } : {}),
+			onStepDone: input.onStepDone ? state => input.onStepDone!(async () => {
 				const s = state();
 				const done = whatWasDone(trace, live.changes, firstFolder);
 				const totals: IAiAgentRoundTotals = { steps: s.steps, toolCalls: s.toolCalls, input: s.usage.input, output: s.usage.output, cached: s.usage.cached ?? 0, durationMs: Date.now() - startedAt };
 				const progress = withPoints(buildAiAgentProgress({ loop: s.progress, partialAnswer: '', whatWasDone: done, rounds: round, totals: input.resume ? addTotals(input.resume.totals, totals) : totals, apiKey: model.provider.apiKey, earlier: input.resume }));
-				return { version: 1, startedAt: new Date(startedAt).toISOString(), savedAt: progress.savedAt, steps: s.steps, toolCalls: s.toolCalls, model: model.provider.model, provider: model.provider.providerId, whatWasDone: maskSecretsInTextForWeb(redactSecret(done, model.provider.apiKey)), progress };
+				const saved: IAiAgentRunInProgress = { version: 1, startedAt: new Date(startedAt).toISOString(), savedAt: progress.savedAt, steps: s.steps, toolCalls: s.toolCalls, model: model.provider.model, provider: model.provider.providerId, whatWasDone: maskSecretsInTextForWeb(redactSecret(done, model.provider.apiKey)), progress };
+				return mapRecordTexts(saved, await protection.masker());
 			}) : undefined,
 			// UI-190: the loop asked the agent to fix a wrong change first: the answer it had written stays in the steps
 			onAnswerSentBack: () => {
@@ -1447,15 +1505,15 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 							kind: e.outcome.blocked || e.outcome.notRun ? 'blocked' : 'tool',
 							tool: e.call.name,
 							// CI-175: arguments that were not valid JSON: what the AI sent (the call was not run)
-							args: keep(maskToolText(e.call.argsProblem ? e.call.argsProblem.raw : JSON.stringify(sentParameters.get(e.call.id) ?? e.call.args))),
-							text: keep(e.call.argsProblem ? `${toolArgsProblemSummary(e.call.argsProblem)}, so the tool was not run.\nOriginal error: ${e.call.argsProblem.parserError}` : (e.outcome.blocked ?? e.outcome.text)),
+							args: e.outcome.protected ? PROTECTED_NOT_RECORDED : keep(maskToolText(e.call.argsProblem ? e.call.argsProblem.raw : JSON.stringify(sentParameters.get(e.call.id) ?? e.call.args))),
+							text: e.outcome.protected ? PROTECTED_NOT_RECORDED : keep(e.call.argsProblem ? `${toolArgsProblemSummary(e.call.argsProblem)}, so the tool was not run.\nOriginal error: ${e.call.argsProblem.parserError}` : (e.outcome.blocked ?? e.outcome.text)),
 							...(e.outcome.isError && !e.outcome.blocked && !e.outcome.notRun ? { isError: true } : {}),
 							...(e.outcome.notRun ? { notRun: e.outcome.notRun } : {}),
 							durationMs: e.durationMs
 						});
 						// CI-193: the helper's own steps, nested under its call (each with the model that made it)
 						for (const s of exploreSteps.get(e.call.id) ?? []) {
-							trace.push({ step: e.step, kind: s.kind, ...(s.tool ? { tool: s.tool } : {}), ...(s.args !== undefined ? { args: keep(maskToolText(s.args)) } : {}), ...(s.text !== undefined ? { text: keep(maskToolText(s.text)) } : {}), ...(s.isError ? { isError: true } : {}), ...(s.durationMs !== undefined ? { durationMs: s.durationMs } : {}), sub: { tool: EXPLORE_TOOL, model: s.model, step: s.step } });
+							trace.push({ step: e.step, kind: s.kind, ...(s.tool ? { tool: s.tool } : {}), ...(s.args !== undefined ? { args: s.protected ? PROTECTED_NOT_RECORDED : keep(maskToolText(s.args)) } : {}), ...(s.text !== undefined ? { text: s.protected ? PROTECTED_NOT_RECORDED : keep(maskToolText(s.text)) } : {}), ...(s.isError ? { isError: true } : {}), ...(s.durationMs !== undefined ? { durationMs: s.durationMs } : {}), sub: { tool: EXPLORE_TOOL, model: s.model, step: s.step } });
 						}
 						exploreSteps.delete(e.call.id);
 						// CI-196: the completion check of a submitted answer
@@ -1681,6 +1739,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			...(result.wrappedUp ? { wrappedUp: result.wrappedUp } : {}),
 			...(result.intent ? { intent: concluded && !noFurther ? answeredByConclusion(result.intent) : result.intent } : {})
 		};
+		record = await protection.record(record);
 		return record;
 	} finally {
 		const end = record ?? emptyRecord('error', 'The run ended unexpectedly.', startedAt);

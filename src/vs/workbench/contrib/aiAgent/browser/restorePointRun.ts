@@ -9,7 +9,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { FileSystemProviderCapabilities, IFileService } from '../../../../platform/files/common/files.js';
 import { isLikelySecretPath, looksBinary, unifiedDiff } from '../common/codingTools.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
-import { contentsAt, dropPoint, holdsSecret, IRestoreIndex, IRestoreKept, IRestorePathCheck, IRestorePoint, IRestoreRefused, IRestoreToolRun, IRestoreWatch, keptBytes, newRestoreIndex, NOT_KEPT, parseRestoreIndex, pointTitle, RESTORE_LIMITS, RestoreContent, RestorePointKind, someNames, unusedContents } from '../common/restorePoints.js';
+import { contentsAt, dropPoint, holdsSecret, IRestoreIndex, IRestoreKept, IRestorePathCheck, IRestorePoint, IRestoreRefused, IRestoreToolRun, IRestoreWatch, keptBytes, newRestoreIndex, NOT_KEPT, parseRestoreIndex, pointTitle, RESTORE_LIMITS, RestoreContent, RestorePointKind, savedRestoreIndex, someNames, unusedContents } from '../common/restorePoints.js';
 import { TEXT_NOT_KNOWN } from './repoEvidence.js';
 
 /*
@@ -156,11 +156,14 @@ export class RestorePointRun implements IRestoreWatch {
 	/** A file the run changes for the first time: its content goes into point 1. False: too many files. */
 	private async track(path: string, before: Now): Promise<boolean> {
 		if (this.paths.length >= RESTORE_LIMITS.files) {
-			this.index.more = [...new Set([...this.index.more ?? [], path])].slice(0, 100);
+			if (!await this.host.isProtected(path)) {
+				this.index.more = [...new Set([...this.index.more ?? [], path])].slice(0, 100);
+			}
 			return false;
 		}
-		const never = isLikelySecretPath(path) || await this.host.isProtected(path);
-		this.index.files[path] = { last: NOT_KEPT, ...(never ? { never, why: 'protected, or may hold secrets' } : {}) };
+		const hidden = await this.host.isProtected(path);
+		const never = hidden || isLikelySecretPath(path);
+		this.index.files[path] = { last: NOT_KEPT, ...(never ? { never, why: 'protected, or may hold secrets' } : {}), ...(hidden ? { protected: true } : {}) };
 		if (never) {
 			return true;
 		}
@@ -211,7 +214,7 @@ export class RestorePointRun implements IRestoreWatch {
 		const file = URI.joinPath(this.host.root, this.index.id, 'index.json');
 		const atomic = this.host.files.hasCapability(file, FileSystemProviderCapabilities.FileAtomicWrite);
 		try {
-			await this.host.files.writeFile(file, VSBuffer.fromString(JSON.stringify(this.index)), atomic ? { atomic: { postfix: '.tmp' } } : undefined);
+			await this.host.files.writeFile(file, VSBuffer.fromString(JSON.stringify(savedRestoreIndex(this.index))), atomic ? { atomic: { postfix: '.tmp' } } : undefined);
 		} catch (err) {
 			this.saveError ??= errText(err);
 			throw err;
@@ -392,6 +395,7 @@ export class RestorePointRun implements IRestoreWatch {
 			points: used ? this.index.points.map(p => `${p.n}: ${pointTitle(p)}${p.kind === 'start' ? '' : ` (${this.names(Object.keys(p.files))})`}`) : [],
 			...(used ? { files_you_changed: this.paths.map(p => this.host.shown(p)) } : { note: 'You changed no file yet.' }),
 			...(left.length ? { some_contents_not_kept: left } : {}),
+			...(this.index.leftOut ? { files_of_earlier_rounds: this.index.leftOut } : {}),
 			...(this.index.more?.length ? { too_many_files: `only the first ${RESTORE_LIMITS.files} are kept, not: ${this.names(this.index.more)}` } : {})
 		};
 	}

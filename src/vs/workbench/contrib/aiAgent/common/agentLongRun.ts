@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { PROTECTED_NOT_RECORDED } from './protectedRecord.js';
 import { IShrinkableText } from './toolResultFit.js';
 
 /*
@@ -121,8 +122,8 @@ export function toolLabel(name: string, args: unknown): string {
 
 /** One item of what the model saw and did in a run, in order. */
 export type AgentLogItem =
-	| { readonly kind: 'assistant'; readonly text: string; readonly calls: readonly { readonly name: string; readonly args: unknown }[] }
-	| { readonly kind: 'tool'; readonly name: string; readonly args: unknown; readonly text: string; readonly isError?: boolean }
+	| { readonly kind: 'assistant'; readonly text: string; readonly calls: readonly { readonly name: string; readonly args: unknown; /** CI-264: it has not ended, so it is not known yet whether it touches a protected location. */ running?: boolean; protected?: boolean }[] }
+	| { readonly kind: 'tool'; readonly name: string; readonly args: unknown; readonly text: string; readonly isError?: boolean; /** CI-264: it touches a protected location. */ readonly protected?: boolean }
 	| { readonly kind: 'user'; readonly text: string };
 
 export interface ITranscriptOptions {
@@ -136,6 +137,8 @@ export interface ITranscriptOptions {
 	readonly runAgainNote?: boolean;
 	/** CI-247: results that are given whole elsewhere in the same message. */
 	readonly givenWhole?: ReadonlySet<AgentLogItem>;
+	/** CI-264: the transcript is saved: calls that touch a protected location are left out, the texts are masked with this. */
+	readonly saved?: (text: string) => string;
 }
 
 export const NOTES_TRANSCRIPT: ITranscriptOptions = { maxChars: 100000, recentResults: 6, recentResultChars: 4000, olderResultChars: 2500 };
@@ -158,19 +161,21 @@ export const KEPT_READS_TITLE = '"FILES YOU READ LAST"';
 export function renderTranscript(items: readonly AgentLogItem[], o: ITranscriptOptions): string {
 	const toolIdx = items.map((it, i) => it.kind === 'tool' ? i : -1).filter(i => i >= 0);
 	const recent = new Set(toolIdx.slice(-Math.max(0, o.recentResults)));
+	const safe = o.saved ?? (t => t);
+	const label = (c: { readonly name: string; readonly args: unknown; readonly running?: boolean; readonly protected?: boolean }) => o.saved && c.running ? `${c.name} (it had not ended when this was saved)` : o.saved && c.protected ? `${c.name} (${PROTECTED_NOT_RECORDED})` : safe(toolLabel(c.name, c.args));
 	const blocks = items.map((it, i) => {
 		switch (it.kind) {
 			case 'assistant': {
-				const calls = it.calls.map(c => `  - calls ${toolLabel(c.name, c.args)}`).join('\n');
-				return `Agent:${it.text.trim() ? ` ${cut(it.text.trim(), 2000)}` : ''}${calls ? `\n${calls}` : ''}`;
+				const calls = it.calls.map(c => `  - calls ${label(c)}`).join('\n');
+				return `Agent:${it.text.trim() ? ` ${cut(safe(it.text.trim()), 2000)}` : ''}${calls ? `\n${calls}` : ''}`;
 			}
 			case 'tool':
 				if (o.givenWhole?.has(it)) {
 					return `Result of ${toolLabel(it.name, it.args)}: whole, under ${KEPT_READS_TITLE}`;
 				}
-				return `Result of ${toolLabel(it.name, it.args)}${it.isError ? ' (failed)' : ''}:\n${(o.runAgainNote ? cutRunAgain : cut)(it.text, recent.has(i) ? o.recentResultChars : o.olderResultChars)}`;
+				return `Result of ${label(it)}${it.isError ? ' (failed)' : ''}:\n${(o.runAgainNote ? cutRunAgain : cut)(o.saved && it.protected ? PROTECTED_NOT_RECORDED : safe(it.text), recent.has(i) ? o.recentResultChars : o.olderResultChars)}`;
 			case 'user':
-				return `Message to the agent: ${cut(it.text, 1500)}`;
+				return `Message to the agent: ${cut(safe(it.text), 1500)}`;
 		}
 	});
 	let total = blocks.reduce((n, b) => n + b.length + 2, 0);

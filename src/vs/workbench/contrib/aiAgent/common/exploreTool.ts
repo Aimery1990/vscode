@@ -165,6 +165,8 @@ export interface IExploreStep {
 	readonly args?: string;
 	readonly text?: string;
 	readonly isError?: boolean;
+	/** CI-264: it touches a protected location. */
+	readonly protected?: boolean;
 	readonly durationMs?: number;
 	/** The model that made this step. */
 	readonly model: string;

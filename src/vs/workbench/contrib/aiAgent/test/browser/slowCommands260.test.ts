@@ -221,6 +221,6 @@ suite('CI-260 slow commands', () => {
 		// what was allowed for one call only is not kept in a file
 		const once = t.call({ command: 'node big.js' }, { ...t.ctx, approvedProtected: ['x'] });
 		(await t.until(3)).end({ stdout: 'y'.repeat(5000) });
-		assert.strictEqual((await once).data.output_file, undefined);
+		assert.strictEqual((await once).data.output_file, 'Protected content, not recorded.', 'CI-264: it is in no file, and the result says so');
 	}));
 });
