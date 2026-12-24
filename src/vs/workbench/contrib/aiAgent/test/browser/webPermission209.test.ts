@@ -68,7 +68,7 @@ suite('UI-209: the requests of AI Agent cards answered from AnyAgent Web', () =>
 		assert.strictEqual(w.heading, 'Outside this project');
 		assert.strictEqual(w.sentence, r.sentence.split(HOME).join('~'));
 		assert.strictEqual(w.why, 'to read the notes');
-		assert.deepStrictEqual(w.buttons.map(b => b.label), ['Allow once', 'Always allow: add folder ~/notes', 'Don\'t allow']);
+		assert.deepStrictEqual(w.buttons.map(b => b.label), ['Allow once', 'Always allow: add folder ~/notes (read and change)', 'Don\'t allow']);
 		assert.match(w.details!.text, /~\/notes\/a\.md/);
 		assert.ok(!w.details!.text.includes('abcdef123456'));
 		assert.strictEqual(w.masked, true);
