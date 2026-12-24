@@ -39,7 +39,7 @@ suite('UI-174 AI Agent copy whole run (view)', () => {
 	test('UI-175: the Steps header icon copies the whole run; Copy answer sits in the answer box; no copy buttons in the Answer header', () => {
 		const { el, copied } = render({ running: false, maxSteps: 200, trace: [], notices: [], record: rec, title: 'Coder' });
 		try {
-			assert.strictEqual(el.querySelector('.ai-agent-answer-box .acc-section-header button'), null, 'no buttons in the Answer header');
+			assert.strictEqual(el.querySelector('.ai-agent-answer-box .acc-section-header button:not(.acc-output-format)'), null, 'no buttons in the Answer header');
 			assert.strictEqual(el.querySelector('.ai-agent-copy-run'), null, 'the top copy-all is gone');
 			const all = el.querySelector('details.ai-agent-steps > summary .ai-agent-copy-all-steps') as HTMLButtonElement;
 			assert.strictEqual(all.textContent, '', 'the copy icon only');

@@ -41,7 +41,7 @@ suite('UI-175 AI Agent copy while running (view)', () => {
 			assert.strictEqual(all.getAttribute('aria-label'), 'Copy all steps');
 			assert.match(all.title, /^Copy all steps/);
 			assert.strictEqual(el.querySelectorAll('.ai-agent-copy-all-steps').length, 1, 'one copy-all button only');
-			assert.strictEqual(el.querySelector('.ai-agent-answer-box .acc-section-header button'), null, 'none in the Answer header');
+			assert.strictEqual(el.querySelector('.ai-agent-answer-box .acc-section-header button:not(.acc-output-format)'), null, 'none in the Answer header');
 			// the run goes on after the drawing; the click copies the steps now
 			liveTrace.push({ step: 2, kind: 'tool', tool: 'tool_b', args: '{}', text: 'failed hard', isError: true });
 			live.step = 2;

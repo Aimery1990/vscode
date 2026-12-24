@@ -9,6 +9,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { shortenForDisplay } from '../common/fullCopyText.js';
 import { IPromptCheckResult, IPromptTurn, promptCheckLine } from '../common/promptChat.js';
 import { accButton, accIconButton } from './componentCardStyles.js';
+import { IOutputFormatHost, OutputFormatView, plainOutput } from './outputFormatView.js';
 
 /*
  * CI-221: the AI Prompt card's conversation on the ticket page: the message list (shown when there is more than one
@@ -60,11 +61,16 @@ export function createPromptChatElements(): IPromptChatElements {
 	};
 }
 
+/** UI-217: the answer of one round, for the user's choice (the output box shows round 0 until there is a second one). */
+export function promptRoundPlace(card: string, round: number): string {
+	return `${card}#${round}`;
+}
+
 function whoOf(t: IPromptTurn): string {
 	return t.by === 'follow-up' ? 'Follow-up prompt' : t.by === 'fix' ? 'Fix request' : 'You';
 }
 
-function bubble(kind: 'user' | 'ai', who: string, text: string, shownChars: number | undefined, actions: IPromptChatViewActions, extra?: HTMLElement): HTMLElement {
+function bubble(kind: 'user' | 'ai', who: string, text: string, shownChars: number | undefined, actions: IPromptChatViewActions, extra?: HTMLElement, format?: OutputFormatView): HTMLElement {
 	const shown = shortenForDisplay(text, shownChars);
 	const copy = accIconButton(Codicon.copy, kind === 'user' ? 'Copy this message' : 'Copy this answer', undefined, 'prompt-chat-copy-btn');
 	copy.onclick = e => {
@@ -72,20 +78,28 @@ function bubble(kind: 'user' | 'ai', who: string, text: string, shownChars: numb
 		e.stopPropagation();
 		actions.copy(text, kind === 'user' ? 'message' : 'answer');
 	};
+	const textBox = $('div.prompt-chat-msg-text', undefined, shown.text);
+	const hint = $(`div.prompt-chat-msg-hint${shown.shortened ? '' : '.acc-hidden'}`, undefined, 'Shown shortened. Copy gets the full text.');
+	// UI-217: an answer with Markdown has its own button "Formatted" / "Plain text"
+	format?.show(textBox, plainOutput(text, hint));
 	return $(`div.prompt-chat-msg.prompt-chat-msg-${kind}`, undefined,
 		$('div.prompt-chat-msg-header', undefined,
 			$('span.prompt-chat-msg-who', undefined, who),
 			...(extra ? [extra] : []),
 			$('span.prompt-chat-msg-spacer'),
+			...(format ? [format.button] : []),
 			copy
 		),
-		$('div.prompt-chat-msg-text', undefined, shown.text),
-		...(shown.shortened ? [$('div.prompt-chat-msg-hint', undefined, 'Shown shortened. Copy gets the full text.')] : [])
+		textBox,
+		...(shown.shortened || format ? [hint] : [])
 	);
 }
 
-/** Draws the conversation, the check result and the reply box from `state`. The reply box keeps its typed text. */
-export function renderPromptChat(els: IPromptChatElements, state: IPromptChatViewState, actions: IPromptChatViewActions): void {
+/**
+ * Draws the conversation, the check result and the reply box from `state`. The reply box keeps its typed text. `format`
+ * (UI-217): the page's formatted / plain text choices; each answer has its own.
+ */
+export function renderPromptChat(els: IPromptChatElements, state: IPromptChatViewState, actions: IPromptChatViewActions, format?: { readonly host: IOutputFormatHost; readonly card: string }): void {
 	// the conversation (only with more than one turn: one question, one answer looks as before)
 	clearNode(els.list);
 	const showList = state.turns.length > 1 || (!!state.pending && state.turns.length > 0);
@@ -94,7 +108,7 @@ export function renderPromptChat(els: IPromptChatElements, state: IPromptChatVie
 		state.turns.forEach((t, i) => {
 			append(els.list, bubble('user', whoOf(t), t.user, USER_SHOWN_CHARS, actions));
 			const isFinal = i === state.turns.length - 1 && !state.pending;
-			append(els.list, bubble('ai', 'AI', t.answer, undefined, actions, isFinal ? $('span.acc-pill.prompt-chat-final-pill', { title: 'The card\'s value: later cards get this answer' }, 'Final answer') : undefined));
+			append(els.list, bubble('ai', 'AI', t.answer, undefined, actions, isFinal ? $('span.acc-pill.prompt-chat-final-pill', { title: 'The card\'s value: later cards get this answer' }, 'Final answer') : undefined, new OutputFormatView(format?.host, promptRoundPlace(format?.card ?? '', i))));
 		});
 		if (state.pending) {
 			append(els.list, bubble('user', 'You', state.pending, USER_SHOWN_CHARS, actions));

@@ -69,8 +69,22 @@ export function linkOwnStepLines(host: HTMLElement, links: IStepLinks): void {
 		}
 		if (el.tagName !== 'P') {
 			linkOwnStepLines(el, links);
-		} else if (isOwnStepLine(el.textContent ?? '')) {
-			for (const node of Array.from(el.childNodes)) {
+			continue;
+		}
+		// UI-217: a line break ends a line (where single line breaks are shown)
+		const lines: ChildNode[][] = [[]];
+		for (const node of Array.from(el.childNodes)) {
+			if (node.nodeName === 'BR') {
+				lines.push([]);
+			} else {
+				lines[lines.length - 1].push(node);
+			}
+		}
+		for (const line of lines) {
+			if (!isOwnStepLine(line.map(n => n.textContent ?? '').join(''))) {
+				continue;
+			}
+			for (const node of line) {
 				if (node.nodeType === 3 && node.textContent) {
 					const span = $('span');
 					appendWithStepLinks(span, node.textContent, links);

@@ -104,6 +104,7 @@ import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { aiAgentRunOfNode, fullAiAgentRunForNode, isNodeFullRunFile, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { buildComponentOutputModel } from '../common/componentOutputModel.js';
 import { renderComponentOutputView } from './componentOutputView.js';
+import { IOutputFormatHost, OutputFormatHost, OutputFormatView } from './outputFormatView.js';
 import { renderUndefinedVariablesWarning } from './undefinedVariablesWarning.js';
 import { addVariablesToInputs, findUndefinedCardVariables, ICardUndefinedVariables, inputCandidateNames, usedByMap } from '../common/selfContainedInputs.js';
 import { AI_AGENT_CONFIG_KEYS, IAiAgentRunRecord, migrateAiAgentContextCards, pickAiAgentConfig, shownAiAgentMaxSteps } from '../../aiAgent/common/aiAgentConfig.js';
@@ -232,6 +233,8 @@ const SECRET_HTTP_NAME = /authorization|token|api[-_]?key|apikey|secret|password
 
 /** CI-153: the full text of each AI Prompt test output box (the box may show it shortened). */
 const promptOutputFullText = new WeakMap<HTMLElement, string>();
+/** UI-217: the "Formatted" / "Plain text" button of an output box. */
+const promptOutputFormat = new WeakMap<HTMLElement, OutputFormatView>();
 
 export class CustomModuleSchemaEditor extends EditorPane {
 	/** CI-220: the Quiz views of the designer, by card (the previous one is disposed when the card is drawn again). */
@@ -4582,6 +4585,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						running: false, maxSteps: shownAiAgentMaxSteps(migrateAiAgentContextCards(pickAiAgentConfig(field), {}).template), trace: [], notices: [],
 						record: nodeAgentRun?.record, logText: nodeAgentRun?.log, toolsUsed: nodeAgentRun?.toolsUsed,
 						emptyHint: OUTPUT_EMPTY_HINTS[isFlowchartNodeMode ? 'node' : 'template'], title: field.label || field.id,
+						format: { host: this._outputFormat, card: this._outputFormatCard(field) },
 						// UI-173: Copy / Copy all steps copy the full steps of the run (its file), not the node's shortened ones
 						...(nodeAgentRun ? { loadFull: () => this._loadNodeFullAiAgentRun(nodeAgentRun.record) } : {}),
 						...(runList ? { openLog: () => { void runList.open(); }, runList } : {})
@@ -6430,18 +6434,21 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					promptStatusBadge.classList.add('prompt-test-status');
 					const copyPromptOutBtn = accIconButton(Codicon.copy, 'Copy output', undefined, 'prompt-settings-copy-output');
 					const clearPromptOutBtn = accIconButton(Codicon.eraser, 'Clear output', undefined, 'prompt-settings-clear-output');
+					const promptFormat = new OutputFormatView(this._outputFormat, this._outputFormatCard(field));
 					const outputHeaderRow = append(promptDebugArea, $('div.acc-section-header'));
 					append(outputHeaderRow, $('span.acc-section-title', { style: 'font-weight: 500; font-size: 12.5px;' }, $('span.acc-section-title-text', undefined, 'Output'), promptStatusBadge));
-					append(outputHeaderRow, $('span.acc-section-aside', undefined, copyPromptOutBtn, clearPromptOutBtn));
+					append(outputHeaderRow, $('span.acc-section-aside', undefined, promptFormat.button, copyPromptOutBtn, clearPromptOutBtn));
 
 					const promptOutputDisplay = append(promptDebugArea, $('.prompt-output-display.acc-output', {
 						style: 'min-height: 96px; user-select: text; -webkit-user-select: text; cursor: text;'
 					}));
+					promptOutputFormat.set(promptOutputDisplay, promptFormat);
 					// CI-153: "Shown shortened. Copy gets the full text." under a long output
 					const promptOutputHint = append(promptDebugArea, accShortenedHint());
 					promptOutputHint.classList.add('prompt-output-shortened-hint');
 
 					const resetPromptOutputPlaceholder = () => {
+						promptFormat.release(promptOutputDisplay);
 						clearNode(promptOutputDisplay);
 						append(promptOutputDisplay, accOutputPlaceholder(PROMPT_TEST_OUTPUT_PLACEHOLDER));
 						setShortenedHint(promptOutputHint, false);
@@ -17852,9 +17859,30 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 		return fullText;
 	}
 
+	private _outputFormatHost: IOutputFormatHost | undefined;
+
+	/** UI-217: the "Formatted" / "Plain text" choices kept on this computer. */
+	private get _outputFormat(): IOutputFormatHost {
+		return this._outputFormatHost ??= this._instantiationService.createInstance(OutputFormatHost);
+	}
+
+	/** UI-217: this card of this workflow node or template, for the choice above. */
+	private _outputFormatCard(field: ICustomField): string {
+		const input = this.input instanceof CustomModuleSchemaEditorInput ? this.input : undefined;
+		const place = input?.nodeId ? `${input.workflowUriProvider?.()?.toString() ?? ''}#${input.nodeId}` : `${input?.workspaceUri?.toString() ?? ''}#template:${input?.draftModule?.id ?? ''}`;
+		return `${place}#${field.id || field.label}`;
+	}
+
 	/** CI-153: shows a prompt reply (shortened when long, with the hint); Copy copies `fullText`. */
 	private _showPromptOutput(outputEl: HTMLElement, hintEl: HTMLElement | undefined, fullText: string): void {
 		const preview = this._formatPromptDisplayPreview(fullText);
+		const format = promptOutputFormat.get(outputEl);
+		if (format) {
+			// UI-217: with Markdown it has the button "Formatted"
+			format.show(outputEl, { text: fullText, plainText: shortenForDisplay(preview).text, hint: hintEl });
+			promptOutputFullText.set(outputEl, fullText);
+			return;
+		}
 		const shortened = setShortenedText(outputEl, preview, hintEl);
 		setShortenedHint(hintEl, shortened || preview !== fullText);
 		promptOutputFullText.set(outputEl, fullText);
@@ -17862,6 +17890,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 
 	/** CI-153: an error / progress text replaces the reply in the output box (Copy then copies that text). */
 	private _showPromptStatusText(outputEl: HTMLElement, hintEl: HTMLElement | undefined, text: string): void {
+		promptOutputFormat.get(outputEl)?.release(outputEl);
 		outputEl.textContent = text;
 		setShortenedHint(hintEl, false);
 		promptOutputFullText.delete(outputEl);

@@ -20,7 +20,7 @@ import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
-import { AccInfoLine, accButton, accChip, accChipRow, accInfoButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accToggle, accToggleRow } from './componentCardStyles.js';
+import { AccInfoLine, accButton, accChip, accChipRow, accInfoButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShortenedHint, accToggle, accToggleRow } from './componentCardStyles.js';
 import { activeToolGrants, aiAgentPermissionProblem, describeToolSources } from '../../aiAgent/common/aiAgentNeeds.js';
 import { IProjectMapFormHost, IProjectMapStatus, PROJECT_MAP_EXPLAINED, projectMapPanelLine, projectPlaceLine } from '../../aiAgent/common/projectMapTools.js';
 import { aiAgentRunStatus, aiAgentUsageLines, callOfSteps, formatAiAgentLiveLog, formatAiAgentLog, formatAiAgentStep, isTrimmedStep, subStepLabel, toolsUsedOfTrace } from '../../aiAgent/common/aiAgentOutput.js';
@@ -34,7 +34,8 @@ import { IPermissionHintCard } from '../../aiAgent/browser/permissionHintRunner.
 import { IRunListSource, runListButton } from './aiAgentRunListView.js';
 import { createModelPickerField } from './modelPickerField.js';
 import { intentStepLinks, LAZY_FROM, renderIntentTimeline, rowsToDraw, treeKey } from '../../aiAgent/browser/intentTimelineView.js';
-import { appendAnswerWithStepLinks, appendWithStepLinks, IStepLinks } from '../../aiAgent/browser/stepLinks.js';
+import { appendAnswerWithStepLinks, appendWithStepLinks, IStepLinks, linkOwnStepLines } from '../../aiAgent/browser/stepLinks.js';
+import { IOutputFormatHost, OutputFormatView } from './outputFormatView.js';
 import { IIntentTimeline, readIntentTimeline } from '../../aiAgent/common/intentPlan.js';
 import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, routingStatusLine, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
 import { isOwnServerKey, OWN_SERVER_NO_LIMIT_TEXT } from '../../agentsManager/common/ownServer.js';
@@ -952,6 +953,8 @@ export interface IAiAgentRunViewState {
 	readonly title?: string;
 	/** UI-208: the card this is: "All steps" stays chosen when its page is drawn anew (a run that ends saves the ticket). */
 	readonly viewKey?: string;
+	/** UI-217: the page's formatted / plain text choice of this card and how a link in the answer opens. */
+	readonly format?: { readonly host: IOutputFormatHost; readonly card: string };
 	/**
 	 * UI-173: a workflow node: the full record of the shown run (its file), or the node record with a note that it was
 	 * trimmed. Copy and Copy all steps use it, so they copy the full steps although the node keeps shortened ones.
@@ -1305,7 +1308,7 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 		cancelNextRows(old);
 		clearNode(parent);
 		const root = append(parent, $('div.ai-agent-run-view', { style: 'display: flex; flex-direction: column; gap: 10px; min-width: 0;' }));
-		const created: IRunView = { parent, root, kept, state, onCopy, onOpen, budget: undefined, copy: { scope: parent, onCopy: text => created.onCopy(text) } };
+		const created: IRunView = { parent, root, kept, state, onCopy, onOpen, budget: undefined, format: new OutputFormatView(state.format?.host, state.format?.card ?? ''), copy: { scope: parent, onCopy: text => created.onCopy(text) } };
 		view = created;
 		runViews.set(parent, view);
 	}
@@ -1322,6 +1325,8 @@ interface IRunView {
 	onCopy: (text: string) => void;
 	onOpen: ((change: IAiAgentChange) => void) | undefined;
 	budget: DrawBudget | undefined;
+	/** UI-217: the answer formatted or as plain text. */
+	readonly format: OutputFormatView;
 	/** The tool call (index in the trace) of each step of the timeline, looked up when it is needed. */
 	callOfStep?: Map<number, number>;
 	/** The next rows of a long list. */
@@ -1366,27 +1371,6 @@ function setText(el: Element, text: string): void {
 	if (el.textContent !== text) {
 		el.textContent = text;
 	}
-}
-
-const liveTexts = new WeakMap<HTMLElement, string>();
-
-/** The answer as it is written: new words are added to the text that is there (a selection in it stays). */
-function setLiveText(box: HTMLElement, text: string): void {
-	const before = liveTexts.get(box);
-	if (before === text) {
-		return;
-	}
-	const node = box.firstChild;
-	if (before && text.startsWith(before) && box.childNodes.length === 1 && isText(node) && node.data === before) {
-		node.appendData(text.slice(before.length));
-	} else {
-		box.textContent = text;
-	}
-	liveTexts.set(box, text);
-}
-
-function isText(node: Node | null): node is Text {
-	return node?.nodeType === 3;
 }
 
 /** Draws `view.state`: new and changed parts only. */
@@ -1531,7 +1515,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		}
 		// UI-175 (user): no copy buttons in this header; "Copy answer" sits inside the answer box, "Copy all steps" on the
 		// Steps header only
-		return accSectionHeader(state.running ? 'Answer (writing)' : (rec && !done && answer.text ? 'Partial answer' : 'Answer'), { titleExtras: [statusPill] })[0];
+		return accSectionHeader(state.running ? 'Answer (writing)' : (rec && !done && answer.text ? 'Partial answer' : 'Answer'), { titleExtras: [statusPill], aside: [view.format.button] })[0];
 	})];
 	if (state.running || rec) {
 		const statusText = state.running
@@ -1601,13 +1585,20 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		key: 'answer', sig: JSON.stringify([!!answer.text, answer.json]), create: () => {
 			const answerWrap = $('div.ai-agent-answer-wrap', { style: 'position: relative; min-width: 0;' });
 			const box = append(answerWrap, $(`div.acc-output.ai-agent-answer${answer.json ? '.ai-agent-answer-json' : ''}`));
+			view.format.release();
 			if (answer.text) {
 				if (!state.running) {
-					const intent = readIntentTimeline(rec?.intent);
-					if (intent && !answer.json) {
-						appendAnswerWithStepLinks(box, answer.text, stepLinksOf(view, intent));
-					} else {
+					const intent = answer.json ? undefined : readIntentTimeline(rec?.intent);
+					if (answer.json) {
 						box.textContent = answer.text;
+					} else {
+						// UI-217: with Markdown it has the button "Formatted"; the links to steps work in both views
+						const links = intent ? stepLinksOf(view, intent) : undefined;
+						const hint = append(answerWrap, accShortenedHint());
+						view.format.show(box, {
+							text: answer.text, hint,
+							...(links ? { drawPlain: el => appendAnswerWithStepLinks(el, answer.text, links), onFormatted: el => linkOwnStepLines(el, links) } : {})
+						});
 					}
 					// UI-175: the answer's copy icon in the top right corner of the answer box (it stays there when the box scrolls)
 					box.style.setProperty('padding-right', '34px', 'important');
@@ -1624,7 +1615,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 			return answerWrap;
 		}, update: answerWrap => {
 			if (state.running && answer.text && isHTMLElement(answerWrap.firstElementChild)) {
-				setLiveText(answerWrap.firstElementChild, answer.text);
+				view.format.show(answerWrap.firstElementChild, { text: answer.text, live: true });
 			}
 		}
 	});

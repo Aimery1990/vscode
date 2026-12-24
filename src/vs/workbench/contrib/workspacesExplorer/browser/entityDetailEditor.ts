@@ -102,6 +102,7 @@ import { AI_AGENT_SETTINGS_TITLE, aiAgentModelChoiceOf, IAiAgentModelChoice, IAi
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { buildComponentOutputModel } from '../../customModules/common/componentOutputModel.js';
 import { renderComponentOutputView } from '../../customModules/browser/componentOutputView.js';
+import { IOutputFormatHost, OutputFormatHost, OutputFormatView } from '../../customModules/browser/outputFormatView.js';
 import { aiAgentRunStatus, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { IAiAgentChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { TicketDataEngine } from './tools/ticketDataEngine.js';
@@ -160,7 +161,7 @@ import { pythonCodeOfValue } from '../../customModules/common/pythonCardValue.js
 import { applyFieldPatch, cardValueObject, freestyleCardSettings, freestyleSettingKeys, freestyleValueForRun, mergeStructureEdit, splitFreestyleCardValue, valueFirstContentKeys, voiceNoteContent } from '../../customModules/common/freestyleCardSettings.js';
 import { FULL_COPY_HINT, shortenForDisplay } from '../../customModules/common/fullCopyText.js';
 import { IPromptChatSettings, IPromptTurn, IPromptCheckResult, promptCheckFromSaved, promptCheckOf, promptFixMessage, promptFollowUpsOf, promptHistoryMessages, promptRunTimeText, promptTurnsFromSaved, runPromptCheck } from '../../customModules/common/promptChat.js';
-import { createPromptChatElements, IPromptChatElements, renderPromptChat } from '../../customModules/browser/promptChatView.js';
+import { createPromptChatElements, IPromptChatElements, promptRoundPlace, renderPromptChat } from '../../customModules/browser/promptChatView.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { accInputSettingsTitle, accInputTypeLabel, dateKindOf, formatCount, fromNativeDateValue, isAccInputComponentType, isDateRangeType, joinRangeValue, nativeDateInputType, parseMultiselectValue, serializeMultiselectValue, splitRangeValue, toNativeDateValue } from '../../customModules/common/inputComponentDisplay.js';
 import { ACC_STYLED_SETTINGS_TYPES, accSettingsTitle, componentTypeLabel } from '../../customModules/common/accStyledComponents.js';
@@ -650,6 +651,9 @@ type IJsonObject = { [key: string]: unknown };
 /** An option of a select component as stored in the template / ticket (a plain value or `{ value, label }`). */
 type ISelectOption = string | { value?: string; label?: string };
 
+/** UI-217: components without a card of their own whose text value can be written by an AI (another ticket's output). */
+const AI_TEXT_OUTPUT_TYPES: ReadonlySet<string> = new Set(['sub_workflow', 'run_tickets', 'get_outputs', 'get_ticket', 'get_tickets']);
+
 /** Runtime state attached to a rendered primitive card (cards are re-created from templates on every render). */
 interface ICardRuntimeState {
 	lastPythonResult?: unknown;
@@ -667,6 +671,10 @@ interface ICardRuntimeState {
 	/** CI-221: an AI Prompt card's settings (follow-up prompts, answer check) and its conversation parts. */
 	promptField?: IPromptChatSettings;
 	promptChatEls?: IPromptChatElements;
+	/** UI-217: the output box of an AI Prompt card, formatted or as plain text. */
+	promptFormat?: OutputFormatView;
+	/** UI-217: this card of this ticket, for the choices of its conversation's answers. */
+	promptFormatCard?: string;
 }
 
 
@@ -5407,8 +5415,7 @@ export class EntityDetailEditor extends EditorPane {
 				e.stopPropagation();
 				const card = copyPromptOutBtn.closest('.prompt-primitive-card') as HTMLElement | null;
 				const rawTa = partsOf(card).promptRawOutput as HTMLTextAreaElement | null;
-				const display = partsOf(card).promptOutputDisplay as HTMLElement | null;
-				const fullOut = rawTa?.value || display?.textContent || '';
+				const fullOut = rawTa?.value || '';
 				if (fullOut) {
 					this._clipboardService.writeText(fullOut);
 					this._notificationService.status('Copied AI execution output to clipboard.', { hideAfter: 3000 });
@@ -5428,6 +5435,7 @@ export class EntityDetailEditor extends EditorPane {
 					if (rawTa) { rawTa.value = ''; }
 					const display = partsOf(card).promptOutputDisplay as HTMLElement | null;
 					if (display) {
+						cardRuntimeState(card).promptFormat?.release(display);
 						reset(display, accOutputPlaceholder(PROMPT_OUTPUT_PLACEHOLDER));
 					}
 					setShortenedHint(partsOf(card).promptOutputHint, false);
@@ -6176,10 +6184,9 @@ export class EntityDetailEditor extends EditorPane {
 				if (card) {
 					const fieldKey = syncPromptBtn.getAttribute('data-field-key') || '';
 					const promptCard = this._pageParts.promptPrimitiveCard;
-					const promptOutputEl = partsOf(promptCard).promptOutputDisplay;
-					// CI-153: the full reply (the box may show it shortened)
-					const text = (partsOf(promptCard).promptRawOutput as HTMLTextAreaElement | undefined)?.value || promptOutputEl?.textContent || '';
-					if (!text || text.includes('No execution output yet.')) {
+					// CI-153: the full reply (the box may show it shortened or formatted)
+					const text = (partsOf(promptCard).promptRawOutput as HTMLTextAreaElement | undefined)?.value || '';
+					if (!text) {
 						this._notificationService.warn('No AI Prompt output available to sync. Run an AI Prompt first.');
 						return;
 					}
@@ -7535,6 +7542,18 @@ export class EntityDetailEditor extends EditorPane {
 		}
 	}
 
+	private _outputFormatHost: IOutputFormatHost | undefined;
+
+	/** UI-217: the "Formatted" / "Plain text" choices kept on this computer. */
+	private get _outputFormat(): IOutputFormatHost {
+		return this._outputFormatHost ??= this._instantiationService.createInstance(OutputFormatHost);
+	}
+
+	/** UI-217: this card of this ticket, for the choice above. */
+	private _outputFormatCard(field: string): string {
+		return `${this._entityUri?.toString() ?? 'preview'}#${field}`;
+	}
+
 	/**
 	 * UI-177: right-click on text selected in `el` (an AI card output): Copy and "Make ticket...". The new ticket is a
 	 * child of this ticket; on a template preview (no ticket) it goes to the current workspace.
@@ -8513,6 +8532,18 @@ export class EntityDetailEditor extends EditorPane {
 						refreshParts(cardEl);
 					}
 				}
+			}
+		}
+
+		// UI-217: an AI Prompt card's new output, in its box like any other
+		else if (fieldType === 'prompt' && partsOf(cardEl).promptOutputDisplay) {
+			if (stepRes.output && stepRes.status === 'success') {
+				const text = typeof stepRes.output === 'string' ? stepRes.output : JSON.stringify(stepRes.output, null, 2);
+				const raw = partsOf(cardEl).promptRawOutput;
+				if (raw) {
+					raw.value = text;
+				}
+				this._setPromptCardOutput(cardEl, text, true);
 			}
 		}
 
@@ -11848,10 +11879,9 @@ ${rawErr}
 							const ta = partsOf(card).promptInstructionTextarea as HTMLTextAreaElement | null;
 							if (ta) { prompt = ta.value; }
 						}
-						// CI-153: the full reply (the box may show it shortened)
+						// CI-153: the full reply (the box may show it shortened or formatted)
 						const rawOut = partsOf(card).promptRawOutput as HTMLTextAreaElement | null;
-						const out = partsOf(card).promptOutputDisplay as HTMLElement | null;
-						output = rawOut?.value || out?.textContent || '';
+						output = rawOut?.value || '';
 					}
 					if (!prompt && savedObj && typeof savedObj === 'object') {
 						prompt = savedObj.prompt || '';
@@ -11862,7 +11892,8 @@ ${rawErr}
 					if (!prompt) { prompt = f.defaultUserPrompt || f.defaultContent || ''; }
 					if (!output) { output = f.debugPromptOutput || ''; }
 
-					if (output.includes('No execution output yet.') || output.startsWith('Processing prompt with ')) {
+					// written into the value by an older version, never by the box
+					if (output.startsWith('No execution output yet.') || output.startsWith('Processing prompt with ')) {
 						output = (savedObj && typeof savedObj === 'object' && savedObj.output && !String(savedObj.output).includes('No execution output yet.'))
 							? String(savedObj.output)
 							: '';
@@ -13757,7 +13788,6 @@ ${rawErr}
 	private async _savePromptDataFromCard(card: HTMLElement, fieldKey: string, outputOverride?: string, note?: string): Promise<Record<string, unknown>> {
 		const textarea = partsOf(card).promptInstructionTextarea as HTMLTextAreaElement | null;
 		const rawOutputTa = partsOf(card).promptRawOutput as HTMLTextAreaElement | null;
-		const outputDisplay = partsOf(card).promptOutputDisplay as HTMLElement | null;
 
 		const { modelId: targetModel, providerId: targetProvider, credentialId: targetCredentialId } = this._promptCardModel(card);
 		const userCustomizedTarget = card.getAttribute('data-user-customized-target') === 'true';
@@ -13779,8 +13809,8 @@ ${rawErr}
 		if (outputOverride !== undefined && rawOutputTa) {
 			rawOutputTa.value = outputOverride;
 		}
-		let output = outputOverride !== undefined ? outputOverride : (rawOutputTa?.value || outputDisplay?.textContent || '');
-		if (output.includes('No execution output yet.')) {
+		let output = outputOverride !== undefined ? outputOverride : (rawOutputTa?.value || '');
+		if (output.startsWith('No execution output yet.')) {
 			output = '';
 		}
 		const lastExecuted = outputOverride !== undefined && outputOverride === '' ? '' : `${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}`;
@@ -14048,11 +14078,18 @@ ${rawErr}
 	 */
 	private _setPromptCardOutput(card: HTMLElement | null | undefined, text: string, isReply: boolean): void {
 		const display = partsOf(card).promptOutputDisplay as HTMLElement | null;
-		const shownText = isReply ? this._formatPromptOutputPreviewText(text) : text;
-		if (display) {
-			display.textContent = shownText;
+		const hint = partsOf(card).promptOutputHint;
+		const format = card && cardRuntimeState(card).promptFormat;
+		if (display && format && isReply) {
+			// UI-217: with Markdown it has the button "Formatted"
+			format.show(display, { text, plainText: this._formatPromptOutputPreviewText(text), hint });
+			return;
 		}
-		setShortenedHint(partsOf(card).promptOutputHint, isReply && shownText !== text);
+		if (display) {
+			format?.release(display);
+			display.textContent = text;
+		}
+		setShortenedHint(hint, false);
 	}
 
 	private async _executePromptWithModel(card: HTMLElement, fieldKey: string): Promise<void> {
@@ -14299,7 +14336,7 @@ ${rawErr}
 				this._clipboardService.writeText(text);
 				this._notificationService.status(`Copied the ${what}.`, { hideAfter: 3000 });
 			}
-		});
+		}, { host: this._outputFormat, card: cardRuntimeState(card).promptFormatCard ?? this._outputFormatCard(fieldKey) });
 	}
 
 	/**
@@ -14461,6 +14498,7 @@ ${rawErr}
 		}
 		const display = partsOf(live).promptOutputDisplay as HTMLElement | null;
 		if (display) {
+			cardRuntimeState(live).promptFormat?.release(display);
 			reset(display, accOutputPlaceholder(PROMPT_OUTPUT_PLACEHOLDER));
 		}
 		setShortenedHint(partsOf(live).promptOutputHint, false);
@@ -20712,7 +20750,7 @@ ${rawErr}
 				runBtn.disabled = state.running || this._isPreviewMode;
 				continueBtn.style.display = !state.running && (interrupted || record?.progress) && !this._isPreviewMode ? '' : 'none';
 				stopBtn.style.display = state.running ? '' : 'none';
-				renderAiAgentRunView(runMount, { ...state, current: runViewState, viewKey: key, ...(hasRuns && runList ? { openLog: () => { void runList.open(); }, runList } : {}) }, copy, change => { void this._openAiAgentChange(change); });
+				renderAiAgentRunView(runMount, { ...state, current: runViewState, viewKey: key, format: { host: this._outputFormat, card: this._outputFormatCard(fieldId || fieldLabel) }, ...(hasRuns && runList ? { openLog: () => { void runList.open(); }, runList } : {}) }, copy, change => { void this._openAiAgentChange(change); });
 				const status = !state.running && record ? aiAgentRunStatus(record) : undefined;
 				if (status?.partial && card.classList.contains('ticket-step-success')) {
 					this._showOpenWork(card, status.label, record?.durationMs);
@@ -23762,9 +23800,8 @@ ${rawErr}
 		if (items.length === 0) {
 			const promptCard = this._pageParts.promptPrimitiveCard;
 			const rawPromptTa = partsOf(promptCard).promptRawOutput as HTMLTextAreaElement | null;
-			const promptOut = partsOf(promptCard).promptOutputDisplay;
-			const text = rawPromptTa?.value || promptOut?.textContent || '';
-			if (text && !text.includes('No execution output yet.')) {
+			const text = rawPromptTa?.value || '';
+			if (text) {
 				await this._setResultCardContent(card, fieldKey, text);
 				this._notificationService.status(`Output synced from AI Prompt into '${fieldKey}'.`, { hideAfter: 3000 });
 			} else {
@@ -23813,15 +23850,12 @@ ${rawErr}
 				if (matchedCard) {
 					const browserContent = partsOf(matchedCard).browserContentDisplay as HTMLElement | null;
 					const promptRawTa = partsOf(matchedCard).promptRawOutput as HTMLTextAreaElement | null;
-					const promptContent = partsOf(matchedCard).promptOutputDisplay as HTMLElement | null;
 					const tableJsonAttr = matchedCard.getAttribute('data-table-json');
 					const sqlContent = cardRuntimeState(matchedCard).sqlOutputBox;
 					if (browserContent && !browserContent.textContent?.startsWith('No webpage content')) {
 						resolvedText = browserContent.textContent || '';
 					} else if (promptRawTa && promptRawTa.value.trim() !== '') {
 						resolvedText = promptRawTa.value;
-					} else if (promptContent && !promptContent.textContent?.includes('No execution output yet.')) {
-						resolvedText = promptContent.textContent || '';
 					} else if (tableJsonAttr) {
 						try {
 							const tObj = JSON.parse(tableJsonAttr);
@@ -26386,6 +26420,8 @@ ${rawErr}
 					const promptTurns = promptTurnsFromSaved(v);
 					const promptCheck = promptCheckFromSaved(v);
 					const promptChatEls = createPromptChatElements();
+					const promptFormatCard = this._outputFormatCard(fieldItem.id || rawKey);
+					const promptFormat = new OutputFormatView(this._outputFormat, promptRoundPlace(promptFormatCard, 0));
 
 					if (preInjectedPrompt.trim() && userPromptText.trim() === preInjectedPrompt.trim()) {
 						userPromptText = '';
@@ -26598,6 +26634,7 @@ ${rawErr}
 										...(lastExecutedText ? ['Executed: ', textOf(promptRunTimeText(lastExecutedText))] : ['Ready'])
 									))],
 									aside: [
+										promptFormat.button,
 										accIconButton(Codicon.copy, 'Copy output', { 'data-field-key': textOf(rawKey) }, 'prompt-copy-output-btn'),
 										accIconButton(Codicon.eraser, 'Clear output', { 'data-field-key': textOf(rawKey) }, 'prompt-clear-output-btn')
 									]
@@ -26608,9 +26645,9 @@ ${rawErr}
 								// CI-221: the conversation (more than one turn; it then takes the place of the output box)
 								promptChatEls.list,
 								part(['promptOutputDisplay', 'descContentBox', 'descContentBoxes'], $('div.prompt-output-display.desc-content-box.acc-output', undefined,
-									promptOutput ? textOf(this._formatPromptOutputPreviewText(promptOutput)) : accOutputPlaceholder(PROMPT_OUTPUT_PLACEHOLDER)
+									...(promptOutput ? [] : [accOutputPlaceholder(PROMPT_OUTPUT_PLACEHOLDER)])
 								)),
-								part('promptOutputHint', accShortenedHint(!!promptOutput && this._formatPromptOutputPreviewText(promptOutput) !== promptOutput)),
+								part('promptOutputHint', accShortenedHint()),
 								// CI-221: "Check passed" / "Check failed: <reason>", then the reply box
 								promptChatEls.check,
 								promptChatEls.reply
@@ -26627,6 +26664,11 @@ ${rawErr}
 					cardRuntimeState(promptCard).promptChips = promptChips;
 					cardRuntimeState(promptCard).promptField = fieldItem;
 					cardRuntimeState(promptCard).promptChatEls = promptChatEls;
+					cardRuntimeState(promptCard).promptFormat = promptFormat;
+					cardRuntimeState(promptCard).promptFormatCard = promptFormatCard;
+					if (promptOutput) {
+						this._setPromptCardOutput(promptCard, promptOutput, true);
+					}
 					this._renderPromptChatInCard(promptCard);
 					customFieldsContent.push(promptCard);
 				} else if (fType === 'tts') {
@@ -27606,6 +27648,8 @@ ${rawErr}
 					}
 					// CI-168: the shared Output area (status, value, error, Copy) instead of a cut "Last output" text
 					const outputMount = $('div.component-config-output-mount');
+					// UI-217: a value that comes from another ticket can be an AI's text
+					const format = AI_TEXT_OUTPUT_TYPES.has(fType) ? { host: this._outputFormat, card: this._outputFormatCard(fieldItem.id || rawKey) } : undefined;
 					renderComponentOutputView(outputMount, buildComponentOutputModel({
 						lastExecutionStatus: lastStepRes ? (lastStepRes.failureIgnored ? 'success' : lastStepRes.status) : undefined,
 						lastExecutionDurationMs: lastStepRes?.durationMs,
@@ -27613,6 +27657,7 @@ ${rawErr}
 						error: lastStepRes?.error,
 						ticketValue: v
 					}, 'ticket'), {
+						format,
 						onCopy: text => {
 							this._clipboardService.writeText(text);
 							this._notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
