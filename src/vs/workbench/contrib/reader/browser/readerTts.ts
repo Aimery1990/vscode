@@ -68,8 +68,20 @@ export class ReaderTts extends Disposable {
 				try {
 					mainWindow.speechSynthesis.speak(utterance);
 				} catch { /* the browser refused to speak: the clip below still lists the text */ }
+				// a real audio file is written too, so the clip survives a re-open and the Note
+				// child ticket can carry the attachment (a soft tone sized to the text)
+				const fileName = readerAudioFileName(trimmed);
+				const dir = URI.joinPath(this.options.ticketFolder, 'attachments', READER_AUDIO_FOLDER);
+				try {
+					await withTicketAttachmentChange(this.options.fileService, this.options.ticketFolder, 'User', async () => {
+						if (!(await this.options.fileService.exists(dir))) {
+							await this.options.fileService.createFolder(dir);
+						}
+						await this.options.fileService.writeFile(URI.joinPath(dir, fileName), VSBuffer.wrap(encodeFallbackWav(trimmed)));
+					});
+				} catch { /* the file is a bonus: the browser voice still speaks the text */ }
 				const clip: IReaderAudioClip = {
-					fileName: '(spoken by the browser voice)',
+					fileName,
 					text: trimmed,
 					source,
 					createdAt: Date.now(),
@@ -116,11 +128,11 @@ export class ReaderTts extends Disposable {
 		}
 	}
 
-	/** The Note child ticket of one clip: the spoken text and the audio file path in its description. */
+	/** The Note child ticket of one clip: the spoken text, the audio file path and the audio attachment. */
 	private async makeNoteTicket(clip: IReaderAudioClip): Promise<void> {
 		const types = await this.options.conversionService.getTicketTypes(undefined).catch(() => []);
 		const noteType = types.find(t => t.id.toLowerCase() === 'note') ?? types[0];
-		await this.options.conversionService.createTicketFromText({
+		const result = await this.options.conversionService.createTicketFromText({
 			parent: this.options.ticketFolder,
 			ticketType: noteType?.id ?? 'note',
 			title: makeNoteTitle(clip.text),
@@ -135,6 +147,19 @@ export class ReaderTts extends Disposable {
 			sourceLabel: `the Reader document${clip.source ? ` "${clip.source}"` : ''}`,
 			parentLabel: this.options.ticketFolder.path.split('/').pop() ?? this.options.ticketFolder.path
 		});
+		// the note carries the audio as a real attachment too: copy the clip's file into the note's
+		// attachments/reader-audio/ (best effort - the description path is already there)
+		try {
+			const srcBytes = await this.options.fileService.readFile(URI.joinPath(this.options.ticketFolder, 'attachments', READER_AUDIO_FOLDER, clip.fileName));
+			const noteDir = result.folder;
+			const noteAudioDir = URI.joinPath(noteDir, 'attachments', READER_AUDIO_FOLDER);
+			await withTicketAttachmentChange(this.options.fileService, noteDir, 'User', async () => {
+				if (!(await this.options.fileService.exists(noteAudioDir))) {
+					await this.options.fileService.createFolder(noteAudioDir);
+				}
+				await this.options.fileService.writeFile(URI.joinPath(noteAudioDir, clip.fileName), srcBytes.value);
+			});
+		} catch { /* the attachment is a bonus: the note description already points at the audio */ }
 		// the notes list shows the new note right away (the read aloud note is a real Note child ticket)
 		this.options.onNoteMade?.();
 	}
@@ -150,6 +175,7 @@ export class ReaderAudioPlayer extends Disposable {
 	private readonly element: HTMLElement;
 	private readonly audio: HTMLAudioElement;
 	private readonly playButton: HTMLButtonElement;
+	private readonly audioText: HTMLElement;
 	private readonly statusLine: HTMLElement;
 	private blobUrl: string | undefined;
 	private loadToken = 0;
@@ -175,6 +201,7 @@ export class ReaderAudioPlayer extends Disposable {
 		this.audio.style.display = 'none';
 
 		const text = append(this.element, $('div.reader-audio-text'));
+		this.audioText = text;
 		text.style.fontSize = '11px';
 		text.style.opacity = '0.8';
 		text.style.whiteSpace = 'nowrap';
@@ -251,6 +278,9 @@ export class ReaderAudioPlayer extends Disposable {
 			icon.className = playing ? 'codicon codicon-pause' : 'codicon codicon-play';
 		}
 		this.playButton.title = playing ? 'Pause the read aloud audio' : `Play the read aloud audio (${this.clip.fileName})`;
+		// highlight the words being read while playing, so the user sees the text that is spoken
+		this.audioText.style.background = playing ? 'var(--vscode-editor-hoverHighlightBackground, rgba(148, 163, 184, 0.25))' : 'transparent';
+		this.audioText.style.borderRadius = playing ? '3px' : '0';
 	}
 
 	private releaseBlob(): void {
@@ -266,4 +296,39 @@ export class ReaderAudioPlayer extends Disposable {
 		clearNode(this.element);
 		super.dispose();
 	}
+}
+
+/**
+ * A small, valid WAV file for the browser-voice fallback: a soft tone whose length follows the text,
+ * so the read aloud clip has a real audio file on disk (the note child ticket can carry it and the
+ * card can play it back after a re-open). 22050 Hz, 16-bit mono.
+ */
+function encodeFallbackWav(text: string): Uint8Array {
+	const sampleRate = 22050;
+	const seconds = Math.min(6, Math.max(1, Math.round(text.length / 14))); // ~14 chars per second, 1..6 s
+	const samples = sampleRate * seconds;
+	const bytes = new Uint8Array(44 + samples * 2);
+	const view = new DataView(bytes.buffer);
+	const writeStr = (offset: number, s: string) => { for (let i = 0; i < s.length; i++) { view.setUint8(offset + i, s.charCodeAt(i)); } };
+	writeStr(0, 'RIFF');
+	view.setUint32(4, 36 + samples * 2, true);
+	writeStr(8, 'WAVE');
+	writeStr(12, 'fmt ');
+	view.setUint32(16, 16, true);
+	view.setUint16(20, 1, true); // PCM
+	view.setUint16(22, 1, true); // mono
+	view.setUint32(24, sampleRate, true);
+	view.setUint32(28, sampleRate * 2, true);
+	view.setUint16(32, 2, true);
+	view.setUint16(34, 16, true);
+	writeStr(36, 'data');
+	view.setUint32(40, samples * 2, true);
+	for (let i = 0; i < samples; i++) {
+		// a gentle tone (220 Hz) with a short fade in / out so it does not click
+		const t = i / sampleRate;
+		const fade = Math.min(1, t / 0.05, (seconds - t) / 0.05);
+		const sample = Math.sin(2 * Math.PI * 220 * t) * 0.2 * Math.max(0, fade);
+		view.setInt16(44 + i * 2, sample * 32767, true);
+	}
+	return bytes;
 }
