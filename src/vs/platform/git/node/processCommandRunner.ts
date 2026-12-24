@@ -303,6 +303,7 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 					exitCode,
 					timedOut,
 					cancelled: cancelled || undefined,
+					signal: !killRequested && signal ? signal : undefined, // CI-263
 					stdoutTruncated: stdout.truncated || undefined,
 					stderrTruncated: stderr.truncated || undefined,
 					error

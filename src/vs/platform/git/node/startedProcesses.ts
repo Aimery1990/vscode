@@ -3,8 +3,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as os from 'os';
-import { IClosedProcess, ICommandRunEnd, IRunningProgram, IStartedProcess } from '../common/localGitService.js';
+import { IClosedProcess, ICommandRunEnd, ICommandUse, IComputerStop, IProgramNews, IRunningProgram, IStartedProcess } from '../common/localGitService.js';
 import { envValue, IProcessInfo, IProcessReader } from './processSnapshot.js';
+import { CommandUsage, computerReader, diskDanger, IComputerReader, IDiskState, IUsedProcess, IWatchLimits, memoryLow, WATCH_LIMITS } from './resourceWatch.js';
 
 /*
  * CI-257 (ANYAG-1038): which processes the commands of a run started, also those that left the command's process group
@@ -18,7 +19,11 @@ import { envValue, IProcessInfo, IProcessReader } from './processSnapshot.js';
  * Never touched: AnyAgent (this process and all its parents), apps opened with `open` (the system starts them; they
  * inherit the mark, but have a service name of their own), apps of /Applications, shared background programs (tmux,
  * gpg-agent ...). Not seen: a program whose environment the system hides (macOS: /bin/sh, /bin/sleep ...) that left the
- * group and whose parent was gone before one of the few looks during the command. It is left alone.
+ * group and whose parent was gone before one of the looks during the command. It is left alone.
+ *
+ * CI-263 (ANYAG-1044): the same looks (one `ps` for all commands together: every 3 s, every second when memory gets low,
+ * every 10 s when only leftovers run) tell how much memory and CPU these programs use; what endangers the computer is
+ * stopped (the rules: resourceWatch.ts).
  */
 
 /** The mark in a command's environment: "<run>/<command>;" (a run inside a run adds its own behind it). */
@@ -28,9 +33,14 @@ export const STARTED_BY_ENV = 'ANYAGENT_STARTED_BY';
 const CLOSE_GRACE_MS = 3000;
 /** After a command ended, processes that are just ending get this long before they count as left behind. */
 const SETTLE_MS = 300;
-/** Looks at the process tree while a command runs (then every 30 s). */
-const LOOKS_MS = [1000, 3000, 8000, 20000];
-const LOOK_EVERY_MS = 30000;
+/** The first look at the programs of a command. */
+const FIRST_LOOK_MS = 1000;
+/** A list of all processes this new serves the next look too (several runs at once). */
+const SHARED_LIST_MS = 300;
+/** After something was stopped, its memory gets this long to come back before anything else is stopped. */
+const STOP_PAUSE_MS = 5000;
+/** The slow way to read memory (IComputerReader.allMemory) is used at most this often. */
+const ALL_MEMORY_EVERY_MS = 10000;
 
 /** Programs that serve the whole login session, whoever started them first. */
 const SHARED_PROGRAMS = new Set(['tmux', 'screen', 'gpg-agent', 'keyboxd', 'dirmngr', 'scdaemon', 'ssh-agent', 'watchman', 'adb']);
@@ -48,6 +58,13 @@ interface ICommandState {
 	exitedAt?: number;
 	running: boolean;
 	readonly opensApps: boolean;
+	readonly usage: CommandUsage;
+	/** CI-263: the command's own process (often the program itself: a shell is replaced by its last command). */
+	root?: { readonly key: string; readonly exe: string; readonly command: string };
+	readonly disks: Map<string, IDiskState>;
+	/** Stops the command while it runs. */
+	readonly stop?: () => void;
+	stopped?: IComputerStop;
 }
 
 interface IRunState {
@@ -57,6 +74,8 @@ interface IRunState {
 	known: Map<string, IKnown>;
 	queue: Promise<unknown>;
 	ended?: boolean;
+	/** CI-263: leftovers that were stopped, not told yet. */
+	stoppedEarlier: IComputerStop[];
 }
 
 /** One command that is being followed. */
@@ -71,8 +90,8 @@ export interface IFollowedCommand {
 	beforeKill(): Promise<void>;
 	/** The command was killed: closes what it started outside its process group. */
 	killed(): void;
-	/** The command ended: what it left running, or (after a kill) what was closed. */
-	ended(): Promise<{ readonly stillRunning: IStartedProcess[]; readonly closed: IClosedProcess[] }>;
+	/** The command ended: what it left running, or (after a kill) what was closed; CI-263: what it used and why it was stopped. */
+	ended(): Promise<{ readonly stillRunning: IStartedProcess[]; readonly closed: IClosedProcess[]; readonly use?: ICommandUse; readonly stoppedFor?: IComputerStop }>;
 }
 
 export interface IStartedProcessesOptions {
@@ -85,6 +104,9 @@ export interface IStartedProcessesOptions {
 	readonly platform?: NodeJS.Platform;
 	readonly env?: Readonly<Record<string, string | undefined>>;
 	readonly home?: string;
+	/** CI-263 */
+	readonly computer?: IComputerReader;
+	readonly limits?: Partial<IWatchLimits>;
 }
 
 const keyOf = (p: IProcessInfo) => `${p.pid}|${p.start}`;
@@ -98,50 +120,50 @@ export class StartedProcesses {
 	private readonly signal: (pid: number, signal: NodeJS.Signals) => void;
 	private readonly platform: NodeJS.Platform;
 	private readonly env: Readonly<Record<string, string | undefined>>;
+	private readonly computer: IComputerReader;
+	private readonly limits: IWatchLimits;
+	private timer: { readonly handle: ReturnType<typeof setTimeout>; readonly at: number } | undefined;
+	private looking = false;
+	private lastList: { readonly at: number; readonly list: Promise<IProcessInfo[]> } | undefined;
+	private computerBytes = os.totalmem();
+	private dangerLooks = 0;
+	private noStopBefore = 0;
+	private lastAllMemory = 0;
 
 	constructor(private readonly reader: IProcessReader, private readonly options: IStartedProcessesOptions = {}) {
 		this.signal = options.signal ?? ((pid, s) => { process.kill(pid, s); });
 		this.platform = options.platform ?? process.platform;
 		this.env = options.env ?? process.env;
+		this.computer = options.computer ?? computerReader();
+		this.limits = { ...WATCH_LIMITS, ...options.limits };
 	}
 
-	/** Follows one command of run `runId`. */
-	follow(runId: string, commandId: string, script: string): IFollowedCommand {
+	/** Follows one command of run `runId`. `stop`: stops it when it endangers the computer (`cwd`: a disk it writes to). */
+	follow(runId: string, commandId: string, script: string, o: { readonly cwd?: string; readonly stop?: () => void } = {}): IFollowedCommand {
 		let run = this.runs.get(runId);
 		if (!run) {
-			run = { id: runId, startedAt: Date.now(), commands: new Map(), known: new Map(), queue: Promise.resolve() };
+			run = { id: runId, startedAt: Date.now(), commands: new Map(), known: new Map(), queue: Promise.resolve(), stoppedEarlier: [] };
 			this.runs.set(runId, run);
 		}
 		const r = run;
 		// Linux: xdg-open starts the user's browser or viewer as its own child: such a command's leftovers are not closed
-		const state: ICommandState = { running: true, opensApps: this.platform === 'linux' && /(?:^|[\s;&|(/])(?:xdg-open|gio\s+(?:open|launch)|gnome-open|kde-open5?|exo-open|sensible-browser|x-www-browser)\b/.test(script) };
+		const state: ICommandState = { running: true, usage: new CommandUsage(), disks: new Map(), ...(o.stop ? { stop: o.stop } : {}), opensApps: this.platform === 'linux' && /(?:^|[\s;&|(/])(?:xdg-open|gio\s+(?:open|launch)|gnome-open|kde-open5?|exo-open|sensible-browser|x-www-browser)\b/.test(script) };
 		r.commands.set(commandId, state);
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		let looks = 0;
-		const look = () => {
-			timer = setTimeout(async () => {
-				if (state.running) {
-					await this.refresh(r, false);
-					if (state.running) {
-						look();
-					}
-				}
-			}, LOOKS_MS[looks] !== undefined ? LOOKS_MS[looks] - (LOOKS_MS[looks - 1] ?? 0) : LOOK_EVERY_MS);
-			looks++;
-		};
 		let closing: Promise<IClosedProcess[]> | undefined;
 		const close = () => closing ??= this.close(r, k => k.commandId === commandId);
 		return {
 			env: { [STARTED_BY_ENV]: `${this.env[STARTED_BY_ENV] ?? ''}${runId}/${commandId};` },
 			started: pid => {
 				state.rootPid = pid;
-				look();
+				for (const path of o.cwd ? [o.cwd, os.tmpdir()] : []) {
+					this.computer.disk(path).then(d => { if (d) { state.disks.set(path, d); } }, () => undefined);
+				}
+				this.lookIn(FIRST_LOOK_MS);
 			},
 			exited: () => { state.exitedAt ??= Date.now(); },
 			beforeKill: () => Promise.race([this.refresh(r, true).then(() => undefined), wait(500)]),
 			killed: () => { close().catch(() => undefined); },
 			ended: async () => {
-				clearTimeout(timer);
 				const mine = () => [...r.known.values()].filter(k => k.commandId === commandId);
 				let closed: IClosedProcess[] = [];
 				try {
@@ -160,10 +182,128 @@ export class StartedProcesses {
 				}
 				if (!mine().length) {
 					r.commands.delete(commandId);
+				} else {
+					this.lookIn(this.limits.leftoverMs);
 				}
-				return { stillRunning: this.describe(mine()), closed };
+				const use = state.usage.use(this.computerBytes);
+				state.usage.told(use?.programs ?? []);
+				return { stillRunning: this.describe(mine()), closed, ...(use ? { use } : {}), ...(state.stopped ? { stoppedFor: state.stopped } : {}) };
 			}
 		};
+	}
+
+	/** CI-263: see ILocalGitService.programNews. */
+	news(runId: string): IProgramNews | undefined {
+		const run = this.runs.get(runId);
+		const stopped = run?.stoppedEarlier.splice(0) ?? [];
+		const heavy = [...run?.commands.values() ?? []].filter(c => !c.stopped).flatMap(c => {
+			const programs = c.usage.news(this.computerBytes);
+			c.usage.told(programs);
+			return programs;
+		});
+		return stopped.length || heavy.length ? { stopped, heavy, computerBytes: this.computerBytes } : undefined;
+	}
+
+	/** CI-263: the next look at the latest in `ms`. */
+	private lookIn(ms: number): void {
+		const at = Date.now() + ms;
+		if (this.looking || (this.timer && this.timer.at <= at)) {
+			return; // (a look that is going on plans the next one itself)
+		}
+		clearTimeout(this.timer?.handle);
+		const handle = setTimeout(() => {
+			this.timer = undefined;
+			this.look().catch(err => this.options.onError?.(`Could not look at the processes: ${err instanceof Error ? err.message : String(err)}`));
+		}, ms);
+		(handle as Partial<NodeJS.Timeout>).unref?.(); // (never keeps the process alive)
+		this.timer = { handle, at };
+	}
+
+	/** Runs with a command or a leftover that is watched. */
+	private active(): IRunState[] {
+		return [...this.runs.values()].filter(r => !r.ended && ([...r.commands.values()].some(c => c.running && c.rootPid !== undefined) || [...r.known.values()].some(k => !k.kept)));
+	}
+
+	private async look(): Promise<void> {
+		this.looking = true;
+		let close = false;
+		try {
+			await Promise.all(this.active().map(r => this.refresh(r, false)));
+			close = await this.check(this.active());
+		} finally {
+			this.looking = false;
+			const left = this.active();
+			if (left.length) {
+				const running = left.some(r => [...r.commands.values()].some(c => c.running));
+				this.lookIn(close ? this.limits.closeMs : running ? this.limits.everyMs : this.limits.leftoverMs);
+			}
+		}
+	}
+
+	/** CI-263: stops what endangers this computer; true: it gets close, so the next look comes soon. */
+	private async check(runs: readonly IRunState[]): Promise<boolean> {
+		const memory = await this.computer.memory().catch(() => undefined);
+		let close = false;
+		if (memory && runs.length) {
+			this.computerBytes = memory.total;
+			const sizes = runs.map(run => {
+				const commands = [...run.commands].filter(([, c]) => !c.stopped);
+				return { run, commands, used: commands.reduce((n, [, c]) => n + c.usage.usedBytes, 0), growth: commands.reduce((n, [, c]) => n + (c.usage.growthPerSec ?? 0), 0) };
+			});
+			let worst = sizes.reduce((best, s) => s.used > best.used ? s : best);
+			const low = memoryLow(memory, worst.growth, this.limits);
+			const part = memory.total * this.limits.part;
+			let slow = false;
+			if (low && worst.used < part && worst.used >= part / 4 && this.computer.allMemory && Date.now() - this.lastAllMemory > ALL_MEMORY_EVERY_MS) {
+				// the system may have compressed much of it already: RSS does not count that
+				this.lastAllMemory = Date.now();
+				const all = await this.computer.allMemory().catch(() => new Map<number, number>());
+				worst = { ...worst, used: Math.max(worst.used, worst.commands.flatMap(([, c]) => c.usage.pids).reduce((n, pid) => n + (all.get(pid) ?? 0), 0)) };
+				slow = true;
+			}
+			const danger = low && worst.used >= part;
+			// (the slow look took a while and is not repeated soon: it counts twice)
+			this.dangerLooks = danger ? this.dangerLooks + (slow ? 2 : 1) : 0;
+			close = low || memory.available < memory.total / 4;
+			if (this.dangerLooks >= 2 && Date.now() >= this.noStopBefore) {
+				this.dangerLooks = 0;
+				this.noStopBefore = Date.now() + STOP_PAUSE_MS;
+				const [commandId, c] = worst.commands.reduce((best, x) => x[1].usage.usedBytes > best[1].usage.usedBytes ? x : best);
+				const growth = c.usage.growthPerSec;
+				this.stop(worst.run, commandId, c, { why: 'memory', usedBytes: worst.commands.length === 1 ? worst.used : c.usage.usedBytes, ...(growth !== undefined ? { growthPerSec: Math.round(growth) } : {}), computerBytes: memory.total, availableBytes: memory.available, programs: c.usage.programs(memory.total, true) });
+			}
+		}
+		for (const run of runs) {
+			for (const [commandId, c] of run.commands) {
+				for (const [path, before] of c.disks) {
+					const now = c.running && !c.stopped ? await this.computer.disk(path).catch(() => undefined) : undefined;
+					if (now && diskDanger(before, now) && c.running && !c.stopped) {
+						this.stop(run, commandId, c, { why: 'disk', usedBytes: c.usage.usedBytes, computerBytes: this.computerBytes, availableBytes: memory?.available ?? 0, diskBefore: before.free, diskFree: now.free, programs: c.usage.programs(this.computerBytes, true) });
+					}
+				}
+			}
+		}
+		return close;
+	}
+
+	private stop(run: IRunState, commandId: string, c: ICommandState, why: IComputerStop): void {
+		c.stopped = why;
+		this.options.onError?.(`Stopped ${c.running ? 'a command' : 'what a command left running'}, because the ${why.why} of this computer was nearly used up: ${why.programs.map(p => `${p.name} (${p.pid}, ${Math.round(p.bytes / 1048576)} MB)`).join(', ')}.`);
+		if (c.running && c.stop) {
+			c.stop();
+		} else {
+			run.stoppedEarlier.push(why);
+			this.close(run, k => k.commandId === commandId).catch(() => undefined);
+		}
+	}
+
+	private listNow(deep: boolean): Promise<IProcessInfo[]> {
+		if (!deep && this.lastList && Date.now() - this.lastList.at < SHARED_LIST_MS) {
+			return this.lastList.list;
+		}
+		const list = this.reader.list();
+		this.lastList = { at: Date.now(), list };
+		return list;
 	}
 
 	/** Forgets a run without closing anything (Agent Central: what its commands start stays open). */
@@ -179,8 +319,9 @@ export class StartedProcesses {
 		}
 		run.ended = true;
 		try {
+			const news = this.news(runId);
 			const closed = await this.close(run, () => true);
-			return { closed, stillRunning: this.describe([...run.known.values()]) };
+			return { closed, stillRunning: this.describe([...run.known.values()]), ...(news ? { news } : {}) };
 		} finally {
 			this.runs.delete(runId);
 		}
@@ -283,7 +424,7 @@ export class StartedProcesses {
 	}
 
 	private async refreshNow(run: IRunState, deep: boolean): Promise<void> {
-		const list = await this.reader.list();
+		const list = await this.listNow(deep);
 		const uid = this.options.uid ?? process.getuid?.();
 		const byPid = new Map(list.map(p => [p.pid, p]));
 		// AnyAgent itself and everything above it is never one of them
@@ -336,7 +477,13 @@ export class StartedProcesses {
 		const mark = `${run.id}/`;
 		const unknown = deep ? list.filter(p => p.uid === uid && !own.has(p.pid) && !proven.has(p.pid) && p.startedAt >= run.startedAt - 2000) : [];
 		const fresh = [...proven.keys()].map(pid => byPid.get(pid)!).filter(p => !roots.has(p.pid) && !run.known.has(keyOf(p)));
-		const details = await this.reader.details([...unknown, ...fresh].map(p => p.pid));
+		// CI-263: what the command's own process is now
+		const newRoots = [...run.commands.values()].flatMap(c => {
+			const p = c.rootPid !== undefined && roots.has(c.rootPid) ? byPid.get(c.rootPid)! : undefined;
+			return p && (c.root?.key !== keyOf(p) || c.root.exe !== p.exe) ? [{ c, p }] : [];
+		});
+		const details = await this.reader.details([...unknown, ...fresh, ...newRoots.map(x => x.p)].map(p => p.pid));
+		newRoots.forEach(({ c, p }) => { c.root = { key: keyOf(p), exe: p.exe, command: details.get(p.pid)?.command ?? baseName(p.exe) }; });
 		for (const p of unknown) {
 			const env = details.get(p.pid)?.env;
 			const mine = envValue(env, STARTED_BY_ENV)?.split(';').find(m => m.startsWith(mark));
@@ -371,6 +518,13 @@ export class StartedProcesses {
 			known.set(keyOf(info), { info, command, commandId: v.commandId, ...(v.kept ? { kept: v.kept } : {}) });
 		}
 		run.known = known;
+		for (const [commandId, c] of run.commands) {
+			const used = [...known.values()].filter(k => k.commandId === commandId && !k.kept).map((k): IUsedProcess => ({ key: keyOf(k.info), info: k.info, name: baseName(k.info.exe), command: k.command }));
+			if (c.root && c.rootPid !== undefined && roots.has(c.rootPid)) {
+				used.push({ key: c.root.key, info: byPid.get(c.rootPid)!, name: baseName(c.root.exe), command: c.root.command });
+			}
+			c.usage.look(Date.now(), used, c.exitedAt === undefined);
+		}
 	}
 
 	/** An app the system started for `open` (macOS) / a desktop launcher (Linux): it has a launch name of its own. */

@@ -262,8 +262,8 @@ suite('CI-257 which processes count', () => {
 	});
 
 	test('ps output and /proc are read', async function () {
-		const list = parsePsList('  501     1   501   501 S    Wed Dec  3 09:05:07 2026     /Applications/My App.app/Contents/MacOS/My App\n  502     1   501   501 Z    Wed Dec  3 09:05:07 2026     (node)\n');
-		assert.deepStrictEqual(list, [{ pid: 501, ppid: 1, pgid: 501, uid: 501, start: 'Wed Dec 3 09:05:07 2026', startedAt: Date.UTC(2026, 11, 3, 9, 5, 7), exe: '/Applications/My App.app/Contents/MacOS/My App' }]);
+		const list = parsePsList('  501     1   501   501 S    2048   1:02.50 Wed Dec  3 09:05:07 2026     /Applications/My App.app/Contents/MacOS/My App\n  502     1   501   501 Z    0   0:00.00 Wed Dec  3 09:05:07 2026     (node)\n');
+		assert.deepStrictEqual(list, [{ pid: 501, ppid: 1, pgid: 501, uid: 501, start: 'Wed Dec 3 09:05:07 2026', startedAt: Date.UTC(2026, 11, 3, 9, 5, 7), exe: '/Applications/My App.app/Contents/MacOS/My App', rss: 2048 * 1024, cpuMs: 62500 }]);
 		assert.strictEqual(envValue(`A=1\0${STARTED_BY_ENV}=r/c;\0B=2`, STARTED_BY_ENV), 'r/c;');
 		if (process.platform === 'win32') { this.skip(); }
 		const root = mkdtempSync(join(os.tmpdir(), 'ci257proc-'));
@@ -271,13 +271,13 @@ suite('CI-257 which processes count', () => {
 			writeFileSync(join(root, 'stat'), 'cpu 1 2\nbtime 1000\n');
 			for (const [pid, state] of [['77', 'S'], ['78', 'Z']]) {
 				mkdirSync(join(root, pid));
-				writeFileSync(join(root, pid, 'stat'), `${pid} (a (b) c) ${state} 1 70 60 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 250 0 0\n`);
+				writeFileSync(join(root, pid, 'stat'), `${pid} (a (b) c) ${state} 1 70 60 0 -1 0 0 0 0 0 30 20 0 0 20 0 1 0 250 0 5\n`);
 				writeFileSync(join(root, pid, 'cmdline'), 'node\0server.js\0');
 				writeFileSync(join(root, pid, 'environ'), `X=1\0${STARTED_BY_ENV}=r/c;\0`);
 				symlinkSync('/usr/bin/node', join(root, pid, 'exe'));
 			}
 			const reader = new ProcReader(root);
-			assert.deepStrictEqual((await reader.list()).map(x => ({ ...x, uid: 0 })), [{ pid: 77, ppid: 1, pgid: 70, sid: 60, uid: 0, start: '250', startedAt: 1002500, exe: '/usr/bin/node' }]);
+			assert.deepStrictEqual((await reader.list()).map(x => ({ ...x, uid: 0 })), [{ pid: 77, ppid: 1, pgid: 70, sid: 60, uid: 0, start: '250', startedAt: 1002500, exe: '/usr/bin/node', rss: 5 * 4096, cpuMs: 500 }]);
 			assert.deepStrictEqual((await reader.details([77, 99])).get(77), { command: 'node server.js', env: `X=1\0${STARTED_BY_ENV}=r/c;\0` });
 		} finally {
 			rmSync(root, { recursive: true, force: true });
