@@ -136,7 +136,7 @@ export interface IFakeLlmOptions {
 	 * before. 'as-is': the calls are sent exactly as scripted (the UI-188 / UI-190 tests).
 	 */
 	readonly stepFields?: 'fill' | 'as-is';
-	/** CI-256: the replies of the step checks (recorded in `checkRequests`, never part of the script). Default: nothing to correct. */
+	/** CI-256: the replies of the step checks (recorded in `checkRequests`, never part of the script). Default: nothing to correct, and the last step brought the goal nearer. */
 	readonly check?: (req: IRecordedRequest, n: number) => ScriptedReply;
 	/** CI-247: the entries of the server's model list (GET <base>/models). Default: the server has no such list (404). */
 	readonly models?: readonly Record<string, unknown>[];
@@ -175,7 +175,7 @@ export class FakeLlmTransport implements ILlmTransport {
 		let reply: ScriptedReply;
 		if (isStepCheckRequest(req)) {
 			this.checkRequests.push(req);
-			reply = this.options.check?.(req, this.checkRequests.length - 1) ?? { text: '{"steps":[]}' };
+			reply = this.options.check?.(req, this.checkRequests.length - 1) ?? { text: `{"steps":[],"nearer":true,"nearer_step":${[...JSON.stringify(req.body).matchAll(/Step (\d+): (?!(?:(?!\\n).)*-> (?:blocked|failed))/g)].at(-1)?.[1] ?? 0}}` };
 		} else if (plan !== 'script' && (isPlanRequest(req) || isReplanRequest(req))) {
 			this.planRequests.push(req);
 			reply = typeof plan === 'function' ? plan(req, this.planRequests.length - 1) : isPlanRequest(req) ? DEFAULT_PLAN_REPLY : DEFAULT_REPLAN_REPLY;

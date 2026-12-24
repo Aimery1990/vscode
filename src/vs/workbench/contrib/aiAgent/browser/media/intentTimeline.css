@@ -73,6 +73,13 @@
 	font-size: 11px;
 }
 
+.intent-tried-line {
+	padding-left: 10px;
+	font-size: 11px;
+	opacity: 0.8;
+	overflow-wrap: anywhere;
+}
+
 .intent-shortfall {
 	color: var(--vscode-editorWarning-foreground, #d7ba7d);
 	opacity: 1;

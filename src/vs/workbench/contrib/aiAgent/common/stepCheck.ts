@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { approachLines, ApproachOutcome, IGoalRecord, ISaidApproach, spentText } from './goalProgress.js';
 import type { IIntentStepEntry, IStepFields, StepVerdict } from './intentPlan.js';
 
 /*
@@ -15,6 +16,7 @@ import type { IIntentStepEntry, IStepFields, StepVerdict } from './intentPlan.js
  * 2. A short model call without tools compares what was expected with what came back, for the commands and runs the AI
  *    checked "met" or "partly" (a doubt at once, the others some at a time: STEP_CHECK_BATCH, twice as many after each
  *    call that found nothing wrong). Reads and edits are not checked: their result is the text itself.
+ *    CI-255: the same call says which approaches the steps tried and whether the goal got nearer (goalProgress.ts).
  * 3. A check can name its step ("12 met: ...; 13 not: ..."), so each call of a step with several calls gets its own.
  */
 
@@ -79,9 +81,16 @@ export interface ICheckedStep {
 	readonly result?: string;
 }
 
-/** A check that is due: the steps of an item since the last one; `ask`: the numbers of the steps to compare. */
+/** A check that is due: the steps of a goal since the last one; `ask`: the numbers of the steps to compare. */
 export interface IStepCheckDue {
 	readonly item: number;
+	readonly goal: IGoalRecord;
+	/** The title of the piece worked on, when it is not the goal's own. */
+	readonly piece?: string;
+	/** The steps or the time without getting nearer are used up. */
+	readonly limit?: boolean;
+	/** The new approach the agent just decided for (its first call may have run already). */
+	readonly turn?: string;
 	readonly steps: readonly ICheckedStep[];
 	readonly ask: readonly number[];
 	/** The newest step it covers. */
@@ -90,15 +99,19 @@ export interface IStepCheckDue {
 
 export interface IStepCheckReply {
 	readonly steps: readonly { readonly step: number; readonly check: StepVerdict; readonly why: string }[];
+	readonly approaches?: readonly ISaidApproach[];
+	/** Whether the goal got nearer, and the step that shows it; undefined: not said. */
+	readonly nearer?: { readonly yes: boolean; readonly step?: number };
 }
 
 /** The system prompt of the check (one model call, no tools). */
 export const STEP_CHECK_SYSTEM_PROMPT = `You compare what an AI agent expected of its steps with what came back. Go by the results, not by the agent's words about them.
-Reply with JSON only: {"steps":[{"step":<number>,"check":"met"|"partly"|"not","why":"<what the result shows, one line>"}]}
+Reply with JSON only: {"steps":[{"step":<number>,"check":"met"|"partly"|"not","why":"<what the result shows, one line>"}],"approaches":[{"n":<number>,"what":"<the way of doing it, short>","outcome":"failed"|"works"|"open","why":"<what showed it, one line>","new_fact_step":<number or 0>}],"nearer":true|false,"nearer_step":<number or 0>}
 Rules:
-1. Check the steps that are asked for. "met": the result shows what was expected. "not": it shows something else, or that it is missing. That a call ran without an error is not enough. An exit code above 0 can be what was expected.
-2. A result that does not tell: keep the agent's own check.
-3. Write the lines in the language of the agent's words.`;
+1. steps: the ones asked for. "met": the result shows what was expected. "not": it shows something else, or that it is missing. That a call ran without an error is not enough. An exit code above 0 can be what was expected. A result that does not tell: keep the agent's own check.
+2. approaches: the different ways these steps tried to reach the goal, oldest first, again each time the work turned back to one. The same idea in other words is the same approach: use its number from the list; a new one gets the next number. Fixes of the agent's own edits belong to the approach they serve. "failed" only when a result showed that it does not work. new_fact_step: for one that had failed before, the step that found a new fact for it; that another approach failed is no such fact.
+3. nearer: whether a result shows the goal's "done when" (or a real part of it) nearer than before these steps; nearer_step: that step. Repairing the agent's own mistakes is not nearer.
+4. Write the lines in the language of the agent's words.`;
 
 const oneLine = (t: string, max: number) => { const s = t.replace(/\s+/g, ' ').trim(); return s.length > max ? `${s.slice(0, max - 3)}...` : s; };
 
@@ -113,7 +126,17 @@ export function checkedStepLines(due: IStepCheckDue): string[] {
 }
 
 export function buildStepCheckRequest(due: IStepCheckDue): string {
-	return ['=== THE STEPS (oldest first) ===', ...checkedStepLines(due), '', `Check step${due.ask.length === 1 ? '' : 's'} ${due.ask.join(', ')} now (JSON only).`].join('\n');
+	const g = due.goal;
+	const known = approachLines(g);
+	return [
+		'=== THE GOAL ===', `${oneLine(g.title, 300)}${g.doneWhen ? ` (done when: ${oneLine(g.doneWhen, 600)})` : ''}`,
+		...(due.piece ? [`Worked on now: ${oneLine(due.piece, 300)}`] : []),
+		`Before this check: ${spentText(g)}.`,
+		'', '=== APPROACHES SO FAR ===', ...(known.length ? known : ['(none yet: start with number 1)']),
+		'', '=== THE STEPS (oldest first) ===', ...checkedStepLines(due),
+		...(due.turn ? ['', `The agent now decides for: ${oneLine(due.turn, 300)} (list it last, "open").`] : []),
+		'', `${due.ask.length ? `Check step${due.ask.length === 1 ? '' : 's'} ${due.ask.join(', ')}` : 'No step to check ("steps": []); say the approaches and nearer'} now (JSON only).`
+	].join('\n');
 }
 
 const text = (v: unknown) => typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '';
@@ -128,5 +151,11 @@ export function parseStepCheckReply(json: Record<string, unknown> | undefined): 
 		const why = text(s?.why);
 		return Number.isInteger(Number(s?.step)) && why && (check === 'met' || check === 'partly' || check === 'not') ? [{ step: Number(s!.step), check: check as StepVerdict, why }] : [];
 	});
-	return { steps };
+	const approaches = (Array.isArray(json.approaches) ? json.approaches : []).slice(0, 8).flatMap((a: { n?: unknown; what?: unknown; outcome?: unknown; why?: unknown; new_fact_step?: unknown } | undefined): ISaidApproach[] => {
+		const outcome = text(a?.outcome).toLowerCase();
+		const fact = Number(a?.new_fact_step);
+		return text(a?.what) && (outcome === 'failed' || outcome === 'works' || outcome === 'open') ? [{ n: Number(a!.n) || 0, what: text(a!.what), outcome: outcome as ApproachOutcome, why: text(a!.why), ...(Number.isInteger(fact) && fact > 0 ? { evidenceStep: fact } : {}) }] : [];
+	});
+	const near = Number(json.nearer_step);
+	return { steps, ...(approaches.length ? { approaches } : {}), ...(typeof json.nearer === 'boolean' ? { nearer: { yes: json.nearer, ...(Number.isInteger(near) && near > 0 ? { step: near } : {}) } } : {}) };
 }

@@ -134,10 +134,10 @@ suite('CI-256 a check is measured against what the step expected', () => {
 			const due = t.checkDue();
 			if (due) {
 				calls++;
-				t.applyCheck(due, { steps: [] });
+				t.applyCheck(due, { steps: [], nearer: { yes: true, step: due.to } });
 			}
 		}
-		assert.strictEqual(calls, 3, '40 commands: after 3, 9 and 21 of them');
+		assert.strictEqual(calls, 4, '40 commands: after 3, 9 and 21 of them, and once after 40 steps (CI-255)');
 	});
 
 	test('in the loop: the comparison is a call without tools; the model gets the corrected check; a failed call never stops the run', async () => {

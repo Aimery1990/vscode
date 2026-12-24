@@ -222,7 +222,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	 * goes on with the shortened steps; the next try is 10 steps later).
 	 */
 	const foldIntoNotes = async (): Promise<boolean> => {
-		const base = (long?.baseUserMessage ?? request.userMessage) + planText + (tracker?.splitPlanBlock() ?? '');
+		const base = (long?.baseUserMessage ?? request.userMessage) + planText + (tracker ? tracker.splitPlanBlock() + tracker.goalsBlock() : '');
 		const items = log.slice(foldedUpTo);
 		// CI-247: a late fold is a long one: the model whose context size is known writes its notes itself
 		const notesProvider = contextTokens ? request.provider : systemProvider;
@@ -331,8 +331,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			}
 			decision = { answerNow: !rounds, approach: '', why: `The re-plan call failed: ${errorText(err)}` };
 		}
-		if (rounds && decision.answerNow && !back && t.needsChange(due.item)) {
-			// CI-249: a change item with nothing changed cannot be answered: it goes on
+		if (rounds && decision.answerNow && !back && (t.needsChange(due.item) || (due.goal && t.timeline.items.find(it => it.n === due.item)?.output !== 'answer'))) {
+			// CI-249: a change item with nothing changed cannot be answered: it goes on (CI-255: nor one that is stuck)
 			decision = { ...decision, answerNow: false, approach: GENERIC_APPROACH };
 		} else if (rounds && (back || !decision.answerNow) && !decision.pieces && (decision.answerNow || !decision.approach)) {
 			// CI-247: the card goes on: a second round is never "answer now", and a failed call still changes the approach
@@ -340,13 +340,14 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		}
 		t.applyReplan(due.item, decision, back);
 		emitIntent();
-		return t.replanMessage(due.item, decision, request.languageRule, back, repeatedCallsText(repeated));
+		return t.replanMessage(due.item, decision, request.languageRule, back, repeatedCallsText(repeated) + t.approachesNote(due.item), due.goal ? due.trigger : undefined);
 	};
 	/** CI-256: the commands and runs the model checked itself are compared with what they expected (a short call, only when due). */
-	const compareSteps = async (): Promise<void> => {
+	/** CI-255: the same call says which approaches were tried and whether the goal got nearer; returns a goal that needs another strategy. */
+	const compareSteps = async (): Promise<IReplanDue | undefined> => {
 		const due = rounds && !toolsOff && !wrappedUp ? tracker?.checkDue() : undefined;
 		if (!due) {
-			return;
+			return undefined;
 		}
 		let reply: string | undefined;
 		try {
@@ -357,8 +358,26 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			}
 			notice(`Could not compare the last steps with what they expected.\n\nOriginal error: ${errorText(err)}`);
 		}
-		tracker!.applyCheck(due, reply === undefined ? undefined : parseStepCheckReply(jsonObjectIn(reply)));
+		const stuck = tracker!.applyCheck(due, reply === undefined ? undefined : parseStepCheckReply(jsonObjectIn(reply)));
 		emitIntent();
+		return stuck;
+	};
+	/** CI-255: a goal that gets no nearer: another strategy, or it waits until the other items are finished. */
+	const changeStrategy = async (due: IReplanDue): Promise<string> => {
+		const t = tracker!;
+		const next = t.startGoalChange(due);
+		callbacks.noProgress?.restart();
+		if (next === 'call' || next === 'fresh') {
+			return callReplan(due, undefined, next === 'fresh' ? 'only' : undefined);
+		}
+		emitIntent();
+		const message = t.replanMessage(due.item, next, request.languageRule, undefined, '', due.trigger);
+		if (t.allFinished) {
+			stallEnd = true;
+			return message;
+		}
+		const back = await backToAside();
+		return back ? `${message}\n\n${back}` : message;
 	};
 	/** CI-247: back to a set-aside item when no other is left (`now`: the run would end). Undefined: none. */
 	const backToAside = async (now = false): Promise<string | undefined> => {
@@ -447,7 +466,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		if (request.intent) {
 			await makePlan();
 		}
-		adapter = adapterFor(request.userMessage + planText);
+		// CI-255: Continue: what was tried in the earlier rounds
+		adapter = adapterFor(request.userMessage + planText + (tracker?.goalsBlock() ?? ''));
 		const first = rounds ? await backToAside() : undefined;
 		if (first) {
 			// CI-247: Continue with only set-aside items left
@@ -782,8 +802,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			let stepNote: string | undefined;
 			let planMoved = !!tracker?.settleDone();
 			if (results.length > 0 && !results.some(r => r.outcome.final) && !cts.token.isCancellationRequested) {
-				await compareSteps();
-				planChange = await nextApproach();
+				const stuck = await compareSteps();
+				planChange = stuck ? await changeStrategy(stuck) : await nextApproach();
 				if (!planChange && canChange && !toolsOff && !stallEnd && !wrappedUp && !callbacks.noProgress?.repeating?.()) {
 					// CI-249: a change item that only reads: one short reminder (never with another message about the same stall)
 					planChange = tracker?.writeReminder();
