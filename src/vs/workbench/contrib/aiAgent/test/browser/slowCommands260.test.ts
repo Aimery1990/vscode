@@ -17,7 +17,7 @@ import { IEnvironmentService } from '../../../../../platform/environment/common/
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
-import { ICommandOutputSoFar, IGitExecResult, ILocalGitService, IShellExecRequest } from '../../../../../platform/git/common/localGitService.js';
+import { ICommandOutputSoFar, IGitExecResult, ILocalGitService, IRunningProgram, IShellExecRequest } from '../../../../../platform/git/common/localGitService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { ISecretStorageService } from '../../../../../platform/secrets/common/secrets.js';
@@ -31,7 +31,7 @@ import { ICodingToolContext } from '../../common/codingTools.js';
 import { AgentPermissionsService, IAgentPermissionsService } from '../../browser/agentPermissionsService.js';
 import { CodingToolsService } from '../../browser/codingToolsService.js';
 import { classifyCommand } from '../../common/commandKind.js';
-import { CommandTimes, newOutput, slowParts, timeLimitAdvice, wholeLines } from '../../common/slowCommands.js';
+import { CommandTimes, leadingSleep, newOutput, slowParts, timeLimitAdvice, wholeLines, withoutLeadingSleep } from '../../common/slowCommands.js';
 import { whatWasDone } from '../../common/aiAgentProgress.js';
 
 /*
@@ -91,6 +91,7 @@ suite('CI-260 slow commands', () => {
 		await files.writeFile(URI.file('/p/.env'), VSBuffer.fromString('A=1'));
 		const running = new Map<string, IRunning>();
 		const list: IRunning[] = [];
+		const programs: IRunningProgram[] = [];
 		let folders = 0;
 		const inst = s.add(new TestInstantiationService());
 		inst.stub(IFileService, files);
@@ -114,6 +115,7 @@ suite('CI-260 slow commands', () => {
 			commandOutput: async (id: string) => running.has(id) ? { stdout: '', stderr: '', durationMs: 5000, lastOutputMs: 3000, ...running.get(id)!.so } : undefined,
 			createCommandOutputFolder: async () => { const f = `/tmp/anyagent-output-00000${++folders}`; await files.createFolder(URI.file(f)); return f; },
 			cancel: async (id: string) => { running.get(id)?.end({ cancelled: true, exitCode: 128 }); },
+			runningPrograms: async () => programs,
 			endCommandRun: async () => ({ closed: [], stillRunning: [] })
 		} as unknown as ILocalGitService);
 		inst.stub(IAgentPermissionsService, s.add(inst.createInstance(AgentPermissionsService)));
@@ -121,7 +123,7 @@ suite('CI-260 slow commands', () => {
 		const ctx: ICodingToolContext = { allowedFolders: ['/p'], permissions: ['files.read', 'files.change', 'commands.run'], commandsConsent: true, who: 'this AI Agent', whereToAdd: 'x', protectedWaitMs: 0, commandRunId: 'run-1' };
 		const call = async (args: Record<string, unknown>, c = ctx, tool = 'anyagent_run_command', token = CancellationToken.None) => { const r = await coding.run(tool, args, c, token); return { ...r, data: JSON.parse(r.text) }; };
 		const until = async (n: number) => { for (let i = 0; i < 200 && list.length < n; i++) { await new Promise(r => setTimeout(r, 5)); } return list[n - 1]; };
-		return { coding, ctx, call, until, files, list };
+		return { coding, ctx, call, until, files, list, programs };
 	}
 
 	test('start, look, wait, end: only what is new is given, filtered and masked; the whole output is in the file', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
@@ -197,6 +199,91 @@ suite('CI-260 slow commands', () => {
 		assert.ok(Date.now() - before < 5000);
 		await t.coding.endAllCommandRuns();
 		assert.strictEqual(t.coding.endAllCommandRuns(), undefined);
+	}));
+
+	test('CI-275: the wait at the start of a line', () => {
+		for (const [line, sec, rest] of [
+			['sleep 230; echo "=="; cat /tmp/o.txt', 230, 'sleep 0; echo "=="; cat /tmp/o.txt'],
+			['sleep 105 && tail -5 o.txt', 105, 'sleep 0 && tail -5 o.txt'],
+			['  sleep 2m\ntail o.txt', 120, '  sleep 0\ntail o.txt'],
+			['sleep 90', 90, 'sleep 0'],
+			['sleep 12.5s;ls', 12.5, 'sleep 0;ls'],
+			['sleep 5; curl localhost:3000', undefined, undefined],
+			['node a.js; sleep 230; cat o.txt', undefined, undefined],
+			['sleep $N; ls', undefined, undefined],
+			['sleep 60 | cat', undefined, undefined],
+			['sleepy 60; ls', undefined, undefined]
+		] as [string, number | undefined, string | undefined][]) {
+			assert.strictEqual(leadingSleep(line), sec, line);
+			if (rest !== undefined) {
+				assert.strictEqual(withoutLeadingSleep(line), rest);
+			}
+		}
+	});
+
+	test('CI-275: "sleep 230" ends when the command in the background ends; no wait when it had ended; else as long as asked', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 10_000 }, async () => {
+		const t = await setup();
+		const start = async (command: string) => { const n = t.list.length + 1; const starting = t.call({ command, background: true }); const p = await t.until(n); await starting; return p; };
+		const timed = async (args: Record<string, unknown>, token?: CancellationToken) => {
+			const from = Date.now();
+			const n = t.list.length + 1;
+			const going = t.call(args, t.ctx, 'anyagent_run_command', token);
+			let over = false;
+			going.finally(() => over = true);
+			while (t.list.length < n && !over) { await new Promise(r => setTimeout(r, 100)); }
+			const sec = Math.round((Date.now() - from) / 1000);
+			t.list[n - 1]?.end({ stdout: 'the rest\n' });
+			return { sec, script: t.list[n - 1]?.req.script, r: await going };
+		};
+		// it ends after 31 s
+		const first = await start('node check.mjs');
+		setTimeout(() => first.end(), 31_000);
+		const a = await timed({ command: 'sleep 230; cat o.txt', timeout_sec: 260 });
+		assert.deepStrictEqual([a.sec, a.script, a.r.data.stdout, a.r.data.command], [31, 'sleep 0; cat o.txt', 'the rest\n', 'sleep 230; cat o.txt']);
+		assert.strictEqual(a.r.data.waited, '31 s instead of 230 s: bg1 ended with exit code 0. A wait with background_id and wait_sec ends with the command too.');
+		await t.call({ background_id: 'bg1' });
+		// it ended before the call, and the agent was not told
+		const second = await start('node check.mjs dark');
+		second.end({ exitCode: 1 });
+		await new Promise(r => setTimeout(r, 50));
+		const b = await timed({ command: 'sleep 300; tail -6 o.txt', timeout_sec: 330 });
+		assert.deepStrictEqual([b.sec, b.script], [0, 'sleep 0; tail -6 o.txt']);
+		assert.match(b.r.data.waited, /^0 s instead of 300 s: bg2 ended with exit code 1 before this call\./);
+		assert.match(b.r.data.background_ended, /^bg2 \(exit code 1\)/);
+		// nothing in the background: the shell sleeps
+		const c = await timed({ command: 'sleep 60; ls' });
+		assert.deepStrictEqual([c.sec, c.script, c.r.data.waited], [0, 'sleep 60; ls', undefined]);
+		// it still runs: as long as asked, but not longer than the time limit of the call
+		const third = await start('node serve.js');
+		const d = await timed({ command: 'sleep 45; curl localhost:3000' });
+		assert.deepStrictEqual([d.sec, d.r.data.waited], [45, '45 s: bg3 still runs.']);
+		const e = await timed({ command: 'sleep 235; curl localhost:3000', timeout_sec: 120 });
+		assert.deepStrictEqual([e.sec, e.r.data.waited], [120, '120 s: bg3 still runs.']);
+		// Stop ends the wait, and the line does not run
+		const cts = s.add(new CancellationTokenSource());
+		setTimeout(() => cts.cancel(), 3000);
+		const before = t.list.length;
+		const f = await timed({ command: 'sleep 200; ls', timeout_sec: 230 }, cts.token);
+		assert.deepStrictEqual([f.sec, f.r.isError, f.r.data.error, t.list.length], [3, true, 'Stopped before it ran.', before]);
+		third.end();
+	}));
+
+	test('CI-275: the same for a program the agent started with "&"', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 10_000 }, async () => {
+		const t = await setup();
+		const program = (pid: number, ppid: number, of: IRunningProgram['of'] = 'run'): IRunningProgram => ({ pid, ppid, pgid: pid, start: 'a', name: 'node', command: `node check${pid}.mjs`, of });
+		const other = program(90, 1, 'other');
+		t.programs.push(program(50, 1), program(51, 50), other);
+		// a program below it that ends is not its end
+		setTimeout(() => t.programs.splice(0, 3, program(50, 1), other), 10_000);
+		setTimeout(() => t.programs.splice(0, 2, other), 41_000);
+		const from = Date.now();
+		const going = t.call({ command: 'sleep 105; cat o.txt' });
+		const p = await (async () => { while (!t.list.length) { await new Promise(r => setTimeout(r, 100)); } return t.list[0]; })();
+		const sec = Math.round((Date.now() - from) / 1000);
+		p.end({ stdout: 'x\n' });
+		const r = await going;
+		assert.ok(sec >= 41 && sec <= 44, String(sec));
+		assert.match(r.data.waited, /^4[1-4] s instead of 105 s: pid 50 \(node check50\.mjs\) ended\./);
 	}));
 
 	test('the same checks as any command; a time limit keeps the output and says how far it came; a short limit is said once', () => runWithFakedTimers({ useFakeTimers: true }, async () => {

@@ -8,6 +8,7 @@ import { CODING_LIMITS } from './codingTools.js';
 /*
  * CI-260 (ANYAG-1041): slow commands of a run: how long similar ones took (so a time limit that is likely too short is
  * said before the time is lost), the words around a command in the background, and what is new in its output. Pure.
+ * CI-275 (ANYAG-1086): "sleep 230" to wait for one of them.
  */
 
 /** Programs that take no time worth counting. */
@@ -71,6 +72,21 @@ export class CommandTimes {
 		const took = e.from.map(t => `${t.parts.join(' + ')}: ${t.stopped ? `more than ${sec(t.ms)} (it was stopped at its limit)` : sec(t.ms)}`).join('; ');
 		return `Not started: the time limit of ${limitSec} s is likely too short. In this run ${took}. Use ${longer > limitSec ? `timeout_sec ${longer}, ` : ''}background: true, or split it. (The same call sent again is run as it is.)`;
 	}
+}
+
+/** A shorter "sleep" gives a program time to start; it is left as it is. */
+const SHORT_SLEEP_SEC = 10;
+
+/** CI-275: the seconds of the wait at the start of a command line: "sleep 230; tail out.txt". */
+export function leadingSleep(command: string): number | undefined {
+	const m = /^\s*sleep\s+(\d+(?:\.\d+)?)([smh]?)\s*(?:$|;|&&|\n)/.exec(command);
+	const sec = m ? Number(m[1]) * (m[2] === 'h' ? 3600 : m[2] === 'm' ? 60 : 1) : 0;
+	return sec >= SHORT_SLEEP_SEC ? sec : undefined;
+}
+
+/** The same line without that wait. */
+export function withoutLeadingSleep(line: string): string {
+	return line.replace(/^(\s*sleep\s+)\S+?(?=\s*(?:$|;|&&|\n))/, (_all, before: string) => `${before}0`);
 }
 
 /** What a stopped command is told with its output so far. */

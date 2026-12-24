@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { raceCancellation, raceTimeout } from '../../../../base/common/async.js';
+import { raceCancellation, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import * as glob from '../../../../base/common/glob.js';
@@ -32,7 +32,7 @@ import { RESTORE_POINTS_TOOL } from '../common/restorePoints.js';
 import { PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
 import { RunLogProtection } from './runLogProtection.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
-import { CommandTimes, newOutput, outputFileText, slowParts, timeLimitAdvice, wholeLines } from '../common/slowCommands.js';
+import { CommandTimes, leadingSleep, newOutput, outputFileText, slowParts, timeLimitAdvice, wholeLines, withoutLeadingSleep } from '../common/slowCommands.js';
 import { changeFeedback } from '../common/changeFeedback.js';
 import { closedByNumberNote, closesByName, IKillByNumber, judgeKills, closedPrograms, killReason, KillPlatform, killsOf, notRunBecauseOfKill, scriptsOf, withoutKills } from '../common/killTargets.js';
 import { commandUseFields, programNewsText } from '../common/commandUseText.js';
@@ -300,6 +300,8 @@ interface ICommandJob {
 	changed: { readonly files: readonly IFileBeforeAfter[]; readonly commits: readonly ICommitMade[] };
 	/** CI-265: which programs AnyAgent closed for it, by number. */
 	closedNote?: string;
+	/** CI-275: how long its "sleep" was, and what ended. */
+	readonly waited?: string;
 	/** Resolves when it ended (never rejects). */
 	finished: Promise<void>;
 	result?: IGitExecResult;
@@ -331,6 +333,8 @@ const MAX_ENDED_JOBS = 5;
 const BACKGROUND_FIRST_LOOK_MS = 1500;
 const DEFAULT_LOOK_WAIT_SEC = 20;
 const STOP_WAIT_MS = 12_000;
+/** CI-275: how often it is looked whether a program the run started with "&" still runs. */
+const OWN_PROGRAMS_LOOK_MS = 2000;
 /** Shorter output is in the result (also when older results are shortened), so no file is written. */
 const OUTPUT_FILE_MIN_CHARS = 1000;
 const MAX_OUTPUT_FILES = 50;
@@ -2358,6 +2362,10 @@ export class CodingToolsService implements ICodingToolsService {
 			return fail(`Not started: ${MAX_BACKGROUND_COMMANDS} commands already run in the background. Stop or wait for one of them first.`);
 		}
 		const svc = service;
+		const waited = background ? undefined : await this.waitForOwn(command, run, svc, ctx, timeoutSec, look, token);
+		if (waited && token.isCancellationRequested) {
+			return fail('Stopped before it ran.');
+		}
 		const env: Record<string, string> = {};
 		if (processEnv['PATH']) {
 			env['PATH'] = processEnv['PATH'];
@@ -2372,7 +2380,7 @@ export class CodingToolsService implements ICodingToolsService {
 		const job: ICommandJob = {
 			redirects: cls.paths.filter(x => x.redirect && !!CodingToolsService.knownPath(x.path)).map(x => this.commandPath(x.base.reduce((d, b) => this.commandPath(d, b), g.real), CodingToolsService.knownPath(x.path)!)),
 			id: background ? `bg${++run.lastJob}` : '', opId: generateUuid(), svc, run, command, cwd: g.real, project: project0 ?? g.real, timeoutSec, startedAt: Date.now(), ctx, checked, closed, listing, leftBefore, compared, repos,
-			shown: { stdout: '', stderr: '' }, ownFiles: new Map(), ownCommits: new Set(), edited: new Set(), changed: { files: [], commits: [] }, finished: Promise.resolve()
+			shown: { stdout: '', stderr: '' }, ownFiles: new Map(), ownCommits: new Set(), edited: new Set(), changed: { files: [], commits: [] }, finished: Promise.resolve(), ...(waited ? { waited } : {})
 		};
 		const own = this.ownWritesOf(ctx);
 		const watch = kind === 'read' ? undefined : await own.begin(writeTargetsOf(command, cls, (base, p) => this.commandPath(base.reduce((d, b) => this.commandPath(d, b), g.real), p), CodingToolsService.knownPath));
@@ -2384,7 +2392,7 @@ export class CodingToolsService implements ICodingToolsService {
 				r = await svc.execShell(job.opId, {
 					shell: isMacintosh ? 'zsh' : 'bash',
 					platformShell: true,
-					script,
+					script: waited ? withoutLeadingSleep(script) : script,
 					cwd: g.real,
 					env,
 					timeoutMs: timeoutSec * 1000,
@@ -2552,6 +2560,7 @@ export class CodingToolsService implements ICodingToolsService {
 			...(tip ? { tip } : {}),
 			...(r.timedOut ? { advice: timeLimitAdvice(r, !!redirected) } : {}),
 			...(job.edited.size ? { changed_meanwhile: `While it ran you changed ${[...job.edited].slice(-5).join(', ')}: it may have used the older version.` } : {}),
+			...(job.waited ? { waited: job.waited } : {}),
 			...(job.closedNote ? { closed_programs: job.closedNote } : {}),
 			...(processes ? { processes } : {}),
 			// CI-263: memory and CPU of its programs when they stand out, a crash, a stop to protect this computer
@@ -2667,6 +2676,63 @@ export class CodingToolsService implements ICodingToolsService {
 			}
 		}
 		return this.jobResult(job);
+	}
+
+	/**
+	 * CI-275: "sleep 230; tail out.txt" while something of this run works in the background: waited here, and only until one
+	 * of them ends (not at all when one ended and the agent does not know yet). The words for the result; undefined: nothing
+	 * of this run is in the background, or it is no such wait: the shell sleeps.
+	 */
+	private async waitForOwn(command: string, run: IRunState, svc: ILocalGitService, ctx: ICodingToolContext, limitSec: number, look: IProtectedLookup, token: CancellationToken): Promise<string | undefined> {
+		const asked = leadingSleep(command);
+		if (asked === undefined) {
+			return undefined;
+		}
+		const started = Date.now();
+		const words = (ended: string) => `${Math.round((Date.now() - started) / 1000)} s instead of ${asked} s: ${ended}. A wait with background_id and wait_sec ends with the command too.`;
+		const jobs = [...run.jobs.values()];
+		const endOf = (j: ICommandJob) => `${j.id} ${j.result!.timedOut ? 'was stopped at its time limit' : `ended with exit code ${j.result!.exitCode}`}`;
+		const known = jobs.filter(j => j.result && !j.told && !j.announced);
+		if (known.length) {
+			return words(`${known.map(endOf).join(', ')} before this call`);
+		}
+		const going = jobs.filter(j => !j.result);
+		const own = async () => {
+			try {
+				return (await svc.runningPrograms(ctx.commandRunId ?? this.centralCommands))?.filter(p => p.of === 'run') ?? [];
+			} catch {
+				return [];
+			}
+		};
+		// (without the programs below another one of them: a test starts and closes many while it runs)
+		const all = going.length ? [] : await own();
+		const programs = all.filter(p => !all.some(o => o.pid === p.ppid));
+		if (!going.length && !programs.length) {
+			return undefined;
+		}
+		const until = started + Math.min(asked, limitSec) * 1000;
+		let gone: readonly IRunningProgram[] = [];
+		const oneEnded = async () => {
+			if (going.length) {
+				await Promise.race(going.map(j => j.finished));
+				return;
+			}
+			while (!token.isCancellationRequested && Date.now() < until && !gone.length) {
+				await timeout(Math.min(OWN_PROGRAMS_LOOK_MS, Math.max(0, until - Date.now())));
+				const now = new Set((await own()).map(p => `${p.pid}|${p.start}`));
+				gone = programs.filter(p => !now.has(`${p.pid}|${p.start}`));
+			}
+		};
+		await raceCancellation(raceTimeout(oneEnded(), Math.max(0, until - Date.now())), token);
+		const ended = going.filter(j => j.result);
+		if (ended.length) {
+			return words(ended.map(endOf).join(', '));
+		}
+		if (gone.length) {
+			const label = this.programLabel(look);
+			return words(`${gone.map(p => `pid ${p.pid} (${label(p)})`).join(', ')} ended`);
+		}
+		return `${Math.round((Date.now() - started) / 1000)} s: ${going.length ? `${going.map(j => j.id).join(', ')} still ${going.length === 1 ? 'runs' : 'run'}` : `pid ${programs.map(p => p.pid).join(', ')} still ${programs.length === 1 ? 'runs' : 'run'}`}.`;
 	}
 
 	/** Changes the agent makes while a command runs in the background are not the command's. */
