@@ -68,6 +68,7 @@ import { defaultScheduleConfig, describeSchedule, pickScheduleConfig } from '../
 import { CustomModuleSchemaEditorInput } from '../../customModules/browser/customModuleSchemaEditorInput.js';
 import { isCommentKeybinding, togglePythonComment } from '../../customModules/browser/pythonSyntaxHighlighter.js';
 import { accShortenedHint } from '../../customModules/browser/componentCardStyles.js';
+import { OutputFormatHost, OutputFormatView } from '../../customModules/browser/outputFormatView.js';
 import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
@@ -4003,6 +4004,15 @@ export class WorkflowEditor extends EditorPane {
 			};
 		};
 
+		// UI-217: an AI's answer: with Markdown it has the button "Format" / "Plain text"
+		const showAiText = (titleRow: HTMLElement, pre: HTMLElement, text: string) => {
+			const format = new OutputFormatView(this._instantiationService.createInstance(OutputFormatHost), `${this._workflowUri?.toString() ?? ''}#trace#${step.fieldId || step.fieldLabel}`);
+			format.button.style.marginLeft = 'auto';
+			titleRow.style.flexWrap = 'wrap'; // in a narrow panel the buttons go under the title, never out of the box
+			titleRow.insertBefore(format.button, titleRow.lastElementChild);
+			format.show(pre, { text });
+		};
+
 		// 1. Python Primitive Trace
 		if (step.fieldType === 'python') {
 			if (d.pythonPath || d.exitCode !== undefined) {
@@ -4070,7 +4080,7 @@ export class WorkflowEditor extends EditorPane {
 				const fullResp = String(d.response).trim();
 				attachTraceCopyBtn(rTitleRow, 'Copy Response', () => fullResp, 'AI Model Response copied to clipboard.');
 				const rPre = append(respSec, $('pre.workflow-trace-pre'));
-				rPre.textContent = fullResp;
+				showAiText(rTitleRow, rPre, fullResp);
 			}
 		}
 		// 3. Browser Primitive Trace
@@ -4190,7 +4200,11 @@ export class WorkflowEditor extends EditorPane {
 			const fullGeneric = typeof step.output === 'object' && step.output !== null ? JSON.stringify(step.output, null, 2) : String(step.output ?? '(empty)');
 			attachTraceCopyBtn(gTitleRow, 'Copy', () => fullGeneric, 'Step output value copied to clipboard.');
 			const gPre = append(gSec, $('pre.workflow-trace-pre'));
-			gPre.textContent = fullGeneric;
+			if (step.fieldType === 'ai_agent' && typeof step.output === 'string') {
+				showAiText(gTitleRow, gPre, fullGeneric);
+			} else {
+				gPre.textContent = fullGeneric;
+			}
 		}
 
 		if (step.error) {

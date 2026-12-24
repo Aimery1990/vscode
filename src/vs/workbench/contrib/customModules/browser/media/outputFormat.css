@@ -195,3 +195,14 @@
 .acc-output-markdown :is(th, td)[align='center'] {
 	text-align: center;
 }
+
+/* the run history of a workflow: the box takes the theme's colours when it shows formatted text */
+.workflow-trace-pre.acc-output-formatted {
+	background: var(--vscode-editor-background);
+	border-color: var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+	max-height: 280px;
+}
+
+.workflow-trace-pre .acc-output-markdown {
+	font-size: 12px;
+}

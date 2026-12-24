@@ -46,6 +46,14 @@ function looksLikeJson(text: string): boolean {
 	return false;
 }
 
+/** Only one ```json block, nothing before or after it: JSON, not Markdown. */
+function isJsonBlock(text: string): boolean {
+	const lines = linesOf(text);
+	const open = /^(`{3,}|~{3,})[ \t]*json\w*[ \t]*$/i.exec(lines[0])?.[1];
+	const end = open ? lines.findIndex((l, i) => i > 0 && new RegExp(`^[ \\t]*\\${open[0]}{${open.length},}[ \\t]*$`).test(l)) : -1;
+	return !!open && (end < 0 || end === lines.length - 1);
+}
+
 /**
  * The Markdown inside a text that is wholly wrapped in one ```markdown block (also when its end is missing: a text that is
  * being written or was cut off); undefined for any other text.
@@ -116,7 +124,7 @@ function isTableHead(lines: readonly string[], i: number): boolean {
  */
 export function isMarkdownText(text: string | undefined): boolean {
 	const t = (text ?? '').trim();
-	if (!t || looksLikeJson(t) || /^(?:<!doctype|<\?xml|<html|#!)/i.test(t)) {
+	if (!t || looksLikeJson(t) || isJsonBlock(t) || /^(?:<!doctype|<\?xml|<html|#!)/i.test(t)) {
 		return false;
 	}
 	if (unwrapMarkdownFence(t) !== undefined) {
