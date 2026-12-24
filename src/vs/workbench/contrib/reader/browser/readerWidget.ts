@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, addDisposableListener, append, clearNode, EventType } from '../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
@@ -219,7 +220,21 @@ export class ReaderWidget extends Disposable {
 			notificationService: options.notificationService,
 			conversionService: options.conversionService,
 			ticketFolder: options.ticketFolder,
-			onClipSaved: clip => this.addAudioClip(clip)
+			onClipSaved: clip => this.addAudioClip(clip),
+			onNoteMade: () => { void this.notesView.refresh(); } // the read aloud note shows up right away
+		});
+		// A small handle so a check (or the console) can drive "Read aloud" directly, without going
+		// through the right-click menu. The instance is registered on `mainWindow` (a JS property on
+		// the DOM element would not be visible to a check reading the markup) and a `data-reader-widget`
+		// attribute marks the card. Dev convenience only; the menu still calls the same `readAloud`.
+		const w = mainWindow as Window & { __readerWidgets?: ReaderWidget[]; __readerReadAloud?: (text: string, source?: string) => unknown };
+		(w.__readerWidgets ??= []).push(this);
+		this.element.setAttribute('data-reader-widget', 'true');
+		// a global helper a check can call from the console / page.evaluate: it reads the text a
+		// selection would carry and runs the card's own "Read aloud" on it
+		(w.__readerReadAloud ??= (text: string, source?: string) => {
+			const widget = w.__readerWidgets?.at(-1);
+			return widget?.tts.readAloud(text, source);
 		});
 
 		void this.refreshFiles();

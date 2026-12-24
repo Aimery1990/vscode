@@ -108,6 +108,86 @@ try {
 	});
 	await h.shot('4-selection').catch(() => { });
 
+	// B4 / C2: Read aloud - select a rendered PDF text span, then fire a contextmenu on its page host
+	// with that selection still in place (the code库 standard test move: a real Playwright right click
+	// clears the selection, so we dispatch the event the widget listens for instead). With no speech
+	// model the card falls back to the browser voice: a playable row with the text appears.
+	steps.readAloudSelect = await evalRetry(() => {
+		const roots = [...document.querySelectorAll('.reader-widget')].filter(e => e.getBoundingClientRect().width);
+		const r = roots.at(-1);
+		const span = r?.querySelector('.reader-pdf-textlayer span');
+		const pageHost = span?.closest('.reader-pdf-page');
+		if (!span || !pageHost) { return { error: 'no span / page host' }; }
+		const range = document.createRange();
+		range.selectNodeContents(span);
+		const sel = window.getSelection();
+		sel.removeAllRanges();
+		sel.addRange(range);
+		const rect = span.getBoundingClientRect();
+		pageHost.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rect.left + 12, clientY: rect.top + 12 }));
+		return { selected: sel.toString().trim(), isCollapsed: sel.isCollapsed };
+	});
+	await sleep(1200);
+	// diagnostic: what menu markup is on screen, and how many Reader actions are in it
+	steps.menuDiag = await evalRetry(() => {
+		const menus = [...document.querySelectorAll('.monaco-menu, .context-view, .monaco-menu-container')];
+		const labels = [...document.querySelectorAll('.action-label')].map(a => (a.getAttribute('title') || a.textContent || '').trim()).filter(Boolean);
+		const sel = window.getSelection();
+		return {
+			menuCount: menus.length,
+			readerActions: labels.filter(t => /Read aloud|Make note|Ask AI|Make ticket/i.test(t)),
+			allLabels: labels.slice(0, 20),
+			selectionStill: sel ? sel.toString().trim().slice(0, 40) : ''
+		};
+	});
+	await h.shot('6a-menu-open').catch(() => { });
+	// press the "Read aloud" action in the context menu that just opened (try both menu markup shapes)
+	await page.locator('.action-label[title*="Read aloud"], .monaco-menu .action-label:has-text("Read aloud")').first().click({ timeout: 4000 }).catch(() => { });
+	await sleep(2500);
+	steps.readAloudAfter = await evalRetry(() => {
+		const roots = [...document.querySelectorAll('.reader-widget')].filter(e => e.getBoundingClientRect().width);
+		const r = roots.at(-1);
+		const clips = [...(r?.querySelectorAll('.reader-audio-clip') ?? [])];
+		return {
+			clipCount: clips.length,
+			playButtons: clips.filter(c => c.querySelector('.reader-audio-play')).length,
+			clipText: (clips[0]?.querySelector('.reader-audio-text')?.textContent || '').slice(0, 80),
+			browserVoiceStatus: (clips[0]?.querySelector('.reader-audio-status')?.textContent || '').slice(0, 80)
+		};
+	});
+	await h.shot('6-read-aloud').catch(() => { });
+
+	// B5 / C2: Make note - select a rendered PDF text span and fire a contextmenu on its page host
+	// with that selection (the notes list must show the new note right after).
+	steps.makeNoteSelect = await evalRetry(() => {
+		const roots = [...document.querySelectorAll('.reader-widget')].filter(e => e.getBoundingClientRect().width);
+		const r = roots.at(-1);
+		const span = r?.querySelector('.reader-pdf-textlayer span');
+		const pageHost = span?.closest('.reader-pdf-page');
+		if (!span || !pageHost) { return { error: 'no span / page host' }; }
+		const range = document.createRange();
+		range.selectNodeContents(span);
+		const sel = window.getSelection();
+		sel.removeAllRanges();
+		sel.addRange(range);
+		const rect = span.getBoundingClientRect();
+		pageHost.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rect.left + 12, clientY: rect.top + 12 }));
+		return { selected: sel.toString().trim() };
+	});
+	await sleep(900);
+	await page.locator('.action-label[title*="Make note"], .monaco-menu .action-label:has-text("Make note")').first().click({ timeout: 4000 }).catch(() => { });
+	await sleep(900);
+	// the title quick input is open: keep the suggested title and press Enter
+	await page.keyboard.press('Enter').catch(() => { });
+	await sleep(3000);
+	steps.makeNoteAfter = await evalRetry(() => {
+		const roots = [...document.querySelectorAll('.reader-widget')].filter(e => e.getBoundingClientRect().width);
+		const r = roots.at(-1);
+		const rows = [...(r?.querySelectorAll('.reader-note-row') ?? [])];
+		return { noteRows: rows.length, rowTitles: rows.map(x => (x.textContent || '').slice(0, 40)) };
+	});
+	await h.shot('7-make-note').catch(() => { });
+
 	// note-open screenshot: open the prepared note in the notes list
 	await page.locator('.reader-note-row').first().click({ timeout: 4000 }).catch(() => { });
 	await sleep(2000);

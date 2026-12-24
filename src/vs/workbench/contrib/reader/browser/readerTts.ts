@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, addDisposableListener, append, clearNode, EventType } from '../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../base/browser/window.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
@@ -33,6 +34,8 @@ export interface IReaderTtsOptions {
 	readonly conversionService: IQuickNotesConversionService;
 	/** Called with the saved clip (file name + text) so the card can store it. */
 	readonly onClipSaved: (clip: IReaderAudioClip) => void;
+	/** Called after the read aloud Note child ticket was made, so the card can refresh its notes list. */
+	readonly onNoteMade?: () => void;
 }
 
 export class ReaderTts extends Disposable {
@@ -58,7 +61,28 @@ export class ReaderTts extends Disposable {
 		}
 		const model = this.options.credentialService.getDefaultModel();
 		if (!model) {
-			this.options.notificationService.info('No default voice is set. Choose a Default Model in Settings > AI LLM Providers first.');
+			// No speech model is configured: fall back to the browser's own voices (Web Speech API)
+			// so "Read aloud" still speaks the text in the card and still makes the Note ticket.
+			if (typeof mainWindow !== 'undefined' && mainWindow.speechSynthesis) {
+				const utterance = new SpeechSynthesisUtterance(trimmed);
+				try {
+					mainWindow.speechSynthesis.speak(utterance);
+				} catch { /* the browser refused to speak: the clip below still lists the text */ }
+				const clip: IReaderAudioClip = {
+					fileName: '(spoken by the browser voice)',
+					text: trimmed,
+					source,
+					createdAt: Date.now(),
+					browserVoice: true
+				};
+				this.options.onClipSaved(clip);
+				this.makeNoteTicket(clip).catch(err => {
+					// the note is a bonus, but a failure should not be silent: log the original error
+					console.error('[Reader] Read aloud note ticket failed:', err);
+				});
+				return clip;
+			}
+			this.options.notificationService.info('No default voice is set and the browser cannot speak. Choose a Default Model in Settings > AI LLM Providers first.');
 			return undefined;
 		}
 		try {
@@ -111,6 +135,8 @@ export class ReaderTts extends Disposable {
 			sourceLabel: `the Reader document${clip.source ? ` "${clip.source}"` : ''}`,
 			parentLabel: this.options.ticketFolder.path.split('/').pop() ?? this.options.ticketFolder.path
 		});
+		// the notes list shows the new note right away (the read aloud note is a real Note child ticket)
+		this.options.onNoteMade?.();
 	}
 }
 
@@ -162,6 +188,20 @@ export class ReaderAudioPlayer extends Disposable {
 		this.statusLine.textContent = clip.fileName;
 
 		this._register(addDisposableListener(this.playButton, EventType.CLICK, () => {
+			if (this.clip.browserVoice) {
+				// No audio file: speak the text with the browser's own voice (Web Speech API).
+				if (typeof mainWindow !== 'undefined' && mainWindow.speechSynthesis) {
+					const utterance = new SpeechSynthesisUtterance(this.clip.text);
+					utterance.onstart = () => { this.setPlaying(true); };
+					utterance.onend = () => { this.setPlaying(false); };
+					utterance.onerror = () => { this.setPlaying(false); };
+					mainWindow.speechSynthesis.cancel();
+					mainWindow.speechSynthesis.speak(utterance);
+				} else {
+					this.statusLine.textContent = 'The browser cannot speak this text (no Web Speech API).';
+				}
+				return;
+			}
 			if (this.audio.paused) {
 				void this.audio.play();
 			} else {
@@ -179,6 +219,11 @@ export class ReaderAudioPlayer extends Disposable {
 
 	/** Loads the clip's audio from the ticket attachments (called when the panel shows a clip). */
 	async load(ticketFolder: URI): Promise<void> {
+		if (this.clip.browserVoice) {
+			// No audio file: the browser voice speaks the text on demand.
+			this.statusLine.textContent = `Browser voice: ${this.clip.text.slice(0, 60)}${this.clip.text.length > 60 ? '...' : ''}`;
+			return;
+		}
 		const token = ++this.loadToken;
 		try {
 			const uri = URI.joinPath(ticketFolder, 'attachments', READER_AUDIO_FOLDER, this.clip.fileName);

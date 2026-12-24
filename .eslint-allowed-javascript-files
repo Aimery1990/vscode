@@ -165,3 +165,4 @@ src/vs/workbench/contrib/reader/browser/media/pdf.min.js
 src/vs/workbench/contrib/reader/browser/media/pdf.worker.min.js
 .tmp-pdf-test/pdf_only_check.mjs
 .tmp-pdf-test/reader_interact_check.mjs
+.tmp-pdf-test/reader_tts_check.mjs

@@ -23,6 +23,8 @@ export interface IReaderAudioClip {
 	readonly source?: string;
 	/** `Date.now()` of the moment the audio was made. */
 	readonly createdAt?: number;
+	/** Set when no speech model is configured: the card speaks the text with the browser's own voices (Web Speech API) instead of a saved file. */
+	readonly browserVoice?: boolean;
 }
 
 /** What one Reader card stores in the ticket value (JSON text). */

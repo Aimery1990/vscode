@@ -51,7 +51,7 @@ export interface IPdfDocument {
 
 /** One page of a loaded PDF (the parts of a PDFPageProxy the Reader uses). */
 export interface IPdfPage {
-	getViewport(options: { scale: number }): { width: number; height: number };
+	getViewport(options: { scale: number }): { width: number; height: number; scale: number };
 	render(parameters: { canvasContext: CanvasRenderingContext2D | null; viewport: { width: number; height: number } }): { promise: Promise<void> };
 	getTextContent(): Promise<{ items: ReadonlyArray<{ str?: string; transform?: number[]; height?: number }> }>;
 }
