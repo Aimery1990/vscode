@@ -117,7 +117,7 @@ export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 	},
 	{
 		id: WRITE_FILE_TOOL, displayName: 'Write File', permissions: ['files.create', 'files.change'], changes: true,
-		description: 'Writes the whole content of a file: creates it (and its missing parent folders) or replaces an existing file completely. A new file needs the "Create files" permission, replacing one "Change files". To change part of a file use anyagent_edit_file. Text that already exists elsewhere (another file, a section of one, a ticket field, a chat message): content {"copy": {...}} pastes it verbatim (see the COPY rule).',
+		description: 'Writes the whole content of a file: creates it (and its missing parent folders) or replaces an existing file completely. A new file needs the "Create files" permission, replacing one "Change files". To change part of a file use anyagent_edit_file. Names new syntax errors. Text that already exists elsewhere (another file, a section of one, a ticket field, a chat message): content {"copy": {...}} pastes it verbatim (see the COPY rule).',
 		use: 'Create a file or replace a file\'s whole content (creates parent folders).',
 		inputSchema: {
 			type: 'object',
@@ -130,7 +130,7 @@ export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 	},
 	{
 		id: EDIT_FILE_TOOL, displayName: 'Edit File', permissions: ['files.change'], changes: true,
-		description: 'Replaces old_text with new_text in an existing file. old_text must match the file exactly (spaces and line breaks too) and occur exactly once, unless replace_all is true; otherwise nothing is changed and the error says how many matches there are. Read the file first. A long new_text that exists elsewhere: {"copy": {...}} (see the COPY rule).',
+		description: 'Replaces old_text with new_text in an existing file. old_text must match the file exactly (spaces and line breaks too) and occur exactly once, unless replace_all is true; otherwise nothing is changed and the error says how many matches there are. Read the file first. The result shows the lines around the change, new syntax errors and functions that are gone. A long new_text that exists elsewhere: {"copy": {...}} (see the COPY rule).',
 		use: 'Replace an exact, unique piece of text in a file (or every match with replace_all).',
 		inputSchema: {
 			type: 'object',

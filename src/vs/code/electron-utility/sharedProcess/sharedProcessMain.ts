@@ -147,6 +147,8 @@ import { ILocalGitService } from '../../../platform/git/common/localGitService.j
 import { LocalGitService } from '../../../platform/git/node/localGitService.js';
 import { IProjectMapNodeService, PROJECT_MAP_CHANNEL } from '../../../platform/projectMap/common/projectMapService.js';
 import { ProjectMapNodeService } from '../../../platform/projectMap/node/projectMapNodeService.js';
+import { ISyntaxCheckService, SYNTAX_CHECK_CHANNEL } from '../../../platform/syntaxCheck/common/syntaxCheck.js';
+import { SyntaxCheckNodeService } from '../../../platform/syntaxCheck/node/syntaxCheckNodeService.js';
 
 class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 
@@ -423,6 +425,9 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 		// AnyAgent project maps (CI-192)
 		services.set(IProjectMapNodeService, new SyncDescriptor(ProjectMapNodeService, undefined, false /* proxied to other processes */));
 
+		// AnyAgent syntax check of files an AI changed (CI-258)
+		services.set(ISyntaxCheckService, new SyncDescriptor(SyntaxCheckNodeService, undefined, false /* proxied to other processes */));
+
 		// SSH Remote Agent Host
 		services.set(ISSHRemoteAgentHostMainService, new SyncDescriptor(SSHRemoteAgentHostMainService, undefined, true));
 
@@ -513,6 +518,9 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 
 		// AnyAgent project maps (CI-192)
 		this.server.registerChannel(PROJECT_MAP_CHANNEL, ProxyChannel.fromService(accessor.get(IProjectMapNodeService), this._store));
+
+		// AnyAgent syntax check (CI-258)
+		this.server.registerChannel(SYNTAX_CHECK_CHANNEL, ProxyChannel.fromService(accessor.get(ISyntaxCheckService), this._store));
 
 		// SSH Remote Agent Host
 		const sshRemoteAgentHostChannel = ProxyChannel.fromService(accessor.get(ISSHRemoteAgentHostMainService), this._store);

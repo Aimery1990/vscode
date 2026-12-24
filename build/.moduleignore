@@ -66,6 +66,10 @@ fsevents/test/**
 !@vscode/tree-sitter-wasm/wasm/tree-sitter-css.wasm
 !@vscode/tree-sitter-wasm/wasm/tree-sitter-powershell.wasm
 !@vscode/tree-sitter-wasm/wasm/tree-sitter-bash.wasm
+# AnyAgent syntax check (CI-258)
+!@vscode/tree-sitter-wasm/wasm/tree-sitter-python.wasm
+!@vscode/tree-sitter-wasm/wasm/tree-sitter-go.wasm
+!@vscode/tree-sitter-wasm/wasm/tree-sitter-java.wasm
 
 native-keymap/binding.gyp
 native-keymap/build/**

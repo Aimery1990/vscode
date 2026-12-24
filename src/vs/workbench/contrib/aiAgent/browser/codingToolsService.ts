@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { raceTimeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import * as glob from '../../../../base/common/glob.js';
@@ -13,6 +14,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { IFileService, IFileStat } from '../../../../platform/files/common/files.js';
+import { ISyntaxCheckResult, ISyntaxCheckService, syntaxLanguageOf } from '../../../../platform/syntaxCheck/common/syntaxCheck.js';
 import { ILocalGitService, IStartedProcess } from '../../../../platform/git/common/localGitService.js';
 import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
@@ -26,6 +28,7 @@ import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, parseGitState } from '../common/runEvidence.js';
 import { filesOfNewCommits, GitRead, sameText, textInCommit } from './repoEvidence.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
+import { changeFeedback } from '../common/changeFeedback.js';
 import { commandProcessesNote, runProcessesNote, shortProcessLabel } from '../common/startedProcessesText.js';
 import { builtInNameGlobs, builtInNameRules, isInsideLocation, normalizeLocation } from '../common/agentProtection.js';
 import { injectExcludes, isContentSource } from '../common/commandInjection.js';
@@ -233,6 +236,8 @@ const MAX_COMPARED_REPO_FILES = 200;
 const SLOW_GIT_STATE_MS = 2000;
 /** CI-252: the texts kept of the files that were changed before a command, together (characters). */
 const MAX_TEXTS_BEFORE = 8 * 1024 * 1024;
+/** CI-258: a syntax check that takes longer is left out of the result. */
+const SYNTAX_CHECK_WAIT_MS = 2000;
 /** Stands for a text that is not read: a file that may hold secrets. */
 const NOT_READ = '(not shown: it may hold secrets)';
 
@@ -1194,6 +1199,24 @@ export class CodingToolsService implements ICodingToolsService {
 		return out;
 	}
 
+	/** CI-258: what the result says about a change that was just written (changeFeedback.ts); a file that likely holds secrets: nothing. */
+	private async feedbackOn(path: string, before: string | undefined, after: string, rewrite: boolean, ctx: ICodingToolContext): Promise<Record<string, unknown>> {
+		if (isLikelySecretPath(path) || (rewrite && (before === undefined || /^\[(?:large|binary) file, \d+ bytes\]$/.test(before)))) {
+			return {};
+		}
+		let syntax: ISyntaxCheckResult | undefined;
+		try {
+			syntax = syntaxLanguageOf(path) ? await raceTimeout(this.instantiationService.invokeFunction(a => a.get(ISyntaxCheckService)).check({ path, after, ...(before !== undefined ? { before } : {}) }), SYNTAX_CHECK_WAIT_MS) : undefined;
+		} catch {
+			syntax = undefined; // not available here (or not in time): nothing is said about it
+		}
+		try {
+			return changeFeedback({ path, before, after, rewrite, canRead: ctx.permissions.includes('files.read'), ...(syntax ? { syntax } : {}) });
+		} catch {
+			return {};
+		}
+	}
+
 	private async writeFile(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun> {
 		const g = await this.guard(ctx, args.path, 'path', 'change');
 		if (isRun(g)) {
@@ -1221,7 +1244,8 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		const before = exists ? await this.contentForDiff(g.real) : undefined;
 		await this.fileService.writeFile(uri, VSBuffer.fromString(args.content));
-		return { ...ok({ path: g.real, action: exists ? 'replaced' : 'created', characters: args.content.length, lines: args.content === '' ? 0 : args.content.split('\n').length }), file: { path: g.real, before, after: args.content } };
+		const feedback = await this.feedbackOn(g.real, before, args.content, exists, ctx);
+		return { ...ok({ path: g.real, action: exists ? 'replaced' : 'created', characters: args.content.length, lines: args.content === '' ? 0 : args.content.split('\n').length, ...feedback }), file: { path: g.real, before, after: args.content } };
 	}
 
 	private async editFile(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun> {
@@ -1245,7 +1269,7 @@ export class CodingToolsService implements ICodingToolsService {
 			return fail(`Not changed: ${edit.error}`, { matches: edit.matches });
 		}
 		await this.fileService.writeFile(uri, VSBuffer.fromString(edit.content));
-		return { ...ok({ path: g.real, replaced: edit.replaced }), file: { path: g.real, before: r.text, after: edit.content } };
+		return { ...ok({ path: g.real, replaced: edit.replaced, ...await this.feedbackOn(g.real, r.text, edit.content, false, ctx) }), file: { path: g.real, before: r.text, after: edit.content } };
 	}
 
 	private async deleteFile(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun> {
