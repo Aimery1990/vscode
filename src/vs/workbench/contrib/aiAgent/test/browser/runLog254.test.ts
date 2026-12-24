@@ -336,6 +336,7 @@ suite('CI-254 the log of an AI Agent run', () => {
 		await write('/p/src/a.ts', 'export const a = 1;\n');
 		const inst = store.add(new TestInstantiationService());
 		let output = 'ok\n';
+		const scripts: string[] = [];
 		inst.stub(IFileService, files);
 		inst.stub(ILogService, new NullLogService());
 		inst.stub(IStorageService, store.add(new TestStorageService()));
@@ -345,14 +346,14 @@ suite('CI-254 the log of an AI Agent run', () => {
 		inst.stub(IAnyAgentIdentityService, { identityState: 'resolving', identity: undefined, onDidChangeIdentity: store.add(new Emitter<IAnyAgentIdentityChange>()).event } as unknown as IAnyAgentIdentityService);
 		inst.stub(IWorkspaceContextService, { getWorkspace: () => ({ folders: [] }) } as unknown as IWorkspaceContextService);
 		inst.stub(IEnvironmentService, { userRoamingDataHome: URI.file('/home/u/appdata/User') } as unknown as IEnvironmentService);
-		inst.stub(ILocalGitService, { execShell: async (_id: string, _req: IShellExecRequest): Promise<IGitExecResult> => ({ exitCode: 0, stdout: output, stderr: '', durationMs: 1, timedOut: false }), cancel: async () => { }, createCommandOutputFolder: async () => '/home/u/out' } as unknown as ILocalGitService);
+		inst.stub(ILocalGitService, { execShell: async (_id: string, req: IShellExecRequest): Promise<IGitExecResult> => ({ exitCode: 0, stdout: / --name-only /.test(req.script ?? '') ? (scripts.push(req.script!), 'src/a.ts\n') : output, stderr: '', durationMs: 1, timedOut: false }), cancel: async () => { }, createCommandOutputFolder: async () => '/home/u/out' } as unknown as ILocalGitService);
 		const permissions = store.add(inst.createInstance(AgentPermissionsService));
 		inst.stub(IAgentPermissionsService, permissions);
 		const coding = inst.createInstance(CodingToolsService);
 		await permissions.addEntry('/p/Vault');
 		const context: ICodingToolContext = { allowedFolders: ['/p'], permissions: ['files.read', 'files.create', 'files.change', 'commands.run'], commandsConsent: true, who: 'this AI Agent', whereToAdd: 'w' };
 		const protection = new RunLogProtection({ permissions, fileService: files, context: () => context, mayShowProtected: (t, a, c) => coding.mayShowProtected(t, a, c) });
-		return { files, permissions, coding, context, protection, written, setOutput: (o: string) => { output = o; } };
+		return { files, permissions, coding, context, protection, written, scripts, setOutput: (o: string) => { output = o; } };
 	}
 	const PRIVATE = /blue-harbour|europe-west|Zebrafish|4200000|Vault|plan 2027|\/\.env\b|"\.env"/;
 
@@ -496,6 +497,63 @@ suite('CI-254 the log of an AI Agent run', () => {
 		assert.strictEqual(mask('{"a":"x\\nZebrafish"}'), `{"a":"x\\n${M}"}`, 'inside JSON');
 		const record = await protection.record({ output: { price: 4200000, year: 2027, state: 'active' }, trace: [{ step: 1, kind: 'text', text: 'Zebrafish' }], usage: { input: 1, output: 1, total: 2 }, stopReason: 'done', notices: [], lastExecuted: 'x', steps: 1, toolCalls: 1, durationMs: 1 });
 		assert.deepStrictEqual([record.output, record.trace[0], record.stopReason], [{ price: 'Protected content, not recorded.', year: 2027, state: M }, { step: 1, kind: 'text', text: M }, 'done']);
+	});
+
+	test('CI-270: ordinary words are not masked because one command came near a protected file; what is in the file is', async () => {
+		const { files, permissions, coding, protection, scripts } = await protectedSetup();
+		await permissions.setPin('482913', '482913');
+		assert.ok(await permissions.allowProtectedMany([{ entry: permissions.entries()[0].id, path: '/p/Vault', project: '/p' }], 'project', 'test', 'read'));
+		const M = '[Protected content, not recorded.]';
+		const run = (command: string, stdout: string) => protection.judge({ tool: 'anyagent_run_command', args: { command, step_why: 'see it' }, result: JSON.stringify({ success: true, command, cwd: '/p', stdout }) });
+		await protection.setOwnWords(['Repair the page.']);
+
+		// the repository holds an .env file, but git shows another file: nothing protected
+		const diff = 'diff --git a/src/a.ts b/src/a.ts\nnew file create mode 100644\n+	private readonly Gadget: Widget; // The Users of AnyAgent in Workspace open componentUserGuide\n';
+		assert.strictEqual(await run('echo "=== DIFF"; git diff src/a.ts | head -60', diff), false);
+		assert.deepStrictEqual(scripts.at(-1), 'git diff --name-only src/a.ts 2>/dev/null', 'git takes the flag only before the path');
+		// a script that only mentions such names
+		assert.strictEqual(await protection.judge({ tool: 'anyagent_read_file', args: { path: '/p/src/a.ts' }, result: '{"success":true,"content":"1: // copies .env and id_rsa\\n2: export const Gadget = 1;"}' }), false);
+		assert.strictEqual(protection.used, false);
+
+		// one command that shows a protected file and ordinary ones
+		const code = 'const Turbine = new Reactor(); // the Sprocket of Users has 100755\n';
+		assert.strictEqual(await run('cat .env; cat src/b.ts', `DB_PASS_WORDS=blue-harbour-77\nREGION=europe-west-9\n${code}`), true);
+		assert.strictEqual(await run('grep -rn Price .', `./Vault/plan 2027.txt:2:Price 4200000 dollars\n./src/b.ts:7:${code}`), true);
+		let mask = await protection.masker();
+		const said = 'In /Users/x/rep the Reactor, Sprocket, Turbine and Gadget of componentUserGuide, CONTEXT_MENU, AnyAgent, create mode 100644 and 100755.';
+		assert.strictEqual(mask(said), said);
+		assert.strictEqual(mask(code.trim()), code.trim());
+		for (const secret of ['DB_PASS_WORDS=blue-harbour-77', 'blue-harbour-77', 'REGION is europe-west-9', 'Price 4200000 dollars', 'about 4200000']) {
+			assert.ok(mask(secret).includes(M) && !/blue-harbour|europe-west|4200000/.test(mask(secret)), `${secret}: ${mask(secret)}`);
+		}
+
+		// a name of the document: masked until an ordinary file has it; a copy the agent wrote itself does not count
+		assert.strictEqual(await protection.judge({ tool: 'anyagent_read_file', args: { path: '/p/Vault/plan 2027.txt' }, result: '{"success":true,"content":"1: We buy the company Zebrafish in May\\n2: and ask Marigold"}' }), true);
+		mask = await protection.masker();
+		assert.strictEqual(mask('Zebrafish and Marigold'), `${M} and ${M}`);
+		assert.strictEqual(await protection.judge({ tool: 'anyagent_write_file', args: { path: '/p/note.md', content: 'Zebrafish' }, result: '{"success":true}' }), false);
+		await protection.judge({ tool: 'anyagent_read_file', args: { path: '/p/note.md' }, result: '{"success":true,"content":"1: Zebrafish"}' });
+		await protection.judge({ tool: 'anyagent_read_file', args: { path: '/p/flowers.md' }, result: '{"success":true,"content":"1: Marigold is a flower"}' });
+		assert.strictEqual(mask('Zebrafish and Marigold'), `${M} and Marigold`);
+		assert.strictEqual(mask('We buy the company Zebrafish in May'), M);
+
+		// an old version from git, which is not in the file any more; a changed one
+		await run('git show HEAD~3:.env; ls src', 'OLD_PASS=green-meadow-31\n');
+		await run('base64 .env; ls src', 'REJfUEFTU19XT1JEUz1ibHVlLWhhcmJvdXItNzc=\n');
+		mask = await protection.masker();
+		assert.ok(!/green-meadow|REJfUEFT/.test(mask('it was green-meadow-31, or REJfUEFTU19XT1JEUz1ibHVlLWhhcmJvdXItNzc=')));
+
+		// a diff of two files, one of them protected: only the lines of that one
+		assert.strictEqual(await run('git show HEAD~2 -- . | cat', 'diff --git a/Vault/old.txt b/Vault/old.txt\n--- a/Vault/old.txt\n-the violet lamp is under the stairs\ndiff --git a/src/c.ts b/src/c.ts\n+export function openTheReactorDoor(): void { }\n'), true);
+		mask = await protection.masker();
+		assert.deepStrictEqual(['the violet lamp is under the stairs', 'export function openTheReactorDoor(): void { }'].map(x => mask(x)), [M, 'export function openTheReactorDoor(): void { }']);
+
+		// a file that cannot be read any more
+		await files.writeFile(URI.file('/p/Vault/gone.txt'), VSBuffer.fromString('x'));
+		await files.del(URI.file('/p/Vault/gone.txt'));
+		await run('cat Vault/gone.txt; echo ready', 'The harbour master is called differently\nready\n');
+		assert.strictEqual((await protection.masker())('The harbour master is called differently'), M);
+		assert.ok(coding);
 	});
 
 	test('CI-264: a command in the background: a later look at it names no file, but its output is known to be protected', async () => {

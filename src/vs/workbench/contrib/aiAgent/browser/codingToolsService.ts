@@ -1086,8 +1086,19 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		// (git diff / show / log name each file they print: the caller sees those names in the output, unless a pipe drops them)
 		const named = cls.segments.length === 1 && ['diff', 'show', 'log', 'whatchanged'].includes(cls.segments[0].gitSub ?? '');
-		if (cls.segments.some(s => s.gitContent) && !named && await this.insideDeep(checked.repo ?? checked.cwd, ctx)) {
-			return true;
+		const git = named ? [] : cls.segments.filter(s => s.gitContent);
+		if (git.length) {
+			// CI-270: git itself says which files the same command shows, not whether the repository holds a protected one
+			const repo = checked.repo ?? checked.cwd;
+			if (ctx.closedPaths?.some(c => closedPathOf(this.path, [{ path: repo }], c.path))) {
+				return true;
+			}
+			const look = await this.lookupFor(checked.cwd, ctx);
+			for (const seg of git) {
+				if ((await this.gitLeftOut(seg, checked, look, ctx)).length) {
+					return true;
+				}
+			}
 		}
 		return (await this.wouldLeaveOut({ ...cls, segments: cls.segments.filter(s => !s.gitContent) }, checked, ctx, false)).length > 0;
 	}
@@ -1992,9 +2003,10 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		const q = (v: string) => /^[A-Za-z0-9_./:=@^~+-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`;
 		const words = seg.words.map(w => w.v).filter(v => !/^(?:-p|--patch|-u|--stat|--numstat|--shortstat|--name-status|--raw|--patch-with-stat|--oneline)$/.test(v));
-		const dd = words.indexOf('--');
 		const extra = sub === 'diff' ? ['--name-only'] : ['--name-only', '--format='];
-		const line = dd >= 0 ? [...words.slice(0, dd), ...extra, ...words.slice(dd)] : [...words, ...extra];
+		// (right after the git command: behind a path git refuses it, which counted every protected location of the repository)
+		const at = words.indexOf(sub) + 1;
+		const line = [...words.slice(0, at), ...extra, ...words.slice(at)];
 		try {
 			const r = await service.execShell(generateUuid(), { shell: isMacintosh ? 'zsh' : 'bash', platformShell: true, script: `${line.map(q).join(' ')} 2>/dev/null`, cwd: checked.cwd, ...(processEnv['PATH'] ? { env: { PATH: processEnv['PATH'] } } : {}), timeoutMs: 5000, maxOutputBytes: 2 * 1024 * 1024, removeSecretEnv: { keep: [] } });
 			if (r.timedOut || r.cancelled || r.exitCode !== 0) {
