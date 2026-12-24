@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as os from 'os';
-import { IClosedProcess, ICommandRunEnd, IStartedProcess } from '../common/localGitService.js';
+import { IClosedProcess, ICommandRunEnd, IRunningProgram, IStartedProcess } from '../common/localGitService.js';
 import { envValue, IProcessInfo, IProcessReader } from './processSnapshot.js';
 
 /*
@@ -88,6 +88,8 @@ export interface IStartedProcessesOptions {
 }
 
 const keyOf = (p: IProcessInfo) => `${p.pid}|${p.start}`;
+/** The app a program belongs to: its (outermost) .app folder, else the folder it is in. */
+const appOf = (exe: string) => /^.*?\.app(?=\/)/.exec(exe)?.[0] ?? exe.replace(/\/[^/]*$/, '');
 const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 const baseName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path;
 
@@ -182,6 +184,87 @@ export class StartedProcesses {
 		} finally {
 			this.runs.delete(runId);
 		}
+	}
+
+	/** CI-265: the programs that run now and whose they are, for run `runId`. Rejects when they cannot be read. */
+	async programs(runId: string): Promise<IRunningProgram[]> {
+		const run = this.runs.get(runId);
+		if (run && !await this.refresh(run, true)) {
+			throw new Error('The running programs could not be read.');
+		}
+		const list = await this.reader.list();
+		const details = await this.reader.details(list.map(p => p.pid));
+		// a command line that could not be read just now ("(zsh)"): once more
+		const unread = list.filter(p => /^\(.*\)$/.test(details.get(p.pid)?.command ?? '()')).map(p => p.pid);
+		if (unread.length) {
+			await wait(100);
+			(await this.reader.details(unread)).forEach((d, pid) => details.set(pid, d));
+		}
+		const byPid = new Map(list.map(p => [p.pid, p]));
+		const self = this.options.pid ?? process.pid;
+		const mine = run ? this.ownKeys(run, byPid) : new Set<string>();
+		const above = new Set<number>([0, 1, self]);
+		for (let p = byPid.get(byPid.get(self)?.ppid ?? 0); p && !above.has(p.pid); p = byPid.get(p.ppid)) {
+			above.add(p.pid);
+		}
+		// the same app, or another AnyAgent (the installed one while a development build runs)
+		const home = appOf(byPid.get(self)?.exe ?? process.execPath);
+		const bundle = /\/([^/]+\.app)$/.exec(home)?.[1];
+		const isApp = (p: IProcessInfo) => appOf(p.exe) === home || (!!bundle && bundle !== 'Electron.app' && appOf(p.exe).endsWith(`/${bundle}`));
+		const partOfAnyAgent = (p: IProcessInfo): boolean => {
+			const parent = byPid.get(p.ppid);
+			// also what it started itself: the shell of a terminal, a language server (not what a person runs in that terminal)
+			return above.has(p.pid) || isApp(p) || (!!parent && isApp(parent));
+		};
+		const isHelper = (p: IProcessInfo): boolean => {
+			const parent = byPid.get(p.ppid);
+			return !!parent && appOf(parent.exe) === appOf(p.exe) && /\s--type=/.test(details.get(p.pid)?.command ?? '');
+		};
+		return list.map((p): IRunningProgram => ({
+			pid: p.pid, ppid: p.ppid, pgid: p.pgid, start: p.start, name: baseName(p.exe), command: details.get(p.pid)?.command ?? p.exe, ...(isHelper(p) ? { helper: true } : {}),
+			of: !above.has(p.pid) && mine.has(keyOf(p)) ? 'run' : partOfAnyAgent(p) ? 'anyagent' : 'other'
+		}));
+	}
+
+	/** Programs that are proven to be the run's, for closing them on purpose. */
+	private ownKeys(run: IRunState, byPid: ReadonlyMap<number, IProcessInfo>): Set<string> {
+		// an app the system opened for the run is the run's (it holds its mark); an installed app or a shared program is not
+		const mine = new Set([...run.known.values()].filter(k => !k.kept || (k.kept === 'app' && this.platform === 'darwin' && !this.isInstalledApp(k.info))).map(k => keyOf(k.info)));
+		for (const c of run.commands.values()) {
+			const root = c.exitedAt === undefined && c.rootPid !== undefined ? byPid.get(c.rootPid) : undefined;
+			if (root) {
+				mine.add(keyOf(root));
+			}
+		}
+		return mine;
+	}
+
+	/** CI-265: see ILocalGitService.closePrograms. */
+	async closeByNumber(runId: string, programs: readonly { readonly pid: number; readonly start: string }[], signal: string): Promise<number[]> {
+		const run = this.runs.get(runId);
+		if (!run || !/^SIG[A-Z]+$/.test(signal) || !await this.refresh(run, true)) {
+			return [];
+		}
+		const now = async () => new Map((await this.reader.list()).map(p => [p.pid, p]));
+		const byPid = await now();
+		const mine = this.ownKeys(run, byPid);
+		const asked = programs.filter(p => byPid.get(p.pid)?.start === p.start && mine.has(keyOf(byPid.get(p.pid)!)));
+		for (const p of asked) {
+			try {
+				this.signal(p.pid, signal as NodeJS.Signals);
+			} catch { /* it ended just now */ }
+		}
+		const gone = async () => { const list = await now(); return asked.filter(p => list.get(p.pid)?.start !== p.start).map(p => p.pid); };
+		let ended = await gone();
+		for (let i = 0; i < 10 && ended.length < asked.length; i++) {
+			await wait(200);
+			ended = await gone();
+		}
+		return ended;
+	}
+
+	private isInstalledApp(p: IProcessInfo): boolean {
+		return ['/Applications/', '/System/Applications/', `${this.options.home ?? os.homedir()}/Applications/`].some(f => p.exe.startsWith(f));
 	}
 
 	/** Reads the processes again; `deep`: also the marks of processes without a known parent. False: could not be read. */
@@ -304,8 +387,7 @@ export class StartedProcesses {
 		if (SHARED_PROGRAMS.has(name) || /^(?:ssh: .*\[mux\]|tmux: server)/.test(command) || (name === 'git' && /fsmonitor--daemon|credential-cache--daemon/.test(command))) {
 			return 'shared';
 		}
-		const home = this.options.home ?? os.homedir();
-		const installed = ['/Applications/', '/System/Applications/', `${home}/Applications/`].some(f => p.exe.startsWith(f)) && /^[^.]*(?:\.(?!app\/)[^.]*)*\.app\/Contents\/MacOS\/[^/]+$/.test(p.exe);
+		const installed = this.isInstalledApp(p) && /^[^.]*(?:\.(?!app\/)[^.]*)*\.app\/Contents\/MacOS\/[^/]+$/.test(p.exe);
 		if (installed && !/\s--(?:headless|user-data-dir|remote-debugging-port|remote-debugging-pipe|enable-automation)\b/.test(command)) {
 			return 'app';
 		}

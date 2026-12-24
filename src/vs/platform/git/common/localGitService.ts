@@ -81,6 +81,25 @@ export interface ICommandRunEnd {
 	readonly stillRunning: readonly IStartedProcess[];
 }
 
+/** CI-265: a program that runs now ({@link ILocalGitService.runningPrograms}). */
+export interface IRunningProgram {
+	readonly pid: number;
+	readonly ppid: number;
+	readonly pgid: number;
+	/** With the pid it identifies the program (a pid can be given to another one later). */
+	readonly start: string;
+	readonly name: string;
+	/** The command line as it is (not masked). */
+	readonly command: string;
+	/**
+	 * run: proven to be started by the asked run; anyagent: AnyAgent itself (also another one that runs), its helpers, its
+	 * terminals and what runs above it; other: everything else.
+	 */
+	readonly of: 'run' | 'anyagent' | 'other';
+	/** A helper of the app that is its parent (a renderer ...): it ends with it. */
+	readonly helper?: boolean;
+}
+
 /** Shells the AnyAgent `shell` component can run (CI-55). */
 export type LocalShellType = 'zsh' | 'bash' | 'sh';
 
@@ -108,8 +127,9 @@ export interface IShellExecRequest {
 	 * CI-257: follow the processes the command starts, also those that leave its process group (macOS and Linux; no
 	 * effect on Windows). `runId`: the run it belongs to; {@link ILocalGitService.endCommandRun} closes what its commands
 	 * left running. Without `runId` nothing is closed later (a stopped command's own processes are closed at once).
+	 * `keepId` (CI-265, instead of `runId`): what these commands start stays open, but is remembered as theirs.
 	 */
-	readonly follow?: { readonly runId?: string };
+	readonly follow?: { readonly runId?: string; readonly keepId?: string };
 }
 
 /**
@@ -149,4 +169,11 @@ export interface ILocalGitService {
 	 * a few seconds). Later commands of this run are not started. Nothing on Windows.
 	 */
 	endCommandRun(runId: string): Promise<ICommandRunEnd>;
+	/** CI-265: the programs that run now, and whose they are for the run (or keepId) `id`; undefined: not known (Windows). */
+	runningPrograms(id: string): Promise<readonly IRunningProgram[] | undefined>;
+	/**
+	 * CI-265: sends `signal` to those of the programs that are still the same ones (pid and start) and proven to be of `id`
+	 * right now, each by its number. The pids that ended within 2 s.
+	 */
+	closePrograms(id: string, programs: readonly Pick<IRunningProgram, 'pid' | 'start'>[], signal: string): Promise<readonly number[]>;
 }

@@ -7,7 +7,7 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import * as glob from '../../../../base/common/glob.js';
 import { IPath, posix, win32 } from '../../../../base/common/path.js';
-import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
+import { isLinux, isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { env as processEnv } from '../../../../base/common/process.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -15,7 +15,7 @@ import { ConfigurationTarget, IConfigurationService } from '../../../../platform
 import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { IFileService, IFileStat } from '../../../../platform/files/common/files.js';
 import { ISyntaxCheckResult, ISyntaxCheckService, syntaxLanguageOf } from '../../../../platform/syntaxCheck/common/syntaxCheck.js';
-import { IGitExecResult, ILocalGitService, IStartedProcess } from '../../../../platform/git/common/localGitService.js';
+import { IGitExecResult, ILocalGitService, IRunningProgram, IStartedProcess } from '../../../../platform/git/common/localGitService.js';
 import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
@@ -32,6 +32,7 @@ import { RESTORE_POINTS_TOOL } from '../common/restorePoints.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
 import { CommandTimes, newOutput, outputFileText, slowParts, timeLimitAdvice, wholeLines } from '../common/slowCommands.js';
 import { changeFeedback } from '../common/changeFeedback.js';
+import { closedByNumberNote, closesByName, IKillByNumber, judgeKills, killReason, KillPlatform, killsOf, notRunBecauseOfKill, scriptsOf, withoutKills } from '../common/killTargets.js';
 import { commandProcessesNote, runProcessesNote, shortProcessLabel } from '../common/startedProcessesText.js';
 import { builtInNameGlobs, builtInNameRules, isInsideLocation, normalizeLocation } from '../common/agentProtection.js';
 import { injectExcludes, isContentSource } from '../common/commandInjection.js';
@@ -289,6 +290,8 @@ interface ICommandJob {
 	readonly ownCommits: Set<string>;
 	readonly edited: Set<string>;
 	changed: { readonly files: readonly IFileBeforeAfter[]; readonly commits: readonly ICommitMade[] };
+	/** CI-265: which programs AnyAgent closed for it, by number. */
+	closedNote?: string;
 	/** Resolves when it ended (never rejects). */
 	finished: Promise<void>;
 	result?: IGitExecResult;
@@ -842,7 +845,7 @@ export class CodingToolsService implements ICodingToolsService {
 			const withHit = (r: ICodingToolRun): ICodingToolRun => hit?.protectedHit && r.isError && !r.ask ? { ...r, ask: { kind: 'protected', hit: hit.protectedHit, neutralFolder: hit.refusal?.missing ?? '' } } : r;
 			if (isComponentTool(toolId)) {
 				// CI-189: components as tools (the same folder guard). CI-216: a high-risk Shell script asks every time
-				const risky = this.componentRisk(args, ctx);
+				const risky = await this.componentKills(args, ctx) ?? this.componentRisk(args, ctx);
 				if (risky) {
 					return risky;
 				}
@@ -922,6 +925,118 @@ export class CodingToolsService implements ICodingToolsService {
 			return undefined;
 		}
 		return { ...fail(`Not run: this Shell script needs the user's OK (it ${kind.reason}).`), ask: { kind: 'high', project, command: script, risks: kind.risks, reason: kind.reason } };
+	}
+
+	/** CI-265: this window's Agent Central for the programs its commands start (an AI Agent card has a run of its own). */
+	private readonly centralCommands = generateUuid();
+	/** CI-265: commands that were not run because of what they close, by run: told to the agent first, then the user is asked. */
+	private readonly killsTold = new Map<string, 'told' | 'asked'>();
+
+	private async componentKills(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun | undefined> {
+		const config = args.config && typeof args.config === 'object' ? args.config as Record<string, unknown> : {};
+		const script = String(args.type ?? '').trim().toLowerCase() === 'shell' && typeof config.shellScript === 'string' ? config.shellScript.trim() : '';
+		const cwd = typeof config.shellCwd === 'string' && this.path.isAbsolute(config.shellCwd) ? config.shellCwd : ctx.allowedFolders[0];
+		if (!script || !cwd) {
+			return undefined;
+		}
+		// (a component runs its script as it is: closing by name needs anyagent_run_command)
+		const r = await this.killCheck(script, cwd, ctx);
+		return r.refused ?? (r.byNumber.length ? fail(`Not run: ${r.byNumber[0].text}. Programs are closed by their number only, never by name. Use anyagent_run_command for it: it closes just the ones this run started.`) : undefined);
+	}
+
+	/**
+	 * CI-265 (ANYAG-1046): what a command closes. By name: AnyAgent closes only the programs of this run, by number
+	 * (`byNumber`, done by closeByNumber() right before the rest of the line). `kill <pid>`: of this run: as it is; of
+	 * others: the agent is told, sent again the user is asked; AnyAgent itself: never.
+	 */
+	private async killCheck(command: string, cwd: string, ctx: ICodingToolContext, look?: IProtectedLookup): Promise<{ readonly refused?: ICodingToolRun; readonly byNumber: readonly IKillByNumber[] }> {
+		const platform: KillPlatform = isWindows ? 'windows' : isLinux ? 'linux' : 'mac';
+		const kills = killsOf(command, platform);
+		const approved = !!ctx.approvedCommands?.includes(command);
+		if (!approved && !ctx.permissions.includes('files.read') && !ctx.permissions.includes('commands.run')) {
+			return { byNumber: [] }; // (without a permission it is not run anyway; after "Allow once" it comes here again)
+		}
+		const inScript = await this.scriptThatCloses(command, cwd, platform);
+		if (inScript) {
+			return { byNumber: [], refused: fail(`Not run: ${inScript.where} closes programs by their name (${inScript.text}), which can hit programs of the user. Programs are closed by their number only: change the script (for example keep the pid with $! when it starts the program), or do its steps with your own commands.`) };
+		}
+		if (!kills.length) {
+			return { byNumber: [] };
+		}
+		let programs: readonly IRunningProgram[] | undefined;
+		const listed = new Map<string, readonly number[]>();
+		try {
+			const svc = this.instantiationService.invokeFunction(a => a.get(ILocalGitService));
+			for (const { target } of kills) {
+				if (target.how === 'lister' && !listed.has(target.script)) {
+					// a part of the command that only reads ($(pgrep ...), ps | grep | awk): run now to see the numbers
+					const r = await svc.execShell(generateUuid(), { shell: isMacintosh ? 'zsh' : 'bash', platformShell: true, script: target.script, cwd, ...(processEnv['PATH'] ? { env: { PATH: processEnv['PATH'] } } : {}), timeoutMs: 10000, maxOutputBytes: 1024 * 1024, removeSecretEnv: { keep: [] } });
+					if (!r.timedOut && r.exitCode !== -1) {
+						listed.set(target.script, [...r.stdout.matchAll(/(?:^|\s)(\d+)(?=\s|$)/g)].map(m => Number(m[1])));
+					}
+				}
+			}
+			programs = await svc.runningPrograms(ctx.commandRunId ?? this.centralCommands);
+		} catch {
+			programs = undefined;
+		}
+		const verdict = judgeKills(kills, programs, script => listed.get(script));
+		if (!verdict.anyagent.length && !verdict.foreign.length && !verdict.refused.length) {
+			return { byNumber: verdict.byNumber };
+		}
+		const label = this.programLabel(look);
+		const key = `${ctx.commandRunId ?? this.centralCommands}|${command}`;
+		const before = this.killsTold.get(key);
+		if (verdict.anyagent.length || verdict.refused.length || !before) {
+			this.killsTold.set(key, before ?? 'told');
+			return { byNumber: [], refused: fail(notRunBecauseOfKill(verdict, programs ?? [], label)) };
+		}
+		if (before === 'asked' && approved) {
+			return { byNumber: verdict.byNumber };
+		}
+		this.killsTold.set(key, 'asked');
+		const cls = classifyCommand(command, isWindows);
+		const reason = `${cls.kind === 'high' ? `${cls.reason}, and it ` : ''}${killReason(verdict.foreign, label)}`;
+		const project = this.permissionsService.projectOf(cwd, ctx.allowedFolders) ?? ctx.allowedFolders[0] ?? cwd;
+		return { byNumber: [], refused: { ...fail('Not run: this command needs the user\'s OK (it closes programs this run did not start).'), ask: { kind: 'high', project, command, risks: ['programs'], reason } } };
+	}
+
+	/** CI-265: closes the programs of this run that a part of the line meant, each by its number; what the result says. */
+	private async closeByNumber(svc: ILocalGitService, parts: readonly IKillByNumber[], ctx: ICodingToolContext, look: IProtectedLookup): Promise<string> {
+		const closed = new Set<number>();
+		for (const part of parts.filter(p => p.own.length)) {
+			(await svc.closePrograms(ctx.commandRunId ?? this.centralCommands, part.own.map(p => ({ pid: p.pid, start: p.start })), part.signal)).forEach(pid => closed.add(pid));
+		}
+		return closedByNumberNote(parts, closed, this.programLabel(look));
+	}
+
+	/** The short command line of a program, masked. */
+	private programLabel(look: IProtectedLookup | undefined): (p: IRunningProgram) => string {
+		return p => {
+			const masked = maskSecretsInTextForWeb(p.command);
+			const hidden = masked.split(/[\s=:]+/).some(w => w && (isLikelySecretPath(w) || !!commandNamesNeverReadable(w) || (this.path.isAbsolute(w) && !!look?.isProtected(w))));
+			return shortProcessLabel({ name: p.name, command: masked }, !hidden);
+		};
+	}
+
+	/** CI-265: a shell script or package.json script the line runs that closes programs by name. */
+	private async scriptThatCloses(command: string, cwd: string, platform: KillPlatform): Promise<{ readonly where: string; readonly text: string } | undefined> {
+		for (const ref of scriptsOf(command, isWindows).slice(0, 5)) {
+			try {
+				const path = ref.npm !== undefined ? this.path.join(cwd, 'package.json') : this.path.resolve(cwd, ref.file ?? '');
+				const uri = URI.file(path);
+				if ((await this.fileService.stat(uri)).size > 256 * 1024) {
+					continue;
+				}
+				const content = (await this.fileService.readFile(uri)).value.toString();
+				const script = ref.npm !== undefined ? JSON.parse(content).scripts?.[ref.npm] : content;
+				const text = typeof script === 'string' && (ref.npm !== undefined || /^#!.*\b(?:ba|z|da|k)?sh\b/.test(script) || !script.startsWith('#!') && !script.includes('\0')) ? closesByName(script, platform) : undefined;
+				if (text) {
+					return { where: ref.npm !== undefined ? `the script "${ref.npm}" of package.json` : `the script ${this.path.basename(path)}`, text: text.length > 80 ? `${text.slice(0, 79)}…` : text };
+				}
+			} catch { /* no such file, or not one to look into */ }
+		}
+		return undefined;
 	}
 
 	/** CI-217: the protected locations near `folder`, for this one call (dropped with it). */
@@ -2046,7 +2161,8 @@ export class CodingToolsService implements ICodingToolsService {
 			return { ...fail('Not run: this command needs the user\'s OK.'), ask: { kind: 'protected', hit: { entry: CLOSED_ENTRY, path: closed[0].folder }, neutralFolder: '' } };
 		}
 		const closedRels = closed.map(c => c.path.split(this.path.sep).slice(-3).join('/'));
-		const injection = injectExcludes(command, cls, { cwdRels: [...new Set([...look.hiddenInsideExact(checked.cwd), ...closedRels])], repoRels: checked.repo ? look.hiddenInsideExact(checked.repo) : [], fileNames: rules.files, folderNames: rules.folders });
+		const excludes = { cwdRels: [...new Set([...look.hiddenInsideExact(checked.cwd), ...closedRels])], repoRels: checked.repo ? look.hiddenInsideExact(checked.repo) : [], fileNames: rules.files, folderNames: rules.folders };
+		const injection = injectExcludes(command, cls, excludes);
 		for (const seg of injection.uncovered) {
 			// its output goes on and cannot be given excludes (ls into a pipe ...): asked only when it would really show a
 			// protected entry (CI-234: the folders it names, not the folder it runs in; ls without -a shows no ".name")
@@ -2071,6 +2187,10 @@ export class CodingToolsService implements ICodingToolsService {
 		const approved = !!ctx.approvedCommands?.includes(command);
 		// CI-217: "Run commands" ticked on an AI Agent card is consent for every command (protected locations still ask)
 		const consent = !!ctx.commandsConsent && ctx.permissions.includes('commands.run');
+		const closes = await this.killCheck(command, g.real, ctx, look);
+		if (closes.refused) {
+			return closes.refused;
+		}
 		let note: string | undefined;
 		if (kind === 'read') {
 			// read-only: runs in the project with "Read files" (or "Run commands"), no request
@@ -2095,7 +2215,12 @@ export class CodingToolsService implements ICodingToolsService {
 			}
 		}
 		// CI-217: git commands that print contents leave the protected locations out by themselves (pathspec excludes)
-		const script = injection.script;
+		// CI-265: without the parts that close programs by name (done by number below)
+		const rest = closes.byNumber.length ? withoutKills(command, closes.byNumber) : command;
+		const script = rest === command ? injection.script : rest !== undefined ? injectExcludes(rest, classifyCommand(rest, isWindows), excludes).script : undefined;
+		if (script === undefined) {
+			return fail(`Not run: ${closes.byNumber.map(k => k.text).join('; ')}. Programs are closed by their number only, never by name. Send this part as a command of its own.`);
+		}
 		let service: ILocalGitService | undefined;
 		try {
 			service = this.instantiationService.invokeFunction(a => a.get(ILocalGitService));
@@ -2125,7 +2250,7 @@ export class CodingToolsService implements ICodingToolsService {
 			env['PATH'] = processEnv['PATH'];
 		}
 		// CI-217 / CI-234: what the excludes or the listing filter really leave out (checked before it runs)
-		const leftBefore = script !== command || listing ? await this.wouldLeaveOut(cls, checked, ctx, script !== command) : [];
+		const leftBefore = injection.script !== command || listing ? await this.wouldLeaveOut(cls, checked, ctx, injection.script !== command) : [];
 		const compared = ctx.watchedFiles && kind !== 'read' ? await this.contentsOf([...(checked.files ?? []), ...ctx.watchedFiles], ctx) : undefined;
 		const repos = compared ? await this.reposBefore(svc, cls, checked, look, ctx) : [];
 		if (ctx.commandRunId && !this.commandRuns.has(ctx.commandRunId)) {
@@ -2138,6 +2263,8 @@ export class CodingToolsService implements ICodingToolsService {
 		const finished = (async () => {
 			let r: IGitExecResult;
 			try {
+				// CI-265: right before the rest of the line runs
+				job.closedNote = closes.byNumber.length ? await this.closeByNumber(svc, closes.byNumber, ctx, look) : undefined;
 				r = await svc.execShell(job.opId, {
 					shell: isMacintosh ? 'zsh' : 'bash',
 					platformShell: true,
@@ -2147,7 +2274,7 @@ export class CodingToolsService implements ICodingToolsService {
 					timeoutMs: timeoutSec * 1000,
 					maxOutputBytes: CODING_LIMITS.commandKeepBytes,
 					keepTail: true,
-					follow: ctx.commandRunId ? { runId: ctx.commandRunId } : {},
+					follow: ctx.commandRunId ? { runId: ctx.commandRunId } : { keepId: this.centralCommands },
 					removeSecretEnv: { keep: ctx.keepEnvNames ?? [] }
 				});
 			} catch (err) {
@@ -2249,6 +2376,7 @@ export class CodingToolsService implements ICodingToolsService {
 			...(job.id ? { background_id: job.id, ...(cancelled ? { status: 'stopped as you asked' } : {}) } : {}),
 			...(r.timedOut ? { advice: timeLimitAdvice(r) } : {}),
 			...(job.edited.size ? { changed_meanwhile: `While it ran you changed ${[...job.edited].slice(-5).join(', ')}: it may have used the older version.` } : {}),
+			...(job.closedNote ? { closed_programs: job.closedNote } : {}),
 			...(processes ? { processes } : {})
 		};
 		leftOut.delete('');

@@ -106,7 +106,7 @@ suite('CI-257 processes left by commands', () => {
 	test('Agent Central: followed without a run, nothing is closed at the end; a closing window ends the runs', async () => {
 		const t = await setupCoding({}, { closed: [], stillRunning: [] });
 		const r = await t.run(t.ctx);
-		assert.deepStrictEqual(t.ran.map(x => x.follow), [{}]);
+		assert.ok(t.ran[0].follow?.keepId && !t.ran[0].follow.runId);
 		assert.strictEqual(r.processes, undefined);
 		assert.strictEqual(t.coding.endAllCommandRuns(), undefined);
 		await t.run({ ...t.ctx, commandRunId: 'run-2' });

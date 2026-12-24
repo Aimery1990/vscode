@@ -306,13 +306,15 @@ export function buildRiskRequest(o: { readonly id: string; readonly key: string;
 	const push = o.risks.length === 1 && o.risks[0] === 'push';
 	// CI-217: every high-risk kind can be always allowed in a project, each on its own
 	const words = o.risks.map(r => RISK_KIND_WORDS[r] ?? r);
+	// CI-265: closing programs of others is asked every time
+	const everyTime = o.risks.includes('programs');
 	const joined = words.length <= 1 ? (words[0] ?? 'this') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
 	return {
 		id: o.id, key: o.key, asker: o.asker, who: o.who, action, kind: 'risk', missing: push ? 'command.push' : 'command.high', label: 'your OK for this high-risk command',
-		sentence: `${o.who} wants to ${action.charAt(0).toLowerCase()}${action.slice(1)}. This is a high-risk command: it ${o.reason}. It needs your OK unless you always allow ${joined} in this project.`,
+		sentence: `${o.who} wants to ${action.charAt(0).toLowerCase()}${action.slice(1)}. This is a high-risk command: it ${o.reason}. It needs your OK${everyTime ? '' : ` unless you always allow ${joined} in this project`}.`,
 		tool: o.tool, args: argsJson(o.args),
-		alwaysLabel: push ? ALWAYS_PUSH_IN_PROJECT_LABEL : `Always allow ${joined} in this project`,
-		alwaysTitle: `From now on ${joined} runs in ${o.project} without asking (other high-risk kinds still ask). You can revoke it in Settings > Workspace Permissions.`,
+		alwaysLabel: everyTime ? '' : push ? ALWAYS_PUSH_IN_PROJECT_LABEL : `Always allow ${joined} in this project`,
+		alwaysTitle: everyTime ? '' : `From now on ${joined} runs in ${o.project} without asking (other high-risk kinds still ask). You can revoke it in Settings > Workspace Permissions.`,
 		offerAll: false, heading: 'High-risk command', project: o.project, command: o.command, push, risks: o.risks,
 		...(o.why?.trim() ? { why: cut(o.why, 400) } : {})
 	};

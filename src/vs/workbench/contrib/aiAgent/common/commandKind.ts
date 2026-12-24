@@ -28,7 +28,7 @@ export type CommandPathRole = 'cd' | 'read' | 'list' | 'write' | 'search' | 'arc
 /**
  * CI-217: the high-risk kinds. Each can be always allowed in a project on its own (one grant never opens the others).
  */
-export type RiskKind = 'delete' | 'push' | 'reset' | 'clean' | 'send' | 'sudo' | 'permissions' | 'remote' | 'publish' | 'system' | 'history' | 'outside';
+export type RiskKind = 'delete' | 'push' | 'reset' | 'clean' | 'send' | 'sudo' | 'permissions' | 'remote' | 'publish' | 'system' | 'history' | 'outside' | 'programs';
 
 /** What the user reads for a high-risk kind ("Always allow <words> in this project"). */
 export const RISK_KIND_WORDS: Readonly<Record<RiskKind, string>> = {
@@ -43,7 +43,8 @@ export const RISK_KIND_WORDS: Readonly<Record<RiskKind, string>> = {
 	publish: 'publishing (npm publish, docker push)',
 	system: 'changing the computer itself (dd, shutdown)',
 	history: 'rewriting git history (git filter-branch)',
-	outside: 'changes outside this project'
+	outside: 'changes outside this project',
+	programs: 'closing programs the AI did not start'
 };
 
 export const RISK_KINDS: readonly RiskKind[] = Object.keys(RISK_KIND_WORDS) as RiskKind[];
