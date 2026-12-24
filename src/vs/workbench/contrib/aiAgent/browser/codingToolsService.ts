@@ -29,6 +29,8 @@ import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, 
 import { filesOfNewCommits, GitRead, LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, notCommittedFiles, sameText, textInCommit } from './repoEvidence.js';
 import { RestorePointRun } from './restorePointRun.js';
 import { RESTORE_POINTS_TOOL } from '../common/restorePoints.js';
+import { PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
+import { RunLogProtection } from './runLogProtection.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
 import { CommandTimes, newOutput, outputFileText, slowParts, timeLimitAdvice, wholeLines } from '../common/slowCommands.js';
 import { changeFeedback } from '../common/changeFeedback.js';
@@ -297,6 +299,8 @@ interface ICommandJob {
 	finished: Promise<void>;
 	result?: IGitExecResult;
 	file?: string;
+	/** CI-264: its output holds something protected: it is in no file. */
+	protectedOutput?: boolean;
 	/** The agent got its result / was told that it ended. */
 	told?: boolean;
 	announced?: boolean;
@@ -2377,6 +2381,7 @@ export class CodingToolsService implements ICodingToolsService {
 		const data: Record<string, unknown> = {
 			...formatCommandResult({ ...r, stdout, stderr, cancelled }, command, job.cwd, job.timeoutSec, file),
 			...(fresh ?? {}),
+			...(job.protectedOutput ? { output_file: PROTECTED_NOT_RECORDED } : {}),
 			...(job.id ? { background_id: job.id, ...(cancelled ? { status: 'stopped as you asked' } : {}) } : {}),
 			...(r.timedOut ? { advice: timeLimitAdvice(r) } : {}),
 			...(job.edited.size ? { changed_meanwhile: `While it ran you changed ${[...job.edited].slice(-5).join(', ')}: it may have used the older version.` } : {}),
@@ -2409,14 +2414,30 @@ export class CodingToolsService implements ICodingToolsService {
 		return run;
 	}
 
+	/** CI-264: whether the output of a command holds something protected, also when the user allowed it: then it is in no file. */
+	private async showsProtected(job: ICommandJob, output: string): Promise<boolean> {
+		return job.protectedOutput ||= !!job.ctx.approvedProtected?.length || await new RunLogProtection({
+			permissions: this.permissionsService, fileService: this.fileService, context: () => job.ctx, mayShowProtected: (tool, args, ctx) => this.mayShowProtected(tool, args, ctx)
+		}).judge({ tool: RUN_COMMAND_TOOL, args: { command: job.command, cwd: job.cwd }, result: output });
+	}
+
 	/** Keeps the whole (filtered, masked) output in a file of the run; undefined: short enough to be in the result, or not kept. */
 	private async saveOutput(job: ICommandJob, stdout: string, stderr: string, status: string): Promise<string | undefined> {
-		// what the user allowed for one call only is not kept
-		if (job.ctx.approvedProtected?.length || (!job.id && stdout.length + stderr.length < OUTPUT_FILE_MIN_CHARS)) {
+		if (!job.id && stdout.length + stderr.length < OUTPUT_FILE_MIN_CHARS) {
 			return undefined;
 		}
 		const run = job.run;
 		try {
+			if (await this.showsProtected(job, `${stdout}\n${stderr}`)) {
+				if (job.file) {
+					// (an earlier look at it showed nothing protected yet)
+					const old = job.file;
+					job.file = undefined;
+					run.files.splice(run.files.indexOf(old), 1);
+					await this.fileService.del(URI.file(old));
+				}
+				return undefined;
+			}
 			const folder = await (run.folder ??= job.svc.createCommandOutputFolder());
 			job.file ??= this.path.join(folder, `${++run.lastFile}.log`);
 			await this.fileService.writeFile(URI.file(job.file), VSBuffer.fromString(outputFileText(maskSecretsInTextForWeb(job.command), job.cwd, status, stdout, stderr)));
@@ -2453,7 +2474,7 @@ export class CodingToolsService implements ICodingToolsService {
 			background_id: job.id, command: job.command, status,
 			running_for_sec: Math.round(r.durationMs / 1000), time_limit_sec: job.timeoutSec,
 			...(r.lastOutputMs !== undefined ? { last_output_sec_ago: Math.round((r.durationMs - r.lastOutputMs) / 1000) } : {}),
-			...(file ? { output_file: file } : {}),
+			...(file || job.protectedOutput ? { output_file: file ?? PROTECTED_NOT_RECORDED } : {}),
 			...this.freshOutput(job, stdout, stderr),
 			next: `Go on with other work. Later: background_id "${job.id}" with wait_sec waits for its end, with stop: true stops it. ${job.ctx.commandRunId ? 'It is stopped when this run ends.' : 'It is stopped at its time limit or when this window closes.'}`
 		});

@@ -90,6 +90,8 @@ export interface IAgentToolOutcome {
 	readonly commits?: readonly ICommitMade[];
 	/** CI-259: the call put files back to a restore point: the line for the timeline. */
 	readonly wentBack?: string;
+	/** CI-264: the call touches a protected location: its arguments and result are in nothing that is saved (undefined: not checked). */
+	readonly protected?: boolean;
 	/** CI-216: a short note for the step row (not for the model): "Read-only command, allowed automatically". */
 	readonly note?: string;
 	/** CI-217: protected items were left out of this result: the key of the call (the step row offers "Allow access…"). */
@@ -258,6 +260,8 @@ export interface IAgentLoopProgress {
 	readonly notes?: string;
 	/** The steps after the last fold as plain text (older tool results shortened). */
 	readonly recent: string;
+	/** CI-264: `recent` as it may be saved: without what came from protected locations (undefined: the same as `recent`). */
+	readonly recentSaved?: string;
 	/** CI-247: the plan with its unfinished and set-aside items (undefined: no plan, or nothing left in it). */
 	readonly plan?: IIntentResume;
 }
@@ -399,6 +403,8 @@ export interface IAgentLoopCallbacks {
 	notCommitted?(): Promise<readonly string[]>;
 	/** CI-248: a step ended (its tool calls ran) and the run goes on. `state` gives, when called, what a run that stops now would leave. */
 	onStepDone?(state: () => IAgentLoopState): void;
+	/** CI-264: masks a text of the conversation for what is saved (`recentSaved`); undefined: nothing is masked. */
+	maskSaved?(text: string): string;
 }
 
 /** CI-248: a running loop's progress and totals. */
@@ -415,6 +421,8 @@ export interface IAgentToolExchange {
 	readonly args: Record<string, unknown>;
 	readonly text: string;
 	readonly isError?: boolean;
+	/** CI-264: see IAgentToolOutcome. */
+	readonly protected?: boolean;
 }
 
 /**

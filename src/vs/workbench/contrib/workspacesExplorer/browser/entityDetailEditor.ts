@@ -116,6 +116,7 @@ import { hasRunLog, openRunLogOfCard } from '../../aiAgent/browser/aiAgentRunLog
 import { runLogBase } from '../../aiAgent/common/aiAgentRunLog.js';
 import { IAiAgentRunInProgress } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { PROTECTED_NOT_RECORDED } from '../../aiAgent/common/protectedRecord.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
@@ -20516,6 +20517,10 @@ ${rawErr}
 					return;
 				case 'file':
 					// CI-188: a file the agent created or changed
+					if (!change.target) {
+						this._notificationService.info(change.title || PROTECTED_NOT_RECORDED);
+						return;
+					}
 					await this._editorService.openEditor({ resource: URI.file(change.target), options: { pinned: true } });
 					return;
 				case 'command':

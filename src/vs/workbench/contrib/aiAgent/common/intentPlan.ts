@@ -142,6 +142,8 @@ export interface IStepOutput {
 	readonly passed?: string;
 	/** CI-251: the paths of the files it changed (new content or not). */
 	readonly files?: readonly string[];
+	/** CI-264: it touches a protected location. */
+	readonly protected?: boolean;
 }
 
 export interface IIntentPlanItem {
@@ -269,6 +271,8 @@ export interface IIntentStepEntry {
 	/** CI-249: what the step produced (undefined: not known, e.g. an older run) and what it was. */
 	made?: StepMade;
 	madeWhat?: string;
+	/** CI-264: it touches a protected location: what it did and what came back are not saved. */
+	protected?: true;
 }
 
 /** One entry of the timeline (time order). */
@@ -2190,6 +2194,9 @@ export class IntentTracker {
 			return;
 		}
 		e.state = state;
+		if (output?.protected) {
+			e.protected = true;
+		}
 		if (text !== undefined || state === 'blocked') {
 			e.got = resultSentence(text ?? '', state);
 		}

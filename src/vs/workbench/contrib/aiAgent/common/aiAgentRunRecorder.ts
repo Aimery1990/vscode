@@ -26,6 +26,8 @@ export interface IRunLogCall {
 	readonly protected?: boolean;
 	/** The user has allowed protected locations, so its result may show one (set by the writer). */
 	granted?: boolean;
+	/** CI-264: whether it touches something protected, when the run has checked that already. */
+	readonly judged?: boolean;
 }
 
 export interface IRunLogRaw {
@@ -170,7 +172,7 @@ export class AiAgentRunRecorder {
 		}, {
 			tool: e.call.name, args: e.call.argsProblem ? e.call.argsProblem.raw : sentArgs ?? e.call.args,
 			result: e.call.argsProblem ? `The arguments were not valid JSON, so the tool was not run. ${e.call.argsProblem.parserError}` : o.blocked ?? o.text,
-			...(notRun ? { notRun: true } : {}), ...(s?.protected ? { protected: true } : {})
+			...(notRun ? { notRun: true } : {}), ...(s?.protected ? { protected: true } : {}), ...(o.protected !== undefined ? { judged: o.protected } : {})
 		});
 	}
 

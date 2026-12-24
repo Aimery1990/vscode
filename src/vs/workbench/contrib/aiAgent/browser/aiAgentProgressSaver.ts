@@ -22,7 +22,7 @@ const lockName = (cardKey: string) => `anyagent-ai-agent-run:${cardKey}`;
  * all windows see, which a closed or crashed window loses: so a file without the lock is an interrupted run.
  */
 export class AiAgentProgressSaver {
-	private make: (() => IAiAgentRunInProgress) | undefined;
+	private make: (() => IAiAgentRunInProgress | Promise<IAiAgentRunInProgress>) | undefined;
 	private timer: ReturnType<typeof setTimeout> | undefined;
 	private idle: IDisposable | undefined;
 	private writing: Promise<void> = Promise.resolve();
@@ -44,7 +44,7 @@ export class AiAgentProgressSaver {
 	}
 
 	/** A step ended. `make` is called when the progress is written, so it holds the newest state. */
-	stepDone(make: () => IAiAgentRunInProgress): void {
+	stepDone(make: () => IAiAgentRunInProgress | Promise<IAiAgentRunInProgress>): void {
 		this.make = make;
 		if (this.ended || this.timer !== undefined || this.idle) {
 			return;
@@ -64,7 +64,7 @@ export class AiAgentProgressSaver {
 		this.last = Date.now();
 		this.writing = this.writing.then(async () => {
 			try {
-				const text = JSON.stringify(make());
+				const text = JSON.stringify(await make());
 				const folder = await this.folder();
 				if (!folder || this.ended) {
 					return;

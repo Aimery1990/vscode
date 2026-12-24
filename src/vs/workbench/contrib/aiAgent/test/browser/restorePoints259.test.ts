@@ -481,7 +481,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 			ticket: { id: 'U1-0001', title: 'T', path: '/U1-0001', folder: '/ws/U1-0001' }, workspace: { folder: '/ws', code: 'U1' },
 			goal: 'Do it.', instructions: o.instructions ?? '', contextCards: [], chainTicketIds: [], agentFramesOnChain: [], token: CancellationToken.None,
 			...(o.resume ? { resume: o.resume } : {}),
-			onStepDone: make => { saved.push(make()); } // as AiAgentProgressSaver does, while the run goes on
+			onStepDone: make => { void make().then(x => saved.push(x)); } // as AiAgentProgressSaver does, while the run goes on
 		});
 		const told = transport.requests.map(r => JSON.stringify(r.body));
 		const notes = record.intent?.entries.flatMap(e => e.k === 'replan' && (e.note === 'kept' || e.note === 'wentBack') ? [`${e.note}: ${e.why}`] : []) ?? [];

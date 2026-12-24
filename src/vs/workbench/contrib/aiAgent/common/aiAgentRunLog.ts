@@ -8,7 +8,7 @@ import { AI_AGENT_NODE_RUNS_DIR } from './aiAgentOutput.js';
  * CI-254 (ANYAG-1035): the log of an AI Agent run, written while it runs, so a person or another AI can check a long run
  * midway. Two files per run, below `.agents/ai_agent_runs/` of the ticket (or of the workflow, for a node's card):
  * - `<card>.<YYYYMMDD-HHMMSS>.log.jsonl`: the record: one JSON object per line, only ever added to;
- * - `<card>.<YYYYMMDD-HHMMSS>.log.md`: the same run to read, the steps grouped by plan item, made again from the record.
+ * - `<card>.<YYYYMMDD-HHMMSS>.log.md`: the same run to read, the steps in time order, each with its plan item, made again from the record.
  * This file is pure: names, the lines, reading them back, the readable version, which old logs go.
  */
 
@@ -18,9 +18,6 @@ export interface IRunLogLine {
 	readonly at: string;
 	readonly [key: string]: unknown;
 }
-
-/** How a line says what was left out because it is (or shows) something protected. */
-export const LEFT_OUT_OF_LOG = '[left out of this log]';
 
 // ----- names -----
 
@@ -190,7 +187,13 @@ interface IViewStep {
 	verdict?: string;
 	said?: string;
 	subs: number;
+	readonly item?: number;
+	/** The title its item had then. */
+	readonly itemTitle: string;
 }
+
+/** What the page shows below the plan, in time order: a step, or one line about what happened between two steps. */
+type ViewEntry = IViewStep | string;
 
 interface IViewItem {
 	readonly n: number;
@@ -198,7 +201,6 @@ interface IViewItem {
 	title: string;
 	state: string;
 	evidence?: string;
-	readonly notes: string[];
 	readonly steps: IViewStep[];
 }
 
@@ -234,6 +236,32 @@ export function runLogDuration(ms: number): string {
 	return min < 60 ? `${min} min ${Math.floor(ms / 1000) % 60} s` : `${Math.floor(min / 60)} h ${min % 60} min`;
 }
 
+/** "1-4, 9" */
+export function stepRanges(steps: readonly number[], max = 40): string {
+	const ranges: [number, number][] = [];
+	for (const n of [...steps].sort((a, b) => a - b)) {
+		const last = ranges[ranges.length - 1];
+		if (last && n <= last[1] + 1) {
+			last[1] = n;
+		} else {
+			ranges.push([n, n]);
+		}
+	}
+	const text = ranges.slice(0, max).map(([a, b]) => a === b ? `${a}` : `${a}-${b}`).join(', ');
+	return ranges.length > max ? `${text} and ${ranges.length - max} more ranges` : text || '-';
+}
+
+/** The readable version is made again this often while the run goes on (and at once when it is opened). */
+export const RUN_LOG_READABLE_MS = 30_000;
+const READABLE_MAX_MS = 5 * 60_000;
+/** It is written whole each time: a longer page is made less often, so that about this much is written per second at most. */
+const READABLE_BYTES_PER_SEC = 2048;
+
+/** CI-266: the time to the next readable version after one of `bytes`. */
+export function readableEveryMs(bytes: number, least = RUN_LOG_READABLE_MS): number {
+	return Math.max(least, Math.min(READABLE_MAX_MS, bytes / READABLE_BYTES_PER_SEC * 1000));
+}
+
 const VERDICT_WORDS: Readonly<Record<string, string>> = { met: 'as expected', partly: 'partly as expected', not: 'not as expected' };
 
 /** Reads the lines one after the other (as they are written, or from the file) and writes the readable version. */
@@ -241,10 +269,13 @@ export class RunLogView {
 	private readonly items = new Map<number, IViewItem>();
 	private order: number[] = [];
 	private readonly steps = new Map<number, IViewStep>();
-	private readonly events: string[] = [];
-	private readonly changes: string[] = [];
+	private readonly timeline: ViewEntry[] = [];
+	/** The item of the step before (null: it had none; undefined: no step yet). */
+	private itemNow: number | null | undefined;
+	/** A line said just now that the run goes back to this item. */
+	private backTo: number | undefined;
+	private dayNow = '';
 	private readonly rounds: { start: number; last: number; input: number; output: number }[] = [];
-	private readonly other: IViewStep[] = [];
 	private head: IRunLogLine | undefined;
 	private said: string | undefined;
 	private waiting: string | undefined;
@@ -277,10 +308,11 @@ export class RunLogView {
 		}
 		switch (l.t) {
 			case 'continue':
-				this.events.push(`${clock(l.at)} Continued by the user (round ${num(l.round) ?? '?'}).`);
+				this.line(l, `Continued by the user (round ${num(l.round) ?? '?'}).`);
+				this.itemNow = undefined;
 				break;
 			case 'interrupted':
-				this.events.push(`${clock(l.at)} The run before this point was interrupted: AnyAgent was closed or stopped working. Its last line is of ${runLogTime(str(l.last_line_at))}.`);
+				this.line(l, `The run before this point was interrupted: AnyAgent was closed or stopped working. Its last line is of ${runLogTime(str(l.last_line_at))}.`);
 				for (const s of this.steps.values()) {
 					if (s.status === 'running') {
 						s.status = 'interrupted';
@@ -297,13 +329,13 @@ export class RunLogView {
 					const it = this.item(num(i.n) ?? 0, str(i.title));
 					it.state = str(i.state) || 'open';
 					if (it.title !== str(i.title)) {
-						it.notes.push(`Renamed from "${plain(it.title, 200)}" to "${plain(str(i.title), 200)}" when the run was continued`);
+						this.line(l, `Item ${it.n} renamed from "${plain(it.title, 200)}" to "${plain(str(i.title), 200)}"`);
 						it.title = str(i.title);
 					}
 				}
 				this.order = nums(l.order);
 				if (str(l.note)) {
-					this.changes.push(`${clock(l.at)} ${plain(str(l.note), 300)}`);
+					this.line(l, plain(str(l.note), 300));
 				}
 				break;
 			case 'plan_change':
@@ -349,14 +381,14 @@ export class RunLogView {
 			case 'notice':
 			case 'sent_back':
 			case 'review':
-				this.events.push(`${clock(l.at)} ${l.t === 'review' ? `Review (${str(l.by) || 'check'}): ` : l.t === 'sent_back' ? `A call of ${str(l.tool)} was sent back to the agent, not run: ` : ''}${plain(str(l.text), 400)}`);
+				this.line(l, `${l.t === 'review' ? `Review (${str(l.by) || 'check'}): ` : l.t === 'sent_back' ? `A call of ${str(l.tool)} was sent back to the agent, not run: ` : ''}${plain(str(l.text), 400)}`);
 				break;
 			case 'permission_wait':
 				if (l.phase === 'start') {
 					this.waiting = str(l.asks);
 				} else {
 					this.waiting = undefined;
-					this.events.push(`${clock(l.at)} Waited ${runLogDuration(num(l.waited_ms) ?? 0)} for permission (${plain(str(l.asks), 200)}): ${plain(str(l.answer), 200)}`);
+					this.line(l, `Waited ${runLogDuration(num(l.waited_ms) ?? 0)} for permission${num(l.during_step) ? ` in step ${l.during_step}` : ''} (${plain(str(l.asks), 200)}): ${plain(str(l.answer), 200)}`);
 				}
 				break;
 			case 'run_end':
@@ -374,15 +406,31 @@ export class RunLogView {
 						s.status = 'not finished';
 					}
 				}
-				this.events.push(`${clock(l.at)} The run ended: ${plain(this.endText, 300)}`);
+				this.line(l, `The run ended: ${plain(this.endText, 300)}`);
 				break;
+		}
+	}
+
+	private line(l: IRunLogLine, text: string): void {
+		this.day(l.at);
+		this.timeline.push(`${clock(l.at)} ${text}`);
+	}
+
+	/** The entries say the time only: a new day gets a line. */
+	private day(at: string): void {
+		const day = runLogTime(at).slice(0, 10);
+		if (/^\d{4}-/.test(day)) {
+			if (this.dayNow && day !== this.dayNow) {
+				this.timeline.push(day);
+			}
+			this.dayNow = day;
 		}
 	}
 
 	private item(n: number, title: string): IViewItem {
 		let i = this.items.get(n);
 		if (!i) {
-			i = { n, first: title, title, state: 'open', notes: [], steps: [] };
+			i = { n, first: title, title, state: 'open', steps: [] };
 			this.items.set(n, i);
 		}
 		return i;
@@ -392,11 +440,23 @@ export class RunLogView {
 		const n = num(l.step) ?? 0;
 		let s = this.steps.get(n);
 		if (!s) {
-			s = { n, tool: str(l.tool), at: l.at, status: 'running', subs: 0 };
+			const item = num(l.item);
+			s = { n, tool: str(l.tool), at: l.at, status: 'running', subs: 0, ...(item !== undefined ? { item } : {}), itemTitle: str(l.item_title) };
 			this.steps.set(n, s);
 			this.lastStep = Math.max(this.lastStep, n);
-			const item = num(l.item);
-			(item !== undefined ? this.item(item, str(l.item_title)).steps : this.other).push(s);
+			const of = item !== undefined ? this.item(item, s.itemTitle) : undefined;
+			if (this.itemNow !== (item ?? null)) {
+				if (of && this.backTo !== item) {
+					this.line(l, `${of.steps.length ? 'Back to' : 'Begins with'} item ${item}: ${plain(s.itemTitle || of.title, 200)}`);
+				} else if (!of && this.itemNow !== undefined) {
+					this.line(l, 'Goes on without an item');
+				}
+				this.itemNow = item ?? null;
+			}
+			this.backTo = undefined;
+			of?.steps.push(s);
+			this.day(l.at);
+			this.timeline.push(s);
 			if (this.said) {
 				s.said = this.said;
 				this.said = undefined;
@@ -416,64 +476,67 @@ export class RunLogView {
 		const n = num(l.item) ?? 0;
 		const title = str(l.title);
 		const it = n ? this.item(n, title) : undefined;
-		const after = num(l.after_step) ? ` (after step ${l.after_step})` : ' (before the first step)';
 		const why = str(l.why) ? ` Why: ${plain(str(l.why), 300)}` : '';
-		let text = '';
+		const say = (text: string) => this.line(l, `Item ${n} ${text}`);
 		switch (str(l.change)) {
 			case 'added':
-				text = `added: ${plain(title, 200)}`;
+				say(`added: ${plain(title, 200)}`);
 				break;
 			case 'renamed':
 				it!.title = title;
-				text = `renamed from "${plain(str(l.was), 200)}" to "${plain(title, 200)}"`;
+				say(`renamed from "${plain(str(l.was), 200)}" to "${plain(title, 200)}"`);
 				break;
 			case 'split':
-				text = `split into items ${nums(l.into).join(', ')}.${why}`;
+				say(`split into items ${nums(l.into).join(', ')}.${why}`);
 				break;
 			case 'new_approach':
-				text = `new approach: ${plain(str(l.approach) || '-', 300).replace(/[.\s]+$/, '')}.${why}`;
+				say(`gets a new approach: ${plain(str(l.approach) || '-', 300).replace(/[.\s]+$/, '')}.${why}`);
 				break;
 			case 'set_aside':
-				text = `set aside for later.${why}`;
+				say(`set aside for later.${why}`);
 				break;
 			case 'back':
-				text = `taken up again.${why}`;
+				say(`taken up again.${why}`);
+				this.backTo = n;
 				break;
 			case 'gave_up':
-				text = `no further approach is tried.${why}`;
+				say(`gets no further approach.${why}`);
 				break;
 			case 'reminded':
-				text = `the agent was reminded that this item has no output yet.`;
+				say('has no output yet; the agent was reminded.');
 				break;
 			case 'done':
+				// (its state follows)
 				if (it) {
 					it.evidence = str(l.evidence) || it.evidence;
 				}
-				return;
-			case 'state':
-				if (it) {
-					it.state = str(l.to) || it.state;
-					it.evidence = str(l.evidence) || it.evidence;
-				}
-				text = `now: ${str(l.to) === 'open' ? 'Not in work any more, not finished' : STATE_WORDS[str(l.to)] ?? str(l.to)}${str(l.evidence) ? ` (${plain(str(l.evidence), 300)})` : ''}`;
 				break;
+			case 'state': {
+				const to = str(l.to);
+				if (it) {
+					it.state = to || it.state;
+					it.evidence = str(l.evidence) || it.evidence;
+				}
+				// in work, set aside, not in work any more: other lines and the steps say it
+				if (!['open', 'active', 'aside'].includes(to)) {
+					const evidence = str(l.evidence) || (to === 'done' ? it?.evidence ?? '' : '');
+					say(`is now: ${STATE_WORDS[to] ?? to}${evidence ? ` (${plain(evidence, 300)})` : ''}`);
+				}
+				break;
+			}
 			case 'reordered':
 				this.order = nums(l.order);
-				this.changes.push(`${clock(l.at)} New order of the items${after}: ${this.order.join(', ')}`);
-				return;
-			default:
-				return;
+				this.line(l, `New order of the items: ${this.order.join(', ')}`);
+				break;
 		}
-		it?.notes.push(`${text[0].toUpperCase()}${text.slice(1)}${after}`);
-		this.changes.push(`${clock(l.at)} Item ${n} ${text}${after}`);
 	}
 
 	private spent(s: IViewStep, now: number): number {
 		return (s.modelMs ?? 0) + (s.ms ?? (s.status === 'running' ? Math.max(0, now - Date.parse(s.at)) : 0));
 	}
 
-	/** `logName`: the file with the full record, next to this one. */
-	render(state: RunLogState, logName: string, nowMs: number): string {
+	/** `logName`: the file with the full record, next to this one. `everyMs`: how often the page is made again while the run goes on. */
+	render(state: RunLogState, logName: string, nowMs: number, everyMs = RUN_LOG_READABLE_MS): string {
 		const now = state === 'running' ? nowMs : Date.parse(this.lastAt) || nowMs;
 		const out: string[] = [];
 		const h = this.head;
@@ -485,7 +548,7 @@ export class RunLogView {
 			: state === 'interrupted' ? `Interrupted: AnyAgent was closed or stopped working while it ran. The last line is of ${runLogTime(this.lastAt)}`
 				: `Ended: ${plain(this.endText || '-', 300)}`;
 		out.push(`- State: **${stateWords}**`);
-		out.push(`- This page was made: ${runLogTime(new Date(nowMs).toISOString())}${state === 'running' ? '. It is made again about every 30 seconds while the run goes on; if this time is long ago, the run was interrupted' : ''}`);
+		out.push(`- This page was made: ${runLogTime(new Date(nowMs).toISOString())}${state === 'running' ? `. While the run goes on it is made again about every ${everyMs < 90_000 ? `${Math.round(everyMs / 1000)} seconds` : `${Math.round(everyMs / 60_000)} minutes`}, and at once by "Open run log"; if this time is much longer ago, the run was interrupted` : ''}`);
 		const items = this.sorted();
 		if (last) {
 			const item = items.find(i => i.steps.includes(last));
@@ -506,33 +569,24 @@ export class RunLogView {
 
 		out.push('## Plan', '');
 		if (items.length) {
-			out.push('| Item | First title | Title now | State | Steps | Time spent | Failed calls | Last activity |', '|---|---|---|---|---|---|---|---|');
+			out.push('| Item | First title | Title now | State | Steps | Step numbers | Time spent | Failed calls | Last activity |', '|---|---|---|---|---|---|---|---|---|');
 			for (const i of items) {
 				const lastStep = i.steps[i.steps.length - 1];
-				out.push(`| ${i.n} | ${plain(i.first, 160)} | ${i.title === i.first ? 'same' : plain(i.title, 160)} | ${this.stateOf(i)} | ${i.steps.length} | ${runLogDuration(i.steps.reduce((a, s) => a + this.spent(s, now), 0))} | ${i.steps.filter(s => s.status === 'failed' || s.status === 'blocked').length} | ${lastStep ? `${clock(lastStep.at)} (step ${lastStep.n})` : '-'} |`);
+				out.push(`| ${i.n} | ${plain(i.first, 160)} | ${i.title === i.first ? 'same' : plain(i.title, 160)} | ${this.stateOf(i)} | ${i.steps.length} | ${stepRanges(i.steps.map(s => s.n))} | ${runLogDuration(i.steps.reduce((a, s) => a + this.spent(s, now), 0))} | ${i.steps.filter(s => s.status === 'failed' || s.status === 'blocked').length} | ${lastStep ? `${clock(lastStep.at)} (step ${lastStep.n})` : '-'} |`);
 			}
 		} else {
 			out.push(this.hasPlan ? 'The plan has no items.' : 'The agent has not made a plan yet.');
 		}
-		out.push('', '## Changes of the plan', '', ...(this.changes.length ? this.changes.map(c => `- ${c}`) : ['None so far.']));
-		out.push('', '## What else happened', '', ...(this.events.length ? this.events.map(e => `- ${e}`) : ['Nothing so far.']), '');
-		for (const i of items) {
-			out.push(`## Item ${i.n}: ${plain(i.first, 200)}`, '');
-			if (i.title !== i.first) {
-				out.push(`Title now: ${plain(i.title, 200)}`, '');
-			}
-			out.push(`State: ${this.stateOf(i)}${i.evidence ? `. The agent's evidence: ${plain(i.evidence, 400)}` : ''}`, '');
-			if (i.notes.length) {
-				out.push(...i.notes.map(n => `- ${n}`), '');
-			}
-			if (!i.steps.length) {
-				out.push('No steps yet.', '');
-			}
-			i.steps.forEach(s => this.renderStep(out, s, now));
+		out.push('', '## Steps in time order', '');
+		if (!this.timeline.length) {
+			out.push('Nothing so far.', '');
 		}
-		if (this.other.length) {
-			out.push('## Steps that belong to no item', '');
-			this.other.forEach(s => this.renderStep(out, s, now));
+		for (const e of this.timeline) {
+			if (typeof e === 'string') {
+				out.push(`> ${e}`, '');
+			} else {
+				this.renderStep(out, e, now);
+			}
 		}
 		if (this.answer) {
 			out.push('## Answer of the run', '', ...headAndTail(this.answer, 4000).split('\n').map(x => `    ${x}`), '');
@@ -551,7 +605,7 @@ export class RunLogView {
 
 	private renderStep(out: string[], s: IViewStep, now: number): void {
 		const card = s.card !== undefined && s.card !== s.n ? ` (${s.round && s.round > 1 ? `round ${s.round}, ` : ''}step ${s.card} on the card)` : '';
-		out.push(`**Step ${s.n}**${card} · ${clock(s.at)} · ${s.status === 'running' ? `running for ${runLogDuration(Math.max(0, now - Date.parse(s.at)))}` : runLogDuration(s.ms ?? 0)} · ${code(s.tool, 80)} · ${s.status}`);
+		out.push(`**Step ${s.n}**${card} · ${s.item !== undefined ? `item ${s.item}${s.itemTitle ? `: ${plain(s.itemTitle, 100)}` : ''}` : 'no item'} · ${clock(s.at)} · ${s.status === 'running' ? `running for ${runLogDuration(Math.max(0, now - Date.parse(s.at)))}` : runLogDuration(s.ms ?? 0)} · ${code(s.tool, 80)} · ${s.status}`);
 		if (s.said) {
 			out.push(`- Said before: ${plain(s.said, 300)}`);
 		}

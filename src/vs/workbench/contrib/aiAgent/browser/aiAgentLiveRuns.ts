@@ -41,6 +41,8 @@ export interface IAiAgentLiveRun {
 	leftOut?: string[];
 	/** UI-188: the plan of the run and its timeline so far. */
 	intent?: IIntentTimeline;
+	/** CI-264: masks what came from protected locations in the texts above, for whoever sends or saves them (`result` has none). */
+	masker?: () => Promise<(text: string) => string>;
 	/** Set when the run ended (kept until the next run of the card starts). */
 	result?: IAiAgentRunRecord;
 	readonly cts: CancellationTokenSource;

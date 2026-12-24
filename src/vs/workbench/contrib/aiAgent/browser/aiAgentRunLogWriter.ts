@@ -11,14 +11,12 @@ import { FileSystemProviderCapabilities, IFileService } from '../../../../platfo
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { IRunLogLine, newestRunLog, parseRunLogLines, RUN_LOG_CAPS, RUN_LOG_FOLDER, RUN_LOG_SMALL_AFTER, RUN_LOG_SMALL_CAPS, runLogFiles, runLogLineText, runLogStem, runLogsToRemove, RunLogState, RunLogView } from '../common/aiAgentRunLog.js';
+import { IRunLogLine, newestRunLog, parseRunLogLines, readableEveryMs, RUN_LOG_CAPS, RUN_LOG_FOLDER, RUN_LOG_READABLE_MS, RUN_LOG_SMALL_AFTER, RUN_LOG_SMALL_CAPS, runLogFiles, runLogLineText, runLogStem, runLogsToRemove, RunLogState, RunLogView } from '../common/aiAgentRunLog.js';
 import { IRunLogRaw, RUN_LOG_STEP_FIELDS } from '../common/aiAgentRunRecorder.js';
 import { RunLogProtection } from './runLogProtection.js';
 
 /** Lines wait this long for others, so a step is in the file about a second after it ended. */
 export const RUN_LOG_WRITE_MS = 1000;
-/** The readable version is made again this often while the run goes on (and at once when it is opened). */
-export const RUN_LOG_READABLE_MS = 30_000;
 /** A log of this size is not continued: Continue starts a new one that names it. */
 const CONTINUE_MAX_BYTES = 30 * 1024 * 1024;
 /** Lines that could not be written yet are kept up to this many (then the oldest go, which the log says). */
@@ -79,6 +77,8 @@ export class AiAgentRunLogWriter {
 	private torn = false;
 	private lost = 0;
 	private shown = -1;
+	/** The size of the readable version made last (a long one is made less often). */
+	private readableBytes = 0;
 	private ended = false;
 	private unlock: (() => void) | undefined;
 	private warned = 0;
@@ -166,7 +166,7 @@ export class AiAgentRunLogWriter {
 			if (this.times.length < 5000) {
 				this.times.push(performance.now() - started);
 			}
-			this.readableTimer ??= setTimeout(() => { this.readableTimer = undefined; void this.makeReadable(); }, this.shown < 0 ? 0 : this.delays.readable);
+			this.readableTimer ??= setTimeout(() => { this.readableTimer = undefined; void this.makeReadable(); }, this.shown < 0 ? 0 : readableEveryMs(this.readableBytes, this.delays.readable));
 		} catch (err) {
 			// tried again with the next lines
 			this.waiting = [...raws, ...this.waiting].slice(-WAITING_MAX);
@@ -266,7 +266,9 @@ export class AiAgentRunLogWriter {
 			if (folder && this.stem) {
 				const names = runLogFiles(this.stem);
 				const count = this.view.count;
-				await writeReadable(this.fileService, URI.joinPath(folder, ...RUN_LOG_FOLDER, names.readable), this.view.render(this.view.ended ? 'ended' : 'running', names.log, Date.now()));
+				const text = this.view.render(this.view.ended ? 'ended' : 'running', names.log, Date.now(), readableEveryMs(this.readableBytes, this.delays.readable));
+				await writeReadable(this.fileService, URI.joinPath(folder, ...RUN_LOG_FOLDER, names.readable), text);
+				this.readableBytes = text.length;
 				this.shown = count;
 			}
 		}).catch(err => this.warn('could not be made readable', err));
