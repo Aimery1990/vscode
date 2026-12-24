@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, addDisposableListener, EventType, clearNode } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, EventType, clearNode, isHTMLElement } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -14,7 +14,9 @@ import { loadPdfJs, IPdfDocument } from './media/pdfjsLoader.js';
 
 /**
  * UI-178 Reader: the left column of a Reader card. It shows one document:
- * - PDF: page by page (canvas + a transparent selectable text layer, pdfjs 3.11.174);
+ * - PDF: page by page (canvas + a transparent selectable text layer, pdfjs 3.11.174) with a
+ *   toolbar (previous / next page, page label, zoom - / +); the page label follows the scroll and
+ *   pages far away from the viewport have their canvas released again;
  * - Markdown (.md): rendered HTML (the source text stays selectable);
  * - plain text / anything else: a `<pre>` block, selectable.
  * A file is read through `IFileService`; the document bytes are kept only in memory.
@@ -40,6 +42,15 @@ export interface IReaderDocumentViewOptions {
 	readonly onContextMenu?: (context: IReaderSelectionContext, x: number, y: number) => void;
 }
 
+/** Pages kept rendered around the page being read (the design keeps +/-2 around the current one). */
+const PDF_PAGE_KEEP = 2;
+/** How far a PDF page is scaled at zoom 1 so it fills a ~58% column readably. */
+const PDF_BASE_SCALE = 1.4;
+/** Zoom steps of the toolbar buttons. */
+const PDF_ZOOM_STEP = 0.2;
+const PDF_ZOOM_MIN = 0.5;
+const PDF_ZOOM_MAX = 3;
+
 export class ReaderDocumentView extends Disposable {
 
 	private readonly element: HTMLElement;
@@ -61,6 +72,8 @@ export class ReaderDocumentView extends Disposable {
 	private pdfRenderToken = 0;
 	/** The page hosts of the open PDF, in page order (direct references, no selectors). */
 	private pdfPageHosts: HTMLElement[] = [];
+	/** The scroll container of the open PDF (set in openPdf, cleared in open/showEmpty). */
+	private pdfHost: HTMLElement | undefined;
 
 	constructor(parent: HTMLElement, options: IReaderDocumentViewOptions) {
 		super();
@@ -69,21 +82,38 @@ export class ReaderDocumentView extends Disposable {
 
 		this.element = document.createElement('div');
 		this.element.className = 'reader-document-view';
+		// fixed height: a long document scrolls inside this box instead of stretching the card
+		this.element.style.display = 'flex';
+		this.element.style.flexDirection = 'column';
+		this.element.style.height = '100%';
+		this.element.style.minHeight = '0';
 		parent.appendChild(this.element);
 		this._register(this.disposables);
 
 		this.toolbar = document.createElement('div');
 		this.toolbar.className = 'reader-doc-toolbar';
+		this.toolbar.style.display = 'flex';
+		this.toolbar.style.alignItems = 'center';
+		this.toolbar.style.gap = '4px';
+		this.toolbar.style.padding = '4px 8px';
+		this.toolbar.style.borderBottom = '1px solid rgba(148, 163, 184, 0.25)';
+		this.toolbar.style.flexShrink = '0';
 		this.element.appendChild(this.toolbar);
 
 		this.pageLabel = document.createElement('span');
 		this.pageLabel.className = 'reader-doc-page-label';
 		this.pageLabel.style.display = 'none';
+		this.pageLabel.style.fontSize = '11px';
+		this.pageLabel.style.marginLeft = 'auto';
 		this.toolbar.appendChild(this.pageLabel);
 
 		this.content = document.createElement('div');
 		this.content.className = 'reader-doc-content';
 		this.content.style.position = 'relative';
+		// the document scrolls inside the fixed-height view (A5: the card keeps its height)
+		this.content.style.flex = '1';
+		this.content.style.minHeight = '0';
+		this.content.style.overflowY = 'auto';
 		this.element.appendChild(this.content);
 	}
 
@@ -96,6 +126,8 @@ export class ReaderDocumentView extends Disposable {
 		this.currentUri = uri;
 		this.kind = readerKindForFileName(fileName ?? uri.path);
 		this.pdfRenderToken++; // a document switch cancels pages still rendering
+		this.pdfHost = undefined;
+		this.pdfPageHosts = [];
 		clearNode(this.content);
 		this.pageLabel.style.display = 'none';
 		this.pdfDoc = undefined;
@@ -123,6 +155,8 @@ export class ReaderDocumentView extends Disposable {
 		this.currentUri = undefined;
 		this.kind = 'unknown';
 		this.pdfDoc = undefined;
+		this.pdfHost = undefined;
+		this.pdfPageHosts = [];
 		clearNode(this.content);
 		this.pageLabel.style.display = 'none';
 		const box = appendText(this.content, 'div.reader-doc-empty', message);
@@ -145,8 +179,9 @@ export class ReaderDocumentView extends Disposable {
 		const box = appendTo(this.content, $('div.reader-doc-markdown'));
 		box.style.padding = '12px';
 		try {
-			const rendered = renderMarkdown(new MarkdownString(markdown), {}, box);
-			box.appendChild(rendered.element);
+			// renderMarkdown puts the rendered HTML into `box` itself; appending rendered.element
+			// a second time broke the layout and fell back to the plain source text (A3)
+			renderMarkdown(new MarkdownString(markdown), {}, box);
 		} catch {
 			box.textContent = markdown; // a markdown that cannot be rendered still shows its text
 		}
@@ -154,18 +189,21 @@ export class ReaderDocumentView extends Disposable {
 	}
 
 	private async openPdf(bytes: Uint8Array): Promise<void> {
+		this.pdfPage = 1;
+		this.pdfZoom = 1;
 		const host = appendTo(this.content, $('div.reader-pdf-pages'));
+		this.pdfHost = host;
 		host.style.display = 'flex';
 		host.style.flexDirection = 'column';
 		host.style.gap = '12px';
 		host.style.alignItems = 'center';
-		host.style.height = '100%';
-		host.style.overflowY = 'auto';
 		host.style.padding = '8px 0';
+		host.style.minHeight = '100%';
+		host.style.boxSizing = 'border-box';
 
 		const status = appendTo(host, $('div.reader-pdf-status', undefined, 'Loading the PDF...'));
 		status.style.fontSize = '12px';
-		const token = this.pdfRenderToken;
+		const token = ++this.pdfRenderToken;
 		try {
 			const pdfjsLib = await loadPdfJs();
 			if (token !== this.pdfRenderToken) {
@@ -174,12 +212,14 @@ export class ReaderDocumentView extends Disposable {
 			const pdf = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
 			this.pdfDoc = pdf;
 			clearNode(host);
+			this.buildPdfToolbar();
 			this.pageLabel.style.display = 'inline-block';
 			const total = pdf.numPages;
 			this.pdfPageHosts = [];
 			for (let i = 1; i <= total; i++) {
 				const pageHost = appendTo(host, $('div.reader-pdf-page'));
 				pageHost.dataset.page = String(i);
+				pageHost.style.position = 'relative';
 				this.pdfPageHosts.push(pageHost);
 				this._register(addDisposableListener(pageHost, EventType.CONTEXT_MENU, e => {
 					this.onPdfContextMenu(e as MouseEvent, i);
@@ -187,9 +227,14 @@ export class ReaderDocumentView extends Disposable {
 			}
 			this.updatePageLabel();
 			await this.renderPdfRange(host, pdf, 1, Math.min(total, 3), token);
-			// lazy-render the rest when the user scrolls near them
+			// lazy-render the rest when the user scrolls near them, and keep the page label current
 			this._register(addDisposableListener(host, EventType.SCROLL, () => {
-				void this.renderVisiblePdfPages(host, pdf, token);
+				void this.renderVisiblePdfPages(host, pdf, token).then(() => {
+					// B3: after the visible pages rendered, release the canvases far from the current one
+					// (once per scroll, not from renderPdfRange - that would recurse without end)
+					this.releaseDistantPdfPages(host, token);
+				});
+				this.updateCurrentPageFromScroll();
 			}, { passive: true }));
 		} catch (err) {
 			if (token !== this.pdfRenderToken) {
@@ -198,6 +243,51 @@ export class ReaderDocumentView extends Disposable {
 			clearNode(host);
 			this.showError(`Could not render the PDF: ${(err as Error | undefined)?.message || String(err)}`);
 		}
+	}
+
+	/** The PDF toolbar: previous page, next page, zoom out, zoom in (B1). */
+	private buildPdfToolbar(): void {
+		this._register(addDisposableListener(appendButton(this.toolbar, 'reader-pdf-prev', 'Previous page', 'chevron-up'), EventType.CLICK, () => this.stepPdfPage(-1)));
+		this._register(addDisposableListener(appendButton(this.toolbar, 'reader-pdf-next', 'Next page', 'chevron-down'), EventType.CLICK, () => this.stepPdfPage(1)));
+		this._register(addDisposableListener(appendButton(this.toolbar, 'reader-pdf-zoom-out', 'Zoom out', 'zoom-out'), EventType.CLICK, () => this.setPdfZoom(this.pdfZoom - PDF_ZOOM_STEP)));
+		this._register(addDisposableListener(appendButton(this.toolbar, 'reader-pdf-zoom-in', 'Zoom in', 'zoom-in'), EventType.CLICK, () => this.setPdfZoom(this.pdfZoom + PDF_ZOOM_STEP)));
+	}
+
+	/** Steps the PDF one page up (-1) or down (1) and scrolls that page into view. */
+	private stepPdfPage(delta: number): void {
+		if (!this.pdfDoc) {
+			return;
+		}
+		const total = this.pdfDoc.numPages;
+		const target = Math.max(1, Math.min(this.pdfPage + delta, total));
+		if (target === this.pdfPage && this.pdfPageHosts[target - 1]) {
+			return;
+		}
+		this.pdfPage = target;
+		this.updatePageLabel();
+		this.options.onStateChange?.({ page: target });
+		this.pdfPageHosts[target - 1]?.scrollIntoView({ block: 'start' });
+	}
+
+	/** Sets the PDF zoom and re-renders every page that is kept rendered. */
+	private setPdfZoom(zoom: number): void {
+		const clamped = Math.max(PDF_ZOOM_MIN, Math.min(PDF_ZOOM_MAX, Math.round(zoom * 100) / 100));
+		if (clamped === this.pdfZoom || !this.pdfDoc) {
+			return;
+		}
+		this.pdfZoom = clamped;
+		this.options.onStateChange?.({ zoom: clamped });
+		const host = this.pdfHost;
+		if (!host || !this.pdfDoc) {
+			return;
+		}
+		const token = ++this.pdfRenderToken;
+		for (const pageHost of this.pdfPageHosts) {
+			clearNode(pageHost);
+			delete pageHost.dataset.rendered;
+			delete pageHost.dataset.rendering;
+		}
+		void this.renderPdfRange(host, this.pdfDoc, Math.max(1, this.pdfPage - PDF_PAGE_KEEP), Math.min(this.pdfDoc.numPages, this.pdfPage + PDF_PAGE_KEEP), token);
 	}
 
 	private async renderPdfRange(host: HTMLElement, pdf: IPdfDocument, from: number, to: number, token: number): Promise<void> {
@@ -212,7 +302,7 @@ export class ReaderDocumentView extends Disposable {
 				if (token !== this.pdfRenderToken || !pageHost.isConnected) {
 					continue;
 				}
-				const viewport = page.getViewport({ scale: this.pdfZoom * 1.4 }); // 1.4 keeps a page readable in a ~58% column at zoom 1
+				const viewport = page.getViewport({ scale: this.pdfZoom * PDF_BASE_SCALE });
 				const canvas = appendTo(pageHost, $('canvas.reader-pdf-canvas')) as HTMLCanvasElement;
 				canvas.width = Math.floor(viewport.width);
 				canvas.height = Math.floor(viewport.height);
@@ -221,18 +311,45 @@ export class ReaderDocumentView extends Disposable {
 				const textLayer = appendTo(pageHost, $('div.reader-pdf-textlayer'));
 				textLayer.style.position = 'absolute';
 				textLayer.style.inset = '0';
+				textLayer.style.overflow = 'hidden';
+				// pdfjs' text layer reads this CSS variable and requires it to equal viewport.scale
+				textLayer.style.setProperty('--scale-factor', String(viewport.scale));
+				// a transparent layer over the canvas: the mouse selection lands on these spans
+				textLayer.style.opacity = '1';
+				textLayer.style.pointerEvents = 'auto';
 				const textContent = await page.getTextContent();
 				if (token !== this.pdfRenderToken || !pageHost.isConnected) {
 					continue;
 				}
 				renderTextLayerSafe(textContent, textLayer, viewport);
-				pageHost.style.position = 'relative';
 				pageHost.dataset.rendered = 'true';
 				delete pageHost.dataset.rendering;
 			} catch (err) {
 				pageHost.dataset.rendering = 'false';
 				appendText(pageHost, 'div.reader-pdf-page-error', `Could not render page ${i}: ${(err as Error | undefined)?.message || String(err)}`);
 			}
+		}
+	}
+
+	/** Releases the canvas of pages far from the current page (a kept-away page renders again when the user scrolls to it). */
+	private releaseDistantPdfPages(host: HTMLElement, token: number): void {
+		const from = Math.max(1, this.pdfPage - PDF_PAGE_KEEP);
+		const to = Math.min(this.pdfPageHosts.length, this.pdfPage + PDF_PAGE_KEEP);
+		for (let i = 1; i <= this.pdfPageHosts.length; i++) {
+			if (i >= from && i <= to) {
+				continue;
+			}
+			const pageHost = this.pdfPageHosts[i - 1];
+			if (pageHost && (pageHost.dataset.rendered === 'true' || pageHost.dataset.rendering === 'true')) {
+				clearNode(pageHost);
+				delete pageHost.dataset.rendered;
+				delete pageHost.dataset.rendering;
+			}
+		}
+		// the cleared pages re-render when the scroll handler sees them near the viewport
+		const pdf = this.pdfDoc;
+		if (pdf && token === this.pdfRenderToken) {
+			void this.renderVisiblePdfPages(host, pdf, token);
 		}
 	}
 
@@ -247,6 +364,30 @@ export class ReaderDocumentView extends Disposable {
 			if (page > 0) {
 				await this.renderPdfRange(host, pdf, page, page, token);
 			}
+		}
+	}
+
+	/** Updates the page label from the scroll position (B1: the label follows the scroll). */
+	private updateCurrentPageFromScroll(): void {
+		const host = this.pdfHost;
+		if (!host || !this.pdfDoc) {
+			return;
+		}
+		const rect = host.getBoundingClientRect();
+		let best = this.pdfPage;
+		let bestDistance = Number.POSITIVE_INFINITY;
+		for (const pageHost of this.pdfPageHosts) {
+			const r = pageHost.getBoundingClientRect();
+			const distance = r.top <= rect.top + rect.height / 2 ? rect.top + rect.height / 2 - r.top : r.top - (rect.top + rect.height / 2);
+			if (distance < bestDistance) {
+				bestDistance = distance;
+				best = Number(pageHost.dataset.page || String(this.pdfPage));
+			}
+		}
+		if (best !== this.pdfPage) {
+			this.pdfPage = best;
+			this.updatePageLabel();
+			this.options.onStateChange?.({ page: best });
 		}
 	}
 
@@ -320,36 +461,74 @@ function selectionTextIn(root: HTMLElement): string {
 	}
 }
 
-/** pdfjs `renderTextLayer` when the bundle exports it; a plain item list otherwise (still selectable text). */
-function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string; transform?: number[]; height?: number }> }, textLayer: HTMLElement, viewport: { width: number; height: number }): void {
-	// pdfjs 3.11.174: the UMD bundle may expose renderTextLayer on the window; both are tried, the item fallback always works
-	const win = mainWindow as Window & { renderTextLayer?: (options: { textContent: unknown; container: HTMLElement; viewport: unknown; textDivs: unknown[] }) => void };
-	if (typeof win.renderTextLayer === 'function' && textContent.items) {
+/**
+ * The transparent, aligned text layer of one PDF page (B2). pdfjs 3.11.174 exports `renderTextLayer`
+ * on the `pdfjsLib` global (not on `window`); it is used when present. The fallback places every
+ * text item over the canvas with the same viewport transform, so the selection still sits on the
+ * words it shows.
+ */
+function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string; transform?: number[]; height?: number; width?: number; fontName?: string; dir?: string }> }, textLayer: HTMLElement, viewport: { width: number; height: number; scale: number }): void {
+	const lib = mainWindow as Window & { pdfjsLib?: { renderTextLayer?: (options: Record<string, unknown>) => void } };
+	const renderTextLayer = lib.pdfjsLib?.renderTextLayer;
+	if (typeof renderTextLayer === 'function' && Array.isArray(textContent.items)) {
 		try {
-			win.renderTextLayer({ textContent, container: textLayer, viewport, textDivs: [] });
+			renderTextLayer({ textContent, container: textLayer, viewport, textDivs: [] });
+			styleTextLayer(textLayer, viewport);
 			return;
 		} catch {
-			// fall through to the simple list
+			// fall through to the manual layout
 		}
 	}
-	const list = appendTo(textLayer, $('div.reader-textlayer-fallback'));
-	list.style.position = 'absolute';
-	list.style.inset = '0';
-	list.style.overflow = 'hidden';
+	const scale = viewport.scale ?? 1;
 	for (const item of textContent.items) {
-		if (!item.str) {
+		if (!item.str || !item.transform) {
 			continue;
 		}
-		const span = appendTo(list, $('span.reader-textlayer-item'));
+		const span = appendTo(textLayer, $('span.reader-textlayer-item'));
 		span.textContent = item.str;
-		if (item.transform) {
-			span.style.position = 'absolute';
-			span.style.left = `${item.transform[4]}px`;
-			span.style.top = `${viewport.height - item.transform[5] - (item.height ?? 12)}px`;
-			span.style.fontSize = `${item.height ?? 12}px`;
-			span.style.whiteSpace = 'pre';
+		const fontSize = (item.height && item.height > 0 ? item.height : 12) * scale;
+		span.style.position = 'absolute';
+		span.style.left = `${item.transform[4] * scale}px`;
+		span.style.top = `${(viewport.height - item.transform[5]) * scale - fontSize * 0.8}px`;
+		span.style.fontSize = `${fontSize}px`;
+		span.style.whiteSpace = 'pre';
+		span.style.color = 'transparent'; // over the canvas: the page shows, the mouse selects these words
+		span.style.lineHeight = '1';
+		span.style.transformOrigin = '0 0';
+		if (item.width && item.width > 0 && scale > 0) {
+			span.style.transform = `scaleX(${Math.max(0.01, (item.width * scale) / Math.max(1, item.str.length * fontSize * 0.5))})`;
 		}
 	}
+}
+
+/** pdfjs text layer CSS: transparent spans over the canvas so the mouse selects the words. */
+function styleTextLayer(textLayer: HTMLElement, viewport: { width: number; height: number }): void {
+	// the text layer's spans are its direct children (no selector: the lint prefers direct access)
+	for (let el = textLayer.firstElementChild; el; el = el.nextElementSibling) {
+		if (isHTMLElement(el)) {
+			el.style.color = 'transparent';
+			if (!el.style.position) {
+				el.style.position = 'absolute';
+			}
+		}
+	}
+	textLayer.style.position = 'absolute';
+	textLayer.style.inset = '0';
+	textLayer.style.overflow = 'hidden';
+	textLayer.style.lineHeight = '1';
+	textLayer.style.opacity = '1';
+}
+
+/** Appends a toolbar button (codicon glyph + title) and returns it. */
+function appendButton(parent: HTMLElement, className: string, title: string, iconId: string): HTMLButtonElement {
+	const button = appendTo(parent, $('button', { type: 'button', title, className }) as HTMLButtonElement);
+	const icon = appendTo(button, $('span'));
+	icon.className = `codicon codicon-${iconId}`;
+	button.style.display = 'inline-flex';
+	button.style.alignItems = 'center';
+	button.style.justifyContent = 'center';
+	button.style.cursor = 'pointer';
+	return button;
 }
 
 /** Appends a child and returns it. */

@@ -11,14 +11,16 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService, createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
+import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNotesConversionService.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { withTicketAttachmentChange } from '../../workspacesExplorer/browser/ticketAttachmentIntegrity.js';
 import { ReaderDocumentView, IReaderSelectionContext } from './readerDocumentView.js';
 import { ReaderNotesView } from './readerNotesView.js';
 import { ReaderChatHost } from './readerChatHost.js';
-import { ReaderTts } from './readerTts.js';
+import { ReaderTts, ReaderAudioPlayer } from './readerTts.js';
 import { IReaderCardValue, IReaderAudioClip, readerKindForFileName } from '../common/reader.js';
 
 /** The Reader selection menu, registered in the workbench (see reader.contribution.ts). */
@@ -26,13 +28,18 @@ export const IReaderContextMenuService = createDecorator<IReaderContextMenuServi
 
 export interface IReaderContextMenuService {
 	readonly _serviceBrand: undefined;
-	show(context: IReaderSelectionContext, host: { ticketFolder: URI; chatHost: ReaderChatHost; tts: ReaderTts }, x: number, y: number): void;
+	show(context: IReaderSelectionContext, host: { ticketFolder: URI; chatHost: ReaderChatHost; tts: ReaderTts; refreshNotes?: () => void; latestChatAnswer?: () => string | undefined }, x: number, y: number): void;
 }
 
 /**
  * UI-178 Reader: the whole card body — a toolbar (Import, file select), the document on the left
  * (about 58%) and on the right (about 42%) the notes of this ticket (Note child tickets) above the
  * Agent Central chat. Everything it produces (notes, tickets, audio) stays under the current ticket.
+ *
+ * Layout (A5): the card keeps a fixed height; the document, the notes list and the chat each
+ * scroll inside their own box. Theme (B9): the toolbar controls use the workbench theme colors so
+ * they are readable in both dark and light themes. Cleanup (B10): switching a document or closing
+ * the card disposes the old listeners, document view and chat.
  */
 
 export interface IReaderWidgetOptions {
@@ -48,18 +55,22 @@ export interface IReaderWidgetOptions {
 	readonly notificationService: INotificationService;
 	readonly workspacesExplorerService: IWorkspacesExplorerService;
 	readonly credentialService: IAgentCredentialService;
+	readonly conversionService: IQuickNotesConversionService;
 	readonly logService: ILogService;
+	readonly themeService: IThemeService;
 	/** The system file dialog used by Import (the ticket page passes its own). */
 	readonly fileDialogService: IFileDialogService;
 }
 
 export class ReaderWidget extends Disposable {
 
+
 	private readonly element: HTMLElement;
 	private readonly leftPane: HTMLElement;
 	private readonly rightPane: HTMLElement;
 	private readonly notesHost: HTMLElement;
 	private readonly chatHost: HTMLElement;
+	private readonly audioHost: HTMLElement;
 	private readonly fileSelect: HTMLSelectElement;
 	private readonly documentView: ReaderDocumentView;
 	private readonly notesView: ReaderNotesView;
@@ -69,6 +80,8 @@ export class ReaderWidget extends Disposable {
 
 	private value: IReaderCardValue;
 	private knownFiles: Array<{ name: string; kind: string }> = [];
+	/** The read aloud players shown in the card (B4), rebuilt when the clips change. */
+	private audioPlayers: ReaderAudioPlayer[] = [];
 
 	constructor(parent: HTMLElement, options: IReaderWidgetOptions, value: IReaderCardValue = {}) {
 		super();
@@ -79,25 +92,38 @@ export class ReaderWidget extends Disposable {
 		this.element.style.display = 'flex';
 		this.element.style.flexDirection = 'column';
 		this.element.style.gap = '8px';
+		// A5: a fixed height (the design suggests 560px); a long document scrolls inside the card
+		// instead of stretching it (the mount host gives no height of its own)
+		this.element.style.height = '560px';
+		this.element.style.minHeight = '0';
+		this.element.style.boxSizing = 'border-box';
 
-		// --- toolbar row: file select + Import ---
+		// --- toolbar row: file select + Import (B9: theme colors) ---
 		const toolbar = append(this.element, $('div.reader-toolbar'));
 		toolbar.style.display = 'flex';
 		toolbar.style.alignItems = 'center';
 		toolbar.style.gap = '8px';
 		toolbar.style.flexWrap = 'wrap';
+		toolbar.style.flexShrink = '0';
 
 		const fileLabel = append(toolbar, $('span.reader-toolbar-label', undefined, 'File:'));
 		fileLabel.style.fontSize = '11px';
 		fileLabel.style.fontWeight = '600';
+		fileLabel.style.color = 'var(--vscode-descriptionForeground)';
 
 		this.fileSelect = append(toolbar, $('select.reader-file-select') as HTMLSelectElement);
 		this.fileSelect.style.minWidth = '180px';
+		// B9: theme colors, readable in dark and light themes (no hard-coded white)
+		this.fileSelect.style.background = 'var(--vscode-dropdown-background)';
+		this.fileSelect.style.color = 'var(--vscode-dropdown-foreground)';
+		this.fileSelect.style.border = '1px solid var(--vscode-dropdown-border)';
+		this.fileSelect.style.borderRadius = '2px';
+		this.fileSelect.style.padding = '2px 4px';
 		this._register(addDisposableListener(this.fileSelect, EventType.CHANGE, () => {
 			const name = this.fileSelect.value;
 			const found = this.knownFiles.find(f => f.name === name);
 			if (found) {
-				this.openFile(found.name);
+				void this.openFile(found.name);
 			}
 		}));
 
@@ -108,6 +134,13 @@ export class ReaderWidget extends Disposable {
 		importBtn.style.display = 'inline-flex';
 		importBtn.style.alignItems = 'center';
 		importBtn.style.gap = '4px';
+		// B9: theme colors for the Import button too
+		importBtn.style.background = 'var(--vscode-button-secondaryBackground)';
+		importBtn.style.color = 'var(--vscode-button-secondaryForeground)';
+		importBtn.style.border = 'none';
+		importBtn.style.borderRadius = '2px';
+		importBtn.style.padding = '3px 8px';
+		importBtn.style.cursor = 'pointer';
 		this._register(addDisposableListener(importBtn, EventType.CLICK, () => { void this.importDocument(); }));
 
 		// --- two columns ---
@@ -122,9 +155,10 @@ export class ReaderWidget extends Disposable {
 		this.leftPane.style.minWidth = '0';
 		this.leftPane.style.display = 'flex';
 		this.leftPane.style.flexDirection = 'column';
-		this.leftPane.style.border = '1px solid rgba(148, 163, 184, 0.25)';
+		this.leftPane.style.border = '1px solid var(--vscode-panel-border)';
 		this.leftPane.style.borderRadius = '6px';
 		this.leftPane.style.overflow = 'hidden';
+		this.leftPane.style.background = 'var(--vscode-editor-background)';
 
 		this.rightPane = append(columns, $('div.reader-right'));
 		this.rightPane.style.flex = '42';
@@ -132,18 +166,31 @@ export class ReaderWidget extends Disposable {
 		this.rightPane.style.display = 'flex';
 		this.rightPane.style.flexDirection = 'column';
 		this.rightPane.style.gap = '8px';
+		this.rightPane.style.minHeight = '0';
+
+		// B4: the read aloud clips (audio + text) sit under the notes, in their own scroll box
+		this.audioHost = append(this.rightPane, $('div.reader-audio-host'));
+		this.audioHost.style.flexShrink = '0';
+		this.audioHost.style.maxHeight = '30%';
+		this.audioHost.style.overflowY = 'auto';
+		this.audioHost.style.border = '1px solid var(--vscode-panel-border)';
+		this.audioHost.style.borderRadius = '6px';
+		this.audioHost.style.padding = '4px 8px';
+		this.audioHost.style.boxSizing = 'border-box';
+		this.audioHost.style.display = 'none';
 
 		this.notesHost = append(this.rightPane, $('div.reader-notes-host'));
 		this.notesHost.style.flex = '1';
 		this.notesHost.style.minHeight = '120px';
-		this.notesHost.style.border = '1px solid rgba(148, 163, 184, 0.25)';
+		this.notesHost.style.border = '1px solid var(--vscode-panel-border)';
 		this.notesHost.style.borderRadius = '6px';
-		this.notesHost.style.overflow = 'auto';
+		this.notesHost.style.overflow = 'hidden';
+		this.notesHost.style.background = 'var(--vscode-editor-background)';
 
 		this.chatHost = append(this.rightPane, $('div.reader-chat-host'));
 		this.chatHost.style.flex = '1';
 		this.chatHost.style.minHeight = '220px';
-		this.chatHost.style.border = '1px solid rgba(148, 163, 184, 0.25)';
+		this.chatHost.style.border = '1px solid var(--vscode-panel-border)';
 		this.chatHost.style.borderRadius = '6px';
 		this.chatHost.style.overflow = 'hidden';
 		this.chatHost.style.display = 'flex';
@@ -158,7 +205,8 @@ export class ReaderWidget extends Disposable {
 		this.notesView = new ReaderNotesView(this.notesHost, {
 			ticketFolder: options.ticketFolder,
 			fileService: options.fileService,
-			onSelect: (note, page) => this.onNoteSelected(note, page)
+			onSelect: (note, page) => this.onNoteSelected(note, page),
+			onContextMenu: (ctx, x, y) => this.onSelectionMenu(ctx, x, y) // B8: the same menu in the note detail
 		});
 		this.chatHostWidget = new ReaderChatHost(this.chatHost, {
 			ticketFolder: options.ticketFolder,
@@ -169,6 +217,7 @@ export class ReaderWidget extends Disposable {
 			credentialService: options.credentialService,
 			fileService: options.fileService,
 			notificationService: options.notificationService,
+			conversionService: options.conversionService,
 			ticketFolder: options.ticketFolder,
 			onClipSaved: clip => this.addAudioClip(clip)
 		});
@@ -181,6 +230,11 @@ export class ReaderWidget extends Disposable {
 	}
 
 	override dispose(): void {
+		// B10: everything this card built (document view, notes, chat, audio players) goes with it
+		for (const player of this.audioPlayers) {
+			player.dispose();
+		}
+		this.audioPlayers = [];
 		this.chatHostWidget.dispose();
 		super.dispose();
 	}
@@ -215,7 +269,8 @@ export class ReaderWidget extends Disposable {
 			this.fileSelect.value = saved;
 			await this.openFile(saved);
 		}
-		this.notesView.refresh();
+		void this.notesView.refresh();
+		this.renderAudioClips();
 	}
 
 	/** The Import button: system file dialog, copy into attachments/, open the chosen file. */
@@ -266,6 +321,7 @@ export class ReaderWidget extends Disposable {
 		}
 	}
 
+	/** Opens one file in the document view (B10: the old view content is cleared by open itself). */
 	private async openFile(name: string): Promise<void> {
 		const kind = readerKindForFileName(name);
 		const uri = URI.joinPath(this.options.ticketFolder, 'attachments', name);
@@ -277,7 +333,13 @@ export class ReaderWidget extends Disposable {
 	private onSelectionMenu(ctx: IReaderSelectionContext, x: number, y: number): void {
 		this.options.instantiationService.invokeFunction(accessor => {
 			const menu = accessor.get(IReaderContextMenuService);
-			menu.show(ctx, { ticketFolder: this.options.ticketFolder, chatHost: this.chatHostWidget, tts: this.tts }, x, y);
+			menu.show(ctx, {
+				ticketFolder: this.options.ticketFolder,
+				chatHost: this.chatHostWidget,
+				tts: this.tts,
+				refreshNotes: () => { void this.notesView.refresh(); }, // B5: refresh right after Make note
+				latestChatAnswer: () => this.chatHostWidget.latestAnswer() // B6: Add to note uses the latest answer
+			}, x, y);
 		});
 	}
 
@@ -290,6 +352,28 @@ export class ReaderWidget extends Disposable {
 	private addAudioClip(clip: IReaderAudioClip): void {
 		const clips = [...(this.value.audioClips ?? []), clip];
 		this.updateValue({ audioClips: clips });
+		this.renderAudioClips();
+	}
+
+	/** B4: shows one playable row per audio clip (play / pause + the text it speaks). */
+	private renderAudioClips(): void {
+		for (const player of this.audioPlayers) {
+			player.dispose();
+		}
+		this.audioPlayers = [];
+		clearNode(this.audioHost);
+		const clips = this.value.audioClips ?? [];
+		if (!clips.length) {
+			this.audioHost.style.display = 'none';
+			return;
+		}
+		this.audioHost.style.display = 'block';
+		append(this.audioHost, $('div.reader-audio-title', undefined, 'Read aloud')).style.fontSize = '11px';
+		for (const clip of clips) {
+			const player = new ReaderAudioPlayer(this.audioHost, clip, this.options.fileService);
+			this.audioPlayers.push(player);
+			void player.load(this.options.ticketFolder);
+		}
 	}
 
 	private updateValue(patch: Partial<IReaderCardValue>): void {

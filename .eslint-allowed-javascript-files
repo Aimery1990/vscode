@@ -163,3 +163,4 @@ extensions/media-preview/media/pdf.worker.min.js
 extensions/media-preview/media/pdfPreview.js
 src/vs/workbench/contrib/reader/browser/media/pdf.min.js
 src/vs/workbench/contrib/reader/browser/media/pdf.worker.min.js
+.tmp-pdf-test/pdf_only_check.mjs

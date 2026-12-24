@@ -118,6 +118,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { ReaderWidget } from '../../reader/browser/readerWidget.js';
 import { parseReaderCardValue, stringifyReaderCardValue } from '../../reader/common/reader.js';
+import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNotesConversionService.js';
 
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { parseYaml } from '../../customModules/common/templateYaml.js';
@@ -15409,7 +15410,9 @@ ${rawErr}
 				notificationService: this._notificationService,
 				workspacesExplorerService: this._workspacesExplorerService,
 				credentialService: (() => { try { return this._instantiationService.invokeFunction(a => a.get(IAgentCredentialService)); } catch { return undefined!; } })(),
+				conversionService: (() => { try { return this._instantiationService.invokeFunction(a => a.get(IQuickNotesConversionService)); } catch { return undefined!; } })(),
 				logService: (() => { try { return this._instantiationService.invokeFunction(a => a.get(ILogService)); } catch { return undefined!; } })(),
+				themeService: (() => { try { return this._instantiationService.invokeFunction(a => a.get(IThemeService)); } catch { return undefined!; } })(),
 				fileDialogService: this._fileDialogService,
 				onSave: value => {
 					const str = stringifyReaderCardValue(value);

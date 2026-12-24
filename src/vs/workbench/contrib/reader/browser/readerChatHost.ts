@@ -67,6 +67,16 @@ export class ReaderChatHost extends Disposable {
 		this.widget.show({ prompt } satisfies ICenteredChatOpenContext);
 	}
 
+	/** B6: the text of the latest chat answer, for "Add to note"; the chat keeps its own history. */
+	latestAnswer(): string | undefined {
+		try {
+			const answer = (this.widget as CenteredChatWidget & { getLatestResponse?: () => string | undefined }).getLatestResponse?.();
+			return typeof answer === 'string' && answer.trim() ? answer.trim() : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
 	/**
 	 * A selection in the chat itself: the Reader menu (Make note / Read aloud) shows on top of the
 	 * chat; "Make ticket..." is the shared UI-177 menu that SelectionTicketService already attaches

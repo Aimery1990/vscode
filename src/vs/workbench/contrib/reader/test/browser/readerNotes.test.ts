@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { noteDescription } from '../../browser/readerContextMenu.js';
-import { parseNoteMeta, stripTicketFrontMatter } from '../../browser/readerNotesView.js';
+import { parseNoteMeta, parseTicketMetaFields, firstExcerptLine, pageMentionIn, stripTicketFrontMatter } from '../../browser/readerNotesView.js';
 
 suite('UI-178 Reader note helpers', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -23,29 +23,46 @@ suite('UI-178 Reader note helpers', () => {
 		assert.ok(!text.includes('(Source:'));
 	});
 
-	test('parseNoteMeta reads the Title, the quote excerpt and the page', () => {
-		const meta = parseNoteMeta('# My note\nType: note\n> First line of the quote\nFrom book.pdf, page 7\n');
+	test('parseNoteMeta reads the real ticket file: a note is one with the Ticket Type field', () => {
+		// the real format of a ticket folder (README.md / ticket.md), no workspace code assumed
+		const meta = parseNoteMeta('# ABC-0001\n\n- **Ticket Type**: note\n- **Title**: My reading note\n');
 		assert.ok(meta);
-		assert.strictEqual(meta!.title, 'My note');
-		assert.strictEqual(meta!.excerpt, 'First line of the quote');
-		assert.strictEqual(meta!.page, 7);
 		assert.strictEqual(meta!.isNote, true);
+		assert.strictEqual(meta!.title, 'ABC-0001'); // the heading line is the fallback title
 	});
 
-	test('parseNoteMeta takes the Title: line over the heading', () => {
-		const meta = parseNoteMeta('Title: Chosen title\n# Heading title\n');
+	test('parseTicketMetaFields reads Type, ID and Title of a real ticket file', () => {
+		const fields = parseTicketMetaFields('# X-9\n\n- **Workspace ID**: X-0000\n- **Ticket ID**: X-9\n- **Ticket Type**: note\n- **Title**: Chapter notes\n');
+		assert.ok(fields);
+		assert.strictEqual(fields!.type, 'note');
+		assert.strictEqual(fields!.id, 'X-9');
+		assert.strictEqual(fields!.title, 'Chapter notes');
+	});
+
+	test('parseTicketMetaFields is undefined for a file without the fields', () => {
+		assert.strictEqual(parseTicketMetaFields('just some text\nno fields at all\n'), undefined);
+	});
+
+	test('parseNoteMeta is not a note without the Ticket Type field', () => {
+		const meta = parseNoteMeta('# Some task\n- **Ticket Type**: task\n');
 		assert.ok(meta);
-		assert.strictEqual(meta!.title, 'Chosen title');
-	});
-
-	test('parseNoteMeta needs a title', () => {
-		assert.strictEqual(parseNoteMeta('no title at all\njust text\n'), undefined);
+		assert.strictEqual(meta!.isNote, false);
 	});
 
 	test('parseNoteMeta keeps the first page mention only', () => {
 		const meta = parseNoteMeta('# n\nFrom a.pdf, page 2\nand page 9 later\n');
 		assert.ok(meta);
 		assert.strictEqual(meta!.page, 2);
+	});
+
+	test('firstExcerptLine takes the first quote line', () => {
+		assert.strictEqual(firstExcerptLine('> first quote\n> second quote\nplain'), 'first quote');
+		assert.strictEqual(firstExcerptLine('no quotes here'), '');
+	});
+
+	test('pageMentionIn finds the first page number', () => {
+		assert.strictEqual(pageMentionIn('From book.pdf, page 7'), 7);
+		assert.strictEqual(pageMentionIn('no page mention'), undefined);
 	});
 
 	test('stripTicketFrontMatter removes the leading metadata block', () => {
