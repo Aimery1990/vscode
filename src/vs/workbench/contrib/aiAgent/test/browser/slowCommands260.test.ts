@@ -1,0 +1,226 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { DeferredPromise } from '../../../../../base/common/async.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { Emitter } from '../../../../../base/common/event.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
+import { FileService } from '../../../../../platform/files/common/fileService.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { ICommandOutputSoFar, IGitExecResult, ILocalGitService, IShellExecRequest } from '../../../../../platform/git/common/localGitService.js';
+import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
+import { ISecretStorageService } from '../../../../../platform/secrets/common/secrets.js';
+import { TestSecretStorageService } from '../../../../../platform/secrets/test/common/testSecretStorageService.js';
+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import { IPathService } from '../../../../services/path/common/pathService.js';
+import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
+import { IAnyAgentIdentityChange, IAnyAgentIdentityService } from '../../../accountManagement/common/anyagentIdentity.js';
+import { ICodingToolContext } from '../../common/codingTools.js';
+import { AgentPermissionsService, IAgentPermissionsService } from '../../browser/agentPermissionsService.js';
+import { CodingToolsService } from '../../browser/codingToolsService.js';
+import { classifyCommand } from '../../common/commandKind.js';
+import { CommandTimes, newOutput, slowParts, timeLimitAdvice, wholeLines } from '../../common/slowCommands.js';
+import { whatWasDone } from '../../common/aiAgentProgress.js';
+
+/*
+ * CI-260 (ANYAG-1041): slow commands: in the background (look, wait, stop), the output kept in a file of the run, what a
+ * stopped command got done, and a time limit that is likely too short. The real processes: platform/git/test/node.
+ */
+suite('CI-260 slow commands', () => {
+	const s = ensureNoDisposablesAreLeakedInTestSuite();
+	const partsOf = (command: string) => slowParts(classifyCommand(command, false).segments);
+
+	test('what a command line runs that takes time', () => {
+		assert.deepStrictEqual(partsOf('cd /p && npm run compile 2>&1 | tail -20'), ['npm run compile']);
+		assert.deepStrictEqual(partsOf('npm run compile && node --no-warnings /p/x/harness.mjs dark | grep PASS'), ['node harness.mjs', 'npm run compile']);
+		assert.deepStrictEqual(partsOf('npm test -- --grep a'), ['npm test']);
+		assert.deepStrictEqual(partsOf('ls -la | head'), []);
+	});
+
+	test('how long similar commands took: said when the limit is likely too short', () => {
+		const t = new CommandTimes();
+		const both = ['node harness.mjs', 'npm run compile'];
+		assert.strictEqual(t.tooShort(both, 240), undefined, 'nothing known');
+		t.add(['npm run compile'], 100_000, 'passed');
+		t.add(['node harness.mjs'], 180_000, 'stopped');
+		assert.strictEqual(t.tooShort(['npm run compile'], 240), undefined);
+		const said = t.tooShort(both, 240)!;
+		assert.match(said, /^Not started: the time limit of 240 s is likely too short\. In this run node harness\.mjs: more than 180 s \(it was stopped at its limit\); npm run compile: 100 s\. Use timeout_sec 420, background: true/);
+		assert.strictEqual(t.tooShort(both, 420), undefined);
+		// the same limit that was not enough before
+		assert.ok(t.tooShort(['node harness.mjs'], 180));
+		// a quick failure says nothing about the time; a faster success does
+		t.add(['npm run compile'], 2_000, 'failed');
+		assert.strictEqual(t.estimate(['npm run compile'])!.ms, 100_000);
+		t.add(['npm run compile'], 20_000, 'passed');
+		assert.strictEqual(t.estimate(['npm run compile'])!.ms, 20_000);
+		t.add(both, 150_000, 'passed');
+		assert.strictEqual(t.estimate(both)!.ms, 150_000, 'the closest one, not the sum');
+		assert.strictEqual(t.tooShort(['tsc'], 1), undefined);
+	});
+
+	test('the words', () => {
+		assert.match(timeLimitAdvice({ durationMs: 60_000 }), /^It printed nothing\./);
+		assert.match(timeLimitAdvice({ durationMs: 60_000, lastOutputMs: 59_000 }), /^It was still printing\. The output so far is kept\./);
+		assert.match(timeLimitAdvice({ durationMs: 60_000, lastOutputMs: 10_000 }), /^Its last output came 50 s before the end/);
+		assert.strictEqual(wholeLines('a\nb\nhalf'), 'a\nb\n');
+		assert.strictEqual(wholeLines('half'), '');
+		assert.deepStrictEqual(newOutput('a\n', 'a\nb\n', 100), { text: 'b\n', cut: false });
+		assert.ok(newOutput('a\n', `a\n${'x'.repeat(50)}END`, 10).text.endsWith('\nxxxxxxxEND'));
+		assert.match(whatWasDone([{ kind: 'tool', tool: 'anyagent_run_command', args: '{"command":"npm test","background":true}' }, { kind: 'tool', tool: 'anyagent_run_command', args: '{"background_id":"bg1"}' }] as Parameters<typeof whatWasDone>[0], []), /Ran 1 command, for example: npm test\./);
+	});
+
+	interface IRunning { readonly req: IShellExecRequest; readonly end: (r?: Partial<IGitExecResult>) => void; so: Partial<ICommandOutputSoFar> }
+
+	async function setup() {
+		const files = s.add(new FileService(new NullLogService()));
+		s.add(files.registerProvider(Schemas.file, s.add(new InMemoryFileSystemProvider())));
+		await files.writeFile(URI.file('/p/src/a.ts'), VSBuffer.fromString('const x = 1;\n'));
+		await files.writeFile(URI.file('/p/.env'), VSBuffer.fromString('A=1'));
+		const running = new Map<string, IRunning>();
+		const list: IRunning[] = [];
+		let folders = 0;
+		const inst = s.add(new TestInstantiationService());
+		inst.stub(IFileService, files);
+		inst.stub(ILogService, new NullLogService());
+		inst.stub(IStorageService, s.add(new TestStorageService()));
+		inst.stub(ISecretStorageService, new TestSecretStorageService());
+		inst.stub(IConfigurationService, new TestConfigurationService());
+		inst.stub(IPathService, { userHome: (o?: { preferLocal: boolean }) => o?.preferLocal ? URI.file('/home/u') : Promise.resolve(URI.file('/home/u')) } as unknown as IPathService);
+		inst.stub(IAnyAgentIdentityService, { identityState: 'signedIn', identity: undefined, onDidChangeIdentity: s.add(new Emitter<IAnyAgentIdentityChange>()).event } as unknown as IAnyAgentIdentityService);
+		inst.stub(IWorkspaceContextService, { getWorkspace: () => ({ folders: [] }) } as unknown as IWorkspaceContextService);
+		inst.stub(IEnvironmentService, { userRoamingDataHome: URI.file('/home/u/appdata/User') } as unknown as IEnvironmentService);
+		inst.stub(ILocalGitService, {
+			execShell: (id: string, req: IShellExecRequest): Promise<IGitExecResult> => {
+				const done = new DeferredPromise<IGitExecResult>();
+				const started = Date.now();
+				const r: IRunning = { req, so: {}, end: x => { running.delete(id); void done.complete({ exitCode: 0, stdout: r.so.stdout ?? '', stderr: r.so.stderr ?? '', durationMs: Date.now() - started, timedOut: false, ...x }); } };
+				running.set(id, r);
+				list.push(r);
+				return done.p;
+			},
+			commandOutput: async (id: string) => running.has(id) ? { stdout: '', stderr: '', durationMs: 5000, lastOutputMs: 3000, ...running.get(id)!.so } : undefined,
+			createCommandOutputFolder: async () => { const f = `/tmp/anyagent-output-00000${++folders}`; await files.createFolder(URI.file(f)); return f; },
+			cancel: async (id: string) => { running.get(id)?.end({ cancelled: true, exitCode: 128 }); },
+			endCommandRun: async () => ({ closed: [], stillRunning: [] })
+		} as unknown as ILocalGitService);
+		inst.stub(IAgentPermissionsService, s.add(inst.createInstance(AgentPermissionsService)));
+		const coding = inst.createInstance(CodingToolsService);
+		const ctx: ICodingToolContext = { allowedFolders: ['/p'], permissions: ['files.read', 'files.change', 'commands.run'], commandsConsent: true, who: 'this AI Agent', whereToAdd: 'x', protectedWaitMs: 0, commandRunId: 'run-1' };
+		const call = async (args: Record<string, unknown>, c = ctx, tool = 'anyagent_run_command', token = CancellationToken.None) => { const r = await coding.run(tool, args, c, token); return { ...r, data: JSON.parse(r.text) }; };
+		const until = async (n: number) => { for (let i = 0; i < 200 && list.length < n; i++) { await new Promise(r => setTimeout(r, 5)); } return list[n - 1]; };
+		return { coding, ctx, call, until, files, list };
+	}
+
+	test('start, look, wait, end: only what is new is given, filtered and masked; the whole output is in the file', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const t = await setup();
+		const starting = t.call({ command: 'node build.js', background: true });
+		const p = await t.until(1);
+		p.so = { stdout: 'one\ntoken=sk-verysecretvalue260abcdef\n.env:1:A=1\n.en' };
+		const a = await starting;
+		assert.deepStrictEqual([a.isError, a.command, p.req.timeoutMs, p.req.follow], [false, undefined, 1800_000, { runId: 'run-1' }]);
+		assert.deepStrictEqual([a.data.background_id, a.data.status, a.data.stdout, a.data.last_output_sec_ago], ['bg1', 'running in the background', 'one\ntoken=\u2022\u2022\u2022\u2022\n', 2]);
+		assert.match(a.data.next, /stopped when this run ends/);
+		p.so = { stdout: `${p.so.stdout}v:2:B\ntwo\n` };
+		const b = await t.call({ background_id: 'bg1', wait_sec: 1 });
+		assert.strictEqual(b.data.stdout, 'two\n');
+		// waits until it ends
+		const waiting = t.call({ background_id: 'bg1', wait_sec: 600 });
+		setTimeout(() => { p.so = { stdout: `${p.so.stdout}three\n` }; p.end({ exitCode: 1 }); }, 5000);
+		const c = await waiting;
+		assert.deepStrictEqual([c.data.stdout, c.data.exit_code, c.data.success, c.data.background_id], ['three\n', 1, false, 'bg1']);
+		assert.deepStrictEqual(c.command, { command: 'node build.js', cwd: '/p', exitCode: 1, status: 'failed with exit code 1' });
+		assert.strictEqual((await t.call({ background_id: 'bg1' })).command, undefined, 'counted once');
+		// the file: read, search, a read-only command; not by another run, not changed
+		const file = c.data.output_file;
+		assert.strictEqual(file, '/tmp/anyagent-output-000001/1.log');
+		const read = await t.call({ path: file }, t.ctx, 'anyagent_read_file');
+		assert.ok(/one/.test(read.data.content) && /three/.test(read.data.content) && !/sk-very|A=1|2:B/.test(read.data.content), read.data.content);
+		assert.strictEqual((await t.call({ folder: '/tmp/anyagent-output-000001', query: 'three' }, t.ctx, 'anyagent_search_files')).data.total_matches, 1);
+		assert.strictEqual((await t.call({ path: file }, { ...t.ctx, commandRunId: 'run-2' }, 'anyagent_read_file')).isError, true);
+		assert.strictEqual((await t.call({ path: file, old_text: 'one', new_text: 'x' }, t.ctx, 'anyagent_edit_file')).isError, true);
+		assert.match((await t.call({ background_id: 'bg1' }, { ...t.ctx, commandRunId: 'run-2' })).data.error, /No command "bg1" runs in the background/);
+	}));
+
+	test('stop; the end of the run; what the agent changed itself; told once when it ended', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const t = await setup();
+		const watching = { ...t.ctx, watchedFiles: ['/p/src/a.ts'] };
+		let starting = t.call({ command: 'node test.js', background: true }, watching);
+		const one = await t.until(1);
+		await starting;
+		await t.call({ path: 'src/a.ts', old_text: 'x = 1', new_text: 'x = 2' }, t.ctx, 'anyagent_edit_file');
+		one.end();
+		await new Promise(r => setTimeout(r, 50));
+		const list = await t.call({ folder: '/p' }, t.ctx, 'anyagent_list_files');
+		assert.strictEqual(list.data.background_ended, 'bg1 (exit code 0): see it with background_id.');
+		assert.strictEqual((await t.call({ folder: '/p' }, t.ctx, 'anyagent_list_files')).data.background_ended, undefined);
+		const r = await t.call({ background_id: 'bg1' });
+		assert.deepStrictEqual([r.commandFiles, r.data.changed_meanwhile], [undefined, 'While it ran you changed src/a.ts: it may have used the older version.']);
+		starting = t.call({ command: 'node serve.js', background: true });
+		await t.until(2);
+		await starting;
+		const stopped = await t.call({ background_id: 'bg2', stop: true });
+		assert.strictEqual(stopped.data.status, 'stopped as you asked');
+		starting = t.call({ command: 'node forever.js --token=sk-verysecretvalue260abcdef', background: true });
+		await t.until(3);
+		await starting;
+		assert.strictEqual(await t.coding.endCommandRun('run-1'), 'Stopped 1 command still running in the background: node forever.js --token=\u2022\u2022\u2022\u2022.');
+		assert.strictEqual(await t.coding.endCommandRun('run-1'), undefined);
+		assert.match((await t.call({ background_id: 'bg3' })).data.error, /No command/);
+	}));
+
+	test('a waited look ends with Stop; Agent Central: its commands stop when the window closes; at most 5 at once', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const t = await setup();
+		const { commandRunId: _, ...central } = t.ctx;
+		for (let i = 1; i <= 5; i++) {
+			const starting = t.call({ command: `node a${i}.js`, background: true }, central);
+			await t.until(i);
+			assert.match((await starting).data.next, /when this window closes/);
+		}
+		assert.match((await t.call({ command: 'node a6.js', background: true }, central)).data.error, /^Not started: 5 commands already run/);
+		const cts = s.add(new CancellationTokenSource());
+		setTimeout(() => cts.cancel(), 1000);
+		const before = Date.now();
+		assert.strictEqual((await t.call({ background_id: 'bg1', wait_sec: 900 }, central, 'anyagent_run_command', cts.token)).data.status, 'running in the background');
+		assert.ok(Date.now() - before < 5000);
+		await t.coding.endAllCommandRuns();
+		assert.strictEqual(t.coding.endAllCommandRuns(), undefined);
+	}));
+
+	test('the same checks as any command; a time limit keeps the output and says how far it came; a short limit is said once', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const t = await setup();
+		const refused = await t.call({ command: 'git push', background: true }, { ...t.ctx, commandsConsent: false });
+		assert.deepStrictEqual([refused.ask?.kind, t.list.length], ['high', 0]);
+		const going = t.call({ command: 'npm run compile && node harness.mjs', timeout_sec: 240 });
+		const p = await t.until(1);
+		p.so = { stdout: `${'line of output\n'.repeat(100)}case 7 passed\n`, lastOutputMs: 200_000 };
+		p.end({ timedOut: true, exitCode: 124, durationMs: 240_000, lastOutputMs: 200_000, stdout: p.so.stdout });
+		const r = await going;
+		assert.ok(r.data.stdout.endsWith('case 7 passed\n') && r.data.output_file, r.text);
+		assert.match(r.data.advice, /^Its last output came 40 s before the end/);
+		const again = await t.call({ command: 'npm run compile && node harness.mjs light', timeout_sec: 240 });
+		assert.deepStrictEqual([again.isError, t.list.length], [true, 1]);
+		assert.match(again.data.error, /likely too short.*timeout_sec 360/);
+		// sent again it runs
+		const forced = t.call({ command: 'npm run compile && node harness.mjs light', timeout_sec: 240 });
+		(await t.until(2)).end({ stdout: 'ok\n' });
+		const short = await forced;
+		assert.deepStrictEqual([short.data.stdout, short.data.output_file], ['ok\n', undefined], 'short output needs no file');
+		// what was allowed for one call only is not kept in a file
+		const once = t.call({ command: 'node big.js' }, { ...t.ctx, approvedProtected: ['x'] });
+		(await t.until(3)).end({ stdout: 'y'.repeat(5000) });
+		assert.strictEqual((await once).data.output_file, undefined);
+	}));
+});

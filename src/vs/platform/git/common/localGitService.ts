@@ -41,6 +41,8 @@ export interface IGitExecResult {
 	/** CI-188: bytes each stream produced in all (also the ones not kept). */
 	readonly stdoutBytes?: number;
 	readonly stderrBytes?: number;
+	/** CI-260: when it last printed something (ms after its start); undefined: it printed nothing. */
+	readonly lastOutputMs?: number;
 	/** Why git could not be started or was stopped. */
 	readonly error?: string;
 	/** CI-257 (IShellExecRequest.follow): what the command started and is still running. */
@@ -48,6 +50,9 @@ export interface IGitExecResult {
 	/** CI-257: what the command had started outside its process group and was closed with it (time limit, cancel). */
 	readonly closedProcesses?: readonly IClosedProcess[];
 }
+
+/** CI-260: a command that is still running: what it printed so far ({@link ILocalGitService.commandOutput}). */
+export type ICommandOutputSoFar = Pick<IGitExecResult, 'stdout' | 'stderr' | 'stdoutBytes' | 'stderrBytes' | 'durationMs' | 'lastOutputMs'>;
 
 /** CI-257: a process a command started (the topmost one of an app and its helpers). */
 export interface IStartedProcess {
@@ -132,6 +137,13 @@ export interface ILocalGitService {
 	 * stderr, exit code and duration; the process group is killed on timeout and on {@link cancel}.
 	 */
 	execShell(operationId: string, request: IShellExecRequest): Promise<IGitExecResult>;
+	/** CI-260: what a running {@link execShell} command printed so far; undefined: it is not running (any more). */
+	commandOutput(operationId: string): Promise<ICommandOutputSoFar | undefined>;
+	/**
+	 * CI-260: a new folder of its own in the system's temporary folder, readable by this user only, for the output of a
+	 * run's commands. Such folders that are older than a day are deleted here.
+	 */
+	createCommandOutputFolder(): Promise<string>;
 	/**
 	 * CI-257: the run is over: stops its running commands and closes what they left running (asked first, by force after
 	 * a few seconds). Later commands of this run are not started. Nothing on Windows.

@@ -1,0 +1,97 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { ICommandSegment } from './commandKind.js';
+import { CODING_LIMITS } from './codingTools.js';
+
+/*
+ * CI-260 (ANYAG-1041): slow commands of a run: how long similar ones took (so a time limit that is likely too short is
+ * said before the time is lost), the words around a command in the background, and what is new in its output. Pure.
+ */
+
+/** Programs that take no time worth counting. */
+const QUICK = new Set(['cd', 'echo', 'printf', 'true', 'false', 'test', '[', 'cat', 'head', 'tail', 'grep', 'egrep', 'rg', 'sed', 'awk', 'sort', 'uniq', 'tee', 'wc', 'cut', 'tr', 'ls', 'pwd', 'mkdir', 'export', 'set', 'cp', 'mv', 'rm', 'touch', 'date', 'exit']);
+const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
+
+/** What a command line runs that may take time: "npm run compile", "node harness.mjs" (flags and later arguments left out). */
+export function slowParts(segments: readonly Pick<ICommandSegment, 'name' | 'words'>[]): string[] {
+	const parts = segments.map(s => {
+		const name = s.name.split(/[\\/]/).pop() ?? s.name;
+		const args = s.words.slice(1).map(w => w.v).filter(v => v && !v.startsWith('-'));
+		return QUICK.has(name) ? '' : [name, ...args.slice(0, PACKAGE_MANAGERS.has(name) && args[0] === 'run' ? 2 : 1).map(a => a.split(/[\\/]/).pop() ?? a)].join(' ');
+	});
+	return [...new Set(parts.filter(Boolean))].sort();
+}
+
+interface ITook {
+	readonly parts: readonly string[];
+	readonly ms: number;
+	/** It was stopped at its time limit: it takes longer than `ms`. */
+	readonly stopped: boolean;
+}
+
+/** How long the commands of one run took. */
+export class CommandTimes {
+	private readonly took = new Map<string, ITook>();
+
+	add(parts: readonly string[], ms: number, how: 'passed' | 'failed' | 'stopped'): void {
+		if (!parts.length) {
+			return;
+		}
+		const key = parts.join('|');
+		const had = this.took.get(key);
+		// a command that failed early says nothing about how long it takes; one that passed does
+		if (how === 'passed' || !had || ms > had.ms) {
+			this.took.set(key, { parts, ms, stopped: how === 'stopped' });
+		}
+	}
+
+	/** What a command of these parts likely takes: the similar commands it is made of. */
+	estimate(parts: readonly string[]): { readonly ms: number; readonly from: readonly ITook[] } | undefined {
+		const left = new Set(parts);
+		const from: ITook[] = [];
+		for (const t of [...this.took.values()].sort((a, b) => b.parts.length - a.parts.length || b.ms - a.ms)) {
+			if (t.parts.every(p => left.has(p))) {
+				t.parts.forEach(p => left.delete(p));
+				from.push(t);
+			}
+		}
+		return from.length ? { ms: from.reduce((n, t) => n + t.ms, 0), from } : undefined;
+	}
+
+	/** The words when `limitSec` is likely too short for a command of these parts; undefined: it is fine, or not known. */
+	tooShort(parts: readonly string[], limitSec: number): string | undefined {
+		const e = this.estimate(parts);
+		if (!e || e.ms < 10_000 || e.ms < limitSec * 950) {
+			return undefined;
+		}
+		const sec = (ms: number) => `${Math.round(ms / 1000)} s`;
+		const longer = Math.min(CODING_LIMITS.commandMaxTimeoutSec, Math.ceil(e.ms * 1.5 / 60_000) * 60);
+		const took = e.from.map(t => `${t.parts.join(' + ')}: ${t.stopped ? `more than ${sec(t.ms)} (it was stopped at its limit)` : sec(t.ms)}`).join('; ');
+		return `Not started: the time limit of ${limitSec} s is likely too short. In this run ${took}. Use ${longer > limitSec ? `timeout_sec ${longer}, ` : ''}background: true, or split it. (The same call sent again is run as it is.)`;
+	}
+}
+
+/** What a stopped command is told with its output so far. */
+export function timeLimitAdvice(r: { readonly durationMs: number; readonly lastOutputMs?: number }): string {
+	const quiet = r.lastOutputMs === undefined ? undefined : Math.round((r.durationMs - r.lastOutputMs) / 1000);
+	const far = quiet === undefined ? 'It printed nothing.' : quiet >= 10 ? `Its last output came ${quiet} s before the end, so it may have been waiting for something.` : 'It was still printing.';
+	return `${far} The output so far is kept. Run it in smaller parts, or with background: true and look at it later.`;
+}
+
+/** The whole lines of the output of a running command: a line that is not finished yet could not be checked. */
+export function wholeLines(text: string): string {
+	return text.slice(0, text.lastIndexOf('\n') + 1);
+}
+
+/** What `now` has that was not shown yet; `lost`: the middle of a very long output was dropped, so only its end is given. */
+export function newOutput(shown: string, now: string, max: number): { readonly text: string; readonly cut: boolean } {
+	const rest = now.startsWith(shown) ? now.slice(shown.length) : now;
+	return rest.length > max ? { text: `… [${rest.length - max} characters before this are in output_file] …\n${rest.slice(rest.length - max)}`, cut: true } : { text: rest, cut: false };
+}
+
+/** The file of a command's output. */
+export function outputFileText(command: string, cwd: string, status: string, stdout: string, stderr: string): string {
+	return `$ ${command}\n(in ${cwd}; ${status})\n\n--- stdout ---\n${stdout}${stdout && !stdout.endsWith('\n') ? '\n' : ''}--- stderr ---\n${stderr}`;
+}
