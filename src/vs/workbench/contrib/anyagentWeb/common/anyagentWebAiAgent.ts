@@ -11,6 +11,8 @@
 
 import { AI_AGENT_SCOPE_LABELS, cardAiAgentConfig, effectiveAiAgentConfig, parseAiAgentTicketValue, pickAiAgentConfig } from '../../aiAgent/common/aiAgentConfig.js';
 import { summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
+import { runInProgressPath } from '../../aiAgent/common/aiAgentRunInProgress.js';
+import { parseRunLogName, runLogBase } from '../../aiAgent/common/aiAgentRunLog.js';
 import { isFreestyleTicketType } from '../../customModules/common/freestyleTicket.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 
@@ -66,6 +68,21 @@ export function withoutRunDetailsForWeb(ticket: Record<string, unknown>): Record
 
 function isRecord(v: unknown): v is Record<string, unknown> {
 	return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+/**
+ * UI-211: the AI Agent cards of a getTicket answer that have a run to show: a log, a saved run or an interrupted one.
+ * `files`: the names in the ticket's folder of run files.
+ */
+export function aiAgentCardsWithRuns(result: Record<string, unknown>, files: readonly string[]): string[] {
+	const schema = result.schema_definition;
+	const data = isRecord(result.self_defined_data) ? result.self_defined_data : {};
+	const bases = new Set(files.map(f => parseRunLogName(f)?.base));
+	return (isRecord(schema) && Array.isArray(schema.fields) ? schema.fields : []).filter(isRecord).filter(f => String(f.type ?? '').toLowerCase() === 'ai_agent').flatMap(f => {
+		const id = String(f.id || f.label || '');
+		const run = parseAiAgentTicketValue(valueOf(data, f));
+		return id && (bases.has(runLogBase(id)) || files.includes(runInProgressPath(id).pop()!) || (isRecord(run) && typeof run.stopReason === 'string' && (Number(run.steps) > 0 || Number(run.toolCalls) > 0))) ? [id] : [];
+	});
 }
 
 /** The key the card's value is stored under: its title (label), else its id (the same order the page reads them). */

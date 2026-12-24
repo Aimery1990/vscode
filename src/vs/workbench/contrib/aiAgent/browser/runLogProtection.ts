@@ -11,6 +11,7 @@ import { redactSecret } from '../common/agentLoop.js';
 import { builtInProtectedOf, IPathFlavor, normalizeLocation } from '../common/agentProtection.js';
 import { IAiAgentRunRecord } from '../common/aiAgentConfig.js';
 import { IRunLogLine } from '../common/aiAgentRunLog.js';
+import { whatWasDoneOnly } from '../common/aiAgentRunList.js';
 import { IRunLogCall, IRunLogRaw } from '../common/aiAgentRunRecorder.js';
 import { classifyCommand } from '../common/commandKind.js';
 import { ICodingToolContext, isCodingTool, READ_FILE_TOOL, RUN_COMMAND_TOOL } from '../common/codingTools.js';
@@ -179,6 +180,30 @@ export class RunLogProtection {
 		return { ...mapRecordTexts({ ...r, output: undefined }, mask), output: mapAnswer(r.output, mask) };
 	}
 
+	/** UI-211: the short record of a run that has no log, as it may be shown. */
+	async shortRecord(text: string): Promise<string> {
+		return this.shortOf(text, await this.batch());
+	}
+
+	/** UI-211: the paths of protected locations in a text left out. */
+	async maskPaths(text: string): Promise<string> {
+		const batch = await this.batch();
+		return this.aside(text, t => batch.mask(t));
+	}
+
+	/**
+	 * A record that names a protected location openly was saved before such texts were masked: what else it holds may come
+	 * from there, so only the list of what was done stays.
+	 */
+	private shortOf(text: string, batch: Batch): string {
+		if (!batch.sure) {
+			return PROTECTED_NOT_RECORDED;
+		}
+		const plain = maskSecretsInTextForWeb(redactSecret(text, this.secret));
+		const masked = this.maskKnown(batch.mask(plain));
+		return masked === plain ? plain : whatWasDoneOnly(masked);
+	}
+
 	async clean(raws: readonly IRunLogRaw[]): Promise<IRunLogLine[]> {
 		const batch = await this.batch();
 		const out: { line: Record<string, unknown> & { t: string; at: string }; call?: string; result?: string }[] = [];
@@ -215,7 +240,7 @@ export class RunLogProtection {
 		const text = (v: unknown): unknown => typeof v === 'string' ? (batch.sure ? this.maskKnown(batch.mask(maskSecretsInTextForWeb(redactSecret(v, this.secret)))) : PROTECTED_NOT_RECORDED)
 			: Array.isArray(v) ? v.map(text) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, y]) => [k, text(y)])) : v;
 		return out.map(({ line, call, result }): IRunLogLine => ({
-			...Object.fromEntries(Object.entries(line).map(([k, v]) => [k, OWN_WORDS.has(k) ? v : text(v)])),
+			...Object.fromEntries(Object.entries(line).map(([k, v]) => [k, OWN_WORDS.has(k) ? v : line.t === 'earlier_rounds' ? this.shortOf(String(v), batch) : text(v)])),
 			t: line.t, at: line.at,
 			...(call !== undefined ? { call: this.maskKnown(call) } : {}), ...(result !== undefined ? { result: this.maskKnown(result) } : {})
 		}));

@@ -317,10 +317,11 @@ let openMenuClose: (() => void) | undefined;
 /**
  * Puts `popup` (already filled) next to `anchor`: inside the workbench element (UI-81: there the theme color variables
  * are defined), under the anchor (above it when there is no room below), kept inside the window. Closed by Escape, a
- * click elsewhere, a scroll elsewhere or the window losing focus; `close` (returned) closes it too. Shared by the popup
- * menu and the info popup (UI-183).
+ * click elsewhere, a scroll elsewhere or the window losing focus; `close` (returned) closes it too, `place` puts it in
+ * place again after its content changed. Shared by the popup menu, the info popup (UI-183) and the runs of an AI Agent
+ * card (UI-211, whose anchor can be drawn again: `isAnchor`).
  */
-function showAnchoredPopup(anchor: HTMLElement, popup: HTMLElement, onClose: (byEscape: boolean) => void, alignLeft = false): () => void {
+export function showAnchoredPopup(anchor: HTMLElement, popup: HTMLElement, onClose: (byEscape: boolean) => void, alignLeft = false, isAnchor = (target: EventTarget | null) => anchor.contains(target as Node)): { readonly close: () => void; readonly place: () => void } {
 	const doc = anchor.ownerDocument;
 	const store = new DisposableStore();
 	let closed = false;
@@ -337,18 +338,21 @@ function showAnchoredPopup(anchor: HTMLElement, popup: HTMLElement, onClose: (by
 	host.appendChild(popup);
 	const rect = anchor.getBoundingClientRect();
 	const win = getWindow(anchor);
-	const popupRect = popup.getBoundingClientRect();
-	const left = Math.max(4, Math.min(alignLeft ? rect.left : rect.right - popupRect.width, win.innerWidth - popupRect.width - 4));
-	const top = rect.bottom + 4 + popupRect.height > win.innerHeight ? Math.max(4, rect.top - popupRect.height - 4) : rect.bottom + 4;
-	popup.style.left = `${left}px`;
-	popup.style.top = `${top}px`;
+	const place = () => {
+		const popupRect = popup.getBoundingClientRect();
+		const left = Math.max(4, Math.min(alignLeft ? rect.left : rect.right - popupRect.width, win.innerWidth - popupRect.width - 4));
+		const top = rect.bottom + 4 + popupRect.height > win.innerHeight ? Math.max(4, rect.top - popupRect.height - 4) : rect.bottom + 4;
+		popup.style.left = `${left}px`;
+		popup.style.top = `${top}px`;
+	};
+	place();
 	// registered after this click finished, so the click that opened the popup does not close it
 	win.setTimeout(() => {
 		if (!popup.isConnected) {
 			return;
 		}
 		store.add(addDisposableListener(doc, 'mousedown', e => {
-			if (!popup.contains(e.target as Node) && !anchor.contains(e.target as Node)) {
+			if (!popup.contains(e.target as Node) && !isAnchor(e.target)) {
 				close();
 			}
 		}, true));
@@ -365,7 +369,7 @@ function showAnchoredPopup(anchor: HTMLElement, popup: HTMLElement, onClose: (by
 			}
 		}, true));
 	}, 0);
-	return () => close();
+	return { close: () => close(), place };
 }
 
 export function accShowMenu(anchor: HTMLElement, items: readonly IAccMenuItem[]): void {
@@ -399,11 +403,11 @@ export function accShowMenu(anchor: HTMLElement, items: readonly IAccMenuItem[])
 			item.run();
 		};
 	}
-	close = showAnchoredPopup(anchor, menu, () => {
+	({ close } = showAnchoredPopup(anchor, menu, () => {
 		if (openMenuClose === close) {
 			openMenuClose = undefined;
 		}
-	});
+	}));
 	openMenuClose = close;
 	firstItem?.focus();
 }
@@ -444,7 +448,7 @@ export function accInfoButton(ariaLabel: string, lines: () => readonly AccInfoLi
 			}
 		}
 		btn.setAttribute('aria-expanded', 'true');
-		const thisClose = showAnchoredPopup(btn, popup, byEscape => {
+		const { close: thisClose } = showAnchoredPopup(btn, popup, byEscape => {
 			btn.setAttribute('aria-expanded', 'false');
 			if (byEscape) {
 				btn.focus();

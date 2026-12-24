@@ -9,16 +9,17 @@ import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileSystemProviderCapabilities, IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { INotificationService } from '../../../../platform/notification/common/notification.js';
-import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IRunLogLine, newestRunLog, parseRunLogLines, readableEveryMs, RUN_LOG_CAPS, RUN_LOG_FOLDER, RUN_LOG_READABLE_MS, RUN_LOG_SMALL_AFTER, RUN_LOG_SMALL_CAPS, runLogFiles, runLogLineText, runLogStem, runLogsToRemove, RunLogState, RunLogView } from '../common/aiAgentRunLog.js';
 import { IRunLogRaw, RUN_LOG_STEP_FIELDS } from '../common/aiAgentRunRecorder.js';
+import { RunLogRounds } from '../common/aiAgentRunRounds.js';
 import { RunLogProtection } from './runLogProtection.js';
 
 /** Lines wait this long for others, so a step is in the file about a second after it ended. */
 export const RUN_LOG_WRITE_MS = 1000;
 /** A log of this size is not continued: Continue starts a new one that names it. */
 const CONTINUE_MAX_BYTES = 30 * 1024 * 1024;
+/** The short record of earlier rounds is written in lines of so many characters. */
+const KEPT_LINE_CHARS = 5000;
 /** Lines that could not be written yet are kept up to this many (then the oldest go, which the log says). */
 const WAITING_MAX = 2000;
 
@@ -79,6 +80,8 @@ export class AiAgentRunLogWriter {
 	private shown = -1;
 	/** The size of the readable version made last (a long one is made less often). */
 	private readableBytes = 0;
+	/** UI-211: this log does not have the earlier rounds of the run: it keeps their short record. */
+	private keepsEarlier = false;
 	private ended = false;
 	private unlock: (() => void) | undefined;
 	private warned = 0;
@@ -153,7 +156,8 @@ export class AiAgentRunLogWriter {
 			if (!this.stem) {
 				this.before = await this.open(dir, lines[0]);
 			}
-			const shifted = [...this.before, ...(this.lost ? [{ t: 'notice', at: new Date().toISOString(), text: `${this.lost} lines of this log could not be written.` }] : []), ...lines.map(l => this.shift(l))];
+			const shifted = [...this.before, ...(this.lost ? [{ t: 'notice', at: new Date().toISOString(), text: `${this.lost} lines of this log could not be written.` }] : []), ...lines.flatMap(l => this.earlierLines(l)).map(l => this.shift(l))];
+			this.addRounds(shifted);
 			const caps = this.bytes > RUN_LOG_SMALL_AFTER ? RUN_LOG_SMALL_CAPS : RUN_LOG_CAPS;
 			const data = VSBuffer.fromString(`${this.torn ? '\n' : ''}${shifted.map(l => runLogLineText(l, caps)).join('\n')}\n`);
 			this.torn = true;
@@ -174,6 +178,25 @@ export class AiAgentRunLogWriter {
 				this.timer ??= setTimeout(() => { this.timer = undefined; void this.flush(); }, 10_000);
 			}
 			throw err;
+		}
+	}
+
+	/** UI-211: the short record of the earlier rounds, only in a log that does not have them. */
+	private earlierLines(l: IRunLogLine): IRunLogLine[] {
+		if (l.t !== 'earlier_rounds') {
+			return [l];
+		}
+		const text = this.keepsEarlier && typeof l.text === 'string' ? l.text : '';
+		return Array.from({ length: Math.ceil(text.length / KEPT_LINE_CHARS) }, (_, i) => ({ ...l, text: text.slice(i * KEPT_LINE_CHARS, (i + 1) * KEPT_LINE_CHARS) }));
+	}
+
+	/** UI-211: the `run_end` line has the list of the rounds, so listing the runs reads only the end of a log. */
+	private addRounds(lines: IRunLogLine[]): void {
+		const at = lines.findIndex(l => l.t === 'run_end');
+		if (at >= 0) {
+			const track = this.view.track.clone();
+			lines.slice(0, at + 1).forEach(l => track.add(l));
+			lines[at] = { ...lines[at], ...track.summary() };
 		}
 	}
 
@@ -234,6 +257,7 @@ export class AiAgentRunLogWriter {
 			for (let n = 1; !stem || names.has(runLogFiles(stem).log); n++) {
 				stem = runLogStem(this.base, time, n);
 			}
+			this.keepsEarlier = this.goesOn;
 			if (this.goesOn) {
 				before.push({ ...first, t: 'run_start', continued_from: newest, note: newest ? 'The log of the earlier rounds is a file of its own.' : 'There is no log of the earlier rounds.' });
 			}
@@ -248,10 +272,10 @@ export class AiAgentRunLogWriter {
 
 	private async removeOld(dir: URI, files: { name: string; size: number }[], stem: string): Promise<void> {
 		try {
-			const locks = (await mainWindow.navigator?.locks?.query())?.held ?? [];
+			const held = await runLogsHeld();
 			for (const name of runLogsToRemove(files, this.base, stem)) {
 				const log = URI.joinPath(dir, name.replace(/\.log\.md$/, '.log.jsonl'));
-				if (!locks.some(l => l.name === lockName(log))) {
+				if (!held(log)) {
 					await this.fileService.del(URI.joinPath(dir, name));
 				}
 			}
@@ -294,6 +318,20 @@ export class AiAgentRunLogWriter {
 		return this.base;
 	}
 
+	/** UI-211: the file of this run (undefined until its first line), its rounds so far, and its readable text now. */
+	get file(): string | undefined {
+		return this.stem;
+	}
+
+	get rounds(): RunLogRounds {
+		return this.view.track;
+	}
+
+	async text(): Promise<string> {
+		await this.flush();
+		return this.view.render(this.view.ended ? 'ended' : 'running', runLogFiles(this.stem!).log, Date.now(), readableEveryMs(this.readableBytes, this.delays.readable));
+	}
+
 	/** The run ended: the rest is written, the log stays. */
 	async end(): Promise<void> {
 		if (this.ended) {
@@ -322,10 +360,8 @@ export function runLogFolderOfWorkflow(workflowUri: URI): URI {
 
 /** Whether a card has a log (`folder` holds `.agents`; `base`: runLogBase). */
 export async function hasRunLog(fileService: IFileService, folder: URI, base: string): Promise<boolean> {
-	for (const w of writing) {
-		if (w.isFor === base && await w.writes(URI.joinPath(folder, ...RUN_LOG_FOLDER), undefined)) {
-			return true;
-		}
+	if (await runLogWriterOf(folder, base)) {
+		return true;
 	}
 	try {
 		return !!newestRunLog(((await fileService.resolve(URI.joinPath(folder, ...RUN_LOG_FOLDER))).children ?? []).map(c => c.name), base);
@@ -334,17 +370,47 @@ export async function hasRunLog(fileService: IFileService, folder: URI, base: st
 	}
 }
 
-/** The readable log of a card's newest run, made up to now; undefined when the card has no log. Also for a run that goes on. */
-export async function readableLogOfCard(fileService: IFileService, folder: URI, base: string): Promise<URI | undefined> {
+/** UI-211: the run this window writes to a log of a card now. */
+export async function runLogWriterOf(folder: URI, base: string): Promise<AiAgentRunLogWriter | undefined> {
+	for (const w of writing) {
+		if (w.isFor === base && await w.writes(URI.joinPath(folder, ...RUN_LOG_FOLDER), undefined)) {
+			return w;
+		}
+	}
+	return undefined;
+}
+
+/** The logs a window writes to now. */
+export async function runLogsHeld(): Promise<(file: URI) => boolean> {
+	const held = new Set(((await mainWindow.navigator?.locks?.query())?.held ?? []).map(l => l.name));
+	return file => held.has(lockName(file));
+}
+
+/** UI-211: the readable text of one log (made from the whole log, nothing is written). */
+export async function runLogText(fileService: IFileService, folder: URI, base: string, stem: string): Promise<{ readonly text: string; readonly running: boolean }> {
+	const w = await runLogWriterOf(folder, base);
+	if (w?.file === stem) {
+		return { text: await w.text(), running: !w.rounds.rounds.at(-1)?.state };
+	}
+	const name = runLogFiles(stem).log;
+	const file = URI.joinPath(folder, ...RUN_LOG_FOLDER, name);
+	const running = (await runLogsHeld())(file);
+	const { view } = await readView(fileService, file);
+	const state: RunLogState = view.ended ? 'ended' : running ? 'running' : 'interrupted';
+	return { text: view.render(state, name, Date.now()), running: state === 'running' };
+}
+
+/** The readable log of a card's newest run (UI-211: or of the run `stem`), made up to now; undefined when the card has no log. Also for a run that goes on. */
+export async function readableLogOfCard(fileService: IFileService, folder: URI, base: string, stem?: string): Promise<URI | undefined> {
 	const dir = URI.joinPath(folder, ...RUN_LOG_FOLDER);
 	let newest: string | undefined;
 	try {
-		newest = newestRunLog(((await fileService.resolve(dir)).children ?? []).map(c => c.name), base);
+		newest = stem ? runLogFiles(stem).log : newestRunLog(((await fileService.resolve(dir)).children ?? []).map(c => c.name), base);
 	} catch {
 		newest = undefined;
 	}
 	for (const w of writing) {
-		if (w.isFor === base && await w.writes(dir, newest)) {
+		if (w.isFor === base && (!stem || w.file === stem) && await w.writes(dir, newest)) {
 			const file = await w.readable();
 			if (file && await fileService.exists(file)) {
 				return file;
@@ -356,7 +422,7 @@ export async function readableLogOfCard(fileService: IFileService, folder: URI, 
 	}
 	const log = URI.joinPath(dir, newest);
 	const file = URI.joinPath(dir, newest.replace(/\.jsonl$/, '.md'));
-	const held = (await mainWindow.navigator?.locks?.query())?.held?.some(l => l.name === lockName(log));
+	const held = (await runLogsHeld())(log);
 	const { view } = await readView(fileService, log);
 	const state: RunLogState = view.ended ? 'ended' : held ? 'running' : 'interrupted';
 	if (state !== 'running' || !(await fileService.exists(file))) {
@@ -364,18 +430,4 @@ export async function readableLogOfCard(fileService: IFileService, folder: URI, 
 		await writeReadable(fileService, file, view.render(state, newest, Date.now()));
 	}
 	return file;
-}
-
-/** The card's "Open run log": the readable log in an editor. */
-export async function openRunLogOfCard(fileService: IFileService, editorService: IEditorService, notifications: INotificationService, folder: URI, base: string): Promise<void> {
-	try {
-		const file = await readableLogOfCard(fileService, folder, base);
-		if (file) {
-			await editorService.openEditor({ resource: file, options: { pinned: true } });
-		} else {
-			notifications.info('This run has no log yet. Try again in a few seconds.');
-		}
-	} catch (err) {
-		notifications.error(`The run log could not be opened.\nOriginal error: ${message(err)}`);
-	}
 }

@@ -4,7 +4,8 @@
 
 import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicket.js';
 import { permissionRequests, renderPermissionRequest } from '../../aiAgent/browser/permissionRequests.js';
-import { hasRunLog, openRunLogOfCard, runLogFolderOfWorkflow } from '../../aiAgent/browser/aiAgentRunLogWriter.js';
+import { AiAgentRunHistory } from '../../aiAgent/browser/aiAgentRunHistory.js';
+import { runLogFolderOfWorkflow } from '../../aiAgent/browser/aiAgentRunLogWriter.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { runLogBase } from '../../aiAgent/common/aiAgentRunLog.js';
 import { componentTypeTag } from '../common/componentRegistry.js';
@@ -4577,13 +4578,13 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const nodeAgentRun = isFlowchartNodeMode ? aiAgentRunOfNode(field as IRuntimeCustomField) : undefined;
 					// CI-254: an element of its own: drawing it again must not remove the permission request above it
 					const nodeRunMount = append(agentOutPanel, $('div.ai-agent-node-run', { style: 'min-width: 0;' }));
-					const drawNodeRun = (openLog?: () => void) => renderAiAgentRunView(nodeRunMount, {
+					const drawNodeRun = (runList?: AiAgentRunHistory) => renderAiAgentRunView(nodeRunMount, {
 						running: false, maxSteps: shownAiAgentMaxSteps(migrateAiAgentContextCards(pickAiAgentConfig(field), {}).template), trace: [], notices: [],
 						record: nodeAgentRun?.record, logText: nodeAgentRun?.log, toolsUsed: nodeAgentRun?.toolsUsed,
 						emptyHint: OUTPUT_EMPTY_HINTS[isFlowchartNodeMode ? 'node' : 'template'], title: field.label || field.id,
 						// UI-173: Copy / Copy all steps copy the full steps of the run (its file), not the node's shortened ones
 						...(nodeAgentRun ? { loadFull: () => this._loadNodeFullAiAgentRun(nodeAgentRun.record) } : {}),
-						...(openLog ? { openLog } : {})
+						...(runList ? { openLog: () => { void runList.open(); }, runList } : {})
 					}, text => {
 						this._clipboardService.writeText(text);
 						this.notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
@@ -4606,13 +4607,13 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						// CI-254: the log of the card's newest run (also of one that runs now)
 						const workflowUri = schemaInput?.workflowUriProvider?.();
 						if (workflowUri) {
-							const fileService = this._instantiationService.invokeFunction(accessor => accessor.get(IFileService));
-							const editorService = this._instantiationService.invokeFunction(accessor => accessor.get(IEditorService));
-							const logFolder = runLogFolderOfWorkflow(workflowUri);
-							const logBase = runLogBase(field.id || field.label, nodeId);
+							// UI-211: and of its other runs
+							const runList = this._instantiationService.createInstance(AiAgentRunHistory, {
+								folder: runLogFolderOfWorkflow(workflowUri), base: runLogBase(field.id || field.label, nodeId), card: field.label || field.id, saved: () => ({ record: nodeAgentRun?.record })
+							});
 							const offerLog = async () => {
-								if (await hasRunLog(fileService, logFolder, logBase)) {
-									drawNodeRun(() => { void openRunLogOfCard(fileService, editorService, this.notificationService, logFolder, logBase); });
+								if (await runList.any()) {
+									drawNodeRun(runList);
 									return true;
 								}
 								return false;

@@ -523,6 +523,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const round = (input.resume?.rounds ?? 0) + 1;
 		if (round > 1) {
 			live.round = round;
+			live.earlierSteps = input.resume?.totals.steps;
 		}
 		const startedWorkflowRunIds = new Set<string>();
 		/** The parameters each call was really run with (the trace shows these). */
@@ -586,7 +587,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		protection.secret = model.provider.apiKey;
 		log(r => r.start({
 			card: input.cardLabel, ticket: input.ticket?.id, goal: input.goal, rules: input.instructions, model: model.provider.model, provider: model.provider.providerId, settings: startLine,
-			limits: { steps: c.agentMaxSteps, seconds: c.agentTimeLimitSec, tokens: c.agentMaxTokens }, round
+			limits: { steps: c.agentMaxSteps, seconds: c.agentTimeLimitSec, tokens: c.agentMaxTokens }, round,
+			...(input.resume ? { earlier: { rounds: input.resume.rounds, steps: input.resume.totals.steps, durationMs: input.resume.totals.durationMs, savedAt: input.resume.savedAt, text: input.resume.text } } : {})
 		}));
 		const changed = () => {
 			log(r => r.sync(trace));

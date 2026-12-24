@@ -107,6 +107,7 @@ export interface IWebAgentLive {
 	readonly tokens: number;
 	readonly text: string;
 	readonly permissionRequest?: { readonly label?: string; readonly kind?: string; readonly folders?: readonly string[] };
+	readonly earlierSteps?: number;
 	readonly result?: { readonly stopReason?: string; readonly error?: string; readonly progress?: unknown };
 }
 
@@ -120,6 +121,8 @@ export interface IWebCardRunState {
 	message?: string;
 	/** AI Agent card: step i of n (n 0: no limit), tool calls and tokens so far, the end of the answer as it streams */
 	step?: number;
+	/** UI-211: a continued run: the steps of the rounds before this one */
+	earlier_steps?: number;
 	max_steps?: number;
 	tool_calls?: number;
 	tokens?: number;
@@ -195,6 +198,7 @@ export function agentCardStateForWeb(live: IWebAgentLive, mask: (text: string) =
 			state: live.permissionRequest ? 'waiting' : 'running',
 			started_at: new Date(live.startedAt).toISOString(),
 			step: live.step,
+			...(live.earlierSteps ? { earlier_steps: live.earlierSteps } : {}),
 			max_steps: live.maxSteps,
 			tool_calls: live.toolCalls,
 			tokens: live.tokens,

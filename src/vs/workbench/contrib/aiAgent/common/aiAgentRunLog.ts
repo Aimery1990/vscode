@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AI_AGENT_NODE_RUNS_DIR } from './aiAgentOutput.js';
+import { RunLogRounds } from './aiAgentRunRounds.js';
 
 /*
  * CI-254 (ANYAG-1035): the log of an AI Agent run, written while it runs, so a person or another AI can check a long run
@@ -49,13 +50,20 @@ export function parseRunLogName(name: string): { readonly base: string; readonly
 	return m ? { base: m[1], stem: name.slice(0, name.length - `.log.${m[4]}`.length), order: `${m[2]}-${(m[3] ?? '1').padStart(6, '0')}`, kind: m[4] as 'jsonl' | 'md' } : undefined;
 }
 
-/** A log file (or its temporary copy): nothing on screen depends on it while it is written. */
-export function isRunLogFile(path: string): boolean {
-	return path.includes('.log.') && /[/\\]\.agents[/\\]ai_agent_runs[/\\][A-Za-z0-9_-]+\.\d{8}-\d{6}(?:-\d+)?\.log\.(?:jsonl|md)[^/\\]*$/.test(path);
+const SHORT_RECORD_END = '.short_record.md';
+
+/** UI-211: the page of what is left of a card's run that has no log (made again each time it is opened). */
+export function shortRecordFile(base: string): string {
+	return `${base}${SHORT_RECORD_END}`;
 }
 
-/** Logs kept per card, and their size together. */
-export const RUN_LOGS_KEPT = 5;
+/** A log file, a short record (or a temporary copy): nothing on screen depends on it while it is written. */
+export function isRunLogFile(path: string): boolean {
+	return path.includes('.log.') && /[/\\]\.agents[/\\]ai_agent_runs[/\\][A-Za-z0-9_-]+\.\d{8}-\d{6}(?:-\d+)?\.log\.(?:jsonl|md)[^/\\]*$/.test(path) || path.includes(SHORT_RECORD_END) && /[/\\]\.agents[/\\]ai_agent_runs[/\\][A-Za-z0-9_-]+\.short_record\.md[^/\\]*$/.test(path);
+}
+
+/** Logs kept per card, and their size together (UI-211: 20, it was 5). */
+export const RUN_LOGS_KEPT = 20;
 export const RUN_LOGS_MAX_BYTES = 50 * 1024 * 1024;
 
 /** The newest log of a card among file names. */
@@ -262,6 +270,22 @@ export function readableEveryMs(bytes: number, least = RUN_LOG_READABLE_MS): num
 	return Math.max(least, Math.min(READABLE_MAX_MS, bytes / READABLE_BYTES_PER_SEC * 1000));
 }
 
+const EARLIER_ROUNDS_HEADING = '## Earlier rounds (short record)';
+const STEPS_HEADING = '## Steps in time order';
+const CONTINUED = /^> [\d:]{8} Continued by the user \(round (?:\d+|\?)\)\.$/;
+
+/** UI-211: the line (from 1) of a readable log where round `index` (from 0) of its `of` rounds begins, or its short record of the earlier rounds. */
+export function runLogLineOf(text: string, place: { readonly index: number; readonly of: number } | 'earlier'): number {
+	const lines = text.split('\n');
+	const steps = lines.indexOf(STEPS_HEADING);
+	if (place === 'earlier') {
+		return lines.indexOf(EARLIER_ROUNDS_HEADING) + 1 || 1;
+	}
+	const starts = lines.flatMap((l, i) => i > steps && CONTINUED.test(l) ? [i + 1] : []);
+	// (the first round of a run was not continued)
+	return starts[place.index - (place.of - starts.length)] ?? steps + 1;
+}
+
 const VERDICT_WORDS: Readonly<Record<string, string>> = { met: 'as expected', partly: 'partly as expected', not: 'not as expected' };
 
 /** Reads the lines one after the other (as they are written, or from the file) and writes the readable version. */
@@ -275,7 +299,11 @@ export class RunLogView {
 	/** A line said just now that the run goes back to this item. */
 	private backTo: number | undefined;
 	private dayNow = '';
-	private readonly rounds: { start: number; last: number; input: number; output: number }[] = [];
+	/** The rounds in this log, and (same index) their tokens. */
+	readonly track = new RunLogRounds();
+	private readonly tokens: { input: number; output: number }[] = [];
+	/** UI-211: the short record of the rounds before this log. */
+	private kept = '';
 	private head: IRunLogLine | undefined;
 	private said: string | undefined;
 	private waiting: string | undefined;
@@ -293,23 +321,25 @@ export class RunLogView {
 	add(l: IRunLogLine): void {
 		this.count++;
 		this.lastAt = l.at || this.lastAt;
-		const time = Date.parse(l.at);
+		this.track.add(l);
 		if (l.t === 'run_start' || l.t === 'continue') {
-			this.rounds.push({ start: time, last: time, input: 0, output: 0 });
 			this.ended = false;
 			this.waiting = undefined;
 			if (l.t === 'run_start') {
 				this.head = l;
 			}
 		}
-		const round = this.rounds[this.rounds.length - 1];
-		if (round && isFinite(time) && l.t !== 'interrupted') {
-			round.last = Math.max(round.last, time);
+		while (this.tokens.length < this.track.rounds.length) {
+			this.tokens.push({ input: 0, output: 0 });
 		}
+		const round = this.tokens[this.tokens.length - 1];
 		switch (l.t) {
 			case 'continue':
 				this.line(l, `Continued by the user (round ${num(l.round) ?? '?'}).`);
 				this.itemNow = undefined;
+				break;
+			case 'earlier_rounds':
+				this.kept += str(l.text);
 				break;
 			case 'interrupted':
 				this.line(l, `The run before this point was interrupted: AnyAgent was closed or stopped working. Its last line is of ${runLogTime(str(l.last_line_at))}.`);
@@ -560,10 +590,16 @@ export class RunLogView {
 		} else {
 			out.push('- No step has run yet');
 		}
-		const elapsed = this.rounds.reduce((a, r, i) => a + Math.max(0, (state === 'running' && i === this.rounds.length - 1 ? now : r.last) - r.start), 0);
-		out.push(`- Started: ${runLogTime(h?.at ?? '')}; ran for ${runLogDuration(elapsed)}${this.rounds.length > 1 ? ` in ${this.rounds.length} rounds` : ''}`);
-		const input = this.rounds.reduce((a, r) => a + r.input, 0);
-		const output = this.rounds.reduce((a, r) => a + r.output, 0);
+		const { rounds, earlier, continuedFrom } = this.track;
+		const elapsed = rounds.reduce((a, r, i) => a + (Math.max(0, (state === 'running' && i === rounds.length - 1 ? now : Date.parse(r.last)) - Date.parse(r.at)) || 0), 0);
+		out.push(`- Started: ${runLogTime(h?.at ?? '')}; ran for ${runLogDuration(elapsed)}${rounds.length > 1 ? ` in ${rounds.length} rounds` : ''}`);
+		if (continuedFrom) {
+			out.push(`- Earlier rounds: their log is ${code(continuedFrom.replace(/\.jsonl$/, '.md'), 200)} in the same folder`);
+		} else if (earlier || this.kept) {
+			out.push(`- Earlier rounds: ${[earlier ? `${earlier.rounds} round${earlier.rounds === 1 ? '' : 's'}` : '', earlier?.steps !== undefined ? `${earlier.steps} steps` : '', earlier?.ms !== undefined ? runLogDuration(earlier.ms) : ''].filter(Boolean).join(', ') || 'yes'}. They have no full log${this.kept ? '; what was kept of them is under "Earlier rounds"' : ''}`);
+		}
+		const input = this.tokens.reduce((a, r) => a + r.input, 0);
+		const output = this.tokens.reduce((a, r) => a + r.output, 0);
 		out.push(`- Tokens so far: ${input.toLocaleString('en-US')} in, ${output.toLocaleString('en-US')} out; model: ${plain(str(h?.model) || '-', 80)}`);
 		if (h?.goal) {
 			out.push(`- Goal: ${plain(str(h.goal), 500)}`);
@@ -580,7 +616,10 @@ export class RunLogView {
 		} else {
 			out.push(this.hasPlan ? 'The plan has no items.' : 'The agent has not made a plan yet.');
 		}
-		out.push('', '## Steps in time order', '');
+		if (this.kept) {
+			out.push('', EARLIER_ROUNDS_HEADING, '', ...this.kept.split('\n').map(x => `    ${x}`));
+		}
+		out.push('', STEPS_HEADING, '');
 		if (!this.timeline.length) {
 			out.push('Nothing so far.', '');
 		}

@@ -223,7 +223,7 @@ export class AnyAgentWebActions {
 	}
 
 	/** UI-195: the ticket's cards (its structure), for a card run and the cards' run state. */
-	private async cardsOf(t: IFoundTicket): Promise<IWebRunnableCard[]> {
+	async cardsOf(t: IFoundTicket): Promise<IWebRunnableCard[]> {
 		if (t.isWorkspace) {
 			return [];
 		}
@@ -300,7 +300,7 @@ export class AnyAgentWebActions {
 		return webStepsOf(timeline, i => { const at = calls?.get(i); return at === undefined || at < 0 ? undefined : formatAiAgentStep(trace[at]); }, running, request, t => maskSecretsInTextForWeb(mask ? mask(t) : t));
 	}
 
-	private async storedAgentRecord(t: IFoundTicket, card: IWebRunnableCard): Promise<IAiAgentRunRecord | undefined> {
+	async storedAgentRecord(t: IFoundTicket, card: IWebRunnableCard): Promise<IAiAgentRunRecord | undefined> {
 		const content = await readTicketFileResolved(this.fileService, joinPath(t.folder, '.agents', 'ticket.md'), { form: 'exact' });
 		const values = parseTicketMdValues(content).custom;
 		const raw = values[card.label || ''] ?? values[card.id || ''];
@@ -870,7 +870,7 @@ export class AnyAgentWebActions {
 	}
 
 	/** The flowchart file the Workflow Editor opens and the run its canvas shows (active / latest), plus the text mask. */
-	private async loadWorkflow(workspaceId: string, ticketId: string) {
+	async loadWorkflow(workspaceId: string, ticketId: string) {
 		const t = await this.find(workspaceId, ticketId);
 		const type = (t.node?.type || '').toLowerCase();
 		const isSub = isSubWorkflowTicketType(t.node?.type);
@@ -898,6 +898,6 @@ export class AnyAgentWebActions {
 		}
 		const roots = [t.workspaceUri.fsPath, t.workspaceUri.toString(), t.workspaceUri.path];
 		const mask = (text: string) => maskSecretsInTextForWeb(stripLocalPaths(text, roots));
-		return { ticketId: t.ticketId, title: t.node?.title !== undefined ? mask(t.node.title) : undefined, kind: isSub ? 'sub_workflow' : 'workflow', missing, data, run, mask };
+		return { folder: t.folder, ticketId: t.ticketId, title: t.node?.title !== undefined ? mask(t.node.title) : undefined, kind: isSub ? 'sub_workflow' : 'workflow', missing, data, run, mask };
 	}
 }

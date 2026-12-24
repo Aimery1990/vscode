@@ -128,7 +128,7 @@ suite('CI-254 the log of an AI Agent run', () => {
 		assert.ok(!isRunInProgressFile(`/ws/T/${stem}.log.jsonl`) && !isRunLogFile('/ws/T/.agents/ai_agent_runs/a.json'));
 		const f = (base: string, day: number, size = 10) => [{ name: `${base}.202612${10 + day}-000000.log.jsonl`, size }, { name: `${base}.202612${10 + day}-000000.log.md`, size }];
 		const files = [...[1, 2, 3, 4, 5, 6, 7].flatMap(d => f('agent_1', d)), ...f('agent_12', 1), ...f('x-agent_1', 1), { name: 'agent_1.progress.json', size: 1 }, { name: 'agent_1.json', size: 1 }];
-		assert.deepStrictEqual(runLogsToRemove(files, 'agent_1', 'agent_1.20261218-000000').sort(), [1, 2, 3].flatMap(d => f('agent_1', d)).map(x => x.name).sort(), 'the new run (no file yet) and the 4 before it stay');
+		assert.deepStrictEqual(runLogsToRemove(files, 'agent_1', 'agent_1.20261218-000000', 5).sort(), [1, 2, 3].flatMap(d => f('agent_1', d)).map(x => x.name).sort(), 'the new run (no file yet) and the 4 before it stay');
 		assert.deepStrictEqual(runLogsToRemove(files, 'agent_1', 'agent_1.20261211-000000', 3).includes('agent_1.20261211-000000.log.jsonl'), false, 'never the current one');
 		assert.deepStrictEqual(runLogsToRemove([...f('agent_1', 1, 30), ...f('agent_1', 2, 30), ...f('agent_1', 3, 30)], 'agent_1', 'agent_1.20261213-000000', 5, 130).length, 2, 'the size together');
 		assert.strictEqual(runLogFolderOfWorkflow(URI.file('/ws/W/.agents/workflow.json')).path, '/ws/W');

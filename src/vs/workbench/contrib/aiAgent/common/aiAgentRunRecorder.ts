@@ -48,6 +48,8 @@ export interface IRunLogStart {
 	readonly settings?: string;
 	readonly limits: { readonly steps?: number; readonly seconds?: number; readonly tokens?: number };
 	readonly round: number;
+	/** UI-211: Continue: what was saved of the rounds before this one. */
+	readonly earlier?: { readonly rounds: number; readonly steps: number; readonly durationMs: number; readonly savedAt: string; readonly text: string };
 }
 
 export interface IRunLogEnd {
@@ -106,8 +108,13 @@ export class AiAgentRunRecorder {
 	start(s: IRunLogStart): void {
 		this.model = s.model;
 		this.add(s.round > 1 ? 'continue' : 'run_start', {
-			round: s.round, card: s.card, ticket: s.ticket, goal: s.goal, rules: s.rules || undefined, model: s.model, provider: s.provider, settings: s.settings, limits: { steps: s.limits.steps ?? 'no limit', seconds: s.limits.seconds ?? 'no limit', tokens: s.limits.tokens ?? 'no limit' }
+			round: s.round, card: s.card, ticket: s.ticket, goal: s.goal, rules: s.rules || undefined, model: s.model, provider: s.provider, settings: s.settings, limits: { steps: s.limits.steps ?? 'no limit', seconds: s.limits.seconds ?? 'no limit', tokens: s.limits.tokens ?? 'no limit' },
+			...(s.earlier ? { earlier: { rounds: s.earlier.rounds, steps: s.earlier.steps, duration_ms: s.earlier.durationMs, saved_at: s.earlier.savedAt } } : {})
 		});
+		if (s.earlier?.text) {
+			// (the writer leaves it out when the log has these rounds)
+			this.add('earlier_rounds', { text: s.earlier.text });
+		}
 	}
 
 	/** An event of the loop, before the caller changes anything for it. */

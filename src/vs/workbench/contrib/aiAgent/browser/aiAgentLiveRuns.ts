@@ -27,6 +27,8 @@ export interface IAiAgentLiveRun {
 	cached?: number;
 	/** CI-191: the round of this run (2 and up: Continue). */
 	round?: number;
+	/** UI-211: the steps of the rounds before this one. */
+	earlierSteps?: number;
 	/** The answer text of the current step, as it streams. */
 	text: string;
 	/** CI-236: the model, key, thinking and limits this run really uses (aiAgentRunStartLine). */

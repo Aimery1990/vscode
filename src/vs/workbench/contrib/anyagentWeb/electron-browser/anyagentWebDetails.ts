@@ -30,7 +30,8 @@ import { EntityDetailEditor } from '../../workspacesExplorer/browser/entityDetai
 import { readTicketLabels } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { readTicketMdForFields } from '../../workspacesExplorer/common/ticketMdRead.js';
 import { IWorkspaceItem, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
-import { addAiAgentSettingsForWeb, withoutRunDetailsForWeb } from '../common/anyagentWebAiAgent.js';
+import { RUN_LOG_FOLDER } from '../../aiAgent/common/aiAgentRunLog.js';
+import { addAiAgentSettingsForWeb, aiAgentCardsWithRuns, withoutRunDetailsForWeb } from '../common/anyagentWebAiAgent.js';
 import { addWebFolderNodes, IAnyAgentWebCountPill, IAnyAgentWebProblemTicket, IAnyAgentWebTreeNode, webFolderNodes } from '../common/anyagentWebRequests.js';
 
 /** At most this many Work Log entries (newest first) and characters per entry go to the website. */
@@ -295,6 +296,12 @@ export class AnyAgentWebDetails {
 		// UI-113: what the copy buttons copy: the folder on the computer ("Copy Path") and the ticket JSON of the tree's
 		// "Copy Ticket Content (JSON)" (secrets masked, without the Voice Note recordings)
 		result.folder_path = folder.fsPath;
+		// UI-211: the AI Agent cards whose runs can be listed (agent.runs)
+		let runFiles: string[] = [];
+		try {
+			runFiles = ((await this.fileService.resolve(joinPath(folder, ...RUN_LOG_FOLDER))).children ?? []).map(c => c.name);
+		} catch { /* no run files */ }
+		result.ai_agent_runs = aiAgentCardsWithRuns(result, runFiles);
 		try {
 			const built = await EntityDetailEditor.buildTicketJsonAtUri(folder, String(result.ticket_id || ''), this.fileService, false);
 			result.ticket_json = maskTicketJsonForWeb(built.json);

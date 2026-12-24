@@ -37,6 +37,7 @@ import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
 import { decodeBase64 } from '../../../../base/common/buffer.js';
 import { AnyAgentWebDetails } from './anyagentWebDetails.js';
 import { AnyAgentWebQuiz } from './anyagentWebQuizActions.js';
+import { AnyAgentWebRunLogs } from './anyagentWebRunLogActions.js';
 import { stripQuizSecrets } from '../common/anyagentWebQuiz.js';
 import { accountSecretKey, accountStorageKey, deriveAccountKey, getCurrentAnyAgentAccountKey, hasCurrentAnyAgentAccount } from '../../customModules/common/anyagentAccountData.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
@@ -110,6 +111,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 	private details: AnyAgentWebDetails | undefined;
 	private webActions: AnyAgentWebActions | undefined;
 	private webQuiz: AnyAgentWebQuiz | undefined;
+	private webRunLogs: AnyAgentWebRunLogs | undefined;
 	/** UI-198: the web chat's voice recordings being received / transcribed (in memory only, never stored) */
 	private readonly voiceUploads = new WebVoiceUploads((audio, mimeType, onProgress) => this.transcribeWebVoice(audio, mimeType, onProgress));
 
@@ -499,6 +501,11 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 		return this.webQuiz ??= this.instantiationService.createInstance(AnyAgentWebQuiz, this.actions());
 	}
 
+	/** UI-211: the runs of the AI Agent cards (created on first use). */
+	private runLogs(): AnyAgentWebRunLogs {
+		return this.webRunLogs ??= this.instantiationService.createInstance(AnyAgentWebRunLogs, this.actions());
+	}
+
 	private async handle(method: string, params: unknown): Promise<IAnyAgentWebResponse> {
 		const plan = planAnyAgentWebRequest(method, params);
 		switch (plan.kind) {
@@ -597,7 +604,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 			case 'workflow':
 				return { ok: true, result: stripQuizSecrets(await this.actions().workflow(plan.workspaceId, plan.ticketId)) };
 			case 'workflowNode':
-				return { ok: true, result: stripQuizSecrets(await this.actions().workflowNode(plan.workspaceId, plan.ticketId, plan.nodeId)) };
+				return { ok: true, result: stripQuizSecrets(await this.runLogs().markNode(plan.workspaceId, plan.ticketId, plan.nodeId, await this.actions().workflowNode(plan.workspaceId, plan.ticketId, plan.nodeId))) };
 			case 'scheduleGet':
 				return { ok: true, result: await this.actions().scheduleGet(plan.workspaceId, plan.ticketId) };
 			case 'scheduleSet':
@@ -612,6 +619,10 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				return { ok: true, result: await this.actions().resumeWorkflow(plan.workspaceId, plan.ticketId) };
 			case 'agentSteps':
 				return { ok: true, result: hasKey(plan.of, { cardId: true }) ? stripQuizSecrets(await this.actions().agentSteps(plan.of.workspaceId, plan.of.ticketId, plan.of.cardId, plan.request)) : await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_STEPS_COMMAND_ID, { session_id: plan.of.sessionId, message_id: plan.of.messageId, request: plan.request }) };
+			case 'agentRuns':
+				return { ok: true, result: await this.runLogs().list(plan.of) };
+			case 'agentRunLog':
+				return { ok: true, result: await this.runLogs().read(plan.of, plan.request) };
 			case 'quiz':
 				return { ok: true, result: await this.quiz().handle(plan.request) };
 			case 'answerDecision':

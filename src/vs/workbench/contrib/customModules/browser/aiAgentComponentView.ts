@@ -15,7 +15,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { AGENT_EFFORTS, AgentEffort, describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { isEffortKnownUnsupported } from '../../aiAgent/common/agentEffort.js';
-import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, insertCardReference, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, insertCardReference, allRoundsSteps, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -30,6 +30,7 @@ import { REFERENCE_CHECK } from '../../aiAgent/common/referenceCheck.js';
 import { ANSWER_CHECK } from '../../aiAgent/common/answerAccuracy.js';
 import { IPermissionHint } from '../../aiAgent/common/permissionHint.js';
 import { IPermissionHintCard } from '../../aiAgent/browser/permissionHintRunner.js';
+import { IRunListSource, runListButton } from './aiAgentRunListView.js';
 import { createModelPickerField } from './modelPickerField.js';
 import { intentStepLinks, LAZY_FROM, renderIntentTimeline, rowsToDraw, treeKey } from '../../aiAgent/browser/intentTimelineView.js';
 import { appendAnswerWithStepLinks, appendWithStepLinks, IStepLinks } from '../../aiAgent/browser/stepLinks.js';
@@ -967,6 +968,10 @@ export interface IAiAgentRunViewState {
 	readonly interrupted?: IAiAgentRunInProgress;
 	/** CI-254: the card has a run log (also while it runs): opens it (undefined: no log, no button). */
 	readonly openLog?: () => void;
+	/** UI-211: all runs of the card (the arrow next to "Open run log"). */
+	readonly runList?: IRunListSource;
+	/** UI-211: a running continued run: the steps of the rounds before this one. */
+	readonly earlierSteps?: number;
 }
 
 const CHANGE_ICONS: Readonly<Record<AiAgentChangeKind, ThemeIcon>> = {
@@ -1520,8 +1525,8 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 	})];
 	if (state.running || rec) {
 		const statusText = state.running
-			? formatRunStatusLine({ step: state.step ?? 0, maxSteps: state.maxSteps, toolCalls: state.toolCalls ?? 0, durationMs: Date.now() - (state.startedAt ?? Date.now()), tokens: state.tokens ?? 0 })
-			: `${rec!.steps} step${rec!.steps === 1 ? '' : 's'} · ${rec!.toolCalls} tool call${rec!.toolCalls === 1 ? '' : 's'} · ${Math.round(rec!.durationMs / 1000)} s · ${formatTokens(rec!.usage.total)} tokens${rec!.usage.estimated ? ' (estimated)' : ''}${rec!.model ? ` · ${rec!.model}` : ''}${rec!.lastExecuted ? ` · Executed: ${formatRunTime(rec!.lastExecuted)}` : ''}`;
+			? formatRunStatusLine({ step: state.step ?? 0, maxSteps: state.maxSteps, toolCalls: state.toolCalls ?? 0, durationMs: Date.now() - (state.startedAt ?? Date.now()), tokens: state.tokens ?? 0, earlierSteps: state.earlierSteps })
+			: `${rec!.steps} step${rec!.steps === 1 ? '' : 's'}${allRoundsSteps(rec!.steps, rec!.allRounds && rec!.allRounds.steps - rec!.steps)} · ${rec!.toolCalls} tool call${rec!.toolCalls === 1 ? '' : 's'} · ${Math.round(rec!.durationMs / 1000)} s · ${formatTokens(rec!.usage.total)} tokens${rec!.usage.estimated ? ' (estimated)' : ''}${rec!.model ? ` · ${rec!.model}` : ''}${rec!.lastExecuted ? ` · Executed: ${formatRunTime(rec!.lastExecuted)}` : ''}`;
 		parts.push({
 			key: 'status', sig: '', create: () => {
 				const statusRow = $('div.ai-agent-status', { style: `${HINT_STYLE} display: flex; align-items: center; gap: 6px; flex-wrap: wrap;` });
@@ -1541,7 +1546,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		}
 	}
 	if (state.openLog) {
-		parts.push(still('log', '', () => {
+		parts.push(still('log', state.runList?.key, () => {
 			const row = $('div.acc-row.ai-agent-log-row', { style: 'display: flex;' });
 			const open = append(row, accButton('Open run log', 'secondary', { icon: Codicon.output, small: true, className: 'ai-agent-open-log-btn', attrs: { title: 'Every step of this run by plan item, also while it runs' } })) as HTMLButtonElement;
 			open.onclick = e => {
@@ -1549,6 +1554,10 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 				e.stopPropagation();
 				view.state.openLog?.();
 			};
+			if (state.runList) {
+				row.classList.add('ai-agent-log-split');
+				append(row, runListButton(() => view.state.runList));
+			}
 			return row;
 		}));
 	}
