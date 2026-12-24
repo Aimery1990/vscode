@@ -748,6 +748,40 @@ export function describeQuizResult(r: IQuizResult | undefined): string {
 	return `Score ${r.score} / ${r.maxScore} (attempt ${r.attempt}, ${formatSeconds(r.durationMs / 1000)})${pend}`;
 }
 
+// ---------------- the folded card (UI-213) ----------------
+
+export interface IQuizTypeGroup {
+	readonly type: QuizQuestionType;
+	/** The questions of this type with their place in the whole quiz (their number is index + 1). */
+	readonly entries: readonly { readonly q: IQuizQuestion; readonly index: number }[];
+}
+
+/** The questions by type; the types in the order they first appear, the questions keep their numbers. */
+export function quizTypeGroups(questions: readonly IQuizQuestion[]): IQuizTypeGroup[] {
+	const groups = new Map<QuizQuestionType, { q: IQuizQuestion; index: number }[]>();
+	questions.forEach((q, index) => {
+		const list = groups.get(q.type);
+		if (list) { list.push({ q, index }); } else { groups.set(q.type, [{ q, index }]); }
+	});
+	return [...groups].map(([type, entries]) => ({ type, entries }));
+}
+
+/** The learner gave an answer (fill in the blanks: every blank has text). */
+export function isQuizAnswered(q: IQuizQuestion, answer: QuizAnswer | undefined): boolean {
+	if (typeof answer === 'string') {
+		return !!answer.trim();
+	}
+	if (!answer?.length) {
+		return false;
+	}
+	return q.type !== 'fill' || (answer.length >= (q.blanks?.length ?? 0) && Array.from(answer).every(a => !!a?.trim()));
+}
+
+/** A question as one line of text; a question with media only names its files. */
+export function quizStemLine(content: QuizContent | undefined): string {
+	return (contentText(content) || contentText(content, true)).replace(/\s+/g, ' ').trim() || 'No text yet';
+}
+
 /** What the card publishes in a run: the last result with its sentence, or the question count. */
 export function quizMainOutput(config: IQuizConfig, value: IQuizTicketValue | undefined): Record<string, unknown> {
 	const r = value?.quizLastResult;
