@@ -74,9 +74,9 @@ export class CommandTimes {
 }
 
 /** What a stopped command is told with its output so far. */
-export function timeLimitAdvice(r: { readonly durationMs: number; readonly lastOutputMs?: number }): string {
+export function timeLimitAdvice(r: { readonly durationMs: number; readonly lastOutputMs?: number }, redirected = false): string {
 	const quiet = r.lastOutputMs === undefined ? undefined : Math.round((r.durationMs - r.lastOutputMs) / 1000);
-	const far = quiet === undefined ? 'It printed nothing.' : quiet >= 10 ? `Its last output came ${quiet} s before the end, so it may have been waiting for something.` : 'It was still printing.';
+	const far = redirected ? 'Its output went to the file in output_in_files.' : quiet === undefined ? 'It printed nothing.' : quiet >= 10 ? `Its last output came ${quiet} s before the end, so it may have been waiting for something.` : 'It was still printing.';
 	return `${far} The output so far is kept. Run it in smaller parts, or with background: true and look at it later.`;
 }
 

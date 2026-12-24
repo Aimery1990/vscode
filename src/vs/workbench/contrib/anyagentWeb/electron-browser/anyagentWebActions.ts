@@ -553,7 +553,7 @@ export class AnyAgentWebActions {
 			// answered while its place was looked up: not waiting any more
 			if (permissionRequests.isWaiting(r.id)) {
 				const w = webPermissionRequest(r, undefined, 0, safe);
-				waiting.push({ id: r.id, heading: w.heading, icon: w.icon, who: safe(r.who), ...place });
+				waiting.push({ id: r.id, heading: w.plain?.title ?? w.heading, icon: w.icon, who: safe(r.who), ...place });
 			}
 		}
 		return { waiting };

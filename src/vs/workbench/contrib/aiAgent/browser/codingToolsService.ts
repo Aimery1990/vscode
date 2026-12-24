@@ -34,17 +34,18 @@ import { RunLogProtection } from './runLogProtection.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
 import { CommandTimes, newOutput, outputFileText, slowParts, timeLimitAdvice, wholeLines } from '../common/slowCommands.js';
 import { changeFeedback } from '../common/changeFeedback.js';
-import { closedByNumberNote, closesByName, IKillByNumber, judgeKills, killReason, KillPlatform, killsOf, notRunBecauseOfKill, scriptsOf, withoutKills } from '../common/killTargets.js';
+import { closedByNumberNote, closesByName, IKillByNumber, judgeKills, closedPrograms, killReason, KillPlatform, killsOf, notRunBecauseOfKill, scriptsOf, withoutKills } from '../common/killTargets.js';
 import { commandUseFields, programNewsText } from '../common/commandUseText.js';
 import { commandProcessesNote, runProcessesNote, shortProcessLabel } from '../common/startedProcessesText.js';
 import { builtInNameGlobs, builtInNameRules, isInsideLocation, normalizeLocation } from '../common/agentProtection.js';
 import { injectExcludes, isContentSource } from '../common/commandInjection.js';
 import { commandShape, ICommandShape, shapeShowsName, shapeShowsText } from '../common/leftOutCheck.js';
 import { IAgentPermissionsService, IProtectedLookup } from './agentPermissionsService.js';
-import { isComponentTool } from '../common/componentTools.js';
-import { attachmentPathsOf, buildPermissionRequest, buildProjectRequest, buildProtectedRequest, buildWaitRequest, buildRiskRequest, centralSettingForPermission, foldersToOffer, IPermissionAnswer, IPermissionRequest, nearestProjectFolder, PermissionAsker, PROJECT_CHANGE_PERMISSIONS, requestFolders } from '../common/permissionRequest.js';
+import { isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
+import { attachmentPathsOf, buildPermissionRequest, buildProjectRequest, buildProtectedRequest, buildWaitRequest, buildRiskRequest, centralSettingForPermission, foldersToOffer, IPermissionAnswer, IPermissionRequest, IRequestPlace, nearestProjectFolder, PermissionAsker, PROJECT_CHANGE_PERMISSIONS, requestFolders } from '../common/permissionRequest.js';
 import { parseMemoryFile, WORKSPACE_MEMORY_SUBPATH } from '../../centeredChat/common/agentMemory.js';
 import { runComponentToolById } from './componentToolsRun.js';
+import { IWriteTarget, OwnWrites, writeTargetsOf } from './ownWrites.js';
 import { CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, centralAlsoAllowedOf, CentralCodingMode, centralCodingPermissionsOf, centralModeOf } from '../common/agentCentralSettings.js';
 import { formatOutline, outlineOf } from '../../../../platform/projectMap/common/projectOutline.js';
 import { symbolsNamed } from '../../../../platform/projectMap/common/projectMapIndex.js';
@@ -91,6 +92,8 @@ export interface ICodingToolRun {
 	 * excludes, output filtering): the step row offers the user "Allow access…"; never part of `text`.
 	 */
 	readonly leftOut?: readonly string[];
+	/** UI-210: where the call would run, for its permission request; never part of `text`. */
+	readonly place?: IRequestPlace;
 }
 
 /**
@@ -102,7 +105,7 @@ export interface ICodingToolRun {
  */
 export type ICodingAsk =
 	| { readonly kind: 'change'; readonly project: string; readonly permission: string; readonly command?: string; readonly reason?: string }
-	| { readonly kind: 'high'; readonly project: string; readonly command: string; readonly risks: readonly RiskKind[]; readonly reason: string }
+	| { readonly kind: 'high'; readonly project: string; readonly command: string; readonly risks: readonly RiskKind[]; readonly reason: string; readonly programs?: readonly string[] }
 	| { readonly kind: 'outside' }
 	| { readonly kind: 'protected'; readonly hit: IProtectedPathHit; readonly neutralFolder: string; readonly workspace?: string }
 	/** CI-217: the 10 s card: protection would change this result and no grant applies (never seen by the model). */
@@ -284,6 +287,8 @@ interface ICommandJob {
 	readonly closed: readonly { readonly path: string }[];
 	readonly listing: boolean;
 	readonly leftBefore: readonly string[];
+	/** CI-267: the files its output goes to instead of to the agent (>, tee). */
+	readonly redirects: readonly string[];
 	readonly compared: ReadonlyMap<string, string | undefined> | undefined;
 	readonly repos: readonly IRepoBefore[];
 	/** The output the agent already got. */
@@ -329,6 +334,10 @@ const STOP_WAIT_MS = 12_000;
 /** Shorter output is in the result (also when older results are shortened), so no file is written. */
 const OUTPUT_FILE_MIN_CHARS = 1000;
 const MAX_OUTPUT_FILES = 50;
+/** CI-267: so much of the end of a file that takes a command's output is shown. */
+const REDIRECT_END_BYTES = 6000;
+/** CI-267: the runs and chats whose own files are remembered. */
+const MAX_RUNS_WRITES = 60;
 
 /** CI-192: a large file read without a range: its outline (at most this much) and a first part of this size. */
 const BIG_FILE_OUTLINE_LINES = 150;
@@ -404,9 +413,50 @@ export class CodingToolsService implements ICodingToolsService {
 		return { text: refusalResultFor(ctx, oneFolderRefusal(refusals), { allowed_folders: ctx.allowedFolders }), isError: true };
 	}
 
+	/** CI-267: what the runs (and Agent Central's chats) wrote themselves; kept after a run for its Continue. */
+	private readonly ownWrites = new Map<string, OwnWrites>();
+	/** CI-267: the same by the ID of the run's restore points, which Continue goes on with. */
+	private readonly ownWritesOfPoints = new Map<string, OwnWrites>();
+
+	private static runKey(ctx: ICodingToolContext): string {
+		return ctx.commandRunId ?? `chat:${ctx.chatId ?? CENTRAL_RUN}`;
+	}
+
+	private ownWritesOf(ctx: ICodingToolContext): OwnWrites {
+		const key = CodingToolsService.runKey(ctx);
+		let own = this.ownWrites.get(key);
+		if (!own) {
+			own = new OwnWrites(this.fileService, this.path, p => this.realpath(p));
+			this.ownWrites.set(key, own);
+			if (this.ownWrites.size > MAX_RUNS_WRITES) {
+				this.ownWrites.delete(this.ownWrites.keys().next().value!);
+			}
+		}
+		return own;
+	}
+
+	/** CI-267: `ctx` with what the run wrote itself readable. */
+	private withOwnWrites(ctx: ICodingToolContext): ICodingToolContext {
+		const own = this.ownWrites.get(CodingToolsService.runKey(ctx));
+		return own ? { ...ctx, ownWrites: real => own.covers(real) } : ctx;
+	}
+
+	/** CI-267: whether a path the call names is one the run wrote itself (it may read that also without "Read files"). */
+	private async isOwn(raw: unknown, ctx: ICodingToolContext): Promise<boolean> {
+		const r = ctx.ownWrites && typeof raw === 'string' && raw.trim() ? await resolveAllowedPath(this.path, ctx, raw, p => this.realpath(p)) : undefined;
+		return !!r && !isError(r) && !!await ctx.ownWrites!(r.real);
+	}
+
+	/** CI-267: a path with $TMPDIR and $HOME put in; undefined: only the shell knows it, or it is a pattern. */
+	private static knownPath(raw: string): string | undefined {
+		const t = raw.replace(/^\$(?:\{(TMPDIR|HOME)\}|(TMPDIR|HOME)\b)/, (m, a, b) => processEnv[a ?? b]?.replace(/[\\/]+$/, '') || m);
+		return /[$`*?{}[\]]/.test(t) ? undefined : t;
+	}
+
 	/** CI-253: the context of a call that only reads: the folders of `readFolders` count as allowed ones for it. */
 	private async contextFor(toolId: string, args: Record<string, unknown>, ctxIn: ICodingToolContext): Promise<ICodingToolContext> {
-		let ctx = ctxIn;
+		// CI-267: also what it wrote itself (a command that changes things may only run there)
+		let ctx = [...READING_TOOLS, RUN_COMMAND_TOOL, RUN_COMPONENT_TOOL].includes(toolId) ? this.withOwnWrites(ctxIn) : ctxIn;
 		const outputs = await this.runStates.get(ctx.commandRunId ?? CENTRAL_RUN)?.folder?.catch(() => undefined);
 		const namesOutputs = !!outputs && Object.values(args).some(v => typeof v === 'string' && v.includes(this.path.basename(outputs)));
 		if (!ctx.readFolders?.length && !namesOutputs) {
@@ -653,7 +703,8 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		let home: string | undefined;
 		// CI-253: a file of the workspace the card may read can be attached; one request for every other folder
-		const readable = ctx.permissions.includes('files.read') ? await this.withReadFolders(ctx) : ctx;
+		// CI-267: and one the run wrote itself
+		const readable = this.withOwnWrites(ctx.permissions.includes('files.read') ? await this.withReadFolders(ctx) : ctx);
 		const outside: IAccessRefusal[] = [];
 		for (const raw of paths) {
 			let p = raw.replace(/^file:\/\//, '');
@@ -755,8 +806,26 @@ export class CodingToolsService implements ICodingToolsService {
 		const ctx = await this.contextFor(toolId, args, ctxIn);
 		const r = await this.withProgramNews(ctx, this.withEndedJobs(ctx, this.closedAsFolder(ctx, await this.runWithCleanMaps(toolId, args, ctx, token))));
 		this.noteOwnChange(ctx, r.file);
+		if (r.file?.after !== undefined) {
+			await this.ownWritesOf(ctx).wrote(r.file.path);
+		}
 		// CI-217: the request of a protected location knows the run's workspace (the "This workspace" scope)
-		return r.ask?.kind === 'protected' && ctxIn.workspaceCode ? { ...r, ask: { ...r.ask, workspace: ctxIn.workspaceCode } } : r;
+		const asked = r.ask?.kind === 'protected' && ctxIn.workspaceCode ? { ...r, ask: { ...r.ask, workspace: ctxIn.workspaceCode } } : r;
+		return r.isError ? { ...asked, place: await this.placeOf(args, ctx, r.ask) } : asked;
+	}
+
+	/** UI-210: the folder a refused call would run in, for the whole paths of its permission request. */
+	private async placeOf(args: Record<string, unknown>, ctx: ICodingToolContext, ask: ICodingAsk | undefined): Promise<IRequestPlace> {
+		let home: string | undefined;
+		try {
+			home = (await this.instantiationService.invokeFunction(a => a.get(IPathService)).userHome({ preferLocal: true })).fsPath;
+		} catch {
+			home = undefined;
+		}
+		const first = ctx.allowedFolders[0];
+		const cwd = str(args.cwd)?.trim().replace(/^~(?=$|[\\/])/, m => home ?? m);
+		const at = cwd && first ? this.path.resolve(first, cwd) : cwd || first;
+		return { ...(at ? { cwd: at } : {}), ...(home ? { home } : {}), ...(ask?.kind === 'high' && ask.programs ? { programs: ask.programs } : {}) };
 	}
 
 	/**
@@ -858,7 +927,12 @@ export class CodingToolsService implements ICodingToolsService {
 					return risky;
 				}
 				try {
+					const own = toolId === RUN_COMPONENT_TOOL ? this.ownWritesOf(ctx) : undefined;
+					const watch = await own?.begin(this.componentWrites(args, ctx));
 					const r = await runComponentToolById(toolId, args, ctx, resolve, token);
+					if (own && watch) {
+						await own.end(watch, !!r.ran);
+					}
 					return withHit({ text: maskSecretsInTextForWeb(r.text), isError: r.isError, ...(r.ran ? { component: r.ran } : {}) });
 				} catch (err) {
 					return fail(`${toolId} failed. Original error: ${maskSecretsInTextForWeb(errText(err))}`);
@@ -883,7 +957,7 @@ export class CodingToolsService implements ICodingToolsService {
 		const target = toolId === RUN_COMMAND_TOOL ? args.cwd : toolId === LIST_FILES_TOOL || toolId === SEARCH_FILES_TOOL ? args.folder : args.path;
 		ctx = this.withProjectGrant(ctx, target);
 		// write_file needs Create or Change (decided below); run_command by its kind (CI-216); the others their own permission
-		if (toolId !== WRITE_FILE_TOOL && toolId !== RUN_COMMAND_TOOL && !def.permissions.some(p => ctx.permissions.includes(p))) {
+		if (toolId !== WRITE_FILE_TOOL && toolId !== RUN_COMMAND_TOOL && !def.permissions.some(p => ctx.permissions.includes(p)) && !(READING_TOOLS.includes(toolId) && await this.isOwn(target, ctx))) {
 			return this.withChangeAsk(refusePermission(ctx, def.permissions[0], `Not run: ${ctx.who} may not use ${toolId} (it needs "${def.permissions.map(p => permissionById(p)?.label ?? p).join('" or "')}").`), ctx, target);
 		}
 		try {
@@ -913,6 +987,13 @@ export class CodingToolsService implements ICodingToolsService {
 		} catch (err) {
 			return fail(`${toolId} failed. Original error: ${maskSecretsInTextForWeb(errText(err))}`);
 		}
+	}
+
+	/** CI-267: the paths the settings of a component name: what it makes there is the run's own. */
+	private componentWrites(args: Record<string, unknown>, ctx: ICodingToolContext): IWriteTarget[] {
+		const config = args.config && typeof args.config === 'object' ? args.config as Record<string, unknown> : {};
+		const cwd = str(config.shellCwd)?.trim() || ctx.allowedFolders[0] || '';
+		return Object.values(config).flatMap(v => typeof v === 'string' ? writeTargetsOf(v, v === config.shellScript ? classifyCommand(v, isWindows) : undefined, (base, p) => this.commandPath(base.reduce((d, b) => this.commandPath(d, b), cwd), p), CodingToolsService.knownPath) : []);
 	}
 
 	/** CI-216: a Shell component whose script is high risk asks every time (also with "Run commands"). */
@@ -1006,7 +1087,7 @@ export class CodingToolsService implements ICodingToolsService {
 		const cls = classifyCommand(command, isWindows);
 		const reason = `${cls.kind === 'high' ? `${cls.reason}, and it ` : ''}${killReason(verdict.foreign, label)}`;
 		const project = this.permissionsService.projectOf(cwd, ctx.allowedFolders) ?? ctx.allowedFolders[0] ?? cwd;
-		return { byNumber: [], refused: { ...fail('Not run: this command needs the user\'s OK (it closes programs this run did not start).'), ask: { kind: 'high', project, command, risks: ['programs'], reason } } };
+		return { byNumber: [], refused: { ...fail('Not run: this command needs the user\'s OK (it closes programs this run did not start).'), ask: { kind: 'high', project, command, risks: ['programs'], reason, programs: closedPrograms(verdict.foreign, label) } } };
 	}
 
 	/** CI-265: closes the programs of this run that a part of the line meant, each by its number; what the result says. */
@@ -1428,7 +1509,7 @@ export class CodingToolsService implements ICodingToolsService {
 		// (the paths of the files are real paths; the folder may be reached through a link)
 		const first = ctx().allowedFolders[0];
 		const base = first ? await this.realpath(first) ?? first : '';
-		return RestorePointRun.open({
+		const points = await RestorePointRun.open({
 			files: this.fileService,
 			root: URI.joinPath(this.environmentService.userRoamingDataHome, 'anyagent', 'restorePoints'),
 			isProtected: async path => !!(await this.permissionsService.lookup(p.dirname(path), ctx().allowedFolders, undefined, undefined, true)).isProtected(path),
@@ -1452,6 +1533,16 @@ export class CodingToolsService implements ICodingToolsService {
 				return out;
 			}
 		}, key, id);
+		// CI-267: Continue of the same card (in this window) goes on with what the run wrote itself
+		const before = id ? this.ownWritesOfPoints.get(`${key}|${id}`) : undefined;
+		if (before) {
+			this.ownWrites.set(CodingToolsService.runKey(ctx()), before);
+		}
+		this.ownWritesOfPoints.set(`${key}|${points.id}`, this.ownWritesOf(ctx()));
+		if (this.ownWritesOfPoints.size > MAX_RUNS_WRITES) {
+			this.ownWritesOfPoints.delete(this.ownWritesOfPoints.keys().next().value!);
+		}
+		return points;
 	}
 
 	private async runRestorePoints(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun> {
@@ -2200,10 +2291,12 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		const listing = cls.paths.some(x => x.role === 'list') || cls.segments.some(x => ['ls', 'tree', 'du', 'find'].includes(x.name));
 		const project = this.permissionsService.projectOf(g.real, ctx.allowedFolders) ?? g.folder;
-		const kind: CommandKind = checked.outside && cls.kind !== 'read' ? 'high' : cls.kind;
-		const reason = checked.outside && cls.kind !== 'read' ? `${cls.kind === 'high' ? `${cls.reason}, and it ` : ''}changes things outside this project` : cls.reason;
+		// CI-267: a folder the run made itself is no project: changes in it count like any outside the project
+		const outside = checked.outside || !!g.own;
+		const kind: CommandKind = outside && cls.kind !== 'read' ? 'high' : cls.kind;
+		const reason = outside && cls.kind !== 'read' ? `${cls.kind === 'high' ? `${cls.reason}, and it ` : ''}changes things outside this project` : cls.reason;
 		// CI-217: each high-risk kind needs its own grant
-		const risks: RiskKind[] = kind === 'high' ? [...new Set<RiskKind>([...(cls.kind === 'high' ? cls.risks : []), ...(checked.outside ? ['outside' as const] : [])])] : [];
+		const risks: RiskKind[] = kind === 'high' ? [...new Set<RiskKind>([...(cls.kind === 'high' ? cls.risks : []), ...(outside ? ['outside' as const] : [])])] : [];
 		const approved = !!ctx.approvedCommands?.includes(command);
 		// CI-217: "Run commands" ticked on an AI Agent card is consent for every command (protected locations still ask)
 		const consent = !!ctx.commandsConsent && ctx.permissions.includes('commands.run');
@@ -2277,9 +2370,12 @@ export class CodingToolsService implements ICodingToolsService {
 			this.commandRuns.set(ctx.commandRunId, new Map());
 		}
 		const job: ICommandJob = {
+			redirects: cls.paths.filter(x => x.redirect && !!CodingToolsService.knownPath(x.path)).map(x => this.commandPath(x.base.reduce((d, b) => this.commandPath(d, b), g.real), CodingToolsService.knownPath(x.path)!)),
 			id: background ? `bg${++run.lastJob}` : '', opId: generateUuid(), svc, run, command, cwd: g.real, project: project0 ?? g.real, timeoutSec, startedAt: Date.now(), ctx, checked, closed, listing, leftBefore, compared, repos,
 			shown: { stdout: '', stderr: '' }, ownFiles: new Map(), ownCommits: new Set(), edited: new Set(), changed: { files: [], commits: [] }, finished: Promise.resolve()
 		};
+		const own = this.ownWritesOf(ctx);
+		const watch = kind === 'read' ? undefined : await own.begin(writeTargetsOf(command, cls, (base, p) => this.commandPath(base.reduce((d, b) => this.commandPath(d, b), g.real), p), CodingToolsService.knownPath));
 		const finished = (async () => {
 			let r: IGitExecResult;
 			try {
@@ -2299,12 +2395,18 @@ export class CodingToolsService implements ICodingToolsService {
 				});
 			} catch (err) {
 				if (!background) {
+					if (watch) {
+						await own.end(watch, false);
+					}
 					throw err;
 				}
 				r = { exitCode: -1, stdout: '', stderr: '', durationMs: Date.now() - job.startedAt, timedOut: false, error: errText(err) };
 			}
 			if (!r.cancelled && r.exitCode !== -1) {
 				run.times.add(parts, r.durationMs, r.timedOut || r.stoppedFor ? 'stopped' : r.exitCode === 0 ? 'passed' : 'failed');
+			}
+			if (watch) {
+				await own.end(watch, r.exitCode !== -1, /\bmktemp\b/.test(command) ? await this.tempPathsIn(r.stdout) : []);
 			}
 			job.changed = await this.changedByCommand(job);
 			for (const other of run.jobs.values()) {
@@ -2333,6 +2435,55 @@ export class CodingToolsService implements ICodingToolsService {
 		} finally {
 			listener.dispose();
 		}
+	}
+
+	/** CI-267: the paths in the system's temporary folders that an output names. */
+	private async tempPathsIn(output: string): Promise<string[]> {
+		const roots = await this.tempFolders();
+		return [...new Set(output.split(/[\s'"`:,;()]+/))].filter(t => this.path.isAbsolute(t) && roots.some(r => t.startsWith(r + this.path.sep) && t.length > r.length + 1)).slice(0, 20);
+	}
+
+	private async tempFolders(): Promise<string[]> {
+		const named = [processEnv['TMPDIR'], processEnv['TEMP'], processEnv['TMP'], ...(isWindows ? [] : ['/tmp', '/var/tmp'])].filter(f => !!f).map(f => this.path.normalize(f!).replace(/[\\/]+$/, ''));
+		return [...new Set([...named, ...(await Promise.all(named.map(f => this.realpath(f)))).filter(f => !!f).map(f => f!)])];
+	}
+
+	/** CI-267: the end of the files the output of a command goes to: nothing else shows what it did when it was stopped or still runs. */
+	private async redirectedOutput(job: ICommandJob): Promise<Record<string, string> | undefined> {
+		const ctx = this.withOwnWrites(this.protect(job.ctx));
+		const out: Record<string, string> = {};
+		for (const file of [...new Set(job.redirects)].slice(0, 3)) {
+			try {
+				const r = await resolveAllowedPath(this.path, ctx, file, p => this.realpath(p));
+				if (isError(r) || isLikelySecretPath(r.real)) {
+					continue;
+				}
+				const uri = URI.file(r.real);
+				const { size, mtime } = await this.fileService.stat(uri);
+				if (mtime < job.startedAt - 1500 || !size) {
+					continue;
+				}
+				const position = Math.max(0, size - REDIRECT_END_BYTES);
+				const text = (await this.fileService.readFile(uri, { position, length: REDIRECT_END_BYTES })).value.toString();
+				// (a first line that is cut could not be checked)
+				const clean = await this.cleanOutput(job, { stdout: position ? text.slice(text.indexOf('\n') + 1) : text, stderr: '' });
+				out[file] = `${position ? '… [only its end] …\n' : ''}${clean.stdout}`;
+			} catch { /* not written yet, or not readable */ }
+		}
+		return Object.keys(out).length ? out : undefined;
+	}
+
+	/** CI-267: said once per run: writing the output to a temporary file is not needed. */
+	private async redirectTip(job: ICommandJob): Promise<string | undefined> {
+		if (!job.redirects.length || job.run.warned.has('redirect')) {
+			return undefined;
+		}
+		const roots = await this.tempFolders();
+		if (!job.redirects.some(f => roots.some(r => f.startsWith(r + this.path.sep)))) {
+			return undefined;
+		}
+		job.run.warned.add('redirect');
+		return 'No need to send output to a temporary file: without "> file" it is in this result, and all of a long output is in output_file.';
 	}
 
 	/** CI-247 / CI-251: the files and commits a command made, without what the agent itself changed while it ran (CI-260). */
@@ -2390,12 +2541,16 @@ export class CodingToolsService implements ICodingToolsService {
 		const all = formatCommandResult({ ...r, stdout, stderr, cancelled }, command, job.cwd, job.timeoutSec);
 		const file = await this.saveOutput(job, stdout, stderr, r.stoppedFor ? 'stopped by AnyAgent' : String(all.status));
 		const fresh = job.id ? this.freshOutput(job, stdout, stderr) : undefined;
+		const redirected = r.timedOut || cancelled || r.stoppedFor ? await this.redirectedOutput(job) : undefined;
+		const tip = await this.redirectTip(job);
 		const data: Record<string, unknown> = {
 			...formatCommandResult({ ...r, stdout, stderr, cancelled }, command, job.cwd, job.timeoutSec, file),
 			...(fresh ?? {}),
 			...(job.protectedOutput ? { output_file: PROTECTED_NOT_RECORDED } : {}),
 			...(job.id ? { background_id: job.id, ...(cancelled ? { status: 'stopped as you asked' } : {}) } : {}),
-			...(r.timedOut ? { advice: timeLimitAdvice(r) } : {}),
+			...(redirected ? { output_in_files: redirected } : {}),
+			...(tip ? { tip } : {}),
+			...(r.timedOut ? { advice: timeLimitAdvice(r, !!redirected) } : {}),
 			...(job.edited.size ? { changed_meanwhile: `While it ran you changed ${[...job.edited].slice(-5).join(', ')}: it may have used the older version.` } : {}),
 			...(job.closedNote ? { closed_programs: job.closedNote } : {}),
 			...(processes ? { processes } : {}),
@@ -2482,12 +2637,14 @@ export class CodingToolsService implements ICodingToolsService {
 		const file = await this.saveOutput(job, stdout, stderr, status);
 		leftOut.delete('');
 		leftOut.delete(CLOSED_ENTRY);
+		const redirected = await this.redirectedOutput(job);
 		const run = ok({
 			background_id: job.id, command: job.command, status,
 			running_for_sec: Math.round(r.durationMs / 1000), time_limit_sec: job.timeoutSec,
 			...(r.lastOutputMs !== undefined ? { last_output_sec_ago: Math.round((r.durationMs - r.lastOutputMs) / 1000) } : {}),
 			...(file || job.protectedOutput ? { output_file: file ?? PROTECTED_NOT_RECORDED } : {}),
 			...this.freshOutput(job, stdout, stderr),
+			...(redirected ? { output_in_files: redirected } : {}),
 			next: `Go on with other work. Later: background_id "${job.id}" with wait_sec waits for its end, with stop: true stops it. ${job.ctx.commandRunId ? 'It is stopped when this run ends.' : 'It is stopped at its time limit or when this window closes.'}`
 		});
 		return leftOut.size ? { ...run, leftOut: [...leftOut] } : run;

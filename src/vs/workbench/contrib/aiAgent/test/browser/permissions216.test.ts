@@ -372,9 +372,9 @@ suite('CI-216 AI permissions per project and protected locations', () => {
 			const got: IPermissionAnswer[] = [];
 			const r: IPermissionRequest = buildProtectedRequest({ id: 'v1', key: 'k', asker: 'central', who: 'Agent Central', tool: 'anyagent_read_file', args: { path: '/p/private/a' }, hit: { entry, path: '/p/private/a', project: '/p' }, neutralFolder: '/p/private', why: 'read the plan', workspace: 'DEMOW' });
 			const box = renderPermissionRequest(host, r, a => got.push(a));
-			const texts = [...box.getElementsByTagName('button')].map(b => b.textContent);
+			const texts = [...box.querySelectorAll('.anyagent-permission-request-buttons button')].map(b => b.textContent);
 			assert.deepStrictEqual(texts, ['Allow access…', 'Don\'t allow']);
-			assert.match(box.textContent ?? '', /The AI's reason: read the plan/);
+			assert.match(box.textContent ?? '', /The AI's note for this step\s*read the plan/);
 			assert.match(box.textContent ?? '', /\/p\/private\/a/, 'the real path is shown to the user');
 			const click = (cls: string) => (box.getElementsByClassName(cls)[0] as HTMLButtonElement).click();
 			click('anyagent-permission-access');

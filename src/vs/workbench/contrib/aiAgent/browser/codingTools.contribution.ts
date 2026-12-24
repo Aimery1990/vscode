@@ -6,6 +6,8 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { localize } from '../../../../nls.js';
+import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
+import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
@@ -21,6 +23,8 @@ import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.
 import { IProjectMapService, ProjectMapService } from './projectMapService.js';
 import { AgentPermissionsService, IAgentPermissionsService } from './agentPermissionsService.js';
 import { PROTECTED_WAIT_DEFAULT_SECONDS, PROTECTED_WAIT_SETTING } from '../common/agentProtection.js';
+import { SHOW_REQUEST_COMMAND, showWaitingRequest } from './permissionRequests.js';
+import { setRequestCopy } from './plainRequestView.js';
 import { CodingToolsService, ICodingToolsService } from './codingToolsService.js';
 import { CENTRAL_ALSO_ALLOWED_IDS, CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING } from '../common/agentCentralSettings.js';
 
@@ -170,10 +174,12 @@ registerWorkbenchContribution2(WorkspaceCodeKnowledgeMoveContribution.ID, Worksp
 /** CI-216 (ANYAG-0927): the access rules service starts with the window, so removing a project cleans its data at once. */
 export class AgentPermissionsStartContribution implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.anyagentPermissionsStart';
-	constructor(@IAgentPermissionsService permissions: IAgentPermissionsService) {
+	constructor(@IAgentPermissionsService permissions: IAgentPermissionsService, @IClipboardService clipboard: IClipboardService) {
 		void permissions;
+		setRequestCopy(text => clipboard.writeText(text));
 	}
 }
+CommandsRegistry.registerCommand(SHOW_REQUEST_COMMAND, (_accessor, id: unknown) => showWaitingRequest(id));
 registerWorkbenchContribution2(AgentPermissionsStartContribution.ID, AgentPermissionsStartContribution, WorkbenchPhase.Eventually);
 
 /**

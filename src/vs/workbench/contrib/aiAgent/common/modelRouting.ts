@@ -163,6 +163,8 @@ export const MODEL_TASKS = {
 	'agent.check': 'fast',
 	/** CI-196: whether a card's goal needs permissions that are not ticked (a hint, judged by meaning). */
 	'agent.permissionHint': 'fast',
+	/** UI-210: one sentence for the user on what the AI wants and why, in a permission request. */
+	'agent.requestWords': 'fast',
 	/** CI-196: whether an AI Prompt card only asks for a referenced table's rows as JSON (then they are copied, no model call). */
 	'prompt.tableCopy': 'fast',
 	/** CI-160: the summary of the earlier messages of a long chat. */
