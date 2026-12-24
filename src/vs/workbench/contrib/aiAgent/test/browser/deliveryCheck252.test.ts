@@ -11,7 +11,7 @@ import { COMPLETION_CHECK_SYSTEM_PROMPT } from '../../common/completionCheck.js'
 import { effectiveAiAgentConfig, IAiAgentConfig, pickAiAgentRunRecord } from '../../common/aiAgentConfig.js';
 import { aiAgentRunStatus, formatAiAgentLog } from '../../common/aiAgentOutput.js';
 import { IAiAgentProgress } from '../../common/aiAgentProgress.js';
-import { changesText, coveringTests, coveringTestsSearch, DELIVERY_CHECK, DELIVERY_EXTRA_CALLS, DELIVERY_FINISH_NOW, DELIVERY_GRACE_CALLS, DELIVERY_MAX_REVIEWS, DELIVERY_ROUNDS, DELIVERY_SYSTEM_PROMPT, deliveryMessage, documentsNamedIn, goesBack, IDeliveryStep, readDeliveryReply, stepsText } from '../../common/deliveryCheck.js';
+import { changesText, coveringTests, coveringTestsSearch, DELIVERY_CHECK, DELIVERY_MAX_REVIEWS, DELIVERY_ROUNDS, DELIVERY_SYSTEM_PROMPT, deliveryMessage, documentsNamedIn, goesBack, IDeliveryStep, readDeliveryReply, stepsText } from '../../common/deliveryCheck.js';
 import { applyDelivery, deliveryText, IDeliveryVerdict, runShortfall } from '../../common/deliveryState.js';
 import { answeredByConclusion, IIntentTimeline, IntentTracker, itemStateText, overallProgress, timelineText, unfinishedItems } from '../../common/intentPlan.js';
 import { ITEMS_LEFT_NOTICE, runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
@@ -212,14 +212,26 @@ suite('CI-252 review of the finished work', () => {
 		assert.deepStrictEqual(record.intent!.items.map(i => i.state), ['answered', 'unchecked', 'answered']);
 	});
 
-	test('the limits: at most two rounds and three reviews; the extra work is told to finish, then its calls are not run', async () => {
+	test('the limits: at most two rounds and three reviews', async () => {
 		const endless = await runCard({ replies: n => n < work.length ? work[n] : n % 2 ? DONE : command(`open-viewer ${n}`, { plan_item: 1 }), review: () => NOT_OPENED });
 		assert.ok(endless.reviews.length <= DELIVERY_MAX_REVIEWS, String(endless.reviews.length));
 		assert.ok(endless.agent.length <= work.length + 1 + DELIVERY_ROUNDS * 2 + 1, String(endless.agent.length));
-		const busy = await runCard({ replies: (n, r) => n < work.length ? work[n] : n === work.length || userTexts(r).length && JSON.stringify(r.body).includes('Not run. ') ? DONE : command(`open-viewer ${n}`, { plan_item: 1 }), review: () => NOT_OPENED });
-		assert.strictEqual(busy.ran.filter(x => x.includes('open-viewer')).length, DELIVERY_EXTRA_CALLS + DELIVERY_GRACE_CALLS);
-		assert.strictEqual(JSON.stringify(busy.agent.at(-1)!.body).split(DELIVERY_FINISH_NOW).length - 1, 2);
-		assert.strictEqual(busy.record.stopReason, 'done');
+	});
+
+	test('AI-01: the work after the review has no limit of its own; the limits set on the card still end it', async () => {
+		// 100 calls and 20 million tokens after the review (it used to stop at 60 calls or 5 million tokens)
+		const calls = 100;
+		const opens = (n: number): ScriptedReply => ({ ...command(`open-viewer ${n}`, { plan_item: 1 }), usage: { input: 200_000, output: 100 } });
+		const replies = (n: number) => n < work.length ? work[n] : n === work.length || n > work.length + calls ? DONE : opens(n);
+		const review = (n: number) => n === 0 ? NOT_OPENED : { items: [{ n: 1, proof: [work.length + calls], missing: '' }, { n: 2, proof: [work.length + calls], missing: '' }, { n: 3, proof: [work.length + calls], missing: '' }], left_out: [], tests: [] };
+		const opened = (ran: string[]) => ran.filter(x => x.includes('open-viewer')).length;
+		const free = await runCard({ replies, review });
+		assert.deepStrictEqual([opened(free.ran), free.reviews.length, free.record.stopReason], [calls, 2, 'done']);
+		assert.ok(free.record.usage.input > 5_000_000, String(free.record.usage.input));
+		const limited = await runCard({ replies, review, config: { agentMaxSteps: 30 } });
+		assert.ok(opened(limited.ran) > 0 && opened(limited.ran) < 30, String(opened(limited.ran)));
+		const tokens = await runCard({ replies, review, config: { agentMaxTokens: 2_000_000 } });
+		assert.ok(opened(tokens.ran) > 0 && opened(tokens.ran) <= 10, String(opened(tokens.ran)));
 	});
 
 	test('a JSON answer is held back the same way, and stays valid JSON', async () => {

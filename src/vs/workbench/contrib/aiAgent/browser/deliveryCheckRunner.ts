@@ -7,7 +7,7 @@ import { describeStopReason, IAgentLoopProvider, IAgentLoopTool, IAgentToolBudge
 import { fileChangeItem, IAiAgentChange, setFileChange } from '../common/aiAgentChanges.js';
 import { IAiAgentTraceEntry } from '../common/aiAgentConfig.js';
 import { LIST_FILES_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, unifiedDiff } from '../common/codingTools.js';
-import { callWorked, coveringTests, coveringTestsSearch, DELIVERY_CHECK, DELIVERY_EXTRA_CALLS, DELIVERY_EXTRA_TOKENS, DELIVERY_GRACE_CALLS, DELIVERY_MAX_REVIEWS, DELIVERY_REVIEW_STEPS, DELIVERY_REVIEW_TOKENS, DELIVERY_SYSTEM_PROMPT, DELIVERY_TIMEOUT_MS, deliveryMessage, deliveryRequest, deliverySkippedNotice, deliveryStepText, documentsNamedIn, goesBack, IDeliveryDocument, IDeliveryStep, isNamedFile, needsDeliveryCheck, readDeliveryReply, withoutNewWork } from '../common/deliveryCheck.js';
+import { callWorked, coveringTests, coveringTestsSearch, DELIVERY_CHECK, DELIVERY_MAX_REVIEWS, DELIVERY_REVIEW_STEPS, DELIVERY_REVIEW_TOKENS, DELIVERY_SYSTEM_PROMPT, DELIVERY_TIMEOUT_MS, deliveryMessage, deliveryRequest, deliverySkippedNotice, deliveryStepText, documentsNamedIn, goesBack, IDeliveryDocument, IDeliveryStep, isNamedFile, needsDeliveryCheck, readDeliveryReply, withoutNewWork } from '../common/deliveryCheck.js';
 import { IDeliveryVerdict } from '../common/deliveryState.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { IIntentTimeline } from '../common/intentPlan.js';
@@ -44,8 +44,6 @@ export interface IDeliveryHost {
 	isReadCommand(command: string): boolean;
 	isReadTool(tool: string): boolean;
 	mask(text: string): string;
-	/** The tokens of the run so far (toward its limit). */
-	tokens(): number;
 }
 
 export interface IDeliveryReply {
@@ -67,10 +65,6 @@ export class DeliveryCheck {
 	private sentBack = 0;
 	private stepsAtAsk = 0;
 	private stepsAtReview = -1;
-	private tokensAtAsk = 0;
-	private extraTokens = 0;
-	private extraCalls = 0;
-	private callsAfterLimit = 0;
 
 	constructor(private readonly host: IDeliveryHost) { }
 
@@ -118,17 +112,6 @@ export class DeliveryCheck {
 		});
 	}
 
-	/** Before a call while the agent works on what the review found: 'finish': tell it to finish; 'stop': the call is not run any more. */
-	extraWork(): 'finish' | 'stop' | undefined {
-		if (!this.sentBack) {
-			return undefined;
-		}
-		if (++this.extraCalls <= DELIVERY_EXTRA_CALLS && this.extraTokens + this.host.tokens() - this.tokensAtAsk <= DELIVERY_EXTRA_TOKENS) {
-			return undefined;
-		}
-		return ++this.callsAfterLimit > DELIVERY_GRACE_CALLS ? 'stop' : this.callsAfterLimit === 1 ? 'finish' : undefined;
-	}
-
 	/** The agent gave its answer: the review (when the run has something to review), and what follows from it. */
 	async onAnswer(budget: IAgentToolBudget | undefined, token: CancellationToken): Promise<IDeliveryReply> {
 		const t = this.host.timeline();
@@ -145,7 +128,7 @@ export class DeliveryCheck {
 			}
 		}
 		const v = this.verdict;
-		const canGoOn = (budget?.stepsLeft === undefined || budget.stepsLeft >= 2) && (budget?.tokensLeft === undefined || budget.tokensLeft > 0) && !this.callsAfterLimit;
+		const canGoOn = (budget?.stepsLeft === undefined || budget.stepsLeft >= 2) && (budget?.tokensLeft === undefined || budget.tokensLeft > 0);
 		const back = !!v && !out.notice && canGoOn && goesBack(v, { sentBack: this.sentBack, stepsAtAsk: this.stepsAtAsk, before: this.asked }, this.steps);
 		if (out.entry && !out.notice) {
 			out = { ...out, entry: { ...out.entry, text: deliveryStepText(v, back) } };
@@ -154,8 +137,6 @@ export class DeliveryCheck {
 			return out;
 		}
 		const message = deliveryMessage(v, this.sentBack > 0);
-		this.extraTokens += this.sentBack ? this.host.tokens() - this.tokensAtAsk : 0;
-		this.tokensAtAsk = this.host.tokens();
 		this.sentBack++;
 		this.stepsAtAsk = this.steps.length;
 		this.asked = v;

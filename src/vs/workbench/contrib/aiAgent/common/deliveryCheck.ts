@@ -18,7 +18,8 @@ import { isCheckedDocument } from './referenceCheck.js';
  * those claims: a proof must be a step of this run that succeeded, not older than the item's last change of a code file (also by a command);
  * a left-out requirement must quote the request or a document word for word.
  *
- * What is open goes back to the agent (at most DELIVERY_ROUNDS times). What stays open is shown: the item gets the state
+ * What is open goes back to the agent (at most DELIVERY_ROUNDS times). That work has no limit of its own: only the
+ * limits the user set on the card end it (AI-01). What stays open is shown: the item gets the state
  * `unchecked` ("changed, not checked"), left-out requirements become one more item ("not done"). Neither counts as done.
  * The run itself does not fail for it. Pure logic; the calls are made by browser/deliveryCheckRunner.ts;
  * what the user sees is in deliveryState.ts.
@@ -34,11 +35,6 @@ export const DELIVERY_MAX_REVIEWS = DELIVERY_ROUNDS + 1;
 export const DELIVERY_TIMEOUT_MS = 180_000;
 export const DELIVERY_REVIEW_STEPS = 5;
 export const DELIVERY_REVIEW_TOKENS = 200_000;
-/** What the agent may use for the extra work, all rounds together; then it is told to finish, and later calls are not run. */
-export const DELIVERY_EXTRA_CALLS = 60;
-export const DELIVERY_EXTRA_TOKENS = 5_000_000;
-/** After it was told to finish: calls that still run (to leave the files in a working state). */
-export const DELIVERY_GRACE_CALLS = 10;
 
 const LIMITS = { goal: 12_000, rules: 4_000, spec: 40_000, steps: 45_000, changes: 70_000, leftOut: 12, text: 240 };
 
@@ -382,8 +378,6 @@ export function deliveryMessage(v: IDeliveryVerdict, again: boolean): string {
 		'Do this now with your tools, then give the whole final answer again. If something cannot be done, try it first, then say in the answer what you tried and the exact error.'
 	].join('\n');
 }
-
-export const DELIVERY_FINISH_NOW = 'The extra work after the review has reached its limit. Leave everything in a working state and give your final answer now; say what is still open.';
 
 /** When a later review could not run: what the last one found, without the items that were worked on successfully since then. */
 export function withoutNewWork(v: IDeliveryVerdict, t: IIntentTimeline, steps: readonly IDeliveryStep[], stepsAtAsk: number): IDeliveryVerdict {

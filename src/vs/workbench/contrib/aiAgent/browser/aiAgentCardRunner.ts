@@ -64,7 +64,6 @@ import { commitName, effectText, RunEvidence } from '../common/runEvidence.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import { codeWordsOf, extractReferences, IRefSource, SeenInToolResults, isCheckedDocument, judgeReferences, mergeReferenceAnswers, REFERENCE_CHECK, REFERENCE_CHECK_BY, REFERENCE_RECHECKS, referenceCheckMessage, referenceQuery, referenceStepArgs, referenceStepSummary, referenceStepText, referenceUnverifiedNotice } from '../common/referenceCheck.js';
 import { DeliveryCheck } from './deliveryCheckRunner.js';
-import { DELIVERY_FINISH_NOW } from '../common/deliveryCheck.js';
 import { deliveryText, runShortfall } from '../common/deliveryState.js';
 import { registerLeftOut } from '../common/leftOutCalls.js';
 import { webAnsweredRequests } from '../../centeredChat/common/webAnsweredRequests.js';
@@ -1064,8 +1063,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			},
 			isReadCommand: command => classifyCommand(command, isWindows).kind === 'read',
 			isReadTool: tool => readOnlyTools.has(tool),
-			mask: maskToolText,
-			tokens: () => tokensTowardLimit({ input: live.tokens, output: 0, cached: live.cached })
+			mask: maskToolText
 		});
 		/** CI-190: the access refusals of this run (a folder outside the allowed ones, a permission not ticked). */
 		const access = new AccessRefusalTracker();
@@ -1077,12 +1075,6 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const noProgress = new NoProgressTracker();
 		const invokeTool = async (call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome> => {
 			const ends = call.name === GOAL_NOT_REACHED_TOOL || call.name === SUBMIT_FINAL_ANSWER_TOOL;
-			// CI-252: the extra work after the review has a fixed limit
-			const extra = ends ? undefined : delivery.extraWork();
-			if (extra === 'stop') {
-				noProgress.onResult(call.name, DELIVERY_FINISH_NOW, true, call.args);
-				return { text: `Not run. ${lang(DELIVERY_FINISH_NOW)}`, blocked: DELIVERY_FINISH_NOW, notRun: { by: 'rule' } };
-			}
 			const repeat = ends ? undefined : fileReads.check(call.name, call.args, live.step);
 			if (repeat?.kind === 'block') {
 				const remind = noProgress.onResult(call.name, repeat.text, true, call.args) === 'remind';
@@ -1101,7 +1093,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				}
 				// CI-247: a re-read of lost content is no repeat
 				const remind = !outcome.realChange && !(repeat && !repeat.counts) && noProgress.onResult(call.name, outcome.text, !!outcome.blocked || !!repeat?.counts, call.args) === 'remind';
-				const notes = [repeat?.kind === 'reread' ? repeat.text : undefined, remind ? lang(NO_PROGRESS_NOTE) : undefined, extra ? lang(DELIVERY_FINISH_NOW) : undefined].filter((n): n is string => !!n);
+				const notes = [repeat?.kind === 'reread' ? repeat.text : undefined, remind ? lang(NO_PROGRESS_NOTE) : undefined].filter((n): n is string => !!n);
 				if (notes.length) {
 					outcome = { ...outcome, text: `${outcome.text}\n\n${notes.join('\n\n')}` };
 				}
