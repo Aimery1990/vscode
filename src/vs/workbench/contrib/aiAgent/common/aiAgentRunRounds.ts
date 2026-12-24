@@ -29,6 +29,8 @@ export interface IRunLogRound {
 	last: string;
 	/** Undefined: it has not ended (it goes on, or AnyAgent was closed). */
 	state?: Exclude<RunResult, 'running'>;
+	/** UI-216: it ended by itself with work left: the words of the card (runShortfall). */
+	open?: string;
 	/** The steps as the card counts them (turns of the model). */
 	steps?: number;
 	ms?: number;
@@ -47,6 +49,8 @@ const MAX_SUMMARY_CHARS = 6000;
 
 const str = (v: unknown) => typeof v === 'string' ? v : undefined;
 const num = (v: unknown) => typeof v === 'number' && isFinite(v) ? v : undefined;
+/** Only the words of the card, whatever a log says. */
+const openWork = (v: unknown) => v === 'Finished, not all done' || v === 'Finished, not all checked' || v === 'Goal not reached' ? v : undefined;
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /** Reads the lines of a log one after the other; a scan gives only the fields it needs. */
@@ -97,6 +101,7 @@ export class RunLogRounds {
 			now.state = state === 'running' ? 'stopped' : state;
 			now.steps = num(totals.model_turns) ?? now.steps;
 			now.ms = num(totals.duration_ms);
+			now.open = now.state === 'done' ? openWork(l.open_work) : undefined;
 		} else {
 			const turn = num(l.turn);
 			if (turn !== undefined) {
@@ -117,7 +122,7 @@ export class RunLogRounds {
 	/** The fields a `run_end` line gets. */
 	summary(): Record<string, unknown> {
 		const s = {
-			rounds: this.rounds.map(r => ({ n: r.n, at: r.at, last: r.last, state: r.state, steps: r.steps, ms: r.ms })),
+			rounds: this.rounds.map(r => ({ n: r.n, at: r.at, last: r.last, state: r.state, open: r.open, steps: r.steps, ms: r.ms })),
 			...(this.continuedFrom ? { continued_from: this.continuedFrom } : {}), ...(this.earlier ? { earlier: { rounds: this.earlier.rounds, steps: this.earlier.steps, duration_ms: this.earlier.ms, saved_at: this.earlier.savedAt } } : {}), ...(this.kept ? { earlier_kept: true } : {})
 		};
 		return JSON.stringify(s).length > MAX_SUMMARY_CHARS ? {} : s;
@@ -133,7 +138,7 @@ export class RunLogRounds {
 			if (!isRecord(r) || num(r.n) === undefined || str(r.at) === undefined || !ENDS.includes(r.state)) {
 				return undefined;
 			}
-			out.rounds.push({ n: num(r.n)!, at: str(r.at)!, last: str(r.last) ?? str(r.at)!, state: r.state as IRunLogRound['state'], steps: num(r.steps), ms: num(r.ms) });
+			out.rounds.push({ n: num(r.n)!, at: str(r.at)!, last: str(r.last) ?? str(r.at)!, state: r.state as IRunLogRound['state'], ...(openWork(r.open) ? { open: openWork(r.open) } : {}), steps: num(r.steps), ms: num(r.ms) });
 		}
 		out.continuedFrom = str(l.continued_from);
 		out.earlier = isRecord(l.earlier) ? readEarlier(l.earlier) : undefined;

@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IAiAgentRunRecord } from './aiAgentConfig.js';
+import { aiAgentOpenWork } from './aiAgentOutput.js';
 import { whatWasDone } from './aiAgentProgress.js';
 import { IAiAgentRunInProgress } from './aiAgentRunInProgress.js';
 import { runLogDuration, runLogTime } from './aiAgentRunLog.js';
@@ -25,6 +26,8 @@ export interface IRunListFacts {
 	/** The start was not recorded: it was before this time. */
 	readonly before?: string;
 	readonly state?: RunResult;
+	/** UI-216: a run that is done but left work: the words of its card, instead of "Done". */
+	readonly open?: string;
 	readonly steps?: number;
 	readonly ms?: number;
 	/** There is no full log of it. */
@@ -64,6 +67,7 @@ export interface IRunLogFacts {
 /** A run as it was saved without a log: in the card's value, or in the progress file. */
 export interface ISavedRun {
 	readonly state?: RunResult;
+	readonly open?: string;
 	readonly started?: string;
 	/** ISO time; '' when it was not recorded. */
 	readonly ended: string;
@@ -84,8 +88,9 @@ export function savedRunOfRecord(r: IAiAgentRunRecord | undefined): ISavedRun | 
 		return undefined;
 	}
 	const done = r.whatWasDone ?? (r.trace.length ? whatWasDone(r.trace, r.changes ?? []) : '');
+	const open = aiAgentOpenWork(r);
 	return {
-		state: runResultOf(r.stopReason), ended: isFinite(ended) ? r.lastExecuted : '', round: r.round ?? 1, steps: r.steps, all: { steps: r.allRounds?.steps ?? r.steps, ms: r.allRounds?.durationMs ?? r.durationMs },
+		state: runResultOf(r.stopReason), ...(open ? { open } : {}), ended: isFinite(ended) ? r.lastExecuted : '', round: r.round ?? 1, steps: r.steps, all: { steps: r.allRounds?.steps ?? r.steps, ms: r.allRounds?.durationMs ?? r.durationMs },
 		...(r.durationMs > 0 ? { ms: r.durationMs, ...(isFinite(ended) ? { started: iso(ended - r.durationMs) } : {}) } : {}),
 		text: r.progress?.text ?? (done ? `=== WHAT WAS DONE IN ROUND ${r.round ?? 1} ===\n${done}` : '')
 	};
@@ -122,7 +127,7 @@ export function buildRunList(logs: readonly IRunLogFacts[], saved: readonly (ISa
 		const state: RunResult = r.state ?? (last && l.running ? 'running' : 'interrupted');
 		const to = state === 'running' ? nowMs : Date.parse(r.last);
 		const ms = r.ms ?? (to >= from ? to - from : undefined);
-		return { started: r.at, state, from, to, ...(r.steps !== undefined ? { steps: r.steps } : {}), ...(ms !== undefined ? { ms } : {}) };
+		return { started: r.at, state, ...(r.open && state === 'done' ? { open: r.open } : {}), from, to, ...(r.steps !== undefined ? { steps: r.steps } : {}), ...(ms !== undefined ? { ms } : {}) };
 	};
 	// a log that went on in a new file is one run
 	const chains: IRunLogFacts[][] = [];
@@ -137,7 +142,16 @@ export function buildRunList(logs: readonly IRunLogFacts[], saved: readonly (ISa
 	const drawn = chains.map(chain => ({ chain, rows: chain.flatMap(l => l.rounds.rounds.map((r, index) => ({ l, r, index, f: factsOf(l, r, index === l.rounds.rounds.length - 1) }))) }));
 	// the saved run that is a round of a log
 	const inLog = saved.map(s => s && drawn.map(d => ({ d, at: d.rows.findIndex(x => Date.parse(s.ended) >= x.f.from && Date.parse(s.ended) <= x.f.to + SAVE_DELAY_MS) })).find(x => x.at >= 0));
-	inLog.forEach((x, i) => { if (x) { used.add(i); } });
+	inLog.forEach((x, i) => {
+		if (x) {
+			used.add(i);
+			// (a log from before UI-216 does not say it; the card's saved run does)
+			const f = x.d.rows[x.at].f;
+			if (saved[i]!.open && f.state === 'done') {
+				x.d.rows[x.at].f = { ...f, open: saved[i]!.open };
+			}
+		}
+	});
 	drawn.forEach(({ chain, rows }, c) => {
 		const newest = chain[chain.length - 1];
 		const first = rows[0];
@@ -166,7 +180,7 @@ export function buildRunList(logs: readonly IRunLogFacts[], saved: readonly (ISa
 			places.set(id, chain[0].rounds.kept || from < 0 ? { stem: chain[0].stem, round: 'earlier' } : { saved: from });
 			const started = first.r.n === 2 && e?.savedAt && e.ms !== undefined ? iso(Date.parse(e.savedAt) - e.ms) : undefined;
 			rounds.unshift({
-				id, label: roundsLabel(first.r.n - 1), short: true, ...(started ? { started } : { before: first.r.at }), ...(p?.state && first.r.n === 2 ? { state: p.state } : {}),
+				id, label: roundsLabel(first.r.n - 1), short: true, ...(started ? { started } : { before: first.r.at }), ...(p?.state && first.r.n === 2 ? { state: p.state, ...(p.open ? { open: p.open } : {}) } : {}),
 				...(e?.steps !== undefined ? { steps: e.steps } : {}), ...(e?.ms !== undefined ? { ms: e.ms } : {})
 			});
 		}
@@ -180,7 +194,7 @@ export function buildRunList(logs: readonly IRunLogFacts[], saved: readonly (ISa
 			return;
 		}
 		const id = `saved${i}`;
-		const facts = { short: true, ...(s.state ? { state: s.state } : {}), ...(s.steps !== undefined ? { steps: s.steps } : {}), ...(s.ms !== undefined ? { ms: s.ms } : {}) };
+		const facts = { short: true, ...(s.state ? { state: s.state } : {}), ...(s.open ? { open: s.open } : {}), ...(s.steps !== undefined ? { steps: s.steps } : {}), ...(s.ms !== undefined ? { ms: s.ms } : {}) };
 		const rounds: IRunListRound[] = [{ id: `${id}:${s.round}`, label: `Round ${s.round}`, ...timeOf(s), ...facts }];
 		if (s.round > 1) {
 			const steps = minus(s.all.steps, s.steps);
@@ -198,11 +212,11 @@ const timeOf = (s: ISavedRun) => s.started ? { started: s.started } : s.ended ? 
 /** The entry of a run with these rounds (oldest first). */
 function runOf(id: string, rounds: readonly IRunListRound[]): IRunListEntry {
 	const { started, before } = rounds[0];
-	const { state } = rounds[rounds.length - 1];
+	const { state, open } = rounds[rounds.length - 1];
 	const steps = sum(rounds.map(r => r.steps));
 	const ms = sum(rounds.map(r => r.ms));
 	return {
-		id, ...(started ? { started } : before ? { before } : {}), ...(state ? { state } : {}), ...(steps !== undefined ? { steps } : {}), ...(ms !== undefined ? { ms } : {}),
+		id, ...(started ? { started } : before ? { before } : {}), ...(state ? { state } : {}), ...(open ? { open } : {}), ...(steps !== undefined ? { steps } : {}), ...(ms !== undefined ? { ms } : {}),
 		...(rounds.every(r => r.short) ? { short: true } : {}), rounds: rounds.length > 1 ? [...rounds].reverse() : []
 	};
 }
@@ -247,7 +261,7 @@ export function whatWasDoneOnly(masked: string): string {
 /** The page that opens for a run without a log. `text`: RunLogProtection.shortRecord. */
 export function shortRecordPage(card: string, ticket: string | undefined, s: ISavedRun, text: string): string {
 	const facts: [string, string | undefined][] = [
-		['Started', s.started ? runLogTime(s.started) : undefined], ['Result', s.state ? RUN_RESULT_LABELS[s.state] : undefined], ['Round', s.round > 1 ? String(s.round) : undefined],
+		['Started', s.started ? runLogTime(s.started) : undefined], ['Result', s.open ?? (s.state ? RUN_RESULT_LABELS[s.state] : undefined)], ['Round', s.round > 1 ? String(s.round) : undefined],
 		['Steps', s.steps === undefined ? undefined : s.round > 1 && s.all.steps !== undefined ? `${s.steps} in this round, ${s.all.steps} in all rounds` : String(s.steps)], ['Time', s.ms !== undefined ? runLogDuration(s.ms) : undefined]
 	];
 	const plain = (t: string) => t.replace(/\s+/g, ' ').replace(/[<>*_[\]#`|\\]/g, c => `\\${c}`);

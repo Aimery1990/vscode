@@ -83,14 +83,16 @@ function createRow(id: string, round: boolean, onOpen: () => void): IRow {
 			text(label, name ?? '');
 			text(when, w.when);
 			text(short, f.short ? SHORT_RECORD_ONLY : '');
-			text(word, f.state ? RUN_RESULT_LABELS[f.state] : '');
+			const said = f.open ?? (f.state ? RUN_RESULT_LABELS[f.state] : '');
+			const kind = f.open ? 'open' : f.state ?? '';
+			text(word, said);
 			text(steps, w.steps);
 			text(time, w.time);
-			if (result.getAttribute('data-result') !== (f.state ?? '')) {
-				result.setAttribute('data-result', f.state ?? '');
-				icon.className = f.state ? `${ThemeIcon.asClassName(RESULT_ICONS[f.state])}${f.state === 'running' ? ' codicon-modifier-spin' : ''}` : '';
+			if (result.getAttribute('data-result') !== kind) {
+				result.setAttribute('data-result', kind);
+				icon.className = f.state ? `${ThemeIcon.asClassName(f.open ? Codicon.warning : RESULT_ICONS[f.state])}${f.state === 'running' ? ' codicon-modifier-spin' : ''}` : '';
 			}
-			el.setAttribute('aria-label', [name, w.when, f.state ? RUN_RESULT_LABELS[f.state] : '', w.steps, w.time, f.short ? SHORT_RECORD_ONLY : ''].filter(Boolean).join(', '));
+			el.setAttribute('aria-label', [name, w.when, said, w.steps, w.time, f.short ? SHORT_RECORD_ONLY : ''].filter(Boolean).join(', '));
 		}
 	};
 }

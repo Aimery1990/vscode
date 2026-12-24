@@ -64,6 +64,12 @@ export function aiAgentRunStatus(rec: Pick<IAiAgentRunRecord, 'stopReason' | 'go
 	return { state: 'failed', label: 'Failed' };
 }
 
+/** UI-216: a run that ended by itself but is not simply "Succeeded": the words of its card; else undefined. */
+export function aiAgentOpenWork(rec: Pick<IAiAgentRunRecord, 'stopReason' | 'goalNotReached' | 'error' | 'intent'>): string | undefined {
+	const status = aiAgentRunStatus(rec);
+	return rec.stopReason === 'done' && (status.partial || status.state !== 'succeeded') ? status.label : undefined;
+}
+
 /** The tools the run called, in first-use order, e.g. ["anyagent_list_workspaces", "anyagent_get_ticket_data ×2"]. */
 export function toolsUsedOfTrace(trace: readonly IAiAgentTraceEntry[]): string[] {
 	const counts = new Map<string, number>();

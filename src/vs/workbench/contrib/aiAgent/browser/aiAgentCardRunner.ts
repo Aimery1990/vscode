@@ -57,7 +57,7 @@ import { ILlmTransport } from './llmProviders/llmHttp.js';
 import { COMPLETION_CHECK, COMPLETION_RECHECKS, completionContinueMessage, completionMissingNotice, completionSkippedNotice, completionStepText, confirmFalseClaim, FALSE_CLAIM_CORRECTIONS, FALSE_CLAIM_IGNORED, falseClaimSentence, runActivityList, unsureClaimMessage, unsureClaimSentence } from '../common/completionCheck.js';
 import { NO_PROGRESS_NOTE, NoProgressTracker, RepeatedFileReads } from '../common/repeatFileReads.js';
 import { answerNotIn, decidedAnswerLanguageOf, languageRuleFor, rewriteRequest, rewriteSystemPrompt } from '../common/answerLanguage.js';
-import { toolsUsedOfTrace } from '../common/aiAgentOutput.js';
+import { aiAgentOpenWork, toolsUsedOfTrace } from '../common/aiAgentOutput.js';
 import { runCompletionCheck } from './completionCheckRunner.js';
 import { commitName, effectText, RunEvidence } from '../common/runEvidence.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
@@ -1773,7 +1773,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		logged?.(r => {
 			r.sync(end.trace);
 			r.end({
-				reason: end.stopReason, reasonText: describeStopReason(end.stopReason, end.error), error: end.error, answer: typeof end.output === 'string' ? end.output : JSON.stringify(end.output),
+				reason: end.stopReason, reasonText: describeStopReason(end.stopReason, end.error), openWork: aiAgentOpenWork(end), error: end.error, answer: typeof end.output === 'string' ? end.output : JSON.stringify(end.output),
 				steps: end.steps, toolCalls: end.toolCalls, durationMs: end.durationMs, input: end.usage.input, output: end.usage.output, cached: end.usage.cached, notices: end.notices
 			}, lastThinking?.());
 		});

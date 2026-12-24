@@ -5,7 +5,7 @@
 import './media/quiz.css';
 import { $, addDisposableListener, append, clearNode, getWindow } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
-import { DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, MutableDisposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import {
@@ -494,8 +494,65 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 	const body = append(root, $('div.quiz-body'));
 	const outputHost = append(root, $('div.quiz-output-host'));
 
+	// ---------------- the place on the page (UI-215) ----------------
+	let drawnView: 'take' | 'edit' | undefined;
+	const holding = store.add(new MutableDisposable());
+	/**
+	 * Editing draws the card again. What the user looks at stays where it is on the screen, also while pictures and lists
+	 * come in later, until the user scrolls, clicks or types. Returns what puts the page back after the card is drawn.
+	 */
+	const keepPlace = (): (() => void) | undefined => {
+		holding.clear();
+		let scroller = root.parentElement;
+		while (scroller && !(scroller.scrollHeight > scroller.clientHeight && /auto|scroll/.test(getWindow(root).getComputedStyle(scroller).overflowY))) {
+			scroller = scroller.parentElement;
+		}
+		if (view !== 'edit' || drawnView !== 'edit' || !scroller) {
+			return undefined;
+		}
+		const box = scroller;
+		const topOf = (el: HTMLElement) => el.getBoundingClientRect().top - box.getBoundingClientRect().top;
+		// lines above the visible part: nothing the user does in the visible part moves them
+		const above = [...folds].filter(([, f]) => f.toggle.offsetParent).map(([key, f]) => ({ key, top: topOf(f.toggle) })).filter(a => a.top < 0).reverse();
+		const rootTop = topOf(root);
+		return () => {
+			const line = above.map(a => ({ el: folds.get(a.key)?.toggle, top: a.top })).find(a => a.el?.offsetParent);
+			const el = line?.el ?? root;
+			const at = line?.top ?? rootTop;
+			const put = () => {
+				const off = topOf(el) - at;
+				if (el.isConnected && Math.abs(off) >= 1) {
+					box.scrollTop += off;
+				}
+			};
+			put();
+			const held = new DisposableStore();
+			const anchoring = box.style.overflowAnchor;
+			box.style.overflowAnchor = 'none';
+			held.add(toDisposable(() => { box.style.overflowAnchor = anchoring; }));
+			const observer = new ResizeObserver(put);
+			observer.observe(root);
+			held.add(toDisposable(() => observer.disconnect()));
+			const end = () => holding.clear();
+			for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
+				held.add(addDisposableListener(box, type, end, { capture: true, passive: true }));
+			}
+			const timer = setTimeout(end, 4000);
+			held.add(toDisposable(() => clearTimeout(timer)));
+			holding.value = held;
+		};
+	};
+	/** The same button of the question now at `index`, so the keyboard goes on from there. */
+	const focusQuestionButton = (index: number, button: 'up' | 'down' | 'delete') => {
+		const btn = questionButtons[Math.min(index, questionButtons.length - 1)]?.[button];
+		btn?.focus({ preventScroll: true });
+	};
+	const questionButtons: Record<'up' | 'down' | 'delete', HTMLButtonElement>[] = [];
+
 	const render = () => {
+		const putBack = keepPlace();
 		remember();
+		questionButtons.length = 0;
 		renderStore.clear();
 		folds.clear();
 		players.clear();
@@ -527,6 +584,8 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		}
 		updateExpandBtn();
 		renderOutput();
+		drawnView = view;
+		putBack?.();
 	};
 
 	// ---------------- Download (CI-225) ----------------
@@ -894,6 +953,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 	};
 
 	// ---------------- Edit ----------------
+	let listedMaterials: readonly IQuizMaterialItem[] | undefined;
 	const renderEdit = (host: HTMLElement) => {
 		const ro = !!options.readOnly;
 		// Material
@@ -913,9 +973,16 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			try {
 				items = await listQuizMaterials(options.env, config);
 			} catch (e) {
+				listedMaterials = undefined;
 				matList.replaceChildren(errorBox('Could not list the material.', (e as Error).message));
 				return;
 			}
+			if (JSON.stringify(items) !== JSON.stringify(listedMaterials) || !matList.hasChildNodes()) {
+				showMaterials(items);
+			}
+		};
+		const showMaterials = (items: readonly IQuizMaterialItem[]) => {
+			listedMaterials = items;
 			clearNode(matList);
 			const showCount = () => { matInfo.textContent = items.length ? `${chosenMaterials(items, config).length} of ${items.length} ticked` : 'None yet'; };
 			showCount();
@@ -940,6 +1007,10 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 				}));
 			}
 		};
+		// UI-215: what was listed last is there at once, so the page keeps its height
+		if (listedMaterials) {
+			showMaterials(listedMaterials);
+		}
 		void drawMaterials();
 
 		// AI
@@ -1222,13 +1293,14 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			const up = append(btns, accIconButton(Codicon.arrowUp, 'Move this question up', undefined, 'quiz-q-up'));
 			const down = append(btns, accIconButton(Codicon.arrowDown, 'Move this question down', undefined, 'quiz-q-down'));
 			const del = append(btns, accIconButton(Codicon.trash, 'Delete this question', undefined, 'quiz-q-delete'));
+			questionButtons[index] = { up, down, delete: del };
 			const n = (config.quizQuestions ?? []).length;
 			up.disabled = index === 0;
 			down.disabled = index === n - 1;
-			const move = (to: number) => { const qs = [...(config.quizQuestions ?? [])]; const [x] = qs.splice(index, 1); qs.splice(to, 0, x); config.quizQuestions = qs; save(); render(); };
+			const move = (to: number) => { const qs = [...(config.quizQuestions ?? [])]; const [x] = qs.splice(index, 1); qs.splice(to, 0, x); config.quizQuestions = qs; save(); render(); focusQuestionButton(to, to < index ? 'up' : 'down'); };
 			up.onclick = e => { e.preventDefault(); move(index - 1); };
 			down.onclick = e => { e.preventDefault(); move(index + 1); };
-			del.onclick = e => { e.preventDefault(); delete open[`e:q:${q.id}`]; delete open[`e:m:${q.id}`]; config.quizQuestions = (config.quizQuestions ?? []).filter((_, i) => i !== index); save(); render(); };
+			del.onclick = e => { e.preventDefault(); delete open[`e:q:${q.id}`]; delete open[`e:m:${q.id}`]; config.quizQuestions = (config.quizQuestions ?? []).filter((_, i) => i !== index); save(); render(); focusQuestionButton(index, 'delete'); };
 		}
 		if (!ro) {
 			renderRegenerate(outer, box, q);

@@ -218,6 +218,31 @@ suite('UI-211 the runs of an AI Agent card', () => {
 		assert.deepStrictEqual(shown(buildRunList([], [undefined, savedRunOfRecord(record({ lastExecuted: '3:47:43 PM', steps: 3 }))], T0).runs), [['Run done 3 1 short']]);
 	});
 
+	test('UI-216: a run that left work is not "Done": the words of the card, from the log or from the saved run', () => {
+		const line = (min: number, l: object) => ({ at: at(min), ...l }) as IRunLogLine;
+		const rounds = new RunLogRounds();
+		rounds.add(line(0, { t: 'run_start', round: 1 }));
+		rounds.add(line(5, { t: 'run_end', reason: 'done', open_work: 'Finished, not all done', totals: { model_turns: 4, duration_ms: 300_000 } }));
+		rounds.add(line(6, { t: 'continue', round: 2 }));
+		rounds.add(line(9, { t: 'run_end', reason: 'done', totals: { model_turns: 2, duration_ms: 180_000 } }));
+		const words = (r: RunLogRounds, saved: ISavedRun | undefined) => {
+			const run = buildRunList([{ stem: 's', order: '1', rounds: r, running: false }], [undefined, saved], T0 + 3_600_000).runs[0];
+			return [run.open, ...run.rounds.map(x => x.open)];
+		};
+		assert.deepStrictEqual(words(rounds, undefined), [undefined, undefined, 'Finished, not all done']);
+		const back = RunLogRounds.ofEnd(line(9, { t: 'run_end', ...rounds.summary() }))!;
+		assert.deepStrictEqual(words(back, undefined), [undefined, undefined, 'Finished, not all done'], 'kept in the list of rounds');
+		// a log of before this change: the card's own saved run says it
+		const saved = savedRunOfRecord(record({ steps: 2, round: 2, stopReason: 'done', goalNotReached: true, lastExecuted: at(9) }));
+		assert.strictEqual(saved?.open, 'Goal not reached');
+		assert.deepStrictEqual(words(rounds, saved), ['Goal not reached', 'Goal not reached', 'Finished, not all done']);
+		const odd = new RunLogRounds();
+		odd.add(line(0, { t: 'run_start', round: 1 }));
+		odd.add(line(1, { t: 'run_end', reason: 'done', open_work: 'anything else' }));
+		assert.strictEqual(odd.rounds[0].open, undefined);
+		assert.strictEqual(savedRunOfRecord(record({ steps: 2, stopReason: 'max_steps', lastExecuted: at(9) }))?.open, undefined);
+	});
+
 	test('protected locations are not in a short record, also when it was saved before they were masked', async () => {
 		const text = '=== EARLIER NOTES ===\nThe price in the vault is 4200000\n\n=== WHAT WAS DONE IN ROUND 1 ===\n1. Read 3 files: /p/a.ts; /p/Vault/plan.txt; /p/b.ts.\n2. Changed 1 file: /p/c.ts\n\n=== LAST STEPS ===\nresult: Zebrafish';
 		assert.strictEqual(whatWasDoneOnly(text.replace('/p/Vault/plan.txt', MARKER)), `${MARKER}\n\n=== WHAT WAS DONE IN ROUND 1 ===\n1. Read 3 files: /p/a.ts; ${MARKER}; /p/b.ts.\n2. Changed 1 file: /p/c.ts\n\n${MARKER}`);

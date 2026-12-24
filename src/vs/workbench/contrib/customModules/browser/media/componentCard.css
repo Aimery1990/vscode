@@ -1690,7 +1690,7 @@ button.acc-select {
 	position: fixed;
 	z-index: 2600;
 	box-sizing: border-box;
-	width: min(560px, calc(100vw - 8px));
+	width: min(600px, calc(100vw - 8px));
 	max-height: min(440px, calc(100vh - 8px));
 	overflow-y: auto;
 	padding: 4px;
@@ -1712,7 +1712,7 @@ button.acc-select {
 }
 .ai-agent-run-row {
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) 92px 76px 92px;
+	grid-template-columns: minmax(0, 1fr) 156px 76px 84px;
 	column-gap: 8px;
 	align-items: center;
 	box-sizing: border-box;
@@ -1772,6 +1772,7 @@ button.acc-select {
 .ai-agent-run-result[data-result="failed"] .codicon {
 	color: var(--vscode-errorForeground, #f48771);
 }
+.ai-agent-run-result[data-result="open"] .codicon,
 .ai-agent-run-result[data-result="stopped"] .codicon,
 .ai-agent-run-result[data-result="interrupted"] .codicon {
 	color: var(--vscode-editorWarning-foreground, #d7ba7d);
