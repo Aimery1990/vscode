@@ -10,7 +10,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import {
 	applyOpenScore, contentText, formatLocalTime, countBlanks, describeQuizResult, formatSeconds, IQuizConfig, IQuizOption, IQuizOrderItem, IQuizQuestion,
 	IQuizResult, IQuizTicketValue, isContentEmpty, mediaKindOfFile, QUIZ_QUESTION_TYPES, QUIZ_SOURCE_CHECK_TEXT, QUIZ_TYPE_LABELS, QuizAnswer,
-	QuizContent, QuizContentPart, QuizDifficulty, QuizQuestionType, questionPoints, quizOwnSettings, scoreQuiz, shuffledFor
+	QuizContent, QuizContentPart, QuizDifficulty, QuizQuestionType, questionPoints, quizOwnSettings, quizStemLine, quizTypeGroups, isQuizAnswered, scoreQuiz, shuffledFor
 } from '../common/quizComponent.js';
 import {
 	chosenMaterials, generateQuizQuestions, IQuizEnv, IQuizMaterialItem, IQuizReadContext, listQuizMaterials, mimeOf, quizModelOf, readChosenMaterials,
@@ -25,7 +25,7 @@ import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.j
  * Quiz card (CI-220): Take (the learner answers, gets the score) and Edit (the admin writes or makes questions with AI,
  * picks the material, adds media). The same view is used on the ticket page (Take first, "Edit questions" for the
  * admin) and in the template designer (Edit only). Media are files under the ticket's attachments/ folder, shown from
- * blob URLs; images enlarge on click; audio / video have their own play buttons so a Play limit can be kept.
+ * blob URLs; the card is folded and opens level by level (UI-213: type, question, whole question); images enlarge on click; audio / video have their own play buttons so a Play limit can be kept.
  */
 
 export interface IQuizCardOptions {
@@ -69,6 +69,8 @@ interface IQuizSession {
 	plays?: Record<string, number>;
 	/** CI-226: per question id, the question before its last Regenerate (one-step Undo) and the Regenerate state. */
 	regen?: Record<string, IQuizRegenState>;
+	/** UI-213: what the user opened or folded, by fold key (not listed: the fold's default). */
+	open?: Record<string, boolean>;
 }
 
 interface IQuizRegenState {
@@ -86,6 +88,9 @@ const GEN_MESSAGE_MS = 15000;
 
 /** Unique ids that tie each "Instructions for the AI" label to its box. */
 let instructionsIds = 0;
+
+/** Unique ids that tie each fold's button to what it opens (UI-213). */
+let foldIds = 0;
 
 /** Session state of the cards on screen, by sessionKey (only while the window is open; small). */
 const quizSessions = new Map<string, IQuizSession>();
@@ -158,6 +163,48 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 	// mics of the boxes drawn by the last render (CI-229)
 	const renderStore = store.add(new DisposableStore());
 	const regen: Record<string, IQuizRegenState> = session.regen ??= {};
+	// ---------------- folds (UI-213) ----------------
+	const open: Record<string, boolean> = session.open ??= {};
+	interface IFold { readonly body: HTMLElement; readonly toggle: HTMLButtonElement; readonly isOpen: () => boolean; readonly set: (on: boolean) => void }
+	/** The folds drawn now. Keys: "t:" Take, "e:" Edit, "o:" Output. */
+	const folds = new Map<string, IFold>();
+	let expandBtn: HTMLButtonElement | undefined;
+	/** The audio and video elements drawn now. */
+	const players = new Set<HTMLMediaElement>();
+	const viewFolds = () => [...folds].filter(([k]) => k.startsWith(view === 'take' ? 't:' : 'e:')).map(([, f]) => f);
+	const updateExpandBtn = () => {
+		if (expandBtn) {
+			const allOpen = viewFolds().every(f => f.isOpen());
+			clearNode(expandBtn);
+			append(expandBtn, icon(allOpen ? Codicon.collapseAll : Codicon.expandAll), $('span', undefined, allOpen ? 'Collapse all' : 'Expand all'));
+		}
+	};
+	/** A header line in `box` that opens and folds what is below it; returns the head (for buttons beside the line) and the body. */
+	const fold = (box: HTMLElement, key: string, line: readonly HTMLElement[], openByDefault = false): { head: HTMLElement; body: HTMLElement } => {
+		const id = `quiz-fold-${foldIds++}`;
+		const chevron = $('span', { 'aria-hidden': 'true' });
+		const toggle = $<HTMLButtonElement>('button.quiz-fold-toggle', { type: 'button', 'aria-controls': id, 'data-fold': key }, chevron, ...line);
+		const head = append(box, $('div.quiz-fold-head', undefined, toggle));
+		const body = append(box, $('div.quiz-fold-body', { id }));
+		const isOpen = () => open[key] ?? openByDefault;
+		const show = () => {
+			const on = isOpen();
+			chevron.className = `quiz-fold-chevron ${ThemeIcon.asClassName(on ? Codicon.chevronDown : Codicon.chevronRight)}`;
+			toggle.setAttribute('aria-expanded', String(on));
+			box.classList.toggle('quiz-folded', !on);
+			body.hidden = !on;
+			if (!on) {
+				// a clip that is folded away does not go on playing
+				players.forEach(m => { if (body.contains(m)) { m.pause(); } });
+			}
+		};
+		const set = (on: boolean) => { open[key] = on; show(); updateExpandBtn(); };
+		renderStore.add(addDisposableListener(toggle, 'click', e => { e.preventDefault(); e.stopPropagation(); set(!isOpen()); }));
+		folds.set(key, { body, toggle, isOpen, set });
+		show();
+		return { head, body };
+	};
+	const foldAway = (prefix: string) => { for (const k of Object.keys(open)) { if (k.startsWith(prefix)) { delete open[k]; } } };
 	const remember = () => {
 		session.view = view;
 		session.answers = answers;
@@ -236,6 +283,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		}
 		const limit = q?.playLimit;
 		const el = part.type === 'audio' ? $<HTMLAudioElement>('audio.quiz-audio-el', { preload: 'auto' }) : $<HTMLVideoElement>('video.quiz-video-el', { preload: 'metadata', playsinline: 'true' });
+		players.add(el);
 		const player = append(box, $('div.quiz-player'));
 		if (part.type === 'video') {
 			append(box, el);
@@ -358,6 +406,9 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 	const render = () => {
 		remember();
 		renderStore.clear();
+		folds.clear();
+		players.clear();
+		expandBtn = undefined;
 		clearNode(top);
 		clearNode(body);
 		const qs = config.quizQuestions ?? [];
@@ -365,6 +416,8 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		append(top, $('span.quiz-summary', undefined, qs.length ? `${qs.length} question${qs.length === 1 ? '' : 's'}, ${total} point${total === 1 ? '' : 's'}` : 'No questions yet'));
 		const topActions = append(top, $('div.quiz-top-actions'));
 		if (qs.length) {
+			const btn = expandBtn = append(topActions, accButton('Expand all', 'secondary', { small: true, className: 'quiz-expand-btn' }));
+			btn.onclick = e => { e.preventDefault(); e.stopPropagation(); const all = viewFolds(); const on = !all.every(f => f.isOpen()); all.forEach(f => f.set(on)); };
 			const dl = append(topActions, accButton('Download', 'secondary', { icon: Codicon.desktopDownload, small: true, className: 'quiz-download-btn', attrs: { title: 'Save the questions as a printable PDF or HTML file', 'aria-expanded': String(download.open) } }));
 			dl.onclick = e => { e.preventDefault(); e.stopPropagation(); download.open = !download.open; download.message = undefined; render(); };
 		}
@@ -381,6 +434,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		} else {
 			renderEdit(body);
 		}
+		updateExpandBtn();
 		renderOutput();
 	};
 
@@ -445,61 +499,115 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			return;
 		}
 		const submitted = !!shown;
-		const list = append(host, $('ol.quiz-take-list'));
-		qs.forEach((q, index) => {
-			const item = append(list, $('li.quiz-q', { 'data-question-id': q.id, 'data-question-type': q.type }));
-			const res = shown?.questions.find(r => r.id === q.id);
-			const head = append(item, $('div.quiz-q-head', undefined, $('span.quiz-q-num', undefined, `${index + 1}.`), accPill(QUIZ_TYPE_LABELS[q.type]), $('span.quiz-q-points', undefined, `${questionPoints(q)} point${questionPoints(q) === 1 ? '' : 's'}`)));
-			if (res) {
-				const label = res.pending ? 'Not scored yet' : res.correct ? 'Correct' : res.score > 0 ? `Partly right: ${res.score} / ${res.max}` : 'Wrong';
-				append(head, accPill(label, res.pending ? 'warning' : res.correct ? 'success' : res.score > 0 ? 'warning' : 'neutral', res.pending ? Codicon.circleSlash : res.correct ? Codicon.pass : res.score > 0 ? Codicon.warning : Codicon.error)).classList.add('quiz-q-mark');
-			}
-			const given = (shown?.answers ?? answers)[q.id];
-			const fillInputs = q.type === 'fill' ? (i: number) => {
-				const inp = $<HTMLInputElement>('input.quiz-blank', { type: 'text', 'aria-label': `Blank ${i + 1}`, 'data-blank': String(i), spellcheck: 'false' });
-				inp.value = Array.isArray(given) ? given[i] ?? '' : '';
-				// read-only (not disabled) after submit, so the learner's text stays plainly visible
-				inp.readOnly = submitted || !!options.readOnly;
-				inp.classList.toggle('quiz-submitted', submitted);
-				if (submitted && q.blanks?.[i]) {
-					inp.title = `Accepted: ${q.blanks[i].accepted.join(' | ')}`;
-				}
-				store.add(addDisposableListener(inp, 'input', () => {
-					const cur = Array.isArray(answers[q.id]) ? [...answers[q.id] as string[]] : new Array(q.blanks?.length ?? 0).fill('');
-					cur[i] = inp.value;
-					answers[q.id] = cur;
-				}));
-				return inp;
-			} : undefined;
-			renderContent(item, q.stem, q, q.id, submitted, fillInputs);
-			if (q.type === 'fill' && countBlanks(q.stem) === 0) {
-				for (let i = 0; i < (q.blanks?.length ?? 0); i++) {
-					append(item, fillInputs!(i));
-				}
-			}
-			const controls = append(item, $('div.quiz-answer'));
-			if (q.type === 'single' || q.type === 'multiple') {
-				renderChoice(controls, q, given, submitted);
-			} else if (q.type === 'open') {
-				const ta = append(controls, $<HTMLTextAreaElement>('textarea.quiz-open-input', { rows: '4', placeholder: 'Write your answer', 'aria-label': 'Your answer' }));
-				ta.value = typeof given === 'string' ? given : '';
-				ta.readOnly = submitted || !!options.readOnly;
-				store.add(addDisposableListener(ta, 'input', () => { answers[q.id] = ta.value; }));
-			} else if (q.type === 'order') {
-				renderOrder(controls, q, given, submitted);
-			}
+		const groups = quizTypeGroups(qs);
+		const flow = groups.flatMap(g => g.entries.map(e => ({ group: `t:g:${g.type}`, key: `t:q:${e.q.id}` })));
+		const wrap = append(host, $('div.quiz-groups'));
+		const refreshers: (() => void)[] = [];
+		const setAnswer = (qid: string, value: QuizAnswer) => { answers[qid] = value; refreshers.forEach(f => f()); };
+		groups.forEach(group => {
+			const groupStatus = $('span.quiz-group-status');
+			const results = group.entries.map(e => shown?.questions.find(r => r.id === e.q.id));
+			const count = group.entries.length;
 			if (submitted) {
-				renderAfterSubmit(item, q, res);
+				const right = results.filter(r => r?.correct).length;
+				const pending = results.filter(r => r?.pending).length;
+				append(groupStatus, accPill(`${right} of ${count} right`, right === count ? 'success' : 'neutral', right === count ? Codicon.pass : undefined));
+				if (pending) {
+					append(groupStatus, accPill(`${pending} not scored yet`, 'warning', Codicon.circleSlash));
+				}
+			} else {
+				const update = () => { groupStatus.textContent = `${group.entries.filter(e => isQuizAnswered(e.q, answers[e.q.id])).length} of ${count} answered`; };
+				refreshers.push(update);
+				update();
 			}
+			const groupBox = append(wrap, $('div.quiz-group', { 'data-question-type': group.type }));
+			// one type only: its questions show at once
+			const groupBody = fold(groupBox, `t:g:${group.type}`, [$('span.quiz-group-title', undefined, QUIZ_TYPE_LABELS[group.type]), $('span.quiz-group-count', undefined, `${count} question${count === 1 ? '' : 's'}`), groupStatus], groups.length === 1).body;
+			const list = append(groupBody, $('ol.quiz-take-list'));
+			group.entries.forEach(({ q, index }, at) => {
+				const li = append(list, $('li.quiz-q', { 'data-question-id': q.id, 'data-question-type': q.type }));
+				const res = results[at];
+				const mark = $('span.quiz-q-state');
+				const line = [$('span.quiz-q-num', undefined, `${index + 1}.`), $('span.quiz-fold-stem', undefined, quizStemLine(q.stem)), $('span.quiz-q-points', undefined, `${questionPoints(q)} point${questionPoints(q) === 1 ? '' : 's'}`), mark];
+				if (res) {
+					const label = res.pending ? 'Not scored yet' : res.correct ? 'Correct' : res.score > 0 ? `Partly right: ${res.score} / ${res.max}` : 'Wrong';
+					append(mark, accPill(label, res.pending ? 'warning' : res.correct ? 'success' : res.score > 0 ? 'warning' : 'neutral', res.pending ? Codicon.circleSlash : res.correct ? Codicon.pass : res.score > 0 ? Codicon.warning : Codicon.error)).classList.add('quiz-q-mark');
+				} else if (!submitted) {
+					const update = () => { clearNode(mark); if (isQuizAnswered(q, answers[q.id])) { append(mark, $('span.quiz-q-answered', undefined, icon(Codicon.check), $('span', undefined, 'Answered'))); } };
+					refreshers.push(update);
+					update();
+				}
+				const key = `t:q:${q.id}`;
+				const item = fold(li, key, line, qs.length === 1).body;
+				const given = (shown?.answers ?? answers)[q.id];
+				const fillInputs = q.type === 'fill' ? (i: number) => {
+					const inp = $<HTMLInputElement>('input.quiz-blank', { type: 'text', 'aria-label': `Blank ${i + 1}`, 'data-blank': String(i), spellcheck: 'false' });
+					inp.value = Array.isArray(given) ? given[i] ?? '' : '';
+					// read-only (not disabled) after submit, so the learner's text stays plainly visible
+					inp.readOnly = submitted || !!options.readOnly;
+					inp.classList.toggle('quiz-submitted', submitted);
+					if (submitted && q.blanks?.[i]) {
+						inp.title = `Accepted: ${q.blanks[i].accepted.join(' | ')}`;
+					}
+					store.add(addDisposableListener(inp, 'input', () => {
+						const cur = Array.isArray(answers[q.id]) ? [...answers[q.id] as string[]] : new Array(q.blanks?.length ?? 0).fill('');
+						cur[i] = inp.value;
+						setAnswer(q.id, cur);
+					}));
+					return inp;
+				} : undefined;
+				renderContent(item, q.stem, q, q.id, submitted, fillInputs);
+				if (q.type === 'fill' && countBlanks(q.stem) === 0) {
+					for (let i = 0; i < (q.blanks?.length ?? 0); i++) {
+						append(item, fillInputs!(i));
+					}
+				}
+				const controls = append(item, $('div.quiz-answer'));
+				if (q.type === 'single' || q.type === 'multiple') {
+					renderChoice(controls, q, given, submitted, setAnswer);
+				} else if (q.type === 'open') {
+					const ta = append(controls, $<HTMLTextAreaElement>('textarea.quiz-open-input', { rows: '4', placeholder: 'Write your answer', 'aria-label': 'Your answer' }));
+					ta.value = typeof given === 'string' ? given : '';
+					ta.readOnly = submitted || !!options.readOnly;
+					store.add(addDisposableListener(ta, 'input', () => setAnswer(q.id, ta.value)));
+				} else if (q.type === 'order') {
+					renderOrder(controls, q, given, submitted, setAnswer);
+				}
+				if (submitted) {
+					renderAfterSubmit(item, q, res);
+				}
+				const pos = flow.findIndex(f => f.key === key);
+				const next = flow[pos + 1];
+				if (next) {
+					const nextBtn = append(append(item, $('div.quiz-next-row')), accButton('Next question', 'secondary', { icon: Codicon.arrowDown, small: true, className: 'quiz-next-btn', attrs: { title: 'Fold this question and open the next one' } }));
+					nextBtn.onclick = e => {
+						e.preventDefault();
+						e.stopPropagation();
+						folds.get(key)?.set(false);
+						if (next.group !== flow[pos].group) {
+							folds.get(flow[pos].group)?.set(false);
+							folds.get(next.group)?.set(true);
+						}
+						const to = folds.get(next.key);
+						to?.set(true);
+						to?.toggle.focus({ preventScroll: true });
+						to?.toggle.parentElement?.parentElement?.scrollIntoView({ block: 'nearest' });
+					};
+				}
+			});
 		});
 		const actions = append(host, $('div.quiz-actions'));
 		if (!options.readOnly) {
 			if (!submitted) {
 				const submit = append(actions, accButton('Submit answers', 'primary', { icon: Codicon.check, className: 'quiz-submit-btn' }));
 				submit.onclick = e => { e.preventDefault(); e.stopPropagation(); submitQuiz(); };
+				const answered = append(actions, $('span.quiz-answered-line', { 'aria-live': 'polite' }));
+				const update = () => { answered.textContent = `${qs.filter(q => isQuizAnswered(q, answers[q.id])).length} of ${qs.length} answered`; };
+				refreshers.push(update);
+				update();
 			} else {
 				const again = append(actions, accButton('Try again', 'secondary', { icon: Codicon.debugRestart, className: 'quiz-again-btn', attrs: { title: 'Answer the questions again (the last result stays until you submit)' } }));
-				again.onclick = e => { e.preventDefault(); e.stopPropagation(); answers = {}; shown = undefined; plays = {}; startedAt = now(); render(); saveNow(); };
+				again.onclick = e => { e.preventDefault(); e.stopPropagation(); answers = {}; shown = undefined; plays = {}; foldAway('t:'); startedAt = now(); render(); saveNow(); };
 			}
 		}
 		if (shown) {
@@ -507,7 +615,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		}
 	};
 
-	const renderChoice = (host: HTMLElement, q: IQuizQuestion, given: QuizAnswer | undefined, submitted: boolean) => {
+	const renderChoice = (host: HTMLElement, q: IQuizQuestion, given: QuizAnswer | undefined, submitted: boolean, setAnswer: (qid: string, value: QuizAnswer) => void) => {
 		const multi = q.type === 'multiple';
 		const chosen = new Set(typeof given === 'string' ? [given] : given ?? []);
 		const group = `quiz-${q.id}-${Math.random().toString(36).slice(2, 8)}`;
@@ -542,15 +650,15 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 				if (multi) {
 					const cur = new Set(Array.isArray(answers[q.id]) ? answers[q.id] as string[] : []);
 					if (inp.checked) { cur.add(opt.id); } else { cur.delete(opt.id); }
-					answers[q.id] = [...cur];
+					setAnswer(q.id, [...cur]);
 				} else if (inp.checked) {
-					answers[q.id] = opt.id;
+					setAnswer(q.id, opt.id);
 				}
 			}));
 		}
 	};
 
-	const renderOrder = (host: HTMLElement, q: IQuizQuestion, given: QuizAnswer | undefined, submitted: boolean) => {
+	const renderOrder = (host: HTMLElement, q: IQuizQuestion, given: QuizAnswer | undefined, submitted: boolean, setAnswer: (qid: string, value: QuizAnswer) => void) => {
 		const items = q.items ?? [];
 		const byId = new Map(items.map(i => [i.id, i]));
 		let picked: string[] = (Array.isArray(given) ? given : []).filter(id => byId.has(id));
@@ -579,13 +687,13 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 				const out = append(btns, accButton('Leave out', 'secondary', { small: true, className: 'quiz-order-out' }));
 				up.disabled = i === 0;
 				down.disabled = i === picked.length - 1;
-				const move = (to: number) => { const next = [...picked]; const [x] = next.splice(i, 1); next.splice(to, 0, x); picked = next; answers[q.id] = picked; draw(); };
+				const move = (to: number) => { const next = [...picked]; const [x] = next.splice(i, 1); next.splice(to, 0, x); picked = next; setAnswer(q.id, picked); draw(); };
 				up.onclick = e => { e.preventDefault(); move(i - 1); };
 				down.onclick = e => { e.preventDefault(); move(i + 1); };
-				out.onclick = e => { e.preventDefault(); picked = picked.filter(x => x !== id); answers[q.id] = picked; draw(); };
+				out.onclick = e => { e.preventDefault(); picked = picked.filter(x => x !== id); setAnswer(q.id, picked); draw(); };
 				store.add(addDisposableListener(row, 'dragstart', () => { dragFrom = i; }));
 				store.add(addDisposableListener(row, 'dragover', (e: DragEvent) => { e.preventDefault(); }));
-				store.add(addDisposableListener(row, 'drop', (e: DragEvent) => { e.preventDefault(); if (dragFrom >= 0 && dragFrom !== i) { const next = [...picked]; const [x] = next.splice(dragFrom, 1); next.splice(i, 0, x); picked = next; answers[q.id] = picked; draw(); } }));
+				store.add(addDisposableListener(row, 'drop', (e: DragEvent) => { e.preventDefault(); if (dragFrom >= 0 && dragFrom !== i) { const next = [...picked]; const [x] = next.splice(dragFrom, 1); next.splice(i, 0, x); picked = next; setAnswer(q.id, picked); draw(); } }));
 			});
 			const left = shuffledFor(q.id, items).filter(it => !picked.includes(it.id));
 			if (!left.length) {
@@ -599,7 +707,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 					continue;
 				}
 				const add = append(row, accButton('Add', 'secondary', { icon: Codicon.add, small: true, className: 'quiz-order-add' }));
-				add.onclick = e => { e.preventDefault(); picked = [...picked, it.id]; answers[q.id] = picked; draw(); };
+				add.onclick = e => { e.preventDefault(); picked = [...picked, it.id]; setAnswer(q.id, picked); draw(); };
 			}
 		};
 		draw();
@@ -668,6 +776,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		const result = scoreQuiz(qs, answers, { attempt: attempts, startedAt, submittedAt: now() });
 		lastResult = result;
 		shown = result;
+		foldAway('t:');
 		save();
 		options.onSubmitted?.(result);
 		render();
@@ -684,7 +793,8 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		} else {
 			append(box, $('div.quiz-output-line', undefined, describeQuizResult(lastResult)));
 			append(box, $('div.quiz-output-when', undefined, `Submitted: ${formatLocalTime(lastResult.submittedAt)}`));
-			const tbl = append(box, $('div.quiz-output-rows'));
+			const rowsBox = append(box, $('div.quiz-output-detail'));
+			const tbl = append(fold(rowsBox, 'o:rows', [$('span', undefined, 'Score of each question')]).body, $('div.quiz-output-rows'));
 			lastResult.questions.forEach((r, i) => {
 				append(tbl, $('div.quiz-output-row', { 'data-question-id': r.id }, $('span', undefined, `${i + 1}. ${QUIZ_TYPE_LABELS[r.type]}`), $('span', undefined, r.pending ? 'not scored yet' : `${r.score} / ${r.max}`)));
 			});
@@ -696,7 +806,11 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 	const renderEdit = (host: HTMLElement) => {
 		const ro = !!options.readOnly;
 		// Material
-		const mat = append(host, accSection('quiz-material-section', ...accSectionHeader('Material', { subtitle: 'Paste text, or tick the files and cards of this ticket to make questions from.' })));
+		// UI-213: with questions there, the material, the AI settings and the questions fold to one line each
+		const has = !!config.quizQuestions?.length;
+		const matInfo = $('span.quiz-fold-info');
+		const mat = fold(append(host, accSection('quiz-material-section')), 'e:material', [$('span.quiz-group-title', undefined, 'Material'), matInfo], !has).body;
+		append(mat, $('div.quiz-hint', undefined, 'Paste text, or tick the files and cards of this ticket to make questions from.'));
 		const paste = append(mat, $<HTMLTextAreaElement>('textarea.quiz-material-text', { rows: '4', placeholder: 'Paste study text here', 'aria-label': 'Pasted material' }));
 		paste.value = config.quizMaterialText ?? '';
 		paste.disabled = ro;
@@ -712,6 +826,8 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 				return;
 			}
 			clearNode(matList);
+			const showCount = () => { matInfo.textContent = items.length ? `${chosenMaterials(items, config).length} of ${items.length} ticked` : 'None yet'; };
+			showCount();
 			if (!items.length) {
 				append(matList, $('div.quiz-hint', undefined, options.env.ticketFolder ? 'No material yet: paste text above, attach a PDF, .md, .txt, .docx, audio or video file to the ticket, or add a text / audio card.' : 'In a template only pasted text is material; tickets also offer their own files and cards.'));
 				return;
@@ -728,6 +844,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 					const now2 = new Set(chosenMaterials(items, config).map(i => i.id));
 					if (cb.checked) { now2.add(it.id); } else { now2.delete(it.id); }
 					config.quizMaterialSources = items.map(i => i.id).filter(id => now2.has(id));
+					showCount();
 					saveNow();
 				}));
 			}
@@ -735,7 +852,8 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		void drawMaterials();
 
 		// AI
-		const ai = append(host, accSection('quiz-ai-section', ...accSectionHeader('Make questions with AI')));
+		const aiSec = append(host, accSection('quiz-ai-section'));
+		const ai = fold(aiSec, 'e:ai', [$('span.quiz-group-title', undefined, 'Make questions with AI')], !has).body;
 		const gen = config.quizGenerate ?? {};
 		const counts = append(ai, $('div.quiz-counts'));
 		for (const t of QUIZ_QUESTION_TYPES) {
@@ -792,7 +910,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		store.add(addDisposableListener(onRun, 'change', () => { config.quizGenerateOnRun = onRun.checked; saveNow(); }));
 		const genBtn = append(ai, accButton('Make questions', 'primary', { icon: Codicon.sparkle, className: 'quiz-generate-btn', attrs: { title: 'Read the ticked material and ask the AI for the questions set above; they are added below as drafts you can change' } }));
 		genBtn.disabled = ro;
-		const genStatus = append(ai, $('div.quiz-status.quiz-generate-status'));
+		const genStatus = append(aiSec, $('div.quiz-status.quiz-generate-status')) /* outside the fold: the result shows also when it is folded */;
 		if (Date.now() - genAt > GEN_MESSAGE_MS) {
 			genNotes = [];
 			genAiNotes = [];
@@ -836,8 +954,8 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		};
 
 		// Questions
-		const qSec = append(host, accSection('quiz-questions-section', ...accSectionHeader('Questions')));
 		const qs = config.quizQuestions ?? [];
+		const qSec = fold(append(host, accSection('quiz-questions-section')), 'e:questions', [$('span.quiz-group-title', undefined, 'Questions'), $('span.quiz-fold-info', undefined, String(qs.length))], !has).body;
 		if (!qs.length) {
 			append(qSec, $('div.quiz-hint', undefined, 'No questions yet. Add one below or make them with AI.'));
 		}
@@ -856,6 +974,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 				let n = qs.length + 1;
 				while (ids.has(`q${n}`)) { n++; }
 				config.quizQuestions = [...qs, newQuestion(t, `q${n}`)];
+				open['e:questions'] = open[`e:q:q${n}`] = true;
 				save();
 				render();
 			};
@@ -864,11 +983,11 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 
 	// ---------------- Regenerate one question (CI-226) ----------------
 	const regenProgressEls = new Map<string, HTMLElement>();
-	const renderRegenerate = (box: HTMLElement, q: IQuizQuestion) => {
+	const renderRegenerate = (outer: HTMLElement, box: HTMLElement, q: IQuizQuestion) => {
 		const st = regen[q.id] ?? {};
 		regenProgressEls.delete(q.id);
-		box.classList.toggle('quiz-edit-q-busy', !!st.busy);
-		box.setAttribute('aria-busy', String(!!st.busy));
+		outer.classList.toggle('quiz-edit-q-busy', !!st.busy);
+		outer.setAttribute('aria-busy', String(!!st.busy));
 		const row = append(box, $('div.quiz-regen-row'));
 		const note = append(row, $<HTMLInputElement>('input.quiz-regen-note', { type: 'text', placeholder: 'Note for the new question (optional), e.g. easier, about chapter 2', 'aria-label': 'Note for the new question (optional)' }));
 		note.value = st.note ?? '';
@@ -992,10 +1111,20 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 
 	const renderQuestionEditor = (host: HTMLElement, q: IQuizQuestion, index: number) => {
 		const ro = !!options.readOnly;
-		const box = append(host, $('div.quiz-edit-q', { 'data-question-id': q.id, 'data-question-type': q.type }));
-		const head = append(box, $('div.quiz-edit-q-head', undefined, $('span.quiz-q-num', undefined, `Question ${index + 1}`), accPill(QUIZ_TYPE_LABELS[q.type], 'accent')));
+		const outer = append(host, $('div.quiz-edit-q', { 'data-question-id': q.id, 'data-question-type': q.type }));
+		const stemEl = $('span.quiz-fold-stem', undefined, quizStemLine(q.stem));
+		const state = $('span.quiz-q-state');
+		const st = regen[q.id];
+		if (st?.busy) {
+			append(state, icon(ThemeIcon.modify(Codicon.loading, 'spin')));
+		} else if (st?.error) {
+			append(state, $(`span.quiz-row-error${ThemeIcon.asCSSSelector(Codicon.error)}`, { title: st.error.sentence, role: 'img', 'aria-label': st.error.sentence }));
+		} else if (q.check && q.check !== 'ok') {
+			append(state, $(`span.quiz-row-warn${ThemeIcon.asCSSSelector(Codicon.warning)}`, { title: QUIZ_SOURCE_CHECK_TEXT[q.check], role: 'img', 'aria-label': QUIZ_SOURCE_CHECK_TEXT[q.check] }));
+		}
+		const { head, body: box } = fold(outer, `e:q:${q.id}`, [$('span.quiz-q-num', undefined, `${index + 1}.`), accPill(QUIZ_TYPE_LABELS[q.type], 'accent'), stemEl, state]);
 		if (q.generatedBy) {
-			append(head, accPill(`Generated by AI: ${q.generatedBy.provider ? `${q.generatedBy.provider} / ` : ''}${q.generatedBy.model ?? ''}`, 'neutral', Codicon.sparkle)).classList.add('quiz-generated-pill');
+			append(box, $('div', undefined, accPill(`Generated by AI: ${q.generatedBy.provider ? `${q.generatedBy.provider} / ` : ''}${q.generatedBy.model ?? ''}`, 'neutral', Codicon.sparkle))).lastElementChild!.classList.add('quiz-generated-pill');
 		}
 		if (!ro) {
 			const btns = append(head, $('span.quiz-edit-q-btns'));
@@ -1008,16 +1137,16 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			const move = (to: number) => { const qs = [...(config.quizQuestions ?? [])]; const [x] = qs.splice(index, 1); qs.splice(to, 0, x); config.quizQuestions = qs; save(); render(); };
 			up.onclick = e => { e.preventDefault(); move(index - 1); };
 			down.onclick = e => { e.preventDefault(); move(index + 1); };
-			del.onclick = e => { e.preventDefault(); config.quizQuestions = (config.quizQuestions ?? []).filter((_, i) => i !== index); save(); render(); };
+			del.onclick = e => { e.preventDefault(); delete open[`e:q:${q.id}`]; delete open[`e:m:${q.id}`]; config.quizQuestions = (config.quizQuestions ?? []).filter((_, i) => i !== index); save(); render(); };
 		}
 		if (!ro) {
-			renderRegenerate(box, q);
+			renderRegenerate(outer, box, q);
 		}
 		if (q.check && q.check !== 'ok') {
 			append(box, $('div.quiz-warn.quiz-source-warn', undefined, icon(Codicon.warning), $('span', undefined, QUIZ_SOURCE_CHECK_TEXT[q.check])));
 		}
 		let cur = q;
-		const set = (patch: Partial<IQuizQuestion>, redraw = false, final = true) => { cur = { ...cur, ...patch }; updateQuestion(index, cur, redraw, final); };
+		const set = (patch: Partial<IQuizQuestion>, redraw = false, final = true) => { cur = { ...cur, ...patch }; stemEl.textContent = quizStemLine(cur.stem); updateQuestion(index, cur, redraw, final); };
 
 		append(box, $('div.quiz-edit-label', undefined, q.type === 'fill' ? 'Question (mark each blank with ___ )' : 'Question'));
 		// a fill question redraws its blank rows when the number of ___ changed, once the text box is left
@@ -1100,9 +1229,10 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 			kp.disabled = ro;
 			store.add(addDisposableListener(kp, 'change', () => set({ keyPoints: kp.value.split('\n').map(s => s.trim()).filter(Boolean) })));
 		}
-		append(box, $('div.quiz-edit-label', undefined, 'Explanation (shown after submit)'));
-		contentEditor(box, q.explanation ?? [], (c, final) => set({ explanation: c }, false, final), `${q.id}-exp`);
-		const meta = append(box, $('div.quiz-edit-meta'));
+		const more = fold(append(box, $('div.quiz-edit-more')), `e:m:${q.id}`, [$('span', undefined, 'Explanation, points and source')]).body;
+		append(more, $('div.quiz-edit-label', undefined, 'Explanation (shown after submit)'));
+		contentEditor(more, q.explanation ?? [], (c, final) => set({ explanation: c }, false, final), `${q.id}-exp`);
+		const meta = append(more, $('div.quiz-edit-meta'));
 		const pts = append(append(meta, $('label.quiz-edit-opt', undefined, $('span', undefined, 'Points'))), $<HTMLInputElement>('input.quiz-edit-points', { type: 'number', min: '0.5', step: '0.5', 'aria-label': 'Points' }));
 		pts.value = String(questionPoints(q));
 		pts.disabled = ro;
@@ -1111,7 +1241,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		pl.value = q.playLimit ? String(q.playLimit) : '';
 		pl.disabled = ro;
 		store.add(addDisposableListener(pl, 'change', () => set({ playLimit: Number(pl.value) >= 1 ? Math.floor(Number(pl.value)) : undefined })));
-		const src = append(box, $('div.quiz-edit-source'));
+		const src = append(more, $('div.quiz-edit-source'));
 		append(src, $('span.quiz-edit-opt-label', undefined, 'Source'));
 		const srcFields: [keyof NonNullable<IQuizQuestion['source']>, string][] = [['material', 'Material'], ['location', 'Page / section / time'], ['quote', 'Quote']];
 		for (const [key, ph] of srcFields) {

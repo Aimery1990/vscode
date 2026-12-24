@@ -666,3 +666,162 @@
 	gap: 6px;
 	margin-bottom: 6px;
 }
+
+/* ---------------- UI-213: folded, opens level by level ---------------- */
+.quiz-fold-body[hidden] {
+	display: none;
+}
+
+.quiz-fold-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+
+.quiz-fold-toggle {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 28px;
+	padding: 4px 6px;
+	border: none;
+	border-radius: 4px;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.quiz-fold-toggle:hover {
+	background: var(--acc-hover, rgba(128, 128, 128, 0.12));
+}
+
+.quiz-fold-toggle:focus-visible {
+	outline: 1px solid var(--acc-focus, var(--vscode-focusBorder));
+	outline-offset: -1px;
+}
+
+.quiz-fold-toggle > * {
+	flex: none;
+}
+
+.quiz-fold-toggle > .quiz-fold-stem {
+	flex: 1 1 0;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* open: the whole question is below, its first line is not shown twice */
+.quiz-q:not(.quiz-folded) > .quiz-fold-head .quiz-fold-stem,
+.quiz-edit-q:not(.quiz-folded) > .quiz-fold-head .quiz-fold-stem {
+	visibility: hidden;
+}
+
+.quiz-q.quiz-folded > .quiz-fold-head .quiz-q-points {
+	display: none;
+}
+
+.quiz-fold-body {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+
+.quiz-groups {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.quiz-group {
+	border: 1px solid var(--acc-border, var(--vscode-widget-border));
+	border-radius: var(--acc-radius, 6px);
+	min-width: 0;
+}
+
+.quiz-group > .quiz-fold-body {
+	padding: 0 6px 6px;
+}
+
+.quiz-group-title {
+	font-weight: 600;
+}
+
+.quiz-group-count,
+.quiz-group-status,
+.quiz-fold-info,
+.quiz-answered-line {
+	color: var(--acc-muted, var(--vscode-descriptionForeground));
+	font-size: 12px;
+}
+
+.quiz-group-status,
+.quiz-q-state {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	margin-left: auto;
+}
+
+.quiz-q-answered {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	color: var(--acc-muted, var(--vscode-descriptionForeground));
+	font-size: 12px;
+}
+
+.quiz-row-error {
+	color: var(--vscode-errorForeground);
+}
+
+.quiz-row-warn {
+	color: var(--acc-warning, var(--vscode-editorWarning-foreground));
+}
+
+.quiz-take-list {
+	gap: 4px;
+}
+
+.quiz-q,
+.quiz-edit-q {
+	padding: 2px 6px;
+	gap: 4px;
+}
+
+.quiz-q > .quiz-fold-body,
+.quiz-edit-q > .quiz-fold-body {
+	padding: 2px 6px 8px;
+}
+
+.quiz-output-detail .quiz-fold-toggle,
+.quiz-edit-more .quiz-fold-toggle {
+	color: var(--acc-muted, var(--vscode-descriptionForeground));
+	font-size: 12px;
+}
+
+.quiz-questions-section > .quiz-fold-body {
+	gap: 4px;
+}
+
+.quiz-generate-status:empty {
+	display: none;
+}
+
+/* narrow: the buttons and the counts wrap instead of sticking out */
+.quiz-top-actions,
+.quiz-group > .quiz-fold-head > .quiz-fold-toggle,
+.quiz-group-status {
+	flex-wrap: wrap;
+}
+
+.quiz-group > .quiz-fold-head > .quiz-fold-toggle {
+	row-gap: 2px;
+}

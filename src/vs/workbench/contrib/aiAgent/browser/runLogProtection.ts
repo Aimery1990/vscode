@@ -39,6 +39,9 @@ const OWN_WORDS: ReadonlySet<string> = new Set(['t', 'at', 'started_at', 'last_l
 const MAX_KNOWN_TEXTS = 3000;
 /** So much of a protected text is known also when the rest of it was cut off. */
 const KNOWN_PART = 24;
+/** ... and so much of it right before the "..." of a text that was cut there. */
+const KNOWN_PART_AT_CUT = 10;
+const CUT_MARK = /^(?:\s|\\n)*(?:\.\.\.|\u2026)/;
 /** What is read to learn what a call showed: at most so many files, so many characters of one, so many folder entries looked at. */
 const MAX_SOURCES = 300;
 const MAX_SOURCE_CHARS = 1024 * 1024;
@@ -652,7 +655,7 @@ export class RunLogProtection {
 					while (n < k.length && k.charCodeAt(n) === named.charCodeAt(i + n)) {
 						n++;
 					}
-					if (n === k.length ? isWhole(named, i, i + n) && !(this.known.get(k) === 'word' && (sure || this.isOrdinary(k))) : n >= KNOWN_PART && this.tells(/^[\p{L}\p{N}]/u.test(k.slice(n)) ? k.slice(0, n).replace(/[\p{L}\p{N}_-]+$/u, '') : k.slice(0, n))) {
+					if (n === k.length ? isWhole(named, i, i + n) && !(this.known.get(k) === 'word' && (sure || this.isOrdinary(k))) : (n >= KNOWN_PART || (n >= KNOWN_PART_AT_CUT && CUT_MARK.test(named.slice(i + n, i + n + 12)))) && this.tells(n < KNOWN_PART ? k.slice(0, n) : /^[\p{L}\p{N}]/u.test(k.slice(n)) ? k.slice(0, n).replace(/[\p{L}\p{N}_-]+$/u, '') : k.slice(0, n))) {
 						end = Math.max(end, i + n);
 					}
 				}

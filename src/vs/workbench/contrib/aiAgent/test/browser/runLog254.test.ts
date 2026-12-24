@@ -9,6 +9,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { PROGRESS_TRANSCRIPT, renderTranscript } from '../../common/agentLongRun.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -491,6 +492,15 @@ suite('CI-254 the log of an AI Agent run', () => {
 		const mask = await protection.masker();
 		assert.strictEqual(mask(`It says: ${line.slice(0, 40)}... and more`), `It says: ${M}... and more`, 'the start of a cut text');
 		assert.strictEqual(mask(`...${line.slice(-40)}. Yes`), `...${M}. Yes`, 'the end of a cut text');
+		// 21 characters left of it before the cut (ANYAG-1064); without a cut mark, or with ordinary words only, it stays
+		assert.strictEqual(mask(`"last_result":"met: ${line.slice(0, 21)}...`), `"last_result":"met: ${M}...`, 'a short start right before the cut');
+		assert.strictEqual(mask(`${line.slice(0, 13)} report`), 'The quarterly report');
+		assert.strictEqual(mask('The Revenue ...'), 'The Revenue ...');
+		// a saved progress masks the arguments of a call before it shortens them
+		for (let pad = 100; pad < 200; pad++) {
+			const saved = renderTranscript([{ kind: 'assistant', text: '', calls: [{ name: 'x', args: { a: 'p'.repeat(pad), b: line } }] }], { ...PROGRESS_TRANSCRIPT, saved: mask });
+			assert.ok(!saved.includes('The q'), `pad ${pad}: ${saved.slice(-60)}`);
+		}
 		assert.strictEqual(mask('an interactive page, Revenue up'), 'an interactive page, Revenue up');
 		assert.strictEqual(mask('Zebrafish, 4200000 for Zebrafish'), `${M} for ${M}`);
 		assert.strictEqual(mask(mask('Zebrafish')), M, 'a marker is not masked again');
