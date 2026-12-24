@@ -6,6 +6,7 @@ import { LcsDiff } from '../../../../base/common/diff/diff.js';
 import { IPath } from '../../../../base/common/path.js';
 import { IAccessRefusal } from './aiAgentAccessRefusal.js';
 import { projectMapEnabled, projectMapGuidance } from './projectMapTools.js';
+import type { IRestoreWatch } from './restorePoints.js';
 
 /*
  * CI-188 (ANYAG-0829): the seven file and command tools an AI can write code with. ONE implementation, shared by the
@@ -236,6 +237,8 @@ export interface ICodingToolContext {
 	readonly protectedWaitDone?: boolean;
 	/** CI-247: files to compare before and after a command that changes things (undefined: nothing is compared). */
 	readonly watchedFiles?: readonly string[];
+	/** CI-259: keeps the contents of the files the run changes (undefined: Agent Central, or a call outside a run). */
+	readonly restore?: IRestoreWatch;
 	/** CI-216: command lines the user allowed for this one call (Allow once). */
 	readonly approvedCommands?: readonly string[];
 	/** CI-216: protected locations the user allowed for this one call (Allow once). */

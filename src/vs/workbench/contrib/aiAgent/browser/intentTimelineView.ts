@@ -7,7 +7,7 @@ import { CodeWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
-import { barRuns, chainText, entryText, finalEvalLines, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, intentWords, itemConclusion, itemMadeText, itemProgress, itemStateText, itemTitleText, orderLine, overallProgress, producedNothing, reasonCounts, stepChain, stepVerdict, timelineText } from '../common/intentPlan.js';
+import { barRuns, chainText, entryText, finalEvalLines, firstGoalText, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, intentWords, itemConclusion, itemMadeText, itemProgress, itemStateText, itemTitleText, orderLine, overallProgress, producedNothing, reasonCounts, stepChain, stepVerdict, timelineText, triedLines } from '../common/intentPlan.js';
 import { DrawBudget, drawKeyed, IKeyedPart } from './liveDraw.js';
 import { deliveryText, itemShortfall } from '../common/deliveryState.js';
 import { appendWithStepLinks, IStepLinks } from './stepLinks.js';
@@ -79,7 +79,7 @@ function entryIcon(e: IIntentEntry, running: boolean): HTMLElement {
 		return e.wrong.fixedIn !== undefined ? icon(Codicon.wrench, 'intent-part') : icon(Codicon.warning, 'intent-bad');
 	}
 	if (e.k === 'replan') {
-		return e.capped ? icon(Codicon.error, 'intent-bad') : icon(e.split ? Codicon.listTree : e.remind ? Codicon.edit : e.aside ? Codicon.clock : e.back === 'return' ? Codicon.discard : Codicon.sync, 'intent-part');
+		return e.capped ? icon(Codicon.error, 'intent-bad') : icon(e.split ? Codicon.listTree : e.remind ? Codicon.edit : e.aside ? Codicon.clock : e.note === 'circle' ? Codicon.search : e.note === 'kept' ? Codicon.save : e.note === 'wentBack' ? Codicon.discard : e.back === 'return' ? Codicon.discard : Codicon.sync, 'intent-part');
 	}
 	if (e.k === 'done') {
 		return icon(Codicon.passFilled, 'intent-ok');
@@ -695,11 +695,21 @@ class TimelineDrawing {
 		// CI-249: what the item has to give and what it really produced so far
 		const made = itemMadeText(this.t, it);
 		const shortfall = itemShortfall(it);
+		// CI-255: a piece of a split item says what it is for; the first one lists what was tried for that goal
+		const first = firstGoalText(it);
+		const tried = triedLines(this.t, it);
 		const produced = !!it.made && (it.made.changes.length + it.made.checks.length + it.made.found.length) > 0;
 		return [
+			...(first ? [still('first', first, () => $('.intent-done-when.intent-first-goal', undefined, first))] : []),
 			...(it.doneWhen ? [still('done', it.doneWhen, () => $('.intent-done-when', undefined, `${w.doneWhen}${COLON}${it.doneWhen}`))] : []),
 			...(it.whyHere && this.t.items.length > 1 ? [still('why', it.whyHere, () => $('.intent-why-here', undefined, it.whyHere!))] : []),
 			...(made ? [still('made', [made, produced], () => $('.intent-done-when.intent-made', { 'data-produced': String(produced) }, made))] : []),
+			...(tried.length ? [still('tried', tried, () => {
+				const box = $('.intent-tried');
+				append(box, $('.intent-done-when', undefined, w.tried));
+				tried.forEach(l => append(box, $('.intent-tried-line', undefined, l)));
+				return box;
+			})] : []),
 			...(shortfall ? [still('shortfall', shortfall, () => $('.intent-done-when.intent-shortfall', undefined, shortfall))] : []),
 			...(entries.length ? [this.stepsNode(it, entries)] : []),
 			...this.conclusionNode(it)
@@ -824,7 +834,7 @@ class TimelineDrawing {
 	private otherRow(e: Exclude<IIntentEntry, IIntentStepEntry>, index: number): IKeyedPart {
 		return {
 			key: `e${index}`, sig: this.entrySig(e), row: true, create: () => {
-				const row = $(`.intent-${e.k}`, { 'data-entry': String(index), ...(e.k === 'replan' && e.capped ? { 'data-capped': 'true' } : {}), ...(e.k === 'replan' && e.aside ? { 'data-aside': 'true' } : {}), ...(e.k === 'replan' && e.split ? { 'data-split': e.split.join(',') } : {}), ...(e.k === 'replan' && e.remind ? { 'data-remind': String(e.remind) } : {}), ...(e.k === 'replan' && e.back ? { 'data-back': e.back } : {}), ...(e.k === 'replan' && e.byModel ? { 'data-by-model': 'true' } : {}) });
+				const row = $(`.intent-${e.k}`, { 'data-entry': String(index), ...(e.k === 'replan' && e.capped ? { 'data-capped': 'true' } : {}), ...(e.k === 'replan' && e.aside ? { 'data-aside': 'true' } : {}), ...(e.k === 'replan' && e.split ? { 'data-split': e.split.join(',') } : {}), ...(e.k === 'replan' && e.remind ? { 'data-remind': String(e.remind) } : {}), ...(e.k === 'replan' && e.back ? { 'data-back': e.back } : {}), ...(e.k === 'replan' && e.note ? { 'data-note': e.note } : {}), ...(e.k === 'replan' && e.byModel ? { 'data-by-model': 'true' } : {}) });
 				append(row, entryIcon(e, this.running));
 				appendWithStepLinks(append(row, $('span.intent-entry-text')), entryText(this.t, e), this.links);
 				return row;

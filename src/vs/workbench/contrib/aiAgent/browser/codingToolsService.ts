@@ -24,7 +24,9 @@ import { CENTRAL_REFUSAL_ADVICE, IAccessRefusal, oneFolderRefusal, parseAccessRe
 import { classifyCommand, CommandKind, ICommandClass, RiskKind } from '../common/commandKind.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, parseGitState } from '../common/runEvidence.js';
-import { filesOfNewCommits, GitRead, sameText, textInCommit } from './repoEvidence.js';
+import { filesOfNewCommits, GitRead, LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, notCommittedFiles, sameText, textInCommit } from './repoEvidence.js';
+import { RestorePointRun } from './restorePointRun.js';
+import { RESTORE_POINTS_TOOL } from '../common/restorePoints.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
 import { builtInNameGlobs, builtInNameRules, isInsideLocation, normalizeLocation } from '../common/agentProtection.js';
 import { injectExcludes, isContentSource } from '../common/commandInjection.js';
@@ -65,6 +67,8 @@ export interface ICodingToolRun {
 	readonly command?: { readonly command: string; readonly cwd: string; readonly exitCode: number; readonly status: string };
 	/** CI-247: the files a command changed, of the ones it names and ICodingToolContext.watchedFiles. */
 	readonly commandFiles?: readonly IFileBeforeAfter[];
+	/** CI-259: the files a restore put back, and the line for the timeline. */
+	readonly restored?: { readonly files: readonly IFileBeforeAfter[]; readonly line: string };
 	/** CI-251: the commits a command made. */
 	readonly commits?: readonly ICommitMade[];
 	/** CI-189: a component the call ran directly. */
@@ -128,6 +132,8 @@ export interface ICodingToolsService {
 	 * project" and "Always allow git push in this project". True when the request was one of those.
 	 */
 	applySharedAnswer(request: IPermissionRequest, answer: IPermissionAnswer): Promise<boolean>;
+	/** CI-259: the restore points of a card's run (`id`: of the run Continue goes on with). */
+	restorePoints(key: string, id: string | undefined, ctx: () => ICodingToolContext): Promise<RestorePointRun>;
 	/** CI-216: an Allow of a protected location: false when the identity check was not passed (then nothing is allowed). */
 	confirmAnswer(request: IPermissionRequest, answer: IPermissionAnswer, who: string): Promise<boolean>;
 	/**
@@ -745,6 +751,9 @@ export class CodingToolsService implements ICodingToolsService {
 				return fail(`${toolId} failed. Original error: ${maskSecretsInTextForWeb(errText(err))}`);
 			}
 		}
+		if (toolId === RESTORE_POINTS_TOOL) {
+			return this.runRestorePoints(args, this.withProjectGrant(ctx, args.path));
+		}
 		const def = codingToolDef(toolId);
 		if (!def) {
 			return fail(`${toolId} is not a file or command tool.`);
@@ -1161,10 +1170,72 @@ export class CodingToolsService implements ICodingToolsService {
 		return leftOut.size ? { ...found, leftOut: [...leftOut] } : found;
 	}
 
+	// ----- restore points (CI-259) -----
+
+	async restorePoints(key: string, id: string | undefined, ctx: () => ICodingToolContext): Promise<RestorePointRun> {
+		const p = this.path;
+		const git = (cwd: string): GitRead => async args => {
+			try {
+				return await this.instantiationService.invokeFunction(a => a.get(ILocalGitService)).exec(generateUuid(), args, { cwd, timeoutMs: 5000, maxOutputBytes: 1024 * 1024 });
+			} catch {
+				return undefined;
+			}
+		};
+		// (the paths of the files are real paths; the folder may be reached through a link)
+		const first = ctx().allowedFolders[0];
+		const base = first ? await this.realpath(first) ?? first : '';
+		return RestorePointRun.open({
+			files: this.fileService,
+			root: URI.joinPath(this.environmentService.userRoamingDataHome, 'anyagent', 'restorePoints'),
+			isProtected: async path => !!(await this.permissionsService.lookup(p.dirname(path), ctx().allowedFolders, undefined, undefined, true)).isProtected(path),
+			shown: path => {
+				const rel = base ? p.relative(base, path) : '';
+				return rel && !rel.startsWith('..') && !p.isAbsolute(rel) ? rel : path;
+			},
+			notCommitted: async paths => {
+				const byFolder = new Map<string, string[]>();
+				for (const path of paths) {
+					let dir = p.dirname(path);
+					while (dir !== p.dirname(dir) && !(await this.fileService.exists(URI.file(dir)))) {
+						dir = p.dirname(dir);
+					}
+					byFolder.set(dir, [...(byFolder.get(dir) ?? []), path]);
+				}
+				const out: string[] = [];
+				for (const [dir, list] of byFolder) {
+					out.push(...await notCommittedFiles(git(dir), list, (root, rel) => p.join(root, rel)) ?? []);
+				}
+				return out;
+			}
+		}, key, id);
+	}
+
+	private async runRestorePoints(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun> {
+		if (!ctx.restore) {
+			return fail(`${RESTORE_POINTS_TOOL} only works inside an AI Agent card run.`);
+		}
+		const [permission, access] = args.action === 'restore' ? ['files.change', 'change'] as const : ['files.read', 'read'] as const;
+		if (args.action !== 'list' && !ctx.permissions.includes(permission)) {
+			return this.withChangeAsk(refusePermission(ctx, permission, `Not run: ${ctx.who} may not ${access} files ("${permissionById(permission)?.label ?? permission}" is not allowed).`), ctx, args.path);
+		}
+		try {
+			const r = await ctx.restore.runTool<ICodingToolRun>(args, async path => {
+				const g = await this.guard(ctx, path, 'path', access);
+				return isRun(g) ? { refused: g } : { real: g.real };
+			});
+			if (r.data === undefined) {
+				return r.refused;
+			}
+			return { text: maskSecretsInTextForWeb(JSON.stringify(r.data, undefined, 2)), isError: !!r.error, ...(r.files && r.wentBack ? { restored: { files: r.files, line: r.wentBack } } : {}) };
+		} catch (err) {
+			return fail(`${RESTORE_POINTS_TOOL} failed. Original error: ${maskSecretsInTextForWeb(errText(err))}`);
+		}
+	}
+
 	// ----- write / edit / delete -----
 
 	/** The text content of a file for the diff (undefined: does not exist; a binary / huge file: a placeholder). */
-	private async contentForDiff(path: string): Promise<string | undefined> {
+	private async contentForDiff(path: string, ctx?: ICodingToolContext): Promise<string | undefined> {
 		const uri = URI.file(path);
 		try {
 			const stat = await this.fileService.resolve(uri, { resolveMetadata: true });
@@ -1172,9 +1243,10 @@ export class CodingToolsService implements ICodingToolsService {
 				return undefined;
 			}
 			if (stat.size > MAX_DIFF_SOURCE_BYTES) {
-				return `[large file, ${stat.size} bytes]`;
+				return `${LARGE_FILE_TEXT}, ${stat.size} bytes]`;
 			}
 			const c = await this.fileService.readFile(uri);
+			ctx?.restore?.hold(path, c.value.buffer);
 			return looksBinary(c.value.buffer) ? `[binary file, ${stat.size} bytes]` : c.value.toString();
 		} catch {
 			return undefined;
@@ -1187,7 +1259,7 @@ export class CodingToolsService implements ICodingToolsService {
 		for (const path of new Set(paths)) {
 			const g = await this.guard(ctx, path, 'path', 'change');
 			if (!isRun(g) && !out.has(g.real)) {
-				out.set(g.real, await this.contentForDiff(g.real));
+				out.set(g.real, await this.contentForDiff(g.real, ctx));
 			}
 		}
 		return out;
@@ -1218,7 +1290,11 @@ export class CodingToolsService implements ICodingToolsService {
 				? `Not run: "${String(args.path)}" exists, and ${ctx.who} may not change files ("Change files" is not allowed).`
 				: `Not run: "${String(args.path)}" does not exist, and ${ctx.who} may not create files ("Create files" is not allowed).`);
 		}
-		const before = exists ? await this.contentForDiff(g.real) : undefined;
+		const before = exists ? await this.contentForDiff(g.real, ctx) : undefined;
+		if (!exists) {
+			ctx.restore?.hold(g.real, undefined);
+		}
+		await ctx.restore?.aboutToChange(g.real);
 		await this.fileService.writeFile(uri, VSBuffer.fromString(args.content));
 		return { ...ok({ path: g.real, action: exists ? 'replaced' : 'created', characters: args.content.length, lines: args.content === '' ? 0 : args.content.split('\n').length }), file: { path: g.real, before, after: args.content } };
 	}
@@ -1242,6 +1318,10 @@ export class CodingToolsService implements ICodingToolsService {
 		const edit = applyExactEdit(r.text, args.old_text, args.new_text, args.replace_all === true || args.replace_all === 'true');
 		if (isError(edit)) {
 			return fail(`Not changed: ${edit.error}`, { matches: edit.matches });
+		}
+		if (ctx.restore) {
+			await this.contentForDiff(g.real, ctx);
+			await ctx.restore.aboutToChange(g.real);
 		}
 		await this.fileService.writeFile(uri, VSBuffer.fromString(edit.content));
 		return { ...ok({ path: g.real, replaced: edit.replaced }), file: { path: g.real, before: r.text, after: edit.content } };
@@ -1267,7 +1347,8 @@ export class CodingToolsService implements ICodingToolsService {
 			await this.fileService.del(uri, { recursive: false, useTrash: false });
 			return ok({ path: g.real, action: 'deleted the empty folder' });
 		}
-		const before = await this.contentForDiff(g.real);
+		const before = await this.contentForDiff(g.real, ctx);
+		await ctx.restore?.aboutToChange(g.real);
 		await this.fileService.del(uri, { recursive: false, useTrash: false });
 		return { ...ok({ path: g.real, action: 'deleted' }), file: { path: g.real, before, after: undefined } };
 	}
@@ -1709,7 +1790,7 @@ export class CodingToolsService implements ICodingToolsService {
 					const path = this.path.join(root, rel);
 					stamps.set(rel, (await this.fileStamp(path)).stamp);
 					if (left > 0 && !isLikelySecretPath(rel) && !isProtected(rel, 'repo')) {
-						const text = await this.contentForDiff(path);
+						const text = await this.contentForDiff(path, ctx);
 						texts.set(rel, text);
 						left -= text?.length ?? 0;
 					}
@@ -1779,7 +1860,7 @@ export class CodingToolsService implements ICodingToolsService {
 			const old = stamp === '' || (stamp === undefined && now.files.get(rel)?.isNew) ? undefined
 				: secret ? NOT_READ
 					: stamp === undefined ? await textInCommit(git, before.state.head, rel)
-						: before.texts.has(rel) ? before.texts.get(rel) : '(its content before the command)';
+						: before.texts.has(rel) ? before.texts.get(rel) : NOT_KNOWN_BEFORE;
 			const text = !s.stamp ? undefined : secret ? `${NOT_READ} (changed)` : await this.contentForDiff(path);
 			if (!sameText(old, text)) {
 				files.push({ path, ...(old !== undefined ? { before: old } : {}), after: text });

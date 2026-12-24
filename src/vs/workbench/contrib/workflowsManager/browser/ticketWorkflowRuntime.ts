@@ -6939,6 +6939,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				get context() { return context; },
 				run: (toolId, args, token, ctx) => codingService.run(toolId, args, ctx ?? context, token),
 				overview: () => codingService.projectOverview(context),
+				// CI-259: restore points of the files the card changes
+				restorePoints: (key, id) => codingService.restorePoints(key, id, () => context),
 				suggestFolder: folder => codingService.suggestFolder(folder),
 				// CI-201: the paths and names of the final answer and the documents it wrote are looked up (no model call)
 				checkReferences: query => codingService.checkReferences(context, query),

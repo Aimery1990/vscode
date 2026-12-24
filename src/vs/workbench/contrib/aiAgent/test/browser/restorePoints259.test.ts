@@ -1,0 +1,547 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { Emitter } from '../../../../../base/common/event.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
+import { FileService } from '../../../../../platform/files/common/fileService.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { IGitExecResult, ILocalGitService, IShellExecRequest } from '../../../../../platform/git/common/localGitService.js';
+import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
+import { ISecretStorageService } from '../../../../../platform/secrets/common/secrets.js';
+import { TestSecretStorageService } from '../../../../../platform/secrets/test/common/testSecretStorageService.js';
+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import { IPathService } from '../../../../services/path/common/pathService.js';
+import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
+import { IAnyAgentIdentityChange, IAnyAgentIdentityService } from '../../../accountManagement/common/anyagentIdentity.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../../customModules/common/anyagentAccountData.js';
+import { ICodingToolContext } from '../../common/codingTools.js';
+import { effectiveAiAgentConfig, IAiAgentConfig } from '../../common/aiAgentConfig.js';
+import { IAiAgentProgress, pickAiAgentProgress } from '../../common/aiAgentProgress.js';
+import { buildPlanRequest, IntentTracker, parseIntentPlan } from '../../common/intentPlan.js';
+import { contentsAt, dropPoint, holdsSecret, IRestoreIndex, newRestoreIndex, parseRestoreIndex, RESTORE_LIMITS, RESTORE_POINTS_TOOL, RESTORE_POINTS_TOOL_DEF } from '../../common/restorePoints.js';
+import { AgentPermissionsService, IAgentPermissionsService } from '../../browser/agentPermissionsService.js';
+import { runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
+import { CodingToolsService } from '../../browser/codingToolsService.js';
+import { renderIntentTimeline } from '../../browser/intentTimelineView.js';
+import { cleanRestorePoints, IRestoreHost, RestorePointRun } from '../../browser/restorePointRun.js';
+import { IAgentCredential, IAgentCredentialService } from '../../../agentsManager/common/agentsManager.js';
+import { IToolData, ToolDataSource } from '../../../chat/common/tools/languageModelToolsService.js';
+import { FakeLlmTransport, IRecordedRequest, ScriptedReply } from './fakeLlmTransport.js';
+
+/*
+ * CI-259 (ANYAG-1040): an AI Agent run keeps restore points of the files it changes, and can go back. Somebody else's
+ * change is never overwritten, going back can be undone, git is only read, and a failed write never stops the run.
+ */
+suite('CI-259 restore points of the files a run changed', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const ROOT = URI.file('/home/u/appdata/User/anyagent/restorePoints');
+
+	teardown(() => resetCurrentAnyAgentAccountForTests());
+
+	/** Fails writes below ROOT while on. */
+	class Disk extends InMemoryFileSystemProvider {
+		full = false;
+		override async writeFile(...args: Parameters<InMemoryFileSystemProvider['writeFile']>): Promise<void> {
+			if (this.full && args[0].path.startsWith(ROOT.path)) {
+				throw new Error('ENOSPC: no space left on device');
+			}
+			return super.writeFile(...args);
+		}
+	}
+
+	function disk() {
+		const files = store.add(new FileService(new NullLogService()));
+		const provider = store.add(new Disk());
+		store.add(files.registerProvider(Schemas.file, provider));
+		const write = (path: string, text: string | VSBuffer) => files.writeFile(URI.file(path), typeof text === 'string' ? VSBuffer.fromString(text) : text);
+		const read = async (path: string) => await files.exists(URI.file(path)) ? (await files.readFile(URI.file(path))).value.toString() : undefined;
+		const kept = async (id: string) => ((await files.resolve(URI.joinPath(ROOT, id, 'contents')).catch(() => undefined))?.children ?? []).map(c => c.name);
+		return { files, provider, write, read, kept };
+	}
+	type D = ReturnType<typeof disk>;
+
+	const host = (d: D, o: Partial<IRestoreHost> = {}): IRestoreHost => ({ files: d.files, root: ROOT, isProtected: async p => p.startsWith('/proj/vault'), shown: p => p.replace('/proj/', ''), notCommitted: async () => [], ...o });
+	/** One call of the run that writes files (undefined: deletes), the way a file tool does it. */
+	async function change(d: D, run: RestorePointRun, texts: Record<string, string | VSBuffer | undefined>) {
+		run.begin();
+		const list = [];
+		for (const [path, text] of Object.entries(texts)) {
+			const before = await d.files.exists(URI.file(path)) ? (await d.files.readFile(URI.file(path))).value : undefined;
+			run.hold(path, before?.buffer);
+			await run.aboutToChange(path);
+			if (text === undefined) {
+				await d.files.del(URI.file(path));
+			} else {
+				await d.write(path, text);
+			}
+			list.push({ path, before: before?.toString(), after: text?.toString() });
+		}
+		await run.after(list);
+	}
+	const use = async (run: RestorePointRun, args: Record<string, unknown>) => {
+		const r = await run.runTool(args, async path => ({ real: path.startsWith('/') ? path : `/proj/${path}` }));
+		assert.ok(r.data);
+		return r as { data: Record<string, unknown>; error?: string; wentBack?: string; files?: readonly { path: string }[] };
+	};
+	const indexOf = async (d: D, id: string): Promise<IRestoreIndex> => parseRestoreIndex((await d.read(`${ROOT.path}/${id}/index.json`))!)!;
+
+	test('points: before the first change and after each finished item; list, compare, go back, and undo going back', async () => {
+		const d = disk();
+		await d.write('/proj/a.ts', 'a0\n');
+		const run = await RestorePointRun.open(host(d), 'card', undefined);
+		assert.strictEqual(await run.keep('item 1 (Read)'), undefined);
+		assert.strictEqual((await use(run, { action: 'list' })).data.note, 'You changed no file yet.');
+		assert.ok(!await d.files.exists(ROOT), 'nothing is stored for a run that changed nothing');
+
+		await change(d, run, { '/proj/a.ts': 'a1\n', '/proj/new.ts': 'n1\n' });
+		assert.deepStrictEqual(await run.keep('item 1 (Page)'), { line: '2, after item 1 (Page): a.ts, new.ts', note: 'Restore point 2 kept (after item 1 (Page)).' });
+		assert.strictEqual(await run.keep('item 2 (Notes)'), undefined, 'no point without a change');
+		await change(d, run, { '/proj/a.ts': 'broken\n' });
+		assert.deepStrictEqual((await use(run, { action: 'list' })).data, {
+			success: true, points: ['1: before your first change', '2: after item 1 (Page) (a.ts, new.ts)'], files_you_changed: ['a.ts', 'new.ts']
+		});
+		assert.deepStrictEqual((await use(run, { action: 'compare', point: 2 })).data, { success: true, since: 'point 2, after item 1 (Page)', changes: 'a.ts: changed since (+1 -1)' });
+		assert.match(String((await use(run, { action: 'compare', point: 1, path: 'a.ts' })).data.changes), /-a0[\s\S]*\+broken/);
+
+		const back = await use(run, { action: 'restore', point: 1 });
+		assert.deepStrictEqual(back.data, { success: true, put_back: ['a.ts', 'new.ts (removed: it did not exist)'], undo: 'restore point 3' });
+		assert.strictEqual(back.wentBack, '1, before your first change: a.ts, new.ts (undo: point 3)');
+		assert.deepStrictEqual([await d.read('/proj/a.ts'), await d.read('/proj/new.ts')], ['a0\n', undefined]);
+		// undone
+		assert.deepStrictEqual((await use(run, { action: 'restore', point: 3 })).data.put_back, ['a.ts', 'new.ts']);
+		assert.deepStrictEqual([await d.read('/proj/a.ts'), await d.read('/proj/new.ts')], ['broken\n', 'n1\n']);
+		// one file only
+		await use(run, { action: 'restore', point: 2, path: 'a.ts' });
+		assert.deepStrictEqual([await d.read('/proj/a.ts'), await d.read('/proj/new.ts')], ['a1\n', 'n1\n']);
+		assert.match(String((await use(run, { action: 'restore', point: 2 })).data.note), /already as at point 2/);
+	});
+
+	test('a file somebody else changed since is not overwritten; the others are put back; a later build on it is said', async () => {
+		const d = disk();
+		await d.write('/proj/a.ts', 'a0');
+		await d.write('/proj/b.ts', 'b0');
+		const run = await RestorePointRun.open(host(d), 'card', undefined);
+		await change(d, run, { '/proj/a.ts': 'a1', '/proj/b.ts': 'b1' });
+		await d.write('/proj/a.ts', 'by the user');
+		const r = await use(run, { action: 'restore', point: 1 });
+		assert.deepStrictEqual(r.data.put_back, ['b.ts']);
+		assert.match(String(r.data.not_put_back), /a\.ts: somebody else changed it after your last change, so it was not overwritten/);
+		assert.deepStrictEqual([await d.read('/proj/a.ts'), await d.read('/proj/b.ts')], ['by the user', 'b0']);
+		const only = await use(run, { action: 'restore', point: 1, path: 'a.ts' });
+		assert.ok(only.error?.startsWith('Nothing was put back. a.ts: somebody else changed it'));
+		assert.strictEqual(await d.read('/proj/a.ts'), 'by the user');
+		// deleted by somebody else: not brought back either
+		await d.files.del(URI.file('/proj/b.ts'));
+		assert.ok((await use(run, { action: 'restore', point: 2, path: 'b.ts' })).error);
+		// the run edits on top of the user's text: going back takes both away, said, and kept
+		await change(d, run, { '/proj/a.ts': 'by the user + run' });
+		const both = await use(run, { action: 'restore', point: 1, path: 'a.ts' });
+		assert.match(String(both.data.note), /Changes somebody else made to a\.ts after point 1 are gone from the file too; they are in point \d/);
+		assert.strictEqual(await d.read('/proj/a.ts'), 'a0');
+	});
+
+	test('the timeline names a file outside the first folder by the end of its path; the agent gets the full one', async () => {
+		const d = disk();
+		const run = await RestorePointRun.open(host(d), 'card', undefined);
+		await change(d, run, { '/other/place/far/away/x.ts': 'x' });
+		assert.strictEqual((await run.keep('item 1 (X)'))!.line, '2, after item 1 (X): .../away/x.ts');
+		assert.deepStrictEqual((await use(run, { action: 'list' })).data.files_you_changed, ['/other/place/far/away/x.ts']);
+	});
+
+	test('files the run did not change, wrong points and wrong actions get a clear answer', async () => {
+		const d = disk();
+		await d.write('/proj/a.ts', 'a0');
+		await d.write('/proj/other.ts', 'o');
+		const run = await RestorePointRun.open(host(d), 'card', undefined);
+		assert.ok((await use(run, { action: 'restore', point: 1 })).error?.includes('changed no file'));
+		await change(d, run, { '/proj/a.ts': 'a1' });
+		assert.ok((await use(run, { action: 'restore', point: 1, path: 'other.ts' })).error?.includes('not a file AnyAgent saw this run change'));
+		assert.ok((await use(run, { action: 'restore', point: 9 })).error?.includes('There is no restore point 9'));
+		assert.ok((await use(run, { action: 'restore' })).error?.includes('point is missing'));
+		assert.ok((await use(run, { action: 'reset' })).error?.includes('list, compare or restore'));
+		assert.strictEqual(await d.read('/proj/other.ts'), 'o');
+	});
+
+	test('protected files, secret files and texts with a key are never copied; binary and huge files are left out and named', async () => {
+		const d = disk();
+		const key = `AKIA${'ABCDEFGHIJKLMNOP'}`;
+		const bin = VSBuffer.wrap(new Uint8Array([1, 0, 2, 0, 3]));
+		await d.write('/proj/vault/x.ts', 'VAULT0');
+		await d.write('/proj/.env', 'ENV0=1');
+		await d.write('/proj/conf.ts', `const k = '${key}'`);
+		await d.write('/proj/pic.dat', bin);
+		await d.write('/proj/huge.txt', 'h'.repeat(RESTORE_LIMITS.fileBytes + 1));
+		await d.write('/proj/ok.ts', 'ok0');
+		const run = await RestorePointRun.open(host(d), 'card', undefined);
+		await change(d, run, { '/proj/vault/x.ts': 'VAULT1', '/proj/.env': 'ENV1=1', '/proj/conf.ts': 'const k = 1', '/proj/pic.dat': VSBuffer.wrap(new Uint8Array([9, 0, 9, 0])), '/proj/huge.txt': 'small', '/proj/ok.ts': 'ok1' });
+		await run.keep('item 1 (All)');
+		const id = run.id;
+		const all = await Promise.all((await d.kept(id)).map(h => d.read(`${ROOT.path}/${id}/contents/${h}`)));
+		assert.deepStrictEqual(all.sort(), ['const k = 1', 'ok0', 'ok1', 'small']);
+		assert.ok(!(await d.read(`${ROOT.path}/${id}/index.json`))!.includes(key));
+		const named = (await use(run, { action: 'list' })).data.some_contents_not_kept as string[];
+		assert.deepStrictEqual(named, ['vault/x.ts (protected, or may hold secrets)', '.env (protected, or may hold secrets)', 'conf.ts (may hold secrets)', 'pic.dat (binary)', 'huge.txt (larger than 2 MB)']);
+		const r = await use(run, { action: 'restore', point: 1 });
+		assert.deepStrictEqual(r.data.put_back, ['ok.ts']);
+		assert.deepStrictEqual([await d.read('/proj/conf.ts'), await d.read('/proj/huge.txt'), await d.read('/proj/.env')], ['const k = 1', 'small', 'ENV1=1']);
+		assert.ok(holdsSecret('-----BEGIN RSA PRIVATE KEY-----') && !holdsSecret('const task = "sk-button-primary-large-one"'));
+	});
+
+	test('limits: 30 points and 500 files; a dropped point gives its contents to the next; copies no point needs are deleted', async () => {
+		const d = disk();
+		await d.write('/proj/a.ts', 'v0');
+		await d.write('/proj/once.ts', 'o0');
+		const run = await RestorePointRun.open(host(d), 'card', undefined);
+		await change(d, run, { '/proj/once.ts': 'o1' });
+		for (let i = 1; i <= 40; i++) {
+			await change(d, run, { '/proj/a.ts': `v${i}` });
+			await run.keep(`item ${i} (I)`);
+		}
+		const index = await indexOf(d, run.id);
+		assert.strictEqual(index.points.length, RESTORE_LIMITS.points);
+		assert.deepStrictEqual([index.points[0].n, index.points[1].n, index.points.at(-1)!.n], [1, 13, 41]);
+		assert.strictEqual((await d.kept(run.id)).length, Object.keys(index.sizes).length);
+		assert.strictEqual(contentsAt(index, 13).get('/proj/once.ts'), contentsAt(index, 41).get('/proj/once.ts'), 'what only a dropped point said is still known');
+		await use(run, { action: 'restore', point: 13 });
+		assert.deepStrictEqual([await d.read('/proj/a.ts'), await d.read('/proj/once.ts')], ['v12', 'o1']);
+		await use(run, { action: 'restore', point: 1 });
+		assert.deepStrictEqual([await d.read('/proj/a.ts'), await d.read('/proj/once.ts')], ['v0', 'o0']);
+
+		const many = await RestorePointRun.open(host(d), 'card2', undefined);
+		await change(d, many, Object.fromEntries(Array.from({ length: RESTORE_LIMITS.files + 1 }, (_, i) => [`/proj/m/${i}.ts`, 'x'])));
+		assert.strictEqual(many.paths.length, RESTORE_LIMITS.files);
+		assert.match(String((await use(many, { action: 'list' })).data.too_many_files), /not: m\/500\.ts/);
+	});
+
+	test('limits: the copies of a run stay under 50 MB: older points go first, never point 1', async function () {
+		this.timeout(20000);
+		const d = disk();
+		const big = (n: number) => `${n}\n`.padEnd(RESTORE_LIMITS.fileBytes - 10, 'z');
+		await d.write('/proj/a.ts', 'start');
+		const run = await RestorePointRun.open(host(d), 'card', undefined);
+		for (let i = 1; i <= 28; i++) {
+			await change(d, run, { '/proj/a.ts': big(i) });
+			await run.keep(`item ${i} (I)`);
+		}
+		const index = await indexOf(d, run.id);
+		assert.ok(Object.values(index.sizes).reduce((a, b) => a + b, 0) <= RESTORE_LIMITS.runBytes);
+		assert.ok(index.points.length < 28 && index.points[0].n === 1 && index.points.at(-1)!.n === 29);
+		assert.strictEqual((await d.kept(run.id)).length, Object.keys(index.sizes).length);
+		await use(run, { action: 'restore', point: 1 });
+		assert.strictEqual(await d.read('/proj/a.ts'), 'start');
+	});
+
+	test('old runs are cleaned: unused for 14 days, then the oldest while all are over 300 MB; never this run or one of today', async () => {
+		const d = disk();
+		const day = 24 * 60 * 60 * 1000;
+		const now = Date.now();
+		const add = async (id: string, days: number, mb: number) => {
+			const index = { ...newRestoreIndex(id, 'k', new Date(now - days * day).toISOString()), sizes: { x: mb * 1024 * 1024 } };
+			await d.write(`${ROOT.path}/${id}/index.json`, JSON.stringify(index));
+		};
+		await add('old', 15, 1);
+		await add('mine', 20, 1);
+		await add('five', 5, 200);
+		await add('three', 3, 90);
+		await add('today', 0.5, 290);
+		await d.write(`${ROOT.path}/starting/contents/abc`, 'x');
+		await cleanRestorePoints(d.files, ROOT, 'mine', now);
+		assert.deepStrictEqual((await d.files.resolve(ROOT)).children!.map(c => c.name).sort(), ['mine', 'starting', 'today']);
+	});
+
+	test('Continue and a restart: the points are found by the id; a moved or copied ticket gets its own copy; gone or damaged: new ones', async () => {
+		const d = disk();
+		await d.write('/proj/a.ts', 'a0');
+		const first = await RestorePointRun.open(host(d), 'card', undefined);
+		await change(d, first, { '/proj/a.ts': 'a1' });
+		await first.keep('item 1 (Page)');
+		await change(d, first, { '/proj/a.ts': 'a2' });
+		// (nothing is closed or said: the app may just be gone)
+		const again = await RestorePointRun.open(host(d), 'card', first.id);
+		assert.strictEqual(again.id, first.id);
+		const copy = await RestorePointRun.open(host(d), 'other card', first.id);
+		assert.notStrictEqual(copy.id, first.id);
+		assert.deepStrictEqual((await use(again, { action: 'restore', point: 2 })).data.put_back, ['a.ts']);
+		assert.strictEqual(await d.read('/proj/a.ts'), 'a1');
+		assert.strictEqual((await indexOf(d, copy.id)).points.length, 2, 'the copy is its own');
+		assert.deepStrictEqual((await d.kept(copy.id)).length, 2);
+		assert.strictEqual((await RestorePointRun.open(host(d), 'card', 'aaaaaaaa-gone')).paths.length, 0);
+		assert.strictEqual((await RestorePointRun.open(host(d), 'card', '../../etc')).paths.length, 0);
+		await d.write(`${ROOT.path}/damaged1/index.json`, '{"v":1');
+		assert.strictEqual((await RestorePointRun.open(host(d), 'card', 'damaged1')).paths.length, 0);
+	});
+
+	test('the app is gone in the middle of a file call: what the file was before is already on disk', async () => {
+		const d = disk();
+		await d.write('/proj/a.ts', 'a0');
+		const run = await RestorePointRun.open(host(d), 'card', undefined);
+		run.begin();
+		run.hold('/proj/a.ts', VSBuffer.fromString('a0').buffer);
+		await run.aboutToChange('/proj/a.ts');
+		assert.strictEqual(await d.read('/proj/a.ts'), 'a0');
+		const index = await indexOf(d, run.id);
+		assert.strictEqual(await d.read(`${ROOT.path}/${run.id}/contents/${index.points[0].files['/proj/a.ts']}`), 'a0');
+	});
+
+	test('a full disk never stops the run: said once, and going back changes nothing when the state now cannot be kept', async () => {
+		const d = disk();
+		await d.write('/proj/a.ts', 'a0');
+		const run = await RestorePointRun.open(host(d), 'card', undefined);
+		d.provider.full = true;
+		await change(d, run, { '/proj/a.ts': 'a1' });
+		assert.strictEqual(await d.read('/proj/a.ts'), 'a1');
+		assert.match(run.takeProblem()!, /the run goes on without them\.\n\nOriginal error: .*ENOSPC/);
+		await run.keep('item 1 (Page)');
+		assert.strictEqual(run.takeProblem(), undefined);
+
+		const d2 = disk();
+		await d2.write('/proj/a.ts', 'a0');
+		const second = await RestorePointRun.open(host(d2), 'card', undefined);
+		await change(d2, second, { '/proj/a.ts': 'a1' });
+		d2.provider.full = true;
+		assert.match((await use(second, { action: 'restore', point: 1 })).error!, /Nothing was put back/);
+		assert.strictEqual(await d2.read('/proj/a.ts'), 'a1');
+	});
+
+	test('a point taken out of the record: the next one knows what only it said; never the first or the newest', () => {
+		const index = newRestoreIndex('i', 'k', 't');
+		index.points.push({ n: 2, kind: 'item', title: 'a', at: 't', files: { a: '1', b: '1' } }, { n: 3, kind: 'item', title: 'b', at: 't', files: { a: '2' } });
+		assert.deepStrictEqual([dropPoint(index, 1), dropPoint(index, 3), dropPoint(index, 2)], [false, false, true]);
+		assert.deepStrictEqual(index.points[1].files, { a: '2', b: '1' });
+	});
+
+	// ----- with the real file and command tools -----
+
+	const TREE = '/proj';
+	/** git, for one repository at /proj: `state` is what `git status` lists, `head` the texts of HEAD. */
+	interface IFakeGit { state: { rel: string; isNew?: boolean }[]; head: Record<string, string>; run: (script: string) => Promise<void>; asked: (readonly string[])[] }
+
+	async function setup(d: D) {
+		setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa');
+		const git: IFakeGit = { state: [], head: {}, run: async () => { }, asked: [] };
+		const oid = 'a'.repeat(40);
+		const inst = store.add(new TestInstantiationService());
+		const identity = store.add(new Emitter<IAnyAgentIdentityChange>());
+		inst.stub(IFileService, d.files);
+		inst.stub(ILogService, new NullLogService());
+		inst.stub(IStorageService, store.add(new TestStorageService()));
+		inst.stub(ISecretStorageService, new TestSecretStorageService());
+		inst.stub(IConfigurationService, new TestConfigurationService());
+		inst.stub(IPathService, { userHome: (o?: { preferLocal: boolean }) => o?.preferLocal ? URI.file('/home/u') : Promise.resolve(URI.file('/home/u')) } as unknown as IPathService);
+		inst.stub(IAnyAgentIdentityService, { identityState: 'resolving', identity: undefined, onDidChangeIdentity: identity.event } as unknown as IAnyAgentIdentityService);
+		inst.stub(IWorkspaceContextService, { getWorkspace: () => ({ folders: [] }) } as unknown as IWorkspaceContextService);
+		inst.stub(IEnvironmentService, { userRoamingDataHome: URI.file('/home/u/appdata/User') } as unknown as IEnvironmentService);
+		const done = (stdout: string, exitCode = 0): IGitExecResult => ({ exitCode, stdout, stderr: '', durationMs: 1, timedOut: false });
+		inst.stub(ILocalGitService, {
+			execShell: async (_id: string, req: IShellExecRequest) => { if (req.script.includes('change.js')) { await git.run(req.script); } return done('ok\n'); },
+			exec: async (_id: string, args: readonly string[]) => {
+				git.asked.push(args);
+				const line = args.join(' ');
+				if (line.includes('rev-parse')) {
+					return done(`${TREE}\n`);
+				}
+				if (line.includes('status')) {
+					const z = '0'.repeat(40);
+					return done([`# branch.oid ${oid}`, '# branch.head main', ...git.state.map(f => f.isNew ? `? ${f.rel}` : `1 .M N... 100644 100644 100644 ${z} ${z} ${f.rel}`)].join('\0') + '\0');
+				}
+				const shown = args.find(a => a.startsWith(`${oid}:`))?.slice(oid.length + 1);
+				return shown !== undefined && Object.hasOwn(git.head, shown) ? done(git.head[shown]) : done('', 1);
+			},
+			cancel: async () => { }
+		} as unknown as ILocalGitService);
+		inst.stub(IAgentPermissionsService, store.add(inst.createInstance(AgentPermissionsService)));
+		await d.write('/proj/.git/HEAD', 'ref: refs/heads/main\n');
+		await d.write('/proj/.git/index', 'INDEX');
+		return { coding: inst.createInstance(CodingToolsService), git };
+	}
+	const context = (o: Partial<ICodingToolContext> = {}): ICodingToolContext => ({
+		allowedFolders: ['/proj'], permissions: ['files.read', 'files.create', 'files.change', 'files.delete', 'commands.run'], commandsConsent: true, who: 'this AI Agent', whereToAdd: 'w', ...o
+	});
+	const snapshot = async (d: D, folder: string): Promise<Record<string, string>> => {
+		const out: Record<string, string> = {};
+		const walk = async (uri: URI): Promise<void> => {
+			for (const c of (await d.files.resolve(uri)).children ?? []) {
+				await (c.isDirectory ? walk(c.resource) : d.files.readFile(c.resource).then(f => { out[c.resource.path] = f.value.toString(); }));
+			}
+		};
+		await walk(URI.file(folder));
+		return out;
+	};
+
+	test('files changed by a command are covered: dirty before, clean before (from git), new and deleted ones; git is only read', async () => {
+		const d = disk();
+		const { coding, git } = await setup(d);
+		await d.write('/proj/dirty.ts', 'dirty, not committed\n');
+		await d.write('/proj/clean.ts', 'clean\n');
+		git.state = [{ rel: 'dirty.ts' }];
+		git.head = { 'dirty.ts': 'old\n', 'clean.ts': 'clean\n' };
+		const gitBefore = await snapshot(d, '/proj/.git');
+		const restore = await coding.restorePoints('card', undefined, () => context());
+		const call = async (tool: string, args: Record<string, unknown>) => {
+			restore.begin();
+			const r = await coding.run(tool, args, context({ restore, watchedFiles: [] }), CancellationToken.None);
+			await restore.after([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])]);
+			return r;
+		};
+		git.run = async () => {
+			await d.write('/proj/dirty.ts', 'broken\n');
+			await d.write('/proj/clean.ts', 'broken too\n');
+			await d.write('/proj/made.ts', 'new\n');
+			git.state = [{ rel: 'dirty.ts' }, { rel: 'clean.ts' }, { rel: 'made.ts', isNew: true }];
+		};
+		const ran = await call('anyagent_run_command', { command: 'node change.js', cwd: '/proj' });
+		assert.deepStrictEqual([...restore.paths].sort(), ['/proj/clean.ts', '/proj/dirty.ts', '/proj/made.ts'], ran.text);
+		const r = await call(RESTORE_POINTS_TOOL, { action: 'restore', point: 1 });
+		assert.strictEqual(r.isError, false, r.text);
+		assert.deepStrictEqual([await d.read('/proj/dirty.ts'), await d.read('/proj/clean.ts'), await d.read('/proj/made.ts')], ['dirty, not committed\n', 'clean\n', undefined]);
+		assert.deepStrictEqual(await snapshot(d, '/proj/.git'), gitBefore);
+		assert.deepStrictEqual(await restore.notCommitted(), ['dirty.ts', 'clean.ts', 'made.ts']);
+		const verbs = new Set(git.asked.map(a => a.filter((x, i) => !x.startsWith('-') && a[i - 1] !== '-c')[0]));
+		assert.ok([...verbs].every(v => ['status', 'show', 'rev-parse', 'reflog', 'log', 'diff-tree'].includes(v)), [...verbs].join());
+		assert.ok(git.asked.filter(a => a.includes('status')).every(a => a.includes('--no-optional-locks')));
+	});
+
+	test('the tool: outside a card run it says so; going back needs "Change files" and the folder, looking only needs reading', async () => {
+		const d = disk();
+		const { coding } = await setup(d);
+		await d.write('/proj/a.ts', 'a0');
+		assert.match((await coding.run(RESTORE_POINTS_TOOL, { action: 'list' }, context(), CancellationToken.None)).text, /only works inside an AI Agent card run/);
+		const restore = await coding.restorePoints('card', undefined, () => context());
+		restore.begin();
+		const w = await coding.run('anyagent_write_file', { path: '/proj/a.ts', content: 'a1', overwrite: true }, context({ restore }), CancellationToken.None);
+		assert.ok(w.file, w.text);
+		await restore.after([w.file]);
+		const readOnly = context({ restore, permissions: ['files.read'] });
+		const refused = await coding.run(RESTORE_POINTS_TOOL, { action: 'restore', point: 1 }, readOnly, CancellationToken.None);
+		assert.ok(refused.isError && refused.ask, refused.text);
+		assert.strictEqual(await d.read('/proj/a.ts'), 'a1');
+		assert.strictEqual((await coding.run(RESTORE_POINTS_TOOL, { action: 'compare', point: 1 }, readOnly, CancellationToken.None)).isError, false);
+		// the folder was taken away meanwhile
+		const outside = await coding.run(RESTORE_POINTS_TOOL, { action: 'restore', point: 1 }, context({ restore, allowedFolders: ['/elsewhere'] }), CancellationToken.None);
+		assert.ok(outside.isError);
+		assert.strictEqual(await d.read('/proj/a.ts'), 'a1');
+		assert.strictEqual((await coding.run(RESTORE_POINTS_TOOL, { action: 'restore', point: 1 }, context({ restore }), CancellationToken.None)).isError, false);
+		assert.strictEqual(await d.read('/proj/a.ts'), 'a0');
+	});
+
+	// ----- the plan, the reminder and the timeline -----
+
+	test('commits: only the plan says whether the task asks for them; the rules are part of the plan call', () => {
+		const plan = (more: object) => parseIntentPlan(JSON.stringify({ items: [{ title: 'Commit the page', done_when: 'x' }], ...more }), 'git commit it', true).plan.commits;
+		assert.deepStrictEqual([plan({}), plan({ commits: false }), plan({ commits: 'true' }), plan({ commits: true })], [undefined, undefined, undefined, true]);
+		assert.ok(buildPlanRequest('Do it.', undefined, undefined, 'Commit after each part.').includes('Commit after each part.'));
+		assert.ok(!buildPlanRequest('Do it.', undefined, undefined, ' ').includes('THE RULES'));
+		const t = new IntentTracker({ items: [{ title: 'A', doneWhen: 'x' }], order: [1], commits: true }, undefined, false, true);
+		assert.strictEqual(t.resumeState(1)!.commits, true);
+	});
+
+	const parts = { step_why: 'w', step_expect: 'e', last_result: 'met: ok', last_progress: 'half: going well', last_decision: 'continue: ok' };
+	const tool = (name: string, args: Record<string, unknown>): ScriptedReply => ({ tools: [{ name, args: { ...parts, ...args } }] });
+	const write = (path: string, content: string, more: Record<string, unknown> = {}) => tool('anyagent_write_file', { path, content, overwrite: true, ...more });
+	const back = (point: number, more: Record<string, unknown> = {}) => tool(RESTORE_POINTS_TOOL, { action: 'restore', point, ...more });
+
+	async function card(d: D, o: { replies: (r: IRecordedRequest, n: number) => ScriptedReply; commits?: boolean; instructions?: string; resume?: IAiAgentProgress; agentTools?: IAiAgentConfig['agentTools']; git?: (g: IFakeGit) => void }) {
+		const { coding, git } = await setup(d);
+		o.git?.(git);
+		const item = (title: string) => ({ title, done_when: `${title} is there`, output: 'change' });
+		const transport = new FakeLlmTransport(o.replies, { plan: () => ({ text: JSON.stringify({ items: [item('Page'), item('Notes')], order: [1, 2], ...(o.commits !== undefined ? { commits: o.commits } : {}) }) }), stepFields: 'fill' });
+		const cred: IAgentCredential = { id: 'c1', name: 'K', providerId: 'custom-openai', customUrl: 'https://llm.example.com/v1', createdAt: 0, cachedModels: ['big'] };
+		const agentTools = o.agentTools ?? ['files.read', 'files.create', 'files.change', 'commands.run'];
+		const ctx = context({ permissions: agentTools });
+		const record = await runAiAgentCard({
+			credentials: { getCredentials: async () => [cred], getDefaultModel: () => ({ providerId: 'custom-openai', modelId: 'big', credentialId: 'c1' }), getApiKey: async () => 'key-of-test' } as unknown as IAgentCredentialService,
+			transport,
+			tools: {
+				getTool: (id: string): IToolData | undefined => ({ id, displayName: id, modelDescription: `desc ${id}`, source: ToolDataSource.Internal, inputSchema: { type: 'object', properties: { path: {}, content: {}, command: {}, overwrite: {} } } }),
+				invokeTool: async () => ({ content: [{ kind: 'text', value: '{"success":true}' }] })
+			},
+			resolveTicketFolder: async () => undefined,
+			coding: {
+				context: ctx,
+				run: (toolId: string, args: Record<string, unknown>, token: CancellationToken, c?: ICodingToolContext) => coding.run(toolId, args, c ?? ctx, token),
+				restorePoints: (key: string, id: string | undefined) => coding.restorePoints(key, id, () => ctx)
+			}
+		} as unknown as Parameters<typeof runAiAgentCard>[0], {
+			config: effectiveAiAgentConfig({}, { agentTools, agentFolders: ['/proj'], targetCredentialId: 'c1', targetProvider: 'custom-openai', targetModel: 'big', agentMaxSteps: 0 }),
+			cardLabel: 'AI Agent', cardKey: '/ws/U1-0001#agent-1',
+			ticket: { id: 'U1-0001', title: 'T', path: '/U1-0001', folder: '/ws/U1-0001' }, workspace: { folder: '/ws', code: 'U1' },
+			goal: 'Do it.', instructions: o.instructions ?? '', contextCards: [], chainTicketIds: [], agentFramesOnChain: [], token: CancellationToken.None,
+			...(o.resume ? { resume: o.resume } : {})
+		});
+		const told = transport.requests.map(r => JSON.stringify(r.body));
+		const notes = record.intent?.entries.flatMap(e => e.k === 'replan' && (e.note === 'kept' || e.note === 'wentBack') ? [`${e.note}: ${e.why}`] : []) ?? [];
+		return { record, transport, told, notes, git };
+	}
+	const COMMIT = /The task asks for commits/;
+
+	test('a run: a point after each finished item, going back, and both on the timeline; without a request for commits nothing about them', async () => {
+		const d = disk();
+		await d.write('/proj/page.ts', 'v0');
+		const gitBefore = { '/proj/.git/HEAD': 'ref: refs/heads/main\n', '/proj/.git/index': 'INDEX' };
+		const run = await card(d, {
+			git: g => { g.state = [{ rel: 'page.ts' }]; },
+			replies: (_r, n) => [
+				write('/proj/page.ts', 'works', { plan_item: 1 }),
+				write('/proj/notes.md', 'half', { plan_item: 2, item_done: '1: page.ts is written' }),
+				write('/proj/page.ts', 'broken', { plan_item: 2 }),
+				back(2, { plan_item: 2 }),
+				write('/proj/notes.md', 'all', { plan_item: 2 })
+			][n] ?? { text: 'Done: page.ts and notes.md are written.' }
+		});
+		assert.strictEqual(run.record.stopReason, 'done', run.record.error);
+		assert.deepStrictEqual([await d.read('/proj/page.ts'), await d.read('/proj/notes.md')], ['works', 'all']);
+		assert.deepStrictEqual(run.notes.slice(0, 2), ['kept: 2, after item 1 (Page): page.ts', 'wentBack: 2, after item 1 (Page): page.ts, notes.md (undo: point 3)'], run.notes.join('\n'));
+		assert.ok(run.told[2].includes('Restore point 2 kept (after item 1 (Page)).'));
+		assert.ok(!run.told.some(t => COMMIT.test(t)));
+		assert.deepStrictEqual(await snapshot(d, '/proj/.git'), gitBefore);
+		const box = document.createElement('div');
+		renderIntentTimeline(box, run.record.intent!, { stepText: () => undefined, write: () => { }, open: new Set() } as unknown as Parameters<typeof renderIntentTimeline>[2]);
+		assert.match(box.textContent!, /Restore point kept/);
+		assert.match(box.textContent!, /Went back to restore point/);
+	});
+
+	test('the task asks for commits: reminded after a finished item while files are not committed, and once before the end; not when all is committed', async () => {
+		const replies = (_r: IRecordedRequest, n: number) => [write('/proj/page.ts', 'v1', { plan_item: 1 }), write('/proj/notes.md', 'n1', { plan_item: 2, item_done: '1: page.ts is written' })][n] ?? { text: 'Done: both are written.' };
+		const open = await card(disk(), { commits: true, instructions: 'Commit after each part.', replies, git: g => { g.state = [{ rel: 'page.ts', isNew: true }, { rel: 'users-own.ts' }]; } });
+		assert.ok(JSON.stringify(open.transport.planRequests[0].body).includes('Commit after each part.'));
+		assert.match(open.told[2], /The task asks for commits, and this is not committed yet: page\.ts\. Commit now/);
+		assert.ok(!open.told.some(t => /not committed yet: [^.]*users-own/.test(t)));
+		const last = open.told.at(-1)!;
+		assert.strictEqual(last.split('The task asks for commits').length - 1, 2, 'after the item, and once before the end');
+		const clean = await card(disk(), { commits: true, replies });
+		assert.ok(!clean.told.some(t => COMMIT.test(t)));
+		const off = await card(disk(), { commits: false, replies, git: g => { g.state = [{ rel: 'page.ts', isNew: true }]; } });
+		assert.ok(!off.told.some(t => COMMIT.test(t)));
+	});
+
+	test('Stop, then Continue: the saved progress knows the points, and the agent goes back to one of the first round', async () => {
+		const d = disk();
+		await d.write('/proj/page.ts', 'v0');
+		const first = await card(d, { replies: (_r, n) => n === 0 ? write('/proj/page.ts', 'v1', { plan_item: 1 }) : { status: 400, error: 'gone' } });
+		const progress = pickAiAgentProgress(JSON.parse(JSON.stringify(first.record.progress)))!;
+		assert.ok(progress.restorePoints, JSON.stringify(first.record.error));
+		const second = await card(d, { resume: progress, replies: (_r, n) => n === 0 ? back(1, { plan_item: 1 }) : { text: 'Went back; nothing else to do.' } });
+		assert.strictEqual(await d.read('/proj/page.ts'), 'v0', second.told.at(-1));
+		assert.strictEqual(second.notes[0], 'wentBack: 1, before your first change: page.ts (undo: point 2)');
+	});
+
+	test('the tool is only there when the card may change files, and its text is short', async () => {
+		const names = (r: IRecordedRequest) => JSON.stringify(r.body.tools ?? []);
+		const reply = (): ScriptedReply => ({ text: 'Nothing to do.' });
+		assert.ok(names((await card(disk(), { replies: reply })).transport.requests[0]).includes(RESTORE_POINTS_TOOL));
+		assert.ok(!names((await card(disk(), { replies: reply, agentTools: ['files.read'] })).transport.requests[0]).includes(RESTORE_POINTS_TOOL));
+		assert.ok(JSON.stringify(RESTORE_POINTS_TOOL_DEF).length < 800, String(JSON.stringify(RESTORE_POINTS_TOOL_DEF).length));
+	});
+});

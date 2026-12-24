@@ -12,7 +12,9 @@ import { failedResult, groupsNotSent, runToolHelp, TOOL_HELP_TOOL, toolHelpTool,
 import { hash } from '../../../../base/common/hash.js';
 import { charsPerToken, CHARS_PER_TOKEN_UNKNOWN, contextChars, FOLD_AT_CONTEXT, keptReadsBudget, keptReadsText, notesTranscriptFor, readsToKeep, REQUEST_MAX_CONTEXT, stubsFor } from '../common/contextLimits.js';
 import { ASIDE_ITEMS_LEFT, changedApproachNotice, changeWithoutPlanMessage, GENERIC_APPROACH, MAX_CHANGES_WITHOUT_PLAN, MAX_RETRIES_AFTER_END, NOTHING_LEFT_TO_TRY_NOTICE, nothingLeftToTryMessage, repeatedCallsText } from '../common/approachChange.js';
-import { buildPlanRequest, buildReplanRequest, IIntentResume, IntentTracker, isChangeTool, IReplanDecision, IReplanDue, LIGHT_STEP_FIELDS, MAX_STALLS_PER_ITEM, parseIntentPlan, parseReplan, PIECES_PLAN_SYSTEM_PROMPT, PIECES_REPLAN_SYSTEM_PROMPT, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, resumedPlanBlock, stripStepFields, unfinishedItems, withStepFields } from '../common/intentPlan.js';
+import { buildPlanRequest, buildReplanRequest, IIntentResume, IntentTracker, isChangeTool, IReplanDecision, IReplanDue, jsonObjectIn, LIGHT_STEP_FIELDS, MAX_STALLS_PER_ITEM, parseIntentPlan, parseReplan, PIECES_PLAN_SYSTEM_PROMPT, PIECES_REPLAN_SYSTEM_PROMPT, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, resumedPlanBlock, stripStepFields, unfinishedItems, withStepFields } from '../common/intentPlan.js';
+import { commitReminder } from '../common/restorePoints.js';
+import { buildStepCheckRequest, parseStepCheckReply, STEP_CHECK_SYSTEM_PROMPT } from '../common/stepCheck.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { AnthropicAdapter } from './llmProviders/anthropicAdapter.js';
 import { GeminiAdapter } from './llmProviders/geminiAdapter.js';
@@ -221,7 +223,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	 * goes on with the shortened steps; the next try is 10 steps later).
 	 */
 	const foldIntoNotes = async (): Promise<boolean> => {
-		const base = (long?.baseUserMessage ?? request.userMessage) + planText + (tracker?.splitPlanBlock() ?? '');
+		const base = (long?.baseUserMessage ?? request.userMessage) + planText + (tracker ? tracker.splitPlanBlock() + tracker.goalsBlock() : '');
 		const items = log.slice(foldedUpTo);
 		// CI-247: a late fold is a long one: the model whose context size is known writes its notes itself
 		const notesProvider = contextTokens ? request.provider : systemProvider;
@@ -296,7 +298,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		let reply = '';
 		let failed: string | undefined;
 		try {
-			reply = saved ? '' : await toolFreeCall(rounds ? PIECES_PLAN_SYSTEM_PROMPT : PLAN_SYSTEM_PROMPT, buildPlanRequest(intent.request, intent.context, request.languageRule));
+			reply = saved ? '' : await toolFreeCall(rounds ? PIECES_PLAN_SYSTEM_PROMPT : PLAN_SYSTEM_PROMPT, buildPlanRequest(intent.request, intent.context, request.languageRule, intent.rules));
 		} catch (err) {
 			if (cts.token.isCancellationRequested) {
 				throw err;
@@ -318,6 +320,38 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		modelTools = currentTools();
 		emitIntent();
 	};
+	/** CI-259: what the model is told after the step: the points kept; an item was finished and the task asks for commits. */
+	const restoreNotes: string[] = [];
+	let commitDue = false;
+	let commitAtEnd = false;
+	/** CI-259: a restore point for the items finished just now (before the next call changes anything). */
+	const keepPoints = async (): Promise<void> => {
+		const fresh = rounds ? tracker?.takeFinished() ?? [] : [];
+		if (!fresh.length) {
+			return;
+		}
+		commitDue = true;
+		const names = fresh.slice(0, 2).map(it => `item ${it.n} (${it.title.length > 60 ? `${it.title.slice(0, 57)}...` : it.title})`).join(' and ') + (fresh.length > 2 ? ` and ${fresh.length - 2} more` : '');
+		const kept = await callbacks.onItemFinished?.(names).catch(() => undefined);
+		if (kept) {
+			tracker!.noteRestore('kept', kept.line, fresh[fresh.length - 1].n);
+			restoreNotes.push(kept.note);
+			emitIntent();
+		}
+	};
+	/** CI-259: the reminder to commit, when the task asks for commits and files are not committed. `end`: before the run ends (once). */
+	const commitNote = async (end = false): Promise<string | undefined> => {
+		if (!tracker?.commits || !callbacks.notCommitted || toolsOff || (end ? commitAtEnd : !commitDue)) {
+			return undefined;
+		}
+		commitDue = false;
+		const names = await callbacks.notCommitted().catch(() => []);
+		if (!names.length) {
+			return undefined;
+		}
+		commitAtEnd ||= end;
+		return commitReminder(names);
+	};
 	/** UI-188: one re-plan call for an item; the message for the model. `back` (CI-247): the item's second round, with everything already tried. */
 	const callReplan = async (due: IReplanDue, repeated: readonly string[] | undefined, back?: 'return' | 'only'): Promise<string> => {
 		const t = tracker!;
@@ -330,8 +364,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			}
 			decision = { answerNow: !rounds, approach: '', why: `The re-plan call failed: ${errorText(err)}` };
 		}
-		if (rounds && decision.answerNow && !back && t.needsChange(due.item)) {
-			// CI-249: a change item with nothing changed cannot be answered: it goes on
+		if (rounds && decision.answerNow && !back && (t.needsChange(due.item) || (due.goal && t.timeline.items.find(it => it.n === due.item)?.output !== 'answer'))) {
+			// CI-249: a change item with nothing changed cannot be answered: it goes on (CI-255: nor one that is stuck)
 			decision = { ...decision, answerNow: false, approach: GENERIC_APPROACH };
 		} else if (rounds && (back || !decision.answerNow) && !decision.pieces && (decision.answerNow || !decision.approach)) {
 			// CI-247: the card goes on: a second round is never "answer now", and a failed call still changes the approach
@@ -339,7 +373,44 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		}
 		t.applyReplan(due.item, decision, back);
 		emitIntent();
-		return t.replanMessage(due.item, decision, request.languageRule, back, repeatedCallsText(repeated));
+		return t.replanMessage(due.item, decision, request.languageRule, back, repeatedCallsText(repeated) + t.approachesNote(due.item), due.goal ? due.trigger : undefined);
+	};
+	/** CI-256: the commands and runs the model checked itself are compared with what they expected (a short call, only when due). */
+	/** CI-255: the same call says which approaches were tried and whether the goal got nearer; returns a goal that needs another strategy. */
+	const compareSteps = async (): Promise<IReplanDue | undefined> => {
+		const due = rounds && !toolsOff && !wrappedUp ? tracker?.checkDue() : undefined;
+		if (!due) {
+			return undefined;
+		}
+		let reply: string | undefined;
+		try {
+			reply = await toolFreeCall(STEP_CHECK_SYSTEM_PROMPT, buildStepCheckRequest(due));
+		} catch (err) {
+			if (cts.token.isCancellationRequested) {
+				throw err;
+			}
+			notice(`Could not compare the last steps with what they expected.\n\nOriginal error: ${errorText(err)}`);
+		}
+		const stuck = tracker!.applyCheck(due, reply === undefined ? undefined : parseStepCheckReply(jsonObjectIn(reply)));
+		emitIntent();
+		return stuck;
+	};
+	/** CI-255: a goal that gets no nearer: another strategy, or it waits until the other items are finished. */
+	const changeStrategy = async (due: IReplanDue): Promise<string> => {
+		const t = tracker!;
+		const next = t.startGoalChange(due);
+		callbacks.noProgress?.restart();
+		if (next === 'call' || next === 'fresh') {
+			return callReplan(due, undefined, next === 'fresh' ? 'only' : undefined);
+		}
+		emitIntent();
+		const message = t.replanMessage(due.item, next, request.languageRule, undefined, '', due.trigger);
+		if (t.allFinished) {
+			stallEnd = true;
+			return message;
+		}
+		const back = await backToAside();
+		return back ? `${message}\n\n${back}` : message;
 	};
 	/** CI-247: back to a set-aside item when no other is left (`now`: the run would end). Undefined: none. */
 	const backToAside = async (now = false): Promise<string | undefined> => {
@@ -428,7 +499,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		if (request.intent) {
 			await makePlan();
 		}
-		adapter = adapterFor(request.userMessage + planText);
+		// CI-255: Continue: what was tried in the earlier rounds
+		adapter = adapterFor(request.userMessage + planText + (tracker?.goalsBlock() ?? ''));
 		const first = rounds ? await backToAside() : undefined;
 		if (first) {
 			// CI-247: Continue with only set-aside items left
@@ -570,7 +642,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					}
 					emitIntent();
 					// a wrong change not fixed: the model is told once to fix it or to say so in its answer
-					const reminder = !toolsOff && (!Number.isFinite(maxSteps) || maxSteps - steps - subSteps >= 1) ? tracker.finalReminder() : undefined;
+					const stepLeft = !toolsOff && (!Number.isFinite(maxSteps) || maxSteps - steps - subSteps >= 1);
+					const reminder = stepLeft ? [tracker.finalReminder(), answerText.trim() ? await commitNote(true) : undefined].filter(t => !!t).join('\n\n') : undefined;
 					if (reminder) {
 						try { callbacks.onAnswerSentBack?.(); } catch { /* a listener problem never breaks the run */ }
 						addUserMessage(lang(reminder));
@@ -676,7 +749,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					}
 					if (rounds && !toolsOff && !wrappedUp && !call.argsProblem && call.name !== GOAL_NOT_REACHED_TOOL && request.endTools?.includes(call.name)) {
 						// CI-249: an answer submitted while a change item has no change is held back once
-						const left = tracker.endReminder(fields?.fields.done);
+						const left = tracker.endReminder(fields?.fields.done) ?? await commitNote(true);
 						if (left) {
 							emitIntent();
 							emit({ kind: 'sent_back', step, call, text: left });
@@ -684,6 +757,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 						}
 					}
 					stepIndex = tracker.onCall(call.name, fields?.fields ?? {}, step, call.argsProblem ? {} : call.args, gate.auto);
+					await keepPoints();
 					if (!call.argsProblem && gate.auto.length) {
 						fieldsMissing = true;
 					}
@@ -728,6 +802,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				if (tracker && stepIndex !== undefined) {
 					// CI-249: what the call produced, as the host decided it (never from the model's words)
 					tracker.onResult(stepIndex, outcome.blocked ? 'blocked' : outcome.isError ? 'failed' : 'ok', outcome.text, { ...(outcome.realChange ? { changed: outcome.made?.length ? outcome.made : [call.name] } : {}), ...(outcome.passed ? { passed: outcome.passed } : {}), ...(outcome.changedFiles?.length && !outcome.commandFailed ? { files: outcome.changedFiles } : {}) });
+					if (outcome.wentBack) {
+						tracker.noteRestore('wentBack', outcome.wentBack);
+					}
 					emitIntent();
 				}
 				emit({ kind: 'tool_result', step, call, outcome, durationMs: Date.now() - start });
@@ -765,8 +842,10 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			let planChange: string | undefined;
 			let stepNote: string | undefined;
 			let planMoved = !!tracker?.settleDone();
+			await keepPoints();
 			if (results.length > 0 && !results.some(r => r.outcome.final) && !cts.token.isCancellationRequested) {
-				planChange = await nextApproach();
+				const stuck = await compareSteps();
+				planChange = stuck ? await changeStrategy(stuck) : await nextApproach();
 				if (!planChange && canChange && !toolsOff && !stallEnd && !wrappedUp && !callbacks.noProgress?.repeating?.()) {
 					// CI-249: a change item that only reads: one short reminder (never with another message about the same stall)
 					planChange = tracker?.writeReminder();
@@ -782,7 +861,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				adapter.addToolResults(results);
 				stepResults.length = 0;
 			}
-			const note = [planChange, stepNote].filter((t): t is string => !!t).join('\n\n');
+			const note = [planChange, stepNote, ...restoreNotes.splice(0), await commitNote()].filter((t): t is string => !!t).join('\n\n');
 			if (note) {
 				addUserMessage(note);
 			}
@@ -832,6 +911,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			// CI-252: what the review of the finished work left open does not count as done
 			applyDelivery(tracker.timeline, callbacks.delivery?.());
 		}
+		await keepPoints();
 		if (rounds && stopReason === 'done' && !wrappedUp && !stalled) {
 			// CI-247: it ended by itself, but an item is not finished: Continue goes on with that item
 			plan = tracker.resumeState(saveAs, unfinishedItems(tracker.timeline));

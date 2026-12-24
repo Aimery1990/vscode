@@ -1,0 +1,206 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { IFileBeforeAfter } from './fileProgress.js';
+
+/*
+ * CI-259 (ANYAG-1040): restore points of the files an AI Agent card changes. A real run changed 12 files over 600 steps
+ * without one commit and broke its own working code with no way back.
+ *
+ * - Point 1 holds each file as it was before the run first changed it; one more point is kept whenever an item of the
+ *   plan is finished (only when files changed since), and one before the agent goes back, so that this can be undone.
+ * - Only copies of files are kept, in AnyAgent's own data folder (browser/restorePointRun.ts). Git is never written to.
+ * - Files changed through commands are found as in CI-251 (what git and the files show around the command).
+ *
+ * This file holds the pure parts: the record of the points, its limits and the tool's texts.
+ */
+
+export const RESTORE_POINTS_TOOL = 'anyagent_restore_points';
+
+export const RESTORE_LIMITS = {
+	/** A larger file is not kept. */
+	fileBytes: 2 * 1024 * 1024,
+	/** The copies of one run together: older points go first, then new copies are left out. */
+	runBytes: 50 * 1024 * 1024,
+	/** The copies of all runs together: the runs used longest ago go first. */
+	allBytes: 300 * 1024 * 1024,
+	/** A run not used for this many days is removed. */
+	days: 14,
+	points: 30,
+	files: 500,
+	/** Characters of the comparison of one file the agent gets. */
+	diffChars: 12000
+} as const;
+
+/** The tool of the AI Agent card (its runner adds it; Agent Central has no run whose files it could go back to). */
+export const RESTORE_POINTS_TOOL_DEF = {
+	name: RESTORE_POINTS_TOOL,
+	description: 'Go back to earlier contents of the files you changed. A point is kept before your first change and after each finished item. Use it when your changes broke something that worked. It never touches git.',
+	inputSchema: {
+		type: 'object',
+		properties: {
+			action: { type: 'string', enum: ['list', 'compare', 'restore'], description: 'compare: what changed since a point. restore: put the files back (can be undone).' },
+			point: { type: 'integer', description: 'Point number, for compare and restore.' },
+			path: { type: 'string', description: 'One file. Default: all files you changed.' }
+		},
+		required: ['action']
+	}
+} as const;
+
+/** What a file was at one moment: the hash of its content, null: it did not exist, NOT_KEPT: not known. */
+export type RestoreContent = string | null;
+export const NOT_KEPT = '-';
+
+export type RestorePointKind = 'start' | 'item' | 'back';
+
+export interface IRestorePoint {
+	readonly n: number;
+	readonly kind: RestorePointKind;
+	/** item: "item 2 (Search box)"; back: "going back to point 1". */
+	readonly title: string;
+	readonly at: string;
+	/** The files that differ from the point before (path: content). Point 1: the files before the run changed them. */
+	files: Record<string, RestoreContent>;
+}
+
+export interface IRestoreFile {
+	/** The content after the run touched it last (NOT_KEPT: not known). Anything else on disk is somebody else's change. */
+	last: RestoreContent;
+	/** Why a content of it could not be kept (the newest reason). */
+	why?: string;
+	/** Never copied (protected, may hold secrets). */
+	never?: boolean;
+	/** The newest point before a change by somebody else that the run then built on. */
+	others?: number;
+}
+
+export interface IRestoreIndex {
+	readonly v: 1;
+	readonly id: string;
+	/** The card (aiAgentLiveRuns key). */
+	readonly key: string;
+	readonly startedAt: string;
+	usedAt: string;
+	files: Record<string, IRestoreFile>;
+	points: IRestorePoint[];
+	/** Files changed after RESTORE_LIMITS.files others. */
+	more?: string[];
+	/** The bytes of each kept content. */
+	sizes: Record<string, number>;
+}
+
+export function newRestoreIndex(id: string, key: string, at: string): IRestoreIndex {
+	return { v: 1, id, key, startedAt: at, usedAt: at, files: {}, points: [{ n: 1, kind: 'start', title: '', at, files: {} }], sizes: {} };
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+	return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+/** A saved record (undefined: not one, or damaged). */
+export function parseRestoreIndex(text: string): IRestoreIndex | undefined {
+	try {
+		const r = JSON.parse(text) as IRestoreIndex;
+		const ok = isRecord(r) && r.v === 1 && typeof r.id === 'string' && typeof r.key === 'string' && isRecord(r.files) && isRecord(r.sizes)
+			&& Array.isArray(r.points) && r.points[0]?.kind === 'start' && r.points.every(p => isRecord(p) && Number.isInteger(p.n) && isRecord(p.files));
+		return ok ? r : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** What each file of the run was at point `n` (a file first changed later: as before the run). */
+export function contentsAt(index: IRestoreIndex, n: number): Map<string, RestoreContent> {
+	const out = new Map<string, RestoreContent>();
+	for (const p of index.points.filter(x => x.n <= n)) {
+		for (const [path, content] of Object.entries(p.files)) {
+			out.set(path, content);
+		}
+	}
+	return out;
+}
+
+/** Takes a point out; the next one takes over what only it said. Never point 1 or the newest. */
+export function dropPoint(index: IRestoreIndex, n: number): boolean {
+	const i = index.points.findIndex(p => p.n === n);
+	if (i <= 0 || i >= index.points.length - 1) {
+		return false;
+	}
+	const next = index.points[i + 1];
+	next.files = { ...index.points[i].files, ...next.files };
+	index.points.splice(i, 1);
+	return true;
+}
+
+/** Forgets the sizes of contents no point uses any more; returns their hashes. */
+export function unusedContents(index: IRestoreIndex): string[] {
+	const used = new Set(index.points.flatMap(p => Object.values(p.files)));
+	const gone = Object.keys(index.sizes).filter(h => !used.has(h));
+	gone.forEach(h => delete index.sizes[h]);
+	return gone;
+}
+
+export function keptBytes(index: IRestoreIndex): number {
+	return Object.values(index.sizes).reduce((a, b) => a + b, 0);
+}
+
+export function pointTitle(p: IRestorePoint): string {
+	return p.kind === 'start' ? 'before your first change' : p.kind === 'item' ? `after ${p.title}` : `before ${p.title}`;
+}
+
+/** "a.ts, b.ts and 3 more" */
+export function someNames(names: readonly string[], max = 4): string {
+	return `${names.slice(0, max).join(', ')}${names.length > max ? ` and ${names.length - max} more` : ''}`;
+}
+
+const TOKEN_LIKE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}\b|xox[abposr]-[A-Za-z0-9-]{10,}|GOCSPX-[A-Za-z0-9_-]{10,}|sk-(?=[A-Za-z_-]*\d)(?:proj-|ant-)?[A-Za-z0-9_-]{16,})/;
+
+/** Whether a text holds a private key or something shaped like a real access token. */
+export function holdsSecret(text: string): boolean {
+	return TOKEN_LIKE.test(text);
+}
+
+/** A call of the tool that changes nothing. */
+export function isRestoreLookup(tool: string, args: Readonly<Record<string, unknown>>): boolean {
+	return tool === RESTORE_POINTS_TOOL && args.action !== 'restore';
+}
+
+/** A point that was kept. */
+export interface IRestoreKept {
+	/** For the timeline ("2, after item 1 (Search box): a.ts, b.ts"). */
+	readonly line: string;
+	/** For the agent. */
+	readonly note: string;
+}
+
+/** What the coding tools tell the restore points while a call runs (ICodingToolContext.restore). */
+export interface IRestoreWatch {
+	/** The content a file has before the call (undefined: it does not exist), before anything changes. */
+	hold(path: string, bytes: Uint8Array | undefined): void;
+	/** Right before a file tool writes: the first content of the file is saved first. Never throws. */
+	aboutToChange(path: string): Promise<void>;
+	/** Runs the tool. `check`: the path check of an edit (for compare: of a read); a refusal stops the call. */
+	runTool<R>(args: Readonly<Record<string, unknown>>, check: (path: string) => Promise<IRestorePathCheck<R>>): Promise<IRestoreToolRun | IRestoreRefused<R>>;
+}
+
+/** A path the call may not use: the refusal of the caller. */
+export interface IRestoreRefused<R> {
+	readonly refused: R;
+	readonly data?: undefined;
+}
+export type IRestorePathCheck<R> = { readonly real: string } | { readonly refused: R; readonly real?: undefined };
+
+export interface IRestoreToolRun {
+	readonly data: Record<string, unknown>;
+	readonly error?: string;
+	/** The files that were put back. */
+	readonly files?: readonly IFileBeforeAfter[];
+	/** For the timeline. */
+	readonly wentBack?: string;
+}
+
+/** The reminder after a finished item, when the task asks for commits. */
+export function commitReminder(names: readonly string[]): string {
+	return `The task asks for commits, and this is not committed yet: ${someNames(names, 8)}. Commit now, the way the task says (only files that belong to your work).`;
+}
