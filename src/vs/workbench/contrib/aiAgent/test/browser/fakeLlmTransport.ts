@@ -7,6 +7,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
 import { ILlmTransport } from '../../browser/llmProviders/llmHttp.js';
 import { PLAN_SYSTEM_PROMPT, REPLAN_SYSTEM_PROMPT } from '../../common/intentPlan.js';
+import { STEP_CHECK_SYSTEM_PROMPT } from '../../common/stepCheck.js';
 
 /*
  * CI-140: a scripted model for unit tests (no network, no key). Each request gets the next scripted answer, in the
@@ -110,6 +111,10 @@ export function isPlanRequest(req: IRecordedRequest): boolean {
 export function isReplanRequest(req: IRecordedRequest): boolean {
 	return JSON.stringify(req.body).includes(JSON.stringify(REPLAN_SYSTEM_PROMPT.split('\n')[0]).slice(1, -1));
 }
+/** CI-256: whether a request is the comparison of steps with what they expected. */
+export function isStepCheckRequest(req: IRecordedRequest): boolean {
+	return JSON.stringify(req.body).includes(JSON.stringify(STEP_CHECK_SYSTEM_PROMPT.split('\n')[0]).slice(1, -1));
+}
 
 /**
  * UI-188: the default answers of the plan and re-plan calls (one item; a new approach). They report 100 + 10 tokens (older tests count them in their totals; a test of the plan's own tokens scripts its reply with `plan`).
@@ -131,6 +136,8 @@ export interface IFakeLlmOptions {
 	 * before. 'as-is': the calls are sent exactly as scripted (the UI-188 / UI-190 tests).
 	 */
 	readonly stepFields?: 'fill' | 'as-is';
+	/** CI-256: the replies of the step checks (recorded in `checkRequests`, never part of the script). Default: nothing to correct. */
+	readonly check?: (req: IRecordedRequest, n: number) => ScriptedReply;
 	/** CI-247: the entries of the server's model list (GET <base>/models). Default: the server has no such list (404). */
 	readonly models?: readonly Record<string, unknown>[];
 }
@@ -154,6 +161,8 @@ export class FakeLlmTransport implements ILlmTransport {
 	readonly requests: IRecordedRequest[] = [];
 	/** UI-188: the plan and re-plan calls (unless `plan: 'script'`). */
 	readonly planRequests: IRecordedRequest[] = [];
+	/** CI-256 */
+	readonly checkRequests: IRecordedRequest[] = [];
 	constructor(private readonly replies: ScriptedReply[] | ((req: IRecordedRequest, n: number) => ScriptedReply), private readonly options: IFakeLlmOptions = {}) { }
 
 	async request(options: IRequestOptions, token: CancellationToken): Promise<IRequestContext> {
@@ -164,7 +173,10 @@ export class FakeLlmTransport implements ILlmTransport {
 		const req: IRecordedRequest = { url: options.url || '', headers: { ...(options.headers as Record<string, string>) }, body: JSON.parse(options.data || '{}') };
 		const plan = this.options.plan ?? 'default';
 		let reply: ScriptedReply;
-		if (plan !== 'script' && (isPlanRequest(req) || isReplanRequest(req))) {
+		if (isStepCheckRequest(req)) {
+			this.checkRequests.push(req);
+			reply = this.options.check?.(req, this.checkRequests.length - 1) ?? { text: '{"steps":[]}' };
+		} else if (plan !== 'script' && (isPlanRequest(req) || isReplanRequest(req))) {
 			this.planRequests.push(req);
 			reply = typeof plan === 'function' ? plan(req, this.planRequests.length - 1) : isPlanRequest(req) ? DEFAULT_PLAN_REPLY : DEFAULT_REPLAN_REPLY;
 		} else {

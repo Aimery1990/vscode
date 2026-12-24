@@ -12,7 +12,8 @@ import { failedResult, groupsNotSent, runToolHelp, TOOL_HELP_TOOL, toolHelpTool,
 import { hash } from '../../../../base/common/hash.js';
 import { charsPerToken, CHARS_PER_TOKEN_UNKNOWN, contextChars, FOLD_AT_CONTEXT, keptReadsBudget, keptReadsText, notesTranscriptFor, readsToKeep, REQUEST_MAX_CONTEXT, stubsFor } from '../common/contextLimits.js';
 import { ASIDE_ITEMS_LEFT, changedApproachNotice, changeWithoutPlanMessage, GENERIC_APPROACH, MAX_CHANGES_WITHOUT_PLAN, MAX_RETRIES_AFTER_END, NOTHING_LEFT_TO_TRY_NOTICE, nothingLeftToTryMessage, repeatedCallsText } from '../common/approachChange.js';
-import { buildPlanRequest, buildReplanRequest, IIntentResume, IntentTracker, isChangeTool, IReplanDecision, IReplanDue, LIGHT_STEP_FIELDS, MAX_STALLS_PER_ITEM, parseIntentPlan, parseReplan, PIECES_PLAN_SYSTEM_PROMPT, PIECES_REPLAN_SYSTEM_PROMPT, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, resumedPlanBlock, stripStepFields, unfinishedItems, withStepFields } from '../common/intentPlan.js';
+import { buildPlanRequest, buildReplanRequest, IIntentResume, IntentTracker, isChangeTool, IReplanDecision, IReplanDue, jsonObjectIn, LIGHT_STEP_FIELDS, MAX_STALLS_PER_ITEM, parseIntentPlan, parseReplan, PIECES_PLAN_SYSTEM_PROMPT, PIECES_REPLAN_SYSTEM_PROMPT, PLAN_SYSTEM_PROMPT, planBlock, REPLAN_SYSTEM_PROMPT, resumedPlanBlock, stripStepFields, unfinishedItems, withStepFields } from '../common/intentPlan.js';
+import { buildStepCheckRequest, parseStepCheckReply, STEP_CHECK_SYSTEM_PROMPT } from '../common/stepCheck.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { AnthropicAdapter } from './llmProviders/anthropicAdapter.js';
 import { GeminiAdapter } from './llmProviders/geminiAdapter.js';
@@ -340,6 +341,24 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		t.applyReplan(due.item, decision, back);
 		emitIntent();
 		return t.replanMessage(due.item, decision, request.languageRule, back, repeatedCallsText(repeated));
+	};
+	/** CI-256: the commands and runs the model checked itself are compared with what they expected (a short call, only when due). */
+	const compareSteps = async (): Promise<void> => {
+		const due = rounds && !toolsOff && !wrappedUp ? tracker?.checkDue() : undefined;
+		if (!due) {
+			return;
+		}
+		let reply: string | undefined;
+		try {
+			reply = await toolFreeCall(STEP_CHECK_SYSTEM_PROMPT, buildStepCheckRequest(due));
+		} catch (err) {
+			if (cts.token.isCancellationRequested) {
+				throw err;
+			}
+			notice(`Could not compare the last steps with what they expected.\n\nOriginal error: ${errorText(err)}`);
+		}
+		tracker!.applyCheck(due, reply === undefined ? undefined : parseStepCheckReply(jsonObjectIn(reply)));
+		emitIntent();
 	};
 	/** CI-247: back to a set-aside item when no other is left (`now`: the run would end). Undefined: none. */
 	const backToAside = async (now = false): Promise<string | undefined> => {
@@ -763,6 +782,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			let stepNote: string | undefined;
 			let planMoved = !!tracker?.settleDone();
 			if (results.length > 0 && !results.some(r => r.outcome.final) && !cts.token.isCancellationRequested) {
+				await compareSteps();
 				planChange = await nextApproach();
 				if (!planChange && canChange && !toolsOff && !stallEnd && !wrappedUp && !callbacks.noProgress?.repeating?.()) {
 					// CI-249: a change item that only reads: one short reminder (never with another message about the same stall)

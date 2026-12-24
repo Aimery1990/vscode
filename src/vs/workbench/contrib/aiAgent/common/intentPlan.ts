@@ -5,6 +5,7 @@
 import { isSameFile } from './fileProgress.js';
 import { deliveryFinal, itemShortfall } from './deliveryState.js';
 import { SKIPPED_READ_START } from './notRun.js';
+import { IResultFact, IStepCheckDue, IStepCheckReply, parseStepChecks, resultExcerpt, resultFact, STEP_CHECK_BATCH, STEP_CHECK_BATCH_MAX } from './stepCheck.js';
 
 /*
  * UI-188 (ANYAG-0916): "What matters is seeing how the AI thinks, not which tools it called."
@@ -53,6 +54,9 @@ import { SKIPPED_READ_START } from './notRun.js';
  *   real model was told "nothing was changed" for four finished pieces and then added things nobody asked for). While
  *   the run changed nothing at all, only "no change needed: <why>" counts;
  * - a change item that only reads gets a short reminder after REMIND_TO_WRITE_AFTER steps, then at growing distances.
+ *
+ * CI-256: a step's check is measured against what the step expected (stepCheck.ts). It goes to the last call of the turn
+ * before (reads of that turn share it), or to the steps it names by number; never to an older step of another turn.
  */
 
 /** The fields every tool call may carry (taken out before the tool runs). */
@@ -220,6 +224,8 @@ export interface IIntentStepEntry {
 	why?: string;
 	verdict?: StepVerdict;
 	verdictWhy?: string;
+	/** CI-256: `verdict` is no longer the AI's own check: what the AI had said, and what the result really shows. */
+	corrected?: { readonly said: StepVerdict; readonly why: string };
 	state: IntentStepState;
 	/** The model turn of the call. */
 	step: number;
@@ -315,6 +321,8 @@ export interface IStepFields {
 	readonly why?: string;
 	readonly verdict?: StepVerdict;
 	readonly verdictWhy?: string;
+	/** CI-256: checks that name their steps ("12 met: ...; 13 not: ..."). */
+	readonly checks?: readonly { readonly no: number; readonly verdict: StepVerdict; readonly why?: string }[];
 	/** item_done: the item and its evidence. */
 	readonly done?: IItemDone;
 	/** UI-190 */
@@ -545,7 +553,7 @@ export function planBlock(plan: IIntentPlan, light = false, pieces = false): str
 		return lines.join('\n');
 	}
 	// UI-190: the 7-part skeleton; a call without its parts is sent back, not run
-	lines.push(`Every tool call must carry (a call without them is sent back, not run): ${STEP_FIELDS.item}; ${STEP_FIELDS.why} (the reason, in the user's language); ${STEP_FIELDS.expect} (what it should return). From the 2nd call on, about the previous call: ${STEP_FIELDS.last} "met|partly|not: <why>", ${STEP_FIELDS.progress} "none|little|half|most|done: <why>", ${STEP_FIELDS.decision} "continue: <why>" or "fix <step number>: <why that step was wrong>" (this call fixes it) or "change: <new approach>, <why>". Steps are numbered by your calls that ran, from 1. When an item is finished, send ${STEP_FIELDS.done} "<number>: <one-line evidence>"; an item already covered by an earlier one may be marked done at once. Calls with one purpose (e.g. reading several files) may send ${STEP_FIELDS.why} and ${STEP_FIELDS.expect} "same as above" after the first one, which gives them in full (same item, at most ${MAX_GROUP_CALLS} calls, never on a change; their check comes once on the next turn).`);
+	lines.push(`Every tool call must carry (a call without them is sent back, not run): ${STEP_FIELDS.item}; ${STEP_FIELDS.why} (the reason, in the user's language); ${STEP_FIELDS.expect} (what it should return). From the 2nd call on, about the previous call: ${STEP_FIELDS.last} "met|partly|not: <why>" (met only if what its ${STEP_FIELDS.expect} said came back; that it ran is not enough), ${STEP_FIELDS.progress} "none|little|half|most|done: <why>", ${STEP_FIELDS.decision} "continue: <why>" or "fix <step number>: <why that step was wrong>" (this call fixes it) or "change: <new approach>, <why>". Steps are numbered by your calls that ran, from 1. When an item is finished, send ${STEP_FIELDS.done} "<number>: <one-line evidence>"; an item already covered by an earlier one may be marked done at once. Calls with one purpose (e.g. reading several files) may send ${STEP_FIELDS.why} and ${STEP_FIELDS.expect} "same as above" after the first one, which gives them in full (same item, at most ${MAX_GROUP_CALLS} calls, never on a change; their check comes once on the next turn).`);
 	if (pieces) {
 		// CI-249
 		lines.push([
@@ -780,7 +788,8 @@ export function stripStepFields(args: Record<string, unknown>, added: readonly s
 	const same: 'above' | 'below' | undefined = SAME_ABOVE.test(rawWhy) ? 'above' : SAME_BELOW.test(rawWhy) ? 'below' : undefined;
 	const why = same ? '' : rawWhy;
 	const expect = same && (SAME_ABOVE.test(rawExpect) || SAME_BELOW.test(rawExpect) || !rawExpect) ? '' : rawExpect;
-	const last = parseVerdict(raw[STEP_FIELDS.last]);
+	const checks = parseStepChecks(raw[STEP_FIELDS.last]);
+	const last = checks.length ? {} : parseVerdict(raw[STEP_FIELDS.last]);
 	const progress = parseProgress(raw[STEP_FIELDS.progress]);
 	const decision = parseDecision(raw[STEP_FIELDS.decision]);
 	const done = parseItemDone(raw[STEP_FIELDS.done]);
@@ -789,6 +798,7 @@ export function stripStepFields(args: Record<string, unknown>, added: readonly s
 		...(why ? { why } : {}),
 		...(last.verdict ? { verdict: last.verdict } : {}),
 		...(last.why ? { verdictWhy: last.why } : {}),
+		...(checks.length ? { checks } : {}),
 		...(done ? { done } : {}),
 		...(expect ? { expect } : {}),
 		...(progress.level ? { progress: { level: progress.level, ...(progress.why ? { why: progress.why } : {}), ...(progress.found ? { found: progress.found } : {}) } } : {}),
@@ -1307,6 +1317,13 @@ export class IntentTracker {
 	/** item_done of change items without a change so far: decided when the results of the step are there. */
 	private pendingDone: { item: number; evidence: string; by: number }[] = [];
 	private wasSplit = false;
+	// CI-256
+	/** Per command / run: what came back, until it was compared with what was expected; its fact; the command (a later one is the same). */
+	private readonly results = new Map<number, { readonly text: string; readonly fact?: IResultFact; readonly key: string }>();
+	/** Commands whose exit code above 0 was what was expected. */
+	private readonly expectedExits = new Set<string>();
+	/** Per item: up to which step its commands were compared, and how many more until the next time. */
+	private readonly compared = new Map<number, { to: number; batch: number }>();
 
 	/**
 	 * `light` (UI-196, the Standard thinking level): the gate asks only Reason and Expected, and a one-item plan has no
@@ -1480,7 +1497,7 @@ export class IntentTracker {
 			missing.push('expect');
 		}
 		if (judging && !this.light) {
-			if (!fields.verdict) {
+			if (!fields.verdict && !fields.checks?.length) {
 				missing.push('check');
 			}
 			if (!fields.progress) {
@@ -1520,19 +1537,22 @@ export class IntentTracker {
 		let judged: IIntentStepEntry | undefined;
 		let judgedTurn: IIntentStepEntry[] = [];
 		{
-			// the check judges a result the model has read: the newest step of an earlier model turn, of the item the call
-			// names (else the newest earlier step). Calls of one turn share it once; a check already given is never changed.
+			// the check judges a result the model has read: the newest step of the model turn before (CI-256: never an older one,
+			// also when the call goes on with another item), of the item the call names when that turn worked on it.
 			// UI-190: the other calls of that same turn (parallel calls, the same item) without a check get the same check
-			// and progress; the decision goes to the newest one. A step checked by the answer's [eval] still gets its decision.
-			const steps = this.steps().filter(e => e.step < step);
+			// and progress (CI-256: only reads, or calls that share one reason: a command or a change has its own result); the
+			// decision goes to the newest one. A step checked by the answer's [eval] still gets its decision.
+			const earlier = this.steps().filter(e => e.step < step);
+			const steps = earlier.filter(e => e.step === earlier.at(-1)!.step);
 			const ofItem = fields.item !== undefined ? steps.filter(e => e.item === fields.item) : [];
 			const prev = (ofItem.length ? ofItem : steps).at(-1);
-			const judging = !!fields.verdict || !!fields.progress || !!fields.decision || auto.some(p => p === 'check' || p === 'progress' || p === 'decision');
+			this.takeNumberedChecks(fields, earlier);
+			const judging = !!fields.verdict || !!fields.checks?.length || !!fields.progress || !!fields.decision || auto.some(p => p === 'check' || p === 'progress' || p === 'decision');
 			if (prev && !prev.decision && judging) {
 				judged = prev;
 				// the calls of that turn (same item) and of its group share the check
 				const turn = this.steps().filter(e => ((e.step === prev.step && e.item === prev.item) || (prev.group !== undefined && e.group === prev.group)) && !e.verdict && !e.decision);
-				judgedTurn = turn.length ? turn : [prev];
+				judgedTurn = (turn.length ? turn : [prev]).filter(s => s === prev || (s.group !== undefined && s.group === prev.group) || (onlyRead(s) && onlyRead(prev) && !callFailed(s)));
 				for (const s of judgedTurn) {
 					if (fields.verdict && !s.verdict) {
 						s.verdict = fields.verdict;
@@ -1555,8 +1575,11 @@ export class IntentTracker {
 				if (fields.progress?.found) {
 					this.addFinding(prev, fields.progress.found);
 				}
+				if (fields.verdict) {
+					judgedTurn.forEach(s => this.checkByFact(s));
+				}
 				if (fields.verdict && !(this.twoRounds && (prev.no ?? 0) <= (this.replanAt.get(prev.item) ?? 0))) {
-					this.notsInRow.set(prev.item, fields.verdict === 'not' ? (this.notsInRow.get(prev.item) ?? 0) + 1 : 0);
+					this.notsInRow.set(prev.item, stepVerdict(prev) === 'not' ? (this.notsInRow.get(prev.item) ?? 0) + 1 : 0);
 				}
 			}
 		}
@@ -1663,6 +1686,129 @@ export class IntentTracker {
 		return this.lastStep;
 	}
 
+	// ----- CI-256: a check is measured against what the step expected -----
+
+	/** The checks that name their steps; the AI may change its own check, not one the result spoke against. */
+	private takeNumberedChecks(fields: IStepFields, earlier: readonly IIntentStepEntry[]): void {
+		for (const c of fields.checks ?? []) {
+			const e = earlier.find(s => s.no === c.no);
+			if (!e || e.corrected) {
+				continue;
+			}
+			e.verdict = c.verdict;
+			if (c.why) {
+				e.verdictWhy = c.why;
+			} else {
+				delete e.verdictWhy;
+			}
+			e.progress ??= autoProgress(e);
+			this.checkByFact(e);
+			this.recountNots(e);
+			this.flagJudged(e);
+		}
+	}
+
+	/** A command that did not run to its end met nothing. */
+	private checkByFact(e: IIntentStepEntry): void {
+		const stopped = this.results.get(e.no ?? 0)?.fact?.stopped;
+		if (e.verdict === 'met' && stopped && !this.light) {
+			this.correct(e, 'not', stopped);
+		}
+	}
+
+	private correct(e: IIntentStepEntry, verdict: StepVerdict, why: string): void {
+		e.corrected = { said: e.verdict!, why: clip(why, MAX_TRIED_CHARS) };
+		e.verdict = verdict;
+		if (verdict === 'not') {
+			e.progress = { level: 'none', auto: true };
+			if (e.made === 'check') {
+				// "Passed: <command>" is no result of the item when it did not show what was expected
+				const checks = this.item(e.item)?.made?.checks;
+				checks?.splice(0, checks.length, ...checks.filter(c => c !== e.madeWhat));
+				e.made = 'none';
+				delete e.madeWhat;
+			}
+		}
+		this.checks.push(`Step ${e.no} counts as ${verdict === 'not' ? 'not met' : 'partly met'}, not as ${e.corrected.said}: ${e.corrected.why}.${e.expect ? ` It expected: ${clip(e.expect, 160)}.` : ''}`);
+	}
+
+	/** The "not" checks in a row of an item, after a check was given or corrected by number. */
+	private recountNots(e: IIntentStepEntry): void {
+		let n = 0;
+		for (const s of this.steps().filter(x => x.item === e.item && x.verdict && (x.no ?? 0) > (this.replanAt.get(e.item) ?? 0)).reverse()) {
+			if (stepVerdict(s) !== 'not') {
+				break;
+			}
+			n++;
+		}
+		this.notsInRow.set(e.item, n);
+	}
+
+	/** The commands and runs whose check by the AI must be compared with what they expected now; undefined: none. */
+	checkDue(): IStepCheckDue | undefined {
+		const last = this.steps().at(-1);
+		if (!this.twoRounds || this.light || !last) {
+			return undefined;
+		}
+		const at = this.comparedOf(last.item);
+		const since = this.steps().filter(e => e.item === last.item && (e.no ?? 0) > at.to);
+		const judged = since.filter(e => this.results.has(e.no ?? 0) && e.state === 'ok' && e.verdict);
+		const doubts = judged.filter(e => this.isDoubt(e));
+		if (!judged.length || (!doubts.length && judged.length < at.batch)) {
+			return undefined;
+		}
+		const to = judged.at(-1)!.no!;
+		const ask = judged.filter(e => e.verdict !== 'not' && !e.corrected).map(e => e.no!);
+		if (!ask.length) {
+			at.to = to;
+			return undefined;
+		}
+		return { item: last.item, to, ask, steps: since.filter(e => e.no! <= to).slice(-16).map(e => ({ e, ...(this.results.has(e.no!) ? { result: this.results.get(e.no!)!.text } : {}) })) };
+	}
+
+	private comparedOf(n: number): { to: number; batch: number } {
+		let at = this.compared.get(n);
+		if (!at) {
+			this.compared.set(n, at = { to: 0, batch: STEP_CHECK_BATCH });
+		}
+		return at;
+	}
+
+	/** Checked "met", but the command ended with an exit code above 0 (not yet known to be what it expects). */
+	private isDoubt(e: IIntentStepEntry): boolean {
+		const r = this.results.get(e.no ?? 0);
+		return e.verdict === 'met' && !!r?.fact?.exit && !this.expectedExits.has(r.key);
+	}
+
+	/** The reply to a due check (undefined: the call failed or could not be read: the AI is asked about a doubt itself). */
+	applyCheck(due: IStepCheckDue, reply: IStepCheckReply | undefined): void {
+		const at = this.comparedOf(due.item);
+		at.to = due.to;
+		let wrong = 0;
+		for (const no of due.ask) {
+			const e = this.stepNo(no);
+			if (!e?.verdict) {
+				continue;
+			}
+			const said = reply?.steps.find(s => s.step === no);
+			const doubt = this.isDoubt(e);
+			if (said && RANK[said.check] < RANK[e.verdict]) {
+				wrong++;
+				this.correct(e, said.check, said.why);
+				this.recountNots(e);
+				this.flagJudged(e);
+			} else if (doubt && said) {
+				this.expectedExits.add(this.results.get(no)!.key);
+			} else if (doubt) {
+				this.checks.push(`Step ${no} ended with exit code ${this.results.get(no)!.fact!.exit}, but you checked it "met". It expected: ${clip(e.expect ?? '', 160)}. If that did not come back, send ${STEP_FIELDS.last} "${no} not: <why>".`);
+			}
+		}
+		at.batch = wrong ? STEP_CHECK_BATCH : reply ? Math.min(at.batch * 2, STEP_CHECK_BATCH_MAX) : at.batch;
+		for (const no of [...this.results.keys()].filter(n => n <= due.to && this.stepNo(n)?.item === due.item)) {
+			this.results.delete(no);
+		}
+	}
+
 	/** UI-190: the step a "fix" decision names: its number, else the newest change of the named target, else the judged change step. */
 	private resolveFixTarget(no: number | undefined, target: string | undefined, judged: IIntentStepEntry): IIntentStepEntry | undefined {
 		const byNo = this.stepNo(no);
@@ -1743,6 +1889,12 @@ export class IntentTracker {
 		e.state = state;
 		if (text !== undefined || state === 'blocked') {
 			e.got = resultSentence(text ?? '', state);
+		}
+		if (state === 'ok' && text && e.no !== undefined && !e.change && !onlyRead(e)) {
+			// CI-256
+			const fact = resultFact(text);
+			const command = /"command"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(text)?.[1] ?? e.act ?? e.tool;
+			this.results.set(e.no, { text: resultExcerpt(text), ...(fact ? { fact } : {}), key: `${fact?.exit ?? 0} ${command}` });
 		}
 		if (e.change && e.no !== undefined) {
 			this.afterChange(e);
@@ -2312,9 +2464,12 @@ export class IntentTracker {
 		if (this.timeline.items.length > 1) {
 			parts.push(this.statusLine());
 		}
-		const changes = this.steps().filter(e => e.step === step && e.change && e.state !== 'blocked');
-		if (changes.length) {
-			parts.push(changes.map(e => `[step ${e.no} = ${e.act}${e.state === 'failed' ? ': FAILED' : ''}]`).join(' '));
+		const ofStep = this.steps().filter(e => e.step === step && e.state !== 'blocked');
+		// CI-256: several calls, not only reads: each result needs its own check
+		const several = !this.light && ofStep.length > 1 && !ofStep.every(onlyRead);
+		const named = several ? ofStep : ofStep.filter(e => e.change);
+		if (named.length) {
+			parts.push(named.map(e => `[step ${e.no} = ${e.act}${e.state === 'failed' ? ': FAILED' : ''}]`).join(' ') + (several ? ` Check each by its number: ${STEP_FIELDS.last} "${ofStep[0].no} met: <why>; ${ofStep[1].no} not: <why>".` : ''));
 		}
 		// UI-196 (Standard): the lines asking for a "fix N" Decision are not sent (that field is not asked for)
 		const checks = this.checks.splice(0);
@@ -2453,6 +2608,8 @@ function callFailed(e: IIntentStepEntry): boolean {
 	return e.state === 'failed' || (e.state === 'blocked' && blockedWord(e, WORDS) === WORDS.blocked);
 }
 
+const RANK: Readonly<Record<StepVerdict, number>> = { not: 0, partly: 1, met: 2 };
+
 /** CI-251: the check of a step: a failed call never met anything, whatever the AI said (also in runs saved before). */
 export function stepVerdict(e: IIntentStepEntry): StepVerdict | undefined {
 	return e.verdict === 'met' && callFailed(e) ? 'not' : e.verdict;
@@ -2542,6 +2699,7 @@ export interface IntentWords {
 	readonly notDone: string;
 	readonly notFinished: string;
 	readonly verdict: Readonly<Record<StepVerdict, string>>;
+	readonly corrected: (said: StepVerdict) => string;
 	readonly noReason: string;
 	readonly changed: string;
 	readonly answerNow: string;
@@ -2620,6 +2778,7 @@ const WORDS: IntentWords = {
 	notDone: 'not done',
 	notFinished: 'not finished',
 	verdict: { met: 'met', partly: 'partly met', not: 'not met' },
+	corrected: (said: StepVerdict) => `(the AI had checked it "${said}")`,
 	noReason: 'Step without a reason',
 	changed: 'Changed approach',
 	answerNow: 'Answer with what is known',
@@ -2759,7 +2918,7 @@ export function entryText(t: IIntentTimeline, e: IIntentEntry): string {
 			const why = reasonOf(t, e);
 			const verdict = stepVerdict(e);
 			// CI-251: a failed call: what came back, not the AI's words for a success
-			const said = verdict === e.verdict ? e.verdictWhy : e.got;
+			const said = e.corrected ? `${e.corrected.why} ${w.corrected(e.corrected.said)}` : verdict === e.verdict ? e.verdictWhy : e.got;
 			const result = verdict ? `${w.verdict[verdict]}${said ? `${colon}${said}` : ''}` : e.state === 'running' ? w.running : e.state === 'failed' ? w.failed : e.state === 'blocked' ? blockedWord(e, w) : '';
 			return result ? `${why} → ${result}` : why;
 		}
@@ -2881,7 +3040,7 @@ export function stepChain(t: IIntentTimeline, e: IIntentStepEntry): IChainLine[]
 	const verdict = stepVerdict(e);
 	if (verdict) {
 		// the AI's reason is already the Result line: the Check says the verdict only (no repeat)
-		lines.push({ part: 'check', label: w.part.check, text: `${w.verdict[verdict]}${e.verdictWhy && !byAi && verdict === e.verdict ? `${colon}${e.verdictWhy}` : ''}` });
+		lines.push({ part: 'check', label: w.part.check, text: e.corrected ? `${w.verdict[verdict]}${colon}${e.corrected.why} ${w.corrected(e.corrected.said)}` : `${w.verdict[verdict]}${e.verdictWhy && !byAi && verdict === e.verdict ? `${colon}${e.verdictWhy}` : ''}` });
 	} else if (ui190) {
 		const derived = e.state === 'failed' ? w.verdict.not : e.state === 'blocked' ? blockedWord(e, w) : '';
 		lines.push(pending ? { part: 'check', label: w.part.check, text: w.notChecked, kind: 'muted' } : { part: 'check', label: w.part.check, text: `${derived || w.notGiven} - ${w.autoMissing}`, kind: 'warn' });
