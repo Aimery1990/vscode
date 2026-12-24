@@ -12,7 +12,9 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { INotificationHandle, INotificationService, NotificationPriority, Severity } from '../../../../platform/notification/common/notification.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { closeOnEscapeAndOutsideClick, overlayHostOf } from '../../../browser/overlayHost.js';
-import { countdownAnswer, countdownText, countsDown, IPermissionAnswer, IPermissionRequest, PAUSED_TEXT, shortRequestSentence } from '../common/permissionRequest.js';
+import { countdownAnswer, countdownText, countsDown, IPermissionAnswer, IPermissionRequest, PAUSED_TEXT } from '../common/permissionRequest.js';
+import { IPlainPlace, placeLine, PLACES_IN_NOTE, plainRequest, shortPlace, showAllLabel } from '../common/plainRequest.js';
+import { dropRequestViewState, renderAsks, renderCovers, renderDetails, renderFacts, renderWants, requestViewState } from './plainRequestView.js';
 import { agentPermissionsForViews } from './agentPermissionsService.js';
 import { renderAccessPanel } from './accessPanel.js';
 import { renderIdentityCheck } from './identityCheckView.js';
@@ -41,6 +43,24 @@ class PermissionRequests {
 	private readonly _onDidEndByItself = new Emitter<IPermissionRequest>();
 	/** CI-246: fires with a request whose countdown ended with no answer (before onDidChange). */
 	readonly onDidEndByItself: Event<IPermissionRequest> = this._onDidEndByItself.event;
+
+	private readonly said = new Map<string, string>();
+	private readonly _onDidSay = new Emitter<string>();
+	/** UI-210: the AI's sentence of a request is there (its id). */
+	readonly onDidSay: Event<string> = this._onDidSay.event;
+
+	/** UI-210: the AI's own sentence of a request (already cleaned: requestWords.ts); every view shows it now. */
+	setAiWords(id: string, words: string): void {
+		this.said.set(id, words);
+		for (const view of drawnViews.get(id) ?? []) {
+			wordViews.get(view)?.();
+		}
+		this._onDidSay.fire(id);
+	}
+
+	aiWords(id: string): string | undefined {
+		return this.said.get(id);
+	}
 
 	/** Shows the request and waits for the answer ("cancelled" when `token` is cancelled first). */
 	ask(request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> {
@@ -108,6 +128,8 @@ class PermissionRequests {
 		this.pending.delete(id);
 		drawnViews.delete(id);
 		openAccessViews.delete(id);
+		dropRequestViewState(id);
+		this.said.delete(id);
 		p.resolve(a);
 		this._onDidChange.fire(p.request);
 		return true;
@@ -137,10 +159,8 @@ const SECONDARY = `${BTN} background: var(--vscode-button-secondaryBackground); 
 export const SECONDARY_BUTTON_STYLE = SECONDARY;
 
 /**
- * CI-202: the one permission request view (Agent Central and the AI Agent card): the sentence, the exact call and the
- * buttons Allow once / Always allow ... / Don't allow. `onAnswer` gets the click. CI-216: the title says what kind of
- * request it is ("Outside this project", "Change in this project", "High-risk command", "Protected location"), the AI's
- * reason is shown. CI-217: a protected location and the 10 s card offer "Allow access…" (renderAccessButtons). "Allow
+ * CI-202: the one permission request view (Agent Central and the AI Agent card): the plain words (UI-210, see
+ * plainRequestView.ts) and the buttons Allow once / Always allow / Don't allow. `onAnswer` gets the click. CI-217: a protected location and the 10 s card offer "Allow access…" (renderAccessButtons). "Allow
  * all for Agent Central" is in Settings, not here.
  */
 export function renderPermissionRequest(parent: HTMLElement, r: IPermissionRequest, onAnswer: (a: IPermissionAnswer) => void): HTMLElement {
@@ -156,7 +176,7 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 		return kept;
 	}
 	const box = append(parent, $('div.anyagent-permission-request', {
-		role: 'group', 'aria-label': r.heading ?? 'Permission request', 'data-request-id': r.id, 'data-kind': r.kind, 'data-missing': r.missing,
+		role: 'group', 'aria-label': plainRequest(r).asks, 'data-request-id': r.id, 'data-kind': r.kind, 'data-missing': r.missing,
 		...(r.outside ? { 'data-outside': 'true' } : {}),
 		// (tabindex: a click or Pause leaves the focus on the card, so the live card keeps it: isRequestFocused)
 		...(countsDown(r) ? { tabindex: '-1' } : {}),
@@ -168,22 +188,15 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 		drawnViews.set(r.id, views);
 	}
 	views.add(box);
-	const head = append(box, $('div.anyagent-permission-request-title', { style: 'display: flex; align-items: center; gap: 6px; font-weight: 600;' }));
-	const headIcon = r.kind === 'protected' || r.kind === 'wait' || r.kind === 'private' ? Codicon.lock : r.kind === 'risk' ? Codicon.warning : r.outside ? Codicon.folderOpened : Codicon.shield;
-	append(head, $(`span${ThemeIcon.asCSSSelector(headIcon)}`, { 'aria-hidden': 'true', style: 'color: var(--vscode-editorWarning-foreground, #cca700);' }));
-	append(head, $('span', undefined, r.heading ?? 'Permission needed'));
-	const sentence = append(box, $('div.anyagent-permission-request-sentence', { style: 'line-height: 1.45; word-break: break-word; white-space: pre-line;' }, r.sentence));
-	// CI-246: the countdown line of a protected location (the 10 s card's sentence is its countdown)
-	const countdown = countsDown(r) ? (r.kind === 'wait' ? sentence : append(box, $('div.anyagent-permission-request-countdown', { style: 'line-height: 1.45; font-weight: 600;' }))) : undefined;
-	if (r.why) {
-		append(box, $('div.anyagent-permission-request-why', { style: 'line-height: 1.4; word-break: break-word; opacity: 0.9;' }, `The AI's reason: ${r.why}`));
-	}
-	const call = append(box, $('details.anyagent-permission-request-call', { style: 'font-size: 11.5px;' })) as HTMLDetailsElement;
-	// CI-203: a Confirm request shows the script open
-	call.open = !!r.details?.open;
-	append(call, $('summary', { style: 'cursor: pointer; opacity: 0.85;' }, r.details?.summary ?? `The call: ${r.tool}`));
-	append(call, $('pre', { style: `margin: 4px 0 0; padding: 6px; white-space: pre-wrap; word-break: break-word; max-height: ${r.details?.open ? 260 : 160}px; overflow: auto; font-family: var(--monaco-monospace-font); background: var(--vscode-textCodeBlock-background);` }, r.details?.text ?? r.args));
+	// UI-210: what the AI wants (its words), what it really does and to what, the buttons, what Always allow covers, Details
+	renderAsks(box, r);
+	wordViews.set(box, renderWants(box, r, () => permissionRequests.aiWords(r.id)));
+	renderFacts(box, r);
+	// CI-246: the countdown line of a protected location and of the 10 s card
+	const countdown = countsDown(r) ? append(box, $('div.anyagent-permission-request-countdown', { style: 'line-height: 1.45; font-weight: 600;' })) : undefined;
 	const row = append(box, $('div.anyagent-permission-request-buttons', { style: 'display: flex; flex-wrap: wrap; gap: 6px; align-items: center;' }));
+	renderCovers(box, r);
+	renderDetails(box, r);
 	let answered = false;
 	const controls: HTMLButtonElement[] = [];
 	const setEnabled = (on: boolean) => controls.forEach(el => el.disabled = !on);
@@ -216,7 +229,7 @@ export function renderPermissionRequest(parent: HTMLElement, r: IPermissionReque
 	button('anyagent-permission-once', r.onceLabel ?? 'Allow once', r.kind === 'confirm' ? 'Confirm the script (like Confirm on the card) and run this step now' : 'Run this one call now; ask again next time', PRIMARY, Codicon.check, () => ({ answer: 'once' }));
 	if (r.alwaysLabel) {
 		// CI-203: a request for one call only (another workspace, unlocking a canvas ...) has no Always button
-		button('anyagent-permission-always', r.alwaysLabel, r.alwaysTitle, SECONDARY, undefined, () => ({ answer: 'always' }));
+		button('anyagent-permission-always', 'Always allow', r.alwaysTitle, SECONDARY, undefined, () => ({ answer: 'always' }));
 	}
 	button('anyagent-permission-deny', r.denyLabel ?? 'Don\'t allow', 'Do not run it; the agent goes on without it', SECONDARY, Codicon.close, () => ({ answer: 'deny' }));
 	return box;
@@ -387,9 +400,17 @@ function renderPrivateButtons(box: HTMLElement, row: HTMLElement, controls: HTML
  * CI-216: a request shown in a small dialog over the window (a protected location asked from a card nobody looks at:
  * the identity check cannot be done in a notification). Closes when the request is answered.
  */
-export function openPermissionRequestDialog(request: IPermissionRequest): void {
+export function openPermissionRequestDialog(request: IPermissionRequest, open?: 'places' | 'details'): void {
+	// UI-210: "Show all" and "Details" of the notification open these parts
+	const state = requestViewState(request.id);
+	state.all ||= !!open;
+	state.details ||= open === 'details';
+	if (open === 'places') {
+		// "Show the whole path" of one or two places
+		plainRequest(request).places.slice(0, PLACES_IN_NOTE).forEach((_p, i, all) => plainRequest(request).places.length === all.length && state.whole.add(i));
+	}
 	// CI-233: inside the workbench container (the theme colours are set there, not on the body)
-	const overlay = append(overlayHostOf(mainWindow), $('div.anyagent-permission-dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': request.heading ?? 'Permission request', style: 'position: fixed; inset: 0; z-index: 2600; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.35);' }));
+	const overlay = append(overlayHostOf(mainWindow), $('div.anyagent-permission-dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': plainRequest(request).asks, style: 'position: fixed; inset: 0; z-index: 2600; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.35);' }));
 	const panel = append(overlay, $('div', { style: 'width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 64px); overflow: auto; padding: 4px 12px; border-radius: 6px; background: var(--vscode-editorWidget-background, #1e1e1e); color: var(--vscode-foreground, #cccccc); box-shadow: 0 4px 24px rgba(0, 0, 0, 0.35);' }));
 	const close = append(panel, $<HTMLButtonElement>('button.anyagent-permission-dialog-close', { type: 'button', title: 'Close (the run keeps waiting for your answer)', 'aria-label': 'Close', style: 'float: right; margin-top: 6px; background: none; border: none; color: var(--vscode-foreground); cursor: pointer;' }));
 	append(close, $(`span${ThemeIcon.asCSSSelector(Codicon.close)}`, { 'aria-hidden': 'true' }));
@@ -409,6 +430,9 @@ export function openPermissionRequestDialog(request: IPermissionRequest): void {
 		}
 	});
 }
+
+/** UI-210: what puts the AI's sentence into a view, by view. */
+const wordViews = new WeakMap<HTMLElement, () => void>();
 
 /** CI-202: the request views drawn so far, by request id (until the request is answered). */
 const drawnViews = new Map<string, Set<HTMLElement>>();
@@ -435,6 +459,22 @@ export function isRequestFocused(id: string, parent: HTMLElement): boolean {
 /** CI-231: the last focused control of such a view (the PIN box), focused again after a redraw moved the view. */
 const lastFocused = new WeakMap<HTMLElement, HTMLElement>();
 
+/** UI-210: the command behind "Show all" in a notification. */
+export const SHOW_REQUEST_COMMAND = 'anyagent.permission.showPlaces';
+
+function showAllHref(id: string): string {
+	return `command:${SHOW_REQUEST_COMMAND}?${encodeURIComponent(JSON.stringify([id]))}`;
+}
+
+/** Opens a waiting request with its whole list of places. */
+export function showWaitingRequest(id: unknown): void {
+	const r = permissionRequests.all().find(x => x.id === id);
+	if (r) {
+		permissionRequests.holdCountdown(r.id);
+		openPermissionRequestDialog(r, 'places');
+	}
+}
+
 /** CI-202: whether a request view of this request is on screen (a card on a ticket page or in node settings). */
 export function isRequestVisible(id: string): boolean {
 	// (the views are dropped when the request is answered)
@@ -460,9 +500,26 @@ export function askCardPermission(notifications: INotificationService | undefine
 	// CI-246: a request that ends by itself says so; "Pause" (and "Review") stop its countdown
 	const counting = () => permissionRequests.isCounting(request.id);
 	const seconds = Math.round((request.autoAnswerMs ?? 0) / 1000);
-	const message = () => `${shortRequestSentence(request)} ${counting()
-		? request.kind === 'wait' ? `If you do not answer in ${seconds} s, it runs with the protected items left out.` : `If you do not answer in ${seconds} s, it is not run and the AI goes on without it.`
-		: `${countsDown(request) ? 'Paused. ' : ''}The run waits for your answer.`}`;
+	const plain = plainRequest(request);
+	const noteLine = (x: IPlainPlace) => placeLine({ ...x, text: shortPlace(x.text, 46) });
+	// (a path is shortened in a notification: one click shows it whole)
+	const showAll = plain.places.length > PLACES_IN_NOTE ? showAllLabel(plain.places.length) : plain.places.some(x => noteLine(x) !== placeLine(x)) ? 'Show the whole path' : undefined;
+	/** UI-210: the same order as the card, one thing per line; the whole call is in "Details" */
+	const message = () => {
+		const said = permissionRequests.aiWords(request.id);
+		return [
+			`${plain.asks}.`,
+			said ? `The AI says: ${said}` : `${plain.title}.`,
+			`Checked by AnyAgent: ${plain.does.join(' ')}`,
+			...plain.places.slice(0, PLACES_IN_NOTE).map(noteLine),
+			...(showAll ? [showAll] : []),
+			...(plain.unclear ? [plain.unclear] : []),
+			plain.covers,
+			counting()
+				? request.kind === 'wait' ? `If you do not answer in ${seconds} s, it runs with the protected items left out.` : `If you do not answer in ${seconds} s, it is not run and the AI goes on without it.`
+				: `${countsDown(request) ? 'Paused. ' : ''}The run waits for your answer.`
+		].join('\n');
+	};
 	const review = () => { permissionRequests.holdCountdown(request.id); openPermissionRequestDialog(request); };
 	const pause = { label: 'Pause', keepOpen: true, run: () => { permissionRequests.holdCountdown(request.id); showPaused(); } };
 	/** the buttons without "Pause", once the countdown is stopped */
@@ -484,7 +541,7 @@ export function askCardPermission(notifications: INotificationService | undefine
 		showPaused();
 		const seen = isRequestVisible(request.id) && mainWindow.document.hasFocus();
 		if (!seen && !handle && !dismissed) {
-			// CI-203: one short sentence (no full paths) so the buttons stay on screen; the full request is in "Details"
+			// UI-210: the plain words, the first places and the buttons; "Show all" and "Details" open the whole request
 			// CI-216: a protected location needs the identity check: "Review" opens the request in a small dialog
 			afterPause = request.kind === 'protected' ? [
 				{ label: 'Review', run: review },
@@ -498,8 +555,8 @@ export function askCardPermission(notifications: INotificationService | undefine
 				{ label: request.onceLabel ?? 'Allow once', run: answer({ answer: 'once' }) },
 				...(request.alwaysLabel ? [{ label: 'Always allow', run: answer({ answer: 'always' }) }] : []),
 				{ label: request.denyLabel ?? 'Don\'t allow', run: answer({ answer: 'deny' }) },
-				{ label: 'Details', keepOpen: true, run: () => notifications.info(`${request.sentence}${request.kind === 'folder' || request.kind === 'permission' || request.kind === 'scope' ? ` Always allow: ${request.alwaysLabel}.` : ''} The call: ${request.tool} ${request.args}`) }
-			], { priority: NotificationPriority.URGENT });
+				{ label: 'Details', keepOpen: true, run: () => openPermissionRequestDialog(request, 'details') }
+			], { priority: NotificationPriority.URGENT, plainLines: { links: showAll ? [{ label: showAll, href: showAllHref(request.id), title: 'Show everything this would touch' }] : [] } });
 			const h = handle;
 			const closed = h.onDidClose(() => {
 				closed.dispose();
@@ -514,11 +571,13 @@ export function askCardPermission(notifications: INotificationService | undefine
 	};
 	// the card draws the request first; then the notification only when it is not in view
 	const timer = mainWindow.setInterval(update, checkEveryMs);
+	const said = permissionRequests.onDidSay(id => { if (id === request.id) { handle?.updateMessage(message()); } });
 	const first = mainWindow.setTimeout(update, Math.min(800, checkEveryMs));
 	void answered.finally(() => {
 		drawnViews.delete(request.id);
 		mainWindow.clearInterval(timer);
 		mainWindow.clearTimeout(first);
+		said.dispose();
 		handle?.close();
 		handle = undefined;
 	});

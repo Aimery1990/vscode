@@ -150,7 +150,7 @@ suite('CI-248: a long AI Agent run', () => {
 	test('run view: the request the run waits on is drawn once; what is typed in it stays', () => {
 		const el = element(true);
 		try {
-			const permissionRequest = { id: 'r1', key: 'k', kind: 'permission' as const, sentence: 'May it?', missing: 'files.write', tool: 'write', label: 'Write files' } as unknown as IAiAgentRunViewState['permissionRequest'];
+			const permissionRequest = { id: 'r1', key: 'k', kind: 'permission' as const, sentence: 'May it?', action: 'Write a file', who: 'AI Agent "R"', args: {}, missing: 'files.write', tool: 'write', label: 'Write files' } as unknown as IAiAgentRunViewState['permissionRequest'];
 			renderAiAgentRunView(el, runState([entry(1)], { permissionRequest }), () => { });
 			const card = el.querySelector('.anyagent-permission-request') as HTMLElement;
 			const input = mainWindow.document.createElement('input');

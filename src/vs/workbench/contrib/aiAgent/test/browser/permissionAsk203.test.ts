@@ -68,21 +68,21 @@ suite('CI-203 / CI-204 ask and go on (no dead ends)', () => {
 		assert.strictEqual(scope.alwaysLabel, 'Always allow: whole workspace');
 	});
 
-	test('the request view: a one-call request has no Always button; a Confirm request shows the script open', () => {
+	test('the request view: a one-call request has no Always button; a Confirm request has the whole script in Details', () => {
 		const host = document.createElement('div');
 		const once = buildOnceRequest({ id: 'o1', key: 'k', asker: 'central', who: 'Agent Central', tool: 'anyagent_delete_ticket', args: { ticket_id: 'SYN-0004' }, action: 'Delete the ticket SYN-0004', why: 'You did not ask to delete it in your message, so it needs your OK.', needs: 'your OK to delete this ticket' });
 		const got: IPermissionAnswer[] = [];
 		const box = renderPermissionRequest(host, once, a => got.push(a));
-		assert.deepStrictEqual(Array.from(box.getElementsByTagName('button')).map(b => b.textContent), ['Allow once', 'Don\'t allow']);
-		assert.match(box.textContent ?? '', /Agent Central wants to delete the ticket SYN-0004\. You did not ask to delete it/);
+		assert.deepStrictEqual(Array.from(box.querySelectorAll<HTMLButtonElement>('.anyagent-permission-request-buttons button')).map(b => b.textContent), ['Allow once', 'Don\'t allow']);
+		assert.match(box.textContent ?? '', /Agent Central asks for your permission[\s\S]*SYN-0004[\s\S]*You did not ask to delete it/);
 		const shell: IShellConfirmAsk = { shell: 'bash', script: 'echo hello > out.txt\n# END-MARKER', cardLabel: 'Build', where: 'ticket \'Report\'' };
 		const confirm = buildShellConfirmRequest({ id: 'c1', key: 'k', asker: 'card', who: 'AI Agent "R"', tool: 'anyagent_run_ticket', shell });
 		const box2 = renderPermissionRequest(host, confirm, a => got.push(a));
-		const buttons = Array.from(box2.getElementsByTagName('button'));
+		const buttons = Array.from(box2.querySelectorAll<HTMLButtonElement>('.anyagent-permission-request-buttons button'));
 		assert.deepStrictEqual(buttons.map(b => b.textContent), ['Confirm and run', 'Don\'t run']);
 		const details = box2.getElementsByTagName('details')[0];
-		assert.ok(details.open, 'the script is shown open');
-		assert.match(details.textContent ?? '', /The script \(bash\)[\s\S]*echo hello > out\.txt\n# END-MARKER/);
+		assert.ok(!details.open, 'UI-210: folded; the plain words come first');
+		assert.match(details.textContent ?? '', /[Ss]cript[\s\S]*echo hello > out\.txt\n# END-MARKER/);
 		buttons[0].click();
 		assert.deepStrictEqual(got, [{ answer: 'once' }]);
 	});

@@ -762,6 +762,11 @@ export function closedByNumberNote(parts: readonly IKillByNumber[], closed: Read
 	].filter(Boolean).join(' ');
 }
 
+/** UI-210: the programs a command would close, one per entry ("node server.js --port 8080 (number 300)"). */
+export function closedPrograms(foreign: readonly IRunningProgram[], label: Label): string[] {
+	return withoutHelpers(foreign).map(p => `${label(p)} (number ${p.pid})`);
+}
+
 /** What the user is asked ("it <reason>"). */
 export function killReason(foreign: readonly IRunningProgram[], label: Label): string {
 	return `closes programs this AI run did not start: ${listOf(withoutHelpers(foreign), label)}`;

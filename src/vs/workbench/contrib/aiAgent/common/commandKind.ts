@@ -16,6 +16,8 @@
  * Pure: no file system, no settings.
  */
 
+import { actsOfCommand, ICommandAct } from './commandActs.js';
+
 export type CommandKind = 'read' | 'change' | 'high';
 
 /**
@@ -58,6 +60,8 @@ export interface ICommandPath {
 	readonly role: CommandPathRole;
 	/** CI-267: the output of the command goes there (>, >>, tee). */
 	readonly redirect?: true;
+	/** UI-210: what happens to it, when the role does not say it: `rm x` deletes it; the first file of `cp a b` is only read. */
+	readonly does?: 'look' | 'delete';
 }
 
 export interface ICommandClass {
@@ -84,6 +88,8 @@ export interface ICommandClass {
 	readonly subContent: boolean;	/** Why it is this kind, in plain words ("Read-only command", "sends commits to another computer (git push)"). */
 	readonly reason: string;
 	readonly paths: readonly ICommandPath[];
+	/** UI-210: what the parts of the line do (also those inside $(...), sudo, find -exec). */
+	readonly acts: readonly ICommandAct[];
 }
 
 /** CI-217: one simple command of a line. */
@@ -1117,12 +1123,39 @@ function simpleRule(words: IWord[], rec: (text: string) => ICommandClassInternal
 	return READ;
 }
 
+/** UI-210: the command behind `sudo`, `time`, `X=1`, `do`, `if` ... ([]: there is none, e.g. `done`, `for x in a b`). */
+function innerCommand(words: IWord[]): { readonly rest: IWord[]; readonly admin: boolean } {
+	let rest = words;
+	let admin = false;
+	for (; ;) {
+		const w = rest[0];
+		if (!w || w.quoted) {
+			return { rest, admin };
+		}
+		if (/^(?:[{}!]|time|then|do|else|elif|fi|done|esac|if|while|until|nohup|caffeinate|command|builtin|exec)$/.test(w.v) || /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(w.v)) {
+			rest = rest.slice(1);
+		} else if (/^(?:for|case|select|function)$/.test(w.v)) {
+			rest = [];
+		} else if (/^(?:sudo|doas|env|nice|timeout)$/.test(w.v)) {
+			admin ||= w.v === 'sudo' || w.v === 'doas';
+			let i = 1;
+			while (i < rest.length && (rest[i].v.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[i].v) || (w.v === 'timeout' && /^\d/.test(rest[i].v)))) {
+				i += /^-[ugnskh]$/.test(rest[i].v) && w.v !== 'env' ? 2 : 1;
+			}
+			rest = rest.slice(i);
+		} else {
+			return { rest, admin };
+		}
+	}
+}
+
 interface ICommandClassInternal {
 	kind: CommandKind;
 	push: boolean;
 	risks: RiskKind[];
 	reason: string;
 	paths: ICommandPath[];
+	acts: ICommandAct[];
 	gitContent: boolean;
 	search: boolean;
 	piped: boolean;
@@ -1134,7 +1167,7 @@ interface ICommandClassInternal {
 }
 
 function blank(kind: CommandKind, reason: string): ICommandClassInternal {
-	return { kind, push: false, risks: [], reason, paths: [], gitContent: false, search: false, piped: false, redirected: false, segments: [], subContent: false };
+	return { kind, push: false, risks: [], reason, paths: [], acts: [], gitContent: false, search: false, piped: false, redirected: false, segments: [], subContent: false };
 }
 
 const MAX_DEPTH = 6;
@@ -1156,6 +1189,7 @@ function classifyInternal(command: string, windows: boolean, depth: number): ICo
 		out.piped ||= inner.piped;
 		out.redirected ||= inner.redirected;
 		out.unfilterable ??= inner.unfilterable;
+		out.acts.push(...inner.acts);
 	};
 	let verdict: IVerdict = READ;
 	const add = (v: IVerdict) => { verdict = worse(verdict, v); };
@@ -1181,12 +1215,67 @@ function classifyInternal(command: string, windows: boolean, depth: number): ICo
 		const r = classifyInternal(t, windows, depth + 1);
 		segFacts = saved;
 		r.paths.forEach(p => out.paths.push({ ...p, base: [...cdChain, ...p.base] }));
-		merge(r);
+		merge({ ...r, acts: r.acts.map(a => a.here ? { ...a, here: [...cdChain, ...a.here] } : a) });
 		segFacts.gitContent ||= r.gitContent;
 		segFacts.search ||= r.search;
 		return r;
 	};
-	const recWords = (ws: IWord[]): IVerdict => simpleRule(ws, rec, recWords, (p, role) => out.paths.push({ path: p, base: [...cdChain], role }), windows);
+	const recWords = (ws: IWord[]): IVerdict => {
+		const from = out.paths.length;
+		const v = simpleRule(ws, rec, recWords, (p, role) => out.paths.push({ path: p, base: [...cdChain], role }), windows);
+		noteActs(ws, v, from);
+		return v;
+	};
+	/** UI-210: what a simple command does, and to which of its paths. `blind`: its paths were not read (behind sudo, X=1 ...). */
+	const noteActs = (ws: IWord[], v: IVerdict, from: number, blind = false): void => {
+		while (ws.length && !ws[0].quoted && /^(?:[{}!]|time)$/.test(ws[0].v)) {
+			ws = ws.slice(1);
+		}
+		const { rest, admin } = innerCommand(ws);
+		if (admin) {
+			out.acts.push({ effect: 'admin' });
+		}
+		if (rest.length === 0) {
+			return;
+		}
+		if (rest.length < ws.length || admin) {
+			const kept = segFacts;
+			segFacts = {};
+			const inner = (text: string): ICommandClassInternal => {
+				const c = classifyInternal(text, windows, depth + 1);
+				out.acts.push(...c.acts.map(a => ({ ...a, blind: true as const })));
+				return c;
+			};
+			const innerWords = (w: IWord[]): IVerdict => {
+				const iv = simpleRule(w, inner, innerWords, () => { }, windows);
+				noteActs(w, iv, out.paths.length, true);
+				return iv;
+			};
+			innerWords(rest);
+			segFacts = kept;
+			return;
+		}
+		const program = /^(?:\/(?:usr\/)?(?:local\/)?s?bin\/)?([^/]+)$/.exec(ws[0].v)?.[1] ?? ws[0].v;
+		const name = windows ? program.toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, '') : program;
+		if (SHELLS.has(name) && ws.slice(1).some(w => w.v === '-c' || /^-[a-z]*c$/.test(w.v))) {
+			return;
+		}
+		const acts = ws[0].dyn ? [{ effect: 'run' as const, program: 'a command whose name is computed', here: [...cdChain] }] : actsOfCommand(name, ws.slice(1).map(w => w.v), v.kind, [...cdChain]);
+		out.acts.push(...acts.map(a => blind ? { ...a, blind: true as const } : a));
+		if (blind) {
+			return;
+		}
+		const deletes = v.kind !== 'read' && (acts.some(a => a.effect === 'delete') || (name === 'find' && /^delete/.test(v.reason)));
+		const last = out.paths.length - 1;
+		for (let i = from; i < out.paths.length; i++) {
+			const p = out.paths[i];
+			if (deletes && !p.does && p.role !== 'cd') {
+				out.paths[i] = { ...p, does: 'delete' };
+			} else if (name === 'cp' && p.role === 'write' && i < last) {
+				out.paths[i] = { ...p, does: 'look' };
+			}
+		}
+	};
 	/** CI-217: the simple commands of the line: what each did with contents, and the operator after it */
 	const segments: { facts: ISegmentFacts; op: string | undefined; name: string; words: IWord[]; end: number; toFile: boolean }[] = [];
 	let segEnd = 0;
@@ -1229,6 +1318,7 @@ function classifyInternal(command: string, windows: boolean, depth: number): ICo
 					out.redirected = true;
 					add(change(`writes its output to a file (${tok.op} ${target.v})`));
 					out.paths.push({ path: target.v, base: [...cdChain], role: 'write', redirect: true });
+					out.acts.push({ effect: 'change' });
 				}
 			} else if (!isNull) {
 				out.paths.push({ path: target.v, base: [...cdChain], role: 'read' });

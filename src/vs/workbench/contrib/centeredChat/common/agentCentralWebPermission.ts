@@ -20,6 +20,7 @@
  */
 
 import { CREDENTIAL_MASK } from '../../customModules/common/credentialVault.js';
+import { FACTS_COUNT, IPlainRequest, plainRequest } from '../../aiAgent/common/plainRequest.js';
 import { countdownTemplate, countdownText, countsDown, IPermissionAnswer, IPermissionRequest, PAUSED_TEXT } from '../../aiAgent/common/permissionRequest.js';
 
 /** A button of a request on the website (its words and what it answers). */
@@ -47,6 +48,8 @@ export interface IWebPermissionRequest {
 	/** UI-209: a value that looks like a key or a password is hidden in what the website shows (the page says so) */
 	readonly masked?: boolean;
 	readonly buttons: readonly IWebPermissionButton[];
+	/** UI-210: the plain words, as on the computer (a website that does not know them shows the fields above) */
+	readonly plain?: IWebPlainRequest;
 	/** the 10 s card: the seconds left (undefined: not counting any more); kept for a website older than `countdown` */
 	readonly countdown_ms?: number;
 	/**
@@ -55,6 +58,38 @@ export interface IWebPermissionRequest {
 	 * sentence without it ('': the line is the sentence). While it counts the website offers Pause (action "pause").
 	 */
 	readonly countdown?: { readonly ms?: number; readonly text: string; readonly sentence: string };
+}
+
+/** UI-210: a request in plain words for the website (plainRequest.ts), its texts made safe. */
+export interface IWebPlainRequest extends Omit<IPlainRequest, 'details' | 'programs'> {
+	/** The AI's own sentence (undefined: not there yet, or none: `title` is shown). */
+	readonly words?: string;
+	/** Who decided `does` and `places`. */
+	readonly checked: string;
+	readonly details: IPlainRequest['details'];
+}
+
+/** A protected location is not named: "Allow access…" shows it after the PIN. */
+function webPlain(r: IPermissionRequest, words: string | undefined, safe: (t: string) => string): IWebPlainRequest {
+	const p = plainRequest(r);
+	const said = words ? { words: safe(withoutPath(words, r.hit?.path)) } : {};
+	const checked = p.level === 'safe' ? 'Checked by AnyAgent, not by the AI.' : FACTS_COUNT;
+	const asks = safe(p.asks);
+	if (r.kind === 'protected') {
+		const reads = r.hit?.access !== 'change' && verbOf(r.tool) === 'read';
+		return {
+			asks, ...said, title: reads ? 'Wants to look at a protected place' : 'Wants to use a protected place', level: p.level,
+			// (what a command does is said, without a sentence that could name the place)
+			does: [...(r.tool === 'anyagent_run_command' ? p.does.slice(0, -1).filter(d => !d.includes('(')) : []), `${reads ? 'Looks at' : 'Uses'} a protected place. Only you can allow it, with your PIN. "Allow access…" shows what it is.`],
+			checked: FACTS_COUNT, places: [], covers: 'After your PIN you choose what to allow, where and for how long.', details: []
+		};
+	}
+	return {
+		asks, ...said, title: safe(p.title), does: p.does.map(safe), level: p.level, checked,
+		places: p.places.map(x => ({ ...x, text: safe(x.text) })), ...(p.unclear ? { unclear: p.unclear } : {}),
+		covers: safe(p.covers).replace('PIN or Touch ID', 'PIN'),
+		details: r.kind === 'private' ? [] : p.details.map(d => ({ ...d, label: safe(d.label), text: safe(d.text) }))
+	};
 }
 
 /** CI-246: the countdown of a request for the website (undefined: this kind waits until it is answered). */
@@ -126,9 +161,9 @@ function verbOf(tool: string): string {
  * A protected location's request has neither its path nor the call (the path is in the call): the website sees the
  * paths only in the access panel, after the PIN.
  */
-export function webPermissionRequest(r: IPermissionRequest, countdownEnd: number | undefined, now: number, safe: (t: string) => string): IWebPermissionRequest {
+export function webPermissionRequest(r: IPermissionRequest, countdownEnd: number | undefined, now: number, safe: (t: string) => string, words?: string): IWebPermissionRequest {
 	const icon = r.kind === 'protected' || r.kind === 'wait' || r.kind === 'private' ? 'lock' : r.kind === 'risk' ? 'warning' : r.outside ? 'folder-opened' : 'shield';
-	const base = { id: r.id, kind: r.kind, heading: r.heading ?? 'Permission needed', icon, ...(r.why ? { why: safe(withoutPath(r.why, r.hit?.path)) } : {}) };
+	const base = { id: r.id, kind: r.kind, heading: r.heading ?? 'Permission needed', icon, ...(r.why ? { why: safe(withoutPath(r.why, r.hit?.path)) } : {}), plain: webPlain(r, words, safe) };
 	const deny: IWebPermissionButton = { action: 'deny', label: r.denyLabel ?? 'Don\'t allow', title: 'Do not run it; the agent goes on without it', primary: false, icon: 'close' };
 	if (r.kind === 'private') {
 		// CI-222: private memories: the PIN on the website, then Once / For this chat (the computer checks the PIN)

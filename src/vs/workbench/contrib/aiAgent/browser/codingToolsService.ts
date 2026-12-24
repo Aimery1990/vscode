@@ -34,7 +34,7 @@ import { RunLogProtection } from './runLogProtection.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
 import { CommandTimes, newOutput, outputFileText, slowParts, timeLimitAdvice, wholeLines } from '../common/slowCommands.js';
 import { changeFeedback } from '../common/changeFeedback.js';
-import { closedByNumberNote, closesByName, IKillByNumber, judgeKills, killReason, KillPlatform, killsOf, notRunBecauseOfKill, scriptsOf, withoutKills } from '../common/killTargets.js';
+import { closedByNumberNote, closesByName, IKillByNumber, judgeKills, closedPrograms, killReason, KillPlatform, killsOf, notRunBecauseOfKill, scriptsOf, withoutKills } from '../common/killTargets.js';
 import { commandUseFields, programNewsText } from '../common/commandUseText.js';
 import { commandProcessesNote, runProcessesNote, shortProcessLabel } from '../common/startedProcessesText.js';
 import { builtInNameGlobs, builtInNameRules, isInsideLocation, normalizeLocation } from '../common/agentProtection.js';
@@ -42,7 +42,7 @@ import { injectExcludes, isContentSource } from '../common/commandInjection.js';
 import { commandShape, ICommandShape, shapeShowsName, shapeShowsText } from '../common/leftOutCheck.js';
 import { IAgentPermissionsService, IProtectedLookup } from './agentPermissionsService.js';
 import { isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
-import { attachmentPathsOf, buildPermissionRequest, buildProjectRequest, buildProtectedRequest, buildWaitRequest, buildRiskRequest, centralSettingForPermission, foldersToOffer, IPermissionAnswer, IPermissionRequest, nearestProjectFolder, PermissionAsker, PROJECT_CHANGE_PERMISSIONS, requestFolders } from '../common/permissionRequest.js';
+import { attachmentPathsOf, buildPermissionRequest, buildProjectRequest, buildProtectedRequest, buildWaitRequest, buildRiskRequest, centralSettingForPermission, foldersToOffer, IPermissionAnswer, IPermissionRequest, IRequestPlace, nearestProjectFolder, PermissionAsker, PROJECT_CHANGE_PERMISSIONS, requestFolders } from '../common/permissionRequest.js';
 import { parseMemoryFile, WORKSPACE_MEMORY_SUBPATH } from '../../centeredChat/common/agentMemory.js';
 import { runComponentToolById } from './componentToolsRun.js';
 import { IWriteTarget, OwnWrites, writeTargetsOf } from './ownWrites.js';
@@ -92,6 +92,8 @@ export interface ICodingToolRun {
 	 * excludes, output filtering): the step row offers the user "Allow access…"; never part of `text`.
 	 */
 	readonly leftOut?: readonly string[];
+	/** UI-210: where the call would run, for its permission request; never part of `text`. */
+	readonly place?: IRequestPlace;
 }
 
 /**
@@ -103,7 +105,7 @@ export interface ICodingToolRun {
  */
 export type ICodingAsk =
 	| { readonly kind: 'change'; readonly project: string; readonly permission: string; readonly command?: string; readonly reason?: string }
-	| { readonly kind: 'high'; readonly project: string; readonly command: string; readonly risks: readonly RiskKind[]; readonly reason: string }
+	| { readonly kind: 'high'; readonly project: string; readonly command: string; readonly risks: readonly RiskKind[]; readonly reason: string; readonly programs?: readonly string[] }
 	| { readonly kind: 'outside' }
 	| { readonly kind: 'protected'; readonly hit: IProtectedPathHit; readonly neutralFolder: string; readonly workspace?: string }
 	/** CI-217: the 10 s card: protection would change this result and no grant applies (never seen by the model). */
@@ -808,7 +810,22 @@ export class CodingToolsService implements ICodingToolsService {
 			await this.ownWritesOf(ctx).wrote(r.file.path);
 		}
 		// CI-217: the request of a protected location knows the run's workspace (the "This workspace" scope)
-		return r.ask?.kind === 'protected' && ctxIn.workspaceCode ? { ...r, ask: { ...r.ask, workspace: ctxIn.workspaceCode } } : r;
+		const asked = r.ask?.kind === 'protected' && ctxIn.workspaceCode ? { ...r, ask: { ...r.ask, workspace: ctxIn.workspaceCode } } : r;
+		return r.isError ? { ...asked, place: await this.placeOf(args, ctx, r.ask) } : asked;
+	}
+
+	/** UI-210: the folder a refused call would run in, for the whole paths of its permission request. */
+	private async placeOf(args: Record<string, unknown>, ctx: ICodingToolContext, ask: ICodingAsk | undefined): Promise<IRequestPlace> {
+		let home: string | undefined;
+		try {
+			home = (await this.instantiationService.invokeFunction(a => a.get(IPathService)).userHome({ preferLocal: true })).fsPath;
+		} catch {
+			home = undefined;
+		}
+		const first = ctx.allowedFolders[0];
+		const cwd = str(args.cwd)?.trim().replace(/^~(?=$|[\\/])/, m => home ?? m);
+		const at = cwd && first ? this.path.resolve(first, cwd) : cwd || first;
+		return { ...(at ? { cwd: at } : {}), ...(home ? { home } : {}), ...(ask?.kind === 'high' && ask.programs ? { programs: ask.programs } : {}) };
 	}
 
 	/**
@@ -1070,7 +1087,7 @@ export class CodingToolsService implements ICodingToolsService {
 		const cls = classifyCommand(command, isWindows);
 		const reason = `${cls.kind === 'high' ? `${cls.reason}, and it ` : ''}${killReason(verdict.foreign, label)}`;
 		const project = this.permissionsService.projectOf(cwd, ctx.allowedFolders) ?? ctx.allowedFolders[0] ?? cwd;
-		return { byNumber: [], refused: { ...fail('Not run: this command needs the user\'s OK (it closes programs this run did not start).'), ask: { kind: 'high', project, command, risks: ['programs'], reason } } };
+		return { byNumber: [], refused: { ...fail('Not run: this command needs the user\'s OK (it closes programs this run did not start).'), ask: { kind: 'high', project, command, risks: ['programs'], reason, programs: closedPrograms(verdict.foreign, label) } } };
 	}
 
 	/** CI-265: closes the programs of this run that a part of the line meant, each by its number; what the result says. */

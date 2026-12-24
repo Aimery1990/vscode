@@ -89,7 +89,7 @@ class WebPermissionAnswers {
 		const answered = this.answered.get(key);
 		const leftOut = this.leftOutOf(key);
 		return {
-			...(r ? { permission: webPermissionRequest(r, permissionRequests.countdownEnd(r.id), Date.now(), t => webSafeText(t, home)) } : {}),
+			...(r ? { permission: webPermissionRequest(r, permissionRequests.countdownEnd(r.id), Date.now(), t => webSafeText(t, home), permissionRequests.aiWords(r.id)) } : {}),
 			...(answered ? { permission_answered: answered } : {}),
 			...(leftOut.length ? { left_out: leftOut } : {})
 		};
