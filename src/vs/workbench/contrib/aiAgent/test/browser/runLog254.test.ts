@@ -38,14 +38,14 @@ import { RestorePointRun } from '../../browser/restorePointRun.js';
 import { RunLogProtection } from '../../browser/runLogProtection.js';
 import { effectiveAiAgentConfig, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry, pickAiAgentRunRecord } from '../../common/aiAgentConfig.js';
 import { IAiAgentProgress } from '../../common/aiAgentProgress.js';
-import { isRunLogFile, IRunLogLine, newestRunLog, parseRunLogLines, parseRunLogName, RUN_LOG_LINE_MAX, runLogBase, runLogLineText, runLogStem, runLogsToRemove, RunLogView } from '../../common/aiAgentRunLog.js';
+import { isRunLogFile, IRunLogLine, newestRunLog, parseRunLogLines, parseRunLogName, readableEveryMs, RUN_LOG_LINE_MAX, runLogBase, runLogLineText, runLogStem, runLogsToRemove, RunLogView, stepRanges } from '../../common/aiAgentRunLog.js';
 import { isRunInProgressFile } from '../../common/aiAgentRunInProgress.js';
 import { AiAgentRunRecorder, IRunLogRaw } from '../../common/aiAgentRunRecorder.js';
 import { ICodingToolContext } from '../../common/codingTools.js';
 import { FakeLlmTransport, ScriptedReply } from './fakeLlmTransport.js';
 
 /*
- * CI-254: the log of an AI Agent run: written step by step while it runs, grouped by plan item to read, kept over a
+ * CI-254: the log of an AI Agent run: written step by step while it runs, in time order to read (CI-266), kept over a
  * crash and Continue, without secrets and without anything of protected locations.
  */
 suite('CI-254 the log of an AI Agent run', () => {
@@ -172,15 +172,28 @@ suite('CI-254 the log of an AI Agent run', () => {
 		// while it ran
 		assert.match(midway, /State: \*\*Running\*\*/);
 		assert.match(midway, /Running now: step 4, `anyagent_run_command` since/);
-		const section = (md: string, n: number) => md.slice(md.indexOf(`## Item ${n}: `)).split('\n## ')[0];
-		assert.deepStrictEqual([1, 2, 3, 4].map(n => (section(midway, n).match(/\*\*Step \d+\*\*/g) ?? []).join()), ['**Step 1**,**Step 2**', '**Step 3**', '**Step 4**', '']);
-		assert.match(section(midway, 2), /^## Item 2: Write the page\n\nTitle now: Write the header\n/);
-		assert.match(section(midway, 2), /Renamed from "Write the page" to "Write the header" \(after step 2\)/);
-		assert.match(section(midway, 1), /no such file/);
-		assert.match(section(midway, 1), /The agent's own verdict: not as expected: the file is not there/);
-		assert.match(midway, /\| 1 \| Read the code \| same \| Done \| 2 \| [^|]+ \| 1 \|/);
-		assert.match(midway, /\| 3 \| Test it \| same \| In work \| 1 \|/);
-		assert.match(midway, /\| 4 \| Write the footer \| same \| Not started \| 0 \|/);
+		const shown = midway.slice(midway.indexOf('## Steps in time order')).split('\n').filter(l => /^(\*\*Step|> )/.test(l))
+			.map(l => l.replace(/^\*\*Step (\d+)\*\* · (.+?) · .*$/, '$1 $2').replace(/^> [\d:]+ /, ''));
+		assert.deepStrictEqual(shown, [
+			'Begins with item 1: Read the code',
+			'1 item 1: Read the code',
+			'2 item 1: Read the code',
+			'Item 2 split into items 2, 4.',
+			'Item 1 is now: Done (read a.ts)',
+			'Item 2 renamed from "Write the page" to "Write the header"',
+			'Item 4 added: Write the footer',
+			'New order of the items: 1, 2, 4, 3',
+			'Begins with item 2: Write the header',
+			'3 item 2: Write the header',
+			'Item 2 is now: Done (page.ts written)',
+			'Begins with item 3: Test it',
+			'4 item 3: Test it'
+		]);
+		assert.match(midway, /no such file/);
+		assert.match(midway, /The agent's own verdict: not as expected: the file is not there/);
+		assert.match(midway, /\| 1 \| Read the code \| same \| Done \| 2 \| 1-2 \| [^|]+ \| 1 \|/);
+		assert.match(midway, /\| 3 \| Test it \| same \| In work \| 1 \| 4 \|/);
+		assert.match(midway, /\| 4 \| Write the footer \| same \| Not started \| 0 \| - \|/);
 		// the record
 		const lines = await linesOf(files);
 		const steps = lines.filter(l => l.t === 'step');
@@ -197,6 +210,39 @@ suite('CI-254 the log of an AI Agent run', () => {
 		const end = lines[lines.length - 1];
 		assert.deepStrictEqual([lines[0].t, end.t, String(end.answer).startsWith('The page is there.')], ['run_start', 'run_end', true]);
 		assert.match(await text(files, (await readableLogOfCard(files, ticket, 'agent_1'))!), /State: \*\*Ended/);
+	});
+
+	test('CI-266: the readable log is in time order: changes of item, set aside, taken up again, a title of its time', () => {
+		const v = new RunLogView();
+		let s = 0;
+		const add = (l: Record<string, unknown>) => v.add({ at: new Date(2026, 11, 24, 0, 0, s++).toISOString(), ...l } as IRunLogLine);
+		const step = (n: number, item?: number, item_title?: string) => add({ t: 'step', step: n, tool: 't', status: 'ok', duration_ms: 1, ...(item ? { item, item_title } : {}) });
+		add({ t: 'run_start', card: 'Builder', goal: 'g' });
+		step(1);
+		add({ t: 'plan', items: [{ n: 1, title: 'One' }, { n: 2, title: 'Two' }], order: [1, 2] });
+		step(2, 1, 'One');
+		add({ t: 'plan_change', change: 'set_aside', item: 1, title: 'One', why: 'needs Two' });
+		add({ t: 'plan_change', change: 'state', item: 1, title: 'One', to: 'aside' });
+		step(3, 2, 'Two');
+		add({ t: 'plan_change', change: 'back', item: 1, title: 'One', why: 'Two is there' });
+		add({ t: 'plan_change', change: 'state', item: 1, title: 'One', to: 'active' });
+		step(4, 1, 'One');
+		add({ t: 'plan_change', change: 'renamed', item: 1, title: 'One, smaller', was: 'One' });
+		step(5, 1, 'One, smaller');
+		step(6, 2, 'Two');
+		add({ t: 'review', by: 'review', text: 'looks right' });
+		const md = v.render('running', 'x.log.jsonl', Date.now(), 120_000);
+		assert.deepStrictEqual(md.slice(md.indexOf('## Steps in time order')).split('\n').filter(l => /^(\*\*Step|> )/.test(l)).map(l => l.replace(/^\*\*Step (\d+)\*\* · (.+?) · .*$/, '$1 $2').replace(/^> [\d:]+ /, '')), [
+			'1 no item', 'Begins with item 1: One', '2 item 1: One', 'Item 1 set aside for later. Why: needs Two',
+			'Begins with item 2: Two', '3 item 2: Two', 'Item 1 taken up again. Why: Two is there', '4 item 1: One',
+			'Item 1 renamed from "One" to "One, smaller"', '5 item 1: One, smaller', 'Back to item 2: Two', '6 item 2: Two', 'Review (review): looks right'
+		]);
+		assert.match(md, /\| 1 \| One \| One, smaller \| In work \| 3 \| 2, 4-5 \|/);
+		assert.match(md, /made again about every 2 minutes/);
+		add({ t: 'step', at: new Date(2026, 11, 25, 0, 0, 1).toISOString(), step: 7, tool: 't', status: 'ok', item: 2, item_title: 'Two' });
+		assert.match(v.render('running', 'x.log.jsonl', Date.now()), /looks right\n\n> 2026-12-25\n\n\*\*Step 7\*\*/, 'a new day is said');
+		assert.strictEqual(stepRanges([9, 1, 2, 3, 4]), '1-4, 9');
+		assert.deepStrictEqual([0, 60_000, 200_000, 9_000_000].map(b => Math.round(readableEveryMs(b) / 1000)), [30, 30, 98, 300], 'a long page is made less often');
 	});
 
 	test('a crash in the middle and Continue: the same file goes on, the step numbers too, and the gap is said', async () => {
@@ -229,7 +275,7 @@ suite('CI-254 the log of an AI Agent run', () => {
 		const md = await text(files, (await readableLogOfCard(files, ticket, 'agent_1'))!);
 		assert.match(md, /in 2 rounds/);
 		assert.match(md, /The run before this point was interrupted/);
-		assert.match(md.slice(md.indexOf('## Item 2: Write')), /\*\*Step 3\*\*/);
+		assert.match(md, /\*\*Step 2\*\* · item 1: Read · [^]*The run before this point was interrupted[^]*Continued by the user \(round 2\)[^]*Begins with item 2: Write\n\n\*\*Step 3\*\* \(round 2, step 1 on the card\) · item 2: Write · /);
 		// Run (not Continue) makes a new one
 		const third = writer(files);
 		await runCard({ log: third, replies: () => ({ text: 'Nothing to do.' }) });
@@ -496,7 +542,7 @@ suite('CI-254 the log of an AI Agent run', () => {
 		assert.strictEqual(of('notice').length, 0, 'the notice of the answer is not told twice');
 		assert.deepStrictEqual(of('sub_step').map(({ line: l, call: c }) => [l.of_step, l.sub_step, l.model, l.tool, l.status, c?.args, c?.result]), [1, 2].map(n => [2, n, 'small', 'anyagent_read_file', 'ok', { path: `/p/${n}.ts` }, `text ${n}`]));
 		const md = shown();
-		assert.match(md, /Waited 1 min 5 s for permission \(run npm test\): Allowed once/);
+		assert.match(md, /Waited 1 min 5 s for permission in step 1 \(run npm test\): Allowed once/);
 		assert.match(md, /2 steps of a sub-task \(in the full record: `"of_step":2,`\)/);
 	});
 
