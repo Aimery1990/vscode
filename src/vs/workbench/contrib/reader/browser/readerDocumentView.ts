@@ -227,8 +227,11 @@ export class ReaderDocumentView extends Disposable {
 			}
 			this.updatePageLabel();
 			await this.renderPdfRange(host, pdf, 1, Math.min(total, 3), token);
-			// lazy-render the rest when the user scrolls near them, and keep the page label current
-			this._register(addDisposableListener(host, EventType.SCROLL, () => {
+			// lazy-render the rest when the user scrolls near them, and keep the page label current.
+			// The scroll listener is on `this.content` (the box that really scrolls, overflowY: auto),
+			// not on `host`: scrollIntoView and wheel scrolling move `content`, so a listener on `host`
+			// would never fire and the page label would stay on page 1.
+			this._register(addDisposableListener(this.content, EventType.SCROLL, () => {
 				void this.renderVisiblePdfPages(host, pdf, token).then(() => {
 					// B3: after the visible pages rendered, release the canvases far from the current one
 					// (once per scroll, not from renderPdfRange - that would recurse without end)
@@ -266,7 +269,13 @@ export class ReaderDocumentView extends Disposable {
 		this.pdfPage = target;
 		this.updatePageLabel();
 		this.options.onStateChange?.({ page: target });
-		this.pdfPageHosts[target - 1]?.scrollIntoView({ block: 'start' });
+		// scroll the target page to the top of the scrolling box; set scrollTop directly as well so the
+		// step works even where scrollIntoView does not move the container (e.g. a headless check)
+		const host = this.pdfPageHosts[target - 1];
+		if (host && this.content) {
+			this.content.scrollTop = host.offsetTop - this.toolbar.offsetHeight;
+		}
+		host?.scrollIntoView({ block: 'start' });
 	}
 
 	/** Sets the PDF zoom and re-renders every page that is kept rendered. */
