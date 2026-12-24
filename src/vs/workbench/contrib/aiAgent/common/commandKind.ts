@@ -632,12 +632,83 @@ function worse(a: IVerdict, b: IVerdict): IVerdict {
 	return a;
 }
 
+/**
+ * CI-253: true unless every command of a sed script only edits or prints the text it reads: w / W (also `w/path` and the
+ * w flag of s///) write a file, e runs a command, r / R read a file that is not among the arguments. A script this does
+ * not understand counts as well.
+ */
+function sedScriptWrites(s: string): boolean {
+	let i = 0;
+	/** past the next unescaped delimiter; in a pattern one inside [...] is a plain character */
+	const skipTo = (delim: string, pattern: boolean): boolean => {
+		while (i < s.length) {
+			const c = s[i++];
+			if (c === delim) {
+				return true;
+			}
+			if (c === '\\') {
+				i++;
+			} else if (pattern && c === '[') {
+				const set = /^\^?\]?(?:\[[:.=][\s\S]*?[:.=]\]|[^\]])*\]/.exec(s.slice(i));
+				if (!set) {
+					return false;
+				}
+				i += set[0].length;
+			}
+		}
+		return false;
+	};
+	while (i < s.length) {
+		const c = s[i];
+		if (/[\s;{}!,~+$\d]/.test(c)) {
+			// between commands, and the parts of an address
+			i++;
+		} else if (c === '/' || c === '\\') {
+			i += c === '/' ? 1 : 2;
+			if (!skipTo(c === '/' ? '/' : s[i - 1], true)) {
+				return true;
+			}
+			while (i < s.length && /[IM]/.test(s[i])) {
+				i++;
+			}
+		} else if (c === 's' || c === 'y') {
+			const delim = s[i + 1];
+			i += 2;
+			if (!delim || !skipTo(delim, c === 's') || !skipTo(delim, false)) {
+				return true;
+			}
+			if (c === 's') {
+				while (i < s.length && /[gpIiMm\d]/.test(s[i])) {
+					i++;
+				}
+				if (/[we]/.test(s[i] ?? '')) {
+					return true;
+				}
+			}
+		} else if (/[pPdDgGhHxnNlqQzF=]/.test(c)) {
+			i++;
+		} else if (c === '#' || /[btT:]/.test(c)) {
+			while (i < s.length && s[i] !== '\n' && (c === '#' || !/[;}]/.test(s[i]))) {
+				i++;
+			}
+		} else if (/[aic]/.test(c)) {
+			// the text goes to the end of the line (a line that ends with \ goes on)
+			while (i < s.length && s[i] !== '\n') {
+				i += s[i] === '\\' ? 2 : 1;
+			}
+		} else {
+			return true;
+		}
+	}
+	return false;
+}
+
 /** sed changes files with -i, or writes with its w / W commands, or runs commands with e. */
 function sedWrites(flags: readonly string[], scripts: readonly string[]): boolean {
 	if (flags.some(f => f === '-i' || f === '-I' || f.startsWith('--in-place') || (/^-[A-Za-z]+$/.test(f) && /[iI]/.test(f.slice(1))))) {
 		return true;
 	}
-	return scripts.some(s => /(?:^|[;{}\n/]|\d)\s*[wWe](?:\s|$)/.test(s) || /\/[gpIiMm0-9]*[wWe]\s/.test(s));
+	return scripts.some(sedScriptWrites);
 }
 
 const GIT_READ = new Set(['log', 'status', 'diff', 'show', 'rev-parse', 'blame', 'ls-files', 'ls-tree', 'cat-file', 'describe', 'shortlog', 'whatchanged',
@@ -764,11 +835,18 @@ function gitRule(args: readonly IWord[], paths: (p: string, role: CommandPathRol
 			return ['status', 'summary'].includes(pos[0] ?? '') ? READ : change('changes submodules (git submodule)');
 		default:
 			if (GIT_READ.has(sub)) {
+				if (sub === 'diff') {
+					// CI-253: git diff also compares two files that are in no repository
+					pos.filter(p => /^(?:[/~\\]|\.\.|[A-Za-z]:[\\/])/.test(p)).forEach(p => paths(p, 'read'));
+					if (hasFlag(flags, '--no-index')) {
+						return change('compares any two files (git diff --no-index)');
+					}
+				}
 				if (flags.some(f => f === '--output' || f.startsWith('--output=') || f === '--ext-diff' || f === '--textconv' && sub === 'cat-file')) {
 					return change(`writes or runs something (git ${sub} ${flags.find(f => f.startsWith('--output') || f === '--ext-diff') ?? ''})`.trim());
 				}
-				if ((sub === 'grep' && hasFlag(flags, '-O', '--open-files-in-pager')) || (sub === 'fsck' && hasFlag(flags, '--lost-found')) || (sub === 'help' && hasFlag(flags, '-w', '--web'))) {
-					return change(`runs another program or writes files (git ${sub} ${flags.find(f => /^(?:-O|--open-files-in-pager|--lost-found|-w|--web)/.test(f))})`);
+				if ((sub === 'grep' && (hasFlag(flags, '--open-files-in-pager') || flags.some(f => /^-[A-Za-z]*O/.test(f)))) || (sub === 'fsck' && hasFlag(flags, '--lost-found')) || (sub === 'help' && hasFlag(flags, '-w', '--web'))) {
+					return change(`runs another program or writes files (git ${sub} ${flags.find(f => /^(?:-[A-Za-z]*O|--open-files-in-pager|--lost-found|-w|--web)/.test(f))})`);
 				}
 				if (sub === 'grep' || sub === 'ls-files') {
 					// CI-217: git grep prints "path:line" (filtered); without names (-h) it cannot be filtered
@@ -899,7 +977,13 @@ function simpleRule(words: IWord[], rec: (text: string) => ICommandClassInternal
 		case 'sed': {
 			const scripts: string[] = [];
 			args.forEach((a, k) => { if ((a.v === '-e' || a.v === '--expression') && args[k + 1]) { scripts.push(args[k + 1].v); } });
-			const explicit = scripts.length > 0 || hasFlag(flags, '-f', '--file');
+			// CI-253: `-es/a/b/` and `--expression=...`; the commands of a script file are not known here
+			flags.forEach(f => { const m = /^(?:--expression=|-[nErsuz]*e)([\s\S]+)$/.exec(f); if (m) { scripts.push(m[1]); } });
+			if (hasFlag(flags, '-f', '--file') || flags.some(f => /^-[nErsuz]*f/.test(f))) {
+				positionals.forEach(p => paths(p.v, 'read'));
+				return change('runs a sed script file (sed -f)');
+			}
+			const explicit = scripts.length > 0;
 			if (!explicit && positionals.length) {
 				scripts.push(positionals[0].v);
 			}

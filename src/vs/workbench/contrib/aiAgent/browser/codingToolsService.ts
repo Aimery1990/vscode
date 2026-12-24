@@ -20,27 +20,28 @@ import { IPathService } from '../../../services/path/common/pathService.js';
 import { ISearchService, QueryType, resultIsMatch } from '../../../services/search/common/search.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AI_AGENT_PERMISSION_IDS, CODING_PERMISSIONS, permissionById } from '../common/aiAgentToolGroups.js';
-import { CENTRAL_REFUSAL_ADVICE, parseAccessRefusal, permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
+import { CENTRAL_REFUSAL_ADVICE, IAccessRefusal, oneFolderRefusal, parseAccessRefusal, permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { classifyCommand, CommandKind, ICommandClass, RiskKind } from '../common/commandKind.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, parseGitState } from '../common/runEvidence.js';
 import { filesOfNewCommits, GitRead, sameText, textInCommit } from './repoEvidence.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
-import { builtInNameGlobs, builtInNameRules, normalizeLocation } from '../common/agentProtection.js';
+import { builtInNameGlobs, builtInNameRules, isInsideLocation, normalizeLocation } from '../common/agentProtection.js';
 import { injectExcludes, isContentSource } from '../common/commandInjection.js';
 import { commandShape, ICommandShape, shapeShowsName, shapeShowsText } from '../common/leftOutCheck.js';
 import { IAgentPermissionsService, IProtectedLookup } from './agentPermissionsService.js';
 import { isComponentTool } from '../common/componentTools.js';
-import { attachmentPathsOf, buildPermissionRequest, buildProjectRequest, buildProtectedRequest, buildWaitRequest, buildRiskRequest, centralSettingForPermission, IPermissionAnswer, IPermissionRequest, nearestProjectFolder, PermissionAsker, PROJECT_CHANGE_PERMISSIONS } from '../common/permissionRequest.js';
+import { attachmentPathsOf, buildPermissionRequest, buildProjectRequest, buildProtectedRequest, buildWaitRequest, buildRiskRequest, centralSettingForPermission, foldersToOffer, IPermissionAnswer, IPermissionRequest, nearestProjectFolder, PermissionAsker, PROJECT_CHANGE_PERMISSIONS, requestFolders } from '../common/permissionRequest.js';
+import { parseMemoryFile, WORKSPACE_MEMORY_SUBPATH } from '../../centeredChat/common/agentMemory.js';
 import { runComponentToolById } from './componentToolsRun.js';
 import { CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, centralAlsoAllowedOf, CentralCodingMode, centralCodingPermissionsOf, centralModeOf } from '../common/agentCentralSettings.js';
 import { formatOutline, outlineOf } from '../../../../platform/projectMap/common/projectOutline.js';
 import { symbolsNamed } from '../../../../platform/projectMap/common/projectMapIndex.js';
-import { FILE_OUTLINE_TOOL, isProjectMapTool, projectMapEnabled } from '../common/projectMapTools.js';
+import { FILE_OUTLINE_TOOL, isProjectMapTool, projectMapEnabled, SAVE_PROJECT_NOTE_TOOL } from '../common/projectMapTools.js';
 import { IProjectMapService } from './projectMapService.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import {
-	applyExactEdit, CODING_LIMITS, codingToolDef, commandNamesNeverReadable, commandTimeoutSec, commandTokens, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
+	applyExactEdit, closedPathOf, CODING_LIMITS, codingToolDef, commandNamesNeverReadable, commandTimeoutSec, commandTokens, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
 	ICodingToolContext, IPathRefusal, IProtectedPathHit, IResolvedPath, isLikelySecretPath, LIST_FILES_TOOL, looksBinary, numberedLines, READ_FILE_TOOL, resolveAllowedPath, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL,
 	withoutMapLines, writePermissionFor, isProjectMapIndexPath, PROJECT_MAP_WRITE_REFUSED
 } from '../common/codingTools.js';
@@ -111,7 +112,7 @@ export interface ICodingToolsService {
 	/** CI-192: the PROJECT OVERVIEW block of a system prompt for the folders of `ctx` ('' when there is none). */
 	projectOverview(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>): Promise<string>;
 	/** CI-201: the reference check of an AI's paths and names in the folders of `ctx` (undefined: no map, e.g. no Read files). */
-	checkReferences(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>, query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined>;
+	checkReferences(ctx: ICodingToolContext, query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined>;
 	/** CI-202: the folder to offer for a refused path's folder: its git project root, else the folder itself. */
 	suggestFolder(folder: string): Promise<string>;
 	/** CI-202: stores Agent Central's "Always allow" / "Allow all" of a permission request (the user's click only). */
@@ -153,7 +154,8 @@ export function requestForAsk(result: { readonly ask?: ICodingAsk; readonly text
 			if (refusal?.kind !== 'folder') {
 				return undefined;
 			}
-			return (async () => buildPermissionRequest({ ...o, refusal, outside: true, folder: (await o.folder?.(refusal.missing)) ?? refusal.missing }))();
+			const { folder, ...rest } = o;
+			return (async () => buildPermissionRequest({ ...rest, refusal, outside: true, folders: await foldersToOffer(refusal, folder) }))();
 		}
 		default:
 			return undefined;
@@ -210,6 +212,12 @@ function isHiddenRel(rel: string, hidden: readonly string[]): boolean {
 
 const CODING_PERMISSION_IDS: readonly string[] = CODING_PERMISSIONS;
 
+/** CI-253: the "protected entry" that stands for ICodingToolContext.closedPaths in the checks (never shown or granted). */
+const CLOSED_ENTRY = 'closed:private';
+
+/** CI-253: the tools that only read (a command is judged by its kind). */
+const READING_TOOLS: readonly string[] = [LIST_FILES_TOOL, READ_FILE_TOOL, SEARCH_FILES_TOOL];
+
 const MAX_DIFF_SOURCE_BYTES = 2 * 1024 * 1024;
 /** CI-251: at most this many files of a repository are compared around a command. */
 const MAX_COMPARED_REPO_FILES = 200;
@@ -240,6 +248,9 @@ export class CodingToolsService implements ICodingToolsService {
 
 	private readonly path: IPath = isWindows ? win32 : posix;
 
+	/** CI-253: whether a memory file is private, by path (as long as the file is unchanged). */
+	private readonly privateFiles = new Map<string, { readonly stamp: string; readonly isPrivate: boolean }>();
+
 	constructor(
 		@IFileService private readonly fileService: IFileService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
@@ -262,6 +273,105 @@ export class CodingToolsService implements ICodingToolsService {
 	private refusedPath(ctx: ICodingToolContext, r: IPathRefusal): ICodingToolRun {
 		const run: ICodingToolRun = r.refusal ? { text: refusalResultFor(ctx, r.refusal, { allowed_folders: ctx.allowedFolders }), isError: true } : fail(r.error, { allowed_folders: ctx.allowedFolders });
 		return r.protectedHit ? { ...run, ask: { kind: 'protected', hit: r.protectedHit, neutralFolder: r.refusal?.missing ?? '' } } : run;
+	}
+
+	/** CI-253: the refusal of a call that needs folders outside the allowed ones: one request names them all. */
+	private refusedFolders(ctx: ICodingToolContext, refusals: readonly IAccessRefusal[]): ICodingToolRun {
+		return { text: refusalResultFor(ctx, oneFolderRefusal(refusals), { allowed_folders: ctx.allowedFolders }), isError: true };
+	}
+
+	/** CI-253: the context of a call that only reads: the folders of `readFolders` count as allowed ones for it. */
+	private async contextFor(toolId: string, args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolContext> {
+		if (!ctx.readFolders?.length) {
+			return ctx;
+		}
+		if (READING_TOOLS.includes(toolId) || (toolId === RUN_COMMAND_TOOL && classifyCommand((str(args.command) ?? '').trim(), isWindows).kind === 'read')) {
+			return this.withReadFolders(ctx);
+		}
+		if (isProjectMapTool(toolId) && toolId !== SAVE_PROJECT_NOTE_TOOL && (str(args.folder)?.trim() || str(args.path)?.trim())) {
+			// an index names the private memories too: it is asked for as before then (the outline reads one file only)
+			const wide = await this.withReadFolders(ctx);
+			return wide.closedPaths?.length && toolId !== FILE_OUTLINE_TOOL ? ctx : wide;
+		}
+		return ctx;
+	}
+
+	private async withReadFolders(ctx: ICodingToolContext): Promise<ICodingToolContext> {
+		const flavor = this.permissionsService.flavor();
+		const inside = (f: string) => { const n = normalizeLocation(f, flavor); return !!n && ctx.allowedFolders.some(a => { const an = normalizeLocation(a, flavor); return !!an && isInsideLocation(n, an, flavor); }); };
+		const extra = (ctx.readFolders ?? []).filter(f => f.trim() && !inside(f));
+		if (!extra.length) {
+			return ctx;
+		}
+		const closed: { path: string; folder: string }[] = [];
+		for (const f of extra) {
+			closed.push(...(await this.closedIn((await this.realpath(f)) ?? f)).filter(c => !inside(c.path)));
+		}
+		return { ...ctx, allowedFolders: [...ctx.allowedFolders, ...extra], ...(closed.length ? { closedPaths: closed } : {}) };
+	}
+
+	/**
+	 * CI-253: what stays closed in a workspace that may be read without asking: its private memories (`private: true`; one
+	 * that cannot be read counts), and with them the indexes of its files, which name them.
+	 */
+	private async closedIn(workspace: string): Promise<{ path: string; folder: string }[]> {
+		const memory = this.path.join(workspace, ...WORKSPACE_MEMORY_SUBPATH);
+		const out: { path: string; folder: string }[] = [];
+		const walk = async (dir: string, depth: number): Promise<void> => {
+			let children: readonly IFileStat[];
+			try {
+				children = (await this.fileService.resolve(URI.file(dir), { resolveMetadata: true })).children ?? [];
+			} catch {
+				return;
+			}
+			for (const c of children) {
+				const path = c.resource.fsPath;
+				if (c.isDirectory) {
+					if (depth < 4) {
+						await walk(path, depth + 1);
+					}
+				} else if (await this.isPrivateMemory(path, `${c.mtime}:${c.size}`)) {
+					out.push({ path, folder: memory });
+				}
+			}
+		};
+		await walk(memory, 0);
+		if (out.length) {
+			const index = this.path.join(workspace, '.anyagent');
+			out.push({ path: index, folder: index });
+			const cache = this.path.join(workspace, '.agents', 'cache');
+			try {
+				for (const c of (await this.fileService.resolve(URI.file(cache))).children ?? []) {
+					if (c.name.startsWith('code_map_')) {
+						out.push({ path: c.resource.fsPath, folder: cache });
+					}
+				}
+			} catch { /* no older index */ }
+		}
+		return out;
+	}
+
+	private async isPrivateMemory(path: string, stamp: string): Promise<boolean> {
+		const known = this.privateFiles.get(path);
+		if (known?.stamp === stamp) {
+			return known.isPrivate;
+		}
+		let isPrivate = true;
+		try {
+			isPrivate = !!parseMemoryFile((await this.fileService.readFile(URI.file(path))).value.toString()).private;
+		} catch { /* not readable: closed */ }
+		this.privateFiles.set(path, { stamp, isPrivate });
+		return isPrivate;
+	}
+
+	/** CI-253: a request for a closed path is the folder request of any path the run may not use (no PIN). */
+	private closedAsFolder(ctx: ICodingToolContext, r: ICodingToolRun): ICodingToolRun {
+		if (r.ask?.kind !== 'protected' || r.ask.hit.entry !== CLOSED_ENTRY) {
+			return r;
+		}
+		const folder = r.ask.hit.path;
+		const error = `Not run: this would read private files in "${folder}", so ${ctx.who} may do it only after the user allows it.`;
+		return { ...this.refusedFolders(ctx, [{ kind: 'folder', missing: folder, whereToAdd: ctx.whereToAdd, error }]), ask: { kind: 'outside' } };
 	}
 
 	/** CI-216: the project grant "changing files and running commands" adds its permissions for a call in that project. */
@@ -352,8 +462,9 @@ export class CodingToolsService implements ICodingToolsService {
 		if (request.kind === 'folder') {
 			const had = this.configurationService.getValue<unknown>(CENTRAL_CODING_FOLDERS_SETTING);
 			const list = (Array.isArray(had) ? had : []).map(f => String(f ?? '')).filter(Boolean);
-			if (!list.includes(request.missing)) {
-				await set(CENTRAL_CODING_FOLDERS_SETTING, [...list, request.missing]);
+			const add = requestFolders(request).filter(f => !list.includes(f));
+			if (add.length) {
+				await set(CENTRAL_CODING_FOLDERS_SETTING, [...list, ...add]);
 			}
 			return;
 		}
@@ -410,6 +521,9 @@ export class CodingToolsService implements ICodingToolsService {
 			return undefined;
 		}
 		let home: string | undefined;
+		// CI-253: a file of the workspace the card may read can be attached; one request for every other folder
+		const readable = ctx.permissions.includes('files.read') ? await this.withReadFolders(ctx) : ctx;
+		const outside: IAccessRefusal[] = [];
 		for (const raw of paths) {
 			let p = raw.replace(/^file:\/\//, '');
 			try { p = decodeURIComponent(p); } catch { /* keep */ }
@@ -426,13 +540,17 @@ export class CodingToolsService implements ICodingToolsService {
 			if (!this.path.isAbsolute(p)) {
 				continue; // the tool itself refuses a path that is not absolute
 			}
-			const r = await resolveAllowedPath(this.path, this.protect(ctx), p, x => this.realpath(x), 'path');
+			const r = await resolveAllowedPath(this.path, this.protect(readable), p, x => this.realpath(x), 'path');
 			if (isError(r)) {
+				if (paths.length > 1 && r.refusal && !r.protectedHit) {
+					outside.push(r.refusal);
+					continue;
+				}
 				const run = r.refusal ? { text: refusalResultFor(ctx, r.refusal, { allowed_folders: ctx.allowedFolders, attachment: raw }), isError: true } : fail(r.error, { allowed_folders: ctx.allowedFolders, attachment: raw });
 				return r.protectedHit ? { ...run, ask: { kind: 'protected', hit: r.protectedHit, neutralFolder: r.refusal?.missing ?? '' } } : run;
 			}
 		}
-		return undefined;
+		return outside.length ? this.refusedFolders(ctx, outside) : undefined;
 	}
 
 	async projectOverview(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>): Promise<string> {
@@ -443,9 +561,19 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 	}
 
-	async checkReferences(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>, query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined> {
+	async checkReferences(ctx: ICodingToolContext, query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined> {
 		try {
-			return await this.instantiationService.invokeFunction(a => a.get(IProjectMapService)).checkReferences(ctx, query);
+			const maps = this.instantiationService.invokeFunction(a => a.get(IProjectMapService));
+			const answers = await maps.checkReferences(ctx, query);
+			// CI-253: a path that is not in the allowed folders may be a file of the workspace the run could read
+			const paths = query.paths.filter(q => !answers?.some(a => a.paths.some(p => p.path === q.path && p.state === 'found')));
+			const wide = answers && paths.length ? await this.withReadFolders(ctx) : ctx;
+			const extra = wide.allowedFolders.slice(ctx.allowedFolders.length);
+			if (!answers || !extra.length || wide.closedPaths?.length) {
+				return answers;
+			}
+			const more = await maps.checkReferences({ ...ctx, allowedFolders: extra }, { paths, names: [] });
+			return [...answers, ...(more ?? []).map(a => ({ ...a, paths: a.paths.filter(p => p.state === 'found'), names: [] }))];
 		} catch {
 			return undefined;
 		}
@@ -492,7 +620,9 @@ export class CodingToolsService implements ICodingToolsService {
 	}
 
 	async run(toolId: string, args: Record<string, unknown>, ctxIn: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun> {
-		const r = await this.runWithCleanMaps(toolId, args, ctxIn, token);
+		// CI-253: reading may also use the workspace of the run
+		const ctx = await this.contextFor(toolId, args, ctxIn);
+		const r = this.closedAsFolder(ctx, await this.runWithCleanMaps(toolId, args, ctx, token));
 		// CI-217: the request of a protected location knows the run's workspace (the "This workspace" scope)
 		return r.ask?.kind === 'protected' && ctxIn.workspaceCode ? { ...r, ask: { ...r.ask, workspace: ctxIn.workspaceCode } } : r;
 	}
@@ -634,6 +764,12 @@ export class CodingToolsService implements ICodingToolsService {
 				default: return fail(`${toolId} is not a file or command tool.`);
 			}
 			// CI-217: a listing / search that left protected items out shows the 10 s card first (they only read)
+			if (result.leftOut) {
+				// (CI-253: closed files are not offered for "Allow access…")
+				const { leftOut, ...rest } = result;
+				const shown = leftOut.filter(e => e !== CLOSED_ENTRY);
+				result = shown.length ? { ...rest, leftOut: shown } : rest;
+			}
 			if ((toolId === LIST_FILES_TOOL || toolId === SEARCH_FILES_TOOL) && result.leftOut?.length && !result.isError && this.waits(ctx)) {
 				return this.waitAsk(ctx, result.leftOut, String(args.folder ?? ctx.allowedFolders[0] ?? ''), 'read');
 			}
@@ -665,8 +801,31 @@ export class CodingToolsService implements ICodingToolsService {
 	}
 
 	/** CI-217: the protected locations near `folder`, for this one call (dropped with it). */
-	private lookupFor(folder: string, ctx: ICodingToolContext): Promise<IProtectedLookup> {
-		return this.permissionsService.lookup(folder, ctx.allowedFolders, ctx.approvedProtected, ctx.workspaceCode);
+	private async lookupFor(folder: string, ctx: ICodingToolContext): Promise<IProtectedLookup> {
+		const look = await this.permissionsService.lookup(folder, ctx.allowedFolders, ctx.approvedProtected, ctx.workspaceCode);
+		const closed = ctx.closedPaths;
+		if (!closed?.length) {
+			return look;
+		}
+		// CI-253: closed files are left out like protected ones
+		const hit = (c: { readonly folder: string }) => ({ entry: CLOSED_ENTRY, path: c.folder });
+		const within = (dir: string) => closed.filter(c => c.path.toLowerCase() !== dir.toLowerCase() && closedPathOf(this.path, [{ path: dir }], c.path));
+		const lower = (t: string) => isMacintosh || isWindows ? t.toLowerCase() : t;
+		return {
+			entryCount: look.entryCount + closed.length,
+			isProtected: path => look.isProtected(path) ?? closed.filter(c => closedPathOf(this.path, [c], path)).map(hit)[0],
+			inside: dir => look.inside(dir) ?? within(dir).map(hit)[0],
+			insideAll: dir => [...look.insideAll(dir), ...within(dir).map(hit)],
+			hiddenInside: dir => [...new Set([...look.hiddenInside(dir), ...within(dir).map(c => lower(this.rel(dir, c.path)))])],
+			hiddenInsideExact: dir => [...new Set([...look.hiddenInsideExact(dir), ...within(dir).map(c => this.rel(dir, c.path))])]
+		};
+	}
+
+	/** CI-217: a protected location anywhere inside a folder; CI-253: or a closed path. */
+	private async insideDeep(folder: string, ctx: ICodingToolContext): Promise<IProtectedPathHit | undefined> {
+		const hit = await this.permissionsService.protectedInsideDeep(folder, ctx.allowedFolders, ctx.approvedProtected, ctx.workspaceCode);
+		const closed = hit ? undefined : ctx.closedPaths?.find(c => closedPathOf(this.path, [{ path: folder }], c.path));
+		return hit ?? (closed ? { entry: CLOSED_ENTRY, path: closed.folder } : undefined);
 	}
 
 	private rel(base: string, p: string): string {
@@ -1086,30 +1245,49 @@ export class CodingToolsService implements ICodingToolsService {
 
 	// ----- run_command -----
 
+	/** The absolute path of a path a command names, for a command that runs in `dir`. */
+	private commandPath(dir: string, raw: string): string {
+		const p = this.path;
+		const home = this.permissionsService.flavor().home;
+		let t = raw;
+		if (home && (t === '~' || t.startsWith('~/') || t.startsWith('~\\'))) {
+			t = p.join(home, t.slice(1));
+		}
+		// a glob: only the folders before it are known
+		const segs = t.split(/[\\/]/);
+		const k = segs.findIndex(x => /[*?[\]{}]/.test(x));
+		if (k >= 0) {
+			t = segs.slice(0, k).join(p.sep) || (p.isAbsolute(t) ? p.sep : '.');
+		}
+		return p.isAbsolute(t) ? p.normalize(t) : p.join(dir, t);
+	}
+
+	/** CI-253: the folder refusals of the paths a command names, for a command whose own folder is refused as well. */
+	private async outsidePaths(cls: ICommandClass, cwd: string, ctx: ICodingToolContext): Promise<IAccessRefusal[]> {
+		const out: IAccessRefusal[] = [];
+		for (const item of cls.paths.filter(x => x.role !== 'repo')) {
+			const dir = item.base.reduce((d, b) => this.commandPath(d, b), cwd);
+			const r = await resolveAllowedPath(this.path, ctx, this.commandPath(dir, item.path), x => this.realpath(x), item.role === 'read' || item.role === 'write' ? 'path' : 'folder', cls.kind === 'read' ? 'read' : 'change');
+			if (isError(r) && r.refusal && !r.protectedHit) {
+				out.push(r.refusal);
+			}
+		}
+		return out;
+	}
+
 	/**
 	 * CI-216: the paths a command names (cd targets, files it reads or writes, folders it lists), resolved from its
 	 * working folder: a protected location (or a listing of a folder that holds one) asks the user; a read-only command
 	 * that reads outside the project asks like a file read ("Outside this project"); a changing command that touches
 	 * anything outside the project becomes high risk (`outside`).
 	 */
-	private async checkCommandPaths(command: string, cls: ICommandClass, cwd: string, ctx: ICodingToolContext): Promise<{ readonly run?: ICodingToolRun; readonly outside: boolean; readonly cwd: string; readonly repo?: string; readonly files?: readonly string[] }> {
+	private async checkCommandPaths(command: string, cls: ICommandClass, cwd: string, ctx: ICodingToolContext): Promise<{ readonly run?: ICodingToolRun; readonly outside: boolean; readonly cwd: string; readonly repo?: string; readonly files?: readonly string[]; readonly folders?: readonly string[] }> {
 		const p = this.path;
 		const files: string[] = [];
-		const home = this.permissionsService.flavor().home;
+		/** CI-253: the folders it lists, searches or reads (the closed files in them are left out) */
+		const folders: string[] = [];
 		const isGlob = (t: string) => /[*?[\]{}]/.test(t);
-		const abs = (dir: string, raw: string): string => {
-			let t = raw;
-			if (home && (t === '~' || t.startsWith('~/') || t.startsWith('~\\'))) {
-				t = p.join(home, t.slice(1));
-			}
-			// a glob: only the folders before it are known
-			const segs = t.split(/[\\/]/);
-			const k = segs.findIndex(isGlob);
-			if (k >= 0) {
-				t = segs.slice(0, k).join(p.sep) || (p.isAbsolute(t) ? p.sep : '.');
-			}
-			return p.isAbsolute(t) ? p.normalize(t) : p.join(dir, t);
-		};
+		const abs = (dir: string, raw: string) => this.commandPath(dir, raw);
 		// the folder the last part runs in (after the cd's of the line)
 		let effCwd = cwd;
 		for (const item of cls.paths.filter(x => x.role === 'cd')) {
@@ -1132,6 +1310,8 @@ export class CodingToolsService implements ICodingToolsService {
 			}
 		}
 		let outside = false;
+		/** CI-253: the reads outside the project: one request names all of their folders */
+		const reads: IAccessRefusal[] = [];
 		for (const item of cls.paths) {
 			let dir = cwd;
 			for (const b of item.base) {
@@ -1145,22 +1325,29 @@ export class CodingToolsService implements ICodingToolsService {
 					return { run: this.refusedPath(ctx, r), outside, cwd: effCwd, repo };
 				}
 				if (cls.kind === 'read') {
-					// a read outside the project: the folder request, shown as "Outside this project"
-					return { run: { ...this.refusedPath(ctx, r), ask: { kind: 'outside' } }, outside, cwd: effCwd, repo };
+					reads.push(r.refusal);
+					continue;
 				}
 				outside = true;
 				continue;
 			}
 			if (item.role === 'read' || item.role === 'write' || item.role === 'repo') {
 				files.push(r.real);
+			} else {
+				folders.push(r.real);
 			}
 			// CI-234: nothing under the project map index is written, deleted or moved by commands (AnyAgent rebuilds it)
 			if (item.role === 'write' && isProjectMapIndexPath(r.real)) {
 				return { run: fail(PROJECT_MAP_WRITE_REFUSED), outside, cwd: effCwd, repo };
 			}
+			// CI-253: a folder read as a whole (diff -r) that holds closed files
+			const closed = item.role === 'read' ? ctx.closedPaths?.find(c => closedPathOf(p, [{ path: r.real }], c.path)) : undefined;
+			if (closed && !isGlob(item.path)) {
+				return { run: holds({ entry: CLOSED_ENTRY, path: closed.folder }), outside, cwd: effCwd, repo };
+			}
 			// CI-217: a copy / pack / encoding of a folder: everything in it comes out and cannot be filtered: asked first
 			if (item.role === 'archive') {
-				const inside = await this.permissionsService.protectedInsideDeep(r.real, ctx.allowedFolders, ctx.approvedProtected, ctx.workspaceCode);
+				const inside = await this.insideDeep(r.real, ctx);
 				if (inside) {
 					return { run: holds(inside), outside, cwd: effCwd, repo };
 				}
@@ -1173,15 +1360,19 @@ export class CodingToolsService implements ICodingToolsService {
 				}
 			}
 		}
+		if (reads.length) {
+			// a read outside the project: the folder request, shown as "Outside this project"
+			return { run: { ...this.refusedFolders(ctx, reads), ask: { kind: 'outside' } }, outside, cwd: effCwd, repo };
+		}
 		// CI-217: contents in a $(...), or packed / copied by git (archive, bundle ...): the output cannot be filtered or
 		// given excludes, so a protected location in the repository asks first
 		if (cls.subContent || (cls.unfilterable && /^git /.test(cls.unfilterable))) {
-			const inside = await this.permissionsService.protectedInsideDeep(repo ?? effCwd, ctx.allowedFolders, ctx.approvedProtected, ctx.workspaceCode);
+			const inside = await this.insideDeep(repo ?? effCwd, ctx);
 			if (inside) {
 				return { run: holds(inside), outside, cwd: effCwd, repo };
 			}
 		}
-		return { outside, cwd: effCwd, repo, files };
+		return { outside, cwd: effCwd, repo, files, folders };
 	}
 
 	/**
@@ -1200,7 +1391,7 @@ export class CodingToolsService implements ICodingToolsService {
 		const k = segs.findIndex(x => /[*?[\]{}]/.test(x));
 		const folder = segs.slice(0, k).join(p.sep) || p.sep;
 		if (k !== segs.length - 1) {
-			const inside = await this.permissionsService.protectedInsideDeep(folder, ctx.allowedFolders, ctx.approvedProtected, ctx.workspaceCode);
+			const inside = await this.insideDeep(folder, ctx);
 			return inside ? { ...inside, holds: true } : undefined;
 		}
 		const pattern = segs[k];
@@ -1303,7 +1494,7 @@ export class CodingToolsService implements ICodingToolsService {
 				(await this.permissionsService.protectedEntriesInside(checked.cwd, ctx.allowedFolders, true, ctx.approvedProtected, ctx.workspaceCode)).forEach(h => ids.add(h.entry));
 			}
 		}
-		return [...ids];
+		return [...ids].filter(id => id !== CLOSED_ENTRY);
 	}
 
 	/**
@@ -1573,9 +1764,17 @@ export class CodingToolsService implements ICodingToolsService {
 		if (!command) {
 			return fail('No command was given.');
 		}
+		// CI-216 (ANYAG-0927): the kind of the command line decides what it needs (commandKind.ts)
+		const cls = classifyCommand(command, isWindows);
 		const g = await this.guard(ctx, args.cwd, 'cwd');
 		if (isRun(g)) {
-			return g;
+			const refusal = g.ask ? undefined : parseAccessRefusal(g.text);
+			if (refusal?.kind !== 'folder') {
+				return g;
+			}
+			// CI-253: the same request names the other folders the command needs
+			const run = this.refusedFolders(ctx, [refusal, ...await this.outsidePaths(cls, this.commandPath(ctx.allowedFolders[0] ?? refusal.missing, (str(args.cwd) ?? '').trim() || '.'), ctx)]);
+			return cls.kind === 'read' ? { ...run, ask: { kind: 'outside' } } : run;
 		}
 		try {
 			if (!(await this.fileService.resolve(URI.file(g.real))).isDirectory) {
@@ -1589,8 +1788,6 @@ export class CodingToolsService implements ICodingToolsService {
 		if (never) {
 			return fail(`Refused: the command names "${never}", which looks like a file that holds secrets (passwords, keys, tokens). ${ctx.who} never reads or copies such files.`);
 		}
-		// CI-216 (ANYAG-0927): the kind of the command line decides what it needs (commandKind.ts)
-		const cls = classifyCommand(command, isWindows);
 		const checked = await this.checkCommandPaths(command, cls, g.real, ctx);
 		if (checked.run) {
 			return checked.run;
@@ -1600,7 +1797,14 @@ export class CodingToolsService implements ICodingToolsService {
 		const project0 = this.permissionsService.projectOf(g.real, ctx.allowedFolders);
 		const look = await this.lookupFor(project0 ?? g.real, ctx);
 		const rules = builtInNameRules(this.permissionsService.ungrantedBuiltIns(project0, ctx.approvedProtected, ctx.workspaceCode));
-		const injection = injectExcludes(command, cls, { cwdRels: look.hiddenInsideExact(checked.cwd), repoRels: checked.repo ? look.hiddenInsideExact(checked.repo) : [], fileNames: rules.files, folderNames: rules.folders });
+		// CI-253: closed files in the folders it names, wherever it runs
+		const closed = (ctx.closedPaths ?? []).filter(c => [checked.cwd, ...(checked.folders ?? [])].some(f => closedPathOf(this.path, [{ path: f }], c.path)));
+		if (closed.length && cls.segments.some(s => ['ack', 'findstr'].includes(s.name))) {
+			// (these take no excludes, and can print matches without the file's name)
+			return { ...fail('Not run: this command needs the user\'s OK.'), ask: { kind: 'protected', hit: { entry: CLOSED_ENTRY, path: closed[0].folder }, neutralFolder: '' } };
+		}
+		const closedRels = closed.map(c => c.path.split(this.path.sep).slice(-3).join('/'));
+		const injection = injectExcludes(command, cls, { cwdRels: [...new Set([...look.hiddenInsideExact(checked.cwd), ...closedRels])], repoRels: checked.repo ? look.hiddenInsideExact(checked.repo) : [], fileNames: rules.files, folderNames: rules.folders });
 		for (const seg of injection.uncovered) {
 			// its output goes on and cannot be given excludes (ls into a pipe ...): asked only when it would really show a
 			// protected entry (CI-234: the folders it names, not the folder it runs in; ls without -a shows no ".name")
@@ -1610,7 +1814,7 @@ export class CodingToolsService implements ICodingToolsService {
 				inside = (await this.shapeHits(shape, checked.cwd, look, ctx)).values().next().value;
 			} else {
 				const folder = seg.gitContent ? checked.repo ?? checked.cwd : checked.cwd;
-				inside = await this.permissionsService.protectedInsideDeep(folder, ctx.allowedFolders, ctx.approvedProtected, ctx.workspaceCode);
+				inside = await this.insideDeep(folder, ctx);
 			}
 			if (inside) {
 				return { ...fail('Not run: this command needs the user\'s OK.'), ask: { kind: 'protected', hit: { ...inside, holds: true }, neutralFolder: '' } };
@@ -1686,11 +1890,14 @@ export class CodingToolsService implements ICodingToolsService {
 			const cancelled = r.cancelled || token.isCancellationRequested;
 			// CI-217: what came from protected locations is left out of the output without a trace
 			const leftOut = new Set<string>(leftBefore);
-			const test = this.outputTest(look, checked.cwd, checked.repo, leftOut);
+			const known = this.outputTest(look, checked.cwd, checked.repo, leftOut);
+			// CI-253: ls prints the names of the folder it was given
+			const test: ProtectedPathTest = (t, from, suffix) => known(t, from, suffix) || (!suffix && closed.some(c => (checked.folders ?? []).some(f => closedPathOf(this.path, [c], this.path.resolve(f, t)))));
 			const stdout = filterProtectedOutput(r.stdout, test, { listing }).text;
 			const stderr = filterProtectedOutput(r.stderr, test, { listing }).text;
 			const data = formatCommandResult({ ...r, stdout, stderr, cancelled }, command, g.real, timeoutSec);
 			leftOut.delete('');
+			leftOut.delete(CLOSED_ENTRY);
 			const commandFiles: IFileBeforeAfter[] = [];
 			for (const [path, before] of compared ?? []) {
 				const after = await this.contentForDiff(path);

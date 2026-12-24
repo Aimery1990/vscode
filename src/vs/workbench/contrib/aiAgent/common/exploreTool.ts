@@ -32,13 +32,13 @@ export const EXPLORE_TOOL_DEF = {
 	id: EXPLORE_TOOL,
 	displayName: 'Explore Files',
 	permissions: ['files.read'] as const,
-	description: `Looks something up in the files for you. A separate helper on the key's Fast model lists, reads and searches files (read only, in your allowed folders) and returns a short answer with file:line evidence. It does not see this conversation: write a complete question. Several calls in one step run at the same time (at most ${EXPLORE_MAX_PARALLEL}). The result says confident: false when the helper was not sure; then look it up yourself and do not ask the same question again.`,
+	description: `Looks something up in the files for you. A separate helper on the key's Fast model lists, reads and searches files (read only, in the folders you may read) and returns a short answer with file:line evidence. It does not see this conversation: write a complete question. Several calls in one step run at the same time (at most ${EXPLORE_MAX_PARALLEL}). The result says confident: false when the helper was not sure; then look it up yourself and do not ask the same question again.`,
 	use: 'Ask a helper on the Fast model to look something up in the files (read only); returns a short answer with file:line evidence.',
 	inputSchema: {
 		type: 'object',
 		properties: {
 			question: { type: 'string', description: 'What to find out, as a complete question, e.g. "Where is the retry delay of the upload client set, and which files use it?"' },
-			folders: { type: 'array', items: { type: 'string' }, description: 'Folders to look in (inside your allowed folders). Default: all allowed folders.' },
+			folders: { type: 'array', items: { type: 'string' }, description: 'Folders to look in (inside the folders you may read). Default: all of them.' },
 			paths: { type: 'array', items: { type: 'string' }, description: 'Files worth reading first, when you already know some.' },
 			max_steps: { type: 'number', description: `The most model calls the helper may make. Default ${EXPLORE_DEFAULT_STEPS}, at most ${EXPLORE_MAX_STEPS}.` }
 		},

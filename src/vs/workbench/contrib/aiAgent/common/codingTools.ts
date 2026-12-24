@@ -72,7 +72,7 @@ const PATH_DESC = 'Absolute path, or a path relative to the first allowed folder
 export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 	{
 		id: LIST_FILES_TOOL, displayName: 'List Files', permissions: ['files.read'], changes: false,
-		description: `Lists the files and folders under a folder (an allowed folder), depth-first, as "path/" for folders and "path (size)" for files. Skips ${DEFAULT_SKIPPED_FOLDERS.join(', ')} unless include_skipped is true. At most ${CODING_LIMITS.listMaxEntries} entries; then it says how many more there are.`,
+		description: `Lists the files and folders under a folder (one you may read), depth-first, as "path/" for folders and "path (size)" for files. Skips ${DEFAULT_SKIPPED_FOLDERS.join(', ')} unless include_skipped is true. At most ${CODING_LIMITS.listMaxEntries} entries; then it says how many more there are.`,
 		use: 'List files and folders under a folder (optional glob filter, depth).',
 		inputSchema: {
 			type: 'object',
@@ -155,7 +155,7 @@ export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 	},
 	{
 		id: RUN_COMMAND_TOOL, displayName: 'Run Command', permissions: ['commands.run'], changes: true,
-		description: `Runs a command line with this computer's shell (zsh / bash on macOS and Linux, cmd.exe on Windows) in cwd (an allowed folder), with the user's own permissions, no input and no terminal. Returns exit_code, stdout and stderr (long output: its start and its end, with the total size). Stops it and its child processes after timeout_sec (default ${CODING_LIMITS.commandDefaultTimeoutSec}, at most ${CODING_LIMITS.commandMaxTimeoutSec}). Variables whose names look like secrets are not passed on.`,
+		description: `Runs a command line with this computer's shell (zsh / bash on macOS and Linux, cmd.exe on Windows) in cwd (an allowed folder; for a read-only command any folder you may read), with the user's own permissions, no input and no terminal. Returns exit_code, stdout and stderr (long output: its start and its end, with the total size). Stops it and its child processes after timeout_sec (default ${CODING_LIMITS.commandDefaultTimeoutSec}, at most ${CODING_LIMITS.commandMaxTimeoutSec}). Variables whose names look like secrets are not passed on.`,
 		use: 'Run a shell command in an allowed folder (build, tests, git ...); returns exit code and output.',
 		inputSchema: {
 			type: 'object',
@@ -197,6 +197,16 @@ export function writePermissionFor(exists: boolean): CodingPermission {
 export interface ICodingToolContext {
 	/** Folders the tools may use (file system paths); the first one is the default folder. */
 	readonly allowedFolders: readonly string[];
+	/**
+	 * CI-253: folders the run may read (list, read, search, read-only commands) but not change: the workspace of an AI
+	 * Agent card. The coding tools service adds them to `allowedFolders` for the calls that only read.
+	 */
+	readonly readFolders?: readonly string[];
+	/**
+	 * CI-253: what stays closed inside them (set by the service with the folders above): private memories and the indexes
+	 * that name them. `folder`: the folder the user is asked for instead.
+	 */
+	readonly closedPaths?: readonly { readonly path: string; readonly folder: string }[];
 	/** Folders never used (AnyAgent's accounts, the app's user data ...). */
 	readonly protectedFolders?: readonly string[];
 	/** The permissions the run has (the card's ticked ones; Agent Central: by its settings). CI-189: all of them, not only files / commands. */
@@ -345,6 +355,11 @@ function isInsideFolder(p: IPath, path: string, folder: string): boolean {
 	return rel === '' || (!rel.startsWith('..') && !p.isAbsolute(rel));
 }
 
+/** CI-253: the closed path `path` is, or is inside of (compared without case: macOS and Windows find it either way). */
+export function closedPathOf<T extends { readonly path: string }>(p: IPath, closed: readonly T[] | undefined, path: string): T | undefined {
+	return closed?.find(c => isInsideFolder(p, path.toLowerCase(), c.path.toLowerCase()));
+}
+
 /** A path the guard refused; `refusal` (CI-190) when adding a folder would allow it (not for secret files / AnyAgent's data). */
 export interface IPathRefusal {
 	readonly error: string;
@@ -424,6 +439,11 @@ export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw:
 		if (hit) {
 			return { ...outside(), protectedHit: hit };
 		}
+	}
+	const closed = closedPathOf(p, ctx.closedPaths, final);
+	if (closed) {
+		const error = `Refused: "${text}" is private, so ${ctx.who} may read it only after the user allows it.`;
+		return { error, refusal: { kind: 'folder', missing: closed.folder, whereToAdd: ctx.whereToAdd, error } };
 	}
 	const folder = folders.find(f => isInsideFolder(p, final, f));
 	if (!folder) {
@@ -605,7 +625,7 @@ export function unifiedDiff(path: string, before: string | undefined, after: str
  * CI-188: the part of a system prompt (AI Agent card and Agent Central) that says how to work with the file and command
  * tools, and which folders they may use.
  */
-export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]; readonly permissions: readonly string[] }): string {
+export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]; readonly permissions: readonly string[]; readonly readFolders?: readonly string[] }): string {
 	const can = [
 		ctx.permissions.includes('files.read') ? 'list, read and search files' : '',
 		ctx.permissions.includes('files.create') ? 'create files' : '',
@@ -613,11 +633,15 @@ export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]
 		ctx.permissions.includes('files.delete') ? 'delete files' : '',
 		ctx.permissions.includes('commands.run') ? 'run commands' : ''
 	].filter(Boolean);
+	// CI-253: the workspace of the card's ticket can always be read
+	const canRead = ctx.permissions.includes('files.read');
+	const readOnly = canRead || ctx.permissions.includes('commands.run') ? ctx.readFolders ?? [] : [];
 	const lines = [
 		can.length
 			? `FILES AND COMMANDS: you may ${can.join(', ')} only inside these folders (paths outside them are refused):`
 			: 'FILES AND COMMANDS: you may not use files or run commands yet (every call needs the user\'s permission). Folders:',
 		...(ctx.allowedFolders.length ? ctx.allowedFolders.map((f, i) => `${i + 1}. ${f}`) : ['(none: no folder is allowed yet)']),
+		...(readOnly.length ? [`You may also read your ticket's workspace, ${readOnly.join(', ')}: ${canRead ? 'list, read and search its files and run read-only commands there' : 'run read-only commands there'} without asking. Changing anything there needs the user\'s OK. Private memories in it stay closed.`] : []),
 		'Relative paths are taken from the first folder. Files that likely hold secrets (.env, keys, credentials) need the user\'s OK each time: do not try to read them another way.',
 		'Work like a careful developer: look first (list, search, read the files you will change), make small exact edits with anyagent_edit_file (anyagent_write_file for new files or full rewrites)' + (ctx.permissions.includes('commands.run') ? ', then build and run the tests with anyagent_run_command, read the errors, fix them and run again until they pass. Run the existing tests that cover the files you change too, not only your new ones, and report every failure. Behaviour of a program counts as checked only when you ran the program (or a test that drives it) after your last change.' : '.'),
 		'Never claim a file was changed or a test passed unless a tool result in this run shows it.',
@@ -632,7 +656,7 @@ export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]
 		lines.push('Commands run with the user\'s own permissions on this computer, without input: use non-interactive flags. Do not run commands that delete or change things outside these folders, push, publish or deploy, unless the goal asks for it.');
 	}
 	// CI-216 (ANYAG-0927): the command kinds, decided by AnyAgent from the command line
-	lines.push('anyagent_run_command: read-only commands (cd, ls, cat, grep, find, git log / status / diff ...) run right away inside these folders. Commands that change things may need the user\'s OK once per project; high-risk commands (rm -r, sudo, git push, git reset --hard, git clean, sending data with curl) ask the user unless the user allowed them. Run one plain command at a time; do not hide a change inside a read-only command.');
+	lines.push(`anyagent_run_command: read-only commands (cd, ls, cat, grep, find, git log / status / diff ...) run right away inside ${readOnly.length ? 'these folders and that workspace' : 'these folders'}. Commands that change things may need the user\'s OK once per project; high-risk commands (rm -r, sudo, git push, git reset --hard, git clean, sending data with curl) ask the user unless the user allowed them. Run one plain command at a time; do not hide a change inside a read-only command.`);
 	return lines.join('\n');
 }
 
