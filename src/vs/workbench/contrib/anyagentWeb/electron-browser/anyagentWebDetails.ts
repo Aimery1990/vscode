@@ -30,6 +30,7 @@ import { EntityDetailEditor } from '../../workspacesExplorer/browser/entityDetai
 import { readTicketLabels } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { readTicketMdForFields } from '../../workspacesExplorer/common/ticketMdRead.js';
 import { IWorkspaceItem, IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { IOldRunProtection } from '../../aiAgent/browser/oldRunProtection.js';
 import { RUN_LOG_FOLDER } from '../../aiAgent/common/aiAgentRunLog.js';
 import { addAiAgentSettingsForWeb, aiAgentCardsWithRuns, withoutRunDetailsForWeb } from '../common/anyagentWebAiAgent.js';
 import { addWebFolderNodes, IAnyAgentWebCountPill, IAnyAgentWebProblemTicket, IAnyAgentWebTreeNode, webFolderNodes } from '../common/anyagentWebRequests.js';
@@ -67,7 +68,8 @@ export class AnyAgentWebDetails {
 		@IFileService private readonly fileService: IFileService,
 		@IHumanDecisionService private readonly decisions: IHumanDecisionService,
 		@IWorkflowExecutionService private readonly workflowExecution: IWorkflowExecutionService,
-		@IInstantiationService private readonly instantiationService: IInstantiationService
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@IOldRunProtection private readonly oldRuns: IOldRunProtection
 	) { }
 
 	/** UI-197: the tickets (folder keys) a decision waits on: its own ticket, and the workflow whose run waits. */
@@ -312,7 +314,8 @@ export class AnyAgentWebDetails {
 		try {
 			const summary = parseTicketSummary((await this.fileService.readFile(joinPath(folder, '.agents', TICKET_SUMMARY_FILE))).value.toString());
 			if (summary) {
-				result.summary = { body: maskSecretsInTextForWeb(summary.body), text: maskSecretsInTextForWeb(summary.text), updated: summary.updated, covers_until: summary.coversUntil };
+				const [body, whole] = [await this.oldRuns.workLog(folder, summary.body), await this.oldRuns.workLog(folder, summary.text)];
+				result.summary = { body: maskSecretsInTextForWeb(body), text: maskSecretsInTextForWeb(whole), updated: summary.updated, covers_until: summary.coversUntil };
 			}
 		} catch {
 			// no summary yet
@@ -324,12 +327,12 @@ export class AnyAgentWebDetails {
 			} catch {
 				continue;
 			}
-			result.worklogs = worklogEntriesNewestFirst(parseWorklogEntries(text)).slice(0, WORKLOG_MAX_ENTRIES)
-				.map(e => {
-					// masked before it is cut, so a cut never leaves part of a token
-					const body = maskSecretsInTextForWeb(e.body);
+			result.worklogs = await Promise.all(worklogEntriesNewestFirst(parseWorklogEntries(text)).slice(0, WORKLOG_MAX_ENTRIES)
+				.map(async e => {
+					// masked before it is cut, so a cut never leaves part of a token (CI-272: nor of a protected text)
+					const body = maskSecretsInTextForWeb(await this.oldRuns.workLog(folder, e.body));
 					return { header: maskSecretsInTextForWeb(formatWorklogHeadingForDisplay(e.header)), body: body.length > WORKLOG_MAX_BODY ? `${body.slice(0, WORKLOG_MAX_BODY)}…` : body };
-				});
+				}));
 			return;
 		}
 		result.worklogs = [];

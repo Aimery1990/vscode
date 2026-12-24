@@ -502,6 +502,8 @@ export interface IAiAgentRunRecord {
 	readonly wrappedUp?: string;
 	/** UI-188: how the agent worked on its Goal: the items it understood, their order and the steps per item. */
 	readonly intent?: IIntentTimeline;
+	/** CI-272: what came from protected locations was left out when this was saved (results from before CI-264 have no such mark). */
+	readonly protectedLeftOut?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1225,7 +1227,8 @@ export function pickAiAgentRunRecord(value: unknown): IAiAgentRunRecord | undefi
 		...(typeof obj.usedSettings === 'string' && obj.usedSettings ? { usedSettings: obj.usedSettings } : {}),
 		...(typeof obj.wrappedUp === 'string' && obj.wrappedUp ? { wrappedUp: obj.wrappedUp } : {}),
 		// UI-188: how the agent worked on its Goal (the timeline of the run view)
-		...(readIntentTimeline(obj.intent) ? { intent: readIntentTimeline(obj.intent) } : {})
+		...(readIntentTimeline(obj.intent) ? { intent: readIntentTimeline(obj.intent) } : {}),
+		...(obj.protectedLeftOut === true ? { protectedLeftOut: true } : {})
 	};
 	// CI-247: also a run from before that gave up an item can be continued
 	const progress = progressOfRecord(record);

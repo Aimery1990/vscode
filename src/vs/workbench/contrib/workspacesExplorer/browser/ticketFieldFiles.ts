@@ -431,11 +431,11 @@ export async function executeTicketFileWritePlan(fileService: IFileService, plan
 	}
 }
 
-/** Makes sure the newest version of every externalized value is that value (links current value and history). */
-export async function ensureExternalizedVersions(fileService: IFileService, plan: ITicketFileWritePlan, at: Date): Promise<void> {
+/** Makes sure the newest version of every externalized value is that value (links current value and history). `kept`: the value as a version may hold it (CI-272). */
+export async function ensureExternalizedVersions(fileService: IFileService, plan: ITicketFileWritePlan, at: Date, kept: (value: string) => Promise<string> = async v => v): Promise<void> {
 	for (const item of plan.items) {
 		for (const e of item.externalized) {
-			await storeTicketFieldVersion(fileService, plan.configDir, { id: e.fieldId, label: e.label, key: e.fieldKey }, e.value, at, true);
+			await storeTicketFieldVersion(fileService, plan.configDir, { id: e.fieldId, label: e.label, key: e.fieldKey }, await kept(e.value), at, true);
 		}
 	}
 }

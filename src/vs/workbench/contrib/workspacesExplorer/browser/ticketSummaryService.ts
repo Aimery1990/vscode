@@ -12,6 +12,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope } from '../../../../platform/storage/common/storage.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
+import { IOldRunProtection } from '../../aiAgent/browser/oldRunProtection.js';
 import { modelForDefaultModelTask } from '../../aiAgent/browser/agentModelRouting.js';
 import {
 	automaticSummaryAllowed, buildTicketSummaryForAi, buildTicketSummaryPrompt, canStartAutomaticSummary, TICKET_SUMMARY_AUTO_LIMIT_ENV, TICKET_SUMMARY_AUTO_PER_HOUR, TICKET_SUMMARY_AUTO_STORAGE_KEY, entriesAfter, formatSummaryTime, ITicketSummary, ITicketSummaryForAi, ITicketSummaryLogEntry,
@@ -64,6 +65,7 @@ export class TicketSummaryService extends Disposable implements ITicketSummarySe
 		@IWorkspacesExplorerService private readonly workspacesExplorerService: IWorkspacesExplorerService,
 		@ILogService private readonly logService: ILogService,
 		@IStorageService private readonly storageService: IStorageService,
+		@IOldRunProtection private readonly oldRuns: IOldRunProtection,
 	) {
 		super();
 		this.storage = new TicketWorklogStorage(fileService);
@@ -207,7 +209,8 @@ export class TicketSummaryService extends Disposable implements ITicketSummarySe
 		for (const meta of metas) {
 			try {
 				const entry = await this.storage.readWorklogEntry(ticketFolder, meta);
-				out.push({ file: meta.partFiles[0], header: entry.headerText, text: entry.bodyText });
+				// CI-272: before it goes to a model or a reader, and before it is cut
+				out.push({ file: meta.partFiles[0], header: entry.headerText, text: await this.oldRuns.workLog(ticketFolder, entry.bodyText) });
 			} catch {
 				// an entry that cannot be read is left out
 			}
@@ -232,7 +235,7 @@ export class TicketSummaryService extends Disposable implements ITicketSummarySe
 		const readme = await this.readText(env.readmeMdUri) ?? '';
 		const title = readme.match(/^-\s*\*\*Title\*\*:\s*(.+)$/m)?.[1]?.trim();
 		const entries = await this.readEntries(ticketFolder, newer);
-		const prompt = buildTicketSummaryPrompt({ ticketId: env.ticketId, title, status: readTicketStatus(ticketMd), oldSummary: old, newEntries: entries });
+		const prompt = buildTicketSummaryPrompt({ ticketId: env.ticketId, title, status: readTicketStatus(ticketMd), oldSummary: old && { ...old, body: await this.oldRuns.workLog(ticketFolder, old.body) }, newEntries: entries });
 		// CI-193: a summary is light work: the Fast model of the Default Model's key when the model is chosen automatically
 		const modelId = (await modelForDefaultModelTask('ticket.summary', this.credentials, this.storageService, model)).model;
 		this.logService.info(`[TicketSummary] ${ticketFolder.toString()}: making the summary (${reason}, ${entries.length} new entries, model ${modelId}).`);
@@ -260,6 +263,6 @@ export class TicketSummaryService extends Disposable implements ITicketSummarySe
 		const newer = entriesAfter(metas.map(m => ({ file: m.partFiles[0] })), summary?.coversUntil);
 		// only the shown (newest) entries are read; the count covers all of them
 		const shown = await this.readEntries(ticketFolder, newer.slice(-TICKET_SUMMARY_AI_NEWER_ENTRIES_MAX).map(e => byFile.get(e.file)!).filter(Boolean));
-		return buildTicketSummaryForAi(summary, shown, newer.length);
+		return buildTicketSummaryForAi(summary && { ...summary, body: await this.oldRuns.workLog(ticketFolder, summary.body) }, shown, newer.length);
 	}
 }

@@ -154,6 +154,12 @@ export class RunLogProtection {
 		return touch.touched;
 	}
 
+	/** CI-272: which of these ended calls touch something protected (nothing is remembered). */
+	async touchedCalls(calls: readonly IRunLogCall[]): Promise<boolean[]> {
+		const batch = await this.batch();
+		return Promise.all(calls.map(async c => !batch.sure || (await this.touches(c, batch)).touched));
+	}
+
 	/** Whether a file is in a protected location (also an allowed one, or when that is not known). */
 	async holds(path: string): Promise<boolean> {
 		return !!this.src && (await this.batch()).hit(path);
@@ -177,7 +183,7 @@ export class RunLogProtection {
 	/** CI-264: a run's record as it is saved in the ticket or the workflow. */
 	async record(r: IAiAgentRunRecord): Promise<IAiAgentRunRecord> {
 		const mask = await this.masker();
-		return { ...mapRecordTexts({ ...r, output: undefined }, mask), output: mapAnswer(r.output, mask) };
+		return { ...mapRecordTexts({ ...r, output: undefined }, mask), output: mapAnswer(r.output, mask), ...(this.src ? { protectedLeftOut: true } : {}) };
 	}
 
 	/** UI-211: the short record of a run that has no log, as it may be shown. */

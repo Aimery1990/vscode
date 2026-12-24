@@ -61,6 +61,7 @@ import { IWebSteps, IWebStepsRequest, webStepsOf } from '../../aiAgent/common/we
 import { runInProgressPath } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { mapRecordTexts } from '../../aiAgent/common/protectedRecord.js';
+import { IOldRunProtection } from '../../aiAgent/browser/oldRunProtection.js';
 import { permissionRequests } from '../../aiAgent/browser/permissionRequests.js';
 import { WebAccessTarget, webPermissionAnswers } from '../../aiAgent/browser/webPermissionAnswers.js';
 import { AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, IWebChatListResult, webSafeText } from '../../centeredChat/common/agentCentralWebChat.js';
@@ -112,7 +113,8 @@ export class AnyAgentWebActions {
 		@IWorkflowExecutionService private readonly workflowExecution: IWorkflowExecutionService,
 		@IHumanDecisionService private readonly decisions: IHumanDecisionService,
 		@ICommandService private readonly commandService: ICommandService,
-		@IPathService private readonly pathService: IPathService
+		@IPathService private readonly pathService: IPathService,
+		@IOldRunProtection private readonly oldRuns: IOldRunProtection
 	) { }
 
 	/** The ticket of a call (UI-214: also for the Quiz calls). */
@@ -290,7 +292,7 @@ export class AnyAgentWebActions {
 		}
 		const live = aiAgentLiveRuns.get(aiAgentLiveRuns.cardKey(t.folder.fsPath, card.id || card.label || ''));
 		const running = !!live && !live.result;
-		const record = running ? undefined : live?.result ?? await this.storedAgentRecord(t, card);
+		const record = running ? undefined : live?.result ?? await this.oldRuns.answer(await this.storedAgentRecord(t, card), undefined, t.folder);
 		// CI-264: a running card's steps still hold what came from protected locations: it never leaves this computer
 		const mask = running ? await live.masker?.() : undefined;
 		const shown = readIntentTimeline(running ? live.intent : record?.intent);
@@ -717,7 +719,7 @@ export class AnyAgentWebActions {
 			title: w.title,
 			kind: w.kind,
 			...(w.missing ? { empty_reason: 'This workflow has no canvas yet. Open it on the computer to draw one.' } : {}),
-			...workflowForWeb(w.data, w.run, w.mask)
+			...workflowForWeb(await this.oldRuns.answer(w.data, undefined, w.folder), w.run, w.mask)
 		};
 	}
 
@@ -727,7 +729,7 @@ export class AnyAgentWebActions {
 	 */
 	async workflowNode(workspaceId: string, ticketId: string, nodeId: string): Promise<unknown> {
 		const w = await this.loadWorkflow(workspaceId, ticketId);
-		const node = workflowNodeForWeb(w.data, w.run, nodeId, w.mask);
+		const node = workflowNodeForWeb(await this.oldRuns.answer(w.data, undefined, w.folder), w.run, nodeId, w.mask);
 		if (!node) {
 			throw new Error(`The workflow ${w.ticketId} has no node with the ID '${nodeId}'. Refresh the page: the canvas may have changed.`);
 		}

@@ -4,7 +4,7 @@
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { localize } from '../../../../nls.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
@@ -26,6 +26,8 @@ import { PROTECTED_WAIT_DEFAULT_SECONDS, PROTECTED_WAIT_SETTING } from '../commo
 import { SHOW_REQUEST_COMMAND, showWaitingRequest } from './permissionRequests.js';
 import { setRequestCopy } from './plainRequestView.js';
 import { CodingToolsService, ICodingToolsService } from './codingToolsService.js';
+import { IOldRunProtection } from './oldRunProtection.js';
+import { setTicketChangeGuard } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
 import { CENTRAL_ALSO_ALLOWED_IDS, CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING } from '../common/agentCentralSettings.js';
 
 /*
@@ -120,9 +122,13 @@ export class CodingToolsContribution extends Disposable implements IWorkbenchCon
 	constructor(
 		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
 		@ICodingToolsService service: ICodingToolsService,
-		@ILifecycleService lifecycleService: ILifecycleService
+		@ILifecycleService lifecycleService: ILifecycleService,
+		@IOldRunProtection oldRuns: IOldRunProtection
 	) {
 		super();
+		// CI-272: old AI Agent results go into the change log without what came from protected locations
+		setTicketChangeGuard(oldRuns);
+		this._register(toDisposable(() => setTicketChangeGuard(undefined)));
 		// CI-257: a run that is still going ends with its window: what its commands started is closed first
 		this._register(lifecycleService.onWillShutdown(e => {
 			const closing = service.endAllCommandRuns();

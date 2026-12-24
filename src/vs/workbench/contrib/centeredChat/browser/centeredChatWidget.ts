@@ -44,6 +44,7 @@ import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from '../../workfl
 import { createSubWorkflowCallChain } from '../../workflowsManager/common/subWorkflowCallGraph.js';
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
 import { ICodingToolRun, ICodingToolsService, requestForAsk } from '../../aiAgent/browser/codingToolsService.js';
+import { IOldRunProtection } from '../../aiAgent/browser/oldRunProtection.js';
 import { CENTRAL_CODING_FOLDERS_SETTING } from '../../aiAgent/common/agentCentralSettings.js';
 // CI-193: model routing (the Fast model for look-ups and summaries) and the anyagent_explore helper
 import { agentRoutingFor, inputPriceReader, isAutoModelOn, pickContextFor, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
@@ -5981,6 +5982,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
 			const error = result.toolResultError ? (typeof result.toolResultError === 'string' ? result.toolResultError : 'The tool failed.') : undefined;
 			let resultContent = result.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') || toolMsg || (error ? `Error: ${error}` : 'Success');
+			// CI-272: an old AI Agent result, or a work log with one, may hold what came from a protected location
+			resultContent = await this.instantiationService.invokeFunction(a => a.get(IOldRunProtection)).answer(resultContent, args);
 			// CI-208: the model reads why its text was replaced (or that copy would have been exact)
 			resultContent = withCopyNotes(resultContent, copyNotes);
 			if (!error && toolId === READ_FILE_TOOL && typeof args.path === 'string' && chatSessionId) {

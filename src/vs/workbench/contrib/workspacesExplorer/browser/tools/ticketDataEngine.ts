@@ -22,6 +22,8 @@ import { findStatusOption } from '../../common/ticketStatusPicker.js';
 import { isSubWorkflowTicketType } from '../../../customModules/common/subWorkflowType.js';
 import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
 import { TicketWorklogStorage } from '../ticketWorklogStorage.js';
+import { IOldRunProtection } from '../../../aiAgent/browser/oldRunProtection.js';
+import { isChangeOfRun, mayHoldRunRecord } from '../../../aiAgent/common/oldRunRecords.js';
 import { readTicketFieldVersion, writeTicketFile } from '../ticketChangeRecorder.js';
 import { readTicketFileResolved } from '../ticketFieldFiles.js';
 import { readTicketMdForFields } from '../../common/ticketMdRead.js';
@@ -1375,7 +1377,13 @@ export class TicketDataEngine {
 			throw new Error(`Field '${fieldPath}' was removed: a ticket's parent is the folder that contains it. Read '/Ticket Path' (the ticket's own folder path) or '/Parent Ticket Path' / '/Parent Ticket ID' (derived from the folder).`);
 		}
 		// CI-136: plain secrets in card values and card settings come back as •••• (the files are not changed)
-		const fullData = maskTicketDataSecretsForAi(await this._getFullTicketData(workspaceId, ticketId));
+		let fullData = maskTicketDataSecretsForAi(await this._getFullTicketData(workspaceId, ticketId));
+		if (mayHoldRunRecord(JSON.stringify(fullData.self_defined_data ?? ''))) {
+			// CI-272: an AI Agent result from before CI-264 that holds what came from a protected location
+			const wsUri = await this.findWorkspaceUri(workspaceId, ticketId);
+			const folder = wsUri && (await this.resolveTicketPaths(wsUri, ticketId))?.folderUri;
+			fullData = await this._oldRuns().answer(fullData, undefined, folder);
+		}
 		const resolvedNote = this._resolvedTicketNote(ticketId, fullData.ticket_id, fullData.ticket_path);
 		if (!fieldPath || fieldPath === '/' || fieldPath === '') {
 			// CI-163: the ticket summary with the work log entries after it; related tickets: their summary only
@@ -1397,6 +1405,10 @@ export class TicketDataEngine {
 		} catch {
 			return undefined;
 		}
+	}
+
+	private _oldRuns(): IOldRunProtection {
+		return this.instantiationService.invokeFunction(accessor => accessor.get(IOldRunProtection));
 	}
 
 	/**
@@ -1454,7 +1466,7 @@ export class TicketDataEngine {
 			for (const r of related) {
 				const s = await service.read(r.folder);
 				if (s?.body) {
-					relatedSummaries.push({ ticket_id: r.ticket_id || s.ticket, relation: r.relation, summary: maskSecretsInTextForWeb(s.body), covers_until: s.coversUntil || null, updated: s.updated || null });
+					relatedSummaries.push({ ticket_id: r.ticket_id || s.ticket, relation: r.relation, summary: maskSecretsInTextForWeb(await this._oldRuns().workLog(r.folder, s.body)), covers_until: s.coversUntil || null, updated: s.updated || null });
 				}
 			}
 			return { ticket_summary: ticketSummary, related_ticket_summaries: relatedSummaries };
@@ -2932,13 +2944,18 @@ export class TicketDataEngine {
 				if (options.field && !ticketChangeRecordMatchesField(r, options.field)) {
 					continue;
 				}
-				const change: ITicketHistoryChange = { ...r, log_file: meta.partFiles[0] };
+				// CI-272: an old AI Agent result in a change is shown without what came from a protected location
+				const change: ITicketHistoryChange = { ...(isChangeOfRun(r) ? await this._oldRuns().record(paths.folderUri, r) : r), log_file: meta.partFiles[0] };
 				if (includeFullText) {
+					const full = async (path: string) => {
+						const text = await readTicketFieldVersion(this.fileService, paths.folderUri, path);
+						return text === undefined || !mayHoldRunRecord(text) ? text : this._oldRuns().value(paths.folderUri, text);
+					};
 					if (r.oldPath) {
-						change.old_full_text = await readTicketFieldVersion(this.fileService, paths.folderUri, r.oldPath);
+						change.old_full_text = await full(r.oldPath);
 					}
 					if (r.newPath) {
-						change.new_full_text = await readTicketFieldVersion(this.fileService, paths.folderUri, r.newPath);
+						change.new_full_text = await full(r.newPath);
 					}
 				}
 				if (r.field === 'description') {

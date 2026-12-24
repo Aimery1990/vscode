@@ -7,6 +7,7 @@ import { timeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
@@ -37,6 +38,7 @@ import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
 import { decodeBase64 } from '../../../../base/common/buffer.js';
 import { AnyAgentWebDetails } from './anyagentWebDetails.js';
 import { AnyAgentWebQuiz } from './anyagentWebQuizActions.js';
+import { IOldRunProtection } from '../../aiAgent/browser/oldRunProtection.js';
 import { AnyAgentWebRunLogs } from './anyagentWebRunLogActions.js';
 import { stripQuizSecrets } from '../common/anyagentWebQuiz.js';
 import { accountSecretKey, accountStorageKey, deriveAccountKey, getCurrentAnyAgentAccountKey, hasCurrentAnyAgentAccount } from '../../customModules/common/anyagentAccountData.js';
@@ -540,7 +542,10 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 					this.logService.warn(`[AnyAgentWeb] ${method}: could not add the page details`);
 				}
 				// UI-214: the answers of a quiz only come from quiz.get (after Submit)
-				return { ok: true, result: stripQuizSecrets(answer, method === 'getHistory') };
+				// CI-272: old AI Agent results in it, also inside the ticket JSON of the copy button
+				const path = (answer as Record<string, unknown> | undefined)?.folder_path;
+				const folder = typeof path === 'string' && path ? URI.file(path) : undefined;
+				return { ok: true, result: stripQuizSecrets(await this.instantiationService.invokeFunction(a => a.get(IOldRunProtection)).answer(answer, undefined, folder), method === 'getHistory') };
 			}
 			case 'chatSend':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, { text: plan.text, session_id: plan.sessionId, ...(plan.attachments ? { attachments: plan.attachments } : {}), ...(plan.thinking ? { thinking: plan.thinking } : {}), ...(plan.memory ? { memory: plan.memory } : {}), ...(plan.settings ? { settings: plan.settings } : {}) }) };
@@ -618,7 +623,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 			case 'resumeWorkflow':
 				return { ok: true, result: await this.actions().resumeWorkflow(plan.workspaceId, plan.ticketId) };
 			case 'agentSteps':
-				return { ok: true, result: hasKey(plan.of, { cardId: true }) ? stripQuizSecrets(await this.actions().agentSteps(plan.of.workspaceId, plan.of.ticketId, plan.of.cardId, plan.request)) : await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_STEPS_COMMAND_ID, { session_id: plan.of.sessionId, message_id: plan.of.messageId, request: plan.request }) };
+				return { ok: true, result: hasKey(plan.of, { cardId: true }) ? stripQuizSecrets(await this.instantiationService.invokeFunction(a => a.get(IOldRunProtection)).answer(await this.actions().agentSteps(plan.of.workspaceId, plan.of.ticketId, plan.of.cardId, plan.request))) : await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_STEPS_COMMAND_ID, { session_id: plan.of.sessionId, message_id: plan.of.messageId, request: plan.request }) };
 			case 'agentRuns':
 				return { ok: true, result: await this.runLogs().list(plan.of) };
 			case 'agentRunLog':

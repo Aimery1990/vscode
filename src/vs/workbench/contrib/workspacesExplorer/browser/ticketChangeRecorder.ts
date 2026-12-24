@@ -10,6 +10,7 @@ import {
 	renderTicketChangeEntry, TICKET_CHANGE_ENTRY_KIND, TicketChangeActorInput,
 	TicketChangeCoalescer, ticketChangeCoalescer, toTicketChangeActor
 } from '../common/ticketChangeLog.js';
+import { mayHoldRunRecord, withoutUncheckedRuns } from '../../aiAgent/common/oldRunRecords.js';
 import { isTicketFieldVersionRelativePath } from '../common/ticketFieldStore.js';
 import { collectTicketFieldReferences } from '../common/ticketFieldReferences.js';
 import { ensureExternalizedVersions, executeTicketFileWritePlan, gunzip, ITicketFileWritePlan, ITicketFileWritePlanItem, planTicketFileWrites, storeTicketFieldVersion, ticketConfigDirOf } from './ticketFieldFiles.js';
@@ -61,6 +62,38 @@ function fireStatusChanges(configDir: URI, changes: readonly ITicketFieldChange[
 				console.warn('[TicketChangeRecorder] A listener of status changes failed:', err);
 			}
 		}
+	}
+}
+
+/** CI-272: what of a changed value may go into the change log and its versions (aiAgent/browser/oldRunProtection.ts). */
+export interface ITicketChangeGuard {
+	changes(ticketFolder: URI, changes: readonly ITicketFieldChange[]): Promise<ITicketFieldChange[]>;
+	value(ticketFolder: URI, text: string): Promise<string>;
+}
+
+let changeGuard: ITicketChangeGuard | undefined;
+
+export function setTicketChangeGuard(guard: ITicketChangeGuard | undefined): void {
+	changeGuard = guard;
+}
+
+/** Without the guard nothing says what an old AI Agent result holds: then its texts are left out. */
+async function guardedChanges(configDir: URI, changes: readonly ITicketFieldChange[]): Promise<ITicketFieldChange[]> {
+	try {
+		if (changeGuard) {
+			return await changeGuard.changes(dirname(configDir), changes);
+		}
+	} catch {
+		console.warn('[TicketChangeRecorder] Checking a change for protected content failed: AI Agent results are left out of the change log.');
+	}
+	return changes.map(c => ({ ...c, oldValue: withoutUncheckedRuns(c.oldValue), newValue: withoutUncheckedRuns(c.newValue) }));
+}
+
+async function guardedValue(configDir: URI, text: string): Promise<string> {
+	try {
+		return !mayHoldRunRecord(text) ? text : changeGuard ? await changeGuard.value(dirname(configDir), text) : withoutUncheckedRuns(text);
+	} catch {
+		return withoutUncheckedRuns(text);
 	}
 }
 
@@ -159,7 +192,7 @@ async function writeGroup(fileService: IFileService, configDir: URI, writes: rea
 		console.warn('[TicketChangeRecorder] Failed to record ticket field changes:', err);
 	}
 	try {
-		await ensureExternalizedVersions(fileService, plan, new Date());
+		await ensureExternalizedVersions(fileService, plan, new Date(), v => guardedValue(configDir, v));
 	} catch (err) {
 		console.warn('[TicketChangeRecorder] Failed to store versions of externalized field values:', err);
 	}
@@ -334,7 +367,10 @@ async function buildRecords(fileService: IFileService, configDir: URI, changes: 
  * saved within the coalescing window and no other entry was written since, otherwise as a new entry.
  */
 export async function recordTicketFieldChanges(fileService: IFileService, configDir: URI, changes: readonly ITicketFieldChange[], actor: ITicketChangeActor, now: Date = new Date()): Promise<void> {
-	await recordTicketFieldChangesIn(fileService, configDir, changes, actor, now);
+	const kept = await guardedChanges(configDir, changes);
+	if (kept.length) {
+		await recordTicketFieldChangesIn(fileService, configDir, kept, actor, now);
+	}
 	fireStatusChanges(configDir, changes, actor);
 }
 
