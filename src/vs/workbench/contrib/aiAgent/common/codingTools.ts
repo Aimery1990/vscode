@@ -155,16 +155,19 @@ export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 	},
 	{
 		id: RUN_COMMAND_TOOL, displayName: 'Run Command', permissions: ['commands.run'], changes: true,
-		description: `Runs a command line with this computer's shell (zsh / bash on macOS and Linux, cmd.exe on Windows) in cwd (an allowed folder; for a read-only command any folder you may read), with the user's own permissions, no input and no terminal. Returns exit_code, stdout and stderr (long output: its start and its end, with the total size). Stops it and its child processes after timeout_sec (default ${CODING_LIMITS.commandDefaultTimeoutSec}, at most ${CODING_LIMITS.commandMaxTimeoutSec}). To keep a server running for later calls, end the line with "> server.log 2>&1 &"; the result names what still runs. Variables whose names look like secrets are not passed on.`,
-		use: 'Run a shell command in an allowed folder (build, tests, git ...); returns exit code and output.',
+		description: `Runs a command line with this computer's shell (zsh / bash on macOS and Linux, cmd.exe on Windows) in cwd (an allowed folder; for a read-only command any folder you may read), with the user's own permissions, no input and no terminal. Returns exit_code, stdout and stderr (long output: its start and its end; all of it is in output_file, which you can read and search: no need for head / tail or a second run). Stops it and its child processes after timeout_sec (default ${CODING_LIMITS.commandDefaultTimeoutSec}, at most ${CODING_LIMITS.commandMaxTimeoutSec}). With background: true it goes on while you work: the answer has a background_id to look at it, wait for it or stop it later. To keep a server running for later calls, end the line with "> server.log 2>&1 &"; the result names what still runs. Variables whose names look like secrets are not passed on.`,
+		use: 'Run a shell command in an allowed folder (build, tests, git ...); returns exit code and output. Slow ones: background: true, then look, wait or stop with background_id.',
 		inputSchema: {
 			type: 'object',
 			properties: {
 				command: { type: 'string', description: 'The command line, e.g. "npm test" or "python -m pytest -q".' },
 				cwd: { type: 'string', description: `The folder to run in. ${PATH_DESC} Default: the first allowed folder.` },
-				timeout_sec: { type: 'number', description: `Seconds before it is stopped. Default ${CODING_LIMITS.commandDefaultTimeoutSec}, at most ${CODING_LIMITS.commandMaxTimeoutSec}.` }
-			},
-			required: ['command']
+				timeout_sec: { type: 'number', description: `Seconds before it is stopped. Default ${CODING_LIMITS.commandDefaultTimeoutSec}, at most ${CODING_LIMITS.commandMaxTimeoutSec} (also the default in the background).` },
+				background: { type: 'boolean', description: 'true: do not wait for its end.' },
+				background_id: { type: 'string', description: 'Instead of command: the background command to look at (its new output, or its result).' },
+				wait_sec: { type: 'number', description: 'With background_id: wait up to this long for its end (default 20).' },
+				stop: { type: 'boolean', description: 'With background_id: stop it.' }
+			}
 		}
 	}
 ];
@@ -537,7 +540,7 @@ export function headTail(text: string, max: number): { text: string; cut: number
 }
 
 /** The result of a command as the model reads it. */
-export function formatCommandResult(r: { exitCode: number; stdout: string; stderr: string; durationMs: number; timedOut: boolean; cancelled?: boolean; error?: string; stdoutBytes?: number; stderrBytes?: number }, command: string, cwd: string, timeoutSec: number): Record<string, unknown> {
+export function formatCommandResult(r: { exitCode: number; stdout: string; stderr: string; durationMs: number; timedOut: boolean; cancelled?: boolean; error?: string; stdoutBytes?: number; stderrBytes?: number }, command: string, cwd: string, timeoutSec: number, outputFile?: string): Record<string, unknown> {
 	const out = headTail(r.stdout ?? '', CODING_LIMITS.commandStdoutChars);
 	const err = headTail(r.stderr ?? '', CODING_LIMITS.commandStderrChars);
 	const status = r.timedOut ? `stopped after the time limit of ${timeoutSec} s (it and its child processes were killed)` : r.cancelled ? 'stopped by the user (Stop)' : r.exitCode === 0 ? 'succeeded' : r.exitCode === -1 ? 'could not start' : `failed with exit code ${r.exitCode}`;
@@ -548,9 +551,10 @@ export function formatCommandResult(r: { exitCode: number; stdout: string; stder
 		exit_code: r.exitCode,
 		status,
 		duration_ms: r.durationMs,
+		...(outputFile ? { output_file: outputFile } : {}),
 		stdout: out.text,
 		stderr: err.text,
-		output_size: `stdout ${r.stdoutBytes ?? (r.stdout ?? '').length} bytes, stderr ${r.stderrBytes ?? (r.stderr ?? '').length} bytes${out.cut || err.cut ? ' (the middle of long output is left out above)' : ''}`,
+		output_size: `stdout ${r.stdoutBytes ?? (r.stdout ?? '').length} bytes, stderr ${r.stderrBytes ?? (r.stderr ?? '').length} bytes${out.cut || err.cut ? ` (the middle of long output is left out above${outputFile ? '; output_file has all of it' : ''})` : ''}`,
 		...(r.error && !r.timedOut ? { error: r.error } : {})
 	};
 }

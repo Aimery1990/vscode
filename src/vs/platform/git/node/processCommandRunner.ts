@@ -4,7 +4,7 @@
 
 import * as cp from 'child_process';
 import { promises as fs } from 'fs';
-import { IGitExecOptions, IGitExecResult } from '../common/localGitService.js';
+import { ICommandOutputSoFar, IGitExecOptions, IGitExecResult } from '../common/localGitService.js';
 import { secretEnvNamesToRemove } from '../common/secretEnv.js';
 
 /*
@@ -26,6 +26,8 @@ export interface IRunningProcessCommand {
 	readonly result: Promise<IGitExecResult>;
 	/** Stops the command (and its child processes). */
 	kill(): void;
+	/** CI-260: what it printed so far. */
+	output?(): ICommandOutputSoFar;
 }
 
 export interface IProcessCommandSpec {
@@ -137,6 +139,10 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 	let proc: cp.ChildProcess | undefined;
 	let killRequested: 'timeout' | 'cancel' | undefined;
 	let settled = false;
+	const stdout = new StreamBuffer(maxBytes, !!options.keepTail);
+	const stderr = new StreamBuffer(maxBytes, !!options.keepTail);
+	let lastOutputMs: number | undefined;
+	const output = (): ICommandOutputSoFar => ({ stdout: stdout.text(), stderr: stderr.text(), stdoutBytes: stdout.total, stderrBytes: stderr.total, durationMs: Date.now() - start, lastOutputMs });
 
 	const killTree = (signal: NodeJS.Signals) => {
 		if (!proc?.pid) {
@@ -220,8 +226,6 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 		}
 		Object.assign(env, spec.baseEnv ?? {}, options.env ?? {});
 		return new Promise<IGitExecResult>(resolve => {
-			const stdout = new StreamBuffer(maxBytes, !!options.keepTail);
-			const stderr = new StreamBuffer(maxBytes, !!options.keepTail);
 			let spawnError: string | undefined;
 			try {
 				proc = cp.spawn(spec.executable, [...spec.args], {
@@ -247,8 +251,8 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 				killNow();
 			}
 			const timer = setTimeout(() => stop('timeout'), timeoutMs);
-			proc.stdout?.on('data', (chunk: Buffer) => stdout.push(chunk));
-			proc.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk));
+			proc.stdout?.on('data', (chunk: Buffer) => { lastOutputMs = Date.now() - start; stdout.push(chunk); });
+			proc.stderr?.on('data', (chunk: Buffer) => { lastOutputMs = Date.now() - start; stderr.push(chunk); });
 			proc.on('error', (err: NodeJS.ErrnoException) => {
 				spawnError = err.code === 'ENOENT'
 					? (spec.notFoundMessage ?? `${spec.label} executable not found ('${spec.executable}').`)
@@ -295,21 +299,17 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 					error = 'Cancelled';
 				}
 				resolve({
+					...output(),
 					exitCode,
-					stdout: stdout.text(),
-					stderr: stderr.text(),
-					durationMs: Date.now() - start,
 					timedOut,
 					cancelled: cancelled || undefined,
 					stdoutTruncated: stdout.truncated || undefined,
 					stderrTruncated: stderr.truncated || undefined,
-					stdoutBytes: stdout.total,
-					stderrBytes: stderr.total,
 					error
 				});
 			});
 		});
 	})();
 
-	return { result, kill: () => stop('cancel') };
+	return { result, kill: () => stop('cancel'), output };
 }

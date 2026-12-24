@@ -6,7 +6,8 @@
 import * as cp from 'child_process';
 import { CancellationError } from '../../../base/common/errors.js';
 import { generateUuid } from '../../../base/common/uuid.js';
-import { ICommandRunEnd, IGitExecOptions, IGitExecResult, IGitPullOptions, ILocalGitService, IShellExecRequest } from '../common/localGitService.js';
+import { ICommandOutputSoFar, ICommandRunEnd, IGitExecOptions, IGitExecResult, IGitPullOptions, ILocalGitService, IShellExecRequest } from '../common/localGitService.js';
+import { createCommandOutputFolder } from './commandOutputFolder.js';
 import { IRunningGitCommand, startGitCommand } from './gitCommandRunner.js';
 import { processReader } from './processSnapshot.js';
 import { startShellCommand } from './shellCommandRunner.js';
@@ -220,6 +221,14 @@ export class LocalGitService implements ILocalGitService {
 		} finally {
 			operations.delete(operationId);
 		}
+	}
+
+	async commandOutput(operationId: string): Promise<ICommandOutputSoFar | undefined> {
+		return this._runningCommands.get(operationId)?.output?.();
+	}
+
+	createCommandOutputFolder(): Promise<string> {
+		return createCommandOutputFolder(message => this._logService.warn(`[LocalGitService] ${message}`));
 	}
 
 	async endCommandRun(runId: string): Promise<ICommandRunEnd> {

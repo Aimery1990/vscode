@@ -133,7 +133,7 @@ export function whatWasDone(trace: readonly ITraceLike[], changes: readonly IAiA
 		}
 		switch (t.tool) {
 			case READ_FILE_TOOL: read.push(short(argOf(t.args, 'path') ?? '(a file)')); break;
-			case RUN_COMMAND_TOOL: commands.push(argOf(t.args, 'command') ?? '(a command)'); break;
+			case RUN_COMMAND_TOOL: if (!argOf(t.args, 'background_id')) { commands.push(argOf(t.args, 'command') ?? '(a command)'); } break;
 			case SEARCH_FILES_TOOL: searches.push(argOf(t.args, 'query') ?? ''); break;
 			case LIST_FILES_TOOL: listed.push(short(argOf(t.args, 'folder') ?? '.')); break;
 			// the files written are listed from the changes
