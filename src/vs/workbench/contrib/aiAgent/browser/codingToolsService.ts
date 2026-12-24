@@ -1152,13 +1152,15 @@ export class CodingToolsService implements ICodingToolsService {
 				return undefined;
 			}
 		};
+		// (the paths of the files are real paths; the folder may be reached through a link)
+		const first = ctx().allowedFolders[0];
+		const base = first ? await this.realpath(first) ?? first : '';
 		return RestorePointRun.open({
 			files: this.fileService,
 			root: URI.joinPath(this.environmentService.userRoamingDataHome, 'anyagent', 'restorePoints'),
 			isProtected: async path => !!(await this.permissionsService.lookup(p.dirname(path), ctx().allowedFolders, undefined, undefined, true)).isProtected(path),
 			shown: path => {
-				const first = ctx().allowedFolders[0];
-				const rel = first ? p.relative(first, path) : '';
+				const rel = base ? p.relative(base, path) : '';
 				return rel && !rel.startsWith('..') && !p.isAbsolute(rel) ? rel : path;
 			},
 			notCommitted: async paths => {

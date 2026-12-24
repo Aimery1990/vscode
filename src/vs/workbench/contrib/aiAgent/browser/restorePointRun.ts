@@ -74,9 +74,9 @@ export class RestorePointRun implements IRestoreWatch {
 		return new RestorePointRun(host, newRestoreIndex(generateUuid(), key, at));
 	}
 
-	/** What Continue needs to find the points again (undefined: the run changed no file). */
-	get id(): string | undefined {
-		return Object.keys(this.index.files).length ? this.index.id : undefined;
+	/** What Continue needs to find the points again (known from the start: the saved progress may be older than the first change). */
+	get id(): string {
+		return this.index.id;
 	}
 
 	/** The files this run changed. */
@@ -291,7 +291,7 @@ export class RestorePointRun implements IRestoreWatch {
 				return undefined;
 			}
 			const notKept = left.length ? `; not kept: ${left.slice(0, 4).map(p => this.named(p)).join(', ')}${left.length > 4 ? ` and ${left.length - 4} more` : ''}` : '';
-			return { line: `${point.n}, ${pointTitle(point)}: ${this.names(kept)}${notKept}`, note: `Restore point ${point.n} kept (${pointTitle(point)})${notKept}.` };
+			return { line: `${point.n}, ${pointTitle(point)}: ${this.shortNames(kept)}${notKept}`, note: `Restore point ${point.n} kept (${pointTitle(point)})${notKept}.` };
 		} catch (err) {
 			this.saveError ??= errText(err);
 			return undefined;
@@ -300,6 +300,15 @@ export class RestorePointRun implements IRestoreWatch {
 
 	private names(paths: readonly string[]): string {
 		return someNames(paths.map(p => this.host.shown(p)));
+	}
+
+	/** For the timeline: of a file outside the first folder only the end of its path. */
+	private shortNames(paths: readonly string[]): string {
+		return someNames(paths.map(p => {
+			const name = this.host.shown(p);
+			const parts = name.split(/[\\/]/);
+			return name === p && parts.length > 4 ? `.../${parts.slice(-2).join('/')}` : name;
+		}));
 	}
 
 	private named(path: string): string {
@@ -499,7 +508,7 @@ export class RestorePointRun implements IRestoreWatch {
 				undo: `restore point ${undo}`
 			},
 			files: done,
-			wentBack: `${n}, ${pointTitle(point)}: ${this.names(done.map(f => f.path))}${left.length ? `; ${left.length} not put back` : ''} (undo: point ${undo})`
+			wentBack: `${n}, ${pointTitle(point)}: ${this.shortNames(done.map(f => f.path))}${left.length ? `; ${left.length} not put back` : ''} (undo: point ${undo})`
 		};
 	}
 }

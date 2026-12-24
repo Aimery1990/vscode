@@ -101,9 +101,9 @@ suite('CI-259 restore points of the files a run changed', () => {
 		const d = disk();
 		await d.write('/proj/a.ts', 'a0\n');
 		const run = await RestorePointRun.open(host(d), 'card', undefined);
-		assert.strictEqual(run.id, undefined, 'nothing is kept for a run that changed nothing');
 		assert.strictEqual(await run.keep('item 1 (Read)'), undefined);
 		assert.strictEqual((await use(run, { action: 'list' })).data.note, 'You changed no file yet.');
+		assert.ok(!await d.files.exists(ROOT), 'nothing is stored for a run that changed nothing');
 
 		await change(d, run, { '/proj/a.ts': 'a1\n', '/proj/new.ts': 'n1\n' });
 		assert.deepStrictEqual(await run.keep('item 1 (Page)'), { line: '2, after item 1 (Page): a.ts, new.ts', note: 'Restore point 2 kept (after item 1 (Page)).' });
@@ -152,6 +152,14 @@ suite('CI-259 restore points of the files a run changed', () => {
 		assert.strictEqual(await d.read('/proj/a.ts'), 'a0');
 	});
 
+	test('the timeline names a file outside the first folder by the end of its path; the agent gets the full one', async () => {
+		const d = disk();
+		const run = await RestorePointRun.open(host(d), 'card', undefined);
+		await change(d, run, { '/other/place/far/away/x.ts': 'x' });
+		assert.strictEqual((await run.keep('item 1 (X)'))!.line, '2, after item 1 (X): .../away/x.ts');
+		assert.deepStrictEqual((await use(run, { action: 'list' })).data.files_you_changed, ['/other/place/far/away/x.ts']);
+	});
+
 	test('files the run did not change, wrong points and wrong actions get a clear answer', async () => {
 		const d = disk();
 		await d.write('/proj/a.ts', 'a0');
@@ -179,7 +187,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 		const run = await RestorePointRun.open(host(d), 'card', undefined);
 		await change(d, run, { '/proj/vault/x.ts': 'VAULT1', '/proj/.env': 'ENV1=1', '/proj/conf.ts': 'const k = 1', '/proj/pic.dat': VSBuffer.wrap(new Uint8Array([9, 0, 9, 0])), '/proj/huge.txt': 'small', '/proj/ok.ts': 'ok1' });
 		await run.keep('item 1 (All)');
-		const id = run.id!;
+		const id = run.id;
 		const all = await Promise.all((await d.kept(id)).map(h => d.read(`${ROOT.path}/${id}/contents/${h}`)));
 		assert.deepStrictEqual(all.sort(), ['const k = 1', 'ok0', 'ok1', 'small']);
 		assert.ok(!(await d.read(`${ROOT.path}/${id}/index.json`))!.includes(key));
@@ -201,10 +209,10 @@ suite('CI-259 restore points of the files a run changed', () => {
 			await change(d, run, { '/proj/a.ts': `v${i}` });
 			await run.keep(`item ${i} (I)`);
 		}
-		const index = await indexOf(d, run.id!);
+		const index = await indexOf(d, run.id);
 		assert.strictEqual(index.points.length, RESTORE_LIMITS.points);
 		assert.deepStrictEqual([index.points[0].n, index.points[1].n, index.points.at(-1)!.n], [1, 13, 41]);
-		assert.strictEqual((await d.kept(run.id!)).length, Object.keys(index.sizes).length);
+		assert.strictEqual((await d.kept(run.id)).length, Object.keys(index.sizes).length);
 		assert.strictEqual(contentsAt(index, 13).get('/proj/once.ts'), contentsAt(index, 41).get('/proj/once.ts'), 'what only a dropped point said is still known');
 		await use(run, { action: 'restore', point: 13 });
 		assert.deepStrictEqual([await d.read('/proj/a.ts'), await d.read('/proj/once.ts')], ['v12', 'o1']);
@@ -227,10 +235,10 @@ suite('CI-259 restore points of the files a run changed', () => {
 			await change(d, run, { '/proj/a.ts': big(i) });
 			await run.keep(`item ${i} (I)`);
 		}
-		const index = await indexOf(d, run.id!);
+		const index = await indexOf(d, run.id);
 		assert.ok(Object.values(index.sizes).reduce((a, b) => a + b, 0) <= RESTORE_LIMITS.runBytes);
 		assert.ok(index.points.length < 28 && index.points[0].n === 1 && index.points.at(-1)!.n === 29);
-		assert.strictEqual((await d.kept(run.id!)).length, Object.keys(index.sizes).length);
+		assert.strictEqual((await d.kept(run.id)).length, Object.keys(index.sizes).length);
 		await use(run, { action: 'restore', point: 1 });
 		assert.strictEqual(await d.read('/proj/a.ts'), 'start');
 	});
@@ -264,15 +272,15 @@ suite('CI-259 restore points of the files a run changed', () => {
 		const again = await RestorePointRun.open(host(d), 'card', first.id);
 		assert.strictEqual(again.id, first.id);
 		const copy = await RestorePointRun.open(host(d), 'other card', first.id);
-		assert.ok(copy.id && copy.id !== first.id);
+		assert.notStrictEqual(copy.id, first.id);
 		assert.deepStrictEqual((await use(again, { action: 'restore', point: 2 })).data.put_back, ['a.ts']);
 		assert.strictEqual(await d.read('/proj/a.ts'), 'a1');
-		assert.strictEqual((await indexOf(d, copy.id!)).points.length, 2, 'the copy is its own');
-		assert.deepStrictEqual((await d.kept(copy.id!)).length, 2);
-		assert.strictEqual((await RestorePointRun.open(host(d), 'card', 'aaaaaaaa-gone')).id, undefined);
-		assert.strictEqual((await RestorePointRun.open(host(d), 'card', '../../etc')).id, undefined);
+		assert.strictEqual((await indexOf(d, copy.id)).points.length, 2, 'the copy is its own');
+		assert.deepStrictEqual((await d.kept(copy.id)).length, 2);
+		assert.strictEqual((await RestorePointRun.open(host(d), 'card', 'aaaaaaaa-gone')).paths.length, 0);
+		assert.strictEqual((await RestorePointRun.open(host(d), 'card', '../../etc')).paths.length, 0);
 		await d.write(`${ROOT.path}/damaged1/index.json`, '{"v":1');
-		assert.strictEqual((await RestorePointRun.open(host(d), 'card', 'damaged1')).id, undefined);
+		assert.strictEqual((await RestorePointRun.open(host(d), 'card', 'damaged1')).paths.length, 0);
 	});
 
 	test('the app is gone in the middle of a file call: what the file was before is already on disk', async () => {
@@ -283,7 +291,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 		run.hold('/proj/a.ts', VSBuffer.fromString('a0').buffer);
 		await run.aboutToChange('/proj/a.ts');
 		assert.strictEqual(await d.read('/proj/a.ts'), 'a0');
-		const index = await indexOf(d, run.id!);
+		const index = await indexOf(d, run.id);
 		assert.strictEqual(await d.read(`${ROOT.path}/${run.id}/contents/${index.points[0].files['/proj/a.ts']}`), 'a0');
 	});
 
