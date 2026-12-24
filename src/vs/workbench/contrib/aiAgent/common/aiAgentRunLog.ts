@@ -492,6 +492,9 @@ export class RunLogView {
 			case 'new_approach':
 				say(`gets a new approach: ${plain(str(l.approach) || '-', 300).replace(/[.\s]+$/, '')}.${why}`);
 				break;
+			case 'same_failure':
+				say(`the same failure came again: ${plain(str(l.approach) || '-', 300)}`);
+				break;
 			case 'set_aside':
 				say(`set aside for later.${why}`);
 				break;

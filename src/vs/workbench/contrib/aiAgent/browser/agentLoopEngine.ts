@@ -736,7 +736,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					// turns in a row, then it runs with the parts filled in code). No events: it is no step of the run.
 					// a tool that is not in the list (not allowed / unknown) has no step fields, and with the tools off (UI-185) the
 					// model saw no fields: neither is gated (they are handled as before)
-					const gate = call.argsProblem || toolsOff || unsentGroup || !stepFieldsOf.has(call.name) ? { run: true as const, auto: [] } : tracker.gate(fields?.fields ?? {}, step, call.name, !!laterReason.get(sent));
+					const gate = call.argsProblem || toolsOff || unsentGroup || !stepFieldsOf.has(call.name) ? { run: true as const, auto: [] } : tracker.gate(fields?.fields ?? {}, step, call.name, !!laterReason.get(sent), call.args);
 					if (!gate.run) {
 						emitIntent();
 						emit({ kind: 'sent_back', step, call, text: gate.message });

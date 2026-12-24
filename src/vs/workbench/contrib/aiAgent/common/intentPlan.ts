@@ -4,8 +4,9 @@
 
 import { isSameFile } from './fileProgress.js';
 import { deliveryFinal, itemShortfall } from './deliveryState.js';
-import { addCause, approachesText, approachLines, causeMissingMessage, countStep, findCauseMessage, goalLimitReached, gotNearer, IGoalRecord, mapGoals, MAX_CAUSE_REFUSALS, MAX_DIAGNOSE_CHANGES, newGoal, readGoals, spentText, takeApproaches } from './goalProgress.js';
+import { addCause, approachesText, approachLines, causeMissingMessage, causeWantedText, countStep, failureToExplain, findCauseMessage, goalLimitReached, gotNearer, IGoalRecord, mapGoals, MAX_CAUSE_REFUSALS, MAX_DIAGNOSE_CHANGES, newGoal, readGoals, spentText, takeApproaches } from './goalProgress.js';
 import { SKIPPED_READ_START } from './notRun.js';
+import { afterFileChange, countFailure, failureAgainMessage, FAILURE_STOP_AT, failureNotRunMessage, failureStopMessage, IFailureRecord, ISeenFailure, IStepNews, RunWatch } from './sameFailure.js';
 import { IResultFact, IStepCheckDue, IStepCheckReply, parseStepChecks, resultExcerpt, resultFact, STEP_CHECK_BATCH, STEP_CHECK_BATCH_MAX } from './stepCheck.js';
 
 /*
@@ -279,7 +280,7 @@ export interface IIntentStepEntry {
 export type IIntentEntry =
 	| IIntentStepEntry
 	/** CI-247: `aside`: the item was set aside (no new approach yet); `back`: its second round (`only`: at once, it was the only item left). */
-	| { k: 'replan'; item: number; approach: string; why: string; answerNow?: boolean; capped?: boolean; order?: number[]; byModel?: boolean; fromStep?: number; aside?: boolean; back?: 'return' | 'only'; /** CI-249: the item (`was`: its title) was split into these item numbers. */ split?: number[]; was?: string; /** CI-249: a reminder to write after this many steps without output. */ remind?: number; /** CI-255: back at an approach that had failed (`approach`, `why`): its cause comes first; or no nearer to the goal (`why`). */ note?: 'circle' | 'stuck' | /** CI-259: a restore point was kept / the agent went back to one (`why`: which, and the files). */ 'kept' | 'wentBack' }
+	| { k: 'replan'; item: number; approach: string; why: string; answerNow?: boolean; capped?: boolean; order?: number[]; byModel?: boolean; fromStep?: number; aside?: boolean; back?: 'return' | 'only'; /** CI-249: the item (`was`: its title) was split into these item numbers. */ split?: number[]; was?: string; /** CI-249: a reminder to write after this many steps without output. */ remind?: number; /** CI-255: back at an approach that had failed (`approach`, `why`): its cause comes first; or no nearer to the goal (`why`). */ note?: 'circle' | 'stuck' | /** CI-269: the same failure came again (`approach`: its line and how often); its cause comes first. */ 'again' | 'failure' | /** CI-259: a restore point was kept / the agent went back to one (`why`: which, and the files). */ 'kept' | 'wentBack' }
 	| { k: 'done'; item: number; evidence: string; coveredBy?: number };
 
 /** UI-190: the final evaluation (from the [eval] block of the final answer; missing parts filled from the steps). */
@@ -1397,8 +1398,21 @@ export class IntentTracker {
 	readonly commits: boolean;
 	/** Finished items that were already told to the caller. */
 	private readonly told = new Set<number>();
-	/** Goals whose agent changed on without looking for the cause of a failed approach. */
-	private readonly noCauseSought = new Set<number>();
+	/** Goals whose agent changed on without looking for the cause of a failed approach (CI-269: or of a failure that kept coming), in words. */
+	private readonly noCauseSought = new Map<number, string>();
+	// CI-269
+	/** The runs of this round, and what failed or passed in them. */
+	private readonly runs = new RunWatch();
+	/** What a result showed, until the step has its check (a crash is counted at once). */
+	private unchecked: { no: number; news: IStepNews }[] = [];
+	/** What a "met" took back, in case that check turns out wrong: an error that did not count, a count that ended. */
+	private readonly takenBack = new Map<number, () => void>();
+	/** Files the agent wrote or edited: the step when it did first. */
+	private readonly written = new Map<string, number>();
+	/** The arguments of the steps that run. */
+	private readonly args = new Map<number, Record<string, unknown>>();
+	/** Per goal: the script files it ran. */
+	private readonly ranFor = new Map<number, Set<string>>();
 
 	/**
 	 * `light` (UI-196, the Standard thinking level): the gate asks only Reason and Expected, and a one-item plan has no
@@ -1563,7 +1577,7 @@ export class IntentTracker {
 	 * the call is not run and the model gets `message` (a short tool error), at most MAX_GATE_REJECTIONS turns in a row;
 	 * then the call runs and `auto` lists the parts filled in code.
 	 */
-	gate(fields: IStepFields, step: number, tool = '', laterReasonInTurn = false): GateResult {
+	gate(fields: IStepFields, step: number, tool = '', laterReasonInTurn = false, args: Record<string, unknown> = {}): GateResult {
 		if (this.light && this.timeline.items.length <= 1) {
 			// UI-196 (Standard): a one-item plan has no gate (the step fields are optional)
 			return { run: true, auto: [] };
@@ -1584,7 +1598,8 @@ export class IntentTracker {
 			this.gate_.rejected++;
 			return { run: false, message: `Not run: "same as above" needs a full ${STEP_FIELDS.why} right before it (same item, at most ${MAX_GROUP_CALLS} calls, never on a change). Send a full ${STEP_FIELDS.why} and ${STEP_FIELDS.expect}, then the same call again.` };
 		}
-		const noCause = this.causeMissing(fields, step, tool);
+		this.checkFailures(fields);
+		const noCause = this.causeMissing(fields, step, tool, args);
 		if (noCause) {
 			return { run: false, message: noCause };
 		}
@@ -1693,6 +1708,9 @@ export class IntentTracker {
 		}
 		const change = isChangeTool(tool);
 		const target = change ? changeTarget(tool, args) : undefined;
+		if (this.twoRounds && !this.light) {
+			this.args.set(no, args);
+		}
 		const own = auto.filter(p => p === 'why' || p === 'expect');
 		const entry: IIntentStepEntry = {
 			k: 'step', item: n, tool, ...(fields.why ? { why: fields.why } : {}), state: 'running', step,
@@ -1914,6 +1932,8 @@ export class IntentTracker {
 				this.correct(e, said.check, said.why);
 				this.recountNots(e);
 				this.flagJudged(e);
+				this.takenBack.get(no)?.();
+				this.takenBack.delete(no);
 			} else if (doubt && said) {
 				this.expectedExits.add(this.results.get(no)!.key);
 			} else if (doubt) {
@@ -1965,13 +1985,14 @@ export class IntentTracker {
 		if (due.limit) {
 			this.movedByFact.delete(g.n);
 		}
-		const notSought = this.noCauseSought.delete(g.n);
+		const notSought = this.noCauseSought.get(g.n);
+		this.noCauseSought.delete(g.n);
 		if (nearer ?? (due.limit && moved)) {
 			gotNearer(g, !!due.limit);
 			return undefined;
 		}
 		const item = this.active !== undefined && this.goalNo(this.active) === g.n ? this.active : due.item;
-		let reason = notSought ? 'back at an approach that had failed, and its cause was not looked for' : due.limit ? spentText(g) : undefined;
+		let reason = notSought ? notSought : due.limit ? spentText(g) : undefined;
 		if (due.limit) {
 			g.steps = g.ms = 0;
 		}
@@ -1998,12 +2019,15 @@ export class IntentTracker {
 	}
 
 	/** Why a change is not run now: the cause of a failed approach must be found first. Undefined: it may run. */
-	private causeMissing(fields: IStepFields, step: number, tool: string): string | undefined {
+	private causeMissing(fields: IStepFields, step: number, tool: string, args: Record<string, unknown>): string | undefined {
 		const item = fields.item !== undefined && this.item(fields.item) && !this.finished(fields.item) ? fields.item : this.active;
-		const g = this.twoRounds && item !== undefined ? this.goalOf(item) : undefined;
-		if (!g?.cause || !isChangeTool(tool) || this.diagnoseTurn === step) {
+		// CI-269: a check that keeps failing waits too, also when the call names another item
+		const again = isChangeTool(tool) ? undefined : this.rerunOf(args.command);
+		const g = again ?? (this.twoRounds && item !== undefined ? this.goalOf(item) : undefined);
+		if (!g?.cause || (!isChangeTool(tool) && !again) || this.diagnoseTurn === step) {
 			return undefined;
 		}
+		const failure = g.cause.failure ? failureToExplain(g) : undefined;
 		const d = fields.decision;
 		if (d?.kind === 'diagnose' && g.cause.diagnosed < MAX_DIAGNOSE_CHANGES) {
 			return undefined;
@@ -2014,10 +2038,10 @@ export class IntentTracker {
 		if (++g.cause.refused >= MAX_CAUSE_REFUSALS) {
 			// it does not look for the cause: the strategy changes instead
 			delete g.cause;
-			this.noCauseSought.add(g.n);
+			this.noCauseSought.set(g.n, failure ? `the same failure came ${failure.times} times, and its cause was not looked for` : 'back at an approach that had failed, and its cause was not looked for');
 			return undefined;
 		}
-		return causeMissingMessage(g, d?.kind === 'cause');
+		return failure ? failureNotRunMessage(failure, d?.kind === 'cause') : causeMissingMessage(g, d?.kind === 'cause');
 	}
 
 	/** The step that can show the cause: run or read since the work went back to the failed approach. */
@@ -2028,8 +2052,17 @@ export class IntentTracker {
 	}
 
 	private takeCause(fields: IStepFields, kind: 'diagnose' | 'cause', item: number): void {
-		const g = this.twoRounds ? this.goalOf(item) : undefined;
+		const own = this.twoRounds ? this.goalOf(item) : undefined;
+		// CI-269: the failure may belong to another item than the call that explains it
+		const g = own?.cause ? own : this.timeline.goals?.find(x => x.cause?.failure) ?? own;
 		if (!g?.cause) {
+			// before it was asked for: a step since the failure that shows it, named by its number
+			const shown = kind === 'cause' && fields.decision?.why ? this.stepNo(fields.decision.step) : undefined;
+			const r = g?.failures?.filter(x => shown && !shown.change && shown.state === 'ok' && shown.no! >= (x.seen.at(-1)?.no ?? 0)).at(-1);
+			if (g && r) {
+				r.causeShown = true;
+				addCause(g, fields.decision!.why!, shown!.no!);
+			}
 			return;
 		}
 		if (kind === 'diagnose') {
@@ -2040,7 +2073,110 @@ export class IntentTracker {
 		}
 		const shown = this.causeStep(g, fields.decision?.step);
 		if (shown && fields.decision?.why) {
+			const r = g.cause.failure ? failureToExplain(g) : undefined;
+			if (r) {
+				r.causeShown = true;
+			}
 			addCause(g, fields.decision.why, shown.no!);
+		}
+	}
+
+	// ----- CI-269: the same failure in the results (sameFailure.ts) -----
+
+	/** The goal whose failing check a command would run again while the cause is missing. */
+	private rerunOf(command: unknown): IGoalRecord | undefined {
+		const waiting = (this.timeline.goals ?? []).filter(g => g.cause?.failure && failureToExplain(g));
+		const checks = waiting.length ? this.runs.checksOf(command) : [];
+		return waiting.find(g => checks.some(c => failureToExplain(g)!.checks.includes(c) || this.ranFor.get(g.n)?.has(c)));
+	}
+
+	/** The result of a step: a failure or a passed run in it. A crash counts at once; an error message when the step has its check. */
+	private watchResult(e: IIntentStepEntry, text: string, files: readonly string[]): void {
+		const args = this.args.get(e.no!) ?? {};
+		this.args.delete(e.no!);
+		const g = this.goalOf(e.item);
+		const command = typeof args.command === 'string' ? args.command : undefined;
+		if (files.length && (e.change || (command && RunWatch.edits(command)))) {
+			for (const f of files.map(baseName)) {
+				if (!this.written.has(f)) {
+					this.written.set(f, e.no!);
+				}
+			}
+			for (const goal of this.timeline.goals ?? []) {
+				if (goal.failures?.length && (goal === g || goal.cause?.failure)) {
+					goal.failures = afterFileChange(goal.failures, files, c => this.runs.original(c));
+				}
+			}
+		}
+		if (e.change) {
+			return;
+		}
+		const ran = this.runs.checksOf(command).filter(c => /\.\w+$/.test(c));
+		if (ran.length) {
+			this.ranFor.set(g.n, new Set([...this.ranFor.get(g.n) ?? [], ...ran]));
+		}
+		const news = this.runs.result(e.no!, e.tool, args, text, e.expect);
+		if (news?.failed && news.failed.failure.kind !== 'message') {
+			this.countFailed(g, news.failed);
+		} else if (news) {
+			this.unchecked.push({ no: e.no!, news });
+		}
+	}
+
+	/** The checks of the last steps are there (`fields`: those of the next call): what their results showed is counted or ends a count. */
+	private checkFailures(fields: IStepFields): void {
+		const waiting = this.unchecked;
+		this.unchecked = [];
+		for (const w of waiting) {
+			const e = this.stepNo(w.no);
+			const verdict = e?.verdict ?? fields.checks?.find(c => c.no === w.no)?.verdict ?? fields.verdict;
+			if (!e || !verdict) {
+				if (e) {
+					this.unchecked.push(w);
+				}
+				continue;
+			}
+			const g = this.goalOf(e.item);
+			const { failed, passed } = w.news;
+			if (failed && verdict !== 'met') {
+				this.countFailed(g, failed);
+			} else if (failed) {
+				// it came with what the step wanted to see (a known failure, a test that should fail)
+				this.takenBack.set(w.no, () => this.countFailed(g, failed));
+			} else if (passed && verdict === 'met' && g.failures) {
+				passed.plain.forEach(l => this.runs.noise.add(l));
+				const ended = g.failures.filter(r => r.checks.some(c => passed.checks.includes(c)));
+				if (ended.length) {
+					g.failures = g.failures.filter(r => !ended.includes(r));
+					if (g.cause?.failure && !failureToExplain(g)) {
+						delete g.cause;
+					}
+					this.takenBack.set(w.no, () => { g.failures = [...ended, ...g.failures ?? []]; });
+				}
+			}
+		}
+	}
+
+	/** 2nd time: one reminder with the facts. From the 3rd time on: the cause comes before the next change or run of the check. */
+	private countFailed(g: IGoalRecord, s: ISeenFailure): void {
+		const others = (this.timeline.goals ?? []).filter(x => x !== g && x.failures?.length);
+		const r: IFailureRecord = countFailure(g.failures ??= [], others.map(x => x.failures!), s, (check, since) => (this.written.get(check) ?? 0) > since);
+		for (const x of others) {
+			if (x.cause?.failure && !failureToExplain(x)) {
+				// its count goes on here
+				delete x.cause;
+			}
+		}
+		const original = (c: string) => this.runs.original(c);
+		const note = (kind: 'again' | 'failure') => this.timeline.entries.push({ k: 'replan', item: this.stepNo(s.no)?.item ?? g.n, approach: `${s.failure.line} (${r.times} times)`, why: '', note: kind });
+		if (r.times === FAILURE_STOP_AT - 1) {
+			note('again');
+			this.checks.push(failureAgainMessage(r, original));
+		} else if (r.times >= FAILURE_STOP_AT && !g.cause?.failure) {
+			g.cause = { ...(g.cause?.approach !== undefined ? { approach: g.cause.approach } : {}), failure: true, since: s.no, refused: 0, diagnosed: 0 };
+			this.notsInRow.delete(this.stepNo(s.no)?.item ?? g.n);
+			note('failure');
+			this.checks.push(failureStopMessage(r, original));
 		}
 	}
 
@@ -2110,7 +2246,7 @@ export class IntentTracker {
 			return [
 				...(pieces.some(it => it.first) ? [`Items ${pieces.map(it => it.n).join(', ')} are parts of: ${planItemLine(g.n, g).replace(/^\d+\. /, '')}. That stays the goal.`] : []),
 				...(tried ? [tried] : []),
-				...g.approaches.filter(a => a.n === g.cause?.approach).map(a => findCauseMessage(g, a))
+				...[causeWantedText(g)].filter((t): t is string => !!t)
 			];
 		});
 		return lines.length ? `\n${lines.join('\n')}` : '';
@@ -2205,6 +2341,9 @@ export class IntentTracker {
 			const fact = resultFact(text);
 			const command = /"command"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(text)?.[1] ?? e.act ?? e.tool;
 			this.results.set(e.no, { text: resultExcerpt(text), ...(fact ? { fact } : {}), key: `${fact?.exit ?? 0} ${command}` });
+		}
+		if (this.twoRounds && !this.light && e.no !== undefined && state !== 'blocked') {
+			this.watchResult(e, text ?? '', output?.files?.length ? output.files : e.change && state === 'ok' && output?.changed ? [e.target ?? ''] : []);
 		}
 		if (e.change && e.no !== undefined) {
 			this.afterChange(e);
@@ -3102,7 +3241,7 @@ export interface IntentWords {
 	// CI-255
 	readonly firstGoal: string;
 	readonly tried: string;
-	readonly note: Readonly<Record<'circle' | 'stuck' | 'kept' | 'wentBack', string>>;
+	readonly note: Readonly<Record<'circle' | 'stuck' | 'again' | 'failure' | 'kept' | 'wentBack', string>>;
 }
 
 const WORDS: IntentWords = {
@@ -3182,7 +3321,7 @@ const WORDS: IntentWords = {
 	remind: (steps: number) => `Reminded to write a first version (${steps} steps without a change)`,
 	firstGoal: 'First goal',
 	tried: 'Tried for this goal',
-	note: { circle: 'Back at an approach that had failed, so its cause comes first', stuck: 'Needs another strategy', kept: 'Restore point kept', wentBack: 'Went back to restore point' }
+	note: { circle: 'Back at an approach that had failed, so its cause comes first', stuck: 'Needs another strategy', again: 'The same failure came again', failure: 'The same failure keeps coming, so its cause comes first', kept: 'Restore point kept', wentBack: 'Went back to restore point' }
 };
 
 /**
