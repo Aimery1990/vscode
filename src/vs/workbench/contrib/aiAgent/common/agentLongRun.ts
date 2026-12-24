@@ -107,9 +107,9 @@ export function stubOlderToolResults(parts: readonly IShrinkableText[], o: IStub
 	return due.length;
 }
 
-/** "anyagent_run_command {"command":"grep -rn foo src"}" (arguments cut to 200 characters). */
-export function toolLabel(name: string, args: unknown): string {
-	let a = typeof args === 'string' ? args : JSON.stringify(args ?? {});
+/** "anyagent_run_command {"command":"grep -rn foo src"}" (arguments cut to 200 characters; `safe` masks them before the cut, half a text is not recognised). */
+export function toolLabel(name: string, args: unknown, safe: (text: string) => string = t => t): string {
+	let a = safe(typeof args === 'string' ? args : JSON.stringify(args ?? {}));
 	if (a.length > 200) {
 		a = `${a.slice(0, 200)}...`;
 	}
@@ -162,7 +162,7 @@ export function renderTranscript(items: readonly AgentLogItem[], o: ITranscriptO
 	const toolIdx = items.map((it, i) => it.kind === 'tool' ? i : -1).filter(i => i >= 0);
 	const recent = new Set(toolIdx.slice(-Math.max(0, o.recentResults)));
 	const safe = o.saved ?? (t => t);
-	const label = (c: { readonly name: string; readonly args: unknown; readonly running?: boolean; readonly protected?: boolean }) => o.saved && c.running ? `${c.name} (it had not ended when this was saved)` : o.saved && c.protected ? `${c.name} (${PROTECTED_NOT_RECORDED})` : safe(toolLabel(c.name, c.args));
+	const label = (c: { readonly name: string; readonly args: unknown; readonly running?: boolean; readonly protected?: boolean }) => o.saved && c.running ? `${c.name} (it had not ended when this was saved)` : o.saved && c.protected ? `${c.name} (${PROTECTED_NOT_RECORDED})` : toolLabel(c.name, c.args, safe);
 	const blocks = items.map((it, i) => {
 		switch (it.kind) {
 			case 'assistant': {
@@ -171,7 +171,7 @@ export function renderTranscript(items: readonly AgentLogItem[], o: ITranscriptO
 			}
 			case 'tool':
 				if (o.givenWhole?.has(it)) {
-					return `Result of ${toolLabel(it.name, it.args)}: whole, under ${KEPT_READS_TITLE}`;
+					return `Result of ${label(it)}: whole, under ${KEPT_READS_TITLE}`;
 				}
 				return `Result of ${label(it)}${it.isError ? ' (failed)' : ''}:\n${(o.runAgainNote ? cutRunAgain : cut)(o.saved && it.protected ? PROTECTED_NOT_RECORDED : safe(it.text), recent.has(i) ? o.recentResultChars : o.olderResultChars)}`;
 			case 'user':
