@@ -72,7 +72,7 @@ import { decisionAnswerRefusal, decisionBelongsTo, decisionEndForWeb, decisionFo
 import { agentCardStateForWeb, cardPermissionForWeb, findWebCard, IWebCardRunState, IWebNodePermission, IWebRunnableCard, IWebWaitingPermission, parsePermissionKey, webCardRunMessage, webCardRunRefusal, webRunEndState, webRunTooSoon, workflowRunForWeb } from '../common/anyagentWebCardRun.js';
 
 /** A ticket of a managed workspace, found by its ID. */
-interface IFoundTicket {
+export interface IFoundTicket {
 	readonly workspaceUri: URI;
 	readonly folder: URI;
 	readonly ticketId: string;
@@ -115,7 +115,8 @@ export class AnyAgentWebActions {
 		@IPathService private readonly pathService: IPathService
 	) { }
 
-	private async find(workspaceId: string, ticketId: string): Promise<IFoundTicket> {
+	/** The ticket of a call (UI-214: also for the Quiz calls). */
+	async find(workspaceId: string, ticketId: string): Promise<IFoundTicket> {
 		const wsUri = await this.details.workspaceUriOf(workspaceId);
 		if (!wsUri) {
 			throw new Error('This workspace is not open in AnyAgent on the computer.');
@@ -172,7 +173,7 @@ export class AnyAgentWebActions {
 		};
 	}
 
-	private refusal(t: IFoundTicket): string | undefined {
+	refusal(t: IFoundTicket): string | undefined {
 		return webRunRefusal({ type: t.node?.type, removed: t.node?.removed, category: t.node?.category, isWorkspace: t.isWorkspace, isSubWorkflow: isSubWorkflowTicketType(t.node?.type) });
 	}
 

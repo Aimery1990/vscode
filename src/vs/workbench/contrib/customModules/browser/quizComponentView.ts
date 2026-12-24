@@ -7,6 +7,7 @@ import { $, addDisposableListener, append, clearNode, getWindow } from '../../..
 import { Codicon } from '../../../../base/common/codicons.js';
 import { DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
+import { URI } from '../../../../base/common/uri.js';
 import {
 	applyOpenScore, contentText, formatLocalTime, countBlanks, describeQuizResult, formatSeconds, IQuizConfig, IQuizOption, IQuizOrderItem, IQuizQuestion,
 	IQuizResult, IQuizTicketValue, isContentEmpty, mediaKindOfFile, QUIZ_QUESTION_TYPES, QUIZ_SOURCE_CHECK_TEXT, QUIZ_TYPE_LABELS, QuizAnswer,
@@ -40,6 +41,8 @@ export interface IQuizCardOptions {
 	readonly initialView?: 'take' | 'edit';
 	/** ticket: the ticket's own value; template: the field's settings. */
 	readonly onSave: (value: IQuizTicketValue) => void;
+	/** UI-214: the card's value was saved in the ticket by something else (AnyAgent Web): the page goes on from this one. */
+	readonly onSavedElsewhere?: (stored: string) => void;
 	/** A quiz was submitted (the card's run mark). */
 	readonly onSubmitted?: (result: IQuizResult) => void;
 	readonly copyText?: (text: string) => void;
@@ -71,7 +74,22 @@ interface IQuizSession {
 	regen?: Record<string, IQuizRegenState>;
 	/** UI-213: what the user opened or folded, by fold key (not listed: the fold's default). */
 	open?: Record<string, boolean>;
+	/** UI-214: the learner's state this card saved or read last (a newer one was made elsewhere, e.g. on the phone). */
+	known?: string;
+	/** UI-214: the `quizPlays` this card saved or read: only a value that is none of them came from elsewhere. */
+	playsSeen?: string[];
+	closedAt?: number;
+	/** UI-214: a state saved elsewhere that the page's copy of the ticket does not have yet. */
+	elsewhere?: IQuizState;
 }
+
+type IQuizState = Pick<IQuizTicketValue, 'quizLastResult' | 'quizAttempts' | 'quizPlays'>;
+
+const attemptsOf = (s: IQuizState) => s.quizAttempts ?? s.quizLastResult?.attempt ?? 0;
+/** Names an attempt (not its later AI scores). */
+const attemptKey = (s: IQuizState) => `${attemptsOf(s)}|${s.quizLastResult?.submittedAt ?? ''}`;
+const playsKey = (s: IQuizState) => JSON.stringify(Object.entries(s.quizPlays ?? {}).sort(([a], [b]) => a < b ? -1 : 1));
+const sameState = (a: IQuizState, b: IQuizState) => attemptKey(a) === attemptKey(b) && playsKey(a) === playsKey(b) && a.quizLastResult?.pending === b.quizLastResult?.pending && a.quizLastResult?.score === b.quizLastResult?.score;
 
 interface IQuizRegenState {
 	note?: string;
@@ -94,6 +112,18 @@ let foldIds = 0;
 
 /** Session state of the cards on screen, by sessionKey (only while the window is open; small). */
 const quizSessions = new Map<string, IQuizSession>();
+
+/** UI-214: the cards on screen that take over a state saved elsewhere, by sessionKey. */
+const quizListeners = new Map<string, Set<(state: IQuizState, stored: string) => void>>();
+
+/**
+ * UI-214: the learner's state of a Quiz card was saved in the ticket by something else than the card (AnyAgent Web):
+ * an open card shows it at once and never writes its older state over it. Answers being given here stay. `stored`: the
+ * card's whole value as it is in the ticket now.
+ */
+export function noteQuizSavedElsewhere(ticketFolder: URI, cardId: string, state: IQuizState, stored: string): void {
+	quizListeners.get(`${ticketFolder.toString()}|${cardId}`)?.forEach(l => l(state, stored));
+}
 
 export interface IQuizCard extends IDisposable {
 	readonly element: HTMLElement;
@@ -127,7 +157,16 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 	const root = append(parent, $('div.quiz-card', { 'data-quiz-mode': options.mode }));
 	const now = options.now ?? (() => Date.now());
 	const template = options.templateConfig;
-	const own = options.ticketValue ?? {};
+	const known = options.sessionKey ? quizSessions.get(options.sessionKey) : undefined;
+	let own = options.ticketValue ?? {};
+	if (known?.elsewhere) {
+		if (sameState(own, known.elsewhere)) {
+			known.elsewhere = undefined;
+		} else {
+			// the page was drawn again from an older copy of the ticket
+			own = { ...own, quizLastResult: known.elsewhere.quizLastResult, quizAttempts: known.elsewhere.quizAttempts, quizPlays: known.elsewhere.quizPlays };
+		}
+	}
 	// the settings in use: the ticket's own win over the template's
 	const config: IQuizConfig = {
 		...template,
@@ -138,7 +177,7 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 	let attempts = own.quizAttempts ?? lastResult?.attempt ?? 0;
 	let plays: Record<string, number> = { ...(own.quizPlays ?? {}) };
 	let playsDirty = false;
-	const session: IQuizSession = (options.sessionKey ? quizSessions.get(options.sessionKey) : undefined)
+	const session: IQuizSession = known
 		?? { view: options.mode === 'template' ? 'edit' : options.initialView ?? 'take', answers: {}, startedAt: now(), retaking: false, genNotes: [] };
 	if (options.sessionKey) {
 		quizSessions.delete(options.sessionKey);
@@ -148,8 +187,22 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		}
 	}
 	let view = session.view;
-	if (session.plays) {
+	// plays not saved yet are kept over a redraw; a count changed elsewhere (UI-214) wins
+	if (session.plays && now() - (session.closedAt ?? 0) < 3000 && session.playsSeen?.includes(playsKey(own))) {
 		plays = session.plays;
+	}
+	const seePlays = () => { session.playsSeen = [...(session.playsSeen ?? []).slice(-20), playsKey({ quizPlays: plays })]; };
+	(session.playsSeen ??= []).push(playsKey(own));
+	const inProgress = () => (config.quizQuestions ?? []).some(q => isQuizAnswered(q, session.answers[q.id]));
+	if (session.known !== undefined && session.known !== attemptKey(own) && attemptsOf(own) >= Number(session.known.split('|')[0])) {
+		// UI-214: submitted elsewhere since this card was drawn: its result shows, but answers being given here stay
+		if ((session.retaking || session.known === '0|') && inProgress()) {
+			session.retaking = true;
+		} else {
+			session.answers = {};
+			session.retaking = false;
+			for (const k of Object.keys(session.open ?? {})) { if (k.startsWith('t:')) { delete session.open![k]; } }
+		}
 	}
 	// Take: answers of the attempt in progress; `shown` is the result shown under the questions (after Submit)
 	let answers = session.answers;
@@ -214,6 +267,9 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		session.genAiNotes = genAiNotes;
 		session.genAt = genAt;
 		session.plays = plays;
+		if (attempts >= Number(session.known?.split('|')[0] ?? 0)) {
+			session.known = attemptKey({ quizLastResult: lastResult, quizAttempts: attempts });
+		}
 	};
 
 	const save = () => {
@@ -223,6 +279,8 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		const value: IQuizTicketValue = options.mode === 'template'
 			? { ...config }
 			: quizOwnSettings(template, config, { quizLastResult: lastResult, quizAttempts: attempts, quizPlays: plays });
+		seePlays();
+		session.elsewhere = undefined;
 		options.onSave(value);
 	};
 	let saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -240,6 +298,39 @@ export function mountQuizCard(parent: HTMLElement, options: IQuizCardOptions): I
 		saveTimer = setTimeout(() => { saveTimer = undefined; save(); }, 500);
 	};
 	store.add(toDisposable(() => { if (saveTimer || playsDirty) { if (saveTimer) { clearTimeout(saveTimer); } playsDirty = false; save(); } }));
+
+	// UI-214: a state saved elsewhere (AnyAgent Web) while this card is on screen
+	if (options.sessionKey && options.mode === 'ticket') {
+		const key = options.sessionKey;
+		const listener = (state: IQuizState, stored: string) => {
+			options.onSavedElsewhere?.(stored);
+			const newAttempt = attemptKey(state) !== attemptKey({ quizLastResult: lastResult, quizAttempts: attempts });
+			const answering = !shown && inProgress();
+			lastResult = state.quizLastResult;
+			attempts = attemptsOf(state);
+			plays = { ...(state.quizPlays ?? {}) };
+			playsDirty = false;
+			seePlays();
+			session.elsewhere = state;
+			if (newAttempt && !answering) {
+				answers = {};
+				shown = lastResult;
+				foldAway('t:');
+			} else if (shown) {
+				shown = lastResult;
+			}
+			if (newAttempt || shown) {
+				// (someone writing an answer here keeps the box they are in: only the Output changes then)
+				if (answering || view === 'edit') { remember(); renderOutput(); } else { render(); }
+			} else {
+				remember();
+			}
+		};
+		const set = quizListeners.get(key) ?? new Set();
+		quizListeners.set(key, set.add(listener));
+		store.add(toDisposable(() => { set.delete(listener); if (!set.size && quizListeners.get(key) === set) { quizListeners.delete(key); } }));
+	}
+	store.add(toDisposable(() => { session.closedAt = now(); }));
 
 	// ---------------- media (blob URLs) ----------------
 	const urls = new Map<string, Promise<string | undefined>>();

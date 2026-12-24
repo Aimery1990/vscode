@@ -36,6 +36,8 @@ import { IWebVoiceStatus, WebVoiceUploads, webVoiceResult } from '../common/anya
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
 import { decodeBase64 } from '../../../../base/common/buffer.js';
 import { AnyAgentWebDetails } from './anyagentWebDetails.js';
+import { AnyAgentWebQuiz } from './anyagentWebQuizActions.js';
+import { stripQuizSecrets } from '../common/anyagentWebQuiz.js';
 import { accountSecretKey, accountStorageKey, deriveAccountKey, getCurrentAnyAgentAccountKey, hasCurrentAnyAgentAccount } from '../../customModules/common/anyagentAccountData.js';
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 
@@ -95,7 +97,8 @@ interface IAnyAgentWebWindowService {
  * `gh auth login`: the server gives a code, the browser opens the allow page, the computer polls until it is allowed),
  * and answers the website's requests that the main-process connection hands to this window: only the read tools, the
  * board, Agent Central chat, (UI-113) running one ticket like its Run button, (UI-168) a ticket's Schedule card
- * settings and (UI-171) the sound file of a ticket's Audio / TTS card (see planAnyAgentWebRequest).
+ * settings, (UI-171) the sound file of a ticket's Audio / TTS card and (UI-214) taking a ticket's Quiz card
+ * (see planAnyAgentWebRequest).
  */
 class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowService {
 	declare readonly _serviceBrand: undefined;
@@ -106,6 +109,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 	private waiting: IWaitingRequest | undefined;
 	private details: AnyAgentWebDetails | undefined;
 	private webActions: AnyAgentWebActions | undefined;
+	private webQuiz: AnyAgentWebQuiz | undefined;
 	/** UI-198: the web chat's voice recordings being received / transcribed (in memory only, never stored) */
 	private readonly voiceUploads = new WebVoiceUploads((audio, mimeType, onProgress) => this.transcribeWebVoice(audio, mimeType, onProgress));
 
@@ -432,7 +436,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 		} else if (!paired) {
 			message = localize('anyagentWeb.statusMsg.none', "AnyAgent Web: this computer is not connected. Click Connect to Web at the bottom right.");
 		} else if (status.state === 'connected') {
-			message = localize('anyagentWeb.statusMsg.connected', "AnyAgent Web: connected to {0} as \"{1}\". The website can view your workspaces and tickets, run a ticket (like its Run button), read and continue your Agent Central chats, see or delete its memories, change the times of a ticket's Schedule card, answer the AI's permission requests, and play the sound of a ticket's Audio / TTS card. It cannot otherwise edit or delete tickets or templates.", host, name);
+			message = localize('anyagentWeb.statusMsg.connected', "AnyAgent Web: connected to {0} as \"{1}\". The website can view your workspaces and tickets, run a ticket (like its Run button), read and continue your Agent Central chats, see or delete its memories, change the times of a ticket's Schedule card, answer the AI's permission requests, play the sound of a ticket's Audio / TTS card, and take a ticket's quiz. It cannot otherwise edit or delete tickets or templates.", host, name);
 		} else if (status.state === 'unpaired') {
 			message = localize('anyagentWeb.statusMsg.unpaired', "AnyAgent Web: {0} does not know this computer any more (it was removed on the website). Click Connect to Web to connect it again.", host);
 		} else if (status.state === 'connecting') {
@@ -490,6 +494,11 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 		return this.webActions;
 	}
 
+	/** UI-214: the Quiz cards (created on first use). */
+	private quiz(): AnyAgentWebQuiz {
+		return this.webQuiz ??= this.instantiationService.createInstance(AnyAgentWebQuiz, this.actions());
+	}
+
 	private async handle(method: string, params: unknown): Promise<IAnyAgentWebResponse> {
 		const plan = planAnyAgentWebRequest(method, params);
 		switch (plan.kind) {
@@ -523,7 +532,8 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				} catch {
 					this.logService.warn(`[AnyAgentWeb] ${method}: could not add the page details`);
 				}
-				return { ok: true, result: answer };
+				// UI-214: the answers of a quiz only come from quiz.get (after Submit)
+				return { ok: true, result: stripQuizSecrets(answer, method === 'getHistory') };
 			}
 			case 'chatSend':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_SEND_COMMAND_ID, { text: plan.text, session_id: plan.sessionId, ...(plan.attachments ? { attachments: plan.attachments } : {}), ...(plan.thinking ? { thinking: plan.thinking } : {}), ...(plan.memory ? { memory: plan.memory } : {}), ...(plan.settings ? { settings: plan.settings } : {}) }) };
@@ -585,9 +595,9 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 			case 'runState':
 				return { ok: true, result: await this.actions().runState(plan.workspaceId, plan.ticketId) };
 			case 'workflow':
-				return { ok: true, result: await this.actions().workflow(plan.workspaceId, plan.ticketId) };
+				return { ok: true, result: stripQuizSecrets(await this.actions().workflow(plan.workspaceId, plan.ticketId)) };
 			case 'workflowNode':
-				return { ok: true, result: await this.actions().workflowNode(plan.workspaceId, plan.ticketId, plan.nodeId) };
+				return { ok: true, result: stripQuizSecrets(await this.actions().workflowNode(plan.workspaceId, plan.ticketId, plan.nodeId)) };
 			case 'scheduleGet':
 				return { ok: true, result: await this.actions().scheduleGet(plan.workspaceId, plan.ticketId) };
 			case 'scheduleSet':
@@ -601,7 +611,9 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 			case 'resumeWorkflow':
 				return { ok: true, result: await this.actions().resumeWorkflow(plan.workspaceId, plan.ticketId) };
 			case 'agentSteps':
-				return { ok: true, result: hasKey(plan.of, { cardId: true }) ? await this.actions().agentSteps(plan.of.workspaceId, plan.of.ticketId, plan.of.cardId, plan.request) : await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_STEPS_COMMAND_ID, { session_id: plan.of.sessionId, message_id: plan.of.messageId, request: plan.request }) };
+				return { ok: true, result: hasKey(plan.of, { cardId: true }) ? stripQuizSecrets(await this.actions().agentSteps(plan.of.workspaceId, plan.of.ticketId, plan.of.cardId, plan.request)) : await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_STEPS_COMMAND_ID, { session_id: plan.of.sessionId, message_id: plan.of.messageId, request: plan.request }) };
+			case 'quiz':
+				return { ok: true, result: await this.quiz().handle(plan.request) };
 			case 'answerDecision':
 				return { ok: true, result: await this.actions().answerDecision(plan.workspaceId, plan.ticketId, plan.decisionId, plan.buttonId, plan.stop) };
 		}
