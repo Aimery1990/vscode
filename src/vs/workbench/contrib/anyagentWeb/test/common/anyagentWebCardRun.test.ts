@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { planAnyAgentWebRequest } from '../../common/anyagentWebRequests.js';
 import {
-	agentCardStateForWeb, findWebCard, WEB_LIVE_TEXT_MAX, WEB_RUN_REPEAT_MS, WEB_RUNNABLE_CARD_BUTTONS, webCardRunMessage, webCardRunRefusal, webRunEndState, webRunTooSoon, workflowRunForWeb
+	agentCardStateForWeb, cardPermissionForWeb, findWebCard, parsePermissionKey, WEB_LIVE_TEXT_MAX, WEB_RUN_REPEAT_MS, WEB_RUNNABLE_CARD_BUTTONS, webCardRunMessage, webCardRunRefusal, webRunEndState, webRunTooSoon, workflowRunForWeb
 } from '../../common/anyagentWebCardRun.js';
 
 suite('AnyAgent Web: card Run, Stop and workflow Resume (UI-195 / ANYAG-0940)', () => {
@@ -93,5 +93,21 @@ suite('AnyAgent Web: card Run, Stop and workflow Resume (UI-195 / ANYAG-0940)', 
 		assert.deepStrictEqual(workflowRunForWeb({ status: 'waiting_human' }), { status: 'waiting_human', can_stop: true, can_resume: false });
 		assert.deepStrictEqual(workflowRunForWeb({ status: 'completed' }), { status: 'completed', can_stop: false, can_resume: false });
 		assert.deepStrictEqual(workflowRunForWeb({ status: 'stopped' }), { status: 'stopped', can_stop: false, can_resume: false });
+	});
+
+	test('UI-209: whose request a permission key names; the permission methods name a chat or a ticket, never both', () => {
+		assert.deepStrictEqual(parsePermissionKey('central:abc-1'), { kind: 'chat', sessionId: 'abc-1' });
+		assert.deepStrictEqual(parsePermissionKey('workflow:run_1#node-2#ai_agent_3'), { kind: 'node', runId: 'run_1', nodeId: 'node-2', cardId: 'ai_agent_3' });
+		assert.deepStrictEqual(parsePermissionKey('/w/C# notes/T-1#ai_agent_2'), { kind: 'card', folder: '/w/C# notes/T-1', cardId: 'ai_agent_2' });
+		assert.strictEqual(parsePermissionKey('nothing'), undefined);
+		assert.deepStrictEqual(planAnyAgentWebRequest('permission.waiting', { x: 1 }), { kind: 'permissionWaiting' });
+		const ticket = { workspace_id: 'W-0000', ticket_id: 'W-0001' };
+		assert.deepStrictEqual(planAnyAgentWebRequest('permission.answer', { ...ticket, request_id: 'r1', action: 'once' }), { kind: 'permissionAnswer', workspaceId: 'W-0000', ticketId: 'W-0001', requestId: 'r1', action: 'once' });
+		assert.deepStrictEqual(planAnyAgentWebRequest('permission.access', { ...ticket, left_out_key: 'l1', pin: '123456' }), { kind: 'permissionAccess', workspaceId: 'W-0000', ticketId: 'W-0001', target: { type: 'leftOut', id: 'l1' }, pin: '123456' });
+		assert.deepStrictEqual(planAnyAgentWebRequest('permission.grant', { ...ticket, session_id: 's1', request_id: 'r1', choice: 1 }), { kind: 'permissionGrant', sessionId: 's1', target: { type: 'request', id: 'r1' }, choice: 1 });
+		assert.strictEqual(planAnyAgentWebRequest('permission.answer', { ...ticket, session_id: 'not/an id', request_id: 'r1' }).kind, 'error');
+		assert.strictEqual(planAnyAgentWebRequest('permission.answer', { ticket_id: 'W-0001', request_id: 'r1' }).kind, 'error');
+		assert.deepStrictEqual(cardPermissionForWeb({}), {});
+		assert.deepStrictEqual(cardPermissionForWeb({ permission_answered: { id: 'r', by: 'your computer' }, left_out: ['l'] }), { permission_answered: { id: 'r', by: 'your computer' }, left_out: ['l'] });
 	});
 });

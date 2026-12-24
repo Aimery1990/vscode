@@ -58,6 +58,7 @@ import { DeliveryCheck } from './deliveryCheckRunner.js';
 import { DELIVERY_FINISH_NOW } from '../common/deliveryCheck.js';
 import { deliveryText, runShortfall } from '../common/deliveryState.js';
 import { registerLeftOut } from '../common/leftOutCalls.js';
+import { webAnsweredRequests } from '../../centeredChat/common/webAnsweredRequests.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE, AI_CALLER_PARAM } from '../../workflowsManager/common/humanDecision.js';
 import { withAiAgentTemplatePermission } from '../../workflowsManager/common/workflowTemplateInputs.js';
@@ -592,7 +593,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					noWait ||= !!a.noWaitAgain;
 				} else {
 					// CI-216: a protected location is told like any path outside the folders (the steps go back to the model on Continue)
-					const note = `Permission: ${permissionNoteText(request, a)}`;
+					// UI-209: " Answered on AnyAgent Web." when the click came from there
+					const note = `Permission: ${permissionNoteText(request, a)}${webAnsweredRequests.suffix(request.id)}`;
 					live.notices.push(note);
 					trace.push({ step: live.step, kind: 'notice', text: note });
 				}

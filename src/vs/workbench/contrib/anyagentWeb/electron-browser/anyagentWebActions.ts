@@ -21,6 +21,8 @@
  * - runCard / stopRun / resumeWorkflow (UI-195 / ANYAG-0940): one card's Run (and an AI Agent card's Continue), Stop
  *   and a paused workflow's Resume, through the same code as those buttons on the computer (see anyagentWebCardRun.ts).
  *   runTicket now runs workflow tickets too (their flowchart, like the ticket page's Run on the computer).
+ * - permission.answer / .access / .grant of an AI Agent card and permission.waiting (UI-209 / ANYAG-1032): the request a
+ *   card of the ticket, or of its workflow's run, waits on, through the code the chats use (webPermissionAnswers.ts).
  * Free text is masked with maskSecretsInTextForWeb; no local paths are sent here.
  */
 
@@ -58,9 +60,15 @@ import { readIntentTimeline } from '../../aiAgent/common/intentPlan.js';
 import { IWebSteps, IWebStepsRequest, webStepsOf } from '../../aiAgent/common/webSteps.js';
 import { runInProgressPath } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
-import { IHumanDecisionService } from '../../workflowsManager/common/humanDecision.js';
+import { permissionRequests } from '../../aiAgent/browser/permissionRequests.js';
+import { WebAccessTarget, webPermissionAnswers } from '../../aiAgent/browser/webPermissionAnswers.js';
+import { AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID, IWebChatListResult, webSafeText } from '../../centeredChat/common/agentCentralWebChat.js';
+import { webPermissionRequest } from '../../centeredChat/common/agentCentralWebPermission.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IPathService } from '../../../services/path/common/pathService.js';
+import { IHumanDecisionService, ticketFolderPathOf, ticketKeyOf } from '../../workflowsManager/common/humanDecision.js';
 import { decisionAnswerRefusal, decisionBelongsTo, decisionEndForWeb, decisionForWeb, IDecisionOwner, WEB_DECISION_BY, WEB_DECISION_END_KEPT_MS } from '../common/anyagentWebDecision.js';
-import { agentCardStateForWeb, findWebCard, IWebCardRunState, IWebRunnableCard, webCardRunMessage, webCardRunRefusal, webRunEndState, webRunTooSoon, workflowRunForWeb } from '../common/anyagentWebCardRun.js';
+import { agentCardStateForWeb, cardPermissionForWeb, findWebCard, IWebCardRunState, IWebNodePermission, IWebRunnableCard, IWebWaitingPermission, parsePermissionKey, webCardRunMessage, webCardRunRefusal, webRunEndState, webRunTooSoon, workflowRunForWeb } from '../common/anyagentWebCardRun.js';
 
 /** A ticket of a managed workspace, found by its ID. */
 interface IFoundTicket {
@@ -89,6 +97,8 @@ export class AnyAgentWebActions {
 	private readonly webCardRuns = new Map<string, IWebRun & { readonly cardId: string }>();
 	/** UI-195: when a ticket or card was last started from the web (a second tap within WEB_RUN_REPEAT_MS is refused) */
 	private readonly lastStarts = new Map<string, number>();
+	/** UI-209: where the website shows each waiting request (by request ID, while it waits) */
+	private readonly permissionPlaces = new Map<string, Pick<IWebWaitingPermission, 'where' | 'open'>>();
 
 	constructor(
 		private readonly details: AnyAgentWebDetails,
@@ -99,7 +109,9 @@ export class AnyAgentWebActions {
 		@INotificationService private readonly notificationService: INotificationService,
 		@ILogService private readonly logService: ILogService,
 		@IWorkflowExecutionService private readonly workflowExecution: IWorkflowExecutionService,
-		@IHumanDecisionService private readonly decisions: IHumanDecisionService
+		@IHumanDecisionService private readonly decisions: IHumanDecisionService,
+		@ICommandService private readonly commandService: ICommandService,
+		@IPathService private readonly pathService: IPathService
 	) { }
 
 	private async find(workspaceId: string, ticketId: string): Promise<IFoundTicket> {
@@ -446,6 +458,151 @@ export class AnyAgentWebActions {
 		return { answered: true, ticket_id: t.ticketId, decision_id: decisionId, label: maskSecretsInTextForWeb(button.label), ...(ended ? { ended: decisionEndForWeb(ended, maskSecretsInTextForWeb) } : {}) };
 	}
 
+	private home(): string | undefined {
+		try {
+			return this.pathService.userHome({ preferLocal: true }).fsPath;
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** UI-209: the ticket folders (keys) of a workflow run: its own workflow, then those of the runs that called it. */
+	private workflowFoldersOf(runId: string): string[] {
+		const out: string[] = [];
+		for (let run = this.workflowExecution.getRun(runId), n = 0; run && n < 20; run = run.parentRunId ? this.workflowExecution.getRun(run.parentRunId) : undefined, n++) {
+			const folder = ticketFolderPathOf(run.workflowUri);
+			if (folder && !out.includes(folder)) {
+				out.push(folder);
+			}
+		}
+		return out;
+	}
+
+	/** UI-209: whether a permission key is one of a card of this ticket or of a node its workflow runs. */
+	private ownsPermissionKey(t: IFoundTicket, key: string): boolean {
+		const k = parsePermissionKey(key);
+		if (k?.kind === 'node') {
+			return this.workflowFoldersOf(k.runId).some(f => ticketKeyOf(f) === ticketKeyOf(t.folder.toString()));
+		}
+		return k?.kind === 'card' && key === aiAgentLiveRuns.cardKey(t.folder.fsPath, k.cardId);
+	}
+
+	/** UI-209: the AI Agent cards in nodes of this workflow's run that wait for a permission or had one answered. */
+	private nodePermissions(t: IFoundTicket): IWebNodePermission[] {
+		const home = this.home();
+		return webPermissionAnswers.keys().flatMap(key => {
+			const k = parsePermissionKey(key);
+			if (k?.kind !== 'node' || !this.ownsPermissionKey(t, key)) {
+				return [];
+			}
+			return [{ node_id: k.nodeId, node_label: this.nodeLabel(k.runId, k.nodeId), card_id: k.cardId, ...webPermissionAnswers.state(key, home) }];
+		});
+	}
+
+	private nodeLabel(runId: string, nodeId: string): string {
+		return maskSecretsInTextForWeb(this.workflowExecution.getRun(runId)?.nodeStates?.[nodeId]?.nodeLabel || nodeId);
+	}
+
+	/** UI-209: the key of a request (or a left-out call) of this ticket; refused when it is not this ticket's. */
+	private async permissionKey(workspaceId: string, ticketId: string, target: WebAccessTarget): Promise<string> {
+		const t = await this.find(workspaceId, ticketId);
+		const key = webPermissionAnswers.keyOf(target);
+		if (!key) {
+			throw new Error('This request is not waiting any more.');
+		}
+		if (!this.ownsPermissionKey(t, key)) {
+			throw new Error(`This request does not belong to ${t.ticketId}. Nothing was answered.`);
+		}
+		return key;
+	}
+
+	/** permission.answer (UI-209): a button of the request a card of this ticket waits on. The first answer wins. */
+	async permissionAnswer(workspaceId: string, ticketId: string, requestId: string, action: string): Promise<unknown> {
+		return webPermissionAnswers.answer(await this.permissionKey(workspaceId, ticketId, { type: 'request', id: requestId }), requestId, action);
+	}
+
+	/** permission.access (UI-209): "Allow access…" of a card's request or left-out call; the PIN is checked here. */
+	async permissionAccess(workspaceId: string, ticketId: string, target: WebAccessTarget, pin: string | undefined, cancel: boolean): Promise<unknown> {
+		return webPermissionAnswers.access(await this.permissionKey(workspaceId, ticketId, target), target, pin, cancel, this.home());
+	}
+
+	/** permission.grant (UI-209): the access panel's choice for a card's request or left-out call. */
+	async permissionGrant(workspaceId: string, ticketId: string, target: WebAccessTarget, choice: unknown): Promise<unknown> {
+		return webPermissionAnswers.grant(await this.permissionKey(workspaceId, ticketId, target), target, choice);
+	}
+
+	/** permission.waiting (UI-209): every request waiting now, oldest first, and where the website shows it. */
+	async permissionsWaiting(): Promise<{ waiting: IWebWaitingPermission[] }> {
+		const all = permissionRequests.all();
+		const home = this.home();
+		const safe = (text: string) => webSafeText(text, home);
+		for (const id of [...this.permissionPlaces.keys()].filter(x => !all.some(r => r.id === x))) {
+			this.permissionPlaces.delete(id);
+		}
+		const waiting: IWebWaitingPermission[] = [];
+		for (const r of all) {
+			let place = this.permissionPlaces.get(r.id);
+			if (!place) {
+				place = await this.permissionPlace(r.key, safe).catch(() => ({ where: 'On your computer' }));
+				this.permissionPlaces.set(r.id, place);
+			}
+			// answered while its place was looked up: not waiting any more
+			if (permissionRequests.isWaiting(r.id)) {
+				const w = webPermissionRequest(r, undefined, 0, safe);
+				waiting.push({ id: r.id, heading: w.heading, icon: w.icon, who: safe(r.who), ...place });
+			}
+		}
+		return { waiting };
+	}
+
+	private async permissionPlace(key: string, safe: (text: string) => string): Promise<Pick<IWebWaitingPermission, 'where' | 'open'>> {
+		const k = parsePermissionKey(key);
+		if (k?.kind === 'chat') {
+			const list = await this.commandService.executeCommand<IWebChatListResult>(AGENT_CENTRAL_WEB_CHAT_LIST_COMMAND_ID);
+			return { where: list?.chats.find(c => c.id === k.sessionId)?.title || 'Chat', open: { session_id: k.sessionId } };
+		}
+		if (k?.kind === 'node') {
+			const node = this.nodeLabel(k.runId, k.nodeId);
+			for (const folder of this.workflowFoldersOf(k.runId)) {
+				const t = await this.ticketOfFolder(URI.parse(folder));
+				if (t) {
+					return { where: `${safe(t.name)} · ${node}`, open: { workspace_id: t.workspaceId, ticket_id: t.ticketId, node_id: k.nodeId, card_id: k.cardId } };
+				}
+			}
+			return { where: node };
+		}
+		const t = k ? await this.ticketOfFolder(URI.file(k.folder)) : undefined;
+		return t && k ? { where: safe(t.name), open: { workspace_id: t.workspaceId, ticket_id: t.ticketId, card_id: k.cardId } } : { where: 'On your computer' };
+	}
+
+	/** The ticket kept in `folder`, when a managed workspace has it (so the website can open it). */
+	private async ticketOfFolder(folder: URI): Promise<{ workspaceId: string; ticketId: string; name: string } | undefined> {
+		const root = await this.workspacesService.findWorkspaceRootUri(folder);
+		const code = root ? await this.workspacesService.resolveWorkspaceCode(root) : undefined;
+		if (!root || !code) {
+			return undefined;
+		}
+		const want = ticketKeyOf(folder.toString());
+		const walk = (nodes: readonly ITicketSubtreeNode[], folders: readonly ITicketSubtreeFolder[] | undefined): ITicketSubtreeNode | undefined => {
+			for (const n of nodes) {
+				const hit = n.resource && ticketKeyOf(n.resource.toString()) === want ? n : walk(n.children, n.folders);
+				if (hit) {
+					return hit;
+				}
+			}
+			for (const f of folders ?? []) {
+				const hit = walk(f.children, f.folders);
+				if (hit) {
+					return hit;
+				}
+			}
+			return undefined;
+		};
+		const summary = await this.workspacesService.getTicketSubtreeSummary(root);
+		const node = walk(summary.children, summary.folders);
+		return node?.ticketId ? { workspaceId: `${code}-0000`, ticketId: node.ticketId, name: node.title ? `${node.ticketId} ${node.title}` : node.ticketId } : undefined;
+	}
+
 	/** The workflow run the Workflow Editor's toolbar acts on (the active run of the workflow folder). */
 	private async activeWorkflowRun(t: IFoundTicket) {
 		try {
@@ -470,7 +627,8 @@ export class AnyAgentWebActions {
 			}
 			const web = this.webCardRuns.get(`${key}#${id}`);
 			const live = (card.type || '').toLowerCase() === 'ai_agent' ? aiAgentLiveRuns.get(aiAgentLiveRuns.cardKey(t.folder.fsPath, id)) : undefined;
-			const agent = live ? agentCardStateForWeb(live, maskSecretsInTextForWeb) : undefined;
+			const permission = live ? cardPermissionForWeb(webPermissionAnswers.state(live.key, this.home())) : {};
+			const agent = live ? { ...agentCardStateForWeb(live, maskSecretsInTextForWeb), ...permission } : undefined;
 			if (!web && !agent) {
 				if ((card.type || '').toLowerCase() === 'ai_agent' && await this.fileService.exists(joinPath(t.folder, ...runInProgressPath(id))) && await this.storedAgentProgress(t, card)) {
 					// CI-248: its last run was interrupted (AnyAgent closed or stopped working): Continue goes on from it
@@ -489,7 +647,7 @@ export class AnyAgentWebActions {
 			if (agent && (agent.state === 'running' || agent.state === 'waiting')) {
 				out[id] = { ...agent, ...(web?.state === 'running' ? { from_web: true } : {}) };
 			} else if (webState) {
-				out[id] = { ...webState, ...(agent?.can_continue ? { can_continue: true } : {}) };
+				out[id] = { ...webState, ...(agent?.can_continue ? { can_continue: true } : {}), ...permission };
 			} else if (agent) {
 				out[id] = agent;
 			}
@@ -509,6 +667,7 @@ export class AnyAgentWebActions {
 		// UI-195: what the web may stop or resume, and each card's run
 		const workflowRun = isWorkflowTicketType(t.node?.type) ? workflowRunForWeb(await this.activeWorkflowRun(t)) : undefined;
 		const cards = await this.cardsRunState(t, key);
+		const nodePermissions = this.nodePermissions(t);
 		// UI-197: the decisions this ticket (or its workflow's run) waits on, and the ones that ended lately
 		const owner = await this.decisionOwner(t);
 		const decisions = this.decisions.getPending().filter(p => decisionBelongsTo(p, owner)).map(p => decisionForWeb(p, maskSecretsInTextForWeb));
@@ -522,6 +681,7 @@ export class AnyAgentWebActions {
 			can_stop: webRun?.state === 'running' || !!workflowRun?.can_stop,
 			...(workflowRun ? { workflow_run: workflowRun } : {}),
 			cards,
+			...(nodePermissions.length ? { node_permissions: nodePermissions } : {}),
 			decisions,
 			decisions_ended: decisionsEnded,
 			live: live ? {

@@ -34,6 +34,8 @@
  * computer, checked there), Disconnect / Reconnect a place or one memory, delete this chat's memories (first the exact
  * files, then with confirm), Private on / off; `folders.list`
  * lists the folders of one folder for "Choose folder…" (read only, folders only, never protected ones).
+ * UI-209 (ANYAG-1032): the permission methods also answer the request of an AI Agent card (a ticket's, or a workflow node's)
+ * when `workspace_id` and `ticket_id` name it instead of `session_id`; `permission.waiting` lists what waits (read only).
  * UI-197 (ANYAG-0949): `answerDecision` answers a waiting Action Buttons (human decision) step with one of its own
  * options, or stops that run ("Stop this run"), like its buttons on the computer (see anyagentWebDecision.ts).
  * UI-208 (ANYAG-1026): `agent.steps` reads the steps of one chat answer or one AI Agent card (read only).
@@ -52,7 +54,7 @@ import { checkWebAudioOffset, checkWebAudioPath, IWebAudioPath } from './anyagen
 import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'runCard', 'stopRun', 'resumeWorkflow', 'memory.chat', 'folders.list', 'answerDecision', 'chat.transcribe', 'chat.models', 'chat.settings', 'chat.stop', 'agent.steps'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'permission.waiting', 'runCard', 'stopRun', 'resumeWorkflow', 'memory.chat', 'folders.list', 'answerDecision', 'chat.transcribe', 'chat.models', 'chat.settings', 'chat.stop', 'agent.steps'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -79,6 +81,9 @@ export function webChatSettingsParams(p: Record<string, unknown>): IWebChatSetti
 /** UI-194: what "Allow access…" is for: a waiting request, or the left-out call of a step. */
 export type IWebPermissionTarget = { readonly type: 'request'; readonly id: string } | { readonly type: 'leftOut'; readonly id: string };
 
+/** UI-194: the chat, or (UI-209) the ticket whose AI Agent card or workflow run, a permission request belongs to. */
+export type WebPermissionOwner = { readonly sessionId: string } | { readonly workspaceId: string; readonly ticketId: string };
+
 const PLAIN_ID = /^[A-Za-z0-9_-]{1,120}$/;
 /** CI-222: a group of the Memory list: "chat", "shared", "workspace:<CODE>". */
 const MEMORY_GROUP = /^(?:chat|shared|workspace:[A-Za-z0-9_-]{1,40})$/;
@@ -93,10 +98,12 @@ export type AnyAgentWebPlan =
 	/** CI-223: stop the running answer of a chat (its Stop on the website) */
 	| { readonly kind: 'chatStop'; readonly sessionId: string }
 	| { readonly kind: 'chatSettings'; readonly sessionId: string; readonly settings: IWebChatSettingsParams }
-	/** UI-194: a permission request of the chat `sessionId` (or a step's left-out call): answer / PIN / grant */
-	| { readonly kind: 'permissionAnswer'; readonly sessionId: string; readonly requestId: string; readonly action: string }
-	| { readonly kind: 'permissionAccess'; readonly sessionId: string; readonly target: IWebPermissionTarget; readonly pin?: string; readonly cancel?: boolean }
-	| { readonly kind: 'permissionGrant'; readonly sessionId: string; readonly target: IWebPermissionTarget; readonly choice: unknown }
+	/** UI-194 / UI-209: a permission request of a chat or of a ticket (or a step's left-out call): answer / PIN / grant */
+	| ({ readonly kind: 'permissionAnswer'; readonly requestId: string; readonly action: string } & WebPermissionOwner)
+	| ({ readonly kind: 'permissionAccess'; readonly target: IWebPermissionTarget; readonly pin?: string; readonly cancel?: boolean } & WebPermissionOwner)
+	| ({ readonly kind: 'permissionGrant'; readonly target: IWebPermissionTarget; readonly choice: unknown } & WebPermissionOwner)
+	/** UI-209: the requests waiting now, of every chat and card (read only; no path of a protected location) */
+	| { readonly kind: 'permissionWaiting' }
 	/** UI-198: a voice recording of the web chat (in parts), its transcription state, or dropping it */
 	| { readonly kind: 'voice'; readonly request: WebVoiceRequest }
 	/** UI-193: one image kept with a chat (read only) */
@@ -231,31 +238,36 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 			}
 			return { kind: 'chatSettings', sessionId, settings };
 		}
+		case 'permission.waiting':
+			return { kind: 'permissionWaiting' };
 		case 'permission.answer':
 		case 'permission.access':
 		case 'permission.grant': {
 			const sessionId = str(p.session_id);
 			const requestId = str(p.request_id);
 			const leftOutKey = str(p.left_out_key);
-			if (!sessionId || !PLAIN_ID.test(sessionId)) {
+			const workspaceId = str(p.workspace_id);
+			const ticketId = str(p.ticket_id);
+			const owner: WebPermissionOwner | undefined = sessionId && PLAIN_ID.test(sessionId) ? { sessionId } : !sessionId && workspaceId && ticketId ? { workspaceId, ticketId } : undefined;
+			if (!owner) {
 				return { kind: 'error', error: 'session_id is missing.' };
 			}
 			if (method === 'permission.answer') {
 				if (!requestId || !PLAIN_ID.test(requestId)) {
 					return { kind: 'error', error: 'request_id is missing.' };
 				}
-				return { kind: 'permissionAnswer', sessionId, requestId, action: str(p.action) ?? '' };
+				return { kind: 'permissionAnswer', ...owner, requestId, action: str(p.action) ?? '' };
 			}
 			const target: IWebPermissionTarget | undefined = requestId && PLAIN_ID.test(requestId) ? { type: 'request', id: requestId } : leftOutKey && PLAIN_ID.test(leftOutKey) ? { type: 'leftOut', id: leftOutKey } : undefined;
 			if (!target) {
 				return { kind: 'error', error: 'request_id or left_out_key is missing.' };
 			}
 			if (method === 'permission.grant') {
-				return { kind: 'permissionGrant', sessionId, target, choice: p.choice };
+				return { kind: 'permissionGrant', ...owner, target, choice: p.choice };
 			}
 			// the PIN is passed on as typed (only digits); it is checked on this computer
 			const pin = typeof p.pin === 'string' ? p.pin : undefined;
-			return { kind: 'permissionAccess', sessionId, target, ...(pin !== undefined ? { pin } : {}), ...(p.cancel === true ? { cancel: true } : {}) };
+			return { kind: 'permissionAccess', ...owner, target, ...(pin !== undefined ? { pin } : {}), ...(p.cancel === true ? { cancel: true } : {}) };
 		}
 		case 'chat.transcribe': {
 			const v = parseWebVoiceRequest(p);
