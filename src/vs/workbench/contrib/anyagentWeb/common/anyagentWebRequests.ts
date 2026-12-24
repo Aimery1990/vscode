@@ -39,6 +39,9 @@
  * UI-197 (ANYAG-0949): `answerDecision` answers a waiting Action Buttons (human decision) step with one of its own
  * options, or stops that run ("Stop this run"), like its buttons on the computer (see anyagentWebDecision.ts).
  * UI-208 (ANYAG-1026): `agent.steps` reads the steps of one chat answer or one AI Agent card (read only).
+ * UI-214 (ANYAG-1069): the `quiz.*` methods take a ticket's Quiz card: its questions (without the answers before Submit),
+ * submit, play counts, try again, media and the AI's score of a written answer; no question or setting can be changed
+ * (see anyagentWebQuiz.ts).
  */
 import { AgentCentralThinking, parseThinking } from '../../centeredChat/common/agentCentralThinking.js';
 import { IWebStepsRequest } from '../../aiAgent/common/webSteps.js';
@@ -47,6 +50,7 @@ import { orderByPins, parseWorkspacePins } from '../../workspacesExplorer/common
 import { ITicketSubtreeFolder, ITicketSubtreeNode } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
 import { describeRunFolder } from '../../workflowsManager/common/workflowRunFolder.js';
 import { checkWebScheduleSettings } from './anyagentWebSchedule.js';
+import { parseWebQuizRequest, WebQuizRequest } from './anyagentWebQuiz.js';
 import { parseWebVoiceRequest, WebVoiceRequest } from './anyagentWebVoice.js';
 import { isWebChatImageFile, IWebChatAttachment, parseWebChatAttachments } from '../../centeredChat/common/agentCentralWebAttachments.js';
 import { IPendingChatMemory, parsePendingChatMemory } from '../../centeredChat/common/agentMemoryLocation.js';
@@ -54,7 +58,7 @@ import { checkWebAudioOffset, checkWebAudioPath, IWebAudioPath } from './anyagen
 import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'permission.waiting', 'runCard', 'stopRun', 'resumeWorkflow', 'memory.chat', 'folders.list', 'answerDecision', 'chat.transcribe', 'chat.models', 'chat.settings', 'chat.stop', 'agent.steps'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'permission.waiting', 'runCard', 'stopRun', 'resumeWorkflow', 'memory.chat', 'folders.list', 'answerDecision', 'chat.transcribe', 'chat.models', 'chat.settings', 'chat.stop', 'agent.steps', 'quiz.get', 'quiz.submit', 'quiz.play', 'quiz.again', 'quiz.media', 'quiz.score'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -134,6 +138,8 @@ export type AnyAgentWebPlan =
 	| { readonly kind: 'answerDecision'; readonly workspaceId: string; readonly ticketId: string; readonly decisionId: string; readonly buttonId?: string; readonly stop: boolean }
 	/** UI-208: the steps of a chat answer or of an AI Agent card (read only) */
 	| { readonly kind: 'agentSteps'; readonly of: { readonly sessionId: string; readonly messageId: string } | { readonly workspaceId: string; readonly ticketId: string; readonly cardId: string }; readonly request: IWebStepsRequest }
+	/** UI-214: a Quiz card: read, submit, plays, try again, media, the AI's score of a written answer */
+	| { readonly kind: 'quiz'; readonly request: WebQuizRequest }
 	| { readonly kind: 'error'; readonly error: string };
 
 function str(v: unknown): string | undefined {
@@ -491,6 +497,15 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 				return { kind: 'error', error: offset.error };
 			}
 			return { kind: 'ttsAudio', workspaceId, ticketId, audio: audio.value, offset: offset.value };
+		}
+		case 'quiz.get':
+		case 'quiz.submit':
+		case 'quiz.play':
+		case 'quiz.again':
+		case 'quiz.media':
+		case 'quiz.score': {
+			const q = parseWebQuizRequest(method, p);
+			return q.ok ? { kind: 'quiz', request: q.request } : { kind: 'error', error: q.error };
 		}
 		case 'answerDecision': {
 			const workspaceId = str(p.workspace_id);

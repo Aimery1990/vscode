@@ -21175,6 +21175,16 @@ ${rawErr}
 						void this._persistCustomFieldQuietly(fieldKey, str);
 					}
 				},
+				// UI-214: saved from the phone while this page waits to reload (someone types here): the page's next save of the
+				// card is a change of that value, not a conflict with it (which would drop what is submitted here)
+				onSavedElsewhere: stored => {
+					card.setAttribute('data-quiz-json', stored);
+					for (const held of [this._customBase, this._lastParsedData?.customMetadata]) {
+						if (held) {
+							held[held[fieldKey] === undefined && fieldId && held[fieldId] !== undefined ? fieldId : fieldKey] = stored;
+						}
+					}
+				},
 				// (a submitted quiz is an answer, not a run of the ticket)
 				onSubmitted: result => this._markCardOwnRun(card, true, result.durationMs, undefined, false),
 				copyText: text => { void this._clipboardService.writeText(text); }
