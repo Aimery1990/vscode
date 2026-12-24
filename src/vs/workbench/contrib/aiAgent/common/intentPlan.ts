@@ -4,7 +4,9 @@
 
 import { isSameFile } from './fileProgress.js';
 import { deliveryFinal, itemShortfall } from './deliveryState.js';
+import { addCause, approachesText, approachLines, causeMissingMessage, countStep, findCauseMessage, goalLimitReached, gotNearer, IGoalRecord, mapGoals, MAX_CAUSE_REFUSALS, MAX_DIAGNOSE_CHANGES, newGoal, readGoals, spentText, takeApproaches } from './goalProgress.js';
 import { SKIPPED_READ_START } from './notRun.js';
+import { IResultFact, IStepCheckDue, IStepCheckReply, parseStepChecks, resultExcerpt, resultFact, STEP_CHECK_BATCH, STEP_CHECK_BATCH_MAX } from './stepCheck.js';
 
 /*
  * UI-188 (ANYAG-0916): "What matters is seeing how the AI thinks, not which tools it called."
@@ -53,6 +55,12 @@ import { SKIPPED_READ_START } from './notRun.js';
  *   real model was told "nothing was changed" for four finished pieces and then added things nobody asked for). While
  *   the run changed nothing at all, only "no change needed: <why>" counts;
  * - a change item that only reads gets a short reminder after REMIND_TO_WRITE_AFTER steps, then at growing distances.
+ *
+ * CI-256: a step's check is measured against what the step expected (stepCheck.ts). It goes to the last call of the turn
+ * before (reads of that turn share it), or to the steps it names by number; never to an older step of another turn.
+ *
+ * CI-255: an item that is split keeps its first title and done-when (`first`), and all its pieces belong to one goal
+ * (`goal`): what was tried for it and its limits are kept per goal (goalProgress.ts).
  */
 
 /** The fields every tool call may carry (taken out before the tool runs). */
@@ -114,7 +122,8 @@ export type IntentStepState = 'running' | 'ok' | 'failed' | 'blocked';
 export type ProgressLevel = 'back' | 'none' | 'little' | 'half' | 'most' | 'done' | 'forward' | 'unknown';
 /** UI-190: the parts of a step the model must give (the others are written by code). */
 export type StepPart = 'why' | 'expect' | 'check' | 'progress' | 'decision';
-export type DecisionKind = 'continue' | 'fix' | 'change' | 'split';
+/** `diagnose`, `cause` (CI-255): a change made only to find out why an approach failed; the cause that was found. */
+export type DecisionKind = 'continue' | 'fix' | 'change' | 'split' | 'diagnose' | 'cause';
 /** CI-249: what an item has to give: a change (files, tickets, templates) or an answer (anything else). */
 export type ItemOutput = 'change' | 'answer';
 /** CI-249: what a step produced; none: it only read, or its call changed nothing new. */
@@ -149,6 +158,8 @@ export interface IIntentPlan {
 	/** Item numbers (1-based) in the order to do them. */
 	readonly order: readonly number[];
 	readonly orderWhy?: string;
+	/** CI-259: the task or the card's rules ask for git commits (the plan call says so). */
+	readonly commits?: boolean;
 }
 
 export interface IIntentItem {
@@ -169,6 +180,15 @@ export interface IIntentItem {
 	/** CI-252: the check that is missing (state `unchecked`; also while a later round works on it); the item holds requirements that were left out. */
 	unchecked?: string;
 	readonly leftOut?: readonly string[];
+	/** CI-255: a piece of a split item: the title and done-when of the item in the first plan, and its number. */
+	readonly first?: IFirstGoal;
+	readonly goal?: number;
+}
+
+/** CI-255 */
+export interface IFirstGoal {
+	readonly title: string;
+	readonly doneWhen: string;
 }
 
 /** UI-190: whether a step moved its item forward (the model's words, else derived in code: `auto`). */
@@ -220,6 +240,8 @@ export interface IIntentStepEntry {
 	why?: string;
 	verdict?: StepVerdict;
 	verdictWhy?: string;
+	/** CI-256: `verdict` is no longer the AI's own check: what the AI had said, and what the result really shows. */
+	corrected?: { readonly said: StepVerdict; readonly why: string };
 	state: IntentStepState;
 	/** The model turn of the call. */
 	step: number;
@@ -253,7 +275,7 @@ export interface IIntentStepEntry {
 export type IIntentEntry =
 	| IIntentStepEntry
 	/** CI-247: `aside`: the item was set aside (no new approach yet); `back`: its second round (`only`: at once, it was the only item left). */
-	| { k: 'replan'; item: number; approach: string; why: string; answerNow?: boolean; capped?: boolean; order?: number[]; byModel?: boolean; fromStep?: number; aside?: boolean; back?: 'return' | 'only'; /** CI-249: the item (`was`: its title) was split into these item numbers. */ split?: number[]; was?: string; /** CI-249: a reminder to write after this many steps without output. */ remind?: number }
+	| { k: 'replan'; item: number; approach: string; why: string; answerNow?: boolean; capped?: boolean; order?: number[]; byModel?: boolean; fromStep?: number; aside?: boolean; back?: 'return' | 'only'; /** CI-249: the item (`was`: its title) was split into these item numbers. */ split?: number[]; was?: string; /** CI-249: a reminder to write after this many steps without output. */ remind?: number; /** CI-255: back at an approach that had failed (`approach`, `why`): its cause comes first; or no nearer to the goal (`why`). */ note?: 'circle' | 'stuck' | /** CI-259: a restore point was kept / the agent went back to one (`why`: which, and the files). */ 'kept' | 'wentBack' }
 	| { k: 'done'; item: number; evidence: string; coveredBy?: number };
 
 /** UI-190: the final evaluation (from the [eval] block of the final answer; missing parts filled from the steps). */
@@ -290,6 +312,8 @@ export interface IIntentTimeline {
 	/** CI-252: existing tests of changed files that did not run, or failed. */
 	testsNotRun?: string[];
 	readonly entries: IIntentEntry[];
+	/** CI-255: per item of the first plan that was worked on: what was tried for it (the AI Agent card). */
+	goals?: IGoalRecord[];
 	/** The run ended (the item states are final). */
 	ended?: boolean;
 	/** UI-190 */
@@ -315,12 +339,14 @@ export interface IStepFields {
 	readonly why?: string;
 	readonly verdict?: StepVerdict;
 	readonly verdictWhy?: string;
+	/** CI-256: checks that name their steps ("12 met: ...; 13 not: ..."). */
+	readonly checks?: readonly { readonly no: number; readonly verdict: StepVerdict; readonly why?: string }[];
 	/** item_done: the item and its evidence. */
 	readonly done?: IItemDone;
 	/** UI-190 */
 	readonly expect?: string;
 	readonly progress?: { readonly level: ProgressLevel; readonly why?: string; /** CI-249: a new finding the last call gave. */ readonly found?: string };
-	readonly decision?: { readonly kind?: DecisionKind; readonly why?: string; readonly fixStep?: number; readonly fixTarget?: string; readonly approach?: string; /** CI-249 */ readonly pieces?: readonly IIntentPlanItem[] };
+	readonly decision?: { readonly kind?: DecisionKind; readonly why?: string; readonly fixStep?: number; readonly fixTarget?: string; readonly approach?: string; /** CI-255: cause: the step that shows it. */ readonly step?: number; /** CI-249 */ readonly pieces?: readonly IIntentPlanItem[] };
 	/** UI-190: step_why was "same as above" / "same as below" (step_expect may say the same). */
 	readonly same?: 'above' | 'below';
 }
@@ -338,23 +364,26 @@ Rules:
 
 /** CI-249: the system prompt of the AI Agent card's plan call: small pieces, each with a result and its kind of output. */
 export const PIECES_PLAN_SYSTEM_PROMPT = `Before any work, read the user's request and list what they ask for. Reply with JSON only, no other text:
-{"items":[{"title":"<what is delivered, short>","done_when":"<one result that can be checked: a file with X exists, a command passes, a question is answered with evidence>","output":"change" or "answer","why_here":"<why at this place in the order and what it reuses from the items before it, one line>"}],"order":[<item numbers in the order to do them>],"order_why":"<one line>"}
+{"items":[{"title":"<what is delivered, short>","done_when":"<one result that can be checked: a file with X exists, a command passes, a question is answered with evidence>","output":"change" or "answer","why_here":"<why at this place in the order and what it reuses from the items before it, one line>"}],"order":[<item numbers in the order to do them>],"order_why":"<one line>","commits":true or false}
 Rules:
 1. A simple question or a small task is 1 item: do not pad it. Then leave out order, order_why and why_here.
 2. Split large work into small pieces, at most ${MAX_PLAN_PIECES} items in all. Each piece delivers one result; the first one already works in a simple form and the next ones add to it. Reading and planning are part of the piece that needs them, not items.
 3. output: "change" when files, tickets or templates must be created or edited; "answer" for anything else (findings, a report, something that is only run or checked).
 4. Order: put first the item whose result makes the others easier or already covers part of them; it need not be the order the user said them.
 5. Add nothing the request does not ask for (no extra features, samples or files). You have not read the files it names: done_when refers to such a file by name instead of guessing what it says.
-6. Write titles and lines in the user's language, in plain words.`;
+6. Write titles and lines in the user's language, in plain words.
+7. commits: true only when the request or the rules ask you to make git commits. They do not mention it, or forbid it: false.`;
 
 const cut = (t: string, max: number) => t.length > max ? `${t.slice(0, max)}\n... [cut]` : t;
 
 /** The user message of the plan call: the request (and a short context of the conversation before it). */
-export function buildPlanRequest(request: string, context: string | undefined, languageRule: string | undefined): string {
+export function buildPlanRequest(request: string, context: string | undefined, languageRule: string | undefined, rules?: string): string {
 	return [
 		...(context?.trim() ? ['=== THE CONVERSATION BEFORE (short) ===', cut(context.trim(), 3000), ''] : []),
 		'=== THE REQUEST ===',
 		cut(String(request ?? '').trim(), 6000),
+		// CI-259
+		...(rules?.trim() ? ['', '=== THE RULES (how to work; they are no items) ===', cut(rules.trim(), 3000)] : []),
 		'',
 		`List the items now (JSON only).${languageRule ? ` ${languageRule}` : ''}`
 	].join('\n');
@@ -426,7 +455,7 @@ export function parseIntentPlan(reply: string, request: string, pieces = false):
 		const items = pieces ? joinOver(all, MAX_PLAN_PIECES) : all.slice(0, MAX_PLAN_ITEMS);
 		if (items.length) {
 			const orderWhy = str(json.order_why ?? json.orderWhy);
-			return { plan: single({ items, order: validOrder(json.order, items.length), ...(orderWhy ? { orderWhy } : {}) }) };
+			return { plan: { ...single({ items, order: validOrder(json.order, items.length), ...(orderWhy ? { orderWhy } : {}) }), ...(pieces && json.commits === true ? { commits: true } : {}) } };
 		}
 	}
 	// text fallback: numbered or bulleted lines
@@ -545,7 +574,7 @@ export function planBlock(plan: IIntentPlan, light = false, pieces = false): str
 		return lines.join('\n');
 	}
 	// UI-190: the 7-part skeleton; a call without its parts is sent back, not run
-	lines.push(`Every tool call must carry (a call without them is sent back, not run): ${STEP_FIELDS.item}; ${STEP_FIELDS.why} (the reason, in the user's language); ${STEP_FIELDS.expect} (what it should return). From the 2nd call on, about the previous call: ${STEP_FIELDS.last} "met|partly|not: <why>", ${STEP_FIELDS.progress} "none|little|half|most|done: <why>", ${STEP_FIELDS.decision} "continue: <why>" or "fix <step number>: <why that step was wrong>" (this call fixes it) or "change: <new approach>, <why>". Steps are numbered by your calls that ran, from 1. When an item is finished, send ${STEP_FIELDS.done} "<number>: <one-line evidence>"; an item already covered by an earlier one may be marked done at once. Calls with one purpose (e.g. reading several files) may send ${STEP_FIELDS.why} and ${STEP_FIELDS.expect} "same as above" after the first one, which gives them in full (same item, at most ${MAX_GROUP_CALLS} calls, never on a change; their check comes once on the next turn).`);
+	lines.push(`Every tool call must carry (a call without them is sent back, not run): ${STEP_FIELDS.item}; ${STEP_FIELDS.why} (the reason, in the user's language); ${STEP_FIELDS.expect} (what it should return). From the 2nd call on, about the previous call: ${STEP_FIELDS.last} "met|partly|not: <why>" (met only if what its ${STEP_FIELDS.expect} said came back; that it ran is not enough), ${STEP_FIELDS.progress} "none|little|half|most|done: <why>", ${STEP_FIELDS.decision} "continue: <why>" or "fix <step number>: <why that step was wrong>" (this call fixes it) or "change: <new approach>, <why>". Steps are numbered by your calls that ran, from 1. When an item is finished, send ${STEP_FIELDS.done} "<number>: <one-line evidence>"; an item already covered by an earlier one may be marked done at once. Calls with one purpose (e.g. reading several files) may send ${STEP_FIELDS.why} and ${STEP_FIELDS.expect} "same as above" after the first one, which gives them in full (same item, at most ${MAX_GROUP_CALLS} calls, never on a change; their check comes once on the next turn).`);
 	if (pieces) {
 		// CI-249
 		lines.push([
@@ -671,7 +700,7 @@ function parseProgressLevel(value: string): { level?: ProgressLevel; why?: strin
  * UI-190: a decision text as its kind and parts: "continue: why", "fix 3: why it was wrong" ("fix step 3", "fix a.ts:
  * why"), "change: new approach, because why" (and the same words in Chinese). Anything else is a reason without a kind.
  */
-export function parseDecision(value: unknown): { kind?: DecisionKind; why?: string; fixStep?: number; fixTarget?: string; approach?: string; pieces?: IIntentPlanItem[] } {
+export function parseDecision(value: unknown): { kind?: DecisionKind; why?: string; fixStep?: number; fixTarget?: string; approach?: string; step?: number; pieces?: IIntentPlanItem[] } {
 	const t = str(value);
 	if (!t) {
 		return {};
@@ -716,6 +745,13 @@ export function parseDecision(value: unknown): { kind?: DecisionKind; why?: stri
 		const approach = (m ? m[1] : rest).trim();
 		const why = m?.[2].trim();
 		return { kind: 'change', ...(approach ? { approach } : {}), ...(why ? { why } : {}) };
+	}
+	// CI-255: "diagnose: what the check will show", "cause: the cause, shown by step 12"
+	const cause = /^\s*["'`]?(diagnose|cause)["'`]?\s*[:\uFF1A]\s*([\s\S]+)$/i.exec(t);
+	if (cause) {
+		const kind = cause[1].toLowerCase() as 'diagnose' | 'cause';
+		const shown = kind === 'cause' ? /\bstep\s*#?(\d+)/i.exec(cause[2]) : null;
+		return { kind, why: cause[2].trim(), ...(shown ? { step: Number(shown[1]) } : {}) };
 	}
 	return { why: t };
 }
@@ -780,7 +816,8 @@ export function stripStepFields(args: Record<string, unknown>, added: readonly s
 	const same: 'above' | 'below' | undefined = SAME_ABOVE.test(rawWhy) ? 'above' : SAME_BELOW.test(rawWhy) ? 'below' : undefined;
 	const why = same ? '' : rawWhy;
 	const expect = same && (SAME_ABOVE.test(rawExpect) || SAME_BELOW.test(rawExpect) || !rawExpect) ? '' : rawExpect;
-	const last = parseVerdict(raw[STEP_FIELDS.last]);
+	const checks = parseStepChecks(raw[STEP_FIELDS.last]);
+	const last = checks.length ? {} : parseVerdict(raw[STEP_FIELDS.last]);
 	const progress = parseProgress(raw[STEP_FIELDS.progress]);
 	const decision = parseDecision(raw[STEP_FIELDS.decision]);
 	const done = parseItemDone(raw[STEP_FIELDS.done]);
@@ -789,6 +826,7 @@ export function stripStepFields(args: Record<string, unknown>, added: readonly s
 		...(why ? { why } : {}),
 		...(last.verdict ? { verdict: last.verdict } : {}),
 		...(last.why ? { verdictWhy: last.why } : {}),
+		...(checks.length ? { checks } : {}),
 		...(done ? { done } : {}),
 		...(expect ? { expect } : {}),
 		...(progress.level ? { progress: { level: progress.level, ...(progress.why ? { why: progress.why } : {}), ...(progress.found ? { found: progress.found } : {}) } } : {}),
@@ -879,12 +917,16 @@ export function actionText(tool: string, args: Record<string, unknown>): string 
 		case 'run_ticket': return `Ran ticket ${id}`;
 		case 'read_run_log': return `Read the run log of ${id || 'the ticket'}`;
 		case 'run_command': return `Ran the command ${q(a.command ?? a.cmd)}`;
+		case 'restore_points': return a.action === 'restore' ? `${WENT_BACK}${str(a.point)}` : a.action === 'compare' ? `Compared ${f || 'the files'} with restore point ${str(a.point)}` : 'Looked at the restore points';
 		case 'edit_components': return `Changed the cards of ticket ${id}`;
 	}
 	const words = name.replace(/_/g, ' ');
 	const main = f || id || str(a.query ?? a.name ?? a.type ?? a.component_type ?? a.id ?? a.title ?? a.workspace_id);
 	return `${words.charAt(0).toUpperCase()}${words.slice(1)}${main ? ` (${clip(main, 60)})` : ''}`;
 }
+
+/** CI-259: the Action of a step that put files back. */
+const WENT_BACK = 'Went back to restore point ';
 
 /** The Result of a step whose call was a repeat of an earlier read. */
 const SKIPPED_STEP_RESULT = 'Skipped: the same as an earlier call';
@@ -1073,9 +1115,15 @@ export interface IReplanExtra {
 /** The user message of the re-plan call. */
 export function buildReplanRequest(request: string, timeline: IIntentTimeline, item: number, trigger: string, languageRule: string | undefined, extra?: IReplanExtra): string {
 	const it = timeline.items.find(i => i.n === item);
-	const tried = timeline.entries.filter(e => e.item === item && e.k !== 'done' && !(e.k === 'replan' && (e.split || e.remind))).map(e => e.k === 'step'
+	const tried = timeline.entries.filter(e => e.item === item && e.k !== 'done' && !(e.k === 'replan' && (e.split || e.remind || e.note))).map(e => e.k === 'step'
 		? `- ${e.tool}${e.why ? `: ${e.why}` : ''} -> ${e.state === 'failed' ? 'failed' : e.state === 'blocked' ? 'not run (repeat)' : 'ran'}${e.verdict ? `, verdict ${stepVerdict(e)}${e.verdictWhy ? ` (${e.verdictWhy})` : ''}` : ''}`
 		: `- changed approach: ${e.k === 'replan' ? e.approach : ''}`);
+	// CI-255: what was tried for the whole goal, not only the newest steps of this piece
+	const goal = timeline.goals?.find(g => g.n === (it?.goal ?? item));
+	const goalLines = goal ? [
+		...(it?.first ? [`It is a part of: ${it.first.title}${it.first.doneWhen ? ` (done when: ${it.first.doneWhen})` : ''}. That stays the goal.`] : []),
+		...(goal.approaches.length ? [approachesText(goal), 'A new approach is none of the failed ones.'] : [])
+	] : [];
 	return [
 		'=== THE USER\'S REQUEST (word for word) ===',
 		cut(String(request ?? '').trim(), 4000),
@@ -1086,6 +1134,7 @@ export function buildReplanRequest(request: string, timeline: IIntentTimeline, i
 		'',
 		`=== ITEM ${item}: ${it?.title ?? ''} ===`,
 		`Why it is checked now: ${trigger}`,
+		...goalLines,
 		// CI-249
 		...(extra && it?.output === 'change' ? [`Its output is a change. Made so far: ${it.made?.changes.length ? it.made.changes.slice(-10).join(', ') : 'nothing'}.`] : []),
 		...(extra?.repeated?.length ? ['These calls were repeated and brought nothing new:', ...extra.repeated.map(r => `- ${r}`)] : []),
@@ -1131,6 +1180,9 @@ export interface IIntentResumeItem extends IIntentPlanItem {
 	/** CI-252 */
 	readonly unchecked?: string;
 	readonly leftOut?: readonly string[];
+	/** CI-255 */
+	readonly first?: IFirstGoal;
+	readonly goal?: number;
 }
 
 /** The plan of a run that did not finish. `forRequest`: the request it was made from (another request gets a new plan; undefined: read from a record before CI-247). */
@@ -1140,6 +1192,10 @@ export interface IIntentResume {
 	readonly items: readonly IIntentResumeItem[];
 	readonly order: readonly number[];
 	readonly orderWhy?: string;
+	/** CI-255: what was tried per goal, and its counts. */
+	readonly goals?: readonly IGoalRecord[];
+	/** CI-259 */
+	readonly commits?: boolean;
 }
 
 /** At most this many lines of what was tried are kept per item, each cut to MAX_TRIED_CHARS. */
@@ -1168,10 +1224,17 @@ export function readIntentResume(value: unknown): IIntentResume | undefined {
 			round: count(it.round, 1, PLAN_ROUNDS), changes: count(it.changes, 0, MAX_REPLANS_PER_ITEM),
 			tried: Array.isArray(it.tried) ? it.tried.map(str).filter(Boolean).slice(-MAX_TRIED_LINES) : [],
 			// CI-249
-			...outputFields(it, str)
+			...outputFields(it, str),
+			...firstOf(it, str)
 		});
 	}
-	return { v: 1, ...(typeof r.forRequest === 'number' ? { forRequest: r.forRequest } : {}), items, order: validOrder(r.order, items.length), ...(r.orderWhy ? { orderWhy: str(r.orderWhy) } : {}) };
+	const goals = readGoals(r.goals);
+	return { v: 1, ...(typeof r.forRequest === 'number' ? { forRequest: r.forRequest } : {}), items, order: validOrder(r.order, items.length), ...(r.orderWhy ? { orderWhy: str(r.orderWhy) } : {}), ...(goals ? { goals } : {}), ...(r.commits === true ? { commits: true } : {}) };
+}
+
+/** CI-255: the first title and done-when of a piece, copied. */
+function firstOf(it: Pick<Partial<IIntentResumeItem>, 'first' | 'goal'>, f: (text: string) => string = t => t): { first?: IFirstGoal; goal?: number } {
+	return it.first && typeof it.first.title === 'string' && Number.isInteger(it.goal) ? { first: { title: f(it.first.title), doneWhen: f(it.first.doneWhen ?? '') }, goal: it.goal } : {};
 }
 
 /** CI-249: the output fields of an item, copied (`f`: applied to each text); empty for a plan without them. */
@@ -1189,7 +1252,7 @@ function outputFields(it: Pick<Partial<IIntentResumeItem>, 'output' | 'made' | '
 
 /** The saved plan with `f` applied to its texts (secrets are masked before it is saved). */
 export function mapIntentResume(r: IIntentResume, f: (text: string) => string): IIntentResume {
-	return { ...r, items: r.items.map(it => ({ ...it, title: f(it.title), doneWhen: f(it.doneWhen), ...(it.whyHere ? { whyHere: f(it.whyHere) } : {}), ...(it.evidence ? { evidence: f(it.evidence) } : {}), tried: it.tried.map(f), ...outputFields(it, f) })), ...(r.orderWhy ? { orderWhy: f(r.orderWhy) } : {}) };
+	return { ...r, items: r.items.map(it => ({ ...it, title: f(it.title), doneWhen: f(it.doneWhen), ...(it.whyHere ? { whyHere: f(it.whyHere) } : {}), ...(it.evidence ? { evidence: f(it.evidence) } : {}), tried: it.tried.map(f), ...outputFields(it, f), ...firstOf(it, f) })), ...(r.orderWhy ? { orderWhy: f(r.orderWhy) } : {}), ...(r.goals ? { goals: mapGoals(r.goals, f) } : {}) };
 }
 
 /** Where a saved plan stands, for the task of the next round (after {@link planBlock}). */
@@ -1209,7 +1272,7 @@ export function notDoneItems(t: IIntentTimeline | undefined): string[] {
 function triedOf(t: IIntentTimeline, n: number): string[] {
 	const lines = new Map<string, number>();
 	for (const e of t.entries) {
-		if (e.item !== n || e.k === 'done' || (e.k === 'replan' && !e.approach)) {
+		if (e.item !== n || e.k === 'done' || (e.k === 'replan' && (!e.approach || e.note))) {
 			continue;
 		}
 		const line = e.k === 'replan' ? `approach: ${e.approach}` : `${e.act ?? e.tool}${e.why ? ` (${e.why})` : ''} -> ${e.state === 'failed' ? 'failed' : e.state === 'blocked' ? 'not run (repeat)' : 'ran'}${e.verdict ? `, ${stepVerdict(e)}${e.verdictWhy ? `: ${e.verdictWhy}` : ''}` : ''}`;
@@ -1252,6 +1315,8 @@ export interface IReplanDue {
 	readonly item: number;
 	/** Plain words for the re-plan request. */
 	readonly trigger: string;
+	/** CI-255: the whole goal of the item is stuck (`trigger`: "no nearer to its goal after ..."). */
+	readonly goal?: true;
 }
 
 /** UI-190: the gate's answer for one call. */
@@ -1307,12 +1372,37 @@ export class IntentTracker {
 	/** item_done of change items without a change so far: decided when the results of the step are there. */
 	private pendingDone: { item: number; evidence: string; by: number }[] = [];
 	private wasSplit = false;
+	// CI-256
+	/** Per command / run: what came back, until it was compared with what was expected; its fact; the command (a later one is the same). */
+	private readonly results = new Map<number, { readonly text: string; readonly fact?: IResultFact; readonly key: string }>();
+	/** Commands whose exit code above 0 was what was expected. */
+	private readonly expectedExits = new Set<string>();
+	/** Per item: up to which step its commands were compared, and how many more until the next time. */
+	private readonly compared = new Map<number, { to: number; batch: number }>();
+	// CI-255
+	/** When the last step ended (the working time of a goal). */
+	private lastStepAt: number;
+	/** The new approach the AI just decided for, while approaches of the goal have failed. */
+	private turnedTo: { goal: number; approach: string } | undefined;
+	/** The model turn that may change something to find a cause. */
+	private diagnoseTurn: number | undefined;
+	/** Goals of which an item was finished or a command passed since the last check (only when that check gave no answer). */
+	private readonly movedByFact = new Set<number>();
+	// CI-259
+	/** The task asks for commits. */
+	readonly commits: boolean;
+	/** Finished items that were already told to the caller. */
+	private readonly told = new Set<number>();
+	/** Goals whose agent changed on without looking for the cause of a failed approach. */
+	private readonly noCauseSought = new Set<number>();
 
 	/**
 	 * `light` (UI-196, the Standard thinking level): the gate asks only Reason and Expected, and a one-item plan has no
 	 * gate at all. `twoRounds` (CI-247, the AI Agent card): an item without progress is set aside for a second round.
 	 */
-	constructor(plan: IIntentPlan, planNote?: string, private readonly light = false, private readonly twoRounds = false) {
+	constructor(plan: IIntentPlan, planNote?: string, private readonly light = false, private readonly twoRounds = false, private readonly now: () => number = Date.now) {
+		this.lastStepAt = now();
+		this.commits = !!plan.commits;
 		this.timeline = {
 			v: 1,
 			...(light ? { light: true } : {}),
@@ -1359,8 +1449,14 @@ export class IntentTracker {
 			this.rounds.set(it.n, saved.round);
 			this.replans.set(it.n, saved.changes);
 			this.triedBefore.set(it.n, saved.tried);
-			Object.assign(it, outputFields(saved));
+			Object.assign(it, outputFields(saved), firstOf(saved));
+			if (this.finished(it.n)) {
+				this.told.add(it.n);
+			}
 		});
+		if (r.goals) {
+			this.timeline.goals = mapGoals(r.goals, t => t);
+		}
 		this.active = undefined;
 		this.activate(this.nextOpen());
 	}
@@ -1378,9 +1474,23 @@ export class IntentTracker {
 				state: it.state === 'aside' || it.state === 'failed' ? 'aside' : left.includes(it.n) ? 'open' : it.state === 'done' ? 'done' : 'answered',
 				...(it.evidence && it.state !== 'failed' ? { evidence: it.evidence } : {}),
 				round: it.state === 'failed' ? 1 : this.roundOf(it.n), changes: it.state === 'failed' ? MAX_REPLANS_PER_ITEM : this.replansOf(it.n),
-				tried: this.tried(it.n), ...outputFields(it)
-			}))
+				tried: this.tried(it.n), ...outputFields(it), ...firstOf(it)
+			})),
+			...(this.timeline.goals?.length ? { goals: mapGoals(this.timeline.goals, t => t) } : {}),
+			...(this.commits ? { commits: true } : {})
 		};
+	}
+
+	/** CI-259: the items finished since the last call of this. */
+	takeFinished(): IIntentItem[] {
+		const fresh = this.timeline.items.filter(it => (it.state === 'done' || it.state === 'answered') && !this.told.has(it.n));
+		fresh.forEach(it => this.told.add(it.n));
+		return fresh;
+	}
+
+	/** CI-259: the line of a restore point that was kept, or that the agent went back to. */
+	noteRestore(note: 'kept' | 'wentBack', text: string, item = this.active ?? this.steps().at(-1)?.item ?? this.timeline.items[0].n): void {
+		this.timeline.entries.push({ k: 'replan', item, approach: '', why: text, note });
 	}
 
 	private activate(n: number | undefined): void {
@@ -1470,6 +1580,10 @@ export class IntentTracker {
 			this.gate_.rejected++;
 			return { run: false, message: `Not run: "same as above" needs a full ${STEP_FIELDS.why} right before it (same item, at most ${MAX_GROUP_CALLS} calls, never on a change). Send a full ${STEP_FIELDS.why} and ${STEP_FIELDS.expect}, then the same call again.` };
 		}
+		const noCause = this.causeMissing(fields, step, tool);
+		if (noCause) {
+			return { run: false, message: noCause };
+		}
 		// a group that goes on into the next turn gets its check once, after the group
 		const judging = this.gateFirstOfTurn && this.steps().some(e => e.step < step) && !same?.continuesFromLastTurn;
 		const missing: StepPart[] = [];
@@ -1480,7 +1594,7 @@ export class IntentTracker {
 			missing.push('expect');
 		}
 		if (judging && !this.light) {
-			if (!fields.verdict) {
+			if (!fields.verdict && !fields.checks?.length) {
 				missing.push('check');
 			}
 			if (!fields.progress) {
@@ -1520,19 +1634,22 @@ export class IntentTracker {
 		let judged: IIntentStepEntry | undefined;
 		let judgedTurn: IIntentStepEntry[] = [];
 		{
-			// the check judges a result the model has read: the newest step of an earlier model turn, of the item the call
-			// names (else the newest earlier step). Calls of one turn share it once; a check already given is never changed.
+			// the check judges a result the model has read: the newest step of the model turn before (CI-256: never an older one,
+			// also when the call goes on with another item), of the item the call names when that turn worked on it.
 			// UI-190: the other calls of that same turn (parallel calls, the same item) without a check get the same check
-			// and progress; the decision goes to the newest one. A step checked by the answer's [eval] still gets its decision.
-			const steps = this.steps().filter(e => e.step < step);
+			// and progress (CI-256: only reads, or calls that share one reason: a command or a change has its own result); the
+			// decision goes to the newest one. A step checked by the answer's [eval] still gets its decision.
+			const earlier = this.steps().filter(e => e.step < step);
+			const steps = earlier.filter(e => e.step === earlier.at(-1)!.step);
 			const ofItem = fields.item !== undefined ? steps.filter(e => e.item === fields.item) : [];
 			const prev = (ofItem.length ? ofItem : steps).at(-1);
-			const judging = !!fields.verdict || !!fields.progress || !!fields.decision || auto.some(p => p === 'check' || p === 'progress' || p === 'decision');
+			this.takeNumberedChecks(fields, earlier);
+			const judging = !!fields.verdict || !!fields.checks?.length || !!fields.progress || !!fields.decision || auto.some(p => p === 'check' || p === 'progress' || p === 'decision');
 			if (prev && !prev.decision && judging) {
 				judged = prev;
 				// the calls of that turn (same item) and of its group share the check
 				const turn = this.steps().filter(e => ((e.step === prev.step && e.item === prev.item) || (prev.group !== undefined && e.group === prev.group)) && !e.verdict && !e.decision);
-				judgedTurn = turn.length ? turn : [prev];
+				judgedTurn = (turn.length ? turn : [prev]).filter(s => s === prev || (s.group !== undefined && s.group === prev.group) || (onlyRead(s) && onlyRead(prev) && !callFailed(s)));
 				for (const s of judgedTurn) {
 					if (fields.verdict && !s.verdict) {
 						s.verdict = fields.verdict;
@@ -1555,8 +1672,11 @@ export class IntentTracker {
 				if (fields.progress?.found) {
 					this.addFinding(prev, fields.progress.found);
 				}
+				if (fields.verdict) {
+					judgedTurn.forEach(s => this.checkByFact(s));
+				}
 				if (fields.verdict && !(this.twoRounds && (prev.no ?? 0) <= (this.replanAt.get(prev.item) ?? 0))) {
-					this.notsInRow.set(prev.item, fields.verdict === 'not' ? (this.notsInRow.get(prev.item) ?? 0) + 1 : 0);
+					this.notsInRow.set(prev.item, stepVerdict(prev) === 'not' ? (this.notsInRow.get(prev.item) ?? 0) + 1 : 0);
 				}
 			}
 		}
@@ -1586,6 +1706,10 @@ export class IntentTracker {
 				judged.decision = { kind: 'change', ...(d.approach ? { approach: d.approach } : {}), ...(d.why ? { why: d.why } : {}) };
 				this.timeline.entries.push({ k: 'replan', item: judged.item, approach: d.approach ?? '', why: d.why ?? '', byModel: true, fromStep: judged.no });
 				this.notsInRow.delete(judged.item);
+				const g = this.twoRounds ? this.goalOf(judged.item) : undefined;
+				if (g?.approaches.some(a => a.outcome === 'failed') && d.approach) {
+					this.turnedTo = { goal: g.n, approach: d.approach };
+				}
 			} else if (d?.kind === 'fix') {
 				const wrong = this.resolveFixTarget(d.fixStep, d.fixTarget, judged);
 				judged.decision = { kind: 'fix', ...(wrong?.no !== undefined ? { fixStep: wrong.no } : {}), ...(d.why ? { why: d.why } : {}) };
@@ -1597,6 +1721,9 @@ export class IntentTracker {
 				// CI-249: the item this call works on is split (its first piece keeps the number, so this call belongs to it)
 				judged.decision = { kind: 'split', ...(d.approach ? { approach: d.approach } : {}) };
 				this.checks.push(this.splitItem(n, d.pieces ?? [], '', judged.no) ? this.splitText(n) : `Item ${n} was not split: a plan has at most ${MAX_RUN_PIECES} items.`);
+			} else if (d?.kind === 'diagnose' || d?.kind === 'cause') {
+				judged.decision = { kind: d.kind, ...(d.why ? { why: d.why } : {}) };
+				this.takeCause(fields, d.kind, n);
 			} else if (d?.kind === 'continue') {
 				judged.decision = { kind: 'continue', ...(d.why ? { why: d.why } : {}) };
 			} else {
@@ -1661,6 +1788,328 @@ export class IntentTracker {
 			}
 		}
 		return this.lastStep;
+	}
+
+	// ----- CI-256: a check is measured against what the step expected -----
+
+	/** The checks that name their steps; the AI may change its own check, not one the result spoke against. */
+	private takeNumberedChecks(fields: IStepFields, earlier: readonly IIntentStepEntry[]): void {
+		for (const c of fields.checks ?? []) {
+			const e = earlier.find(s => s.no === c.no);
+			if (!e || e.corrected) {
+				continue;
+			}
+			e.verdict = c.verdict;
+			if (c.why) {
+				e.verdictWhy = c.why;
+			} else {
+				delete e.verdictWhy;
+			}
+			e.progress ??= autoProgress(e);
+			this.checkByFact(e);
+			this.recountNots(e);
+			this.flagJudged(e);
+		}
+	}
+
+	/** A command that did not run to its end met nothing. */
+	private checkByFact(e: IIntentStepEntry): void {
+		const stopped = this.results.get(e.no ?? 0)?.fact?.stopped;
+		if (e.verdict === 'met' && stopped && !this.light) {
+			this.correct(e, 'not', stopped);
+		}
+	}
+
+	private correct(e: IIntentStepEntry, verdict: StepVerdict, why: string): void {
+		e.corrected = { said: e.verdict!, why: clip(why, MAX_TRIED_CHARS) };
+		e.verdict = verdict;
+		if (verdict === 'not') {
+			e.progress = { level: 'none', auto: true };
+			if (e.made === 'check') {
+				// "Passed: <command>" is no result of the item when it did not show what was expected
+				const checks = this.item(e.item)?.made?.checks;
+				checks?.splice(0, checks.length, ...checks.filter(c => c !== e.madeWhat));
+				e.made = 'none';
+				delete e.madeWhat;
+			}
+		}
+		this.checks.push(`Step ${e.no} counts as ${verdict === 'not' ? 'not met' : 'partly met'}, not as ${e.corrected.said}: ${e.corrected.why}.${e.expect ? ` It expected: ${clip(e.expect, 160)}.` : ''}`);
+	}
+
+	/** The "not" checks in a row of an item, after a check was given or corrected by number. */
+	private recountNots(e: IIntentStepEntry): void {
+		let n = 0;
+		for (const s of this.steps().filter(x => x.item === e.item && x.verdict && (x.no ?? 0) > (this.replanAt.get(e.item) ?? 0)).reverse()) {
+			if (stepVerdict(s) !== 'not') {
+				break;
+			}
+			n++;
+		}
+		this.notsInRow.set(e.item, n);
+	}
+
+	/** CI-255: whether steps must be compared with what they expected now, and the goal looked at; undefined: no. */
+	checkDue(): IStepCheckDue | undefined {
+		const last = this.steps().at(-1);
+		if (!this.twoRounds || this.light || !last) {
+			return undefined;
+		}
+		const goal = this.goalOf(last.item);
+		const at = this.comparedOf(goal.n);
+		const all = this.steps().filter(e => this.goalNo(e.item) === goal.n);
+		const since = all.filter(e => (e.no ?? 0) > at.to);
+		const judged = since.filter(e => this.results.has(e.no ?? 0) && e.state === 'ok' && e.verdict);
+		const limit = goalLimitReached(goal) || this.noCauseSought.has(goal.n);
+		const turn = this.turnedTo?.goal === goal.n ? this.turnedTo.approach : undefined;
+		if (!limit && !turn && judged.length < at.batch && !judged.some(e => this.isDoubt(e))) {
+			return undefined;
+		}
+		this.turnedTo = undefined;
+		// a step the AI has not checked yet is compared the next time
+		const to = Math.max(at.to, ...since.filter(e => e.verdict).map(e => e.no!));
+		const it = this.item(last.item);
+		return {
+			item: last.item, goal, to, ...(it && it.title !== goal.title ? { piece: it.title } : {}), ...(limit ? { limit } : {}), ...(turn ? { turn } : {}),
+			ask: judged.filter(e => e.verdict !== 'not' && !e.corrected).map(e => e.no!),
+			steps: all.filter(e => e.no! <= to && (limit || e.no! > at.to)).slice(-24).map(e => ({ e, ...(this.results.has(e.no!) ? { result: this.results.get(e.no!)!.text } : {}) }))
+		};
+	}
+
+	private comparedOf(n: number): { to: number; batch: number } {
+		let at = this.compared.get(n);
+		if (!at) {
+			this.compared.set(n, at = { to: 0, batch: STEP_CHECK_BATCH });
+		}
+		return at;
+	}
+
+	/** Checked "met", but the command ended with an exit code above 0 (not yet known to be what it expects). */
+	private isDoubt(e: IIntentStepEntry): boolean {
+		const r = this.results.get(e.no ?? 0);
+		return e.verdict === 'met' && !!r?.fact?.exit && !this.expectedExits.has(r.key);
+	}
+
+	/**
+	 * The reply to a due check (undefined: the call failed or could not be read: the AI is asked about a doubt itself).
+	 * Returns the item whose goal needs another strategy now (CI-255).
+	 */
+	applyCheck(due: IStepCheckDue, reply: IStepCheckReply | undefined): IReplanDue | undefined {
+		const at = this.comparedOf(due.goal.n);
+		const from = at.to;
+		at.to = due.to;
+		let wrong = 0;
+		for (const no of due.ask) {
+			const e = this.stepNo(no);
+			if (!e?.verdict) {
+				continue;
+			}
+			const said = reply?.steps.find(s => s.step === no);
+			const doubt = this.isDoubt(e);
+			if (said && RANK[said.check] < RANK[e.verdict]) {
+				wrong++;
+				this.correct(e, said.check, said.why);
+				this.recountNots(e);
+				this.flagJudged(e);
+			} else if (doubt && said) {
+				this.expectedExits.add(this.results.get(no)!.key);
+			} else if (doubt) {
+				this.checks.push(`Step ${no} ended with exit code ${this.results.get(no)!.fact!.exit}, but you checked it "met". It expected: ${clip(e.expect ?? '', 160)}. If that did not come back, send ${STEP_FIELDS.last} "${no} not: <why>".`);
+			}
+		}
+		const nearer = this.isNearer(due, reply, from);
+		at.batch = wrong || nearer === false ? STEP_CHECK_BATCH : reply ? Math.min(at.batch * 2, STEP_CHECK_BATCH_MAX) : at.batch;
+		for (const no of [...this.results.keys()].filter(n => n <= due.to && this.goalNo(this.stepNo(n)?.item ?? 0) === due.goal.n)) {
+			this.results.delete(no);
+		}
+		return this.lookAtGoal(due, reply, nearer);
+	}
+
+	// ----- CI-255: the goal of the items (goalProgress.ts) -----
+
+	private goalNo(n: number): number {
+		return this.item(n)?.goal ?? n;
+	}
+
+	private goalOf(n: number): IGoalRecord {
+		const no = this.goalNo(n);
+		const goals = this.timeline.goals ??= [];
+		let g = goals.find(x => x.n === no);
+		if (!g) {
+			const it = this.item(n);
+			goals.push(g = newGoal(no, it?.first?.title ?? it?.title ?? '', it?.first?.doneWhen ?? it?.doneWhen ?? ''));
+		}
+		return g;
+	}
+
+	/** Whether a check says that the goal got nearer, with a step that can show it; undefined: it did not say. */
+	private isNearer(due: IStepCheckDue, reply: IStepCheckReply | undefined, from: number): boolean | undefined {
+		if (!reply?.nearer) {
+			return undefined;
+		}
+		const e = reply.nearer.yes ? this.stepNo(reply.nearer.step) : undefined;
+		return !!e && e.no! > from && this.goalNo(e.item) === due.goal.n && e.state === 'ok' && stepVerdict(e) !== 'not';
+	}
+
+	private lookAtGoal(due: IStepCheckDue, reply: IStepCheckReply | undefined, nearer: boolean | undefined): IReplanDue | undefined {
+		const g = due.goal;
+		const { back, newlyFailed } = takeApproaches(g, reply?.approaches ?? [], this.stepCount, (step, after) => {
+			const e = this.stepNo(step);
+			return !!e && step > after && e.state === 'ok' && !e.change;
+		}, after => !!due.turn || this.steps().some(e => e.no! > after && this.goalNo(e.item) === g.n && e.made === 'change'));
+		// only when the check gave no answer: a finished item or a passed command since the last limit
+		const moved = this.movedByFact.has(g.n);
+		if (due.limit) {
+			this.movedByFact.delete(g.n);
+		}
+		const notSought = this.noCauseSought.delete(g.n);
+		if (nearer ?? (due.limit && moved)) {
+			gotNearer(g, !!due.limit);
+			return undefined;
+		}
+		const item = this.active !== undefined && this.goalNo(this.active) === g.n ? this.active : due.item;
+		let reason = notSought ? 'back at an approach that had failed, and its cause was not looked for' : due.limit ? spentText(g) : undefined;
+		if (due.limit) {
+			g.steps = g.ms = 0;
+		}
+		if (back && !g.cause && !reason) {
+			g.circles++;
+			// a goal is given up only when its steps or time are used up, never for a return alone
+			if (g.circles > 1 && g.misses < 3) {
+				reason = `back again at an approach that had failed (${back.what})`;
+			} else {
+				g.cause = { approach: back.n, since: this.stepCount, refused: 0, diagnosed: 0 };
+				this.notsInRow.delete(item);
+				this.timeline.entries.push({ k: 'replan', item, approach: back.what, why: back.why ?? '', note: 'circle' });
+				this.checks.push(findCauseMessage(g, back));
+				return undefined;
+			}
+		}
+		if (reason && !this.finished(item)) {
+			return { item, trigger: reason, goal: true };
+		}
+		if (newlyFailed) {
+			this.checks.push(`${approachesText(g)}\nDo not go back to a failed one without a new fact.`);
+		}
+		return undefined;
+	}
+
+	/** Why a change is not run now: the cause of a failed approach must be found first. Undefined: it may run. */
+	private causeMissing(fields: IStepFields, step: number, tool: string): string | undefined {
+		const item = fields.item !== undefined && this.item(fields.item) && !this.finished(fields.item) ? fields.item : this.active;
+		const g = this.twoRounds && item !== undefined ? this.goalOf(item) : undefined;
+		if (!g?.cause || !isChangeTool(tool) || this.diagnoseTurn === step) {
+			return undefined;
+		}
+		const d = fields.decision;
+		if (d?.kind === 'diagnose' && g.cause.diagnosed < MAX_DIAGNOSE_CHANGES) {
+			return undefined;
+		}
+		if (d?.kind === 'cause' && this.causeStep(g, d.step)) {
+			return undefined;
+		}
+		if (++g.cause.refused >= MAX_CAUSE_REFUSALS) {
+			// it does not look for the cause: the strategy changes instead
+			delete g.cause;
+			this.noCauseSought.add(g.n);
+			return undefined;
+		}
+		return causeMissingMessage(g, d?.kind === 'cause');
+	}
+
+	/** The step that can show the cause: run or read since the work went back to the failed approach. */
+	private causeStep(g: IGoalRecord, no: number | undefined): IIntentStepEntry | undefined {
+		const can = (e: IIntentStepEntry | undefined) => !!e && e.no! > (g.cause?.since ?? 0) && !e.change && e.state === 'ok';
+		const named = this.stepNo(no);
+		return can(named) ? named : this.steps().filter(can).at(-1);
+	}
+
+	private takeCause(fields: IStepFields, kind: 'diagnose' | 'cause', item: number): void {
+		const g = this.twoRounds ? this.goalOf(item) : undefined;
+		if (!g?.cause) {
+			return;
+		}
+		if (kind === 'diagnose') {
+			g.cause.refused = 0;
+			g.cause.diagnosed++;
+			this.diagnoseTurn = this.gateTurn;
+			return;
+		}
+		const shown = this.causeStep(g, fields.decision?.step);
+		if (shown && fields.decision?.why) {
+			addCause(g, fields.decision.why, shown.no!);
+		}
+	}
+
+	/**
+	 * A goal needs another strategy: 'call' (the re-plan call, with everything tried), 'aside' (all its open pieces wait
+	 * until the other items are finished), 'fresh' (nothing else is left: its second round now) or 'cap' (this piece could
+	 * not be finished). In this order; only getting nearer to the goal starts it again.
+	 */
+	startGoalChange(due: IReplanDue): 'call' | 'cap' | 'aside' | 'fresh' {
+		const g = this.goalOf(due.item);
+		g.misses++;
+		g.steps = g.ms = g.circles = 0;
+		g.stretch = 1;
+		delete g.cause;
+		this.notsInRow.delete(due.item);
+		this.replanAt.set(due.item, this.stepCount);
+		if (g.misses === 1 || g.misses === 3) {
+			this.timeline.entries.push({ k: 'replan', item: due.item, approach: '', why: due.trigger, note: 'stuck' });
+			return 'call';
+		}
+		const open = this.timeline.items.filter(it => this.goalNo(it.n) === g.n && !this.finished(it.n));
+		if (g.misses === 2) {
+			const others = this.timeline.items.filter(it => this.goalNo(it.n) !== g.n && !this.finished(it.n));
+			if (!others.length) {
+				this.startSecondRound(due.item);
+				return 'fresh';
+			}
+			for (const it of open) {
+				it.state = 'aside';
+				this.timeline.entries.push({ k: 'replan', item: it.n, approach: '', why: due.trigger, aside: true });
+			}
+			// the others come first, also those set aside before
+			const mine = open.map(it => it.n);
+			this.timeline.order = [...this.timeline.order.filter(n => !mine.includes(n)), ...this.timeline.order.filter(n => mine.includes(n))];
+			this.active = undefined;
+			this.activate(this.nextOpen());
+			return 'aside';
+		}
+		// the other pieces of it get one more window each
+		g.misses = 3;
+		const it = this.item(due.item);
+		if (it) {
+			it.state = 'failed';
+			it.evidence = due.trigger;
+		}
+		this.timeline.entries.push({ k: 'replan', item: due.item, approach: '', why: due.trigger, capped: true });
+		if (this.active === due.item || this.active === undefined) {
+			this.activate(this.nextOpen());
+		}
+		return 'cap';
+	}
+
+	/** What was tried for the goal of item `n`, for a message to the model. */
+	approachesNote(n: number): string {
+		const text = this.twoRounds ? approachesText(this.goalOf(n)) : '';
+		return text ? `\n${text}` : '';
+	}
+
+	/** The first goals of split items and what was tried, for the task of a new conversation (after a fold, on Continue). */
+	goalsBlock(): string {
+		const lines = (this.timeline.goals ?? []).flatMap(g => {
+			const pieces = this.timeline.items.filter(it => this.goalNo(it.n) === g.n);
+			if (!pieces.some(it => !this.finished(it.n))) {
+				return [];
+			}
+			const tried = approachesText(g);
+			return [
+				...(pieces.some(it => it.first) ? [`Items ${pieces.map(it => it.n).join(', ')} are parts of: ${planItemLine(g.n, g).replace(/^\d+\. /, '')}. That stays the goal.`] : []),
+				...(tried ? [tried] : []),
+				...g.approaches.filter(a => a.n === g.cause?.approach).map(a => findCauseMessage(g, a))
+			];
+		});
+		return lines.length ? `\n${lines.join('\n')}` : '';
 	}
 
 	/** UI-190: the step a "fix" decision names: its number, else the newest change of the named target, else the judged change step. */
@@ -1744,6 +2193,12 @@ export class IntentTracker {
 		if (text !== undefined || state === 'blocked') {
 			e.got = resultSentence(text ?? '', state);
 		}
+		if (state === 'ok' && text && e.no !== undefined && !e.change && !onlyRead(e)) {
+			// CI-256
+			const fact = resultFact(text);
+			const command = /"command"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(text)?.[1] ?? e.act ?? e.tool;
+			this.results.set(e.no, { text: resultExcerpt(text), ...(fact ? { fact } : {}), key: `${fact?.exit ?? 0} ${command}` });
+		}
 		if (e.change && e.no !== undefined) {
 			this.afterChange(e);
 		}
@@ -1752,6 +2207,12 @@ export class IntentTracker {
 		}
 		if (this.twoRounds) {
 			this.noteOutput(e, index, output);
+			const now = this.now();
+			countStep(this.goalOf(e.item), now - this.lastStepAt);
+			this.lastStepAt = now;
+			if (output?.passed) {
+				this.movedByFact.add(this.goalNo(e.item));
+			}
 		}
 	}
 
@@ -1891,11 +2352,14 @@ export class IntentTracker {
 		const { whyHere: _whyHere, ...old } = items[i];
 		const outputOf = (p: IIntentPlanItem) => p.output ?? old.output;
 		const first = pieces[0];
-		items[i] = { ...old, title: first.title, doneWhen: first.doneWhen, output: outputOf(first) };
+		// CI-255: the goal stays the item's first title and done-when, whatever it is split into
+		const goal = this.goalOf(n);
+		const part = { first: { title: goal.title, doneWhen: goal.doneWhen }, goal: goal.n };
+		items[i] = { ...old, title: first.title, doneWhen: first.doneWhen, output: outputOf(first), ...part };
 		const numbers = [n];
 		for (const p of pieces.slice(1)) {
 			const next = Math.max(...items.map(x => x.n)) + 1;
-			items.push({ n: next, title: p.title, doneWhen: p.doneWhen, ...(outputOf(p) ? { output: outputOf(p) } : {}), state: 'open' });
+			items.push({ n: next, title: p.title, doneWhen: p.doneWhen, ...(outputOf(p) ? { output: outputOf(p) } : {}), state: 'open', ...part });
 			// a split gives no new stalls (MAX_STALLS_PER_ITEM stays a hard total)
 			this.stalls.set(next, this.stalls.get(n) ?? 0);
 			numbers.push(next);
@@ -1912,7 +2376,7 @@ export class IntentTracker {
 	private splitText(n: number): string {
 		const e = [...this.timeline.entries].reverse().find(x => x.k === 'replan' && x.item === n && x.split);
 		const lines = e?.k === 'replan' ? (e.split ?? []).map(k => this.item(k)).filter((x): x is IIntentItem => !!x).map(x => planItemLine(x.n, x)) : [];
-		return `Item ${n} is split into smaller pieces:\n${lines.join('\n')}\nOrder: ${this.timeline.order.join(' → ')}. Finish item ${n} first.`;
+		return `Item ${n} is split into smaller pieces:\n${lines.join('\n')}\nOrder: ${this.timeline.order.join(' → ')}. Finish item ${n} first.${this.item(n)?.first ? ` The goal stays: ${this.item(n)!.first!.title}${this.item(n)!.first!.doneWhen ? ` (done when: ${this.item(n)!.first!.doneWhen})` : ''}.` : ''}`;
 	}
 
 	/** The items as they are now, for the task of a new conversation (empty when nothing was split). */
@@ -2078,6 +2542,12 @@ export class IntentTracker {
 		}
 		if (coveredBy !== undefined) {
 			it.coveredBy = coveredBy;
+		}
+		const goal = this.goalNo(n);
+		this.movedByFact.add(goal);
+		if (it.first?.doneWhen && !this.light && !this.timeline.items.some(x => this.goalNo(x.n) === goal && !this.finished(x.n))) {
+			// CI-255: the pieces are finished; the first done-when is still what was asked for
+			this.checks.push(`All parts of "${it.first.title}" are finished. It is done when: ${it.first.doneWhen}. If no result shows that yet, show it now or say what is missing.`);
 		}
 		this.timeline.entries.push({ k: 'done', item: n, evidence, ...(coveredBy !== undefined ? { coveredBy } : {}) });
 		this.notsInRow.delete(n);
@@ -2274,7 +2744,7 @@ export class IntentTracker {
 	}
 
 	/** The message the model gets after a re-plan (or the cap); ends with the language rule. `back`, `extra`: CI-247. */
-	replanMessage(n: number, outcome: 'cap' | 'aside' | IReplanDecision, languageRule?: string, back?: 'return' | 'only', extra = ''): string {
+	replanMessage(n: number, outcome: 'cap' | 'aside' | IReplanDecision, languageRule?: string, back?: 'return' | 'only', extra = '', goalWhy?: string): string {
 		const it = this.item(n);
 		const name = `item ${n}${it ? ` (${it.title})` : ''}`;
 		const next = this.active !== undefined && this.active !== n ? ` Go on with item ${this.active}.` : '';
@@ -2282,6 +2752,13 @@ export class IntentTracker {
 		const last = this.timeline.entries.at(-1);
 		if (typeof outcome === 'object' && last?.k === 'replan' && last.split) {
 			text = `PLAN CHANGE. ${this.splitText(n)}${outcome.why ? ` Why: ${outcome.why}` : ''}`;
+		} else if (goalWhy && outcome === 'aside') {
+			// CI-255
+			text = `PLAN CHANGE: ${name}${this.timeline.items.some(x => x.n !== n && x.state === 'aside' && this.goalNo(x.n) === this.goalNo(n)) ? ' and the other parts of its goal are' : ' is'} set aside for now: ${goalWhy}. You come back when the other items are finished.${next}`;
+		} else if (goalWhy && outcome === 'cap') {
+			text = `PLAN CHANGE: ${name} could not be finished: ${goalWhy}, also with other strategies. Stop working on it; in the final answer say it was not done and why.${next}`;
+		} else if (goalWhy && typeof outcome === 'object' && !outcome.answerNow) {
+			text = `CHANGE YOUR STRATEGY for ${name}: ${goalWhy}. Leave the way you were on. New approach: ${outcome.approach}${outcome.why ? ` Why: ${outcome.why}` : ''} First show with one small step that it can work.`;
 		} else if (outcome === 'aside') {
 			text = `PLAN CHANGE: ${name} is set aside for now after ${MAX_REPLANS_PER_ITEM} changes of approach. It is not given up: you come back to it when the other items are finished.${next}`;
 		} else if (back && outcome !== 'cap') {
@@ -2312,9 +2789,12 @@ export class IntentTracker {
 		if (this.timeline.items.length > 1) {
 			parts.push(this.statusLine());
 		}
-		const changes = this.steps().filter(e => e.step === step && e.change && e.state !== 'blocked');
-		if (changes.length) {
-			parts.push(changes.map(e => `[step ${e.no} = ${e.act}${e.state === 'failed' ? ': FAILED' : ''}]`).join(' '));
+		const ofStep = this.steps().filter(e => e.step === step && e.state !== 'blocked');
+		// CI-256: several calls, not only reads: each result needs its own check
+		const several = !this.light && ofStep.length > 1 && !ofStep.every(onlyRead);
+		const named = several ? ofStep : ofStep.filter(e => e.change);
+		if (named.length) {
+			parts.push(named.map(e => `[step ${e.no} = ${e.act}${e.state === 'failed' ? ': FAILED' : ''}]`).join(' ') + (several ? ` Check each by its number: ${STEP_FIELDS.last} "${ofStep[0].no} met: <why>; ${ofStep[1].no} not: <why>".` : ''));
 		}
 		// UI-196 (Standard): the lines asking for a "fix N" Decision are not sent (that field is not asked for)
 		const checks = this.checks.splice(0);
@@ -2453,6 +2933,8 @@ function callFailed(e: IIntentStepEntry): boolean {
 	return e.state === 'failed' || (e.state === 'blocked' && blockedWord(e, WORDS) === WORDS.blocked);
 }
 
+const RANK: Readonly<Record<StepVerdict, number>> = { not: 0, partly: 1, met: 2 };
+
 /** CI-251: the check of a step: a failed call never met anything, whatever the AI said (also in runs saved before). */
 export function stepVerdict(e: IIntentStepEntry): StepVerdict | undefined {
 	return e.verdict === 'met' && callFailed(e) ? 'not' : e.verdict;
@@ -2542,6 +3024,7 @@ export interface IntentWords {
 	readonly notDone: string;
 	readonly notFinished: string;
 	readonly verdict: Readonly<Record<StepVerdict, string>>;
+	readonly corrected: (said: StepVerdict) => string;
 	readonly noReason: string;
 	readonly changed: string;
 	readonly answerNow: string;
@@ -2609,6 +3092,10 @@ export interface IntentWords {
 	readonly idleSteps: (n: number) => string;
 	readonly split: string;
 	readonly remind: (steps: number) => string;
+	// CI-255
+	readonly firstGoal: string;
+	readonly tried: string;
+	readonly note: Readonly<Record<'circle' | 'stuck' | 'kept' | 'wentBack', string>>;
 }
 
 const WORDS: IntentWords = {
@@ -2620,6 +3107,7 @@ const WORDS: IntentWords = {
 	notDone: 'not done',
 	notFinished: 'not finished',
 	verdict: { met: 'met', partly: 'partly met', not: 'not met' },
+	corrected: (said: StepVerdict) => `(the AI had checked it "${said}")`,
 	noReason: 'Step without a reason',
 	changed: 'Changed approach',
 	answerNow: 'Answer with what is known',
@@ -2640,7 +3128,7 @@ const WORDS: IntentWords = {
 	notGiven: 'not given',
 	notChecked: 'not checked yet',
 	level: { back: 'went backwards', none: 'no progress', little: 'moved a little', half: 'about half done', most: 'mostly done', done: 'item done', forward: 'moved forward', unknown: 'not known' },
-	decision: { continue: 'Continue', fix: 'Fix', change: 'Change direction', split: 'Split into smaller pieces' },
+	decision: { continue: 'Continue', fix: 'Fix', change: 'Change direction', split: 'Split into smaller pieces', diagnose: 'Find the cause first', cause: 'Cause found' },
 	fixStep: (n: number) => `Fix step ${n}`,
 	fixDoneIn: (n: number) => `fixed in step ${n}`,
 	fixNotDone: 'not fixed yet',
@@ -2684,7 +3172,10 @@ const WORDS: IntentWords = {
 	noOwnChange: 'No change of its own',
 	idleSteps: (n: number) => `${n} produced nothing`,
 	split: 'Split into smaller pieces',
-	remind: (steps: number) => `Reminded to write a first version (${steps} steps without a change)`
+	remind: (steps: number) => `Reminded to write a first version (${steps} steps without a change)`,
+	firstGoal: 'First goal',
+	tried: 'Tried for this goal',
+	note: { circle: 'Back at an approach that had failed, so its cause comes first', stuck: 'Needs another strategy', kept: 'Restore point kept', wentBack: 'Went back to restore point' }
 };
 
 /**
@@ -2759,7 +3250,7 @@ export function entryText(t: IIntentTimeline, e: IIntentEntry): string {
 			const why = reasonOf(t, e);
 			const verdict = stepVerdict(e);
 			// CI-251: a failed call: what came back, not the AI's words for a success
-			const said = verdict === e.verdict ? e.verdictWhy : e.got;
+			const said = e.corrected ? `${e.corrected.why} ${w.corrected(e.corrected.said)}` : verdict === e.verdict ? e.verdictWhy : e.got;
 			const result = verdict ? `${w.verdict[verdict]}${said ? `${colon}${said}` : ''}` : e.state === 'running' ? w.running : e.state === 'failed' ? w.failed : e.state === 'blocked' ? blockedWord(e, w) : '';
 			return result ? `${why} → ${result}` : why;
 		}
@@ -2769,6 +3260,10 @@ export function entryText(t: IIntentTimeline, e: IIntentEntry): string {
 			}
 			if (e.remind) {
 				return w.remind(e.remind);
+			}
+			if (e.note) {
+				const body = [e.approach, e.why].filter(Boolean).join(': ');
+				return `${w.note[e.note]}${body ? `${colon}${body}` : ''}`;
 			}
 			if (e.split) {
 				return `${w.split}${colon}${e.split.map(n => t.items.find(i => i.n === n)).filter((i): i is IIntentItem => !!i).map(itemTitleText).join(', ')}${e.was ? ` (was${colon}${e.was})` : ''}${e.why ? `, ${w.because} ${e.why}` : ''}`;
@@ -2789,7 +3284,19 @@ export function entryText(t: IIntentTimeline, e: IIntentEntry): string {
 
 /** CI-249: whether a step only read (its tool neither changes nor runs anything). */
 function onlyRead(e: IIntentStepEntry): boolean {
-	return !e.change && !/(^|_)(run|execute|resume|stop)(_|$)/.test(shortTool(e.tool));
+	return !e.change && !/(^|_)(run|execute|resume|stop)(_|$)/.test(shortTool(e.tool)) && !e.act?.startsWith(WENT_BACK);
+}
+
+/** CI-255: the first title and done-when of a piece of a split item; undefined: the item is still what it was. */
+export function firstGoalText(it: IIntentItem): string | undefined {
+	const w = intentWords();
+	return it.first ? `${w.firstGoal}: ${it.first.title}${it.first.doneWhen ? ` (${w.doneWhen}: ${it.first.doneWhen})` : ''}` : undefined;
+}
+
+/** CI-255: what was tried for the goal, one line each, under its first item. */
+export function triedLines(t: IIntentTimeline, it: IIntentItem): string[] {
+	const g = t.goals?.find(x => x.n === it.n);
+	return g ? approachLines(g) : [];
 }
 
 /** CI-249: the steps that produced nothing must not look like progress: their check mark is not green. */
@@ -2881,7 +3388,7 @@ export function stepChain(t: IIntentTimeline, e: IIntentStepEntry): IChainLine[]
 	const verdict = stepVerdict(e);
 	if (verdict) {
 		// the AI's reason is already the Result line: the Check says the verdict only (no repeat)
-		lines.push({ part: 'check', label: w.part.check, text: `${w.verdict[verdict]}${e.verdictWhy && !byAi && verdict === e.verdict ? `${colon}${e.verdictWhy}` : ''}` });
+		lines.push({ part: 'check', label: w.part.check, text: e.corrected ? `${w.verdict[verdict]}${colon}${e.corrected.why} ${w.corrected(e.corrected.said)}` : `${w.verdict[verdict]}${e.verdictWhy && !byAi && verdict === e.verdict ? `${colon}${e.verdictWhy}` : ''}` });
 	} else if (ui190) {
 		const derived = e.state === 'failed' ? w.verdict.not : e.state === 'blocked' ? blockedWord(e, w) : '';
 		lines.push(pending ? { part: 'check', label: w.part.check, text: w.notChecked, kind: 'muted' } : { part: 'check', label: w.part.check, text: `${derived || w.notGiven} - ${w.autoMissing}`, kind: 'warn' });
@@ -2913,7 +3420,7 @@ export function stepChain(t: IIntentTimeline, e: IIntentStepEntry): IChainLine[]
 		} else if (d.kind === 'split') {
 			text = `${w.decision.split}${d.approach ? `${colon}${d.approach}` : ''}`;
 		} else {
-			text = `${w.decision.continue}${why}`;
+			text = `${w.decision[d.kind]}${why}`;
 		}
 		const missed = missing.has('decision');
 		lines.push({ part: 'decision', label: w.part.decision, text: d.auto ? (missed ? `${text} - ${w.autoMissing}` : `${text}${w.auto}`) : text, ...(d.auto ? { kind: missed ? 'warn' as const : 'auto' as const } : {}), ...(d.kind === 'fix' && d.fixedBy !== undefined ? { link: d.fixedBy } : {}) });
@@ -3087,9 +3594,17 @@ export function timelineText(t: IIntentTimeline): string {
 		if (g.entries.some(x => x.e.k === 'step' && x.e.no !== undefined)) {
 			lines.push(`  ${itemProgress(t, g.item.n).text}`);
 		}
+		const first = firstGoalText(g.item);
+		if (first) {
+			lines.push(`  ${first}`);
+		}
 		const made = itemMadeText(t, g.item);
 		if (made) {
 			lines.push(`  ${made}`);
+		}
+		const tried = triedLines(t, g.item);
+		if (tried.length) {
+			lines.push(`  ${w.tried}:`, ...tried.map(l => `    ${l}`));
 		}
 		const shortfall = itemShortfall(g.item);
 		if (shortfall) {

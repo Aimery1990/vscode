@@ -60,7 +60,7 @@ const TOOLS_LIMITS_EXPLAINED: readonly string[] = [
 	'1. Tickets: create, change, delete and run only inside "Tickets the agent may change".',
 	'2. Templates: only the templates of the agent\'s own workspace. No tool can run a template.',
 	'3. If the agent runs a ticket that has its own AI Agent card, that one may not start a third. A ticket can have any number of AI Agent cards.',
-	'4. Files and Commands: only inside "Folders the agent may use". Files that likely hold secrets (.env, keys) are never used. Commands run with your own permissions on this computer.',
+	'4. Files and Commands: only inside "Folders the agent may use". The workspace folder of the ticket can always be read. Files that likely hold secrets (.env, keys) are never used. Commands run with your own permissions on this computer.',
 	'5. Components: run one card directly, without a ticket. Shell, Python and Git also need Commands; SSH needs Remote computers (SSH); Browser and HTTP requests that send data need Web requests.'
 ];
 const ENV_EXPLAINED = 'Commands get your environment variables, except the ones whose names look like secrets (TOKEN, PASSWORD, API_KEY ...). To pass some of those on, list their names under the folders (comma separated).';
@@ -181,7 +181,7 @@ function checkOption(parent: HTMLElement, className: string, title: string, desc
 	const checkbox = append(row, $('input', { type: 'checkbox', style: 'width: 14px; height: 14px; margin: 0; accent-color: var(--vscode-button-background); grid-column: 1; grid-row: 1;' })) as HTMLInputElement;
 	const titleEl = append(row, $('span.ai-agent-option-title', { style: 'font-size: 12px; grid-column: 2; grid-row: 1; min-width: 0;' }, title));
 	if (description) {
-		append(row, $('span.ai-agent-option-desc', { style: `${HINT_STYLE} grid-column: 2; grid-row: 2; min-width: 0;` }, description));
+		append(row, $('span.ai-agent-option-desc', { style: `${HINT_STYLE} grid-column: 2; grid-row: 2; min-width: 0; white-space: pre-line;` }, description));
 	}
 	return { checkbox, titleEl };
 }
@@ -632,11 +632,11 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	scopeSelect.onchange = () => { config.agentScope = scopeSelect.value as AiAgentScope; emit('agentScope'); };
 
 	// CI-188: "Folders the agent may use" (shown when Files or Commands is ticked)
-	const foldersBox = field(root, 'Folders the agent may use', 'Files and commands work only inside these folders.', { label: 'About the folders', role: 'ai-agent-folders-info', lines: () => ['Files and commands work only inside these folders. Files that likely hold secrets (.env, keys) are never used.', 'Commands run with your own permissions on this computer, so tick "Run commands" only for goals you trust.', ENV_EXPLAINED] });
+	const foldersBox = field(root, 'Folders the agent may use', 'Files and commands work only inside these folders. The workspace folder of the ticket can always be read.', { label: 'About the folders', role: 'ai-agent-folders-info', lines: () => ['Files and commands work only inside these folders. Files that likely hold secrets (.env, keys) are never used.', 'The agent can always read the workspace folder of its ticket, also when it is not ticked: files with "Read files", and commands that only read. Private memories there stay closed. It asks you before it changes files there.', 'Commands run with your own permissions on this computer, so tick "Run commands" only for goals you trust.', ENV_EXPLAINED] });
 	foldersBox.classList.add('ai-agent-folders-field');
 	foldersBox.setAttribute('data-role', 'ai-agent-folders');
 	const useWs = () => config.agentUseWorkspaceFolder ?? fb.agentUseWorkspaceFolder ?? true;
-	const wsFolderOption = checkOption(foldersBox, 'ai-agent-folders-workspace', 'The workspace folder of the ticket', options.workspaceFolder ?? 'The folder of the workspace the ticket is in.', { 'data-role': 'ai-agent-folders-workspace' });
+	const wsFolderOption = checkOption(foldersBox, 'ai-agent-folders-workspace', 'The workspace folder of the ticket', `${options.workspaceFolder ?? 'The folder of the workspace the ticket is in.'}\nThe agent can always read it. Tick it to let the agent also change files there.`, { 'data-role': 'ai-agent-folders-workspace' });
 	wsFolderOption.checkbox.checked = useWs();
 	wsFolderOption.checkbox.disabled = ro;
 	wsFolderOption.checkbox.onchange = () => { config.agentUseWorkspaceFolder = wsFolderOption.checkbox.checked; emit('agentUseWorkspaceFolder'); renderMapDetails(); };
@@ -965,6 +965,8 @@ export interface IAiAgentRunViewState {
 	readonly intent?: IIntentTimeline;
 	/** CI-248: the last run was interrupted (AnyAgent closed or stopped working): what the card says about it. */
 	readonly interrupted?: IAiAgentRunInProgress;
+	/** CI-254: the card has a run log (also while it runs): opens it (undefined: no log, no button). */
+	readonly openLog?: () => void;
 }
 
 const CHANGE_ICONS: Readonly<Record<AiAgentChangeKind, ThemeIcon>> = {
@@ -1537,6 +1539,18 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		if (tools.length) {
 			parts.push(still('tools', tools, () => $('div.ai-agent-tools-used', { style: `${HINT_STYLE} word-break: break-word;` }, `Tools used: ${tools.join(', ')}`)));
 		}
+	}
+	if (state.openLog) {
+		parts.push(still('log', '', () => {
+			const row = $('div.acc-row.ai-agent-log-row', { style: 'display: flex;' });
+			const open = append(row, accButton('Open run log', 'secondary', { icon: Codicon.output, small: true, className: 'ai-agent-open-log-btn', attrs: { title: 'Every step of this run by plan item, also while it runs' } })) as HTMLButtonElement;
+			open.onclick = e => {
+				e.preventDefault();
+				e.stopPropagation();
+				view.state.openLog?.();
+			};
+			return row;
+		}));
 	}
 	if (rec && !done) {
 		parts.push(stillBy('error', '', host => renderRunError(host, rec)));

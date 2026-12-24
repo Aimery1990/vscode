@@ -21799,6 +21799,7 @@ export class WorkflowEditor extends EditorPane {
 
 		schemaInput.isFlowchartNodeMode = true;
 		schemaInput.nodeId = targetNodeId;
+		schemaInput.workflowUriProvider = () => this._workflowUri;
 		schemaInput.draftModule = draftModule;
 		// UI-134: the panel's "Node text" section (title and the line under it); an edit is saved at once, one undo step
 		const nodeText = readNodeText(node);

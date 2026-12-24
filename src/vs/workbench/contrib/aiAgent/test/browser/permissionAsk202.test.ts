@@ -75,7 +75,7 @@ suite('CI-202 read files by default, ask and go on', () => {
 		assert.match(read.args, /"path": "\/a\/b\.md"/);
 		assert.strictEqual(read.offerAll, false, 'CI-216: Allow all is in Settings');
 		const folder = buildPermissionRequest({ ...base, refusal: refusal('folder', '/repo/docs'), tool: 'anyagent_read_file', args: { path: '/repo/docs/p.md' }, folder: '/repo' });
-		assert.strictEqual(folder.alwaysLabel, 'Always allow: add folder /repo');
+		assert.strictEqual(folder.alwaysLabel, 'Always allow: add folder /repo (read and change)');
 		assert.match(folder.sentence, /needs the folder \/repo\.$/);
 		const write = buildPermissionRequest({ ...base, refusal: refusal('permission', 'files.change', 'Change files'), tool: 'anyagent_write_file', args: { path: 'a.ts' } });
 		assert.strictEqual(write.alwaysLabel, 'Always allow changing files');
@@ -154,7 +154,7 @@ suite('CI-202 read files by default, ask and go on', () => {
 		const got: IPermissionAnswer[] = [];
 		const box = renderPermissionRequest(host, r, a => got.push(a));
 		const buttons = Array.from(box.getElementsByTagName('button'));
-		assert.deepStrictEqual(buttons.map(b => b.textContent), ['Allow once', 'Always allow: add folder /repo', 'Don\'t allow']);
+		assert.deepStrictEqual(buttons.map(b => b.textContent), ['Allow once', 'Always allow: add folder /repo (read and change)', 'Don\'t allow']);
 		assert.match(box.textContent ?? '', /Agent Central wants to read \/repo\/a\.md/);
 		assert.match(box.textContent ?? '', /Outside this project/, 'CI-216: a read outside the project says so');
 		buttons[1].click();

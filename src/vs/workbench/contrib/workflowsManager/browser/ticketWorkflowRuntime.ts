@@ -9,7 +9,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { IComponentRunRequest, IComponentRunResult } from '../../aiAgent/browser/componentToolsRun.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { ICodingToolContext } from '../../aiAgent/common/codingTools.js';
-import { IPermissionAnswer, IShellConfirmAsk } from '../../aiAgent/common/permissionRequest.js';
+import { IPermissionAnswer, IShellConfirmAsk, requestFolders } from '../../aiAgent/common/permissionRequest.js';
 import { readCanvasLock } from '../common/workflowCanvasLock.js';
 import { CARD_FOLDERS_WHERE, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -74,7 +74,7 @@ import { buildDynamicListContextValue } from '../common/dynamicListValue.js';
 import { publishStoredComponentResults, ticketRunDescription, ticketRunOriginOf, ticketRunTitle } from '../common/ticketRunContext.js';
 import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain } from '../common/subWorkflowCallGraph.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
-import { AI_AGENT_TOOLS_VERSION, aiAgentAllowedFolders, aiAgentLimitsSetByCard, aiAgentValueAfterRun, effectiveAiAgentConfig, aiAgentRunSettingsMismatch, aiAgentRunSettingsOf, cardAiAgentConfig, failedAiAgentRunRecord, freestyleAiAgentSettings, hasCredentialReference, IAiAgentConfig, IAiAgentRunRecord, IAiAgentRunSettings, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_TOOLS_VERSION, aiAgentAllowedFolders, aiAgentReadFolders, aiAgentLimitsSetByCard, aiAgentValueAfterRun, effectiveAiAgentConfig, aiAgentRunSettingsMismatch, aiAgentRunSettingsOf, cardAiAgentConfig, failedAiAgentRunRecord, freestyleAiAgentSettings, hasCredentialReference, IAiAgentConfig, IAiAgentRunRecord, IAiAgentRunSettings, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
 import { aiAgentStepDetails, IAiAgentCardDeps, runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
 import { AI_AGENT_NODE_RUNS_DIR, compactAiAgentRecordForNode, nodeFullRunFileName, nodeFullRunFileText } from '../../aiAgent/common/aiAgentOutput.js';
 import { aiAgentReadsMemory, buildCardMemoryText, ICardMemoryText, isCardMemoryOn, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
@@ -83,6 +83,10 @@ import { instructionFilesBlock, readInstructionFiles } from '../../aiAgent/commo
 import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { AiAgentProgressSaver, readInterruptedRun } from '../../aiAgent/browser/aiAgentProgressSaver.js';
+import { AiAgentRunLogWriter, runLogFolderOfWorkflow } from '../../aiAgent/browser/aiAgentRunLogWriter.js';
+import { RunLogProtection } from '../../aiAgent/browser/runLogProtection.js';
+import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
+import { runLogBase } from '../../aiAgent/common/aiAgentRunLog.js';
 import { IAiAgentRunInProgress } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { AiAgentPermissionId } from '../../aiAgent/common/aiAgentToolGroups.js';
@@ -6906,10 +6910,13 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		// CI-188: the file and command tools with the card's "Folders the agent may use"; CI-189: and the component tools
 		let coding: IAiAgentCardDeps['coding'];
 		let persistGrant: IAiAgentCardDeps['persistGrant'];
+		let logProtection: RunLogProtection | undefined;
 		try {
 			const codingService = this.instantiationService.invokeFunction(accessor => accessor.get(ICodingToolsService));
 			let context: ICodingToolContext = {
 				allowedFolders: aiAgentAllowedFolders(config, wsFolder),
+				// CI-253: the workspace of the ticket (or the node) can always be read
+				readFolders: aiAgentReadFolders(config, wsFolder),
 				protectedFolders: await codingService.protectedFolders(),
 				permissions: config.agentTools,
 				keepEnvNames: config.agentKeepEnv,
@@ -6923,12 +6930,20 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				// CI-190: a refusal says where the user adds the folder / permission, and the agent stops (never grants itself)
 				whereToAddPermission: () => CARD_PERMISSIONS_WHERE,
 				refusalAdvice: CARD_REFUSAL_ADVICE,
-				workspaceFolder: wsFolder
+				workspaceFolder: wsFolder,
+				// CI-257: what the commands of this run leave running is closed when it ends
+				commandRunId: generateUuid()
 			};
+			// CI-254: what the log of the run never shows
+			const permissions = this.instantiationService.invokeFunction(a => a.get(IAgentPermissionsService));
+			logProtection = new RunLogProtection({ permissions, fileService: this.fileService, context: () => context, mayShowProtected: (toolId, args, ctx) => codingService.mayShowProtected(toolId, args, ctx) });
 			coding = {
+				endCommands: () => codingService.endCommandRun(context.commandRunId!),
 				get context() { return context; },
 				run: (toolId, args, token, ctx) => codingService.run(toolId, args, ctx ?? context, token),
 				overview: () => codingService.projectOverview(context),
+				// CI-259: restore points of the files the card changes
+				restorePoints: (key, id) => codingService.restorePoints(key, id, () => context),
 				suggestFolder: folder => codingService.suggestFolder(folder),
 				// CI-201: the paths and names of the final answer and the documents it wrote are looked up (no model call)
 				checkReferences: query => codingService.checkReferences(context, query),
@@ -6953,19 +6968,19 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					// (shown on the card afterwards); the run goes on with it right away
 					const f = where.node.field as IRuntimeCustomField & { agentFolders?: string[]; agentTools?: AiAgentPermissionId[]; agentToolsVersion?: number };
 					const patch: Record<string, unknown> = request.kind === 'folder'
-						? { agentFolders: [...new Set([...(Array.isArray(f.agentFolders) ? f.agentFolders : config.agentFolders ?? []), request.missing])] }
+						? { agentFolders: [...new Set([...(Array.isArray(f.agentFolders) ? f.agentFolders : config.agentFolders ?? []), ...requestFolders(request)])] }
 						: { agentTools: [...new Set([...(Array.isArray(f.agentTools) ? f.agentTools : config.agentTools), request.missing as AiAgentPermissionId])], agentToolsVersion: AI_AGENT_TOOLS_VERSION };
 					Object.assign(f, patch);
-					context = request.kind === 'folder' ? { ...context, allowedFolders: [...new Set([...context.allowedFolders, request.missing])] } : { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
+					context = request.kind === 'folder' ? { ...context, allowedFolders: [...new Set([...context.allowedFolders, ...requestFolders(request)])] } : { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
 					await this._patchNodeComponent(where.node.workflowUri, where.node.nodeId, String(f.id || fieldLabel), patch);
 					return;
 				}
 				if (freestyleCard && where.ticket) {
 					// CI-236: a Freestyle card keeps Always allow in its structure (its one set of settings), not in the value
 					const patch: IAiAgentConfig = request.kind === 'folder'
-						? { agentFolders: [...new Set([...(config.agentFolders ?? []), request.missing])] }
+						? { agentFolders: [...new Set([...(config.agentFolders ?? []), ...requestFolders(request)])] }
 						: { agentTools: [...new Set([...config.agentTools, request.missing as AiAgentPermissionId])], agentToolsVersion: AI_AGENT_TOOLS_VERSION };
-					context = request.kind === 'folder' ? { ...context, allowedFolders: [...new Set([...context.allowedFolders, request.missing])] } : { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
+					context = request.kind === 'folder' ? { ...context, allowedFolders: [...new Set([...context.allowedFolders, ...requestFolders(request)])] } : { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
 					const drop: (keyof IAiAgentConfig)[] = request.kind === 'folder' ? ['agentFolders'] : ['agentTools', 'agentToolsVersion', 'useWorkspaceMemory', 'agentToolsGrantedBy'];
 					drop.forEach(k => delete ticketConfig[k]);
 					Object.assign(field, patch);
@@ -6977,8 +6992,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					return;
 				}
 				if (request.kind === 'folder') {
-					ticketConfig.agentFolders = [...new Set([...(ticketConfig.agentFolders ?? config.agentFolders ?? []), request.missing])];
-					context = { ...context, allowedFolders: [...new Set([...context.allowedFolders, request.missing])] };
+					ticketConfig.agentFolders = [...new Set([...(ticketConfig.agentFolders ?? config.agentFolders ?? []), ...requestFolders(request)])];
+					context = { ...context, allowedFolders: [...new Set([...context.allowedFolders, ...requestFolders(request)])] };
 				} else {
 					ticketConfig.agentTools = [...new Set([...(ticketConfig.agentTools ?? config.agentTools), request.missing as AiAgentPermissionId])];
 					ticketConfig.agentToolsVersion = AI_AGENT_TOOLS_VERSION;
@@ -6993,6 +7008,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			goal: config.agentGoal, rules: config.agentInstructions, tools: config.agentTools,
 			credentialId: config.targetCredentialId, providerId: config.targetProvider, modelId: config.targetModel, auto: config.agentAutoModel
 		});
+		// CI-254: every step goes into a log file next to the ticket (or the workflow) while the card runs
+		const logPlace = this._aiAgentRunLogPlace(field.id || fieldLabel, where);
+		const runLog = logPlace && !aiAgentLiveRuns.isRunning(where.cardKey) ? new AiAgentRunLogWriter(logPlace.base, logPlace.folder, !!resume, this.fileService, this.logService, logProtection) : undefined;
 		let record: IAiAgentRunRecord;
 		try {
 			record = await runAiAgentCard({
@@ -7058,17 +7076,37 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				// CI-212: the limits the card holds (with a key on the user's own server, the others are No limit)
 				limitsSetByCard: aiAgentLimitsSetByCard(templateConfig, ticketConfig),
 				onProgress: onMessage,
-				...(where.saver ? { onStepDone: make => where.saver!.stepDone(make) } : {})
+				...(where.saver ? { onStepDone: make => where.saver!.stepDone(make) } : {}),
+				...(runLog ? {
+					runLog: { add: raw => runLog.add(raw), setSecret: apiKey => { runLog.protection.secret = apiKey; } },
+					onLogProblem: err => this.logService.warn(`[TicketWorkflowRuntime] The log of AI Agent '${fieldLabel}' misses an entry: ${err instanceof Error ? err.message : String(err)}`)
+				} : {})
 			});
 		} finally {
 			mainWindow.clearInterval(poll);
 			cts.dispose();
+			// CI-257: also when the run failed before its end (nothing to do after a normal end)
+			await coding?.endCommands?.();
+			await runLog?.end();
 			await where.saver?.end();
 		}
 		this.logService.info(`[TicketWorkflowRuntime] AI Agent '${fieldLabel}': ${summarizeAiAgentRun(record)}`);
 		const ticketValue = valueAfterRun(record);
 		const failed = record.stopReason !== 'done';
 		return { output: record.output, record, ticketValue, ...(failed ? { error: `AI Agent '${fieldLabel}': ${record.error || record.stopReason}` } : {}) };
+	}
+
+	/** CI-254: where the log of an AI Agent card's run goes: below its ticket, or below the workflow of its node. */
+	private _aiAgentRunLogPlace(cardId: string, where: { readonly ticket?: { readonly folder: URI; readonly currentFolder?: () => Promise<URI | undefined> }; readonly node?: { readonly workflowUri: URI; readonly nodeId: string } }): { base: string; folder: () => Promise<URI | undefined> } | undefined {
+		if (where.ticket) {
+			const { folder, currentFolder } = where.ticket;
+			return { base: runLogBase(cardId), folder: currentFolder ?? (async () => folder) };
+		}
+		if (where.node?.workflowUri.scheme === 'file') {
+			const folder = runLogFolderOfWorkflow(where.node.workflowUri);
+			return { base: runLogBase(cardId, where.node.nodeId), folder: async () => folder };
+		}
+		return undefined;
 	}
 
 	/**

@@ -432,7 +432,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 		} else if (!paired) {
 			message = localize('anyagentWeb.statusMsg.none', "AnyAgent Web: this computer is not connected. Click Connect to Web at the bottom right.");
 		} else if (status.state === 'connected') {
-			message = localize('anyagentWeb.statusMsg.connected', "AnyAgent Web: connected to {0} as \"{1}\". The website can view your workspaces and tickets, run a ticket (like its Run button), read and continue your Agent Central chats, see or delete its memories, change the times of a ticket's Schedule card, and play the sound of a ticket's Audio / TTS card. It cannot otherwise edit or delete tickets or templates.", host, name);
+			message = localize('anyagentWeb.statusMsg.connected', "AnyAgent Web: connected to {0} as \"{1}\". The website can view your workspaces and tickets, run a ticket (like its Run button), read and continue your Agent Central chats, see or delete its memories, change the times of a ticket's Schedule card, answer the AI's permission requests, and play the sound of a ticket's Audio / TTS card. It cannot otherwise edit or delete tickets or templates.", host, name);
 		} else if (status.state === 'unpaired') {
 			message = localize('anyagentWeb.statusMsg.unpaired', "AnyAgent Web: {0} does not know this computer any more (it was removed on the website). Click Connect to Web to connect it again.", host);
 		} else if (status.state === 'connecting') {
@@ -463,7 +463,10 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 			response = { ok: false, error: err instanceof Error ? err.message : String(err) };
 		}
 		// only the method and the outcome are logged (never parameters or results)
-		this.logService.info(`[AnyAgentWeb] ${request.method}: ${response.ok ? 'answered' : 'refused or failed'}`);
+		// (UI-209: an open page asks permission.waiting every few seconds: only a failure is logged)
+		if (!response.ok || request.method !== 'permission.waiting') {
+			this.logService.info(`[AnyAgentWeb] ${request.method}: ${response.ok ? 'answered' : 'refused or failed'}`);
+		}
 		await this.webService.respond(request.id, response);
 	}
 
@@ -530,11 +533,23 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 			case 'chatSettings':
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_CHAT_SETTINGS_COMMAND_ID, { session_id: plan.sessionId, settings: plan.settings }) };
 			// UI-194: the PIN is passed to the check on this computer only (the request log line names the method only)
+			// UI-209: or a request of an AI Agent card (a ticket's, or a workflow node's)
+			case 'permissionWaiting':
+				return { ok: true, result: await this.actions().permissionsWaiting() };
 			case 'permissionAnswer':
+				if (!hasKey(plan, { sessionId: true })) {
+					return { ok: true, result: await this.actions().permissionAnswer(plan.workspaceId, plan.ticketId, plan.requestId, plan.action) };
+				}
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_PERMISSION_ANSWER_COMMAND_ID, { session_id: plan.sessionId, request_id: plan.requestId, action: plan.action }) };
 			case 'permissionAccess':
+				if (!hasKey(plan, { sessionId: true })) {
+					return { ok: true, result: await this.actions().permissionAccess(plan.workspaceId, plan.ticketId, plan.target, plan.pin, plan.cancel === true) };
+				}
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_PERMISSION_ACCESS_COMMAND_ID, { session_id: plan.sessionId, target: plan.target, pin: plan.pin, cancel: plan.cancel }) };
 			case 'permissionGrant':
+				if (!hasKey(plan, { sessionId: true })) {
+					return { ok: true, result: await this.actions().permissionGrant(plan.workspaceId, plan.ticketId, plan.target, plan.choice) };
+				}
 				return { ok: true, result: await this.commandService.executeCommand(AGENT_CENTRAL_WEB_PERMISSION_GRANT_COMMAND_ID, { session_id: plan.sessionId, target: plan.target, choice: plan.choice }) };
 			// UI-198: a voice recording of the web chat (the audio is never logged, stored or sent to the AI)
 			case 'voice': {

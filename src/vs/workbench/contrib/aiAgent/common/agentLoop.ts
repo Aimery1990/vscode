@@ -9,6 +9,7 @@ import { IDeliveryVerdict } from './deliveryState.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IToolArgsProblem } from './toolArgs.js';
 import { IIntentResume, IIntentTimeline } from './intentPlan.js';
+import type { IRestoreKept } from './restorePoints.js';
 import { INotRun } from './notRun.js';
 
 /*
@@ -87,6 +88,8 @@ export interface IAgentToolOutcome {
 	readonly commandFailed?: true;
 	/** CI-251: the commits a command made. */
 	readonly commits?: readonly ICommitMade[];
+	/** CI-259: the call put files back to a restore point: the line for the timeline. */
+	readonly wentBack?: string;
 	/** CI-216: a short note for the step row (not for the model): "Read-only command, allowed automatically". */
 	readonly note?: string;
 	/** CI-217: protected items were left out of this result: the key of the call (the step row offers "Allow access…"). */
@@ -218,6 +221,8 @@ export interface IAgentToolGroupOptions {
 export interface IAgentIntentOptions {
 	/** The user's request word for word (Agent Central: the newest message; the AI Agent card: its Goal). It anchors every re-plan. */
 	readonly request: string;
+	/** CI-259: the card's rules (the plan call reads there whether commits are asked for). */
+	readonly rules?: string;
 	/** A short text of the conversation before it (Agent Central), so a follow-up question is understood. */
 	readonly context?: string;
 	/**
@@ -276,6 +281,8 @@ export type AgentLoopEvent =
 	| { readonly kind: 'tool_call'; readonly step: number; readonly call: IAgentToolCall }
 	| { readonly kind: 'tool_result'; readonly step: number; readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome; readonly durationMs: number }
 	| { readonly kind: 'notice'; readonly text: string }
+	/** CI-254: a call that was not taken (its step fields are missing, items are left): the model gets `text`; no step of the run */
+	| { readonly kind: 'sent_back'; readonly step: number; readonly call: IAgentToolCall; readonly text: string }
 	/** UI-188: the plan and its timeline changed (a copy of it) */
 	| { readonly kind: 'intent'; readonly timeline: IIntentTimeline }
 	| { readonly kind: 'usage'; readonly step: number; readonly usage: IAgentUsage; readonly total: IAgentUsage; /** CI-193: the model that used them */ readonly model?: string; /** CI-193: tokens per model so far */ readonly byModel?: Readonly<Record<string, IAgentUsage>> };
@@ -386,6 +393,10 @@ export interface IAgentLoopCallbacks {
 	 * the model before the next step as a normal tool call with its result. Taken once.
 	 */
 	takeToolExchanges?(): readonly IAgentToolExchange[];
+	/** CI-259: an item was finished: the caller keeps a restore point of the changed files (undefined: nothing changed since the last one). */
+	onItemFinished?(item: string): Promise<IRestoreKept | undefined>;
+	/** CI-259: the files the run changed that are not committed; asked only when the task asks for commits. */
+	notCommitted?(): Promise<readonly string[]>;
 	/** CI-248: a step ended (its tool calls ran) and the run goes on. `state` gives, when called, what a run that stops now would leave. */
 	onStepDone?(state: () => IAgentLoopState): void;
 }

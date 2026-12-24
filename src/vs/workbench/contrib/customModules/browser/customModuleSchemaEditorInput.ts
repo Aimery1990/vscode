@@ -28,6 +28,8 @@ export class CustomModuleSchemaEditorInput extends EditorInput {
 	public draftModule?: ICustomModule;
 	public isFlowchartNodeMode?: boolean;
 	public nodeId?: string;
+	/** Flowchart node mode (CI-254): the workflow this node belongs to (the logs of its AI Agent cards are next to it). */
+	public workflowUriProvider?: () => URI | undefined;
 	public workflowVariablesProvider?: () => Array<{ label: string; type: string; ticketType?: string }>;
 	public workflowRuntimeContextProvider?: () => Record<string, unknown>;
 	/** Same variables as `workflowRuntimeContextProvider`, with large spilled variables (`__anyagentVarRef__`) loaded back to their real values. */

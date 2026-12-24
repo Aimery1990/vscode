@@ -3,7 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 /*
- * UI-194 (ANYAG-0939): the AI's permission requests answered from AnyAgent Web (the phone or browser).
+ * UI-194 (ANYAG-0939): the AI's permission requests answered from AnyAgent Web (the phone or browser). UI-209: those of
+ * AI Agent cards (a ticket's, a workflow node's) too, with the same view and the same code (webPermissionAnswers.ts).
  *
  * - A request an Agent Central answer waits on (CI-202 / CI-216 / CI-217) is sent with chat.poll / chat.open as
  *   `permission`: the same heading, sentence, reason, call and buttons as on the computer. The website answers with
@@ -18,6 +19,7 @@
  * This file holds the pure parts: what the website gets, and the checks of what it sends.
  */
 
+import { CREDENTIAL_MASK } from '../../customModules/common/credentialVault.js';
 import { countdownTemplate, countdownText, countsDown, IPermissionAnswer, IPermissionRequest, PAUSED_TEXT } from '../../aiAgent/common/permissionRequest.js';
 
 /** A button of a request on the website (its words and what it answers). */
@@ -42,6 +44,8 @@ export interface IWebPermissionRequest {
 	readonly why?: string;
 	/** the folded box under the sentence ("The call: <tool>" and its parameters) */
 	readonly details?: { readonly summary: string; readonly text: string; readonly open: boolean };
+	/** UI-209: a value that looks like a key or a password is hidden in what the website shows (the page says so) */
+	readonly masked?: boolean;
 	readonly buttons: readonly IWebPermissionButton[];
 	/** the 10 s card: the seconds left (undefined: not counting any more); kept for a website older than `countdown` */
 	readonly countdown_ms?: number;
@@ -72,6 +76,13 @@ export interface IWebPermissionAnswered {
 	readonly note?: string;
 }
 
+/** The permission state of one chat or card for the website (chat.poll / chat.open, getRunState). */
+export interface IWebPermissionState {
+	readonly permission?: IWebPermissionRequest;
+	readonly permission_answered?: IWebPermissionAnswered;
+	readonly left_out?: readonly string[];
+}
+
 /** CI-246: what a website is told about a request that is not waiting any more. */
 export function answeredNote(a: IWebPermissionAnswered): string {
 	return a.note ?? answeredOnText(a.by);
@@ -87,6 +98,18 @@ export function answeredOnText(by: string): string {
 
 /** Shown on the website instead of the PIN box when no PIN is set (the PIN is set on the computer only). */
 export const WEB_SET_PIN_FIRST = 'Set a PIN on your computer first. Open "Allow access…" there once to set it; then you can allow access from here.';
+
+const masksIn = (t: string) => t.split(CREDENTIAL_MASK).length;
+
+/** UI-209: a protected location's path (also below the home folder) taken out of the AI's own words about the call. */
+function withoutPath(text: string, path: string | undefined): string {
+	if (!path) {
+		return text;
+	}
+	const inHome = path.replace(/^(?:\/Users|\/home)\/[^/]+(?=\/)/, '~');
+	const name = path.split(/[\\/]/).filter(Boolean).pop() ?? '';
+	return [path, inHome, name].filter(p => p.length > 1).reduce((t, p) => t.split(p).join('the protected location'), text);
+}
 
 function verbOf(tool: string): string {
 	if (/^anyagent_(write|edit|delete)_file$/.test(tool)) {
@@ -105,7 +128,7 @@ function verbOf(tool: string): string {
  */
 export function webPermissionRequest(r: IPermissionRequest, countdownEnd: number | undefined, now: number, safe: (t: string) => string): IWebPermissionRequest {
 	const icon = r.kind === 'protected' || r.kind === 'wait' || r.kind === 'private' ? 'lock' : r.kind === 'risk' ? 'warning' : r.outside ? 'folder-opened' : 'shield';
-	const base = { id: r.id, kind: r.kind, heading: r.heading ?? 'Permission needed', icon, ...(r.why ? { why: safe(r.why) } : {}) };
+	const base = { id: r.id, kind: r.kind, heading: r.heading ?? 'Permission needed', icon, ...(r.why ? { why: safe(withoutPath(r.why, r.hit?.path)) } : {}) };
 	const deny: IWebPermissionButton = { action: 'deny', label: r.denyLabel ?? 'Don\'t allow', title: 'Do not run it; the agent goes on without it', primary: false, icon: 'close' };
 	if (r.kind === 'private') {
 		// CI-222: private memories: the PIN on the website, then Once / For this chat (the computer checks the PIN)
@@ -122,14 +145,16 @@ export function webPermissionRequest(r: IPermissionRequest, countdownEnd: number
 			buttons: [{ action: 'access', label: 'Allow access…', title: 'Enter your PIN, then see what it is and choose what to allow, for how long and where', primary: true, icon: 'unlock' }, deny]
 		};
 	}
-	const details = { summary: r.details?.summary ?? `The call: ${r.tool}`, text: safe(r.details?.text ?? r.args), open: !!r.details?.open };
+	const call = r.details?.text ?? r.args;
+	const details = { summary: r.details?.summary ?? `The call: ${r.tool}`, text: safe(call), open: !!r.details?.open };
+	const masked = masksIn(details.text) > masksIn(call) || masksIn(safe(r.sentence)) > masksIn(r.sentence) ? { masked: true } : {};
 	if (r.kind === 'wait') {
 		const where = r.asker === 'central' ? 'in this chat' : 'in this run';
 		const left = countdownEnd !== undefined ? Math.max(0, countdownEnd - now) : undefined;
 		return {
 			...base,
 			...webCountdown(r, countdownEnd, now, ''),
-			details,
+			details, ...masked,
 			buttons: [
 				{ action: 'run_now', label: 'Run now', title: 'Run it now with the protected items left out', primary: true, icon: 'play' },
 				{ action: 'access', label: 'Allow access…', title: 'Enter your PIN, then choose what to allow, for how long and where', primary: false, icon: 'unlock' },
@@ -140,10 +165,10 @@ export function webPermissionRequest(r: IPermissionRequest, countdownEnd: number
 	}
 	const buttons: IWebPermissionButton[] = [{ action: 'once', label: r.onceLabel ?? 'Allow once', title: r.kind === 'confirm' ? 'Confirm the script and run this step now' : 'Run this one call now; ask again next time', primary: true, icon: 'check' }];
 	if (r.alwaysLabel) {
-		buttons.push({ action: 'always', label: r.alwaysLabel, title: r.alwaysTitle, primary: false });
+		buttons.push({ action: 'always', label: safe(r.alwaysLabel), title: safe(r.alwaysTitle ?? ''), primary: false });
 	}
 	buttons.push(deny);
-	return { ...base, sentence: safe(r.sentence), details, buttons };
+	return { ...base, sentence: safe(r.sentence), details, ...masked, buttons };
 }
 
 /** The answer of a button tapped on the website; undefined when this request has no such button. */

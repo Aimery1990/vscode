@@ -40,6 +40,8 @@ export interface IAiAgentProgress {
 	readonly savedAt: string;
 	/** CI-247: the plan, with the items set aside and the rounds each item had. */
 	readonly plan?: IIntentResume;
+	/** CI-259: where the restore points of the run are (browser/restorePointRun.ts). */
+	readonly restorePoints?: string;
 }
 
 /** The progress text is at most this long (it is saved in the card value and sent to the model on Continue). */
@@ -79,7 +81,8 @@ export function pickAiAgentProgress(v: unknown): IAiAgentProgress | undefined {
 		...(typeof o.notes === 'string' && o.notes.trim() ? { notes: o.notes } : {}),
 		totals: pickTotals(o.totals) ?? ZERO_TOTALS,
 		savedAt: typeof o.savedAt === 'string' ? o.savedAt : '',
-		...(readIntentResume(o.plan) ? { plan: readIntentResume(o.plan) } : {})
+		...(readIntentResume(o.plan) ? { plan: readIntentResume(o.plan) } : {}),
+		...(typeof o.restorePoints === 'string' && o.restorePoints ? { restorePoints: o.restorePoints } : {})
 	};
 }
 
@@ -133,7 +136,7 @@ export function whatWasDone(trace: readonly ITraceLike[], changes: readonly IAiA
 		}
 		switch (t.tool) {
 			case READ_FILE_TOOL: read.push(short(argOf(t.args, 'path') ?? '(a file)')); break;
-			case RUN_COMMAND_TOOL: commands.push(argOf(t.args, 'command') ?? '(a command)'); break;
+			case RUN_COMMAND_TOOL: if (!argOf(t.args, 'background_id')) { commands.push(argOf(t.args, 'command') ?? '(a command)'); } break;
 			case SEARCH_FILES_TOOL: searches.push(argOf(t.args, 'query') ?? ''); break;
 			case LIST_FILES_TOOL: listed.push(short(argOf(t.args, 'folder') ?? '.')); break;
 			// the files written are listed from the changes

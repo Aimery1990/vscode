@@ -137,7 +137,7 @@ export interface IAiAgentConfig {
 	limitsSetBy?: ILimitsRecord;
 	/** CI-188: folders (file system paths) the file and command tools may use besides the workspace folder. */
 	agentFolders?: string[];
-	/** CI-188: the workspace folder of the ticket is a folder the agent may use (default true). */
+	/** CI-188: the workspace folder of the ticket is a folder the agent may use (default true). CI-253: false: it may still read it. */
 	agentUseWorkspaceFolder?: boolean;
 	/** CI-188: environment variables passed on to its commands although their names look like secrets. */
 	agentKeepEnv?: string[];
@@ -417,6 +417,15 @@ export function aiAgentAllowedFolders(config: Pick<IResolvedAiAgentConfig, 'agen
 		}
 	}
 	return out;
+}
+
+/**
+ * CI-253: the folders a run may read beyond those: the workspace of its ticket (or of its workflow node), always. Empty
+ * when it is one of the allowed folders already, or no workspace is known.
+ */
+export function aiAgentReadFolders(config: Pick<IResolvedAiAgentConfig, 'agentFolders' | 'agentUseWorkspaceFolder'>, workspaceFolder: string | undefined): string[] {
+	const ws = workspaceFolder?.trim().replace(/[/\\]+$/, '');
+	return !ws || aiAgentAllowedFolders(config, workspaceFolder).includes(ws) ? [] : [ws];
 }
 
 /** One line of a run's step list. */

@@ -6,6 +6,7 @@ import { LcsDiff } from '../../../../base/common/diff/diff.js';
 import { IPath } from '../../../../base/common/path.js';
 import { IAccessRefusal } from './aiAgentAccessRefusal.js';
 import { projectMapEnabled, projectMapGuidance } from './projectMapTools.js';
+import type { IRestoreWatch } from './restorePoints.js';
 
 /*
  * CI-188 (ANYAG-0829): the seven file and command tools an AI can write code with. ONE implementation, shared by the
@@ -72,7 +73,7 @@ const PATH_DESC = 'Absolute path, or a path relative to the first allowed folder
 export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 	{
 		id: LIST_FILES_TOOL, displayName: 'List Files', permissions: ['files.read'], changes: false,
-		description: `Lists the files and folders under a folder (an allowed folder), depth-first, as "path/" for folders and "path (size)" for files. Skips ${DEFAULT_SKIPPED_FOLDERS.join(', ')} unless include_skipped is true. At most ${CODING_LIMITS.listMaxEntries} entries; then it says how many more there are.`,
+		description: `Lists the files and folders under a folder (one you may read), depth-first, as "path/" for folders and "path (size)" for files. Skips ${DEFAULT_SKIPPED_FOLDERS.join(', ')} unless include_skipped is true. At most ${CODING_LIMITS.listMaxEntries} entries; then it says how many more there are.`,
 		use: 'List files and folders under a folder (optional glob filter, depth).',
 		inputSchema: {
 			type: 'object',
@@ -117,7 +118,7 @@ export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 	},
 	{
 		id: WRITE_FILE_TOOL, displayName: 'Write File', permissions: ['files.create', 'files.change'], changes: true,
-		description: 'Writes the whole content of a file: creates it (and its missing parent folders) or replaces an existing file completely. A new file needs the "Create files" permission, replacing one "Change files". To change part of a file use anyagent_edit_file. Text that already exists elsewhere (another file, a section of one, a ticket field, a chat message): content {"copy": {...}} pastes it verbatim (see the COPY rule).',
+		description: 'Writes the whole content of a file: creates it (and its missing parent folders) or replaces an existing file completely. A new file needs the "Create files" permission, replacing one "Change files". To change part of a file use anyagent_edit_file. Names new syntax errors. Text that already exists elsewhere (another file, a section of one, a ticket field, a chat message): content {"copy": {...}} pastes it verbatim (see the COPY rule).',
 		use: 'Create a file or replace a file\'s whole content (creates parent folders).',
 		inputSchema: {
 			type: 'object',
@@ -130,7 +131,7 @@ export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 	},
 	{
 		id: EDIT_FILE_TOOL, displayName: 'Edit File', permissions: ['files.change'], changes: true,
-		description: 'Replaces old_text with new_text in an existing file. old_text must match the file exactly (spaces and line breaks too) and occur exactly once, unless replace_all is true; otherwise nothing is changed and the error says how many matches there are. Read the file first. A long new_text that exists elsewhere: {"copy": {...}} (see the COPY rule).',
+		description: 'Replaces old_text with new_text in an existing file. old_text must match the file exactly (spaces and line breaks too) and occur exactly once, unless replace_all is true; otherwise nothing is changed and the error says how many matches there are. Read the file first. The result shows the lines around the change, new syntax errors and functions that are gone. A long new_text that exists elsewhere: {"copy": {...}} (see the COPY rule).',
 		use: 'Replace an exact, unique piece of text in a file (or every match with replace_all).',
 		inputSchema: {
 			type: 'object',
@@ -155,16 +156,19 @@ export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 	},
 	{
 		id: RUN_COMMAND_TOOL, displayName: 'Run Command', permissions: ['commands.run'], changes: true,
-		description: `Runs a command line with this computer's shell (zsh / bash on macOS and Linux, cmd.exe on Windows) in cwd (an allowed folder), with the user's own permissions, no input and no terminal. Returns exit_code, stdout and stderr (long output: its start and its end, with the total size). Stops it and its child processes after timeout_sec (default ${CODING_LIMITS.commandDefaultTimeoutSec}, at most ${CODING_LIMITS.commandMaxTimeoutSec}). Variables whose names look like secrets are not passed on.`,
-		use: 'Run a shell command in an allowed folder (build, tests, git ...); returns exit code and output.',
+		description: `Runs a command line with this computer's shell (zsh / bash on macOS and Linux, cmd.exe on Windows) in cwd (an allowed folder; for a read-only command any folder you may read), with the user's own permissions, no input and no terminal. Returns exit_code, stdout and stderr (long output: its start and its end; all of it is in output_file, which you can read and search: no need for head / tail or a second run). Programs are closed by number (kill <pid>); pkill / killall close only what this run started. Stops it and its child processes after timeout_sec (default ${CODING_LIMITS.commandDefaultTimeoutSec}, at most ${CODING_LIMITS.commandMaxTimeoutSec}). With background: true it goes on while you work: the answer has a background_id to look at it, wait for it or stop it later. To keep a server running for later calls, end the line with "> server.log 2>&1 &"; the result names what still runs. Variables whose names look like secrets are not passed on.`,
+		use: 'Run a shell command in an allowed folder (build, tests, git ...); returns exit code and output. Slow ones: background: true, then look, wait or stop with background_id.',
 		inputSchema: {
 			type: 'object',
 			properties: {
 				command: { type: 'string', description: 'The command line, e.g. "npm test" or "python -m pytest -q".' },
 				cwd: { type: 'string', description: `The folder to run in. ${PATH_DESC} Default: the first allowed folder.` },
-				timeout_sec: { type: 'number', description: `Seconds before it is stopped. Default ${CODING_LIMITS.commandDefaultTimeoutSec}, at most ${CODING_LIMITS.commandMaxTimeoutSec}.` }
-			},
-			required: ['command']
+				timeout_sec: { type: 'number', description: `Seconds before it is stopped. Default ${CODING_LIMITS.commandDefaultTimeoutSec}, at most ${CODING_LIMITS.commandMaxTimeoutSec} (also the default in the background).` },
+				background: { type: 'boolean', description: 'true: do not wait for its end.' },
+				background_id: { type: 'string', description: 'Instead of command: the background command to look at (its new output, or its result).' },
+				wait_sec: { type: 'number', description: 'With background_id: wait up to this long for its end (default 20).' },
+				stop: { type: 'boolean', description: 'With background_id: stop it.' }
+			}
 		}
 	}
 ];
@@ -197,6 +201,16 @@ export function writePermissionFor(exists: boolean): CodingPermission {
 export interface ICodingToolContext {
 	/** Folders the tools may use (file system paths); the first one is the default folder. */
 	readonly allowedFolders: readonly string[];
+	/**
+	 * CI-253: folders the run may read (list, read, search, read-only commands) but not change: the workspace of an AI
+	 * Agent card. The coding tools service adds them to `allowedFolders` for the calls that only read.
+	 */
+	readonly readFolders?: readonly string[];
+	/**
+	 * CI-253: what stays closed inside them (set by the service with the folders above): private memories and the indexes
+	 * that name them. `folder`: the folder the user is asked for instead.
+	 */
+	readonly closedPaths?: readonly { readonly path: string; readonly folder: string }[];
 	/** Folders never used (AnyAgent's accounts, the app's user data ...). */
 	readonly protectedFolders?: readonly string[];
 	/** The permissions the run has (the card's ticked ones; Agent Central: by its settings). CI-189: all of them, not only files / commands. */
@@ -226,10 +240,16 @@ export interface ICodingToolContext {
 	readonly protectedWaitDone?: boolean;
 	/** CI-247: files to compare before and after a command that changes things (undefined: nothing is compared). */
 	readonly watchedFiles?: readonly string[];
+	/** CI-259: keeps the contents of the files the run changes (undefined: Agent Central, or a call outside a run). */
+	readonly restore?: IRestoreWatch;
+	/** CI-257: the run the commands belong to: what they leave running is closed when it ends. Undefined: it stays open. */
+	readonly commandRunId?: string;
 	/** CI-216: command lines the user allowed for this one call (Allow once). */
 	readonly approvedCommands?: readonly string[];
 	/** CI-216: protected locations the user allowed for this one call (Allow once). */
 	readonly approvedProtected?: readonly string[];
+	/** CI-254: every protected location counts, allowed or not (ICodingToolsService.mayShowProtected). */
+	readonly ignoreProtectedGrants?: boolean;
 	/**
 	 * CI-216: the protected location a real path is in (no grant covers it), set by the coding tools service. A hit is
 	 * refused with exactly the words of a path outside the folders; only the window learns it was protected.
@@ -345,6 +365,11 @@ function isInsideFolder(p: IPath, path: string, folder: string): boolean {
 	return rel === '' || (!rel.startsWith('..') && !p.isAbsolute(rel));
 }
 
+/** CI-253: the closed path `path` is, or is inside of (compared without case: macOS and Windows find it either way). */
+export function closedPathOf<T extends { readonly path: string }>(p: IPath, closed: readonly T[] | undefined, path: string): T | undefined {
+	return closed?.find(c => isInsideFolder(p, path.toLowerCase(), c.path.toLowerCase()));
+}
+
 /** A path the guard refused; `refusal` (CI-190) when adding a folder would allow it (not for secret files / AnyAgent's data). */
 export interface IPathRefusal {
 	readonly error: string;
@@ -424,6 +449,11 @@ export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw:
 		if (hit) {
 			return { ...outside(), protectedHit: hit };
 		}
+	}
+	const closed = closedPathOf(p, ctx.closedPaths, final);
+	if (closed) {
+		const error = `Refused: "${text}" is private, so ${ctx.who} may read it only after the user allows it.`;
+		return { error, refusal: { kind: 'folder', missing: closed.folder, whereToAdd: ctx.whereToAdd, error } };
 	}
 	const folder = folders.find(f => isInsideFolder(p, final, f));
 	if (!folder) {
@@ -515,7 +545,7 @@ export function headTail(text: string, max: number): { text: string; cut: number
 }
 
 /** The result of a command as the model reads it. */
-export function formatCommandResult(r: { exitCode: number; stdout: string; stderr: string; durationMs: number; timedOut: boolean; cancelled?: boolean; error?: string; stdoutBytes?: number; stderrBytes?: number }, command: string, cwd: string, timeoutSec: number): Record<string, unknown> {
+export function formatCommandResult(r: { exitCode: number; stdout: string; stderr: string; durationMs: number; timedOut: boolean; cancelled?: boolean; error?: string; stdoutBytes?: number; stderrBytes?: number }, command: string, cwd: string, timeoutSec: number, outputFile?: string): Record<string, unknown> {
 	const out = headTail(r.stdout ?? '', CODING_LIMITS.commandStdoutChars);
 	const err = headTail(r.stderr ?? '', CODING_LIMITS.commandStderrChars);
 	const status = r.timedOut ? `stopped after the time limit of ${timeoutSec} s (it and its child processes were killed)` : r.cancelled ? 'stopped by the user (Stop)' : r.exitCode === 0 ? 'succeeded' : r.exitCode === -1 ? 'could not start' : `failed with exit code ${r.exitCode}`;
@@ -526,9 +556,10 @@ export function formatCommandResult(r: { exitCode: number; stdout: string; stder
 		exit_code: r.exitCode,
 		status,
 		duration_ms: r.durationMs,
+		...(outputFile ? { output_file: outputFile } : {}),
 		stdout: out.text,
 		stderr: err.text,
-		output_size: `stdout ${r.stdoutBytes ?? (r.stdout ?? '').length} bytes, stderr ${r.stderrBytes ?? (r.stderr ?? '').length} bytes${out.cut || err.cut ? ' (the middle of long output is left out above)' : ''}`,
+		output_size: `stdout ${r.stdoutBytes ?? (r.stdout ?? '').length} bytes, stderr ${r.stderrBytes ?? (r.stderr ?? '').length} bytes${out.cut || err.cut ? ` (the middle of long output is left out above${outputFile ? '; output_file has all of it' : ''})` : ''}`,
 		...(r.error && !r.timedOut ? { error: r.error } : {})
 	};
 }
@@ -605,7 +636,7 @@ export function unifiedDiff(path: string, before: string | undefined, after: str
  * CI-188: the part of a system prompt (AI Agent card and Agent Central) that says how to work with the file and command
  * tools, and which folders they may use.
  */
-export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]; readonly permissions: readonly string[] }): string {
+export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]; readonly permissions: readonly string[]; readonly readFolders?: readonly string[] }): string {
 	const can = [
 		ctx.permissions.includes('files.read') ? 'list, read and search files' : '',
 		ctx.permissions.includes('files.create') ? 'create files' : '',
@@ -613,11 +644,15 @@ export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]
 		ctx.permissions.includes('files.delete') ? 'delete files' : '',
 		ctx.permissions.includes('commands.run') ? 'run commands' : ''
 	].filter(Boolean);
+	// CI-253: the workspace of the card's ticket can always be read
+	const canRead = ctx.permissions.includes('files.read');
+	const readOnly = canRead || ctx.permissions.includes('commands.run') ? ctx.readFolders ?? [] : [];
 	const lines = [
 		can.length
 			? `FILES AND COMMANDS: you may ${can.join(', ')} only inside these folders (paths outside them are refused):`
 			: 'FILES AND COMMANDS: you may not use files or run commands yet (every call needs the user\'s permission). Folders:',
 		...(ctx.allowedFolders.length ? ctx.allowedFolders.map((f, i) => `${i + 1}. ${f}`) : ['(none: no folder is allowed yet)']),
+		...(readOnly.length ? [`You may also read your ticket's workspace, ${readOnly.join(', ')}: ${canRead ? 'list, read and search its files and run read-only commands there' : 'run read-only commands there'} without asking. Changing anything there needs the user\'s OK. Private memories in it stay closed.`] : []),
 		'Relative paths are taken from the first folder. Files that likely hold secrets (.env, keys, credentials) need the user\'s OK each time: do not try to read them another way.',
 		'Work like a careful developer: look first (list, search, read the files you will change), make small exact edits with anyagent_edit_file (anyagent_write_file for new files or full rewrites)' + (ctx.permissions.includes('commands.run') ? ', then build and run the tests with anyagent_run_command, read the errors, fix them and run again until they pass. Run the existing tests that cover the files you change too, not only your new ones, and report every failure. Behaviour of a program counts as checked only when you ran the program (or a test that drives it) after your last change.' : '.'),
 		'Never claim a file was changed or a test passed unless a tool result in this run shows it.',
@@ -632,7 +667,7 @@ export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]
 		lines.push('Commands run with the user\'s own permissions on this computer, without input: use non-interactive flags. Do not run commands that delete or change things outside these folders, push, publish or deploy, unless the goal asks for it.');
 	}
 	// CI-216 (ANYAG-0927): the command kinds, decided by AnyAgent from the command line
-	lines.push('anyagent_run_command: read-only commands (cd, ls, cat, grep, find, git log / status / diff ...) run right away inside these folders. Commands that change things may need the user\'s OK once per project; high-risk commands (rm -r, sudo, git push, git reset --hard, git clean, sending data with curl) ask the user unless the user allowed them. Run one plain command at a time; do not hide a change inside a read-only command.');
+	lines.push(`anyagent_run_command: read-only commands (cd, ls, cat, grep, find, git log / status / diff ...) run right away inside ${readOnly.length ? 'these folders and that workspace' : 'these folders'}. Commands that change things may need the user\'s OK once per project; high-risk commands (rm -r, sudo, git push, git reset --hard, git clean, sending data with curl) ask the user unless the user allowed them. Run one plain command at a time; do not hide a change inside a read-only command.`);
 	return lines.join('\n');
 }
 
