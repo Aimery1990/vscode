@@ -13,7 +13,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { IFileService, IFileStat } from '../../../../platform/files/common/files.js';
-import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
+import { ILocalGitService, IStartedProcess } from '../../../../platform/git/common/localGitService.js';
 import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
@@ -26,6 +26,7 @@ import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, parseGitState } from '../common/runEvidence.js';
 import { filesOfNewCommits, GitRead, sameText, textInCommit } from './repoEvidence.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
+import { commandProcessesNote, runProcessesNote, shortProcessLabel } from '../common/startedProcessesText.js';
 import { builtInNameGlobs, builtInNameRules, isInsideLocation, normalizeLocation } from '../common/agentProtection.js';
 import { injectExcludes, isContentSource } from '../common/commandInjection.js';
 import { commandShape, ICommandShape, shapeShowsName, shapeShowsText } from '../common/leftOutCheck.js';
@@ -101,6 +102,13 @@ export const READ_ONLY_AUTO_NOTE = 'Read-only command, allowed automatically';
 export interface ICodingToolsService {
 	readonly _serviceBrand: undefined;
 	run(toolId: string, args: Record<string, unknown>, ctx: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun>;
+	/**
+	 * CI-257: the run `runId` (ICodingToolContext.commandRunId) is over: closes what its commands left running. What was
+	 * closed or left open, in one sentence for the run's log; undefined: nothing was left.
+	 */
+	endCommandRun(runId: string): Promise<string | undefined>;
+	/** CI-257: the window closes or reloads: ends the runs that are still going. Undefined: there are none. */
+	endAllCommandRuns(): Promise<void> | undefined;
 	/** Folders of AnyAgent's own data (accounts, the app's user data): never used by the tools. */
 	protectedFolders(): Promise<string[]>;
 	/** Agent Central's mode (its setting). */
@@ -259,6 +267,28 @@ export class CodingToolsService implements ICodingToolsService {
 		@IEnvironmentService private readonly environmentService: IEnvironmentService,
 		@IAgentPermissionsService private readonly permissionsService: IAgentPermissionsService
 	) { }
+
+	/** CI-257: the runs that ran a command: the labels of the processes their commands left (by pid and start). */
+	private readonly commandRuns = new Map<string, Map<string, string>>();
+
+	async endCommandRun(runId: string): Promise<string | undefined> {
+		const labels = this.commandRuns.get(runId);
+		if (!labels) {
+			return undefined;
+		}
+		this.commandRuns.delete(runId);
+		try {
+			const end = await this.instantiationService.invokeFunction(a => a.get(ILocalGitService)).endCommandRun(runId);
+			// not checked against the protected locations here: the program's name only
+			return runProcessesNote(end, p => labels.get(`${p.pid}|${p.startedAt}`) ?? shortProcessLabel(p, false));
+		} catch (err) {
+			return `Could not check what the commands of this run left running. Original error: ${errText(err)}`;
+		}
+	}
+
+	endAllCommandRuns(): Promise<void> | undefined {
+		return this.commandRuns.size ? Promise.all([...this.commandRuns.keys()].map(id => this.endCommandRun(id))).then(() => undefined) : undefined;
+	}
 
 	/** CI-216: the context with the protected-location check of this device (kept when the caller set its own). */
 	private protect(ctx: ICodingToolContext): ICodingToolContext {
@@ -1876,6 +1906,9 @@ export class CodingToolsService implements ICodingToolsService {
 			const leftBefore = script !== command || listing ? await this.wouldLeaveOut(cls, checked, ctx, script !== command) : [];
 			const compared = ctx.watchedFiles && kind !== 'read' ? await this.contentsOf([...(checked.files ?? []), ...ctx.watchedFiles], ctx) : undefined;
 			const repos = compared ? await this.reposBefore(svc, cls, checked, look, ctx) : [];
+			if (ctx.commandRunId && !this.commandRuns.has(ctx.commandRunId)) {
+				this.commandRuns.set(ctx.commandRunId, new Map());
+			}
 			const r = await svc.execShell(opId, {
 				shell: isMacintosh ? 'zsh' : 'bash',
 				platformShell: true,
@@ -1885,6 +1918,7 @@ export class CodingToolsService implements ICodingToolsService {
 				timeoutMs: timeoutSec * 1000,
 				maxOutputBytes: CODING_LIMITS.commandKeepBytes,
 				keepTail: true,
+				follow: ctx.commandRunId ? { runId: ctx.commandRunId } : {},
 				removeSecretEnv: { keep: ctx.keepEnvNames ?? [] }
 			});
 			const cancelled = r.cancelled || token.isCancellationRequested;
@@ -1895,7 +1929,16 @@ export class CodingToolsService implements ICodingToolsService {
 			const test: ProtectedPathTest = (t, from, suffix) => known(t, from, suffix) || (!suffix && closed.some(c => (checked.folders ?? []).some(f => closedPathOf(this.path, [c], this.path.resolve(f, t)))));
 			const stdout = filterProtectedOutput(r.stdout, test, { listing }).text;
 			const stderr = filterProtectedOutput(r.stderr, test, { listing }).text;
-			const data = formatCommandResult({ ...r, stdout, stderr, cancelled }, command, g.real, timeoutSec);
+			// CI-257: what the command left running; its command line is masked like the output
+			const label = (p: IStartedProcess): string => {
+				const masked = maskSecretsInTextForWeb(p.command);
+				const names = masked.split(/[\s=:]+/).some(w => w && (isLikelySecretPath(w) || !!commandNamesNeverReadable(w) || !!filterProtectedOutput(w, known).dropped));
+				const text = shortProcessLabel({ name: p.name, command: masked }, !names);
+				this.commandRuns.get(ctx.commandRunId ?? '')?.set(`${p.pid}|${p.startedAt}`, text);
+				return text;
+			};
+			const processes = commandProcessesNote(r, label, !!ctx.commandRunId);
+			const data: Record<string, unknown> = { ...formatCommandResult({ ...r, stdout, stderr, cancelled }, command, g.real, timeoutSec), ...(processes ? { processes } : {}) };
 			leftOut.delete('');
 			leftOut.delete(CLOSED_ENTRY);
 			const commandFiles: IFileBeforeAfter[] = [];

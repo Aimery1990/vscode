@@ -109,6 +109,8 @@ export interface IAiAgentCardDeps {
 		readonly context: ICodingToolContext;
 		/** CI-202: `ctx`: the context of this one call (Allow once); default `context`. */
 		run(toolId: string, args: Record<string, unknown>, token: CancellationToken, ctx?: ICodingToolContext): Promise<ICodingToolRun>;
+		/** CI-257: the run is over: closes what its commands left running; what was closed, in one sentence. */
+		endCommands?(): Promise<string | undefined>;
 		/** CI-192: the PROJECT OVERVIEW of the card's folders for the system prompt. */
 		overview?(): Promise<string>;
 		/** CI-202: the folder to offer for a refused path (its git project root, else the folder itself). */
@@ -1320,7 +1322,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			// CI-248: the progress is saved while the run goes on, so a crash or restart does not lose it
 			onStepDone: input.onStepDone ? state => input.onStepDone!(() => {
 				const s = state();
-				const done = whatWasDone(trace, live.changes, firstFolder);
+				const done = whatThisRunDid();
 				const totals: IAiAgentRoundTotals = { steps: s.steps, toolCalls: s.toolCalls, input: s.usage.input, output: s.usage.output, cached: s.usage.cached ?? 0, durationMs: Date.now() - startedAt };
 				const progress = buildAiAgentProgress({ loop: s.progress, partialAnswer: '', whatWasDone: done, rounds: round, totals: input.resume ? addTotals(input.resume.totals, totals) : totals, apiKey: model.provider.apiKey, earlier: input.resume });
 				return { version: 1, startedAt: new Date(startedAt).toISOString(), savedAt: progress.savedAt, steps: s.steps, toolCalls: s.toolCalls, model: model.provider.model, provider: model.provider.providerId, whatWasDone: maskSecretsInTextForWeb(redactSecret(done, model.provider.apiKey)), progress };
@@ -1530,8 +1532,20 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		if (outsideSummary) {
 			notices.push(outsideSummary);
 		}
+		// CI-257: what the commands of this run left running is closed now, and the run says so
+		const closed = await deps.coding?.endCommands?.();
+		if (closed) {
+			notices.push(closed);
+			trace.push({ step: result.steps, kind: 'notice', text: closed });
+			changed();
+		}
+		// (a continued run must know that a server it had started is gone)
+		const whatThisRunDid = () => {
+			const done = whatWasDone(trace, live.changes, firstFolder);
+			return closed ? `${done}\n${done.split('\n').length + 1}. ${closed}` : done;
+		};
 		if (loopStop !== 'done') {
-			doneSummary = whatWasDone(trace, live.changes, firstFolder);
+			doneSummary = whatThisRunDid();
 			if (!jsonAnswer) {
 				output = partialAnswerWithSummary(noFurther ? finalText : result.finalText, doneSummary);
 			}
@@ -1548,21 +1562,21 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			// UI-187: stopped because its last calls brought nothing new (the tools were turned off): like the wrap-up below,
 			// not a failure of its own (only the agent's own report makes it "goal not reached"); Continue goes on
 			if (input.ticket) {
-				doneSummary = whatWasDone(trace, live.changes, firstFolder);
+				doneSummary = whatThisRunDid();
 				progress = buildAiAgentProgress({ loop: result.progress, partialAnswer: finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume });
 			}
 			notices.push(progress ? STALLED_NOTICE : STALLED_NOTICE.split('.')[0] + '.');
 		} else if (result.progress && !result.wrappedUp && input.ticket && !accessStopped && stopReason === 'done') {
 			// CI-247: it ended by itself with an item not finished: Continue goes on with that item (not when the agent itself
 			// reported that the goal cannot be reached)
-			doneSummary = whatWasDone(trace, live.changes, firstFolder);
+			doneSummary = whatThisRunDid();
 			progress = buildAiAgentProgress({ loop: result.progress, partialAnswer: finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume });
 			notices.push(ITEMS_LEFT_NOTICE);
 		} else if (result.wrappedUp && input.ticket && !accessStopped && (stopReason === 'done' || goalNotReached)) {
 			// the AI was told to finish early (close to a limit) and answered with what it had: Continue goes on.
 			// CI-211 (ANYAG-0903): also when it then said the goal is not reached (it was stopped, not finished: DEMOW-0116
 			// showed only Run, which starts over)
-			doneSummary = whatWasDone(trace, live.changes, firstFolder);
+			doneSummary = whatThisRunDid();
 			progress = buildAiAgentProgress({ loop: result.progress, partialAnswer: result.finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume });
 			notices.push(goalNotReached ? WRAPPED_UP_NOT_REACHED_NOTICE : WRAPPED_UP_NOTICE);
 		}

@@ -43,6 +43,37 @@ export interface IGitExecResult {
 	readonly stderrBytes?: number;
 	/** Why git could not be started or was stopped. */
 	readonly error?: string;
+	/** CI-257 (IShellExecRequest.follow): what the command started and is still running. */
+	readonly stillRunning?: readonly IStartedProcess[];
+	/** CI-257: what the command had started outside its process group and was closed with it (time limit, cancel). */
+	readonly closedProcesses?: readonly IClosedProcess[];
+}
+
+/** CI-257: a process a command started (the topmost one of an app and its helpers). */
+export interface IStartedProcess {
+	readonly pid: number;
+	/** The program's file name, e.g. "node". */
+	readonly name: string;
+	/** The command line as it is (not masked). */
+	readonly command: string;
+	/** ms since 1970. */
+	readonly startedAt: number;
+	/** Processes below it. */
+	readonly children?: number;
+	/** Never closed: an app opened for the user (`app`) or a background program others use too, like tmux (`shared`). */
+	readonly kept?: 'app' | 'shared';
+}
+
+export interface IClosedProcess extends IStartedProcess {
+	/** It did not end when asked and was ended by force. */
+	readonly forced?: boolean;
+}
+
+/** CI-257: the end of a run of commands ({@link ILocalGitService.endCommandRun}). */
+export interface ICommandRunEnd {
+	readonly closed: readonly IClosedProcess[];
+	/** Left open: see IStartedProcess.kept; without `kept` it could not be ended. */
+	readonly stillRunning: readonly IStartedProcess[];
 }
 
 /** Shells the AnyAgent `shell` component can run (CI-55). */
@@ -68,6 +99,12 @@ export interface IShellExecRequest {
 	 * used). Without it Windows is refused (the Shell card runs zsh / bash / sh only).
 	 */
 	readonly platformShell?: boolean;
+	/**
+	 * CI-257: follow the processes the command starts, also those that leave its process group (macOS and Linux; no
+	 * effect on Windows). `runId`: the run it belongs to; {@link ILocalGitService.endCommandRun} closes what its commands
+	 * left running. Without `runId` nothing is closed later (a stopped command's own processes are closed at once).
+	 */
+	readonly follow?: { readonly runId?: string };
 }
 
 /**
@@ -95,4 +132,9 @@ export interface ILocalGitService {
 	 * stderr, exit code and duration; the process group is killed on timeout and on {@link cancel}.
 	 */
 	execShell(operationId: string, request: IShellExecRequest): Promise<IGitExecResult>;
+	/**
+	 * CI-257: the run is over: stops its running commands and closes what they left running (asked first, by force after
+	 * a few seconds). Later commands of this run are not started. Nothing on Windows.
+	 */
+	endCommandRun(runId: string): Promise<ICommandRunEnd>;
 }
