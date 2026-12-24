@@ -1592,7 +1592,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 					if (answer.json) {
 						box.textContent = answer.text;
 					} else {
-						// UI-217: with Markdown it has the button "Formatted"; the links to steps work in both views
+						// UI-217: with Markdown it has the button "Format"; the links to steps work in both views
 						const links = intent ? stepLinksOf(view, intent) : undefined;
 						const hint = append(answerWrap, accShortenedHint());
 						view.format.show(box, {

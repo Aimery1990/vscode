@@ -7544,7 +7544,7 @@ export class EntityDetailEditor extends EditorPane {
 
 	private _outputFormatHost: IOutputFormatHost | undefined;
 
-	/** UI-217: the "Formatted" / "Plain text" choices kept on this computer. */
+	/** UI-217: the "Format" / "Plain text" choices kept on this computer. */
 	private get _outputFormat(): IOutputFormatHost {
 		return this._outputFormatHost ??= this._instantiationService.createInstance(OutputFormatHost);
 	}
@@ -14081,7 +14081,7 @@ ${rawErr}
 		const hint = partsOf(card).promptOutputHint;
 		const format = card && cardRuntimeState(card).promptFormat;
 		if (display && format && isReply) {
-			// UI-217: with Markdown it has the button "Formatted"
+			// UI-217: with Markdown it has the button "Format"
 			format.show(display, { text, plainText: this._formatPromptOutputPreviewText(text), hint });
 			return;
 		}

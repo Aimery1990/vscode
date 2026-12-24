@@ -233,7 +233,7 @@ const SECRET_HTTP_NAME = /authorization|token|api[-_]?key|apikey|secret|password
 
 /** CI-153: the full text of each AI Prompt test output box (the box may show it shortened). */
 const promptOutputFullText = new WeakMap<HTMLElement, string>();
-/** UI-217: the "Formatted" / "Plain text" button of an output box. */
+/** UI-217: the "Format" / "Plain text" button of an output box. */
 const promptOutputFormat = new WeakMap<HTMLElement, OutputFormatView>();
 
 export class CustomModuleSchemaEditor extends EditorPane {
@@ -17861,7 +17861,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 
 	private _outputFormatHost: IOutputFormatHost | undefined;
 
-	/** UI-217: the "Formatted" / "Plain text" choices kept on this computer. */
+	/** UI-217: the "Format" / "Plain text" choices kept on this computer. */
 	private get _outputFormat(): IOutputFormatHost {
 		return this._outputFormatHost ??= this._instantiationService.createInstance(OutputFormatHost);
 	}
@@ -17878,7 +17878,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 		const preview = this._formatPromptDisplayPreview(fullText);
 		const format = promptOutputFormat.get(outputEl);
 		if (format) {
-			// UI-217: with Markdown it has the button "Formatted"
+			// UI-217: with Markdown it has the button "Format"
 			format.show(outputEl, { text: fullText, plainText: shortenForDisplay(preview).text, hint: hintEl });
 			promptOutputFullText.set(outputEl, fullText);
 			return;

@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-/* UI-217: an AI's answer shown as formatted Markdown, and its button "Formatted" / "Plain text" (theme colours only) */
+/* UI-217: an AI's answer shown as formatted Markdown, and its button "Format" / "Plain text" (theme colours only) */
 
 .acc-btn.acc-output-format {
 	flex: none;

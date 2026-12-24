@@ -80,7 +80,7 @@ function bubble(kind: 'user' | 'ai', who: string, text: string, shownChars: numb
 	};
 	const textBox = $('div.prompt-chat-msg-text', undefined, shown.text);
 	const hint = $(`div.prompt-chat-msg-hint${shown.shortened ? '' : '.acc-hidden'}`, undefined, 'Shown shortened. Copy gets the full text.');
-	// UI-217: an answer with Markdown has its own button "Formatted" / "Plain text"
+	// UI-217: an answer with Markdown has its own button "Format" / "Plain text"
 	format?.show(textBox, plainOutput(text, hint));
 	return $(`div.prompt-chat-msg.prompt-chat-msg-${kind}`, undefined,
 		$('div.prompt-chat-msg-header', undefined,

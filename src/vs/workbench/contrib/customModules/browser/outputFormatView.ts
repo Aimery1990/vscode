@@ -18,7 +18,7 @@ import { ACC_HIDDEN_CLASS, accButton, setShortenedHint } from './componentCardSt
 
 /*
  * UI-217 (ANYAG-1082): the output of an AI Prompt card (its box, its conversation, the test preview, a workflow node) and
- * the answer of an AI Agent card: plain text, as the model wrote it, until the user clicks the button "Formatted" of that
+ * the answer of an AI Agent card: plain text, as the model wrote it, until the user clicks the button "Format" of that
  * answer; then its Markdown is shown formatted and the button reads "Plain text". Only what is shown changes: whoever
  * needs the value reads the original text, never the box. The text comes from a model, so nothing
  * in it runs: no HTML, no commands, no pictures loaded (a picture is a link), links only to the web and mail.
@@ -184,7 +184,7 @@ export interface IOutputText {
 const listening = new WeakMap<HTMLElement, OutputFormatView>();
 
 /**
- * One answer: its box and its button "Formatted" / "Plain text". Put `button` in the header of the answer, next to its
+ * One answer: its box and its button "Format" / "Plain text". Put `button` in the header of the answer, next to its
  * Copy; it is hidden while the box shows no finished text with Markdown. `place`: the card (and the round of its
  * conversation); together with the text it names the answer, so a new answer starts as plain text.
  */
@@ -239,8 +239,8 @@ export class OutputFormatView {
 
 	private updateButton(): void {
 		this.button.classList.toggle(ACC_HIDDEN_CLASS, !this.shown);
-		this.label.textContent = this.formatted ? 'Plain text' : 'Formatted';
-		this.button.title = this.formatted ? 'Show this answer exactly as the AI wrote it' : 'Show this answer with its formatting (headings, lists, tables ...)';
+		this.label.textContent = this.formatted ? 'Plain text' : 'Format';
+		this.button.title = this.formatted ? 'Show the original text' : 'Show this answer with formatting (headings, lists, tables)';
 	}
 
 	private draw(box: HTMLElement, state: IOutputText): void {

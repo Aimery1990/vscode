@@ -96,7 +96,7 @@ suite('UI-217 formatted output', () => {
 		assert.strictEqual(hidden(view), true);
 		view.show(box, plainOutput('**b**\nnext'));
 		assert.strictEqual(hidden(view), false);
-		assert.strictEqual(label(view), 'Formatted');
+		assert.strictEqual(label(view), 'Format');
 		assert.strictEqual(box.innerHTML, '**b**\nnext');
 		view.button.click();
 		assert.strictEqual(label(view), 'Plain text');
@@ -118,7 +118,7 @@ suite('UI-217 formatted output', () => {
 		again.button.click();
 		again.show(box2, plainOutput('**new**'));
 		assert.strictEqual(box2.innerHTML, '**new**');
-		assert.strictEqual(label(again), 'Formatted');
+		assert.strictEqual(label(again), 'Format');
 		// a progress text takes the box over
 		again.release(box2);
 		assert.strictEqual(hidden(again), true);
