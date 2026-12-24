@@ -112,6 +112,8 @@ import { ITicketSummaryService } from '../common/ticketSummary.js';
 import { ITicketSummarySection, renderTicketSummarySection } from './ticketSummarySection.js';
 import { ThrottledDraw } from '../../aiAgent/browser/liveDraw.js';
 import { readInterruptedRun } from '../../aiAgent/browser/aiAgentProgressSaver.js';
+import { hasRunLog, openRunLogOfCard } from '../../aiAgent/browser/aiAgentRunLogWriter.js';
+import { runLogBase } from '../../aiAgent/common/aiAgentRunLog.js';
 import { IAiAgentRunInProgress } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
@@ -20673,6 +20675,14 @@ ${rawErr}
 			/** CI-248: the last run was interrupted (AnyAgent closed or stopped working) and saved its progress. */
 			let interrupted: IAiAgentRunInProgress | undefined;
 			let cardGone = false;
+			// CI-254: the log of the card's newest run, open to read while it runs and afterwards
+			let hasLog = false;
+			const logBase = runLogBase(fieldId || fieldLabel);
+			const openLog = () => {
+				if (ticketFolder) {
+					void openRunLogOfCard(this._fileService, this._editorService, this._notificationService, ticketFolder, logBase);
+				}
+			};
 			/** The run view state now (UI-175: the copy buttons of a running card read it when clicked). */
 			const runViewState = (): IAiAgentRunViewState => {
 				const live = key ? aiAgentLiveRuns.get(key) : undefined;
@@ -20696,10 +20706,11 @@ ${rawErr}
 					return;
 				}
 				const state = runViewState();
+				hasLog ||= state.running;
 				runBtn.disabled = state.running || this._isPreviewMode;
 				continueBtn.style.display = !state.running && (interrupted || record?.progress) && !this._isPreviewMode ? '' : 'none';
 				stopBtn.style.display = state.running ? '' : 'none';
-				renderAiAgentRunView(runMount, { ...state, current: runViewState, viewKey: key }, copy, change => { void this._openAiAgentChange(change); });
+				renderAiAgentRunView(runMount, { ...state, current: runViewState, viewKey: key, ...(hasLog && !this._isPreviewMode ? { openLog } : {}) }, copy, change => { void this._openAiAgentChange(change); });
 				const status = !state.running && record ? aiAgentRunStatus(record) : undefined;
 				if (status?.partial && card.classList.contains('ticket-step-success')) {
 					this._showOpenWork(card, status.label, record?.durationMs);
@@ -20707,6 +20718,12 @@ ${rawErr}
 			};
 			showRun();
 			if (key && ticketFolder && !this._isPreviewMode) {
+				void hasRunLog(this._fileService, ticketFolder, logBase).then(has => {
+					if (has && !hasLog && card.isConnected) {
+						hasLog = true;
+						showRun();
+					}
+				});
 				void readInterruptedRun(this._fileService, key, ticketFolder, fieldId || fieldLabel, storedRecord?.lastExecuted).then(run => {
 					if (run && card.isConnected && !aiAgentLiveRuns.get(key)) {
 						interrupted = run;

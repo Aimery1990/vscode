@@ -4,6 +4,9 @@
 
 import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicket.js';
 import { permissionRequests, renderPermissionRequest } from '../../aiAgent/browser/permissionRequests.js';
+import { hasRunLog, openRunLogOfCard, runLogFolderOfWorkflow } from '../../aiAgent/browser/aiAgentRunLogWriter.js';
+import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { runLogBase } from '../../aiAgent/common/aiAgentRunLog.js';
 import { componentTypeTag } from '../common/componentRegistry.js';
 import { effectiveTableAutoWriteDb, TABLE_AUTO_WRITE_DB_HINT, TABLE_AUTO_WRITE_DB_LABEL, tableAutoWriteDbStateText } from '../common/tableDbWrite.js';
 import { BUILT_IN_TEMPLATE_CATEGORY, getBuiltInTemplateDeleteMessage, isBuiltInTemplate } from '../common/builtInTemplates.js';
@@ -4572,16 +4575,20 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						workspaceRoot: schemaInput?.workspaceUri?.toString()
 					}));
 					const nodeAgentRun = isFlowchartNodeMode ? aiAgentRunOfNode(field as IRuntimeCustomField) : undefined;
-					renderAiAgentRunView(agentOutPanel, {
+					// CI-254: an element of its own: drawing it again must not remove the permission request above it
+					const nodeRunMount = append(agentOutPanel, $('div.ai-agent-node-run', { style: 'min-width: 0;' }));
+					const drawNodeRun = (openLog?: () => void) => renderAiAgentRunView(nodeRunMount, {
 						running: false, maxSteps: shownAiAgentMaxSteps(migrateAiAgentContextCards(pickAiAgentConfig(field), {}).template), trace: [], notices: [],
 						record: nodeAgentRun?.record, logText: nodeAgentRun?.log, toolsUsed: nodeAgentRun?.toolsUsed,
 						emptyHint: OUTPUT_EMPTY_HINTS[isFlowchartNodeMode ? 'node' : 'template'], title: field.label || field.id,
 						// UI-173: Copy / Copy all steps copy the full steps of the run (its file), not the node's shortened ones
-						...(nodeAgentRun ? { loadFull: () => this._loadNodeFullAiAgentRun(nodeAgentRun.record) } : {})
+						...(nodeAgentRun ? { loadFull: () => this._loadNodeFullAiAgentRun(nodeAgentRun.record) } : {}),
+						...(openLog ? { openLog } : {})
 					}, text => {
 						this._clipboardService.writeText(text);
 						this.notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
 					});
+					drawNodeRun();
 					// CI-202: a run of this node that waits for the user's permission shows its request here too
 					const nodeId = this.input instanceof CustomModuleSchemaEditorInput && isFlowchartNodeMode ? this.input.nodeId : undefined;
 					if (nodeId) {
@@ -4596,6 +4603,31 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						};
 						drawRequest();
 						const listener = permissionRequests.onDidChange(() => requestMount.isConnected ? drawRequest() : listener.dispose());
+						// CI-254: the log of the card's newest run (also of one that runs now)
+						const workflowUri = schemaInput?.workflowUriProvider?.();
+						if (workflowUri) {
+							const fileService = this._instantiationService.invokeFunction(accessor => accessor.get(IFileService));
+							const editorService = this._instantiationService.invokeFunction(accessor => accessor.get(IEditorService));
+							const logFolder = runLogFolderOfWorkflow(workflowUri);
+							const logBase = runLogBase(field.id || field.label, nodeId);
+							const offerLog = async () => {
+								if (await hasRunLog(fileService, logFolder, logBase)) {
+									drawNodeRun(() => { void openRunLogOfCard(fileService, editorService, this.notificationService, logFolder, logBase); });
+									return true;
+								}
+								return false;
+							};
+							void offerLog().then(has => {
+								if (!has) {
+									// a run that starts while the panel is open
+									const starts = aiAgentLiveRuns.onDidChange(async key => {
+										if (!agentOutPanel.isConnected || (key.startsWith('workflow:') && key.endsWith(suffix) && await offerLog())) {
+											starts.dispose();
+										}
+									});
+								}
+							});
+						}
 					}
 					const credService = this._instantiationService.invokeFunction(accessor => accessor.get(IAgentCredentialService));
 					const loadModelChoices = async () => {

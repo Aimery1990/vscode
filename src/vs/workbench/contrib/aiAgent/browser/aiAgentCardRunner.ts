@@ -13,7 +13,7 @@ import { ANYAGENT_AUTOTEST_BUILD_MODE_ENV, effectiveBuildMode, WORKFLOW_CODE_TOO
 import { env as processEnv } from '../../../../base/common/process.js';
 import { AGENT_WORK_GUIDE, isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
 import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
-import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
+import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentUsage, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolExchange, IAgentToolOutcome, redactSecret, GOAL_NOT_REACHED_TOOL } from '../common/agentLoop.js';
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, aiAgentRunStartLine, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer, withOwnServerLimits } from '../common/aiAgentConfig.js';
@@ -25,11 +25,13 @@ import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, CARD_CONCLUSI
 import { IAiAgentRunInProgress } from '../common/aiAgentRunInProgress.js';
 import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
 import { ICodingToolRun, requestForAsk } from './codingToolsService.js';
+import { maskToolText } from './runLogProtection.js';
+import { AiAgentRunRecorder, IRunLogRaw } from '../common/aiAgentRunRecorder.js';
 import { runAskingToolApproval } from '../common/toolApproval.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, GuardGrant, guardGrantsNeeded, IAiAgentGuardContext, withGuardGrant, withOwnWorkspace } from '../common/aiAgentGuard.js';
 import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
 import { AI_AGENT_PERMISSIONS, allowedToolIds, permissionById, isTemplateChangeTool, notAllowedToolText, permissionsChangeThings, permissionsOfTool } from '../common/aiAgentToolGroups.js';
-import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, foldersToOffer, IShellConfirmAsk, IAskingRun, IPermissionAnswer, IPermissionRequest, isAllowAnswer, outsideReadLine, outsideReadsSummary, permissionNoteText, refusedRun, runAskingPermission } from '../common/permissionRequest.js';
+import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, foldersToOffer, IShellConfirmAsk, IAskingRun, IPermissionAnswer, IPermissionRequest, isAllowAnswer, outsideReadLine, outsideReadsSummary, permissionAnswerWords, permissionNoteText, refusedRun, runAskingPermission } from '../common/permissionRequest.js';
 import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE, IAccessRefusal, parseAccessRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { notFinishedText } from '../common/approachChange.js';
@@ -219,6 +221,9 @@ export interface IAiAgentCardRunInput {
 	onProgress?(message: string): void;
 	/** CI-248: a step ended: `make` gives what is saved of the running run (AiAgentProgressSaver calls it when it writes). */
 	onStepDone?(make: () => IAiAgentRunInProgress): void;
+	/** CI-254: the log of this run (aiAgentRunLogWriter.ts): takes a line at once, never throws. `apiKey`: masked in it. */
+	readonly runLog?: { add(raw: IRunLogRaw): void; setSecret(apiKey: string | undefined): void };
+	onLogProblem?(err: unknown): void;
 }
 
 const SCOPE_WORDS: Readonly<Record<AiAgentScope, string>> = {
@@ -347,10 +352,6 @@ export function buildAiAgentUserMessage(goal: string, contextCards: readonly { l
 	return parts.join('\n\n');
 }
 
-function maskToolText(text: string): string {
-	return maskSecretsInTextForWeb(String(maskJsonTextForAi(text)));
-}
-
 function toolResultText(result: IToolResult): { text: string; isError: boolean } {
 	const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
 	const error = result.toolResultError ? (typeof result.toolResultError === 'string' ? result.toolResultError : 'The tool failed.') : undefined;
@@ -402,6 +403,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 	const cts = new CancellationTokenSource(input.token);
 	const live = aiAgentLiveRuns.start(input.cardKey, c.agentMaxSteps ?? 0, cts);
 	let record: IAiAgentRunRecord | undefined;
+	let logged: ((f: (r: AiAgentRunRecorder) => void) => void) | undefined;
+	let lastThinking: (() => string | undefined) | undefined;
 	try {
 		let model;
 		try {
@@ -538,10 +541,34 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const keep = (text: string) => {
 			const kept = cutText(text, traceTextLimit(traceChars));
 			traceChars += kept.length;
+			if (kept !== text) {
+				log(r => r.cutTo(kept, text));
+			}
 			return kept;
 		};
 		const thinking = new Map<number, string>();
-		const changed = () => aiAgentLiveRuns.changed(input.cardKey);
+		// CI-254: the log of the run; a problem with it never touches the run
+		const recorder = input.runLog ? new AiAgentRunRecorder(raw => input.runLog!.add(raw)) : undefined;
+		const log = (f: (r: AiAgentRunRecorder) => void) => {
+			if (recorder) {
+				try {
+					f(recorder);
+				} catch (err) {
+					input.onLogProblem?.(err);
+				}
+			}
+		};
+		logged = log;
+		lastThinking = () => [...thinking.values()].join('\n\n');
+		input.runLog?.setSecret(model.provider.apiKey);
+		log(r => r.start({
+			card: input.cardLabel, ticket: input.ticket?.id, goal: input.goal, rules: input.instructions, model: model.provider.model, provider: model.provider.providerId, settings: startLine,
+			limits: { steps: c.agentMaxSteps, seconds: c.agentTimeLimitSec, tokens: c.agentMaxTokens }, round
+		}));
+		const changed = () => {
+			log(r => r.sync(trace));
+			aiAgentLiveRuns.changed(input.cardKey);
+		};
 		/** CI-188: each file's content before this run first touched it (undefined: it did not exist). */
 		const filesBefore = new Map<string, string | undefined>();
 		/** CI-252: the files commands changed: the text before the run's first change, and now. */
@@ -582,6 +609,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		/** CI-202: shows a permission request on the card ("Waiting for your permission") and waits for the click. */
 		const askOnCard = async (request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> => {
 			live.permissionRequest = request;
+			log(r => r.waitStart(request));
 			input.onProgress?.(`Step ${live.step} · Waiting for your permission`);
 			changed();
 			let a: IPermissionAnswer = { answer: 'cancelled' };
@@ -593,10 +621,12 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				if (request.kind === 'wait') {
 					// CI-217: the 10 s card leaves no note (the AI is not told about it)
 					noWait ||= !!a.noWaitAgain;
+					log(r => a.marks?.length ? r.waitEnd('Allowed for this call', undefined, true) : r.waitEnd('Ran with the protected items left out'));
 				} else {
 					// CI-216: a protected location is told like any path outside the folders (the steps go back to the model on Continue)
 					// UI-209: " Answered on AnyAgent Web." when the click came from there
 					const note = `Permission: ${permissionNoteText(request, a)}${webAnsweredRequests.suffix(request.id)}`;
+					log(r => r.waitEnd(`${permissionAnswerWords(a)}${webAnsweredRequests.suffix(request.id)}`, note));
 					live.notices.push(note);
 					trace.push({ step: live.step, kind: 'notice', text: note });
 				}
@@ -661,6 +691,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 						}
 						const base = codingContext();
 						const again = await coding.run(call.name, call.args, CancellationToken.None, { ...base, protectedWaitMs: 0, approvedProtected: [...(base.approvedProtected ?? []), ...once] });
+						log(r => r.ranAgain(call.name, call.args, again.text));
 						exchanges.push({ name: call.name, args: call.args, text: maskToolText(again.text), ...(again.isError ? { isError: true } : {}) });
 						return 'Ran again. The AI gets the new result in its next step.';
 					}
@@ -1342,6 +1373,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				return reply;
 			},
 			onEvent: e => {
+				if (e.kind !== 'tool_call') {
+					log(r => r.event(e, e.kind === 'tool_result' ? sentParameters.get(e.call.id) : undefined));
+				}
 				switch (e.kind) {
 					case 'step_start':
 						live.step = e.step;
@@ -1364,6 +1398,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 							trace.push({ step: e.step, kind: 'text', text: keep(live.text.trim()) });
 							live.text = '';
 						}
+						// (what it thought and said comes before the call)
+						log(r => { r.sync(trace); r.event(e); });
 						input.onProgress?.(`Step ${e.step}${c.agentMaxSteps ? ` of ${c.agentMaxSteps}` : ''} · ${e.call.name}`);
 						break;
 					}
@@ -1603,6 +1639,14 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		};
 		return record;
 	} finally {
+		const end = record ?? emptyRecord('error', 'The run ended unexpectedly.', startedAt);
+		logged?.(r => {
+			r.sync(end.trace);
+			r.end({
+				reason: end.stopReason, reasonText: describeStopReason(end.stopReason, end.error), error: end.error, answer: typeof end.output === 'string' ? end.output : JSON.stringify(end.output),
+				steps: end.steps, toolCalls: end.toolCalls, durationMs: end.durationMs, input: end.usage.input, output: end.usage.output, cached: end.usage.cached, notices: end.notices
+			}, lastThinking?.());
+		});
 		aiAgentLiveRuns.finish(input.cardKey, record ?? emptyRecord('error', 'The run ended unexpectedly.', startedAt));
 		cts.dispose();
 	}

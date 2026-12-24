@@ -276,6 +276,8 @@ export type AgentLoopEvent =
 	| { readonly kind: 'tool_call'; readonly step: number; readonly call: IAgentToolCall }
 	| { readonly kind: 'tool_result'; readonly step: number; readonly call: IAgentToolCall; readonly outcome: IAgentToolOutcome; readonly durationMs: number }
 	| { readonly kind: 'notice'; readonly text: string }
+	/** CI-254: a call that was not taken (its step fields are missing, items are left): the model gets `text`; no step of the run */
+	| { readonly kind: 'sent_back'; readonly step: number; readonly call: IAgentToolCall; readonly text: string }
 	/** UI-188: the plan and its timeline changed (a copy of it) */
 	| { readonly kind: 'intent'; readonly timeline: IIntentTimeline }
 	| { readonly kind: 'usage'; readonly step: number; readonly usage: IAgentUsage; readonly total: IAgentUsage; /** CI-193: the model that used them */ readonly model?: string; /** CI-193: tokens per model so far */ readonly byModel?: Readonly<Record<string, IAgentUsage>> };

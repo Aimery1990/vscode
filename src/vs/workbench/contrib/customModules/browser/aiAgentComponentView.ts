@@ -965,6 +965,8 @@ export interface IAiAgentRunViewState {
 	readonly intent?: IIntentTimeline;
 	/** CI-248: the last run was interrupted (AnyAgent closed or stopped working): what the card says about it. */
 	readonly interrupted?: IAiAgentRunInProgress;
+	/** CI-254: the card has a run log (also while it runs): opens it (undefined: no log, no button). */
+	readonly openLog?: () => void;
 }
 
 const CHANGE_ICONS: Readonly<Record<AiAgentChangeKind, ThemeIcon>> = {
@@ -1537,6 +1539,18 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		if (tools.length) {
 			parts.push(still('tools', tools, () => $('div.ai-agent-tools-used', { style: `${HINT_STYLE} word-break: break-word;` }, `Tools used: ${tools.join(', ')}`)));
 		}
+	}
+	if (state.openLog) {
+		parts.push(still('log', '', () => {
+			const row = $('div.acc-row.ai-agent-log-row', { style: 'display: flex;' });
+			const open = append(row, accButton('Open run log', 'secondary', { icon: Codicon.output, small: true, className: 'ai-agent-open-log-btn', attrs: { title: 'Every step of this run by plan item, also while it runs' } })) as HTMLButtonElement;
+			open.onclick = e => {
+				e.preventDefault();
+				e.stopPropagation();
+				view.state.openLog?.();
+			};
+			return row;
+		}));
 	}
 	if (rec && !done) {
 		parts.push(stillBy('error', '', host => renderRunError(host, rec)));

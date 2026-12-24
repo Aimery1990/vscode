@@ -83,6 +83,10 @@ import { instructionFilesBlock, readInstructionFiles } from '../../aiAgent/commo
 import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { AiAgentProgressSaver, readInterruptedRun } from '../../aiAgent/browser/aiAgentProgressSaver.js';
+import { AiAgentRunLogWriter, runLogFolderOfWorkflow } from '../../aiAgent/browser/aiAgentRunLogWriter.js';
+import { RunLogProtection } from '../../aiAgent/browser/runLogProtection.js';
+import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
+import { runLogBase } from '../../aiAgent/common/aiAgentRunLog.js';
 import { IAiAgentRunInProgress } from '../../aiAgent/common/aiAgentRunInProgress.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { AiAgentPermissionId } from '../../aiAgent/common/aiAgentToolGroups.js';
@@ -6906,6 +6910,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		// CI-188: the file and command tools with the card's "Folders the agent may use"; CI-189: and the component tools
 		let coding: IAiAgentCardDeps['coding'];
 		let persistGrant: IAiAgentCardDeps['persistGrant'];
+		let logProtection: RunLogProtection | undefined;
 		try {
 			const codingService = this.instantiationService.invokeFunction(accessor => accessor.get(ICodingToolsService));
 			let context: ICodingToolContext = {
@@ -6927,6 +6932,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				refusalAdvice: CARD_REFUSAL_ADVICE,
 				workspaceFolder: wsFolder
 			};
+			// CI-254: what the log of the run never shows
+			const permissions = this.instantiationService.invokeFunction(a => a.get(IAgentPermissionsService));
+			logProtection = new RunLogProtection({ permissions, fileService: this.fileService, context: () => context, mayShowProtected: (toolId, args, ctx) => codingService.mayShowProtected(toolId, args, ctx) });
 			coding = {
 				get context() { return context; },
 				run: (toolId, args, token, ctx) => codingService.run(toolId, args, ctx ?? context, token),
@@ -6995,6 +7003,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			goal: config.agentGoal, rules: config.agentInstructions, tools: config.agentTools,
 			credentialId: config.targetCredentialId, providerId: config.targetProvider, modelId: config.targetModel, auto: config.agentAutoModel
 		});
+		// CI-254: every step goes into a log file next to the ticket (or the workflow) while the card runs
+		const logPlace = this._aiAgentRunLogPlace(field.id || fieldLabel, where);
+		const runLog = logPlace && !aiAgentLiveRuns.isRunning(where.cardKey) ? new AiAgentRunLogWriter(logPlace.base, logPlace.folder, !!resume, this.fileService, this.logService, logProtection) : undefined;
 		let record: IAiAgentRunRecord;
 		try {
 			record = await runAiAgentCard({
@@ -7060,17 +7071,35 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				// CI-212: the limits the card holds (with a key on the user's own server, the others are No limit)
 				limitsSetByCard: aiAgentLimitsSetByCard(templateConfig, ticketConfig),
 				onProgress: onMessage,
-				...(where.saver ? { onStepDone: make => where.saver!.stepDone(make) } : {})
+				...(where.saver ? { onStepDone: make => where.saver!.stepDone(make) } : {}),
+				...(runLog ? {
+					runLog: { add: raw => runLog.add(raw), setSecret: apiKey => { runLog.protection.secret = apiKey; } },
+					onLogProblem: err => this.logService.warn(`[TicketWorkflowRuntime] The log of AI Agent '${fieldLabel}' misses an entry: ${err instanceof Error ? err.message : String(err)}`)
+				} : {})
 			});
 		} finally {
 			mainWindow.clearInterval(poll);
 			cts.dispose();
+			await runLog?.end();
 			await where.saver?.end();
 		}
 		this.logService.info(`[TicketWorkflowRuntime] AI Agent '${fieldLabel}': ${summarizeAiAgentRun(record)}`);
 		const ticketValue = valueAfterRun(record);
 		const failed = record.stopReason !== 'done';
 		return { output: record.output, record, ticketValue, ...(failed ? { error: `AI Agent '${fieldLabel}': ${record.error || record.stopReason}` } : {}) };
+	}
+
+	/** CI-254: where the log of an AI Agent card's run goes: below its ticket, or below the workflow of its node. */
+	private _aiAgentRunLogPlace(cardId: string, where: { readonly ticket?: { readonly folder: URI; readonly currentFolder?: () => Promise<URI | undefined> }; readonly node?: { readonly workflowUri: URI; readonly nodeId: string } }): { base: string; folder: () => Promise<URI | undefined> } | undefined {
+		if (where.ticket) {
+			const { folder, currentFolder } = where.ticket;
+			return { base: runLogBase(cardId), folder: currentFolder ?? (async () => folder) };
+		}
+		if (where.node?.workflowUri.scheme === 'file') {
+			const folder = runLogFolderOfWorkflow(where.node.workflowUri);
+			return { base: runLogBase(cardId, where.node.nodeId), folder: async () => folder };
+		}
+		return undefined;
 	}
 
 	/**

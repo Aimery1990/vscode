@@ -240,6 +240,8 @@ export interface ICodingToolContext {
 	readonly approvedCommands?: readonly string[];
 	/** CI-216: protected locations the user allowed for this one call (Allow once). */
 	readonly approvedProtected?: readonly string[];
+	/** CI-254: every protected location counts, allowed or not (ICodingToolsService.mayShowProtected). */
+	readonly ignoreProtectedGrants?: boolean;
 	/**
 	 * CI-216: the protected location a real path is in (no grant covers it), set by the coding tools service. A hit is
 	 * refused with exactly the words of a path outside the folders; only the window learns it was protected.

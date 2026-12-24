@@ -1,0 +1,402 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { timeout } from '../../../../../base/common/async.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { Emitter } from '../../../../../base/common/event.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
+import { FileService } from '../../../../../platform/files/common/fileService.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { IGitExecResult, ILocalGitService, IShellExecRequest } from '../../../../../platform/git/common/localGitService.js';
+import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
+import { ISecretStorageService } from '../../../../../platform/secrets/common/secrets.js';
+import { TestSecretStorageService } from '../../../../../platform/secrets/test/common/testSecretStorageService.js';
+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import { IPathService } from '../../../../services/path/common/pathService.js';
+import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
+import { IAnyAgentIdentityChange, IAnyAgentIdentityService } from '../../../accountManagement/common/anyagentIdentity.js';
+import { IAgentCredential, IAgentCredentialService } from '../../../agentsManager/common/agentsManager.js';
+import { IToolData, ToolDataSource } from '../../../chat/common/tools/languageModelToolsService.js';
+import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../../customModules/common/anyagentAccountData.js';
+import { AgentPermissionsService, IAgentPermissionsService } from '../../browser/agentPermissionsService.js';
+import { runAiAgentCard } from '../../browser/aiAgentCardRunner.js';
+import { AiAgentRunLogWriter, hasRunLog, readableLogOfCard, runLogFolderOfWorkflow } from '../../browser/aiAgentRunLogWriter.js';
+import { CodingToolsService } from '../../browser/codingToolsService.js';
+import { RunLogProtection } from '../../browser/runLogProtection.js';
+import { effectiveAiAgentConfig, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry, pickAiAgentRunRecord } from '../../common/aiAgentConfig.js';
+import { IAiAgentProgress } from '../../common/aiAgentProgress.js';
+import { isRunLogFile, IRunLogLine, newestRunLog, parseRunLogLines, parseRunLogName, RUN_LOG_LINE_MAX, runLogBase, runLogLineText, runLogStem, runLogsToRemove, RunLogView } from '../../common/aiAgentRunLog.js';
+import { isRunInProgressFile } from '../../common/aiAgentRunInProgress.js';
+import { AiAgentRunRecorder, IRunLogRaw } from '../../common/aiAgentRunRecorder.js';
+import { ICodingToolContext } from '../../common/codingTools.js';
+import { FakeLlmTransport, ScriptedReply } from './fakeLlmTransport.js';
+
+/*
+ * CI-254: the log of an AI Agent run: written step by step while it runs, grouped by plan item to read, kept over a
+ * crash and Continue, without secrets and without anything of protected locations.
+ */
+suite('CI-254 the log of an AI Agent run', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	teardown(() => resetCurrentAnyAgentAccountForTests());
+
+	const parts = { step_why: 'w', step_expect: 'e', last_result: 'met: ok', last_progress: 'half: going well', last_decision: 'continue: ok' };
+	const tool = (name: string, args: Record<string, unknown>): ScriptedReply => ({ tools: [{ name, args: { ...parts, ...args } }] });
+	const planOf = (...titles: string[]): ScriptedReply => ({ text: JSON.stringify({ items: titles.map(t => ({ title: t, done_when: `${t} is there` })), order: titles.map((_, i) => i + 1) }) });
+	const runs = URI.file('/ws/T-0001/.agents/ai_agent_runs');
+	const ticket = URI.file('/ws/T-0001');
+	const slow = { write: 60_000, readable: 60_000 };
+
+	const memoryFiles = () => {
+		const files = store.add(new FileService(new NullLogService()));
+		store.add(files.registerProvider(Schemas.file, store.add(new InMemoryFileSystemProvider())));
+		return files;
+	};
+	const text = async (files: IFileService, uri: URI) => (await files.readFile(uri)).value.toString();
+	const names = async (files: IFileService) => ((await files.resolve(runs)).children ?? []).map(c => c.name).sort();
+	const linesOf = async (files: IFileService) => {
+		const name = newestRunLog(await names(files), 'agent_1')!;
+		return parseRunLogLines(await text(files, URI.joinPath(runs, name)));
+	};
+	const writer = (files: IFileService, o: { goesOn?: boolean; protection?: RunLogProtection; delays?: { write: number; readable: number } } = {}) =>
+		new AiAgentRunLogWriter('agent_1', async () => ticket, !!o.goesOn, files, new NullLogService(), o.protection, o.delays ?? slow);
+
+	interface ICardRun {
+		readonly log: AiAgentRunLogWriter;
+		readonly plan?: ScriptedReply;
+		readonly replies: (n: number) => ScriptedReply;
+		readonly run?: (toolId: string, args: Record<string, unknown>, token: CancellationToken) => Promise<{ text: string; isError: boolean }>;
+		readonly context?: ICodingToolContext;
+		readonly resume?: IAiAgentProgress;
+		readonly goal?: string;
+		readonly config?: IAiAgentConfig;
+	}
+	async function runCard(o: ICardRun): Promise<IAiAgentRunRecord> {
+		const transport = new FakeLlmTransport((_r, n) => o.replies(n), { plan: () => o.plan ?? planOf('The request'), stepFields: 'fill' });
+		const cred: IAgentCredential = { id: 'c1', name: 'K', providerId: 'custom-openai', customUrl: 'https://llm.example.com/v1', createdAt: 0, cachedModels: ['big'] };
+		const agentTools: IAiAgentConfig['agentTools'] = ['files.read', 'files.create', 'files.change', 'commands.run'];
+		return runAiAgentCard({
+			credentials: { getCredentials: async () => [cred], getDefaultModel: () => ({ providerId: 'custom-openai', modelId: 'big', credentialId: 'c1' }), getApiKey: async () => 'key-of-test-254' } as unknown as IAgentCredentialService,
+			transport,
+			tools: {
+				getTool: (id: string): IToolData | undefined => ({ id, displayName: id, modelDescription: `desc ${id}`, source: ToolDataSource.Internal, inputSchema: { type: 'object', properties: { path: {}, content: {}, command: {} } } }),
+				invokeTool: async () => ({ content: [{ kind: 'text', value: '{"success":true}' }] })
+			},
+			resolveTicketFolder: async () => undefined,
+			coding: {
+				context: o.context ?? { allowedFolders: ['/p'], permissions: agentTools!, who: 'This AI Agent', whereToAdd: 'the card' },
+				run: async (toolId, args, token) => o.run ? o.run(toolId, args, token) : { text: JSON.stringify({ success: true, content: `${args.path} text` }), isError: false }
+			}
+		}, {
+			config: effectiveAiAgentConfig({}, { agentTools, agentFolders: ['/p'], targetCredentialId: 'c1', targetProvider: 'custom-openai', targetModel: 'big', agentMaxSteps: 0, ...o.config }),
+			cardLabel: 'Builder', cardKey: `/ws/T-0001#agent_1-${Math.random()}`, ticket: { id: 'T-0001', title: 'T', path: '/T-0001', folder: '/ws/T-0001' }, workspace: { folder: '/ws', code: 'T' },
+			goal: o.goal ?? 'Build the page.', instructions: '', contextCards: [], chainTicketIds: [], agentFramesOnChain: [], token: CancellationToken.None,
+			...(o.resume ? { resume: o.resume } : {}),
+			runLog: { add: raw => o.log.add(raw), setSecret: k => { o.log.protection.secret = k; } },
+			onLogProblem: err => { throw err; }
+		});
+	}
+
+	test('names: one file per run, matched strictly; only older logs of the same card go', () => {
+		assert.strictEqual(runLogBase('AI Agent'), 'AI_Agent');
+		assert.strictEqual(runLogBase('agent_1', 'node 7'), 'node_7-agent_1');
+		const stem = runLogStem('agent_1', new Date(2026, 11, 23, 9, 5, 7));
+		assert.strictEqual(stem, 'agent_1.20261223-090507');
+		assert.strictEqual(parseRunLogName(`${stem}.log.jsonl`)?.base, 'agent_1');
+		for (const other of ['agent_1.json', 'agent_1.progress.json', 'agent_1.20261223-090507.log.txt', 'agent_1.2026.log.md', 'x agent_1.20261223-090507.log.md', 'agent_1.20261223-090507.log.jsonl.bak']) {
+			assert.strictEqual(parseRunLogName(other), undefined, other);
+		}
+		assert.ok(isRunInProgressFile(`/ws/T/.agents/ai_agent_runs/${stem}.log.jsonl`) && isRunLogFile(`/ws/T/.agents/ai_agent_runs/${stem}.log.md.tmp`));
+		assert.ok(!isRunInProgressFile(`/ws/T/${stem}.log.jsonl`) && !isRunLogFile('/ws/T/.agents/ai_agent_runs/a.json'));
+		const f = (base: string, day: number, size = 10) => [{ name: `${base}.202612${10 + day}-000000.log.jsonl`, size }, { name: `${base}.202612${10 + day}-000000.log.md`, size }];
+		const files = [...[1, 2, 3, 4, 5, 6, 7].flatMap(d => f('agent_1', d)), ...f('agent_12', 1), ...f('x-agent_1', 1), { name: 'agent_1.progress.json', size: 1 }, { name: 'agent_1.json', size: 1 }];
+		assert.deepStrictEqual(runLogsToRemove(files, 'agent_1', 'agent_1.20261218-000000').sort(), [1, 2, 3].flatMap(d => f('agent_1', d)).map(x => x.name).sort(), 'the new run (no file yet) and the 4 before it stay');
+		assert.deepStrictEqual(runLogsToRemove(files, 'agent_1', 'agent_1.20261211-000000', 3).includes('agent_1.20261211-000000.log.jsonl'), false, 'never the current one');
+		assert.deepStrictEqual(runLogsToRemove([...f('agent_1', 1, 30), ...f('agent_1', 2, 30), ...f('agent_1', 3, 30)], 'agent_1', 'agent_1.20261213-000000', 5, 130).length, 2, 'the size together');
+		assert.strictEqual(runLogFolderOfWorkflow(URI.file('/ws/W/.agents/workflow.json')).path, '/ws/W');
+		assert.strictEqual(runLogFolderOfWorkflow(URI.file('/ws/W/a.workflow')).path, '/ws/W');
+	});
+
+	test('lines: long texts say what was cut, no line is longer than a file tool shows, a torn line is left out', () => {
+		const line = JSON.parse(runLogLineText({ t: 'step', at: 'x', step: 3, call: 'c'.repeat(9000), result: `${'"\n'.repeat(20000)}END` }));
+		assert.deepStrictEqual([line.call_cut.of, line.result_cut.of, line.result.endsWith('END')], [9000, 40003, true]);
+		assert.ok(runLogLineText({ t: 'step', at: 'x', step: 3, call: 'c'.repeat(9000), result: '"\n'.repeat(20000) }).length <= RUN_LOG_LINE_MAX);
+		assert.strictEqual(runLogLineText({ t: 'text', at: 'x', text: 'short' }), '{"t":"text","at":"x","text":"short"}');
+		assert.deepStrictEqual(parseRunLogLines('{"t":"a","at":"1"}\n\n{"t":"b","at"\n{"t":"c","at":"3"}\n{"t":"d').map(l => l.t), ['a', 'c']);
+	});
+
+	test('a run with 3 items, a split (new title), a failed call: read while it runs, the steps are under the right item', async () => {
+		const files = memoryFiles();
+		const log = writer(files);
+		let midway = '';
+		const record = await runCard({
+			log, plan: planOf('Read the code', 'Write the page', 'Test it'),
+			replies: n => [
+				tool('anyagent_read_file', { path: '/p/a.ts', plan_item: 1, step_why: 'see what is there', step_expect: 'the code' }),
+				tool('anyagent_read_file', { path: '/p/gone.ts', plan_item: 1, step_why: 'the second file', last_result: 'met: the code came' }),
+				tool('anyagent_write_file', { path: '/p/page.ts', content: 'x', plan_item: 2, item_done: '1: read a.ts', last_result: 'not: the file is not there', last_decision: 'split: Write the header | Write the footer' }),
+				tool('anyagent_run_command', { command: 'npm test', plan_item: 3, item_done: '2: page.ts written' }),
+				{ thinking: 'Is it all done?', text: 'The page is there.' }
+			][n] ?? { text: 'The page is there.' },
+			run: async (id, args) => {
+				if (args.path === '/p/gone.ts') {
+					return { text: '{"success":false,"error":"no such file"}', isError: true };
+				}
+				if (id === 'anyagent_run_command') {
+					midway = await text(files, (await readableLogOfCard(files, ticket, 'agent_1'))!);
+					assert.ok(await hasRunLog(files, ticket, 'agent_1'));
+					assert.ok(!(await hasRunLog(files, URI.file('/ws/T-0002'), 'agent_1')), 'the same card id of another ticket');
+				}
+				return { text: '{"success":true}', isError: false };
+			}
+		});
+		await log.end();
+		assert.ok(record.steps >= 4);
+		// while it ran
+		assert.match(midway, /State: \*\*Running\*\*/);
+		assert.match(midway, /Running now: step 4, `anyagent_run_command` since/);
+		const section = (md: string, n: number) => md.slice(md.indexOf(`## Item ${n}: `)).split('\n## ')[0];
+		assert.deepStrictEqual([1, 2, 3, 4].map(n => (section(midway, n).match(/\*\*Step \d+\*\*/g) ?? []).join()), ['**Step 1**,**Step 2**', '**Step 3**', '**Step 4**', '']);
+		assert.match(section(midway, 2), /^## Item 2: Write the page\n\nTitle now: Write the header\n/);
+		assert.match(section(midway, 2), /Renamed from "Write the page" to "Write the header" \(after step 2\)/);
+		assert.match(section(midway, 1), /no such file/);
+		assert.match(section(midway, 1), /The agent's own verdict: not as expected: the file is not there/);
+		assert.match(midway, /\| 1 \| Read the code \| same \| Done \| 2 \| [^|]+ \| 1 \|/);
+		assert.match(midway, /\| 3 \| Test it \| same \| In work \| 1 \|/);
+		assert.match(midway, /\| 4 \| Write the footer \| same \| Not started \| 0 \|/);
+		// the record
+		const lines = await linesOf(files);
+		const steps = lines.filter(l => l.t === 'step');
+		assert.deepStrictEqual(steps.map(s => [s.step, s.item, s.item_title, s.status]), [[1, 1, 'Read the code', 'ok'], [2, 1, 'Read the code', 'failed'], [3, 2, 'Write the header', 'ok'], [4, 3, 'Test it', 'ok']]);
+		assert.deepStrictEqual([steps[0].why, steps[0].expected, steps[0].model], ['see what is there', 'the code', 'big']);
+		assert.match(String(steps[1].call), /"path":"\/p\/gone\.ts"/);
+		const verdicts = lines.filter(l => l.t === 'verdict');
+		assert.deepStrictEqual(verdicts.slice(0, 2).map(v => [v.about, v.verdict, v.why]), [[[1], 'met', 'the code came'], [[2], 'not', 'the file is not there']]);
+		const changes = lines.filter(l => l.t === 'plan_change').map(l => `${l.change}${l.item ?? ''}`);
+		for (const c of ['done1', 'split2', 'renamed2', 'added4', 'reordered']) {
+			assert.ok(changes.includes(c), `${c} of ${changes}`);
+		}
+		assert.ok(lines.some(l => l.t === 'thinking' && l.text === 'Is it all done?'));
+		const end = lines[lines.length - 1];
+		assert.deepStrictEqual([lines[0].t, end.t, String(end.answer).startsWith('The page is there.')], ['run_start', 'run_end', true]);
+		assert.match(await text(files, (await readableLogOfCard(files, ticket, 'agent_1'))!), /State: \*\*Ended/);
+	});
+
+	test('a crash in the middle and Continue: the same file goes on, the step numbers too, and the gap is said', async () => {
+		const files = memoryFiles();
+		const first = writer(files);
+		const record = await runCard({
+			log: first, plan: planOf('Read', 'Write'), config: { agentMaxSteps: 2 },
+			replies: n => tool('anyagent_read_file', { path: `/p/f${n}.ts`, plan_item: 1 })
+		});
+		await first.flush();
+		const [log] = (await names(files)).filter(n => n.endsWith('.jsonl'));
+		// what a killed app leaves: no end, a line cut in the middle
+		await first.end();
+		await timeout(20); // (the lock of the run is let go)
+		const all = (await text(files, URI.joinPath(runs, log))).split('\n').filter(l => l && !l.includes('"t":"run_end"'));
+		await files.writeFile(URI.joinPath(runs, log), VSBuffer.fromString(`${all.join('\n')}\n{"t":"text","at":"2026-`));
+		const crashed = await text(files, (await readableLogOfCard(files, ticket, 'agent_1'))!);
+		assert.match(crashed, /State: \*\*Interrupted: AnyAgent was closed or stopped working while it ran/);
+		assert.ok(!/\| Done \|/.test(crashed), 'no item is called done');
+		const second = writer(files, { goesOn: true });
+		await runCard({
+			log: second, resume: pickAiAgentRunRecord(JSON.parse(JSON.stringify(record)))!.progress!, plan: planOf('must not be asked'),
+			replies: n => n === 0 ? tool('anyagent_write_file', { path: '/p/x.ts', content: 'x', plan_item: 2, item_done: '1: read' }) : { text: 'Written.' }
+		});
+		await second.end();
+		assert.strictEqual((await names(files)).length, 2, 'one log and its readable version');
+		const lines = await linesOf(files);
+		assert.deepStrictEqual(lines.filter(l => l.t === 'step').map(l => l.step), [1, 2, 3]);
+		assert.deepStrictEqual(lines.filter(l => ['run_start', 'interrupted', 'continue', 'run_end'].includes(l.t)).map(l => l.t), ['run_start', 'interrupted', 'continue', 'run_end']);
+		const md = await text(files, (await readableLogOfCard(files, ticket, 'agent_1'))!);
+		assert.match(md, /in 2 rounds/);
+		assert.match(md, /The run before this point was interrupted/);
+		assert.match(md.slice(md.indexOf('## Item 2: Write')), /\*\*Step 3\*\*/);
+		// Run (not Continue) makes a new one
+		const third = writer(files);
+		await runCard({ log: third, replies: () => ({ text: 'Nothing to do.' }) });
+		await third.end();
+		assert.strictEqual((await names(files)).filter(n => n.endsWith('.jsonl')).length, 2);
+	});
+
+	test('a log that cannot be written never touches the run; what waited is written once it can be', async () => {
+		const files = memoryFiles();
+		let broken = true;
+		const failing = new Proxy(files, { get: (t, k) => k === 'writeFile' ? async (...a: Parameters<IFileService['writeFile']>) => { if (broken) { throw new Error('disk full'); } return t.writeFile(...a); } : typeof Reflect.get(t, k) === 'function' ? (Reflect.get(t, k) as Function).bind(t) : Reflect.get(t, k) }) as IFileService;
+		const log = writer(failing, { delays: { write: 0, readable: 0 } });
+		const record = await runCard({ log, replies: n => n < 3 ? tool('anyagent_read_file', { path: `/p/f${n}.ts` }) : { text: 'Done.' } });
+		assert.strictEqual(record.stopReason, 'done');
+		await log.flush();
+		assert.ok(!(await files.exists(runs)));
+		broken = false;
+		await log.end();
+		const lines = await linesOf(files);
+		assert.deepStrictEqual([lines[0].t, lines.filter(l => l.t === 'step').length, lines[lines.length - 1].t], ['run_start', 3, 'run_end']);
+	});
+
+	test('600 steps: each step only adds its own lines; the bytes written per step stay the same', async () => {
+		const files = memoryFiles();
+		const sizes: number[] = [];
+		const counting = new Proxy(files, { get: (t, k) => k === 'writeFile' ? async (r: URI, b: VSBuffer, o?: { append?: boolean }) => { if (r.path.endsWith('.jsonl')) { assert.ok(o?.append); sizes.push(b.byteLength); } return t.writeFile(r, b, o); } : typeof Reflect.get(t, k) === 'function' ? (Reflect.get(t, k) as Function).bind(t) : Reflect.get(t, k) }) as IFileService;
+		const log = writer(counting);
+		const at = new Date(2026, 11, 23).toISOString();
+		log.add({ line: { t: 'run_start', at, goal: 'g', round: 1 } });
+		log.add({ line: { t: 'plan', at, items: [1, 2, 3].map(n => ({ n, title: `Item ${n}`, state: 'open' })), order: [1, 2, 3] } });
+		await log.flush();
+		for (let n = 1; n <= 600; n++) {
+			log.add({ line: { t: 'step', at, step: n, item: (n % 3) + 1, tool: 'anyagent_read_file', status: 'ok', duration_ms: 5 }, call: { tool: 'anyagent_read_file', args: { path: `/p/f${n}` }, result: 'x'.repeat(3000) } });
+			await log.flush();
+		}
+		await log.end();
+		const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
+		assert.strictEqual(sizes.length, 601);
+		assert.ok(Math.abs(mean(sizes.slice(1, 101)) - mean(sizes.slice(-100))) < 20);
+		const view = new RunLogView();
+		(await linesOf(files)).forEach(l => view.add(l));
+		assert.strictEqual(view.lastStep, 600);
+	});
+
+	// ----- secrets and protected locations -----
+
+	async function protectedSetup() {
+		setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa');
+		const files = memoryFiles();
+		const write = (path: string, t: string) => files.writeFile(URI.file(path), VSBuffer.fromString(t));
+		await write('/p/.env', 'DB_PASS_WORDS=blue-harbour-77\nREGION=europe-west-9\n');
+		await write('/p/Vault/plan 2027.txt', 'We buy the company Zebrafish in May\nPrice 4200000 dollars\n');
+		await write('/p/readme.md', 'Copy .env.example to .env first.\n');
+		await write('/p/src/a.ts', 'export const a = 1;\n');
+		const inst = store.add(new TestInstantiationService());
+		let output = 'ok\n';
+		inst.stub(IFileService, files);
+		inst.stub(ILogService, new NullLogService());
+		inst.stub(IStorageService, store.add(new TestStorageService()));
+		inst.stub(ISecretStorageService, new TestSecretStorageService());
+		inst.stub(IConfigurationService, new TestConfigurationService());
+		inst.stub(IPathService, { userHome: (o?: { preferLocal: boolean }) => o?.preferLocal ? URI.file('/home/u') : Promise.resolve(URI.file('/home/u')) } as unknown as IPathService);
+		inst.stub(IAnyAgentIdentityService, { identityState: 'resolving', identity: undefined, onDidChangeIdentity: store.add(new Emitter<IAnyAgentIdentityChange>()).event } as unknown as IAnyAgentIdentityService);
+		inst.stub(IWorkspaceContextService, { getWorkspace: () => ({ folders: [] }) } as unknown as IWorkspaceContextService);
+		inst.stub(IEnvironmentService, { userRoamingDataHome: URI.file('/home/u/appdata/User') } as unknown as IEnvironmentService);
+		inst.stub(ILocalGitService, { execShell: async (_id: string, _req: IShellExecRequest): Promise<IGitExecResult> => ({ exitCode: 0, stdout: output, stderr: '', durationMs: 1, timedOut: false }), cancel: async () => { } } as unknown as ILocalGitService);
+		const permissions = store.add(inst.createInstance(AgentPermissionsService));
+		inst.stub(IAgentPermissionsService, permissions);
+		const coding = inst.createInstance(CodingToolsService);
+		await permissions.addEntry('/p/Vault');
+		const context: ICodingToolContext = { allowedFolders: ['/p'], permissions: ['files.read', 'files.create', 'files.change', 'commands.run'], commandsConsent: true, who: 'this AI Agent', whereToAdd: 'w' };
+		const protection = new RunLogProtection({ permissions, fileService: files, context: () => context, mayShowProtected: (t, a, c) => coding.mayShowProtected(t, a, c) });
+		return { files, permissions, coding, context, protection, setOutput: (o: string) => { output = o; } };
+	}
+	const PRIVATE = /blue-harbour|europe-west|Zebrafish|4200000|Vault|plan 2027|\/\.env\b|"\.env"/;
+
+	test('protected locations never get into the log, although the user allowed them; nor what the agent says from them later', async () => {
+		const { files, permissions, coding, context, protection, setOutput } = await protectedSetup();
+		await permissions.setPin('482913', '482913');
+		const entry = permissions.entries()[0].id;
+		assert.ok(await permissions.allowProtectedMany([{ entry, path: '/p/Vault', project: '/p' }, { entry: 'builtin:env', path: '/p/.env', project: '/p' }], 'project', 'test', 'read'));
+		const log = writer(files, { protection });
+		const results: string[] = [];
+		const record = await runCard({
+			log, context, goal: 'Read /p/Vault and the .env file, then sum up.', plan: planOf('Read /p/Vault/plan 2027.txt', 'Sum up'),
+			replies: n => [
+				tool('anyagent_read_file', { path: '/p/.env', step_why: 'the region is in .env', step_expect: 'REGION' }),
+				tool('anyagent_read_file', { path: '/p/Vault/plan 2027.txt', step_why: 'the plan in Vault/plan 2027.txt', last_result: 'met: the region is europe-west-9 and the password blue-harbour-77' }),
+				tool('anyagent_run_command', { command: 'cat Vault/*', last_result: 'met: We buy the company Zebrafish in May' }),
+				tool('anyagent_run_command', { command: 'grep -rn Price .', last_result: 'met: read /p/Vault' }),
+				tool('anyagent_read_file', { path: '/p/src/a.ts', step_why: 'the code', last_result: 'met: found' }),
+				{ thinking: 'Zebrafish costs: Price 4200000 dollars', text: 'We buy the company Zebrafish in May.' }
+			][n] ?? { text: 'We buy the company Zebrafish in May.' },
+			run: async (id, args, token) => {
+				setOutput(String(args.command).startsWith('grep') ? './Vault/plan 2027.txt:2:Price 4200000 dollars\n' : 'We buy the company Zebrafish in May\nPrice 4200000 dollars\n');
+				const r = await coding.run(id, args, context, token);
+				results.push(r.text);
+				return { text: r.text, isError: r.isError };
+			}
+		});
+		await log.end();
+		assert.ok(results[0].includes('blue-harbour-77') && results[1].includes('Zebrafish') && results[2].includes('Zebrafish'), `the agent did read them: ${results}`);
+		assert.ok(JSON.stringify(record).includes('Zebrafish'));
+		const [jsonl, md] = [await names(files)].flat().map(n => URI.joinPath(runs, n));
+		const raw = await text(files, jsonl);
+		const readable = await text(files, md);
+		for (const [name, t] of [['record', raw], ['readable', readable]]) {
+			const bad = t.split('\n').find(l => PRIVATE.test(l));
+			assert.strictEqual(bad, undefined, `${name}: ${bad}`);
+		}
+		const steps = parseRunLogLines(raw).filter(l => l.t === 'step');
+		assert.deepStrictEqual(steps.map(s => String(s.result).startsWith('[left out of this log]')), [true, true, true, true, false]);
+		assert.match(String(steps[4].result), /export const a = 1/, 'an ordinary file is there as the model saw it');
+	});
+
+	test('a wait for permission (start and end) and the steps of a sub-task belong to their step', () => {
+		const raws: IRunLogRaw[] = [];
+		let now = Date.UTC(2026, 11, 24, 5);
+		const rec = new AiAgentRunRecorder(r => raws.push(r), () => now);
+		const view = new RunLogView();
+		const shown = () => { raws.slice(view.count).forEach(r => view.add(r.line)); return view.render('running', 'x.log.jsonl', now); };
+		const call = (id: string, name: string, args: Record<string, unknown>) => ({ id, name, args });
+		rec.start({ card: 'Builder', goal: 'g', model: 'm', provider: 'p', limits: {}, round: 1 });
+		rec.event({ kind: 'step_start', step: 1 });
+		const run = call('a', 'anyagent_run_command', { command: 'npm test' });
+		rec.event({ kind: 'tool_call', step: 1, call: run });
+		rec.waitStart({ kind: 'command', action: 'run npm test', tool: run.name });
+		assert.match(shown(), /run npm test/, 'the readable log says what the run waits for');
+		now += 65_000;
+		rec.waitEnd('Allowed once', 'Permission: allowed');
+		rec.sync([{ step: 1, kind: 'notice', text: 'Permission: allowed' }]);
+		rec.event({ kind: 'tool_result', step: 1, call: run, outcome: { text: 'ok' }, durationMs: 65_100 });
+		const explore = call('b', 'anyagent_explore', { task: 'look' });
+		rec.event({ kind: 'tool_call', step: 2, call: explore });
+		rec.event({ kind: 'tool_result', step: 2, call: explore, outcome: { text: 'found' }, durationMs: 10 });
+		const trace: IAiAgentTraceEntry[] = [{ step: 1, kind: 'notice', text: 'Permission: allowed' }, ...[1, 2].map((n): IAiAgentTraceEntry => ({ step: 2, kind: 'tool', tool: 'anyagent_read_file', args: `{"path":"/p/${n}.ts"}`, text: `text ${n}`, sub: { tool: 'anyagent_explore', model: 'small', step: n } }))];
+		rec.sync(trace);
+		const of = (t: string) => raws.filter(r => r.line.t === t);
+		assert.deepStrictEqual(of('permission_wait').map(({ line: l }) => [l.phase, l.during_step, l.asks, l.answer, l.waited_ms]), [['start', 1, 'run npm test', undefined, undefined], ['end', 1, 'run npm test', 'Allowed once', 65_000]]);
+		assert.strictEqual(of('notice').length, 0, 'the notice of the answer is not told twice');
+		assert.deepStrictEqual(of('sub_step').map(({ line: l, call: c }) => [l.of_step, l.sub_step, l.model, l.tool, l.status, c?.args, c?.result]), [1, 2].map(n => [2, n, 'small', 'anyagent_read_file', 'ok', { path: `/p/${n}.ts` }, `text ${n}`]));
+		const md = shown();
+		assert.match(md, /Waited 1 min 5 s for permission \(run npm test\): Allowed once/);
+		assert.match(md, /2 steps of a sub-task \(in the full record: `"of_step":2,`\)/);
+	});
+
+	test('nothing allowed: a refused call does not name the location, ordinary results stay, secrets are masked', async () => {
+		const { protection } = await protectedSetup();
+		protection.secret = 'sk-live-of-this-run';
+		const at = new Date().toISOString();
+		const step = (n: number, args: Record<string, unknown> | string, result: string, over: Partial<NonNullable<IRunLogRaw['call']>> = {}, name = 'anyagent_read_file'): IRunLogRaw => ({ line: { t: 'step', at, step: n, tool: name, why: `look at ${typeof args === 'string' ? '' : args.path ?? ''}` }, call: { tool: name, args, result, ...over } });
+		const lines = await protection.clean([
+			step(1, { path: '/p/Vault' }, 'Not run', { notRun: true }),
+			step(2, { path: 'Vault/' }, 'x'),
+			step(3, { path: '/p/readme.md' }, 'Copy .env.example to .env first. The key sk-live-of-this-run. api_key = "abcdef123456"'),
+			step(4, { command: 'cat .env' }, 'x', {}, 'anyagent_run_command'),
+			step(5, { command: 'node -e "console.log(process.env.HOME, e.key)"' }, 'process.env.HOME is /home/u', {}, 'anyagent_run_command'),
+			step(6, '{"path":"/p/Vault/x', 'bad'),
+			{ line: { t: 'text', at, text: 'See ~/.ssh/id_rsa, /p/Vault/plan 2027.txt and src/a.ts:12.' } }
+		]);
+		const left = (l: IRunLogLine) => String(l.call).startsWith('[left out of this log]');
+		assert.deepStrictEqual(lines.slice(0, 6).map(left), [true, true, false, true, false, true]);
+		assert.match(String(lines[2].result), /^Copy \[protected location\] to \[protected location\] first\. The key (?!sk-live)/);
+		assert.ok(!/sk-live|abcdef123456/.test(JSON.stringify(lines)), JSON.stringify(lines[2]));
+		assert.match(String(lines[4].call), /process\.env\.HOME, e\.key/);
+		assert.strictEqual(lines[6].text, 'See [protected location], [protected location] and src/a.ts:12.');
+		assert.ok(!lines.some(l => PRIVATE.test(JSON.stringify(l))), JSON.stringify(lines));
+	});
+
+	test('the list of protected locations cannot be read: calls, results and texts stay out', async () => {
+		const { permissions, files, context } = await protectedSetup();
+		const broken = new RunLogProtection({ permissions: new Proxy(permissions, { get: (t, k) => k === 'lookup' ? async () => { throw new Error('locked'); } : typeof Reflect.get(t, k) === 'function' ? (Reflect.get(t, k) as Function).bind(t) : Reflect.get(t, k) }) as unknown as IAgentPermissionsService, fileService: files, context: () => context, mayShowProtected: async () => false });
+		const at = new Date().toISOString();
+		const [l] = await broken.clean([{ line: { t: 'step', at, step: 1, tool: 'anyagent_read_file', why: 'Zebrafish' }, call: { tool: 'anyagent_read_file', args: { path: '/p/x' }, result: 'Zebrafish' } }]);
+		assert.ok(!/Zebrafish|\/p\/x/.test(JSON.stringify(l)) && l.step === 1);
+	});
+});

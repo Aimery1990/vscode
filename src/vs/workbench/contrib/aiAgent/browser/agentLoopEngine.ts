@@ -665,11 +665,13 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					const gate = call.argsProblem || toolsOff || unsentGroup || !stepFieldsOf.has(call.name) ? { run: true as const, auto: [] } : tracker.gate(fields?.fields ?? {}, step, call.name, !!laterReason.get(sent));
 					if (!gate.run) {
 						emitIntent();
+						emit({ kind: 'sent_back', step, call, text: gate.message });
 						return { call, outcome: { text: gate.message, isError: true } };
 					}
 					if (rounds && !toolsOff && !wrappedUp && !call.argsProblem && request.endTools?.includes(call.name) && tracker.asideLeft(fields?.fields.done)) {
 						// CI-247: not run (no step either): the run goes back to the items set aside first
 						endHeldBack = true;
+						emit({ kind: 'sent_back', step, call, text: ASIDE_ITEMS_LEFT });
 						return { call, outcome: { text: ASIDE_ITEMS_LEFT, isError: true } };
 					}
 					if (rounds && !toolsOff && !wrappedUp && !call.argsProblem && call.name !== GOAL_NOT_REACHED_TOOL && request.endTools?.includes(call.name)) {
@@ -677,6 +679,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 						const left = tracker.endReminder(fields?.fields.done);
 						if (left) {
 							emitIntent();
+							emit({ kind: 'sent_back', step, call, text: left });
 							return { call, outcome: { text: left, isError: true } };
 						}
 					}

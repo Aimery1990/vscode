@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { isRunLogFile } from './aiAgentRunLog.js';
 import { AI_AGENT_NODE_RUNS_DIR } from './aiAgentOutput.js';
 import { IAiAgentProgress, pickAiAgentProgress } from './aiAgentProgress.js';
 
@@ -32,9 +33,9 @@ export function runInProgressPath(cardId: string): string[] {
 	return ['.agents', AI_AGENT_NODE_RUNS_DIR, `${cardId.replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 80) || 'x'}.progress.json`];
 }
 
-/** Whether a changed file is a progress file (or its temporary copy): nothing on screen depends on it while it is written. */
+/** Whether a changed file is a progress file or a run log (CI-254), or a temporary copy: nothing on screen depends on it while it is written. */
 export function isRunInProgressFile(path: string): boolean {
-	return path.includes('.progress.json') && /[/\\]\.agents[/\\]ai_agent_runs[/\\][A-Za-z0-9_-]+\.progress\.json[^/\\]*$/.test(path);
+	return isRunLogFile(path) || path.includes('.progress.json') && /[/\\]\.agents[/\\]ai_agent_runs[/\\][A-Za-z0-9_-]+\.progress\.json[^/\\]*$/.test(path);
 }
 
 export function parseRunInProgress(text: string): IAiAgentRunInProgress | undefined {
