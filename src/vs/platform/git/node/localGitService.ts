@@ -6,7 +6,7 @@
 import * as cp from 'child_process';
 import { CancellationError } from '../../../base/common/errors.js';
 import { generateUuid } from '../../../base/common/uuid.js';
-import { ICommandOutputSoFar, ICommandRunEnd, IGitExecOptions, IGitExecResult, IGitPullOptions, ILocalGitService, IRunningProgram, IShellExecRequest } from '../common/localGitService.js';
+import { ICommandOutputSoFar, ICommandRunEnd, IGitExecOptions, IGitExecResult, IGitPullOptions, ILocalGitService, IProgramNews, IRunningProgram, IShellExecRequest } from '../common/localGitService.js';
 import { createCommandOutputFolder } from './commandOutputFolder.js';
 import { IRunningGitCommand, startGitCommand } from './gitCommandRunner.js';
 import { processReader } from './processSnapshot.js';
@@ -191,7 +191,7 @@ export class LocalGitService implements ILocalGitService {
 		// CI-257: the AI Agent's commands are followed: what they start is known, also when it left the process group
 		// (keepId, CI-265: remembered as started by the same agent, never closed)
 		const followId = runId ?? request.follow?.keepId ?? generateUuid();
-		const followed = request.follow ? this._started?.follow(followId, generateUuid(), request.script) : undefined;
+		const followed = request.follow ? this._started?.follow(followId, generateUuid(), request.script, { cwd: request.cwd, stop: () => running.kill() }) : undefined;
 		const running = startShellCommand(followed ? { ...request, env: { ...request.env, ...followed.env } } : request, followed);
 		this._runningCommands.set(operationId, running);
 		if (this._cancelledEarly.delete(operationId)) {
@@ -203,8 +203,12 @@ export class LocalGitService implements ILocalGitService {
 				if (!followed) {
 					return result;
 				}
-				const { stillRunning, closed } = await followed.ended();
-				return { ...result, ...(stillRunning.length ? { stillRunning } : {}), ...(closed.length ? { closedProcesses: closed } : {}) };
+				const { stillRunning, closed, use, stoppedFor } = await followed.ended();
+				return {
+					...result, ...(stillRunning.length ? { stillRunning } : {}), ...(closed.length ? { closedProcesses: closed } : {}), ...(use ? { use } : {}),
+					// CI-263: a stop to protect this computer is not a stop by the user
+					...(stoppedFor ? { stoppedFor, cancelled: undefined, error: undefined } : {})
+				};
 			} finally {
 				this._runningCommands.delete(operationId);
 				if (followed && !runId && !request.follow?.keepId) {
@@ -246,6 +250,10 @@ export class LocalGitService implements ILocalGitService {
 			this._logService.info(`[LocalGitService] The commands of a run left processes behind. Closed: ${end.closed.map(p => `${p.name} (${p.pid})`).join(', ') || 'none'}. Left open: ${end.stillRunning.map(p => `${p.name} (${p.pid})`).join(', ') || 'none'}.`);
 		}
 		return end;
+	}
+
+	async programNews(id: string): Promise<IProgramNews | undefined> {
+		return this._started?.news(id);
 	}
 
 	async runningPrograms(id: string): Promise<readonly IRunningProgram[] | undefined> {

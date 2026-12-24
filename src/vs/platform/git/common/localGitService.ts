@@ -49,6 +49,68 @@ export interface IGitExecResult {
 	readonly stillRunning?: readonly IStartedProcess[];
 	/** CI-257: what the command had started outside its process group and was closed with it (time limit, cancel). */
 	readonly closedProcesses?: readonly IClosedProcess[];
+	/** CI-263: the signal that ended the command's own process (a crash, or somebody else stopped it); never a stop by AnyAgent. */
+	readonly signal?: string;
+	/** CI-263 (follow): how much memory and CPU its programs used. */
+	readonly use?: ICommandUse;
+	/** CI-263 (follow): AnyAgent stopped the command to protect this computer. */
+	readonly stoppedFor?: IComputerStop;
+}
+
+/** CI-263: what one program used, as far as it was seen (a look every few seconds). Memory: what is in RAM (RSS). */
+export interface IProgramUse {
+	readonly pid: number;
+	readonly name: string;
+	/** The command line as it is (not masked). */
+	readonly command: string;
+	readonly peakBytes: number;
+	/** At the last look. */
+	readonly bytes: number;
+	/** Over the last looks (about 20 s), when it was seen long enough. */
+	readonly growthPerSec?: number;
+	/** 100: one processor core. Over the last 30 s at most. */
+	readonly cpuPercent: number;
+	/** The longest time it kept two or more cores busy without a break, and how much it used then. */
+	readonly busySeconds?: number;
+	readonly busyPercent?: number;
+	/** From its start to the last look. */
+	readonly seconds: number;
+	/** It ended while the program that started it went on. */
+	readonly gone?: boolean;
+	/** It holds more than a quarter of the memory, or kept several cores busy for over a minute. */
+	readonly heavy?: boolean;
+}
+
+export interface ICommandUse {
+	/** The memory of this computer. */
+	readonly computerBytes: number;
+	/** The programs that used the most memory or CPU (at most 3). */
+	readonly programs: readonly IProgramUse[];
+}
+
+/** CI-263: programs that were stopped because memory or disk space of this computer was nearly gone. */
+export interface IComputerStop {
+	readonly why: 'memory' | 'disk';
+	/** Together, when they were stopped. */
+	readonly usedBytes: number;
+	readonly growthPerSec?: number;
+	/** Memory of this computer, and what was still available of it. */
+	readonly computerBytes: number;
+	readonly availableBytes: number;
+	/** disk: free space when the command started and when it was stopped. */
+	readonly diskBefore?: number;
+	readonly diskFree?: number;
+	/** The biggest ones. */
+	readonly programs: readonly IProgramUse[];
+}
+
+/** CI-263: what happened with programs of a run that no command waits for ({@link ILocalGitService.programNews}). */
+export interface IProgramNews {
+	/** Stopped to protect this computer. */
+	readonly stopped: readonly IComputerStop[];
+	/** IProgramUse.heavy, each told once. */
+	readonly heavy: readonly IProgramUse[];
+	readonly computerBytes: number;
 }
 
 /** CI-260: a command that is still running: what it printed so far ({@link ILocalGitService.commandOutput}). */
@@ -79,6 +141,8 @@ export interface ICommandRunEnd {
 	readonly closed: readonly IClosedProcess[];
 	/** Left open: see IStartedProcess.kept; without `kept` it could not be ended. */
 	readonly stillRunning: readonly IStartedProcess[];
+	/** CI-263: not told yet. */
+	readonly news?: IProgramNews;
 }
 
 /** CI-265: a program that runs now ({@link ILocalGitService.runningPrograms}). */
@@ -171,6 +235,8 @@ export interface ILocalGitService {
 	endCommandRun(runId: string): Promise<ICommandRunEnd>;
 	/** CI-265: the programs that run now, and whose they are for the run (or keepId) `id`; undefined: not known (Windows). */
 	runningPrograms(id: string): Promise<readonly IRunningProgram[] | undefined>;
+	/** CI-263: what happened with the programs of `id` since the last time this was asked; undefined: nothing. */
+	programNews(id: string): Promise<IProgramNews | undefined>;
 	/**
 	 * CI-265: sends `signal` to those of the programs that are still the same ones (pid and start) and proven to be of `id`
 	 * right now, each by its number. The pids that ended within 2 s.
