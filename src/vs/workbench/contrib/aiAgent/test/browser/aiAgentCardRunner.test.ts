@@ -74,7 +74,7 @@ suite('CI-140 AI Agent card run', () => {
 		const sys = (r0.body.messages as { content: string }[])[0].content;
 		assert.match(sys, /You may only read/);
 		assert.match(sys, /Your ticket: ANYAG-0001 "Parent" \(Ticket Path \/ANYAG-0001\)/);
-		assert.strictEqual(r0.body.reasoning_effort, 'medium');
+		assert.strictEqual(r0.body.reasoning_effort, undefined, 'fake-model: its levels are not known, nothing is sent');
 		assert.strictEqual(record.provider, 'custom-openai');
 		assert.strictEqual(record.model, 'fake-model');
 	});

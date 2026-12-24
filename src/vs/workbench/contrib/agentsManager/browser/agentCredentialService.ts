@@ -11,7 +11,15 @@ import { ISecretStorageService } from '../../../../platform/secrets/common/secre
 import { IAnyAgentIdentityService } from '../../accountManagement/common/anyagentIdentity.js';
 import { ALIYUN_PROVIDER_ID, getDefaultBaseUrl, IAgentCredential, IAgentCredentialService, IAgentModelReference, IPromptHistoryMessage, setGlobalDefaultModel } from '../common/agentsManager.js';
 import { IRequestService, asJson, asText } from '../../../../platform/request/common/request.js';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { disposableTimeout } from '../../../../base/common/async.js';
+import { createLlmAdapter } from '../../aiAgent/browser/llmProviders/createLlmAdapter.js';
+import { LlmHttpError } from '../../aiAgent/browser/llmProviders/llmHttp.js';
+import { setCardThinkingKeys } from '../../aiAgent/common/cardThinking.js';
+import { isThinkingKnown } from '../../aiAgent/common/agentEffort.js';
+import type { AgentEffort, IAgentLoopProvider } from '../../aiAgent/common/agentLoop.js';
+import { levelsFromModelList } from '../../aiAgent/common/thinkingLevels.js';
+import { thinkingEndpointKey, thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
 import { aliyunCredentialBaseUrl, pickQwenTtsCredential, QwenTtsHttp, qwenTtsCredentialError, synthesizeQwenSpeech, wrapPcmInWav } from '../common/qwenTts.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
@@ -64,6 +72,13 @@ interface IChatCompletionPayload {
 	reasoning_effort?: string;
 }
 
+/** CI-273: the longest one prompt with a thinking strength may take. */
+const THINKING_PROMPT_LIMIT_MS = 30 * 60_000;
+
+function redactKey(text: string, key: string): string {
+	return key ? text.split(key).join('[key]') : text;
+}
+
 export class AgentCredentialService extends Disposable implements IAgentCredentialService {
 	declare readonly _serviceBrand: undefined;
 
@@ -105,6 +120,8 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		this._register(this.identityService.onDidChangeIdentity(() => this.updateActiveUser()));
 		this.updateActiveUser();
 		this.initializationPromise = Promise.resolve();
+		setCardThinkingKeys(() => this._credentials);
+		this._register(thinkingMemory.onDidPickModel(credentialId => { void this.readThinkingLevels(credentialId); }));
 	}
 
 	private updateActiveUser(): void {
@@ -330,6 +347,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				}
 
 				const data = await asJson<IProviderModelListResponse>(response);
+				thinkingMemory.setListed(thinkingEndpointKey(providerId, customUrlVal), levelsFromModelList(data)); // CI-273
 				if (data && Array.isArray(data.data)) {
 					return data.data.map(m => m.id);
 				} else if (data && Array.isArray(data.models)) {
@@ -352,6 +370,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				}
 
 				const data = await asJson<IProviderModelListResponse>(response);
+				thinkingMemory.setListed('anthropic', levelsFromModelList(data)); // CI-273
 				if (data && Array.isArray(data.data)) {
 					return data.data.map(m => m.id);
 				}
@@ -724,7 +743,7 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		}
 	}
 
-	async executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string, history?: readonly IPromptHistoryMessage[]): Promise<{ success: boolean; text?: string; error?: string }> {
+	async executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string, history?: readonly IPromptHistoryMessage[], thinking?: AgentEffort): Promise<{ success: boolean; text?: string; error?: string }> {
 		await this.initializationPromise;
 		// CI-221: the earlier turns of an AI Prompt card's conversation, sent before `prompt`
 		const earlier: IChatMessagePayload[] = (history ?? []).map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }));
@@ -792,6 +811,17 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 				success: false,
 				error: `API key not found for credential '${cred.name}'. Please re-enter the API key in Settings.`
 			};
+		}
+
+		if (thinking && thinking !== 'default') {
+			// CI-273: with a thinking strength (only when the model's levels are known; else the request below, without one)
+			const provider: IAgentLoopProvider = { providerId: cred.providerId, model: sanitizedModel, apiKey, ...(cred.customUrl || cred.providerId === 'openai' ? { baseUrl: cred.customUrl } : { baseUrl: getDefaultBaseUrl(cred.providerId) }) };
+			if (isThinkingKnown(provider)) {
+				const answer = await this.executeWithThinking(provider, prompt, systemPrompt, history, thinking);
+				if (answer) {
+					return answer;
+				}
+			}
 		}
 
 		try {
@@ -956,6 +986,52 @@ export class AgentCredentialService extends Disposable implements IAgentCredenti
 		} catch (err) {
 			return { success: false, error: `Prompt execution failed: ${err.message || String(err)}` };
 		}
+	}
+
+	/**
+	 * CI-273: one prompt with a thinking strength. Streamed, so a long thinking phase does not run into the time limit of
+	 * a silent connection. Undefined: this way of asking does not work here (the caller asks without a strength).
+	 */
+	private async executeWithThinking(provider: IAgentLoopProvider, prompt: string, systemPrompt: string | undefined, history: readonly IPromptHistoryMessage[] | undefined, effort: AgentEffort): Promise<{ success: boolean; text?: string; error?: string } | undefined> {
+		const cts = new CancellationTokenSource();
+		const limit = disposableTimeout(() => cts.cancel(), THINKING_PROMPT_LIMIT_MS);
+		try {
+			const adapter = createLlmAdapter({
+				transport: this.requestService, provider, systemPrompt: systemPrompt ?? '', userMessage: prompt,
+				history: (history ?? []).map(m => ({ role: m.role === 'assistant' ? 'assistant' as const : 'user' as const, text: m.content })), tools: [], effort
+			});
+			const turn = await adapter.runTurn({ token: cts.token, onText: () => { }, onThinking: () => { }, onNotice: () => { } });
+			if (cts.token.isCancellationRequested) {
+				return { success: false, error: `The model did not finish within ${THINKING_PROMPT_LIMIT_MS / 60_000} minutes.` };
+			}
+			if (turn.text.trim()) {
+				return { success: true, text: turn.text.trim() };
+			}
+			return turn.cutOff ? { success: false, error: 'The model used its whole output limit for thinking and wrote no answer. Choose a lower thinking strength or a shorter prompt.' } : undefined;
+		} catch (err) {
+			if (err instanceof LlmHttpError && err.status !== undefined && [400, 404, 405, 422].includes(err.status)) {
+				return undefined;
+			}
+			return { success: false, error: redactKey(err instanceof Error ? err.message : String(err), provider.apiKey) };
+		} finally {
+			limit.dispose();
+			cts.dispose();
+		}
+	}
+
+	/** CI-273: the endpoints whose model list was read for its thinking levels in this window. */
+	private readonly listsRead = new Set<string>();
+
+	/** CI-273: a model of this key was picked: its provider's list may name the levels (once per window, without waiting). */
+	private async readThinkingLevels(credentialId: string | undefined): Promise<void> {
+		const cred = credentialId ? this._credentials.find(c => c.id === credentialId) : undefined;
+		if (!cred || !['anthropic', 'custom-openai'].includes(cred.providerId) || this.listsRead.has(cred.id)) {
+			return;
+		}
+		this.listsRead.add(cred.id);
+		try {
+			await this.fetchModels(cred.providerId, await this.getApiKey(cred.id) ?? '', cred.customUrl);
+		} catch { /* no list: the table of our server, or an unknown model */ }
 	}
 
 	async synthesizeSpeech(options: {

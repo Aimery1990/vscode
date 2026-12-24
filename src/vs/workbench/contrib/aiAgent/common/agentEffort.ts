@@ -3,31 +3,23 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AgentRequestEffort } from './agentLoop.js';
+import { isAboutThinkingSetting, isToolConflictText, mapThinkingLevels, parseAllowedLevels, THINKING_STRENGTH_LABELS, THINKING_STRENGTHS, ThinkingApi, ThinkingStrength } from './thinkingLevels.js';
+import { IThinkingTarget, tableProvider, thinkingMemory, ThinkingMemory } from './thinkingMemory.js';
 
 /*
- * CI-140: how the reasoning strength (Model default / Low / Medium / High) is sent to each provider. Checked against
- * the providers' official docs on 2026-12-12:
- * - Anthropic: models 4.6 and later (and Fable / Mythos, Haiku 5.5): `thinking: {type: "adaptive"}` plus the top-level
- *   `output_config: {effort}` (low / medium / high; no beta header). Older thinking models (3.7, 4, 4.1, 4.5): the
- *   older `thinking: {type: "enabled", budget_tokens}` (at least 1024, less than max_tokens). Older models: no setting.
- *   https://platform.claude.com/docs/en/build-with-claude/effort , .../extended-thinking
- * - OpenAI: Chat Completions `reasoning_effort`; Responses `reasoning: {effort}`; reasoning models only (o-series,
- *   gpt-5 and later). https://developers.openai.com/api/docs/guides/reasoning
- * - Gemini: 2.5 models `generationConfig.thinkingConfig.thinkingBudget`; Gemini 3 and later `thinkingLevel` (LOW /
- *   MEDIUM / HIGH; gemini-3-pro-preview has no MEDIUM). Never both (400).
- *   https://aistudio.google.com/docs/thinking.md
- * - Alibaba Cloud Model Studio (OpenAI-compatible): top-level `enable_thinking` and `thinking_budget`.
- *   https://www.alibabacloud.com/help/en/model-studio/deep-thinking
- * - Custom OpenAI-compatible endpoints: OpenAI's `reasoning_effort`.
- * A model that is not known to have no setting gets the parameter; when the server rejects it, the loop sends the
- * request again once without it and records a notice (see isEffortRejection).
+ * CI-140 / CI-273: how the thinking strength (Quick / Standard / Deep, stored as low / medium / high) is sent to each
+ * provider. Which level a strength means for a model comes from thinkingMemory (the table of our server, the provider's
+ * model list, what a refusal taught); a model that is not known there gets no thinking parameter at all.
+ * - Anthropic: `thinking: {type: "adaptive"}` plus `output_config: {effort}`; Claude 4.5: `thinking: {type: "enabled",
+ *   budget_tokens}`. https://platform.claude.com/docs/en/build-with-claude/effort
+ * - OpenAI and OpenAI-compatible endpoints: Chat Completions `reasoning_effort`; Responses `reasoning: {effort}`.
+ * - Gemini: `generationConfig.thinkingConfig.thinkingLevel`; 2.5: `thinkingBudget`. Never both.
+ * - Alibaba Cloud Model Studio: `reasoning_effort`, or for older models `enable_thinking` with `thinking_budget`.
+ *   Never both (an error).
  */
 
-export type EffortSupport = 'yes' | 'no' | 'unknown';
-
-/** The request parts of one reasoning strength for one provider and model. */
+/** The request parts of one reasoning strength for one provider and model (nothing set: nothing is sent). */
 export interface IEffortParams {
-	readonly support: EffortSupport;
 	/** Anthropic: merged into the request body. */
 	readonly anthropic?: { readonly thinking: object; readonly output_config?: object; readonly minMaxTokens?: number };
 	/** OpenAI Chat Completions style body fields (openai, custom-openai, aliyun). */
@@ -38,181 +30,180 @@ export interface IEffortParams {
 	readonly geminiThinkingConfig?: Readonly<Record<string, unknown>>;
 }
 
-const BUDGETS: Readonly<Record<'low' | 'medium' | 'high', number>> = { low: 1024, medium: 8192, high: 24576 };
+/** Room for thinking and the answer: the output limit counts both (Anthropic: 64k or more from `high` on). */
+const HIGH_EFFORT_MAX_TOKENS = 64_000;
 
-/** The notice shown when a model has no reasoning setting (or rejected it). */
-export const EFFORT_NOT_SUPPORTED_NOTICE = 'This model has no thinking setting, so the run used the model\'s default.';
-
-type AnthropicThinking = 'adaptive' | 'budget' | 'none' | 'unknown';
-
-/** Which thinking request an Anthropic model takes, from its model ID. */
-export function anthropicThinkingKind(model: string): AnthropicThinking {
-	const m = (model || '').toLowerCase();
-	if (/(^|[-/.])(fable|mythos)/.test(m)) {
-		return 'adaptive';
-	}
-	// claude-opus-4-6, claude-sonnet-4-5-20250929, claude-haiku-5-5, claude-3-7-sonnet-..., claude-3-5-haiku-...
-	let major: number | undefined;
-	let minor = 0;
-	const familyFirst = m.match(/claude-(?:opus|sonnet|haiku)-(\d+)(?:[-.](\d{1,2}))?(?:\b|-|$)/);
-	const versionFirst = m.match(/claude-(\d+)(?:[-.](\d{1,2}))?-(?:opus|sonnet|haiku)/);
-	const hit = familyFirst || versionFirst;
-	if (hit) {
-		major = Number(hit[1]);
-		minor = hit[2] !== undefined && hit[2].length <= 2 ? Number(hit[2]) : 0;
-	}
-	if (major === undefined) {
-		return 'unknown';
-	}
-	const v = major + minor / 10;
-	if (v >= 4.6) {
-		return 'adaptive';
-	}
-	if (v >= 3.7) {
-		return 'budget';
-	}
-	return 'none';
-}
-
-/** OpenAI-protocol models that are reasoning models (take reasoning_effort), not, or not known. */
-export function openAiReasoningKind(model: string): EffortSupport {
-	const m = (model || '').toLowerCase().replace(/^.*\//, '');
-	if (/^(o\d|gpt-5|gpt-6|gpt-7|codex)/.test(m)) {
-		return 'yes';
-	}
-	if (/^(gpt-4|gpt-3|chatgpt-4o|davinci|babbage)/.test(m)) {
-		return 'no';
-	}
-	return 'unknown';
-}
-
-/** Alibaba Cloud models that have a thinking switch. */
-export function aliyunThinkingKind(model: string): EffortSupport {
-	const m = (model || '').toLowerCase();
-	if (/^(qwen3|qwen4|qwen-plus|qwen-flash|qwen-turbo|qwq|qvq)/.test(m)) {
-		return 'yes';
-	}
-	if (/^(qwen-max|qwen2|qwen-long|qwen-vl|qwen-mt|qwen-omni|text-embedding)/.test(m)) {
-		return 'no';
-	}
-	return 'unknown';
-}
-
-export type GeminiThinking = 'level' | 'budget' | 'none';
-
-export function geminiThinkingKind(model: string): GeminiThinking {
-	const m = (model || '').toLowerCase().replace(/^models\//, '');
-	const v = m.match(/^gemini-(\d+)(?:\.(\d+))?/);
-	if (!v) {
-		return 'level';
-	}
-	const ver = Number(v[1]) + (v[2] ? Number(v[2]) / 10 : 0);
-	if (ver >= 3) {
-		return 'level';
-	}
-	if (ver >= 2.5) {
-		return 'budget';
-	}
-	return 'none';
-}
-
-/**
- * The request parts for `effort` on `providerId` / `model`. `default` (and a model known to have no setting) gives
- * `support` without parameters: nothing is sent.
- */
-export function effortParamsFor(providerId: string, model: string, effort: AgentRequestEffort): IEffortParams {
-	if (effort === 'default') {
-		return { support: 'yes' };
-	}
-	if (effort === 'off') {
-		return offParamsFor(providerId, model);
-	}
-	switch (providerId) {
-		case 'anthropic': {
-			const kind = anthropicThinkingKind(model);
-			if (kind === 'none') {
-				return { support: 'no' };
-			}
-			if (kind === 'budget') {
-				const budget = BUDGETS[effort];
-				return { support: 'yes', anthropic: { thinking: { type: 'enabled', budget_tokens: budget }, minMaxTokens: budget + 8192 } };
-			}
-			return { support: kind === 'adaptive' ? 'yes' : 'unknown', anthropic: { thinking: { type: 'adaptive' }, output_config: { effort } } };
-		}
-		case 'gemini': {
-			const kind = geminiThinkingKind(model);
-			if (kind === 'none') {
-				return { support: 'no' };
-			}
-			if (kind === 'budget') {
-				return { support: 'yes', geminiThinkingConfig: { thinkingBudget: BUDGETS[effort] } };
-			}
-			// gemini-3-pro-preview has LOW and HIGH only
-			const noMedium = /^(models\/)?gemini-3-pro/.test((model || '').toLowerCase());
-			const level = effort === 'medium' && noMedium ? 'high' : effort;
-			return { support: 'yes', geminiThinkingConfig: { thinkingLevel: level.toUpperCase() } };
-		}
-		case 'aliyun': {
-			const kind = aliyunThinkingKind(model);
-			if (kind === 'no') {
-				return { support: 'no' };
-			}
-			return { support: kind, chat: { enable_thinking: true, thinking_budget: BUDGETS[effort] } };
-		}
-		case 'openai': {
-			const kind = openAiReasoningKind(model);
-			if (kind === 'no') {
-				return { support: 'no' };
-			}
-			return { support: kind, chat: { reasoning_effort: effort }, responses: { effort } };
-		}
-		default: {
-			// custom-openai and any other OpenAI-compatible endpoint: OpenAI's convention
-			const kind = openAiReasoningKind(model);
-			if (kind === 'no') {
-				return { support: 'no' };
-			}
-			return { support: 'unknown', chat: { reasoning_effort: effort }, responses: { effort } };
-		}
-	}
-}
-
-/**
- * UI-196 (Agent Central's Quick level): thinking off where the provider has a switch (Alibaba Cloud
- * `enable_thinking: false`; Anthropic: no thinking parameter, which is off), the lowest strength where thinking cannot
- * be turned off (OpenAI reasoning models: low; Gemini: LOW / the low budget), else nothing (custom endpoints and models
- * not known to think). Never a notice: nothing asked is nothing refused.
- */
-function offParamsFor(providerId: string, model: string): IEffortParams {
+function levelParams(providerId: string, level: string): IEffortParams {
 	switch (providerId) {
 		case 'anthropic':
-			return { support: 'yes' };
-		case 'aliyun':
-			return aliyunThinkingKind(model) === 'yes' ? { support: 'yes', chat: { enable_thinking: false } } : { support: 'yes' };
-		case 'openai':
-			return openAiReasoningKind(model) === 'yes' ? { support: 'yes', chat: { reasoning_effort: 'low' }, responses: { effort: 'low' } } : { support: 'yes' };
+			return { anthropic: { thinking: { type: 'adaptive' }, output_config: { effort: level }, ...(['high', 'xhigh', 'max', 'ultra'].includes(level) ? { minMaxTokens: HIGH_EFFORT_MAX_TOKENS } : {}) } };
 		case 'gemini':
-			return geminiThinkingKind(model) === 'none' ? { support: 'yes' } : { ...effortParamsFor('gemini', model, 'low'), support: 'yes' };
+			return { geminiThinkingConfig: { thinkingLevel: level.toUpperCase() } };
 		default:
-			return { support: 'yes' };
+			return { chat: { reasoning_effort: level }, responses: { effort: level } };
 	}
 }
 
-/** Whether a model is known to have no reasoning setting (the card greys out the setting). */
-export function isEffortKnownUnsupported(providerId: string | undefined, model: string | undefined): boolean {
-	if (!providerId || !model) {
-		return false;
+function budgetParams(providerId: string, tokens: number): IEffortParams {
+	switch (providerId) {
+		case 'anthropic':
+			return { anthropic: { thinking: { type: 'enabled', budget_tokens: tokens }, minMaxTokens: tokens + 8192 } };
+		case 'gemini':
+			return { geminiThinkingConfig: { thinkingBudget: tokens } };
+		case 'aliyun':
+			return { chat: { enable_thinking: true, thinking_budget: tokens } };
+		default:
+			return {};
 	}
-	return effortParamsFor(providerId, model, 'medium').support === 'no';
+}
+
+/** What a strength means for a model: its level or its number of thinking tokens. Undefined: unknown model. */
+export function resolveThinking(target: IThinkingTarget, strength: ThinkingStrength, api: ThinkingApi, memory: ThinkingMemory = thinkingMemory): { readonly level?: string; readonly tokens?: number } | undefined {
+	const known = memory.known(target, api);
+	if (known?.budgets) {
+		return { tokens: known.budgets[THINKING_STRENGTHS.indexOf(strength)] };
+	}
+	const level = known && mapThinkingLevels(known)?.[strength];
+	return level ? { level } : undefined;
+}
+
+/** The request parts for `effort`. `default` and an unknown model: nothing is sent. */
+export function effortParamsFor(target: IThinkingTarget, effort: AgentRequestEffort, api: ThinkingApi = 'chat', memory: ThinkingMemory = thinkingMemory): IEffortParams {
+	if (effort === 'default') {
+		return {};
+	}
+	if (effort === 'off') {
+		return offParamsFor(target, api, memory);
+	}
+	const plan = resolveThinking(target, effort, api, memory);
+	return plan?.level ? levelParams(target.providerId, plan.level) : plan?.tokens ? budgetParams(target.providerId, plan.tokens) : {};
 }
 
 /**
- * A server error that rejects the reasoning parameter (HTTP 400 / 422 naming it), so the request is sent again once
- * without it.
+ * UI-196 (the app's own small helper calls): thinking off where the provider has a switch (Alibaba Cloud
+ * `enable_thinking: false`; Anthropic: no thinking parameter), the lowest strength where thinking cannot be turned off
+ * (OpenAI, Gemini), else nothing (own endpoints and unknown models).
  */
+function offParamsFor(target: IThinkingTarget, api: ThinkingApi, memory: ThinkingMemory): IEffortParams {
+	switch (target.providerId) {
+		case 'aliyun':
+			return /^(qwen3|qwen4|qwen-plus|qwen-flash|qwen-turbo|qwq|qvq)/.test(target.model.toLowerCase()) ? { chat: { enable_thinking: false } } : {};
+		case 'openai':
+		case 'gemini':
+			return effortParamsFor(target, 'low', api, memory);
+		default:
+			return {};
+	}
+}
+
+/** Whether a strength can be chosen for a model (else the control is greyed out and shows "Model default"). */
+export function isThinkingKnown(target: IThinkingTarget | undefined, api: ThinkingApi = 'chat', memory: ThinkingMemory = thinkingMemory): boolean {
+	return !!target?.providerId && !!resolveThinking(target, 'medium', api, memory);
+}
+
+/** The API a run uses: OpenAI's own models take a strength together with tools only on the Responses API. */
+export function thinkingApiOf(providerId: string | undefined, withTools: boolean): ThinkingApi {
+	return providerId === 'openai' && withTools ? 'responses' : 'chat';
+}
+
+/** What a strength uses, for a tooltip: `Deep uses this model's "xhigh".` Undefined: unknown model. */
+export function thinkingHint(target: IThinkingTarget | undefined, strength: ThinkingStrength, api: ThinkingApi = 'chat', memory: ThinkingMemory = thinkingMemory): string | undefined {
+	const of = (s: ThinkingStrength) => target?.providerId ? resolveThinking(target, s, api, memory) : undefined;
+	const plan = of(strength);
+	const name = THINKING_STRENGTH_LABELS[strength];
+	if (!plan) {
+		return undefined;
+	}
+	if (plan.tokens) {
+		return `${name} lets this model think for up to ${plan.tokens.toLocaleString('en-US')} tokens.`;
+	}
+	const same = THINKING_STRENGTHS.filter(s => s !== strength && of(s)?.level === plan.level).map(s => THINKING_STRENGTH_LABELS[s]);
+	return `${name} uses this model's "${plan.level}"${same.length ? `, the same as ${same.join(' and ')}` : ''}.`;
+}
+
+/** The hints of all three strengths, one per line (undefined: unknown model). */
+export function thinkingHints(target: IThinkingTarget | undefined, api: ThinkingApi = 'chat', memory: ThinkingMemory = thinkingMemory): string | undefined {
+	const lines = THINKING_STRENGTHS.map(s => thinkingHint(target, s, api, memory)).filter((l): l is string => !!l);
+	return lines.length ? lines.join('\n') : undefined;
+}
+
+/** A server error (HTTP 400 / 422) that is about the reasoning parameter. */
 export function isEffortRejection(status: number | undefined, errorText: string): boolean {
 	if (status !== undefined && status !== 400 && status !== 422) {
 		return false;
 	}
 	return /reasoning|thinking|effort|enable_thinking|budget_tokens|thinking_budget|output_config/i.test(errorText || '');
+}
+
+/** How often one conversation changes its thinking parameter after refusals before it goes without. */
+const MAX_CORRECTIONS = 2;
+
+/**
+ * CI-273: the thinking parameter of one conversation. When the model refuses the level, `refused` corrects it (from the
+ * levels the server named, else it leaves the parameter out) and the adapter sends the same request again; `accepted`
+ * remembers what was learned once the corrected request worked. The user never sees an error for this.
+ */
+export class ThinkingSession {
+	params: IEffortParams;
+	private level: string | undefined;
+	private corrections = 0;
+	private pending: { readonly levels: readonly string[] | undefined } | undefined;
+
+	constructor(private readonly target: IThinkingTarget, private readonly effort: AgentRequestEffort, private readonly api: ThinkingApi, private readonly memory: ThinkingMemory = thinkingMemory) {
+		this.params = effortParamsFor(target, effort, api, memory);
+		this.level = this.levelOf(effort === 'off' ? 'low' : effort);
+	}
+
+	private levelOf(strength: ThinkingStrength | 'default'): string | undefined {
+		return strength === 'default' ? undefined : resolveThinking(this.target, strength, this.api, this.memory)?.level;
+	}
+
+	/** Something is sent. */
+	get active(): boolean {
+		return !!(this.params.chat || this.params.responses || this.params.anthropic || this.params.geminiThinkingConfig);
+	}
+
+	/**
+	 * The server refused the request: true when the parameter was changed and the request should be sent again.
+	 * `withTools`: a refusal of tools together with a strength is left to the caller (the Responses API takes both).
+	 */
+	refused(status: number | undefined, text: string, withTools = false): boolean {
+		if (!this.active || !isEffortRejection(status, text) || (withTools && isToolConflictText(text))) {
+			return false;
+		}
+		const strength = this.effort === 'off' ? 'low' : this.effort;
+		const allowed = this.level && strength !== 'default' ? parseAllowedLevels(text, this.level) : undefined;
+		if (allowed?.length && strength !== 'default' && this.corrections++ < MAX_CORRECTIONS) {
+			const def = this.memory.known(this.target, this.api)?.defaultLevel;
+			this.level = mapThinkingLevels({ levels: allowed, ...(def ? { defaultLevel: def } : {}) })![strength];
+			this.params = levelParams(tableProvider(this.target.providerId) === 'custom' ? 'custom' : this.target.providerId, this.level);
+			this.pending = { levels: allowed };
+			return true;
+		}
+		// no level to use: without the parameter; another reason (e.g. an earlier thinking block) teaches nothing
+		this.params = {};
+		this.level = undefined;
+		this.pending = this.effort !== 'off' && isAboutThinkingSetting(text) ? { levels: undefined } : undefined;
+		return true;
+	}
+
+	/** The request worked. */
+	accepted(): void {
+		if (this.pending) {
+			const { levels } = this.pending;
+			this.pending = undefined;
+			this.memory.learn(this.target, this.api, levels);
+		}
+	}
+
+	/** Thinking used up the whole output limit: the lowest strength from now on (false: it was the lowest already). */
+	lower(): boolean {
+		if (!this.active || this.effort === 'low' || this.effort === 'off') {
+			return false;
+		}
+		const before = JSON.stringify(this.params);
+		this.params = effortParamsFor(this.target, 'low', this.api, this.memory);
+		this.level = this.levelOf('low');
+		return this.active && JSON.stringify(this.params) !== before;
+	}
 }

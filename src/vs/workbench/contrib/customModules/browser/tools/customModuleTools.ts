@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { cardThinkingStates } from '../../../aiAgent/common/cardThinking.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -1123,6 +1124,11 @@ export class GenerateCustomModuleTool implements IToolImpl {
 						}
 					}
 
+					// CI-273: a new AI Prompt card has Standard, like one added in the designer
+					if (fieldType === 'prompt' && cleanField.promptThinking === undefined && existingFieldMatch?.type !== 'prompt') {
+						cleanField.promptThinking = 'medium';
+					}
+
 					// CI-123b: a new Data Table card is saved with "Write changes to the database automatically" unchecked (visible state)
 					if (fieldType === 'table' && typeof cleanField.tableAutoWriteDb !== 'boolean' && (!existingFieldMatch || existingFieldMatch.type !== 'table')) {
 						cleanField.tableAutoWriteDb = false;
@@ -1328,6 +1334,8 @@ export class GenerateCustomModuleTool implements IToolImpl {
 			// ANYAG-0371: exactly what changed: template settings, cards added / changed / removed, inputs not applied
 			const cards = diffTemplateCards(existingMod?.fields ?? [], newModule.fields ?? []);
 			const modelCards = templateModelCards(newModule.id, existingMod?.fields, newModule.fields ?? []);
+			// CI-273: what the thinking strength of these cards really uses
+			const thinking = cardThinkingStates((newModule.fields ?? []).filter(f => modelCards?.cards.some(c => c.id === f.id)));
 			const settingsChanged: string[] = [];
 			if (existingMod) {
 				const pairs: [string, unknown, unknown][] = [
@@ -1389,6 +1397,7 @@ export class GenerateCustomModuleTool implements IToolImpl {
 				...(missingCards.length ? { missing_default_cards: missingCards } : {}),
 				// CI-177: the AI cards this call added / changed / removed (Agent Central names them for the user)
 				...(modelCards ? { model_cards: modelCards } : {}),
+				...(thinking.length ? { thinking_strength: thinking } : {}),
 				// UI-153: components installed from the Market because the new cards use them
 				...(marketInstall.installed.length ? { installed: marketInstall.installed } : {}),
 				...(marketInstall.error ? { install_error: marketInstall.error } : {}),

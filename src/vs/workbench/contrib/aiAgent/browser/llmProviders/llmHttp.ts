@@ -139,6 +139,26 @@ export interface IModelTurn {
 	 * read from its prompt cache (input includes it).
 	 */
 	readonly usage?: { readonly input: number; readonly output: number; readonly cached?: number };
+	/** CI-273: the output limit was reached before the answer was finished (thinking counts too). */
+	readonly cutOff?: boolean;
+}
+
+/** CI-273: the notice of a step that was asked again with less thinking. */
+export const THINKING_USED_LIMIT_NOTICE = 'Thinking used up the whole output limit before the answer began, so this step was asked again with the lowest thinking strength.';
+
+/**
+ * CI-273: a deep strength must not end in an empty answer: an answer without text or tool calls that was cut off at
+ * the output limit is asked for once more with the lowest strength. `lower` changes the strength (false: not possible).
+ */
+export async function withRoomForAnswer(run: () => Promise<IModelTurn>, lower: () => boolean, onNotice: (text: string) => void): Promise<IModelTurn> {
+	const turn = await run();
+	if (!turn.cutOff || turn.text.trim() || turn.toolCalls.length || !lower()) {
+		return turn;
+	}
+	onNotice(THINKING_USED_LIMIT_NOTICE);
+	const again = await run();
+	const cached = (turn.usage?.cached ?? 0) + (again.usage?.cached ?? 0);
+	return turn.usage && again.usage ? { ...again, usage: { input: turn.usage.input + again.usage.input, output: turn.usage.output + again.usage.output, ...(cached ? { cached } : {}) } } : again;
 }
 
 /** A provider conversation: sends it, remembers the model's answers (with what the provider needs replayed). */

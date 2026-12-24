@@ -252,7 +252,10 @@ export function aiWrittenCardValue(type: string | undefined, written: Readonly<R
 			if (has('preInjectedPrompt') && written.preInjectedCustomized !== false) {
 				patch.defaultContent = written.preInjectedPrompt;
 			}
-			['targetProvider', 'targetModel', 'targetCredentialId', 'userCustomizedTarget', 'preInjectedPrompt', 'preInjectedCustomized'].forEach(k => delete value[k]);
+			if (has('promptThinking')) {
+				patch.promptThinking = isSet(written.promptThinking) ? written.promptThinking : undefined; // CI-273
+			}
+			['promptThinking', 'targetProvider', 'targetModel', 'targetCredentialId', 'userCustomizedTarget', 'preInjectedPrompt', 'preInjectedCustomized'].forEach(k => delete value[k]);
 			return Object.keys(patch).length ? { value, structurePatch: patch } : { value };
 		}
 		if (target.length && written.userCustomizedTarget === undefined) {

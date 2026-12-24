@@ -155,7 +155,11 @@ import { AI_PROMPT_ICON, getComponentProps, getComponentSpec } from '../../custo
 import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubline, accChip, accChipRow, accDivider, accField, accFilterPill, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShortenedHint, accShowMenu, setShortenedHint, accToggle, accToggleRow, accDialogFrame, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
 import { ACC_ADOPT_PRIMARY_CLASS, accAdoptCardChrome, accAdoptTypeInfo } from '../../customModules/browser/componentCardAdopt.js';
 import { formatPromptCount, formatPromptTargetLine, PROMPT_OUTPUT_PLACEHOLDER, PROMPT_SETTINGS_TITLE } from '../../customModules/common/aiPromptDisplay.js';
-import { PROMPT_FALLBACK_MODEL, promptCardSettings } from '../../customModules/common/promptCardSettings.js';
+import { bindThinkingSelect, IThinkingSelect } from '../../aiAgent/browser/thinkingSelect.js';
+import { parseThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
+import { thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
+import type { AgentEffort } from '../../aiAgent/common/agentLoop.js';
+import { PROMPT_FALLBACK_MODEL, promptCardSettings, promptThinkingTarget, promptValueObject } from '../../customModules/common/promptCardSettings.js';
 import { ITtsCardSettings, ttsCardSettings, ttsOwnSettings, ttsValueObject } from '../../customModules/common/ttsCardSettings.js';
 import { pythonCodeOfValue } from '../../customModules/common/pythonCardValue.js';
 import { applyFieldPatch, cardValueObject, freestyleCardSettings, freestyleSettingKeys, freestyleValueForRun, mergeStructureEdit, splitFreestyleCardValue, valueFirstContentKeys, voiceNoteContent } from '../../customModules/common/freestyleCardSettings.js';
@@ -675,6 +679,9 @@ interface ICardRuntimeState {
 	promptFormat?: OutputFormatView;
 	/** UI-217: this card of this ticket, for the choices of its conversation's answers. */
 	promptFormatCard?: string;
+	/** CI-273: an AI Prompt card's "Thinking strength" select and the keys its model is looked up with. */
+	promptThinking?: IThinkingSelect;
+	promptCreds?: readonly IAgentCredential[];
 }
 
 
@@ -13830,6 +13837,8 @@ ${rawErr}
 		const cardPreInjected = (card.getAttribute('data-card-pre-injected-prompt') ?? '').trim();
 		const preInjectedCustomized = preInjectedPrompt.trim() !== cardPreInjected;
 		const fieldId = card.getAttribute('data-field-id') || '';
+		// CI-273: the strength chosen on this ticket
+		const ownThinking = card.getAttribute('data-thinking-customized') === 'true' ? parseThinkingStrength(card.getAttribute('data-thinking')) : undefined;
 		if (isFreestyleTicketType(this._entityType) && fieldId) {
 			const patch: Record<string, unknown> = {};
 			if (userCustomizedTarget) {
@@ -13838,6 +13847,10 @@ ${rawErr}
 			if (preInjectedCustomized) {
 				patch.defaultContent = preInjectedPrompt;
 				card.setAttribute('data-card-pre-injected-prompt', preInjectedPrompt.trim());
+			}
+			if (ownThinking) {
+				patch.promptThinking = ownThinking;
+				card.setAttribute('data-thinking-customized', 'false');
 			}
 			if (Object.keys(patch).length) {
 				void this._saveFreestyleCardSettings(fieldId, patch);
@@ -13850,6 +13863,9 @@ ${rawErr}
 			}
 			if (preInjectedCustomized) {
 				Object.assign(promptData, { preInjectedPrompt, preInjectedCustomized: true });
+			}
+			if (ownThinking) {
+				promptData.promptThinking = ownThinking;
 			}
 		}
 		card.setAttribute('data-pre-injected-customized', preInjectedCustomized && !isFreestyleTicketType(this._entityType) ? 'true' : 'false');
@@ -14110,7 +14126,7 @@ ${rawErr}
 		this._renderPromptChatInCard(card);
 
 		// CI-238: exactly the provider / model / key the card shows (the same rule as a ticket run)
-		const { modelId, providerId: modelCardProvider, credentialId: modelCardCredentialId } = this._promptCardModel(card);
+		const { modelId, providerId: modelCardProvider, credentialId: modelCardCredentialId, thinking: modelCardThinking } = this._promptCardModel(card);
 
 		// CI-196: the rows are copied exactly (no model call) when the prompt only asks for them as JSON: judged by
 		// meaning (cached by the prompt text), shown as a note on the card
@@ -14193,7 +14209,7 @@ ${rawErr}
 			const memory = card.getAttribute('data-use-workspace-memory') === 'true' && this._entityUri
 				? await this._promptCardMemory(this._entityUri)
 				: undefined;
-			const res = await credService.executePrompt(modelId, withCardMemory(interpolatedPrompt, memory?.block), undefined, targetProviderId, modelCardCredentialId);
+			const res = await credService.executePrompt(modelId, withCardMemory(interpolatedPrompt, memory?.block), undefined, targetProviderId, modelCardCredentialId, undefined, modelCardThinking);
 
 			this._inFlightPromptRuns.delete(fieldKey);
 			mainWindow.clearInterval(elapsedTimer);
@@ -14302,11 +14318,11 @@ ${rawErr}
 	 * set by promptCardSettings when drawn and by the user's own choice in "Change model"). The card's Run, its chat and a
 	 * ticket run all use the same.
 	 */
-	private _promptCardModel(card: HTMLElement): { modelId: string; providerId?: string; credentialId?: string } {
+	private _promptCardModel(card: HTMLElement): { modelId: string; providerId?: string; credentialId?: string; thinking: AgentEffort } {
 		const modelId = card.getAttribute('data-target-model') || PROMPT_FALLBACK_MODEL;
 		const providerId = card.getAttribute('data-target-provider') || undefined;
 		const credentialId = card.getAttribute('data-target-cred-id') || undefined;
-		return { modelId, providerId, credentialId };
+		return { modelId, providerId, credentialId, thinking: parseThinkingStrength(card.getAttribute('data-thinking')) ?? 'default' };
 	}
 
 	/** CI-221: draws a card's conversation, check result and reply box (`pending`: a message being sent). */
@@ -14356,7 +14372,7 @@ ${rawErr}
 			this._notificationService.warn('Run the prompt first: a reply needs an answer to reply to.');
 			return false;
 		}
-		const { modelId, providerId, credentialId } = this._promptCardModel(card);
+		const { modelId, providerId, credentialId, thinking } = this._promptCardModel(card);
 		this._inFlightPromptRuns.set(fieldKey, { modelId, startedAt: Date.now() });
 		this._renderPromptChatInCard(card, message);
 		const status = partsOf(card).promptStatusText as HTMLElement | null;
@@ -14379,7 +14395,7 @@ ${rawErr}
 			if (memory?.block && history.length) {
 				history[0] = { role: 'user', content: withCardMemory(history[0].content, memory.block) };
 			}
-			const res = await credService.executePrompt(modelId, message, undefined, providerId, credentialId, history);
+			const res = await credService.executePrompt(modelId, message, undefined, providerId, credentialId, history, thinking);
 			if (!res.success || !res.text) {
 				throw new Error(res.error || 'The model sent no answer.');
 			}
@@ -14570,6 +14586,7 @@ ${rawErr}
 				}
 			}
 			card.setAttribute('data-prompt-hydrated', 'true');
+			cardRuntimeState(card).promptCreds = loadedCredentials;
 			const fieldKey = card.getAttribute('data-field-key') || '';
 			const providerSelect = partsOf(card).promptProviderSelect as HTMLSelectElement | null;
 			const modelHiddenInput = partsOf(card).promptModelSelect as HTMLInputElement | HTMLSelectElement | null;
@@ -14624,7 +14641,9 @@ ${rawErr}
 					card.setAttribute('data-target-model', activeModel);
 					card.setAttribute('data-target-provider', activeProvider);
 					card.removeAttribute('data-target-cred-id');
+					thinkingMemory.modelPicked(promptThinkingTarget(loadedCredentials, { provider: activeProvider, model: activeModel })?.credentialId);
 				}
+				cardRuntimeState(card).promptThinking?.refresh();
 				if (modelHiddenInput) {
 					modelHiddenInput.value = activeModel;
 				}
@@ -25127,6 +25146,8 @@ ${rawErr}
 			defaultFormat?: string;
 			defaultContent?: string;
 			promptPreInjectedVisible?: boolean;
+			/** CI-273: the thinking strength of an AI Prompt card. */
+			promptThinking?: string;
 			/** CI-163 / CI-197: "Use memory" of an AI Prompt card. */
 			useWorkspaceMemory?: boolean;
 			/** CI-221: an AI Prompt card's follow-up prompts and answer check. */
@@ -25310,6 +25331,7 @@ ${rawErr}
 					defaultFormat: f.defaultFormat,
 					defaultContent: f.defaultContent,
 					promptPreInjectedVisible: f.promptPreInjectedVisible,
+					promptThinking: f.promptThinking,
 					useWorkspaceMemory: f.useWorkspaceMemory,
 					promptFollowUps: f.promptFollowUps,
 					promptCheckJson: f.promptCheckJson,
@@ -26586,12 +26608,16 @@ ${rawErr}
 						)
 					) : undefined;
 
+					// CI-273: the same control as on the AI Agent card (bound below, when the card exists)
+					const thinkingSelect = $<HTMLSelectElement>('select.prompt-thinking-select.acc-select', { 'aria-label': 'Thinking strength', 'data-field-key': textOf(rawKey) });
+					const thinkingHintEl = $('div.prompt-thinking-hint.acc-note.acc-text-muted');
+
 					// UI-81: the "..." button only when the card has a settings target
 					const promptCardMenuBtn = this._componentSettingsMenuItem(fieldItem.id || '') ? accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-key': textOf(rawKey) }, 'acc-card-menu-btn prompt-card-menu-btn') : undefined;
 					const promptTargetLine = part('promptTargetLine', $('span.acc-card-target.prompt-target-line', undefined, textOf(formatPromptTargetLine(promptProvider, promptModel))));
 					const promptSubline = accCardSubline(promptTargetLine);
 					part('promptVarSlot', promptSubline.varSlot);
-					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-use-workspace-memory': isCardMemoryOn(fieldItem.useWorkspaceMemory) ? 'true' : 'false', 'data-target-provider': textOf(promptProvider), 'data-picker-provider': textOf(pickerProvider), 'data-target-model': textOf(promptModel), 'data-target-cred-id': textOf(promptSettings.credentialId || ''), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-card-pre-injected-prompt': textOf((fieldItem.defaultContent || '').trim()), 'data-pre-injected-customized': promptSettings.ticketPreInjected ? 'true' : 'false', 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-last-sent-payload': textOf(lastSentPayloadJson), ...(promptNote ? { 'data-prompt-note': textOf(promptNote) } : {}), ...(promptTurns.length > 1 ? { 'data-prompt-turns': JSON.stringify(promptTurns) } : {}), ...(promptCheck ? { 'data-prompt-check': JSON.stringify(promptCheck) } : {}) },
+					const promptCard = part(['sectionCards', 'promptPrimitiveCard', 'promptPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card prompt-primitive-card ${ACC_CARD_CLASS}${stepCardClass}`, 'data-field-key': textOf(rawKey), 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'prompt', 'data-use-workspace-memory': isCardMemoryOn(fieldItem.useWorkspaceMemory) ? 'true' : 'false', 'data-target-provider': textOf(promptProvider), 'data-picker-provider': textOf(pickerProvider), 'data-target-model': textOf(promptModel), 'data-target-cred-id': textOf(promptSettings.credentialId || ''), 'data-user-customized-target': (userCustomizedTarget ? 'true' : 'false'), 'data-pre-injected-prompt': textOf(preInjectedPrompt), 'data-card-pre-injected-prompt': textOf((fieldItem.defaultContent || '').trim()), 'data-pre-injected-customized': promptSettings.ticketPreInjected ? 'true' : 'false', 'data-pre-injected-visible': (isPreInjectedVisible ? 'true' : 'false'), 'data-user-input-visible': (isUserInputVisible ? 'true' : 'false'), 'data-thinking': promptSettings.thinking, 'data-thinking-customized': !isFreestyleTicketType(this._entityType) && parseThinkingStrength(promptValueObject(v)?.promptThinking) ? 'true' : 'false', 'data-last-sent-payload': textOf(lastSentPayloadJson), ...(promptNote ? { 'data-prompt-note': textOf(promptNote) } : {}), ...(promptTurns.length > 1 ? { 'data-prompt-turns': JSON.stringify(promptTurns) } : {}), ...(promptCheck ? { 'data-prompt-check': JSON.stringify(promptCheck) } : {}) },
 						part('sectionTitle', withParts(() => accCardHeader({
 							icon: AI_PROMPT_ICON,
 							title: k,
@@ -26617,6 +26643,7 @@ ${rawErr}
 							part('promptTargetSelectorRow', $(`div.prompt-target-selector-row.${ACC_HIDDEN_CLASS}`, undefined, targetSelectorRow)),
 							...(preInjectedBlock ? [preInjectedBlock] : []),
 							...(userPromptSection ? [userPromptSection] : []),
+							accField('Thinking strength', accSelectWrap(thinkingSelect), thinkingHintEl),
 							accDivider(),
 							$('div.acc-row.prompt-card-actions', undefined,
 								accButton('Run with model', 'primary', { className: 'prompt-run-model-btn', attrs: { 'data-field-key': textOf(rawKey), title: 'Execute prompt with selected model' } }),
@@ -26656,6 +26683,19 @@ ${rawErr}
 						))
 					)));
 					this._observePromptTargetLine(promptCard);
+					cardRuntimeState(promptCard).promptThinking = bindThinkingSelect(thinkingSelect, thinkingHintEl, {
+						value: () => promptCard.getAttribute('data-thinking') ?? undefined,
+						target: () => {
+							const m = this._promptCardModel(promptCard);
+							return promptThinkingTarget(cardRuntimeState(promptCard).promptCreds ?? [], { provider: m.providerId, model: m.modelId, credentialId: m.credentialId });
+						},
+						withTools: false,
+						set: value => {
+							promptCard.setAttribute('data-thinking', value);
+							promptCard.setAttribute('data-thinking-customized', 'true');
+							void this._savePromptDataFromCard(promptCard, rawKey);
+						}
+					});
 					// UI-177: right-click on selected output text: Copy, Make ticket... (a child of this ticket)
 					const promptOutputEl = partsOf(promptCard).promptOutputDisplay;
 					if (promptOutputEl) {

@@ -14,8 +14,9 @@ import { CodeWindow } from '../../../../base/browser/window.js';
 import { copyIconButton as sharedCopyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { AGENT_EFFORTS, AgentEffort, describeStopReason } from '../../aiAgent/common/agentLoop.js';
-import { isEffortKnownUnsupported } from '../../aiAgent/common/agentEffort.js';
+import { describeStopReason } from '../../aiAgent/common/agentLoop.js';
+import { bindThinkingSelect } from '../../aiAgent/browser/thinkingSelect.js';
+import { IThinkingTarget, thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
 import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, insertCardReference, allRoundsSteps, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
@@ -82,7 +83,6 @@ const FORMAT_EXPLAINED: readonly AccInfoLine[] = [
 /** Makes the ids of a form's elements unique (aria-describedby). */
 let formSeq = 0;
 
-const EFFORT_LABELS: Readonly<Record<AgentEffort, string>> = { default: 'Model default', low: 'Low', medium: 'Medium', high: 'High' };
 const SCOPE_LABELS = AI_AGENT_SCOPE_LABELS;
 
 /** A credential the model picker offers (no key: the picker never sees secrets). */
@@ -101,13 +101,15 @@ export interface IAiAgentModelChoice {
 	readonly priceOf?: (model: string) => number | undefined;
 	/** CI-212: the key runs on the user's own server (no per-token cost): steps and tokens have no limit unless set. */
 	readonly ownServer?: boolean;
+	/** CI-273: the address of an own endpoint (the thinking levels of its models are looked up with it). */
+	readonly baseUrl?: string;
 }
 
 /** CI-193: the model choice of a key for the settings form, with its Fast model. */
 export function aiAgentModelChoiceOf(cred: { readonly id: string; readonly name: string; readonly providerId: string; readonly cachedModels?: string[]; readonly fastModel?: string; readonly strongModel?: string; readonly customUrl?: string; readonly ownServer?: boolean }, defaultModel: { readonly providerId: string; readonly modelId: string; readonly credentialId?: string } | undefined, priceOf?: (model: string) => number | undefined): IAiAgentModelChoice {
 	const defaultModelId = defaultModel && defaultModel.providerId === cred.providerId && (!defaultModel.credentialId || defaultModel.credentialId === cred.id) ? defaultModel.modelId : undefined;
 	const tiers = tierModelsOf(cred, defaultModelId);
-	return { credentialId: cred.id, name: cred.name, providerId: cred.providerId, models: cred.cachedModels ?? [], ...(tiers.fast ? { fastModel: tiers.fast } : {}), ...(tiers.strong ? { strongModel: tiers.strong } : {}), ...(defaultModelId ? { defaultModelId } : {}), ...(priceOf ? { priceOf } : {}), ...(isOwnServerKey(cred) ? { ownServer: true } : {}) };
+	return { credentialId: cred.id, name: cred.name, providerId: cred.providerId, models: cred.cachedModels ?? [], ...(tiers.fast ? { fastModel: tiers.fast } : {}), ...(tiers.strong ? { strongModel: tiers.strong } : {}), ...(defaultModelId ? { defaultModelId } : {}), ...(priceOf ? { priceOf } : {}), ...(isOwnServerKey(cred) ? { ownServer: true } : {}), ...(cred.customUrl ? { baseUrl: cred.customUrl } : {}) };
 }
 
 export interface IAiAgentConfigFormOptions {
@@ -412,10 +414,11 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		ariaLabel: 'Model ID',
 		onPick: model => {
 			config.targetModel = model;
-			updateEffort();
 			emit('targetModel');
 			refreshAutoModel();
-		}
+			thinkingMemory.modelPicked(config.targetCredentialId ?? fb.targetCredentialId);
+		},
+		onPickSame: () => thinkingMemory.modelPicked(config.targetCredentialId ?? fb.targetCredentialId)
 	});
 	const fillModels = () => {
 		const choice = (options.modelChoices ?? []).find(c => c.credentialId === credSelect.value);
@@ -444,9 +447,9 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			config.targetModel = choice.models[0];
 		}
 		fillModels();
-		updateEffort();
 		emit('targetCredentialId');
 		refreshAutoModel();
+		thinkingMemory.modelPicked(config.targetCredentialId);
 	};
 
 	// 4b. CI-193: "Choose the model automatically by task" (default on), with one line on which model does what now
@@ -470,14 +473,19 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			: provider ? (choices.find(c => c.providerId === provider && c.defaultModelId) ?? choices.find(c => c.providerId === provider))
 				: choices.find(c => c.defaultModelId);
 	}
+	/** No model picked: (switch on) the key's Strong model, as the run does (CI-195: not a small Default Model), else the Default Model of the key, else its first model. */
+	function runningModel(): string {
+		const choice = runningChoice();
+		const pinned = (config.targetCredentialId ?? fb.targetCredentialId) || (config.targetProvider ?? fb.targetProvider);
+		return config.targetModel ?? fb.targetModel ?? (autoOn() ? choice?.strongModel : undefined) ?? choice?.defaultModelId ?? (pinned ? choice?.models[0] : undefined) ?? '';
+	}
+	/** CI-273: shows the thinking strength of the model that runs (set below). */
+	let refreshThinking = () => { };
 	function refreshAutoModel(): void {
-		const credId = config.targetCredentialId ?? fb.targetCredentialId;
-		const provider = config.targetProvider ?? fb.targetProvider;
+		refreshThinking();
 		const choice = runningChoice();
 		refreshOwnServerLimits();
-		// no model picked: (switch on) the key's Strong model, as the run does (CI-195: not a small Default Model), else the Default Model of the key, else its first model
-		const picked = config.targetModel ?? fb.targetModel;
-		const selected = picked ?? (autoOn() ? choice?.strongModel : undefined) ?? choice?.defaultModelId ?? (credId || provider ? choice?.models[0] : undefined) ?? '';
+		const selected = runningModel();
 		if (!choice) {
 			autoStatus.textContent = autoOn() ? 'The Fast model comes from the key of the model that runs (Settings > AI LLM Providers).' : '';
 			autoStatus.removeAttribute('data-fast-model');
@@ -492,31 +500,18 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	// 4. Thinking strength (CI-143: the app's select, like Model and the change scope)
 	const effortBox = field(root, 'Thinking strength');
 	const effortSelect = select(effortBox, 'ai-agent-effort-select', 'Thinking strength');
-	for (const e of AGENT_EFFORTS) {
-		append(effortSelect, $('option', { value: e }, EFFORT_LABELS[e]));
-	}
 	const effortHint = append(effortBox, $('div.ai-agent-effort-hint', { style: HINT_STYLE }));
-	effortSelect.onchange = () => {
-		if (ro) {
-			return;
-		}
-		config.agentEffort = effortSelect.value as AgentEffort;
-		updateEffort();
-		emit('agentEffort');
-	};
-	function updateEffort(): void {
-		const current = config.agentEffort ?? fb.agentEffort ?? AI_AGENT_DEFAULTS.agentEffort;
-		const provider = config.targetProvider ?? fb.targetProvider;
-		const model = config.targetModel ?? fb.targetModel;
-		const unsupported = isEffortKnownUnsupported(provider, model);
-		for (const o of Array.from(effortSelect.options)) {
-			o.disabled = unsupported && o.value !== 'default';
-		}
-		effortSelect.value = current;
-		effortSelect.disabled = ro;
-		effortHint.textContent = unsupported ? 'This model has no thinking setting.' : 'Higher: the agent thinks longer, and the run costs more.';
-	}
-	updateEffort();
+	refreshThinking = bindThinkingSelect(effortSelect, effortHint, {
+		value: () => config.agentEffort ?? fb.agentEffort ?? AI_AGENT_DEFAULTS.agentEffort,
+		target: (): IThinkingTarget | undefined => {
+			const choice = runningChoice();
+			const model = runningModel();
+			return choice && model ? { providerId: choice.providerId, model, ...(choice.baseUrl ? { baseUrl: choice.baseUrl } : {}) } : undefined;
+		},
+		withTools: true,
+		readOnly: ro,
+		set: value => { config.agentEffort = value; emit('agentEffort'); }
+	}).refresh;
 
 	// 5. Tools the agent may use (CI-143: an inline collapsible section, collapsed by default: one header row with the
 	// chevron, the title and a summary line; open: the permission grid in place below it)

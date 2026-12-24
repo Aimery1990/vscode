@@ -836,6 +836,8 @@ export interface ICustomField {
 	useWorkspaceMemory?: boolean;
 	/** CI-197: AI Agent: 2 when agentTools was saved after "Read memory" became the one memory control. */
 	agentToolsVersion?: number;
+	/** CI-273: AI Prompt: thinking strength low / medium / high (Quick / Standard / Deep); absent: the model decides. */
+	promptThinking?: string;
 	promptPreInjectedVisible?: boolean;
 	promptUserInputVisible?: boolean;
 	defaultUserPrompt?: string;

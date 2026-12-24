@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { parseThinkingStrength } from './thinkingLevels.js';
 import { AGENT_EFFORTS } from './agentLoop.js';
 import { AI_AGENT_ANSWER_FORMATS, AI_AGENT_NO_LIMIT, AI_AGENT_SCOPES } from './aiAgentConfig.js';
 import { AI_AGENT_PERMISSIONS } from './aiAgentToolGroups.js';
@@ -38,7 +39,7 @@ export function aiAgentStoredSettingName(name: string): string {
 }
 
 /** The plain names an AI may use (for the tool description). */
-export const AI_AGENT_SETTING_NAMES = 'goal, rules, tools (permission IDs or their labels, e.g. "Read files"), folders, model, provider, thinking (default / low / medium / high), auto_model, max_steps, max_tokens, time_limit_sec ("No limit" or 0 = no limit), answer_format (text / json), scope';
+export const AI_AGENT_SETTING_NAMES = 'goal, rules, tools (permission IDs or their labels, e.g. "Read files"), folders, model, provider, thinking (quick / standard / deep; also low / medium / high / default), auto_model, max_steps, max_tokens, time_limit_sec ("No limit" or 0 = no limit), answer_format (text / json), scope';
 
 function limitValue(key: string, v: unknown): number | undefined {
 	if (v === null || v === undefined) {
@@ -105,9 +106,9 @@ export function aiAgentSettingsFromAi(raw: Readonly<Record<string, unknown>>): {
 			continue;
 		}
 		if (k === 'agentEffort') {
-			const e = String(v ?? '').trim().toLowerCase();
-			if (!(AGENT_EFFORTS as readonly string[]).includes(e)) {
-				problems.push(`thinking must be one of ${AGENT_EFFORTS.join(', ')}, not ${JSON.stringify(v)}`);
+			const e = parseThinkingStrength(v);
+			if (!e) {
+				problems.push(`thinking must be one of quick, standard, deep (or ${AGENT_EFFORTS.join(', ')}), not ${JSON.stringify(v)}`);
 			} else {
 				out[k] = e;
 			}

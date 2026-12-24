@@ -43,6 +43,10 @@ import { IMainProcessService } from '../../../../platform/ipc/common/mainProcess
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { CredentialFieldPicker, createManageCredentialsLink } from './credentialFieldPicker.js';
+import { bindThinkingSelect } from '../../aiAgent/browser/thinkingSelect.js';
+import { parseThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
+import { thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
+import { promptThinkingTarget } from '../common/promptCardSettings.js';
 import { ACC_HIDDEN_CLASS, accButton, accField, accSelectWrap, accIconButton, accOutputPlaceholder, accPanel, accPill, accSectionHeader, accShortenedHint, accToggle, accToggleRow, setShortenedHint, setShortenedText } from './componentCardStyles.js';
 import { FULL_COPY_HINT, pickFullText, shortenForDisplay } from '../common/fullCopyText.js';
 import { accAdoptMarkSettingsCard, accAdoptSettingsCard } from './componentCardAdopt.js';
@@ -5135,6 +5139,14 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					// Target Selector Container (UI-79: the "Provider / Model / Credential" section)
 					const targetSelectContainer = append(promptSchemaBox, accPanel('prompt-settings-model'));
 
+					// CI-273: which level each strength is depends on the model picked here
+					let refreshPromptThinking = () => { };
+					let promptThinkingCreds: readonly IAgentCredential[] = [];
+					const promptModelPicked = () => {
+						refreshPromptThinking();
+						thinkingMemory.modelPicked(promptThinkingTarget(promptThinkingCreds, { provider: field.targetProvider, model: field.targetModel, credentialId: field.targetCredentialId })?.credentialId);
+					};
+
 					const renderTargetSelector = async () => {
 						clearNode(targetSelectContainer);
 						{
@@ -5298,6 +5310,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 										field.targetModel = m.id;
 										modelBtnLabel.textContent = m.id;
 										modelDropdown.style.display = 'none';
+										promptModelPicked();
 										this._syncDraft();
 										this._persistCurrentModule().catch(() => { });
 									};
@@ -5356,6 +5369,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								modelBtnLabel.textContent = field.targetModel;
 								providerBadgeEl.textContent = field.targetProvider.toUpperCase();
 								renderModelDropdownItems('');
+								promptThinkingCreds = configuredCreds;
+								refreshPromptThinking();
 							};
 
 							populateProviders();
@@ -5373,9 +5388,25 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								modelBtnLabel.textContent = field.targetModel;
 								providerBadgeEl.textContent = field.targetProvider.toUpperCase();
 								renderModelDropdownItems(modelSearchInput.value);
+								promptModelPicked();
 								this._syncDraft();
 								this._persistCurrentModule().catch(() => { });
 							};
+
+							// CI-273: Thinking strength, the same control as on the AI Agent card
+							const thinkingSelect = $<HTMLSelectElement>('select.prompt-settings-thinking.acc-select', { 'aria-label': 'Thinking strength', style: 'width: 100%;' });
+							const thinkingHintEl = $('div.prompt-settings-thinking-hint.acc-note.acc-text-muted');
+							append(targetSelectContainer, accField('Thinking strength', accSelectWrap(thinkingSelect), thinkingHintEl));
+							refreshPromptThinking = bindThinkingSelect(thinkingSelect, thinkingHintEl, {
+								value: () => field.promptThinking,
+								target: () => promptThinkingTarget(promptThinkingCreds, { provider: field.targetProvider, model: field.targetModel, credentialId: field.targetCredentialId }),
+								withTools: false,
+								set: value => {
+									field.promptThinking = value;
+									this._syncDraft();
+									this._persistCurrentModule().catch(() => { });
+								}
+							}).refresh;
 
 							modelPickerBtn.onclick = (e) => {
 								e.preventDefault();
@@ -5403,6 +5434,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 									field.targetModel = firstMatch ? firstMatch.id : modelSearchInput.value.trim();
 									modelBtnLabel.textContent = field.targetModel;
 									modelDropdown.style.display = 'none';
+									promptModelPicked();
 									this._syncDraft();
 									this._persistCurrentModule().catch(() => { });
 								} else if (e.key === 'Escape') {
@@ -17970,7 +18002,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 			const targetModel = field.targetModel || resolveDefaultModelId(field.targetProvider, 'gemini-2.5-flash');
 
 			const promptDefaultModel = getGlobalDefaultModel();
-			const res = await credService.executePrompt(targetModel, interpolatedPrompt, undefined, field.targetProvider || (promptDefaultModel && targetModel === promptDefaultModel.modelId ? promptDefaultModel.providerId : undefined));
+			const res = await credService.executePrompt(targetModel, interpolatedPrompt, undefined, field.targetProvider || (promptDefaultModel && targetModel === promptDefaultModel.modelId ? promptDefaultModel.providerId : undefined), field.targetCredentialId || undefined, undefined, parseThinkingStrength(field.promptThinking));
 			const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
 
 			if (res.success && res.text) {

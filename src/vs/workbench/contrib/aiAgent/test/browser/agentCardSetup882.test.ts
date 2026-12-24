@@ -55,7 +55,7 @@ suite('ANYAG-0882 setting up an AI Agent card', () => {
 	test('AI Agent settings in plain names: tools by id or label, thinking, model (auto off), limits incl. "No limit", errors', () => {
 		const r = aiAgentSettingsFromAi({ goal: 'G', rules: 'R', tools: ['tickets.read', 'Read files', 'Run commands'], folders: ['/p'], model: 'qwen3.8-max', thinking: 'Medium', max_steps: 'No limit', max_tokens: '300k', time_limit_sec: '30 min', answer_format: 'text' });
 		assert.deepStrictEqual(r, { settings: { agentGoal: 'G', agentInstructions: 'R', agentTools: ['tickets.read', 'files.read', 'commands.run'], agentFolders: ['/p'], targetModel: 'qwen3.8-max', agentEffort: 'medium', agentMaxSteps: 0, agentMaxTokens: 300000, agentTimeLimitSec: 1800, agentAnswerFormat: 'text', agentAutoModel: false } });
-		assert.match((aiAgentSettingsFromAi({ goals: 'x', tools: ['fly'], thinking: 'max' }) as { error: string }).error, /'goals' is not a setting.*'fly' is not a permission.*thinking must be one of default, low, medium, high/);
+		assert.match((aiAgentSettingsFromAi({ goals: 'x', tools: ['fly'], thinking: 'max' }) as { error: string }).error, /'goals' is not a setting.*'fly' is not a permission.*thinking must be one of quick, standard, deep \(or default, low, medium, high\)/);
 	});
 
 	const fields = (): ICustomField[] => [

@@ -44,6 +44,7 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import './tools/workflowTools.contribution.js';
 // CI-188: the file and command tools (AI Agent card and Agent Central)
 import '../../aiAgent/browser/codingTools.contribution.js';
+import '../../aiAgent/browser/modelLevels.contribution.js'; // CI-273
 // CI-193: anyagent_explore (model routing)
 import '../../aiAgent/browser/exploreTool.contribution.js';
 import './subWorkflowLiveView.js';

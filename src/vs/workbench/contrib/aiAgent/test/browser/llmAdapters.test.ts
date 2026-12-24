@@ -6,7 +6,6 @@ import assert from 'assert';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AgentEffort, AgentLoopEvent, IAgentLoopProvider } from '../../common/agentLoop.js';
-import { EFFORT_NOT_SUPPORTED_NOTICE } from '../../common/agentEffort.js';
 import { runAgentLoop } from '../../browser/agentLoopEngine.js';
 import { FakeLlmTransport, ScriptedReply } from './fakeLlmTransport.js';
 
@@ -14,7 +13,7 @@ const has = (obj: object, key: string) => Object.prototype.hasOwnProperty.call(o
 
 /*
  * CI-140: the provider adapters: the reasoning strength reaches each provider's request in its own parameter, a
- * rejected parameter is dropped once with a visible notice, Anthropic thinking blocks and Gemini thought signatures are
+ * rejected parameter is corrected without a notice (CI-273), Anthropic thinking blocks and Gemini thought signatures are
  * sent back unchanged, and the Gemini key is a header (never in the URL).
  */
 suite('CI-140 provider adapters and reasoning strength', () => {
@@ -33,54 +32,57 @@ suite('CI-140 provider adapters and reasoning strength', () => {
 	}
 	const p = (providerId: string, model: string, baseUrl?: string): IAgentLoopProvider => ({ providerId, model, apiKey: KEY, baseUrl });
 
-	test('OpenAI reasoning models: reasoning_effort low / medium / high; Model default sends nothing', async () => {
-		for (const e of ['low', 'medium', 'high'] as const) {
+	test('OpenAI reasoning models: the lowest / middle / highest reasoning_effort of the model; Model default sends nothing', async () => {
+		for (const [e, level] of [['low', 'low'], ['medium', 'medium'], ['high', 'xhigh']] as const) {
 			const { body } = await run(p('openai', 'gpt-5.5', 'https://api.openai.com/v1'), e, [{ text: 'ok' }]);
-			assert.strictEqual(body().reasoning_effort, e);
+			assert.strictEqual(body().reasoning_effort, level);
 		}
 		const { body } = await run(p('openai', 'gpt-5.5'), 'default', [{ text: 'ok' }]);
 		assert.ok(!has(body(), 'reasoning_effort'));
 	});
 
-	test('OpenAI non-reasoning model (gpt-4o): nothing sent, a notice says it ran with its default', async () => {
+	test('OpenAI non-reasoning model (gpt-4o, unknown): nothing sent, no notice', async () => {
 		const { body, result } = await run(p('openai', 'gpt-4o'), 'high', [{ text: 'ok' }]);
 		assert.ok(!has(body(), 'reasoning_effort'));
-		assert.deepStrictEqual(result.notices, [EFFORT_NOT_SUPPORTED_NOTICE]);
+		assert.deepStrictEqual(result.notices, []);
 	});
 
-	test('custom-openai: reasoning_effort; rejected -> sent again once without it, with the notice', async () => {
-		const { transport, result } = await run(p('custom-openai', 'my-model', 'http://127.0.0.1:9/v1'), 'high', [
-			{ status: 400, error: 'Unrecognized request argument supplied: reasoning_effort' },
-			{ text: 'answer' }
-		]);
-		assert.strictEqual(transport.requests[0].body.reasoning_effort, 'high');
-		assert.ok(!has(transport.requests[1].body, 'reasoning_effort'));
-		assert.strictEqual(result.stopReason, 'done');
-		assert.deepStrictEqual(result.notices, [EFFORT_NOT_SUPPORTED_NOTICE]);
+	test('custom-openai: an unknown model gets nothing (one request); a known one its level', async () => {
+		for (const e of ['low', 'medium', 'high'] as const) {
+			const { transport, result } = await run(p('custom-openai', 'my-model', 'http://127.0.0.1:9/v1'), e, [{ text: 'answer' }]);
+			assert.strictEqual(transport.requests.length, 1);
+			assert.ok(!/reasoning|thinking|effort/.test(JSON.stringify(transport.requests[0].body)));
+			assert.deepStrictEqual(result.notices, []);
+		}
+		const { body } = await run(p('custom-openai', 'gpu-llm', 'http://127.0.0.1:9/v1'), 'high', [{ text: 'answer' }]);
+		assert.strictEqual(body().reasoning_effort, 'xhigh');
 	});
 
-	test('Alibaba Cloud (aliyun) Qwen: enable_thinking + thinking_budget 1024 / 8192 / 24576, endpoint of the credential', async () => {
+	test('Alibaba Cloud (aliyun) older Qwen: enable_thinking + thinking_budget 1024 / 8192 / 24576; newer: reasoning_effort; endpoint of the credential', async () => {
 		const budgets = { low: 1024, medium: 8192, high: 24576 } as const;
 		for (const e of ['low', 'medium', 'high'] as const) {
-			const { body, transport } = await run(p('aliyun', 'qwen3.8-flash', 'https://dashscope-us.aliyuncs.com/compatible-mode/v1'), e, [{ text: 'ok', thinking: 'hmm' }]);
+			const { body, transport } = await run(p('aliyun', 'qwen3.7-flash', 'https://dashscope-us.aliyuncs.com/compatible-mode/v1'), e, [{ text: 'ok', thinking: 'hmm' }]);
 			assert.strictEqual(body().enable_thinking, true);
 			assert.strictEqual(body().thinking_budget, budgets[e]);
 			assert.strictEqual(transport.requests[0].url, 'https://dashscope-us.aliyuncs.com/compatible-mode/v1/chat/completions');
 		}
+		const { body } = await run(p('aliyun', 'qwen3.8-flash', 'https://dashscope-us.aliyuncs.com/compatible-mode/v1'), 'high', [{ text: 'ok' }]);
+		assert.strictEqual(body().reasoning_effort, 'xhigh');
+		assert.ok(!has(body(), 'enable_thinking') && !has(body(), 'thinking_budget'), 'never both');
 	});
 
-	test('Anthropic newer models: thinking adaptive + output_config.effort; older: thinking budget below max_tokens; claude-3-5: nothing + notice', async () => {
+	test('Anthropic newer models: thinking adaptive + output_config.effort; older: thinking budget below max_tokens; claude-3-5: nothing', async () => {
 		const a = await run(p('anthropic', 'claude-opus-5-5'), 'low', [{ text: 'ok' }]);
 		assert.deepStrictEqual(a.body().thinking, { type: 'adaptive' });
 		assert.deepStrictEqual(a.body().output_config, { effort: 'low' });
 		assert.strictEqual(a.transport.requests[0].headers['x-api-key'], KEY);
-		const b = await run(p('anthropic', 'claude-sonnet-4-5-20250929'), 'high', [{ text: 'ok' }]);
+		const b = await run(p('anthropic', 'claude-haiku-4-5-20251001'), 'high', [{ text: 'ok' }]);
 		assert.deepStrictEqual(b.body().thinking, { type: 'enabled', budget_tokens: 24576 });
 		assert.ok((b.body().max_tokens as number) > 24576);
 		assert.ok(!has(b.body(), 'output_config'));
 		const c = await run(p('anthropic', 'claude-3-5-sonnet-20241022'), 'medium', [{ text: 'ok' }]);
 		assert.ok(!has(c.body(), 'thinking'));
-		assert.deepStrictEqual(c.result.notices, [EFFORT_NOT_SUPPORTED_NOTICE]);
+		assert.deepStrictEqual(c.result.notices, []);
 	});
 
 	test('Anthropic: thinking blocks (with signature) are sent back unchanged with the tool turn', async () => {
@@ -98,8 +100,8 @@ suite('CI-140 provider adapters and reasoning strength', () => {
 		assert.ok(events.some(e => e.kind === 'thinking' && e.text === 'I should read the ticket.'));
 	});
 
-	test('Gemini 2.5: thinkingBudget; Gemini 3: thinkingLevel (3-pro has no MEDIUM -> HIGH); never both', async () => {
-		const a = await run(p('gemini', 'gemini-2.5-flash'), 'medium', [{ text: 'ok' }]);
+	test('Gemini 2.5 flash-lite: thinkingBudget; Gemini 3: thinkingLevel (3-pro has no MEDIUM: Standard is its default HIGH); never both', async () => {
+		const a = await run(p('gemini', 'gemini-2.5-flash-lite'), 'medium', [{ text: 'ok' }]);
 		assert.deepStrictEqual((a.body().generationConfig as { thinkingConfig: object }).thinkingConfig, { thinkingBudget: 8192 });
 		const b = await run(p('gemini', 'gemini-3.1-pro-preview'), 'medium', [{ text: 'ok' }]);
 		assert.deepStrictEqual((b.body().generationConfig as { thinkingConfig: object }).thinkingConfig, { thinkingLevel: 'MEDIUM' });

@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { canvasCards, cardThinkingStates } from '../../../aiAgent/common/cardThinking.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
@@ -250,11 +251,13 @@ export class GetWorkflowTool implements IToolImpl {
 			described.warnings = await canvasWarnings(this.deps, target, file.raw ?? { nodes: [], links: [] });
 			// CI-165: the templates of the tickets this workflow creates, with the Inputs they miss (CI-159 rule)
 			const ticketTemplates = await this._ticketTemplates(target, file.raw, invocation.parameters?.workspace_id);
+			const thinking = cardThinkingStates(canvasCards(file.raw));
 			const missing = ticketTemplates.report.filter(t => t.status !== 'complete').length;
 			return toolResult({
 				ticket_id: target.ticketId,
 				...(file.exists ? {} : { note: 'This workflow has no canvas file yet: it is empty. anyagent_edit_workflow creates it (with a Start node when you add none).' }),
 				...described,
+				...(thinking.length ? { thinking_strength: thinking } : {}),
 				...(ticketTemplates.report.length ? { ticket_templates: ticketTemplates.report } : {}),
 				...(ticketTemplates.hint ? { ticket_templates_hint: ticketTemplates.hint } : {}),
 				...(ticketTemplates.error ? { ticket_templates_error: ticketTemplates.error } : {})
@@ -567,6 +570,8 @@ export class EditWorkflowTool implements IToolImpl {
 			const tellTheUser = [...templates.updated.map(t => t.message), ...templates.notUpdated.map(t => t.reason), installedNote].filter(x => !!x).join(' ');
 			// CI-177: the AI cards this call added / changed / removed (Agent Central names them for the user)
 			const modelCards = workflowModelCards(target.ticketId, canvasPart, next);
+			// CI-273: what the thinking strength of these cards really uses
+			const thinking = cardThinkingStates(canvasCards(next, (modelCards?.cards ?? []).map(c => c.id)));
 			const summary = {
 				success: true,
 				ticket_id: target.ticketId,
@@ -595,7 +600,8 @@ export class EditWorkflowTool implements IToolImpl {
 				...(marketInstall.installed.length ? { installed: marketInstall.installed } : {}),
 				...(marketInstall.error ? { install_error: marketInstall.error } : {}),
 				...(tellTheUser ? { tell_the_user: tellTheUser } : {}),
-				...(modelCards ? { model_cards: modelCards } : {})
+				...(modelCards ? { model_cards: modelCards } : {}),
+				...(thinking.length ? { thinking_strength: thinking } : {})
 			};
 			return toolResult(summary, `Changed workflow ${target.ticketId}: ${result.done.length} operation(s), ${next.nodes.length} node(s), ${next.links.length} link(s)${warnings.length ? `, ${warnings.length} warning(s)` : ''}${templates.updated.length ? `, Inputs added to ${templates.updated.length} template(s)` : ''}`);
 		} catch (err) {

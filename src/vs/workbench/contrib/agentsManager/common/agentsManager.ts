@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import type { AgentEffort } from '../../aiAgent/common/agentLoop.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { Event } from '../../../../base/common/event.js';
 
@@ -118,8 +119,11 @@ export interface IAgentCredentialService {
 	testConnection(providerId: string, apiKey: string, modelId: string, customUrl?: string): Promise<{ success: boolean; message: string }>;
 	fetchModels(providerId: string, apiKey: string, customUrl?: string): Promise<string[]>;
 	refreshCredential(id: string): Promise<void>;
-	/** CI-141: `credentialId` (the card's credential) wins when it exists, is turned on and fits `targetProviderId`. */
-	executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string, history?: readonly IPromptHistoryMessage[]): Promise<{ success: boolean; text?: string; error?: string }>;
+	/**
+	 * CI-141: `credentialId` (the card's credential) wins when it exists, is turned on and fits `targetProviderId`.
+	 * CI-273: `thinking`: an AI Prompt card's strength; undefined / default, or a model whose levels are not known: nothing is sent.
+	 */
+	executePrompt(modelId: string, prompt: string, systemPrompt?: string, targetProviderId?: string, credentialId?: string, history?: readonly IPromptHistoryMessage[], thinking?: AgentEffort): Promise<{ success: boolean; text?: string; error?: string }>;
 	synthesizeSpeech(options: {
 		text: string;
 		modelId?: string;

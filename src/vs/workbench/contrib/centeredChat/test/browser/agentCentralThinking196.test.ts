@@ -21,28 +21,26 @@ import { AgentCentralThinking, centralRequestParts, chatThinking, DEFAULT_AGENT_
 suite('UI-196 Agent Central Thinking level', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('the mapping of each level (Quick off, Standard the model default, Deep high)', () => {
-		assert.deepStrictEqual(thinkingSettings('quick'), { level: 'quick', effort: 'off', tools: false, fullSystemPrompt: false, plan: 'none', answerChecks: false, languageRewrite: false });
-		assert.deepStrictEqual(thinkingSettings('standard'), { level: 'standard', effort: 'default', tools: true, fullSystemPrompt: true, plan: 'light', answerChecks: true, languageRewrite: true });
+	test('the mapping of each level (CI-273: the lowest, middle and highest strength)', () => {
+		assert.deepStrictEqual(thinkingSettings('quick'), { level: 'quick', effort: 'low', tools: false, fullSystemPrompt: false, plan: 'none', answerChecks: false, languageRewrite: false });
+		assert.deepStrictEqual(thinkingSettings('standard'), { level: 'standard', effort: 'medium', tools: true, fullSystemPrompt: true, plan: 'light', answerChecks: true, languageRewrite: true });
 		assert.deepStrictEqual(thinkingSettings('deep'), { level: 'deep', effort: 'high', tools: true, fullSystemPrompt: true, plan: 'full', answerChecks: true, languageRewrite: true });
 		assert.strictEqual(DEFAULT_AGENT_CENTRAL_THINKING, 'standard');
 		assert.deepStrictEqual(THINKING_LABELS, { quick: 'Quick', standard: 'Standard', deep: 'Deep' });
-		assert.strictEqual(THINKING_TOOLTIPS.quick, 'Answer right away. Best for simple questions and chat.');
-		assert.strictEqual(THINKING_TOOLTIPS.standard, 'Plan the answer and check it.');
-		assert.strictEqual(THINKING_TOOLTIPS.deep, 'Work carefully: list what you asked, give a reason for every step, re-plan when stuck, and check the answer.');
+		assert.strictEqual(THINKING_TOOLTIPS.quick, 'Answer right away, without tools or a plan. Best for simple questions and chat.');
+		assert.strictEqual(THINKING_TOOLTIPS.standard, 'Use tools, with a short plan, and check the answer.');
+		assert.strictEqual(THINKING_TOOLTIPS.deep, 'Use tools, with a full plan: list what you asked, give a reason for every step, re-plan when stuck, and check the answer.');
 	});
 
-	test('Quick\'s thinking per provider: off where it can be turned off, the lowest setting where not, else nothing', () => {
-		assert.deepStrictEqual(effortParamsFor('aliyun', 'qwen3.8-flash', 'off'), { support: 'yes', chat: { enable_thinking: false } });
-		assert.deepStrictEqual(effortParamsFor('aliyun', 'qwen-max', 'off'), { support: 'yes' });
-		assert.deepStrictEqual(effortParamsFor('anthropic', 'claude-sonnet-4-6', 'off'), { support: 'yes' });
-		assert.deepStrictEqual(effortParamsFor('openai', 'gpt-5-mini', 'off'), { support: 'yes', chat: { reasoning_effort: 'low' }, responses: { effort: 'low' } });
-		assert.deepStrictEqual(effortParamsFor('openai', 'gpt-4o', 'off'), { support: 'yes' });
-		assert.deepStrictEqual(effortParamsFor('gemini', 'gemini-3-flash', 'off'), { support: 'yes', geminiThinkingConfig: { thinkingLevel: 'LOW' } });
-		assert.deepStrictEqual(effortParamsFor('custom-openai', 'qwen3-coder', 'off'), { support: 'yes' });
-		// Standard sends nothing (the model's default); the card's values are unchanged
-		assert.deepStrictEqual(effortParamsFor('aliyun', 'qwen3.8-flash', 'default'), { support: 'yes' });
-		assert.deepStrictEqual(effortParamsFor('aliyun', 'qwen3.8-flash', 'high'), { support: 'yes', chat: { enable_thinking: true, thinking_budget: 24576 } });
+	test('the app\'s own helper calls (off): off where it can be turned off, the lowest level where not, else nothing', () => {
+		const off = (providerId: string, model: string) => effortParamsFor({ providerId, model }, 'off');
+		assert.deepStrictEqual(off('aliyun', 'qwen3.8-flash'), { chat: { enable_thinking: false } });
+		assert.deepStrictEqual(off('aliyun', 'qwen-max'), {});
+		assert.deepStrictEqual(off('anthropic', 'claude-sonnet-4-6'), {});
+		assert.deepStrictEqual(off('openai', 'gpt-5.5'), { chat: { reasoning_effort: 'low' }, responses: { effort: 'low' } });
+		assert.deepStrictEqual(off('openai', 'gpt-4o'), {});
+		assert.deepStrictEqual(off('gemini', 'gemini-3-flash-preview'), { geminiThinkingConfig: { thinkingLevel: 'LOW' } });
+		assert.deepStrictEqual(off('custom-openai', 'qwen3-coder'), {});
 	});
 
 	test('a saved level is read back; a chat without one gets the level chosen last, else Standard', () => {
@@ -70,10 +68,10 @@ suite('UI-196 Agent Central Thinking level', () => {
 
 	test('request parts per level: Quick has no tools, no plan and the short prompt; Standard a light plan; Deep the full one', () => {
 		const q = partsAt('quick');
-		assert.deepStrictEqual([q.tools.length, q.intent, q.effort, q.answerChecks], [0, undefined, 'off', false]);
+		assert.deepStrictEqual([q.tools.length, q.intent, q.effort, q.answerChecks], [0, undefined, 'low', false]);
 		assert.ok(!q.systemPrompt.includes('Rules.') && q.systemPrompt.includes('IDENTITY') && q.systemPrompt.includes('LANG'));
 		const s = partsAt('standard');
-		assert.deepStrictEqual([s.tools.length, s.intent, s.effort, s.answerChecks], [2, { request: 'Q', light: true }, 'default', true]);
+		assert.deepStrictEqual([s.tools.length, s.intent, s.effort, s.answerChecks], [2, { request: 'Q', light: true }, 'medium', true]);
 		assert.ok(s.systemPrompt.startsWith('Agent Central first line.\nIDENTITY\nRules.'));
 		const d = partsAt('deep');
 		assert.deepStrictEqual([d.tools.length, d.intent, d.effort, d.answerChecks], [2, { request: 'Q' }, 'high', true]);
@@ -102,7 +100,7 @@ suite('UI-196 Agent Central Thinking level', () => {
 		assert.strictEqual(transport.planRequests.length, 0);
 		const r = transport.requests[0];
 		assert.strictEqual(r.body.tools, undefined, 'no tool list');
-		assert.strictEqual(r.body.reasoning_effort, undefined, 'a custom endpoint: nothing (it may not know the parameter)');
+		assert.strictEqual(r.body.reasoning_effort, undefined, 'a model whose levels are not known: nothing');
 		assert.ok(sys(r).length < 800 && sys(r).includes(QUICK_NEEDS_TOOLS_LINE));
 		assert.strictEqual(result.intent, undefined);
 	});
@@ -116,7 +114,7 @@ suite('UI-196 Agent Central Thinking level', () => {
 		assert.strictEqual(transport.requests.length, 2);
 		assert.deepStrictEqual(ran, ['anyagent_get_ticket_data'], 'not sent back');
 		const r = transport.requests[0];
-		assert.ok(r.body.reasoning_effort === undefined && r.body.enable_thinking === undefined, 'Standard sends no thinking parameter (as before UI-196)');
+		assert.ok(r.body.reasoning_effort === undefined && r.body.enable_thinking === undefined, 'a model whose levels are not known: nothing');
 		assert.deepStrictEqual(toolProps(r), ['ticket_id', ...LIGHT_STEP_FIELDS]);
 		assert.deepStrictEqual(required(r), []);
 		assert.ok(!JSON.stringify(r.body).includes('[eval]'));
@@ -140,7 +138,7 @@ suite('UI-196 Agent Central Thinking level', () => {
 		assert.ok(!JSON.stringify(transport.requests[3].body).includes('last_result'));
 	});
 
-	test('Deep: the plan call, the 7-part gate (the 2nd turn needs the check), high thinking, the [eval] block asked', async () => {
+	test('Deep: the plan call, the 7-part gate (the 2nd turn needs the check), the [eval] block asked', async () => {
 		const call = (args: Record<string, unknown>): ScriptedReply => ({ tools: [{ name: 'anyagent_get_ticket_data', args: { ticket_id: 'U1-0001', step_why: 'Read', step_expect: 'title', ...args } }] });
 		const { transport, ran } = await loopAt('deep', [
 			call({}),
@@ -149,7 +147,7 @@ suite('UI-196 Agent Central Thinking level', () => {
 			{ text: 'Reader.\n[eval]\nitem 1: met: read; progress: done\nlast: met: seen; progress: done\ndone: yes: answered\nnext: done\n[/eval]' }
 		]);
 		assert.strictEqual(transport.planRequests.length, 1);
-		assert.strictEqual(transport.requests[0].body.reasoning_effort, 'high');
+		assert.strictEqual(transport.requests[0].body.reasoning_effort, undefined, 'a model whose levels are not known: nothing, the plan and checks stay');
 		assert.ok(JSON.stringify(transport.requests[0].body).includes('[eval]'));
 		assert.ok(toolProps(transport.requests[0]).includes('last_decision'));
 		assert.ok(JSON.stringify(transport.requests[2].body).includes('Not run: add last_result, last_progress, last_decision'));

@@ -11,6 +11,8 @@ import { CountTokensCallback, ILanguageModelToolsService, IToolData, IToolImpl, 
 import { EDIT_COMPONENTS_TOOL } from '../../../aiAgent/common/componentTools.js';
 import { applyComponentEdits, findCardOf, IComponentEditOp, IComponentEditResult, isComponentEditError, parseComponentEditOps } from '../../../customModules/common/componentEdits.js';
 import { ICustomField } from '../../../entityPersistence/common/entityPersistence.js';
+import { cardThinkingStates } from '../../../aiAgent/common/cardThinking.js';
+import { parseThinkingStrength } from '../../../aiAgent/common/thinkingLevels.js';
 import { AI_AGENT_SETTING_NAMES, aiAgentSettingsFromAi } from '../../../aiAgent/common/aiAgentCardSettings.js';
 import { AI_AGENT_CONFIG_KEYS, aiAgentTicks, cardAiAgentConfig, floorAiSetAgentLimits, goalWithCardReferences, IAiAgentConfig, IAiLimitAdjustment, migrateAiAgentContextCards, parseAiAgentTicketValue, pickAiAgentConfig, shownAiAgentConfig, ticketContextCardsMarker } from '../../../aiAgent/common/aiAgentConfig.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -139,6 +141,14 @@ export class EditComponentsTool implements IToolImpl {
 			}
 			if (op.action === 'add') {
 				added.push({ title: op.title?.trim() || '', type: op.type ?? '' });
+			}
+			if (type === 'prompt') {
+				// CI-273: quick / standard / deep are stored as low / medium / high; a new card has Standard
+				const { thinking, thinking_strength, ...settings } = op.settings ?? {};
+				const given = settings.promptThinking ?? thinking ?? thinking_strength;
+				const strength = parseThinkingStrength(given) ?? given ?? (op.action === 'add' ? 'medium' : undefined);
+				out.push(strength === undefined ? op : { ...op, settings: { ...settings, promptThinking: strength } });
+				continue;
 			}
 			if (type !== 'ai_agent' || !op.settings) {
 				out.push(op);
@@ -344,12 +354,15 @@ export class EditComponentsTool implements IToolImpl {
 		}
 		// CI-206: the report is read back from where the settings panel reads them (the card, then the ticket value)
 		const after = agentLabels.length ? await this.cardSettings(paths, agentLabels, freestyle ? undefined : schema!.fields || []) : undefined;
+		// CI-273: what the thinking strength of the changed cards really uses
+		const thinking = cardThinkingStates(fields.filter(f => r.updates.has(f.id) || r.addedIds.has(f.id)).map(f => ({ ...f, ...(after?.[f.label] as object | undefined) })));
 		// an AI Agent card added here without a goal does nothing when run: say so, so the AI sets it now
 		const noGoal = fields.filter(f => f.type === 'ai_agent' && r.addedIds.has(f.id) && !String((after?.[f.label] as { agentGoal?: unknown } | undefined)?.agentGoal ?? '').trim()).map(f => f.label);
 		return result({
 			ticket_id: paths.ticketId, ...this.report(r),
 			cards: fields.map(f => `${f.label} (${f.id}, ${f.type})`),
 			...(after ? { ai_agent_settings: after } : {}),
+			...(thinking.length ? { thinking_strength: thinking } : {}),
 			...(notes.length ? { notes } : {}),
 			...(noGoal.length ? { missing_goal: `The AI Agent card(s) ${noGoal.map(l => `"${l}"`).join(', ')} have no goal yet: set it now (update with settings.goal; a goal from a document: {"copy": {"file": ..., "from_heading": ...}}).` } : {}),
 			...this.rulesReport(grants, limits, approval)

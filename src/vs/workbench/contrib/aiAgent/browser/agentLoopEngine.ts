@@ -18,10 +18,8 @@ import { commitReminder } from '../common/restorePoints.js';
 import { buildStepCheckRequest, parseStepCheckReply, STEP_CHECK_SYSTEM_PROMPT } from '../common/stepCheck.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
 import { isModelUnreachable, IReachState, ModelUnreachableError, nextReachWait, unreachableSentence, unreachableWhat } from '../common/modelReach.js';
-import { AnthropicAdapter } from './llmProviders/anthropicAdapter.js';
-import { GeminiAdapter } from './llmProviders/geminiAdapter.js';
-import { ILlmAdapter, ILlmAdapterOptions, ILlmTransport, IModelTurn, ITurnContext, LlmHttpError } from './llmProviders/llmHttp.js';
-import { OpenAiChatAdapter } from './llmProviders/openaiAdapter.js';
+import { createLlmAdapter } from './llmProviders/createLlmAdapter.js';
+import { ILlmAdapter, ILlmTransport, IModelTurn, ITurnContext, LlmHttpError } from './llmProviders/llmHttp.js';
 
 /*
  * CI-140: the one "think -> call tools -> read results -> decide" loop of AnyAgent. Agent Central and the AI Agent card
@@ -30,13 +28,7 @@ import { OpenAiChatAdapter } from './llmProviders/openaiAdapter.js';
  * and token limits and the cancellation token stop it.
  */
 
-export function createLlmAdapter(options: ILlmAdapterOptions): ILlmAdapter {
-	switch (options.provider.providerId) {
-		case 'anthropic': return new AnthropicAdapter(options);
-		case 'gemini': return new GeminiAdapter(options);
-		default: return new OpenAiChatAdapter(options);
-	}
-}
+export { createLlmAdapter };
 
 /** CI-148: the request is too large for the model even after it was shortened (shown as INPUT_TOO_LONG_MESSAGE plus the provider's own error). */
 class InputTooLongError extends Error {

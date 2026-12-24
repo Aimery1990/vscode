@@ -16,6 +16,8 @@ export interface IThinkingControlHost {
 	get(): AgentCentralThinking;
 	/** The user chose `level` for the chat on screen. */
 	set(level: AgentCentralThinking): void;
+	/** CI-273: the model's own level that `level` uses, e.g. `Deep uses this model's "xhigh".` (undefined: nothing to say). */
+	hint?(level: AgentCentralThinking): string | undefined;
 }
 
 export interface IThinkingControl extends IDisposable {
@@ -38,6 +40,7 @@ export function createThinkingControl(parent: HTMLElement, host: IThinkingContro
 	const items = append(list, $('.centered-chat-model-list-container'));
 	let open = false;
 
+	const helpOf = (l: AgentCentralThinking) => [THINKING_TOOLTIPS[l], host.hint?.(l)].filter(t => !!t).join(' ');
 	const render = () => {
 		const level = host.get();
 		// UI-201: "Thinking: " is its own part (a narrow side bar shows only the level; the name is in the tooltip)
@@ -45,17 +48,17 @@ export function createThinkingControl(parent: HTMLElement, host: IThinkingContro
 		append(label, $('span.agent-central-thinking-name', undefined, `${THINKING_CONTROL_LABEL}: `));
 		label.appendChild(document.createTextNode(THINKING_LABELS[level]));
 		button.setAttribute('aria-label', `${THINKING_CONTROL_LABEL}: ${THINKING_LABELS[level]}`);
-		button.title = `${THINKING_CONTROL_LABEL}: ${THINKING_LABELS[level]}. ${THINKING_TOOLTIPS[level]}`;
+		button.title = `${THINKING_CONTROL_LABEL}: ${THINKING_LABELS[level]}. ${helpOf(level)}`;
 		button.setAttribute('data-level', level);
 		items.textContent = '';
 		for (const l of AGENT_CENTRAL_THINKING_LEVELS) {
-			const item = append(items, $('.centered-chat-model-item.agent-central-thinking-item', { role: 'option', title: THINKING_TOOLTIPS[l], 'data-level': l, 'aria-selected': String(l === level) }));
+			const item = append(items, $('.centered-chat-model-item.agent-central-thinking-item', { role: 'option', title: helpOf(l), 'data-level': l, 'aria-selected': String(l === level) }));
 			if (l === level) {
 				item.classList.add('is-active');
 			}
 			const text = append(item, $('.agent-central-thinking-item-text'));
 			append(text, $('.centered-chat-model-name')).textContent = THINKING_LABELS[l];
-			append(text, $('.agent-central-thinking-item-help')).textContent = THINKING_TOOLTIPS[l];
+			append(text, $('.agent-central-thinking-item-help')).textContent = helpOf(l);
 			if (l === level) {
 				append(item, $('span.codicon.codicon-check.centered-chat-model-check', { 'aria-hidden': 'true' }));
 			}

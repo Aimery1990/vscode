@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AGENT_CENTRAL_ONLY_TOOL_IDS, AGENT_CENTRAL_TOOL_IDS } from '../../../centeredChat/common/agentCentralTools.js';
-import { anthropicThinkingKind, effortParamsFor, geminiThinkingKind, isEffortKnownUnsupported, isEffortRejection } from '../../common/agentEffort.js';
+import { effortParamsFor, isEffortRejection, isThinkingKnown } from '../../common/agentEffort.js';
 import { aiAgentConfigProblems, effectiveAiAgentConfig, parseJsonAnswer, pickAiAgentConfig } from '../../common/aiAgentConfig.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, IAiAgentGuardContext } from '../../common/aiAgentGuard.js';
 import { AI_AGENT_PERMISSIONS, allowedToolIds, DEFAULT_AI_AGENT_PERMISSIONS, permissionAt, permissionsChangeThings, permissionsOfTool, summarizePermissions } from '../../common/aiAgentToolGroups.js';
@@ -139,22 +139,18 @@ suite('CI-140 AI Agent rules', () => {
 	});
 
 	test('reasoning strength mapping per provider and model', () => {
-		assert.strictEqual(anthropicThinkingKind('claude-opus-4-6'), 'adaptive');
-		assert.strictEqual(anthropicThinkingKind('claude-haiku-5-5'), 'adaptive');
-		assert.strictEqual(anthropicThinkingKind('claude-fable-5-1'), 'adaptive');
-		assert.strictEqual(anthropicThinkingKind('claude-haiku-4-5-20251001'), 'budget');
-		assert.strictEqual(anthropicThinkingKind('claude-opus-4-20250514'), 'budget');
-		assert.strictEqual(anthropicThinkingKind('claude-3-7-sonnet-20250219'), 'budget');
-		assert.strictEqual(anthropicThinkingKind('claude-3-5-haiku-20241022'), 'none');
-		assert.strictEqual(geminiThinkingKind('gemini-2.5-pro'), 'budget');
-		assert.strictEqual(geminiThinkingKind('gemini-4-neon'), 'level');
-		assert.strictEqual(geminiThinkingKind('gemini-2.0-flash'), 'none');
-		assert.deepStrictEqual(effortParamsFor('openai', 'o4-mini', 'low').chat, { reasoning_effort: 'low' });
-		assert.deepStrictEqual(effortParamsFor('openai', 'gpt-5.5', 'high').responses, { effort: 'high' });
-		assert.deepStrictEqual(effortParamsFor('aliyun', 'qwen-plus', 'medium').chat, { enable_thinking: true, thinking_budget: 8192 });
-		assert.strictEqual(effortParamsFor('aliyun', 'qwen-max', 'high').support, 'no');
-		assert.deepStrictEqual(effortParamsFor('anthropic', 'claude-opus-5-5', 'default'), { support: 'yes' });
-		assert.ok(isEffortKnownUnsupported('openai', 'gpt-4o') && !isEffortKnownUnsupported('openai', 'gpt-5.5') && !isEffortKnownUnsupported(undefined, undefined));
+		const of = (providerId: string, model: string, effort: 'default' | 'low' | 'medium' | 'high') => effortParamsFor({ providerId, model }, effort);
+		assert.deepStrictEqual(of('anthropic', 'claude-opus-4-6', 'high').anthropic, { thinking: { type: 'adaptive' }, output_config: { effort: 'max' }, minMaxTokens: 64_000 });
+		assert.deepStrictEqual(of('anthropic', 'claude-haiku-4-5-20251001', 'low').anthropic?.thinking, { type: 'enabled', budget_tokens: 1024 });
+		assert.deepStrictEqual(of('gemini', 'gemini-4-neon', 'high').geminiThinkingConfig, { thinkingLevel: 'XHIGH' });
+		assert.deepStrictEqual(of('openai', 'gpt-5.5', 'high').responses, { effort: 'xhigh' });
+		assert.deepStrictEqual(of('aliyun', 'qwen-plus', 'medium').chat, { enable_thinking: true, thinking_budget: 8192 });
+		for (const [providerId, model] of [['aliyun', 'qwen-max'], ['openai', 'gpt-4o'], ['anthropic', 'claude-3-5-haiku-20241022'], ['gemini', 'gemini-2.0-flash'], ['custom-openai', 'x']]) {
+			assert.deepStrictEqual(of(providerId, model, 'high'), {}, `${model}: unknown, nothing is sent`);
+			assert.ok(!isThinkingKnown({ providerId, model }));
+		}
+		assert.deepStrictEqual(of('anthropic', 'claude-opus-5-5', 'default'), {});
+		assert.ok(isThinkingKnown({ providerId: 'openai', model: 'gpt-5.5' }) && !isThinkingKnown(undefined));
 		assert.ok(isEffortRejection(400, 'Unknown parameter: reasoning_effort'));
 		assert.ok(isEffortRejection(400, 'thinking is not supported for this model'));
 		assert.ok(!isEffortRejection(401, 'reasoning'));

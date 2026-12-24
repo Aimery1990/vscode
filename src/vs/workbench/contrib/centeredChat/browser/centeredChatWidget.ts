@@ -140,7 +140,10 @@ import { copyIconButton, showCopied } from '../../../browser/copyIconButton.js';
 import { PROTECTED_WAIT_SETTING, protectedWaitMsOf } from '../../aiAgent/common/agentProtection.js';
 import { AgentWorkspaceChip } from './agentWorkspaceChip.js';
 import { chatWorkspace, chatWorkspacePromptBlock, IChatModelChoice, IWebChatModels, modelsOfCredential, parseWebModelChoice, parseWebWorkspaceChoice, resolveChatModel, sameChatModel, webChatModels, workspaceCodeOf } from '../common/agentCentralChatSettings.js';
-import { AGENT_CENTRAL_THINKING_STORAGE_KEY, AgentCentralThinking, centralRequestParts, chatThinking, DEFAULT_AGENT_CENTRAL_THINKING, parseThinking, quickSystemPrompt, thinkingSettings } from '../common/agentCentralThinking.js';
+import { AGENT_CENTRAL_THINKING_LEVELS, AGENT_CENTRAL_THINKING_STORAGE_KEY, AgentCentralThinking, centralRequestParts, chatThinking, DEFAULT_AGENT_CENTRAL_THINKING, parseThinking, quickSystemPrompt, thinkingSettings } from '../common/agentCentralThinking.js';
+import { thinkingApiOf, thinkingHint } from '../../aiAgent/common/agentEffort.js';
+import { parseThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
+import { thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
 import { createThinkingControl, IThinkingControl } from './agentCentralThinkingControl.js';
 import { overlayHostOf } from '../../../browser/overlayHost.js';
 
@@ -376,6 +379,13 @@ function chatLoopProvider(providerId: string, modelId: string, apiKey: string, c
 		? undefined
 		: (customUrl || (isOpenAICompatibleProvider(providerId) ? getDefaultBaseUrl(providerId) : undefined));
 	return { providerId, model, apiKey, baseUrl };
+}
+
+/** UI-201: the model and workspace of a chat for the website; CI-273: which level of the model each Thinking level uses. */
+interface IWebChatSettingsState {
+	readonly model?: { credential_id: string; model_id: string };
+	readonly workspace: string | null;
+	readonly thinking_hints?: Partial<Record<AgentCentralThinking, string>>;
 }
 
 const STORAGE_KEY_MODEL_ID = 'anyagent.centeredChat.activeModelId';
@@ -3114,8 +3124,11 @@ export class CenteredChatWidget extends Disposable {
 		// UI-196: how hard the AI thinks about this chat's answers (the user's choice, per chat)
 		this.thinkingControl = this.viewDisposables.add(createThinkingControl(controlsRow, {
 			get: () => this.currentThinking(),
-			set: level => this.setChatThinking(level)
+			set: level => this.setChatThinking(level),
+			hint: level => this.thinkingHintFor(this.getActiveCredential(), this.activeModelId, level)
 		}));
+		// CI-273: a new table of thinking levels, or something learned: the tooltips name the level used now
+		this.viewDisposables.add(thinkingMemory.onDidChange(() => this.thinkingControl?.refresh()));
 
 		// Close dropdown on click outside
 		this.viewDisposables.add(addDisposableListener(this.element.ownerDocument, 'click', (e: MouseEvent) => {
@@ -3514,6 +3527,16 @@ export class CenteredChatWidget extends Disposable {
 		return parseThinking(session?.thinking) ?? this.lastThinking();
 	}
 
+	/** CI-273: which level of the model a Thinking level uses (undefined: the model's levels are not known). */
+	private thinkingHintFor(cred: Pick<IAgentCredential, 'providerId' | 'customUrl'> | undefined, model: string | undefined, level: AgentCentralThinking): string | undefined {
+		const strength = parseThinkingStrength(level);
+		if (!cred || !model || !strength || strength === 'default') {
+			return undefined;
+		}
+		const { baseUrl } = chatLoopProvider(cred.providerId, model, '', cred.customUrl);
+		return thinkingHint({ providerId: cred.providerId, model, ...(baseUrl ? { baseUrl } : {}) }, strength, thinkingApiOf(cred.providerId, thinkingSettings(level).tools));
+	}
+
 	/** UI-196: the Thinking level of the chat on screen. */
 	private currentThinking(): AgentCentralThinking {
 		return this.thinkingOf(this.currentSessionId);
@@ -3867,11 +3890,20 @@ export class CenteredChatWidget extends Disposable {
 	 * UI-201: the model and workspace of a chat for the website. CI-240: the model it runs with now (resolveChatModel, as
 	 * the computer's picker shows it), not a saved value that may be gone.
 	 */
-	private async webChatSettingsOf(sessionId: string): Promise<{ model?: { credential_id: string; model_id: string }; workspace: string | null }> {
+	private async webChatSettingsOf(sessionId: string): Promise<IWebChatSettingsState> {
 		const creds = (await this.agentCredentialService.getCredentials()).filter(c => c.isEnabled !== false);
 		const session = this.sessions.find(s => s.id === sessionId);
 		const m = this.chatModelChoice(session?.model, creds);
-		return { ...(m ? { model: { credential_id: m.credentialId, model_id: m.modelId } } : {}), workspace: this.linkedWorkspaceOf(sessionId) ?? null };
+		// CI-273: which level of the model each Thinking level uses (the phone shows it like the tooltip here)
+		const cred = m && creds.find(c => c.id === m.credentialId);
+		const hints: Partial<Record<AgentCentralThinking, string>> = {};
+		for (const level of AGENT_CENTRAL_THINKING_LEVELS) {
+			const hint = this.thinkingHintFor(cred, m?.modelId, level);
+			if (hint) {
+				hints[level] = hint;
+			}
+		}
+		return { ...(m ? { model: { credential_id: m.credentialId, model_id: m.modelId } } : {}), workspace: this.linkedWorkspaceOf(sessionId) ?? null, thinking_hints: hints };
 	}
 
 	/** UI-201: the model list for the website, with the model of chat `sessionId` (none: the one a new chat starts with). */
@@ -3885,7 +3917,7 @@ export class CenteredChatWidget extends Disposable {
 	}
 
 	/** UI-201: the website changed the model or the workspace of a chat with messages (kept with the chat). */
-	public async setWebChatSettings(sessionId: string, raw: { readonly model?: unknown; readonly workspace?: unknown }): Promise<{ model?: { credential_id: string; model_id: string }; workspace: string | null }> {
+	public async setWebChatSettings(sessionId: string, raw: { readonly model?: unknown; readonly workspace?: unknown }): Promise<IWebChatSettingsState> {
 		this.assertChatsAllowed();
 		this.ensureSessionsLoaded();
 		const session = this.sessions.find(s => s.id === sessionId && hasChatMessages(s));
@@ -3902,6 +3934,7 @@ export class CenteredChatWidget extends Disposable {
 		}
 		if (modelChoice.choice) {
 			session.model = modelChoice.choice;
+			thinkingMemory.modelPicked(modelChoice.choice.credentialId);
 		}
 		if (workspaceChoice.choice !== undefined) {
 			session.workspaceChoice = workspaceChoice.choice;
@@ -4924,6 +4957,8 @@ export class CenteredChatWidget extends Disposable {
 		}
 		this.closeModelDropdown();
 		this.inputField?.focus();
+		this.thinkingControl?.refresh();
+		thinkingMemory.modelPicked(this.activeCredentialId);
 	}
 
 	private openAccountSettings(initialTab: 'Models' = 'Models'): void {
@@ -7326,7 +7361,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			...(toolGroups && parts.tools.length ? { toolGroups } : {}),
 			// UI-212: a model that cannot be reached is tried again for a short while
 			reach: CHAT_REACH,
-			// UI-196: the thinking of the chosen level (Quick off / lowest, Standard the model's default, Deep high)
+			// UI-196: the thinking of the chosen level (the model's lowest, middle or highest level; nothing for a model whose levels are not known)
 			effort: parts.effort,
 			maxSteps: centralMaxSteps,
 			// CI-212: own server: the time limit (the wrap-up and the tools-off steps then come near it)

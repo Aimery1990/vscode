@@ -25,7 +25,7 @@ suite('CI-238 one set of card settings', () => {
 
 	test('1. a copy an older run froze into the value never wins: the template\'s model, key and Pre-injected prompt', () => {
 		const s = promptCardSettings(promptTemplate, JSON.stringify(frozenByRun), false, undefined);
-		assert.deepStrictEqual(s, { provider: 'custom-openai', model: 'ci238-gpu', credentialId: 'cred-gpu', ticketTarget: false, preInjectedPrompt: 'You are the new instructions.', ticketPreInjected: false });
+		assert.deepStrictEqual(s, { provider: 'custom-openai', model: 'ci238-gpu', credentialId: 'cred-gpu', ticketTarget: false, preInjectedPrompt: 'You are the new instructions.', thinking: 'default', ticketPreInjected: false });
 	});
 
 	test('1. the ticket\'s own choice: provider, model AND key from the ticket (never the ticket model with the template key)', () => {

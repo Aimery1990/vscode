@@ -188,6 +188,7 @@ export function createComponentField(item: IComponentPaletteItem, fields: readon
 			field.defaultContent = 'Please analyze the ticket details and execute instructions:';
 			field.targetProvider = context.defaultModel.providerId;
 			field.targetModel = context.defaultModel.modelId;
+			field.promptThinking = 'medium'; // CI-273: Standard on new cards (older cards without it: Model default)
 			break;
 		case 'tts':
 			field.defaultContent = '';

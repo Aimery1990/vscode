@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { parseThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
 import { parseSingleCredentialRef } from './credentialVault.js';
 import { GIT_COMMANDS, GIT_CONFIG_KEYS, IGitComponentConfig, validateGitConfig } from './gitComponent.js';
 import { IShellComponentConfig, SHELL_TYPES, validateShellConfig } from './shellComponent.js';
@@ -24,6 +25,8 @@ interface IKeySpec {
 	readonly kind: KeyKind;
 	/** enum: the allowed values (case ignored). */
 	readonly values?: readonly string[];
+	/** CI-273: a thinking strength: quick / standard / deep are accepted too and stored as low / medium / high. */
+	readonly thinking?: boolean;
 	/** Short meaning shown in the key list. */
 	readonly note?: string;
 	/** Only a credential reference {{credential:Title/item}} or a {variable}: never a plain secret. */
@@ -169,6 +172,7 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			targetModel: { kind: 'text' },
 			targetCredentialId: { kind: 'text', note: 'the key of this ticket\'s own provider / model (empty: the provider\'s key)' },
 			userCustomizedTarget: { kind: 'boolean', note: 'true (set when a provider / model / key is written): this ticket\'s targetProvider / targetModel / targetCredentialId are used and shown; false or absent: the template\'s' },
+			promptThinking: { kind: 'enum', values: ['default', 'low', 'medium', 'high'], thinking: true, note: 'thinking strength of this ticket: quick / standard / deep, stored as low / medium / high; default = the model decides; absent: the template\'s' },
 			preInjectedPrompt: { kind: 'text', note: 'this ticket\'s own pre-injected prompt (shown on the page and used by runs) instead of the template\'s' },
 			preInjectedCustomized: { kind: 'boolean', note: 'true (set when preInjectedPrompt is written): preInjectedPrompt is used; false or absent: the template\'s' },
 			userPromptsLocked: { kind: 'list', note: 'true / false per user prompt (page lock)', check: v => (v as unknown[]).every(x => x === null || typeof x === 'boolean') ? undefined : 'must be a list of true / false' },
@@ -184,7 +188,7 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			targetProvider: { kind: 'text', note: 'e.g. openai, gemini, anthropic, aliyun, custom-openai' },
 			targetModel: { kind: 'text' },
 			targetCredentialId: { kind: 'text', note: 'wins over targetProvider' },
-			agentEffort: { kind: 'enum', values: ['default', 'low', 'medium', 'high'], note: 'thinking strength; default = the model\'s own' },
+			agentEffort: { kind: 'enum', values: ['default', 'low', 'medium', 'high'], thinking: true, note: 'thinking strength: quick / standard / deep, stored as low / medium / high; default = the model\'s own' },
 			agentTools: { kind: 'textList', note: `permission IDs: ${AI_AGENT_PERMISSION_IDS.join(', ')}` },
 			agentScope: { kind: 'enum', values: ['ticket', 'children', 'workspace'], note: 'where changes are allowed' },
 			agentMaxSteps: { kind: 'number', note: '0 = no limit (default), else at least 1' },
@@ -383,7 +387,7 @@ function checkKey(key: string, spec: IKeySpec, value: unknown): string | undefin
 			wrong = !Array.isArray(value) || value.some(v => typeof v !== 'string');
 			break;
 		case 'enum':
-			wrong = typeof value !== 'string' || !(spec.values ?? []).some(v => v.toLowerCase() === value.trim().toLowerCase());
+			wrong = !(spec.thinking && parseThinkingStrength(value)) && (typeof value !== 'string' || !(spec.values ?? []).some(v => v.toLowerCase() === value.trim().toLowerCase()));
 			break;
 		case 'object':
 			wrong = !isRecord(value);
@@ -404,7 +408,8 @@ function checkKey(key: string, spec: IKeySpec, value: unknown): string | undefin
 
 /**
  * ANYAG-0384: checks a value an AI tool writes to a runnable card (JSON object, JSON text of one, or the plain text /
- * list the card reads). Throws an error naming the problems and the card's keys; returns the value unchanged.
+ * list the card reads). Throws an error naming the problems and the card's keys; returns the value unchanged (CI-273: only
+ * quick / standard / deep become low / medium / high).
  * Empty values (clearing) are accepted.
  */
 export function checkRunnableCardValue(type: string, value: unknown, name: string): unknown {
@@ -460,6 +465,11 @@ export function checkRunnableCardValue(type: string, value: unknown, name: strin
 	}
 	if (problems.length > 0) {
 		throw new Error(`${name}: ${problems.join('; ')}. Keys: ${describeRunnableCardKeys(type)}.`);
+	}
+	const strengths = Object.entries(spec.keys).filter(([key, k]) => k.thinking && parseThinkingStrength(obj[key]) && parseThinkingStrength(obj[key]) !== obj[key]);
+	if (strengths.length) {
+		const stored = { ...obj, ...Object.fromEntries(strengths.map(([key]) => [key, parseThinkingStrength(obj[key])])) };
+		return typeof value === 'string' ? JSON.stringify(stored) : stored;
 	}
 	return value;
 }

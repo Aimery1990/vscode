@@ -151,7 +151,7 @@ suite('CI-236 a Freestyle AI Agent card runs with its one set of settings', () =
 		assert.strictEqual(res.success, false);
 		assert.strictEqual(transport.requests.length, 0, 'no model was called');
 		const value = await storedValue();
-		assert.strictEqual(value.error, `AI Agent '${LABEL}' was not started: it would run with custom-openai / gpu-llm, thinking high, no step limit, no time limit, no token limit, but its settings show aliyun / qwen3.8-max, thinking medium, no step limit, 7200 s, no token limit. Open the card's settings, check them and save, then run it again.`);
+		assert.strictEqual(value.error, `AI Agent '${LABEL}' was not started: it would run with custom-openai / gpu-llm, thinking Deep, no step limit, no time limit, no token limit, but its settings show aliyun / qwen3.8-max, thinking Standard, no step limit, 7200 s, no token limit. Open the card's settings, check them and save, then run it again.`);
 		assert.strictEqual((value.progress as { rounds: number }).rounds, 2, 'Continue still works afterwards');
 	});
 
@@ -162,6 +162,6 @@ suite('CI-236 a Freestyle AI Agent card runs with its one set of settings', () =
 		await flushTicketChangeRecorder();
 		assert.strictEqual(res.success, true, res.error);
 		const value = await storedValue();
-		assert.strictEqual(value.usedSettings, 'This run uses custom-openai / gpu-llm (key GPU server), thinking high, limits: no step limit, no time limit, no token limit.');
+		assert.strictEqual(value.usedSettings, 'This run uses custom-openai / gpu-llm (key GPU server), thinking Deep, limits: no step limit, no time limit, no token limit.');
 	});
 });

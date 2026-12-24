@@ -98,7 +98,7 @@ suite('CI-236 Freestyle AI Agent card: one set of settings', () => {
 		// the DEMOW-0116 run before the fix: the value's copy won
 		const before = aiAgentRunSettingsOf(effectiveAiAgentConfig(pickAiAgentConfig(structure()), pickAiAgentConfig(staleValue())));
 		const error = aiAgentRunSettingsMismatch('Reader phase 2', panel, before);
-		assert.strictEqual(error, 'AI Agent \'Reader phase 2\' was not started: it would run with aliyun / qwen3.8-max, thinking medium, no step limit, 7200 s, no token limit, but its settings show custom-openai / gpu-llm, thinking high, no step limit, no time limit, no token limit. Open the card\'s settings, check them and save, then run it again.');
+		assert.strictEqual(error, 'AI Agent \'Reader phase 2\' was not started: it would run with aliyun / qwen3.8-max, thinking Standard, no step limit, 7200 s, no token limit, but its settings show custom-openai / gpu-llm, thinking Deep, no step limit, no time limit, no token limit. Open the card\'s settings, check them and save, then run it again.');
 		// the run after the fix uses what the panel shows
 		const after = aiAgentRunSettingsOf(effectiveAiAgentConfig(freestyleAiAgentSettings(pickAiAgentConfig(structure()), pickAiAgentConfig(staleValue())).config, {}));
 		assert.strictEqual(aiAgentRunSettingsMismatch('Reader phase 2', panel, after), undefined);
@@ -106,13 +106,13 @@ suite('CI-236 Freestyle AI Agent card: one set of settings', () => {
 		assert.ok(aiAgentRunSettingsMismatch('X', panel, { ...after, effort: 'low' }));
 		assert.ok(aiAgentRunSettingsMismatch('X', panel, { ...after, timeLimitSec: 600 }));
 		assert.ok(aiAgentRunSettingsMismatch('X', panel, { ...after, credentialId: 'other' }));
-		assert.strictEqual(describeAiAgentRunSettings({ effort: 'medium', maxSteps: 40, timeLimitSec: 1200, maxTokens: 300000 }), 'the default model, thinking medium, 40 steps, 1200 s, 300000 tokens');
+		assert.strictEqual(describeAiAgentRunSettings({ effort: 'medium', maxSteps: 40, timeLimitSec: 1200, maxTokens: 300000 }), 'the default model, thinking Standard, 40 steps, 1200 s, 300000 tokens');
 	});
 
 	test('the line a card shows when its run starts: provider / model, key, thinking, limits', () => {
 		assert.strictEqual(aiAgentRunStartLine({ provider: 'custom-openai', model: 'gpu-llm', keyName: 'GPU server' }, { agentEffort: 'high', agentMaxSteps: undefined, agentTimeLimitSec: undefined, agentMaxTokens: undefined }),
-			'This run uses custom-openai / gpu-llm (key GPU server), thinking high, limits: no step limit, no time limit, no token limit.');
+			'This run uses custom-openai / gpu-llm (key GPU server), thinking Deep, limits: no step limit, no time limit, no token limit.');
 		assert.strictEqual(aiAgentRunStartLine({ provider: 'aliyun', model: 'qwen3.8-max' }, { agentEffort: 'medium', agentMaxSteps: 40, agentTimeLimitSec: 7200, agentMaxTokens: 300000 }),
-			'This run uses aliyun / qwen3.8-max, thinking medium, limits: 40 steps, 7200 s, 300000 tokens.');
+			'This run uses aliyun / qwen3.8-max, thinking Standard, limits: 40 steps, 7200 s, 300000 tokens.');
 	});
 });

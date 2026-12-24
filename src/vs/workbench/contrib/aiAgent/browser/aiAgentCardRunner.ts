@@ -7,6 +7,7 @@ import { isWindows } from '../../../../base/common/platform.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
 import { isOwnServerKey } from '../../agentsManager/common/ownServer.js';
+import { isThinkingKnown, thinkingApiOf } from '../common/agentEffort.js';
 import { AGENT_TOOLS, writesText } from '../common/agentToolRegistry.js';
 import { cardToolGroups, slimAgentTool, TOOL_HELP_TOOL } from '../common/toolSlim.js';
 import { ANYAGENT_AUTOTEST_BUILD_MODE_ENV, effectiveBuildMode, WORKFLOW_CODE_TOOL_ID } from '../../centeredChat/common/agentCentralBuildMode.js';
@@ -460,7 +461,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		}
 		// CI-236: the card shows plainly what this run really uses (provider and model after the key and the automatic
 		// choice are resolved, thinking, limits)
-		const startLine = aiAgentRunStartLine({ provider: model.provider.providerId, model: model.provider.model, keyName: model.credential?.name }, c);
+		const startLine = aiAgentRunStartLine({ provider: model.provider.providerId, model: model.provider.model, keyName: model.credential?.name, thinkingKnown: isThinkingKnown(model.provider, thinkingApiOf(model.provider.providerId, true)) }, c);
 		live.usedSettings = startLine;
 		aiAgentLiveRuns.changed(input.cardKey);
 		// CI-193: which model does what in this run (the card's switch, the key's Fast model)

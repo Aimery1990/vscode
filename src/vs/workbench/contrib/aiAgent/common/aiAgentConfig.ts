@@ -2,8 +2,9 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { parseThinkingStrength, THINKING_STRENGTH_LABELS } from './thinkingLevels.js';
 import { IIntentTimeline, readIntentTimeline } from './intentPlan.js';
-import { AGENT_EFFORTS, AgentEffort, AgentStopReason, describeStopReason, IAgentUsage } from './agentLoop.js';
+import { AgentEffort, AgentStopReason, describeStopReason, IAgentUsage } from './agentLoop.js';
 import { IAiAgentChange } from './aiAgentChanges.js';
 import { INotRun } from './notRun.js';
 import { IAiAgentProgress, IAiAgentRoundTotals, pickAiAgentProgress, pickTotals, progressOfRecord } from './aiAgentProgress.js';
@@ -541,7 +542,7 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	if (str(source.targetProvider)) { out.targetProvider = str(source.targetProvider); }
 	if (str(source.targetModel)) { out.targetModel = str(source.targetModel); }
 	if (str(source.targetCredentialId)) { out.targetCredentialId = str(source.targetCredentialId); }
-	const effort = enumOf(source.agentEffort, AGENT_EFFORTS);
+	const effort = parseThinkingStrength(source.agentEffort);
 	if (effort) { out.agentEffort = effort; }
 	if (source.agentTools !== undefined && source.agentTools !== null) { out.agentTools = normalizePermissions(source.agentTools); }
 	const scope = enumOf(source.agentScope, AI_AGENT_SCOPES);
@@ -958,10 +959,16 @@ function limitsWords(s: Pick<IAiAgentRunSettings, 'maxSteps' | 'timeLimitSec' | 
 	return [one('agentMaxSteps', s.maxSteps), one('agentTimeLimitSec', s.timeLimitSec), one('agentMaxTokens', s.maxTokens)].join(', ');
 }
 
-/** CI-236: the settings of a run in plain words: "custom-openai / gpu-llm, thinking high, no step limit, ...". */
+/** CI-273: a stored strength as the card shows it ("Quick", "Standard", "Deep", "Model default"). */
+function thinkingWord(effort: string): string {
+	const strength = parseThinkingStrength(effort);
+	return strength ? THINKING_STRENGTH_LABELS[strength] : effort;
+}
+
+/** CI-236: the settings of a run in plain words: "custom-openai / gpu-llm, thinking Deep, no step limit, ...". */
 export function describeAiAgentRunSettings(s: IAiAgentRunSettings): string {
 	const model = s.model || s.provider ? `${s.provider || 'the key\'s provider'} / ${s.model || 'the key\'s first model'}` : 'the default model';
-	return `${model}, thinking ${s.effort}, ${limitsWords(s)}`;
+	return `${model}, thinking ${thinkingWord(s.effort)}, ${limitsWords(s)}`;
 }
 
 /**
@@ -980,10 +987,11 @@ export function aiAgentRunSettingsMismatch(cardTitle: string, shown: IAiAgentRun
 
 /**
  * CI-236: the line a card shows when its run starts: the provider and model it really uses (after the key and the
- * automatic choice are resolved), the key, the thinking strength and the limits.
+ * automatic choice are resolved), the key, the thinking strength (CI-273: "Model default" for a model whose levels are not
+ * known: nothing is sent) and the limits.
  */
-export function aiAgentRunStartLine(used: { readonly provider: string; readonly model: string; readonly keyName?: string }, c: Pick<IResolvedAiAgentConfig, 'agentEffort' | 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens'>): string {
-	return `This run uses ${used.provider} / ${used.model}${used.keyName ? ` (key ${used.keyName})` : ''}, thinking ${c.agentEffort}, limits: ${limitsWords({ maxSteps: c.agentMaxSteps, timeLimitSec: c.agentTimeLimitSec, maxTokens: c.agentMaxTokens })}.`;
+export function aiAgentRunStartLine(used: { readonly provider: string; readonly model: string; readonly keyName?: string; readonly thinkingKnown?: boolean }, c: Pick<IResolvedAiAgentConfig, 'agentEffort' | 'agentMaxSteps' | 'agentTimeLimitSec' | 'agentMaxTokens'>): string {
+	return `This run uses ${used.provider} / ${used.model}${used.keyName ? ` (key ${used.keyName})` : ''}, thinking ${thinkingWord(used.thinkingKnown === false ? 'default' : c.agentEffort)}, limits: ${limitsWords({ maxSteps: c.agentMaxSteps, timeLimitSec: c.agentTimeLimitSec, maxTokens: c.agentMaxTokens })}.`;
 }
 
 export function effectiveAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAgentConfig): IResolvedAiAgentConfig {

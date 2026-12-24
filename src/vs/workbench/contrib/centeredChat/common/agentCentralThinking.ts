@@ -11,14 +11,14 @@ import { withLineAfterFirst } from '../../aiAgent/common/answerAccuracy.js';
  *
  * - Quick: a plain chat. The earlier turns (and the chat's summary) plus the new message, a short system prompt (who
  *   answers, AnyAgent's assistant, the answer language, a line that Standard can look things up), no tools, no plan,
- *   no gate, no checks, the model's thinking off (or its lowest setting; agentEffort.ts). One model request.
+ *   no gate, no checks, the model's lowest thinking level. One model request.
  * - Standard (default): the plan call; the tools carry only Reason and Expected (required with 2+ items, a one-item
- *   plan has no gate); the answer checks (reference, accuracy, completion) stay on; no thinking parameter (the model's
- *   default, as before UI-196: no extra time or cost).
- * - Deep: everything as before UI-196 (plan, the 7-part gate, re-plans, [eval], every check), thinking "high".
+ *   plan has no gate); the answer checks (reference, accuracy, completion) stay on; the model's middle thinking level.
+ * - Deep: everything as before UI-196 (plan, the 7-part gate, re-plans, [eval], every check), the model's highest thinking level.
  *
  * The thinking strength is the AI Agent card's own setting (CI-140 "Thinking", sent to each provider by agentEffort.ts);
- * this is not a second concept, only which value an Agent Central answer uses (plus `off` for Quick).
+ * this is not a second concept, only which value an Agent Central answer uses. CI-273: which level of the model that is
+ * comes from thinkingMemory; for a model that is not known there no strength is sent, the rest of a level stays.
  */
 
 export type AgentCentralThinking = 'quick' | 'standard' | 'deep';
@@ -39,9 +39,9 @@ export const THINKING_LABELS: Readonly<Record<AgentCentralThinking, string>> = {
 
 /** The tooltip of each level. */
 export const THINKING_TOOLTIPS: Readonly<Record<AgentCentralThinking, string>> = {
-	quick: 'Answer right away. Best for simple questions and chat.',
-	standard: 'Plan the answer and check it.',
-	deep: 'Work carefully: list what you asked, give a reason for every step, re-plan when stuck, and check the answer.'
+	quick: 'Answer right away, without tools or a plan. Best for simple questions and chat.',
+	standard: 'Use tools, with a short plan, and check the answer.',
+	deep: 'Use tools, with a full plan: list what you asked, give a reason for every step, re-plan when stuck, and check the answer.'
 };
 
 /** Where the level chosen last is kept (a new chat starts with it); per account (accountStorageKey). */
@@ -50,7 +50,7 @@ export const AGENT_CENTRAL_THINKING_STORAGE_KEY = 'anyagent.centeredChat.thinkin
 /** What one level changes in an Agent Central answer. */
 export interface IAgentCentralThinkingSettings {
 	readonly level: AgentCentralThinking;
-	/** The model's thinking: Quick off (or the lowest setting), Standard nothing (the model's default, as before), Deep high. */
+	/** The model's thinking: Quick its lowest level, Standard its middle one, Deep its highest (CI-273). */
 	readonly effort: AgentRequestEffort;
 	/** The tools are sent (Quick: none, a plain chat). */
 	readonly tools: boolean;
@@ -65,8 +65,8 @@ export interface IAgentCentralThinkingSettings {
 }
 
 const SETTINGS: Readonly<Record<AgentCentralThinking, IAgentCentralThinkingSettings>> = {
-	quick: { level: 'quick', effort: 'off', tools: false, fullSystemPrompt: false, plan: 'none', answerChecks: false, languageRewrite: false },
-	standard: { level: 'standard', effort: 'default', tools: true, fullSystemPrompt: true, plan: 'light', answerChecks: true, languageRewrite: true },
+	quick: { level: 'quick', effort: 'low', tools: false, fullSystemPrompt: false, plan: 'none', answerChecks: false, languageRewrite: false },
+	standard: { level: 'standard', effort: 'medium', tools: true, fullSystemPrompt: true, plan: 'light', answerChecks: true, languageRewrite: true },
 	deep: { level: 'deep', effort: 'high', tools: true, fullSystemPrompt: true, plan: 'full', answerChecks: true, languageRewrite: true }
 };
 

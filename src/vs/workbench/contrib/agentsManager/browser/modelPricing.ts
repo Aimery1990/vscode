@@ -9,6 +9,8 @@
  */
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { levelsFromModelList } from '../../aiAgent/common/thinkingLevels.js';
+import { thinkingEndpointKey, thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IRequestService, asJson } from '../../../../platform/request/common/request.js';
 
@@ -86,6 +88,8 @@ async function fetchCatalog(requestService: IRequestService): Promise<IModelPric
 	try {
 		const res = await requestService.request({ type: 'GET', url: OPENROUTER_MODELS_URL, timeout: 15000, callSite: 'modelPricing.openrouter' }, CancellationToken.None);
 		const data = await asJson<{ data?: { id: string; context_length?: number; pricing?: { prompt?: string; completion?: string } }[] }>(res);
+		// CI-273: the same list names the thinking levels of each model
+		thinkingMemory.setListed(thinkingEndpointKey('custom-openai', OPENROUTER_MODELS_URL), levelsFromModelList(data));
 		for (const m of data?.data ?? []) {
 			if (m.id.includes(':')) {
 				continue; // ":batch" / ":free" variants

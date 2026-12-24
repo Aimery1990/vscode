@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { parseThinkingStrength, ThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
+import type { IThinkingTarget } from '../../aiAgent/common/thinkingMemory.js';
 import { getGlobalDefaultModel } from '../../agentsManager/common/agentsManager.js';
 
 /*
@@ -15,6 +17,7 @@ import { getGlobalDefaultModel } from '../../agentsManager/common/agentsManager.
  * - a template ticket can edit the Pre-injected prompt on the card: saved with `preInjectedCustomized: true`;
  * - a Freestyle ticket has no template: its structure is the one set of settings (edits on the page are saved there);
  *   a ticket copy is used only where the structure has none (older tickets);
+ * - CI-273: a template ticket can choose its own Thinking strength on the card (`promptThinking` in the ticket value);
  * - a run never writes settings into the ticket value (older runs did, every time: `targetModel`, `targetProvider`,
  *   `preInjectedPrompt` without the flags above are such copies and are ignored, as the page always ignored them).
  */
@@ -34,6 +37,8 @@ export interface IPromptCardSource {
 	readonly targetProvider?: string;
 	readonly targetModel?: string;
 	readonly targetCredentialId?: string;
+	/** CI-273: the thinking strength (low / medium / high; absent: the model decides). */
+	readonly promptThinking?: string;
 	/** The Pre-injected prompt. */
 	readonly defaultContent?: string;
 }
@@ -46,6 +51,8 @@ export interface IPromptCardSettings {
 	readonly credentialId?: string;
 	/** The provider / model are this ticket's own choice (its value). */
 	readonly ticketTarget: boolean;
+	/** CI-273: the ticket's own strength (its value), else the card's; `default`: nothing is sent, the model decides. */
+	readonly thinking: ThinkingStrength | 'default';
 	readonly preInjectedPrompt: string;
 	/** The Pre-injected prompt is this ticket's own text (its value). */
 	readonly ticketPreInjected: boolean;
@@ -108,6 +115,7 @@ export function promptCardSettings(field: IPromptCardSource, value: unknown, fre
 		model,
 		...(source.credentialId ? { credentialId: source.credentialId } : {}),
 		ticketTarget,
+		thinking: (freestyle ? parseThinkingStrength(field.promptThinking) ?? parseThinkingStrength(own?.promptThinking) : parseThinkingStrength(own?.promptThinking) ?? parseThinkingStrength(field.promptThinking)) ?? 'default',
 		preInjectedPrompt: ticketPreInjected && own ? String(own.preInjectedPrompt).trim() : (field.defaultContent || '').trim(),
 		ticketPreInjected
 	};
@@ -149,4 +157,35 @@ export function promptValueAfterRun(field: IPromptCardSource, current: unknown, 
 		}
 	}
 	return out;
+}
+
+/** What is read of a saved key (never the key itself). */
+export interface IPromptThinkingKey {
+	readonly id: string;
+	readonly providerId: string;
+	readonly customUrl?: string;
+	readonly cachedModels?: readonly string[];
+	readonly isEnabled?: boolean;
+}
+
+/**
+ * CI-273: the endpoint and model an AI Prompt card's request goes to, for its thinking levels: the card's key, else the
+ * provider's (the Default Model's first), else the key that lists the model (the order of executePrompt).
+ */
+export function promptThinkingTarget(
+	creds: readonly IPromptThinkingKey[],
+	card: { readonly provider?: string; readonly model?: string; readonly credentialId?: string }, defaultModel = getGlobalDefaultModel()
+): (IThinkingTarget & { readonly credentialId?: string }) | undefined {
+	const model = str(card.model);
+	if (!model) {
+		return undefined;
+	}
+	const on = creds.filter(c => c.isEnabled !== false);
+	const provider = str(card.provider);
+	const own = on.find(c => c.id === card.credentialId && (!provider || c.providerId === provider));
+	const cred = own ?? (provider
+		? on.find(c => c.providerId === provider && c.id === defaultModel?.credentialId) ?? on.find(c => c.providerId === provider)
+		: on.find(c => c.cachedModels?.some(m => m.toLowerCase() === model.toLowerCase())));
+	const providerId = cred?.providerId ?? provider;
+	return providerId ? { providerId, model, ...(cred?.customUrl ? { baseUrl: cred.customUrl } : {}), ...(cred ? { credentialId: cred.id } : {}) } : undefined;
 }

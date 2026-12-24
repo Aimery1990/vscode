@@ -865,6 +865,7 @@ export function syncWorkflowCardStep(step: Json): void {
 function cardDefaults(type: string, newId: (p: string) => string): Json {
 	switch (type) {
 		case 'python': return { pythonCode: '# Write Python automation script here\nOUTPUT = None\n' };
+		case 'prompt': return { promptThinking: 'medium' }; // CI-273: Standard on a new card
 		case 'shell': return { shellScript: '', shellTimeoutSec: 120 };
 		case 'http_request': return { httpUrl: '', httpMethod: 'GET', httpAuthType: 'none', httpBodyType: 'none', httpBodyContent: '', httpHeaders: [{ key: 'Accept', value: 'application/json', enabled: true }], httpParams: [], httpTimeoutMs: 30000 };
 		case 'git': return { gitCommand: 'status', gitRepoPath: '' };

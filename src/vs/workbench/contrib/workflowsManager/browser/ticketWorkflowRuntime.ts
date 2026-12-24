@@ -34,6 +34,8 @@ import { generateQuizQuestions, IQuizEnv, readChosenMaterials } from '../../cust
 import { filterRunValues, IRemovedValue, isLegacyComponent, isSnapshotTicketType, moduleFromSnapshot, readRemovedValues, readTemplateSnapshot } from '../../customModules/common/templateSnapshot.js';
 import { createDefaultFreestyleSchema, getProgrammaticTicketTypeError, isFreestyleTicketType, readFreestyleSchema, writeFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
 import { SUB_WORKFLOW_TICKET_TYPE, isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
+import type { AgentEffort } from '../../aiAgent/common/agentLoop.js';
+import { parseThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
 import { promptCardSettings, promptValueAfterRun, promptValueObject } from '../../customModules/common/promptCardSettings.js';
 import { ttsCardSettings, ttsValueAfterRun, ttsValueObject } from '../../customModules/common/ttsCardSettings.js';
 import { pythonCodeOfValue, pythonValueAfterRun } from '../../customModules/common/pythonCardValue.js';
@@ -2530,7 +2532,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								try {
 									// CI-163 / CI-197: "Use memory" on: the full text of the saved memories before the prompt
 									promptMemory = isCardMemoryOn(field.useWorkspaceMemory) ? await this._promptCardMemory(ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri) : undefined;
-									aiResponse = await this._executePrompt(promptModel, withCardMemory(interpolatedPrompt, promptMemory?.block), promptProvider, promptCredentialId);
+									aiResponse = await this._executePrompt(promptModel, withCardMemory(interpolatedPrompt, promptMemory?.block), promptProvider, promptCredentialId, undefined, promptSettings.thinking);
 								} catch (promptErr) {
 									this.logService.warn(`[TicketWorkflowRuntime] AI Prompt call failed, checking for existing output:`, promptErr);
 								}
@@ -2552,7 +2554,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								sent: withCardMemory(interpolatedPrompt, promptMemory?.block),
 								answer: String(stepOutput),
 								at: nowIso
-							}, contextVariables, { modelId: promptModel, providerId: promptProvider, credentialId: promptCredentialId }, { workspaceUri: wsUri, ticketUri, runOrigin }) : undefined;
+							}, contextVariables, { modelId: promptModel, providerId: promptProvider, credentialId: promptCredentialId, thinking: promptSettings.thinking }, { workspaceUri: wsUri, ticketUri, runOrigin }) : undefined;
 							if (promptConversation) {
 								stepOutput = promptConversation.turns[promptConversation.turns.length - 1].answer;
 							}
@@ -4532,7 +4534,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						this._assertPromptVariablesResolved(fieldLabel, rawPrompt, interpolatedPrompt);
 						// CI-163 / CI-197: "Use memory" on: the full text of the saved memories (the node's workspace)
 						nodeMemory = isCardMemoryOn(field.useWorkspaceMemory) ? await this._promptCardMemory(wsUri) : undefined;
-						rawAiResp = await this._executePrompt(promptModel, withCardMemory(interpolatedPrompt, nodeMemory?.block), promptProvider, field.targetCredentialId);
+						rawAiResp = await this._executePrompt(promptModel, withCardMemory(interpolatedPrompt, nodeMemory?.block), promptProvider, field.targetCredentialId, undefined, parseThinkingStrength(field.promptThinking));
 						if (!rawAiResp || /"error"\s*:\s*"[^"]*(?:rows|records|preview|omitted|batches)/i.test(rawAiResp) || rawAiResp.startsWith('[AI ')) {
 							const fallbackTableJson = this._tryExtractJsonRecordsFromTablePrompt(rawPrompt, contextVariables, undefined, true);
 							if (fallbackTableJson !== undefined) {
@@ -4548,7 +4550,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						sent: withCardMemory(interpolatedPrompt, nodeMemory?.block),
 						answer: rawAiResp,
 						at: new Date().toISOString()
-					}, contextVariables, { modelId: promptModel, providerId: promptProvider, credentialId: field.targetCredentialId }, { workspaceUri: wsUri, ticketUri: workUri, ...(aiOptions?.token ? { token: aiOptions.token } : {}) });
+					}, contextVariables, { modelId: promptModel, providerId: promptProvider, credentialId: field.targetCredentialId, thinking: parseThinkingStrength(field.promptThinking) }, { workspaceUri: wsUri, ticketUri: workUri, ...(aiOptions?.token ? { token: aiOptions.token } : {}) });
 					if (nodeConversation) {
 						rawAiResp = nodeConversation.turns[nodeConversation.turns.length - 1].answer;
 					}
@@ -7241,7 +7243,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	 * CI-221: after an AI Prompt card's first answer (a ticket or a node run): the template's follow-up prompts in order,
 	 * then the answer check, with up to "Fix attempts on failure" fix requests. Undefined when the card has neither.
 	 */
-	private async _promptConversationAfterFirstAnswer(field: ICustomField, fieldLabel: string, first: IPromptTurn, contextVariables: Record<string, unknown>, model: { modelId: string; providerId?: string; credentialId?: string }, python: { workspaceUri: URI; ticketUri: URI; runOrigin?: ITicketRunOrigin; token?: CancellationToken }): Promise<IPromptConversationResult | undefined> {
+	private async _promptConversationAfterFirstAnswer(field: ICustomField, fieldLabel: string, first: IPromptTurn, contextVariables: Record<string, unknown>, model: { modelId: string; providerId?: string; credentialId?: string; thinking?: AgentEffort }, python: { workspaceUri: URI; ticketUri: URI; runOrigin?: ITicketRunOrigin; token?: CancellationToken }): Promise<IPromptConversationResult | undefined> {
 		const followUps = promptFollowUpsOf(field).map(f => {
 			const text = this._interpolateVariables(f, contextVariables);
 			this._assertPromptVariablesResolved(fieldLabel, f, text);
@@ -7254,7 +7256,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const startEpoch = this._cancelEpoch;
 		return continuePromptConversation([first], followUps, check, promptFixAttemptsOf(field), {
 			send: async (history, message) => {
-				const answer = await this._executePrompt(model.modelId, message, model.providerId, model.credentialId, history);
+				const answer = await this._executePrompt(model.modelId, message, model.providerId, model.credentialId, history, model.thinking);
 				if (!answer || answer.startsWith('[AI Execution Error') || answer.startsWith('[AI Service Error') || answer.startsWith('[AI Execution Notice')) {
 					throw new Error(answer || 'The model sent no answer.');
 				}
@@ -7265,7 +7267,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		});
 	}
 
-	private async _executePrompt(modelId: string, promptText: string, targetProviderId?: string, credentialId?: string, history?: readonly IPromptHistoryMessage[]): Promise<string> {
+	private async _executePrompt(modelId: string, promptText: string, targetProviderId?: string, credentialId?: string, history?: readonly IPromptHistoryMessage[], thinking?: AgentEffort): Promise<string> {
 		const startEpoch = this._cancelEpoch;
 		const controller = new AbortController();
 		this._activeAbortControllers.add(controller);
@@ -7286,7 +7288,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 			if (credService && credService.executePrompt) {
 				const res = await Promise.race([
-					credService.executePrompt(modelId, promptText, undefined, targetProviderId, credentialId || undefined, history),
+					credService.executePrompt(modelId, promptText, undefined, targetProviderId, credentialId || undefined, history, thinking),
 					abortPromise
 				]);
 				if (res.success && res.text) {
