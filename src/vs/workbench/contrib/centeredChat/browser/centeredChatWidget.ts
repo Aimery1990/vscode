@@ -6733,7 +6733,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-217: the workspace shown in the "Workspace" chip: its grants on protected locations count here
 		const workspaceCode = this.answerWorkspaceCode(sessionId);
 		const wait = this.noWaitChats.has(sessionId ?? this.currentSessionId) ? 0 : this.protectedWaitMs();
-		return { ...ctx, ...(workspaceCode ? { workspaceCode } : {}), protectedWaitMs: wait };
+		return { ...ctx, ...(workspaceCode ? { workspaceCode } : {}), protectedWaitMs: wait, chatId: sessionId ?? this.currentSessionId };
 	}
 
 	/** CI-217 / CI-246: how long a card about protected items waits for an answer (the setting). */

@@ -56,6 +56,8 @@ export interface ICommandPath {
 	readonly base: readonly string[];
 	/** cd: a folder the line moves to; read: a file it reads; list: a folder it lists or walks; write: a file it writes. */
 	readonly role: CommandPathRole;
+	/** CI-267: the output of the command goes there (>, >>, tee). */
+	readonly redirect?: true;
 }
 
 export interface ICommandClass {
@@ -980,6 +982,10 @@ function simpleRule(words: IWord[], rec: (text: string) => ICommandClassInternal
 			args.forEach((a, k) => { if ((a.v === '-e' || a.v === '--expression') && args[k + 1]) { scripts.push(args[k + 1].v); } });
 			// CI-253: `-es/a/b/` and `--expression=...`; the commands of a script file are not known here
 			flags.forEach(f => { const m = /^(?:--expression=|-[nErsuz]*e)([\s\S]+)$/.exec(f); if (m) { scripts.push(m[1]); } });
+			// CI-267: `sed -i "" script file` (macOS): the empty word is the ending of the backup, not the script
+			if (positionals[0]?.v === '' && flags.some(f => /^-[A-Za-z]*[iI]$/.test(f))) {
+				positionals.shift();
+			}
 			if (hasFlag(flags, '-f', '--file') || flags.some(f => /^-[nErsuz]*f/.test(f))) {
 				positionals.forEach(p => paths(p.v, 'read'));
 				return change('runs a sed script file (sed -f)');
@@ -988,8 +994,9 @@ function simpleRule(words: IWord[], rec: (text: string) => ICommandClassInternal
 			if (!explicit && positionals.length) {
 				scripts.push(positionals[0].v);
 			}
-			(explicit ? positionals : positionals.slice(1)).forEach(p => paths(p.v, 'read'));
-			return sedWrites(flags, scripts) ? change('changes files in place or writes files (sed -i / w)') : READ;
+			const writes = sedWrites(flags, scripts);
+			(explicit ? positionals : positionals.slice(1)).forEach(p => paths(p.v, writes ? 'write' : 'read'));
+			return writes ? change('changes files in place or writes files (sed -i / w)') : READ;
 		}
 		case 'sort':
 			positionals.forEach(p => paths(p.v, 'read'));
@@ -1221,7 +1228,7 @@ function classifyInternal(command: string, windows: boolean, depth: number): ICo
 					segToFile = true;
 					out.redirected = true;
 					add(change(`writes its output to a file (${tok.op} ${target.v})`));
-					out.paths.push({ path: target.v, base: [...cdChain], role: 'write' });
+					out.paths.push({ path: target.v, base: [...cdChain], role: 'write', redirect: true });
 				}
 			} else if (!isNull) {
 				out.paths.push({ path: target.v, base: [...cdChain], role: 'read' });
