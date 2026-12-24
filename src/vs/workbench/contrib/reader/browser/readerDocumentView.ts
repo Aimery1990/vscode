@@ -232,12 +232,17 @@ export class ReaderDocumentView extends Disposable {
 			// not on `host`: scrollIntoView and wheel scrolling move `content`, so a listener on `host`
 			// would never fire and the page label would stay on page 1.
 			this._register(addDisposableListener(this.content, EventType.SCROLL, () => {
+				// 1. move the page label to the page now in view (the label must follow the scroll),
+				// 2. render the pages that are near the viewport,
+				// 3. release the canvases far from the new current page.
+				// The old order (render, then release with the OLD page, then update the label) fought
+				// itself: the release used the stale page and the label jumped back, leaving a single page.
+				this.updateCurrentPageFromScroll();
 				void this.renderVisiblePdfPages(host, pdf, token).then(() => {
-					// B3: after the visible pages rendered, release the canvases far from the current one
-					// (once per scroll, not from renderPdfRange - that would recurse without end)
+					// B3: release the canvases far from the current page (once per scroll, not from
+					// renderPdfRange - that would recurse without end, ticket DEMOW-0120)
 					this.releaseDistantPdfPages(host, token);
 				});
-				this.updateCurrentPageFromScroll();
 			}, { passive: true }));
 		} catch (err) {
 			if (token !== this.pdfRenderToken) {
@@ -312,6 +317,9 @@ export class ReaderDocumentView extends Disposable {
 					continue;
 				}
 				const viewport = page.getViewport({ scale: this.pdfZoom * PDF_BASE_SCALE });
+				// reserve a stable height for the page host: releasing the canvas later must not
+				// collapse the layout, otherwise the scroll position jumps and fires a new scroll event
+				pageHost.style.height = String(Math.floor(viewport.height)) + 'px';
 				const canvas = appendTo(pageHost, $('canvas.reader-pdf-canvas')) as HTMLCanvasElement;
 				canvas.width = Math.floor(viewport.width);
 				canvas.height = Math.floor(viewport.height);
@@ -355,15 +363,17 @@ export class ReaderDocumentView extends Disposable {
 				delete pageHost.dataset.rendering;
 			}
 		}
-		// the cleared pages re-render when the scroll handler sees them near the viewport
-		const pdf = this.pdfDoc;
-		if (pdf && token === this.pdfRenderToken) {
-			void this.renderVisiblePdfPages(host, pdf, token);
-		}
+		// No re-render here: the page hosts keep their reserved height (set in renderPdfRange), so the
+		// layout does not collapse and no new scroll event fires. A released page renders again when the
+		// scroll handler sees it near the viewport. Calling renderVisiblePdfPages from here would recurse
+		// without end (release -> render -> release) and keep the window busy (ticket DEMOW-0120).
 	}
 
 	private async renderVisiblePdfPages(host: HTMLElement, pdf: IPdfDocument, token: number): Promise<void> {
-		const rect = host.getBoundingClientRect();
+		// The viewport is the box that really scrolls (`this.content`, overflowY: auto), not `host`:
+		// `host` spans every page, so its rect matches all of them and every scroll would redraw all
+		// pages (ticket DEMOW-0120: a window busy for minutes after the PDF loads).
+		const rect = (this.content ?? host).getBoundingClientRect();
 		const visible = this.pdfPageHosts.filter(p => {
 			const r = p.getBoundingClientRect();
 			return r.bottom > rect.top - 300 && r.top < rect.bottom + 300;
@@ -374,6 +384,11 @@ export class ReaderDocumentView extends Disposable {
 				await this.renderPdfRange(host, pdf, page, page, token);
 			}
 		}
+		// make sure the pages around the current page are rendered too (a page that was mid-render when
+		// the scroll started must not stay blank): render the current page +- PDF_PAGE_KEEP
+		const from = Math.max(1, this.pdfPage - PDF_PAGE_KEEP);
+		const to = Math.min(this.pdfPageHosts.length, this.pdfPage + PDF_PAGE_KEEP);
+		await this.renderPdfRange(host, pdf, from, to, token);
 	}
 
 	/** Updates the page label from the scroll position (B1: the label follows the scroll). */
