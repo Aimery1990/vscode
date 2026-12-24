@@ -201,7 +201,7 @@ export class AiAgentRunRecorder {
 				change(e.item, 'done', { evidence: e.evidence, covered_by_item: e.coveredBy });
 			} else {
 				const by = e.byModel ? { by: 'the agent' } : {};
-				const kind = e.split ? 'split' : e.remind ? 'reminded' : e.aside ? 'set_aside' : e.capped ? 'gave_up' : e.back ? 'back' : 'new_approach';
+				const kind = e.split ? 'split' : e.remind ? 'reminded' : e.aside ? 'set_aside' : e.capped ? 'gave_up' : e.back ? 'back' : e.note === 'again' || e.note === 'failure' ? 'same_failure' : 'new_approach';
 				change(e.item, kind, { ...by, why: e.why || undefined, approach: e.approach || undefined, ...(e.split ? { into: e.split } : {}) });
 			}
 		}
