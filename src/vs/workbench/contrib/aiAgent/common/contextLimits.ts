@@ -4,6 +4,7 @@
 
 import { AgentLogItem, IStubOlderToolResults, ITranscriptOptions, NOTES_TRANSCRIPT, toolLabel } from './agentLongRun.js';
 import { DELETE_FILE_TOOL, EDIT_FILE_TOOL, READ_FILE_TOOL, WRITE_FILE_TOOL } from './codingTools.js';
+import { RESTORE_POINTS_TOOL } from './restorePoints.js';
 import { readRangeOf } from './repeatFileReads.js';
 
 /*
@@ -70,6 +71,9 @@ export function readsToKeep(log: readonly AgentLogItem[], maxChars: number): Too
 		const item = log[i];
 		if (item.kind !== 'tool' || item.isError) {
 			continue;
+		}
+		if (item.name === RESTORE_POINTS_TOOL && (item.args as { action?: unknown } | undefined)?.action === 'restore') {
+			break; // CI-259: files were put back: what was read before may be old
 		}
 		const path = pathOf(item.args);
 		if (item.name === WRITE_FILE_TOOL || item.name === EDIT_FILE_TOOL || item.name === DELETE_FILE_TOOL) {

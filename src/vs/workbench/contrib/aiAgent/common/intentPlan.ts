@@ -158,6 +158,8 @@ export interface IIntentPlan {
 	/** Item numbers (1-based) in the order to do them. */
 	readonly order: readonly number[];
 	readonly orderWhy?: string;
+	/** CI-259: the task or the card's rules ask for git commits (the plan call says so). */
+	readonly commits?: boolean;
 }
 
 export interface IIntentItem {
@@ -273,7 +275,7 @@ export interface IIntentStepEntry {
 export type IIntentEntry =
 	| IIntentStepEntry
 	/** CI-247: `aside`: the item was set aside (no new approach yet); `back`: its second round (`only`: at once, it was the only item left). */
-	| { k: 'replan'; item: number; approach: string; why: string; answerNow?: boolean; capped?: boolean; order?: number[]; byModel?: boolean; fromStep?: number; aside?: boolean; back?: 'return' | 'only'; /** CI-249: the item (`was`: its title) was split into these item numbers. */ split?: number[]; was?: string; /** CI-249: a reminder to write after this many steps without output. */ remind?: number; /** CI-255: back at an approach that had failed (`approach`, `why`): its cause comes first; or no nearer to the goal (`why`). */ note?: 'circle' | 'stuck' }
+	| { k: 'replan'; item: number; approach: string; why: string; answerNow?: boolean; capped?: boolean; order?: number[]; byModel?: boolean; fromStep?: number; aside?: boolean; back?: 'return' | 'only'; /** CI-249: the item (`was`: its title) was split into these item numbers. */ split?: number[]; was?: string; /** CI-249: a reminder to write after this many steps without output. */ remind?: number; /** CI-255: back at an approach that had failed (`approach`, `why`): its cause comes first; or no nearer to the goal (`why`). */ note?: 'circle' | 'stuck' | /** CI-259: a restore point was kept / the agent went back to one (`why`: which, and the files). */ 'kept' | 'wentBack' }
 	| { k: 'done'; item: number; evidence: string; coveredBy?: number };
 
 /** UI-190: the final evaluation (from the [eval] block of the final answer; missing parts filled from the steps). */
@@ -362,23 +364,26 @@ Rules:
 
 /** CI-249: the system prompt of the AI Agent card's plan call: small pieces, each with a result and its kind of output. */
 export const PIECES_PLAN_SYSTEM_PROMPT = `Before any work, read the user's request and list what they ask for. Reply with JSON only, no other text:
-{"items":[{"title":"<what is delivered, short>","done_when":"<one result that can be checked: a file with X exists, a command passes, a question is answered with evidence>","output":"change" or "answer","why_here":"<why at this place in the order and what it reuses from the items before it, one line>"}],"order":[<item numbers in the order to do them>],"order_why":"<one line>"}
+{"items":[{"title":"<what is delivered, short>","done_when":"<one result that can be checked: a file with X exists, a command passes, a question is answered with evidence>","output":"change" or "answer","why_here":"<why at this place in the order and what it reuses from the items before it, one line>"}],"order":[<item numbers in the order to do them>],"order_why":"<one line>","commits":true or false}
 Rules:
 1. A simple question or a small task is 1 item: do not pad it. Then leave out order, order_why and why_here.
 2. Split large work into small pieces, at most ${MAX_PLAN_PIECES} items in all. Each piece delivers one result; the first one already works in a simple form and the next ones add to it. Reading and planning are part of the piece that needs them, not items.
 3. output: "change" when files, tickets or templates must be created or edited; "answer" for anything else (findings, a report, something that is only run or checked).
 4. Order: put first the item whose result makes the others easier or already covers part of them; it need not be the order the user said them.
 5. Add nothing the request does not ask for (no extra features, samples or files). You have not read the files it names: done_when refers to such a file by name instead of guessing what it says.
-6. Write titles and lines in the user's language, in plain words.`;
+6. Write titles and lines in the user's language, in plain words.
+7. commits: true only when the request or the rules ask you to make git commits. They do not mention it, or forbid it: false.`;
 
 const cut = (t: string, max: number) => t.length > max ? `${t.slice(0, max)}\n... [cut]` : t;
 
 /** The user message of the plan call: the request (and a short context of the conversation before it). */
-export function buildPlanRequest(request: string, context: string | undefined, languageRule: string | undefined): string {
+export function buildPlanRequest(request: string, context: string | undefined, languageRule: string | undefined, rules?: string): string {
 	return [
 		...(context?.trim() ? ['=== THE CONVERSATION BEFORE (short) ===', cut(context.trim(), 3000), ''] : []),
 		'=== THE REQUEST ===',
 		cut(String(request ?? '').trim(), 6000),
+		// CI-259
+		...(rules?.trim() ? ['', '=== THE RULES (how to work; they are no items) ===', cut(rules.trim(), 3000)] : []),
 		'',
 		`List the items now (JSON only).${languageRule ? ` ${languageRule}` : ''}`
 	].join('\n');
@@ -450,7 +455,7 @@ export function parseIntentPlan(reply: string, request: string, pieces = false):
 		const items = pieces ? joinOver(all, MAX_PLAN_PIECES) : all.slice(0, MAX_PLAN_ITEMS);
 		if (items.length) {
 			const orderWhy = str(json.order_why ?? json.orderWhy);
-			return { plan: single({ items, order: validOrder(json.order, items.length), ...(orderWhy ? { orderWhy } : {}) }) };
+			return { plan: { ...single({ items, order: validOrder(json.order, items.length), ...(orderWhy ? { orderWhy } : {}) }), ...(pieces && json.commits === true ? { commits: true } : {}) } };
 		}
 	}
 	// text fallback: numbered or bulleted lines
@@ -912,12 +917,16 @@ export function actionText(tool: string, args: Record<string, unknown>): string 
 		case 'run_ticket': return `Ran ticket ${id}`;
 		case 'read_run_log': return `Read the run log of ${id || 'the ticket'}`;
 		case 'run_command': return `Ran the command ${q(a.command ?? a.cmd)}`;
+		case 'restore_points': return a.action === 'restore' ? `${WENT_BACK}${str(a.point)}` : a.action === 'compare' ? `Compared ${f || 'the files'} with restore point ${str(a.point)}` : 'Looked at the restore points';
 		case 'edit_components': return `Changed the cards of ticket ${id}`;
 	}
 	const words = name.replace(/_/g, ' ');
 	const main = f || id || str(a.query ?? a.name ?? a.type ?? a.component_type ?? a.id ?? a.title ?? a.workspace_id);
 	return `${words.charAt(0).toUpperCase()}${words.slice(1)}${main ? ` (${clip(main, 60)})` : ''}`;
 }
+
+/** CI-259: the Action of a step that put files back. */
+const WENT_BACK = 'Went back to restore point ';
 
 /** The Result of a step whose call was a repeat of an earlier read. */
 const SKIPPED_STEP_RESULT = 'Skipped: the same as an earlier call';
@@ -1185,6 +1194,8 @@ export interface IIntentResume {
 	readonly orderWhy?: string;
 	/** CI-255: what was tried per goal, and its counts. */
 	readonly goals?: readonly IGoalRecord[];
+	/** CI-259 */
+	readonly commits?: boolean;
 }
 
 /** At most this many lines of what was tried are kept per item, each cut to MAX_TRIED_CHARS. */
@@ -1218,7 +1229,7 @@ export function readIntentResume(value: unknown): IIntentResume | undefined {
 		});
 	}
 	const goals = readGoals(r.goals);
-	return { v: 1, ...(typeof r.forRequest === 'number' ? { forRequest: r.forRequest } : {}), items, order: validOrder(r.order, items.length), ...(r.orderWhy ? { orderWhy: str(r.orderWhy) } : {}), ...(goals ? { goals } : {}) };
+	return { v: 1, ...(typeof r.forRequest === 'number' ? { forRequest: r.forRequest } : {}), items, order: validOrder(r.order, items.length), ...(r.orderWhy ? { orderWhy: str(r.orderWhy) } : {}), ...(goals ? { goals } : {}), ...(r.commits === true ? { commits: true } : {}) };
 }
 
 /** CI-255: the first title and done-when of a piece, copied. */
@@ -1377,6 +1388,11 @@ export class IntentTracker {
 	private diagnoseTurn: number | undefined;
 	/** Goals of which an item was finished or a command passed since the last check (only when that check gave no answer). */
 	private readonly movedByFact = new Set<number>();
+	// CI-259
+	/** The task asks for commits. */
+	readonly commits: boolean;
+	/** Finished items that were already told to the caller. */
+	private readonly told = new Set<number>();
 	/** Goals whose agent changed on without looking for the cause of a failed approach. */
 	private readonly noCauseSought = new Set<number>();
 
@@ -1386,6 +1402,7 @@ export class IntentTracker {
 	 */
 	constructor(plan: IIntentPlan, planNote?: string, private readonly light = false, private readonly twoRounds = false, private readonly now: () => number = Date.now) {
 		this.lastStepAt = now();
+		this.commits = !!plan.commits;
 		this.timeline = {
 			v: 1,
 			...(light ? { light: true } : {}),
@@ -1433,6 +1450,9 @@ export class IntentTracker {
 			this.replans.set(it.n, saved.changes);
 			this.triedBefore.set(it.n, saved.tried);
 			Object.assign(it, outputFields(saved), firstOf(saved));
+			if (this.finished(it.n)) {
+				this.told.add(it.n);
+			}
 		});
 		if (r.goals) {
 			this.timeline.goals = mapGoals(r.goals, t => t);
@@ -1456,8 +1476,21 @@ export class IntentTracker {
 				round: it.state === 'failed' ? 1 : this.roundOf(it.n), changes: it.state === 'failed' ? MAX_REPLANS_PER_ITEM : this.replansOf(it.n),
 				tried: this.tried(it.n), ...outputFields(it), ...firstOf(it)
 			})),
-			...(this.timeline.goals?.length ? { goals: mapGoals(this.timeline.goals, t => t) } : {})
+			...(this.timeline.goals?.length ? { goals: mapGoals(this.timeline.goals, t => t) } : {}),
+			...(this.commits ? { commits: true } : {})
 		};
+	}
+
+	/** CI-259: the items finished since the last call of this. */
+	takeFinished(): IIntentItem[] {
+		const fresh = this.timeline.items.filter(it => (it.state === 'done' || it.state === 'answered') && !this.told.has(it.n));
+		fresh.forEach(it => this.told.add(it.n));
+		return fresh;
+	}
+
+	/** CI-259: the line of a restore point that was kept, or that the agent went back to. */
+	noteRestore(note: 'kept' | 'wentBack', text: string, item = this.active ?? this.steps().at(-1)?.item ?? this.timeline.items[0].n): void {
+		this.timeline.entries.push({ k: 'replan', item, approach: '', why: text, note });
 	}
 
 	private activate(n: number | undefined): void {
@@ -3062,7 +3095,7 @@ export interface IntentWords {
 	// CI-255
 	readonly firstGoal: string;
 	readonly tried: string;
-	readonly note: Readonly<Record<'circle' | 'stuck', string>>;
+	readonly note: Readonly<Record<'circle' | 'stuck' | 'kept' | 'wentBack', string>>;
 }
 
 const WORDS: IntentWords = {
@@ -3142,7 +3175,7 @@ const WORDS: IntentWords = {
 	remind: (steps: number) => `Reminded to write a first version (${steps} steps without a change)`,
 	firstGoal: 'First goal',
 	tried: 'Tried for this goal',
-	note: { circle: 'Back at an approach that had failed, so its cause comes first', stuck: 'Needs another strategy' }
+	note: { circle: 'Back at an approach that had failed, so its cause comes first', stuck: 'Needs another strategy', kept: 'Restore point kept', wentBack: 'Went back to restore point' }
 };
 
 /**
@@ -3251,7 +3284,7 @@ export function entryText(t: IIntentTimeline, e: IIntentEntry): string {
 
 /** CI-249: whether a step only read (its tool neither changes nor runs anything). */
 function onlyRead(e: IIntentStepEntry): boolean {
-	return !e.change && !/(^|_)(run|execute|resume|stop)(_|$)/.test(shortTool(e.tool));
+	return !e.change && !/(^|_)(run|execute|resume|stop)(_|$)/.test(shortTool(e.tool)) && !e.act?.startsWith(WENT_BACK);
 }
 
 /** CI-255: the first title and done-when of a piece of a split item; undefined: the item is still what it was. */
