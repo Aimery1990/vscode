@@ -22,6 +22,7 @@ import { findStatusOption } from '../../common/ticketStatusPicker.js';
 import { isSubWorkflowTicketType } from '../../../customModules/common/subWorkflowType.js';
 import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
 import { TicketWorklogStorage } from '../ticketWorklogStorage.js';
+import { IAiRunLimit, limitedStart } from '../../../aiAgent/common/aiRunLimit.js';
 import { IOldRunProtection } from '../../../aiAgent/browser/oldRunProtection.js';
 import { isChangeOfRun, mayHoldRunRecord } from '../../../aiAgent/common/oldRunRecords.js';
 import { readTicketFieldVersion, writeTicketFile } from '../ticketChangeRecorder.js';
@@ -3353,7 +3354,7 @@ export class TicketDataEngine {
 	 * 6. anyagent_operate_ticket_table
 	 * Structured AI interface for Data Table primitives & SQLite persistence
 	 */
-	public async operateTicketTable(options: IOperateTicketTableToolOptions) {
+	public async operateTicketTable(options: IOperateTicketTableToolOptions, aiLimit?: IAiRunLimit) {
 		assertNoParentPath(options);
 		// CI-136: a missing required parameter is named (it used to say "Ticket 'undefined' not found")
 		// (a missing operation alone keeps its own error listing the operations, below)
@@ -3642,7 +3643,7 @@ export class TicketDataEngine {
 				try { return accessor.get(ITicketWorkflowRuntimeService); } catch { return undefined; }
 			});
 			if (inspectRuntime) {
-				const inspect = await inspectRuntime.executeSqliteTableOperation({ workspaceUri: wsUri, workingDirUri: paths.folderUri, dbPath, tableName, action: 'inspect_schema' });
+				const inspect = await inspectRuntime.executeSqliteTableOperation({ ai: limitedStart(aiLimit, `Read the database of the table "${canonicalKey}"`), workspaceUri: wsUri, workingDirUri: paths.folderUri, dbPath, tableName, action: 'inspect_schema' });
 				if (inspect.success) {
 					databaseColumns = inspect.tableExists && Array.isArray(inspect.columns) ? inspect.columns : [];
 				}
@@ -3675,6 +3676,7 @@ export class TicketDataEngine {
 					: (op === 'load_from_sqlite' ? 'load' : op === 'bind_sqlite' ? 'inspect_schema' : 'query');
 
 				const sqRes = await runtime.executeSqliteTableOperation({
+					ai: limitedStart(aiLimit, `Change the database of the table "${canonicalKey}"`),
 					workspaceUri: wsUri,
 					workingDirUri: paths.folderUri,
 					dbPath,

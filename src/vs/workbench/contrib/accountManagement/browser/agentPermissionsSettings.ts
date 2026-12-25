@@ -12,7 +12,8 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
 import { renderIdentityCheck } from '../../aiAgent/browser/identityCheckView.js';
 import { BUILT_IN_PROTECTED, grantLengthWords, grantScopeWords, IAgentGrant, MASKED_LOCATION, projectGrantWords, PROTECTED_WAIT_DEFAULT_SECONDS, PROTECTED_WAIT_SETTING } from '../../aiAgent/common/agentProtection.js';
-import { CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, centralAlsoAllowedOf, centralAlsoAllowedWords, centralModeOf } from '../../aiAgent/common/agentCentralSettings.js';
+import { FOLDER_ACCESS_EXPLAINED, folderAccessSelect } from '../../aiAgent/browser/folderAccessSelect.js';
+import { CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_READ_ONLY_FOLDERS_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, centralAlsoAllowedOf, centralAlsoAllowedWords, centralModeOf } from '../../aiAgent/common/agentCentralSettings.js';
 import { renderAccessPanel } from '../../aiAgent/browser/accessPanel.js';
 import { RISK_KIND_WORDS } from '../../aiAgent/common/commandKind.js';
 import { PIN_RECOVERY_TEXT } from '../../aiAgent/common/identityPin.js';
@@ -21,7 +22,8 @@ import { accButton, accPill } from '../../customModules/browser/componentCardSty
 /*
  * CI-216 (ANYAG-0927): the access rules in Settings > Workspace Permissions:
  * 1. What each command kind does (read-only / change / high risk).
- * 2. Agent Central: "Allow all for Agent Central" (moved here from the permission request).
+ * 2. Agent Central: "Allow all for Agent Central" (moved here from the permission request), and its folders: "Can change" /
+ *    "Read only" (CI-276).
  * 3. Project grants (shared by Agent Central and every AI Agent card), with Revoke; a project folder that is gone shows
  *    "Project not found" with Clean up.
  * 4. Protected locations: only "N protected locations" and masked rows (••••••); Show needs the identity check and
@@ -41,6 +43,8 @@ export interface IAgentPermissionsSettingsDeps {
 	readonly notifications: INotificationService;
 	/** CI-217: the codes of the AnyAgent workspaces ("Allow in a workspace…"). */
 	readonly workspaces?: () => Promise<string[]>;
+	/** CI-276: the folders Agent Central may use, and those of them it may only read. */
+	readonly centralFolders?: () => { readonly allowed: readonly string[]; readonly readOnly: readonly string[] };
 	/** Draws the page again (after a change). */
 	readonly redraw: () => void;
 }
@@ -185,6 +189,41 @@ export async function renderAgentPermissionsSettings(page: HTMLElement, deps: IA
 			await configuration.updateValue(CENTRAL_ALSO_ALLOWED_SETTING, left.length ? left : undefined, ConfigurationTarget.USER);
 			notifications.status(`Agent Central asks again before it does this: ${w.name.replace(/ without asking$/, '').toLowerCase()}.`, { hideAfter: 3000 });
 			deps.redraw();
+		};
+	}
+
+	// CI-276: Agent Central's folders: what it may do in each
+	if (deps.centralFolders) {
+		const { allowed, readOnly } = deps.centralFolders();
+		const listOf = (setting: string) => { const v = configuration.getValue<unknown>(setting); return (Array.isArray(v) ? v : []).map(f => String(f ?? '').trim()).filter(Boolean); };
+		const added = listOf(CENTRAL_CODING_FOLDERS_SETTING);
+		row(centralList, 'aas-central-folders-row', Codicon.folderOpened, 'Folders Agent Central may use', FOLDER_ACCESS_EXPLAINED);
+		for (const f of allowed) {
+			const mine = added.includes(f);
+			const r = row(centralList, 'aas-central-folder-row', Codicon.folder, f, mine ? 'Added to Agent Central\'s folders.' : 'Open in this window.');
+			r.row.dataset.folder = f;
+			append(r.actions, folderAccessSelect(f, readOnly.includes(f), false, async closed => {
+				await configuration.updateValue(CENTRAL_READ_ONLY_FOLDERS_SETTING, [...listOf(CENTRAL_READ_ONLY_FOLDERS_SETTING).filter(x => x !== f), ...(closed ? [f] : [])], ConfigurationTarget.USER);
+				notifications.status(closed ? `Agent Central may only read ${f}.` : `Agent Central may change files in ${f}.`, { hideAfter: 3000 });
+			}));
+			if (mine) {
+				const remove = append(r.actions, button('Remove', 'danger', 'aas-central-folder-remove', undefined, `Agent Central does not use ${f} any more`));
+				remove.onclick = async () => {
+					await configuration.updateValue(CENTRAL_CODING_FOLDERS_SETTING, added.filter(x => x !== f), ConfigurationTarget.USER);
+					await configuration.updateValue(CENTRAL_READ_ONLY_FOLDERS_SETTING, listOf(CENTRAL_READ_ONLY_FOLDERS_SETTING).filter(x => x !== f), ConfigurationTarget.USER);
+					deps.redraw();
+				};
+			}
+		}
+		const addBar = append(central, $('div', { style: 'padding: 10px 16px;' }));
+		const pick = append(addBar, button('Choose folder...', 'secondary', 'aas-central-folder-add', Codicon.folderOpened, 'Add a folder Agent Central may use'));
+		pick.onclick = async () => {
+			const picked = await deps.fileDialog.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false, title: 'Choose a folder Agent Central may use', openLabel: 'Add' });
+			const f = picked?.[0]?.fsPath;
+			if (f && !added.includes(f)) {
+				await configuration.updateValue(CENTRAL_CODING_FOLDERS_SETTING, [...added, f], ConfigurationTarget.USER);
+				deps.redraw();
+			}
 		};
 	}
 

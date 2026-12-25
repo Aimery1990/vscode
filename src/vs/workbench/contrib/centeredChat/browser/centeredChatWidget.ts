@@ -21,6 +21,7 @@ import { IMainProcessService } from '../../../../platform/ipc/common/mainProcess
 import { IRequestService } from '../../../../platform/request/common/request.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { isMacintosh } from '../../../../base/common/platform.js';
 import { ILanguageModelToolsService, IToolResult } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { AGENT_CENTRAL_MAX_STEPS, describeAgentCentralToolsForPrompt, getAgentCentralToolData } from '../common/agentCentralTools.js';
 import { centralToolGroups, groupsOfTools, slimAgentTool } from '../../aiAgent/common/toolSlim.js';
@@ -41,10 +42,11 @@ import { isProjectMapTool } from '../../aiAgent/common/projectMapTools.js';
 import { agentToolEntry, toolAllowedBy, writesText } from '../../aiAgent/common/agentToolRegistry.js';
 import { AI_AGENT_PERMISSIONS, DEFAULT_AI_AGENT_PERMISSIONS } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from '../../workflowsManager/browser/aiAgentRunTools.js';
-import { createSubWorkflowCallChain } from '../../workflowsManager/common/subWorkflowCallGraph.js';
+import { createSubWorkflowCallChain, withAiRunLimit } from '../../workflowsManager/common/subWorkflowCallGraph.js';
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
 import { ICodingToolRun, ICodingToolsService, requestForAsk } from '../../aiAgent/browser/codingToolsService.js';
 import { IOldRunProtection } from '../../aiAgent/browser/oldRunProtection.js';
+import { IAiRunLimit, limitsOfToolCalls } from '../../aiAgent/common/aiRunLimit.js';
 import { CENTRAL_CODING_FOLDERS_SETTING } from '../../aiAgent/common/agentCentralSettings.js';
 // CI-193: model routing (the Fast model for look-ups and summaries) and the anyagent_explore helper
 import { agentRoutingFor, inputPriceReader, isAutoModelOn, pickContextFor, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
@@ -5360,7 +5362,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				const ctx = await this.centralCodingContext(sessionId);
 				if (ctx) {
 					// CI-202: a missing permission or folder is asked for in the chat (never worked around)
-					prompt += `\n\n${codingGuidance(ctx)}\n${ASK_PERMISSION_GUIDANCE}`;
+					prompt += `\n\n${codingGuidance({ ...ctx, programsLimited: isMacintosh })}\n${ASK_PERMISSION_GUIDANCE}`;
 					// CI-192: the project overview of Agent Central's folders (the same block an AI Agent card gets)
 					const overview = await this.instantiationService.invokeFunction(a => a.get(ICodingToolsService)).projectOverview(ctx);
 					if (overview) {
@@ -6782,13 +6784,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	/**
 	 * CI-189: anyagent_run_ticket of Agent Central when it may run commands ("Files and Commands": full): the Shell cards
 	 * of the ticket run without a person's Confirm, like an AI Agent card with "Run commands". Undefined otherwise (the
-	 * plain tool runs).
+	 * plain tool runs). CI-276: `limit`: the programs of the run change files only in Agent Central's folders.
 	 */
-	private centralRunTicket(toolId: string, args: Record<string, unknown>, token: CancellationToken, askShellConfirm?: (shell: IShellConfirmAsk) => Promise<IPermissionAnswer>): Promise<IToolResult> | undefined {
+	private centralRunTicket(toolId: string, args: Record<string, unknown>, token: CancellationToken, limit: IAiRunLimit, askShellConfirm?: (shell: IShellConfirmAsk) => Promise<IPermissionAnswer>): Promise<IToolResult> | undefined {
 		const commands = this.centralPermissions().includes('commands.run');
 		// CI-203 (B5): without "Run commands" an AI-written Shell script of the ticket asks the user's Confirm in the chat
 		// CI-203: also a workflow it starts (Shell cards in its nodes)
-		if ((toolId !== 'anyagent_run_ticket' && toolId !== 'anyagent_execute_workflow') || (!commands && !askShellConfirm)) {
+		if (toolId !== 'anyagent_run_ticket' && toolId !== 'anyagent_execute_workflow') {
 			return undefined;
 		}
 		const host = getAiAgentRunToolHost();
@@ -6796,7 +6798,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			return undefined;
 		}
 		const runtime = this.instantiationService.invokeFunction(a => a.get(ITicketWorkflowRuntimeService));
-		return createAiAgentRunToolInvoker({ runtime, executionService: host.executionService, resolver: host.resolver, runWithChildren: host.runWithChildren }, createSubWorkflowCallChain(), commands)(toolId, args, token, askShellConfirm);
+		return createAiAgentRunToolInvoker({ runtime, executionService: host.executionService, resolver: host.resolver, runWithChildren: host.runWithChildren }, withAiRunLimit(createSubWorkflowCallChain(), limit), commands)(toolId, args, token, askShellConfirm);
 	}
 
 	/** CI-202 / CI-203: shows a permission request in this answer and waits for the user's click. */
@@ -6893,8 +6895,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		};
 		const key = ask ? `central:${ask.sessionId}` : '';
 		const askShell = ask ? (shell: IShellConfirmAsk) => this.askInChat(ask, buildShellConfirmRequest({ id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, shell }), token) : undefined;
+		const limit = await this.centralLimit(token, ask, ask?.sessionId);
 		const invokeOnce = async (params: Record<string, unknown>) => {
-			last = await (this.centralRunTicket(toolId, params, token, askShell) ?? this.languageModelToolsService.invokeTool({ callId, toolId, parameters: params, context: undefined }, async t => Math.ceil(t.length / 4), token));
+			last = await (this.centralRunTicket(toolId, params, token, limit, askShell) ?? limitsOfToolCalls.during(callId, limit,
+				() => this.languageModelToolsService.invokeTool({ callId, toolId, parameters: params, context: undefined }, async t => Math.ceil(t.length / 4), token)));
 			return asText(last);
 		};
 		if (!ask) {
@@ -6967,6 +6971,33 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const workspaceCode = this.answerWorkspaceCode(sessionId);
 		const wait = this.noWaitChats.has(sessionId ?? this.currentSessionId) ? 0 : this.protectedWaitMs();
 		return { ...ctx, ...(workspaceCode ? { workspaceCode } : {}), protectedWaitMs: wait, chatId: sessionId ?? this.currentSessionId };
+	}
+
+	/**
+	 * CI-276: what a call of Agent Central may change on this computer: its folders that are not "Read only". What a program is
+	 * stopped at is asked for in this answer (`ask`); without it nobody is asked and the AI is told.
+	 */
+	private async centralLimit(token: CancellationToken, ask: ICentralAsk | undefined, sessionId: string | undefined): Promise<IAiRunLimit> {
+		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
+		const ctx = await this.centralCodingContext(sessionId);
+		const focused = this.isWebAnswer(sessionId) ? undefined : await this.focusedWorkspaceFolder();
+		return service.createRunLimit({
+			asker: 'central', key: `central:${sessionId ?? this.currentSessionId}`, who: 'Agent Central',
+			folders: () => service.centralFolders(focused ? [focused] : []),
+			...(ask ? {
+				ask: async (request, stopped) => {
+					const waiting = new CancellationTokenSource(token);
+					const poll = mainWindow.setInterval(() => { if (stopped?.()) { waiting.cancel(); } }, 300);
+					try {
+						return await this.askInChat(ask, request, waiting.token);
+					} finally {
+						mainWindow.clearInterval(poll);
+						waiting.dispose();
+					}
+				}
+			} : {}),
+			persist: (request, a) => service.applyCentralAnswer(request, a)
+		}, () => ctx);
 	}
 
 	/** CI-217 / CI-246: how long a card about protected items waits for an answer (the setting). */
@@ -7046,6 +7077,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// runs again (the answer goes on without a new message); the user's click is the only approval
 		// CI-216: a change in a project, a high-risk command, a protected location and a read outside the project ask too
 		const key = ask ? `central:${ask.sessionId}` : '';
+		const limit = await this.centralLimit(token, ask, sessionId);
 		const r: Partial<ICodingToolRun> & IAskingRun = await runAskingPermission({
 			tool: toolId, args,
 			// CI-217: a call the user ran again after opening access: those entries allowed for it
@@ -7053,7 +7085,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			context: async () => {
 				// CI-251: what a command changes is seen from the files and git (the files read in this chat are compared)
 				const watched = toolId === RUN_COMMAND_TOOL ? { watchedFiles: [...(sessionId ? this.copyReadFiles.get(sessionId) ?? [] : [])].slice(-WATCHED_FILES_MAX) } : {};
-				const ctx = { ...(await this.centralCodingContext(sessionId)), ...watched, ...(ask ? {} : { protectedWaitMs: 0 }) };
+				const ctx = { ...(await this.centralCodingContext(sessionId)), ...watched, limit, ...(ask ? {} : { protectedWaitMs: 0 }) };
 				return allowOnce?.length ? { ...ctx, approvedProtected: [...(ctx.approvedProtected ?? []), ...allowOnce] } : ctx;
 			},
 			run: ctx => service.run(toolId, args, ctx, token),
@@ -7184,6 +7216,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const runningId = options.chatSessionId;
 		if (runningId) {
 			this.runningAnswers.add(runningId);
+			try {
+				this.instantiationService.invokeFunction(a => a.get(ICodingToolsService)).newLimitAnswer(`central:${runningId}`);
+			} catch { /* no files and commands here */ }
 		}
 		try {
 			return await this.executeLlmStreamRequestInner(options);

@@ -7,9 +7,10 @@ import { PROTECTED_WAIT_SETTING, protectedWaitMsOf } from '../../aiAgent/common/
 import { notRunHead, notRunOf } from '../../aiAgent/common/notRun.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IComponentRunRequest, IComponentRunResult } from '../../aiAgent/browser/componentToolsRun.js';
+import { IAiRunLimit, ILimitedStart, limitedStart, limitsOfTicketRuns, withLimitNote } from '../../aiAgent/common/aiRunLimit.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { ICodingToolContext } from '../../aiAgent/common/codingTools.js';
-import { IPermissionAnswer, IShellConfirmAsk, requestFolders } from '../../aiAgent/common/permissionRequest.js';
+import { IPermissionAnswer, IPermissionRequest, IShellConfirmAsk, requestFolders } from '../../aiAgent/common/permissionRequest.js';
 import { readCanvasLock } from '../common/workflowCanvasLock.js';
 import { CARD_FOLDERS_WHERE, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -70,13 +71,14 @@ import { IWebContentExtractorService, WebContentExtractResult } from '../../../.
 import { IRequestService, asText } from '../../../../platform/request/common/request.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
-import { ITerminalInstance, ITerminalService } from '../../terminal/browser/terminal.js';
+import { ITerminalService } from '../../terminal/browser/terminal.js';
 import { ISubWorkflowDefinition, hasWorkflowProperty, isWorkflowRecord } from '../common/workflowExecutionModel.js';
 import { buildDynamicListContextValue } from '../common/dynamicListValue.js';
 import { publishStoredComponentResults, ticketRunDescription, ticketRunOriginOf, ticketRunTitle } from '../common/ticketRunContext.js';
-import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain } from '../common/subWorkflowCallGraph.js';
+import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain, withAiRunLimit } from '../common/subWorkflowCallGraph.js';
+import { IRunTerminal, LimitedTerminal, ONLY_OWN_FILES } from './limitedTerminal.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
-import { AI_AGENT_TOOLS_VERSION, aiAgentAllowedFolders, aiAgentReadFolders, aiAgentLimitsSetByCard, aiAgentValueAfterRun, effectiveAiAgentConfig, aiAgentRunSettingsMismatch, aiAgentRunSettingsOf, cardAiAgentConfig, failedAiAgentRunRecord, freestyleAiAgentSettings, hasCredentialReference, IAiAgentConfig, IAiAgentRunRecord, IAiAgentRunSettings, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_TOOLS_VERSION, foldersAfterAlways, aiAgentAllowedFolders, aiAgentReadFolders, aiAgentLimitsSetByCard, aiAgentValueAfterRun, effectiveAiAgentConfig, aiAgentRunSettingsMismatch, aiAgentRunSettingsOf, cardAiAgentConfig, failedAiAgentRunRecord, freestyleAiAgentSettings, hasCredentialReference, IAiAgentConfig, IAiAgentRunRecord, IAiAgentRunSettings, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
 import { aiAgentStepDetails, IAiAgentCardDeps, runAiAgentCard, summarizeAiAgentRun } from '../../aiAgent/browser/aiAgentCardRunner.js';
 import { AI_AGENT_NODE_RUNS_DIR, compactAiAgentRecordForNode, nodeFullRunFileName, nodeFullRunFileText } from '../../aiAgent/common/aiAgentOutput.js';
 import { aiAgentReadsMemory, buildCardMemoryText, ICardMemoryText, isCardMemoryOn, withCardMemory } from '../../aiAgent/common/cardWorkspaceMemory.js';
@@ -97,9 +99,11 @@ import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { aiAgentValueForGoal, unresolvedCardTitles } from '../../aiAgent/common/aiAgentGoalValues.js';
 import { ISubWorkflowInvocationResult, IWorkflowExecutionService } from '../common/workflowExecutionService.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
+import { IGitExecResult, ILocalGitService } from '../../../../platform/git/common/localGitService.js';
+import { isInOrAt, IWriteLimit } from '../../../../platform/git/common/writeLimit.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
+import { isMacintosh } from '../../../../base/common/platform.js';
 import { env as processEnv } from '../../../../base/common/process.js';
 import { IHumanDecisionContext, IHumanDecisionService, normalizeDecisionButtons, publishButtonGroupOutputs, resolveWaitingPrompt } from '../common/humanDecision.js';
 import { IShellComponentConfig, ShellPlanResult, buildShellPlan, buildShellTicketValue, computeShellConfirmationHash, effectiveShellConfig, getShellConfirmationKey, shellTypeOf, isShellConfigConfirmed, isShellTicketValue, normalizeShellTicketValue, pickShellConfig, publishShellOutputs, runShellPlan, shellFailureResult, shellMainOutput, shellNeedsConfirmationMessage, shellTicketValueOutputText, shellCredentialKey, shellCredentialRefs, SHELL_MAX_OUTPUT_BYTES } from '../../customModules/common/shellComponent.js';
@@ -120,7 +124,7 @@ import { effectiveTableAutoWriteDb, ITableDbWriteChoice, keptTableValueOf, planS
 import { buildCheckTicketValue, effectiveCheckConfig, normalizeCheckTicketValue, pickCheckConfig, runCheckCard } from '../../customModules/common/checkComponent.js';
 import { classifyStepFailure, NOT_IGNORED_NOTE, stepFailureOutcome } from '../../customModules/common/ignoreError.js';
 import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
-import { ITicketRunActivityService, workflowTicketFolder } from '../common/ticketRunActivity.js';
+import { ITicketRunActivityService, ticketRunKey, workflowTicketFolder } from '../common/ticketRunActivity.js';
 import { runStepDetailsFromResults } from '../common/ticketRunHistory.js';
 import { summarizeRunChecks } from '../common/ticketRunWithChildren.js';
 import { readTicketStatus, readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
@@ -250,6 +254,8 @@ export interface ITicketCreateOptions {
 	parameters?: Record<string, unknown>;
 	fieldValues?: Record<string, unknown>;
 	autoRun?: boolean;
+	/** CI-276: an AI started what creates the ticket: a run of it (`autoRun`) keeps the limit. */
+	aiLimit?: IAiRunLimit;
 	/** CI-74: who starts the run when `autoRun` is set (see {@link ITicketRunOptions.runBy}). */
 	runBy?: TicketRunBy;
 	runByName?: string;
@@ -496,6 +502,8 @@ export interface IPythonScriptRunOptions {
 	readonly runFolderUri?: URI;
 	/** CI-189: cancels only this script (anyagent_run_component Stop). */
 	readonly token?: CancellationToken;
+	/** CI-276: an AI started the run: the script runs inside its limit. */
+	readonly ai?: ILimitedStart;
 }
 
 export interface IVirtualEnvResult {
@@ -552,6 +560,8 @@ export interface ISqliteTableOperationOptions {
 	 * `SQLite <action>`, into the ticket `ticketUri` / `workingDirUri` when it is one, else into the SQL Change Log.
 	 */
 	sqlLog?: ISqliteSqlLogOptions;
+	/** CI-276: an AI started the run: the database engine runs inside its limit. */
+	ai?: ILimitedStart;
 }
 
 /** CI-54: where and as whom the SQL statements of one Data Table operation are logged. */
@@ -624,6 +634,8 @@ export interface ISshCommandOptions {
 	cwd?: string;
 	action?: 'connect' | 'exec';
 	timeoutSec?: number;
+	/** CI-276: an AI started the run: ssh runs inside its limit on this computer. */
+	ai?: ILimitedStart;
 }
 
 export interface ISshCommandResult {
@@ -665,6 +677,8 @@ export interface ISshBatchExecutionOptions {
 	contextVariables?: Record<string, unknown>;
 	isCancelled?: () => boolean;
 	onCommandProgress?: (progress: ISshBatchCommandProgress) => void;
+	/** CI-276: see ISshCommandOptions. */
+	ai?: ILimitedStart;
 }
 
 export interface ISshBatchExecutionResult {
@@ -803,6 +817,9 @@ export interface ITicketWorkflowRuntimeService {
 		aiOptions?: { readonly aiApprovedShell?: boolean; readonly token?: CancellationToken }
 	): Promise<IPrimitiveExecutionStepResult>;
 
+	/** CI-276: the service that runs programs inside the limit of an AI run. Throws where it is not available. */
+	localPrograms(): ILocalGitService;
+
 	/** CI-189: anyagent_run_component: one component, the workflow-node path, no ticket (aiAgent/browser/componentToolsRun.ts). */
 	runComponentForAi(request: IComponentRunRequest): Promise<IComponentRunResult>;
 
@@ -813,7 +830,7 @@ export interface ITicketWorkflowRuntimeService {
 	 */
 	executeGitComponent(
 		config: IGitComponentConfig,
-		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; token?: CancellationToken }
+		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; token?: CancellationToken; ai?: ILimitedStart }
 	): Promise<IGitRunResult>;
 
 	/**
@@ -824,7 +841,7 @@ export interface ITicketWorkflowRuntimeService {
 	 */
 	executeShellComponent(
 		config: IShellComponentConfig,
-		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; confirmationMarkers: readonly (string | undefined)[]; confirmWhere: string; approvedByAi?: boolean; token?: CancellationToken }
+		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; confirmationMarkers: readonly (string | undefined)[]; confirmWhere: string; approvedByAi?: boolean; token?: CancellationToken; ai?: ILimitedStart }
 	): Promise<IShellRunResult>;
 
 	validateAndSanitizeComponentOutput(
@@ -848,12 +865,22 @@ export interface ITicketWorkflowRuntimeService {
 }
 
 
+/** The temporary folder of this computer's user. */
+function tempFolderUri(): URI {
+	return URI.file((processEnv['TMPDIR'] || processEnv['TEMP'] || '/tmp').replace(/[\\/]+$/, '') || '/tmp');
+}
+
+/** CI-276: a step's result with what the limit stopped: in its error, or besides it when the step went well without that. */
+function withStepLimitNote<T extends { ok: boolean; error?: string }>(result: T, note: string | undefined): T & { limitNote?: string } {
+	return !note ? result : result.ok ? { ...result, limitNote: note } : { ...result, error: withLimitNote(result.error, note) };
+}
+
 export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	declare readonly _serviceBrand: undefined;
 
 
 	private _cancelEpoch = 0;
-	private readonly _activeTerminals = new Set<{ terminal: ITerminalInstance; abort: () => void; label: string }>();
+	private readonly _activeTerminals = new Set<{ terminal: IRunTerminal; abort: () => void; label: string }>();
 	private readonly _activeAbortControllers = new Set<AbortController>();
 
 	constructor(
@@ -1321,6 +1348,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					workspaceUri: options.workspaceUri,
 					ticketIdOrPath: ticketCode,
 					inputParams: options.parameters || options.fieldValues,
+					...(options.aiLimit ? { callChain: withAiRunLimit(createSubWorkflowCallChain(), options.aiLimit) } : {}),
 					runBy: options.runBy,
 					runByName: options.runByName
 				});
@@ -2004,6 +2032,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			let runnableFieldIndex = 0;
 			if (activity) {
 				try {
+					// CI-276: tickets that run after this one keep its limit (ticketAutoRunner.ts)
+					limitsOfTicketRuns.set(ticketRunKey(ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri), options.callChain?.aiLimit);
 					activityRunId = activity.beginRun({
 						// CI-141: only one card ran: a "card" run record
 						...(onlyField ? { kind: 'card' as const, onlyCard: onlyField.label || onlyField.id } : {}),
@@ -2061,7 +2091,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			// Call chain for Call Sub-Workflow cards and nested ticket runs (CI-38)
 			const ticketFrame = { kind: 'ticket' as const, key: ticketResult.ticketId, label: describeCallGraphNode('ticket', '', ticketResult.ticketId) };
 			const ticketCallChain = options.callChain ? extendSubWorkflowCallChain(options.callChain, ticketFrame) : createSubWorkflowCallChain(ticketFrame);
-			if (!options.callChain && fieldsToRun.some(f => f.type === 'sub_workflow' && !f.disabled)) {
+			if (!options.callChain?.frames.length && fieldsToRun.some(f => f.type === 'sub_workflow' && !f.disabled)) {
 				// Up-front recursion check: a template whose calls form a cycle never starts
 				const cycleError = await this._getWorkflowExecutionService()?.checkSubWorkflowCallCycle(
 					{ kind: 'template', key: schema?.id || ticketResult.ticketType || ticketResult.ticketId, label: schema?.name || ticketResult.ticketType || ticketResult.ticketId, fields: fieldsToRun },
@@ -2554,7 +2584,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								sent: withCardMemory(interpolatedPrompt, promptMemory?.block),
 								answer: String(stepOutput),
 								at: nowIso
-							}, contextVariables, { modelId: promptModel, providerId: promptProvider, credentialId: promptCredentialId, thinking: promptSettings.thinking }, { workspaceUri: wsUri, ticketUri, runOrigin }) : undefined;
+							}, contextVariables, { modelId: promptModel, providerId: promptProvider, credentialId: promptCredentialId, thinking: promptSettings.thinking }, { workspaceUri: wsUri, ticketUri, runOrigin, ai: limitedStart(options.callChain?.aiLimit, `Check the answer of the AI Prompt card "${fieldLabel}" of ticket ${ticketResult.ticketId}`) }) : undefined;
 							if (promptConversation) {
 								stepOutput = promptConversation.turns[promptConversation.turns.length - 1].answer;
 							}
@@ -2897,7 +2927,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 							this.logService.info(`[TicketWorkflowRuntime] Executing Python primitive '${fieldLabel}'...`);
 							const execResult = await this.executePythonScript(wsUri, ticketUri, pythonPath, interpolatedCode, contextVariables, externalScripts, runOrigin, {
-								timeLimitSec: pickPythonTimeLimitSetting(ticketTimeLimit, field.pythonTimeoutSec)
+								timeLimitSec: pickPythonTimeLimitSetting(ticketTimeLimit, field.pythonTimeoutSec),
+								ai: limitedStart(options.callChain?.aiLimit, `Run the Python script "${fieldLabel}" of ticket ${ticketResult.ticketId}`)
 							});
 
 							// CI-72: the output is OUTPUT (or set_output / RESULT), None (null) when the script does not set it;
@@ -3013,6 +3044,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								existingTerminalLog: existingOutput,
 								contextVariables,
 								isCancelled,
+								ai: limitedStart(options.callChain?.aiLimit, `Run the SSH card "${fieldLabel}" of ticket ${ticketResult.ticketId}`),
 								onCommandProgress: (prog) => {
 									if (prog.phase === 'done' && prog.result) {
 										history = [...history.slice(-49), {
@@ -3146,7 +3178,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								stepDetails = { referenceOnly: true, gitRemoteUrl: stepOutput, gitBranch: field.gitBranch };
 								break;
 							}
-							const gitRes = await this.executeGitComponent(gitConfig, { contextVariables, baseDir: wsUri.fsPath });
+							const gitRes = await this.executeGitComponent(gitConfig, { contextVariables, baseDir: wsUri.fsPath, ai: limitedStart(options.callChain?.aiLimit, `Run the Git card "${fieldLabel}" of ticket ${ticketResult.ticketId}`) });
 							customMetadata[fieldLabel] = JSON.stringify(buildGitTicketValue(ticketGit, gitRes));
 							stepOutput = publishGitOutputs(contextVariables, fieldLabel, gitRes, [outputVariableNameOf(field, fieldLabel, runVarNames)]);
 							// CI-63: an older commit card with "add all first" now only commits; the run details say so
@@ -3170,6 +3202,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							const shellRes = await this.executeShellComponent(shellConfig, {
 								contextVariables,
 								baseDir: wsUri.fsPath,
+								ai: limitedStart(options.callChain?.aiLimit, `Run the Shell script "${fieldLabel}" of ticket ${ticketResult.ticketId}`),
 								confirmationMarkers: [field.shellConfirmedHash, ticketShell?.shellConfirmedHash],
 								approvedByAi: options.aiApprovedShell === true || options.callChain?.aiApprovedShell === true,
 								confirmWhere: shellWhere,
@@ -3393,12 +3426,14 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							const hasConfiguredSqlQuery = Boolean(sqlQuery && sqlQuery.trim());
 
 							let sqliteSyncResult: ISqliteTableOperationResult | undefined;
+							const tableAi = limitedStart(options.callChain?.aiLimit, `Change the database of the table "${fieldLabel}" of ticket ${ticketResult.ticketId}`);
 							if (dbEngine === 'sqlite' && resolvedDbPath && resolvedTableName) {
 								if (hasConfiguredSqlQuery) {
 									// When sqlQuery is configured, execute the SQL statement according to its own semantics
 									// (INSERT, SELECT, UPDATE, DELETE) without pre-syncing static tableRows into SQLite.
 									if ((isParamTableExpr || autoSyncDb) && tableColumns.length > 0) {
 										const inspectRes = await this.executeSqliteTableOperation({
+											ai: tableAi,
 											workspaceUri: wsUri,
 											ticketUri,
 											dbPath: resolvedDbPath,
@@ -3407,6 +3442,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 										});
 										if (inspectRes.success && !inspectRes.tableExists) {
 											const createRes = await this.executeSqliteTableOperation({
+												ai: tableAi,
 												workspaceUri: wsUri,
 												ticketUri,
 												dbPath: resolvedDbPath,
@@ -3425,6 +3461,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 									// Never auto-push static template/ticket tableRows into an external SQLite database on workflow run.
 									// Instead, inspect the SQLite table: if it exists, load its current schema & rows; if not, create empty header when configured.
 									const inspectRes = await this.executeSqliteTableOperation({
+										ai: tableAi,
 										workspaceUri: wsUri,
 										ticketUri,
 										dbPath: resolvedDbPath,
@@ -3436,6 +3473,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 											tableColumns = inspectRes.columns;
 										}
 										const loadRes = await this.executeSqliteTableOperation({
+											ai: tableAi,
 											workspaceUri: wsUri,
 											ticketUri,
 											dbPath: resolvedDbPath,
@@ -3453,6 +3491,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 										}
 									} else if ((isParamTableExpr || autoSyncDb) && tableColumns.length > 0) {
 										const createRes = await this.executeSqliteTableOperation({
+											ai: tableAi,
 											workspaceUri: wsUri,
 											ticketUri,
 											dbPath: resolvedDbPath,
@@ -3536,6 +3575,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								} else {
 									const sqlStartMs = Date.now();
 									sqlRes = await this.executeSqliteTableOperation({
+										ai: tableAi,
 										workspaceUri: wsUri,
 										ticketUri,
 										dbPath: resolvedDbPath,
@@ -3936,7 +3976,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 						case 'display': {
 							const rawDisp = (field.wfDisplayValue || '').trim();
-							const resolvedVal = await this._evaluateDisplayExpression(wsUri, ticketUri, rawDisp, contextVariables);
+							const resolvedVal = await this._evaluateDisplayExpression(wsUri, ticketUri, rawDisp, contextVariables, limitedStart(options.callChain?.aiLimit, `Work out the display card "${fieldLabel}" of ticket ${ticketResult.ticketId}`));
 							stepOutput = resolvedVal;
 							stepDetails = { displayExpr: rawDisp, value: resolvedVal };
 							break;
@@ -4397,6 +4437,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const fieldType = field.type;
 		let stepOutput: unknown = undefined;
 		let stepDetails: Record<string, unknown> | undefined = undefined;
+		const nodeOf = humanDecisionContext?.workflowNodeLabel;
+		const ai = (action: string) => limitedStart(callChain?.aiLimit, nodeOf ? `${action} of the workflow node "${nodeOf}"` : action, runFolderUri ? [runFolderUri.fsPath] : []);
 
 		const describeRuntimeValue = (val: unknown): { typeTag: string; preview: string } => {
 			if (val === null || val === undefined) {
@@ -4550,7 +4592,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						sent: withCardMemory(interpolatedPrompt, nodeMemory?.block),
 						answer: rawAiResp,
 						at: new Date().toISOString()
-					}, contextVariables, { modelId: promptModel, providerId: promptProvider, credentialId: field.targetCredentialId, thinking: parseThinkingStrength(field.promptThinking) }, { workspaceUri: wsUri, ticketUri: workUri, ...(aiOptions?.token ? { token: aiOptions.token } : {}) });
+					}, contextVariables, { modelId: promptModel, providerId: promptProvider, credentialId: field.targetCredentialId, thinking: parseThinkingStrength(field.promptThinking) }, { workspaceUri: wsUri, ticketUri: workUri, ...(aiOptions?.token ? { token: aiOptions.token } : {}), ai: ai(`Check the answer of the AI Prompt "${fieldLabel}"`) });
 					if (nodeConversation) {
 						rawAiResp = nodeConversation.turns[nodeConversation.turns.length - 1].answer;
 					}
@@ -4649,7 +4691,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				case 'python': {
 					const rawCode = field.pythonCode || field.defaultValue || field.defaultContent || '';
 					const interpolatedCode = this._interpolateVariables(rawCode, contextVariables);
-					const pyRes = await this.executePythonScript(wsUri, workUri, field.pythonPath || '', interpolatedCode, contextVariables, field.externalScripts, { by: 'Workflow' }, { timeLimitSec: field.pythonTimeoutSec, ...(runFolderUri ? { runFolderUri } : {}), ...(aiOptions?.token ? { token: aiOptions.token } : {}) });
+					const pyRes = await this.executePythonScript(wsUri, workUri, field.pythonPath || '', interpolatedCode, contextVariables, field.externalScripts, { by: 'Workflow' }, { timeLimitSec: field.pythonTimeoutSec, ...(runFolderUri ? { runFolderUri } : {}), ...(aiOptions?.token ? { token: aiOptions.token } : {}), ai: ai(`Run the Python script "${fieldLabel}"`) });
 					// CI-153: keep the full output (shortened only for display)
 					const fullPyOutput = pyRes.output || '(Script pipeline completed with no stdout/stderr output)';
 					field.pythonOutput = fullPyOutput;
@@ -4717,6 +4759,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					const sqlRes: ISqliteTableOperationResult = nodeDbWriteChoice?.choice === 'skipped_by_user'
 						? { success: true, dbPath, tableName: tblName, action: 'query', rows: [], message: `Not written to the database: Don't Write chosen by ${nodeDbWriteChoice.by} at ${nodeDbWriteChoice.at} (${nodeDbWriteChoice.summary}).` }
 						: await this.executeSqliteTableOperation({
+							ai: ai(`Change the database of the table "${fieldLabel}"`),
 							workspaceUri: wsUri,
 							ticketUri: workUri,
 							dbPath,
@@ -5028,7 +5071,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						commands: rawCommandsList,
 						outputLines: sshOutLines,
 						existingTerminalLog: field.sshOutput || '',
-						contextVariables
+						contextVariables,
+						ai: ai(`Run the SSH component "${fieldLabel}"`)
 					});
 
 					field.sshOutput = batchRes.terminalTranscript;
@@ -5135,7 +5179,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						field.lastExecutionOutput = stepOutput;
 						break;
 					}
-					const gitRes = await this.executeGitComponent(gitConfig, { contextVariables, baseDir: workUri.fsPath, token: aiOptions?.token });
+					const gitRes = await this.executeGitComponent(gitConfig, { contextVariables, baseDir: workUri.fsPath, token: aiOptions?.token, ai: ai(`Run the Git component "${fieldLabel}"`) });
 					field.gitLastResult = buildGitTicketValue(undefined, gitRes).gitLastResult;
 					stepOutput = publishGitOutputs(contextVariables, fieldLabel, gitRes, [outputVariableNameOf(field, fieldLabel)]);
 					// CI-63: an older commit node with "add all first" now only commits; the node log says so
@@ -5159,6 +5203,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					const shellRes = await this.executeShellComponent(shellConfig, {
 						contextVariables,
 						token: aiOptions?.token,
+						ai: ai(`Run the Shell script "${fieldLabel}"`),
 						// CI-155: with a run folder the script starts inside it
 						baseDir: (runFolderUri ?? workUri).fsPath,
 						confirmationMarkers: [field.shellConfirmedHash],
@@ -5340,6 +5385,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						workspaceUri: wsUri,
 						ticketIdOrPath: String(resolvedTarget || ''),
 						inputParams: resolvedParams,
+						// CI-276: the ticket keeps the limit of the AI that started this run
+						...(callChain?.aiLimit ? { callChain: withAiRunLimit(createSubWorkflowCallChain(), callChain.aiLimit) } : {}),
 						runBy: 'Workflow'
 					});
 					stepOutput = runTicketRes;
@@ -5405,7 +5452,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				}
 				case 'display': {
 					const rawDisp = (field.wfDisplayValue || '').trim();
-					stepOutput = await this._evaluateDisplayExpression(wsUri, workUri, rawDisp, contextVariables);
+					stepOutput = await this._evaluateDisplayExpression(wsUri, workUri, rawDisp, contextVariables, ai(`Work out the display component "${fieldLabel}"`));
 					stepDetails = { displayExpr: rawDisp, value: stepOutput };
 					const desc = describeRuntimeValue(stepOutput);
 					field.lastExecutionLog = `>>> DISPLAY (${rawDisp}) [Type: ${desc.typeTag}]\n${desc.preview}`;
@@ -5611,7 +5658,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		workspaceUri: URI,
 		workingDirUri: URI,
 		rawDisp: string,
-		contextVariables: Record<string, unknown>
+		contextVariables: Record<string, unknown>,
+		ai?: ILimitedStart
 	): Promise<unknown> {
 		const pyExpr = this._normalizeDisplayPythonExpr(rawDisp);
 		if (!pyExpr) {
@@ -5646,7 +5694,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		// Expression path: evaluate via Python runtime so len(...), indexing, arithmetic, f-strings, dicts, lists, etc.
 		// produce their exact native data type.
 		const pyCode = `OUTPUT = (${pyExpr})\n`;
-		const pyRes = await this.executePythonScript(workspaceUri, workingDirUri, 'python3', pyCode, contextVariables);
+		const pyRes = await this.executePythonScript(workspaceUri, workingDirUri, 'python3', pyCode, contextVariables, undefined, undefined, { ai });
 		if (!pyRes.success || pyRes.exitCode !== 0) {
 			const errDetail = (pyRes.error || pyRes.output || 'Failed to evaluate display expression').trim();
 			throw new Error(errDetail);
@@ -6892,13 +6940,13 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		}, 250);
 		const frames = where.callChain?.frames ?? [];
 		// CI-141: the runs this agent starts carry the chain with the agent on it (recursion / nesting guard)
-		const agentChain = extendSubWorkflowCallChain(where.callChain ?? createSubWorkflowCallChain(), {
+		let agentChain = extendSubWorkflowCallChain(where.callChain ?? createSubWorkflowCallChain(), {
 			kind: 'ai_agent',
 			key: where.cardKey,
 			label: `AI Agent '${fieldLabel}'${where.ticket ? ` of ${where.ticket.id}` : ''}`
 		});
 		const host = getAiAgentRunToolHost();
-		const invokeWithCallChain = host ? createAiAgentRunToolInvoker({ runtime: this, executionService: host.executionService, resolver: host.resolver, runWithChildren: host.runWithChildren }, agentChain, config.agentTools.includes('commands.run')) : undefined;
+		const runTools = (chain: ISubWorkflowCallChain) => host ? createAiAgentRunToolInvoker({ runtime: this, executionService: host.executionService, resolver: host.resolver, runWithChildren: host.runWithChildren }, chain, config.agentTools.includes('commands.run')) : undefined;
 		// CI-167: the workspace code also for a workflow node (no ticket): the agent stays in its own workspace
 		let wsCode = where.ticket ? where.ticket.id.replace(/-\d+$/, '') : undefined;
 		if (!wsCode && wsUri) {
@@ -6917,6 +6965,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			const codingService = this.instantiationService.invokeFunction(accessor => accessor.get(ICodingToolsService));
 			let context: ICodingToolContext = {
 				allowedFolders: aiAgentAllowedFolders(config, wsFolder),
+				...(config.agentReadOnlyFolders.length ? { readOnlyFolders: config.agentReadOnlyFolders } : {}),
 				// CI-253: the workspace of the ticket (or the node) can always be read
 				readFolders: aiAgentReadFolders(config, wsFolder),
 				protectedFolders: await codingService.protectedFolders(),
@@ -6936,12 +6985,31 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				// CI-257: what the commands of this run leave running is closed when it ends
 				commandRunId: generateUuid()
 			};
+			// CI-276: the programs of the run (also of the tickets it runs) change files only in the folders it may change
+			let askLimit: ((request: IPermissionRequest, stopped?: () => boolean) => Promise<IPermissionAnswer>) | undefined;
+			const limit = await codingService.createRunLimit({
+				asker: 'card', key: where.cardKey, who: `AI Agent "${fieldLabel || 'AI Agent'}"`,
+				folders: () => ({ allowed: context.allowedFolders, ...(context.readOnlyFolders ? { readOnly: context.readOnlyFolders } : {}) }),
+				...(where.callChain?.aiLimit ? { outer: where.callChain.aiLimit } : {}),
+				ask: async (request, stopped) => askLimit ? askLimit(request, stopped) : { answer: 'timeout', waitedSec: 0 },
+				persist: async request => { await persistGrant?.(request); }
+			}, () => context);
+			context = { ...context, limit };
+			agentChain = withAiRunLimit(agentChain, limit);
+			const allowFolders = (added: readonly string[]) => {
+				context = {
+					...context, allowedFolders: [...new Set([...context.allowedFolders, ...added])],
+					...(context.readOnlyFolders ? { readOnlyFolders: foldersAfterAlways({ agentReadOnlyFolders: [...context.readOnlyFolders] }, added).agentReadOnlyFolders } : {})
+				};
+				limit.allow(added);
+			};
 			// CI-254: what the log of the run never shows
 			const permissions = this.instantiationService.invokeFunction(a => a.get(IAgentPermissionsService));
 			logProtection = new RunLogProtection({ permissions, fileService: this.fileService, context: () => context, mayShowProtected: (toolId, args, ctx) => codingService.mayShowProtected(toolId, args, ctx) });
 			coding = {
 				endCommands: () => codingService.endCommandRun(context.commandRunId!),
 				get context() { return context; },
+				setLimitAsker: ask => { askLimit = ask; },
 				run: (toolId, args, token, ctx) => codingService.run(toolId, args, ctx ?? context, token),
 				overview: () => codingService.projectOverview(context),
 				// CI-259: restore points of the files the card changes
@@ -6970,20 +7038,28 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					// (shown on the card afterwards); the run goes on with it right away
 					const f = where.node.field as IRuntimeCustomField & { agentFolders?: string[]; agentTools?: AiAgentPermissionId[]; agentToolsVersion?: number };
 					const patch: Record<string, unknown> = request.kind === 'folder'
-						? { agentFolders: [...new Set([...(Array.isArray(f.agentFolders) ? f.agentFolders : config.agentFolders ?? []), ...requestFolders(request)])] }
+						? { ...foldersAfterAlways({ agentFolders: Array.isArray(f.agentFolders) ? f.agentFolders : [...config.agentFolders ?? []], agentReadOnlyFolders: [...context.readOnlyFolders ?? []] }, requestFolders(request)) }
 						: { agentTools: [...new Set([...(Array.isArray(f.agentTools) ? f.agentTools : config.agentTools), request.missing as AiAgentPermissionId])], agentToolsVersion: AI_AGENT_TOOLS_VERSION };
 					Object.assign(f, patch);
-					context = request.kind === 'folder' ? { ...context, allowedFolders: [...new Set([...context.allowedFolders, ...requestFolders(request)])] } : { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
+					if (request.kind === 'folder') {
+						allowFolders(requestFolders(request));
+					} else {
+						context = { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
+					}
 					await this._patchNodeComponent(where.node.workflowUri, where.node.nodeId, String(f.id || fieldLabel), patch);
 					return;
 				}
 				if (freestyleCard && where.ticket) {
 					// CI-236: a Freestyle card keeps Always allow in its structure (its one set of settings), not in the value
 					const patch: IAiAgentConfig = request.kind === 'folder'
-						? { agentFolders: [...new Set([...(config.agentFolders ?? []), ...requestFolders(request)])] }
+						? foldersAfterAlways({ agentFolders: [...pickAiAgentConfig(field).agentFolders ?? config.agentFolders ?? []], agentReadOnlyFolders: [...context.readOnlyFolders ?? []] }, requestFolders(request))
 						: { agentTools: [...new Set([...config.agentTools, request.missing as AiAgentPermissionId])], agentToolsVersion: AI_AGENT_TOOLS_VERSION };
-					context = request.kind === 'folder' ? { ...context, allowedFolders: [...new Set([...context.allowedFolders, ...requestFolders(request)])] } : { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
-					const drop: (keyof IAiAgentConfig)[] = request.kind === 'folder' ? ['agentFolders'] : ['agentTools', 'agentToolsVersion', 'useWorkspaceMemory', 'agentToolsGrantedBy'];
+					if (request.kind === 'folder') {
+						allowFolders(requestFolders(request));
+					} else {
+						context = { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
+					}
+					const drop: (keyof IAiAgentConfig)[] = request.kind === 'folder' ? ['agentFolders', 'agentReadOnlyFolders'] : ['agentTools', 'agentToolsVersion', 'useWorkspaceMemory', 'agentToolsGrantedBy'];
 					drop.forEach(k => delete ticketConfig[k]);
 					Object.assign(field, patch);
 					// CI-243: into the ticket where it is now (never a copy at the place the run started in)
@@ -6994,8 +7070,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					return;
 				}
 				if (request.kind === 'folder') {
-					ticketConfig.agentFolders = [...new Set([...(ticketConfig.agentFolders ?? config.agentFolders ?? []), ...requestFolders(request)])];
-					context = { ...context, allowedFolders: [...new Set([...context.allowedFolders, ...requestFolders(request)])] };
+					Object.assign(ticketConfig, foldersAfterAlways({ agentFolders: [...ticketConfig.agentFolders ?? config.agentFolders ?? []], agentReadOnlyFolders: [...context.readOnlyFolders ?? []] }, requestFolders(request)));
+					allowFolders(requestFolders(request));
 				} else {
 					ticketConfig.agentTools = [...new Set([...(ticketConfig.agentTools ?? config.agentTools), request.missing as AiAgentPermissionId])];
 					ticketConfig.agentToolsVersion = AI_AGENT_TOOLS_VERSION;
@@ -7029,7 +7105,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				checkCompletion: true,
 				priceOf,
 				transport: this._aiAgentTransport(),
-				invokeWithCallChain,
+				invokeWithCallChain: runTools(agentChain),
 				ticketExists: host ? id => this._aiAgentTicketExists(host.resolver, id) : undefined,
 				// CI-143: templates.create vs templates.change: does the template exist for this workspace?
 				templateExists: async moduleId => {
@@ -7244,7 +7320,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	 * CI-221: after an AI Prompt card's first answer (a ticket or a node run): the template's follow-up prompts in order,
 	 * then the answer check, with up to "Fix attempts on failure" fix requests. Undefined when the card has neither.
 	 */
-	private async _promptConversationAfterFirstAnswer(field: ICustomField, fieldLabel: string, first: IPromptTurn, contextVariables: Record<string, unknown>, model: { modelId: string; providerId?: string; credentialId?: string; thinking?: AgentEffort }, python: { workspaceUri: URI; ticketUri: URI; runOrigin?: ITicketRunOrigin; token?: CancellationToken }): Promise<IPromptConversationResult | undefined> {
+	private async _promptConversationAfterFirstAnswer(field: ICustomField, fieldLabel: string, first: IPromptTurn, contextVariables: Record<string, unknown>, model: { modelId: string; providerId?: string; credentialId?: string; thinking?: AgentEffort }, python: { workspaceUri: URI; ticketUri: URI; runOrigin?: ITicketRunOrigin; token?: CancellationToken; ai?: ILimitedStart }): Promise<IPromptConversationResult | undefined> {
 		const followUps = promptFollowUpsOf(field).map(f => {
 			const text = this._interpolateVariables(f, contextVariables);
 			this._assertPromptVariablesResolved(fieldLabel, f, text);
@@ -7263,7 +7339,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				}
 				return answer;
 			},
-			runPython: async (script, timeLimitSec) => this.executePythonScript(python.workspaceUri, python.ticketUri, '', script, {}, undefined, python.runOrigin, { timeLimitSec, ...(python.token ? { token: python.token } : {}) }),
+			runPython: async (script, timeLimitSec) => this.executePythonScript(python.workspaceUri, python.ticketUri, '', script, {}, undefined, python.runOrigin, { timeLimitSec, ...(python.token ? { token: python.token } : {}), ai: python.ai }),
 			isCancelled: () => this._cancelEpoch !== startEpoch
 		});
 	}
@@ -8424,12 +8500,16 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		}
 	}
 
+	localPrograms(): ILocalGitService {
+		return this.instantiationService.invokeFunction(a => a.get(ILocalGitService));
+	}
+
 	async runComponentForAi(request: IComponentRunRequest): Promise<IComponentRunResult> {
 		const field: IRuntimeCustomField = Object.assign({}, request.config, { id: 'run_component', label: request.label, type: request.type as IRuntimeCustomField['type'] });
 		const workDir = URI.file(request.workDir || request.workspaceFolder || '/');
 		const ws = request.workspaceFolder ? URI.file(request.workspaceFolder) : workDir;
 		const contextVariables: Record<string, unknown> = { ...request.inputs };
-		const res = await this.executeNodeComponent(ws, workDir, field, contextVariables, undefined, undefined, undefined, { aiApprovedShell: true, token: request.token });
+		const res = await this.executeNodeComponent(ws, workDir, field, contextVariables, undefined, request.limit ? withAiRunLimit(createSubWorkflowCallChain(), request.limit) : undefined, undefined, { aiApprovedShell: true, token: request.token });
 		const details = res.details ? { ...res.details } : undefined;
 		const log = typeof field.lastExecutionLog === 'string' ? field.lastExecutionLog : (typeof details?.logs === 'string' ? details.logs : (typeof details?.commandLogs === 'string' ? details.commandLogs : undefined));
 		return { status: res.status, output: res.output, error: res.error, durationMs: res.durationMs, ...(log ? { log } : {}), ...(details ? { details } : {}) };
@@ -8437,7 +8517,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 	async executeGitComponent(
 		config: IGitComponentConfig,
-		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; token?: CancellationToken }
+		options: { contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; token?: CancellationToken; ai?: ILimitedStart }
 	): Promise<IGitRunResult> {
 		const command = gitCommandOf(config);
 		const resolve = options.resolve ?? ((text: string) => this._interpolateVariables(text, options.contextVariables ?? {}));
@@ -8476,8 +8556,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const startEpoch = this._cancelEpoch;
 		// CI-189: Stop of the agent that started it (anyagent_run_component) stops only this git command
 		const tokenListener = options.token?.onCancellationRequested(() => controller.abort(new Error('Stopped by the user')));
+		const limitNotes = new Set<string>();
 		try {
-			return await runGitPlan(built.plan, async (args, cwd, timeoutMs) => {
+			const res = await runGitPlan(built.plan, async (args, cwd, timeoutMs) => {
 				if (controller.signal.aborted || this._cancelEpoch !== startEpoch) {
 					return { exitCode: 130, stdout: '', stderr: '', durationMs: 0, cancelled: true, error: 'Cancelled by Stop request' };
 				}
@@ -8485,11 +8566,21 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				const onAbort = () => { service.cancel(opId).catch(() => undefined); };
 				controller.signal.addEventListener('abort', onAbort);
 				try {
-					return await service.exec(opId, args, { cwd, timeoutMs, env: execEnv });
+					const start = (limit?: IWriteLimit) => service.exec(opId, args, { cwd, timeoutMs, env: execEnv, ...(limit ? { limit } : {}) });
+					if (!options.ai) {
+						return await start();
+					}
+					// CI-276: inside the limit of the AI that started the run
+					const ended = await options.ai.limit.run({ action: `${options.ai.action}: git ${args.join(' ')}`, text: `git ${args.join(' ')}`, cwd, approved: options.ai.approved, stopped: () => controller.signal.aborted || this._cancelEpoch !== startEpoch }, start);
+					if (ended.note && (ended.denied || ended.result.exitCode !== 0)) {
+						limitNotes.add(ended.note);
+					}
+					return ended.result;
 				} finally {
 					controller.signal.removeEventListener('abort', onAbort);
 				}
 			}, GIT_COMPONENT_TIMEOUT_MS);
+			return withStepLimitNote(res, [...limitNotes].join('\n'));
 		} catch (err) {
 			return gitFailureResult(command, `git could not run: ${err?.message || String(err)}`, built.plan.repoPath);
 		} finally {
@@ -8552,7 +8643,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	async executeShellComponent(
 		config: IShellComponentConfig,
 		options: {
-			contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; confirmationMarkers: readonly (string | undefined)[]; confirmWhere: string; approvedByAi?: boolean; token?: CancellationToken;
+			contextVariables?: Record<string, unknown>; resolve?: (text: string) => string; baseDir?: string; confirmationMarkers: readonly (string | undefined)[]; confirmWhere: string; approvedByAi?: boolean; token?: CancellationToken; ai?: ILimitedStart;
 			/** CI-203 (B5): ask a person to confirm an unconfirmed script (the AI that runs it waits for the answer). */
 			askConfirm?: () => Promise<IPermissionAnswer>;
 			/** CI-203: the person confirmed it: the marker to store (like the card's Confirm button). */
@@ -8646,8 +8737,9 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const startEpoch = this._cancelEpoch;
 		// CI-189: Stop of the agent that started it (anyagent_run_component) kills only this script's process group
 		const tokenListener = options.token?.onCancellationRequested(() => controller.abort(new Error('Stopped by the user')));
+		let limitNote: string | undefined;
 		try {
-			return masked(await runShellPlan(built.plan, async plan => {
+			const res = await runShellPlan(built.plan, async plan => {
 				if (controller.signal.aborted || this._cancelEpoch !== startEpoch) {
 					return { exitCode: 130, stdout: '', stderr: '', durationMs: 0, cancelled: true, error: 'Cancelled by Stop request' };
 				}
@@ -8655,12 +8747,22 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				const onAbort = () => { service.cancel(opId).catch(() => undefined); };
 				controller.signal.addEventListener('abort', onAbort);
 				try {
-					const res = await service.execShell(opId, { shell: plan.shell, script: plan.script, cwd: plan.cwd, env: { ...baseEnv, ...plan.env }, timeoutMs: plan.timeoutMs, maxOutputBytes: SHELL_MAX_OUTPUT_BYTES });
+					const start = (limit?: IWriteLimit) => service.execShell(opId, { shell: plan.shell, script: plan.script, cwd: plan.cwd, env: { ...baseEnv, ...plan.env }, timeoutMs: plan.timeoutMs, maxOutputBytes: SHELL_MAX_OUTPUT_BYTES, ...(limit ? { limit } : {}) });
+					let res: IGitExecResult;
+					if (options.ai) {
+						// CI-276: inside the limit of the AI that started the run
+						const ended = await options.ai.limit.run({ action: options.ai.action, text: String(config.shellScript ?? ''), cwd: plan.cwd, approved: options.ai.approved, stopped: () => controller.signal.aborted || this._cancelEpoch !== startEpoch }, start);
+						res = ended.result;
+						limitNote = ended.denied || res.exitCode !== 0 ? ended.note : undefined;
+					} else {
+						res = await start();
+					}
 					return controller.signal.aborted ? { ...res, cancelled: true, error: res.error || 'Cancelled by Stop request' } : res;
 				} finally {
 					controller.signal.removeEventListener('abort', onAbort);
 				}
-			}));
+			});
+			return masked(withStepLimitNote(res, limitNote));
 		} catch (err) {
 			return masked(shellFailureResult(config, `The shell script could not run: ${err?.message || String(err)}`, { cwd: built.plan.cwd, shell: built.plan.shell, command: built.plan.script }));
 		} finally {
@@ -8686,9 +8788,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 		const timestamp = Date.now();
 		const randSuffix = Math.random().toString(36).substring(2, 7);
-		const tmpDirPath = (typeof process !== 'undefined' && process.env && (process.env.TMPDIR || process.env.TEMP))
-			? (process.env.TMPDIR || process.env.TEMP)!.replace(/\/+$/, '')
-			: '/tmp';
+		const tmpDirPath = tempFolderUri().fsPath;
 		const scriptUri = URI.file(`${tmpDirPath}/.anyagent_py_${timestamp}_${randSuffix}.py`);
 		const logUri = URI.file(`${tmpDirPath}/.anyagent_py_${timestamp}_${randSuffix}.log`);
 		const resultUri = URI.file(`${tmpDirPath}/.anyagent_py_${timestamp}_${randSuffix}.result.json`);
@@ -9481,16 +9581,17 @@ atexit.register(_anyagent_capture_exit_output)
 			}
 
 			// 4. Run via background terminal
-			const terminal = await this.terminalService.createTerminal({
-				config: {
-					name: 'AnyAgent Python Runner',
-					// CI-155: a workflow run with a run folder starts the script inside it
-					cwd: options?.runFolderUri ?? wsUri,
-					hideFromUser: true
+			const sentinel = `___ANY_AGENT_PY_${timestamp}___`;
+			// CI-155: a workflow run with a run folder starts the script inside it
+			const terminal = await this._createRunTerminal({ name: 'AnyAgent Python Runner', cwd: options?.runFolderUri ?? wsUri }, options?.ai && {
+				...options.ai, sentinel, text: [...(Array.isArray(externalScripts) ? externalScripts : []), code].join('\n'), log: logUri,
+				own: [logUri, resultUri, rpcReqUri, URI.file(`${rpcReqUri.fsPath}.tmp`), rpcResUri],
+				again: async () => {
+					await this.fileService.writeFile(logUri, VSBuffer.fromString(''));
+					await this._deleteFiles([resultUri, rpcReqUri, rpcResUri]);
 				}
 			});
 
-			const sentinel = `___ANY_AGENT_PY_${timestamp}___`;
 			const escapedPy = resolvedPython.includes(' ') ? `"${resolvedPython}"` : resolvedPython;
 			const escapedScript = `"${scriptUri.fsPath}"`;
 			const escapedLog = `"${logUri.fsPath}"`;
@@ -9536,10 +9637,12 @@ atexit.register(_anyagent_capture_exit_output)
 			// undefined: "No limit" (no timer; the run ends by itself or with Stop, which aborts it via _activeTerminals)
 			const timeLimitMs = pythonTimeLimitMs(timeLimit);
 			let limitTimer: ReturnType<typeof setTimeout> | undefined;
-			let activeEntry: { terminal: ITerminalInstance; abort: () => void; label: string } | undefined;
+			let activeEntry: { terminal: IRunTerminal; abort: () => void; label: string } | undefined;
 
 			let rpcPollTimer: number | null = null;
 			let rpcInFlight = false;
+			// CI-276: tickets the script runs keep the limit of the AI that started it
+			const aiChain = options?.ai ? { callChain: withAiRunLimit(createSubWorkflowCallChain(), options.ai.limit) } : {};
 			if (needsHostRpc) {
 				rpcPollTimer = mainWindow.setInterval(async () => {
 					if (rpcInFlight || finished) {
@@ -9581,6 +9684,7 @@ atexit.register(_anyagent_capture_exit_output)
 										workspaceUri: wsUri,
 										ticketIdOrPath: createdTicketRes.entityUri || createdTicketRes.ticketId || createdTicketRes.ticketName || '',
 										inputParams: isWorkflowRecord(payload.parameters) ? payload.parameters : {},
+										...aiChain,
 										runBy: runOrigin?.by,
 										runByName: runOrigin?.name
 									});
@@ -9594,6 +9698,7 @@ atexit.register(_anyagent_capture_exit_output)
 									workspaceUri: wsUri,
 									ticketIdOrPath: String(target || ''),
 									inputParams: isWorkflowRecord(payload.parameters) ? payload.parameters : {},
+									...aiChain,
 									runBy: runOrigin?.by,
 									runByName: runOrigin?.name
 								});
@@ -9679,19 +9784,21 @@ atexit.register(_anyagent_capture_exit_output)
 
 				if (timeLimitMs !== undefined) {
 					// re-armed in steps: one setTimeout cannot wait longer than ~24.8 days (there is no upper bound)
-					const deadline = Date.now() + timeLimitMs;
+					const end = Date.now() + timeLimitMs;
+					// CI-276: while the user is asked the time does not run
+					const deadline = () => end + (terminal.waitedMs ?? 0);
 					const armLimit = () => {
 						limitTimer = setTimeout(() => {
 							if (finished) {
 								return;
 							}
-							if (Date.now() < deadline) {
+							if (Date.now() < deadline()) {
 								armLimit();
 								return;
 							}
 							timedOut = true;
 							finishOnce();
-						}, Math.min(Math.max(deadline - Date.now(), 0), 2_000_000_000));
+						}, Math.min(Math.max(deadline() - Date.now(), terminal.waitedMs ? 200 : 0), 2_000_000_000));
 					};
 					armLimit();
 				}
@@ -9760,7 +9867,11 @@ atexit.register(_anyagent_capture_exit_output)
 				};
 			}
 
-			const end = judgePythonScriptEnd(exitCode, timedOut, timeLimitMs ?? 0);
+			const judged = judgePythonScriptEnd(exitCode, timedOut, timeLimitMs ?? 0);
+			const end = { ...judged, error: judged.success ? undefined : withLimitNote(judged.error, terminal.limitNote) };
+			if (judged.success && terminal.limitNote) {
+				output = `${output.trim()}\n[${terminal.limitNote}]`;
+			}
 			if (!end.success && end.error) {
 				this.logService.warn(`[TicketWorkflowRuntime] ${end.error}`);
 			}
@@ -9790,6 +9901,45 @@ atexit.register(_anyagent_capture_exit_output)
 				pythonPath,
 				error: err.message || String(err)
 			};
+		}
+	}
+
+	/**
+	 * The hidden terminal of a component's program. CI-276: when an AI started the run the same script runs inside the limit
+	 * of that AI instead (macOS).
+	 */
+	private async _createRunTerminal(o: { readonly name: string; readonly cwd: URI; readonly isTransient?: boolean; readonly env?: Record<string, string> }, ai: undefined | (Omit<ILimitedStart, 'limit'> & {
+		readonly limit: Pick<IAiRunLimit, 'run'>; readonly sentinel: string; readonly text: string; readonly log?: URI; readonly own: readonly URI[]; readonly approved?: readonly string[]; readonly again?: () => Promise<void>;
+	})): Promise<IRunTerminal> {
+		if (ai && isMacintosh) {
+			return new LimitedTerminal(this.localPrograms(), ai.limit, {
+				action: ai.action, text: ai.text, cwd: o.cwd.fsPath, own: ai.own.map(u => u.fsPath), ...(ai.approved?.length ? { approved: ai.approved } : {}), ...(ai.again ? { again: ai.again } : {})
+			}, { cwd: o.cwd.fsPath, end: new RegExp(`${ai.sentinel}:(\\d+)`), ...(ai.log ? { log: ai.log.fsPath } : {}), ...(o.env ? { env: o.env } : {}) });
+		}
+		return this.terminalService.createTerminal({ config: { name: o.name, cwd: o.cwd, hideFromUser: true, ...(o.isTransient ? { isTransient: true } : {}), ...(o.env ? { env: o.env } : {}) } });
+	}
+
+	/** Ends the wait for a program after `ms`, without the time the user was asked (CI-276). */
+	private _finishAfter(terminal: IRunTerminal, ms: number, finished: () => boolean, finish: () => void): void {
+		const from = Date.now();
+		const look = () => {
+			const left = from + ms + (terminal.waitedMs ?? 0) - Date.now();
+			if (!finished()) {
+				if (left <= 0) {
+					finish();
+				} else {
+					setTimeout(look, Math.max(left, 200));
+				}
+			}
+		};
+		setTimeout(look, ms);
+	}
+
+	private async _deleteFiles(files: readonly URI[]): Promise<void> {
+		for (const file of files) {
+			try {
+				await this.fileService.del(file);
+			} catch { /* not there */ }
 		}
 	}
 
@@ -9923,7 +10073,7 @@ atexit.register(_anyagent_capture_exit_output)
 		}
 
 		const timestamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-		const tmpDirUri = URI.file('/tmp');
+		const tmpDirUri = tempFolderUri();
 		const logUri = URI.joinPath(tmpDirUri, `.anyagent_py_test_${timestamp}.log`);
 
 		try {
@@ -10015,7 +10165,7 @@ atexit.register(_anyagent_capture_exit_output)
 		const envDetection = await this.detectPythonEnvironment(wsUri, pythonPath);
 		const resolved = (envDetection.isValid && envDetection.interpreterPath) ? envDetection.interpreterPath : 'python3';
 		const timestamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-		const tmpDir = URI.file('/tmp');
+		const tmpDir = tempFolderUri();
 		const inputUri = URI.joinPath(tmpDir, `.anyagent_wf_ast_in_${timestamp}.json`);
 		const scriptUri = URI.joinPath(tmpDir, `.anyagent_wf_ast_parse_${timestamp}.py`);
 		const outUri = URI.joinPath(tmpDir, `.anyagent_wf_ast_out_${timestamp}.json`);
@@ -10051,15 +10201,9 @@ atexit.register(_anyagent_capture_exit_output)
 			await this.fileService.writeFile(inputUri, VSBuffer.fromString(JSON.stringify(nonEmptyNodes)));
 			await this.fileService.writeFile(scriptUri, VSBuffer.fromString(pyScript));
 
-			const terminal = await this.terminalService.createTerminal({
-				config: {
-					name: 'AnyAgent Python AST Parser',
-					cwd: wsUri,
-					hideFromUser: true
-				}
-			});
-
 			const sentinel = `___PY_AST_${timestamp}___`;
+			// CI-276: an AI may have changed the project's Python, and its tools start this: it may write its result only
+			const terminal = await this._createRunTerminal({ name: 'AnyAgent Python AST Parser', cwd: wsUri }, { limit: ONLY_OWN_FILES, action: '', text: '', sentinel, own: [outUri] });
 			const escapedPy = resolved.includes(' ') ? `"${resolved}"` : resolved;
 			const cmd = `${escapedPy} "${scriptUri.fsPath}" "${inputUri.fsPath}" "${outUri.fsPath}"; echo "${sentinel}:$?"`;
 
@@ -10408,7 +10552,7 @@ atexit.register(_anyagent_capture_exit_output)
 		} else if (options.workspaceUri) {
 			baseUri = this._toUri(options.workspaceUri);
 		} else {
-			baseUri = URI.file('/tmp');
+			baseUri = tempFolderUri();
 		}
 
 		let resolvedDbPath = ':memory:';
@@ -10425,7 +10569,7 @@ atexit.register(_anyagent_capture_exit_output)
 			resolvedDbPath = resolvedDbUri.fsPath;
 			workDirUri = (await this.fileService.exists(baseUri)) ? baseUri : URI.joinPath(resolvedDbUri, '..');
 		} else if (!(await this.fileService.exists(workDirUri))) {
-			workDirUri = URI.file('/tmp');
+			workDirUri = tempFolderUri();
 		}
 		if (!(await this.fileService.exists(workDirUri))) {
 			try {
@@ -10434,7 +10578,7 @@ atexit.register(_anyagent_capture_exit_output)
 		}
 
 		const timestamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-		const tmpDirUri = URI.file('/tmp');
+		const tmpDirUri = tempFolderUri();
 		const inJsonUri = URI.joinPath(tmpDirUri, `.anyagent_sqlite_op_in_${timestamp}.json`);
 		const outJsonUri = URI.joinPath(tmpDirUri, `.anyagent_sqlite_op_out_${timestamp}.json`);
 		const runnerPyUri = URI.joinPath(tmpDirUri, `.anyagent_sqlite_op_runner_${timestamp}.py`);
@@ -11102,19 +11246,20 @@ atexit.register(_anyagent_capture_exit_output)
 			const pythonCmd = envDetection.interpreterPath || 'python3';
 			const escapedPython = pythonCmd.includes(' ') ? `"${pythonCmd}"` : pythonCmd;
 
-			const terminal = await this.terminalService.createTerminal({
-				config: {
-					name: 'AnyAgent SQLite Engine',
-					cwd: workDirUri,
-					hideFromUser: true
-				}
+			const sentinel = `___SQLITE_OP_${timestamp}___`;
+			const dbFiles = resolvedDbPath === ':memory:' ? [] : ['', '-journal', '-wal', '-shm'].map(x => `${resolvedDbPath}${x}`);
+			// CI-276: the rows of a table in the workspace are data of its ticket, like its other values: not a file the AI may only read
+			const wsFolder = options.workspaceUri ? this._toUri(options.workspaceUri).fsPath : undefined;
+			const terminal = await this._createRunTerminal({ name: 'AnyAgent SQLite Engine', cwd: workDirUri }, options.ai && {
+				...options.ai, sentinel, text: options.sqlQuery || `${action} ${rawTableName} in ${resolvedDbPath}`, log: logUri, own: [outJsonUri, logUri],
+				approved: [...options.ai.approved ?? [], ...(wsFolder && isInOrAt(resolvedDbPath, wsFolder) ? dbFiles : [])],
+				again: () => this._deleteFiles([outJsonUri])
 			});
 
-			const sentinel = `___SQLITE_OP_${timestamp}___`;
 			const cmd = `${escapedPython} "${runnerPyUri.fsPath}" > "${logUri.fsPath}" 2>&1; echo "${sentinel}:$?"`;
 
 			let finished = false;
-			let activeEntry: { terminal: ITerminalInstance; abort: () => void; label: string } | undefined;
+			let activeEntry: { terminal: IRunTerminal; abort: () => void; label: string } | undefined;
 			const waitPromise = new Promise<void>((resolve) => {
 				// Assigned below, once the listeners are registered (finishOnce may run before that)
 				const terminalListeners: { data?: { dispose(): void }; exit?: { dispose(): void } } = {};
@@ -11142,9 +11287,7 @@ atexit.register(_anyagent_capture_exit_output)
 				terminalListeners.exit = terminal.onExit(() => {
 					finishOnce();
 				});
-				setTimeout(() => {
-					finishOnce();
-				}, 25000);
+				this._finishAfter(terminal, 25000, () => finished, finishOnce);
 			});
 
 			try {
@@ -11162,6 +11305,9 @@ atexit.register(_anyagent_capture_exit_output)
 					const rawOut = (await this.fileService.readFile(outJsonUri)).value.toString();
 					resultObj = JSON.parse(rawOut);
 				} catch { }
+			}
+			if (resultObj && !resultObj.success && terminal.limitNote) {
+				resultObj.error = withLimitNote(resultObj.error, terminal.limitNote);
 			}
 
 			let logText = '';
@@ -11189,7 +11335,7 @@ atexit.register(_anyagent_capture_exit_output)
 				dbPath: resolvedDbPath,
 				tableName: rawTableName,
 				action,
-				error: logText || 'SQLite operation failed to produce an output payload.'
+				error: withLimitNote(logText || 'SQLite operation failed to produce an output payload.', terminal.limitNote)
 			};
 		} catch (err) {
 			for (const tmpUri of [inJsonUri, outJsonUri, runnerPyUri, logUri]) {
@@ -11560,6 +11706,7 @@ atexit.register(_anyagent_capture_exit_output)
 
 		if (resolvedCommands.length === 0) {
 			const connRes = await this.executeSshCommand({
+				ai: options.ai,
 				workspaceUri: options.workspaceUri,
 				host: resolvedHost,
 				port: resolvedPort,
@@ -11641,6 +11788,7 @@ atexit.register(_anyagent_capture_exit_output)
 			});
 
 			const sshRes = await this.executeSshCommand({
+				ai: options.ai,
 				workspaceUri: options.workspaceUri,
 				host: resolvedHost,
 				port: resolvedPort,
@@ -11762,7 +11910,7 @@ atexit.register(_anyagent_capture_exit_output)
 		}
 
 		const timestamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-		const tmpDirUri = URI.file('/tmp');
+		const tmpDirUri = tempFolderUri();
 		const inJsonUri = URI.joinPath(tmpDirUri, `.anyagent_ssh_in_${timestamp}.json`);
 		const outJsonUri = URI.joinPath(tmpDirUri, `.anyagent_ssh_out_${timestamp}.json`);
 		const runnerPyUri = URI.joinPath(tmpDirUri, `.anyagent_ssh_runner_${timestamp}.py`);
@@ -11963,22 +12111,16 @@ atexit.register(_anyagent_capture_exit_output)
 			const pythonCmd = envDetection.interpreterPath || 'python3';
 			const escapedPython = pythonCmd.includes(' ') ? `"${pythonCmd}"` : pythonCmd;
 
-			const terminal = await this.terminalService.createTerminal({
-				config: {
-					name: 'AnyAgent SSH Runner',
-					cwd: tmpDirUri,
-					hideFromUser: true,
-					// never revived / persisted (its environment holds the password)
-					isTransient: true,
-					env: { ANYAGENT_SSH_PASSWORD: password }
-				}
+			const sentinel = `___SSH_OP_${timestamp}___`;
+			// never revived / persisted (its environment holds the password)
+			const terminal = await this._createRunTerminal({ name: 'AnyAgent SSH Runner', cwd: tmpDirUri, isTransient: true, env: { ANYAGENT_SSH_PASSWORD: password } }, options.ai && {
+				...options.ai, sentinel, text: `ssh -p ${port} ${user}@${host} ${command}`, log: logUri, own: [outJsonUri, logUri], again: () => this._deleteFiles([outJsonUri])
 			});
 
-			const sentinel = `___SSH_OP_${timestamp}___`;
 			const cmd = `${escapedPython} "${runnerPyUri.fsPath}" > "${logUri.fsPath}" 2>&1; echo "${sentinel}:$?"`;
 
 			let finished = false;
-			let activeEntry: { terminal: ITerminalInstance; abort: () => void; label: string } | undefined;
+			let activeEntry: { terminal: IRunTerminal; abort: () => void; label: string } | undefined;
 			const waitPromise = new Promise<void>((resolve) => {
 				// Assigned below, once the listeners are registered (finishOnce may run before that)
 				const terminalListeners: { data?: { dispose(): void }; exit?: { dispose(): void } } = {};
@@ -12005,9 +12147,7 @@ atexit.register(_anyagent_capture_exit_output)
 				terminalListeners.exit = terminal.onExit(() => {
 					finishOnce();
 				});
-				setTimeout(() => {
-					finishOnce();
-				}, (timeoutSec + 5) * 1000);
+				this._finishAfter(terminal, (timeoutSec + 5) * 1000, () => finished, finishOnce);
 			});
 
 			try {
@@ -12025,6 +12165,9 @@ atexit.register(_anyagent_capture_exit_output)
 					const rawOut = (await this.fileService.readFile(outJsonUri)).value.toString();
 					resultObj = JSON.parse(rawOut);
 				} catch { }
+			}
+			if (resultObj && !resultObj.success && terminal.limitNote) {
+				resultObj.error = withLimitNote(resultObj.error, terminal.limitNote);
 			}
 
 			let logText = '';
@@ -12057,7 +12200,7 @@ atexit.register(_anyagent_capture_exit_output)
 				output: logText,
 				exitCode: 1,
 				durationMs: Date.now() - startTime,
-				error: logText || 'SSH runner failed to produce a response.'
+				error: withLimitNote(logText || 'SSH runner failed to produce a response.', terminal.limitNote)
 			};
 		} catch (err) {
 			for (const tmpUri of [inJsonUri, outJsonUri, runnerPyUri, logUri]) {
@@ -12224,7 +12367,7 @@ atexit.register(_anyagent_capture_exit_output)
 		// CI-108: no file holds the password: the terminal's own process is the python helper below (not a shell), and it
 		// gets the password through its environment (transient terminal: never revived / persisted)
 		const timestamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-		const tmpDirUri = URI.file('/tmp');
+		const tmpDirUri = tempFolderUri();
 		const scriptUri = URI.joinPath(tmpDirUri, `.anyagent_ssh_interactive_${timestamp}.py`);
 
 		const pyInteractive = [

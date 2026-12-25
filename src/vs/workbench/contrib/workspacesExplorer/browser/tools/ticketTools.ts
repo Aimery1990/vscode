@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { limitsOfToolCalls } from '../../../aiAgent/common/aiRunLimit.js';
 import { COPY_VALUE_WORDS } from '../../../aiAgent/common/copyValue.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
@@ -852,7 +853,7 @@ export class OperateTicketTableTool implements IToolImpl {
 		try {
 			const worklogNormalized: string[] = [];
 			const { offset, limit, ...parameters } = (invocation.parameters ?? {}) as { offset?: unknown; limit?: unknown;[key: string]: unknown };
-			const res = withTextNormalized(await this.ticketEngine.operateTicketTable(withNormalizedWorklog<IOperateTicketTableToolOptions>(parameters, worklogNormalized)), worklogNormalized);
+			const res = withTextNormalized(await this.ticketEngine.operateTicketTable(withNormalizedWorklog<IOperateTicketTableToolOptions>(parameters, worklogNormalized), limitsOfToolCalls.get(invocation.callId)), worklogNormalized);
 			return toolResult(parameters.operation === 'get_table' ? pageTableRows(res, offset, limit) : res, res.summary || `Table '${res.table_field}' operation '${res.operation}' completed.`);
 		} catch (err) {
 			return toolError(errorText(err));

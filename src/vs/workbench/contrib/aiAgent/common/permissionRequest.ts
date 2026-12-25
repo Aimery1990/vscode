@@ -9,6 +9,7 @@ import { IToolApprovalNeed } from './toolApproval.js';
 import { RISK_KIND_WORDS, RiskKind } from './commandKind.js';
 import { protectedPlaceWords } from './agentProtection.js';
 import { INotRun, noAnswerWords } from './notRun.js';
+import type { ILimitRequest } from './aiRunLimit.js';
 
 /*
  * CI-202 (ANYAG-0873): ask and go on. A tool call refused because a permission or a folder is missing does not end the
@@ -80,6 +81,10 @@ export interface IPermissionRequest {
 	readonly hit?: { readonly entry: string; readonly path: string; readonly project?: string; readonly builtIn?: string; readonly holds?: boolean; readonly access?: 'read' | 'change'; readonly readOnly?: boolean };
 	/** UI-210: where the call runs, and the programs it would close (for the plain words of the request; never sent to the model). */
 	readonly place?: IRequestPlace;
+	/** CI-276 folder: the folder is set to "Read only". */
+	readonly readOnly?: boolean;
+	/** CI-276: a program of the run was stopped (or names a place) outside the folders the run may change. */
+	readonly limit?: ILimitRequest;
 	/** CI-217 protected: the level the user chose (set with the answer, for the same call). */
 	readonly level?: 'read' | 'change';
 	/**
@@ -477,6 +482,9 @@ export interface IOnceGrants {
 	readonly approvedProtected?: readonly string[];
 	/** CI-217: the wait before running with protected items left out is over for this call. */
 	readonly protectedWaitDone?: boolean;
+	/** CI-276: see ICodingToolContext. */
+	readonly readOnlyFolders?: readonly string[];
+	readonly changeOnce?: readonly string[];
 }
 
 /**
@@ -485,7 +493,7 @@ export interface IOnceGrants {
  * commands" for that one call. CI-216: a command (project / risk) is allowed by its exact text; a protected location by
  * its entry; a project request without a command (a file change) gets its permission for the call.
  */
-export function grantFor<T extends { readonly permissions: readonly string[]; readonly allowedFolders: readonly string[] } & IOnceGrants>(ctx: T, r: Pick<IPermissionRequest, 'kind' | 'missing' | 'folders' | 'tool' | 'command' | 'hit' | 'level' | 'marks'>, args: Readonly<Record<string, unknown>>): T {
+export function grantFor<T extends { readonly permissions: readonly string[]; readonly allowedFolders: readonly string[] } & IOnceGrants>(ctx: T, r: Pick<IPermissionRequest, 'kind' | 'missing' | 'folders' | 'outside' | 'tool' | 'command' | 'hit' | 'level' | 'marks'>, args: Readonly<Record<string, unknown>>): T {
 	if (r.kind === 'scope' || r.kind === 'once' || r.kind === 'confirm') {
 		return ctx;
 	}
@@ -509,7 +517,9 @@ export function grantFor<T extends { readonly permissions: readonly string[]; re
 	}
 	if (r.kind === 'folder') {
 		const add = requestFolders(r).filter(f => !ctx.allowedFolders.includes(f));
-		return add.length ? { ...ctx, allowedFolders: [...ctx.allowedFolders, ...add] } : ctx;
+		// CI-276: a read allows reading; a change also in a folder that is "Read only"
+		const change = r.outside ? { readOnlyFolders: [...(ctx.readOnlyFolders ?? []), ...add] } : { changeOnce: [...(ctx.changeOnce ?? []), ...requestFolders(r)] };
+		return { ...ctx, ...(add.length ? { allowedFolders: [...ctx.allowedFolders, ...add] } : {}), ...change };
 	}
 	const add = [r.missing];
 	if (r.missing === 'files.read' && r.tool === RUN_COMPONENT_TOOL) {
@@ -558,7 +568,7 @@ export async function runAskingPermission<C extends { readonly permissions: read
 }): Promise<R | IAskingRun> {
 	let ctx = await o.context();
 	let result: R | IAskingRun = await o.run(ctx);
-	const once: Pick<IPermissionRequest, 'kind' | 'missing' | 'folders' | 'tool' | 'command' | 'hit' | 'level' | 'marks'>[] = [];
+	const once: Pick<IPermissionRequest, 'kind' | 'missing' | 'folders' | 'outside' | 'tool' | 'command' | 'hit' | 'level' | 'marks'>[] = [];
 	for (let i = 0; i < 3 && result.isError; i++) {
 		let r = o.special ? await o.special(result) : undefined;
 		if (!r) {

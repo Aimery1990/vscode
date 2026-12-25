@@ -97,7 +97,8 @@ export const AI_AGENT_CONFIG_KEYS = [
 	'limitsSetBy',
 	// CI-188: "Folders the agent may use" (the workspace folder unless turned off, plus these) and the environment
 	// variables passed to its commands although their names look like secrets
-	'agentFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv',
+	// CI-276: those of the folders that may only be read (the others can be changed)
+	'agentFolders', 'agentReadOnlyFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv',
 	// CI-193: "Choose the model automatically by task" (default on)
 	'agentAutoModel'
 ] as const;
@@ -138,6 +139,8 @@ export interface IAiAgentConfig {
 	limitsSetBy?: ILimitsRecord;
 	/** CI-188: folders (file system paths) the file and command tools may use besides the workspace folder. */
 	agentFolders?: string[];
+	/** CI-276: the folders of agentFolders set to "Read only" (one that is not here can be changed, also in cards saved before). */
+	agentReadOnlyFolders?: string[];
 	/** CI-188: the workspace folder of the ticket is a folder the agent may use (default true). CI-253: false: it may still read it. */
 	agentUseWorkspaceFolder?: boolean;
 	/** CI-188: environment variables passed on to its commands although their names look like secrets. */
@@ -402,6 +405,7 @@ export interface IResolvedAiAgentConfig {
 	readonly agentAnswerFormat: AiAgentAnswerFormat;
 	readonly agentAnswerSchema: string;
 	readonly agentFolders: readonly string[];
+	readonly agentReadOnlyFolders: readonly string[];
 	readonly agentUseWorkspaceFolder: boolean;
 	readonly agentKeepEnv: readonly string[];
 	/** CI-193 */
@@ -565,6 +569,7 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	if (limits) { out.limitsSetBy = limits; }
 	const list = (v: unknown) => (Array.isArray(v) ? v : typeof v === 'string' && v.trim() ? v.split(/\n|,/) : []).map(x => String(x ?? '').trim()).filter(Boolean);
 	if (source.agentFolders !== undefined && source.agentFolders !== null) { out.agentFolders = list(source.agentFolders); }
+	if (source.agentReadOnlyFolders !== undefined && source.agentReadOnlyFolders !== null) { out.agentReadOnlyFolders = list(source.agentReadOnlyFolders); }
 	if (typeof source.agentUseWorkspaceFolder === 'boolean' || source.agentUseWorkspaceFolder === 'true' || source.agentUseWorkspaceFolder === 'false') { out.agentUseWorkspaceFolder = source.agentUseWorkspaceFolder === true || source.agentUseWorkspaceFolder === 'true'; }
 	if (source.agentKeepEnv !== undefined && source.agentKeepEnv !== null) { out.agentKeepEnv = list(source.agentKeepEnv); }
 	if (typeof source.agentAutoModel === 'boolean' || source.agentAutoModel === 'true' || source.agentAutoModel === 'false') { out.agentAutoModel = source.agentAutoModel === true || source.agentAutoModel === 'true'; }
@@ -1024,6 +1029,7 @@ export function effectiveAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAg
 		agentAnswerSchema: pick('agentAnswerSchema') ?? '',
 		// CI-188: a ticket that lists its own folders uses them (not added to the template's)
 		agentFolders: pick('agentFolders') ?? [],
+		agentReadOnlyFolders: pick('agentReadOnlyFolders') ?? [],
 		agentUseWorkspaceFolder: pick('agentUseWorkspaceFolder') ?? true,
 		agentKeepEnv: pick('agentKeepEnv') ?? [],
 		// CI-193: on unless the card (or its template) turned it off
@@ -1362,4 +1368,15 @@ export function explainAiAgentError(stopReason: AgentStopReason, error: string |
 	// errors the app wrote itself are already plain sentences (e.g. "The AI Agent has no goal. ...")
 	const plain = raw.length <= 400 && !/[\n{}<>]/.test(raw) && !/\b(Error|Exception)\b:/.test(raw);
 	return plain ? { sentence: raw } : { sentence: 'The run failed. The original error below says why.', original: raw };
+}
+
+/** CI-276: the folder settings of a card after "Always allow" for `added`: they can be changed from now on. */
+export function foldersAfterAlways(before: Pick<IAiAgentConfig, 'agentFolders' | 'agentReadOnlyFolders'>, added: readonly string[]): Pick<IAiAgentConfig, 'agentFolders' | 'agentReadOnlyFolders'> {
+	const key = (f: string) => f.trim().replace(/[\\/]+$/, '') || f;
+	const had = before.agentFolders ?? [];
+	const closed = before.agentReadOnlyFolders ?? [];
+	return {
+		agentFolders: [...had, ...new Set(added.filter(f => !had.some(h => key(h) === key(f))))],
+		...(closed.length ? { agentReadOnlyFolders: closed.filter(f => !added.some(x => key(x) === key(f))) } : {})
+	};
 }

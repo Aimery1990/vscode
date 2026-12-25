@@ -200,6 +200,7 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			agentAutoModel: { kind: 'boolean', note: '"Choose the model automatically by task": true (default) sends look-ups and notes to the key\'s Fast model; false: everything uses the card\'s model' },
 			// ANYAG-0882: the card reads these from the ticket value too (they used to be refused here)
 			agentFolders: { kind: 'textList', note: 'folders (full paths) the file and command tools may use besides the workspace folder' },
+			agentReadOnlyFolders: { kind: 'textList', note: 'those of agentFolders it may only read (the others it can change)' },
 			agentUseWorkspaceFolder: { kind: 'boolean', note: 'true (default): it may read and change files in the workspace folder; false: it may only read it' },
 			agentKeepEnv: { kind: 'textList', note: 'environment variable names passed to commands although they look like secrets' }
 		},

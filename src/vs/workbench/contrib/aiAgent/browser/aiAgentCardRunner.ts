@@ -3,7 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { isWindows } from '../../../../base/common/platform.js';
+import { mainWindow } from '../../../../base/browser/window.js';
+import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
 import { isOwnServerKey } from '../../agentsManager/common/ownServer.js';
@@ -26,6 +27,7 @@ import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, CARD_CONCLUSI
 import { IAiAgentRunInProgress } from '../common/aiAgentRunInProgress.js';
 import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
 import { ICodingToolRun, requestForAsk } from './codingToolsService.js';
+import { limitsOfToolCalls } from '../common/aiRunLimit.js';
 import { fillRequestWords } from './requestWordsRunner.js';
 import { maskToolText, RunLogProtection } from './runLogProtection.js';
 import { AiAgentRunRecorder, IRunLogRaw } from '../common/aiAgentRunRecorder.js';
@@ -127,6 +129,8 @@ export interface IAiAgentCardDeps {
 		checkReferences?(query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined>;
 		/** CI-204: the refusal of a call's attachment paths outside `ctx`'s folders (or a secret file); undefined: all fine. */
 		checkAttachments?(toolId: string, args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun | undefined>;
+		/** CI-276: how the limit of the run (`context.limit`) asks for what a program was stopped at; `stopped` ends the wait. */
+		setLimitAsker?(ask: (request: IPermissionRequest, stopped?: () => boolean) => Promise<IPermissionAnswer>): void;
 		/** CI-259: the restore points of this run (`id`: of the run Continue goes on with). */
 		restorePoints?(key: string, id: string | undefined): Promise<RestorePointRun>;
 		/** CI-216: stores a grant Agent Central and the cards share (a project's changes, git push); true when it was one. */
@@ -253,7 +257,7 @@ const GET_TICKET_DATA_TOOL = 'anyagent_get_ticket_data';
 export const AI_AGENT_SHORTEST_WAY = 'Take the shortest way: prefer one tool call or script over many reasoning turns, and stop as soon as the goal is met.';
 
 /** The card's system prompt (not the Agent Central one). */
-export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'config' | 'cardLabel' | 'ticket' | 'workspace' | 'instructions' | 'memoryBlock' | 'instructionFiles'>, toolIds: readonly string[], codingFolders?: readonly string[], projectOverview?: string, identity?: string, readFolders?: readonly string[]): string {
+export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'config' | 'cardLabel' | 'ticket' | 'workspace' | 'instructions' | 'memoryBlock' | 'instructionFiles'>, toolIds: readonly string[], codingFolders?: readonly string[], projectOverview?: string, identity?: string, readFolders?: readonly string[], limit?: { readonly readOnlyFolders?: readonly string[]; readonly programsLimited?: boolean }): string {
 	const c = input.config;
 	const lines: string[] = [];
 	lines.push('You are an AI Agent card in AnyAgent. You work on your own, step by step: call tools to look things up or make changes, read their results, then decide the next step. When the goal is reached, reply WITHOUT calling a tool: that reply is your final answer and becomes the card\'s result.');
@@ -306,7 +310,7 @@ export function buildAiAgentSystemPrompt(input: Pick<IAiAgentCardRunInput, 'conf
 	}
 	if (toolIds.some(isCodingTool)) {
 		// CI-188: how to write code with the file and command tools, and in which folders
-		lines.push(codingGuidance({ allowedFolders: codingFolders ?? [], permissions: c.agentTools, readFolders }));
+		lines.push(codingGuidance({ allowedFolders: codingFolders ?? [], permissions: c.agentTools, readFolders, ...limit }));
 		// CI-202: what is not ticked is asked for when the call is made (never worked around)
 		lines.push(ASK_PERMISSION_GUIDANCE);
 		if (projectOverview) {
@@ -511,7 +515,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			tools.push({ ...RESTORE_POINTS_TOOL_DEF, group: 'files' });
 		}
 		const systemPrompt = buildAiAgentSystemPrompt({ ...input, config: c }, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview,
-			modelIdentityLine({ model: model.provider.model, keyName: model.credential?.name, providerId: model.provider.providerId, ownServer: isOwnServerKey(model.credential), auto: !c.targetModel?.trim() && c.agentAutoModel }), deps.coding?.context.readFolders);
+			modelIdentityLine({ model: model.provider.model, keyName: model.credential?.name, providerId: model.provider.providerId, ownServer: isOwnServerKey(model.credential), auto: !c.targetModel?.trim() && c.agentAutoModel }), deps.coding?.context.readFolders,
+			{ readOnlyFolders: deps.coding?.context.readOnlyFolders, programsLimited: isMacintosh && !!deps.coding?.context.limit });
 		const withPoints = <T extends IAiAgentProgress | undefined>(p: T): T => p && restore ? { ...p, restorePoints: restore.id } : p;
 		const schemaProps = new Map(toolData.map(t => [t.id, Object.keys((t.inputSchema as { properties?: object } | undefined)?.properties ?? {})]));
 		/** CI-167: the "not reached" reason the agent gave (report_goal_not_reached). */
@@ -674,6 +679,18 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				changed();
 			}
 		};
+		if (deps.askPermission) {
+			deps.coding?.setLimitAsker?.(async (request, stopped) => {
+				const waiting = new CancellationTokenSource(cts.token);
+				const poll = mainWindow.setInterval(() => { if (stopped?.()) { waiting.cancel(); } }, 300);
+				try {
+					return await askOnCard(request, waiting.token, request.why);
+				} finally {
+					mainWindow.clearInterval(poll);
+					waiting.dispose();
+				}
+			});
+		}
 		/** CI-217: calls the user ran again after opening access (they reach the AI as normal tool results). */
 		const exchanges: IAgentToolExchange[] = [];
 		let ended = false;
@@ -1324,7 +1341,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				const askShell = deps.askPermission ? async (shell: IShellConfirmAsk) => askOnCard(buildShellConfirmRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, shell }), token, call.why) : undefined;
 				const invokeOnce = async (params: Record<string, unknown>) => {
 					const invocation = { callId: call.id || generateUuid(), toolId: call.name, parameters: params, context: undefined };
-					return toolResultText(await (deps.invokeWithCallChain?.(call.name, params, token, askShell) ?? deps.tools.invokeTool(invocation, async t => Math.ceil(t.length / 4), token)));
+					return toolResultText(await (deps.invokeWithCallChain?.(call.name, params, token, askShell) ?? limitsOfToolCalls.during(invocation.callId, deps.coding?.context.limit, () => deps.tools.invokeTool(invocation, async t => Math.ceil(t.length / 4), token))));
 				};
 				// CI-203 (D3 / D5): a tool that needs the user's OK (unlock a canvas, high-risk card permissions) asks on the card
 				// and the same call goes on

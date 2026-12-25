@@ -29,7 +29,7 @@ suite('CI-276 write limit on real programs', () => {
 	const env = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 	const sh = (script: string, l: IWriteLimit = limit, cwd = join(root, 'work')): Promise<IGitExecResult> =>
 		service.execShell(`op${Math.random()}`, { shell: 'zsh', script, cwd, env: { ...env, TMPDIR: join(root, 'tmp') }, limit: l });
-	const blockedPaths = (r: IGitExecResult) => (r.blocked ?? []).filter(b => b.kind === 'write').map(b => b.path);
+	const blockedPaths = (r: IGitExecResult) => (r.blocked ?? []).filter(b => b.kind === 'write').map(b => b.path ?? '');
 
 	setup(async function () {
 		if (!mac) { this.skip(); }
@@ -48,6 +48,19 @@ suite('CI-276 write limit on real programs', () => {
 			limited.dispose();
 			fs.rmSync(root, { recursive: true, force: true });
 		}
+	});
+
+	test('a program that goes on running tells what was stopped so far', async function () {
+		this.timeout(20_000);
+		const place = join(root, 'outside', 'so-far.txt');
+		const run = service.execShell('long276', { shell: 'zsh', script: `/usr/bin/touch '${place}'; sleep 4`, cwd: join(root, 'work'), env: { TMPDIR: join(root, 'tmp') }, limit });
+		let seen: readonly string[] = [];
+		for (let i = 0; i < 30 && !seen.length; i++) {
+			await new Promise(r => setTimeout(r, 100));
+			seen = (await service.commandBlocked('long276')).map(b => b.path ?? '');
+		}
+		await run;
+		assert.deepStrictEqual({ seen: [...new Set(seen)], exists: fs.existsSync(place), after: await service.commandBlocked('long276') }, { seen: [place], exists: false, after: [] });
 	});
 
 	test('attacks leave everything outside as it was', async function () {

@@ -232,6 +232,8 @@ export interface ILocalGitService {
 	execShell(operationId: string, request: IShellExecRequest): Promise<IGitExecResult>;
 	/** CI-260: what a running {@link execShell} command printed so far; undefined: it is not running (any more). */
 	commandOutput(operationId: string): Promise<ICommandOutputSoFar | undefined>;
+	/** CI-276: what the limit of a running {@link execShell} command stopped since the last call. */
+	commandBlocked(operationId: string): Promise<readonly IBlockedAction[]>;
 	/**
 	 * CI-260: a new folder of its own in the system's temporary folder, readable by this user only, for the output of a
 	 * run's commands. Such folders that are older than a day are deleted here.

@@ -32,6 +32,7 @@ import { IRequestService } from '../../../../platform/request/common/request.js'
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { CredentialsSettingsTab } from './credentialsSettingsTab.js';
 import { renderAgentPermissionsSettings } from './agentPermissionsSettings.js';
+import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -572,6 +573,7 @@ export class AccountManagementDialog extends Disposable {
 					return [];
 				}
 			},
+			centralFolders: () => this.instantiationService.invokeFunction(a => a.get(ICodingToolsService)).centralFolders(),
 			redraw: () => { void this.renderContent(container, targetDocument); }
 		});
 	}

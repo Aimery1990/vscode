@@ -6,6 +6,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { getAiConfigProps, getAllComponentSpecs, getComponentSpec } from '../../customModules/common/componentRegistry.js';
 import { validateComponentConfig } from '../../customModules/common/componentConfigSchema.js';
+import { IAiRunLimit } from '../common/aiRunLimit.js';
 import { ICodingToolContext, IPathRefusal, IResolvedPath } from '../common/codingTools.js';
 import { oneFolderRefusal, permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { permissionById } from '../common/aiAgentToolGroups.js';
@@ -28,6 +29,8 @@ export interface IComponentRunRequest {
 	/** The folder the component runs in (scripts start there). */
 	readonly workDir: string;
 	readonly token: CancellationToken;
+	/** CI-276: what the programs of the component may change. */
+	readonly limit?: IAiRunLimit;
 }
 
 export interface IComponentRunResult {
@@ -183,7 +186,7 @@ export async function runComponent(args: Record<string, unknown>, ctx: ICodingTo
 	}
 	const inputs = args.inputs && typeof args.inputs === 'object' && !Array.isArray(args.inputs) ? args.inputs as Record<string, unknown> : {};
 	const label = typeof args.label === 'string' && args.label.trim() ? args.label.trim() : spec.displayName.replace(/\s*\(.*\)$/, '');
-	const r = await currentHost.runComponent({ type, config, inputs, label, workspaceFolder: ctx.workspaceFolder, workDir: workDir ?? '', token });
+	const r = await currentHost.runComponent({ type, config, inputs, label, workspaceFolder: ctx.workspaceFolder, workDir: workDir ?? '', token, ...(ctx.limit ? { limit: ctx.limit.plus(ctx.changeOnce) } : {}) });
 	const data = {
 		type, label, status: r.status, duration_ms: r.durationMs,
 		output: cut(r.output, 12000),

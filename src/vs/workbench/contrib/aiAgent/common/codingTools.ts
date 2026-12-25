@@ -6,6 +6,7 @@ import { LcsDiff } from '../../../../base/common/diff/diff.js';
 import { IPath } from '../../../../base/common/path.js';
 import { IAccessRefusal } from './aiAgentAccessRefusal.js';
 import { projectMapEnabled, projectMapGuidance } from './projectMapTools.js';
+import type { IAiRunLimit } from './aiRunLimit.js';
 import type { IRestoreWatch } from './restorePoints.js';
 
 /*
@@ -203,6 +204,12 @@ export interface ICodingToolContext {
 	readonly allowedFolders: readonly string[];
 	/** UI-218: only while the many calls of one ended run are checked: the real paths of these folders, looked up once. */
 	readonly realFolders?: Map<string, Promise<string | undefined>>;
+	/** CI-276: those of allowedFolders that may only be read ("Read only" in the folder list). */
+	readonly readOnlyFolders?: readonly string[];
+	/** CI-276: folders the user allowed to change for this one call. */
+	readonly changeOnce?: readonly string[];
+	/** CI-276: what the run may change: the programs of its commands and components are held to it. */
+	readonly limit?: IAiRunLimit;
 	/**
 	 * CI-253: folders the run may read (list, read, search, read-only commands) but not change: the workspace of an AI
 	 * Agent card. The coding tools service adds them to `allowedFolders` for the calls that only read.
@@ -369,7 +376,7 @@ export function commandNamesNeverReadable(command: string): string | undefined {
 	return commandTokens(command).find(isNeverReadablePath);
 }
 
-function isInsideFolder(p: IPath, path: string, folder: string): boolean {
+export function isInsideFolder(p: IPath, path: string, folder: string): boolean {
 	const rel = p.relative(folder, path);
 	return rel === '' || (!rel.startsWith('..') && !p.isAbsolute(rel));
 }
@@ -654,7 +661,7 @@ export function unifiedDiff(path: string, before: string | undefined, after: str
  * CI-188: the part of a system prompt (AI Agent card and Agent Central) that says how to work with the file and command
  * tools, and which folders they may use.
  */
-export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]; readonly permissions: readonly string[]; readonly readFolders?: readonly string[] }): string {
+export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]; readonly readOnlyFolders?: readonly string[]; readonly programsLimited?: boolean; readonly permissions: readonly string[]; readonly readFolders?: readonly string[] }): string {
 	const can = [
 		ctx.permissions.includes('files.read') ? 'list, read and search files' : '',
 		ctx.permissions.includes('files.create') ? 'create files' : '',
@@ -669,7 +676,7 @@ export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]
 		can.length
 			? `FILES AND COMMANDS: you may ${can.join(', ')} only inside these folders (paths outside them are refused):`
 			: 'FILES AND COMMANDS: you may not use files or run commands yet (every call needs the user\'s permission). Folders:',
-		...(ctx.allowedFolders.length ? ctx.allowedFolders.map((f, i) => `${i + 1}. ${f}`) : ['(none: no folder is allowed yet)']),
+		...(ctx.allowedFolders.length ? ctx.allowedFolders.map((f, i) => `${i + 1}. ${f}${ctx.readOnlyFolders?.includes(f) ? ' (read only)' : ''}`) : ['(none: no folder is allowed yet)']),
 		...(readOnly.length ? [`You may also read your ticket's workspace, ${readOnly.join(', ')}: ${canRead ? 'list, read and search its files and run read-only commands there' : 'run read-only commands there'} without asking. Changing anything there needs the user\'s OK. Private memories in it stay closed.`] : []),
 		'Relative paths are taken from the first folder. Files that likely hold secrets (.env, keys, credentials) need the user\'s OK each time: do not try to read them another way.',
 		'Work like a careful developer: look first (list, search, read the files you will change), make small exact edits with anyagent_edit_file (anyagent_write_file for new files or full rewrites)' + (ctx.permissions.includes('commands.run') ? ', then build and run the tests with anyagent_run_command, read the errors, fix them and run again until they pass. Run the existing tests that cover the files you change too, not only your new ones, and report every failure. Behaviour of a program counts as checked only when you ran the program (or a test that drives it) after your last change.' : '.'),
@@ -683,6 +690,10 @@ export function codingGuidance(ctx: { readonly allowedFolders: readonly string[]
 	}
 	if (ctx.permissions.includes('commands.run')) {
 		lines.push('Commands run with the user\'s own permissions on this computer, without input: use non-interactive flags. Do not run commands that delete or change things outside these folders, push, publish or deploy, unless the goal asks for it.');
+	}
+	if (ctx.programsLimited) {
+		// CI-276
+		lines.push('Programs you start (commands, scripts, components, the tickets you run) can change files only in the folders above that are not read only, and in the temporary folder. When one is stopped at another place, AnyAgent asks the user and runs it again from the start.');
 	}
 	// CI-216 (ANYAG-0927): the command kinds, decided by AnyAgent from the command line
 	lines.push(`anyagent_run_command: read-only commands (cd, ls, cat, grep, find, git log / status / diff ...) run right away inside ${readOnly.length ? 'these folders and that workspace' : 'these folders'}. Commands that change things may need the user\'s OK once per project; high-risk commands (rm -r, sudo, git push, git reset --hard, git clean, sending data with curl) ask the user unless the user allowed them. Run one plain command at a time; do not hide a change inside a read-only command.`);

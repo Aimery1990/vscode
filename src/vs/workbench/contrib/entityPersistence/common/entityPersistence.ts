@@ -822,6 +822,8 @@ export interface ICustomField {
 	agentAnswerSchema?: string;
 	/** CI-188: AI Agent: folders its file and command tools may use besides the workspace folder. */
 	agentFolders?: string[];
+	/** CI-276: those of them that may only be read. */
+	agentReadOnlyFolders?: string[];
 	/** CI-188: AI Agent: the ticket's workspace folder is one of them (default true). */
 	agentUseWorkspaceFolder?: boolean;
 	/** CI-188: AI Agent: secret-looking environment variables passed to its commands anyway. */

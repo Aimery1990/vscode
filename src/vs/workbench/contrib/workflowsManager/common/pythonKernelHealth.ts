@@ -177,3 +177,28 @@ export function kernelStoppedDuringStepMessage(raw: string): string {
 export function kernelRestartFailedMessage(raw: string): string {
 	return `The Python runtime stopped and could not be started again, so this step did not run. Original error: ${raw}`;
 }
+
+/** CI-276: the imports, functions and classes a Python step defines (a new kernel gets the variables, not these). */
+export function definitionsOf(code: string): string {
+	const out: string[] = [];
+	let inside = false;
+	let brackets = false;
+	for (const line of code.split(/\r?\n/)) {
+		if (brackets) {
+			out.push(line);
+			brackets = !line.includes(')');
+		} else if (/^(import|from)\s/.test(line)) {
+			inside = false;
+			out.push(line);
+			brackets = line.includes('(') && !line.includes(')');
+		} else if (/^(async\s+def|def|class)\s|^@/.test(line)) {
+			inside = true;
+			out.push(line);
+		} else if (inside && (/^\s/.test(line) || line === '' || /^[)\]}]/.test(line))) {
+			out.push(line);
+		} else {
+			inside = false;
+		}
+	}
+	return out.join('\n').trim();
+}

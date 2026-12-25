@@ -28,7 +28,7 @@ import { setRequestCopy } from './plainRequestView.js';
 import { CodingToolsService, ICodingToolsService } from './codingToolsService.js';
 import { IOldRunProtection } from './oldRunProtection.js';
 import { setTicketChangeGuard } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
-import { CENTRAL_ALSO_ALLOWED_IDS, CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING } from '../common/agentCentralSettings.js';
+import { CENTRAL_ALSO_ALLOWED_IDS, CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_READ_ONLY_FOLDERS_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING } from '../common/agentCentralSettings.js';
 
 /*
  * CI-188 (ANYAG-0829): the seven file and command tools are registered once as AnyAgent tools (Agent Central gives every
@@ -84,6 +84,13 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: [],
 			scope: ConfigurationScope.APPLICATION,
 			description: localize('anyagentAgentCentralCoding.folders', "More folders (full paths) Agent Central may use with files and commands.")
+		},
+		[CENTRAL_READ_ONLY_FOLDERS_SETTING]: {
+			type: 'array',
+			items: { type: 'string' },
+			default: [],
+			scope: ConfigurationScope.APPLICATION,
+			description: localize('anyagentAgentCentralCoding.readOnlyFolders', "Folders (full paths) Agent Central may use, but only read. The other folders it may use can be changed.")
 		},
 		[CENTRAL_SSH_SETTING]: {
 			type: 'boolean',

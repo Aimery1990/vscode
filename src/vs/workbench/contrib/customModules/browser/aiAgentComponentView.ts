@@ -22,6 +22,7 @@ import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
+import { FOLDER_ACCESS_EXPLAINED, folderAccessSelect } from '../../aiAgent/browser/folderAccessSelect.js';
 import { AccInfoLine, accButton, accChip, accChipRow, accInfoButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShortenedHint, accToggle, accToggleRow } from './componentCardStyles.js';
 import { activeToolGrants, aiAgentPermissionProblem, describeToolSources } from '../../aiAgent/common/aiAgentNeeds.js';
 import { IProjectMapFormHost, IProjectMapStatus, PROJECT_MAP_EXPLAINED, projectMapPanelLine, projectPlaceLine } from '../../aiAgent/common/projectMapTools.js';
@@ -631,7 +632,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	scopeSelect.onchange = () => { config.agentScope = scopeSelect.value as AiAgentScope; emit('agentScope'); };
 
 	// CI-188: "Folders the agent may use" (shown when Files or Commands is ticked)
-	const foldersBox = field(root, 'Folders the agent may use', 'Files and commands work only inside these folders. The workspace folder of the ticket can always be read.', { label: 'About the folders', role: 'ai-agent-folders-info', lines: () => ['Files and commands work only inside these folders. Files that likely hold secrets (.env, keys) are never used.', 'The agent can always read the workspace folder of its ticket, also when it is not ticked: files with "Read files", and commands that only read. Private memories there stay closed. It asks you before it changes files there.', 'Commands run with your own permissions on this computer, so tick "Run commands" only for goals you trust.', ENV_EXPLAINED] });
+	const foldersBox = field(root, 'Folders the agent may use', 'Files and commands work only inside these folders. The workspace folder of the ticket can always be read.', { label: 'About the folders', role: 'ai-agent-folders-info', lines: () => ['Files and commands work only inside these folders. Files that likely hold secrets (.env, keys) are never used.', FOLDER_ACCESS_EXPLAINED, 'The agent can always read the workspace folder of its ticket, also when it is not ticked: files with "Read files", and commands that only read. Private memories there stay closed. It asks you before it changes files there.', 'Commands run with your own permissions on this computer, so tick "Run commands" only for goals you trust.', ENV_EXPLAINED] });
 	foldersBox.classList.add('ai-agent-folders-field');
 	foldersBox.setAttribute('data-role', 'ai-agent-folders');
 	const useWs = () => config.agentUseWorkspaceFolder ?? fb.agentUseWorkspaceFolder ?? true;
@@ -641,7 +642,8 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	wsFolderOption.checkbox.onchange = () => { config.agentUseWorkspaceFolder = wsFolderOption.checkbox.checked; emit('agentUseWorkspaceFolder'); renderMapDetails(); };
 	const folderList = append(foldersBox, $('div.ai-agent-folder-list', { style: 'display: flex; flex-direction: column; gap: 3px;' }));
 	const folders = () => [...(config.agentFolders ?? fb.agentFolders ?? [])];
-	// UI-181 (ANYAG-0896): a folder row is the folder and Remove only; the project map (CI-192) is behind one small
+	const readOnlyFolders = () => [...(config.agentReadOnlyFolders ?? fb.agentReadOnlyFolders ?? [])];
+	// UI-181 (ANYAG-0896): a folder row is the folder, "Can change" / "Read only" (CI-276) and Remove; the project map (CI-192) is behind one small
 	// "Details" toggle under the list, collapsed by default (made when first opened; it never builds a map by itself)
 	let renderMapDetails = () => { };
 	const renderFolders = () => {
@@ -650,9 +652,22 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 			const row = append(folderList, $('div.ai-agent-folder-row', { 'data-folder': f, style: 'display: flex; align-items: center; gap: 6px; min-width: 0;' }));
 			append(row, $(`span${ThemeIcon.asCSSSelector(Codicon.folder)}`, { 'aria-hidden': 'true', style: 'opacity: 0.75; flex: none;' }));
 			append(row, $('span.ai-agent-folder-path', { title: f, style: `${MONO} font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto;` }, f));
+			append(row, folderAccessSelect(f, readOnlyFolders().includes(f), ro, closed => {
+				config.agentReadOnlyFolders = [...readOnlyFolders().filter(x => x !== f), ...(closed ? [f] : [])];
+				emit('agentReadOnlyFolders');
+			}));
 			if (!ro) {
 				const remove = append(row, accButton('Remove', 'secondary', { small: true, className: 'ai-agent-folder-remove', attrs: { title: `Remove ${f} from the folders the agent may use` } })) as HTMLButtonElement;
-				remove.onclick = ev => { ev.preventDefault(); config.agentFolders = folders().filter(x => x !== f); renderFolders(); emit('agentFolders'); };
+				remove.onclick = ev => {
+					ev.preventDefault();
+					config.agentFolders = folders().filter(x => x !== f);
+					if (readOnlyFolders().includes(f)) {
+						config.agentReadOnlyFolders = readOnlyFolders().filter(x => x !== f);
+						emit('agentReadOnlyFolders');
+					}
+					renderFolders();
+					emit('agentFolders');
+				};
 			}
 		}
 		renderMapDetails();

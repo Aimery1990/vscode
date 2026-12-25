@@ -41,12 +41,15 @@ import { builtInNameGlobs, builtInNameRules, isInsideLocation, normalizeLocation
 import { injectExcludes, isContentSource } from '../common/commandInjection.js';
 import { commandShape, ICommandShape, shapeShowsName, shapeShowsText } from '../common/leftOutCheck.js';
 import { IAgentPermissionsService, IProtectedLookup } from './agentPermissionsService.js';
+import { AiRunLimit, IAiRunLimitHost, ILimitMemory } from './aiRunLimit.js';
+import { IAiRunLimit, ILimitedRun, ILimitGrants, NO_GRANTS, writeRulesOf } from '../common/aiRunLimit.js';
+import { IWriteLimit, mayWrite } from '../../../../platform/git/common/writeLimit.js';
 import { isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
-import { attachmentPathsOf, buildPermissionRequest, buildProjectRequest, buildProtectedRequest, buildWaitRequest, buildRiskRequest, centralSettingForPermission, foldersToOffer, IPermissionAnswer, IPermissionRequest, IRequestPlace, nearestProjectFolder, PermissionAsker, PROJECT_CHANGE_PERMISSIONS, requestFolders } from '../common/permissionRequest.js';
+import { attachmentPathsOf, permissionActionText, buildPermissionRequest, buildProjectRequest, buildProtectedRequest, buildWaitRequest, buildRiskRequest, centralSettingForPermission, foldersToOffer, IPermissionAnswer, IPermissionRequest, IRequestPlace, nearestProjectFolder, PermissionAsker, PROJECT_CHANGE_PERMISSIONS, requestFolders } from '../common/permissionRequest.js';
 import { parseMemoryFile, WORKSPACE_MEMORY_SUBPATH } from '../../centeredChat/common/agentMemory.js';
 import { runComponentToolById } from './componentToolsRun.js';
 import { IWriteTarget, OwnWrites, writeTargetsOf } from './ownWrites.js';
-import { CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, centralAlsoAllowedOf, CentralCodingMode, centralCodingPermissionsOf, centralModeOf } from '../common/agentCentralSettings.js';
+import { CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_READ_ONLY_FOLDERS_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, centralAlsoAllowedOf, CentralCodingMode, centralCodingPermissionsOf, centralModeOf } from '../common/agentCentralSettings.js';
 import { formatOutline, outlineOf } from '../../../../platform/projectMap/common/projectOutline.js';
 import { symbolsNamed } from '../../../../platform/projectMap/common/projectMapIndex.js';
 import { FILE_OUTLINE_TOOL, isProjectMapTool, projectMapEnabled, SAVE_PROJECT_NOTE_TOOL } from '../common/projectMapTools.js';
@@ -54,7 +57,7 @@ import { IProjectMapService } from './projectMapService.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import {
 	applyExactEdit, closedPathOf, CODING_LIMITS, codingToolDef, commandNamesNeverReadable, commandTimeoutSec, commandTokens, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
-	ICodingToolContext, IPathRefusal, IProtectedPathHit, IResolvedPath, isLikelySecretPath, LIST_FILES_TOOL, looksBinary, numberedLines, READ_FILE_TOOL, resolveAllowedPath, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL,
+	ICodingToolContext, IPathRefusal, IProtectedPathHit, IResolvedPath, isInsideFolder, isLikelySecretPath, LIST_FILES_TOOL, looksBinary, numberedLines, READ_FILE_TOOL, resolveAllowedPath, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL,
 	withoutMapLines, writePermissionFor, isProjectMapIndexPath, PROJECT_MAP_WRITE_REFUSED
 } from '../common/codingTools.js';
 
@@ -107,6 +110,8 @@ export type ICodingAsk =
 	| { readonly kind: 'change'; readonly project: string; readonly permission: string; readonly command?: string; readonly reason?: string }
 	| { readonly kind: 'high'; readonly project: string; readonly command: string; readonly risks: readonly RiskKind[]; readonly reason: string; readonly programs?: readonly string[] }
 	| { readonly kind: 'outside' }
+	/** CI-276: a file in a folder that may only be read. */
+	| { readonly kind: 'readOnly'; readonly folder: string }
 	| { readonly kind: 'protected'; readonly hit: IProtectedPathHit; readonly neutralFolder: string; readonly workspace?: string }
 	/** CI-217: the 10 s card: protection would change this result and no grant applies (never seen by the model). */
 	| { readonly kind: 'wait'; readonly entries: readonly string[]; readonly project?: string; readonly workspace?: string; readonly waitMs: number; readonly level: 'read' | 'change' };
@@ -136,6 +141,12 @@ export interface ICodingToolsService {
 	projectOverview(ctx: Pick<ICodingToolContext, 'allowedFolders' | 'permissions' | 'workspaceFolder'>): Promise<string>;
 	/** CI-201: the reference check of an AI's paths and names in the folders of `ctx` (undefined: no map, e.g. no Read files). */
 	checkReferences(ctx: ICodingToolContext, query: IReferenceQuery): Promise<IReferenceAnswer[] | undefined>;
+	/** CI-276: what an AI run may change (aiRunLimit.ts); it goes into the context of the run and the call chain of what it runs. */
+	createRunLimit(host: Omit<IAiRunLimitHost, 'memory'>, ctx: () => Pick<ICodingToolContext, 'allowedFolders' | 'who' | 'workspaceCode' | 'protectedWaitMs'>): Promise<IAiRunLimit>;
+	/** CI-276: a new answer of a chat: what the user did not allow before can be asked for again. */
+	newLimitAnswer(key: string): void;
+	/** CI-276: Agent Central's folders now, from the settings and the open folders. */
+	centralFolders(extraFolders?: readonly string[]): { readonly allowed: string[]; readonly readOnly: string[] };
 	/** CI-202: the folder to offer for a refused path's folder: its git project root, else the folder itself. */
 	suggestFolder(folder: string): Promise<string>;
 	/** CI-202: stores Agent Central's "Always allow" / "Allow all" of a permission request (the user's click only). */
@@ -179,6 +190,17 @@ export function requestForAsk(result: { readonly ask?: ICodingAsk; readonly text
 			return buildProtectedRequest({ ...o, hit: a.hit, neutralFolder: a.neutralFolder, ...(a.workspace ? { workspace: a.workspace } : {}), ...(o.protectedWaitMs !== undefined ? { waitMs: o.protectedWaitMs } : {}) });
 		case 'wait':
 			return buildWaitRequest({ ...o, entries: a.entries, waitMs: a.waitMs, level: a.level, ...(a.project ? { project: a.project } : {}), ...(a.workspace ? { workspace: a.workspace } : {}) });
+		case 'readOnly': {
+			const refusal = parseAccessRefusal(result.text);
+			if (refusal?.kind !== 'folder') {
+				return undefined;
+			}
+			const r = buildPermissionRequest({ id: o.id, key: o.key, asker: o.asker, who: o.who, tool: o.tool, args: o.args, ...(o.why ? { why: o.why } : {}), refusal, folders: [a.folder], outside: false });
+			return {
+				...r, readOnly: true, heading: 'Read only folder', sentence: `${o.who} wants to ${r.action.charAt(0).toLowerCase()}${r.action.slice(1)}. It may only read ${a.folder}.`,
+				alwaysLabel: `Always allow changes in ${a.folder}`, alwaysTitle: `Set ${a.folder} to "Can change" in the folder list`
+			};
+		}
 		case 'outside': {
 			const refusal = parseAccessRefusal(result.text);
 			if (refusal?.kind !== 'folder') {
@@ -222,6 +244,11 @@ function str(v: unknown): string | undefined {
 	return typeof v === 'string' ? v : undefined;
 }
 
+/** CI-276: AnyAgent's own looks at a repository are inside the limit too: git runs programs that a repository names. */
+function insideLimit(ctx: ICodingToolContext): { readonly limit?: IWriteLimit } {
+	return ctx.limit ? { limit: ctx.limit.writeLimit() } : {};
+}
+
 /** A guard result that is already the tool's answer (an error). */
 function isRun(v: IResolvedPath | ICodingToolRun): v is ICodingToolRun {
 	return typeof (v as ICodingToolRun).text === 'string';
@@ -229,6 +256,11 @@ function isRun(v: IResolvedPath | ICodingToolRun): v is ICodingToolRun {
 
 function isError<T extends object>(v: T | { readonly error: string }): v is { readonly error: string } {
 	return typeof (v as { error?: unknown }).error === 'string';
+}
+
+/** CI-276: files outside were allowed (else it is the result of the call). */
+function isApproved<T extends object>(v: T | { readonly approved: readonly string[] }): v is { readonly approved: readonly string[] } {
+	return Array.isArray((v as { approved?: unknown }).approved);
 }
 
 /** CI-216: `rel` is a protected location of the list or inside one (compared without case where the file system ignores it). */
@@ -304,6 +336,12 @@ interface ICommandJob {
 	readonly waited?: string;
 	/** Resolves when it ended (never rejects). */
 	finished: Promise<void>;
+	/** CI-276: what the user allowed it outside its folders, and what the agent is told about that. */
+	grants: ILimitGrants;
+	limitNote?: string;
+	readonly limited?: ILimitedRun;
+	/** Runs it (again). */
+	start?: () => Promise<void>;
 	result?: IGitExecResult;
 	file?: string;
 	/** CI-264: its output holds something protected: it is in no file. */
@@ -599,7 +637,43 @@ export class CodingToolsService implements ICodingToolsService {
 		return AI_AGENT_PERMISSION_IDS.filter(id => CODING_PERMISSION_IDS.includes(id) ? coding.includes(id) : id === 'ssh.run' ? ssh : id === 'web.request' ? web : true);
 	}
 
-	async centralContext(extraFolders: readonly string[] = [], workspaceFolder?: string): Promise<ICodingToolContext> {
+	/** CI-276: what the runs and chats remember about their limit (what the user did not allow), by key; the newest. */
+	private readonly limitMemory = new Map<string, ILimitMemory>();
+
+	async createRunLimit(host: Omit<IAiRunLimitHost, 'memory'>, ctx: () => Pick<ICodingToolContext, 'allowedFolders' | 'who' | 'workspaceCode' | 'protectedWaitMs'>): Promise<IAiRunLimit> {
+		let memory: ILimitMemory = { always: [], denied: [] };
+		if (host.asker === 'central') {
+			// (a card has one object for its run; Agent Central one for each call of an answer)
+			memory = this.limitMemory.get(host.key) ?? memory;
+			this.limitMemory.set(host.key, memory);
+			if (this.limitMemory.size > MAX_RUNS_WRITES) {
+				this.limitMemory.delete(this.limitMemory.keys().next().value!);
+			}
+		}
+		const waitMs = ctx().protectedWaitMs;
+		return new AiRunLimit({ ...host, memory }, {
+			home: await this.userHome(), ignoreCase: isMacintosh || isWindows, enforced: isMacintosh, never: await this.protectedFolders(),
+			...(waitMs !== undefined ? { protectedWaitMs: waitMs } : {}),
+			realpath: p => this.realpath(p),
+			suggestFolder: f => this.suggestFolder(f),
+			protectedHit: p => { const c = ctx(); return this.permissionsService.protectedHit(p, c.allowedFolders, c.who, undefined, 'change', c.workspaceCode); },
+			confirm: (r, a) => this.confirmAnswer(r, a, host.who)
+		});
+	}
+
+	newLimitAnswer(key: string): void {
+		this.limitMemory.delete(key);
+	}
+
+	private async userHome(): Promise<string | undefined> {
+		try {
+			return (await this.instantiationService.invokeFunction(a => a.get(IPathService)).userHome({ preferLocal: true })).fsPath;
+		} catch {
+			return processEnv['HOME'] || processEnv['USERPROFILE'];
+		}
+	}
+
+	centralFolders(extraFolders: readonly string[] = []): { readonly allowed: string[]; readonly readOnly: string[] } {
 		const added = this.configurationService.getValue<unknown>(CENTRAL_CODING_FOLDERS_SETTING);
 		const folders: string[] = [];
 		const add = (f: string | undefined) => {
@@ -615,16 +689,17 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		extraFolders.forEach(add);
 		(Array.isArray(added) ? added : []).forEach(f => add(String(f ?? '')));
-		return { allowedFolders: folders, protectedFolders: await this.protectedFolders(), permissions: this.centralPermissions(), who: 'Agent Central', whereToAdd: CENTRAL_WHERE_TO_ADD, whereToAddPermission: centralWhereToAddPermission, refusalAdvice: CENTRAL_REFUSAL_ADVICE, workspaceFolder: workspaceFolder ?? extraFolders[0] ?? folders[0] };
+		const readOnly = this.configurationService.getValue<unknown>(CENTRAL_READ_ONLY_FOLDERS_SETTING);
+		return { allowed: folders, readOnly: (Array.isArray(readOnly) ? readOnly : []).map(f => String(f ?? '').trim()).filter(f => folders.includes(f)) };
+	}
+
+	async centralContext(extraFolders: readonly string[] = [], workspaceFolder?: string): Promise<ICodingToolContext> {
+		const { allowed: folders, readOnly } = this.centralFolders(extraFolders);
+		return { allowedFolders: folders, ...(readOnly.length ? { readOnlyFolders: readOnly } : {}), protectedFolders: await this.protectedFolders(), permissions: this.centralPermissions(), who: 'Agent Central', whereToAdd: CENTRAL_WHERE_TO_ADD, whereToAddPermission: centralWhereToAddPermission, refusalAdvice: CENTRAL_REFUSAL_ADVICE, workspaceFolder: workspaceFolder ?? extraFolders[0] ?? folders[0] };
 	}
 
 	async suggestFolder(folder: string): Promise<string> {
-		let home: string | undefined;
-		try {
-			home = (await this.instantiationService.invokeFunction(a => a.get(IPathService)).userHome({ preferLocal: true })).fsPath;
-		} catch {
-			home = processEnv['HOME'] || processEnv['USERPROFILE'];
-		}
+		const home = await this.userHome();
 		return nearestProjectFolder(folder, dir => this.fileService.exists(URI.file(this.path.join(dir, '.git'))), home, this.path.sep);
 	}
 
@@ -650,6 +725,11 @@ export class CodingToolsService implements ICodingToolsService {
 			const add = requestFolders(request).filter(f => !list.includes(f));
 			if (add.length) {
 				await set(CENTRAL_CODING_FOLDERS_SETTING, [...list, ...add]);
+			}
+			// CI-276: a folder that was "Read only" can be changed from now on
+			const closed = this.configurationService.getValue<unknown>(CENTRAL_READ_ONLY_FOLDERS_SETTING);
+			if (Array.isArray(closed) && closed.some(f => requestFolders(request).includes(String(f)))) {
+				await set(CENTRAL_READ_ONLY_FOLDERS_SETTING, closed.filter(f => !requestFolders(request).includes(String(f))));
 			}
 			return;
 		}
@@ -770,12 +850,7 @@ export class CodingToolsService implements ICodingToolsService {
 		try {
 			out.push(this.path.dirname(this.environmentService.userRoamingDataHome.fsPath));
 		} catch { /* no user data folder */ }
-		let home: string | undefined;
-		try {
-			home = (await this.instantiationService.invokeFunction(a => a.get(IPathService)).userHome({ preferLocal: true })).fsPath;
-		} catch {
-			home = processEnv['HOME'] || processEnv['USERPROFILE'];
-		}
+		const home = await this.userHome();
 		if (home) {
 			out.push(this.path.join(home, '.anyagent', 'accounts'));
 		}
@@ -795,14 +870,31 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 	}
 
-	private async guard(ctx: ICodingToolContext, raw: unknown, what: string, access: 'read' | 'change' = 'read'): Promise<IResolvedPath | ICodingToolRun> {
+	private async guard(ctx: ICodingToolContext, raw: unknown, what: string, access: 'read' | 'change' = 'read', onlyLooks = false): Promise<IResolvedPath | ICodingToolRun> {
 		const r = await resolveAllowedPath(this.path, ctx, raw === undefined || raw === null || raw === '' ? (what === 'folder' || what === 'cwd' ? ctx.allowedFolders[0] : raw) : raw, p => this.realpath(p), what, access);
 		if (!isError(r)) {
 			// CI-234: the project map index is read like any project file; only AnyAgent writes it
-			return access === 'change' && isProjectMapIndexPath(r.real) ? fail(PROJECT_MAP_WRITE_REFUSED) : r;
+			if (access !== 'change' || onlyLooks) {
+				return r;
+			}
+			return isProjectMapIndexPath(r.real) ? fail(PROJECT_MAP_WRITE_REFUSED) : await this.readOnlyRefusal(ctx, r.real, String(raw)) ?? r;
 		}
 		// CI-190: a path outside the allowed folders says what is missing, where to add it and to stop
 		return this.refusedPath(ctx, r);
+	}
+
+	/** CI-276: the refusal of a change in a folder that may only be read ("Read only", or the AI that started the run may not change it). */
+	private async readOnlyRefusal(ctx: ICodingToolContext, real: string, named: string): Promise<ICodingToolRun | undefined> {
+		const fold = (p: string) => isMacintosh || isWindows ? p.replace(/\\/g, '/').toLowerCase() : p;
+		const rules = await Promise.all(writeRulesOf(ctx.allowedFolders, ctx.readOnlyFolders).map(async r => ({ ...r, listed: r.path, path: fold((await this.realpath(r.path)) ?? r.path) })));
+		const once = await Promise.all((ctx.changeOnce ?? []).map(async f => ({ path: fold((await this.realpath(f)) ?? f), write: true })));
+		if (ctx.limit ? await ctx.limit.plus(ctx.changeOnce).mayChange(real) : mayWrite([...rules.filter(r => !once.some(o => o.path === r.path)), ...once], fold(real))) {
+			return undefined;
+		}
+		const of = rules.filter(r => mayWrite([{ path: r.path, write: true }], fold(real))).sort((a, b) => b.path.length - a.path.length)[0];
+		const folder = of?.listed ?? this.path.dirname(real);
+		const error = `Refused: "${named}" is in ${folder}, which ${ctx.who} may only read.`;
+		return { ...this.refusedFolders(ctx, [{ kind: 'folder', missing: folder, whereToAdd: ctx.whereToAdd, error }]), ask: { kind: 'readOnly', folder } };
 	}
 
 	async run(toolId: string, args: Record<string, unknown>, ctxIn: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun> {
@@ -1063,7 +1155,7 @@ export class CodingToolsService implements ICodingToolsService {
 			for (const { target } of kills) {
 				if (target.how === 'lister' && !listed.has(target.script)) {
 					// a part of the command that only reads ($(pgrep ...), ps | grep | awk): run now to see the numbers
-					const r = await svc.execShell(generateUuid(), { shell: isMacintosh ? 'zsh' : 'bash', platformShell: true, script: target.script, cwd, ...(processEnv['PATH'] ? { env: { PATH: processEnv['PATH'] } } : {}), timeoutMs: 10000, maxOutputBytes: 1024 * 1024, removeSecretEnv: { keep: [] } });
+					const r = await svc.execShell(generateUuid(), { shell: isMacintosh ? 'zsh' : 'bash', platformShell: true, script: target.script, cwd, ...(processEnv['PATH'] ? { env: { PATH: processEnv['PATH'] } } : {}), timeoutMs: 10000, maxOutputBytes: 1024 * 1024, removeSecretEnv: { keep: [] }, ...insideLimit(ctx) });
 					if (!r.timedOut && r.exitCode !== -1) {
 						listed.set(target.script, [...r.stdout.matchAll(/(?:^|\s)(\d+)(?=\s|$)/g)].map(m => Number(m[1])));
 					}
@@ -1505,7 +1597,7 @@ export class CodingToolsService implements ICodingToolsService {
 		const p = this.path;
 		const git = (cwd: string): GitRead => async args => {
 			try {
-				return await this.instantiationService.invokeFunction(a => a.get(ILocalGitService)).exec(generateUuid(), args, { cwd, timeoutMs: 5000, maxOutputBytes: 1024 * 1024 });
+				return await this.instantiationService.invokeFunction(a => a.get(ILocalGitService)).exec(generateUuid(), args, { cwd, timeoutMs: 5000, maxOutputBytes: 1024 * 1024, ...insideLimit(ctx()) });
 			} catch {
 				return undefined;
 			}
@@ -1596,7 +1688,7 @@ export class CodingToolsService implements ICodingToolsService {
 	private async contentsOf(paths: readonly string[], ctx: ICodingToolContext): Promise<Map<string, string | undefined>> {
 		const out = new Map<string, string | undefined>();
 		for (const path of new Set(paths)) {
-			const g = await this.guard(ctx, path, 'path', 'change');
+			const g = await this.guard(ctx, path, 'path', 'change', true);
 			if (!isRun(g) && !out.has(g.real)) {
 				out.set(g.real, await this.contentForDiff(g.real, ctx));
 			}
@@ -1728,6 +1820,35 @@ export class CodingToolsService implements ICodingToolsService {
 			t = segs.slice(0, k).join(p.sep) || (p.isAbsolute(t) ? p.sep : '.');
 		}
 		return p.isAbsolute(t) ? p.normalize(t) : p.join(dir, t);
+	}
+
+	/**
+	 * CI-276: the files a command writes, by the line itself, that the run may not change. Only where a limit holds the programs (macOS), or in a folder that
+	 * is set to "Read only".
+	 */
+	private async namedOutside(cls: ICommandClass, cwd: string, ctx: ICodingToolContext, limit: IAiRunLimit): Promise<string[]> {
+		const out = new Set<string>();
+		const temp = await this.tempFolders();
+		const p = this.path;
+		for (const item of cls.paths.filter(x => x.role === 'write' && x.does !== 'look')) {
+			const known = CodingToolsService.knownPath(item.path) ?? item.path;
+			const full = this.commandPath(item.base.reduce((d, b) => this.commandPath(d, b), cwd), known);
+			if (/[$`]/.test(full) || full.startsWith('/dev/') || temp.some(t => isInsideFolder(p, full, t))) {
+				continue;
+			}
+			let near = full;
+			let real = await this.realpath(near);
+			while (real === undefined && p.dirname(near) !== near) {
+				near = p.dirname(near);
+				real = await this.realpath(near);
+			}
+			const target = real === undefined ? full : p.join(real, p.relative(near, full));
+			if (temp.some(t => isInsideFolder(p, target, t)) || await limit.mayChange(target) || (!isMacintosh && !(await this.readOnlyRefusal(ctx, target, target)))) {
+				continue;
+			}
+			out.add(target);
+		}
+		return [...out];
 	}
 
 	/** CI-253: the folder refusals of the paths a command names, for a command whose own folder is refused as well. */
@@ -2103,7 +2224,7 @@ export class CodingToolsService implements ICodingToolsService {
 		const at = words.indexOf(sub) + 1;
 		const line = [...words.slice(0, at), ...extra, ...words.slice(at)];
 		try {
-			const r = await service.execShell(generateUuid(), { shell: isMacintosh ? 'zsh' : 'bash', platformShell: true, script: `${line.map(q).join(' ')} 2>/dev/null`, cwd: checked.cwd, ...(processEnv['PATH'] ? { env: { PATH: processEnv['PATH'] } } : {}), timeoutMs: 5000, maxOutputBytes: 2 * 1024 * 1024, removeSecretEnv: { keep: [] } });
+			const r = await service.execShell(generateUuid(), { shell: isMacintosh ? 'zsh' : 'bash', platformShell: true, script: `${line.map(q).join(' ')} 2>/dev/null`, cwd: checked.cwd, ...(processEnv['PATH'] ? { env: { PATH: processEnv['PATH'] } } : {}), timeoutMs: 5000, maxOutputBytes: 2 * 1024 * 1024, removeSecretEnv: { keep: [] }, ...insideLimit(ctx) });
 			if (r.timedOut || r.cancelled || r.exitCode !== 0) {
 				return fallback;
 			}
@@ -2124,7 +2245,7 @@ export class CodingToolsService implements ICodingToolsService {
 	private async reposBefore(svc: ILocalGitService, cls: ICommandClass, checked: { readonly cwd: string; readonly repo?: string }, look: IProtectedLookup, ctx: ICodingToolContext): Promise<IRepoBefore[]> {
 		const roots = new Set<string>(checked.repo ? [checked.repo] : []);
 		for (const item of cls.paths.filter(x => x.role === 'cd' && this.path.isAbsolute(x.path))) {
-			const g = await this.guard(ctx, item.path, 'path', 'change');
+			const g = await this.guard(ctx, item.path, 'path', 'change', true);
 			const root = isRun(g) ? undefined : await this.gitRootOf(g.real, ctx);
 			if (root) {
 				roots.add(root);
@@ -2136,7 +2257,7 @@ export class CodingToolsService implements ICodingToolsService {
 				continue;
 			}
 			const started = Date.now();
-			const state = await this.gitState(svc, root);
+			const state = await this.gitState(svc, root, ctx);
 			if (Date.now() - started > SLOW_GIT_STATE_MS) {
 				this.slowRepos.add(root);
 			}
@@ -2163,9 +2284,9 @@ export class CodingToolsService implements ICodingToolsService {
 	/** Repositories whose state takes too long to ask for around every command. */
 	private readonly slowRepos = new Set<string>();
 
-	private async gitState(svc: ILocalGitService, root: string): Promise<IGitState | undefined> {
+	private async gitState(svc: ILocalGitService, root: string, ctx: ICodingToolContext): Promise<IGitState | undefined> {
 		try {
-			const r = await svc.exec(generateUuid(), GIT_STATE_ARGS, { cwd: root, timeoutMs: 5000, maxOutputBytes: 1024 * 1024 });
+			const r = await svc.exec(generateUuid(), GIT_STATE_ARGS, { cwd: root, timeoutMs: 5000, maxOutputBytes: 1024 * 1024, ...insideLimit(ctx) });
 			return r.exitCode === 0 && !r.stdoutTruncated ? parseGitState(r.stdout) : undefined;
 		} catch {
 			return undefined;
@@ -2182,14 +2303,14 @@ export class CodingToolsService implements ICodingToolsService {
 	}
 
 	/** CI-251: the files a command changed in a repository (without `known`, compared by their contents) and its commits. */
-	private async changedInRepo(svc: ILocalGitService, before: IRepoBefore, isProtected: ProtectedPathTest, known: ReadonlySet<string>): Promise<{ files: IFileBeforeAfter[]; commits: readonly ICommitMade[] }> {
-		const now = await this.gitState(svc, before.root);
+	private async changedInRepo(svc: ILocalGitService, before: IRepoBefore, isProtected: ProtectedPathTest, known: ReadonlySet<string>, ctx: ICodingToolContext): Promise<{ files: IFileBeforeAfter[]; commits: readonly ICommitMade[] }> {
+		const now = await this.gitState(svc, before.root, ctx);
 		if (!now) {
 			return { files: [], commits: [] };
 		}
 		const git: GitRead = async args => {
 			try {
-				return await svc.exec(generateUuid(), args, { cwd: before.root, timeoutMs: 5000, maxOutputBytes: MAX_DIFF_SOURCE_BYTES });
+				return await svc.exec(generateUuid(), args, { cwd: before.root, timeoutMs: 5000, maxOutputBytes: MAX_DIFF_SOURCE_BYTES, ...insideLimit(ctx) });
 			} catch {
 				return undefined;
 			}
@@ -2370,6 +2491,24 @@ export class CodingToolsService implements ICodingToolsService {
 		if (processEnv['PATH']) {
 			env['PATH'] = processEnv['PATH'];
 		}
+		// CI-276: the places outside its folders that it names: allowed with the command, else asked for now (once, not after it ran)
+		const limit = ctx.limit?.plus(ctx.changeOnce);
+		let limited: ILimitedRun | undefined;
+		if (limit) {
+			limited = { action: permissionActionText(RUN_COMMAND_TOOL, { command }), text: command, cwd: g.real, tool: RUN_COMMAND_TOOL, args, stopped: () => token.isCancellationRequested };
+			const named = kind === 'read' ? [] : await this.namedOutside(cls, g.real, ctx, limit);
+			if (named.length) {
+				// (a protected location the user allowed for this call, after the identity check, is not asked for again)
+				const opened = await Promise.all(named.map(async f => !!await this.permissionsService.protectedHit(f, ctx.allowedFolders, ctx.who, undefined, 'change', ctx.workspaceCode, true) && !await ctx.protectedCheck?.(f, 'change')));
+				const ask = outside && (approved || risks.every(r => this.permissionsService.hasProjectGrant(project, `risk:${r}`))) ? [] : named.filter((_f, i) => !opened[i]);
+				const first = ask.length ? await limit.askFirst(limited, ask) : { approved: [] };
+				if (isApproved(first)) {
+					limited = { ...limited, approved: [...first.approved, ...named.filter(f => !ask.includes(f))] };
+				} else {
+					return first;
+				}
+			}
+		}
 		// CI-217 / CI-234: what the excludes or the listing filter really leave out (checked before it runs)
 		const leftBefore = injection.script !== command || listing ? await this.wouldLeaveOut(cls, checked, ctx, injection.script !== command) : [];
 		const compared = ctx.watchedFiles && kind !== 'read' ? await this.contentsOf([...(checked.files ?? []), ...ctx.watchedFiles], ctx) : undefined;
@@ -2380,16 +2519,16 @@ export class CodingToolsService implements ICodingToolsService {
 		const job: ICommandJob = {
 			redirects: cls.paths.filter(x => x.redirect && !!CodingToolsService.knownPath(x.path)).map(x => this.commandPath(x.base.reduce((d, b) => this.commandPath(d, b), g.real), CodingToolsService.knownPath(x.path)!)),
 			id: background ? `bg${++run.lastJob}` : '', opId: generateUuid(), svc, run, command, cwd: g.real, project: project0 ?? g.real, timeoutSec, startedAt: Date.now(), ctx, checked, closed, listing, leftBefore, compared, repos,
-			shown: { stdout: '', stderr: '' }, ownFiles: new Map(), ownCommits: new Set(), edited: new Set(), changed: { files: [], commits: [] }, finished: Promise.resolve(), ...(waited ? { waited } : {})
+			shown: { stdout: '', stderr: '' }, ownFiles: new Map(), ownCommits: new Set(), edited: new Set(), changed: { files: [], commits: [] }, finished: Promise.resolve(), grants: NO_GRANTS, ...(limited ? { limited } : {}), ...(waited ? { waited } : {})
 		};
 		const own = this.ownWritesOf(ctx);
 		const watch = kind === 'read' ? undefined : await own.begin(writeTargetsOf(command, cls, (base, p) => this.commandPath(base.reduce((d, b) => this.commandPath(d, b), g.real), p), CodingToolsService.knownPath));
-		const finished = (async () => {
+		const start = async (): Promise<void> => {
 			let r: IGitExecResult;
 			try {
 				// CI-265: right before the rest of the line runs
 				job.closedNote = closes.byNumber.length ? await this.closeByNumber(svc, closes.byNumber, ctx, look) : undefined;
-				r = await svc.execShell(job.opId, {
+				const run1 = (limit?: IWriteLimit) => svc.execShell(job.opId, {
 					shell: isMacintosh ? 'zsh' : 'bash',
 					platformShell: true,
 					script: waited ? withoutLeadingSleep(script) : script,
@@ -2399,8 +2538,19 @@ export class CodingToolsService implements ICodingToolsService {
 					maxOutputBytes: CODING_LIMITS.commandKeepBytes,
 					keepTail: true,
 					follow: ctx.commandRunId ? { runId: ctx.commandRunId } : { keepId: this.centralCommands },
-					removeSecretEnv: { keep: ctx.keepEnvNames ?? [] }
+					removeSecretEnv: { keep: ctx.keepEnvNames ?? [] },
+					...(limit ? { limit } : {})
 				});
+				if (!limit || !limited) {
+					r = await run1();
+				} else if (background) {
+					// (what it was stopped at is asked when it is looked at: askForJob)
+					r = await run1(await limit.limitFor(limited, job.grants));
+				} else {
+					const end = await limit.run(limited, run1);
+					r = end.result;
+					job.limitNote = end.note;
+				}
 			} catch (err) {
 				if (!background) {
 					if (watch) {
@@ -2425,7 +2575,9 @@ export class CodingToolsService implements ICodingToolsService {
 				}
 			}
 			job.result = r;
-		})();
+		};
+		job.start = start;
+		const finished = start();
 		if (background) {
 			job.finished = finished.catch(() => undefined);
 			run.jobs.set(job.id, job);
@@ -2507,7 +2659,7 @@ export class CodingToolsService implements ICodingToolsService {
 			}
 			const look = job.repos.length ? await this.lookupFor(job.project, job.ctx) : undefined;
 			for (const repo of job.repos) {
-				const found = await this.changedInRepo(job.svc, repo, this.outputTest(look!, job.checked.cwd, repo.root), new Set(job.compared?.keys()));
+				const found = await this.changedInRepo(job.svc, repo, this.outputTest(look!, job.checked.cwd, repo.root), new Set(job.compared?.keys()), job.ctx);
 				files.push(...found.files);
 				commits.push(...found.commits);
 			}
@@ -2561,6 +2713,7 @@ export class CodingToolsService implements ICodingToolsService {
 			...(r.timedOut ? { advice: timeLimitAdvice(r, !!redirected) } : {}),
 			...(job.edited.size ? { changed_meanwhile: `While it ran you changed ${[...job.edited].slice(-5).join(', ')}: it may have used the older version.` } : {}),
 			...(job.waited ? { waited: job.waited } : {}),
+			...(job.limitNote ? { folder_limit: job.limitNote } : {}),
 			...(job.closedNote ? { closed_programs: job.closedNote } : {}),
 			...(processes ? { processes } : {}),
 			// CI-263: memory and CPU of its programs when they stand out, a crash, a stop to protect this computer
@@ -2635,8 +2788,29 @@ export class CodingToolsService implements ICodingToolsService {
 		return fresh;
 	}
 
+	/** CI-276: a command in the background that was stopped outside the folders of the run: asked for now; allowed, it runs again under its number. */
+	private async askForJob(job: ICommandJob): Promise<void> {
+		const limit = job.ctx.limit?.plus(job.ctx.changeOnce);
+		if (!limit || !job.limited || !job.start || !job.result) {
+			return;
+		}
+		const end = await limit.settle(job.limited, job.result, job.grants);
+		job.limitNote = end.note;
+		if (end.again) {
+			job.grants = end.again;
+			job.result = undefined;
+			job.shown = { stdout: '', stderr: '' };
+			job.limitNote = 'The user allowed it, so it runs again from the start.';
+			job.finished = job.start().catch(() => undefined);
+			await raceTimeout(job.finished, BACKGROUND_FIRST_LOOK_MS);
+		}
+	}
+
 	/** A look at a command in the background: its result when it ended, else what it printed since the last look. */
 	private async jobResult(job: ICommandJob): Promise<ICodingToolRun> {
+		if (job.result && !job.told) {
+			await this.askForJob(job);
+		}
 		if (job.result) {
 			return this.commandResult(job, false);
 		}
@@ -2654,6 +2828,7 @@ export class CodingToolsService implements ICodingToolsService {
 			...(file || job.protectedOutput ? { output_file: file ?? PROTECTED_NOT_RECORDED } : {}),
 			...this.freshOutput(job, stdout, stderr),
 			...(redirected ? { output_in_files: redirected } : {}),
+			...(job.limitNote ? { folder_limit: job.limitNote } : {}),
 			next: `Go on with other work. Later: background_id "${job.id}" with wait_sec waits for its end, with stop: true stops it. ${job.ctx.commandRunId ? 'It is stopped when this run ends.' : 'It is stopped at its time limit or when this window closes.'}`
 		});
 		return leftOut.size ? { ...run, leftOut: [...leftOut] } : run;

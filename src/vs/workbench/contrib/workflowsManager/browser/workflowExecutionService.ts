@@ -27,7 +27,10 @@ import { ITicketRunActivityService, workflowTicketFolder } from '../common/ticke
 import { WorkflowRunRecorder } from './ticketRunActivityService.js';
 import { aiPressRefusal, aiPressWorklogRecord, IHumanDecision, IHumanDecisionService, IPendingHumanDecision, publishTicketDecisionsToWorkflow, ticketDecisionAliasPrefix, ticketFolderPathOf } from '../common/humanDecision.js';
 import { TicketWorklogStorage } from '../../workspacesExplorer/browser/ticketWorklogStorage.js';
-import { ITerminalInstance, ITerminalService } from '../../terminal/browser/terminal.js';
+import { ITerminalService } from '../../terminal/browser/terminal.js';
+import { IBlockedAction } from '../../../../platform/git/common/writeLimit.js';
+import { IAiRunLimit, ILimitedRun, ILimitGrants, NO_GRANTS } from '../../aiAgent/common/aiRunLimit.js';
+import { IRunTerminal, LimitedTerminal } from './limitedTerminal.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { getAnyAgentGlobalFolders, IAnyAgentGlobalFolders, toFolderAccessError } from '../../customModules/common/anyagentGlobalPaths.js';
@@ -90,10 +93,10 @@ import { parseRunTicketList, RUN_TICKET_LIST_FILE_NAME } from '../common/ticketR
 import { isActiveRunStatus, markStaleRunInterrupted, settleUnfinishedNodes, stoppedByParentMessage, subWorkflowStoppedByUserMessage } from '../common/workflowRunStop.js';
 import { markStepFinished, markStepRunning, resetStepStates } from '../common/capsuleRunState.js';
 import { detectBackEdges, isBackEdge, mustDrainBeforeStart, reachableFrom } from '../common/workflowScheduling.js';
-import { describeKernelStop, isAbandonedKernelDir, KERNEL_DIR_PREFIX, KERNEL_EXIT_FILE, KERNEL_HEARTBEAT_FILE, KERNEL_READY_FILE, KERNEL_READY_TIMEOUT_MS, KERNEL_STDERR_FILE, kernelDirName, kernelLiveness, kernelRestartFailedMessage, kernelStoppedDuringStepMessage, parseHeartbeatMs, parseKernelExitInfo } from '../common/pythonKernelHealth.js';
+import { definitionsOf, describeKernelStop, isAbandonedKernelDir, KERNEL_DIR_PREFIX, KERNEL_EXIT_FILE, KERNEL_HEARTBEAT_FILE, KERNEL_READY_FILE, KERNEL_READY_TIMEOUT_MS, KERNEL_STDERR_FILE, kernelDirName, kernelLiveness, kernelRestartFailedMessage, kernelStoppedDuringStepMessage, parseHeartbeatMs, parseKernelExitInfo } from '../common/pythonKernelHealth.js';
 import { nodeVariableSkipReason, nodeVariablesToApplyAfterCards, variablesSetByCards } from '../common/workflowNodeVariables.js';
 import { LoopStallTracker, loopConditionFingerprint, loopConditionVariables, loopStalledMessage } from '../common/workflowLoopGuard.js';
-import { isWindows } from '../../../../base/common/platform.js';
+import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { buildInitialRunStates, dropContextVariables, nodesClearedByRun, variablesProducedOnlyByClearedNodes } from '../common/workflowRunStates.js';
 import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
 import { applyStatusAfterWorkflowRun } from './runCompletionStatus.js';
@@ -1003,6 +1006,9 @@ class PythonExpressionEvaluator {
 function noRunInSessionError(runId: string, what: 'resumed' | 'stopped'): string {
 	return `No workflow run with run_id '${runId}' in this app session (a run of an earlier session cannot be ${what}; check the ID with anyagent_get_workflow_state). Nothing was ${what}.`;
 }
+
+/** CI-276: why a kernel starts again after the user allowed a place. */
+const LIMIT_RESTART = 'It starts again with a place the user allowed.';
 
 export class WorkflowExecutionService implements IWorkflowExecutionService {
 	readonly _serviceBrand: undefined;
@@ -2527,7 +2533,11 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	private readonly _pythonKernels = new Map<string, {
 		kernelDir: URI;
 		pythonPath: string;
-		terminal?: ITerminalInstance;
+		terminal?: IRunTerminal;
+		/** CI-276: a run an AI started: what the user allowed its Python besides, and how often it restarted for that. */
+		grants?: ILimitGrants;
+		limitRestarts?: number;
+		cwd?: string;
 		reqCounter: number;
 		stopped: boolean;
 		handledRpcIds: Set<string>;
@@ -2540,6 +2550,9 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		/** CI-157: why this kernel is known to have stopped (raw diagnosis); the next step restarts it. */
 		deadReason?: string;
 	}>();
+	/** CI-276: the Python steps each run (one an AI started) runs now, and the imports, functions and classes of its steps. */
+	private readonly _pythonStepsNow = new Map<string, number>();
+	private readonly _pythonDefinitions = new WeakMap<IWorkflowExecutionRun, string[]>();
 	/** CI-157: one restart at a time per run (parallel branches that all find the kernel gone share it). */
 	private readonly _kernelRestarts = new Map<string, Promise<void>>();
 	/** CI-157: node variable operations already reported as not run (one warning per node and variable per run). */
@@ -5839,6 +5852,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 				// CI-74: a ticket run started by auto run is recorded as started by this workflow
 				opts.runBy = 'Workflow';
 				opts.runByName = run.workflowName;
+				opts.aiLimit = this._callChainOf(run).aiLimit;
 				// CI-136: ticket_type and title are required (an error, never a default "task" / "New Ticket")
 				const createRes = await this.ticketRuntimeService.createTicketForPython(opts as ITicketCreateOptions);
 				if (!createRes.success) {
@@ -7085,7 +7099,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		this._nodeComponentPersistDebounceMap.set(debounceKey, timer);
 	}
 
-	private async _startPythonKernel(run: IWorkflowExecutionRun, customPythonPath?: string, restartCount: number = 0): Promise<void> {
+	private async _startPythonKernel(run: IWorkflowExecutionRun, customPythonPath?: string, restartCount: number = 0, grants: ILimitGrants = NO_GRANTS, limitRestarts = 0): Promise<void> {
 		try {
 			const rawWsUri = URI.parse(run.workflowUri);
 			const workflowDir = rawWsUri.path.endsWith('.workflow.json') || rawWsUri.path.endsWith('.json') || rawWsUri.path.endsWith('.workflow')
@@ -7760,14 +7774,15 @@ finally:
 			const kernelPyUri = URI.joinPath(kernelDir, 'kernel.py');
 			await this.fileService.writeFile(kernelPyUri, VSBuffer.fromString(kernelPyContent));
 
-			const terminal = await this.terminalService.createTerminal({
-				config: {
-					name: `Workflow Python Kernel (${run.runId})`,
-					// CI-155: with a run folder, Python starts inside it (the files it writes are the run's)
-					cwd: run.runFolderUri ? URI.parse(run.runFolderUri).fsPath : workflowDir.fsPath,
-					hideFromUser: true
-				}
-			});
+			// CI-155: with a run folder, Python starts inside it (the files it writes are the run's)
+			const cwd = run.runFolderUri ? URI.parse(run.runFolderUri).fsPath : workflowDir.fsPath;
+			// CI-276: an AI started the run: its Python runs inside the limit of that AI
+			const limit = this._kernelLimitOf(run);
+			const limited = limit && { ...this._kernelProgram(run, 'the Python steps'), cwd, own: [kernelDir.fsPath] };
+			const inLimit = limited && new LimitedTerminal(this.ticketRuntimeService.localPrograms(), {
+				run: async (r, start) => ({ result: await start(await limit.limitFor(r, grants)), waitedMs: 0 })
+			}, limited, { cwd });
+			const terminal: IRunTerminal = inLimit ?? await this.terminalService.createTerminal({ config: { name: `Workflow Python Kernel (${run.runId})`, cwd, hideFromUser: true } });
 
 			// CI-157: on macOS / Linux the shell is replaced by Python (exec), so the terminal reports when Python itself ends
 			// (killed, crashed, out of memory) and with which exit code, instead of the run waiting for an answer forever
@@ -7809,9 +7824,21 @@ finally:
 					lastSyncedVars: initialSyncedVars,
 					restartCount,
 					exitState,
-					exitListener
+					exitListener,
+					...(limit ? { grants, limitRestarts, cwd } : {})
 				});
 				this._emitLog(run, 'info', `[Python Kernel] Started persistent Python runtime (${pythonPath})${restartCount > 0 ? ` (restart ${restartCount})` : ''}`);
+			} else if (limited && inLimit?.result?.limitFailed && !grants.unlimited) {
+				// CI-276: it did not run: the user may let it run without the limit
+				exitListener.dispose();
+				terminal.dispose();
+				const end = await limit.settle(limited, inLimit.result, grants);
+				try { await this.fileService.del(kernelDir, { recursive: true }); } catch { }
+				if (end.again) {
+					return this._startPythonKernel(run, customPythonPath, restartCount + 1, end.again, limitRestarts + 1);
+				}
+				this._lastKernelStartError.set(run.runId, end.note ?? inLimit.result.limitFailed);
+				this._emitLog(run, 'warn', `[Python Kernel] ${end.note ?? inLimit.result.limitFailed}`);
 			} else {
 				const diagnosis = await this._diagnoseKernelStop(kernelDir, exitState);
 				exitListener.dispose();
@@ -7829,6 +7856,7 @@ finally:
 
 	private async _shutdownPythonKernel(runId: string): Promise<void> {
 		this._lastKernelStartError.delete(runId);
+		this._pythonStepsNow.delete(runId);
 		const kernel = this._pythonKernels.get(runId);
 		if (!kernel) { return; }
 		kernel.stopped = true;
@@ -7892,7 +7920,7 @@ finally:
 	 * CI-157: the run's kernel stopped before a step: start a new one (in a new folder), once, shared by every branch that
 	 * finds it stopped. Throws a plain error (with the raw reason) when no new kernel could be started.
 	 */
-	private async _restartPythonKernel(run: IWorkflowExecutionRun, node: IFlowchartNode, deadKernel: { kernelDir: URI; pythonPath: string; terminal?: ITerminalInstance; restartCount?: number; exitState?: { exited: boolean; exitCode?: number }; exitListener?: IDisposable; deadReason?: string; stopped: boolean }): Promise<void> {
+	private async _restartPythonKernel(run: IWorkflowExecutionRun, node: IFlowchartNode, deadKernel: { kernelDir: URI; pythonPath: string; terminal?: IRunTerminal; grants?: ILimitGrants; limitRestarts?: number; restartCount?: number; exitState?: { exited: boolean; exitCode?: number }; exitListener?: IDisposable; deadReason?: string; stopped: boolean }): Promise<void> {
 		let pending = this._kernelRestarts.get(run.runId);
 		if (!pending && this._pythonKernels.get(run.runId) !== deadKernel) {
 			return; // another branch already replaced it
@@ -7900,16 +7928,16 @@ finally:
 		if (!pending) {
 			pending = (async () => {
 				const reason = deadKernel.deadReason || await this._diagnoseKernelStop(deadKernel.kernelDir, deadKernel.exitState);
-				this._emitLog(run, 'warn', `[Python Kernel] Kernel process not ready; automatically restarting Python runtime. Original error: ${reason}`, { nodeId: node.id });
+				this._emitLog(run, reason === LIMIT_RESTART ? 'info' : 'warn', reason === LIMIT_RESTART ? '[Python Kernel] Python starts again.' : `[Python Kernel] Kernel process not ready; automatically restarting Python runtime. Original error: ${reason}`, { nodeId: node.id });
 				this.logService.warn(`[WorkflowExecution] Python kernel of run ${run.runId} stopped; restarting. ${reason}`);
 				deadKernel.exitListener?.dispose();
 				try { deadKernel.terminal?.dispose?.(); } catch { }
 				try { await this.fileService.del(deadKernel.kernelDir, { recursive: true }); } catch { }
 				const nextCount = (deadKernel.restartCount || 0) + 1;
-				if (nextCount > 3) {
+				if (nextCount - (deadKernel.limitRestarts ?? 0) > 3) {
 					throw new Error(kernelRestartFailedMessage(`The Python runtime already stopped ${nextCount - 1} times in this run. Last reason: ${reason}`));
 				}
-				await this._startPythonKernel(run, deadKernel.pythonPath, nextCount);
+				await this._startPythonKernel(run, deadKernel.pythonPath, nextCount, deadKernel.grants, deadKernel.limitRestarts);
 				const fresh = this._pythonKernels.get(run.runId);
 				if (!fresh || fresh === deadKernel || fresh.stopped) {
 					throw new Error(kernelRestartFailedMessage(this._lastKernelStartError.get(run.runId) || reason));
@@ -7921,6 +7949,23 @@ finally:
 		await pending;
 	}
 
+	/** CI-276: the limit of the AI that started the run (macOS: only there the system holds programs to it). */
+	private _kernelLimitOf(run: IWorkflowExecutionRun): IAiRunLimit | undefined {
+		return isMacintosh ? this._callChainOf(run).aiLimit : undefined;
+	}
+
+	private _kernelProgram(run: IWorkflowExecutionRun, now: string, code = ''): ILimitedRun {
+		return {
+			action: `Run the Python steps of the workflow "${run.workflowName}"${code ? ` (now: ${now})` : ''}`, text: code || now,
+			...(run.runFolderUri ? { approved: [URI.parse(run.runFolderUri).fsPath] } : {}),
+			stopped: () => this._cancelledRuns.has(run.runId) || run.status === 'stopped'
+		};
+	}
+
+	/**
+	 * One Python step. CI-276: in a run an AI started, what the limit stopped in the step is asked for; allowed, Python starts
+	 * again with it and the step runs again with the variables it had.
+	 */
 	private async _executeInPythonKernel(
 		run: IWorkflowExecutionRun,
 		node: IFlowchartNode,
@@ -7929,6 +7974,105 @@ finally:
 		pathStep: IWorkflowPathStep | undefined,
 		code: string,
 		mode: 'exec' | 'eval' = 'exec'
+	): Promise<unknown> {
+		const limit = this._kernelLimitOf(run);
+		if (!limit) {
+			return this._executePythonStep(run, node, stepIndex, state, pathStep, code, mode);
+		}
+		for (let asked = 0; ; asked++) {
+			const undo = new Map<string, unknown>();
+			let value: unknown;
+			let error: Error | undefined;
+			while (this._kernelRestarts.has(run.runId)) {
+				await this._kernelRestarts.get(run.runId)!.catch(() => undefined);
+			}
+			this._pythonStepsNow.set(run.runId, (this._pythonStepsNow.get(run.runId) ?? 0) + 1);
+			try {
+				value = await this._executePythonStep(run, node, stepIndex, state, pathStep, code, mode, undo);
+			} catch (err) {
+				error = err instanceof Error ? err : new Error(String(err));
+			} finally {
+				this._pythonStepsNow.set(run.runId, (this._pythonStepsNow.get(run.runId) ?? 1) - 1);
+			}
+			const kernel = this._pythonKernels.get(run.runId);
+			const blocked = await this._kernelBlocked(kernel?.terminal);
+			const end = !kernel || asked >= 8 || (!blocked.length && !error) ? {} : await limit.settle(
+				{ ...this._kernelProgram(run, stepIndex >= 0 ? `node "${node.label || node.id}", step ${stepIndex + 1}` : `node "${node.label || node.id}"`, code), cwd: kernel.cwd },
+				{ exitCode: error ? 1 : 0, stdout: '', stderr: error?.message ?? '', blocked }, kernel.grants ?? NO_GRANTS);
+			if (end.again && kernel) {
+				for (const [name, before] of undo) {
+					if (before === undefined) {
+						delete run.contextVariables[name];
+					} else {
+						run.contextVariables[name] = before;
+					}
+				}
+				this._emitLog(run, 'info', '[Python Kernel] You allowed it, so Python starts again with this and the step runs again.', { nodeId: node.id });
+				await this._restartKernelWith(run, node, kernel, end.again);
+				continue;
+			}
+			if (end.note && (end.denied || error)) {
+				this._emitLog(run, 'warn', `[Python Kernel] ${end.note}`, { nodeId: node.id });
+			}
+			if (!error && mode === 'exec') {
+				const defined = definitionsOf(code);
+				if (defined) {
+					this._pythonDefinitions.set(run, [...this._pythonDefinitions.get(run) ?? [], defined]);
+				}
+			}
+			if (error) {
+				throw end.note ? new Error(`${error.message}\n${end.note}`) : error;
+			}
+			return value;
+		}
+	}
+
+	private async _kernelBlocked(terminal: IRunTerminal | undefined): Promise<readonly IBlockedAction[]> {
+		if (!(terminal instanceof LimitedTerminal) || !terminal.operation) {
+			return [];
+		}
+		try {
+			return terminal.result?.blocked ?? await this.ticketRuntimeService.localPrograms().commandBlocked(terminal.operation);
+		} catch {
+			return [];
+		}
+	}
+
+	/** Starts Python again with more places it may change, once the steps of other branches are done. */
+	private async _restartKernelWith(run: IWorkflowExecutionRun, node: IFlowchartNode, kernel: { grants?: ILimitGrants; limitRestarts?: number; deadReason?: string; kernelDir: URI; pythonPath: string; stopped: boolean }, grants: ILimitGrants): Promise<void> {
+		await this._kernelRestarts.get(run.runId);
+		if (this._pythonKernels.get(run.runId) !== kernel) {
+			// another branch started it again meanwhile: this step runs in that one (and is asked for again when needed)
+			return;
+		}
+		kernel.grants = grants;
+		kernel.limitRestarts = (kernel.limitRestarts ?? 0) + 1;
+		const idle = (async () => {
+			while ((this._pythonStepsNow.get(run.runId) ?? 0) > 0 && !this._cancelledRuns.has(run.runId)) {
+				await new Promise(r => setTimeout(r, 50));
+			}
+		})();
+		this._kernelRestarts.set(run.runId, idle);
+		await idle;
+		this._kernelRestarts.delete(run.runId);
+		kernel.deadReason = LIMIT_RESTART;
+		await this._restartPythonKernel(run, node, kernel);
+		// (variables come from the run; what earlier steps imported and defined is run again)
+		for (const code of this._pythonDefinitions.get(run) ?? []) {
+			await this._executePythonStep(run, node, -1, undefined, undefined, code).catch(() => undefined);
+		}
+	}
+
+	private async _executePythonStep(
+		run: IWorkflowExecutionRun,
+		node: IFlowchartNode,
+		stepIndex: number,
+		state: IWorkflowNodeExecutionState | undefined,
+		pathStep: IWorkflowPathStep | undefined,
+		code: string,
+		mode: 'exec' | 'eval' = 'exec',
+		/** The variables it changes, as they were before (CI-276). */
+		undo?: Map<string, unknown>
 	): Promise<unknown> {
 		let kernel = this._pythonKernels.get(run.runId);
 		if (!kernel || kernel.stopped) {
@@ -8101,6 +8245,7 @@ finally:
 							if (WorkflowExecutionService.RESERVED_CONTEXT_ALIAS_KEYS.has(vk) || vk.startsWith('@')) {
 								continue;
 							}
+							undo?.set(vk, run.contextVariables[vk]);
 							run.contextVariables[vk] = vv;
 							delete run.contextVariables[`@${vk}`];
 							kernel.lastSyncedVars.set(vk, vv);
@@ -8372,6 +8517,7 @@ finally:
 				// CI-74: a ticket run started by auto run is recorded as started by this workflow
 				opts.runBy = 'Workflow';
 				opts.runByName = run.workflowName;
+				opts.aiLimit = this._callChainOf(run).aiLimit;
 				// CI-136: ticket_type and title are required (an error, never a default "task" / "New Ticket")
 				const createRes = await this.ticketRuntimeService.createTicketForPython(opts as ITicketCreateOptions);
 				if (!createRes.success) {

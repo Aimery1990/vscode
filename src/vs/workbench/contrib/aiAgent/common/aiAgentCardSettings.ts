@@ -9,7 +9,7 @@ import { AI_AGENT_PERMISSIONS } from './aiAgentToolGroups.js';
 
 /*
  * ANYAG-0882: the settings of an AI Agent card as an AI gives them to anyagent_edit_components, in plain names (goal,
- * rules, tools, folders, model, thinking, auto_model, max_steps, max_tokens, time_limit_sec, answer_format) or in the
+ * rules, tools, folders, read_only_folders (those of the folders it may only read), model, thinking, auto_model, max_steps, max_tokens, time_limit_sec, answer_format) or in the
  * stored names (agentGoal ...). Turned into the stored names; "No limit" (or 0 / null / "none") is 0. Every name the
  * card does not know is an error (nothing is changed), so a typo never silently drops a setting.
  */
@@ -17,7 +17,7 @@ import { AI_AGENT_PERMISSIONS } from './aiAgentToolGroups.js';
 const ALIASES: Readonly<Record<string, string>> = {
 	goal: 'agentGoal', rules: 'agentInstructions', instructions: 'agentInstructions',
 	tools: 'agentTools', permissions: 'agentTools',
-	folders: 'agentFolders', use_workspace_folder: 'agentUseWorkspaceFolder',
+	folders: 'agentFolders', read_only_folders: 'agentReadOnlyFolders', use_workspace_folder: 'agentUseWorkspaceFolder',
 	model: 'targetModel', provider: 'targetProvider', credential_id: 'targetCredentialId',
 	thinking: 'agentEffort', effort: 'agentEffort', thinking_strength: 'agentEffort',
 	auto_model: 'agentAutoModel', choose_model_automatically: 'agentAutoModel',
@@ -29,7 +29,7 @@ const ALIASES: Readonly<Record<string, string>> = {
 	scope: 'agentScope', context_cards: 'agentContextCards'
 };
 
-const KNOWN = new Set(['agentGoal', 'agentInstructions', 'agentContextCards', 'targetProvider', 'targetModel', 'targetCredentialId', 'agentEffort', 'agentTools', 'agentScope', 'agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens', 'agentAnswerFormat', 'agentAnswerSchema', 'agentFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv', 'agentAutoModel', 'outputVariableName', 'disabled', 'ignoreError']);
+const KNOWN = new Set(['agentGoal', 'agentInstructions', 'agentContextCards', 'targetProvider', 'targetModel', 'targetCredentialId', 'agentEffort', 'agentTools', 'agentScope', 'agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens', 'agentAnswerFormat', 'agentAnswerSchema', 'agentFolders', 'agentReadOnlyFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv', 'agentAutoModel', 'outputVariableName', 'disabled', 'ignoreError']);
 const LIMITS = new Set(['agentMaxSteps', 'agentMaxTokens', 'agentTimeLimitSec']);
 
 /** CI-208: the stored name of an AI Agent setting named in plain words ("goal" -> agentGoal); unknown names unchanged. */
@@ -124,7 +124,7 @@ export function aiAgentSettingsFromAi(raw: Readonly<Record<string, unknown>>): {
 			}
 			continue;
 		}
-		if (k === 'agentFolders' || k === 'agentContextCards' || k === 'agentKeepEnv') {
+		if (k === 'agentFolders' || k === 'agentReadOnlyFolders' || k === 'agentContextCards' || k === 'agentKeepEnv') {
 			out[k] = (Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[,\n]/) : []).map(x => String(x).trim()).filter(Boolean);
 			continue;
 		}

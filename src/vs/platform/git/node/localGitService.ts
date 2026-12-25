@@ -7,7 +7,7 @@ import * as cp from 'child_process';
 import { CancellationError } from '../../../base/common/errors.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { ICommandOutputSoFar, ICommandRunEnd, IGitExecOptions, IGitExecResult, IGitPullOptions, ILocalGitService, IProgramNews, IRunningProgram, IShellExecRequest } from '../common/localGitService.js';
-import { IWriteLimit } from '../common/writeLimit.js';
+import { IBlockedAction, IWriteLimit } from '../common/writeLimit.js';
 import { createCommandOutputFolder } from './commandOutputFolder.js';
 import { IRunningGitCommand, startGitCommand } from './gitCommandRunner.js';
 import { ILimitedProgram, LimitedPrograms } from './limitedPrograms.js';
@@ -21,6 +21,8 @@ export class LocalGitService implements ILocalGitService {
 
 	private _runningProcesses = new Map<string, cp.ChildProcess>();
 	private _runningCommands = new Map<string, IRunningGitCommand>();
+	/** CI-276: those with a limit. */
+	private readonly _limitedCommands = new Map<string, ILimitedProgram>();
 	/** CI-189: operations cancelled before they started (the cancel overtook the start): killed as soon as they start. */
 	private _cancelledEarly = new Set<string>();
 
@@ -209,6 +211,9 @@ export class LocalGitService implements ILocalGitService {
 		const followed = request.follow ? this._started?.follow(followId, generateUuid(), request.script, { cwd: request.cwd, stop: () => running.kill() }) : undefined;
 		const running = startShellCommand(followed ? { ...request, env: { ...request.env, ...followed.env } } : request, followed, limited);
 		this._runningCommands.set(operationId, running);
+		if (limited) {
+			this._limitedCommands.set(operationId, limited);
+		}
 		if (this._cancelledEarly.delete(operationId)) {
 			running.kill();
 		}
@@ -227,6 +232,7 @@ export class LocalGitService implements ILocalGitService {
 				};
 			} finally {
 				this._runningCommands.delete(operationId);
+				this._limitedCommands.delete(operationId);
 				if (followed && !runId && !request.follow?.keepId) {
 					this._started?.forget(followId);
 				}
@@ -246,6 +252,10 @@ export class LocalGitService implements ILocalGitService {
 
 	async commandOutput(operationId: string): Promise<ICommandOutputSoFar | undefined> {
 		return this._runningCommands.get(operationId)?.output?.();
+	}
+
+	async commandBlocked(operationId: string): Promise<readonly IBlockedAction[]> {
+		return await this._limitedCommands.get(operationId)?.stoppedSoFar() ?? [];
 	}
 
 	createCommandOutputFolder(): Promise<string> {

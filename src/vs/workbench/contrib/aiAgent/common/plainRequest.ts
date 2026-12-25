@@ -7,6 +7,7 @@ import { CommandEffect, ICommandAct } from './commandActs.js';
 import { classifyCommand, ICommandClass, RiskKind } from './commandKind.js';
 import { IPermissionRequest, READ_TOOLS, requestFolders } from './permissionRequest.js';
 import { protectedPlaceWords } from './agentProtection.js';
+import type { ILimitRequest } from './aiRunLimit.js';
 
 /*
  * UI-210 (ANYAG-1055): a permission request in plain words, the same everywhere (the card, the notification, the chat,
@@ -228,7 +229,24 @@ function componentFacts(args: Readonly<Record<string, unknown>>, r: Pick<IPermis
 	return { effects: new Set(['run']), programs: [/python/.test(type) ? 'a Python script' : type || 'a component'], places: [], blind: true };
 }
 
+/** CI-276: a program of the run was stopped outside the folders the run may change, or names a place there. */
+function limitFacts(limit: ILimitRequest): IFacts {
+	const again = limit.ran ? ['AnyAgent stopped it there. If you allow it, it runs again from the start.'] : [];
+	const change = limit.paths.map(p => place('Change', p));
+	const facts = (title: string, does: readonly string[], level: PlainLevel, places: IPlainPlace[]): IFacts => ({ effects: new Set(), programs: [], places, blind: false, title, does: [...does, ...again], level });
+	const runs = `${limit.action.charAt(0).toLowerCase()}${limit.action.slice(1)}`;
+	switch (limit.what) {
+		case 'files': return facts('Wants to change files outside its folders', [`Changes files outside the folders it may change, when it ${runs.replace(/^run /, 'runs ')}.`], 'care', change);
+		case 'git': return facts('Wants to change git hooks or settings', ['Changes git hooks or settings of a project. What is written there can start programs later by itself.'], 'danger', change);
+		case 'outside': return facts(`Wants to ${limit.paths.join(' and to ')}`, ['This one program then runs without the folder limit. It can change any of your files.'], 'danger', []);
+		case 'failed': return facts('Wants to run without the folder limit', ['AnyAgent could not keep this program to its folders, so it did not run.', 'If you allow it, this one program runs without the limit. It can change any of your files.'], 'danger', []);
+	}
+}
+
 function toolFacts(r: IPermissionRequest): IFacts {
+	if (r.limit && r.kind !== 'protected') {
+		return limitFacts(r.limit);
+	}
 	const args = argsOf(r);
 	const at = (p: string) => p ? absolute(p, [], r) ?? p : '';
 	const path = at(str(args.path) || str(args.folder));
@@ -283,10 +301,16 @@ function coversOf(r: IPermissionRequest, facts: IFacts): string {
 		return '"Allow access…" lets you choose, after your PIN or Touch ID, what to allow and for how long.';
 	}
 	if (!r.alwaysLabel) {
+		if (r.limit) {
+			return 'It is only for this one time. AnyAgent asks again next time.';
+		}
 		return r.kind === 'confirm' ? 'It is asked again only when the script changes.' : 'AnyAgent asks every time for this.';
 	}
 	switch (r.kind) {
 		case 'folder':
+			if (r.limit || r.readOnly) {
+				return `"Always allow" covers: changing files in ${requestFolders(r).join(', ')}. For ${whom}, until you set the folder to "Read only" or remove it in its settings.`;
+			}
 			return `"Always allow" covers: ${r.outside ? 'looking at and changing files in' : 'using'} ${requestFolders(r).join(', ')}. For ${whom}, until you remove the folder in its settings.`;
 		case 'scope':
 			return `"Always allow" covers: changing every ticket of the card's own workspace. For ${whom}, until you change it in its settings.`;
@@ -348,7 +372,7 @@ export function plainRequest(r: IPermissionRequest): IPlainRequest {
 	// what is only read next to a change is in the list of places, not in the sentences
 	const told = effects.length > 1 ? effects.filter(e => e !== 'look') : effects;
 	const isOutside = !!r.outside || r.kind === 'folder' || !!r.risks?.includes('outside');
-	const outside = isOutside ? ' outside this project' : '';
+	const outside = r.readOnly ? ' in a folder set to "Read only"' : isOutside ? ' outside this project' : '';
 	let title = f.title ?? `${TITLES[told[0] ?? 'run']}${told[0] === 'look' || told[0] === 'change' || told[0] === 'delete' ? outside : ''}`;
 	const files = f.places.filter(p => p.verb === 'Look at' || p.verb === 'Change' || p.verb === 'Delete');
 	if (!f.title && !f.blind && files.length === 1 && /\.[A-Za-z0-9]{1,8}$/.test(files[0].text)) {

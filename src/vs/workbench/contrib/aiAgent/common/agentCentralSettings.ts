@@ -18,6 +18,8 @@ export const CENTRAL_ALSO_ALLOWED_SETTING = 'anyagent.agentCentral.alsoAllowed';
 export const CENTRAL_ALSO_ALLOWED_IDS: readonly string[] = ['files.create', 'files.change', 'files.delete', 'commands.run'];
 /** Agent Central: folders it may use besides the open workspace folders. */
 export const CENTRAL_CODING_FOLDERS_SETTING = 'anyagent.agentCentral.codingFolders';
+/** CI-276: those of the coding folders that Agent Central may only read. */
+export const CENTRAL_READ_ONLY_FOLDERS_SETTING = 'anyagent.agentCentral.readOnlyFolders';
 /** CI-189: Agent Central may run SSH components (commands on other computers). Default off. */
 export const CENTRAL_SSH_SETTING = 'anyagent.agentCentral.sshComponents';
 /** CI-189: Agent Central may run Browser components and HTTP requests that send data. Default off. */

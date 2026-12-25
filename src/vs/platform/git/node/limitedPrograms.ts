@@ -148,6 +148,17 @@ export class LimitReports {
 		return this.ready;
 	}
 
+	/** While it runs: what the system stopped since the last look. */
+	async take(tag: string): Promise<IBlockedAction[]> {
+		if (await this.ready) {
+			await this.mark(1500);
+		}
+		const found = this.found.get(tag);
+		const now = [...found?.values() ?? []];
+		found?.clear();
+		return now;
+	}
+
 	/** After it ended: what the system stopped. */
 	async end(tag: string): Promise<IBlockedAction[]> {
 		if (await this.ready) {
@@ -244,6 +255,8 @@ export interface ILimitedProgram {
 	readonly env: Readonly<Record<string, string>>;
 	/** The program and its arguments, inside the limit; `error`: the limit cannot be put on, so it must not run. */
 	wrap(executable: string, args: readonly string[]): Promise<{ readonly executable: string; readonly args: readonly string[]; readonly error?: undefined } | { readonly error: string }>;
+	/** While it runs: what the system stopped since the last look. */
+	stoppedSoFar(): Promise<readonly IBlockedAction[]>;
 	/** Its result with what the system stopped. */
 	ended(result: IGitExecResult): Promise<IGitExecResult>;
 }
@@ -266,7 +279,8 @@ export class LimitedPrograms {
 		let resolved: IResolvedWriteLimit | undefined;
 		let reporting: Promise<boolean> | undefined;
 		return {
-			env: { [INSIDE_LIMIT_ENV]: '1' },
+			// (git status and the like do not refresh the index of a repository on the way)
+			env: { [INSIDE_LIMIT_ENV]: '1', GIT_OPTIONAL_LOCKS: '0' },
 			wrap: async (executable, args) => {
 				try {
 					resolved = await resolveWriteLimit(limit, cwd, this.places);
@@ -281,6 +295,7 @@ export class LimitedPrograms {
 					return { error: err instanceof Error ? err.message : String(err) };
 				}
 			},
+			stoppedSoFar: async () => reporting && await reporting ? this.reports.take(tag) : [],
 			ended: async result => {
 				if (!reporting || !resolved) {
 					return result;
