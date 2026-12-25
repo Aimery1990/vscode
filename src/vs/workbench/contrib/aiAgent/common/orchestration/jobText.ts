@@ -125,17 +125,21 @@ export function planWords(t: IJobTask, p: Pick<IJobPlan, 'at' | 'why' | 'differs
 	return { why: say(p.why), differs: say(p.differs), basis: say(p.basis) };
 }
 
-const IDS = /\bT\d+(?:\.\d+)*(?:\/S\d+(?:\/C\d+)?)?\b/g;
+/** The ids of tasks, steps and tests in a text. */
+export const JOB_IDS = /\bT\d+(?:\.\d+)*(?:\/S\d+(?:\/C\d+)?)?\b/g;
+
+/** What a text says instead of an id: "T2", "T2, step 3", a test by what it proves. Undefined: there is no such place. */
+export function placeName(job: IJob, id: string): string | undefined {
+	if (!id.includes('/')) {
+		return taskOf(job, id)?.id;
+	}
+	const c = caseOf(job, id);
+	return c ? `"${c.what}"` : stepOf(job, id)?.id === id ? stepName(job, id) || 'the step' : undefined;
+}
 
 /** The text with the names of the steps and tests it means by their ids; `tasks`: also those of the tasks, for a text that is read without the list of them. */
 export function withNames(job: IJob, text: string, tasks = job.tasks.length === 1): string {
-	const named = text.replace(IDS, id => {
-		if (!id.includes('/')) {
-			return tasks && taskOf(job, id) ? `"${taskOf(job, id)!.title}"` : id;
-		}
-		const c = caseOf(job, id);
-		return c ? `"${c.what}"` : stepOf(job, id)?.id === id ? stepName(job, id) || 'the step' : id;
-	});
+	const named = text.replace(JOB_IDS, id => !id.includes('/') ? tasks && taskOf(job, id) ? `"${taskOf(job, id)!.title}"` : id : placeName(job, id) ?? id);
 	// (some reasons have the name already: "Needs T2 (Read the file)")
 	return tasks ? job.tasks.reduce((t, { title }) => t.replaceAll(`"${title}" (${title})`, `"${title}"`), named) : named;
 }
@@ -143,6 +147,11 @@ export function withNames(job: IJob, text: string, tasks = job.tasks.length === 
 /** A split task, then its parts. */
 export function tasksInOrder(job: IJob, parent?: string): IJobTask[] {
 	return job.tasks.filter(t => t.parent === parent).flatMap(t => [t, ...tasksInOrder(job, t.id)]);
+}
+
+/** Where a task comes from that is not of the first plan ("" for those). */
+export function taskOrigin(t: Pick<IJobTask, 'parent' | 'by' | 'repairs'>): string {
+	return t.parent ? `a part of ${t.parent}` : t.by === 'acceptance' ? 'added by the final check' : t.by === 'repair' ? `added because the result of ${t.repairs ?? 'another task'} was not enough` : '';
 }
 
 /** What a task gets from another one, in words. */
@@ -202,7 +211,7 @@ export function notChecked(s: IJobStep): string[] {
 }
 
 /** How many tests a check runs: those of the step; with the last step of the plan also what a program can test of the steps before it. */
-function testsToRun(job: IJob, step: IJobStep): number {
+export function testsToRun(job: IJob, step: IJobStep): number {
 	const t = taskOf(job, taskOfId(step.id));
 	const plan = t ? planSteps(t) : [];
 	const before = plan.at(-1) === step ? plan.slice(0, -1).flatMap(countedCases).filter(c => c.how === 'command' || c.how === 'file') : [];
@@ -243,14 +252,11 @@ function reportFields(a: IJobAttempt): { text?: string; lines: string[] } {
 	return { text: [how, r.text].filter(Boolean).join(': '), lines: [...r.selfTest.map(t => `Its own test: ${t}`), ...r.problems.map(t => `A problem it named: ${t}`)] };
 }
 
-/** The decision about the step `on` with who took it, why, and what comes next. */
-function decisionFields(job: IJob, on: string, j: IJudgment): { text: string; lines: string[] } {
-	const { label, by } = decisionWords(j);
+/** Why the step `on` was judged like this, what comes next and what that rests on. */
+export function judgmentFields(job: IJob, on: string, j: IJudgment): { readonly why: string; readonly lines: readonly string[] } {
 	const say = (text: string) => wholeIds(taskOf(job, taskOfId(on)), on, text);
-	// (the reason of a rule is a text of the program: "All 4 tests passed")
-	const why = j.by === 'rule' ? j.why.charAt(0).toLowerCase() + j.why.slice(1) : say(j.why);
 	return {
-		text: `${label}. ${sentence(`${by}${why ? `: ${why}` : ''}`)}`,
+		why: say(j.why),
 		lines: [
 			...(j.next ? [`Next: ${say(j.next)}`] : []),
 			...(j.causes.length ? [`Cause: ${j.causes.map(c => CAUSE_LABELS[c]).join('; ')}`] : []),
@@ -259,6 +265,15 @@ function decisionFields(job: IJob, on: string, j: IJudgment): { text: string; li
 			...(j.corrected ? [`Corrected by the program: ${j.corrected}`] : [])
 		]
 	};
+}
+
+/** The same with the decision and who took it in front. */
+function decisionFields(job: IJob, on: string, j: IJudgment): { text: string; lines: readonly string[] } {
+	const { label, by } = decisionWords(j);
+	const { why, lines } = judgmentFields(job, on, j);
+	// (the reason of a rule is a text of the program: "All 4 tests passed")
+	const reason = j.by === 'rule' ? why.charAt(0).toLowerCase() + why.slice(1) : why;
+	return { text: `${label}. ${sentence(`${by}${reason ? `: ${reason}` : ''}`)}`, lines };
 }
 
 export interface IStepField {
@@ -344,7 +359,7 @@ export function historyLine(job: IJob, ev: JobEvent): IHistoryLine | undefined {
 			return r && ev.state !== 'open' ? line('test', `${r.id} ${r.title}: ${sentences(REQUIREMENT_LABELS[ev.state], ev.missing ? `Missing: ${ev.missing}` : ev.why)}`) : undefined;
 		}
 		case 'task':
-			return line('plan', `Task ${ev.id}${ev.parent ? `, a part of ${ev.parent}` : ev.by === 'acceptance' ? ', added by the final check' : ev.by === 'repair' ? `, added because the result of ${ev.repairs ?? 'another task'} was not enough` : ''}: ${ev.title}`);
+			return line('plan', `Task ${ev.id}${taskOrigin(ev) && `, ${taskOrigin(ev)}`}: ${ev.title}`);
 		case 'task_state': {
 			const small = ev.state === 'draft' || (ev.state === 'ready' && !ev.why);
 			// ("Waits for T2", "Not needed: ..." say the state themselves)
@@ -501,6 +516,8 @@ function taskText(job: IJob, t: IJobTask): string[] {
 		...indented([
 			...stateLine(state),
 			...(t.why ? [`Why: ${t.why}`] : []),
+			...(taskOrigin(t) ? [`Where from: ${taskOrigin(t)}`] : []),
+			...(t.join ? [`Put together at the end: ${t.join}`] : []),
 			...(t.serves.length ? [`For: ${t.serves.join(', ')}`] : []),
 			...list('Done when', t.doneWhen),
 			...(t.changes.length ? [`Files: ${t.changes.join(', ')}`] : []),

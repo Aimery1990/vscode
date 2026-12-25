@@ -9,7 +9,7 @@ import { notRunHead, notRunOf, notRunReason, SKIPPED_READ_WORDS } from '../../ai
 import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { $, append, clearNode, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { IAiAgentRunInProgress, interruptedRunText } from '../../aiAgent/common/aiAgentRunInProgress.js';
-import { IAiAgentLiveRun } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { aiAgentLiveRuns, IAiAgentLiveRun } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { DrawBudget, drawKeyed, IKeyedPart, objectSig } from '../../aiAgent/browser/liveDraw.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
 import { copyIconButton as sharedCopyIconButton, showCopied } from '../../../browser/copyIconButton.js';
@@ -40,6 +40,12 @@ import { intentStepLinks, LAZY_FROM, renderIntentTimeline, rowsToDraw, treeKey }
 import { appendAnswerWithStepLinks, appendWithStepLinks, IStepLinks, linkOwnStepLines } from '../../aiAgent/browser/stepLinks.js';
 import { IOutputFormatHost, OutputFormatView } from './outputFormatView.js';
 import { IIntentTimeline, readIntentTimeline } from '../../aiAgent/common/intentPlan.js';
+import { IJobQuestion, JobStore } from '../../aiAgent/common/orchestration/jobModel.js';
+import { IJobRef } from '../../aiAgent/common/aiAgentProgress.js';
+import { URI } from '../../../../base/common/uri.js';
+import { AiAgentRunHistory } from '../../aiAgent/browser/aiAgentRunHistory.js';
+import { jobWindow, replyTo } from '../../aiAgent/browser/orchestration/jobEditor.js';
+import { JobPanel, JobPanelState, shownPathOf } from '../../aiAgent/browser/orchestration/jobPanel.js';
 import { AUTO_MODEL_HELP, AUTO_MODEL_LABEL, routingStatusLine, tierModelsOf } from '../../aiAgent/common/modelRouting.js';
 import { isOwnServerKey, OWN_SERVER_NO_LIMIT_TEXT } from '../../agentsManager/common/ownServer.js';
 import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.js';
@@ -50,7 +56,8 @@ import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.j
  *   the permission grid), change scope, limits, tasks at the same time, answer format);
  * - the run view (CI-152: first the Answer section like the AI Prompt card's output, with the run status, Copy and a failed
  *   run's error; then notices, what the agent changed (CI-141: from the successful tool calls, each item opens what
- *   it names), the steps (collapsed, expandable)).
+ *   it names), the steps (collapsed, expandable)). AI-07: a run of the agent engine has a job: its view (jobView.ts) stands
+ *   under the answer, instead of the timeline and the steps.
  * Plain-language labels, codicons only, text buttons for the less known actions.
  */
 
@@ -1000,6 +1007,10 @@ export interface IAiAgentRunViewState {
 	readonly current?: () => IAiAgentRunViewState;
 	/** UI-188: a running run: its plan and timeline so far (a finished run: `record.intent`). */
 	readonly intent?: IIntentTimeline;
+	/** AI-07: a running run: its job (a finished run: `record.job` names it, its run log has it). */
+	readonly job?: JobStore;
+	/** AI-07: the folder that holds the logs of the card's runs (a card of a workflow node; a ticket's is in `viewKey`). */
+	readonly logFolder?: URI;
 	/** CI-248: the last run was interrupted (AnyAgent closed or stopped working): what the card says about it. */
 	readonly interrupted?: IAiAgentRunInProgress;
 	/** CI-254: the card has a run log (also while it runs): opens it (undefined: no log, no button). */
@@ -1015,7 +1026,7 @@ export function liveRunViewState(live: IAiAgentLiveRun, maxSteps = live.maxSteps
 	return {
 		running: true, step: live.step, maxSteps, toolCalls: live.toolCalls, tokens: live.tokens, cached: live.cached, round: live.round, startedAt: live.startedAt,
 		trace: [...live.trace], notices: [...live.notices], usedSettings: live.usedSettings, streamingText: live.text, changes: live.changes, permissionRequest: live.permissionRequest, reach: live.reach,
-		leftOut: live.leftOut ? [...live.leftOut] : undefined, intent: live.intent, earlierSteps: live.earlierSteps
+		leftOut: live.leftOut ? [...live.leftOut] : undefined, intent: live.intent, job: live.job, earlierSteps: live.earlierSteps
 	};
 }
 
@@ -1339,6 +1350,8 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 		return;
 	}
 	const old = runViews.get(parent);
+	/** AI-07: what the user types in is taken over by the new drawing. */
+	let focus: HTMLElement | undefined;
 	const kept = openStateOf(parent, state.running, state.viewKey);
 	let view: IRunView;
 	if (old && old.kept === kept && old.root.parentElement === parent) {
@@ -1349,6 +1362,7 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 		view.onOpen = onOpen;
 	} else {
 		cancelNextRows(old);
+		focus = focusInside(jobPanels.get(parent)?.element);
 		clearNode(parent);
 		const root = append(parent, $('div.ai-agent-run-view', { style: 'display: flex; flex-direction: column; gap: 10px; min-width: 0;' }));
 		const created: IRunView = { parent, root, kept, state, onCopy, onOpen, budget: undefined, format: new OutputFormatView(state.format?.host, state.format?.card ?? ''), copy: { scope: parent, onCopy: text => created.onCopy(text) } };
@@ -1356,6 +1370,14 @@ export function renderAiAgentRunView(parent: HTMLElement, state: IAiAgentRunView
 		runViews.set(parent, view);
 	}
 	drawRunView(view);
+	if (focus?.isConnected) {
+		focus.focus({ preventScroll: true });
+	}
+}
+
+function focusInside(el: HTMLElement | undefined): HTMLElement | undefined {
+	const active = el?.ownerDocument.activeElement;
+	return el && isHTMLElement(active) && el.contains(active) ? active : undefined;
 }
 
 /** CI-248: a drawn run view: kept while its card runs; its elements read the state now from here. */
@@ -1370,6 +1392,8 @@ interface IRunView {
 	budget: DrawBudget | undefined;
 	/** UI-217: the answer formatted or as plain text. */
 	readonly format: OutputFormatView;
+	/** AI-07: how the job of the run is drawn (undefined: the run has none). */
+	job?: JobPanelState;
 	/** The tool call (index in the trace) of each step of the timeline, looked up when it is needed. */
 	callOfStep?: Map<number, number>;
 	/** The next rows of a long list. */
@@ -1381,7 +1405,115 @@ const runViews = new WeakMap<HTMLElement, IRunView>();
 export function releaseAiAgentRunView(parent: HTMLElement): void {
 	cancelNextRows(runViews.get(parent));
 	runViews.delete(parent);
+	jobPanels.get(parent)?.dispose();
+	jobPanels.delete(parent);
 	clearNode(parent);
+}
+
+// ----- AI-07: the job of a run of the agent engine -----
+
+/** The job view of a card: the same one while the run goes on, after it, and in its next round. */
+const jobPanels = new WeakMap<HTMLElement, JobPanel>();
+
+/** The folder that holds the logs of the card: of a ticket's card the ticket's own (its key begins with it). */
+function logFolderOf(state: IAiAgentRunViewState): URI | undefined {
+	const { runList, viewKey } = state;
+	return state.logFolder ?? (runList instanceof AiAgentRunHistory ? runList.place.folder : viewKey?.includes('#') ? URI.file(viewKey.slice(0, viewKey.lastIndexOf('#'))) : undefined);
+}
+
+/** The job the card shows when no run goes on: of the run that was cut off, else of the last one that ended. */
+const savedJobRef = (state: IAiAgentRunViewState): IJobRef | undefined => state.interrupted?.progress.job ?? state.record?.job;
+
+/** The user's answer goes to the run that goes on, or starts the next round of a ticket's card that can go on. */
+function replyOf(state: IAiAgentRunViewState, panel: JobPanel): ((question: IJobQuestion, text: string) => Promise<void>) | undefined {
+	if (state.running) {
+		const run = liveRunOf(state);
+		return run && replyTo(run);
+	}
+	const { viewKey } = state;
+	const { job } = panel;
+	const folder = logFolderOf(state);
+	const start = folder && `${folder.fsPath}#`;
+	const tabs = jobWindow;
+	if (!tabs || !start || !job || !viewKey?.startsWith(start) || (state.interrupted ?? state.record)?.progress?.job?.id !== job) {
+		return undefined;
+	}
+	return async (question, text) => {
+		panel.goesOn = true;
+		try {
+			await tabs.goOn({ key: viewKey, folder, card: viewKey.slice(start.length), job }, question.id, text);
+		} finally {
+			panel.goesOn = false;
+		}
+	};
+}
+
+/** The run in this window that is or was the one shown. */
+function liveRunOf(state: IAiAgentRunViewState): IAiAgentLiveRun | undefined {
+	const run = state.viewKey ? aiAgentLiveRuns.get(state.viewKey) : state.job && [...aiAgentLiveRuns.running()].map(key => aiAgentLiveRuns.get(key)).find(r => r?.job === state.job);
+	return run?.job && (state.job ? run.job === state.job : run.job.job.id === savedJobRef(state)?.id) ? run : undefined;
+}
+
+function jobPanelOf(view: IRunView): JobPanel {
+	const { parent } = view;
+	let panel = jobPanels.get(parent);
+	if (!panel) {
+		const now = () => runViews.get(parent) ?? view;
+		const changes = () => now().state.changes ?? now().state.record?.changes ?? [];
+		const redraw = () => {
+			const v = runViews.get(parent);
+			if (v && !holdWhilePressed(parent, redraw)) {
+				drawRunView(v);
+			}
+		};
+		const created: JobPanel = new JobPanel({
+			place: view.state.viewKey ? 'card' : 'node', files: jobWindow?.files,
+			copy: text => now().onCopy(text),
+			read: redraw,
+			shownPath: path => shownPathOf(path, changes()),
+			openFile: path => {
+				const { onOpen } = now();
+				if (onOpen) {
+					onOpen({ kind: 'file_changed', id: path, target: path, open: 'file', tool: '' });
+				} else {
+					jobWindow?.openFile(path);
+				}
+			},
+			openTab: () => {
+				const { state } = now();
+				const folder = logFolderOf(state);
+				const id = created.job;
+				const tabs = jobWindow;
+				const { ticket = undefined } = state.runList instanceof AiAgentRunHistory ? state.runList.place : {};
+				return tabs && folder && id ? () => { void created.logName().then(log => tabs.openTab({ id, folder, log, title: [ticket, state.title ?? 'AI Agent'].filter(x => x).join(' ') })); } : undefined;
+			},
+			reply: () => replyOf(now().state, created)
+		});
+		panel = created;
+		jobPanels.set(parent, created);
+	}
+	return panel;
+}
+
+/** Draws the job of the run; undefined: the run has none (a run from before the agent engine, or it has not begun to plan). */
+function drawJob(view: IRunView): JobPanelState | undefined {
+	const { state } = view;
+	const ref = state.running ? undefined : savedJobRef(state);
+	const store = state.running ? state.job : liveRunOf(state)?.job;
+	if (store || ref) {
+		return jobPanelOf(view).draw({
+			running: state.running, store, ref, folder: logFolderOf(state), at: (state.interrupted?.progress.savedAt ?? state.record?.lastExecuted),
+			logs: state.runList instanceof AiAgentRunHistory ? state.runList.place.base : undefined
+		});
+	}
+	const panel = jobPanels.get(view.parent);
+	return state.running && panel?.goesOn ? panel.drawAgain() : undefined;
+}
+
+/** What is said in place of the job. */
+function jobNote(state: IAiAgentRunViewState, job: JobPanelState): string {
+	const { tasks, done } = !state.interrupted?.progress.job && state.record?.job || { tasks: 0, done: 0 };
+	return job === 'reading' ? 'Reading the run log...' : `The log of this run is not there any more, so only this short overview is left${tasks > 1 ? ` (${done} of ${tasks} tasks were done)` : ''}. The tests and the decisions were in the log.`;
 }
 
 /** CI-248: rows (steps, changes) one drawing makes at most; the rest follows in the next frames. */
@@ -1442,19 +1574,27 @@ function runViewParts(view: IRunView): IKeyedPart[] {
 	const { state } = view;
 	const rec = state.running ? undefined : state.record;
 	const interrupted = state.running ? undefined : state.interrupted;
+	// (first: the step numbers in the answer go to it)
+	const job = view.job = drawJob(view);
 	const parts: IKeyedPart[] = [
 		...(!state.running && state.startError !== undefined ? [stillBy('startError', state.startError, host => renderErrorBox(host, 'The AI Agent could not be started. Please try again.', state.startError))] : []),
-		...(interrupted ? [still('interrupted', '', () => interruptedNote(interrupted, !!rec))] : []),
+		...(interrupted ? [still('interrupted', job === 'shown', () => interruptedNote(interrupted, !!rec, job === 'shown'))] : []),
 		// 1. Answer (the AI Prompt card's output section)
 		{ key: 'answer', sig: '', create: () => accSection('acc-output-section ai-agent-answer-box'), update: section => drawAnswerSection(view, section, rec) }
 	];
-	if (state.starting || (!state.running && !rec)) {
+	// AI-07: the job with its tasks, steps, tests and decisions. While its log is read, nothing else is drawn that it would push down
+	if (job === 'shown') {
+		parts.push({ key: 'job', sig: '', create: () => jobPanelOf(view).element });
+	} else if (job) {
+		parts.push(still(`job ${job}`, '', () => $('div.ai-agent-job-note', { role: 'status', style: HINT_STYLE }, jobNote(state, job))));
+	}
+	if (job === 'reading' || state.starting || (!state.running && !rec)) {
 		return parts;
 	}
 
 	// UI-188: how the agent worked on its Goal: the items, the order and the steps per item (the same view as Agent Central)
 	const intent = readIntentTimeline(state.running ? state.intent : rec?.intent);
-	if (intent) {
+	if (intent && job !== 'shown') {
 		parts.push({
 			key: 'intent', sig: '', create: () => $('div.ai-agent-intent'), update: host => renderIntentTimeline(host, intent, {
 				stepText: index => stepCallText(view, intent, index),
@@ -1471,7 +1611,7 @@ function runViewParts(view: IRunView): IKeyedPart[] {
 		parts.push(still('settings', usedSettings, () => $('div.ai-agent-run-settings-line', { style: 'display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--vscode-descriptionForeground);' },
 			$(`span${ThemeIcon.asCSSSelector(Codicon.info)}`, { 'aria-hidden': 'true' }), $('span', undefined, usedSettings))));
 	}
-	const links = intent ? stepLinksOf(view, intent) : undefined;
+	const links = stepLinksOf(view);
 	const noticeText = (n: string) => {
 		const el = $('span');
 		if (links) {
@@ -1496,7 +1636,9 @@ function runViewParts(view: IRunView): IKeyedPart[] {
 	parts.push({ key: 'changes', sig: '', create: () => $('div.ai-agent-changes', { style: 'display: flex; flex-direction: column; gap: 4px;' }), update: box => renderChanges(view, box, state.running ? (state.changes ?? []) : (rec?.changes ?? [])) });
 	// 4. steps (collapsed list; each step expands)
 	const trace = traceOf(state);
-	if (trace.length > 0) {
+	if (job === 'shown') {
+		// AI-07: every call is in its step and in "All tool calls"
+	} else if (trace.length > 0) {
 		parts.push(stepsPart(view, trace));
 	} else if (rec && state.logText) {
 		// CI-168: a workflow node run from before CI-168 kept only its step log text
@@ -1506,18 +1648,24 @@ function runViewParts(view: IRunView): IKeyedPart[] {
 	return parts;
 }
 
-/** UI-208: the step numbers in the answer and the notes go to the step in the timeline of the same card. */
-function stepLinksOf(view: IRunView, intent: IIntentTimeline): IStepLinks {
-	return intentStepLinks(intent, () => Array.from(view.root.children).find((el): el is HTMLElement => isHTMLElement(el) && el.classList.contains('ai-agent-intent')));
+/** UI-208: the step numbers in the answer and the notes go to the step in the timeline of the same card (AI-07: to the call in its job). */
+function stepLinksOf(view: IRunView): IStepLinks | undefined {
+	const { state } = view;
+	if (view.job === 'shown') {
+		const panel = jobPanelOf(view);
+		return { has: no => panel.hasCall(no), go: no => { panel.revealCall(no); } };
+	}
+	const intent = readIntentTimeline(state.running ? state.intent : state.record?.intent);
+	return intent && intentStepLinks(intent, () => Array.from(view.root.children).find((el): el is HTMLElement => isHTMLElement(el) && el.classList.contains('ai-agent-intent')));
 }
 
 /** CI-248: the last run was interrupted: what happened, what Continue does, and what it had done. */
-function interruptedNote(run: IAiAgentRunInProgress, hasResult: boolean): HTMLElement {
+function interruptedNote(run: IAiAgentRunInProgress, hasResult: boolean, hasJob: boolean): HTMLElement {
 	const el = $('div.ai-agent-interrupted', { role: 'status', style: 'display: flex; flex-direction: column; gap: 4px; font-size: 12px; min-width: 0;' },
 		$('div', { style: 'display: flex; gap: 6px; align-items: flex-start;' },
 			$(`span${ThemeIcon.asCSSSelector(Codicon.warning)}`, { 'aria-hidden': 'true', style: 'margin-top: 1px; flex: none; color: var(--vscode-editorWarning-foreground, #d7ba7d);' }),
 			$('span.ai-agent-interrupted-text', { style: 'line-height: 1.45;' }, interruptedRunText(run, formatRunTime(run.savedAt), hasResult))));
-	if (run.whatWasDone) {
+	if (run.whatWasDone && !hasJob) {
 		append(el, $('details.ai-agent-interrupted-done', undefined,
 			$('summary', { style: 'cursor: pointer; font-weight: 600;' }, 'What was done'),
 			$('div', { style: 'white-space: pre-wrap; word-break: break-word; margin: 4px 0 0 18px; max-height: 240px; overflow: auto;' }, run.whatWasDone)));
@@ -1628,18 +1776,17 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		});
 	}
 	parts.push({
-		key: 'answer', sig: JSON.stringify([!!answer.text, answer.json, !!state.starting]), create: () => {
+		key: 'answer', sig: JSON.stringify([!!answer.text, answer.json, !!state.starting, view.job === 'shown' && !state.running]), create: () => {
 			const answerWrap = $('div.ai-agent-answer-wrap', { style: 'position: relative; min-width: 0;' });
 			const box = append(answerWrap, $(`div.acc-output.ai-agent-answer${answer.json ? '.ai-agent-answer-json' : ''}`));
 			view.format.release();
 			if (answer.text) {
 				if (!state.running) {
-					const intent = answer.json ? undefined : readIntentTimeline(rec?.intent);
 					if (answer.json) {
 						box.textContent = answer.text;
 					} else {
 						// UI-217: with Markdown it has the button "Format"; the links to steps work in both views
-						const links = intent ? stepLinksOf(view, intent) : undefined;
+						const links = stepLinksOf(view);
 						const hint = append(answerWrap, accShortenedHint());
 						view.format.show(box, {
 							text: answer.text, hint,

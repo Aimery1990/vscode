@@ -4589,9 +4589,12 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					/** UI-218: the newest run of this node's card in this window. */
 					let nodeLive: IAiAgentLiveRun | undefined;
 					let nodeRunList: AiAgentRunHistory | undefined;
+					// AI-07: the job of a run is in its log
+					const nodeWorkflowUri = isFlowchartNodeMode ? schemaInput?.workflowUriProvider?.() : undefined;
+					const logFolder = nodeWorkflowUri && runLogFolderOfWorkflow(nodeWorkflowUri);
 					const nodeRunState = (): IAiAgentRunViewState => {
 						const maxSteps = shownAiAgentMaxSteps(migrateAiAgentContextCards(pickAiAgentConfig(field), {}).template);
-						const place = { title: field.label || field.id, current: nodeRunState, format: { host: this._outputFormat, card: this._outputFormatCard(field) }, ...(nodeRunList ? { openLog: () => { void nodeRunList?.open(); }, runList: nodeRunList } : {}) };
+						const place = { title: field.label || field.id, current: nodeRunState, logFolder, format: { host: this._outputFormat, card: this._outputFormatCard(field) }, ...(nodeRunList ? { openLog: () => { void nodeRunList?.open(); }, runList: nodeRunList } : {}) };
 						if (nodeLive && !nodeLive.result) {
 							return { ...liveRunViewState(nodeLive), ...place };
 						}

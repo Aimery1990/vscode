@@ -2,7 +2,14 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { applyJobEvent, IJob, JobEvent, JobEventInput, newJob } from '../../../common/orchestration/jobModel.js';
+import assert from 'assert';
+import { mainWindow } from '../../../../../../base/browser/window.js';
+import { timeout } from '../../../../../../base/common/async.js';
+import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { IJobViewHost, IJobViewSource, JobView } from '../../../browser/orchestration/jobView.js';
+import { applyJobEvent, IJob, IJobQuestion, JobEvent, JobEventInput, newJob } from '../../../common/orchestration/jobModel.js';
+import * as samples from '../../common/orchestration/jobSamples.js';
 
 /** A job made of events with a clock of its own, as the engine makes them. */
 export class JobScript {
@@ -61,7 +68,7 @@ export function smallJob(start?: number, id = 'small'): JobScript {
 		.add(5,
 			{ e: 'use', role: 'verifier', what: 'look', task: 'T1', on, model: 'gpu-llm', calls: 1, input: 7300, output: 150, ms: 3900 },
 			{ e: 'got', on, n: 1, id: `${on}/C2`, got: 'pass', why: 'The words are #ffffff on #0066cc', evidence: 'color: #ffffff;' },
-			{ e: 'judge', on, n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'All 2 tests passed' },
+			{ e: 'judge', on, n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'Both tests passed' },
 			{ e: 'step_state', id: on, state: 'accepted' },
 			{ e: 'result', task: 'T1', text: 'The button has a blue background now (#0066cc) and white words.', files: [{ path: 'src/start.css', change: 'changed' }] },
 			{ e: 'task_state', task: 'T1', state: 'completed' },
@@ -116,7 +123,7 @@ export function bigJob(start?: number, id = 'big'): JobScript {
 			{ e: 'case_before', id: 'T1/S1/C1', got: 'fail', why: 'db/users.sql: no such file' }, call('T1/S1', 1, 'write_file', 'db/users.sql', { changed: ['db/users.sql'] }))
 		.add(12, used('executor', 'T1', 'T1/S1', 4, 31000, 1200, 15000), { e: 'report', on: 'T1/S1', n: 1, by: 'text', text: 'The table is in db/users.sql.' }, { e: 'changed', on: 'T1/S1', n: 1, files: [{ path: 'db/users.sql', change: 'created' }] },
 			{ e: 'checking', on: 'T1/S1', n: 1 }, { e: 'got', on: 'T1/S1', n: 1, id: 'T1/S1/C1', got: 'pass', ms: 110, evidence: '(exit code 0, no output)' },
-			{ e: 'judge', on: 'T1/S1', n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'All 1 tests passed' }, { e: 'step_state', id: 'T1/S1', state: 'accepted' },
+			{ e: 'judge', on: 'T1/S1', n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'The test passed' }, { e: 'step_state', id: 'T1/S1', state: 'accepted' },
 			{ e: 'artifact', task: 'T1', name: 'the user table', from: 'T1/S1', text: 'users(name TEXT PRIMARY KEY, hash TEXT NOT NULL)' },
 			{ e: 'result', task: 'T1', text: 'The table is in db/users.sql: users(name TEXT PRIMARY KEY, hash TEXT NOT NULL).', files: [{ path: 'db/users.sql', change: 'created' }] }, { e: 'task_state', task: 'T1', state: 'completed' },
 			{ e: 'need', task: 'T2', on: 'T1', kind: 'data', what: 'the user table', state: 'met' }, { e: 'need', task: 'T3', on: 'T1', kind: 'data', what: 'the user table', state: 'met' });
@@ -133,7 +140,7 @@ export function bigJob(start?: number, id = 'big'): JobScript {
 
 	// T2: looks around, then two parts
 	s.add(1, { e: 'task_state', task: 'T2', state: 'analyzing' }, { e: 'task_state', task: 'T3', state: 'analyzing' })
-		.add(20, used('planner', 'T2', undefined, 5, 61000, 2100, 19000), { e: 'split', task: 'T2', join: 'Put the form and its messages together' },
+		.add(20, call('T2', 0, 'list_folder', 'src', { why: 'What is there already?' }), call('T2', 0, 'read_file', 'src/start/index.html'), used('planner', 'T2', undefined, 5, 61000, 2100, 19000), { e: 'split', task: 'T2', join: 'Put the form and its messages together' },
 			{ e: 'task', id: 'T2.1', parent: 'T2', title: 'The form', why: 'The fields and the button.', serves: ['R1', 'R3'], output: 'change', doneWhen: ['The form sends name and password'], gives: ['the form'], changes: ['src/login/form.html'], size: 'large', by: 'split' },
 			{ e: 'task', id: 'T2.2', parent: 'T2', title: '\u4e2d\u6587\u9519\u8bef\u63d0\u793a', why: '\u7528\u6237\u8981\u6c42\u7528\u4e2d\u6587\u663e\u793a\u9519\u8bef\u3002', serves: ['R3'], output: 'change', doneWhen: ['\u9875\u9762\u4e0a\u51fa\u73b0\u201c\u7528\u6237\u540d\u6216\u5bc6\u7801\u9519\u8bef\u201d'], changes: ['src/login/messages.json'], size: 'small', by: 'split' },
 			{ e: 'need', task: 'T2.2', on: 'T2.1', kind: 'logical', state: 'open' }, { e: 'task_state', task: 'T2', state: 'running' }, { e: 'task_state', task: 'T2.1', state: 'analyzing' }, { e: 'task_state', task: 'T2.2', state: 'blocked', why: 'After T2.1, both change the same page' });
@@ -146,7 +153,7 @@ export function bigJob(start?: number, id = 'big'): JobScript {
 		{ e: 'task_state', task: 'T3', state: 'running' }, { e: 'step_state', id: 'T3/S1', state: 'running' }, { e: 'attempt', on: 'T3/S1', n: 1, start: 'first' })
 		.add(15, call('T3/S1', 1, 'read_file', 'server/index.js'), { e: 'case', id: 'T3/S1/C1', covers: 'The right password gives true', what: 'verify("a", hash("a")) is true', how: 'command', kind: 'new', command: 'node --test test/verify.test.js', by: 'verifier' }, { e: 'case_before', id: 'T3/S1/C1', got: 'fail' },
 			call('T3/S1', 1, 'write_file', 'server/verify.js', { changed: ['server/verify.js'] }), { e: 'report', on: 'T3/S1', n: 1, by: 'tool', text: 'server/verify.js compares with bcrypt.compare.' }, { e: 'changed', on: 'T3/S1', n: 1, files: [{ path: 'server/verify.js', change: 'created' }] },
-			{ e: 'checking', on: 'T3/S1', n: 1 }, { e: 'got', on: 'T3/S1', n: 1, id: 'T3/S1/C1', got: 'pass', ms: 820 }, { e: 'judge', on: 'T3/S1', n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'All 1 tests passed' }, { e: 'step_state', id: 'T3/S1', state: 'accepted' })
+			{ e: 'checking', on: 'T3/S1', n: 1 }, { e: 'got', on: 'T3/S1', n: 1, id: 'T3/S1/C1', got: 'pass', ms: 820 }, { e: 'judge', on: 'T3/S1', n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'The test passed' }, { e: 'step_state', id: 'T3/S1', state: 'accepted' })
 		.add(2, { e: 'step_state', id: 'T3/S2', state: 'running' }, { e: 'attempt', on: 'T3/S2', n: 1, start: 'first' }, used('verifier', 'T3', 'T3/S2', 1, 12000, 700, 5200),
 			{ e: 'case', id: 'T3/S2/C1', covers: '200 and a cookie for the right password', what: 'The right password gives 200 and a cookie', how: 'command', kind: 'new', command: 'node --test test/route.test.js', by: 'verifier' },
 			{ e: 'case', id: 'T3/S2/C2', covers: '401 for a wrong one', what: 'A wrong password gives 401', how: 'command', kind: 'new', command: 'node --test test/route401.test.js', by: 'verifier' },
@@ -199,3 +206,217 @@ export function endedJob(start?: number, id = 'ended'): JobScript {
 		{ e: 'req_state', id: 'R1', state: 'partly', why: 'The login works, the reset mail does not.', missing: 'the mail with the link' }, { e: 'req_state', id: 'R2', state: 'not_met', missing: 'the route' }, { e: 'req_state', id: 'R3', state: 'met' },
 		{ e: 'end', state: 'not_done', why: 'One task waits for your answer and one could not be finished.' });
 }
+
+const textOf = (el: Element | null | undefined) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
+
+suite('Agent engine: the view of a job', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	let jobs = 0;
+	/** The view on a page of its own (what the user opened is kept by job, so each test has its own job). */
+	function show(source: IJobViewSource, more: Partial<IJobViewHost> = {}, attach = false) {
+		const el = mainWindow.document.createElement('div');
+		el.style.width = '400px';
+		const views = store.add(new DisposableStore());
+		if (attach) {
+			mainWindow.document.body.append(el);
+			views.add({ dispose: () => el.remove() });
+		}
+		const copied: string[] = [];
+		const host: IJobViewHost = { place: 'card', callText: async no => `the text of call ${no}`, copy: text => copied.push(text), ...more };
+		const view = views.add(new JobView(el, host));
+		view.draw(source);
+		const all = (selector: string) => Array.from(el.querySelectorAll<HTMLElement>(selector));
+		return {
+			el, view, copied, all,
+			close: () => views.dispose(),
+			one: (selector: string) => el.querySelector<HTMLElement>(selector),
+			texts: (selector: string) => all(selector).map(textOf),
+			click: (selector: string) => el.querySelector<HTMLElement>(selector)!.click(),
+			/** Opens everything there is. */
+			openAll: () => {
+				for (let closed = all('details:not([open])'); closed.length; closed = all('details:not([open])')) {
+					closed.forEach(d => d.querySelector<HTMLElement>('summary')!.click());
+				}
+			}
+		};
+	}
+	const played = (job: samples.PlayedJob, running = false): IJobViewSource => {
+		store.add(job);
+		return { job: job.job, events: job.events, version: job.events.length, running };
+	};
+	const id = () => `job-view-${++jobs}`;
+
+	test('a job that goes on: how far it is, what is worked on, what waits; every task under what it is for', () => {
+		const v = show(bigJob(undefined, id()).source());
+		assert.deepStrictEqual({
+			head: v.texts('.job-goal, .job-state'), question: v.texts('.job-question-head'), progress: v.texts('.job-progress-text, .job-now-text'), filters: v.texts('.job-filter'),
+			tree: v.texts('.job-tree .job-row, .job-tree .job-task-link'), below: v.texts('.job-all-calls, .job-use, .job-history')
+		}, {
+			head: ['Goal: Add a login page to the shop, connect it to the server, show wrong passwords in Chinese, and explain it to the team', 'Working'],
+			question: ['T4 Reset e-mail waits for your answerWhich e-mail provider should send the reset mails? (For example the one that sends the invoices.)'],
+			progress: ['1 of 6 tasks done, 2 running, 3 waiting', 'T3 Server route: step 2 of 3, Sign a cookie with crypto (testing, 1 of 2 done)', 'T2.1 The form: step 2 of 4, Write the form with its messages (working)'],
+			filters: ['All 6', 'Running 2', 'Waiting 3', 'Done 1'],
+			tree: [
+				'R1 The user can log in1 of 3 tasks', 'T1 User tableDone', 'T2 Login pageRunning0 of 2 parts done', 'T4 Reset e-mailWaitingWaits for your answer',
+				'R2 The server checks the password1 of 2 tasks', 'T1 User table (see R1)', 'T3 Server routeRunningstep 2 of 3',
+				'R3 \u5bc6\u7801\u9519\u8bef\u65f6\u663e\u793a\u4e2d\u6587\u63d0\u793a0 of 2 tasks', 'T2 Login page (see R1)',
+				`T5 Note for the team about ${LONG_WORD}WaitingNeeds T2 and T3 to be finished`
+			],
+			below: ['All tool calls16', 'Model use27 calls, 332k tokens', 'History83 entries']
+		});
+		assert.deepStrictEqual(v.all('details[open]').map(d => d.dataset.req), ['R1', 'R2', 'R3'], 'nothing else is open');
+	});
+
+	test('a small job is short: its steps at once, no tree, no progress, no choice of the way it is shown', () => {
+		const v = show(smallJob(undefined, id()).source(false));
+		assert.deepStrictEqual(v.texts('.job-parts > *'), ['Goal: Give the button on the start page a blue backgroundDone', 'What you asked for', 'Step 1 Make the button blue2 of 2 tests passedGo on', 'All tool calls2', 'Model use6 calls, 40.8k tokens', 'History14 entries']);
+	});
+
+	test('a step says its reason, what is expected, what was done, what came out, its tests, how it stands and the decision', () => {
+		const v = show(bigJob(undefined, id()).source());
+		v.view.reveal('T3/S2');
+		const step = v.one('.job-target')!;
+		const roles = Array.from(step.querySelectorAll('.job-role')).slice(0, 3);
+		assert.deepStrictEqual(roles.map(r => textOf(r.querySelector('.job-role-head'))), ['Executor does the workgpu-llmpaused for a check', 'Verifier tests itgpu-llm1 of 2 passed', 'Judge decidesqwen3.7-max-2026-05-20']);
+		const labels = (el: Element) => Array.from(el.querySelectorAll(':scope > .job-line > .job-label')).map(textOf);
+		assert.deepStrictEqual([...labels(step.querySelector('.job-body')!), ...roles.flatMap(labels)], ['Reason', 'Step', 'Expected', 'Action', 'Result', 'Check', 'Progress', 'Decision']);
+	});
+
+	test('everything that happened can be read: each text of each event is somewhere in the view', () => {
+		for (const source of [bigJob(undefined, id()).source(), endedJob(undefined, id()).source(false), played(samples.bigJob()), played(samples.secondRound(store.add(samples.bigJob())))]) {
+			const v = show(source);
+			v.openAll();
+			const text = textOf(v.el);
+			const missing = source.events.flatMap(ev => Object.entries(ev).flatMap(([field, value]) => {
+				const own = ['e', 'at', 'ref', 'id', 'on', 'task', 'model'].includes(field) || ev.e === 'use' || ev.e === 'phase' || (ev.e === 'blocker' && ev.kind === 'user') || (ev.e === 'artifact' && field === 'text');
+				// (ids in a text become names; what a task waits for is asked in the question; what it gives is the result of a step)
+				const texts = own ? [] : typeof value === 'string' ? [value] : Array.isArray(value) ? value.map(x => typeof x === 'string' ? x : x.path) : [];
+				return texts.filter(t => /\s|\//.test(t) && !/[TR]\d/.test(t) && !text.includes(textOf(Object.assign(mainWindow.document.createElement('p'), { textContent: t }))))
+					.map(t => `${ev.e}.${field}: ${t}`);
+			}));
+			assert.deepStrictEqual(missing, []);
+			v.close();
+		}
+	});
+
+	test('a tool call is found by its number: in a step, in an earlier attempt, while a task was planned', () => {
+		const v = show(bigJob(undefined, id()).source());
+		const target = (no: number) => v.view.revealCall(no) && v.texts('.job-target > summary');
+		assert.deepStrictEqual([target(13), target(8), target(4), target(99), v.view.hasCall(4), v.view.hasCall(99)], [
+			['read file src/start/index.html40 ms'], ['run command npm ls express-sessionfailed900 msIs the library there?'], ['list folder src40 msWhat is there already?'], false, true, false
+		]);
+		assert.deepStrictEqual(v.texts('.job-own-calls > summary'), ['Looked at before planning (2)']);
+	});
+
+	test('all calls in one list, each with the way to its place; one button copies them with their results', async () => {
+		const v = show(bigJob(undefined, id()).source());
+		assert.strictEqual(v.all('.job-call').length, 0, 'nothing is made before it is opened');
+		v.click('.job-all-calls > summary');
+		assert.deepStrictEqual(v.texts('.job-all-calls .job-call').slice(7, 10), [
+			'8run command npm ls express-sessionT3, step 2 of plan 1failed900 msIs the library there?', '9write file server/routes/login.jsT3, step 2 of plan 140 ms', '10run command npm install express-sessionT3, step 2 of plan 1not run3 ms'
+		]);
+		v.click('.job-all-calls > summary .job-copy');
+		await timeout(0);
+		const lines = v.copied[0].split('\n');
+		assert.deepStrictEqual([lines[0], lines[1], lines.filter(l => l.startsWith('the text of call')).length], ['1. list folder db (T1, done, 40 ms)', 'the text of call 1', 16]);
+		v.click('.job-head .job-copy');
+		await timeout(0);
+		assert.ok(v.copied[1].startsWith('Goal: Add a login page') && v.copied[1].endsWith(v.copied[0]), 'the whole work, with every call');
+	});
+
+	test('what is open, and what is typed, stays: over many drawings, after the end, on a page that is opened again', () => {
+		const name = id();
+		const script = bigJob(undefined, name);
+		const v = show(script.source(), { reply: async () => { } });
+		v.view.revealCall(8);
+		const answer = v.one('.job-answer') as HTMLTextAreaElement;
+		answer.value = 'The one of the invoices';
+		answer.dispatchEvent(new Event('input'));
+		const open = (of: typeof v) => of.all('details[open]').map(d => d.dataset.row);
+		const [before, row] = [open(v), v.one('.job-target')];
+		assert.ok(before.length > 6);
+		for (let i = 0; i < 50; i++) {
+			v.view.draw(script.add(1, { e: 'use', role: 'executor', what: 'work', task: 'T3', on: 'T3/S3', model: 'gpu-llm', calls: 1, input: 10, output: 1, ms: 5 }).source());
+		}
+		assert.deepStrictEqual([open(v), v.one('.job-answer') === answer, answer.value, row!.isConnected || v.el.contains(row)], [before, true, 'The one of the invoices', true]);
+		v.view.draw(script.source(false));
+		assert.deepStrictEqual(open(v), before);
+		v.close();
+		const again = show(script.source(false), { reply: async () => { } });
+		assert.deepStrictEqual([open(again), (again.one('.job-answer') as HTMLTextAreaElement).value], [before, 'The one of the invoices']);
+	});
+
+	test('an answer: it goes to the job; when that fails the reason is said and the text stays', async () => {
+		const sent: [IJobQuestion['id'], string][] = [];
+		let fails = true;
+		const v = show(bigJob(undefined, id()).source(), {
+			reply: async (q, text) => {
+				if (fails) {
+					throw new Error('The run has ended meanwhile.');
+				}
+				sent.push([q.id, text]);
+			}
+		});
+		const answer = v.one('.job-answer') as HTMLTextAreaElement;
+		const send = async () => { v.click('.job-question > .acc-btn'); await timeout(0); };
+		await send();
+		answer.value = ' the invoices ';
+		answer.dispatchEvent(new Event('input'));
+		await send();
+		assert.deepStrictEqual([v.texts('.job-answer-said'), answer.value], [['The answer could not be sent. The run has ended meanwhile.'], ' the invoices ']);
+		fails = false;
+		await send();
+		assert.deepStrictEqual([sent, answer.value], [[['Q2', 'the invoices']], '']);
+		// (nobody can take an answer here: only the question)
+		assert.deepStrictEqual(show(bigJob(undefined, id()).source()).texts('.job-question :is(textarea, .acc-btn)'), []);
+	});
+
+	test('a run that was cut off: what was at work is not shown as working', () => {
+		const v = show(bigJob(undefined, id()).source(false));
+		assert.deepStrictEqual([v.texts('.job-state'), v.texts('.job-progress-text'), v.texts('.job-filter').slice(0, 2), v.all('.job-now-line').length, v.all('.codicon-modifier-spin').length], [['Interrupted'], ['1 of 6 tasks done, 2 interrupted, 3 waiting'], ['All 6', 'Interrupted 2'], 0, 0]);
+	});
+
+	test('only the tasks in one state; the graph and the list show the same tasks', () => {
+		const v = show(bigJob(undefined, id()).source());
+		try {
+			v.click('.job-filter[data-state="blocked"]');
+			assert.deepStrictEqual(v.all('.job-tree .job-task').map(t => t.dataset.task), ['T2', 'T4', 'T5']);
+			v.click('.job-filter[data-state=""]');
+			v.click('[data-mode="list"]');
+			assert.deepStrictEqual(v.all('.job-pool .job-task').map(t => t.dataset.task), ['T3', 'T2.1', 'T4', 'T5', 'T2.2', 'T1']);
+			v.click('[data-mode="graph"]');
+			assert.deepStrictEqual([v.all('.job-graph').length, v.all('.job-tree').length], [1, 0]);
+			v.view.reveal('T3');
+			assert.deepStrictEqual(v.texts('.job-detail-head'), ['T3 Server routeRunning']);
+		} finally {
+			v.click('[data-mode="tree"]');
+		}
+	});
+
+	test('200 tasks with 5 steps each: a change is drawn within one frame, and closed rows make nothing', () => {
+		const s = new JobScript(id(), 'A very large piece of work');
+		s.add(1, { e: 'goal', goal: 'Much work', constraints: [] }, { e: 'req', id: 'R1', title: 'All of it', doneWhen: ['it is done'] });
+		for (let t = 1; t <= 200; t++) {
+			const task = `T${t}`;
+			s.add(1, { e: 'task', id: task, title: `Part ${t}`, serves: ['R1'], output: 'change', doneWhen: ['it is there'], size: 'large', by: 'plan' }, { e: 'task_state', task, state: 'running' }, { e: 'plan', task, v: 1, by: 'planner' });
+			for (let n = 1; n <= 5; n++) {
+				const on = `${task}/S${n}`;
+				s.add(1, { e: 'step', id: on, title: `Step ${n}`, expected: ['it is there'] }, { e: 'attempt', on, n: 1, start: 'first' }, { e: 'action', on, n: 1, no: t * 10 + n, tool: 'anyagent_read_file', target: `f${n}`, state: 'ok', ms: 1 }, { e: 'step_state', id: on, state: 'accepted' });
+			}
+		}
+		const v = show(s.source());
+		const elements = v.all('*').length;
+		assert.ok(elements < 200 * 16, `${elements} elements for 200 closed tasks`);
+		v.view.reveal('T100/S3');
+		const times: number[] = [];
+		for (let i = 0; i < 20; i++) {
+			const source = s.add(1, { e: 'action', on: 'T100/S3', n: 1, no: 9000 + i, tool: 'anyagent_read_file', target: `g${i}`, state: 'ok', ms: 1 }).source();
+			const from = performance.now();
+			v.view.draw(source);
+			times.push(performance.now() - from);
+		}
+		const middle = times.sort((a, b) => a - b)[10];
+		assert.ok(middle < 50, `${middle.toFixed(1)} ms for one drawing`);
+	});
+});

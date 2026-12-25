@@ -367,13 +367,12 @@
 }
 
 /* (a long heading stands above its lines) */
-.job-line[data-fact='assumed'] {
+.job-line:is([data-fact='assumed'], [data-fact='open'], [data-fact='answered']) {
 	flex-wrap: wrap;
 	gap: 0;
 }
 
-.job-line[data-fact='assumed'] > .job-label,
-.job-line[data-fact='assumed'] > .job-value {
+.job-line:is([data-fact='assumed'], [data-fact='open'], [data-fact='answered']) > :is(.job-label, .job-value) {
 	flex: 1 0 100%;
 }
 
@@ -731,14 +730,23 @@
 	font-weight: 600;
 }
 
-.job-history > .job-body {
+.job-history > .job-body,
+.job-all-calls > .job-body {
 	gap: 0;
 	max-height: 360px;
 	overflow: auto;
 }
 
-.job-view[data-place='tab'] .job-history > .job-body {
+.job-view[data-place='tab'] :is(.job-history, .job-all-calls) > .job-body {
 	max-height: none;
+}
+
+/* the number of a call in the list of all calls */
+.job-call-no {
+	margin-right: 6px;
+	color: var(--acc-muted);
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
 }
 
 .job-history-time {
@@ -746,6 +754,25 @@
 	color: var(--acc-muted);
 	font-size: 11px;
 	font-variant-numeric: tabular-nums;
+}
+
+/* ---------------- a tab of its own (jobEditor.ts) ---------------- */
+.job-editor {
+	box-sizing: border-box;
+	padding: 16px 20px 32px;
+	overflow: auto;
+	outline: none;
+	user-select: text;
+}
+
+.job-editor-content {
+	max-width: 1100px;
+	margin: 0 auto;
+}
+
+.job-editor-note {
+	color: var(--acc-muted);
+	font-size: 12px;
 }
 
 /* ---------------- the place a link led to ---------------- */

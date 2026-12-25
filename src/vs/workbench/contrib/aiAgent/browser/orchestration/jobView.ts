@@ -10,12 +10,12 @@ import { accButton, accFilterPill, accLink, accPill, AccPillVariant } from '../.
 import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { formatTokens } from '../../common/aiAgentConfig.js';
 import { barRuns } from '../../common/intentPlan.js';
-import { childrenOf, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobAction, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, planSteps, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from '../../common/orchestration/jobModel.js';
-import { historyLine, IHistoryLine, IWords, jobPlainText, jobStateWords, jobSummaryLine, needWords, requirementWords, ROLE_LABELS, TASK_STATE_LABELS, taskStateWords } from '../../common/orchestration/jobText.js';
+import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobAction, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, planSteps, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from '../../common/orchestration/jobModel.js';
+import { actionWords, historyLine, IHistoryLine, IWords, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, placeName, planWords, requirementWords, ROLE_LABELS, TASK_STATE_LABELS, taskOrigin, taskStateWords } from '../../common/orchestration/jobText.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
 import { IJobVisual, jobIcon, JobTone, REQUIREMENT_VISUALS, taskVisual, toneClass } from './jobIcons.js';
-import { activityWords, callKey, callRow, copyButton, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, listPart, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, wayToCall, wayToCase } from './jobStepView.js';
+import { activityWords, CALL_NOT_SAVED, callKey, callRow, callStateWords, copyButton, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, lastCall, linked, linkedPart, listPart, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, wayToCall, wayToCase } from './jobStepView.js';
 
 /*
  * AI-07: the view of a job: its goal, the questions for the user, how far it is, its tasks (as a tree, a graph or a list)
@@ -88,7 +88,15 @@ let chosen: Mode = 'tree';
 
 // ----- what only the events say -----
 
-/** Which model worked where, how long a task was really worked on, and how many lines the history has. Reads each event once. */
+/** A tool call with the step it was made in ("T1/S2"), or the task when it belongs to none of its steps. */
+interface IPlacedCall {
+	readonly on: string;
+	readonly call: IJobAction;
+	/** Outside of the steps: it was made while the steps were being planned, or after the last one. */
+	readonly planning: boolean;
+}
+
+/** All tool calls, which model worked where, how long a task was really worked on, and how many lines the history has. Reads each event once. */
 class EventFacts {
 	private first: JobEvent | undefined;
 	private read = 0;
@@ -101,13 +109,17 @@ class EventFacts {
 	private readonly active = new Map<string, number>();
 	/** How long it was at work before. */
 	private readonly worked = new Map<string, number>();
+	/** By number; a job has its calls only as far as they belong to a step. */
+	private readonly calls = new Map<number, IPlacedCall>();
+	/** The tasks whose newest step was accepted. */
+	private readonly accepted = new Set<string>();
 	lines = 0;
 
 	update(job: IJob, events: readonly JobEvent[]): void {
 		if (events[0] !== this.first || events.length < this.read) {
 			this.first = events[0];
 			this.read = this.last = this.lines = 0;
-			[this.models, this.roleModels, this.active, this.worked].forEach(m => m.clear());
+			[this.models, this.roleModels, this.active, this.worked, this.calls, this.accepted].forEach(m => m.clear());
 		}
 		for (; this.read < events.length; this.read++) {
 			const ev = events[this.read];
@@ -124,6 +136,20 @@ class EventFacts {
 		this.last = Date.parse(ev.at) || this.last;
 		if (ev.e === 'end') {
 			this.rest([...this.active.keys()]);
+		} else if (ev.e === 'action') {
+			const had = this.calls.get(ev.no);
+			if (had?.on === ev.on) {
+				Object.assign(had.call, { state: ev.state, ms: ev.ms, changed: ev.changed });
+			} else {
+				this.calls.set(ev.no, { on: ev.on, planning: !this.accepted.has(ev.on), call: { no: ev.no, tool: ev.tool, on: ev.target, why: ev.why, state: ev.state, ms: ev.ms, changed: ev.changed } });
+			}
+		} else if (ev.e === 'step_state') {
+			const task = taskOfId(ev.id);
+			if (FINISHED_STEPS.includes(ev.state)) {
+				this.accepted.add(task);
+			} else {
+				this.accepted.delete(task);
+			}
 		} else if (ev.e === 'task_state') {
 			if (ev.state !== 'running' && ev.state !== 'analyzing') {
 				this.rest([ev.task]);
@@ -155,6 +181,24 @@ class EventFacts {
 	/** All models of a role. */
 	modelsOf(role: JobRole): readonly string[] {
 		return [...this.roleModels.get(role) ?? []];
+	}
+
+	/** Every call of the job, in the order of their numbers. */
+	allCalls(): readonly IPlacedCall[] {
+		return [...this.calls.values()].sort((a, b) => a.call.no - b.call.no);
+	}
+
+	get callCount(): number {
+		return this.calls.size;
+	}
+
+	/** The calls of a task that belong to none of its steps. */
+	ownCalls(task: string): readonly IPlacedCall[] {
+		return this.allCalls().filter(c => c.on === task);
+	}
+
+	placeOf(no: number): IPlacedCall | undefined {
+		return this.calls.get(no);
 	}
 
 	/** Without the pauses between two rounds. `since`: it is at work now, and this is when it would have begun without a pause. */
@@ -198,7 +242,8 @@ const taskKey = (id: string) => `t:${id}`;
 const requirementKey = (id: string) => `r:${id}`;
 const planKey = (task: string, v: number) => `v:${task}/${v}`;
 const plansKey = (task: string) => `v:${task}`;
-const ownCallsKey = (task: string, before: boolean) => `l:${task}:${before ? 'before' : 'other'}`;
+const ownCallsKey = (task: string, planning: boolean) => `l:${task}:${planning ? 'planning' : 'after'}`;
+const ALL_CALLS = 'calls';
 const detailKey = (task: string) => `d:${task}`;
 /** The rows to open for a place, from outside to inside, and the row it is (undefined: the view itself). */
 interface IWay {
@@ -217,6 +262,7 @@ export class JobView extends Disposable {
 	private readonly ticker: WindowIntervalTimer;
 	/** The running times on the screen, and since when they run. */
 	private readonly clocks = new Map<HTMLElement, number>();
+	private ticks = false;
 
 	private source: IJobViewSource | undefined;
 	private state: IJobViewState = { turned: new Set(), answers: new Map() };
@@ -267,19 +313,30 @@ export class JobView extends Disposable {
 		return !!step && (id === step.id || step.cases.some(c => c.id === id)) && this.goTo(this.wayToStep(t, step, id === step.id ? [] : wayToCase(step, id)));
 	}
 
-	/** The same for a tool call. */
-	revealCall(no: number): boolean {
-		for (const t of this.source?.job.tasks ?? []) {
-			const step = t.steps.find(x => wayToCall(x, no).length);
-			if (step) {
-				return this.goTo(this.wayToStep(t, step, wayToCall(step, no)));
-			}
-			const { before, other } = ownCalls(t);
-			if ([...before, ...other].some(a => a.no === no)) {
-				return this.goTo(inside(this.wayToTask(t), [ownCallsKey(t.id, before.some(a => a.no === no)), callKey(no)]));
-			}
+	/** Whether the job has this tool call. */
+	hasCall(no: number): boolean {
+		return !!this.placeOfCall(no);
+	}
+
+	private placeOfCall(no: number): { readonly t: IJobTask; readonly place: IPlacedCall } | undefined {
+		const source = this.source;
+		if (source) {
+			this.seen.update(source.job, source.events);
 		}
-		return false;
+		const place = this.seen.placeOf(no);
+		const t = source && place && taskOf(source.job, taskOfId(place.on));
+		return t && { t, place };
+	}
+
+	/** Opens the step of a tool call and the call in it. */
+	revealCall(no: number): boolean {
+		const found = this.placeOfCall(no);
+		if (!found) {
+			return false;
+		}
+		const { t, place } = found;
+		const step = t.steps.find(x => x.id === place.on);
+		return this.goTo(step ? this.wayToStep(t, step, wayToCall(step, no)) : inside(this.wayToTask(t), [ownCallsKey(t.id, place.planning), callKey(no)]));
 	}
 
 	// ----- drawing -----
@@ -299,6 +356,10 @@ export class JobView extends Disposable {
 		setAttrs(this.root, { 'data-job': job.id, 'data-phase': job.phase, 'data-end': job.end?.state ?? '' });
 		// (named by the job: nothing of one job, such as a half typed answer, stays in the view of another one)
 		drawKeyed(this.root, [group(`job ${job.id}`, 'job-parts', this.parts())]);
+		if (this.clocks.size && !this.ticks) {
+			this.ticks = true;
+			this.ticker.cancelAndSet(() => this.tick(), 1000);
+		}
 		this.nextFrame.value = budget.more ? scheduleAtNextAnimationFrame(getWindow(this.root), () => this.paint()) : undefined;
 	}
 
@@ -331,15 +392,18 @@ export class JobView extends Disposable {
 	/** A time that runs: "1:12". */
 	private clock(since: number): HTMLElement {
 		const el = $('span.job-clock', undefined, clockWords(Date.now() - since));
-		if (!this.clocks.size) {
-			this.ticker.cancelAndSet(() => this.tick(), 1000);
-		}
 		this.clocks.set(el, since);
 		return el;
 	}
 
 	private tick(): void {
 		const seen = isDrawable(this.root);
+		if (!this.root.isConnected) {
+			// (a page that was closed; the next drawing starts it again)
+			this.ticker.cancel();
+			this.ticks = false;
+			return;
+		}
 		for (const [el, since] of this.clocks) {
 			if (!this.root.contains(el)) {
 				this.clocks.delete(el);
@@ -349,6 +413,7 @@ export class JobView extends Disposable {
 		}
 		if (!this.clocks.size) {
 			this.ticker.cancel();
+			this.ticks = false;
 		}
 	}
 
@@ -364,6 +429,7 @@ export class JobView extends Disposable {
 			...openQuestions(job, true).map(q => this.question(q)),
 			...(several ? [this.progress(leaves), this.tools(leaves)] : []),
 			...(several && chosen !== 'tree' ? [chosen === 'graph' ? this.graphArea() : this.pool(leaves)] : [this.tree(leaves)]),
+			...this.allCalls(),
 			...this.use(),
 			...this.history()
 		];
@@ -382,7 +448,7 @@ export class JobView extends Disposable {
 			{
 				key: 'head', sig: sigOf(goal, state, variant),
 				create: () => $('div.job-head', undefined, jobIcon(visual), $('div.job-goal', undefined, `Goal: ${goal}`),
-					named('job-state', accPill(state, variant)), copyButton(this.screen, 'job', 'Copy everything about this work', () => jobPlainText(this.screen.job)))
+					named('job-state', accPill(state, variant)), copyButton(this.screen, 'job', 'Copy everything about this work', () => this.wholeText()))
 			},
 			...(why && job.end?.state !== 'done' ? [linkedPart(this.screen, 'end', 'job-end-why', why)] : []),
 			...(openTab && this.host.place !== 'tab' ? [{ key: 'tab', sig: '', create: () => $('div.job-open-tab', undefined, accLink('Open full view', () => this.host.openTab?.(), 'Open this in a tab of its own')) }] : []),
@@ -397,7 +463,8 @@ export class JobView extends Disposable {
 		const { job } = s;
 		const only = leaves.length === 1 ? leaves[0] : undefined;
 		const said = new Set(job.requirements.flatMap(r => r.doneWhen));
-		const assumed = openQuestions(job).filter(q => q.assume);
+		const waiting = openQuestions(job, true);
+		const open = openQuestions(job).filter(q => !waiting.includes(q));
 		const answered = job.questions.filter(q => q.answer !== undefined);
 		return [
 			...job.requirements.map(r => group(`r ${r.id}`, 'job-asked-one', [
@@ -410,8 +477,9 @@ export class JobView extends Disposable {
 				...textFact(s, 'why', 'Why', only.why),
 				...fact('done', 'Done when', listPart(s, 'lines', only.doneWhen.filter(l => !said.has(l))))
 			])] : []),
-			...fact('rules', 'Rules', listPart(s, 'lines', [...job.constraints, ...(commits(job) ? ['The changes are committed to git'] : [])])),
-			...fact('assumed', 'Taken for granted, because it was not said', listPart(s, 'lines', assumed.map(q => `${q.question} ${q.assume}`))),
+			...fact('rules', 'Rules', listPart(s, 'lines', [...job.constraints, ...(job.commits ? ['The changes are committed to git'] : [])])),
+			...fact('assumed', 'Taken for granted, because it was not said', listPart(s, 'lines', open.filter(q => q.assume).map(q => `${q.question} ${q.assume}`))),
+			...fact('open', 'Not said, and not answered yet', listPart(s, 'lines', open.filter(q => !q.assume).map(q => q.question))),
 			...fact('answered', 'Your answers', listPart(s, 'lines', answered.map(q => `${q.question} ${q.answer}`))),
 			...fact('request', 'Request', [textPart('text', 'job-text.job-request', job.request)])
 		];
@@ -518,7 +586,7 @@ export class JobView extends Disposable {
 		const step = currentStep(t);
 		const steps = planSteps(t);
 		const place = step ? `step ${steps.indexOf(step) + 1} of ${steps.length}${steps.length > 1 ? `, ${step.title}` : ''} ` : '';
-		const doing = `(${t.state === 'analyzing' || !step ? 'planning' : activityWords(t, step)})`;
+		const doing = `(${t.state === 'analyzing' || !step ? 'planning' : activityWords(this.screen.job, step)})`;
 		const { since } = this.seen.time(t.id, true);
 		return {
 			key: t.id, sig: sigOf(t.title, place, doing, since),
@@ -670,13 +738,21 @@ export class JobView extends Disposable {
 		const s = this.screen;
 		const waiting = s.job.tasks.filter(x => x.needs.some(n => n.on === t.id && n.state === 'open')).map(x => x.id);
 		const time = this.time(t);
+		const origin = taskOrigin(t);
+		// (its text is the result of the step it comes from)
+		const given = (name: string) => {
+			const from = t.artifacts.find(a => a.name === name)?.from;
+			return !from ? 'not yet' : planSteps(t).length > 1 ? `there, the result of ${from}` : 'there';
+		};
 		return [
 			...textFact(s, 'why', 'Why', t.why),
+			...textFact(s, 'from', 'Where from', origin && origin.charAt(0).toUpperCase() + origin.slice(1)),
 			...fact('done', 'Done when', listPart(s, 'lines', t.doneWhen)),
+			...textFact(s, 'join', 'At the end', t.join && `The parts are put together: ${t.join}`),
 			// (what it really changed, as soon as that is known)
 			...fact('files', 'Files', t.files.length ? filesPart(s, t.files) : listPart(s, 'lines', t.changes.map(c => c === 'unknown' ? 'Not known yet' : c))),
-			...fact('needs', 'Needs', listPart(s, 'lines', t.needs.map(n => `${needWords(n)}: ${{ met: 'there', open: 'not yet', not_met: 'not there' }[n.state]}${n.why ? ` (${n.why})` : ''}`))),
-			...fact('gives', 'Gives', listPart(s, 'lines', t.gives.map(g => `${g}: ${t.artifacts.some(a => a.name === g) ? 'there' : 'not yet'}`))),
+			...fact('needs', 'Needs', listPart(s, 'lines', t.needs.map(n => `${needWords(n)} (${needStateWords(n)})`))),
+			...fact('gives', 'Gives', listPart(s, 'lines', t.gives.map(g => `${g}: ${given(g)}`))),
 			...textFact(s, 'priority', 'Priority', waiting.length ? `${waiting.length === 1 ? '1 task waits' : `${waiting.length} tasks wait`} for this one: ${waiting.join(', ')}` : undefined),
 			...fact('time', 'Time', time ? [{ key: 'time', ...time }] : []),
 			...textFact(s, 'use', 'Model use', t.use.calls ? tokenWords(t.use) : undefined)
@@ -695,19 +771,25 @@ export class JobView extends Disposable {
 		const plan = currentPlan(t);
 		const earlier = t.plans.filter(p => p !== plan);
 		const parts = childrenOf(job, t.id);
-		const { before, other } = ownCalls(t);
-		const calls = (first: boolean, title: string, of: readonly IJobAction[]) => of.length ? [fold(s, {
-			key: ownCallsKey(t.id, first), cls: 'job-own-calls', sig: String(of.length), row: () => [rowWords([`${title} (${of.length})`])], body: () => of.map(a => callRow(s, a))
-		})] : [];
+		const own = this.seen.ownCalls(t.id);
+		const calls = (planning: boolean, title: string) => {
+			const of = own.filter(c => c.planning === planning).map(c => c.call);
+			return of.length ? [fold(s, {
+				key: ownCallsKey(t.id, planning), cls: 'job-own-calls', sig: String(of.length), row: () => [rowWords([`${title} (${of.length})`])], body: () => of.map(a => callRow(s, a))
+			})] : [];
+		};
+		const last = works(t) && !currentAttempt(currentStep(t)) ? own.at(-1) : undefined;
 		// (the result of a single step is its report, which stands there already)
 		const result = t.result?.trim() && !(planSteps(t).length === 1 && planSteps(t)[0].attempts.at(-1)?.report?.text.trim() === t.result.trim()) ? t.result : '';
 		return [
-			...calls(true, 'Looked at before planning', before),
+			...calls(true, 'Looked at before planning'),
+			...(last?.planning ? lastCall(s, last.call) : []),
 			...(plan ? [group(`plan ${plan.v}`, 'job-plan', [
-				...(earlier.length ? [linkedPart(s, 'head', 'job-plan-head', `Plan ${plan.v}${plan.differs ? `: ${plan.differs}` : ''}`)] : []),
+				...(earlier.length ? [linkedPart(s, 'head', 'job-plan-head', `Plan ${plan.v}${planWords(t, plan).differs && `: ${planWords(t, plan).differs}`}`)] : []),
 				...planSteps(t, plan).map((x, i) => stepRow(s, t, x, `Step ${i + 1}`))
 			], { 'data-v': String(plan.v), 'data-row': planKey(t.id, plan.v) })] : parts.length ? [] : [textPart('no plan', 'job-none', live && t.state === 'analyzing' ? 'The steps are being planned' : 'No steps yet')]),
-			...calls(false, 'Other calls, outside the steps', other),
+			...calls(false, 'After the last step'),
+			...(last && !last.planning ? lastCall(s, last.call) : []),
 			...(earlier.length ? [fold(s, {
 				key: plansKey(t.id), cls: 'job-plans', sig: String(earlier.length), row: () => [rowWords([`Earlier plans (${earlier.length})`])],
 				body: () => earlier.map(p => this.earlierPlan(t, p))
@@ -724,13 +806,14 @@ export class JobView extends Disposable {
 	private earlierPlan(t: IJobTask, p: IJobPlan): IKeyedPart {
 		const s = this.screen;
 		const next = t.plans.find(x => x.v > p.v);
+		const { why, differs, basis } = next ? planWords(t, next) : { why: '', differs: '', basis: '' };
 		const steps = planSteps(t, p);
 		return fold(s, {
-			key: planKey(t.id, p.v), cls: 'job-plan', attrs: { 'data-v': String(p.v) }, sig: sigOf(steps.length, next?.why),
-			row: () => [rowWords([idWords(`Plan ${p.v}`)], [plural(steps.length, 'step'), formatClockTime(Date.parse(p.at))], next?.why ? linked(s, `Given up: ${next.why}`) : [])],
+			key: planKey(t.id, p.v), cls: 'job-plan', attrs: { 'data-v': String(p.v) }, sig: sigOf(steps.length, why),
+			row: () => [rowWords([idWords(`Plan ${p.v}`)], [plural(steps.length, 'step'), formatClockTime(Date.parse(p.at))], why ? linked(s, `Given up: ${why}`) : [])],
 			body: () => [
-				...textFact(s, 'differs', 'Different', next?.differs),
-				...textFact(s, 'basis', 'Rests on', next?.basis),
+				...textFact(s, 'differs', 'Different', differs),
+				...textFact(s, 'basis', 'Rests on', basis),
 				...steps.map((x, i) => {
 					// a finished step that a later plan kept is shown there, with everything in it
 					const later = t.plans.some(q => q.v > p.v && q.steps.includes(x.id));
@@ -814,7 +897,43 @@ export class JobView extends Disposable {
 		return { key: 'head', sig: sigOf(t.title, visual, label, why), create: () => $('div.job-detail-head', undefined, jobIcon(visual), rowWords([idWords(t.id), ` ${t.title}`], [label], why ? linked(this.screen, why) : [])) };
 	}
 
-	// ----- model use, history -----
+	// ----- all tool calls, model use, history -----
+
+	/** Every call of the job in one list, also those outside of the steps: "step 12" in a text is number 12 here. */
+	private allCalls(): IKeyedPart[] {
+		const s = this.screen;
+		const count = this.seen.callCount;
+		return count ? [fold(s, {
+			key: ALL_CALLS, cls: 'job-all-calls', sig: String(count),
+			row: () => [rowWords(['All tool calls'], [String(count), copyButton(s, ALL_CALLS, 'Copy all tool calls with their results', () => this.callsText())])],
+			body: () => this.newest(ALL_CALLS, this.seen.allCalls().map(c => () => callRow(s, c.call, { key: `all:${c.call.no}`, place: c.on, words: placeName(s.job, c.on) ?? '' })))
+		})] : [];
+	}
+
+	/** All calls with their arguments and results as the run log has them. */
+	private async callsText(): Promise<string> {
+		const s = this.screen;
+		const out: string[] = [];
+		for (const { call, on } of this.seen.allCalls()) {
+			const state = [callStateWords(s, call) || 'done', formatRunDuration(call.ms)].filter(x => x).join(', ');
+			out.push([`${call.no}. ${actionWords(call)} (${[placeName(s.job, on), state].filter(x => x).join(', ')})${call.why ? `: ${call.why}` : ''}`, await s.host.callText(call.no) ?? CALL_NOT_SAVED].join('\n'));
+		}
+		return out.join('\n\n');
+	}
+
+	private async wholeText(): Promise<string> {
+		const calls = this.seen.callCount ? await this.callsText() : '';
+		return [jobPlainText(this.screen.job), ...(calls ? ['', 'All tool calls', calls] : [])].join('\n');
+	}
+
+	/** The newest ones of a long list, and a button for the ones before. */
+	private newest(key: string, rows: readonly (() => IKeyedPart)[]): IKeyedPart[] {
+		const from = this.screen.isOpen(`${key}:all`) ? 0 : Math.max(0, rows.length - NEWEST_LINES);
+		return [
+			...(from ? [{ key: 'earlier', sig: String(from), create: () => accLink(`Show the ${from} earlier ones`, () => this.screen.setOpen(`${key}:all`, true)) }] : []),
+			...rows.slice(from).map(row => row())
+		];
+	}
 
 	private use(): IKeyedPart[] {
 		const { job } = this.screen;
@@ -845,21 +964,10 @@ export class JobView extends Disposable {
 
 	private historyLines(): IKeyedPart[] {
 		const { job } = this.screen;
-		const { events } = this.source!;
-		const all = this.screen.isOpen('history:all');
-		const lines: IKeyedPart[] = [];
-		for (let i = events.length - 1; i >= 0 && (all || lines.length < NEWEST_LINES); i--) {
-			const ev = events[i];
+		return this.newest('history', this.source!.events.flatMap((ev, i) => {
 			const line = historyLine(job, ev);
-			if (line) {
-				lines.push({ key: String(i), sig: sigOf(line), row: true, create: () => this.historyLine(ev, line) });
-			}
-		}
-		const earlier = this.seen.lines - lines.length;
-		return [
-			...(earlier > 0 ? [{ key: 'earlier', sig: String(earlier), create: () => accLink(`Show the ${earlier} earlier ones`, () => this.screen.setOpen('history:all', true)) }] : []),
-			...lines.reverse()
-		];
+			return line ? [(): IKeyedPart => ({ key: String(i), sig: sigOf(line), row: true, create: () => this.historyLine(ev, line) })] : [];
+		}));
 	}
 
 	private historyLine(ev: JobEvent, line: IHistoryLine): HTMLElement {
@@ -960,15 +1068,6 @@ function clockWords(ms: number): string {
 	const s = Math.max(0, Math.floor(ms / 1000));
 	const two = (n: number) => String(n).padStart(2, '0');
 	return s < 3600 ? `${Math.floor(s / 60)}:${two(s % 60)}` : `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
-}
-
-const commits = (job: IJob & { readonly commits?: boolean }) => !!job.commits;
-
-/** The calls of a task that belong to no step: looking around before there was a plan, a commit at the end. */
-function ownCalls(t: IJobTask & { readonly actions?: readonly IJobAction[] }): { readonly before: readonly IJobAction[]; readonly other: readonly IJobAction[] } {
-	const own = t.actions ?? [];
-	const first = Math.min(...t.steps.flatMap(s => s.attempts.flatMap(a => a.actions.map(x => x.no))));
-	return { before: own.filter(a => a.no < first), other: own.filter(a => a.no > first) };
 }
 
 /** The task, step or requirement an event is about. */
