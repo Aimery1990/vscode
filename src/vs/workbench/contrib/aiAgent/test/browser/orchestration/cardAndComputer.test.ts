@@ -134,6 +134,28 @@ suite('AI-07 the card and the computer', () => {
 		});
 	}
 
+	for (const puts of ['back', 'nothing back']) {
+		test(`a try-out of the work writes into real data: the worker hears of it before anything is tested, and puts ${puts}`, async () => {
+			const on = await computer({ 'a.txt': 'green', 'books.json': '[1, 2, 3]' });
+			const card = store.add(new Card(on));
+			const trying = on.hold('trying');
+			void trying.there.p.then(async () => {
+				await on.put('books.json', '[1, 2, "borrowed"]', on.disk);
+				void trying.goOn.complete();
+			});
+			const isBack = puts === 'back';
+			const judged: string[] = [];
+			const r = await card.run({
+				roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', 'has a.txt red']), judge: read => { judged.push(read); return decide('retry'); } },
+				work: { T1: [act(write('a.txt', 'blue')), act(command('hold trying')), say('It is red.'), ...(isBack ? [act(write('books.json', '[1, 2, 3]')), say('It is red.')] : [say('I leave it.')]), act(write('a.txt', 'red')), say('It is red now.')] }
+			});
+			assert.match(card.readBy('T1', 3), /^Not taken yet\.[^]*\/p\/books\.json was there before, and you did not write it: it changed while this ran: hold trying\n[^]*Then give your report again\./);
+			assert.deepStrictEqual([r.stopReason, await on.text('a.txt'), await on.text('books.json'), card.results().filter(x => x.includes('/C1 '))], ['done', 'red', isBack ? '[1, 2, 3]' : '[1, 2, "borrowed"]', ['T1/S1 T1/S1/C1 fail: Exit code 1', 'T1/S1 T1/S1/C1 pass']]);
+			assert.deepStrictEqual([judged.length, /books\.json \(changed; no call wrote it: it changed while this ran: hold trying\./.test(judged[0])], [1, !isBack]);
+			assert.deepStrictEqual(card.now().job!.job.notes.map(n => n.text).filter(n => n.includes('books.json')), isBack ? [] : ['/p/books.json was there before, and it changed while a command ran that does not name it (hold trying). Look whether you want that.']);
+		});
+	}
+
 	test('two cards in the same folder: what a command of one writes while a test of the other runs stays', async () => {
 		const on = await computer();
 		const cards = [store.add(new Card(on)), store.add(new Card(on))];
@@ -588,7 +610,7 @@ suite('AI-07 the card and the computer', () => {
 		const r = await card.run({
 			roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', 'has a.txt red']), judge: () => decide('retry', { keep: false }) },
 			work: {
-				T1: [act(write('a.txt', 'blue')), act(command('put made.txt it && hold busy')), say('It is red.'),
+				T1: [act(write('a.txt', 'blue')), act(command('put made.txt it && hold busy')), say('It is red.'), say('Somebody else saved b.txt, I leave it.'),
 				async () => { back.push(await on.text('a.txt'), await on.text('b.txt'), await on.text('made.txt')); return act(read('a.txt')); }, act(write('a.txt', 'red')), say('It is red.')]
 			}
 		});

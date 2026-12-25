@@ -7,7 +7,7 @@ import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { withLastQuote } from './checkText.js';
 import { callsBefore, callsOf } from './howCalled.js';
 import { atOdds, gainOf, IJudgeReply } from './jobControl.js';
-import { JobFacts } from './jobFacts.js';
+import { asideText, IAside, JobFacts } from './jobFacts.js';
 import { plain } from './jobGraph.js';
 import { allOf, CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobRequirement, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, SILENT, taskOf, taskOfId, whole } from './jobModel.js';
 import { answeredAgain, isNotNeeded, onlyTold, openPoints, uncheckedPoints } from './jobText.js';
@@ -343,6 +343,8 @@ export interface IJudgeMaterial {
 export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAttempt, o: IJudgeMaterial): string {
 	const plan = planSteps(t);
 	const files = [...new Map(step.attempts.flatMap(x => x.files).map(f => [f.path, f])).values()];
+	const asides = o.facts.asides(t.id);
+	const byItself = (path: string) => asides.filter(x => x.path === path).map(x => `; ${asideText(x)}`).join('');
 	return ask([
 		theRequest(job), section('THE RULES', bullets(job.constraints)), ...documentParts((o.known ?? []).filter(k => k.kind !== 'project'), 'PART OF THE REQUEST: '),
 		section('THE TASK AND THE STEP', [
@@ -351,7 +353,7 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 			laterSteps(t, step, 'leave it to them')
 		].filter(x => x).join('\n')),
 		section('WHAT THE WORKER SAYS (a claim, no proof)', claimOf(a.report)),
-		section('WHAT REALLY CHANGED', [...files.map(f => `${f.path} (${f.change})`), cutMiddle(o.diff, LIMITS.judgeDiff)].filter(x => x).join('\n') || 'Nothing.'),
+		section('WHAT REALLY CHANGED', [...files.map(f => `${f.path} (${f.change}${byItself(f.path)})`), cutMiddle(o.diff, LIMITS.judgeDiff)].filter(x => x).join('\n') || 'Nothing.'),
 		section('WHAT THE RUN DID (the last calls)', o.facts.last(t.id, LIMITS.lastCalls).join('\n')),
 		section('THE TEST REPORT', reportLines(step, a) || 'No test case was run.'),
 		section('EARLIER ATTEMPTS', attemptLines(t, step, a) || 'None, this is the first attempt.'),
@@ -575,6 +577,8 @@ export interface IAcceptMaterial {
 	readonly diff: string;
 	/** Without a diff: the files that were changed, as they are now. */
 	readonly files?: readonly INamedText[];
+	/** Of the changed files, the ones no call wrote (JobFacts.asides). */
+	readonly asides?: readonly IAside[];
 	readonly known: readonly IJobSource[];
 	/** The tests of the project that name a changed file, and how they ran. */
 	readonly tests: readonly { readonly file: string; readonly ran: string }[];
@@ -605,6 +609,7 @@ export function acceptRequest(job: IJob, o: IAcceptMaterial): string {
 		section('THE FINAL ANSWER', told.length ? `Nobody wrote it yet: it is made after your check, from the results of the tasks. So "the answer does not say it in one place" is no fault. When all that is missing of ${listed(told)} is something the user has to be told (a fact that no result gives, or that a result gives wrongly), "missing" begins with ANSWER: and names that fact. When something in the files is missing or wrong, it does not begin so.` : ''),
 		section('THE TASKS, WHAT THEY GAVE AND HOW THEY WERE TESTED', tasksText(job)),
 		section('EXISTING TESTS THAT NAME A CHANGED FILE', bullets(o.tests.map(t => `${t.file}: ${t.ran}`))),
+		section('CHANGED BY THE WAY', bullets((o.asides ?? []).map(a => `${a.path}: ${asideText(a)}`))),
 		section('THE CHANGES', o.diff || (o.files?.length ? 'What stood in these files before the work is not known. They are shown as they are now.' : '(no file was changed)')), ...filesNow(o.files)
 	], 'Check it now (JSON only).');
 }

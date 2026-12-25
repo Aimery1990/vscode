@@ -87,6 +87,8 @@ export interface IAgentToolOutcome {
 	readonly passed?: string;
 	/** CI-251: the paths of the files the call changed (also a command). */
 	readonly changedFiles?: readonly string[];
+	/** AI-07: of the files a command changed, the ones that were there before it. */
+	readonly overwritten?: readonly string[];
 	/** CI-251: a command that ended with an error (what it changed does not count as the fix of an earlier step). */
 	readonly commandFailed?: true;
 	/** CI-251: the commits a command made. */

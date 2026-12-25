@@ -534,7 +534,7 @@ interface ICentralAsk {
 	/** CI-246: the call was not run: who or what stopped it (for its step row). */
 	readonly onNotRun?: (notRun: INotRun | undefined) => void;
 	/** CI-251: the files and commits the call made. */
-	readonly onMade?: (made: { readonly changedFiles?: readonly string[]; readonly commits?: readonly ICommitMade[]; readonly commandFailed?: true }) => void;
+	readonly onMade?: (made: { readonly changedFiles?: readonly string[]; readonly overwritten?: readonly string[]; readonly commits?: readonly ICommitMade[]; readonly commandFailed?: true }) => void;
 }
 
 /** AI-07: what the tasks of an answer share, and the one a call is made for. */
@@ -7395,7 +7395,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		ask?.onNotRun?.(r.notRun);
 		if (!r.isError) {
 			const changedFiles = [...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])].filter(f => f.before !== f.after).map(f => f.path);
-			ask?.onMade?.({ ...(changedFiles.length ? { changedFiles } : {}), ...(r.commits?.length ? { commits: r.commits } : {}), ...(r.command && r.command.exitCode !== 0 ? { commandFailed: true as const } : {}) });
+			const overwritten = (r.commandFiles ?? []).filter(f => f.before !== undefined && f.before !== f.after).map(f => f.path);
+			ask?.onMade?.({ ...(changedFiles.length ? { changedFiles } : {}), ...(overwritten.length ? { overwritten } : {}), ...(r.commits?.length ? { commits: r.commits } : {}), ...(r.command && r.command.exitCode !== 0 ? { commandFailed: true as const } : {}) });
 		}
 		if (r.leftOut?.length && ask) {
 			// CI-217: protected items were left out: the step offers the user "Allow access…" and "Run again"

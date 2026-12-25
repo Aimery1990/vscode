@@ -196,15 +196,17 @@ export function notImported(file: ICodeFile, others: readonly ICodeFile[]): { re
 
 // ----- what the worker is told -----
 
-/** Undefined: nothing to say. */
-export function openPlaces(lacking: readonly { readonly path: string; readonly name: string; readonly from: string }[], uses: readonly IUse[]): string | undefined {
+/** Undefined: nothing to say. `asides`: files that a command changed which does not name them (JobFacts.asides). */
+export function openPlaces(lacking: readonly { readonly path: string; readonly name: string; readonly from: string }[], uses: readonly IUse[], asides: readonly { readonly path: string; readonly command: string }[] = []): string | undefined {
 	const lines = [
 		...lacking.map(l => `- ${l.path} calls ${l.name}(), which ${l.from} has, but it does not import it: that line fails as soon as it is reached.`),
 		...uses.slice(0, 6).map(u => `- ${u.path} uses ${u.names.map(n => `${n}()`).join(', ')} of ${u.of}, which is different now, and nobody has looked at it yet:\n${u.lines.slice(0, 4).map(l => `    ${l}`).join('\n')}`),
-		...(uses.length > 6 ? [`- also: ${uses.slice(6, 20).map(u => u.path).join(', ')}`] : [])
+		...(uses.length > 6 ? [`- also: ${uses.slice(6, 20).map(u => u.path).join(', ')}`] : []),
+		...asides.slice(0, 12).map(a => `- ${a.path} was there before, and you did not write it: it changed while this ran: ${a.command.replace(/\s+/g, ' ').slice(0, 200)}`)
 	];
 	return lines.length ? `Not taken yet. The program looked at what changed:\n${lines.join('\n')}\n${[
 		lacking.length ? 'Import what is missing.' : '',
-		uses.length ? 'Read each of these places and run it once with an input it really gets: what worked there must still work, unless the request changes it.' : ''
+		uses.length ? 'Read each of these places and run it once with an input it really gets: what worked there must still work, unless the request changes it.' : '',
+		asides.length ? 'Look at what is different in a file like that. When a test or a try-out of yours wrote it, it wrote into real data: take that out again, and let the test work on a copy. When it was asked for, or somebody else may have saved the file, leave it as it is and say so in your report.' : ''
 	].filter(x => x).join(' ')}` : undefined;
 }

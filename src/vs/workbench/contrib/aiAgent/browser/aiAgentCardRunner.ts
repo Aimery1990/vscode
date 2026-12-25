@@ -1044,6 +1044,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				text: maskToolText(r.text), isError: r.isError, ...(input.protection ? { protected: touched } : {}), ...(notRun ? { notRun } : {}), ...(r.isError ? {} : {
 					...producedBy([...(r.file ? [r.file] : []), ...commandFiles, ...(r.restored?.files ?? []), ...commits.map(x => ({ path: commitName(x), after: x.id }))], passed),
 					...(changedFiles.length ? { changedFiles } : {}),
+					...(commandFiles.some(f => f.before !== undefined) ? { overwritten: commandFiles.filter(f => f.before !== undefined).map(f => f.path) } : {}),
 					...(commits.length ? { commits } : {}),
 					...(r.restored ? { wentBack: r.restored.line } : {}),
 					...(r.command && r.command.exitCode !== 0 ? { commandFailed: true as const } : {})

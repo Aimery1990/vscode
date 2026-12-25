@@ -6,6 +6,7 @@ import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
 import { IAgentToolCall, IAgentToolOutcome } from '../agentLoop.js';
 import { fileChangeItem, IAiAgentChange } from '../aiAgentChanges.js';
 import { READ_FILE_TOOL, RUN_COMMAND_TOOL, unifiedDiff } from '../codingTools.js';
+import { filesOfCommand } from '../commandFiles.js';
 import { callWorked, changesText } from '../deliveryCheck.js';
 import { IFileBeforeAfter, isSameFile } from '../fileProgress.js';
 import { someNames } from '../restorePoints.js';
@@ -13,6 +14,7 @@ import { IChangeCalls, RunEvidence } from '../runEvidence.js';
 import { compactBlobsForAi, prepareToolResultForModel } from '../toolResultFit.js';
 import { IJob, IJobAction } from './jobModel.js';
 import { changedNames as names } from './jobText.js';
+import { isOwnCode } from './usedElsewhere.js';
 
 /*
  * AI-07: what the tool calls of a job really did and gave, per task, kept while the job runs. The Verifier and the Judge
@@ -50,6 +52,8 @@ interface IFact extends IJobFact {
 	readonly repeat: boolean;
 	/** The paths of the changed files. */
 	readonly files: readonly string[];
+	/** Of these, the ones that were there before the command, which does not name them. */
+	readonly aside: readonly string[];
 	/** The text as quotes are looked up in it (made once: a run may have thousands of calls). */
 	readonly keys: readonly string[];
 }
@@ -202,6 +206,16 @@ const lastPart = (path: string) => path.split(/[\\/]/).pop() ?? path;
 /** How a call of an earlier round ended, when it did not work: more is not known. */
 const ENDED: Readonly<Record<IJobAction['state'], string | undefined>> = { ok: undefined, failed: 'failed', blocked: 'not run', running: 'interrupted' };
 
+/** A file that was there before the job, and the command that changed it without naming it. */
+export interface IAside {
+	readonly path: string;
+	readonly command: string;
+}
+/** For the Judge and the last check, behind the name of a file. */
+export const asideText = (a: IAside) => `no call wrote it: it changed while this ran: ${clip(oneLine(a.command), 200)}. What a test or a try-out wrote into real data is a fault; what the request asks for, or somebody else may have saved just then, is none`;
+/** What a tool changes by the way because that is its work: the lists of package managers, what test runners and builds keep. */
+const KEPT_BY_TOOLS = /(?:^|\/)(?:package\.json|[\w.-]*lock(?:file)?(?:\.\w+)?|npm-shrinkwrap\.json|pyproject\.toml|Cargo\.toml|go\.(?:mod|sum)|Gemfile|composer\.json|requirements[\w.-]*\.txt|[\w.-]+\.(?:snap|tsbuildinfo|log|map|pyc)|\.coverage)$|(?:^|\/)(?:node_modules|dist|build|out|target|coverage|__pycache__|__snapshots__|\.[\w-]+)\//i;
+
 /** At least so much of a result is shown, else it is left out. */
 const LEAST = 400;
 
@@ -229,7 +243,7 @@ export class JobFacts {
 				}))];
 				const reads = !changed.length && readOnly(a.tool);
 				const ended = ENDED[a.state];
-				this.facts.push({ task: task.id, no: a.no, tool: a.tool, call: a.on, text: '', readOnly: reads, ok: a.state === 'ok', changed: names(changed), files, repeat: false, keys: [], earlier: true, ...(ended ? { ended } : {}) });
+				this.facts.push({ task: task.id, no: a.no, tool: a.tool, call: a.on, text: '', readOnly: reads, ok: a.state === 'ok', changed: names(changed), files, aside: [], repeat: false, keys: [], earlier: true, ...(ended ? { ended } : {}) });
 				this.evidence.record({ tool: a.tool, args: a.tool === RUN_COMMAND_TOOL ? { command: a.on } : { path: a.on }, text: '', failed: a.state !== 'ok', readOnly: reads, files: files.length ? files : changed });
 			}
 		}
@@ -257,12 +271,14 @@ export class JobFacts {
 		files.forEach(p => this.undone.delete(lastPart(p)));
 		const words = callWords(call);
 		const read = call.args?.path;
+		const cwd = call.args?.cwd;
+		const named = call.name === RUN_COMMAND_TOOL && outcome.overwritten?.length ? filesOfCommand(words, undefined, typeof cwd === 'string' ? cwd : undefined) : undefined;
 		this.evidence.record({ tool: call.name, args: call.args ?? {}, text: outcome.text, failed: !!outcome.isError || !!outcome.blocked || !!outcome.notRun, readOnly, files, commits: outcome.commits });
 		this.facts.push({
 			task, no, tool: call.name, call: words, text, readOnly,
 			ok: callWorked(outcome.text, !!outcome.isError) && !outcome.blocked && !outcome.notRun && !outcome.commandFailed && !call.argsProblem,
 			changed: outcome.made?.length ? outcome.made : files.length ? files : outcome.realChange ? [words || shortName(call.name)] : [],
-			files, repeat: outcome.notRun?.by === 'skipped', keys: keysOf(text),
+			files, aside: named ? outcome.overwritten!.filter(p => !named(p)) : [], repeat: outcome.notRun?.by === 'skipped', keys: keysOf(text),
 			...(ended ? { ended } : {}), ...(call.name === READ_FILE_TOOL && typeof read === 'string' ? { read } : {}), ...(outcome.passed ? { passed: outcome.passed } : {})
 		});
 	}
@@ -339,6 +355,20 @@ export class JobFacts {
 	/** Whether the job read or changed this file. */
 	knows(path: string): boolean {
 		return this.facts.some(f => (!!f.read && isSameFile(path, f.read)) || f.files.some(p => isSameFile(path, p)));
+	}
+
+	/**
+	 * The files that were there before the job, and that a command was the first to change, without naming them: a test or a
+	 * try-out may have written into real data. No code, and nothing that tools keep. (The user may have saved one just then: nobody can tell.)
+	 */
+	asides(task?: string): IAside[] {
+		const seen = new Set<string>();
+		const out: (IAside & { readonly task: string })[] = [];
+		for (const f of this.list(undefined)) {
+			out.push(...f.aside.filter(p => !seen.has(p) && !isOwnCode(p) && !KEPT_BY_TOOLS.test(p.replaceAll('\\', '/'))).map(path => ({ path, command: f.call, task: f.task })));
+			f.files.forEach(p => seen.add(p));
+		}
+		return out.filter(a => task === undefined || a.task === task).map(({ path, command }) => ({ path, command }));
 	}
 
 	/** The paths of the files its calls changed (also by a command). */

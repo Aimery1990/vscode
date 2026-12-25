@@ -11,7 +11,7 @@ import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { isSameFile } from '../../common/fileProgress.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
 import { allowedDecisions, CONTROL, fallbackJudgment, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment } from '../../common/orchestration/jobControl.js';
-import { callWords, diffsText, JobFacts } from '../../common/orchestration/jobFacts.js';
+import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
 import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
 import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, outcomeOf, planSteps, ReportBy, SILENT, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
@@ -793,6 +793,12 @@ export class TaskWorker {
 		for (const name of step.gives) {
 			this.store.add({ e: 'artifact', task: t.id, name, from: step.id, ...this.said(report.text, 2000) });
 		}
+		for (const a of await this.asides(step)) {
+			const text = this.host.mask(`${a.path} was there before, and it changed while a command ran that does not name it (${inOneLine([a.command])}). Look whether you want that.`);
+			if (!this.store.job.notes.some(n => n.text === text)) {
+				this.store.add({ e: 'note', text });
+			}
+		}
 		await this.host.points?.keep(`${step.id} (${step.title})`);
 		const next = this.step;
 		if (next) {
@@ -940,10 +946,12 @@ export class TaskWorker {
 		const { facts } = this.e;
 		const paths = [...new Set([...step?.attempts.flatMap(a => a.files.map(f => f.path)) ?? [], ...this.changedNow])];
 		const from = step?.attempts.find(a => a.before)?.before;
-		if (!from || !host.points || !paths.some(isOwnCode)) {
-			return undefined;
-		}
+		const isNew = (place: string) => !this.toldPlaces.has(place) && !!this.toldPlaces.add(place);
 		try {
+			const asides = (await this.asides(step)).filter(a => isNew(a.path));
+			if (!from || !host.points || !paths.some(isOwnCode)) {
+				return openPlaces([], [], asides);
+			}
 			const changes = await host.points.since(from, paths);
 			const now = changes.flatMap(c => isOwnCode(c.path) && c.after !== undefined ? [{ path: c.path, text: c.after }] : []);
 			const read = async (files: readonly string[]) => (await Promise.all([...new Set(files)].map(async path => ({ path, text: await host.readFile(path, token) ?? '' })))).filter(f => f.text);
@@ -952,12 +960,22 @@ export class TaskWorker {
 			const seen = (p: string) => paths.some(own => isSameFile(own, p)) || facts.knows(p) || facts.of().some(f => f.call.includes(p.split(/[\\/]/).pop()!));
 			const old = changes.filter(c => c.before !== undefined && isOwnCode(c.path)).map(c => c.path);
 			const uses = usersOfChanges(changes, await read((old.length ? await host.usersOf?.(old, token) ?? [] : []).filter(p => !seen(p))));
-			const isNew = (place: string) => !this.toldPlaces.has(place) && !!this.toldPlaces.add(place);
-			return token.isCancellationRequested ? undefined : openPlaces(lacking.filter(l => isNew(`${l.path} ${l.name}`)), uses.filter(u => isNew(`${u.path} ${u.of}`)));
+			return token.isCancellationRequested ? undefined : openPlaces(lacking.filter(l => isNew(`${l.path} ${l.name}`)), uses.filter(u => isNew(`${u.path} ${u.of}`)), asides);
 		} catch {
 			// (a help, no test: the tests say what is wrong)
 			return undefined;
 		}
+	}
+
+	/** The files a command changed by the way (JobFacts.asides), as far as they are still different and the plan does not name them. */
+	private async asides(step: IJobStep | undefined): Promise<readonly IAside[]> {
+		const found = this.e.facts.asides(this.task.id).filter(a => ![...this.task.changes, ...step?.files ?? []].some(f => isSameFile(f, a.path)));
+		const from = step?.attempts.find(a => a.before)?.before;
+		if (!found.length || from === undefined || !this.host.points) {
+			return found;
+		}
+		const differ = await this.host.points.since(from, found.map(a => a.path));
+		return found.filter(a => differ.some(d => d.path === a.path));
 	}
 
 	/** What the step changed so far, over all its attempts (empty: nothing, or no copies are kept here). */

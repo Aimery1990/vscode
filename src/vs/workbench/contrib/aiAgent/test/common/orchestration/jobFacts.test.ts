@@ -52,6 +52,16 @@ suite('Agent engine: what the calls of a job really did', () => {
 		assert.deepStrictEqual(table.map(([args]) => callWords({ args })), table.map(([, words]) => words));
 	});
 
+	test('files that a command changed by the way: there before, not named by it, no code, nothing a tool keeps, and nobody of the job wrote them before', () => {
+		const wrote = (...files: string[]) => ({ changedFiles: files.map(f => `/p/${f}`), overwritten: files.filter(f => !f.includes('new')).map(f => `/p/${f}`) });
+		const c = calls().run('npm test', 0, 'ok', wrote('data/books.json', 'data/new.json', 'package-lock.json', 'src/a.ts', 'dist/a.css', 'test/__snapshots__/a.txt'))
+			.run('node books.js >> notes.txt', 0, '', wrote('notes.txt')).edit('own.json').run('npm test', 0, 'ok', wrote('own.json', 'data/books.json')).edit('data/books.json')
+			.run('node import.js', 0, '', wrote('data/shops.csv', 'data/new.json'), 'T2');
+		assert.deepStrictEqual([c.facts.asides(), c.facts.asides('T2')], [
+			[{ path: '/p/data/books.json', command: 'npm test' }, { path: '/p/data/shops.csv', command: 'node import.js' }], [{ path: '/p/data/shops.csv', command: 'node import.js' }]
+		]);
+	});
+
 	test('what each call did: the exit code, the changed files, why one failed; a skipped repeat is no call', () => {
 		const c = calls().read('src/a.ts', '1: let a;').edit('src/a.ts').run('npm test', 1, '2 failing').run('npm run build', 0, 'done', { made: ['out.js', 'out.css'], changedFiles: ['/p/out.js', '/p/out.css'], passed: 'npm run build' })
 			.add(READ, { path: 'src/b.ts' }, { text: json({ success: false, error: 'There is no file src/b.ts' }) })

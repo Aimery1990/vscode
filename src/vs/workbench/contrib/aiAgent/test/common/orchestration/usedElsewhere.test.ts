@@ -88,5 +88,10 @@ suite('AI-07 what the program sees in a change', () => {
 			'    7: parse(1)',
 			'Import what is missing. Read each of these places and run it once with an input it really gets: what worked there must still work, unless the request changes it.'
 		));
+		assert.strictEqual(openPlaces([], [], [{ path: '/p/data/books.json', command: 'npm test 2>&1 |\n  tail -40' }]), lines(
+			'Not taken yet. The program looked at what changed:',
+			'- /p/data/books.json was there before, and you did not write it: it changed while this ran: npm test 2>&1 | tail -40',
+			'Look at what is different in a file like that. When a test or a try-out of yours wrote it, it wrote into real data: take that out again, and let the test work on a copy. When it was asked for, or somebody else may have saved the file, leave it as it is and say so in your report.'
+		));
 	});
 });

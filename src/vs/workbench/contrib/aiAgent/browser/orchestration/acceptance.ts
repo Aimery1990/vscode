@@ -308,7 +308,7 @@ export class Acceptance {
 		const now = diff ? [] : await this.e.checks.asTheyAre(paths, DIFF_CHARS, token);
 		const reply = await roles.look<IAcceptReply>({
 			role: 'verifier', what: 'check the finished work against the request', system: ACCEPT_PROMPT,
-			user: acceptRequest(job, { diff, files: now, known, tests }),
+			user: acceptRequest(job, { diff, files: now, asides: facts.asides().filter(a => !diff || files.some(f => f.path === a.path)), known, tests }),
 			read: json => readAccept(json, job, asked++ > 0), maxTurns: ACCEPT_TURNS
 		}, token);
 		if (!reply.value) {
