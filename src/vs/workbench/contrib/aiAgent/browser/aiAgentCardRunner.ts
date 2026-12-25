@@ -74,6 +74,7 @@ import { AI_BUTTON_PRESS_RULE, AI_CALLER_PARAM } from '../../workflowsManager/co
 import { withAiAgentTemplatePermission } from '../../workflowsManager/common/workflowTemplateInputs.js';
 import { IJob, JobEvent, openQuestions } from '../common/orchestration/jobModel.js';
 import { timelineOfJob } from '../common/orchestration/jobTimeline.js';
+import { REPORT_BLOCKED_TOOL, SPLIT_TASK_TOOL, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL } from '../common/orchestration/workerText.js';
 import { AskQueue } from './orchestration/askQueue.js';
 import { earlierJob, jobRefOf, runCardJob } from './orchestration/cardJob.js';
 import { IJobPlace } from './orchestration/jobHost.js';
@@ -207,11 +208,13 @@ export function goalNotReachedSentence(reason: string): string {
 	return `The AI Agent could not reach its goal${r ? `: ${r.length > 300 ? `${r.slice(0, 297)}...` : r}` : '.'}${/[.!?]$/.test(r) ? '' : r ? '.' : ''}`;
 }
 
+const ENGINE_TOOLS: ReadonlySet<string> = new Set([SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, SPLIT_TASK_TOOL, REPORT_BLOCKED_TOOL]);
+
 /** AI-07: the error of a job that ended by itself with something not done: what the user can do, then `original` (what is not done, and why). */
 export function jobNotDoneError(job: IJob, original: string, saved: boolean): string {
 	const asked = openQuestions(job, true).map(q => q.question);
 	const what = !saved ? ' Its answer and what was done are below.'
-		: asked.length ? ' Write the answer into the goal of the card, then press Continue: the work goes on from its saved progress.'
+		: asked.length ? ' Write your answer under the question and press "Answer and continue": the work goes on from its saved progress.'
 			: ' Its answer and what was done are below, and its progress was saved: press Continue to go on from there with a new budget, or Run to start over.';
 	return `${asked.length ? `The AI Agent needs your answer before it can go on: ${asked.join(' ')}` : 'The AI Agent could not finish everything.'}${what}\n\nOriginal error: ${original}`;
 }
@@ -1783,10 +1786,12 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		/** AI-07: Continue finds the job in the log: a run of a second had ended before its first lines were written and the log had a name. */
 		const logNamed = async () => input.runLog?.name?.() ? undefined : input.runLog?.flush?.();
 		/** CI-248: the progress is saved while the run goes on, so a crash or restart does not lose it. */
+		// (how the agent talks to the engine is nothing it did for the user)
+		const whatItDid = () => whatWasDone(trace.filter(t => !t.tool || !ENGINE_TOOLS.has(t.tool)), live.changes, firstFolder);
 		const savedNow = (state: () => { readonly steps: number; readonly toolCalls: number; readonly usage: IAgentUsage; readonly progress: IAgentLoopProgress; readonly job?: IJobRef; readonly tasks?: Readonly<Record<string, string>> }) => input.onStepDone?.(async () => {
 			await logNamed();
 			const s = state();
-			const done = whatWasDone(trace, live.changes, firstFolder);
+			const done = whatItDid();
 			const totals: IAiAgentRoundTotals = { steps: s.steps, toolCalls: s.toolCalls, input: s.usage.input, output: s.usage.output, cached: s.usage.cached ?? 0, durationMs: Date.now() - startedAt };
 			const progress = withPoints(buildAiAgentProgress({ loop: s.progress, partialAnswer: '', whatWasDone: done, rounds: round, totals: input.resume ? addTotals(input.resume.totals, totals) : totals, apiKey: model.provider.apiKey, earlier: input.resume, job: s.job, tasks: s.tasks }));
 			const saved: IAiAgentRunInProgress = { version: 1, startedAt: new Date(startedAt).toISOString(), savedAt: progress.savedAt, steps: s.steps, toolCalls: s.toolCalls, model: model.provider.model, provider: model.provider.providerId, whatWasDone: maskSecretsInTextForWeb(redactSecret(done, model.provider.apiKey)), progress };
@@ -1977,7 +1982,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		}
 		// (a continued run must know that a server it had started is gone)
 		const whatThisRunDid = () => {
-			const done = whatWasDone(trace, live.changes, firstFolder);
+			const done = whatItDid();
 			return closed ? `${done}\n${done.split('\n').length + 1}. ${closed}` : done;
 		};
 		if (loopStop !== 'done') {

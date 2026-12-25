@@ -188,12 +188,18 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		},
 		changes: call => changesOf(call),
 		readTools, read: (call, t) => run.readQuietly(call, t),
-		...(commands ? { runCheck: checkRunner(commands), shell: isWindows ? 'cmd on Windows' : `bash on ${isMacintosh ? 'macOS (no "timeout", no GNU options)' : 'Linux'}`, programs: await programsHere(commands) } : {}),
+		...(commands ? { runCheck: checkRunner(commands), shell: shellOf(coding?.context.allowedFolders[0]), programs: await programsHere(commands) } : {}),
 		...(points ? { points: { ...points, since: async (point, paths) => (await points.since(point, paths)).map(f => ({ ...f, before: masked(f.before), after: masked(f.after) })) } } : {}),
 		...(restore && commands ? { notCommitted: () => restore.notCommitted() } : {}),
 		mask: text => protection.maskSeen(maskToolText(text)),
 		onProgress: o.onProgress
 	};
+}
+
+/** What the Verifier has to know to write a command. The folder: it is not always the one of the files of the task. */
+function shellOf(folder: string | undefined): string {
+	const shell = isWindows ? 'cmd on Windows' : `bash on ${isMacintosh ? 'macOS (no "timeout", no GNU options)' : 'Linux'}`;
+	return folder ? `${shell}. The folder is ${folder}` : shell;
 }
 
 /**
