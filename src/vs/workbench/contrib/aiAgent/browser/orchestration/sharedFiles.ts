@@ -26,6 +26,25 @@ interface IChangeCall {
 	running: boolean;
 }
 
+/** A command that runs now. */
+interface ICommand {
+	readonly worker: string;
+	/** What commands of others that ended meanwhile have as their change: it may be the work of this one as well. */
+	readonly shared: Set<string>;
+}
+
+/** Which of the files that changed since a command began are its own (SharedFiles.start). */
+export interface IOwnFiles {
+	/** Not written by another worker. Of a file two commands may have written, each has it: nobody knows whose it is. */
+	own(paths: readonly string[]): string[];
+	/** Its own for sure: no command of another worker runs that may have written them. */
+	sure(paths: readonly string[]): string[];
+	/** The other workers whose commands run now. */
+	others(): string[];
+	/** The command is over, and what it changed is noted. */
+	end(): void;
+}
+
 export class SharedFiles {
 	/** Counts the changes. (Two of them can have the same time of day.) */
 	private count = 0;
@@ -35,6 +54,7 @@ export class SharedFiles {
 	private readonly known = new Map<string, Map<string, number>>();
 	/** The calls that change files now or wait for one, in the order they came. */
 	private calls: IChangeCall[] = [];
+	private readonly commands = new Set<ICommand>();
 
 	/** `folder`: where a relative path begins, as for the file tools: the first folder of the run. */
 	constructor(
@@ -102,17 +122,30 @@ export class SharedFiles {
 	}
 
 	/**
-	 * A command runs from now on: which of the files that changed meanwhile are its own, not written by another worker.
-	 * Of two commands that run at the same time, the one that is noted first gets a file both report.
+	 * A command runs from now on: which of the files that changed meanwhile are its own. `runs`: it counts as running until
+	 * `end`. (Without that, of two commands at the same time the one that is noted first gets a file both report.)
 	 */
-	start(worker: string): { own(paths: readonly string[]): string[] } {
+	start(worker: string, runs = false): IOwnFiles {
 		const from = this.count;
+		const command: ICommand = { worker, shared: new Set() };
+		if (runs) {
+			this.commands.add(command);
+		}
+		const others = () => [...this.commands].filter(c => c.worker !== worker);
+		const mine = (path: string) => {
+			const file = this.key(path);
+			// (a call that still runs may have written the file already)
+			return !this.changedByOthers(worker, file, from) && !this.calls.some(c => c.running && c.worker !== worker && c.files.has(file));
+		};
 		return {
-			own: paths => paths.filter(p => {
-				const file = this.key(p);
-				// (a call that still runs may have written the file already)
-				return !this.changedByOthers(worker, file, from) && !this.calls.some(c => c.running && c.worker !== worker && c.files.has(file));
-			})
+			own: paths => {
+				const own = paths.filter(p => mine(p) || command.shared.has(this.key(p)));
+				others().forEach(c => own.forEach(p => c.shared.add(this.key(p))));
+				return own;
+			},
+			sure: paths => others().length ? [] : paths.filter(mine),
+			others: () => [...new Set(others().map(c => c.worker))],
+			end: () => { this.commands.delete(command); }
 		};
 	}
 

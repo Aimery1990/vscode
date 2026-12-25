@@ -79,7 +79,7 @@ import { AskQueue } from './orchestration/askQueue.js';
 import { earlierJob, jobRefOf, runCardJob } from './orchestration/cardJob.js';
 import { IJobPlace } from './orchestration/jobHost.js';
 import { jobRecordOf } from './orchestration/savedJob.js';
-import { SharedFiles } from './orchestration/sharedFiles.js';
+import { IOwnFiles, SharedFiles } from './orchestration/sharedFiles.js';
 
 /*
  * CI-140: one run of an AI Agent card (ticket run, the card's Run, a workflow node). Builds the card's own system
@@ -784,6 +784,8 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	};
 	/** AI-07: which task changed a file last. */
 	const changedBy = new Map<string, string>();
+	/** AI-07: whose command in the background it is (background_id). */
+	const inBackground = new Map<string, string>();
 	/**
 	 * AI-07: the engine put these files back to a restore point. It counts as a change of the task whose work is taken back:
 	 * that one is told so and may go on with them, any other one that knew them has to read them again. `byTests`: files a
@@ -890,6 +892,15 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			return touched;
 		};
 		const runCoding = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
+			// AI-07: other tasks may read and change files at the same time
+			const own = shared.start(name, call.name === RUN_COMMAND_TOOL || call.name === RUN_COMPONENT_TOOL);
+			try {
+				return await runCodingCall(call, token, own);
+			} finally {
+				own.end();
+			}
+		};
+		const runCodingCall = async (call: IAgentToolCall, token: CancellationToken, own: IOwnFiles): Promise<IAgentToolOutcome> => {
 			if (!deps.coding) {
 				return { text: JSON.stringify({ success: false, error: `${call.name} cannot run here (files and commands are only available in the desktop app).` }), isError: true };
 			}
@@ -936,10 +947,8 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 					}
 				}
 			}) : coding.run(call.name, call.args, token, codingContext());
-			// AI-07: other tasks may read and change files at the same time
 			const file = typeof call.args.path === 'string' ? call.args.path : undefined;
 			const readFrom = shared.now;
-			const own = shared.start(name);
 			const turnTaken = file !== undefined && [WRITE_FILE_TOOL, EDIT_FILE_TOOL, DELETE_FILE_TOOL].includes(call.name) ? await shared.change(name, [file], call.name !== EDIT_FILE_TOOL, runIt, token) : await runIt();
 			const { refused } = turnTaken as { readonly refused?: string };
 			if (refused !== undefined) {
@@ -987,6 +996,17 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				await fileChanged(file, call.name, !!r.restored, change);
 			}
 			await kept?.after([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])]);
+			const background = call.args.background ? /"background_id": "([^"]+)"/.exec(r.text)?.[1] : undefined;
+			if (background) {
+				inBackground.set(background, name);
+			}
+			if (r.commandFiles?.length) {
+				// (a command of another task ran at the same time: these files may be its work, so nobody takes them back alone)
+				const others = new Set([...own.others(), ...(r.beside ?? []).map(id => inBackground.get(id) ?? name)].filter(o => o !== name));
+				for (const other of others) {
+					await restore?.begin(other || undefined).after(r.commandFiles);
+				}
+			}
 			const restoreProblem = restore?.takeProblem();
 			if (restoreProblem) {
 				live.notices.push(restoreProblem);

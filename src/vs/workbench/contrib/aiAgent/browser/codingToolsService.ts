@@ -80,6 +80,8 @@ export interface ICodingToolRun {
 	readonly command?: { readonly command: string; readonly cwd: string; readonly exitCode: number; readonly status: string };
 	/** CI-247: the files a command changed, of the ones it names and ICodingToolContext.watchedFiles. */
 	readonly commandFiles?: readonly IFileBeforeAfter[];
+	/** AI-07: the commands of the run (background_id) that ran in the background at the same time: they may have changed `commandFiles`. */
+	readonly beside?: readonly string[];
 	/** CI-259: the files a restore put back, and the line for the timeline. */
 	readonly restored?: { readonly files: readonly IFileBeforeAfter[]; readonly line: string };
 	/** CI-251: the commits a command made. */
@@ -327,6 +329,8 @@ interface ICommandJob {
 	shown: { readonly stdout: string; readonly stderr: string };
 	/** What the agent's other calls changed while it ran. */
 	readonly ownFiles: Map<string, string | undefined>;
+	/** See ICodingToolRun.beside. */
+	beside?: readonly string[];
 	readonly ownCommits: Set<string>;
 	readonly edited: Set<string>;
 	changed: { readonly files: readonly IFileBeforeAfter[]; readonly commits: readonly ICommitMade[] };
@@ -2538,6 +2542,7 @@ export class CodingToolsService implements ICodingToolsService {
 		const watch = kind === 'read' ? undefined : await own.begin(writeTargetsOf(command, cls, (base, p) => this.commandPath(base.reduce((d, b) => this.commandPath(d, b), g.real), p), CodingToolsService.knownPath));
 		const start = async (): Promise<void> => {
 			let r: IGitExecResult;
+			const beside = [...run.jobs.values()].filter(j => !j.result);
 			try {
 				// CI-265: right before the rest of the line runs
 				job.closedNote = closes.byNumber.length ? await this.closeByNumber(svc, closes.byNumber, ctx, look) : undefined;
@@ -2580,9 +2585,10 @@ export class CodingToolsService implements ICodingToolsService {
 				await own.end(watch, r.exitCode !== -1, /\bmktemp\b/.test(command) ? await this.tempPathsIn(r.stdout) : []);
 			}
 			job.changed = await this.changedByCommand(job);
+			job.beside = [...run.jobs.values()].filter(j => j !== job && (beside.includes(j) || j.startedAt >= job.startedAt)).map(j => j.id);
 			for (const other of run.jobs.values()) {
-				// what this command did is not what a command in the background did
-				if (other !== job && !other.result) {
+				// what this command did is not what a command in the background did (a test: what changed beside it is left to that one)
+				if (other !== job && !other.result && !ctx.byProgram) {
 					job.changed.files.forEach(f => other.ownFiles.set(f.path, f.after));
 					job.changed.commits.forEach(c => other.ownCommits.add(c.id));
 				}
@@ -2738,7 +2744,7 @@ export class CodingToolsService implements ICodingToolsService {
 		const { files, commits } = job.told ? { files: [], commits: [] } : job.changed;
 		const told = job.told;
 		job.told = true;
-		return { text: JSON.stringify(data, undefined, 2), isError: false, ...(told ? {} : { command: { command, cwd: job.cwd, exitCode: r.exitCode, status: String(data.status) } }), ...(files.length ? { commandFiles: files } : {}), ...(commits.length ? { commits } : {}), ...(leftOut.size ? { leftOut: [...leftOut] } : {}) };
+		return { text: JSON.stringify(data, undefined, 2), isError: false, ...(told ? {} : { command: { command, cwd: job.cwd, exitCode: r.exitCode, status: String(data.status) } }), ...(files.length ? { commandFiles: files } : {}), ...(files.length && job.beside?.length ? { beside: job.beside } : {}), ...(commits.length ? { commits } : {}), ...(leftOut.size ? { leftOut: [...leftOut] } : {}) };
 	}
 
 	// ----- CI-260: commands in the background -----

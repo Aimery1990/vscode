@@ -270,10 +270,6 @@ export class AiRunLimit implements IAiRunLimit {
 			if (!isAllowAnswer(a)) {
 				return { folders: [], places: [], paths: request.limit!.paths, no: whyNot(a), request, answer: a };
 			}
-			if (a.answer === 'always' || a.answer === 'all') {
-				this.allow(outer);
-				await this.host.persist?.(request, a);
-			}
 		}
 		if (exact.length) {
 			const named = rest.filter(f => !outer.some(o => isInOrAt(f, o)));
@@ -308,15 +304,21 @@ export class AiRunLimit implements IAiRunLimit {
 		}
 	}
 
-	/** `what` it is about: a "no" is kept, also for the requests that wait for their turn. */
+	/** `what` it is about: a "no" and an "Always allow" count also for the requests that wait for their turn. */
 	private async ask(request: IPermissionRequest, run: ILimitedRun, what: readonly string[] = []): Promise<IPermissionAnswer> {
 		const ask = this.host.ask;
 		if (!ask) {
 			return { answer: 'timeout', waitedSec: 0 };
 		}
+		const allowed = async () => request.kind === 'folder' && (await Promise.all(what.map(f => this.mayChange(f)))).every(may => may);
+		const before = await allowed();
 		const turn = this.turn.last.then(async () => {
 			if (run.stopped?.()) {
 				return { answer: 'cancelled' } satisfies IPermissionAnswer;
+			}
+			if (!before && await allowed()) {
+				// "Always allow" of the request before it
+				return { answer: 'once' } satisfies IPermissionAnswer;
 			}
 			if (this.wasDenied(what)) {
 				return { answer: 'deny' } satisfies IPermissionAnswer;
@@ -325,6 +327,11 @@ export class AiRunLimit implements IAiRunLimit {
 			try {
 				const a = await ask.call(this.host, request, run.stopped);
 				this.remember(a, what);
+				if (request.kind === 'folder' && (a.answer === 'always' || a.answer === 'all')) {
+					// (before the next request has its turn: it can be about the same folder)
+					this.allow(what);
+					await this.host.persist?.(request, a);
+				}
 				return a;
 			} finally {
 				this.turn.waited += Date.now() - from;

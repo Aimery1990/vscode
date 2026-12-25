@@ -154,12 +154,19 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		// a test that changes files is undone by the engine: the copies are taken like for a command of the Executor
 		run: async (tool, args, ctx, t) => {
 			const kept = restore?.begin(CHECKS);
-			const r = await coding.run(tool, args, t, { ...ctx, watchedFiles: run.watchedFiles(), ...(kept ? { restore: kept } : {}) });
-			await kept?.after(r.commandFiles ?? []);
-			r.commandFiles?.forEach(f => byTests.add(f.path));
-			return seen(tool, args, r);
-		},
-		start: () => shared.start(CHECKS)
+			const own = shared.start(CHECKS, true);
+			try {
+				const r = await coding.run(tool, args, t, { ...ctx, watchedFiles: run.watchedFiles(), ...(kept ? { restore: kept } : {}) });
+				// (what a worker or its command wrote meanwhile, or may have written, is its work: it stays)
+				const sure = r.beside ? [] : own.sure((r.commandFiles ?? []).map(f => f.path));
+				const commandFiles = (r.commandFiles ?? []).filter(f => sure.includes(f.path));
+				await kept?.after(commandFiles);
+				sure.forEach(f => byTests.add(f));
+				return seen(tool, args, { ...r, commandFiles });
+			} finally {
+				own.end();
+			}
+		}
 	} : undefined;
 	const knowledge = jobKnowledge({
 		request: input.goal, rules: input.instructions, values: input.contextCards, files,
