@@ -1916,6 +1916,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		if (open && !json && finalText.trim()) {
 			finalText = `${finalText.trim()}\n\n${open}`;
 		}
+		// AI-07: stopped in the middle, a job says what is not finished; what its only worker had written until then is kept
+		const withLastWords = (text: string) => {
+			const words = job!.store.job.tasks.length > 1 ? '' : live.text.trim() || trace.filter(t => t.kind === 'text').at(-1)?.text?.trim();
+			return words && !text.includes(words) ? `${text}\n\nWhat the AI said last:\n${words}` : text;
+		};
 		if (noFurther && !json && !job) {
 			// CI-247: always said, whatever the model wrote
 			finalText = `${finalText.trim()}\n\n${notFinishedText(notDone)}`.trim();
@@ -1995,7 +2000,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		if (loopStop !== 'done') {
 			doneSummary = whatThisRunDid();
 			if (!jsonAnswer) {
-				output = partialAnswerWithSummary(noFurther ? finalText : result.finalText, doneSummary);
+				output = partialAnswerWithSummary(noFurther ? finalText : job && !json ? withLastWords(result.finalText) : result.finalText, doneSummary);
 			}
 			if (input.ticket) {
 				progress = result.steps > 0 ? buildAiAgentProgress({ loop: lastSteps, partialAnswer: result.finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume, ...jobLeft() }) : input.resume;

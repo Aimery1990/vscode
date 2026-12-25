@@ -165,7 +165,7 @@ export function usualRoleReply(role: FakeRole, read: string): ScriptedReply {
 	switch (role) {
 		case 'planner': {
 			// (the names of the request must be somewhere in the plan)
-			const asked = sectionOf(read, 'THE REQUEST').replace(/\s+/g, ' ').trim() || 'The request';
+			const asked = sectionOf(read, 'THE REQUEST').replace(/\n\nPlan it now[^]*$/, '').replace(/\s+/g, ' ').trim() || 'The request';
 			const title = asked.slice(0, 200);
 			return jsonReply({
 				goal: 'The request is done', constraints: [], commits: false, unclear: [], requirements: [{ id: 'R1', title, quote: '', done_when: ['it is answered'] }],

@@ -394,6 +394,14 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		});
 	});
 
+	test('stopped in the middle: what the only worker had written is kept; of several workers nobody wrote the answer', async () => {
+		const steps = { config: { agentMaxSteps: 1, agentParallel: 'one' as const }, work: { T1: [{ ...act(read('a.txt')), text: 'Half of the answer.' }] } };
+		const one = await bench().run({ files: green, ...steps });
+		const several = await bench().run(three(steps));
+		assert.match(String(one.output), /^Not finished:\n- "Make it red\." is not finished: Stopped at step limit\.\n\nWhat the AI said last:\nHalf of the answer\.\n\n---\n\nWhat was done/);
+		assert.doesNotMatch(String(several.output), /Half of the answer/);
+	});
+
 	test('the time limit, and a model that cannot be reached', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 10_000 }, async () => {
 		const late = bench();
 		const r = await late.run({ files: green, roles: RED, config: { agentTimeLimitSec: 60 }, work: { T1: [async () => { await timeout(61_000); return act(read('a.txt')); }] } });
