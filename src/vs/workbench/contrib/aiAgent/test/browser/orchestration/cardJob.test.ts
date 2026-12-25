@@ -38,6 +38,7 @@ import { IAiAgentRunInProgress } from '../../../common/aiAgentRunInProgress.js';
 import { ICodingToolContext } from '../../../common/codingTools.js';
 import { JobEvent } from '../../../common/orchestration/jobModel.js';
 import { IPermissionAnswer, IPermissionRequest } from '../../../common/permissionRequest.js';
+import { PROTECTED_NOT_RECORDED, PROTECTED_ON_CONTINUE } from '../../../common/protectedRecord.js';
 import { FakeLlmTransport, FakeRole, IFakeLlmOptions, IRecordedRequest, jsonReply, ScriptedReply } from '../fakeLlmTransport.js';
 
 /*
@@ -448,14 +449,19 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.deepStrictEqual([await b.logText(), JSON.stringify(b.now().job!.events)].map(x => x.includes(TOKEN)), [false, false]);
 	});
 
-	test('protected locations: what the Planner read there is not in the record, the log or what is saved for Continue', async () => {
-		const b = bench();
+	/** The user's protected locations, as a program that has just started knows them, and what keeps them out of the records. */
+	const protectedOf = (b: CardBench, storage = store.add(new TestStorageService())) => {
 		const permissions = store.add(new AgentPermissionsService(
-			store.add(new TestStorageService()), new TestSecretStorageService(), b.files, { userHome: (o?: { preferLocal: boolean }) => o?.preferLocal ? URI.file('/home/u') : Promise.resolve(URI.file('/home/u')) } as unknown as IPathService,
+			storage, new TestSecretStorageService(), b.files, { userHome: (o?: { preferLocal: boolean }) => o?.preferLocal ? URI.file('/home/u') : Promise.resolve(URI.file('/home/u')) } as unknown as IPathService,
 			new TestConfigurationService(), { identityState: 'resolving', identity: undefined, onDidChangeIdentity: Event.None } as unknown as IAnyAgentIdentityService, new NullLogService()
 		));
+		return { permissions, records: new RunLogProtection({ permissions, fileService: b.files, context: () => ({ allowedFolders: ['/p'], permissions: ['files.read'], who: '', whereToAdd: '' }), mayShowProtected: async () => false }) };
+	};
+
+	test('protected locations: what the Planner read there is not in the record, the log or what is saved for Continue', async () => {
+		const b = bench();
+		const { permissions, records: protection } = protectedOf(b);
 		await permissions.addEntry('/p/Vault');
-		const protection = new RunLogProtection({ permissions, fileService: b.files, context: () => ({ allowedFolders: ['/p'], permissions: ['files.read'], who: '', whereToAdd: '' }), mayShowProtected: async () => false });
 		let saved = '';
 		const why = 'The company is Zebrafish.';
 		const r = await b.run({
@@ -466,6 +472,23 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.match(b.transport.roleRequests[0].read, /We buy the company Zebrafish/, 'the plan is made with it');
 		const kept = { record: JSON.stringify(r), saved, log: await b.logText() };
 		assert.deepStrictEqual([Object.entries(kept).filter(([, text]) => /Zebrafish|plan\.txt/.test(text)).map(([where]) => where), saved.length > 0, r.job!.tasks], [[], true, 1]);
+	});
+
+	test('protected locations: after Continue the Executor may read again what was not saved, and no record names it', async () => {
+		const b = bench();
+		const storage = store.add(new TestStorageService());
+		const first = protectedOf(b, storage);
+		await first.permissions.addEntry('/p/Vault');
+		let saved: IAiAgentProgress | undefined;
+		await b.run({
+			goal: 'What is planned?', protection: first.records, files: { 'Vault/plan.txt': 'We buy the company Zebrafish in May' },
+			work: { T1: [act(read('Vault/plan.txt')), async () => { saved = (await b.saved!()).progress; b.stop.cancel(); return say(''); }] }
+		});
+		// (the locations themselves are kept elsewhere, and cannot be read after the restart)
+		const r = await b.run({ goal: 'What is planned?', protection: protectedOf(b, storage).records, resume: saved, work: { T1: [act(read('Vault/plan.txt')), say('It is planned for May.')] } });
+		assert.ok(readBy(b, 'T1').includes(PROTECTED_ON_CONTINUE), readBy(b, 'T1'));
+		const steps = r.intent!.entries.flatMap(e => e.k === 'step' ? [[e.no, e.tool, e.act, e.got]] : []);
+		assert.deepStrictEqual([steps.at(-1), /plan\.txt|Zebrafish/.test(JSON.stringify([r, saved]) + await b.logText())], [[2, 'anyagent_read_file', PROTECTED_NOT_RECORDED, PROTECTED_NOT_RECORDED], false]);
 	});
 
 	test('an attempt that is put back, and what a test command changed, are gone from the files and from the list of changes', async () => {
