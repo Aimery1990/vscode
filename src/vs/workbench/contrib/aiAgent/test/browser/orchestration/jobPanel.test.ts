@@ -17,7 +17,7 @@ import { ITicketGetResult, ITicketRunResult, ITicketRunOptions, ITicketWorkflowR
 import { IWorkspacesExplorerService } from '../../../../workspacesExplorer/common/workspacesExplorer.js';
 import { aiAgentLiveRuns } from '../../../browser/aiAgentLiveRuns.js';
 import { AiAgentRunLogWriter } from '../../../browser/aiAgentRunLogWriter.js';
-import { JobEditorInput, JobEditorInputSerializer, JobWindow } from '../../../browser/orchestration/jobEditor.js';
+import { JobEditorInput, JobEditorInputSerializer, JobWindow, replyTo } from '../../../browser/orchestration/jobEditor.js';
 import { IJobPlaceNow, JobPanel, JobPanelState, shownPathOf } from '../../../browser/orchestration/jobPanel.js';
 import { IAiAgentChange } from '../../../common/aiAgentChanges.js';
 import { failedAiAgentRunRecord } from '../../../common/aiAgentConfig.js';
@@ -115,6 +115,16 @@ suite('Agent engine: the job of a run on the screen', () => {
 		assert.deepStrictEqual(['', '{}', '{"id":1,"folder":"file:///x","title":"t"}'].map(raw => serializer.deserialize(undefined!, raw)), [undefined, undefined, undefined]);
 	});
 
+	test('an answer to a run that goes on is in its job; when the run has ended meanwhile it is not lost in it', async () => {
+		const key = aiAgentLiveRuns.cardKey('/ws/SHOP-0012', 'live');
+		const live = aiAgentLiveRuns.start(key, 0, store.add(new CancellationTokenSource()));
+		const job = play(bigJob());
+		live.job = store.add(new JobStore('job-1', 'r', job.events.filter(ev => ev.e !== 'end')));
+		await replyTo(live)({ id: 'Q2' }, 'The one in the south');
+		aiAgentLiveRuns.finish(key, failedAiAgentRunRecord('x'));
+		assert.deepStrictEqual([await replyTo(live)({ id: 'Q2' }, 'The one in the north').catch(err => err.message), live.job.job.questions.map(q => q.answer)], ['The run has ended meanwhile.', [undefined, 'The one in the south']]);
+	});
+
 	suite('an answer to a run that is over', () => {
 		const folder = URI.file('/ws/SHOP-0012');
 		const events = () => play(bigJob()).events;
@@ -155,6 +165,8 @@ suite('Agent engine: the job of a run on the screen', () => {
 			aiAgentLiveRuns.finish(key, failedAiAgentRunRecord('x'));
 			let seen: unknown;
 			const { asked, given } = answer('agent_1', async () => {
+				// (the run before is there until then)
+				aiAgentLiveRuns.changed(key);
 				await timeout(0);
 				const job = round(key, 'job-1', events());
 				seen = [job.job.questions.map(q => q.answer), job.events.slice(-2).map(ev => ev.e), aiAgentLiveRuns.isStarting(key)];
