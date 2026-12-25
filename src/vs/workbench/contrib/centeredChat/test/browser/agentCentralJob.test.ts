@@ -4,6 +4,7 @@
 
 import assert from 'assert';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { basename, dirname } from '../../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICodingToolRun } from '../../../aiAgent/browser/codingToolsService.js';
 import { IJobPlace } from '../../../aiAgent/browser/orchestration/jobHost.js';
@@ -25,6 +26,7 @@ type Roles = Partial<Record<FakeRole, (read: string, n: number) => ScriptedReply
 
 const READ = 'anyagent_read_file';
 const WRITE = 'anyagent_write_file';
+const LIST = 'anyagent_list_files';
 const COMMAND = 'anyagent_run_command';
 const TICKET = 'anyagent_update_ticket';
 const tool = (name: string): IAgentLoopTool => ({ name, description: name, inputSchema: { type: 'object', properties: {} } });
@@ -69,6 +71,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 			switch (call.name) {
 				case READ: return files.has(path) ? { text: JSON.stringify({ success: true, path, lines: '1-1 of 1', content: `1: ${files.get(path)}`, ...(call.args.whole_text ? { text: files.get(path) } : {}) }) } : { text: JSON.stringify({ success: false, error: `There is no file ${path}` }), failed: true };
 				case WRITE: files.set(path, String(call.args.content)); return { text: '{"success":true}' };
+				case LIST: return { text: JSON.stringify({ success: true, entries: [...files.keys()].filter(f => dirname(f) === call.args.folder).map(f => basename(f)) }) };
 				default: return { text: JSON.stringify({ success: true, ticket_id: 'U1-0002' }) };
 			}
 		};
@@ -290,6 +293,32 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		assert.deepStrictEqual([asked.at(-1), ran.filter(r => !JSON.stringify(r).includes(READ))], [['/shop', '/ws', '/other'], [[COMMAND, 'npm test', '/shop'], '/shop/src/price.js', 'new.js']]);
 	});
 
+	test('the tests of the files of a plan are looked for where the files are, and from then on the folder of the commands stays', async () => {
+		const npm = JSON.stringify({ scripts: { test: 'node --test' } });
+		const ctx: ICodingToolContext = { allowedFolders: ['/ws', '/shop', '/other'], permissions: [], who: 'Agent Central', whereToAdd: '' };
+		const b = open({ work: [], files: { '/shop/src/price.js': 'return sum;', '/shop/package.json': npm, '/other/lib/tax.js': 'return 1;', '/other/package.json': npm }, over: { access: async () => ctx } });
+		const host = await centralJobHost(b.deps, b.store);
+		const none = CancellationToken.None;
+		const { commands } = await host.testsOf(['src/price.js', 'lib/tax.js'], none);
+		await host.readFile('src/price.js', none);
+		assert.deepStrictEqual([commands, /The folder is (\S+)/.exec(host.shell!)![1]], [['cd /shop && npm run test', 'npm run test'], '/other']);
+	});
+
+	test('before a plan names a file, the work is where the AI reads, and rather where it changes something', async () => {
+		const ctx: ICodingToolContext = { allowedFolders: ['/ws', '/shop', '/other'], permissions: [], who: 'Agent Central', whereToAdd: '' };
+		const folderAfter = async (...calls: [string, string][]) => {
+			const b = open({ work: [], files: { '/shop/a.js': 'a', '/other/b.js': 'b' }, over: { access: async () => ctx } });
+			const host = await centralJobHost(b.deps, b.store);
+			const worker = host.worker('T1', 'executor');
+			for (const [name, path] of calls) {
+				await worker.invokeTool({ id: path, name, args: { path, content: 'x' } }, CancellationToken.None);
+			}
+			worker.dispose();
+			return /The folder is (\S+)/.exec(host.shell!)![1];
+		};
+		assert.deepStrictEqual([await folderAfter(), await folderAfter([READ, '/shop/a.js']), await folderAfter([READ, '/shop/none.js']), await folderAfter([WRITE, '/other/c.js'], [READ, '/shop/a.js'])], ['/ws', '/shop', '/ws', '/other']);
+	});
+
 	test('the folder of the work: a file the plan names says more than one that was changed, and that more than one that was read', () => {
 		let all = ['/ws', '/shop', '/other'];
 		const first = (...saw: [string, FolderSign][]) => { const f = new JobFolders(() => all); saw.forEach(x => f.saw(...x)); return f; };
@@ -301,6 +330,8 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		assert.deepStrictEqual([told.tell(), (told.saw('/other/b', Named), told.inOrder), told.places('x/y.js'), told.places('/z.js')], ['/shop', ['/shop', '/ws', '/other'], ['/shop/x/y.js', '/ws/x/y.js', '/other/x/y.js'], ['/z.js']]);
 		all = ['/ws', '/other'];
 		assert.deepStrictEqual(told.inOrder, ['/other', '/ws'], 'the user took the folder away');
+		all = ['/ws', '/ws/tools'];
+		assert.deepStrictEqual([first(['/ws/tools/a', Read]).inOrder, first().places('~/a')], [['/ws/tools', '/ws'], ['~/a']], 'a coding folder inside the workspace; a path that is whole already');
 	});
 
 	test('a ticket that got a new value was changed; the same value again is no change', async () => {
