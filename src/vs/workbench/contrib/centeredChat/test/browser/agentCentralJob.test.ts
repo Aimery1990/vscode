@@ -293,7 +293,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 	test('the folder of the work: a file the plan names says more than one that was changed, and that more than one that was read', () => {
 		let all = ['/ws', '/shop', '/other'];
 		const first = (...saw: [string, FolderSign][]) => { const f = new JobFolders(() => all); saw.forEach(x => f.saw(...x)); return f; };
-		const { Read, Changed, Named } = FolderSign;
+		const Read = FolderSign.Read, Changed = FolderSign.Changed, Named = FolderSign.Named;
 		assert.deepStrictEqual([
 			first(), first(['/shop/a', Read]), first(['/shop/a', Changed], ['/other/b', Read]), first(['/shop/a', Named], ['/other/b', Changed]), first(['/shop/a', Read], ['/other/b', Read]), first(['b', Named], ['/shopping/b', Named])
 		].map(f => f.inOrder[0]), ['/ws', '/shop', '/shop', '/shop', '/other', '/ws']);
