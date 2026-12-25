@@ -270,7 +270,9 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		stopReason: r.stopReason, ...(r.goalNotReached ? { goalNotReached: true } : {}), ...(r.error ? { error: r.error } : {}),
 		...(r.notices.length ? { notices: r.notices } : {}), done: `${r.job!.done} of ${r.job!.tasks}`, continues: !!r.progress
 	});
-	const rolesOf = (b: CardBench) => b.transport.roleRequests.map(r => r.role).join(' ');
+	/** The tokens of the second look at the tests: it runs beside the work, and nobody waits for it. */
+	const secondLooks = (b: CardBench) => 110 * b.transport.roleRequests.filter(r => r.role === 'again').length;
+	const rolesOf = (b: CardBench) => b.transport.roleRequests.map(r => r.role).filter(r => r !== 'again').join(' ');
 	/** What the Executor of a task read last in its turn `n`. */
 	const readBy = (b: CardBench, task: string, n = 0) => {
 		const mine = b.transport.requests.filter(r => taskOf(r) === task)[n];
@@ -292,7 +294,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 	test('a change: tested before and after the work; a failed test goes back with what came out', async () => {
 		const b = bench();
 		const live: unknown[] = [];
-		const look = (turn: ScriptedReply) => () => { live.push([b.now().step, b.now().toolCalls, b.now().tokens, b.now().text]); return turn; };
+		const look = (turn: ScriptedReply) => () => { live.push([b.now().step, b.now().toolCalls, b.now().tokens - secondLooks(b), b.now().text]); return turn; };
 		const r = await b.run({
 			files: { 'a.txt': 'green' }, roles: { ...RED, judge: () => decide('retry') },
 			work: { T1: [look(act(write('a.txt', 'blue'))), look(say('It is red now.')), look(act(write('a.txt', 'red'))), look(say('It is red.'))] }
@@ -300,13 +302,13 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.deepStrictEqual([r.output, endOf(r), rolesOf(b), await b.text('a.txt')], ['It is red.', { stopReason: 'done', done: '1 of 1', continues: false }, 'planner cases judge check', 'red']);
 		assert.deepStrictEqual(b.commands.slice(1), Array(3).fill('has a.txt red'), 'before the work, and after each try');
 		assert.match(b.transport.roleRequests[1].read, /Commands run .*The folder is \/p\./, 'where the commands of the Verifier run');
-		assert.match(b.transport.roleRequests[2].read, /What came out|a\.txt says: blue/);
+		assert.match(b.transport.roleRequests.find(x => x.role === 'judge')!.read, /What came out|a\.txt says: blue/);
 		assert.match(readBy(b, 'T1', 2), /NOT DONE YET[^]*a\.txt says: blue[^]*Write the right word \(retry\)/);
 		assert.deepStrictEqual(names(r), ['file_changed a.txt -green +red']);
 		assert.deepStrictEqual(r.intent!.items.map(x => [x.state, x.made?.changes, x.made?.checks]), [['done', ['a.txt'], ['has a.txt red']]]);
 		// while it runs: the turn, the calls and tokens of all conversations so far (an answer that was sent back is no answer any more)
 		assert.deepStrictEqual(live, [[1, 0, 110, ''], [2, 1, 330, ''], [3, 1, 550, ''], [4, 2, 660, '']]);
-		assert.deepStrictEqual([b.now().tokens, r.usage.total], [880, 880]);
+		assert.deepStrictEqual([b.now().tokens, r.usage.total].map(n => n - secondLooks(b)), [880, 880]);
 		const events = await b.eventsOf(r);
 		assert.deepStrictEqual(events.saved, events.live);
 	});
@@ -349,8 +351,8 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.deepStrictEqual([r.output, endOf(r), await b.text('a.txt')], ['Everything is done.', { stopReason: 'done', done: '3 of 3', continues: false }, 'red blue']);
 		assert.deepStrictEqual(b.asked.map(a => a.missing), ['templates.read', 'tickets.read']);
 		assert.deepStrictEqual(names(r), ['file_changed a.txt -one two +red blue']);
-		// (seven turns, seven calls of the roles, and the sentence of each question)
-		assert.deepStrictEqual([r.steps, r.toolCalls, r.usage.total], [7, 4, 110 * (7 + 7 + 2)]);
+		// (seven turns, the calls of the roles, and the sentence of each question)
+		assert.deepStrictEqual([r.steps, r.toolCalls, r.usage.total], [7, 4, 110 * (7 + b.transport.roleRequests.length + 2)]);
 		assert.strictEqual(b.transport.requests.map(taskOf).indexOf('T3'), 6);
 		assert.match(readBy(b, 'T3'), /One is red\.[^]*Two is blue\./);
 		const events = await b.eventsOf(r);
@@ -413,7 +415,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 
 	test('refused access without a window: the error names the folder, also when another task was done', async () => {
 		const b = bench();
-		const one = await b.run({ goal: 'What does /out/x.txt say?', roles: { judge: () => decide('abort') }, work: { T1: [act(read('/out/x.txt')), act(['report_goal_not_reached', { reason: 'I may not read it.' }])] } });
+		const one = await b.run({ goal: 'What does /out/x.txt say?', work: { T1: [act(read('/out/x.txt')), act(['report_goal_not_reached', { reason: 'I may not read it.' }])] } });
 		assert.deepStrictEqual(endOf(one), { stopReason: 'error', goalNotReached: true, error: 'The AI Agent may not use the folder "/out": add it under the card, then run the card again.\n\nOriginal error: The agent said: I may not read it.\nRefused: /out/x.txt is not in the allowed folders.', notices: [SAVED], done: '0 of 1', continues: true });
 		const two = bench();
 		const r = await two.run({

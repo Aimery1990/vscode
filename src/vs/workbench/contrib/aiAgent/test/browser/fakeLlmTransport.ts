@@ -180,8 +180,8 @@ export function usualRoleReply(role: FakeRole, read: string): ScriptedReply {
 		}
 		case 'judge': {
 			const may = idsIn(sectionOf(read, 'DECISIONS YOU MAY TAKE'), /^- (\w+): /gm);
-			const decision = ['continue', 'retry', 'replan', 'block'].find(d => may.includes(d)) ?? 'block';
-			return jsonReply({ causes: ['executor: it is not finished'], progress: 'none', decision, why: 'It is not finished', evidence: [], next: `Do what is missing (${decision})`, wrong_cases: [], expected: [], keep: true, question: decision === 'block' ? 'How shall it go on?' : '' });
+			const decision = [...(read.includes('It says that it cannot go on (impossible)') ? ['abort'] : []), 'continue', 'retry', 'replan', 'block'].find(d => may.includes(d)) ?? 'block';
+			return jsonReply({ causes: ['executor: it is not finished'], progress: 'none', decision, why: 'It is not finished', evidence: ['What the worker says'], next: `Do what is missing (${decision})`, wrong_cases: [], expected: [], keep: true, question: decision === 'block' ? 'How shall it go on?' : '' });
 		}
 		case 'condition': return jsonReply({ holds: true, why: 'The result says so' });
 		case 'accept': return jsonReply({ requirements: idsIn(sectionOf(read, 'THE REQUIREMENTS'), /^(R\d+): /gm).map(id => ({ id, state: 'met', why: 'All of it is there', missing: '', untested: '' })), left_out: [] });
