@@ -199,7 +199,9 @@ export function readCases(json: Record<string, unknown>, step: Pick<IJobStep, 'i
 	for (const raw of saidObjects(json.cases, 'what')) {
 		const command = isWindows ? said(raw.command) : withLastQuote(said(raw.command));
 		const file = said(raw.file).replace(/^\.\//, '');
-		const how: CaseHow = raw.how === 'command' || raw.how === 'file' || raw.how === 'look' ? raw.how : command ? 'command' : file ? 'file' : 'look';
+		const named: CaseHow = raw.how === 'command' || raw.how === 'file' || raw.how === 'look' ? raw.how : command ? 'command' : file ? 'file' : 'look';
+		// (a file without the text that must be in it: somebody has to read it, that it is there proves nothing)
+		const how: CaseHow = named === 'file' && file && !said(raw.contains) ? 'look' : named;
 		if ((how === 'command' && !command) || (how === 'file' && !file) || (how === 'command' && !o.commands)) {
 			dropped.push(how === 'command' && command ? 'no commands can run here' : `a ${how} case without its ${how}`);
 			continue;
@@ -207,7 +209,7 @@ export function readCases(json: Record<string, unknown>, step: Pick<IJobStep, 'i
 		const covers = nearestLine(said(raw.covers), said(raw.what), step.expected);
 		const replaces = said(raw.replaces);
 		cases.push({
-			covers, what: oneLine(said(raw.what) || said(raw.look)) || covers, how, kind: raw.kind === 'still' ? 'still' : 'new',
+			covers, what: `${how !== named && !said(raw.what).includes(file) ? `${file}: ` : ''}${oneLine(said(raw.what) || said(raw.look)) || covers}`, how, kind: raw.kind === 'still' ? 'still' : 'new',
 			...(how === 'command' ? { command } : {}), ...(how === 'file' ? { file, contains: said(raw.contains) } : {}), ...(replaces ? { replaces: caseOfRef(step.id, replaces) } : {})
 		});
 	}

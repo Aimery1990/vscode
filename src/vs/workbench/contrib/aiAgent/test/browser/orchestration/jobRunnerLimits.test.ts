@@ -239,6 +239,12 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		assert.deepStrictEqual([(await again.run()).stopReason, n, again.story('got').filter(l => l.includes('T1/S2'))], ['done', 3, ['got T1/S2/C1 pass', 'got T1/S2/C1 pass']], again.story().join('\n'));
 	});
 
+	test('a test of a file that does not say what must be in it: the file is read, that it is there proves nothing', async () => {
+		const b = bench({ 'a.txt': 'blue' }, { cases: () => ({ cases: [{ covers: 'a.txt says red', what: 'The color is there', kind: 'new', how: 'file', file: 'a.txt', contains: '' }] }), work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } });
+		assert.strictEqual((await b.run()).stopReason, 'done');
+		assert.deepStrictEqual([b.story('case')[0], b.store.job.tasks[0].steps[0].cases[0].what, b.count('check') > 0], ['case T1/S1/C1 new look by verifier', 'a.txt: The color is there', true]);
+	});
+
 	test('tests that are still being written for a step that never begins: the call ends with the work', async () => {
 		let open = 0;
 		const b: EngineBench = bench({ 'a.txt': 'white', 'b.txt': 'white' }, {
