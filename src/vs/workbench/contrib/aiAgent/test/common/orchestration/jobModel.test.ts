@@ -36,7 +36,7 @@ const WORK: readonly JobEventInput[] = [
 
 /** One event of every kind that belongs to something that is not in the job (undefined: this kind needs nothing that is there). */
 const LOST: Readonly<Record<JobEventKind, JobEventInput | undefined>> = {
-	start: undefined, phase: undefined, goal: undefined, question: undefined, req: undefined, task: undefined, use: undefined, note: undefined, end: undefined,
+	start: undefined, phase: undefined, goal: undefined, question: undefined, req: undefined, task: undefined, use: undefined, reading: undefined, note: undefined, end: undefined,
 	reply: { e: 'reply', id: 'Q9', reply: 'yes' },
 	req_state: { e: 'req_state', id: 'R9', state: 'met' },
 	task_state: { e: 'task_state', task: 'T9', state: 'running' },
@@ -54,6 +54,7 @@ const LOST: Readonly<Record<JobEventKind, JobEventInput | undefined>> = {
 	action: { e: 'action', on: 'T1/S1', n: 9, no: 1, tool: 'edit_file', target: 'a.ts', state: 'ok' },
 	report: { e: 'report', on: 'T1/S1', n: 9, by: 'text', text: 'done' },
 	before: { e: 'before', on: 'T1/S9', n: 1, ref: '1' },
+	not_back: { e: 'not_back', on: 'T1/S1', n: 9, paths: ['a.ts'] },
 	changed: { e: 'changed', on: 'T9/S1', n: 1, files: [] },
 	checking: { e: 'checking', on: 'T1/S1', n: 9 },
 	got: { e: 'got', on: 'T1/S1', n: 9, id: 'T1/S1/C1', got: 'pass' },

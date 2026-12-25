@@ -56,8 +56,8 @@ const NOT_REACHED = new RegExp([
 	'\\bFailed to fetch\\b', '\\bfetch failed\\b', '\\bfetch timeout\\b', '\\bnetwork ?error\\b', '\\bsocket hang up\\b', '^Offline$'
 ].join('|'), 'i');
 
-/** HTTP answers of a proxy or a server whose model is not ready (restarting, still loading, too busy to take the call). */
-const NOT_READY_STATUS: readonly (number | undefined)[] = [502, 503, 504];
+/** HTTP answers of a proxy or a server whose model is not ready (restarting, still loading, too many requests at the moment). */
+const NOT_READY_STATUS: readonly (number | undefined)[] = [429, 502, 503, 504];
 
 /** Whether the model could not be reached (`status`: the HTTP answer, when there was one). */
 export function isModelUnreachable(message: string, status?: number): boolean {

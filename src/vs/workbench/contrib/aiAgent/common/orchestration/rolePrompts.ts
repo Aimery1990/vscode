@@ -124,9 +124,27 @@ export const CONDITION_PROMPT = `You say whether a condition is true. Judge only
 - Compare what the condition says with what the result says, word for word and number for number. A condition with "no", "not" or "nothing" is true when the thing is not there.
 - "unclear": only when the result says nothing about it.`;
 
+/** The Verifier says which points of a document the work has to fulfil. */
+export const POINTS_PROMPT = `You see a request and the numbered points of a document that belongs to it. Say which of the points have to be true when the request is done. Reply with JSON only, no other text:
+{"points":"all" or [<the numbers in the square brackets>],"why":"<one short sentence>"}
+- The request wants what the document describes, all of it: "all".
+- The request wants only a part of it, or something about it: only the points of that part. It wants something else, and the document is only named: [].
+- Never a point that the request or the document leaves out, puts off for later or leaves open, and never one that is no demand: a question, an explanation, a note on what was done before.`;
+
+/** The Verifier reads the finished work against a few points of a document. */
+export const POINTS_CHECK_PROMPT = `You check finished work against the points of a document, a few at a time. You see the request, the whole document, the files of the work as they are now, and YOUR points with their numbers. Others look at the other points. Reply with JSON only, no other text:
+{"points":[{"n":<the number in the square brackets>,"state":"right" or "wrong" or "unsure","why":"<one short sentence: which line of which file does it, or what is wrong>","example":"<only when wrong: one input, what comes out now, and what has to come out by the document>","command":"<only when wrong: a shell command that shows it>"}]}
+
+Rules:
+1. Take each of your points word by word: every case, limit, order, name, sign and exception it names is one demand. Follow each through the files with a real input, as the program would do it, from the reading of the input to the last thing it gives. The points touch each other: what another point adds to your input (a discount, a bonus, a group, a date form) counts too.
+2. wrong: you can name an input where something else comes out than the document says. Work out by hand what has to come out, with all points of the document, before you say so. A thing that is not there at all is wrong.
+3. right: you followed it and it is as the point says. unsure: the files you see do not show it.
+4. Not wrong: another style, a missing test, something no point says, a wish of your own.
+5. command: it runs the real program in the project folder with your input (what is no program: it looks at the finished file), compares, and ends with exit code 1 now and 0 when the work is right; it prints what came out. Files it needs go into a folder from mktemp -d. It changes nothing in the project.`;
+
 /** The Verifier goes through the whole request at the end. */
 export const ACCEPT_PROMPT = `You check whether finished work is everything the user asked for. You see the request, the documents it names, the requirements, the tasks with what they gave and how they were tested, and the changes. What a task says of itself proves nothing: judge from the changes and the test results, and look up with your tools what is cut or not shown. Reply with JSON only, no other text:
-{"requirements":[{"id":"R1","state":"met" or "partly" or "not_met","why":"<what shows it, one short line>","missing":"<what of it is not there, a few plain words; empty when met>","untested":"<what of it was never tried by a test that ran it; else empty>"}],"left_out":[{"what":"<what was asked for and is not there>","quote":"<its words in the request, the rules or a document, copied exactly>"}],"changed":[{"what":"<what works in another way now, or is gone, though nobody asked for it>","was":"<the old line, copied from THE CHANGES>"}]}
+{"requirements":[{"id":"R1","state":"met" or "partly" or "not_met","why":"<what shows it, one short line>","missing":"<what of it is not there or is wrong now, a few plain words; empty when met>","quote":"<the words of the request, the rules or a document that ask for what is missing, copied exactly; empty when met>","untested":"<what of it was never tried by a test that ran it; else empty>"}],"left_out":[{"what":"<what was asked for and is not there>","quote":"<its words in the request, the rules or a document, copied exactly>"}],"changed":[{"what":"<what works in another way now, or is gone, though nobody asked for it>","was":"<the old line, copied from THE CHANGES>"}]}
 - Go through the request, the rules and each document from the first line to the last, one demand at a time (each control, option, place, limit and text is one), and look for each in the changes.
 - met: all of it is there. That a test is missing goes into "untested", not into "missing"; a compile, a lint or a commit tries nothing.
 - left_out: every demand that is not there, also one you named under a requirement. No optional or later parts, no wording and style, no wishes of your own, nothing you did not look for.

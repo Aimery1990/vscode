@@ -327,6 +327,7 @@ suite('Agent engine: the words about a job', () => {
 				[{ e: 'report', on, n: 1, by: 'blocked', kind: 'user', text: 'Which one?' }, 'work: T1, step 1: It cannot go on without you: Which one?']
 			],
 			before: [[{ e: 'before', on, n: 1, ref: '1' }, undefined]],
+			not_back: [[{ e: 'not_back', on, n: 1, paths: ['a.ts'] }, undefined]],
 			changed: [[{ e: 'changed', on, n: 1, files: ['a', 'b', 'c', 'd', 'e'].map(path => ({ path, change: 'changed' as const })) }, 'work: T1, step 1: changed a, b, c, d and 1 more'], [{ e: 'changed', on, n: 1, files: [] }, undefined]],
 			checking: [[{ e: 'checking', on, n: 1 }, undefined]],
 			got: [
@@ -340,6 +341,11 @@ suite('Agent engine: the words about a job', () => {
 			artifact: [[{ e: 'artifact', task: 'T1', name: 'page', from: on }, 'work: T1: the result "page" is ready']],
 			result: [[{ e: 'result', task: 'T1', text: 'x', files: [] }, undefined]],
 			use: [[{ e: 'use', role: 'judge', what: 'x', calls: 1, input: 1, output: 1, ms: 1 }, undefined], [{ e: 'use', role: 'judge', what: 'x', calls: 1, input: 1, output: 1, ms: 1, error: 'timeout' }, 'note: A call of the model failed (Judge): timeout']],
+			reading: [
+				[{ e: 'reading', of: 'rules.md', points: 12, wrong: [], why: [] }, 'test: The finished work was read against 12 points of rules.md, one by one: it does what they say'],
+				[{ e: 'reading', of: 'rules.md', points: 1, wrong: ['3. Two\nplaces'], why: ['it has one'] }, 'test: The finished work was read against 1 point of rules.md, one by one: 1 not done as said: 3. Two places (it has one)'],
+				[{ e: 'reading', of: 'rules.md', points: 0, wrong: [], why: [] }, undefined]
+			],
 			note: [[{ e: 'note', text: 'So\nit is.' }, 'note: So it is'], [{ e: 'note', text: 'x'.repeat(900) }, `note: ${'x'.repeat(497)}...`]],
 			end: [[{ e: 'end', state: 'not_done', why: 'No key' }, 'state: The work ended: Not finished. No key.']]
 		};

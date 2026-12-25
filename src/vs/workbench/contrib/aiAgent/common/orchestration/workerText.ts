@@ -232,7 +232,7 @@ function earlierWork(job: IJob, t: IJobTask, left: string | undefined, gone: { r
 function failedNow(t: IJobTask, step: IJobStep): string {
 	const last = [...step.attempts].reverse().find(a => a.check.length);
 	const failed = last ? failedLines(t, step, last) : [];
-	return failed.length ? `The last test of "${step.title}" failed:\n${failed.join('\n')}` : '';
+	return failed.length ? `The last test of "${step.title}" failed:\n${failed.join('\n')}${last?.judgment?.next ? `\nWhat to do now: ${last.judgment.next}` : ''}` : '';
 }
 
 /** A step of the plan now. */
@@ -277,7 +277,14 @@ function failedLines(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string[
 
 const reportAgain = (t: IJobTask) => currentPlan(t)?.by === 'planner' ? `call ${SUBMIT_STEP_TOOL} again` : 'reply with the result';
 
-const takenBack = (attempt: IJobAttempt) => attempt.judgment?.keep === false && attempt.files.length ? `Your last changes were taken back: ${attempt.files.map(f => f.path).join(', ')} ${attempt.files.length > 1 ? 'are' : 'is'} as before this attempt.` : '';
+function takenBack(attempt: IJobAttempt): string {
+	const left = attempt.notBack ?? [];
+	const back = attempt.files.map(f => f.path).filter(p => !left.includes(p));
+	return attempt.judgment?.keep !== false ? '' : [
+		back.length ? `Your last changes were taken back: ${back.join(', ')} ${back.length > 1 ? 'are' : 'is'} as before this attempt.` : '',
+		left.length ? `Your last changes in ${left.join(', ')} are still there: they could not be taken back, for somebody else changed ${left.length > 1 ? 'these files' : 'this file'} too. Read ${left.length > 1 ? 'them' : 'it'} before you go on.` : ''
+	].filter(x => x).join(' ');
+}
 
 /** RETRY: what failed and what has to be done now. */
 export function sentBackMessage(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string {

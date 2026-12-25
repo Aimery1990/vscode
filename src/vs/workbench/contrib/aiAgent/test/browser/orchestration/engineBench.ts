@@ -8,7 +8,7 @@ import { runJob } from '../../../browser/orchestration/jobRunner.js';
 import { IJobHost, IJobPlace, IJobResult } from '../../../browser/orchestration/jobHost.js';
 import { AgentLoopEvent, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome } from '../../../common/agentLoop.js';
 import { JobEvent, JobStore } from '../../../common/orchestration/jobModel.js';
-import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
+import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, POINTS_CHECK_PROMPT, POINTS_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
 import { openAiChatBody, ScriptedReply } from '../fakeLlmTransport.js';
 
 /*
@@ -39,6 +39,9 @@ export interface IScript {
 	readonly judge?: RoleReply;
 	readonly condition?: RoleReply;
 	readonly accept?: RoleReply;
+	/** Which numbered points of a document were asked for, and the finished work read against some of them. */
+	readonly scope?: RoleReply;
+	readonly points?: RoleReply;
 	readonly writer?: RoleReply;
 	/** The turns of the Executor of each task, over all its conversations. */
 	readonly work: Readonly<Record<string, readonly WorkTurn[]>>;
@@ -60,8 +63,11 @@ export function planOf(tasks: readonly Args[], more: Args = {}): object {
 	};
 }
 
-const nameOf = (t: string) => ({ [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer' }[t] as Exclude<keyof IScript, 'work'> | undefined);
+const nameOf = (t: string) => ({ [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work'> | undefined);
 const tool = (name: string): IAgentLoopTool => ({ name, description: name, inputSchema: { type: 'object', properties: {} } });
+
+/** The numbers of the points a call is for. */
+export const pointsOf = (user: string) => [...(/^=== YOUR POINTS.*?$([^]*?)^(?:===|Check them)/m.exec(user)?.[1] ?? '').matchAll(/^\[(\d+)\]/gm)].map(m => Number(m[1]));
 
 const PASS = { results: [], false_claim: '', wrong_language: false };
 
@@ -126,6 +132,7 @@ export class EngineBench {
 					case 'req_state': return `${e.id} ${e.state}${e.missing ? `: ${e.missing}` : ''}`;
 					case 'need': return `need ${e.task} of ${e.on} ${e.state}`;
 					case 'question': return `question ${e.id}: ${e.question}`;
+					case 'reading': return `${e.points} points of ${e.of} read: ${e.wrong.map((w, i) => `${w} (${e.why[i]})`).join('; ') || 'all right'}`;
 					case 'note': return `note: ${e.text}`;
 					case 'end': return `end ${e.state}`;
 				}
@@ -166,6 +173,8 @@ export class EngineBench {
 			case 'again': return { cases: [] };
 			case 'check': return { ...PASS, results: [...user.matchAll(/^(C\d+): /gm)].map(m => ({ id: m[1], got: 'pass', why: 'It is so', evidence: 'It is there' })) };
 			case 'accept': return { requirements: [{ id: 'R1', state: 'met', why: 'All is there', missing: '', untested: '' }], left_out: [] };
+			case 'scope': return { points: 'all', why: 'All of it was asked for' };
+			case 'points': return { points: pointsOf(user).map(n => ({ n, state: 'right', why: 'It does it' })) };
 			case 'writer': return 'Everything is done.';
 			case 'condition': return { holds: true, why: 'It says so' };
 		}

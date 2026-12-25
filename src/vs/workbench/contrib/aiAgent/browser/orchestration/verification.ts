@@ -11,8 +11,9 @@ import { brokenLine, caseNamed, correctedLines, IJudgeReply, newExpected } from 
 import { nextCaseId } from '../../common/orchestration/jobGraph.js';
 import { countedCases, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, outcomeOf, planSteps, stepOfId, taskOfId } from '../../common/orchestration/jobModel.js';
 import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckReply, IMaterial, IWrongCase, readCases, readCasesAgain, readCheck, repairRequest, sharedLines } from '../../common/orchestration/jobPrompts.js';
+import { someNames } from '../../common/restorePoints.js';
 import { CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
-import { ICheckCommandResult, IJobWorkerHost } from './jobHost.js';
+import { ICheckCommandResult, IJobHost, IJobWorkerHost } from './jobHost.js';
 import type { IRoleReply } from './roleCalls.js';
 import type { IJobEngine } from './taskWorker.js';
 
@@ -30,6 +31,11 @@ const EVIDENCE_CHARS = 1_500;
 /** What the Verifier gets of one file, and of all files together. */
 const FILE_CHARS = 12_000;
 const FILES_CHARS = 48_000;
+/** The same of the finished work. */
+const FINISHED_FILE_CHARS = 24_000;
+const FINISHED_CHARS = 90_000;
+/** The end of a text that did not fit (readAll). */
+const CUT = /\n\.\.\. \(\d+ more characters\)$/;
 /** The number of the second look beside the calls that write test cases (up to three share the lines of a step). */
 const LOOK_BESIDE = 4;
 /** The number of the check of the text beside the look at the work. */
@@ -154,8 +160,11 @@ export class Verification {
 		return { replies, material };
 	}
 
-	/** A repair: the tests that fail now are its tests, as far as this step is for their lines. */
+	/** A repair: what showed the fault (a test that fails now, or the command that proved it) is its test, as far as this step is for its line. */
 	private failedBefore(task: IJobTask, step: IJobStep): ICaseDraft[] {
+		if (task.proofs) {
+			return task.doneWhen.flatMap((line, i): ICaseDraft[] => task.proofs![i] && step.expected.includes(line) ? [{ covers: line, what: line, how: 'command', kind: 'new', command: task.proofs![i] }] : []);
+		}
 		const all = task.broke?.length ? this.e.store.job.tasks.flatMap(t => t.steps.flatMap(s => s.cases)) : [];
 		return all.filter(c => task.broke!.includes(c.id) && step.expected.includes(c.covers || c.what) && (c.how === 'command' || c.how === 'file')).map(c => ({
 			covers: c.covers || c.what, what: c.what, how: c.how as 'command' | 'file', kind: 'new', ...(c.command ? { command: c.command } : {}), ...(c.file ? { file: c.file } : {}), ...(c.contains ? { contains: c.contains } : {})
@@ -238,11 +247,11 @@ export class Verification {
 
 	/** The work is over: no call goes on without anybody who waits for it. */
 	async end(): Promise<void> {
-		const open = [...this.looks.values(), ...this.aheads.values()];
+		const open = [...this.looks.values(), ...this.aheads.values()].map(l => { l.stop.cancel(); return l.ended; });
 		this.looks.clear();
 		this.aheads.clear();
-		open.forEach(l => l.stop.cancel());
-		await Promise.all(open.map(l => l.ended));
+		// (a test that still runs may have changed files: they go back before anybody says that the work is over)
+		await Promise.all([...open, ...this.prepared.values()]);
 	}
 
 	/** Continue: the cases are there. Those that were not tried before the work are tried now, while nothing is changed yet. */
@@ -469,6 +478,12 @@ export class Verification {
 		return out;
 	}
 
+	/** A command that is to show a fault of the finished work: whether it does, and what came out. */
+	async tryCommand(command: string, token: CancellationToken): Promise<{ readonly shows: boolean; readonly text: string }> {
+		const { r, broken } = await this.runCase({ id: 'of a fault', how: 'command', command }, token);
+		return { shows: r.got === 'fail' && !broken, text: [r.got === 'pass' ? 'It ended with exit code 0.' : r.why ?? '', r.evidence ? `It printed:\n${r.evidence}` : ''].filter(x => x).join(' ') };
+	}
+
 	// ----- the Judge found the test or the step wrong -----
 
 	/**
@@ -519,7 +534,7 @@ export class Verification {
 
 	// ----- one case -----
 
-	private async runCase(c: IJobCase, token: CancellationToken): Promise<Run> {
+	private async runCase(c: Pick<IJobCase, 'id' | 'how' | 'command' | 'file' | 'contains'>, token: CancellationToken): Promise<Run> {
 		const { host } = this.e;
 		if (c.how === 'file') {
 			return { r: { id: c.id, ...fileCaseResult(await host.readFile(c.file!, token), c) }, broken: false };
@@ -527,12 +542,7 @@ export class Verification {
 		if (!host.runCheck) {
 			return { r: { id: c.id, got: 'not_run', why: 'This run may not run commands' }, broken: false };
 		}
-		const point = await host.points?.keep(`before the test ${c.id}`);
-		const r: ICheckCommandResult = await host.runCheck(c.command!, CASE_TIMEOUT_SEC, token);
-		if (r.changed.length && point !== undefined) {
-			// a test must not touch the work
-			await host.points!.putBack(point, r.changed);
-		}
+		const r = await this.runAlone(c.id, c.command!, host.runCheck, token);
 		const evidence = host.mask(r.output.trim().slice(-EVIDENCE_CHARS));
 		const notRun = r.changed.length ? `The test itself changed files (${r.changed.slice(0, 3).join(', ')}), so it does not count` : r.notRun ?? (r.timedOut ? `It was stopped after ${CASE_TIMEOUT_SEC} seconds` : undefined);
 		if (notRun) {
@@ -543,6 +553,39 @@ export class Verification {
 			return { r: { id: c.id, got: 'not_run', why: `The shell cannot read the command of this test: ${unreadable}`, evidence, ms: r.ms }, broken: true, unreadable: true };
 		}
 		return { r: { id: c.id, got: r.exitCode === 0 ? 'pass' : 'fail', ...(r.exitCode ? { why: [`Exit code ${r.exitCode}`, brokenLine(r.output)].filter(x => x).join(': ') } : {}), evidence, ms: r.ms }, broken: r.exitCode !== 0 && looksBroken(r.output, r.exitCode) };
+	}
+
+	/**
+	 * A test must not touch the work: what it changed goes back. But somebody else may have saved a file while it ran (the
+	 * user in another editor, git), and nobody can see who wrote it. A file the job never read or changed and the command does
+	 * not name is therefore left as it is, and the test runs once more: what changes then again was the test.
+	 */
+	private async runAlone(id: string, command: string, runCheck: NonNullable<IJobHost['runCheck']>, token: CancellationToken): Promise<ICheckCommandResult> {
+		const { host, facts, store } = this.e;
+		const run = async () => ({ point: await host.points?.keep(`before the test ${id}`), r: await runCheck(command, CASE_TIMEOUT_SEC, token) });
+		const back = async (point: string | undefined, paths: readonly string[]) => {
+			if (paths.length && point !== undefined) {
+				await host.points!.putBack(point, paths);
+			}
+		};
+		const known = (path: string) => facts.knows(path) || command.includes(path.split(/[\\/]/).pop()!);
+		const one = await run();
+		const own = one.r.changed.filter(known);
+		await back(one.point, own);
+		const strange = one.r.changed.filter(p => !known(p));
+		if (!strange.length || token.isCancellationRequested) {
+			return { ...one.r, changed: own };
+		}
+		const two = await run();
+		const again = strange.filter(p => two.r.changed.includes(p));
+		const more = two.r.changed.filter(known);
+		await back(one.point, again);
+		await back(two.point, more);
+		const left = [...new Set([...strange, ...two.r.changed])].filter(p => !again.includes(p) && !more.includes(p));
+		if (left.length) {
+			store.add({ e: 'note', text: `While a test ran, ${someNames(left)} changed. Nobody can tell who wrote that, so it was left as it is.` });
+		}
+		return { ...two.r, changed: [...new Set([...own, ...again, ...more])] };
 	}
 
 	// ----- what has to be read -----
@@ -597,12 +640,28 @@ export class Verification {
 		const named = documentsNamedIn([task.title, task.why, ...task.doneWhen, step.title, ...step.expected].join('\n'))
 			.filter(n => ![...known.map(k => k.name), ...files.map(f => f.path)].some(p => isNamedFile(p, n)));
 		return {
-			// (a document is told once, unless the work changed it)
-			files: files.filter(f => !known.some(k => k.kind === 'file' && isNamedFile(f.path, k.name) && k.text.trim() === f.text.trim())),
+			files: this.notTold(files),
 			missing: step.files.filter(f => !files.some(x => x.path === f)),
 			commands: tests.commands, ...(host.runCheck ? { shell: host.shell ?? 'the shell of this computer', programs: host.programs } : {}),
 			documents: [...known.filter(k => k.kind !== 'project').map(k => ({ name: k.name, text: k.text })), ...(await this.readAll(named, FILE_CHARS, FILE_CHARS, token)).map(d => ({ name: d.path, text: d.text }))]
 		};
+	}
+
+	/** The finished work: these files (the most important first) and those that were read for it. `missing`: what did not fit. */
+	async finished(paths: readonly string[], token: CancellationToken): Promise<IMaterial> {
+		const { host, known, facts } = this.e;
+		const all = await this.readAll([...paths, ...facts.readPaths()], FINISHED_FILE_CHARS, FINISHED_CHARS, token);
+		const full = all.reduce((n, f) => n + f.text.length, 0) >= FINISHED_CHARS;
+		return {
+			files: this.notTold(all), documents: known.filter(k => k.kind !== 'project').map(k => ({ name: k.name, text: k.text })),
+			missing: paths.filter(p => { const f = all.find(x => x.path === p); return f ? CUT.test(f.text) : full; }),
+			commands: [], shell: host.shell ?? 'the shell of this computer', programs: host.programs
+		};
+	}
+
+	/** Without the documents of the request that are as they were: each is told once. */
+	private notTold<T extends { readonly path: string; readonly text: string }>(files: readonly T[]): T[] {
+		return files.filter(f => !this.e.known.some(k => k.kind === 'file' && isNamedFile(f.path, k.name) && k.text.trim() === f.text.trim()));
 	}
 
 	/** The texts of these files, each up to `each` characters, all together up to `max`. */

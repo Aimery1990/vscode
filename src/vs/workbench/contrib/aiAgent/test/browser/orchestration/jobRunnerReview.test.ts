@@ -27,7 +27,7 @@ const pages = () => planOf([
 	{ title: 'Write a', for: ['R1'], done_when: ['a.txt says one'], changes: ['a.txt'] }, { title: 'Write b', for: ['R2'], done_when: ['b.txt says two'], changes: ['b.txt'] }
 ], { requirements: [{ id: 'R1', title: 'Page a', quote: '', done_when: ['a.txt says one'] }, { id: 'R2', title: 'Page b', quote: '', done_when: ['b.txt says two'] }] });
 const pagesWork = { T1: [act(write('a.txt', 'one')), say('a')], T2: [act(write('b.txt', 'two')), say('b')] };
-const both = (state: string, missing = '') => ({ requirements: ['R1', 'R2'].map(id => ({ id, state: id === 'R1' ? state : 'met', missing: id === 'R1' ? missing : '' })), left_out: [] });
+const both = (state: string, missing = '', quote = 'Make it red') => ({ requirements: ['R1', 'R2'].map(id => ({ id, state: id === 'R1' ? state : 'met', missing: id === 'R1' ? missing : '', quote: id === 'R1' && missing ? quote : '' })), left_out: [] });
 const allGood = (user: string) => ({ results: [...user.matchAll(/^((?:\S+\/)?C\d+): /gm)].map(m => ({ id: m[1], got: 'pass', why: 'It is so', evidence: 'write_file a.txt' })), false_claim: '', wrong_language: false });
 
 /** How the job ended; an error with its text, for whoever reads the failure. */
@@ -46,7 +46,7 @@ suite('AI-07 the closed loop: what the review found', () => {
 			work: { ...pagesWork, T3: [act(write('a.txt', 'one, with a legend')), say('The legend is there.')] }
 		});
 		const r1 = await spelled.run();
-		assert.deepStrictEqual([end(r1), spelled.story('task')[2], r1.job.requirements.map(r => r.state)], ['done', 'task T3 by acceptance: Put right: the legend under the picture', ['met', 'met']]);
+		assert.deepStrictEqual([end(r1), spelled.story('task')[2], r1.job.requirements.map(r => r.state)], ['done', 'task T3 by acceptance: Put right: Make it red', ['met', 'met']]);
 
 		const silent = bench({}, { planner: pages, cases: byLine, accept: () => ({ requirements: [], left_out: [] }), work: pagesWork });
 		const r2 = await silent.run();
@@ -99,13 +99,25 @@ suite('AI-07 the closed loop: what the review found', () => {
 		const legend = { what: 'the legend under the picture', quote: 'Put a legend under the picture' };
 		const number = { what: 'each page lacks its number', quote: 'a number on each page' };
 		const b = bench({}, {
-			planner: pages, cases: byLine, check: allGood, accept: (_u, n) => n ? both('met') : { ...both('partly', 'no explanation stands below the image'), left_out: [legend, number] },
+			planner: pages, cases: byLine, check: allGood, accept: (_u, n) => n ? both('met') : { ...both('partly', 'no explanation stands below the image', 'Write both pages'), left_out: [legend, number] },
 			work: { ...pagesWork, T3: [act(write('a.txt', 'one x')), say('All of it is there.')] }
 		}, { request });
 		const r = await b.run();
-		const line = 'This was found wrong or missing and is right now, as the request wants it: ';
-		assert.deepStrictEqual([end(r), r.job.tasks.length, r.job.tasks[2].doneWhen, r.job.tasks[2].serves[0]], ['done', 3, ['no explanation stands below the image', legend.what, number.what].map(w => line + w), 'R1']);
-		assert.ok(r.job.tasks[2].why.includes(`"${legend.quote}", "${number.quote}"`), r.job.tasks[2].why);
+		assert.deepStrictEqual([end(r), r.job.tasks.length, r.job.tasks[2].doneWhen, r.job.tasks[2].serves[0]], ['done', 3, ['Write both pages', legend.quote, number.quote], 'R1']);
+		assert.ok(r.job.tasks[2].why.endsWith(`The faults now (what is wrong, not what is wanted):\n- no explanation stands below the image\n- ${legend.what}\n- ${number.what}`), r.job.tasks[2].why);
+	});
+
+	test('a fault never stands where the wanted result is said; without the words that ask for it, it is asked for once more', async () => {
+		const fault = 'the line also counts what was saved by buying ten';
+		const b = bench({}, {
+			planner: pages, cases: byLine, check: allGood, accept: (_u, n) => n < 2 ? both('partly', fault, n ? 'words nobody said' : '') : both('met'),
+			work: { ...pagesWork, T3: [act(write('a.txt', 'one x')), say('It counts only the other ones.')] }
+		});
+		const r = await b.run();
+		assert.deepStrictEqual([end(r), b.count('accept')], ['done', 3]);
+		assert.ok(b.readBy('accept', 1).includes('R1 needs "quote"'), b.readBy('accept', 1));
+		// (words that are not in the request are no words of the user)
+		assert.deepStrictEqual([r.job.tasks[2].title, r.job.tasks[2].doneWhen], [`Put right: a.txt says one. All of it is there, also what was found wrong or missing: ${fault}`, [`a.txt says one. All of it is there, also what was found wrong or missing: ${fault}`]]);
 	});
 
 	test('a point that is still missing after its task stays open and is told, also one that belongs to no requirement', async () => {
@@ -120,7 +132,7 @@ suite('AI-07 the closed loop: what the review found', () => {
 	test('a round that finishes nothing changes no verdict to "met", and Stop during the final check leaves it open', async () => {
 		const b = bench({}, {
 			planner: pages, cases: byLine, check: allGood, judge: () => judged('abort', { causes: ['environment: no'], next: '' }),
-			accept: (_u, n) => n ? { requirements: [{ id: 'R1', state: 'partly', missing: 'the legend under the picture' }, { id: 'R2', state: 'partly', missing: 'sorting of the numbers' }], left_out: [] } : both('partly', 'the legend under the picture'),
+			accept: (_u, n) => n ? { requirements: [{ id: 'R1', state: 'partly', missing: 'the legend under the picture', quote: 'Make it red' }, { id: 'R2', state: 'partly', missing: 'sorting of the numbers', quote: 'Make it red' }], left_out: [] } : both('partly', 'the legend under the picture'),
 			work: { ...pagesWork, T3: [act(write('a.txt', 'one x')), say('There is a legend.')], T4: [blocked('impossible')] }
 		});
 		const r = await b.run();
@@ -135,7 +147,7 @@ suite('AI-07 the closed loop: what the review found', () => {
 		const b = bench({}, {
 			planner: () => planOf([{ title: 'Choose the red', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Make b red', done_when: ['b.txt says red'], changes: ['b.txt'] }]),
 			cases: byLine, judge: () => judged('block', { causes: ['dependency: two reds'], question: 'Light red or dark red?' }),
-			accept: () => ({ requirements: [{ id: 'R1', state: 'partly', missing: 'The first file with its colour does not exist yet' }], left_out: [] }),
+			accept: () => ({ requirements: [{ id: 'R1', state: 'partly', missing: 'The first file with its colour does not exist yet', quote: 'Make it red' }], left_out: [] }),
 			work: { T1: [blocked('user', 'Which red?')], T2: [act(write('b.txt', 'red')), say('b.txt is red.')] }
 		});
 		const r = await b.run();

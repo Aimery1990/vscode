@@ -255,13 +255,14 @@ function reportFields(a: IJobAttempt): { text?: string; lines: string[] } {
 /** Why the step `on` was judged like this, what comes next and what that rests on. */
 export function judgmentFields(job: IJob, on: string, j: IJudgment): { readonly why: string; readonly lines: readonly string[] } {
 	const say = (text: string) => wholeIds(taskOf(job, taskOfId(on)), on, text);
+	const left = stepOf(job, on)?.attempts.find(a => a.judgment?.at === j.at)?.notBack ?? [];
 	return {
 		why: say(j.why),
 		lines: [
 			...(j.next ? [`Next: ${say(j.next)}`] : []),
 			...(j.causes.length ? [`Cause: ${j.causes.map(c => CAUSE_LABELS[c]).join('; ')}`] : []),
 			...(j.evidence.length ? [`It rests on: ${j.evidence.map(say).join('; ')}`] : []),
-			...(j.keep === false ? ['The files were put back to what they were before this attempt'] : []),
+			...(j.keep === false ? [`The files were put back to what they were before this attempt${left.length ? `, but not ${someNames(left)}` : ''}`] : []),
 			...(j.corrected ? [`Corrected by the program: ${j.corrected}`] : [])
 		]
 	};
@@ -433,11 +434,13 @@ export function historyLine(job: IJob, ev: JobEvent): IHistoryLine | undefined {
 			return of('work', ev.task, `the result "${ev.name}" is ready`);
 		case 'use':
 			return ev.error && ev.error !== ROLE_STOPPED ? line('note', `A call of the model failed (${ROLE_LABELS[ev.role]}): ${ev.error}`) : undefined;
+		case 'reading':
+			return !ev.points ? undefined : line('test', `The finished work was read against ${plural(ev.points, 'point')} of ${ev.of}, one by one: ${ev.wrong.length ? `${ev.wrong.length} not done as said: ${ev.wrong.map((w, i) => `${clip(oneLine(w), 80)}${ev.why[i] ? ` (${oneLine(ev.why[i])})` : ''}`).join('; ')}` : 'it does what they say'}`);
 		case 'note':
 			return line('note', ev.text);
 		case 'end':
 			return line('state', `The work ended: ${sentences(END_LABELS[ev.state], ev.why)}`);
-		case 'action': case 'before': case 'checking': case 'result':
+		case 'action': case 'before': case 'not_back': case 'checking': case 'result':
 			return undefined;
 		default:
 			// a kind of a newer version

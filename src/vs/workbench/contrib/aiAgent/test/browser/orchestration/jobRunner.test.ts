@@ -345,10 +345,10 @@ suite('AI-07 the closed loop', () => {
 			planner: () => planOf([{ title: 'Write a', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Write b', done_when: ['b.txt says red'], changes: ['b.txt'] }]),
 			cases: user => {
 				const line = /Expected:\n- (.*)/.exec(user)![1];
-				const f = /(\w)\.txt/.exec(line)![1];
+				const f = /(\w)\.txt/.exec(line)?.[1] ?? 'c';
 				return { cases: [proof(line, `has ${f}.txt red`)] };
 			},
-			accept: (_user, n) => ({ requirements: [{ id: 'R1', state: n ? 'met' : 'partly', why: '', missing: n ? '' : 'c.txt says red', untested: n ? 'how it looks printed' : '' }], left_out: [{ what: 'A blue bird', quote: 'nobody said this' }] }),
+			accept: (_user, n) => ({ requirements: [{ id: 'R1', state: n ? 'met' : 'partly', why: '', missing: n ? '' : 'c.txt says red', quote: n ? '' : 'Make it red', untested: n ? 'how it looks printed' : '' }], left_out: [{ what: 'A blue bird', quote: 'nobody said this' }] }),
 			work: {
 				T1: [act(write('a.txt', 'red')), say('a.txt is red.')], T2: [act(write('b.txt', 'red'), write('a.txt', 'white')), say('b.txt is red.')],
 				T3: [act(write('a.txt', 'red')), say('a.txt is red again.')], T4: [act(write('c.txt', 'red')), say('c.txt is red.')]
@@ -356,7 +356,7 @@ suite('AI-07 the closed loop', () => {
 		});
 		const r = await b.run();
 		assert.deepStrictEqual(b.story('task', 'req_state', 'end'), [
-			'task T1 by plan: Write a', 'task T2 by plan: Write b', 'task T3 by acceptance: Repair: a.txt says red (has a.txt red)', 'task T4 by acceptance: Put right: c.txt says red', 'R1 met', 'end done'
+			'task T1 by plan: Write a', 'task T2 by plan: Write b', 'task T3 by acceptance: Repair: a.txt says red (has a.txt red)', 'task T4 by acceptance: Put right: Make it red', 'R1 met', 'end done'
 		]);
 		assert.deepStrictEqual([r.stopReason, b.files.get('a.txt'), b.files.get('c.txt'), b.count('accept'), r.job.requirements[0].why], ['done', 'red', 'red', 2, 'Not tried by running it: how it looks printed']);
 	});
@@ -438,7 +438,7 @@ suite('AI-07 the closed loop', () => {
 		let n = 0;
 		const wishes = bench({}, {
 			planner: () => planOf([tasks[0], { title: 'Write c', done_when: ['c.txt says red'], changes: ['c.txt'] }]), cases: user => ({ cases: [proof('It is there', user.includes('c.txt says red') && !user.includes('wish') ? 'has c.txt red' : 'has a.txt red')] }),
-			accept: () => ({ requirements: [{ id: 'R1', state: 'partly', why: '', missing: `wish${++n} colour${n} place${n}`, untested: '' }], left_out: [] }),
+			accept: () => ({ requirements: [{ id: 'R1', state: 'partly', why: '', missing: `wish${++n} colour${n} place${n}`, quote: 'Make it red', untested: '' }], left_out: [] }),
 			work: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`T${i + 1}`, [act(write(i === 1 ? 'c.txt' : 'a.txt', i > 1 ? `red ${i}` : 'red')), say('Done.')]]))
 		});
 		const w = await wishes.run();

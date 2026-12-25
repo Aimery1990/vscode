@@ -96,7 +96,7 @@ export class Computer extends Disposable {
 	/** What the window writes: the user, the file tools. */
 	readonly files = this._register(new FileService(new NullLogService()));
 	/** The same files as the programs write them: the window hears nothing of it. */
-	private readonly disk = this._register(new FileService(new NullLogService()));
+	readonly disk = this._register(new FileService(new NullLogService()));
 	readonly inst = this._register(new TestInstantiationService());
 	readonly coding: CodingToolsService;
 	/** Every program that was started, with what the system let it change. */

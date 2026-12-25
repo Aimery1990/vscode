@@ -331,6 +331,16 @@ export class JobFacts {
 		return this.list(task, true).slice(-count).map(lastLine);
 	}
 
+	/** The files the work was done with: every one that was read. */
+	readPaths(): string[] {
+		return [...new Set(this.list(undefined).flatMap(f => f.read && !f.earlier ? [f.read] : []))];
+	}
+
+	/** Whether the job read or changed this file. */
+	knows(path: string): boolean {
+		return this.facts.some(f => (!!f.read && isSameFile(path, f.read)) || f.files.some(p => isSameFile(path, p)));
+	}
+
 	/** The paths of the files its calls changed (also by a command). */
 	changedPaths(task?: string): string[] {
 		return [...new Set(this.list(task).flatMap(f => f.files))];

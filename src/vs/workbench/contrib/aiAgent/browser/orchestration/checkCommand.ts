@@ -38,8 +38,6 @@ export interface ICheckCommandDeps {
 	run(tool: string, args: Record<string, unknown>, ctx: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun>;
 	/** The context of the run now, with the files it read or changed as `watchedFiles`. */
 	context(): ICodingToolContext;
-	/** Called before the command: tells later which changed files are its own, not another task's (SharedFiles.start). */
-	start?(): { own(paths: readonly string[]): readonly string[] };
 }
 
 /**
@@ -68,7 +66,6 @@ export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runC
 			// what the user allowed for one call was for that call
 			changeOnce: undefined, approvedCommands: undefined, approvedProtected: undefined
 		};
-		const shared = deps.start?.();
 		let run: ICodingToolRun;
 		try {
 			run = await inItsTime(seconds => deps.run(RUN_COMMAND_TOOL, { command, timeout_sec: seconds }, ctx, token), timeoutSec);
@@ -85,11 +82,10 @@ export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runC
 			// a server it did not close would answer the next test, with the code of now (a second: until its port is free)
 			await deps.run(RUN_COMMAND_TOOL, { command: `kill ${left}; sleep 1`, cwd, timeout_sec: 10 }, ctx, token).catch(() => undefined);
 		}
-		const files = (run.commandFiles ?? []).map(f => f.path);
 		const result: ICheckCommandResult = {
 			exitCode, output: outputOf(data, limit?.note),
 			// (a commit is a change that no copy of a file puts back)
-			changed: [...(shared?.own(files) ?? files).filter(f => !KEPT_BY_TOOLS.some(k => k.test(f))), ...(run.commits?.length ? [`${cwd}/.git`] : [])],
+			changed: [...(run.commandFiles ?? []).map(f => f.path).filter(f => !KEPT_BY_TOOLS.some(k => k.test(f))), ...(run.commits?.length ? [`${cwd}/.git`] : [])],
 			ms: typeof data.duration_ms === 'number' ? data.duration_ms : Date.now() - started
 		};
 		if (/^stopped after the time limit/.test(status)) {

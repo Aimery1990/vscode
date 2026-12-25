@@ -13,10 +13,13 @@ import { acceptRequest, IAcceptReply, readAccept } from '../../common/orchestrat
 import { isNotNeeded } from '../../common/orchestration/jobText.js';
 import { ACCEPT_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { oneLine, wordsOf } from '../../common/orchestration/textParts.js';
+import { PointCheck } from './pointCheck.js';
 import { IJobEngine } from './taskWorker.js';
 
 /*
  * AI-07: is everything the user asked for really there? Asked when no task can go on any more:
+ * 0. when the request or a document of it has many numbered points, the Verifier reads the work against them, a few at a
+ *    time (pointCheck.ts);
  * 1. the tests of all finished tasks run once more (a later task may have broken what an earlier one made);
  * 2. the Verifier goes through the request and its documents, one demand at a time, and looks for each in the work.
  *    It also names what was changed though nobody asked for it.
@@ -41,6 +44,8 @@ const POINTS_PER_TASK = 4;
 
 const inGroups = <T>(list: readonly T[], size: number): T[][] => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
 
+const isTest = (path: string) => /(?:^|[\\/_.-])(?:tests?|spec|examples?)(?:[\\/_.-]|$)/i.test(path);
+
 type Verdict = IAcceptReply['requirements'][number];
 
 interface IReview extends Omit<IAcceptReply, 'changed'> {
@@ -50,6 +55,8 @@ interface IReview extends Omit<IAcceptReply, 'changed'> {
 /** A test that passed when its task was finished and fails now. */
 interface IBroken { readonly t: IJobTask; readonly c: IJobCase; readonly why: string }
 
+/** In the reason of a task: each line after it names a fault. */
+const FAULTS = 'The faults now (what is wrong, not what is wanted):';
 /** The title of a task for several points; each stands in full under Expected. */
 const titleOf = (points: readonly string[]) => points.length > 1 ? points.map(p => oneLine(p, 70)).join('; ') : points[0];
 const isRepairOf = (t: IJobTask, b: IBroken) => !!t.broke?.includes(b.c.id);
@@ -72,7 +79,11 @@ export class Acceptance {
 	/** The newest verdict on each requirement. */
 	private readonly said = new Map<string, Verdict>();
 
-	constructor(private readonly e: IJobEngine) { }
+	private readonly points: PointCheck;
+
+	constructor(private readonly e: IJobEngine) {
+		this.points = new PointCheck(e);
+	}
 
 	/** One task of one step: its own check was the acceptance. */
 	isByItself(): boolean {
@@ -85,6 +96,9 @@ export class Acceptance {
 		const { store } = this.e;
 		const { job } = store;
 		const done = leafTasks(job).filter(t => t.state === 'completed');
+		if (await this.goThroughPoints(done)) {
+			return true;
+		}
 		if (this.isByItself()) {
 			this.fromTasks();
 			return false;
@@ -108,10 +122,11 @@ export class Acceptance {
 		const again = broken.length > 0 && ++this.repairs > MOST_REPAIRS;
 		this.left.clear();
 		[...given, ...(again ? broken : [])].forEach(b => b.t.serves.forEach(r => this.stays(r, b.c.covers || b.c.what)));
+		this.points.open().forEach(p => this.stays(this.nearest(p.point), `${oneLine(p.point, 140)} (${oneLine(p.why)})`));
 		// (what a task brings that waits for the user, or that failed, is open with that task: nobody else does it meanwhile)
 		const waits = (id: string) => leafTasks(job).some(t => t.serves.includes(id) && t.state !== 'completed' && !isNotNeeded(t));
 		const missing = [
-			...(reply?.requirements ?? []).filter(r => r.state !== 'met' && r.missing && !waits(r.id)).map(r => ({ what: r.missing, requirement: r.id })),
+			...(reply?.requirements ?? []).filter(r => r.state !== 'met' && r.missing && !waits(r.id)).map(r => ({ what: r.missing, quote: r.quote, requirement: r.id })),
 			...(reply?.leftOut ?? []).map(l => ({ ...l, requirement: undefined }))
 		].map(m => ({ ...m, by: this.covering(m.what) }));
 		const undo = (reply?.changed ?? []).filter(c => !this.covering(c.what) && !c.files.every(f => this.undone.has(f)));
@@ -127,6 +142,23 @@ export class Acceptance {
 		missing.filter(m => m.requirement === undefined && (m.by ? m.by.state === 'completed' : !goesOn)).forEach(m => this.stays(this.nearest(m.what), m.what));
 		this.fromTasks();
 		return added.length > 0;
+	}
+
+	/** What the work does not do as a long document says becomes tasks, each with the commands that showed it. True: there are some. */
+	private async goThroughPoints(done: readonly IJobTask[]): Promise<boolean> {
+		const files = [...new Set(done.flatMap(t => t.files.filter(f => f.change !== 'deleted').map(f => f.path)))];
+		// (what does the work before what tests it: the last ones may not fit any more)
+		const found = await this.points.faults(files.sort((a, b) => Number(isTest(a)) - Number(isTest(b))));
+		const groups = found.flatMap(({ document, faults }) => inGroups(faults, POINTS_PER_TASK).map(group => ({ document, group })));
+		groups.forEach(({ document, group }) => this.addTask({
+			title: `Put right: ${titleOf(group.map(f => oneLine(f.point, group.length > 1 ? 70 : 140)))}`, serves: [...new Set(group.map(f => this.nearest(f.point)).filter(r => r !== undefined))],
+			why: [
+				`The finished work was read against each point of ${document}, and this is not as it says. Look first whether it is so: the words of the document decide.`,
+				...group.map(f => `${oneLine(f.point, 80)}\n${f.why}${f.example ? `\n${f.example}` : ''}`)
+			].join('\n\n'),
+			doneWhen: group.map(f => f.point), changes: ['unknown'], proofs: group.map(f => f.command)
+		}));
+		return groups.length > 0;
 	}
 
 	/** The verdicts of this look. Where it gave none: the one of before counts, unless its point was worked on since. */
@@ -247,7 +279,7 @@ export class Acceptance {
 		// asked for is only what the user, or a document of the request, really says
 		const request = [job.request, host.rules ?? '', ...known.map(k => k.text), ...(reply.seen ?? [])].join('\n');
 		return {
-			...reply.value, leftOut: reply.value.leftOut.filter(l => quotedIn(l.quote, request)),
+			requirements: reply.value.requirements.map(r => r.quote && !quotedIn(r.quote, request) ? { ...r, quote: '' } : r), leftOut: reply.value.leftOut.filter(l => quotedIn(l.quote, request)),
 			changed: reply.value.changed.map(c => ({ what: c.what, was: host.mask(c.was), files: files.filter(f => tookOut(c.was, f)).map(f => f.path) })).filter(c => c.files.length)
 		};
 	}
@@ -283,13 +315,20 @@ export class Acceptance {
 		});
 	}
 
+	/**
+	 * What has to be is said in the words of the user, never in the words of the finding: those name the fault. (Seen in a
+	 * real run: "the line also counts what was saved otherwise" stood under Expected, so the tests asked for exactly that, and
+	 * the fault was built in for good.)
+	 */
 	private addMissing(points: readonly { readonly what: string; readonly quote?: string; readonly requirement?: string }[]): string {
-		const quotes = [...new Set(points.map(m => m.quote).filter(q => q))];
+		const { requirements } = this.e.store.job;
+		const lines = (id: string | undefined) => requirements.find(r => r.id === id)?.doneWhen.join('; ');
+		// (nobody found the words that ask for it: the lines of the plan, and the finding as what it is)
+		const wanted = [...new Set(points.map(m => m.quote || `${lines(m.requirement) ?? 'What the request asks for'}. All of it is there, also what was found wrong or missing: ${oneLine(m.what)}`))];
 		return this.addTask({
-			title: `Put right: ${titleOf(points.map(m => m.what))}`, serves: [...new Set(points.map(m => m.requirement).filter(r => r !== undefined))],
-			why: `The check of the finished work found ${points.length > 1 ? 'these points' : 'this'} wrong or missing${quotes.length ? `. It was asked for: ${quotes.map(q => `"${q}"`).join(', ')}` : ''}`,
-			// (the words name what is wrong: as a criterion they would ask for the fault itself)
-			doneWhen: points.map(m => `This was found wrong or missing and is right now, as the request wants it: ${m.what}`), changes: ['unknown']
+			title: `Put right: ${titleOf(wanted.map(w => oneLine(w, wanted.length > 1 ? 70 : 140)))}`, serves: [...new Set(points.map(m => m.requirement).filter(r => r !== undefined))],
+			why: `The check of the finished work found that this is not as it was asked for. ${FAULTS}\n${points.map(m => `- ${oneLine(m.what)}`).join('\n')}`,
+			doneWhen: wanted, changes: ['unknown']
 		});
 	}
 
@@ -303,7 +342,7 @@ export class Acceptance {
 		return id;
 	}
 
-	private addTask(t: Pick<IJobTask, 'title' | 'why' | 'serves' | 'doneWhen' | 'changes' | 'repairs' | 'broke'>): string {
+	private addTask(t: Pick<IJobTask, 'title' | 'why' | 'serves' | 'doneWhen' | 'changes' | 'repairs' | 'broke' | 'proofs'>): string {
 		const { store } = this.e;
 		const id = nextTaskId(store.job);
 		store.add({ e: 'task', id, ...t, output: 'change', size: 'small', by: 'acceptance' });
@@ -317,7 +356,8 @@ export class Acceptance {
 		const names = words.filter(w => /[\d./_]/.test(w));
 		return !words.length ? undefined : leafTasks(this.e.store.job).find(t => {
 			// (several points of one task are several points: a new one is not covered because each of them has a word of it)
-			const said = t.state === 'completed' && t.by !== 'acceptance' ? [] : t.by === 'acceptance' && t.doneWhen.length > 1 ? t.doneWhen : [[t.title, ...t.doneWhen].join('\n')];
+			const faults = t.why.includes(FAULTS) ? t.why.slice(t.why.indexOf(FAULTS)).split('\n').slice(1) : [];
+			const said = t.by !== 'acceptance' ? t.state === 'completed' ? [] : [[t.title, ...t.doneWhen].join('\n')] : faults.length ? faults : t.doneWhen.length > 1 ? t.doneWhen : [[t.title, ...t.doneWhen].join('\n')];
 			return said.map(wordsOf).some(has => names.every(w => has.has(w)) && words.filter(w => has.has(w)).length >= Math.max(1, words.length * SAME_POINT));
 		});
 	}

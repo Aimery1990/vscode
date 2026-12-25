@@ -8,7 +8,7 @@ import { atOdds, gainOf, IJudgeReply } from './jobControl.js';
 import { JobFacts } from './jobFacts.js';
 import { CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, taskOf, taskOfId } from './jobModel.js';
 import { isNotNeeded, openPoints, uncheckedPoints } from './jobText.js';
-import { bullets, cutMiddle, cutStart, oneLine, said, saidList, saidObjects, section, textKey, wordsOf } from './textParts.js';
+import { bullets, cutMiddle, cutStart, listed, oneLine, said, saidList, saidObjects, section, textKey, wordsOf } from './textParts.js';
 
 /*
  * AI-07: what the Planner, the Verifier, the Judge and the Writer read, and how their replies are read (their prompts are
@@ -463,11 +463,80 @@ export function readCondition(json: Record<string, unknown>): { readonly holds?:
 	return { ...(holds === undefined ? {} : { holds }), why: said(json.why) };
 }
 
+// ----- the numbered points of a document -----
+
+export function pointsRequest(job: IJob, document: string, points: readonly string[], language?: string): string {
+	return ask([theRequest(job), theRules(job), section(`THE NUMBERED POINTS OF ${document}`, points.map((p, i) => `[${i + 1}] ${p}`).join('\n'))], `Which of these points were asked for? (JSON only)${write('"why"', language)}`);
+}
+
+/** The indexes of the points that were asked for. */
+export function readPoints(json: Record<string, unknown>, count: number): readonly number[] | string {
+	if (json.points === undefined) {
+		return 'it has no "points".';
+	}
+	if (said(json.points).toLowerCase() === 'all') {
+		return Array.from({ length: count }, (_, i) => i);
+	}
+	return [...new Set(listed(json.points).map(p => Number(said(p).replace(/^\[|\]$/g, '')) - 1))].filter(i => i >= 0 && i < count).sort((a, b) => a - b);
+}
+
+/** What the Verifier says of one point (`at`: its index). */
+export interface IPointReply {
+	readonly at: number;
+	readonly state: 'right' | 'wrong' | 'unsure';
+	readonly why: string;
+	readonly example?: string;
+	readonly command?: string;
+}
+
+/** A point named wrong whose command did not show it. `came`: what came out. */
+export interface IClaim extends IPointReply { readonly came?: string }
+
+/** `m.missing`: files of the work that did not fit in here. What several calls share stands first. */
+function pointCheckParts(job: IJob, document: string, points: readonly string[], m: IMaterial): string[] {
+	return [
+		theRequest(job), theRules(job), ...documentParts(m.documents, 'DOCUMENT '),
+		...m.files.map(f => section(`FILE ${f.path} (as it is now)`, f.text)),
+		section('MORE FILES OF THE WORK (read them when a point needs them)', m.missing.join('\n')),
+		section('WHERE COMMANDS RUN', `The project folder, with ${m.shell}.${m.programs ? ` There are: ${m.programs}` : ''}`),
+		section(`YOUR POINTS, of ${document}`, points.join('\n'))
+	];
+}
+
+export function pointsCheckRequest(job: IJob, document: string, points: readonly string[], m: IMaterial, language?: string): string {
+	return ask(pointCheckParts(job, document, points, m), `Check them now (JSON only).${write('"why" and "example"', language)}`);
+}
+
+export function pointsAgainRequest(job: IJob, document: string, points: readonly string[], m: IMaterial, claims: readonly IClaim[], language?: string): string {
+	const open = claims.map(c => [
+		`[${c.at + 1}] You said it is wrong: ${c.why}${c.example ? `\nYour example: ${c.example}` : ''}`,
+		c.command ? `Your command: ${c.command}\nIt did not show it. ${c.came || 'It printed nothing.'}` : 'You gave no command that shows it.'
+	].join('\n')).join('\n');
+	return ask([...pointCheckParts(job, document, points, m), section('NOT SHOWN YET', open)],
+		`Look at these ${claims.length > 1 ? 'points' : 'one point'} once more, only at ${claims.length > 1 ? 'them' : 'it'}. Is it really wrong: give a command that shows it (exit code 1 now). Else say "right". (JSON only)${write('"why" and "example"', language)}`);
+}
+
+/** The reply about these points (their indexes). */
+export function readPointCheck(json: Record<string, unknown>, which: readonly number[]): readonly IPointReply[] | string {
+	const all = saidObjects(json.points ?? json.rules, 'n').flatMap((o): IPointReply[] => {
+		const at = Number(said(o.n).replace(/^\[|\]$/g, '')) - 1;
+		const state = said(o.state).toLowerCase();
+		const example = said(o.example);
+		const command = said(o.command);
+		return !which.includes(at) ? [] : [{
+			at, state: state === 'wrong' || state === 'right' ? state : 'unsure', why: said(o.why),
+			...(state === 'wrong' && example ? { example } : {}), ...(state === 'wrong' && command ? { command } : {})
+		}];
+	});
+	const left = which.filter(i => !all.some(p => p.at === i));
+	return left.length ? `"points" says nothing about ${left.map(i => `[${i + 1}]`).join(', ')}.` : all;
+}
+
 // ----- the whole job against the request -----
 
 export interface IAcceptReply {
-	/** `missing`: what of it is not there; `untested`: what nobody tried by running it. */
-	readonly requirements: readonly { readonly id: string; readonly state: RequirementState; readonly missing: string; readonly untested: string }[];
+	/** `missing`: what of it is not there or wrong; `quote`: the words that ask for it (the caller looks whether they are there); `untested`: what nobody tried by running it. */
+	readonly requirements: readonly { readonly id: string; readonly state: RequirementState; readonly missing: string; readonly quote: string; readonly untested: string }[];
 	/** Asked for, and not there: each with the words of the request or a document (the caller looks whether they are there). */
 	readonly leftOut: readonly { readonly what: string; readonly quote: string }[];
 	/** Works in another way now, or is gone, though nobody asked for it; `was`: the old line (the caller looks whether it stood there). */
@@ -509,17 +578,21 @@ export function acceptRequest(job: IJob, o: IAcceptMaterial): string {
 	], 'Check it now (JSON only).');
 }
 
-/** `mayLack`: a requirement without a verdict is no reason to ask again (it was asked for already). */
+/** `mayLack`: a requirement without a verdict, or a fault without the words that ask for it, is no reason to ask again (it was asked for already). */
 export function readAccept(json: Record<string, unknown>, job: IJob, mayLack = false): IAcceptReply | string {
 	if (!Array.isArray(json.requirements)) {
 		return 'it has no "requirements" list.';
 	}
 	const states: readonly RequirementState[] = ['met', 'partly', 'not_met'];
-	const requirements = saidObjects(json.requirements, 'id').map(r => ({ id: said(r.id).toUpperCase(), state: states.find(s => s === said(r.state).toLowerCase().replace(/[\s-]+/g, '_')), missing: said(r.missing), untested: said(r.untested) }))
+	const requirements = saidObjects(json.requirements, 'id').map(r => ({ id: said(r.id).toUpperCase(), state: states.find(s => s === said(r.state).toLowerCase().replace(/[\s-]+/g, '_')), missing: said(r.missing), quote: said(r.quote), untested: said(r.untested) }))
 		.filter((r): r is IAcceptReply['requirements'][number] => !!r.state && job.requirements.some(x => x.id === r.id));
 	const lacks = job.requirements.filter(r => r.state !== 'dropped' && !requirements.some(x => x.id === r.id)).map(r => r.id);
 	if (lacks.length && !mayLack) {
 		return `"requirements" needs one entry with "state": "met", "partly" or "not_met" for each of ${lacks.join(', ')}.`;
+	}
+	const unsaid = requirements.filter(r => r.state !== 'met' && r.missing && !r.quote).map(r => r.id);
+	if (unsaid.length && !mayLack) {
+		return `${unsaid.join(', ')} ${unsaid.length > 1 ? 'need' : 'needs'} "quote": the words of the request, the rules or a document that ask for what is missing, copied exactly.`;
 	}
 	return { requirements, leftOut: saidObjects(json.left_out, 'what').map(l => ({ what: said(l.what), quote: said(l.quote) })).filter(l => l.what && l.quote), changed: saidObjects(json.changed, 'what').map(c => ({ what: said(c.what), was: said(c.was) })).filter(c => c.what && c.was) };
 }

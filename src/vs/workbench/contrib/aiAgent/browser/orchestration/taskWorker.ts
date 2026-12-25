@@ -464,9 +464,10 @@ export class TaskWorker {
 			await this.noteChanges(step, currentAttempt(step)!);
 			return undefined;
 		}
-		await this.host.points.putBack(ref, files);
-		this.e.facts.putBack(files);
-		return `This changed ${files.join(', ')}, and after it a test failed (${failed.c.what}). The files were put back: change nothing any more.`;
+		const problem = await this.host.points.putBack(ref, files);
+		const left = problem ? (await this.host.points.since(ref, files)).map(f => f.path) : [];
+		this.e.facts.putBack(files.filter(f => !left.includes(f)));
+		return `This changed ${files.join(', ')}, and after it a test failed (${failed.c.what}). ${left.length ? `Not all of it could be put back (${problem}). Tell the user so, and` : 'The files were put back:'} change nothing any more.`;
 	}
 
 	/** The engine's own tools, and the host's tools that end the work. */
@@ -676,7 +677,7 @@ export class TaskWorker {
 					this.beginAttempt(step, 'more');
 					return goOnMessage(this.task, step, attempt);
 				case 'retry':
-					await this.putBack(attempt, judgment.keep);
+					await this.putBack(step, attempt, judgment.keep);
 					if (reply?.wrongCases.length) {
 						// the work has to be corrected, and some of its tests too
 						checks.correctMeanwhile(this.task, step, attempt, reply, this.worker, token);
@@ -689,16 +690,16 @@ export class TaskWorker {
 					this.beginAttempt(step, 'recheck');
 					continue;
 				case 'replan':
-					await this.putBack(attempt, judgment.keep);
+					await this.putBack(step, attempt, judgment.keep);
 					this.givenUp = this.newWay(judgment);
 					this.leaving = true;
 					return undefined;
 				case 'block':
-					await this.putBack(attempt, judgment.keep);
+					await this.putBack(step, attempt, judgment.keep);
 					this.block(judgment, reply?.question);
 					return undefined;
 				case 'abort':
-					await this.putBack(attempt, judgment.keep);
+					await this.putBack(step, attempt, judgment.keep);
 					this.store.add({ e: 'step_state', id: step.id, state: 'failed', why: judgment.why });
 					this.setState('failed', judgment.why);
 					this.over = true;
@@ -715,6 +716,10 @@ export class TaskWorker {
 			return { by: 'rule', progress: rule.progress, decision: rule.decision, why: rule.why, causes: [], evidence: [] };
 		}
 		const allowed = allowedDecisions(job, this.task, step, attempt);
+		if (host.options.writesStuckAnswer && report.by === 'stall' && !allowed.includes('retry') && this.task.output === 'answer' && this.e.single() && !this.task.steps.some(s => s.attempts.some(a => a.files.length))) {
+			// (it only reads: with another plan it reads the same again)
+			return { by: 'rule', progress: progressOf(step, attempt), decision: 'abort', why: 'It was told that its calls bring nothing new, and it only repeated them again', causes: [], evidence: [] };
+		}
 		if (!allowed.includes('retry') && (report.by === 'text' || report.by === 'tool') && onlyDoubts(this.task, step, attempt)) {
 			// (an answer nobody could make better: the user gets it, and what speaks against it)
 			return { by: 'rule', progress: progressOf(step, attempt), decision: 'continue', why: 'It was corrected and the Verifier still does not agree: the answer is given together with that doubt', causes: [], evidence: [] };
@@ -884,17 +889,20 @@ export class TaskWorker {
 	}
 
 	/** `keep` false: the files of this attempt go back to what they were before it. */
-	private async putBack(attempt: IJobAttempt, keep: boolean | undefined): Promise<void> {
+	private async putBack(step: IJobStep, attempt: IJobAttempt, keep: boolean | undefined): Promise<void> {
 		const paths = attempt.files.map(f => f.path);
 		if (keep !== false || !attempt.before || !paths.length || !this.host.points) {
 			return;
 		}
 		const problem = await this.host.points.putBack(attempt.before, paths);
+		const left = problem ? (await this.host.points.since(attempt.before, paths)).map(f => f.path) : [];
 		if (problem) {
 			this.store.add({ e: 'note', text: `Not everything could be put back for ${this.task.id}: ${problem}` });
-		} else {
-			this.e.facts.putBack(paths);
 		}
+		if (left.length) {
+			this.store.add({ e: 'not_back', on: step.id, n: attempt.n, paths: left });
+		}
+		this.e.facts.putBack(paths.filter(p => !left.includes(p)));
 	}
 
 	/** The files of this task that are not committed, when the job commits. */

@@ -48,7 +48,7 @@ const FIELDS: { readonly [K in Exclude<JobEventKind, 'action'>]: Fields<K> } = {
 	reply: { id: 'id', reply: 'text' },
 	req: { id: 'id', title: 'text', quote: 'text?', doneWhen: 'texts' },
 	req_state: { id: 'id', state: wordsOf<RequirementState>({ open: true, met: true, partly: true, not_met: true, dropped: true }), why: 'text?', missing: 'text?' },
-	task: { id: 'id', parent: 'id?', title: 'text', why: 'text?', serves: 'ids', output: wordsOf<IJobTask['output']>({ change: true, answer: true }), doneWhen: 'texts', gives: 'texts?', changes: 'texts?', size: wordsOf<IJobTask['size']>({ small: true, large: true }), by: wordsOf<IJobTask['by']>({ plan: true, split: true, acceptance: true, repair: true }), repairs: 'id?', broke: 'ids?' },
+	task: { id: 'id', parent: 'id?', title: 'text', why: 'text?', serves: 'ids', output: wordsOf<IJobTask['output']>({ change: true, answer: true }), doneWhen: 'texts', gives: 'texts?', changes: 'texts?', size: wordsOf<IJobTask['size']>({ small: true, large: true }), by: wordsOf<IJobTask['by']>({ plan: true, split: true, acceptance: true, repair: true }), repairs: 'id?', broke: 'ids?', proofs: 'texts?' },
 	task_state: { task: 'id', state: TASK_STATES, why: 'text?' },
 	split: { task: 'id', join: 'text?' },
 	need: { task: 'id', on: 'id', kind: wordsOf<NeedKind>({ data: true, logical: true, completion: true, condition: true }), what: 'text?', when: 'text?', state: wordsOf<NeedState>({ open: true, met: true, not_met: true }), why: 'text?' },
@@ -63,6 +63,7 @@ const FIELDS: { readonly [K in Exclude<JobEventKind, 'action'>]: Fields<K> } = {
 	attempt: { on: 'id', n: 'number', start: wordsOf<AttemptStart>({ first: true, retry: true, more: true, recheck: true, resume: true }) },
 	report: { on: 'id', n: 'number', by: wordsOf<ReportBy>({ text: true, tool: true, stall: true, checkpoint: true, blocked: true }), kind: 'blocked?', text: 'text', selfTest: 'texts?', problems: 'texts?' },
 	before: { on: 'id', n: 'number', ref: 'text' },
+	not_back: { on: 'id', n: 'number', paths: 'texts' },
 	changed: { on: 'id', n: 'number', files: 'files' },
 	checking: { on: 'id', n: 'number' },
 	got: { on: 'id', n: 'number', id: 'id', got: RESULTS, why: 'text?', evidence: 'text?', ms: 'number?' },
@@ -70,6 +71,7 @@ const FIELDS: { readonly [K in Exclude<JobEventKind, 'action'>]: Fields<K> } = {
 	artifact: { task: 'id', name: 'text', from: 'id', text: 'text?' },
 	result: { task: 'id', text: 'text', files: 'files' },
 	use: { role: JOB_ROLES, what: 'text', task: 'id?', on: 'id?', model: 'text?', calls: 'number', input: 'number', output: 'number', ms: 'number', error: 'text?' },
+	reading: { of: 'text', points: 'number', wrong: 'texts', why: 'texts' },
 	note: { text: 'text' },
 	end: { state: wordsOf<JobEnd>({ done: true, not_done: true, stopped: true, error: true }), why: 'text?' }
 };
@@ -177,6 +179,10 @@ function eventOf(l: IRunLogLine): JobEvent | undefined {
 	if (l.e === 'case' && RUNS.some(k => l[`${k}_cut`] !== undefined || isMasked(l[k]))) {
 		RUNS.forEach(k => delete ev[k]);
 		ev.how = 'look';
+	}
+	if (Array.isArray(ev.proofs) && (l.doneWhen_cut !== undefined || l.proofs_cut !== undefined || ev.proofs.some(isMasked))) {
+		// (each command belongs to the line at its place)
+		delete ev.proofs;
 	}
 	return ev as unknown as JobEvent;
 }

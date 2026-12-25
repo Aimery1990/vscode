@@ -201,7 +201,20 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 		...(d.loop.tools.some(t => t.name === GET_TICKET_DATA_TOOL) ? { readTicket: (args, t) => d.read({ id: generateUuid(), name: GET_TICKET_DATA_TOOL, args: { ...args } }, t) } : {}),
 		...(coding ? { overview: () => coding.projectOverview(ctx), findFiles: query => coding.checkReferences(ctx, query) } : {})
 	});
-	const check = files && checkRunner({ ...files, start: () => shared.start(CHECKS) });
+	const check = files && checkRunner({
+		...files,
+		run: async (tool, args, c, t) => {
+			const own = shared.start(CHECKS, true);
+			try {
+				const r = await files.run(tool, args, c, t);
+				// (what a task or its command wrote meanwhile, or may have written, is its work)
+				const sure = r.beside ? [] : own.sure((r.commandFiles ?? []).map(f => f.path));
+				return { ...r, commandFiles: (r.commandFiles ?? []).filter(f => sure.includes(f.path)) };
+			} finally {
+				own.end();
+			}
+		}
+	});
 	/** A file of the plan, wherever it is. */
 	const find = async (path: string, token: CancellationToken): Promise<{ readonly path: string; readonly text: string } | undefined> => {
 		await now(token);
@@ -217,7 +230,7 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 	return {
 		transport: d.transport, provider: d.provider, loop: d.loop,
 		limits: { maxSteps: d.maxSteps, stepLimit: () => answer.stepLimit(), timeLimitMs: d.timeLimitMs },
-		options: { maxWorkers: d.maxWorkers, verifyAnswersByReading: d.verifyAnswersByReading },
+		options: { maxWorkers: d.maxWorkers, verifyAnswersByReading: d.verifyAnswersByReading, writesStuckAnswer: true },
 		request: d.request, userMessage: d.userMessage, rules: d.rules, context: d.context, language: d.language,
 		gather: async token => {
 			const alongside = d.alongside?.trim();

@@ -344,6 +344,14 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		assert.deepStrictEqual([await update('1', 'Done'), await update('2', 'Done'), await update('3', 'Todo')], [['ticket U1-0002'], undefined, ['ticket U1-0002']]);
 	});
 
+	test('an answer whose AI only repeats its reads ends after it was told once; the chat then writes it from what was read', async () => {
+		const b = open({ maxSteps: 200, files: { 'a.txt': 'red' }, work: () => use(READ, { path: 'a.txt' }) });
+		const { result, unwritten } = await b.run();
+		assert.deepStrictEqual(
+			{ turns: result.steps, calls: b.calls(), judge: b.transport.roleRequests.filter(r => r.role === 'judge').length, questions: result.job.questions.length, plans: result.job.tasks[0].plans.length, stop: result.stopReason, steps: !!unwritten?.steps },
+			{ turns: 13, calls: 15, judge: 1, questions: 0, plans: 1, stop: 'no_progress', steps: true });
+	});
+
 	test('where the work is, in the words of the status line', () => {
 		const store = disposables.add(new JobStore('job1', 'x'));
 		const task = (id: string, title: string, output: 'answer' | 'change') => store.add({ e: 'task', id, title, serves: [], output, doneWhen: ['x'], size: 'small', by: 'plan' });

@@ -7328,16 +7328,21 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const worker = caller?.worker ?? '';
 		const path = typeof args.path === 'string' ? args.path : undefined;
 		const readFrom = shared?.now;
-		const own = shared?.start(worker);
-		const turn = shared && path !== undefined && [WRITE_FILE_TOOL, EDIT_FILE_TOOL, DELETE_FILE_TOOL].includes(toolId) ? await shared.change(worker, [path], toolId !== EDIT_FILE_TOOL, runIt, token) : await runIt();
-		const { refused } = turn as { readonly refused?: string };
-		if (refused !== undefined) {
-			ask?.onNotRun?.({ by: 'rule' });
-			return { content: [{ kind: 'text', value: JSON.stringify({ success: false, error: refused }) }], toolResultError: refused };
+		const own = shared?.start(worker, toolId === RUN_COMMAND_TOOL);
+		let r: Partial<ICodingToolRun> & IAskingRun;
+		try {
+			const turn = shared && path !== undefined && [WRITE_FILE_TOOL, EDIT_FILE_TOOL, DELETE_FILE_TOOL].includes(toolId) ? await shared.change(worker, [path], toolId !== EDIT_FILE_TOOL, runIt, token) : await runIt();
+			const { refused } = turn as { readonly refused?: string };
+			if (refused !== undefined) {
+				ask?.onNotRun?.({ by: 'rule' });
+				return { content: [{ kind: 'text', value: JSON.stringify({ success: false, error: refused }) }], toolResultError: refused };
+			}
+			const ran = turn as Partial<ICodingToolRun> & IAskingRun;
+			r = ran.commandFiles && own ? { ...ran, commandFiles: ran.commandFiles.filter(f => own.own([f.path]).length) } : ran;
+			shared?.noteChanged(worker, [...(r.commandFiles ?? []).filter(f => f.before !== f.after), ...(r.file ? [r.file] : [])].map(f => f.path));
+		} finally {
+			own?.end();
 		}
-		const ran = turn as Partial<ICodingToolRun> & IAskingRun;
-		const r = ran.commandFiles && own ? { ...ran, commandFiles: ran.commandFiles.filter(f => own.own([f.path]).length) } : ran;
-		shared?.noteChanged(worker, [...(r.commandFiles ?? []).filter(f => f.before !== f.after), ...(r.file ? [r.file] : [])].map(f => f.path));
 		if (toolId === READ_FILE_TOOL && !r.isError && path !== undefined) {
 			shared?.noteRead(worker, path, readFrom);
 		}

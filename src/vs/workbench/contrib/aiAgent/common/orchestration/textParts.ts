@@ -75,3 +75,42 @@ export function listed(value: unknown): unknown[] {
 export function saidObjects(value: unknown, field: string): Record<string, unknown>[] {
 	return listed(value).map(v => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : { [field]: v });
 }
+
+/** The beginning of a numbered point: "7. ", "7) ", "3.2 ", "F7: ", "- R7 "; its number in the second group. */
+// allow-any-unicode-next-line
+const POINT = /^(\s{0,3})(?:[-*]\s+)?(?:\*\*)?((?:[A-Z]{1,4}-?)?\d{1,3}(?:\.\d{1,3})*)(?:[.)：)、．]|:(?=\s)|(?<=[A-Z.-]\d+)(?=\s|\*\*))(?:\*\*)?\s*(?=\S)/;
+
+/**
+ * The numbered points of a text (the rules of a specification, the wishes of a request), each with its number and all of
+ * its lines. A number that does not go on from the one before, or stands further in, is a part of a point.
+ */
+export function numberedPoints(text: string): string[] {
+	const out: { readonly n: string; readonly indent: number; readonly lines: string[] }[] = [];
+	let open = false;
+	let code = false;
+	for (const line of text.split(/\r?\n/)) {
+		if (/^\s*(?:```|~~~)/.test(line)) {
+			code = !code;
+		}
+		const last = out[out.length - 1];
+		const [, indent, n] = code ? [] : POINT.exec(line) ?? [];
+		if (n && !(open && indent.length > last.indent) && follows(last?.n, n)) {
+			out.push({ n, indent: indent.length, lines: [line] });
+			open = true;
+		} else if (!code && /^#{1,6}\s|^\s*(?:-{3,}|={3,}|\*{3,})\s*$/.test(line)) {
+			open = false;
+		} else if (open) {
+			last.lines.push(line);
+		}
+	}
+	return out.map(p => p.lines.join('\n').trim());
+}
+
+/** Whether a number goes on from the one before (3 after 2, 3.1 after 3 or 2.9, F1 after R9), or begins a list. */
+function follows(before: string | undefined, now: string): boolean {
+	const parts = (n: string) => ({ name: /^[A-Z]*-?/.exec(n)![0], at: n.replace(/^[A-Z]*-?/, '').split('.').map(Number) });
+	const { name, at } = parts(now);
+	const last = at[at.length - 1];
+	const b = before === undefined ? undefined : parts(before);
+	return last <= 1 || b?.name === name && b.at.length >= at.length && last === b.at[at.length - 1] + 1 && at.slice(0, -1).every((n, i) => n === b.at[i]);
+}

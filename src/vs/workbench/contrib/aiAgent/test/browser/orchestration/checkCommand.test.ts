@@ -186,15 +186,13 @@ suite('AI-07 the command of a test case', () => {
 		assert.deepStrictEqual((await check('npm test')).changed.slice().sort(), ['/p/coverage/plan.ts', '/p/seen.txt', '/p/src/a.ts']);
 	});
 
-	test('another task writes at the same time: only its own changes count; a commit counts too', async () => {
-		const order: string[] = [];
+	test('a commit counts as a change', async () => {
 		const { card } = await setup();
 		const r = await checkRunner({
 			context: () => card(),
-			start: () => { order.push('start'); return { own: paths => { order.push('own'); return paths.filter(p => p !== '/p/theirs.ts'); } }; },
-			run: async () => { order.push('run'); return fake({ data: { stdout: 'ok', duration_ms: 5 }, commandFiles: [{ path: '/p/theirs.ts', after: 'x' }, { path: '/p/mine.ts', before: 'x' }], commits: [{ id: '1a2b3c4', title: 'x' }] }); }
+			run: async () => fake({ data: { stdout: 'ok', duration_ms: 5 }, commandFiles: [{ path: '/p/mine.ts', before: 'x' }], commits: [{ id: '1a2b3c4', title: 'x' }] })
 		})('npm test', 60, CancellationToken.None);
-		assert.deepStrictEqual([order, r.changed], [['start', 'run', 'own'], ['/p/mine.ts', '/p/.git']]);
+		assert.deepStrictEqual(r.changed, ['/p/mine.ts', '/p/.git']);
 	});
 
 	test('what would have to ask is not run, and says why; nobody is asked', async () => {

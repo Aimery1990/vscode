@@ -88,6 +88,8 @@ export interface IJobOptions {
 	readonly maxWorkers: number;
 	/** The Verifier looks up the facts of an answer itself, with the read tools (Agent Central's Deep level); else it judges from what the run read. */
 	readonly verifyAnswersByReading: boolean;
+	/** The host writes the answer from what was read when its only task, an answer, comes no further (Agent Central's last call without tools). */
+	readonly writesStuckAnswer?: boolean;
 	/** The tools that end a loop: the JSON answer of a card, "I cannot reach the goal". */
 	readonly answerTool?: string;
 	readonly cannotTool?: string;

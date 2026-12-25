@@ -13,7 +13,7 @@ import { savedJobOfRun } from '../../../browser/orchestration/savedJob.js';
 import { IAiAgentProgress } from '../../../common/aiAgentProgress.js';
 import { limitsOfToolCalls } from '../../../common/aiRunLimit.js';
 import { jsonReply, ScriptedReply } from '../fakeLlmTransport.js';
-import { act, Card, cases, command, Computer, decide, ICardWorld, IHeld, plan, read, say, taskOf, write } from './cardOnComputer.js';
+import { act, Card, cases, command, Computer, decide, edit, ICardWorld, IHeld, plan, read, say, taskOf, write } from './cardOnComputer.js';
 
 suite('AI-07 the card and the computer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -335,7 +335,7 @@ suite('AI-07 the card and the computer', () => {
 	}).timeout(60_000);
 
 	const BAD: readonly [string, ScriptedReply][] = [
-		['error', { status: 400, error: 'bad request' }], ['error', { status: 429, error: 'slow down' }], ['error', { status: 500, error: 'broken' }], ['done', { status: 503, error: 'loading' }], ['done', { text: '' }], ['done', { text: 'Hello there.' }], ['done', { text: '{"x":1}' }]
+		['error', { status: 400, error: 'bad request' }], ['error', { status: 500, error: 'broken' }], ['done', { status: 503, error: 'loading' }], ['done', { text: '' }], ['done', { text: 'Hello there.' }], ['done', { text: '{"x":1}' }]
 	];
 
 	test('an error, an empty or a senseless reply of the model at every moment: the job is done all the same, or it ends with what the server said and Continue finishes it', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 1_000_000 }, async () => {
@@ -397,4 +397,68 @@ suite('AI-07 the card and the computer', () => {
 		// (calls at the same time take their 10 seconds together: a long limit is not reached)
 		assert.deepStrictEqual([steps, tokens, time.wrong, time.ended >= 5], [{ wrong: [], ended: 5 }, { wrong: [], ended: 5 }, [], true]);
 	})).timeout(90_000);
+
+	test('Stop while a test runs before the work and the Executor still thinks: what the test changed is undone when the run is over', async () => {
+		const on = await computer();
+		const card = store.add(new Card(on));
+		const testing = on.hold('testing');
+		void testing.there.p.then(() => card.stop.cancel());
+		const r = await card.run({
+			roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', 'put b.txt changed && hold testing && has a.txt red']) },
+			work: { T1: [async () => { await testing.there.p; return act(read('a.txt')); }] }
+		});
+		const then = await on.text('b.txt');
+		await timeout(100);
+		assert.deepStrictEqual([r.stopReason, then, await on.text('b.txt')], ['cancelled', 'green', 'green']);
+	});
+
+	test('two tasks changed the same file: what could not be taken back is not told as taken back', async () => {
+		const on = await computer({ 'a.txt': 'one\ntwo\n' });
+		const card = store.add(new Card(on));
+		const t1wrote = new DeferredPromise<void>();
+		const t2wrote = new DeferredPromise<void>();
+		const back: (string | undefined)[] = [];
+		const r = await card.run({
+			goal: 'Do two things.',
+			roles: {
+				planner: () => plan({ title: 'Do the first thing', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Do the second thing', done_when: ['a.txt says blue'], changes: ['b.txt'] }),
+				cases: read => read.includes('- a.txt says red') ? cases(['a.txt says red', 'has a.txt red']) : cases(['a.txt says blue', 'has a.txt blue']),
+				judge: () => decide('retry', { keep: false })
+			},
+			work: {
+				T1: [act(edit('a.txt', 'one', 'gray')), async () => { void t1wrote.complete(); await t2wrote.p; return say('It is red.'); }, async () => { back.push(await on.text('a.txt')); return act(edit('a.txt', 'gray', 'red')); }, say('It is red.')],
+				T2: [async () => { await t1wrote.p; return act(edit('a.txt', 'two', 'blue')); }, async () => { void t2wrote.complete(); return say('It is blue.'); }]
+			}
+		});
+		assert.deepStrictEqual([r.stopReason, back, await on.text('a.txt'), /taken back: \/p\/a\.txt is as before/.test(card.readBy('T1', 2))], ['done', ['gray\nblue\n'], 'red\nblue\n', false]);
+	});
+
+	test('another program writes files while a test runs: they stay', async () => {
+		const on = await computer();
+		const card = store.add(new Card(on));
+		const busy = on.hold('busy');
+		void busy.there.p.then(async () => {
+			await on.put('b.txt', 'theirs', on.disk);
+			await on.put('made.txt', 'theirs too', on.disk);
+			void busy.goOn.complete();
+		});
+		const r = await card.run({
+			roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', 'hold busy && has a.txt red']) },
+			work: { T1: [act(write('a.txt', 'red')), say('It is red.')] }
+		});
+		assert.deepStrictEqual(await stateOf(on, r.stopReason), ['done', 'red', 'theirs too', 'theirs']);
+	});
+
+	test('the server says once that there are too many requests: the job goes on after a pause', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 1_000_000 }, async () => {
+		const { calls } = await countAll();
+		const ended: (string | undefined)[] = [];
+		for (let at = 1; at <= calls; at++) {
+			const on = await computer();
+			const r = await store.add(new Card(on)).run({ ...threeTasks(on, []), onCall: n => n === at ? { status: 429, error: 'slow down' } : undefined });
+			if (r.stopReason !== 'done') {
+				ended.push(`${at} ${r.error}`);
+			}
+		}
+		assert.deepStrictEqual(ended, []);
+	}));
 });

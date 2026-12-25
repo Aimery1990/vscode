@@ -27,7 +27,7 @@ const EVERY: { readonly [K in Exclude<JobEventKind, 'action'>]: IParts<K> } = {
 	reply: { has: { id: 'Q1', reply: 'The second' }, may: {} },
 	req: { has: { id: 'R1', title: 'It works', doneWhen: [] }, may: { quote: 'make it work' } },
 	req_state: { has: { id: 'R1', state: 'not_met' }, may: { why: 'T1 was not finished', missing: 'the page' } },
-	task: { has: { id: 'T2.1', title: 'Write', serves: ['R1', 'R2'], output: 'change', doneWhen: ['it is there'], size: 'large', by: 'repair' }, may: { parent: 'T2', why: 'It is needed', gives: ['page'], changes: ['src/a.ts'], repairs: 'T1', broke: ['T1/S1/C1'] } },
+	task: { has: { id: 'T2.1', title: 'Write', serves: ['R1', 'R2'], output: 'change', doneWhen: ['it is there'], size: 'large', by: 'repair' }, may: { parent: 'T2', why: 'It is needed', gives: ['page'], changes: ['src/a.ts'], repairs: 'T1', broke: ['T1/S1/C1'], proofs: ['node a.js | grep x', ''] } },
 	task_state: { has: { task: 'T1', state: 'queued' }, may: { why: 'Waits for its turn' } },
 	split: { has: { task: 'T2' }, may: { join: 'put together' } },
 	need: { has: { task: 'T2', on: 'T1', kind: 'condition', state: 'not_met' }, may: { what: 'page', when: 'it is large', why: 'it is small' } },
@@ -42,6 +42,7 @@ const EVERY: { readonly [K in Exclude<JobEventKind, 'action'>]: IParts<K> } = {
 	attempt: { has: { on: 'T1/S2', n: 3, start: 'recheck' }, may: {} },
 	report: { has: { on: 'T1/S2', n: 3, by: 'blocked', text: 'No server' }, may: { kind: 'environment', selfTest: ['npm test: ok'], problems: ['slow'] } },
 	before: { has: { on: 'T1/S2', n: 3, ref: '7' }, may: {} },
+	not_back: { has: { on: 'T1/S2', n: 3, paths: ['src/a.ts'] }, may: {} },
 	changed: { has: { on: 'T1/S2', n: 3, files: [{ path: 'src/a.ts', change: 'created' }, { path: 'C:\\p\\b.ts', change: 'deleted' }] }, may: {} },
 	checking: { has: { on: 'T1/S2', n: 3 }, may: {} },
 	got: { has: { on: 'T1/S2', n: 3, id: 'T1/S2/C1', got: 'unclear' }, may: { why: 'exit code 1', evidence: 'expected 1\n  got 2', ms: 0 } },
@@ -49,6 +50,7 @@ const EVERY: { readonly [K in Exclude<JobEventKind, 'action'>]: IParts<K> } = {
 	artifact: { has: { task: 'T1', name: 'page', from: 'T1/S2' }, may: { text: 'src/a.ts' } },
 	result: { has: { task: 'T1', text: 'It is there', files: [{ path: 'src/a.ts', change: 'changed' }] }, may: {} },
 	use: { has: { role: 'verifier', what: 'cases', calls: 1, input: 100, output: 10, ms: 5 }, may: { task: 'T1', on: 'T1/S2', model: 'gpu-llm', error: 'timeout' } },
+	reading: { has: { of: 'rules.md', points: 12, wrong: ['3. Two places'], why: ['it has one'] }, may: {} },
 	note: { has: { text: 'So it is' }, may: {} },
 	end: { has: { state: 'stopped' }, may: { why: 'Stopped by you' } }
 };
@@ -119,8 +121,11 @@ suite('Agent engine: the job in the log of its run', () => {
 		const long = (c: string) => `FIRST ${`${c}"\n\u5bfc`.repeat(9000)} LAST`;
 		for (const e of KINDS) {
 			const ev = whole(e) as unknown as Record<string, unknown>;
-			const texts = Object.keys(ev).filter(k => ['title', 'text', 'why', 'what', 'goal', 'request', 'question', 'reply', 'evidence', 'quote', 'missing', 'join', 'assume', 'next', 'corrected', 'covers', 'differs', 'basis', 'revised', 'error', 'when'].includes(k) && !(e === 'blocker' && k === 'question'));
-			const lists = Object.keys(ev).filter(k => ['constraints', 'doneWhen', 'expected', 'selfTest', 'problems', 'gives'].includes(k) || (k === 'evidence' && e === 'judge'));
+			const texts = Object.keys(ev).filter(k => !Array.isArray(ev[k]) && ['title', 'text', 'why', 'what', 'goal', 'request', 'question', 'reply', 'evidence', 'quote', 'missing', 'join', 'assume', 'next', 'corrected', 'covers', 'differs', 'basis', 'revised', 'error', 'when'].includes(k) && !(e === 'blocker' && k === 'question'));
+			const lists = Object.keys(ev).filter(k => ['constraints', 'doneWhen', 'expected', 'selfTest', 'problems', 'gives', 'wrong'].includes(k) || (k === 'evidence' && e === 'judge') || (k === 'why' && e === 'reading'));
+			if (e === 'task') {
+				delete ev.proofs;
+			}
 			const huge = { ...ev, ...Object.fromEntries(texts.map(k => [k, long(k)])), ...Object.fromEntries(lists.map(k => [k, Array.from({ length: 40 }, (_, i) => long(`${k}${i}`))])) };
 			const text = runLogLineText(jobEventLine(huge as unknown as JobEvent)!);
 			assert.ok(text.length <= RUN_LOG_LINE_MAX, `${e}: ${text.length}`);
@@ -154,6 +159,9 @@ suite('Agent engine: the job in the log of its run', () => {
 		for (const masked of [{ command: `curl -H ${CREDENTIAL_MASK}` }, { file: PROTECTED_NOT_RECORDED }, { contains: `key=${CREDENTIAL_MASK}` }]) {
 			assert.deepStrictEqual(jobEventsOf([{ ...jobEventLine(ev)!, ...masked }]), [looked]);
 		}
+		const { proofs: _p, ...task } = whole('task') as EventOf<'task'>;
+		assert.deepStrictEqual(throughLog({ ...task, proofs: [`node -e "${'x'.repeat(20_000)}"; rm -rf build`] }), [task]);
+		assert.deepStrictEqual(throughLog({ ...task, proofs: ['', `curl -H ${CREDENTIAL_MASK}`] }), [task]);
 	});
 
 	test('the masks of the log: ids, states and roles stay, every text is masked', () => {
@@ -163,7 +171,7 @@ suite('Agent engine: the job in the log of its run', () => {
 			return jobEventsOf([{ ...mask(raw) as IRunLogLine, t: 'job', at: AT, ...ownJobWords(raw) }])[0];
 		};
 		assert.deepStrictEqual(masked('judge'), { ...whole('judge'), why: '#', evidence: ['#'], next: '#', corrected: '#' });
-		assert.deepStrictEqual(masked('task'), { ...whole('task'), title: '#', doneWhen: ['#'], why: '#', gives: ['#'], changes: ['#'] });
+		assert.deepStrictEqual(masked('task'), { ...whole('task'), title: '#', doneWhen: ['#'], why: '#', gives: ['#'], changes: ['#'], proofs: ['#', '#'] });
 		assert.deepStrictEqual(masked('report'), { ...whole('report'), text: '#', selfTest: ['#'], problems: ['#'] });
 		assert.deepStrictEqual(KINDS.filter(e => !masked(e)), [], 'no line is lost');
 		// a text in the place of an id is no id

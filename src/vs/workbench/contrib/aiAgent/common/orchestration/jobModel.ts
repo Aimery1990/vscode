@@ -198,6 +198,8 @@ export interface IJobAttempt {
 	files: readonly IJobFile[];
 	/** The restore point kept before its first change. */
 	before?: string;
+	/** It was taken back, but these of its files are not as before it. */
+	notBack?: readonly string[];
 	check: ICaseOutcome[];
 	/** The cases are being run now. */
 	checking?: boolean;
@@ -267,6 +269,8 @@ export interface IJobTask {
 	readonly repairs?: string;
 	/** The test cases that passed when their task was finished and fail now: they are its own tests. */
 	readonly broke?: readonly string[];
+	/** For each line of `doneWhen` the command that showed that the finished work does not do it: they are its own tests. */
+	readonly proofs?: readonly string[];
 	/** Split: what has to be put together when the parts are done; empty: nothing. */
 	join?: string;
 	needs: IJobNeed[];
@@ -316,7 +320,12 @@ export interface IJob {
 	readonly tasks: IJobTask[];
 	readonly use: Record<JobRole, ITokenUse>;
 	readonly notes: { readonly at: string; readonly text: string }[];
+	/** The documents whose numbered points the finished work was read against, one by one. */
+	readonly readings: IJobReading[];
 }
+
+/** `points`: how many were read; `wrong`: those the work does not do, as the document has them; `why`: what is wrong, for each of these. */
+export interface IJobReading { readonly of: string; readonly points: number; readonly wrong: readonly string[]; readonly why: readonly string[]; readonly at: string }
 
 // ----- the events -----
 
@@ -332,7 +341,7 @@ interface IJobEvents {
 	req: { id: string; title: string; quote?: string; doneWhen: readonly string[] };
 	req_state: { id: string; state: RequirementState; why?: string; missing?: string };
 	/** A task is added or said anew (its needs come as `need` events). */
-	task: { id: string; parent?: string; title: string; why?: string; serves: readonly string[]; output: 'change' | 'answer'; doneWhen: readonly string[]; gives?: readonly string[]; changes?: readonly string[]; size: 'small' | 'large'; by: IJobTask['by']; repairs?: string; broke?: readonly string[] };
+	task: { id: string; parent?: string; title: string; why?: string; serves: readonly string[]; output: 'change' | 'answer'; doneWhen: readonly string[]; gives?: readonly string[]; changes?: readonly string[]; size: 'small' | 'large'; by: IJobTask['by']; repairs?: string; broke?: readonly string[]; proofs?: readonly string[] };
 	task_state: { task: string; state: TaskState; why?: string };
 	/** The task was split into its parts. */
 	split: { task: string; join?: string };
@@ -354,6 +363,8 @@ interface IJobEvents {
 	report: { on: string; n: number; by: ReportBy; kind?: BlockedKind; text: string; selfTest?: readonly string[]; problems?: readonly string[] };
 	/** The restore point kept before the first change of the attempt. */
 	before: { on: string; n: number; ref: string };
+	/** The attempt was taken back, but these files are not as before it (another task changed them too). */
+	not_back: { on: string; n: number; paths: readonly string[] };
 	/** What differs from the beginning of the attempt. */
 	changed: { on: string; n: number; files: readonly IJobFile[] };
 	/** The cases begin to run. */
@@ -365,6 +376,8 @@ interface IJobEvents {
 	result: { task: string; text: string; files: readonly IJobFile[] };
 	/** The tokens of model calls. */
 	use: { role: JobRole; what: string; task?: string; on?: string; model?: string; calls: number; input: number; output: number; ms: number; error?: string };
+	/** The finished work was read against the numbered points of a document (IJobReading). */
+	reading: { of: string; points: number; wrong: readonly string[]; why: readonly string[] };
 	note: { text: string };
 	end: { state: JobEnd; why?: string };
 }
@@ -407,7 +420,7 @@ const NO_USE = (): ITokenUse => ({ calls: 0, input: 0, output: 0, ms: 0 });
 export function newJob(id: string, at: string, request: string): IJob {
 	return {
 		id, at, round: 1, request, phase: 'planning', goal: '', constraints: [], questions: [], requirements: [], tasks: [],
-		use: { planner: NO_USE(), executor: NO_USE(), verifier: NO_USE(), judge: NO_USE(), writer: NO_USE() }, notes: []
+		use: { planner: NO_USE(), executor: NO_USE(), verifier: NO_USE(), judge: NO_USE(), writer: NO_USE() }, notes: [], readings: []
 	};
 }
 
@@ -580,7 +593,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent): boolean {
 			} else {
 				// (a part whose parent is not there, a lost line of a log, is a task of its own: nobody would ever show or do it)
 				const parent = ev.parent !== undefined && taskOf(job, ev.parent) ? ev.parent : undefined;
-				job.tasks.push({ id: ev.id, parent, by: ev.by, repairs: ev.repairs, ...(ev.broke ? { broke: ev.broke } : {}), ...said, needs: [], state: 'draft', at: ev.at, plans: [], steps: [], files: [], artifacts: [], use: NO_USE() });
+				job.tasks.push({ id: ev.id, parent, by: ev.by, repairs: ev.repairs, ...(ev.broke ? { broke: ev.broke } : {}), ...(ev.proofs ? { proofs: ev.proofs } : {}), ...said, needs: [], state: 'draft', at: ev.at, plans: [], steps: [], files: [], artifacts: [], use: NO_USE() });
 			}
 			return true;
 		}
@@ -596,6 +609,9 @@ export function applyJobEvent(job: IJob, ev: JobEvent): boolean {
 			}
 			return true;
 		}
+		case 'reading':
+			job.readings.push({ of: ev.of, points: ev.points, wrong: ev.wrong, why: ev.why, at: ev.at });
+			return true;
 		case 'note':
 			job.notes.push({ at: ev.at, text: ev.text });
 			return true;
@@ -642,7 +658,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent): boolean {
 			s.attempts.push({ n: ev.n, start: ev.start, at: ev.at, actions: [], files: [], check: [] });
 			return true;
 		}
-		case 'action': case 'report': case 'before': case 'changed': case 'checking': case 'got': case 'judge': {
+		case 'action': case 'report': case 'before': case 'not_back': case 'changed': case 'checking': case 'got': case 'judge': {
 			const a = stepOf(job, ev.on)?.attempts.find(x => x.n === ev.n);
 			return !!a && applyToAttempt(a, ev);
 		}
@@ -752,7 +768,7 @@ function applyToCases(s: IJobStep, ev: EventOf<'case' | 'case_before' | 'case_ou
 	return true;
 }
 
-function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'before' | 'changed' | 'checking' | 'got' | 'judge'>): boolean {
+function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'before' | 'not_back' | 'changed' | 'checking' | 'got' | 'judge'>): boolean {
 	switch (ev.e) {
 		case 'action': {
 			const had = a.actions.find(x => x.no === ev.no);
@@ -765,6 +781,9 @@ function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'befor
 		}
 		case 'report':
 			a.report = { by: ev.by, kind: ev.kind, text: ev.text, selfTest: ev.selfTest ?? [], problems: ev.problems ?? [], at: ev.at };
+			return true;
+		case 'not_back':
+			a.notBack = ev.paths;
 			return true;
 		case 'before':
 			a.before = ev.ref;
