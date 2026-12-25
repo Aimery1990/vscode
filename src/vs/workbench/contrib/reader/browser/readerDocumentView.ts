@@ -493,9 +493,19 @@ function selectionTextIn(root: HTMLElement): string {
  * text item over the canvas with the same viewport transform, so the selection still sits on the
  * words it shows.
  */
+let textLayerStyle: HTMLStyleElement | undefined;
 function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string; transform?: number[]; height?: number; width?: number; fontName?: string; dir?: string }> }, textLayer: HTMLElement, viewport: { width: number; height: number; scale: number }): void {
 	const lib = mainWindow as Window & { pdfjsLib?: { renderTextLayer?: (options: Record<string, unknown>) => void } };
 	const renderTextLayer = lib.pdfjsLib?.renderTextLayer;
+	// a CSS rule so EVERY span the text layer holds (pdfjs nests its own spans) is transparent over the
+	// canvas: the words are drawn once by the canvas, the layer only carries the selection (DEMOW-0125).
+	// A class rule beats a pdfjs class rule at equal specificity, so it wins where the inline style did not.
+	// The style element is kept as a reference (no getElementById: the lint prefers a direct reference).
+	if (!textLayerStyle || !textLayerStyle.isConnected) {
+		textLayerStyle = mainWindow.document.createElement('style');
+		textLayerStyle.textContent = '.reader-pdf-textlayer span, .reader-pdf-textlayer .reader-textlayer-span { color: transparent !important; }';
+		mainWindow.document.head.appendChild(textLayerStyle);
+	}
 	if (typeof renderTextLayer === 'function' && Array.isArray(textContent.items)) {
 		try {
 			renderTextLayer({ textContent, container: textLayer, viewport, textDivs: [] });
@@ -544,7 +554,12 @@ function styleTextLayer(textLayer: HTMLElement, viewport: { width: number; heigh
 	// the text layer's spans are its direct children (no selector: the lint prefers direct access)
 	for (let el = textLayer.firstElementChild; el; el = el.nextElementSibling) {
 		if (isHTMLElement(el)) {
+			// the words must not be drawn twice: the canvas already shows them, so the text layer spans
+			// are transparent and only carry the selection (ticket DEMOW-0125). Set both the inline style
+			// and a class so a pdfjs class rule cannot win over it.
 			el.style.color = 'transparent';
+			el.style.setProperty('color', 'transparent', 'important');
+			el.classList.add('reader-textlayer-span');
 			if (!el.style.position) {
 				el.style.position = 'absolute';
 			}
