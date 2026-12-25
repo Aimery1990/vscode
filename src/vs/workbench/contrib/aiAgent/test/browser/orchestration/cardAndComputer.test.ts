@@ -398,7 +398,7 @@ suite('AI-07 the card and the computer', () => {
 		assert.deepStrictEqual([steps, tokens, time.wrong, time.ended >= 5], [{ wrong: [], ended: 5 }, { wrong: [], ended: 5 }, [], true]);
 	})).timeout(90_000);
 
-	test('Stop while a test runs before the work and the Executor still thinks: what the test changed is undone when the run is over', async () => {
+	test('Stop while a test runs before the work and the Executor still thinks: nobody can try out who wrote what changed, so it stays, and that is said', async () => {
 		const on = await computer();
 		const card = store.add(new Card(on));
 		const testing = on.hold('testing');
@@ -409,7 +409,8 @@ suite('AI-07 the card and the computer', () => {
 		});
 		const then = await on.text('b.txt');
 		await timeout(100);
-		assert.deepStrictEqual([r.stopReason, then, await on.text('b.txt')], ['cancelled', 'green', 'green']);
+		assert.deepStrictEqual([r.stopReason, then, await on.text('b.txt')], ['cancelled', 'changed', 'changed']);
+		assert.ok(r.notices.some(n => /b\.txt changed while the test T1\/S1\/C1 ran, and then the run was stopped\./.test(n)), r.notices.join('\n'));
 	});
 
 	test('two tasks changed the same file: what could not be taken back is not told as taken back', async () => {
@@ -447,6 +448,44 @@ suite('AI-07 the card and the computer', () => {
 			work: { T1: [act(write('a.txt', 'red')), say('It is red.')] }
 		});
 		assert.deepStrictEqual(await stateOf(on, r.stopReason), ['done', 'red', 'theirs too', 'theirs']);
+	});
+
+	test('another program writes files while a command of the Executor runs that does not name them: they stay when the attempt goes back, and what the command names goes back', async () => {
+		const on = await computer();
+		const card = store.add(new Card(on));
+		const busy = on.hold('busy');
+		void busy.there.p.then(async () => {
+			// (one the run works on, and one it never touched)
+			await on.put('a.txt', 'blue, and theirs', on.disk);
+			await on.put('b.txt', 'theirs', on.disk);
+			void busy.goOn.complete();
+		});
+		const back: (string | undefined)[] = [];
+		const r = await card.run({
+			roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', 'has a.txt red']), judge: () => decide('retry', { keep: false }) },
+			work: {
+				T1: [act(write('a.txt', 'blue')), act(command('put made.txt it && hold busy')), say('It is red.'),
+				async () => { back.push(await on.text('a.txt'), await on.text('b.txt'), await on.text('made.txt')); return act(read('a.txt')); }, act(write('a.txt', 'red')), say('It is red.')]
+			}
+		});
+		assert.deepStrictEqual([r.stopReason, back, await on.text('b.txt')], ['done', ['blue, and theirs', 'theirs', undefined], 'theirs']);
+		assert.ok(r.notices.some(n => /Not everything could be put back for T1: Not put back: (?=.*a\.txt)(?=.*b\.txt).*nobody can tell who wrote that/.test(n)), r.notices.join('\n'));
+	});
+
+	test('a file outside the folders that the user let one command change is not changed again by itself when the attempt goes back', async () => {
+		const on = await computer();
+		await on.put('/work/out/n.txt', 'before');
+		const card = store.add(new Card(on));
+		const back: (string | undefined)[] = [];
+		const r = await card.run({
+			roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', 'has a.txt red']), judge: () => decide('retry', { keep: false }) },
+			answer: () => ({ answer: 'once' }),
+			work: {
+				T1: [act(write('a.txt', 'blue')), act(command('put /work/out/n.txt note')), say('It is red.'),
+				async () => { back.push(await on.text('a.txt'), await on.text('/work/out/n.txt')); return act(write('a.txt', 'red')); }, say('It is red.')]
+			}
+		});
+		assert.deepStrictEqual([r.stopReason, card.asked.length, back, await on.text('/work/out/n.txt')], ['done', 1, ['green', 'note'], 'note']);
 	});
 
 	test('the server says once that there are too many requests: the job goes on after a pause', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 1_000_000 }, async () => {

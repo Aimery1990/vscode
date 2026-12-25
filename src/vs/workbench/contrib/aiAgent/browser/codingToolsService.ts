@@ -30,7 +30,7 @@ import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, parseGitState } from '../common/runEvidence.js';
 import { filesOfNewCommits, GitRead, LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, notCommittedFiles, sameText, textInCommit } from './repoEvidence.js';
 import { RestorePointRun } from './restorePointRun.js';
-import { RESTORE_POINTS_TOOL } from '../common/restorePoints.js';
+import { namedInCommand, RESTORE_POINTS_TOOL } from '../common/restorePoints.js';
 import { PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
 import { RunLogProtection } from './runLogProtection.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
@@ -1676,7 +1676,9 @@ export class CodingToolsService implements ICodingToolsService {
 					out.push(...await notCommittedFiles(git(dir), list, (root, rel) => p.join(root, rel)) ?? []);
 				}
 				return out;
-			}
+			},
+			// (what the user allowed for one call is not in the context of the run)
+			mayChange: async path => !isRun(await this.guard(ctx(), path, 'path', 'change'))
 		}, key, id);
 		// CI-267: Continue of the same card (in this window) goes on with what the run wrote itself
 		const before = id ? this.ownWritesOfPoints.get(`${key}|${id}`) : undefined;
@@ -2584,6 +2586,9 @@ export class CodingToolsService implements ICodingToolsService {
 			shown: { stdout: '', stderr: '' }, ownFiles: new Map(), ownCommits: new Set(), edited: new Set(), changed: { files: [], commits: [] }, finished: Promise.resolve(), grants: NO_GRANTS, ...(written ? { written } : {}), ...(limited ? { limited } : {}), ...(waited ? { waited } : {})
 		};
 		const own = this.ownWritesOf(ctx);
+		// AI-07: what it names, or writes into a folder below the one it runs in, is its change; somebody else may save another file while it runs
+		const into = cls.paths.filter(x => x.role === 'write' && !!CodingToolsService.knownPath(x.path)).map(x => this.commandPath(x.base.reduce((d, b) => this.commandPath(d, b), g.real), CodingToolsService.knownPath(x.path)!)).filter(f => !isInsideFolder(this.path, g.real, f));
+		ctx.restore?.names(path => namedInCommand(command, path) || into.some(f => isInsideFolder(this.path, path, f)));
 		const watch = kind === 'read' ? undefined : await own.begin(writeTargetsOf(command, cls, (base, p) => this.commandPath(base.reduce((d, b) => this.commandPath(d, b), g.real), p), CodingToolsService.knownPath));
 		const runIt = async (): Promise<void> => {
 			let r: IGitExecResult;

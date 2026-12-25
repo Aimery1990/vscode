@@ -75,7 +75,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 	}
 	type D = ReturnType<typeof disk>;
 
-	const host = (d: D, o: Partial<IRestoreHost> = {}): IRestoreHost => ({ files: d.files, root: ROOT, isProtected: async p => p.startsWith('/proj/vault'), shown: p => p.replace('/proj/', ''), notCommitted: async () => [], ...o });
+	const host = (d: D, o: Partial<IRestoreHost> = {}): IRestoreHost => ({ files: d.files, root: ROOT, isProtected: async p => p.startsWith('/proj/vault'), shown: p => p.replace('/proj/', ''), notCommitted: async () => [], mayChange: async () => true, ...o });
 	/** One call of the run that writes files (undefined: deletes), the way a file tool does it. */
 	async function change(d: D, run: RestorePointRun, texts: Record<string, string | VSBuffer | undefined>) {
 		const call = run.begin();

@@ -37,6 +37,7 @@ import { IAiAgentProgress } from '../../../common/aiAgentProgress.js';
 import { IAiAgentRunInProgress } from '../../../common/aiAgentRunInProgress.js';
 import { wrapUpNotice } from '../../../common/agentLongRun.js';
 import { ICodingToolContext } from '../../../common/codingTools.js';
+import { namedInCommand } from '../../../common/restorePoints.js';
 import { JobEvent } from '../../../common/orchestration/jobModel.js';
 import { IPermissionAnswer, IPermissionRequest } from '../../../common/permissionRequest.js';
 import { PROTECTED_NOT_RECORDED, PROTECTED_ON_CONTINUE } from '../../../common/protectedRecord.js';
@@ -83,6 +84,7 @@ interface IWorld {
 	readonly goal?: string;
 	/** The Rules of the card. */
 	readonly instructions?: string;
+	readonly instructionFiles?: string;
 	readonly config?: IAiAgentConfig;
 	readonly files?: Readonly<Record<string, string>>;
 	/** The folders of the card ('/p'): a relative path begins in the first one. */
@@ -194,7 +196,7 @@ class CardBench extends Disposable {
 				resolveTicketFolder: async () => undefined,
 				coding: {
 					context,
-					restorePoints: (k, id) => RestorePointRun.open({ files: this.files, root: URI.file('/points'), isProtected: async () => false, shown: p => p.replace('/p/', ''), notCommitted: async () => [] }, k, id),
+					restorePoints: (k, id) => RestorePointRun.open({ files: this.files, root: URI.file('/points'), isProtected: async () => false, shown: p => p.replace('/p/', ''), notCommitted: async () => [], mayChange: async () => true }, k, id),
 					run: (tool, args, _token, ctx) => this.tool(tool, args, ctx ?? context)
 				},
 				...(w.answer ? { askPermission: async r => { this.asked.push(r); return w.answer!(r); } } : {})
@@ -202,7 +204,7 @@ class CardBench extends Disposable {
 				config: effectiveAiAgentConfig({}, { targetCredentialId: 'c-fake', targetModel: 'fake-max', agentTools: ['files.read', 'files.create', 'files.change', 'commands.run'], agentMaxSteps: 0, agentTimeLimitSec: 0, ...w.config }),
 				cardLabel: 'Builder', cardKey: key,
 				ticket: { id: 'T-1', title: 'T', path: '/T-1', folder: ticket }, workspace: { folder: '/ws', code: 'T' },
-				goal: w.goal ?? 'Make it red.', instructions: w.instructions ?? '', contextCards: [], chainTicketIds: [], agentFramesOnChain: [],
+				goal: w.goal ?? 'Make it red.', instructions: w.instructions ?? '', ...(w.instructionFiles ? { instructionFiles: w.instructionFiles } : {}), contextCards: [], chainTicketIds: [], agentFramesOnChain: [],
 				token: this.stop.token,
 				...(w.protection ? { protection } : {}),
 				runLog: { add: raw => log.add(raw), setSecret: k => { protection.secret = k; }, name: () => log.file, flush: () => log.flush() },
@@ -244,6 +246,7 @@ class CardBench extends Disposable {
 
 	private async command(line: string, ctx: ICodingToolContext): Promise<ICodingToolRun> {
 		this.commands.push(line);
+		ctx.restore?.names(path => namedInCommand(line, path));
 		const changed: { path: string; before?: string; after: string }[] = [];
 		let stdout = '';
 		let exitCode = 0;
@@ -374,7 +377,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 
 	test('"One after the other": the second task begins when the first one is done', async () => {
 		const b = bench();
-		const r = await b.run(three({ config: { agentParallel: 'one' } }));
+		const r = await b.run(three({ config: { agentConcurrentTasks: 1 } }));
 		assert.deepStrictEqual([endOf(r).done, b.transport.requests.map(taskOf)], ['3 of 3', ['T1', 'T1', 'T2', 'T2', 'T3']]);
 	});
 
@@ -410,7 +413,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 	});
 
 	test('stopped in the middle: what the only worker had written is kept; of several workers nobody wrote the answer', async () => {
-		const steps = { config: { agentMaxSteps: 1, agentParallel: 'one' as const }, work: { T1: [{ ...act(read('a.txt')), text: 'Half of the answer.' }] } };
+		const steps = { config: { agentMaxSteps: 1, agentConcurrentTasks: 1 }, work: { T1: [{ ...act(read('a.txt')), text: 'Half of the answer.' }] } };
 		const one = await bench().run({ files: green, ...steps });
 		const several = await bench().run(three(steps));
 		assert.match(String(one.output), /^Not finished:\n- "Make it red\." is not finished: Stopped at step limit\.\n\nWhat the AI said last:\nHalf of the answer\.\n\n---\n\nWhat was done/);
@@ -555,7 +558,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 	const crashed = async (b: CardBench) => {
 		let left: { readonly progress: IAiAgentProgress; readonly log: string } | undefined;
 		const first = await b.run(three({
-			config: { agentParallel: 'one' }, work: {
+			config: { agentConcurrentTasks: 1 }, work: {
 				T1: [act(edit('a.txt', 'one', 'red')), say('One is red.')],
 				T2: [act(read('a.txt')), async () => { left = { progress: (await b.saved!()).progress, log: await b.logText() }; b.stop.cancel(); return say(''); }]
 			}
@@ -607,6 +610,9 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		const sameRules = await ruled.run({ resume: first.progress, roles: RED, config: { agentMaxSteps: 1 }, instructions: 'Change one file only.', work: { T1: [act(write('b.txt', 'a longer note'))] } });
 		const newRules = await ruled.run({ resume: sameRules.progress, roles: RED, instructions: 'Say what you did.', work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } });
 		assert.deepStrictEqual([sameRules, newRules].map(x => x.job!.id === first.job!.id), [true, false]);
+		// why a new plan was made is said; that it goes on is not
+		const NEW = /are not the same as in the run before, so Continue made a new plan/;
+		assert.deepStrictEqual([goOn, sameRules, newRules, blue].map(x => x.notices.filter(n => NEW.test(n)).length), [0, 0, 1, 1]);
 		const old = bench();
 		const before = await old.run({ files: green, roles: RED, config: { agentMaxSteps: 1 }, work: { T1: [act(write('b.txt', 'a note'))] } });
 		const { job: _job, tasks: _tasks, ...older } = before.progress!;
@@ -616,5 +622,17 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 			assert.match(x.transport.roleRequests[0].read, /b\.txt/, 'the Planner knows it');
 			assert.match(JSON.stringify(x.transport.requests[0].body.messages), /b\.txt/, 'and the Executor');
 		}
+	});
+
+	test('Continue goes on in the same job when the log has the goal cut and masked, and when an instruction file changed meanwhile; without the log it says that a new plan is made', async () => {
+		const goal = `Make it red. ${'The colour matters. '.repeat(3000)} The key is ghp_${'a1B2'.repeat(9)}`;
+		const b = bench();
+		const stopped = await b.run({ goal, files: green, roles: RED, instructionFiles: 'AGENTS.md: be short', config: { agentMaxSteps: 1 }, work: { T1: [act(write('b.txt', 'a note'))] } });
+		const goOn = await b.run({ goal, resume: stopped.progress, roles: RED, instructionFiles: 'AGENTS.md: be short, and write the changelog', work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } });
+		assert.deepStrictEqual([endOf(goOn).done, goOn.job!.id === stopped.job!.id, goOn.notices.filter(n => /new plan/.test(n))], ['1 of 1', true, []]);
+		const gone = bench();
+		const half = await gone.run({ files: green, roles: RED, config: { agentMaxSteps: 1 }, work: { T1: [act(write('b.txt', 'a note'))] } });
+		const again = await gone.run({ resume: { ...half.progress!, job: { ...half.progress!.job!, log: 'gone' } }, roles: RED, work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } });
+		assert.deepStrictEqual([endOf(again).done, again.notices.filter(n => /^The log of the run before could not be read, so Continue made a new plan/.test(n)).length], ['1 of 1', 1]);
 	});
 });

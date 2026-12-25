@@ -43,7 +43,7 @@ import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, toolApprovalRequest, buildO
 import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE, IAccessRefusal, parseAccessRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { notFinishedText } from '../common/approachChange.js';
-import { answeredByConclusion, IIntentTimeline, notDoneItems, unfixedChangesText } from '../common/intentPlan.js';
+import { answeredByConclusion, notDoneItems, unfixedChangesText } from '../common/intentPlan.js';
 import { aiAgentLiveRuns, IAiAgentLiveRun } from './aiAgentLiveRuns.js';
 import { resolveAgentModel } from './aiAgentModel.js';
 import { accuracyCheckMessage, accuracyStepText, accuracySummary, accuracyUnverifiedNotice, ANSWER_ACCURACY_ROUNDS, ANSWER_CHECK, ChangeEvidence, checkAnswerAccuracy, ESTIMATE_RULE, EVIDENCE_RULE, modelIdentityLine } from '../common/answerAccuracy.js';
@@ -73,7 +73,7 @@ import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowA
 import { AI_BUTTON_PRESS_RULE, AI_CALLER_PARAM } from '../../workflowsManager/common/humanDecision.js';
 import { withAiAgentTemplatePermission } from '../../workflowsManager/common/workflowTemplateInputs.js';
 import { IJob, JobEvent, openQuestions } from '../common/orchestration/jobModel.js';
-import { timelineOfJob } from '../common/orchestration/jobTimeline.js';
+import { timelineOfJob, withProtected } from '../common/orchestration/jobTimeline.js';
 import { REPORT_BLOCKED_TOOL, SPLIT_TASK_TOOL, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL } from '../common/orchestration/workerText.js';
 import { AskQueue } from './orchestration/askQueue.js';
 import { earlierJob, jobRefOf, runCardJob } from './orchestration/cardJob.js';
@@ -1006,7 +1006,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				// (a command of another task ran at the same time: these files may be its work, so nobody takes them back alone)
 				const others = new Set([...own.others(), ...(r.beside ?? []).map(id => inBackground.get(id) ?? (id === ANOTHER_RUN ? id : name))].filter(o => o !== name));
 				for (const other of others) {
-					await restore?.begin(other || undefined).after(r.commandFiles);
+					await restore?.mayBeOf(other, r.commandFiles.map(f => f.path));
 				}
 			}
 			const restoreProblem = restore?.takeProblem();
@@ -1832,7 +1832,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		});
 		// AI-07: the agent engine does the work. The way before it stays until both were compared on real work (test builds only).
 		const oneLoop = deps.oneLoop || !!processEnv['VSCODE_DEV'] && processEnv[ANYAGENT_AUTOTEST_AGENT_ENGINE_ENV] === 'old';
-		const job = oneLoop ? undefined : await runCardJob(deps, input, live, run, { contextTokens, earlier: await earlierJob(input), saved: now => savedNow(now) }, cts.token);
+		const job = oneLoop ? undefined : await runCardJob(deps, input, live, run, { contextTokens, before: await earlierJob(input), saved: now => savedNow(now) }, cts.token);
 		const inOneLoop = async (): Promise<{ readonly result: IAgentLoopResult; readonly end: ICardWorkerEnd }> => {
 			const worker = run.makeWorker('', 'executor');
 			const result = await runAgentLoop(deps.transport, {
@@ -2116,11 +2116,6 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		aiAgentLiveRuns.finish(input.cardKey, record ?? emptyRecord('error', 'The run ended unexpectedly.', startedAt));
 		cts.dispose();
 	}
-}
-
-/** The timeline of a job with the mark of these calls (CI-264: what they did and what came back is not saved). */
-function withProtected(t: IIntentTimeline, calls: ReadonlySet<number>): IIntentTimeline {
-	return { ...t, entries: t.entries.map(e => e.k === 'step' && e.no !== undefined && calls.has(e.no) ? { ...e, protected: true } : e) };
 }
 
 /** One line for logs / run details: "3 steps, 4 tool calls (anyagent_get_ticket_data ×2, ...), Done, 12.3k tokens". */

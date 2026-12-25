@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { AI_AGENT_DEFAULTS, AI_AGENT_PARALLEL, aiAgentWorkers } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_DEFAULTS, concurrentTasksOf } from '../../aiAgent/common/aiAgentConfig.js';
 import { AGENT_CENTRAL_CODING_MAX_STEPS, AGENT_CENTRAL_MAX_STEPS } from './agentCentralTools.js';
 
 /*
@@ -28,12 +28,12 @@ export const AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS = 60 * 60_000;
  */
 export const ANYAGENT_AUTOTEST_CENTRAL_TIME_LIMIT_ENV = 'ANYAGENT_AUTOTEST_CENTRAL_TIME_LIMIT_SEC';
 
-/** AI-07: how many tasks of one answer are worked on at the same time (AI_AGENT_PARALLEL, as for an AI Agent card). */
-export const CENTRAL_TASKS_AT_THE_SAME_TIME_SETTING = 'anyagent.agentCentral.tasksAtTheSameTime';
+/** AI-07: how many tasks of one answer are worked on at the same time ("Concurrent tasks", as for an AI Agent card). */
+export const CENTRAL_CONCURRENT_TASKS_SETTING = 'anyagent.agentCentral.concurrentTasks';
 
-/** The number for a value of the setting (the recommended one when it is none of them). */
+/** The number for a value of the setting (the default when it is none). */
 export function centralWorkers(value: unknown): number {
-	return aiAgentWorkers(AI_AGENT_PARALLEL.find(v => v === value) ?? AI_AGENT_DEFAULTS.agentParallel);
+	return concurrentTasksOf(value) ?? AI_AGENT_DEFAULTS.agentConcurrentTasks;
 }
 
 export interface IAgentCentralLimits {

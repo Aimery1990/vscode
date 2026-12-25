@@ -335,8 +335,8 @@ export interface IJobReading { readonly of: string; readonly points: number; rea
 // ----- the events -----
 
 interface IJobEvents {
-	/** A new job, or the next round of one (Continue: round 2 and up). `rules`: rulesKey() of the rules it works by. */
-	start: { id: string; round: number; request: string; model?: string; rules?: string };
+	/** A new job, or the next round of one (Continue: round 2 and up). `asked`: IJobHost.asked. */
+	start: { id: string; round: number; request: string; model?: string; asked?: string };
 	phase: { phase: JobPhase };
 	goal: { goal: string; constraints: readonly string[]; commits?: boolean };
 	question: { id: string; question: string; assume?: string; task?: string };
@@ -686,9 +686,9 @@ function endAttempts(job: IJob, at: string): void {
 	job.tasks.forEach(t => t.steps.forEach(s => endAttempt(currentAttempt(s), at)));
 }
 
-/** Tells whether the rules are still the same (the log does not repeat their text). */
-export function rulesKey(rules: string | undefined): string {
-	return (hash(rules?.trim() ?? '') >>> 0).toString(36);
+/** Tells whether the user still asks for the same: the texts themselves are cut and masked in the log. */
+export function askedKey(goal: string, rules: string | undefined): string {
+	return [goal, rules].map(t => (hash(t?.trim() ?? '') >>> 0).toString(36)).join('-');
 }
 
 type EventOf<K extends JobEventKind> = Extract<JobEvent, { readonly e: K }>;

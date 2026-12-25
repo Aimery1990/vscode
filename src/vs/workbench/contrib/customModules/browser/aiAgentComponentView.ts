@@ -18,7 +18,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { bindThinkingSelect } from '../../aiAgent/browser/thinkingSelect.js';
 import { IThinkingTarget, thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
-import { AI_AGENT_DEFAULTS, AI_AGENT_PARALLEL, AI_AGENT_PARALLEL_LABELS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentParallel, AiAgentScope, describeLimitsRecord, explainAiAgentError, insertCardReference, allRoundsSteps, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, concurrentTasksOf, describeLimitsRecord, explainAiAgentError, insertCardReference, allRoundsSteps, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -83,12 +83,12 @@ const LIMITS_EXPLAINED: readonly string[] = [
 	'When a limit is reached, the run stops, keeps its partial answer and saves its progress, so Continue can go on from there.',
 	'With no limits, the run goes on until the goal is done or you press Stop.'
 ];
-const PARALLEL_EXPLAINED: readonly string[] = [
-	'A larger goal is split into tasks. Tasks that do not wait for each other can be worked on at the same time.',
+const CONCURRENT_EXPLAINED: readonly string[] = [
+	'How many tasks of one run the agent works on at the same time, at most. A larger goal is split into tasks; tasks that do not wait for each other can run together.',
 	'Tasks that change the same files are done one after the other.',
 	'A small goal is one task: this setting changes nothing for it.',
 	'The limits above count for the whole run.',
-	'"Up to 4" is only faster when the model server answers several requests at once.'
+	'1 = one after the other. A larger number is only faster when the model server answers that many requests at once.'
 ];
 const FORMAT_EXPLAINED: readonly AccInfoLine[] = [
 	'The answer is what later cards get from {variable}. The agent does the real work with its tools; the card lists what they changed.',
@@ -918,12 +918,22 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 	refreshCoding();
 
 	// 6b. AI-07: how many tasks of the run may be worked on at the same time
-	const parallelBox = field(root, 'Tasks at the same time', undefined, { label: 'About tasks at the same time', role: 'ai-agent-parallel-info', lines: () => PARALLEL_EXPLAINED });
-	const parallelSelect = select(parallelBox, 'ai-agent-parallel-select', 'Tasks at the same time');
-	AI_AGENT_PARALLEL.forEach(p => append(parallelSelect, $('option', { value: p }, AI_AGENT_PARALLEL_LABELS[p])));
-	parallelSelect.value = config.agentParallel ?? fb.agentParallel ?? AI_AGENT_DEFAULTS.agentParallel;
-	parallelSelect.disabled = ro;
-	parallelSelect.onchange = () => { config.agentParallel = parallelSelect.value as AiAgentParallel; emit('agentParallel'); };
+	const concurrentBox = field(root, 'Concurrent tasks', undefined, { label: 'About concurrent tasks', role: 'ai-agent-concurrent-info', lines: () => CONCURRENT_EXPLAINED });
+	const concurrent = append(concurrentBox, $('input.acc-input.ai-agent-concurrent-input', { type: 'number', min: '1', step: '1', style: 'width: 130px;', 'aria-label': 'Concurrent tasks' })) as HTMLInputElement;
+	const concurrentProblem = append(concurrentBox, $('span.ai-agent-limit-problem', { style: 'font-size: 11px; color: var(--vscode-errorForeground); display: none;' }));
+	// (the number that counts is always shown; an empty field takes the one of the template, or the default, again)
+	const showConcurrent = () => { concurrent.value = String(config.agentConcurrentTasks ?? fb.agentConcurrentTasks ?? AI_AGENT_DEFAULTS.agentConcurrentTasks); };
+	showConcurrent();
+	concurrent.disabled = ro;
+	concurrent.onchange = () => {
+		const typed = concurrent.value.trim();
+		config.agentConcurrentTasks = typed ? concurrentTasksOf(typed) ?? 1 : undefined;
+		const tooSmall = !!typed && Number(typed) < 1;
+		concurrentProblem.textContent = tooSmall ? 'At least 1. Set to 1.' : '';
+		concurrentProblem.style.display = tooSmall ? 'block' : 'none';
+		showConcurrent();
+		emit('agentConcurrentTasks');
+	};
 
 	// 7. Answer format (CI-143: the app's select)
 	const formatBox = field(root, 'Answer format', undefined, { label: 'About the answer format', role: 'ai-agent-format-info', lines: () => FORMAT_EXPLAINED });

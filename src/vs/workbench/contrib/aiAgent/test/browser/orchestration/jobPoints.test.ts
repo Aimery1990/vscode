@@ -8,11 +8,11 @@ import { Schemas } from '../../../../../../base/common/network.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
-import { createFileSystemProviderError, FileSystemProviderErrorCode } from '../../../../../../platform/files/common/files.js';
+import { createFileSystemProviderError, FileSystemProviderCapabilities, FileSystemProviderErrorCode, FileType } from '../../../../../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IFileBeforeAfter } from '../../../common/fileProgress.js';
-import { changedSince, contentsAt, IRestoreCall, IRestoreIndex, lastPointWithout, newRestoreIndex, NOT_KEPT, parseRestoreIndex, pointTitle, RESTORE_LIMITS } from '../../../common/restorePoints.js';
+import { changedSince, contentsAt, IRestoreCall, IRestoreIndex, lastPointWithout, namedInCommand, newRestoreIndex, NOT_KEPT, parseRestoreIndex, pointTitle, RESTORE_LIMITS } from '../../../common/restorePoints.js';
 import { IJobPoints } from '../../../browser/orchestration/jobHost.js';
 import { TEXT_NOT_KNOWN } from '../../../browser/repoEvidence.js';
 import { IRestoreHost, RestorePointRun } from '../../../browser/restorePointRun.js';
@@ -32,20 +32,36 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		full: string | undefined;
 		/** Files that cannot be read. */
 		readonly locked = new Set<string>();
+		override get capabilities() { return super.capabilities | FileSystemProviderCapabilities.FileRealpath; }
+		/** Links: the path and where it leads. */
+		readonly links = new Map<string, string>();
 		/** Runs once, right after the record was saved the next time. */
 		onSaved: (() => Promise<unknown>) | undefined;
 		override async writeFile(...args: Parameters<InMemoryFileSystemProvider['writeFile']>): Promise<void> {
 			if (this.full && args[0].path.includes(this.full)) {
 				throw new Error('ENOSPC: no space left on device');
 			}
-			await super.writeFile(...args);
+			await super.writeFile(this.follow(args[0]), args[1], args[2]);
 			if (this.onSaved && args[0].path.endsWith('/index.json')) {
 				const then = this.onSaved;
 				this.onSaved = undefined;
 				await then();
 			}
 		}
+		private follow(resource: URI): URI {
+			const link = [...this.links].find(([from]) => resource.path === from || resource.path.startsWith(`${from}/`));
+			return link ? resource.with({ path: link[1] + resource.path.slice(link[0].length) }) : resource;
+		}
+		async realpath(resource: URI): Promise<string> {
+			await super.stat(this.follow(resource));
+			return this.follow(resource).path;
+		}
+		override async stat(resource: URI) {
+			const s = await super.stat(this.follow(resource));
+			return this.links.has(resource.path) ? { ...s, type: s.type | FileType.SymbolicLink } : s;
+		}
 		override async readFile(resource: URI): Promise<Uint8Array> {
+			resource = this.follow(resource);
 			if (this.locked.has(resource.path)) {
 				throw createFileSystemProviderError('EACCES: permission denied', FileSystemProviderErrorCode.NoPermissions);
 			}
@@ -67,10 +83,16 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 	type D = Awaited<ReturnType<typeof disk>>;
 
 	async function open(d: D, o: Partial<IRestoreHost> = {}, id?: string) {
-		const run = await RestorePointRun.open({ files: d.files, root: ROOT, isProtected: async p => p.startsWith('/proj/vault'), shown: p => p.replace('/proj/', ''), notCommitted: async () => [], ...o }, 'card', id);
+		const run = await RestorePointRun.open({ files: d.files, root: ROOT, isProtected: async p => p.startsWith('/proj/vault'), shown: p => p.replace('/proj/', ''), notCommitted: async () => [], mayChange: async () => true, ...o }, 'card', id);
 		const back: IFileBeforeAfter[][] = [];
-		const points: IJobPoints = run.forJob(files => { back.push([...files]); });
-		return { run, points, back };
+		const job = run.forJob(files => { back.push([...files]); });
+		// (a job names a point with the record it is in; here its number is enough)
+		const ref = (n: string) => `${run.id}/${n}`;
+		const points: IJobPoints = {
+			keep: async title => (await job.keep(title))?.replace(`${run.id}/`, ''),
+			since: (n, paths) => job.since(ref(n), paths), putBack: (n, paths, proven) => job.putBack(ref(n), paths, proven), writtenAt: job.writtenAt
+		};
+		return { run, points, back, job };
 	}
 	const indexOf = async (d: D, run: RestorePointRun): Promise<IRestoreIndex> => parseRestoreIndex((await d.read(`${ROOT.path}/${run.id}/index.json`))!)!;
 	/** The texts of the files at a point, as they are on disk. */
@@ -99,9 +121,10 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		await call.write();
 		await call.after();
 	}
-	/** A command: it holds the files it may change before it runs, and only its end tells what it changed. */
-	async function command(d: D, run: RestorePointRun, watched: readonly string[], work: () => Promise<unknown>, task?: string) {
+	/** A command: it holds the files it may change before it runs, and only its end tells what it changed. `line`: names some of them. */
+	async function command(d: D, run: RestorePointRun, watched: readonly string[], work: () => Promise<unknown>, task?: string, line = '') {
 		const call = run.begin(task);
+		call.names(path => namedInCommand(line, path));
 		const before = new Map<string, string | undefined>();
 		for (const path of watched) {
 			const bytes = await d.bytes(path);
@@ -195,7 +218,7 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 			await d.write(B, 'b by the command');
 			await change(d, run, '/proj/other.ts', 'o1', 'T2');
 			await d.write('/proj/made.ts', 'm');
-		}, 'T1');
+		}, 'T1', 'node gen.js b.ts > made.ts');
 		assert.deepStrictEqual(await kept(d, run, 1), { '/proj/other.ts': null, [B]: 'b0', '/proj/made.ts': null });
 		assert.strictEqual(await points.putBack('1', [B, '/proj/made.ts']), undefined);
 		assert.deepStrictEqual([await d.read(B), await d.read('/proj/made.ts'), await d.read('/proj/other.ts')], ['b0', undefined, 'o1']);
@@ -400,7 +423,7 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		assert.strictEqual(await d.read(B), undefined);
 	});
 
-	test('putBack: a change of somebody else the run then built on: said only when the point does not have it', async () => {
+	test('putBack: a change of somebody else the run then built on stays, unless the point has it', async () => {
 		const d = await disk({ [A]: 'a0' });
 		const { run, points } = await open(d);
 		await change(d, run, A, 'a1');
@@ -411,9 +434,112 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		assert.strictEqual(await points.putBack('3', [A]), undefined);
 		assert.strictEqual(await d.read(A), 'a1 + user');
 		await change(d, run, A, 'a1 + user + run');
-		assert.strictEqual(await points.putBack('2', [A]), 'Changes somebody else made to a.ts after point 2 are gone from the file too; they are in point 4.');
-		// (the text now is the one point 4 has already: no second point for it)
+		assert.strictEqual(await points.putBack('2', [A]), 'Not put back: a.ts: somebody else changed it too after point 2, so it was left as it is.');
+		assert.deepStrictEqual([await d.read(A), (await indexOf(d, run)).points.length], ['a1 + user + run', 4]);
+		// (the tool was asked for it: it goes back and says so. The text now is the one point 4 has already: no second point for it)
+		assert.match(String((await use(run.begin(), { action: 'restore', point: 2 })).data.note), /^Changes somebody else made to a\.ts after point 2 are gone from the file too; they are in point 4\.$/);
 		assert.deepStrictEqual([await d.read(A), (await kept(d, run, 4))[A], (await indexOf(d, run)).points.length], ['a1', 'a1 + user + run', 4]);
+		// what is gone does not stand in the way any more
+		await change(d, run, A, 'a2');
+		assert.strictEqual(await points.putBack('2', [A]), undefined);
+		assert.strictEqual(await d.read(A), 'a1');
+	});
+
+	test('putBack: what changed while a command ran that does not name it stays: the user may have saved it', async () => {
+		const d = await disk({ [A]: 'a0', [B]: 'b0', '/proj/c.ts': 'c0', '/proj/d.ts': 'd0' });
+		const { run, points } = await open(d);
+		await change(d, run, A, 'a1');
+		assert.strictEqual(await points.keep('step 1'), '2');
+		// `npm test` runs for a minute; meanwhile the user saves a file the run works on and one it never touched
+		await command(d, run, [A, B, '/proj/c.ts', '/proj/d.ts'], async () => {
+			await d.write(A, 'a1 + user');
+			await d.write(B, 'b by the user');
+			await d.write('/proj/c.ts', 'c by the command');
+			await d.del('/proj/d.ts');
+		}, undefined, 'npm test && node fix.js ./c.ts');
+		const nobody = 'it changed while a command ran that does not name it, and nobody can tell who wrote that, so it was left as it is';
+		assert.strictEqual(await points.putBack('2', [A, B, '/proj/c.ts', '/proj/d.ts']), `Not put back: a.ts: ${nobody}; b.ts: ${nobody}.`);
+		assert.deepStrictEqual([await d.read(A), await d.read(B), await d.read('/proj/c.ts'), await d.read('/proj/d.ts')], ['a1 + user', 'b by the user', 'c0', 'd0'], 'a file that is gone holds nobody\'s work: it is there again');
+		// the same after the run went on with the file, and after a restart
+		await change(d, run, A, 'a1 + user + run');
+		const again = await open(d, {}, run.id);
+		assert.match((await again.points.putBack('2', [A]))!, /nobody can tell who wrote that/);
+		assert.strictEqual(await d.read(A), 'a1 + user + run');
+		// a point that has it: it goes back to that
+		assert.strictEqual(await again.points.keep('step 2'), '4');
+		await change(d, again.run, A, 'a2');
+		assert.strictEqual(await again.points.putBack('4', [A]), undefined);
+		assert.strictEqual(await d.read(A), 'a1 + user + run');
+		// proven: a test that wrote it once more when it ran again
+		assert.strictEqual(await again.points.putBack('2', [A, B], true), undefined);
+		assert.deepStrictEqual([await d.read(A), await d.read(B)], ['a1', 'b0']);
+	});
+
+	test('putBack: a file the run may not change now without asking stays (the user allowed one call, or the folder is read only by now); the tool asks by itself', async () => {
+		const d = await disk({ [A]: 'a0', '/notes/n.md': 'n0' });
+		const asked: string[] = [];
+		const { run, points } = await open(d, { mayChange: async path => { asked.push(path); return path.startsWith('/proj/'); } });
+		await change(d, run, A, 'a1');
+		await change(d, run, '/notes/n.md', 'n1');
+		assert.strictEqual(await points.putBack('1', [A, '/notes/n.md']), 'Not put back: /notes/n.md: this run may not change it without asking, so it was left as it is.');
+		assert.deepStrictEqual([await d.read(A), await d.read('/notes/n.md'), asked], ['a0', 'n1', [A, '/notes/n.md']]);
+		await use(run.begin(), { action: 'restore', point: 1, path: '/notes/n.md' });
+		assert.deepStrictEqual([await d.read('/notes/n.md'), asked.length], ['n0', 2]);
+	});
+
+	test('a link that leads away by now, the file itself or a folder above it: nothing is read or written there', async () => {
+		const d = await disk({ '/proj/src/a.ts': 'a0', '/proj/src/new.ts': 'n0', [B]: 'b0' });
+		const { run, points } = await open(d);
+		await change(d, run, '/proj/src/a.ts', 'a1');
+		await change(d, run, '/proj/src/new.ts', undefined);
+		await change(d, run, B, 'b1');
+		await d.write('/outside/a.ts', 'of somebody else');
+		await d.write('/outside/b.ts', 'secret of somebody else');
+		// src and b.ts are links now, as a test command could make them
+		await d.del('/proj/src/a.ts');
+		d.provider.links.set('/proj/src', '/outside').set(B, '/outside/b.ts');
+		const link = 'its content now cannot be kept first (a link leads to another place there now)';
+		assert.strictEqual(await points.putBack('1', ['/proj/src/a.ts', '/proj/src/new.ts', B]), `Not put back: src/a.ts: ${link}; src/new.ts: ${link}; b.ts: ${link}.`);
+		assert.deepStrictEqual([await d.read('/outside/a.ts'), await d.read('/outside/b.ts'), await d.read('/outside/new.ts')], ['of somebody else', 'secret of somebody else', undefined]);
+		assert.ok(!JSON.stringify(await points.since('1', ['/proj/src/a.ts', B])).includes('somebody else'));
+		await points.keep('with links');
+		const contents = (await d.files.resolve(URI.file(`${ROOT.path}/${run.id}/contents`))).children ?? [];
+		assert.ok((await Promise.all(contents.map(c => d.read(c.resource.path)))).every(t => !t?.includes('somebody else')), 'no copy of a file outside');
+	});
+
+	test('a point of another record is not taken for one of this: the records are gone when Continue comes, or the ticket was copied', async () => {
+		const d = await disk({ [A]: 'a0' });
+		const first = await open(d);
+		await change(d, first.run, A, 'a1');
+		const ref = (await first.job.keep('step 1'))!;
+		assert.strictEqual(ref, `${first.run.id}/2`);
+		await change(d, first.run, A, 'a2');
+		// a copy of the ticket goes on with a copy of the record, twice
+		const copy = await RestorePointRun.open({ files: d.files, root: ROOT, isProtected: async () => false, shown: p => p, notCommitted: async () => [], mayChange: async () => true }, 'card 2', first.run.id);
+		const second = await RestorePointRun.open({ files: d.files, root: ROOT, isProtected: async () => false, shown: p => p, notCommitted: async () => [], mayChange: async () => true }, 'card 3', copy.id);
+		assert.strictEqual(new Set([first.run.id, copy.id, second.id]).size, 3);
+		assert.strictEqual(await second.forJob(() => { }).putBack(ref, [A]), undefined);
+		assert.strictEqual(await d.read(A), 'a1');
+		// cleaned up meanwhile: a new record, whose point 2 is another one
+		await d.files.del(URI.joinPath(ROOT, first.run.id), { recursive: true });
+		const fresh = await open(d, {}, first.run.id);
+		await change(d, fresh.run, A, 'a3');
+		await fresh.points.keep('something else');
+		await change(d, fresh.run, A, 'a4');
+		assert.match((await fresh.job.putBack(ref, [A]))!, /^Nothing was put back: restore point 2 is not there any more/);
+		assert.match((await fresh.job.since(ref, [A]))[0].before!, /restore point 2 is not there any more/);
+		assert.strictEqual(await d.read(A), 'a4');
+	});
+
+	test('which files a command names', () => {
+		const names = (command: string) => ['/proj/a.ts', '/proj/src/a.ts', '/proj/src/my file.txt'].map(p => namedInCommand(command, p));
+		for (const [command, want] of [
+			['node fix.js a.ts', [true, true, false]], ['cd src && sed -i "" s/x/y/ a.ts', [true, true, false]], ['prettier --write src/a.ts', [false, true, false]], ['cat > "/proj/a.ts" <<EOF', [true, false, false]],
+			['python3 -c "open(\'../src/a.ts\',\'w\')"', [false, true, false]], ['rm "src/my file.txt"', [false, false, true]], ['npm test', [false, false, false]], ['node ba.ts a.tsx a.ts.map lib/a.ts', [false, false, false]],
+			['tool --out=./a.ts;ls', [true, true, false]], ['node src\\a.ts', [false, true, false]], ['', [false, false, false]]
+		] as const) {
+			assert.deepStrictEqual(names(command), want, command);
+		}
 	});
 
 	test('putBack: a file that changes while the state before is kept, or whose state cannot be kept, is left alone and named', async () => {
@@ -578,9 +704,10 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 			await d.write(A, 'a1');
 			await d.write(B, 'b1');
 			await d.write('/proj/c.ts', 'c1');
-		});
+		}, undefined, 'format a.ts b.ts c.ts');
 		// a command of another task removes the folder while this one ends
 		const call = run.begin();
+		call.names(() => true);
 		for (const [path, text] of [[A, 'a1'], [B, 'b1'], ['/proj/c.ts', 'c1']]) {
 			call.hold(path, VSBuffer.fromString(text).buffer);
 			await d.write(path, `${text}+`);
@@ -620,8 +747,8 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		assert.deepStrictEqual((await use(run.begin(), { action: 'list' })).data.points, ['1: before your first change', '2: after item 1 (Page) (a.ts)']);
 		assert.strictEqual(await points.keep('Continue'), '3');
 		await change(d, run, B, 'b1', 'T1');
-		assert.strictEqual(await points.putBack('2', [A, B, '/proj/new.ts']), 'Changes somebody else made to a.ts after point 2 are gone from the file too; they are in point 4.');
-		assert.deepStrictEqual([await d.read(A), await d.read(B), await d.read('/proj/new.ts')], ['a1', 'b0', undefined]);
+		assert.strictEqual(await points.putBack('2', [A, B, '/proj/new.ts']), 'Not put back: a.ts: somebody else changed it too after point 2, so it was left as it is.');
+		assert.deepStrictEqual([await d.read(A), await d.read(B), await d.read('/proj/new.ts')], ['by the user, a2', 'b0', undefined]);
 		// what the code before AI-07 looks at has not changed its shape
 		const saved = JSON.parse((await d.read(`${ROOT.path}/${id}/index.json`))!);
 		assert.deepStrictEqual([saved.v, saved.id, saved.key, saved.points[0].kind, saved.points.map((p: { n: number }) => p.n)], [1, id, 'card', 'start', [1, 2, 3, 4]]);

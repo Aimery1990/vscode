@@ -20,7 +20,7 @@ interface IParts<K extends JobEventKind> {
 }
 
 const EVERY: { readonly [K in Exclude<JobEventKind, 'action'>]: IParts<K> } = {
-	start: { has: { id: 'job-1', round: 2, request: 'Write "it"\nand test it' }, may: { model: 'gpu-llm', rules: '1x2y' } },
+	start: { has: { id: 'job-1', round: 2, request: 'Write "it"\nand test it' }, may: { model: 'gpu-llm', asked: '1x2y-3z' } },
 	phase: { has: { phase: 'accepting' }, may: {} },
 	goal: { has: { goal: 'A page', constraints: ['no packages', ''] }, may: { commits: true } },
 	question: { has: { id: 'Q1', question: 'Which one?' }, may: { assume: 'the first', task: 'T2' } },

@@ -11,7 +11,7 @@ import { WrapUpLimit } from '../../common/agentLongRun.js';
 import { JobFacts } from '../../common/orchestration/jobFacts.js';
 import { withPlans } from '../../common/orchestration/howCalled.js';
 import { checkIntake, conditionsDue, fallbackIntake, IIntake, intakeEvents, needEvents, nextTasks, readIntake, stateEvents } from '../../common/orchestration/jobGraph.js';
-import { childrenOf, IJobTask, isEnded, JobEnd, JobStore, leafTasks, planSteps, rulesKey, SILENT, taskOf } from '../../common/orchestration/jobModel.js';
+import { childrenOf, IJobTask, isEnded, JobEnd, JobStore, leafTasks, planSteps, SILENT, taskOf } from '../../common/orchestration/jobModel.js';
 import { conditionRequest, IJobSource, intakeRequest, readCondition } from '../../common/orchestration/jobPrompts.js';
 import { isNotNeeded, openPoints } from '../../common/orchestration/jobText.js';
 import { CONDITION_PROMPT, INTAKE_PROMPT } from '../../common/orchestration/rolePrompts.js';
@@ -123,7 +123,10 @@ class JobRunner extends Disposable implements IJobEngine {
 		const { host, store } = this;
 		const { job } = store;
 		const goesOn = job.tasks.length > 0;
-		store.add({ e: 'start', id: job.id, round: goesOn ? job.round + 1 : 1, request: host.request, model: host.provider.model, rules: rulesKey(host.rules) });
+		store.add({ e: 'start', id: job.id, round: goesOn ? job.round + 1 : 1, request: host.request, model: host.provider.model, ...(host.asked ? { asked: host.asked } : {}) });
+		if (host.notGoingOn) {
+			store.add({ e: 'note', text: host.notGoingOn });
+		}
 		let text = '';
 		try {
 			this.known = await host.gather(this.cts.token).catch(() => []);

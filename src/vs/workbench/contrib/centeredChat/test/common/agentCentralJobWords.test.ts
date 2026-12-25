@@ -27,8 +27,8 @@ suite('AI-07 the job of an answer: what the plan is told, its steps and its sett
 		], [`${said}\n\nWhat the last answer worked on:\n- Page 1: done\n- Page 2: NOT finished`, said, said, undefined]);
 	});
 
-	test('how many tasks at the same time: as the setting says, the recommended number for anything else', () => {
-		assert.deepStrictEqual(['one', 'balanced', 'fast', undefined, 7].map(centralWorkers), [1, 2, 4, 2, 2]);
+	test('concurrent tasks: the number of the setting, however large; 2 for anything else', () => {
+		assert.deepStrictEqual([1, 2, 6, 40, '8', undefined, 0, -3, 'fast'].map(centralWorkers), [1, 2, 6, 40, 8, 2, 2, 2, 2]);
 	});
 
 	test('how the AI talks to the engine is said in plain words and is no tool call', () => {

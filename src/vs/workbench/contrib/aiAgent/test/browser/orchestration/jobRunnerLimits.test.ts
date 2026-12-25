@@ -183,6 +183,54 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		const r = await b.run();
 		assert.deepStrictEqual([r.stopReason, b.files.get('a.txt')], ['done', 'red'], b.story().join('\n'));
 		assert.ok(b.story('case_out').includes('out T1/S1/C2'), b.story().join('\n'));
+		assert.ok(notes(b).includes('The test T1/S1/C2 itself changed a.txt. It was put back to what it was before the test.'), notes(b));
+	});
+
+	const notes = (b: EngineBench) => b.store.events.flatMap(e => e.e === 'note' ? [e.text] : []).join('\n');
+	const red = (over?: Partial<IJobHost>) => bench({ 'a.txt': 'blue', 'b.txt': 'b', 'c.txt': 'c' }, {
+		cases: (_u, n) => n ? { cases: [] } : { cases: [proof('a.txt says red', 'has a.txt red')] }, work: { T1: [act(read('b.txt'), write('a.txt', 'red')), say('It is red.')] }
+	}, over);
+
+	test('the user saves files while a test runs, also one the run works on: they stay, and the test runs once more and counts', async () => {
+		const b = red();
+		let saved = 0;
+		b.meanwhile = () => {
+			if (b.files.get('a.txt') === 'red' && !saved++) {
+				b.save('a.txt', 'red, and a line of the user');
+				b.save('b.txt', 'b of the user');
+				b.save('c.txt', undefined);
+			}
+		};
+		const r = await b.run();
+		assert.deepStrictEqual([r.stopReason, b.files.get('a.txt'), b.files.get('b.txt')], ['done', 'red, and a line of the user', 'b of the user'], b.story().join('\n'));
+		assert.deepStrictEqual([b.story('case_out'), b.story('got')], [[], ['got T1/S1/C1 pass', 'got T1/S1/C2 pass']], b.story().join('\n'));
+		assert.ok(notes(b).includes('a.txt, b.txt changed while the test T1/S1/C1 ran, and not when it ran once more. Nobody can tell who wrote that, so it was left as it is.'), notes(b));
+		// (a deleted file is there again before the second run: only so it shows whether the test deletes it)
+		assert.deepStrictEqual([b.files.get('c.txt'), notes(b).includes('c.txt was deleted while the test T1/S1/C1 ran, and not when it ran once more. Nobody can tell who did that, so it is there again.')], ['c', true]);
+	});
+
+	test('a test that deletes a file, or writes the same text every time, is found by its second run, and the save of the user beside it stays', async () => {
+		const b = bench({ 'a.txt': 'blue', 'b.txt': 'b', 'c.txt': 'c' }, {
+			cases: (_u, n) => n ? { cases: [] } : { cases: [proof('a.txt says red', 'has a.txt red'), proof('a.txt says red', 'drop b.txt')] }, work: { T1: [act(write('a.txt', 'red')), say('It is red.')] }
+		});
+		let saved = 0;
+		b.meanwhile = command => {
+			if (command === 'drop b.txt' && !saved++) {
+				b.save('c.txt', 'c of the user');
+			}
+		};
+		await b.run();
+		assert.deepStrictEqual([b.files.get('a.txt'), b.files.get('b.txt'), b.files.get('c.txt')], ['red', 'b', 'c of the user'], b.story().join('\n'));
+		assert.ok(b.story('case_out').includes('out T1/S1/C2'), b.story().join('\n'));
+	});
+
+	test('no copies (Agent Central): a test that changed files runs only once, and the user is told that they stay changed', async () => {
+		const b = bench({ 'a.txt': 'blue', 'b.txt': 'b' }, {
+			cases: (_u, n) => n ? { cases: [] } : { cases: [proof('a.txt says red', 'has a.txt red'), proof('a.txt says red', 'spoil b.txt', { kind: 'new' })] }, work: { T1: [act(write('a.txt', 'red')), say('It is red.')] }
+		}, { points: undefined });
+		await b.run();
+		assert.ok(notes(b).includes('There is no copy to go back to, so it stays as it is now.'), notes(b));
+		assert.deepStrictEqual([b.commands.filter(c => c === 'spoil b.txt').length, b.files.get('b.txt')], [1, 'SPOILED'], b.commands.join('\n'));
 	});
 
 	test('a large task: nothing is changed before there is a plan; step by step; what a later step breaks is seen', async () => {

@@ -42,7 +42,7 @@ const RESULTS = wordsOf<CaseResult>({ pass: true, fail: true, unclear: true, not
 const BLOCKED = wordsOf<BlockedKind>({ user: true, dependency: true, environment: true, impossible: true });
 
 const FIELDS: { readonly [K in Exclude<JobEventKind, 'action'>]: Fields<K> } = {
-	start: { id: 'text', round: 'number', request: 'text', model: 'text?', rules: 'text?' },
+	start: { id: 'text', round: 'number', request: 'text', model: 'text?', asked: 'text?' },
 	phase: { phase: wordsOf<JobPhase>({ planning: true, working: true, accepting: true, writing: true, ended: true }) },
 	goal: { goal: 'text', constraints: 'texts', commits: 'flag?' },
 	question: { id: 'id', question: 'text', assume: 'text?', task: 'id?' },

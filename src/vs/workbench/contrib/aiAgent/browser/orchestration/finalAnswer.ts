@@ -71,12 +71,14 @@ export class FinalAnswer {
 			return [problem, lacks.length ? answerLacksMessage(lacks) : ''].filter(x => x).join('\n\n') || undefined;
 		};
 		let started = 0;
+		const time = budget.timeLeftMs();
 		try {
 			const result = await runAgentLoop(transport, {
 				provider: host.provider, systemPrompt: WRITER_PROMPT, effort: host.loop.effort, reach: host.loop.reach, languageRule: host.loop.languageRule,
 				userMessage: writerRequest(store.job, { rules: host.rules, language: host.language, answerTool, owed: this.owed }),
-				tools: host.loop.tools.filter(t => t.name === answerTool), maxSteps: WRITER_TURNS
+				tools: host.loop.tools.filter(t => t.name === answerTool), maxSteps: WRITER_TURNS, ...(time !== undefined ? { timeLimitMs: time } : {})
 			}, {
+				tokenLimit: () => budget.tokenLimitFor(WRITER),
 				invokeTool: async (call, t, b) => {
 					const formed = await worker.invokeTool({ ...call, id: `${WRITER}/${call.id}` }, t, b);
 					const problem = formed.final ? await wrong(JSON.stringify(call.args.answer ?? call.args, null, 2)) : undefined;

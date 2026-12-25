@@ -38,8 +38,8 @@ import { IWebSteps, IWebStepsRequest } from '../../aiAgent/common/webSteps.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
-import { AI_AGENT_DEFAULTS, AI_AGENT_PARALLEL, AI_AGENT_PARALLEL_LABELS } from '../../aiAgent/common/aiAgentConfig.js';
-import { CENTRAL_TASKS_AT_THE_SAME_TIME_SETTING } from '../common/agentCentralLimits.js';
+import { AI_AGENT_DEFAULTS } from '../../aiAgent/common/aiAgentConfig.js';
+import { CENTRAL_CONCURRENT_TASKS_SETTING } from '../common/agentCentralLimits.js';
 
 const chatIcon = registerIcon('centered-chat-icon', Codicon.sparkleFilled, localize('chatIcon', 'Icon for centered AI chat central.'));
 const TOGGLE_CENTERED_CHAT_COMMAND_ID = 'workbench.action.chat.toggleCenteredChatPopup';
@@ -54,13 +54,12 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 	title: localize('anyagentAgentCentralTasks.title', "Agent Central: Tasks"),
 	type: 'object',
 	properties: {
-		[CENTRAL_TASKS_AT_THE_SAME_TIME_SETTING]: {
-			type: 'string',
-			enum: [...AI_AGENT_PARALLEL],
-			enumItemLabels: AI_AGENT_PARALLEL.map(v => AI_AGENT_PARALLEL_LABELS[v]),
-			default: AI_AGENT_DEFAULTS.agentParallel,
+		[CENTRAL_CONCURRENT_TASKS_SETTING]: {
+			type: 'integer',
+			minimum: 1,
+			default: AI_AGENT_DEFAULTS.agentConcurrentTasks,
 			scope: ConfigurationScope.APPLICATION,
-			description: localize('anyagentAgentCentralTasks.parallel', "When you ask Agent Central for several things in one message, how many of them it works on at the same time. Things that need each other are always done one after the other.")
+			description: localize('anyagentAgentCentralTasks.concurrent', "When you ask Agent Central for several things in one message, how many of them it works on at the same time, at most. 1: one after the other. Things that need each other are always done one after the other. A larger number is only faster when the model server answers that many requests at once.")
 		}
 	}
 });

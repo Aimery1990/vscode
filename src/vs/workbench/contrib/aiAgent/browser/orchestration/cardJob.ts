@@ -6,7 +6,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { GOAL_NOT_REACHED_TOOL, IAgentLoopProgress, IAgentUsage, SUBMIT_FINAL_ANSWER_TOOL } from '../../common/agentLoop.js';
-import { AI_AGENT_TOOL_RESULT_LIMIT, aiAgentWorkers } from '../../common/aiAgentConfig.js';
+import { AI_AGENT_TOOL_RESULT_LIMIT } from '../../common/aiAgentConfig.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP } from '../../common/agentLongRun.js';
 import { IJobRef } from '../../common/aiAgentProgress.js';
 import { ICodingToolContext, READ_FILE_TOOL } from '../../common/codingTools.js';
@@ -14,8 +14,8 @@ import { RUN_COMPONENT_TOOL } from '../../common/componentTools.js';
 import { EXPLORE_MAX_PARALLEL, EXPLORE_TOOL } from '../../common/exploreTool.js';
 import { IIntentTimeline } from '../../common/intentPlan.js';
 import { CARD_REACH } from '../../common/modelReach.js';
-import { JobEvent, JobStore, rulesKey } from '../../common/orchestration/jobModel.js';
-import { timelineOfJob } from '../../common/orchestration/jobTimeline.js';
+import { askedKey, JobEvent, JobStore } from '../../common/orchestration/jobModel.js';
+import { timelineOfJob, withProtected } from '../../common/orchestration/jobTimeline.js';
 import { PROTECTED_NOT_RECORDED, PROTECTED_ON_CONTINUE } from '../../common/protectedRecord.js';
 import type { IAiAgentCardDeps, IAiAgentCardRunInput, ICardRun, ICardWorkerEnd } from '../aiAgentCardRunner.js';
 import { IAiAgentLiveRun } from '../aiAgentLiveRuns.js';
@@ -60,14 +60,24 @@ let programs: Promise<string | undefined> | undefined;
 /** What the Rules of the card and the instruction files of the project say. */
 const rulesOf = (input: Pick<IAiAgentCardRunInput, 'instructions' | 'instructionFiles'>) => [input.instructions, input.instructionFiles].filter(x => x?.trim()).join('\n\n') || undefined;
 
-/** The job Continue goes on with. Undefined: there is none (an older run, its log is gone), or the user wants something else by now. */
-export async function earlierJob(input: Pick<IAiAgentCardRunInput, 'goal' | 'instructions' | 'instructionFiles' | 'resume' | 'jobOf'>): Promise<IEarlierJob | undefined> {
+/** What the user asks for in this card. (The instruction files of the project are not: they change while the work goes on, and the tasks read them as they are now.) */
+const askedIn = (input: Pick<IAiAgentCardRunInput, 'goal' | 'instructions'>) => askedKey(input.goal, input.instructions);
+
+/** The job Continue goes on with; `why`: there was one, and it cannot (its log is gone, or the user asks for something else by now). */
+export async function earlierJob(input: Pick<IAiAgentCardRunInput, 'goal' | 'instructions' | 'resume' | 'jobOf'>): Promise<{ readonly job?: IEarlierJob; readonly why?: string }> {
 	const ref = input.resume?.job;
-	const events = ref && await input.jobOf?.(ref).catch(() => undefined);
-	const start = events?.filter(ev => ev.e === 'start').at(-1);
-	const same = start?.e === 'start' && start.request === input.goal && (start.rules === undefined || start.rules === rulesKey(rulesOf(input)));
-	return events && same ? { events, left: input.resume!.tasks ?? {} } : undefined;
+	if (!ref) {
+		return {};
+	}
+	const events = await input.jobOf?.(ref).catch(() => undefined);
+	if (!events) {
+		return { why: `The log of the run before could not be read, ${NEW_PLAN}` };
+	}
+	const start = events.filter(ev => ev.e === 'start').at(-1);
+	return start?.e === 'start' && start.asked === askedIn(input) ? { job: { events, left: input.resume!.tasks ?? {} } }
+		: { why: `The goal or the rules of the card are not the same as in the run before, ${NEW_PLAN}` };
 }
+const NEW_PLAN = 'so Continue made a new plan. The AI was told what had been done.';
 
 /** The job as Continue finds it again. */
 export function jobRefOf(store: JobStore, log: string | undefined): IJobRef {
@@ -76,16 +86,17 @@ export function jobRefOf(store: JobStore, log: string | undefined): IJobRef {
 
 export async function runCardJob(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, live: IAiAgentLiveRun, run: ICardRun, o: {
 	readonly contextTokens?: number;
-	readonly earlier?: IEarlierJob;
+	/** earlierJob() */
+	readonly before: { readonly job?: IEarlierJob; readonly why?: string };
 	/** A model turn ended: the progress can be saved (after a crash, Continue goes on from there). */
 	saved(now: () => ICardJobProgress): void;
 }, token: CancellationToken): Promise<ICardJob> {
-	const { earlier } = o;
+	const earlier = o.before.job;
 	const disposables = new DisposableStore();
 	const store = new JobStore(generateUuid(), input.goal, earlier?.events);
 	try {
 		live.job = store;
-		showAsTimeline(live, store);
+		showAsTimeline(live, store, run.protectedCalls);
 		const usage = { input: 0, output: 0 };
 		disposables.add(store.onDidAdd(ev => {
 			if (ev.e === 'use') {
@@ -99,7 +110,7 @@ export async function runCardJob(deps: IAiAgentCardDeps, input: IAiAgentCardRunI
 		const left = () => tasksLeft(store.job, lefts, earlier?.left);
 		let schemaProblem: string | undefined;
 		const host = await cardJobHost(deps, input, run, {
-			...o, onWorkerEnd: end => { schemaProblem = end.schemaProblem ?? schemaProblem; }, onProgress: (task, now) => {
+			contextTokens: o.contextTokens, earlier, notGoingOn: o.before.why, onWorkerEnd: end => { schemaProblem = end.schemaProblem ?? schemaProblem; }, onProgress: (task, now) => {
 				lefts.set(task, now);
 				o.saved(() => ({ steps: live.step, toolCalls: live.toolCalls, usage: { ...usage }, progress: { recent: '' }, job: jobRefOf(store, input.runLog?.name?.()), tasks: left() }));
 			}
@@ -122,20 +133,22 @@ export interface ICardJobProgress {
 }
 
 /** Everything that draws or sends the plan of a run (the card, the website, the phone) reads the timeline: made when it is read. */
-function showAsTimeline(live: IAiAgentLiveRun, store: JobStore): void {
-	let made: { readonly version: number; readonly timeline: IIntentTimeline } | undefined;
+function showAsTimeline(live: IAiAgentLiveRun, store: JobStore, protectedCalls: ReadonlySet<number>): void {
+	let made: { readonly version: string; readonly timeline: IIntentTimeline } | undefined;
 	Object.defineProperty(live, 'intent', {
 		configurable: true, enumerable: true,
 		get: () => {
-			if (made?.version !== store.version) {
-				made = { version: store.version, timeline: timelineOfJob(store.job) };
+			// (that a call touched a protected place is known a moment after its result is in the store)
+			const version = `${store.version} ${protectedCalls.size}`;
+			if (made?.version !== version) {
+				made = { version, timeline: withProtected(timelineOfJob(store.job), protectedCalls) };
 			}
 			return made.timeline;
 		}
 	});
 }
 
-async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, run: ICardRun, o: { readonly contextTokens?: number; readonly earlier?: IEarlierJob; onProgress(task: string, left: () => string): void; onWorkerEnd(end: ICardWorkerEnd): void }): Promise<IJobHost> {
+async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, run: ICardRun, o: { readonly contextTokens?: number; readonly earlier?: IEarlierJob; readonly notGoingOn?: string; onProgress(task: string, left: () => string): void; onWorkerEnd(end: ICardWorkerEnd): void }): Promise<IJobHost> {
 	const { c, model, json, allowed, tools, routing, restore, protection, languageRule, shared } = run;
 	const coding = deps.coding;
 	const context = () => ({ ...coding!.context, protectedWaitMs: 0 });
@@ -156,7 +169,8 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 			const kept = restore?.begin(CHECKS);
 			const own = shared.start(CHECKS, true);
 			try {
-				const r = await coding.run(tool, args, t, { ...ctx, watchedFiles: run.watchedFiles(), ...(kept ? { restore: kept } : {}) });
+				// (whether a change is the test's own is tried out: Verification.runAlone)
+				const r = await coding.run(tool, args, t, { ...ctx, watchedFiles: run.watchedFiles(), ...(kept ? { restore: { ...kept, names: () => { } } } : {}) });
 				// (what a worker or its command wrote meanwhile, or may have written, is its work: it stays)
 				const sure = r.beside ? [] : own.sure((r.commandFiles ?? []).map(f => f.path));
 				const commandFiles = (r.commandFiles ?? []).filter(f => sure.includes(f.path));
@@ -190,9 +204,9 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 			...(routing.active ? { systemProvider: routing.providerFor('agent.notes'), parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {})
 		},
 		limits: { maxSteps: c.agentMaxSteps ?? Number.POSITIVE_INFINITY, timeLimitMs: c.agentTimeLimitSec ? c.agentTimeLimitSec * 1000 : undefined, maxTotalTokens: c.agentMaxTokens },
-		options: { maxWorkers: aiAgentWorkers(c.agentParallel), verifyAnswersByReading: false, cannotTool: GOAL_NOT_REACHED_TOOL, ...(json ? { answerTool: SUBMIT_FINAL_ANSWER_TOOL } : {}) },
+		options: { maxWorkers: c.agentConcurrentTasks, verifyAnswersByReading: false, cannotTool: GOAL_NOT_REACHED_TOOL, ...(json ? { answerTool: SUBMIT_FINAL_ANSWER_TOOL } : {}) },
 		request: input.goal, ...earlierWork(input, run, !!o.earlier), language: run.cardLanguage,
-		rules: rulesOf(input),
+		rules: rulesOf(input), asked: askedIn(input), notGoingOn: o.notGoingOn,
 		...(o.earlier ? { earlier: o.earlier.events, leftAt: task => whereLeft(o.earlier!.left[task]) } : {}),
 		worker: (name, role) => {
 			const w = run.makeWorker(name, role, true);
@@ -214,7 +228,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		changes: call => changesOf(call),
 		readTools, read: async (call, t) => run.readQuietly(await work?.placed(call, t) ?? call, t),
 		...(commands ? { runCheck: checkRunner(commands), commandsRunIn: coding?.context.allowedFolders[0], shell: SHELL_OF_TESTS, programs: await programsHere(commands) } : {}),
-		...(points ? { points: { ...points, since: async (point, paths) => (await points.since(point, paths)).map(f => ({ ...f, before: masked(f.before), after: masked(f.after) })) } } : {}),
+		...(points ? { points: { ...points, keep: async title => points.keep((await protection.masker())(title)), since: async (point, paths) => (await points.since(point, paths)).map(f => ({ ...f, before: masked(f.before), after: masked(f.after) })) } } : {}),
 		...(restore && commands ? { notCommitted: () => restore.notCommitted() } : {}),
 		mask: text => protection.maskSeen(maskToolText(text)),
 		onProgress: o.onProgress

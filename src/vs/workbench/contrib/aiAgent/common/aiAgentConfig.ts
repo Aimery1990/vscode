@@ -18,16 +18,11 @@ import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSI
 
 export type AiAgentScope = 'ticket' | 'children' | 'workspace';
 export type AiAgentAnswerFormat = 'text' | 'json';
-/** AI-07: how many tasks of a run may be worked on at the same time (aiAgentWorkers). */
-export type AiAgentParallel = 'one' | 'balanced' | 'fast';
 
 export const AI_AGENT_SCOPES: readonly AiAgentScope[] = ['ticket', 'children', 'workspace'];
 /** The words of each "Tickets the agent may change" choice (the card panel, the problem texts and AnyAgent Web). */
 export const AI_AGENT_SCOPE_LABELS: Readonly<Record<AiAgentScope, string>> = { ticket: 'This ticket', children: 'This ticket and its children', workspace: 'Whole workspace' };
 export const AI_AGENT_ANSWER_FORMATS: readonly AiAgentAnswerFormat[] = ['text', 'json'];
-export const AI_AGENT_PARALLEL: readonly AiAgentParallel[] = ['one', 'balanced', 'fast'];
-/** AI-07: the words of each "Tasks at the same time" choice. */
-export const AI_AGENT_PARALLEL_LABELS: Readonly<Record<AiAgentParallel, string>> = { one: 'One after the other', balanced: 'Up to 2 (recommended)', fast: 'Up to 4 (faster, uses more of the model server)' };
 
 export const AI_AGENT_DEFAULTS = {
 	agentEffort: 'medium' as AgentEffort,
@@ -40,14 +35,13 @@ export const AI_AGENT_DEFAULTS = {
 	agentTimeLimitSec: 1200,
 	agentMaxTokens: 0,
 	agentAnswerFormat: 'text' as AiAgentAnswerFormat,
-	agentParallel: 'balanced' as AiAgentParallel
+	agentConcurrentTasks: 2 as number
 } as const;
 
-const WORKERS: Readonly<Record<AiAgentParallel, number>> = { one: 1, balanced: 2, fast: 4 };
-
-/** AI-07: the tasks a run works on at the same time at most (IJobOptions.maxWorkers). */
-export function aiAgentWorkers(parallel: AiAgentParallel): number {
-	return WORKERS[parallel];
+/** AI-07: "Concurrent tasks": how many tasks of a run may be worked on at the same time. A whole number from 1, as large as the user likes; undefined: it is none. */
+export function concurrentTasksOf(value: unknown): number | undefined {
+	const n = num(value);
+	return n !== undefined && n >= 1 ? Math.round(n) : undefined;
 }
 
 /** CI-191: the value of a limit that is set to "No limit". */
@@ -114,8 +108,8 @@ export const AI_AGENT_CONFIG_KEYS = [
 	'agentFolders', 'agentReadOnlyFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv',
 	// CI-193: "Choose the model automatically by task" (default on)
 	'agentAutoModel',
-	// AI-07: "Tasks at the same time"
-	'agentParallel'
+	// AI-07: "Concurrent tasks"
+	'agentConcurrentTasks'
 ] as const;
 export type AiAgentConfigKey = typeof AI_AGENT_CONFIG_KEYS[number];
 
@@ -169,8 +163,8 @@ export interface IAiAgentConfig {
 	agentKeepEnv?: string[];
 	/** CI-193: "Choose the model automatically by task" (default true): look-ups and summaries use the key's Fast model. */
 	agentAutoModel?: boolean;
-	/** AI-07: "Tasks at the same time" (default balanced). */
-	agentParallel?: AiAgentParallel;
+	/** AI-07: "Concurrent tasks" (default 2). */
+	agentConcurrentTasks?: number;
 }
 
 /**
@@ -434,7 +428,7 @@ export interface IResolvedAiAgentConfig {
 	readonly agentKeepEnv: readonly string[];
 	/** CI-193 */
 	readonly agentAutoModel: boolean;
-	readonly agentParallel: AiAgentParallel;
+	readonly agentConcurrentTasks: number;
 }
 
 /** CI-188: the folders a run may use: the workspace folder (unless turned off) and the added folders, without repeats. */
@@ -600,8 +594,8 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	if (typeof source.agentUseWorkspaceFolder === 'boolean' || source.agentUseWorkspaceFolder === 'true' || source.agentUseWorkspaceFolder === 'false') { out.agentUseWorkspaceFolder = source.agentUseWorkspaceFolder === true || source.agentUseWorkspaceFolder === 'true'; }
 	if (source.agentKeepEnv !== undefined && source.agentKeepEnv !== null) { out.agentKeepEnv = list(source.agentKeepEnv); }
 	if (typeof source.agentAutoModel === 'boolean' || source.agentAutoModel === 'true' || source.agentAutoModel === 'false') { out.agentAutoModel = source.agentAutoModel === true || source.agentAutoModel === 'true'; }
-	const parallel = enumOf(source.agentParallel, AI_AGENT_PARALLEL);
-	if (parallel) { out.agentParallel = parallel; }
+	const tasks = concurrentTasksOf(source.agentConcurrentTasks);
+	if (tasks !== undefined) { out.agentConcurrentTasks = tasks; }
 	return out;
 }
 
@@ -1063,7 +1057,7 @@ export function effectiveAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAg
 		agentKeepEnv: pick('agentKeepEnv') ?? [],
 		// CI-193: on unless the card (or its template) turned it off
 		agentAutoModel: pick('agentAutoModel') ?? true,
-		agentParallel: pick('agentParallel') ?? AI_AGENT_DEFAULTS.agentParallel
+		agentConcurrentTasks: pick('agentConcurrentTasks') ?? AI_AGENT_DEFAULTS.agentConcurrentTasks
 	};
 }
 

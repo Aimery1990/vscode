@@ -78,6 +78,8 @@ export interface IRestoreFile {
 	protected?: boolean;
 	/** The newest point before a change by somebody else that the run then built on. */
 	others?: number;
+	/** AI-07: the newest point before a change that was found around a command which does not name the file: nobody can tell who wrote it. */
+	unsure?: number;
 	/** AI-07: the tasks that changed it, each with the newest point before its last change. */
 	by?: Record<string, number>;
 }
@@ -85,6 +87,8 @@ export interface IRestoreFile {
 export interface IRestoreIndex {
 	readonly v: 1;
 	readonly id: string;
+	/** AI-07: the records this one is a copy of (the ticket was moved or copied): a point the job names with their id is in here too. */
+	readonly was?: readonly string[];
 	/** The card (aiAgentLiveRuns key). */
 	readonly key: string;
 	readonly startedAt: string;
@@ -118,7 +122,7 @@ export function parseRestoreIndex(text: string): IRestoreIndex | undefined {
 	try {
 		const r = JSON.parse(text) as IRestoreIndex;
 		const ok = isRecord(r) && r.v === 1 && typeof r.id === 'string' && typeof r.key === 'string' && isRecord(r.files) && isRecord(r.sizes)
-			&& Array.isArray(r.points) && r.points[0]?.kind === 'start' && r.points.every(p => isRecord(p) && Number.isInteger(p.n) && isRecord(p.files))
+			&& (r.was === undefined || Array.isArray(r.was)) && Array.isArray(r.points) && r.points[0]?.kind === 'start' && r.points.every(p => isRecord(p) && Number.isInteger(p.n) && isRecord(p.files))
 			&& Object.values(r.files).every(f => isRecord(f) && (f.by === undefined || (isRecord(f.by) && Object.values(f.by).every(n => Number.isInteger(n)))));
 		return ok ? r : undefined;
 	} catch {
@@ -193,6 +197,28 @@ export function holdsSecret(text: string): boolean {
 	return TOKEN_LIKE.test(text);
 }
 
+const WORD_ENDS = /[\s'"`()<>|&;,=:]/;
+
+/** AI-07: whether a command line names this file (its full path), from whatever folder. */
+export function namedInCommand(command: string, path: string): boolean {
+	const text = command.replaceAll('\\', '/');
+	const file = path.replaceAll('\\', '/');
+	const name = file.slice(file.lastIndexOf('/') + 1);
+	for (let i = name ? text.indexOf(name) : -1; i >= 0; i = text.indexOf(name, i + 1)) {
+		const end = i + name.length;
+		let from = i;
+		while (from > 0 && !WORD_ENDS.test(text[from - 1])) {
+			from--;
+		}
+		// (what stands before the first folder says only where the command runs)
+		const word = text.slice(from, end).replace(/^(?:(?:\.{0,2}|~|\$\w+)\/)+/, '');
+		if ((end === text.length || WORD_ENDS.test(text[end])) && file.endsWith(`/${word}`)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /** A call of the tool that changes nothing. */
 export function isRestoreLookup(tool: string, args: Readonly<Record<string, unknown>>): boolean {
 	return tool === RESTORE_POINTS_TOOL && args.action !== 'restore';
@@ -212,6 +238,8 @@ export interface IRestoreWatch {
 	hold(path: string, bytes: Uint8Array | undefined): void;
 	/** Right before a file tool writes: the first content of the file is saved first. Never throws. */
 	aboutToChange(path: string): Promise<void>;
+	/** AI-07: before a command runs: which files it names. What else changes while it runs may be somebody else's work. */
+	names(isNamed: (path: string) => boolean): void;
 	/** Runs the tool. `check`: the path check of an edit (for compare: of a read); a refusal stops the call. */
 	runTool<R>(args: Readonly<Record<string, unknown>>, check: (path: string) => Promise<IRestorePathCheck<R>>): Promise<IRestoreToolRun | IRestoreRefused<R>>;
 }

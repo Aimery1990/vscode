@@ -393,7 +393,7 @@ export const COMPONENT_SPECS = {
 			{ name: 'agentMaxSteps', kind: 'number', default: 0, ticketValue: true, description: 'Most model calls of one run: 0 or unset = no limit (default); else at least 1.' },
 			{ name: 'agentTimeLimitSec', kind: 'number', default: 1200, ticketValue: true, description: 'Time limit of one run in seconds: default 1200; 10-86400, or 0 = no limit.' },
 			{ name: 'agentMaxTokens', kind: 'number', default: 0, ticketValue: true, description: 'Token limit of one run, input + output (cached input counts one fifth): 0 or unset = no limit (default); else at least 10000.' },
-			{ name: 'agentParallel', kind: 'string', enum: ['one', 'balanced', 'fast'], default: 'balanced', ticketValue: true, description: '"Tasks at the same time": one (one after the other), balanced (up to 2, default) or fast (up to 4: more load on the model server). Leave it out unless the user asks for it.' },
+			{ name: 'agentConcurrentTasks', kind: 'number', default: 2, ticketValue: true, description: '"Concurrent tasks": how many tasks of one run it may work on at the same time, a whole number from 1 (default 2; 1 = one after the other; more puts more load on the model server). Leave it out unless the user asks for it.' },
 			{ name: 'agentAnswerFormat', kind: 'string', enum: ['text', 'json'], default: 'text', ticketValue: true, description: 'text (a written summary) or json (a structured result for later cards: an object / list, checked against agentAnswerSchema).' },
 			{ name: 'agentAnswerSchema', kind: 'string', ticketValue: true, description: 'json only: the JSON Schema the answer must match (checked; an answer that does not match goes back to the model to fix, else the card fails).' },
 			{ name: 'agentFolders', kind: 'stringArray', ticketValue: true, description: 'Folders (full paths) the file and command tools may use besides the workspace folder, e.g. the project to write code in.' },
@@ -432,7 +432,7 @@ export const COMPONENT_SPECS = {
 				{ name: 'Thinking strength', desc: 'Model default, Low, Medium (default) or High.' },
 				{ name: 'Tools the agent may use', desc: 'A grid: Tickets and Templates by Read / Create / Change / Delete / Run, plus Add workspaces. Default: read tickets and templates. Ticket changes stay inside the change scope.' },
 				{ name: 'Limits', desc: 'Max steps, time limit and token limit; each can be No limit. Steps and tokens have no limit by default, the time limit is 1200 s (up to 24 hours).' },
-				{ name: 'Tasks at the same time', desc: 'A larger goal is split into tasks. Tasks that do not wait for each other can run together: up to 2 (default), up to 4, or one after the other.' },
+				{ name: 'Concurrent tasks', desc: 'A larger goal is split into tasks. Tasks that do not wait for each other can run at the same time: type how many at most (default 2; 1 = one after the other).' },
 				{ name: 'Answer format', desc: 'Text (a written summary) or JSON (a structured result, checked against the JSON Schema).' }
 			],
 			headline: 'How RUN_TICKETS Executes an AI Agent',

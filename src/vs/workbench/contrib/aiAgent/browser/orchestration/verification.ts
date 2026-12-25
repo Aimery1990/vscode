@@ -616,42 +616,61 @@ export class Verification {
 		}
 		const unreadable = r.exitCode ? unreadableCommand(r.output) : undefined;
 		if (unreadable) {
-			return { r: { id: c.id, got: 'not_run', why: `The shell cannot read the command of this test: ${unreadable}`, evidence, ms: r.ms }, broken: true, unreadable: true };
+			return { r: { id: c.id, got: 'not_run', why: `The shell cannot read the command of this test: ${host.mask(unreadable)}`, evidence, ms: r.ms }, broken: true, unreadable: true };
 		}
-		return { r: { id: c.id, got: r.exitCode === 0 ? 'pass' : 'fail', ...(r.exitCode ? { why: [`Exit code ${r.exitCode}`, brokenLine(r.output)].filter(x => x).join(': ') } : {}), evidence, ms: r.ms }, broken: r.exitCode !== 0 && looksBroken(r.output, r.exitCode) };
+		return { r: { id: c.id, got: r.exitCode === 0 ? 'pass' : 'fail', ...(r.exitCode ? { why: [`Exit code ${r.exitCode}`, host.mask(brokenLine(r.output) ?? '')].filter(x => x).join(': ') } : {}), evidence, ms: r.ms }, broken: r.exitCode !== 0 && looksBroken(r.output, r.exitCode) };
 	}
 
 	/**
 	 * A test must not touch the work: what it changed goes back. But somebody else may have saved a file while it ran (the
-	 * user in another editor, git), and nobody can see who wrote it. A file the job never read or changed and the command does
-	 * not name is therefore left as it is, and the test runs once more: what changes then again was the test.
+	 * user in another editor, another program), and nobody can see who wrote it. So the test runs once more: only what is
+	 * written then again was the test, and goes back. The rest stays as it is, and both are said.
 	 */
 	private async runAlone(id: string, command: string, runCheck: NonNullable<IJobHost['runCheck']>, token: CancellationToken): Promise<ICheckCommandResult> {
-		const { host, facts, store } = this.e;
-		const run = async () => ({ point: await host.points?.keep(`before the test ${id}`), r: await runCheck(command, CASE_TIMEOUT_SEC, token) });
-		const back = async (point: string | undefined, paths: readonly string[]) => {
-			if (paths.length && point !== undefined) {
-				await host.points!.putBack(point, paths);
+		const { host, store } = this.e;
+		const { points } = host;
+		const note = (text: string) => store.add({ e: 'note', text });
+		const before = await points?.keep(`before the test ${id}`);
+		const one = await runCheck(command, CASE_TIMEOUT_SEC, token);
+		if (!one.changed.length) {
+			return one;
+		}
+		if (!points || before === undefined) {
+			// (no copies: a second run would only change them once more)
+			note(`${someNames(one.changed)} changed while the test ${id} ran. There is no copy to go back to, so it stays as it is now.`);
+			return one;
+		}
+		// (a file that is gone holds nobody's work: it is there again before the test shows whether it deletes it)
+		const there = await points.writtenAt(one.changed);
+		const gone = one.changed.filter((_p, i) => there[i] === undefined);
+		const notThere = gone.length ? await points.putBack(before, gone, true) : undefined;
+		if (token.isCancellationRequested) {
+			const changed = one.changed.filter(p => !gone.includes(p));
+			if (changed.length) {
+				note(`${someNames(changed)} changed while the test ${id} ran, and then the run was stopped. Nobody could try out whether the test wrote that, so it stays as it is now.`);
 			}
-		};
-		const known = (path: string) => facts.knows(path) || command.includes(path.split(/[\\/]/).pop()!);
-		const one = await run();
-		const own = one.r.changed.filter(known);
-		await back(one.point, own);
-		const strange = one.r.changed.filter(p => !known(p));
-		if (!strange.length || token.isCancellationRequested) {
-			return { ...one.r, changed: own };
+			return one;
 		}
-		const two = await run();
-		const again = strange.filter(p => two.r.changed.includes(p));
-		const more = two.r.changed.filter(known);
-		await back(one.point, again);
-		await back(two.point, more);
-		const left = [...new Set([...strange, ...two.r.changed])].filter(p => !again.includes(p) && !more.includes(p));
+		const written = await points.writtenAt(one.changed);
+		await points.keep(`before the test ${id} once more`);
+		const two = await runCheck(command, CASE_TIMEOUT_SEC, token);
+		const now = await points.writtenAt(one.changed);
+		// (a test that writes the same text once more changes nothing but the time)
+		const again = one.changed.filter((p, i) => two.changed.includes(p) || now[i] !== written[i]);
+		if (again.length) {
+			const problem = await points.putBack(before, again, true);
+			note(`The test ${id} itself changed ${someNames(again)}. ${problem ?? 'It was put back to what it was before the test.'}`);
+		}
+		const once = (paths: readonly string[]) => paths.filter(p => !again.includes(p));
+		const deleted = once(gone);
+		const left = once([...one.changed.filter(p => !gone.includes(p)), ...two.changed.filter(p => !one.changed.includes(p))]);
+		if (deleted.length) {
+			note(`${someNames(deleted)} was deleted while the test ${id} ran, and not when it ran once more. ${notThere ?? 'Nobody can tell who did that, so it is there again.'}`);
+		}
 		if (left.length) {
-			store.add({ e: 'note', text: `While a test ran, ${someNames(left)} changed. Nobody can tell who wrote that, so it was left as it is.` });
+			note(`${someNames(left)} changed while the test ${id} ran, and not when it ran once more. Nobody can tell who wrote that, so it was left as it is.`);
 		}
-		return { ...two.r, changed: [...new Set([...own, ...again, ...more])] };
+		return { ...two, changed: again };
 	}
 
 	// ----- what has to be read -----

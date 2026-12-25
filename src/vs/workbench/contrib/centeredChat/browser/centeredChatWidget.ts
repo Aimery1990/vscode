@@ -70,7 +70,7 @@ import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissions
 import { AgentCentralAnswerText, IAnswerPlace } from '../common/agentCentralAnswerText.js';
 import { IToolModelCards, modelCardsFromToolResult, modelCardsSentence, toolNotesSection, userNotesFromToolResult } from '../common/agentCentralToolNotes.js';
 import { agentCentralEmptyAnswerMessage, agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
-import { agentCentralLimits, agentCentralTimeLimitMessage, ANYAGENT_AUTOTEST_CENTRAL_TIME_LIMIT_ENV, CENTRAL_TASKS_AT_THE_SAME_TIME_SETTING, centralWorkers, testTimeLimitMsOf } from '../common/agentCentralLimits.js';
+import { agentCentralLimits, agentCentralTimeLimitMessage, ANYAGENT_AUTOTEST_CENTRAL_TIME_LIMIT_ENV, CENTRAL_CONCURRENT_TASKS_SETTING, centralWorkers, testTimeLimitMsOf } from '../common/agentCentralLimits.js';
 import { isOwnServerKey } from '../../agentsManager/common/ownServer.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { env as processEnv } from '../../../../base/common/process.js';
@@ -7712,7 +7712,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				const { result, unwritten } = await runCentralJob({
 					transport: this.requestService, provider: mainProvider, answer, loop,
 					maxSteps: centralMaxSteps, timeLimitMs: limits.timeLimitMs,
-					maxWorkers: centralWorkers(this.instantiationService.invokeFunction(a => a.get(IConfigurationService)).getValue<unknown>(CENTRAL_TASKS_AT_THE_SAME_TIME_SETTING)),
+					maxWorkers: centralWorkers(this.instantiationService.invokeFunction(a => a.get(IConfigurationService)).getValue<unknown>(CENTRAL_CONCURRENT_TASKS_SETTING)),
 					verifyAnswersByReading: think.plan === 'full',
 					request, userMessage: prompt,
 					alongside: prompt.startsWith(request) ? prompt.slice(request.length) : prompt,

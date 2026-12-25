@@ -17,7 +17,8 @@ import { openAiChatBody, ScriptedReply } from '../fakeLlmTransport.js';
  *   has a.txt red     the file is there and has the word (else it fails and prints what is in the file)
  *   lacks a.txt red   the file does not have the word
  *   none a.txt        there is no such file
- *   spoil a.txt       a bad test: it changes the file itself
+ *   spoil a.txt       a bad test: it writes the same text into the file every time
+ *   drop a.txt        a bad test: it deletes the file
  *   nonsense ...      a program that is not there
  * Joined with " && ".
  */
@@ -76,6 +77,10 @@ export class EngineBench {
 	/** What each role (and each task's Executor) read, in the order of the calls. */
 	readonly asked: { readonly by: string; readonly text: string }[] = [];
 	readonly commands: string[] = [];
+	/** What somebody else does while a command runs (`n`: the how many-th one). */
+	meanwhile: ((command: string, n: number) => void) | undefined;
+	/** When a file was written last. */
+	private readonly times = new Map<string, number>();
 	readonly store: JobStore;
 	readonly stop = new CancellationTokenSource();
 	readonly events: { readonly event: AgentLoopEvent; readonly place: IJobPlace }[] = [];
@@ -93,6 +98,16 @@ export class EngineBench {
 	dispose(): void {
 		this.store.dispose();
 		this.stop.dispose();
+	}
+
+	/** Writes a file (undefined: deletes it), as the user or a command does. */
+	save(path: string, text: string | undefined): void {
+		this.times.set(path, (this.times.get(path) ?? 0) + 1);
+		if (text === undefined) {
+			this.files.delete(path);
+		} else {
+			this.files.set(path, text);
+		}
 	}
 
 	run(): Promise<IJobResult> {
@@ -202,27 +217,35 @@ export class EngineBench {
 
 	// ----- the files and the commands -----
 
-	private runCommand(line: string): { exitCode: number; output: string; changed: string[] } {
+	private runCheck(line: string): { exitCode: number; output: string; changed: string[] } {
+		this.commands.push(line);
+		const before = new Map(this.files);
+		const r = this.runCommand(line);
+		this.meanwhile?.(line, this.commands.length);
+		return { ...r, changed: [...new Set([...before.keys(), ...this.files.keys()])].filter(p => before.get(p) !== this.files.get(p)) };
+	}
+
+	private runCommand(line: string): { exitCode: number; output: string } {
 		for (const part of line.split(' && ')) {
 			const [verb, file, ...rest] = part.trim().split(/\s+/);
 			const word = rest.join(' ');
 			const text = this.files.get(file);
-			if (verb === 'spoil') {
-				this.files.set(file, 'SPOILED');
-				return { exitCode: 0, output: '', changed: [file] };
+			if (verb === 'spoil' || verb === 'drop') {
+				this.save(file, verb === 'spoil' ? 'SPOILED' : undefined);
+				return { exitCode: 0, output: '' };
 			}
 			if (verb === 'garbled') {
-				return { exitCode: 2, output: '/bin/bash: -c: line 0: unexpected EOF while looking for matching `"\'\n/bin/bash: -c: line 1: syntax error: unexpected end of file', changed: [] };
+				return { exitCode: 2, output: '/bin/bash: -c: line 0: unexpected EOF while looking for matching `"\'\n/bin/bash: -c: line 1: syntax error: unexpected end of file' };
 			}
 			if (!['has', 'lacks', 'none'].includes(verb)) {
-				return { exitCode: 127, output: `bash: ${verb}: command not found`, changed: [] };
+				return { exitCode: 127, output: `bash: ${verb}: command not found` };
 			}
 			const ok = verb === 'none' ? text === undefined : text !== undefined && text.includes(word) === (verb === 'has');
 			if (!ok) {
-				return { exitCode: 1, output: text === undefined ? `there is no file ${file}` : `${file} says: ${text}`, changed: [] };
+				return { exitCode: 1, output: text === undefined ? `there is no file ${file}` : `${file} says: ${text}` };
 			}
 		}
-		return { exitCode: 0, output: 'ok', changed: [] };
+		return { exitCode: 0, output: 'ok' };
 	}
 
 	invoke(call: IAgentToolCall): IAgentToolOutcome {
@@ -257,11 +280,12 @@ export class EngineBench {
 			readFile: async path => files.get(path),
 			testsOf: async () => ({ files: [], commands: [] }),
 			shell: 'bash',
-			runCheck: async command => { this.commands.push(command); return { ...this.runCommand(command), ms: 1 }; },
+			runCheck: async command => ({ ...this.runCheck(command), ms: 1 }),
 			readTools: [tool('read_file')],
 			read: async call => this.invoke(call),
 			points: {
 				keep: async () => String(kept.push(new Map(files))),
+				writtenAt: async paths => paths.map(p => files.has(p) ? this.times.get(p) ?? 0 : undefined),
 				// (a point of a round before is not known here, as when the oldest ones were deleted)
 				since: async (point, paths) => paths.map(path => ({ path, before: kept[Number(point) - 1] ? kept[Number(point) - 1].get(path) : 'not known any more', after: files.get(path) })).filter(f => f.before !== f.after),
 				putBack: async (point, paths) => {

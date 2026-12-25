@@ -6,7 +6,7 @@ import { parseThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
 import { parseSingleCredentialRef } from './credentialVault.js';
 import { GIT_COMMANDS, GIT_CONFIG_KEYS, IGitComponentConfig, validateGitConfig } from './gitComponent.js';
 import { IShellComponentConfig, SHELL_TYPES, validateShellConfig } from './shellComponent.js';
-import { AI_AGENT_OTHER_RUN_KEYS, AI_AGENT_PARALLEL, AI_AGENT_RUN_KEYS, aiAgentConfigProblems } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_OTHER_RUN_KEYS, AI_AGENT_RUN_KEYS, aiAgentConfigProblems } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_PERMISSION_IDS } from '../../aiAgent/common/aiAgentToolGroups.js';
 
 /*
@@ -194,7 +194,7 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			agentMaxSteps: { kind: 'number', note: '0 = no limit (default), else at least 1' },
 			agentTimeLimitSec: { kind: 'number', note: 'default 1200; 0 = no limit, else 10-86400' },
 			agentMaxTokens: { kind: 'number', note: '0 = no limit (default), else at least 10000' },
-			agentParallel: { kind: 'enum', values: AI_AGENT_PARALLEL, note: 'tasks at the same time: one after the other, up to 2 (default), up to 4' },
+			agentConcurrentTasks: { kind: 'number', note: 'how many tasks it may work on at the same time: 1 or more, default 2' },
 			agentAnswerFormat: { kind: 'enum', values: ['text', 'json'] },
 			agentAnswerSchema: { kind: 'text', note: 'json only: the JSON Schema text the answer must match (checked)' },
 			useWorkspaceMemory: { kind: 'boolean', note: 'old setting, do not use: memory is memory.read in agentTools (true ticks it, false unticks it)' },

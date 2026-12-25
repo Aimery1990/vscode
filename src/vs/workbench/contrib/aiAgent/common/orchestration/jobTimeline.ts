@@ -187,6 +187,11 @@ function entriesOf(job: IJob, t: IJobTask, item: number, last: number): IPlaced[
 	return out;
 }
 
+/** The timeline with the mark of these calls (CI-264: what they did and what came back is not shown or saved). */
+export function withProtected(t: IIntentTimeline, calls: ReadonlySet<number>): IIntentTimeline {
+	return calls.size ? { ...t, entries: t.entries.map(e => e.k === 'step' && e.no !== undefined && calls.has(e.no) ? { ...e, protected: true } : e) } : t;
+}
+
 /** Not a snapshot that lives: it is made anew from the job when somebody reads it. */
 export function timelineOfJob(job: IJob): IIntentTimeline {
 	const tasks = workedOn(job);

@@ -830,8 +830,8 @@ export interface ICustomField {
 	agentKeepEnv?: string[];
 	/** CI-193: AI Agent: "Choose the model automatically by task" (default true). */
 	agentAutoModel?: boolean;
-	/** AI-07: AI Agent: "Tasks at the same time": one | balanced (default) | fast. */
-	agentParallel?: string;
+	/** AI-07: AI Agent: "Concurrent tasks": how many tasks of a run at the same time, from 1 (default 2). */
+	agentConcurrentTasks?: number;
 	/**
 	 * AI Prompt card: "Use memory" (default off; CI-197: the full text of the saved memories is sent before the prompt).
 	 * AI Agent card: the old "Use workspace memory" switch (CI-163 / CI-194), only read: CI-197 turns it into the "Read

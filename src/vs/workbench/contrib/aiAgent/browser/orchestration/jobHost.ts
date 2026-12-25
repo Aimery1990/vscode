@@ -60,8 +60,13 @@ export interface IJobPoints {
 	keep(title: string): Promise<string | undefined>;
 	/** The text of these files at the point and now (only those that differ). */
 	since(point: string, paths: readonly string[]): Promise<readonly IFileBeforeAfter[]>;
-	/** Puts these files back to what they were at the point. A text: what could not be put back. */
-	putBack(point: string, paths: readonly string[]): Promise<string | undefined>;
+	/**
+	 * Puts these files back to what they were at the point. A text: what was left as it is, and why. What somebody else
+	 * wrote, or may have written while a command ran, stays. `proven`: that a test itself made these changes was tried out.
+	 */
+	putBack(point: string, paths: readonly string[], proven?: boolean): Promise<string | undefined>;
+	/** When each file was written last (undefined: it is not there). */
+	writtenAt(paths: readonly string[]): Promise<readonly (number | undefined)[]>;
 }
 
 export interface ICheckCommandResult {
@@ -116,8 +121,12 @@ export interface IJobHost {
 	/** The language of the user ("Chinese"); undefined: not known. */
 	readonly language?: string;
 
+	/** What the user asked for, as a key (askedKey): Continue goes on with a job only while this is the same. */
+	readonly asked?: string;
 	/** The events of the rounds before (Continue), oldest first. */
 	readonly earlier?: readonly JobEvent[];
+	/** Continue, but with a new job: the user is told why. */
+	readonly notGoingOn?: string;
 	/** The conversation a task was left in, by task id: notes and the last steps as text (Continue). */
 	leftAt?(task: string): string | undefined;
 
