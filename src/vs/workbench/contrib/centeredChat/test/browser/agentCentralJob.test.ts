@@ -257,10 +257,10 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		let may = false;
 		const b = open({ work: [], over: { mayRunCommands: () => may } });
 		const explore = 'anyagent_explore';
-		const host = await centralJobHost({ ...b.deps, loop: { ...b.deps.loop, tools: [...b.deps.loop.tools, tool(explore)] } }, b.store);
+		const host = await centralJobHost({ ...b.deps, loop: { ...b.deps.loop, tools: [...b.deps.loop.tools, ...[explore, 'anyagent_run_component', LIST].map(tool)] } }, b.store);
 		const call = (name: string, args: Args = {}) => host.changes({ id: '1', name, args });
 		assert.deepStrictEqual([call(READ), call(explore), call(WRITE, { path: 'a' }), call(COMMAND, { command: 'ls' }), call(COMMAND, { command: 'touch a' }), call(TICKET)], [undefined, undefined, 'files', undefined, 'files', 'other']);
-		assert.deepStrictEqual([host.readTools.map(t => t.name), host.points, host.runCheck, /The folder is (.*)$/.exec(host.shell!)?.[1]], [[READ], undefined, undefined, '/p']);
+		assert.deepStrictEqual([host.readTools.map(t => t.name), host.points, host.runCheck, /The folder is (.*)$/.exec(host.shell!)?.[1]], [[READ, LIST], undefined, undefined, '/p']);
 		// (what the program reads for the plan and the tests is known as protected too, before anything is saved)
 		const looked: string[] = [];
 		b.deps.protection.judge = async c => { looked.push(c.tool); return false; };
@@ -277,7 +277,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		const ctx: ICodingToolContext = { allowedFolders: ['/ws', '/shop', '/other'], permissions: [], who: 'Agent Central', whereToAdd: '' };
 		const b = open({
 			work: [], files: { '/shop/src/price.js': 'return sum;', '/other/README.md': 'Other' },
-			over: { access: async () => ctx, mayRunCommands: c => { asked.push([...c.allowedFolders]); return c.allowedFolders[0] === '/shop'; }, read: async call => { ran.push(call.args.path); return { text: '' }; } }
+			over: { access: async () => ctx, mayRunCommands: c => { asked.push([...c.allowedFolders]); return c.allowedFolders[0] === '/shop'; }, read: async call => { ran.push(call.args.path ?? call.args.folder); return { text: '' }; } }
 		});
 		const { coding } = b.deps;
 		const host = await centralJobHost({ ...b.deps, coding: { ...coding!, run: async (tool, args, c, t) => { ran.push([tool, args.path ?? args.command, c.allowedFolders[0]]); return coding!.run(tool, args, c, t); } } }, b.store);
@@ -290,7 +290,10 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		await host.runCheck!('npm test', 5, none);
 		await host.read({ id: '1', name: READ, args: { path: 'src/price.js' } }, none);
 		await host.read({ id: '2', name: READ, args: { path: 'new.js' } }, none);
-		assert.deepStrictEqual([asked.at(-1), ran.filter(r => !JSON.stringify(r).includes(READ))], [['/shop', '/ws', '/other'], [[COMMAND, 'npm test', '/shop'], '/shop/src/price.js', 'new.js']]);
+		for (const folder of ['src', '/ws/x', undefined]) {
+			await host.read({ id: '3', name: LIST, args: folder ? { folder } : {} }, none);
+		}
+		assert.deepStrictEqual([asked.at(-1), ran.filter(r => !JSON.stringify([r]).includes(READ))], [['/shop', '/ws', '/other'], [[COMMAND, 'npm test', '/shop'], '/shop/src/price.js', 'new.js', '/shop/src', '/ws/x', undefined]]);
 	});
 
 	test('the tests of the files of a plan are looked for where the files are, and from then on the folder of the commands stays', async () => {

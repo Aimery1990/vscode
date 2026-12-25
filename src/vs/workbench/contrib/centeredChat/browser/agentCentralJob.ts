@@ -8,6 +8,7 @@ import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { AgentStopReason, IAgentLoopProvider, IAgentLoopProgress, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../../aiAgent/common/agentLoop.js';
 import { ICodingToolContext, READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
+import { RUN_COMPONENT_TOOL } from '../../aiAgent/common/componentTools.js';
 import { EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
 import { IJobRecord } from '../../aiAgent/common/aiAgentProgress.js';
 import { IIntentTimeline } from '../../aiAgent/common/intentPlan.js';
@@ -239,12 +240,14 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 			const others = folders.inOrder.slice(1);
 			return `${isWindows ? 'cmd on Windows' : `bash on ${isMacintosh ? 'macOS (no "timeout", no GNU options)' : 'Linux'}`}${folder ? `. The folder is ${folder}${others.length ? ` (the others: ${others.join(', ')})` : ''}` : ''}`;
 		},
-		readTools: d.loop.tools.filter(t => isAgentCentralReadTool(t.name) && t.name !== EXPLORE_TOOL),
+		// (what runs a component is among the tools that only read because of the components that do: it can run a command too)
+		readTools: d.loop.tools.filter(t => isAgentCentralReadTool(t.name) && t.name !== EXPLORE_TOOL && t.name !== RUN_COMPONENT_TOOL),
 		read: async (call, token) => {
-			// (a role reads a file by its name in the plan)
-			const { path } = call.args;
+			// (a role names a file or folder as the plan does)
+			const { path, folder } = call.args;
 			const found = call.name === READ_FILE_TOOL && typeof path === 'string' ? await find(path, token) : undefined;
-			return judged(protection, call, await d.read(found ? { ...call, args: { ...call.args, path: found.path } } : call, token));
+			const place = typeof folder === 'string' ? folders.places(folder)[0] : undefined;
+			return judged(protection, call, await d.read({ ...call, args: { ...call.args, ...(found ? { path: found.path } : {}), ...(place ? { folder: place } : {}) } }, token));
 		},
 		mask, onProgress
 	};
