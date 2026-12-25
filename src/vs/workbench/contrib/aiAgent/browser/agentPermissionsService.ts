@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Emitter, Event } from '../../../../base/common/event.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { isLinux, isWindows } from '../../../../base/common/platform.js';
 import { env as processEnv } from '../../../../base/common/process.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -238,6 +238,7 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 	) {
 		super();
 		current = this;
+		this._register(toDisposable(() => { if (current === this) { current = undefined; } }));
 		let home = '';
 		try {
 			const h = pathService.userHome({ preferLocal: true }) as URI | undefined;
