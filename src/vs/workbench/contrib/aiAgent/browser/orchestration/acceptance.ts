@@ -32,6 +32,14 @@ const SAME_POINT = 0.6;
 /** Rounds in which broken tests are repaired: two results that need the opposite would break each other for ever. */
 const MOST_REPAIRS = 2;
 
+/**
+ * So many open points are put right by one task. Nobody knows yet which files they are about, so tasks of their own would
+ * wait for each other all the same, each with its own tests; and the same point is often said twice in other words.
+ */
+const POINTS_PER_TASK = 4;
+
+const inGroups = <T>(list: readonly T[], size: number): T[][] => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
+
 type Verdict = IAcceptReply['requirements'][number];
 
 interface IReview extends Omit<IAcceptReply, 'changed'> {
@@ -105,7 +113,7 @@ export class Acceptance {
 		const goesOn = this.notFewer <= 1;
 		const added = [
 			...(again ? [] : broken.map(b => this.addRepair(b.t, b.c, b.why))),
-			...(goesOn ? [...fresh.map(m => this.addMissing(m)), ...undo.map(c => this.addUndo(c))] : [])
+			...(goesOn ? [...inGroups(fresh, POINTS_PER_TASK).map(points => this.addMissing(points)), ...undo.map(c => this.addUndo(c))] : [])
 		];
 		// what was left out belongs to no verdict: nobody would hear of it
 		missing.filter(m => m.requirement === undefined && (m.by ? m.by.state === 'completed' : !goesOn)).forEach(m => this.stays(this.nearest(m.what), m.what));
@@ -251,11 +259,13 @@ export class Acceptance {
 		return this.addTask({ title: repairTitle(c), why: `It worked when ${t.id} was finished and does not any more:\n${why}`.slice(0, 1500) + (c.command ? `\nThe test: ${c.command.slice(0, 1500)}` : ''), serves: t.serves, doneWhen: [c.covers || c.what], changes: t.files.map(f => f.path), repairs: t.id });
 	}
 
-	private addMissing(m: { readonly what: string; readonly quote?: string; readonly requirement?: string }): string {
-		// (the words name what is wrong: as a criterion they would ask for the fault itself)
+	private addMissing(points: readonly { readonly what: string; readonly quote?: string; readonly requirement?: string }[]): string {
+		const quotes = [...new Set(points.map(m => m.quote).filter(q => q))];
 		return this.addTask({
-			title: `Put right: ${m.what}`, why: `The check of the finished work found this wrong or missing${m.quote ? `. It was asked for: "${m.quote}"` : ''}`, serves: m.requirement ? [m.requirement] : [],
-			doneWhen: [`This was found wrong or missing and is right now, as the request wants it: ${m.what}`], changes: ['unknown']
+			title: `Put right: ${points.map(m => m.what).join('; ')}`, serves: [...new Set(points.map(m => m.requirement).filter(r => r !== undefined))],
+			why: `The check of the finished work found ${points.length > 1 ? 'these points' : 'this'} wrong or missing${quotes.length ? `. It was asked for: ${quotes.map(q => `"${q}"`).join(', ')}` : ''}`,
+			// (the words name what is wrong: as a criterion they would ask for the fault itself)
+			doneWhen: points.map(m => `This was found wrong or missing and is right now, as the request wants it: ${m.what}`), changes: ['unknown']
 		});
 	}
 
@@ -282,8 +292,9 @@ export class Acceptance {
 		// (a.txt is not c.txt, and page 3 is not page 4, however much of the rest is the same)
 		const names = words.filter(w => /[\d./_]/.test(w));
 		return !words.length ? undefined : leafTasks(this.e.store.job).find(t => {
-			const has = t.state === 'completed' && t.by !== 'acceptance' ? new Set<string>() : wordsOf([t.title, ...t.doneWhen].join('\n'));
-			return names.every(w => has.has(w)) && words.filter(w => has.has(w)).length >= Math.max(1, words.length * SAME_POINT);
+			// (several points of one task are several points: a new one is not covered because each of them has a word of it)
+			const said = t.state === 'completed' && t.by !== 'acceptance' ? [] : t.by === 'acceptance' && t.doneWhen.length > 1 ? t.doneWhen : [[t.title, ...t.doneWhen].join('\n')];
+			return said.map(wordsOf).some(has => names.every(w => has.has(w)) && words.filter(w => has.has(w)).length >= Math.max(1, words.length * SAME_POINT));
 		});
 	}
 

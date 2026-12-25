@@ -122,6 +122,22 @@ suite('AI-07 the closed loop', () => {
 		});
 		assert.deepStrictEqual([(await slow.run()).stopReason, slow.count('judge'), slow.story('case_out'), slow.story('got')], ['done', 0, ['out T1/S1/C1'], ['got T1/S1/C2 pass', 'got T1/S1/C3 pass']]);
 
+		// the look at all of them takes long: what failed is looked at alone, and the first that is there counts
+		const looks: string[] = [];
+		const alone: EngineBench = bench({ 'a.txt': 'blue', 'b.txt': 'new' }, script(() => wrong, { cases: () => ({ cases: [proof('a.txt says red', 'has a.txt RED'), proof('a.txt says red', 'has b.txt new', { kind: 'still' })] }) }), {
+			transport: {
+				request: async (o, t) => {
+					const text = String(o.data);
+					if (text.includes('You look once more at the test cases') && looks.push(`${text.includes('has a.txt RED')} ${text.includes('has b.txt new')}`) === 1) {
+						await new Promise<void>(done => disposables.add(t.onCancellationRequested(() => done())));
+						throw new Error('Canceled');
+					}
+					return alone.server.request(o, t);
+				}
+			}
+		});
+		assert.deepStrictEqual([(await alone.run()).stopReason, looks, alone.count('judge'), alone.story('case_out')], ['done', ['true true', 'true false'], 0, ['out T1/S1/C1']]);
+
 		// all passes: the look is ended, and nothing is told as a failure
 		const good: EngineBench = bench({ 'a.txt': 'blue' }, script(() => wrong, { cases: undefined }), {
 			transport: { request: async (o, t) => { if (String(o.data).includes('You look once more at the test cases')) { await new Promise<void>(done => disposables.add(t.onCancellationRequested(() => done()))); throw new Error('Canceled'); } return good.server.request(o, t); } }

@@ -51,7 +51,7 @@ type Run = {
 
 type Drafts = readonly IRoleReply<readonly ICaseDraft[]>[];
 /** A second look at the test cases of a step, while the work is done. `found`: it has ended. */
-interface ILook { readonly stop: CancellationTokenSource; readonly ended: Promise<void>; found?: readonly IWrongCase[] }
+interface ILook { readonly stop: CancellationTokenSource; readonly ended: Promise<void>; readonly material: IMaterial; readonly cases: number; found?: readonly IWrongCase[] }
 
 export class Verification {
 	/** The steps whose cases are written or being written. */
@@ -190,18 +190,18 @@ export class Verification {
 	 * thinking in one to two minutes; with more thinking 12 to 16, but that took longer than the work itself.) It knows
 	 * nothing of the work, so the test is still fixed before anybody knows what comes out.
 	 */
-	private lookAgain(task: IJobTask, step: IJobStep, material: IMaterial, token: CancellationToken): void {
-		const cases = countedCases(step).filter(c => c.how === 'command' && c.by === 'verifier');
+	private lookAgain(task: IJobTask, step: IJobStep, material: IMaterial, token: CancellationToken, only?: ReadonlySet<string>): ILook | undefined {
+		const cases = countedCases(step).filter(c => c.how === 'command' && c.by === 'verifier' && (!only || only.has(c.id)));
 		if (!cases.length || token.isCancellationRequested) {
-			return;
+			return undefined;
 		}
 		// (a step that was given up was never tested: nobody waits for the look at its cases)
 		[...this.looks].filter(([id]) => id !== step.id && taskOfId(id) === task.id).forEach(([id, l]) => { l.stop.cancel(); this.looks.delete(id); });
 		const stop = new CancellationTokenSource(token);
 		const look: ILook = {
-			stop,
+			stop, material, cases: cases.length,
 			ended: this.e.roles.ask<readonly IWrongCase[]>({
-				role: 'verifier', what: 'look at the test cases once more', task: task.id, on: step.id, beside: LOOK_BESIDE, system: CASES_AGAIN_PROMPT, effort: 'low',
+				role: 'verifier', what: 'look at the test cases once more', task: task.id, on: step.id, beside: only ? LOOK_BESIDE + 1 : LOOK_BESIDE, system: CASES_AGAIN_PROMPT, effort: 'low',
 				user: casesAgainRequest(this.e.store.job, task, step, cases, material, this.e.host.language), read: json => readCasesAgain(json, step, cases)
 			}, stop.token).then(r => {
 				look.found = r.value ?? [];
@@ -209,6 +209,7 @@ export class Verification {
 			})
 		};
 		this.looks.set(step.id, look);
+		return look;
 	}
 
 	/** What the second look found wrong is out, and its corrected form is there instead. */
@@ -339,6 +340,7 @@ export class Verification {
 		};
 		/** What did not pass while the second look still goes on: it may be the test. */
 		const held: Got[] = [];
+		let looked = false;
 		const tryIt = async (c: IJobCase) => {
 			const { r, unreadable } = await this.runQuietly(task, c, token);
 			if (token.isCancellationRequested) {
@@ -347,7 +349,7 @@ export class Verification {
 			if (unreadable && c.before?.got !== 'pass' && c.before?.got !== 'fail' && own.includes(c)) {
 				// (nobody can make the work pass it, and nothing is learned from it)
 				store.add({ e: 'case_out', id: c.id, why: r.why! });
-			} else if (r.got !== 'pass' && look && !look.found && own.includes(c)) {
+			} else if (r.got !== 'pass' && look && !look.found && !looked && own.includes(c)) {
 				held.push(r);
 			} else {
 				// (what the shell could read before the work and cannot read now: this is what the work says)
@@ -359,8 +361,13 @@ export class Verification {
 			await tryIt(c);
 		}
 		if (held.length && look && !token.isCancellationRequested) {
-			await look.ended;
-			const corrected = this.takeUp(step, look);
+			// (only these matter now: a look at them alone is often there before the look at all of them)
+			const some = held.length < look.cases ? this.lookAgain(task, step, look.material, token, new Set(held.map(r => r.id))) : undefined;
+			this.looks.delete(step.id);
+			await Promise.race([look.ended, ...(some ? [some.ended] : [])]);
+			looked = true;
+			const corrected = this.takeUp(step, look.found ? look : some);
+			[look, some].forEach(l => l?.stop.cancel());
 			own = countedCases(step);
 			held.filter(r => own.some(c => c.id === r.id)).forEach(told);
 			for (const c of corrected) {

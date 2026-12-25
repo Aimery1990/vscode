@@ -54,6 +54,20 @@ suite('AI-07 the closed loop: what the review found', () => {
 		assert.ok(r2.finalText.includes('nobody checked it against the whole request'), r2.finalText);
 	});
 
+	test('several open points of one look are one task with a line for each, also the same one in other words', async () => {
+		const request = 'Write both pages. Put a legend under the picture and a number on each page.';
+		const legend = { what: 'the legend under the picture', quote: 'Put a legend under the picture' };
+		const number = { what: 'each page lacks its number', quote: 'a number on each page' };
+		const b = bench({}, {
+			planner: pages, cases: byLine, check: allGood, accept: (_u, n) => n ? both('met') : { ...both('partly', 'no explanation stands below the image'), left_out: [legend, number] },
+			work: { ...pagesWork, T3: [act(write('a.txt', 'one x')), say('All of it is there.')] }
+		}, { request });
+		const r = await b.run();
+		const line = 'This was found wrong or missing and is right now, as the request wants it: ';
+		assert.deepStrictEqual([end(r), r.job.tasks.length, r.job.tasks[2].doneWhen, r.job.tasks[2].serves[0]], ['done', 3, ['no explanation stands below the image', legend.what, number.what].map(w => line + w), 'R1']);
+		assert.ok(r.job.tasks[2].why.includes(`"${legend.quote}", "${number.quote}"`), r.job.tasks[2].why);
+	});
+
 	test('a point that is still missing after its task stays open and is told, also one that belongs to no requirement', async () => {
 		const request = 'Write both pages. Put a legend under the picture.';
 		const left = { what: 'a legend under the picture', quote: 'Put a legend under the picture' };
