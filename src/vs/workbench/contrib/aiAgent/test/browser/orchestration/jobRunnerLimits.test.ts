@@ -16,6 +16,8 @@ const twoFiles = (more: Record<string, unknown> = {}) => planOf([{ title: 'Write
 const byLine = (user: string) => ({ cases: [...(/Expected:\n((?:- .*\n?)+)/.exec(user)![1]).matchAll(/- ((\w\.txt) says (\w+))/g)].map(m => proof(m[1], `has ${m[2]} ${m[3]}`)) });
 const step = (title: string, ...expected: string[]) => ({ title, why: 'It comes first', expected, files: [], gives: [] });
 const plan = (...steps: object[]) => ({ name: 'submit_plan', args: { steps } });
+/** Every call that ended: where it was made, the attempt, the tool and how it ended. */
+const callsOf = (b: EngineBench) => b.store.events.flatMap(e => e.e === 'action' && e.state !== 'running' ? [`${e.on} ${e.n} ${e.tool} ${e.state}`] : []);
 
 suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -339,6 +341,17 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		const r = await b.run();
 		assert.deepStrictEqual([r.stopReason, b.store.job.tasks.map(t => [t.id, t.state])], ['done', [['T1', 'completed'], ['T1.1', 'completed'], ['T1.2', 'completed']]], b.story().join('\n'));
 		assert.ok(b.readBy('T1').includes('a.txt is red.') && b.readBy('T1').includes('Look that both say the same'), b.readBy('T1'));
+		assert.deepStrictEqual(callsOf(b).filter(c => c.startsWith('T1 ')), ['T1 0 split_task ok'], 'the split is a call one can look at');
+	});
+
+	test('the list of all calls has the calls of the engine too: the plan, a call nobody can read, one that is not allowed', async () => {
+		const b = bench({ 'a.txt': 'white' }, {
+			planner: () => planOf([{ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'], size: 'large' }]), cases: byLine,
+			work: { T1: [act(read('a.txt')), act(write('a.txt', 'early')), act(plan(step('Paint a.txt', 'a.txt says red'))), act(write('a.txt', 'red')), say('It is red.')] }
+		});
+		const r = await b.run();
+		assert.deepStrictEqual([r.stopReason, callsOf(b), b.files.get('a.txt')], ['done', ['T1 0 read_file ok', 'T1 0 write_file blocked', 'T1 0 submit_plan ok', 'T1/S1 1 write_file ok'], 'red'], b.story().join('\n'));
+		assert.deepStrictEqual(b.store.events.filter(e => e.e === 'action' && e.state !== 'running').map(e => e.e === 'action' && e.no), [1, 2, 3, 4], 'each one once, no number is missing');
 	});
 
 	test('a worker that goes round in circles: the Judge looks at it, and the work goes on with what it says', async () => {

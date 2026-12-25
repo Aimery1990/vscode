@@ -437,14 +437,11 @@ export class Verification {
 		const refuted = task.steps.flatMap(s => s.cases.filter(c => c.how === 'auto' && c.out).flatMap(c => s.attempts.map(a => outcomeOf(a, c.id)?.why)));
 		const fault = (said: string | undefined) => said && !refuted.includes(said) ? said : undefined;
 		const free = fault(await this.checkFree(o.text, worker, token));
-		// (how many names were looked up, and which)
-		const seen = worker.textChecked?.();
-		const lookedUp = seen ? { evidence: seen } : {};
 		const auto = this.autoCase(step);
 		if (free || failed) {
 			// (the cheap check found something, or the work itself is not right yet: no model call for the text)
 			await addLooked();
-			add({ id: auto.id, got: free ? 'fail' : 'not_run', ...(free ? { why: free, ...lookedUp } : { why: 'Not checked: a test failed first' }) });
+			add({ id: auto.id, got: free ? 'fail' : 'not_run', ...(free ? { why: free } : { why: 'Not checked: a test failed first' }) });
 			answers.forEach(c => add({ id: c.id, got: 'not_run', why: free ? 'Not checked: the text has to be corrected first' : 'Not checked: a test failed first' }));
 			return;
 		}
@@ -455,7 +452,9 @@ export class Verification {
 		}
 		reply?.results.forEach(add);
 		const wrong = fault(reply?.wrong);
-		add({ id: auto.id, ...(wrong ? { got: 'fail', why: wrong } : reply?.doubt ? { got: 'unclear', why: reply.doubt } : { got: 'pass' }), ...lookedUp });
+		// (how many names were looked up, and which; when something is wrong, only that is told)
+		const seen = worker.textChecked?.();
+		add({ id: auto.id, ...(wrong ? { got: 'fail', why: wrong } : reply?.doubt ? { got: 'unclear', why: reply.doubt } : { got: 'pass', ...(seen ? { evidence: seen } : {}) }) });
 	}
 
 	/** The last text for the user (the Writer's, or the end of a job of several steps): what is wrong with it. */

@@ -106,7 +106,9 @@ export class TaskWorker {
 	private readonly store: JobStore;
 	private readonly worker: IJobWorkerHost;
 	/** The id and number of each call (the loop gives the same object to its events and to invokeTool). */
-	private readonly calls = new WeakMap<IAgentToolCall, { readonly id: string; readonly no: number }>();
+	private readonly calls = new WeakMap<IAgentToolCall, { readonly id: string; readonly no: number; readonly on: string; readonly n: number }>();
+	/** The calls the job has an `action` event of. */
+	private readonly listed = new Set<number>();
 	private readonly usedIds = new Set<string>();
 	/** The task ended, or it waits: no more conversation. */
 	private over = false;
@@ -288,7 +290,8 @@ export class TaskWorker {
 		};
 	}
 
-	private numbered(call: IAgentToolCall): { readonly id: string; readonly no: number } {
+	/** The number of a call, and the attempt it was sent in (its result can come when the next step has begun). */
+	private numbered(call: IAgentToolCall): { readonly id: string; readonly no: number; readonly on: string; readonly n: number } {
 		let n = this.calls.get(call);
 		if (!n) {
 			let id = `${this.task.id}/${call.id}`;
@@ -296,7 +299,7 @@ export class TaskWorker {
 				id = `${this.task.id}/${call.id}#${i}`;
 			}
 			this.usedIds.add(id);
-			n = { id, no: this.e.nextCall() };
+			n = { id, no: this.e.nextCall(), on: this.step?.id ?? this.task.id, n: currentAttempt(this.step)?.n ?? 0 };
 			this.calls.set(call, n);
 		}
 		return n;
@@ -317,11 +320,13 @@ export class TaskWorker {
 				break;
 			}
 			case 'tool_call': case 'tool_result': case 'sent_back': {
-				const { id, no } = this.numbered(ev.call);
-				if (ev.kind === 'tool_result' && ev.call.argsProblem) {
-					// (such a call never comes to invoke(), but the list of all calls has it too)
-					const { step } = this;
-					this.store.add({ e: 'action', on: step?.id ?? this.task.id, n: currentAttempt(step)?.n ?? 0, no, tool: ev.call.name, target: '', state: 'blocked', ms: ev.durationMs, notRun: 'Not run: its arguments were not valid JSON' });
+				const { id, no, on, n } = this.numbered(ev.call);
+				if (ev.kind === 'tool_result' && !this.listed.has(no)) {
+					// a call of the engine itself (a plan, a report), or one that was never run: the list of all calls has them too
+					this.listed.add(no);
+					const { outcome } = ev;
+					const notRun = ev.call.argsProblem ? 'Not run: its arguments were not valid JSON' : outcome.notRun && notRunHead(outcome.notRun);
+					this.store.add({ e: 'action', on, n, no, tool: ev.call.name, target: this.host.mask(callWords(ev.call)), state: notRun ? 'blocked' : outcome.isError ? 'failed' : 'ok', ms: ev.durationMs, ...(notRun ? { notRun } : {}) });
 				}
 				this.worker.onEvent({ ...ev, call: { ...ev.call, id } }, { ...this.place(no), ...(ev.kind === 'tool_call' ? { target: this.host.mask(callWords(ev.call)) } : {}) });
 				return;
@@ -414,9 +419,9 @@ export class TaskWorker {
 		const { id, no } = this.numbered(sent);
 		const call = { ...sent, id };
 		if (this.over || this.leaving) {
-			return { text: 'Not run: this task has ended.', final: true };
+			return { text: 'Not run: this task has ended.', final: true, notRun: { by: 'skipped' } };
 		}
-		const own = await this.ownTool(call, no, token, budget);
+		const own = await this.ownTool(call, token, budget);
 		if (own) {
 			return own;
 		}
@@ -443,6 +448,7 @@ export class TaskWorker {
 		}
 		const target = this.host.mask(callWords(call));
 		const at = { e: 'action' as const, on: step?.id ?? this.task.id, n: attempt?.n ?? 0, no, tool: call.name, target, ...(call.why ? { why: this.host.mask(call.why) } : {}) };
+		this.listed.add(no);
 		this.store.add({ ...at, state: 'running' });
 		const started = Date.now();
 		const ref = this.closing && changes ? await this.host.points?.keep('before the commit') : undefined;
@@ -482,7 +488,7 @@ export class TaskWorker {
 	}
 
 	/** The engine's own tools, and the host's tools that end the work. */
-	private async ownTool(call: IAgentToolCall, no: number, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome | undefined> {
+	private async ownTool(call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome | undefined> {
 		const { options } = this.host;
 		const reply = async (report: IReported): Promise<IAgentToolOutcome> => {
 			const say = await this.settle(report, token);
@@ -515,11 +521,7 @@ export class TaskWorker {
 		}
 		if (options.answerTool && call.name === options.answerTool) {
 			// the host checks the form of the answer; then it is a report like any other
-			const at = { e: 'action' as const, on: this.step?.id ?? this.task.id, n: currentAttempt(this.step)?.n ?? 0, no, tool: call.name, target: '' };
-			this.store.add({ ...at, state: 'running' });
-			const started = Date.now();
 			const formed = await this.worker.invokeTool(call, token, budget);
-			this.store.add({ ...at, state: formed.final ? 'ok' : 'failed', ms: Date.now() - started });
 			if (!formed.final) {
 				return formed;
 			}

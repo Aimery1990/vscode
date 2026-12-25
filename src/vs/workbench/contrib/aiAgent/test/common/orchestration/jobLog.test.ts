@@ -242,6 +242,8 @@ suite('Agent engine: the job in the log of its run', () => {
 		assert.deepStrictEqual(jobEventsOf([started, { t: 'step', at: later, ...line, target: undefined, why: undefined, status: 'blocked', not_run: 'Not allowed (no answer in 10 s): Nobody answered the request in 10 s.', duration_ms: 5, changed: ['a.ts', 7] }]),
 			[running, { ...running, at: later, state: 'blocked', ms: 5, changed: ['a.ts'], notRun: 'Not allowed (no answer in 10 s)' }], 'what only the first line says is kept');
 		assert.deepStrictEqual(jobEventsOf([{ ...started, role: 'verifier' }, { ...started, n: undefined }, { ...started, on: undefined }, { ...started, no: '4' }, { t: 'step', at: AT, step: 3, tool: 'x' }]), []);
+		assert.deepStrictEqual(jobEventsOf([{ t: 'step_started', at: AT, step: 1, no: 1, role: 'planner', task: 'T1', tool: 'submit_plan' }, { t: 'step', at: AT, step: 1, no: 1, role: 'planner', task: 'T1', tool: 'submit_plan', status: 'ok', duration_ms: 3 }]).map(e => e.e === 'action' && [e.on, e.n, e.no, e.tool, e.state]),
+			[['T1', 0, 1, 'submit_plan', 'running'], ['T1', 0, 1, 'submit_plan', 'ok']], 'what a worker calls while it plans its task belongs to the task');
 	});
 
 	// ----- the readable log -----

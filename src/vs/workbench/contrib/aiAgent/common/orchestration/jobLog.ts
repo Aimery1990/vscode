@@ -243,12 +243,13 @@ export class JobLogReader {
 		return ev ? [ev] : [];
 	}
 
-	/** The tool call of an Executor (the calls of the other roles are no actions of a step). */
+	/** The tool call of a worker, also while it plans its task (the calls of the other roles are no actions). */
 	private call(l: IRunLogLine): readonly JobEvent[] {
-		const on = str(l.on);
-		const n = num(l.n);
+		const planning = l.role === 'planner';
+		const on = str(planning ? l.task : l.on);
+		const n = planning ? 0 : num(l.n);
 		const no = num(l.no);
-		if (on === undefined || n === undefined || no === undefined || (l.role !== undefined && l.role !== 'executor')) {
+		if (on === undefined || n === undefined || no === undefined || (!planning && l.role !== undefined && l.role !== 'executor')) {
 			return [];
 		}
 		const had = this.running.get(no);

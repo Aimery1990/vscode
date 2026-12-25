@@ -448,12 +448,12 @@ suite('AI-07 the closed loop: what the review found', () => {
 		assert.deepStrictEqual([end(r), b.count('judge'), r.finalText], ['done', 1, 'It is red as in z.txt.']);
 	});
 
-	test('the check that nothing false is named says what it looked at, whatever came out', async () => {
+	test('the check that nothing false is named says what it looked at; when it found something, only that', async () => {
 		let n = 0;
 		const b: EngineBench = bench({ 'a.txt': 'blue' }, { judge: () => judged('retry'), work: { T1: [act(write('a.txt', 'red')), say('It is red as in z.txt.'), say('It is red.')] } }, { worker: () => ({ invokeTool: async call => b.invoke(call), checkText: async text => { n++; return text.includes('z.txt') ? 'z.txt is not there' : undefined; }, textChecked: () => `${n}. look: 3 names`, onEvent: () => { }, repeated: () => undefined, approachChanged: () => { }, bind: () => { }, readLast: () => [], dispose: () => { } }) });
 		const step = (await b.run()).job.tasks[0].steps[0];
 		const auto = step.cases.find(c => c.how === 'auto')!.id;
-		assert.deepStrictEqual(step.attempts.map(a => a.check.filter(r => r.id === auto).map(r => [r.got, r.evidence])), [[['fail', '1. look: 3 names']], [['pass', '2. look: 3 names']]]);
+		assert.deepStrictEqual(step.attempts.map(a => a.check.filter(r => r.id === auto).map(r => [r.got, r.evidence])), [[['fail', undefined]], [['pass', '2. look: 3 names']]]);
 	});
 
 	test('the output of a failed test is kept without the lines of Node\'s own code, so all that failed is seen', async () => {
