@@ -213,13 +213,15 @@ class JobRunner extends Disposable implements IJobEngine {
 		const { store } = this;
 		const { job } = store;
 		for (const t of job.tasks) {
-			if (t.state === 'completed' || isNotNeeded(t) || this.asksUser(t)) {
+			if (t.state === 'completed' || isNotNeeded(t)) {
 				continue;
 			}
-			if (t.blocker) {
+			// (it waits for the answer as before, also when the job was stopped meanwhile)
+			const asks = this.asksUser(t);
+			if (t.blocker && !asks) {
 				store.add({ e: 'unblocked', task: t.id, why: 'Taken up again' });
 			}
-			if (!childrenOf(job, t.id).length) {
+			if (!asks && !childrenOf(job, t.id).length) {
 				this.starts.set(t.id, t.state === 'failed' ? 'again' : t.steps.length ? 'resume' : 'first');
 			}
 			if (isEnded(t)) {

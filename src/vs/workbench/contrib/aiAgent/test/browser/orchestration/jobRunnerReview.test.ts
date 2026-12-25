@@ -156,6 +156,19 @@ suite('AI-07 the closed loop: what the review found', () => {
 		});
 	}
 
+	test('Stop while a task waits for the user: after Continue without an answer it waits again, and its question is open', async () => {
+		const script = (b: () => EngineBench): IScript => ({
+			planner: () => planOf([{ title: 'Write a', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Write b', done_when: ['b.txt says red'], changes: ['b.txt'] }]),
+			cases: byLine, judge: () => judged('block', { causes: ['dependency: which red'], question: 'Which red?' }),
+			work: { T1: [blocked('user', 'Which red?')], T2: [() => { b().stop.cancel(); return say('b'); }] }
+		});
+		const first: EngineBench = bench({}, script(() => first));
+		await first.run();
+		const second: EngineBench = again(first, { ...script(() => second), work: { T2: [act(write('b.txt', 'red')), say('b.txt is red.')] } });
+		const r = await second.run();
+		assert.deepStrictEqual([first.store.job.tasks.map(t => t.state), r.job.tasks.map(t => t.state), r.job.questions.map(q => q.answer)], [['cancelled', 'cancelled'], ['blocked', 'completed'], [undefined]]);
+	});
+
 	test('a change that was put back does not come in again for a failure it has nothing to do with, and a repair that failed is not ordered again', async () => {
 		const b = bench({ 'c.txt': 'port 80' }, {
 			planner: pages, cases: user => /port/.test(/Expected:[^=]*/.exec(user)?.[0] ?? '') ? { cases: [proof('This is again as it was', 'has c.txt 80')] } : byLine(user),
