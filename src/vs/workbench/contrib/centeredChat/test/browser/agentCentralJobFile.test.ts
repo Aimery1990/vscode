@@ -185,11 +185,12 @@ suite('AI-07 the file of an answer\'s job', () => {
 			assert.strictEqual(parent.textContent, '');
 		});
 
-		test('without its file, or when it cannot be read, the answer shows what it keeps itself', async () => {
+		test('without its file, or when it cannot be read, the answer shows what it keeps itself and says why', async () => {
 			for (const load of [async () => undefined, async () => { throw new Error('no'); }]) {
 				const { did, view } = await show(load);
-				assert.deepStrictEqual(did, { gone: 1, grown: 1 });
+				assert.deepStrictEqual([did, parent.textContent], [{ gone: 1, grown: 1 }, 'The full record of the work on this answer is missing or damaged, so its details cannot be shown.']);
 				view.dispose();
+				parent.replaceChildren();
 			}
 		});
 
