@@ -420,8 +420,8 @@ suite('AI-07 the closed loop', () => {
 		assert.ok(b.store.events.some(e => e.e === 'note' && e.text === 'The change of T3 was taken away for a try, and not all of it could be brought back: Not put back: b.txt: somebody else changed it.'), b.story().join('\n'));
 	});
 
-	for (const needed of [true, false]) {
-		test(`the acceptance: while a change is taken away for a try, the record knows it, so a restart brings it back (${needed ? 'it was needed' : 'the test fails for another reason'})`, async () => {
+	for (const [needed, how] of [[true, 'it was needed'], [false, 'the test fails for another reason'], [undefined, 'AnyAgent itself fails in it']] as const) {
+		test(`the acceptance: while a change is taken away for a try, the record knows it, so a restart brings it back (${how})`, async () => {
 			const kept: ReadonlyMap<string, string>[] = [];
 			const order: string[] = [];
 			const b: EngineBench = bench({ 'a.txt': 'blue', 'b.txt': 'ten a page' }, {
@@ -442,20 +442,22 @@ suite('AI-07 the closed loop', () => {
 						paths.forEach(p => b.files.set(p, kept[Number(point) - 1].get(p)!));
 						if (needed) {
 							b.files.set('a.txt', 'red');
+						} else if (needed === undefined) {
+							throw new Error('disk full');
 						}
 						return undefined;
 					},
 					release: async () => undefined,
-					tryOut: async (before, after, paths) => {
+					tryOut: async (before, after, paths, work) => {
 						const at = (point: string) => paths.map(p => kept[Number(point) - 1].get(p)).join();
-						order.push(`try ${paths.join()} ${at(before)}, then ${at(after)}`);
+						order.push(`try ${paths.join()} ${at(before)}, then ${at(after)}: ${work}`);
 						return async () => { order.push('over'); };
 					}
 				}
 			});
-			await b.run();
+			await b.run().catch(() => undefined);
 			const from = order.indexOf('keep before the change of T3 is taken back');
-			assert.deepStrictEqual(order.slice(from + 1).filter(o => !o.startsWith('keep')), ['try b.txt fifty a page, then ten a page', 'put back b.txt fifty a page', ...needed ? [] : ['put back b.txt ten a page'], 'over'], order.join('\n'));
+			assert.deepStrictEqual(order.slice(from + 1).filter(o => !o.startsWith('keep')), ['try b.txt fifty a page, then ten a page: the work of "Put back: A page has fifty lines"', 'put back b.txt fifty a page', ...needed ? [] : ['put back b.txt ten a page'], 'over'], order.join('\n'));
 			assert.strictEqual(b.files.get('b.txt'), needed ? 'fifty a page' : 'ten a page');
 		});
 	}

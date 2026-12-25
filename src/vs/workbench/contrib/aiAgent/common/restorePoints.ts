@@ -34,8 +34,9 @@ export const RESTORE_LIMITS = {
 	/** Of these, the ones of kind 'saved', and their copies: with more of them their oldest goes before a point of the work. */
 	saved: 20,
 	savedBytes: 10 * 1024 * 1024,
-	/** The agent gets a list of the newest ones. */
+	/** The agent gets a list of the newest ones, and of kind 'saved' only a few. */
 	listed: 30,
+	listedSaved: 5,
 	files: 500,
 	/** Characters of the comparison of one file the agent gets. */
 	diffChars: 12000
@@ -74,6 +75,8 @@ export interface IRestoreTry {
 	readonly before: number;
 	readonly after: number;
 	readonly files: readonly string[];
+	/** Whose work is taken away for the try, for the user. None: a test runs once more. */
+	readonly work?: string;
 }
 
 /** Who else worked on a file, up to one moment. */
@@ -146,7 +149,7 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 	return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
-const isTry = (t: unknown) => isRecord(t) && Number.isInteger(t.before) && Number.isInteger(t.after) && Array.isArray(t.files) && t.files.every(f => typeof f === 'string');
+const isTry = (t: unknown) => isRecord(t) && Number.isInteger(t.before) && Number.isInteger(t.after) && Array.isArray(t.files) && t.files.every(f => typeof f === 'string') && (t.work === undefined || typeof t.work === 'string');
 
 /** A saved record (undefined: not one, or damaged). */
 export function parseRestoreIndex(text: string): IRestoreIndex | undefined {

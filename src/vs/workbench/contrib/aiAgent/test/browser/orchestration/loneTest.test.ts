@@ -28,7 +28,7 @@ suite('AI-07 a test must not touch the work', () => {
 	/** What happens while the test runs the `n`-th time (what the test does, and what the user does). It changes `disk`. */
 	type Play = (disk: Disk, n: number) => { exitCode?: number; beside?: string[] } | void;
 
-	async function lone(texts: Disk, play: Play, o: { readonly command?: string; readonly points?: false; readonly onRun?: (n: number) => void; /** While the test runs the `n`-th time, before it changes anything. */ readonly during?: (n: number) => Promise<void>; readonly host?: Partial<IRestoreHost>; readonly provider?: InMemoryFileSystemProvider } = {}) {
+	async function lone(texts: Disk, play: Play, o: { readonly command?: string; readonly points?: false; readonly onRun?: (n: number) => void | Promise<void>; /** While the test runs the `n`-th time, before it changes anything. */ readonly during?: (n: number) => Promise<void>; readonly host?: Partial<IRestoreHost>; readonly provider?: InMemoryFileSystemProvider } = {}) {
 		const files = store.add(new FileService(new NullLogService()));
 		store.add(files.registerProvider(Schemas.file, o.provider ?? store.add(new InMemoryFileSystemProvider())));
 		const read = async (p: string) => await files.exists(URI.file(p)) ? (await files.readFile(URI.file(p))).value.toString() : undefined;
@@ -74,7 +74,7 @@ suite('AI-07 a test must not touch the work', () => {
 				}
 			}
 			await call.after(changed);
-			o.onRun?.(runs);
+			await o.onRun?.(runs);
 			return { exitCode, output: '', changed: changed.map(f => f.path), ...(beside.length ? { beside: beside.map(b => `/p/${b}`) } : {}), ms: 1 };
 		};
 		const toldBeside = new Set<string>();
@@ -92,7 +92,7 @@ suite('AI-07 a test must not touch the work', () => {
 		const t = await lone({ 'a.txt': 'a', 'b.txt': 'b' }, disk => { disk['a.txt'] = 'spoiled'; disk['new.txt'] = 'x'; disk['b.txt'] = undefined; });
 		const r = await t.run();
 		assert.deepStrictEqual([t.changed(r).sort(), t.runs(), await t.disk()], [['a.txt', 'b.txt', 'new.txt'], 2, { 'a.txt': 'a', 'b.txt': 'b' }], t.notes.join('\n'));
-		assert.deepStrictEqual(t.notes, ['The test C1 itself changed a.txt, b.txt, new.txt. It was put back to what it was before the test. Should somebody else have saved a.txt, new.txt just then: that text is in restore point 2.']);
+		assert.deepStrictEqual(t.notes, ['The test C1 itself changed a.txt, b.txt, new.txt. It was put back to what it was before the test. Should somebody else have saved it just then: what a.txt, new.txt were after the first run is in restore point 2.']);
 	});
 
 	test('a file it makes only once (init), and one it formats only when needed: the second run begins from the same files, so both go back', async () => {
@@ -168,19 +168,20 @@ suite('AI-07 a test must not touch the work', () => {
 
 	/** The texts of a file in the restore points that the notes name. */
 	const inPoints = async (t: Awaited<ReturnType<typeof lone>>, name: string) => {
-		const said = /restore points? (\d+)(?: \(after the first run\) and (\d+))?/.exec(t.notes.join('\n')) ?? [];
 		const index = await t.index();
-		return Promise.all(said.slice(1).filter(n => n).map(async n => {
+		const texts: (string | undefined)[] = [];
+		for (const [, n] of t.notes.join('\n').matchAll(/restore point (\d+)/g)) {
 			assert.ok(index.points.some(p => p.n === Number(n) && p.kind !== 'test'), `point ${n} stays`);
 			await t.points.putBack(`${t.id}/${n}`, [`/p/${name}`], true);
-			return (await t.disk())[name];
-		}));
+			texts.push((await t.disk())[name]);
+		}
+		return texts;
 	};
 
 	test('the user\'s editor saves the same text in both runs: it is taken for the test\'s, and the point that has his text is named and stays', async () => {
 		const t = await lone({ 'notes.md': 'old notes', 'a.txt': 'a' }, disk => { disk['notes.md'] = 'two hours of work of the user'; });
 		assert.deepStrictEqual([t.changed(await t.run()), await t.disk()], [['notes.md'], { 'notes.md': 'old notes', 'a.txt': 'a' }]);
-		assert.deepStrictEqual(t.notes, ['The test C1 itself changed notes.md. It was put back to what it was before the test. Should somebody else have saved notes.md just then: that text is in restore point 2.']);
+		assert.deepStrictEqual(t.notes, ['The test C1 itself changed notes.md. It was put back to what it was before the test. Should somebody else have saved it just then: what notes.md was after the first run is in restore point 2.']);
 		// (the points of many later tests do not push it out)
 		for (let i = 0; i <= RESTORE_LIMITS.points; i++) {
 			await t.change({ 'a.txt': `a${i}` });
@@ -192,8 +193,50 @@ suite('AI-07 a test must not touch the work', () => {
 	test('the two saves differ in a number only: both texts are kept and named', async () => {
 		const t = await lone({ 'prices.csv': 'apple,1\n' }, (disk, n) => { disk['prices.csv'] = `apple,${n + 4}\n`; });
 		assert.deepStrictEqual([t.changed(await t.run()), await t.disk()], [['prices.csv'], { 'prices.csv': 'apple,1\n' }]);
-		assert.match(t.notes.join('\n'), /Should somebody else have saved prices\.csv just then: that text is in restore points \d+ \(after the first run\) and \d+ \(after the second\)\.$/);
+		assert.match(t.notes.join('\n'), /Should somebody else have saved it just then: what prices\.csv was after the first run is in restore point \d+; what prices\.csv was after the second run is in restore point \d+\.$/);
 		assert.deepStrictEqual(await inPoints(t, 'prices.csv'), ['apple,5\n', 'apple,6\n']);
+	});
+
+	/** Somebody saves a file when the files were put back after the first run, before the second one. */
+	const whenPutBack = (t: Awaited<ReturnType<typeof lone>>, save: () => Promise<unknown>) => {
+		const putBack = t.points.putBack;
+		t.points.putBack = async (...args) => {
+			t.points.putBack = putBack;
+			const problem = await putBack(...args);
+			await save();
+			return problem;
+		};
+	};
+
+	for (const when of ['right after the first run', 'when the files were put back after it']) {
+		test(`the user saves ${when}, and the second run writes over it: it is again as he saved it, the test does not count, and that is said`, async () => {
+			const save = () => t.write('data.json', '{"by":"the user"}');
+			const t = await lone({ 'data.json': '{}', 'a.txt': 'a' }, disk => { disk['data.json'] = '{"run":true}'; disk['a.txt'] = 'spoiled'; }, { onRun: async n => { await (n === 1 && when.startsWith('right') ? save() : undefined); } });
+			if (when.startsWith('when')) {
+				whenPutBack(t, save);
+			}
+			assert.deepStrictEqual([t.changed(await t.run()).sort(), await t.disk()], [['a.txt', 'data.json'], { 'data.json': '{"by":"the user"}', 'a.txt': 'a' }]);
+			assert.deepStrictEqual(t.notes.map(n => n.replace(/ Should somebody.*/, '')), [
+				'The test C1 itself changed a.txt. It was put back to what it was before the test.', 'The test C1 itself changed data.json, and somebody else saved it between its two runs. So it is again what it was then.'
+			]);
+		});
+	}
+
+	test('the user saves between the two runs, and the file cannot be written then: his text is in a point that is named', async () => {
+		let locked = false;
+		class Locked extends InMemoryFileSystemProvider {
+			override async writeFile(...args: Parameters<InMemoryFileSystemProvider['writeFile']>): Promise<void> {
+				if (locked && args[0].path === '/p/data.json') {
+					throw new Error('EBUSY');
+				}
+				await super.writeFile(...args);
+			}
+		}
+		const t = await lone({ 'data.json': '{}' }, disk => { disk['data.json'] = '{"run":true}'; }, { provider: store.add(new Locked()), onRun: async n => { await (n === 1 ? t.write('data.json', '{"by":"the user"}') : undefined); locked = n === 2; } });
+		await t.run();
+		locked = false;
+		assert.match(t.notes.join('\n'), /^The test C1 itself changed data\.json\. Not put back: .*what data\.json was between the two runs is in restore point \d+\.$/);
+		assert.deepStrictEqual(await inPoints(t, 'data.json'), ['{"by":"the user"}']);
 	});
 
 	test('a new file saved again under the same name is kept too; one the command names, and a report with another name every time, are the test\'s', async () => {
@@ -263,19 +306,29 @@ suite('AI-07 a test must not touch the work', () => {
 		['the same in both runs', disk => { disk['a.txt'] = 'spoiled'; disk['notes.md'] = USER; }, [USER]],
 		['with another number each time', (disk, n) => { disk['notes.md'] = `${USER} ${n}`; }, [`${USER} 1`, `${USER} 2`]],
 		['with another text each time', (disk, n) => { disk['notes.md'] = n === 1 ? USER : 'and then something else'; }, [USER, 'and then something else']],
-		['a new file, in both runs', disk => { disk['b.txt'] = 'spoiled'; disk['idea.md'] = USER; }, [USER]]
+		['a new file, in both runs', disk => { disk['b.txt'] = 'spoiled'; disk['idea.md'] = USER; }, [USER]],
+		['between the two runs, and the test writes over it', disk => { disk['notes.md'] = 'spoiled'; }, [USER]]
 	] as [string, Play, string[]][]) {
 		test(`the user saves ${what}, and AnyAgent ends at any moment: what he saved is in the file, or in a point the user is told of`, async () => {
 			const provider = store.add(new Remembering());
-			/** After which write a run was over (what he saved), and a note was written. */
+			/** After which write each of these texts was saved, and a note was written. */
 			const saved: number[] = [];
 			const told: number[] = [];
-			const t = await lone({ 'a.txt': 'a', 'b.txt': 'b', 'notes.md': 'old notes' }, play, { provider, onRun: () => { saved.push(provider.moments.length); } });
+			const t = await lone({ 'a.txt': 'a', 'b.txt': 'b', 'notes.md': 'old notes' }, play, {
+				provider, onRun: () => {
+					if (!what.startsWith('between')) {
+						saved.push(provider.moments.length);
+					}
+				}
+			});
+			if (what.startsWith('between')) {
+				whenPutBack(t, async () => { await t.write('notes.md', USER); saved.push(provider.moments.length); });
+			}
 			const push = t.notes.push.bind(t.notes);
 			t.notes.push = (...notes) => { told.push(provider.moments.length); return push(...notes); };
 			await t.run();
 			const count = provider.moments.length;
-			assert.ok(count > saved[1], 'something is written after the second run');
+			assert.ok(count > saved.at(-1)!, 'something is written after that');
 			for (let i = saved[0]; i <= count; i++) {
 				const files = store.add(new FileService(new NullLogService()));
 				store.add(files.registerProvider(Schemas.file, store.add(new InMemoryFileSystemProvider())));
@@ -283,7 +336,7 @@ suite('AI-07 a test must not touch the work', () => {
 					await files.writeFile(URI.file(path), VSBuffer.wrap(bytes));
 				}
 				const said = [...await endTries({ ...t.host, files }), ...t.notes.filter((_, at) => told[at] <= i)].join('\n');
-				const named = [...said.matchAll(/restore points? (\d+(?:(?:, | \(after the first run\) and )\d+)*)/g)].flatMap(m => m[1].match(/\d+/g)!);
+				const named = [...said.matchAll(/restore point (\d+)/g)].map(m => m[1]);
 				const record = URI.file(`/points/${t.id}`);
 				const index = parseRestoreIndex((await files.readFile(URI.joinPath(record, 'index.json'))).value.toString())!;
 				const there = new Set<string>();
@@ -386,7 +439,7 @@ suite('AI-07 a test must not touch the work', () => {
 				}
 			});
 			await t.run();
-			assert.deepStrictEqual(seen, ['old notes', 'two hours of work of the user', 'AnyAgent was closed or stopped working while a test was tried out, and for that time some files were as before the test. As they were just before that again: notes.md. Nobody can tell whether the test wrote that or somebody saved it, so look whether you want it. What they were is also in restore point 2.', undefined]);
+			assert.deepStrictEqual(seen, ['old notes', 'two hours of work of the user', 'AnyAgent was closed or stopped working while a test was tried out, and for that time some files were as before the test. As it was just before that again: notes.md. Nobody can tell whether the test wrote that or somebody saved it, so look whether you want it. A copy from just before that is in restore point 2.', undefined]);
 		});
 	}
 
@@ -401,7 +454,7 @@ suite('AI-07 a test must not touch the work', () => {
 			}
 		});
 		await t.run();
-		assert.strictEqual(said, 'AnyAgent was closed or stopped working while a test was tried out, and for that time some files were as before the test. notes.md was changed since, so it stays as it is now. What it was just before that is in restore point 2.');
+		assert.strictEqual(said, 'AnyAgent was closed or stopped working while a test was tried out, and for that time some files were as before the test. notes.md was changed since, so it stays as it is now. A copy from just before that is in restore point 2.');
 		const clean = await lone({ 'a.txt': 'a' }, disk => { disk['a.txt'] = 'spoiled'; });
 		await clean.run();
 		assert.deepStrictEqual([(await clean.index()).tries, await endTries(clean.host)], [undefined, []]);
@@ -428,6 +481,14 @@ suite('AI-07 a test must not touch the work', () => {
 		const t = await lone({ 'notes.md': 'old notes' }, disk => { disk['notes.md'] = 'of the user'; }, { during: async n => { if (n === 2) { throw new Error('broken'); } } });
 		await assert.rejects(() => t.run(), /broken/);
 		assert.deepStrictEqual([await t.disk(), (await t.index()).tries], [{ 'notes.md': 'of the user' }, undefined]);
+	});
+
+	test('it breaks after the second run, while a point is written: the hold on the record is given back, so Continue opens it', async () => {
+		let held = 0;
+		const t = await lone({ 'notes.md': 'old notes' }, disk => { disk['notes.md'] = 'of the user'; }, { host: { hold: async () => { held++; return () => { held--; }; } } });
+		t.points.release = async () => { throw new Error('disk full'); };
+		await assert.rejects(() => t.run(), /disk full/);
+		assert.deepStrictEqual([held, (await t.index()).tries], [0, undefined]);
 	});
 
 	test('what changes only in the second run stays and is said', async () => {

@@ -92,7 +92,7 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		const points: IJobPoints = {
 			keep: async (title, forTest) => (await job.keep(title, forTest))?.replace(`${run.id}/`, ''),
 			since: (n, paths) => job.since(ref(n), paths), putBack: (n, paths, proven) => job.putBack(ref(n), paths, proven), release: (n, keepAs, files) => job.release(ref(n), keepAs, files),
-			tryOut: (before, after, paths) => job.tryOut(ref(before), ref(after), paths)
+			tryOut: (before, after, paths, work) => job.tryOut(ref(before), ref(after), paths, work)
 		};
 		return { run, points, back, job };
 	}
@@ -857,7 +857,7 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		const from = (await points.keep('attempt 1'))!;
 		await change(d, run, A, 'the work', 'T1');
 		const now = (await points.keep('before the change of T1 is taken back'))!;
-		const over = await points.tryOut(from, now, [A]);
+		const over = await points.tryOut(from, now, [A], 'the work of "Write a"');
 		await points.putBack(from, [A]);
 		// a test in it: it changes both files, and runs once more
 		const clean = (await points.keep('before the test', true))!;
@@ -876,7 +876,10 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		}
 		const next = await open(copy, {}, run.id);
 		assert.deepStrictEqual([await copy.read(A), await copy.read(B), (await indexOf(copy, next.run)).tries], ['the work', 'b2', undefined]);
-		assert.match(next.run.broughtBack!, /As they were just before that again: a\.ts, b\.ts\..* a\.ts had another text while the test ran: it is in restore point \d+\.$/);
+		assert.strictEqual(next.run.broughtBack!, [
+			`AnyAgent was closed or stopped working while the work of "Write a" was taken away for a try. It is there again: a.ts. A copy from just before that is in restore point ${now}.`,
+			`AnyAgent was closed or stopped working while a test was tried out, and for that time some files were as before the test. As it was just before that again: b.ts. Nobody can tell whether the test wrote that or somebody saved it, so look whether you want it. a.ts had another text while the test ran. A copy from just before that is in restore point ${spoiled}.`
+		].join(' '));
 		assert.deepStrictEqual([(await open(copy, {}, run.id)).run.broughtBack], [undefined], 'it is said once');
 
 		// and without that: another window waits until both are over, then nothing is left to do

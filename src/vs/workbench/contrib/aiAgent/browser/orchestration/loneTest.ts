@@ -6,6 +6,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { filesOfCommand } from '../../common/commandFiles.js';
 import { IFileBeforeAfter } from '../../common/fileProgress.js';
 import { someNames } from '../../common/restorePoints.js';
+import { TEXT_NOT_KNOWN } from '../repoEvidence.js';
 import { ICheckCommandResult, IJobHost, IJobPoints } from './jobHost.js';
 
 /*
@@ -15,6 +16,7 @@ import { ICheckCommandResult, IJobHost, IJobPoints } from './jobHost.js';
  * - What is written again with the same text (but for times, numbers and ids), or what the command names as a file it
  *   works on, was the test. It goes back, and the test does not count.
  * - What is not written again was somebody else. It comes back as it was after the first run.
+ * - What somebody saved between the two runs comes back as it was then, also when the second run wrote over it.
  * - What is written again with another text may be either. It stays as it is now, and the test does not count.
  * Everything of it is said.
  *
@@ -97,17 +99,24 @@ async function runAlone(points: IJobPoints | undefined, keep: (title: string) =>
 
 	// (a file that was deleted comes back anyway)
 	const there = one.changed.filter(p => first.get(p)?.after !== undefined);
-	const over = await points.tryOut(before, after, there);
+	/** What a restart brings back or tells of, as long as this is not over. */
+	const over: (() => Promise<void>)[] = [];
+	const tryOut = async (point: string, paths: readonly string[]) => { over.push(await points.tryOut(before, point, paths)); };
 	try {
-		return await onceMore(points, keep, run, { id, command, note, before, after, one, first }, token);
+		await tryOut(after, there);
+		return await onceMore(points, { keep, tryOut, run }, { id, command, note, before, after, one, first }, token);
 	} catch (err) {
 		await points.putBack(after, there, true);
 		throw err;
 	} finally {
-		await over();
+		for (const end of over) {
+			await end();
+		}
 	}
 }
 
+/** It is there, and what is in it is known. */
+const hasText = (f: IFileBeforeAfter | undefined) => f?.after !== undefined && !TEXT_NOT_KNOWN.some(t => f.after!.startsWith(t));
 const byPath = (files: readonly IFileBeforeAfter[]) => new Map(files.map(f => [f.path, f]));
 
 interface IOnceMore extends Pick<ILoneTest, 'id' | 'command' | 'note'> {
@@ -119,9 +128,21 @@ interface IOnceMore extends Pick<ILoneTest, 'id' | 'command' | 'note'> {
 	readonly first: ReadonlyMap<string, IFileBeforeAfter>;
 }
 
-async function onceMore(points: IJobPoints, keep: (title: string) => Promise<string | undefined>, run: () => Promise<ICheckCommandResult>, { id, command, note, before, after, one, first }: IOnceMore, token: CancellationToken): Promise<ICheckCommandResult> {
+interface IOnceMoreSteps {
+	readonly keep: (title: string) => Promise<string | undefined>;
+	/** A restart brings these files to what they are at `point`, or names it. */
+	readonly tryOut: (point: string, paths: readonly string[]) => Promise<void>;
+	readonly run: () => Promise<ICheckCommandResult>;
+}
+
+async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreSteps, { id, command, note, before, after, one, first }: IOnceMore, token: CancellationToken): Promise<ICheckCommandResult> {
 	const notBack = await points.putBack(before, one.changed, true);
 	const stayed = byPath(await points.since(before, one.changed));
+	// (somebody saved it since the first run, and the second one may write over it)
+	const between = stayed.size ? await keep(`between the two runs of the test ${id}`) : undefined;
+	if (between !== undefined) {
+		await tryOut(between, [...stayed.keys()]);
+	}
 	const two = await run();
 	const last = await keep(`after the second run of the test ${id}`);
 	const again = byPath(await points.since(before, [...one.changed, ...two.changed]));
@@ -160,21 +181,47 @@ async function onceMore(points: IJobPoints, keep: (title: string) => Promise<str
 	const lost = others.length ? await points.putBack(after, others, true) : undefined;
 	if (ofTest.length) {
 		const maybe = ofTest.filter(p => !named(p) && !twins.has(p));
-		const textInTwo = maybe.filter(p => again.get(p)?.after !== undefined && other.has(p));
+		const textInTwo = maybe.filter(p => hasText(again.get(p)) && other.has(p));
 		// (AnyAgent ends before the user was told of it: the text of the second run is named too)
-		const told = last !== undefined ? await points.tryOut(before, last, textInTwo) : undefined;
-		const problem = await points.putBack(before, ofTest, true);
-		const still = problem ? byPath(await points.since(before, ofTest)) : undefined;
-		const inOne = maybe.filter(p => !still?.has(p) && first.get(p)?.after !== undefined);
-		const inTwo = textInTwo.filter(p => !still?.has(p));
-		const then = inOne.length ? await points.release(after, `after the test ${id}, which changed ${inOne.length === 1 ? 'a file' : 'files'} somebody else may have saved`, inOne) : undefined;
-		const later = inTwo.length && last !== undefined ? await points.release(last, `after the second run of the test ${id}, which changed ${inTwo.length === 1 ? 'a file' : 'files'} somebody else may have saved`, inTwo) : undefined;
-		const where = then !== undefined && later !== undefined && then !== later ? `restore points ${then} (after the first run) and ${later} (after the second)` : `restore point ${then ?? later}`;
-		note([
-			`The test ${id} itself changed ${someNames(ofTest)}. ${problem ?? 'It was put back to what it was before the test.'}`,
-			...(then ?? later) !== undefined ? [`Should somebody else have saved ${someNames([...new Set([...inOne, ...inTwo])])} just then: that text is in ${where}.`] : []
-		].join(' '));
-		await told?.();
+		if (last !== undefined) {
+			await tryOut(last, textInTwo);
+		}
+		const own = ofTest.filter(p => !stayed.has(p));
+		const problems = own.length ? [await points.putBack(before, own, true)] : [];
+		/** Somebody saved it between the two runs, so it does not go back to what it was before them. */
+		const saved: string[] = [];
+		for (const p of ofTest.filter(p => stayed.has(p))) {
+			const problem = await points.putBack(before, [p], true);
+			if (problem && between !== undefined && !await points.putBack(between, [p], true)) {
+				saved.push(p);
+			} else {
+				problems.push(problem);
+			}
+		}
+		const problem = problems.filter(x => x).join(' ');
+		const back = ofTest.filter(p => !saved.includes(p));
+		const still = problem ? byPath(await points.since(before, back)) : undefined;
+		const copies: { readonly point: string | undefined; readonly when: string; readonly files: readonly string[] }[] = [
+			{ point: after, when: 'after the first run', files: maybe.filter(p => !still?.has(p) && !saved.includes(p) && hasText(first.get(p))) },
+			{ point: between, when: 'between the two runs', files: back.filter(p => hasText(stayed.get(p))) },
+			{ point: last, when: 'after the second run', files: textInTwo.filter(p => !still?.has(p) && !saved.includes(p)) }
+		];
+		const said: string[] = [];
+		for (const { point, when, files } of copies) {
+			const n = files.length && point !== undefined ? await points.release(point, `${when} of the test ${id}, which changed ${files.length === 1 ? 'a file' : 'files'} somebody else may have saved`, files) : undefined;
+			if (n !== undefined) {
+				said.push(`what ${someNames(files)} ${files.length === 1 ? 'was' : 'were'} ${when} is in restore point ${n}`);
+			}
+		}
+		if (back.length) {
+			note([
+				`The test ${id} itself changed ${someNames(back)}. ${problem || 'It was put back to what it was before the test.'}`,
+				...said.length ? [`Should somebody else have saved it just then: ${said.join('; ')}.`] : []
+			].join(' '));
+		}
+		if (saved.length) {
+			note(`The test ${id} itself changed ${someNames(saved)}, and somebody else saved it between its two runs. So it is again what it was then.`);
+		}
 	}
 	const once = token.isCancellationRequested ? 'and then the run was stopped' : 'and not when it ran once more';
 	if (deleted.length) {

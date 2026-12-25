@@ -73,9 +73,10 @@ export interface IJobPoints {
 	release(point: string, keepAs?: string, files?: readonly string[]): Promise<number | undefined>;
 	/**
 	 * Right before these files go back to `before` only to try something out: when AnyAgent ends before the result is
-	 * called, its next start brings them to what they are at `after`.
+	 * called, its next start brings them to what they are at `after`. `work`: whose work is taken away for that, as the
+	 * user reads it (without it: a test runs once more).
 	 */
-	tryOut(before: string, after: string, paths: readonly string[]): Promise<() => Promise<void>>;
+	tryOut(before: string, after: string, paths: readonly string[], work?: string): Promise<() => Promise<void>>;
 }
 
 export interface ICheckCommandResult {

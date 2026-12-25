@@ -242,31 +242,28 @@ export class Acceptance {
 			}
 			const now = await host.points.keep(`before the change of ${id} is taken back`);
 			// (when AnyAgent ends meanwhile, the work is there again after its next start)
-			const over = now === undefined ? undefined : await host.points.tryOut(from.before!, now, paths);
+			const over = now === undefined ? undefined : await host.points.tryOut(from.before!, now, paths, host.mask(`the work of "${t.title}"`));
 			let problem: string | undefined;
 			let after: IBroken[];
+			let harm: IBroken | undefined;
 			try {
 				problem = await host.points.putBack(from.before!, paths);
 				after = await this.runAgain(left.filter(x => x !== t), 1);
+				harm = fails.find(b => !after.some(a => a.c === b.c));
+				if (token.isCancellationRequested || !harm) {
+					// it fails for another reason: the change stays put back
+					const lost = now === undefined ? 'no copy of it could be kept.' : await host.points.putBack(now, paths);
+					if (lost) {
+						store.add({ e: 'note', text: `The change of ${id} was taken away for a try, and not all of it could be brought back: ${lost}` });
+					}
+					continue;
+				}
 			} catch (err) {
-				try {
-					await (now === undefined ? undefined : host.points.putBack(now, paths));
-				} finally {
-					await over?.();
-				}
+				await (now === undefined ? undefined : host.points.putBack(now, paths));
 				throw err;
-			}
-			const harm = fails.find(b => !after.some(a => a.c === b.c));
-			if (token.isCancellationRequested || !harm) {
-				// it fails for another reason: the change stays put back
-				const lost = now === undefined ? 'no copy of it could be kept.' : await host.points.putBack(now, paths);
+			} finally {
 				await over?.();
-				if (lost) {
-					store.add({ e: 'note', text: `The change of ${id} was taken away for a try, and not all of it could be brought back: ${lost}` });
-				}
-				continue;
 			}
-			await over?.();
 			if (problem) {
 				store.add({ e: 'note', text: `Not everything could be put back for ${id}: ${problem}` });
 			}

@@ -583,7 +583,7 @@ export class RestorePointRun {
 				await this.save();
 				return point.n;
 			}),
-			tryOut: (before, after, paths) => this.tryOut(before, after, paths),
+			tryOut: (before, after, paths, work) => this.tryOut(before, after, paths, work),
 			since: (point, paths) => this.order.queue(() => this.since(point, paths)),
 			putBack: async (point, paths, proven) => {
 				const { done, said } = await this.order.queue(() => this.putBack(point, paths, !!proven));
@@ -607,7 +607,7 @@ export class RestorePointRun {
 	}
 
 	/** IJobPoints.tryOut */
-	private async tryOut(before: string, after: string, paths: readonly string[]): Promise<() => Promise<void>> {
+	private async tryOut(before: string, after: string, paths: readonly string[], work?: string): Promise<() => Promise<void>> {
 		const [from, to] = [before, after].map(ref => this.pointNamed(ref).point);
 		const files = [...new Set(paths)].filter(p => Object.hasOwn(this.index.files, p) && !this.index.files[p].never);
 		if (!from || !to || !files.length) {
@@ -617,7 +617,7 @@ export class RestorePointRun {
 		const holding = this.holding ??= { over: this.host.hold?.(this.index.id) ?? Promise.resolve(undefined), tries: 0 };
 		holding.tries++;
 		await holding.over;
-		const now: IRestoreTry = { before: from.n, after: to.n, files };
+		const now: IRestoreTry = { before: from.n, after: to.n, files, ...(work ? { work } : {}) };
 		const set = (tries: IRestoreTry[]) => this.inOrder(async () => {
 			this.index.tries = tries.length ? tries : undefined;
 			await this.save();
@@ -641,10 +641,7 @@ export class RestorePointRun {
 	private endTries(): Promise<Pick<IBroughtBack, 'text' | 'files'> | undefined> {
 		return this.order.queue(async () => {
 			const back: string[] = [];
-			const since: string[] = [];
-			const left: string[] = [];
-			const other: string[] = [];
-			const kept = new Set<number>();
+			const said: string[] = [];
 			// (going back makes points too)
 			this.index.tries?.forEach(t => this.inUse.set(t.after, 1));
 			// (a test may be tried out while the work of a task is: what was first taken away comes back first)
@@ -662,35 +659,30 @@ export class RestorePointRun {
 						(now.hash !== NOT_KEPT && now.hash === at(from, path) ? still : changed).push(path);
 					}
 				}
-				const inTest = changed.filter(p => back.includes(p));
-				if (inTest.length) {
-					other.push(`${this.names(inTest)} had another text while the test ran: it is in restore point ${point.n}.`);
-				}
-				since.push(...changed.filter(p => !back.includes(p)));
-				const r = await this.goBack(point, still, { tool: false, proven: true, again: true });
-				back.push(...r.done.map(f => f.path));
-				left.push(...r.failed ? [r.failed] : r.left);
 				if (still.length || changed.length) {
-					kept.add(point.n);
 					Object.assign(point, { kind: point.kind === 'test' ? 'saved' : point.kind });
+					const r = await this.goBack(point, still, { tool: false, proven: true, again: true });
+					said.push(this.afterTry(t, r.done.map(f => f.path), changed.filter(p => !back.includes(p)), changed.filter(p => back.includes(p)), r.failed ? [r.failed] : r.left));
+					back.push(...r.done.map(f => f.path));
 				}
 			}
 			this.index.tries = undefined;
 			await this.save();
-			if (!kept.size) {
-				return undefined;
-			}
-			const points = `restore point${kept.size > 1 ? 's' : ''} ${[...kept].join(', ')}`;
-			const text = [
-				'AnyAgent was closed or stopped working while a test was tried out, and for that time some files were as before the test.',
-				back.length ? `As they were just before that again: ${this.names(back)}. Nobody can tell whether the test wrote that or somebody saved it, so look whether you want it.` : '',
-				since.length ? `${this.names(since)} ${since.length > 1 ? 'were changed since, so they stay as they are' : 'was changed since, so it stays as it is'} now.` : '',
-				left.length ? `Not brought back: ${left.slice(0, 10).join('; ')}.` : '',
-				back.length ? `What they were is also in ${points}.` : `What ${since.length + left.length > 1 ? 'they were' : 'it was'} just before that is in ${points}.`,
-				...other
-			].filter(x => x).join(' ');
-			return { text, files: back };
+			return said.length ? { text: said.join(' '), files: back } : undefined;
 		});
+	}
+
+	/** What the user reads: these files are as they were again, somebody changed those since, `other`: they are as the work left them, and had another text while a test ran. */
+	private afterTry(t: IRestoreTry, back: readonly string[], since: readonly string[], other: readonly string[], left: readonly string[]): string {
+		const [names, one] = [(paths: readonly string[]) => this.names(paths), (paths: readonly string[]) => paths.length === 1];
+		return [
+			`AnyAgent was closed or stopped working while ${t.work ? `${t.work} was taken away for a try` : 'a test was tried out, and for that time some files were as before the test'}.`,
+			back.length ? t.work ? `It is there again: ${names(back)}.` : `As ${one(back) ? 'it was' : 'they were'} just before that again: ${names(back)}. Nobody can tell whether the test wrote that or somebody saved it, so look whether you want it.` : '',
+			since.length ? `${names(since)} ${one(since) ? 'was changed since, so it stays as it is' : 'were changed since, so they stay as they are'} now.` : '',
+			other.length ? `${names(other)} had another text while the test ran.` : '',
+			left.length ? `Not brought back: ${left.slice(0, 10).join('; ')}.` : '',
+			`A copy from just before that is in restore point ${t.after}.`
+		].filter(x => x).join(' ');
 	}
 
 	private pointOf(n: unknown): IRestorePoint | undefined {
@@ -802,7 +794,10 @@ export class RestorePointRun {
 		const left = paths.filter(p => this.index.files[p].why).map(p => this.named(p));
 		const used = paths.length > 0;
 		const points = this.index.points.filter(p => p.kind !== 'test');
-		const shown = [points[0], ...points.slice(1).slice(1 - RESTORE_LIMITS.listed)];
+		// (tests keep points for the user too: they must not push the points of the work out of the list)
+		const saved = points.slice(1).filter(p => p.kind === 'saved').slice(-RESTORE_LIMITS.listedSaved);
+		const work = points.slice(1).filter(p => p.kind !== 'saved').slice(1 + saved.length - RESTORE_LIMITS.listed);
+		const shown = [points[0], ...[...work, ...saved].sort((a, b) => a.n - b.n)];
 		return {
 			success: true,
 			points: used ? shown.map(p => `${p.n}: ${pointTitle(p)}${p.kind === 'start' ? '' : ` (${this.names(Object.keys(p.files))})`}`) : [],

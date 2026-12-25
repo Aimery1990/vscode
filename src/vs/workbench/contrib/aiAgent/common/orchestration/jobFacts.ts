@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { getOrSet } from '../../../../../base/common/map.js';
 import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
 import { IAgentToolCall, IAgentToolOutcome } from '../agentLoop.js';
 import { fileChangeItem, IAiAgentChange } from '../aiAgentChanges.js';
@@ -377,15 +378,15 @@ export class JobFacts {
 	 * `shared`: a file that is only known to have changed while another command ran too. Each task has its own of these.
 	 */
 	asides(task?: string): IAside[] {
-		/** What a call works on by name. */
-		const known = new Set<string>();
+		/** What the calls of which tasks work on by name, or made. */
+		const known = new Map<string, Set<string>>();
 		const sure = new Map<string, IAside & { readonly task: string }>();
 		const maybe: (IAside & { readonly task: string })[] = [];
 		for (const f of this.list(undefined)) {
 			const data = (p: string) => !isOwnCode(p) && !KEPT_BY_TOOLS.test(p.replaceAll('\\', '/'));
 			f.aside.filter(p => data(p) && !known.has(p) && !sure.has(p)).forEach(path => sure.set(path, { path, command: f.call, task: f.task }));
-			maybe.push(...f.shared.filter(data).map(path => ({ path, command: f.call, task: f.task, shared: true as const })));
-			f.files.filter(p => !f.aside.includes(p) && !f.shared.includes(p)).forEach(p => known.add(p));
+			maybe.push(...f.shared.filter(p => data(p) && !known.get(p)?.has(f.task)).map(path => ({ path, command: f.call, task: f.task, shared: true as const })));
+			f.files.filter(p => !f.aside.includes(p) && !f.shared.includes(p)).forEach(p => getOrSet(known, p, new Set<string>()).add(f.task));
 		}
 		const of = (a: { readonly task: string }) => task === undefined || a.task === task;
 		const out = [...sure.values()].filter(of);

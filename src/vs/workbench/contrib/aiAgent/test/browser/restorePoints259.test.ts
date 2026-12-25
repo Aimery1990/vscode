@@ -131,6 +131,32 @@ suite('CI-259 restore points of the files a run changed', () => {
 		assert.match(String((await use(run, { action: 'restore', point: 2 })).data.note), /already as at point 2/);
 	});
 
+	test('many points that tests kept for the user: the list has the newest ones, and still the points of the work', async () => {
+		const d = disk();
+		await d.write('/proj/a.ts', 'a0');
+		const run = await RestorePointRun.open(host(d), 'card', undefined);
+		const job = run.forJob(() => { });
+		await change(d, run, { '/proj/a.ts': 'a1' });
+		await run.keep('item 1 (Page)');
+		for (let i = 1; i <= RESTORE_LIMITS.listed + 5; i++) {
+			await change(d, run, { '/proj/a.ts': `by the test ${i}` });
+			await job.release((await job.keep('after the test', true))!, `after the test ${i}`, ['/proj/a.ts']);
+		}
+		await change(d, run, { '/proj/a.ts': 'a2' });
+		await run.keep('item 2 (Notes)');
+		const points = (await use(run, { action: 'list' })).data.points as string[];
+		const last = RESTORE_LIMITS.listed + 5;
+		assert.deepStrictEqual(points.map(p => p.replace(/^\d+: | \(a\.ts\)$/g, '')), ['before your first change', 'after item 1 (Page)', ...[4, 3, 2, 1, 0].map(n => `after the test ${last - n}`), 'after item 2 (Notes)']);
+		assert.deepStrictEqual(points.map(p => parseInt(p)), points.map(p => parseInt(p)).sort((a, b) => a - b));
+		// many points of the work: the newest ones, and no more than the limit
+		for (let i = 3; i <= RESTORE_LIMITS.listed + 5; i++) {
+			await change(d, run, { '/proj/a.ts': `a${i}` });
+			await run.keep(`item ${i}`);
+		}
+		const many = (await use(run, { action: 'list' })).data.points as string[];
+		assert.deepStrictEqual([many.length, many[0], many.filter(p => p.includes('the test')).length, many.at(-1)!.includes(`item ${RESTORE_LIMITS.listed + 5}`)], [RESTORE_LIMITS.listed, '1: before your first change', RESTORE_LIMITS.listedSaved, true]);
+	});
+
 	test('a file somebody else changed since is not overwritten; the others are put back; a later build on it is said', async () => {
 		const d = disk();
 		await d.write('/proj/a.ts', 'a0');

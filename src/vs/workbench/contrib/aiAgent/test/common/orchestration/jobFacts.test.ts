@@ -74,6 +74,13 @@ suite('Agent engine: what the calls of a job really did', () => {
 		assert.deepStrictEqual([d.facts.asides(), d.facts.asides('T1'), d.facts.asides('T2')], [[{ path, command: 'node try.js' }], [shared('npm test')], [{ path, command: 'node try.js' }]]);
 	});
 
+	test('a file the task makes itself, made again beside a command of another task: it is no surprise in this one', () => {
+		const path = '/p/data/out.json';
+		const both = { changedFiles: [path], overwrittenBeside: [path] };
+		const c = calls().run('node gen.js', 0, 'ok', { made: [path], changedFiles: [path] }).run('node gen.js', 0, 'ok', both).run('npm test', 0, 'ok', both, 'T2');
+		assert.deepStrictEqual([c.facts.asides('T1'), c.facts.asides('T2')], [[], [{ path, command: 'npm test', shared: true }]]);
+	});
+
 	test('a command in the background: what it works on by name is known when its result is looked at', () => {
 		const files = { changedFiles: ['/p/out.csv', '/p/books.json'], overwritten: ['/p/out.csv', '/p/books.json'] };
 		const c = calls().add(RUN, { command: 'node gen.js > out.csv', background: true }, { text: '{ "success": true, "background_id": "bg1" }' }).add(RUN, { background_id: 'bg1', wait_sec: 60 }, { text: '{ "success": true, "exit_code": 0 }', ...files });
