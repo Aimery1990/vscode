@@ -108,3 +108,8 @@ export function claimState(claim: string, text: string, calls: IChangeCalls): 'u
 export function answerWrongMessage(wrong: string): string {
 	return `Your answer cannot be given like this: ${wrong}\n\nWrite the whole answer again. The user has not seen this one, so say nothing about a correction. Say only what was really done and what came out.`;
 }
+
+/** The answer the user reads at the end leaves out what was asked for. */
+export function answerLacksMessage(lines: readonly string[]): string {
+	return `The user asked for this too, and the answer does not say it:\n${lines.map(l => `- ${l}`).join('\n')}\nWrite the whole answer again, with it.`;
+}

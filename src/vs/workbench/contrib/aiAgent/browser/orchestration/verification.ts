@@ -459,6 +459,13 @@ export class Verification {
 		return token.isCancellationRequested ? undefined : wrong;
 	}
 
+	/** Which of these lines the last text for the user does not say; without a verdict on one it counts as not said. */
+	async notSaid(lines: readonly string[], text: string, token: CancellationToken): Promise<readonly string[]> {
+		const cases = lines.map((l, i): IJobCase => ({ id: `C${i + 1}`, covers: l, what: l, how: 'answer', kind: 'new', by: 'program', at: '' }));
+		const reply = cases.length ? await this.read(undefined, undefined, cases, text, '', token) : undefined;
+		return lines.filter((_, i) => reply?.results.find(r => r.id === cases[i].id)?.got !== 'pass');
+	}
+
 	/** The same as a message to whoever wrote it, once: a second correction rarely says anything better. */
 	async sendBack(task: IJobTask | undefined, text: string, worker: IJobWorkerHost, token: CancellationToken): Promise<string | undefined> {
 		const wrong = await this.checkAnswer(task, text, worker, token);

@@ -10,9 +10,9 @@ import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { nextTaskId, quotedIn } from '../../common/orchestration/jobGraph.js';
 import { countedCases, currentAttempt, ICaseOutcome, IJobCase, IJobRequirement, IJobTask, leafTasks, outcomeOf, planSteps, RequirementState, taskOf, taskOfId } from '../../common/orchestration/jobModel.js';
 import { acceptRequest, IAcceptReply, readAccept } from '../../common/orchestration/jobPrompts.js';
-import { isNotNeeded } from '../../common/orchestration/jobText.js';
+import { isNotNeeded, onlyTold } from '../../common/orchestration/jobText.js';
 import { ACCEPT_PROMPT } from '../../common/orchestration/rolePrompts.js';
-import { oneLine, wordsOf } from '../../common/orchestration/textParts.js';
+import { inOneLine, oneLine, wordsOf } from '../../common/orchestration/textParts.js';
 import { PointCheck } from './pointCheck.js';
 import { IJobEngine } from './taskWorker.js';
 
@@ -47,6 +47,8 @@ const POINTS_PER_TASK = 4;
 const inGroups = <T>(list: readonly T[], size: number): T[][] => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
 
 const isTest = (path: string) => /(?:^|[\\/_.-])(?:tests?|spec|examples?)(?:[\\/_.-]|$)/i.test(path);
+/** (a page docs/spec.md is no test, and an example is data) */
+const isTestCode = (path: string) => /(?:^|[\\/_.-])tests?(?:[\\/_.-]|$)|[_.-]spec\.\w+$/i.test(path);
 
 type Verdict = IAcceptReply['requirements'][number];
 
@@ -61,7 +63,7 @@ const brokenOf = (t: IJobTask, c: IJobCase, r: ICaseOutcome): IBroken => ({ t, c
 /** In the reason of a task: each line after it names a fault. */
 const FAULTS = 'The faults now (what is wrong, not what is wanted):';
 /** The title of a task for several points; each stands in full under Expected. */
-const titleOf = (points: readonly string[]) => points.length > 1 ? points.map(p => oneLine(p, 70)).join('; ') : points[0];
+const titleOf = (points: readonly string[]) => points.length > 1 ? inOneLine(points.map(p => oneLine(p, 70))) : points[0];
 /**
  * A command tried what this task made. Who reads the finished work often says that something was never run although a test
  * did it (measured: in most of the replies), so where one ran this is not repeated to the user.
@@ -87,10 +89,19 @@ export class Acceptance {
 	/** The newest verdict on each requirement. */
 	private readonly said = new Map<string, Verdict>();
 
+	/** What the user only wants to be told and no result says in full, and those of them that were answered again already. */
+	private owed: readonly string[] = [];
+	private readonly answered = new Set<string>();
+
 	private readonly points: PointCheck;
 
 	constructor(private readonly e: IJobEngine) {
 		this.points = new PointCheck(e);
+	}
+
+	/** What only the final answer can give now: it is checked for it. */
+	leftToTheAnswer(): readonly IJobRequirement[] {
+		return this.e.store.job.requirements.filter(r => this.owed.includes(r.id) && (r.state === 'partly' || r.state === 'not_met'));
 	}
 
 	/** One task of one step: its own check was the acceptance. */
@@ -133,9 +144,14 @@ export class Acceptance {
 		this.points.open().forEach(p => this.stays(this.nearest(p.point), `${oneLine(p.point, 140)} (${oneLine(p.why)})`));
 		// (what a task brings that waits for the user, or that failed, is open with that task: nobody else does it meanwhile)
 		const waits = (id: string) => leafTasks(job).some(t => t.serves.includes(id) && t.state !== 'completed' && !isNotNeeded(t));
+		const lacking = (reply?.requirements ?? []).filter(r => r.state !== 'met' && r.missing && !waits(r.id));
+		const told = onlyTold(job).map(r => r.id);
+		const toSay = lacking.filter(r => r.told && told.includes(r.id));
+		this.owed = toSay.map(r => r.id);
 		const missing = [
-			...(reply?.requirements ?? []).filter(r => r.state !== 'met' && r.missing && !waits(r.id)).map(r => ({ what: r.missing, quote: r.quote, requirement: r.id })),
-			...(reply?.leftOut ?? []).map(l => ({ ...l, requirement: undefined }))
+			...lacking.filter(r => !toSay.includes(r)).map(r => ({ what: r.missing, quote: r.quote, requirement: r.id })),
+			// (often the same is named once more as left out)
+			...(reply?.leftOut ?? []).filter(l => !toSay.some(r => quotedIn(l.quote, r.quote) || quotedIn(r.quote, l.quote))).map(l => ({ ...l, requirement: undefined }))
 		].map(m => ({ ...m, by: this.covering(m.what) }));
 		// (what is put right anyway is not put back as well: seen in the real program, both named the wrong order of one list)
 		const undo = (reply?.changed ?? []).filter(c => !this.covering(c.what) && !c.files.every(f => this.undone.has(f)) && !missing.some(m => saysIt([...wordsOf(c.what)], wordsOf(m.what))));
@@ -147,6 +163,8 @@ export class Acceptance {
 			...(again ? [] : inGroups([...groupByMap(broken, sameTest).values()], POINTS_PER_TASK).map(tests => this.addRepair(tests))),
 			...(goesOn ? [...inGroups(fresh, POINTS_PER_TASK).map(points => this.addMissing(points)), ...undo.map(c => this.addUndo(c))] : [])
 		];
+		// (what the user only wants to be told is answered again when all the work is done, once: it may be about this work)
+		added.push(...(added.length ? [] : toSay.filter(r => !this.answered.has(r.id)).map(r => this.addAnswer(r))));
 		// what was left out belongs to no verdict: nobody would hear of it
 		missing.filter(m => m.requirement === undefined && (m.by ? m.by.state === 'completed' : !goesOn)).forEach(m => this.stays(this.nearest(m.what), m.what));
 		this.fromTasks();
@@ -302,7 +320,7 @@ export class Acceptance {
 		const request = [job.request, host.rules ?? '', ...known.map(k => k.text), ...(reply.seen ?? [])].join('\n');
 		return {
 			requirements: reply.value.requirements.map(r => r.quote && !quotedIn(r.quote, request) ? { ...r, quote: '' } : r), leftOut: reply.value.leftOut.filter(l => quotedIn(l.quote, request)),
-			changed: reply.value.changed.map(c => ({ what: c.what, was: host.mask(c.was), files: files.filter(f => tookOut(c.was, f)).map(f => f.path) })).filter(c => c.files.length)
+			changed: reply.value.changed.map(c => ({ what: c.what, was: host.mask(c.was), files: files.filter(f => tookOut(c.was, f)).map(f => f.path) })).filter(c => !c.files.every(isTestCode))
 		};
 	}
 
@@ -354,6 +372,15 @@ export class Acceptance {
 		});
 	}
 
+	private addAnswer(v: Verdict): string {
+		const r = this.e.store.job.requirements.find(x => x.id === v.id)!;
+		this.answered.add(r.id);
+		return this.addTask({
+			title: `Answer again: ${r.title}`, serves: [r.id], doneWhen: r.doneWhen.length ? r.doneWhen : [r.title], changes: [], output: 'answer',
+			why: `More was done since this was answered, or the answer was not complete. The check of the finished work found: ${v.missing}\nLook at what is there now and give the whole answer: it takes the place of the earlier one.`
+		});
+	}
+
 	private addUndo(c: IReview['changed'][number]): string {
 		c.files.forEach(f => this.undone.add(f));
 		const id = this.addTask({
@@ -364,10 +391,10 @@ export class Acceptance {
 		return id;
 	}
 
-	private addTask(t: Pick<IJobTask, 'title' | 'why' | 'serves' | 'doneWhen' | 'changes' | 'repairs' | 'broke' | 'proofs'>): string {
+	private addTask(t: Pick<IJobTask, 'title' | 'why' | 'serves' | 'doneWhen' | 'changes' | 'repairs' | 'broke' | 'proofs'> & Partial<Pick<IJobTask, 'output'>>): string {
 		const { store } = this.e;
 		const id = nextTaskId(store.job);
-		store.add({ e: 'task', id, ...t, output: 'change', size: 'small', by: 'acceptance' });
+		store.add({ e: 'task', id, output: 'change', ...t, size: 'small', by: 'acceptance' });
 		return id;
 	}
 
@@ -391,7 +418,7 @@ export class Acceptance {
 			if (r.state !== 'dropped' && mine.every(t => t.state === 'completed' || t.state === 'cancelled') && mine.some(t => t.state === 'completed')) {
 				const said = this.said.get(r.id);
 				const left = this.left.get(r.id) ?? [];
-				this.set(r, left.length && said?.state !== 'not_met' ? 'partly' : said?.state ?? 'met', [...left, said?.missing].filter(x => x).join('; '),
+				this.set(r, left.length && said?.state !== 'not_met' ? 'partly' : said?.state ?? 'met', inOneLine([...left, said?.missing ?? ''].filter(x => x)),
 					said ? said.untested && !mine.some(wasRun) ? `Not tried by running it: ${said.untested}` : undefined : byItself ? undefined : NOT_REVIEWED);
 			}
 		}

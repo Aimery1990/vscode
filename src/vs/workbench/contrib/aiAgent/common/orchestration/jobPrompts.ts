@@ -6,9 +6,10 @@ import { isWindows } from '../../../../../base/common/platform.js';
 import { withLastQuote } from './checkText.js';
 import { atOdds, gainOf, IJudgeReply } from './jobControl.js';
 import { JobFacts } from './jobFacts.js';
-import { CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, taskOf, taskOfId } from './jobModel.js';
-import { isNotNeeded, openPoints, uncheckedPoints } from './jobText.js';
-import { bullets, cutMiddle, cutStart, listed, oneLine, said, saidList, saidObjects, section, textKey, wordsOf } from './textParts.js';
+import { plain } from './jobGraph.js';
+import { CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobRequirement, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, taskOf, taskOfId } from './jobModel.js';
+import { answeredAgain, isNotNeeded, onlyTold, openPoints, uncheckedPoints } from './jobText.js';
+import { bullets, cutMiddle, cutStart, listed, oneLine, said, saidList, saidObjects, section, wordsOf } from './textParts.js';
 
 /*
  * AI-07: what the Planner, the Verifier, the Judge and the Writer read, and how their replies are read (their prompts are
@@ -232,7 +233,7 @@ export function readCases(json: Record<string, unknown>, step: Pick<IJobStep, 'i
 /** The line of Expected a case means: its number, the same words, else the one it shares the most words with, else the first. */
 function nearestLine(covers: string, what: string, expected: readonly string[]): string {
 	const n = Number(/^(?:line\s*)?(\d+)\.?$/i.exec(covers)?.[1]);
-	const same = expected.find(e => textKey(e) === textKey(covers));
+	const same = expected.find(e => plain(e) === plain(covers));
 	if (same || n >= 1 && n <= expected.length) {
 		return same ?? expected[n - 1];
 	}
@@ -288,7 +289,7 @@ const filesNow = (files: readonly INamedText[] | undefined) => (files ?? []).map
 
 /** `task` undefined: a text about the whole job. */
 export function checkRequest(job: IJob, t: IJobTask | undefined, step: IJobStep | undefined, cases: readonly IJobCase[], o: ICheckMaterial): string {
-	const points = cases.map(c => `${step ? caseRef(step, c.id) : c.id}: ${c.what}${textKey(c.what) === textKey(c.covers) ? '' : `\n  It has to show: ${c.covers}`}`).join('\n');
+	const points = cases.map(c => `${step ? caseRef(step, c.id) : c.id}: ${c.what}${plain(c.what) === plain(c.covers) ? '' : `\n  It has to show: ${c.covers}`}`).join('\n');
 	const known = o.known.filter(k => k.kind !== 'project').map(k => `--- ${k.name} ---\n${k.text.trim()}`).join('\n\n');
 	return ask([
 		theRequest(job), theRules(job), section('WHAT IS KNOWN', cutMiddle(known, LIMITS.documents)),
@@ -556,7 +557,7 @@ export function readPointCheck(json: Record<string, unknown>, which: readonly nu
 
 export interface IAcceptReply {
 	/** `missing`: what of it is not there or wrong; `quote`: the words that ask for it (the caller looks whether they are there); `untested`: what nobody tried by running it. */
-	readonly requirements: readonly { readonly id: string; readonly state: RequirementState; readonly missing: string; readonly quote: string; readonly untested: string }[];
+	readonly requirements: readonly { readonly id: string; readonly state: RequirementState; readonly missing: string; readonly quote: string; readonly untested: string; /** Missing is only that the user is told it. */ readonly told?: boolean }[];
 	/** Asked for, and not there: each with the words of the request or a document (the caller looks whether they are there). */
 	readonly leftOut: readonly { readonly what: string; readonly quote: string }[];
 	/** Works in another way now, or is gone, though nobody asked for it; `was`: the old line (the caller looks whether it stood there). */
@@ -582,7 +583,7 @@ function tasksText(job: IJob): string {
 		const tested = planSteps(t).flatMap(s => countedCases(s).map(c => ({ c, r: outcomeOf(s.attempts[s.attempts.length - 1], c.id) }))).filter(x => x.r && x.c.how !== 'auto');
 		return [
 			`${t.id} (for ${t.serves.join(', ') || 'nothing named'}): ${t.title} - ${t.state}${t.state !== 'completed' && t.stateWhy ? `: ${t.stateWhy}` : ''}`,
-			t.result ? `   result: ${under(cutMiddle(t.result, LIMITS.taskSays))}` : '',
+			answeredAgain(job, t) ? `   (answered again by ${answeredAgain(job, t)!.id}: only that counts)` : t.result ? `   result: ${under(cutMiddle(t.result, LIMITS.taskSays))}` : '',
 			...tested.map(({ c, r }) => `   ${RAN[r!.got]}: ${under(cutMiddle(c.what, LIMITS.taskTest))}`),
 			t.state === 'completed' && !tested.length && t.output === 'change' ? '   (nothing was tested)' : ''
 		].filter(x => x).join('\n');
@@ -590,15 +591,20 @@ function tasksText(job: IJob): string {
 }
 
 export function acceptRequest(job: IJob, o: IAcceptMaterial): string {
+	const told = onlyTold(job).map(r => r.id);
 	return ask([
 		theRequest(job), section('THE RULES', cutMiddle(bullets(job.constraints), LIMITS.rules)),
 		...o.known.filter(k => k.kind !== 'project').map(k => section(`DOCUMENT ${k.name}`, cutMiddle(k.text, LIMITS.document))),
 		section('THE REQUIREMENTS', job.requirements.map(r => [`${r.id}: ${r.title}`, ...r.doneWhen.map(d => `   done when: ${d}`)].join('\n')).join('\n')),
+		section('THE FINAL ANSWER', told.length ? `Nobody wrote it yet: it is made after your check, from the results of the tasks. So "the answer does not say it in one place" is no fault. When all that is missing of ${listed(told)} is something the user has to be told (a fact that no result gives, or that a result gives wrongly), "missing" begins with ANSWER: and names that fact. When something in the files is missing or wrong, it does not begin so.` : ''),
 		section('THE TASKS, WHAT THEY GAVE AND HOW THEY WERE TESTED', tasksText(job)),
 		section('EXISTING TESTS THAT NAME A CHANGED FILE', bullets(o.tests.map(t => `${t.file}: ${t.ran}`))),
 		section('THE CHANGES', o.diff || (o.files?.length ? 'What stood in these files before the work is not known. They are shown as they are now.' : '(no file was changed)')), ...filesNow(o.files)
 	], 'Check it now (JSON only).');
 }
+
+/** What the reply puts before a missing point that only the final answer has to give. */
+const TOLD = /^ANSWER\b\s*[:\uff1a]?\s*/;
 
 /** `mayLack`: a requirement without a verdict, or a fault without the words that ask for it, is no reason to ask again (it was asked for already). */
 export function readAccept(json: Record<string, unknown>, job: IJob, mayLack = false): IAcceptReply | string {
@@ -606,7 +612,7 @@ export function readAccept(json: Record<string, unknown>, job: IJob, mayLack = f
 		return 'it has no "requirements" list.';
 	}
 	const states: readonly RequirementState[] = ['met', 'partly', 'not_met'];
-	const requirements = saidObjects(json.requirements, 'id').map(r => ({ id: said(r.id).toUpperCase(), state: states.find(s => s === said(r.state).toLowerCase().replace(/[\s-]+/g, '_')), missing: said(r.missing), quote: said(r.quote), untested: said(r.untested) }))
+	const requirements = saidObjects(json.requirements, 'id').map(r => ({ id: said(r.id).toUpperCase(), state: states.find(s => s === said(r.state).toLowerCase().replace(/[\s-]+/g, '_')), missing: said(r.missing).replace(TOLD, ''), quote: said(r.quote), untested: said(r.untested), ...(TOLD.test(said(r.missing)) ? { told: true } : {}) }))
 		.filter((r): r is IAcceptReply['requirements'][number] => !!r.state && job.requirements.some(x => x.id === r.id));
 	const lacks = job.requirements.filter(r => r.state !== 'dropped' && !requirements.some(x => x.id === r.id)).map(r => r.id);
 	if (lacks.length && !mayLack) {
@@ -634,8 +640,11 @@ function shares(sizes: readonly number[], max: number): number[] {
 
 const STANDS: Readonly<Record<RequirementState, string>> = { met: 'done', partly: 'partly', not_met: 'not done', open: 'not done', dropped: 'not needed' };
 
-export function writerRequest(job: IJob, o: { readonly rules?: string; readonly language?: string; readonly answerTool?: string }): string {
-	const tasks = leafTasks(job).filter(t => !isNotNeeded(t));
+/** `owed`: what the user only wants to be told and no result says in full yet: the answer itself has to. */
+export function writerRequest(job: IJob, o: { readonly rules?: string; readonly language?: string; readonly answerTool?: string; readonly owed?: readonly IJobRequirement[] }): string {
+	const tasks = leafTasks(job).filter(t => !isNotNeeded(t) && !answeredAgain(job, t));
+	const owed = o.owed ?? [];
+	const others = { ...job, requirements: job.requirements.filter(r => !owed.some(x => x.id === r.id)) };
 	const room = shares(tasks.map(t => (t.result ?? '').length), LIMITS.results);
 	const done = tasks.map((t, i) => {
 		const tested = planSteps(t).flatMap(s => countedCases(s).filter(c => c.how !== 'auto' && outcomeOf(s.attempts[s.attempts.length - 1], c.id)?.got === 'pass')).map(c => c.what);
@@ -648,9 +657,10 @@ export function writerRequest(job: IJob, o: { readonly rules?: string; readonly 
 	const back = tasks.filter(t => t.state !== 'completed').flatMap(t => t.steps.flatMap(s => s.attempts)).filter(a => a.judgment?.keep === false).flatMap(a => a.files.map(f => f.path));
 	return ask([
 		theRequest(job), section('THE RULES', cutMiddle(o.rules ?? '', LIMITS.rules)),
-		section('WHAT WAS ASKED FOR, AND HOW IT STANDS', bullets(job.requirements.map(r => `${r.title}: ${STANDS[r.state]}${[r.missing, r.state === 'met' ? r.why : ''].filter(x => x).map(x => ` (${x})`).join('')}`))),
+		section('WHAT WAS ASKED FOR, AND HOW IT STANDS', bullets(others.requirements.map(r => `${r.title}: ${STANDS[r.state]}${[r.missing, r.state === 'met' ? r.why : ''].filter(x => x).map(x => ` (${x})`).join('')}`))),
 		section('WHAT WAS DONE', done),
-		section('NOT DONE', bullets(openPoints(job))), section('COULD NOT BE TESTED', bullets(uncheckedPoints(job))),
+		section('YOUR ANSWER ITSELF HAS TO SAY THIS', bullets(owed.map(r => `${r.doneWhen.join('; ') || r.title}${r.missing ? ` (the check of the results found: ${r.missing})` : ''}`))),
+		section('NOT DONE', bullets(openPoints(others))), section('COULD NOT BE TESTED', bullets(uncheckedPoints(job))),
 		section('ASSUMED, BECAUSE NOBODY SAID IT', bullets(assumed)), section('PUT BACK AS IT WAS', bullets([...new Set(back)])),
 		section('QUESTIONS TO THE USER', bullets(openQuestions(job, true).map(q => q.question))),
 		o.language ? section('ANSWER LANGUAGE', o.language) : ''

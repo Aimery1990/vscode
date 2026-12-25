@@ -8,6 +8,7 @@ import type { IRunLogLine } from '../aiAgentRunLog.js';
 import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { applyJobEvent, AttemptStart, BlockedKind, BlockerKind, CaseHow, CaseKind, CaseResult, currentAttempt, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, IJob, IJobAction, IJobFile, IJobStep, IJobTask, JOB_ROLES, JobEnd, JobEvent, JobEventKind, JobPhase, JudgedBy, NeedKind, NeedState, newJob, planSteps, ProgressClass, ReportBy, RequirementState, StepState, TASK_STATES, taskOf, taskOfId } from './jobModel.js';
 import { ATTEMPT_LABELS, decisionWords, jobStateWords, jobSummaryLine, needWords, openPoints, planWords, questionLines, requirementWords, stateLine, stepFields, stepName, tasksInOrder, taskStateWords, uncheckedPoints, useLines, wholeIds, withNames } from './jobText.js';
+import { inOneLine } from './textParts.js';
 
 /*
  * AI-07: the job in the log of its run (aiAgentRunLog.ts), one line per event:
@@ -314,7 +315,7 @@ function stepLines(job: IJob, s: IJobStep): string[] {
 			const calls = f.label === 'Action' && a?.actions.length ? ` (call ${oneLine(callRanges(a.actions), 200)} below)` : '';
 			return [`- ${f.label}: ${say(f.text ?? f.none ?? '', 600)}${calls}`.trimEnd(), ...(f.label === 'Action' ? [] : f.lines ?? []).map(l => `  - ${say(l)}`)];
 		}),
-		...(earlier.length ? [`- Earlier attempts: ${earlier.map((x, i) => `${i + 1}. ${say(x)}`).join('; ')}`] : []),
+		...(earlier.length ? [`- Earlier attempts: ${inOneLine(earlier.map((x, i) => `${i + 1}. ${say(x)}`))}`] : []),
 		''
 	];
 }
@@ -329,7 +330,7 @@ function taskLines(job: IJob, t: IJobTask): string[] {
 		`### ${t.id} ${md(t.title, 200)}: ${state.label}`, '',
 		...stateLine(state).map(x => `- ${say(x)}`),
 		...(t.why ? [`- Why: ${say(t.why)}`] : []),
-		...(t.doneWhen.length ? [`- Done when: ${t.doneWhen.map(say).join('; ')}`] : []),
+		...(t.doneWhen.length ? [`- Done when: ${inOneLine(t.doneWhen.map(l => say(l)))}`] : []),
 		...given.map(p => {
 			const next = t.plans.find(q => q.v === p.v + 1);
 			const { why, differs } = next ? planWords(t, next) : { why: '', differs: '' };
@@ -345,7 +346,7 @@ export function jobMarkdown(job: IJob): string[] {
 	const say = (text: string, max?: number) => md(withNames(job, text, false), max);
 	const state = jobStateWords(job);
 	const summary = jobSummaryLine(job);
-	const cell = (parts: readonly string[]) => parts.map(p => say(p, 300)).join('; ') || '-';
+	const cell = (parts: readonly string[]) => inOneLine(parts.map(p => say(p, 300))) || '-';
 	const points = (label: string, lines: readonly string[]) => lines.length ? [`- ${label}:`, ...lines.map(l => `  - ${say(l)}`)] : [];
 	return [
 		'## Tasks', '',

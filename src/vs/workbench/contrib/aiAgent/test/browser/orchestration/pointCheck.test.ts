@@ -34,7 +34,7 @@ suite('AI-07 the finished work against the points of a document', () => {
 		});
 		const r = await b.run();
 		const t = r.job.tasks[1];
-		assert.deepStrictEqual([r.stopReason, b.files.get('a.txt'), r.job.tasks.length, t.title, t.doneWhen, t.serves], ['done', ALL, 2, 'Put right: 2. a.txt says big.; 10. a.txt says loud.', ['2. a.txt says big.', '10. a.txt says loud.'], ['R1']]);
+		assert.deepStrictEqual([r.stopReason, b.files.get('a.txt'), r.job.tasks.length, t.title, t.doneWhen, t.serves], ['done', ALL, 2, 'Put right: 2. a.txt says big; 10. a.txt says loud.', ['2. a.txt says big.', '10. a.txt says loud.'], ['R1']]);
 		assert.deepStrictEqual(b.story('reading'), [
 			'10 points of rules.md read: 2. a.txt says big. (The word big is not there); 10. a.txt says loud. (The word loud is not there)', '2 points of rules.md read: all right'
 		]);

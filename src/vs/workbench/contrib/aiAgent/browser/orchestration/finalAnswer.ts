@@ -4,8 +4,11 @@
 
 import { AgentLoopEvent, AgentStopReason } from '../../common/agentLoop.js';
 import { answerByCode, answerOfTask, withDoubt, withOpenPoints } from '../../common/orchestration/answerText.js';
+import { answerLacksMessage } from '../../common/orchestration/checkText.js';
+import { IJobRequirement } from '../../common/orchestration/jobModel.js';
 import { writerRequest } from '../../common/orchestration/jobPrompts.js';
 import { WRITER_PROMPT } from '../../common/orchestration/rolePrompts.js';
+import { inOneLine } from '../../common/orchestration/textParts.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
 import { IJobEngine } from './taskWorker.js';
 
@@ -20,7 +23,8 @@ const WRITER_TURNS = 6;
 const WRITER = 'answer';
 
 export class FinalAnswer {
-	constructor(private readonly e: IJobEngine) { }
+	/** `owed`: what the user only wants to be told and no result says in full: this answer has to, and it is read for it. */
+	constructor(private readonly e: IJobEngine, private readonly owed: readonly IJobRequirement[] = []) { }
 
 	async give(stopped: AgentStopReason | undefined): Promise<string> {
 		const { store } = this.e;
@@ -35,6 +39,21 @@ export class FinalAnswer {
 		return text.trim() ? withOpenPoints(text, store.job) : answerByCode(store.job);
 	}
 
+	/** Reads the text for what it owes, and says so of each requirement. What it does not say is returned. */
+	private async isSaid(text: string): Promise<readonly string[]> {
+		const { checks, store, token } = this.e;
+		const lines = (r: IJobRequirement) => r.doneWhen.length ? r.doneWhen : [r.title];
+		const lacks = await checks.notSaid(this.owed.flatMap(lines), text, token);
+		for (const r of token.isCancellationRequested ? [] : this.owed) {
+			const open = lines(r).filter(l => lacks.includes(l));
+			const state = open.length ? 'partly' : 'met';
+			if (r.state !== state || r.missing !== (inOneLine(open) || undefined)) {
+				store.add({ e: 'req_state', id: r.id, state, ...(open.length ? { missing: inOneLine(open) } : {}) });
+			}
+		}
+		return lacks;
+	}
+
 	private async write(): Promise<string> {
 		const { host, store, budget, transport, token, checks } = this.e;
 		const { answerTool } = host.options;
@@ -44,17 +63,18 @@ export class FinalAnswer {
 		/** What is wrong with the text, once. What is still wrong after that is told to the user. */
 		const wrong = async (text: string) => {
 			if (corrected) {
-				doubt = await checks.checkAnswer(undefined, text, worker, token);
+				[doubt] = await Promise.all([checks.checkAnswer(undefined, text, worker, token), this.isSaid(text)]);
 				return undefined;
 			}
 			corrected = true;
-			return checks.sendBack(undefined, text, worker, token);
+			const [problem, lacks] = await Promise.all([checks.sendBack(undefined, text, worker, token), this.isSaid(text)]);
+			return [problem, lacks.length ? answerLacksMessage(lacks) : ''].filter(x => x).join('\n\n') || undefined;
 		};
 		let started = 0;
 		try {
 			const result = await runAgentLoop(transport, {
 				provider: host.provider, systemPrompt: WRITER_PROMPT, effort: host.loop.effort, reach: host.loop.reach, languageRule: host.loop.languageRule,
-				userMessage: writerRequest(store.job, { rules: host.rules, language: host.language, answerTool }),
+				userMessage: writerRequest(store.job, { rules: host.rules, language: host.language, answerTool, owed: this.owed }),
 				tools: host.loop.tools.filter(t => t.name === answerTool), maxSteps: WRITER_TURNS
 			}, {
 				invokeTool: async (call, t, b) => {

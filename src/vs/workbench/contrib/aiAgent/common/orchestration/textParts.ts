@@ -21,11 +21,6 @@ export function wordsOf(text: string): Set<string> {
 	return out;
 }
 
-/** Letters and digits only, lower case: whether two texts say the same, or one is in the other. */
-export function textKey(text: string): string {
-	return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-}
-
 export function bullets(lines: readonly string[]): string {
 	return lines.map(l => `- ${l}`).join('\n');
 }
@@ -54,6 +49,11 @@ export function cutStart(text: string, max: number): string {
 export function oneLine(text: string, max = Infinity): string {
 	const t = text.replace(/\s+/g, ' ').trim();
 	return t.length <= max ? t : `${t.slice(0, max - 3)}...`;
+}
+
+/** Several points in one line: "a; b", without a full stop before the semicolon. */
+export function inOneLine(points: readonly string[]): string {
+	return points.map((p, i) => i < points.length - 1 ? p.trimEnd().replace(/(?<!\.)[.;\u3002\uff1b]$/, '') : p).join('; ');
 }
 
 /** A value of a reply as text. */

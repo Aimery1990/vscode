@@ -14,6 +14,7 @@ import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../
 import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, outcomeOf, planSteps, ReportBy, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
 import { IJobSource, judgeRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
 import { JUDGE_PROMPT, WORKER_RULES } from '../../common/orchestration/rolePrompts.js';
+import { inOneLine } from '../../common/orchestration/textParts.js';
 import { notRunHead } from '../../common/notRun.js';
 import { acceptedMessage, acceptedText, blockedArgs, closingMessage, goOnMessage, IPlannedStep, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
@@ -748,7 +749,7 @@ export class TaskWorker {
 		const t = this.task;
 		const later = attempt.check.filter(r => stepOfId(r.id) !== step.id).map(r => t.steps.flatMap(s => s.cases).find(c => c.id === r.id)).filter((c): c is IJobCase => !!c);
 		const unproven = [...countedCases(step), ...later].map(c => ({ c, r: outcomeOf(attempt, c.id) })).filter(({ r }) => r?.got !== 'pass').map(({ c, r }) => `${c.what}${r?.why ? ` (${r.why})` : ''}`);
-		this.store.add({ e: 'step_state', id: step.id, state: unproven.length ? 'unproven' : 'accepted', ...(unproven.length ? { why: `Not checked: ${unproven.join('; ')}` } : {}) });
+		this.store.add({ e: 'step_state', id: step.id, state: unproven.length ? 'unproven' : 'accepted', ...(unproven.length ? { why: `Not checked: ${inOneLine(unproven)}` } : {}) });
 		for (const name of step.gives) {
 			this.store.add({ e: 'artifact', task: t.id, name, from: step.id, text: this.host.mask(report.text).slice(0, 2000) });
 		}
@@ -816,7 +817,7 @@ export class TaskWorker {
 		const real = from !== undefined && files.size && this.host.points ? new Set((await this.host.points.since(from, [...files.keys()])).map(f => f.path)) : undefined;
 		this.store.add({ e: 'result', task: t.id, text: this.host.mask(answer ?? resultText(t)), files: [...files.values()].filter(f => !real || real.has(f.path)) });
 		const unproven = planSteps(t).filter(s => s.state === 'unproven');
-		this.setState('completed', unproven.length ? unproven.map(s => s.stateWhy).filter(x => !!x).join('; ') : undefined);
+		this.setState('completed', unproven.length ? inOneLine(unproven.map(s => s.stateWhy ?? '').filter(x => x)) : undefined);
 		this.over = true;
 	}
 

@@ -2,9 +2,10 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { plain } from './jobGraph.js';
 import { countedCases, currentAttempt, IJob, IJobTask, leafTasks, outcomeOf, planSteps } from './jobModel.js';
 import { openPoints, uncheckedPoints } from './jobText.js';
-import { bullets, textKey } from './textParts.js';
+import { bullets } from './textParts.js';
 import { resultText } from './workerText.js';
 
 /*
@@ -47,8 +48,8 @@ export function answerOfTask(t: IJobTask, job: IJob): string {
 
 /** The text with what is open and was not checked, as far as it does not say so itself. `below`: what comes under all of it. */
 export function withOpenPoints(text: string, job: IJob, below = ''): string {
-	const said = textKey(text);
-	const isNew = (point: string) => !said.includes(textKey(point));
+	const said = plain(text);
+	const isNew = (point: string) => !said.includes(plain(point));
 	const open = openPoints(job).filter(isNew);
 	// (a doubt about an answer stands beside it in the job; under every answer it would only be noise)
 	const unreviewed = job.requirements.filter(r => r.state === 'met' && r.why === NOT_REVIEWED);

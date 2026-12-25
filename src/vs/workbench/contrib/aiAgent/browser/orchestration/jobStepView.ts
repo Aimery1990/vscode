@@ -10,6 +10,7 @@ import { accLink, accPill, accShortenedHint, setShortenedText } from '../../../c
 import { formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { CaseHow, countedCases, currentAttempt, Decision, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, JobRole, outcomeOf, planSteps, stepOfId } from '../../common/orchestration/jobModel.js';
 import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, IStepField, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, testsToRun, wholeIds } from '../../common/orchestration/jobText.js';
+import { inOneLine } from '../../common/orchestration/textParts.js';
 import { DrawBudget, drawKeyed, IKeyedPart } from '../liveDraw.js';
 import { ACTION_VISUALS, CASE_VISUALS, DECISION_PILLS, IJobVisual, jobIcon, JobTone, PROGRESS_VISUALS, ROLE_VISUALS, stepVisual, toneClass } from './jobIcons.js';
 import './media/jobView.css';
@@ -530,7 +531,7 @@ export function stepRow(s: IJobScreen, task: IJobTask, step: IJobStep, name: str
 	const visual = stepVisual(step, s.live);
 	const stands = standing(s, step);
 	const open = notChecked(step);
-	const note = open.length ? `Not checked: ${open.join('; ')}` : step.state === 'failed' ? wholeIds(task, step.id, step.stateWhy ?? '') : '';
+	const note = open.length ? `Not checked: ${inOneLine(open)}` : step.state === 'failed' ? wholeIds(task, step.id, step.stateWhy ?? '') : '';
 	return fold(s, {
 		key: stepKey(step.id), cls: 'job-step', attrs: { 'data-step': step.id, 'data-state': step.state },
 		sig: sigOf(name, step.title, visual.icon.id, visual.tone, stands, note),

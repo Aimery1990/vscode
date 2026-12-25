@@ -122,6 +122,55 @@ suite('AI-07 the closed loop: what the review found', () => {
 		assert.deepStrictEqual([both.r.job.tasks[2]?.broke, both.looks.length], [['T1/S1/C2'], 1], 'its corrected form fails too: this one is to be repaired');
 	});
 
+	test('what the user only wants to be told is answered again once, after all the work, and then the final answer is read for it', async () => {
+		const request = 'Make it red. Say which files you changed.';
+		const told = () => planOf([
+			{ title: 'Write a', for: ['R1'], done_when: ['a.txt says one'], changes: ['a.txt'] }, { title: 'Name the files', for: ['R2'], output: 'answer', done_when: ['the answer names every changed file'], changes: [] }
+		], { requirements: [{ id: 'R1', title: 'It is red', quote: '', done_when: ['a.txt says one'] }, { id: 'R2', title: 'The changed files', quote: '', done_when: ['the answer names every changed file'] }] });
+		const run = async (writer: readonly string[], missing = 'ANSWER: b.txt was changed too') => {
+			const b = bench({}, {
+				planner: told, cases: byLine, writer: (_u, n) => writer[Math.min(n, writer.length - 1)],
+				check: user => {
+					const text = /=== THE ANSWER ===([^]*)/.exec(user)?.[1];
+					const good = allGood(user);
+					return { ...good, results: good.results.map(x => text?.includes('Nothing special') ? { ...x, got: 'fail', why: 'No name is there' } : { ...x, evidence: text ? 'a.txt' : x.evidence }) };
+				},
+				accept: (_u, n) => ({ requirements: [{ id: 'R1', state: n ? 'met' : 'partly', missing: n ? '' : 'the second page', quote: n ? '' : 'Make it red' }, { id: 'R2', state: n ? 'not_met' : 'partly', missing, quote: 'Say which files you changed' }], left_out: [{ what: 'The final answer with the files', quote: 'Say which files you changed.' }] }),
+				work: { T1: [act(write('a.txt', 'one')), say('a.txt is written.')], T2: [say('I changed a.txt.')], T3: [act(write('a.txt', 'one two')), say('Both are written.')], T4: [say('I changed a.txt and b.txt.')] }
+			}, { request });
+			return { b, r: await b.run() };
+		};
+
+		const { b, r } = await run(['a.txt and b.txt were changed.']);
+		assert.deepStrictEqual([end(r), b.store.job.tasks.slice(2).map(t => [t.title, t.output, t.serves])],
+			['done', [['Put right: Make it red', 'change', ['R1']], ['Answer again: The changed files', 'answer', ['R2']]]], b.story().slice(-12).join('\n'));
+		assert.ok(/=== THE FINAL ANSWER ===\nNobody wrote it yet[^]* missing of R2 is/.test(b.readBy('accept')), b.readBy('accept'));
+		assert.ok(b.readBy('accept', b.count('accept') - 1).includes('answered again by T4: only that counts'), 'the earlier answer does not contradict the newer one');
+		const read = b.readBy('writer');
+		assert.ok(/=== YOUR ANSWER ITSELF HAS TO SAY THIS ===\n- the answer names every changed file/.test(read) && !read.includes('=== NOT DONE ===') && !read.includes('I changed a.txt.'), read);
+		assert.deepStrictEqual([r.job.requirements.map(q => q.state), r.finalText.includes('Not finished')], [['met', 'met'], false]);
+
+		const second = await run(['Nothing special.', 'a.txt and b.txt were changed.']);
+		assert.deepStrictEqual([end(second.r), second.b.count('writer'), second.r.finalText], ['done', 2, 'a.txt and b.txt were changed.'], 'it is sent back once');
+
+		const never = await run(['Nothing special.']);
+		assert.deepStrictEqual([end(never.r), never.b.count('writer'), never.r.job.requirements[1].state], ['no_progress', 2, 'partly']);
+		assert.ok(/Not finished:[^]*the answer names every changed file/.test(never.r.finalText), never.r.finalText);
+
+		// something in the files is missing: that is work, whatever kind of task the plan had for it
+		const work = await run(['a.txt and b.txt were changed.'], 'the list of the files in a.txt');
+		assert.deepStrictEqual(work.b.store.job.tasks.slice(2).map(t => t.output), ['change']);
+	});
+
+	test('a test that was changed is not put back: the request decides what the tests have to say', async () => {
+		const b = bench({ 'a.test.js': 'old line', 'c.txt': 'old line' }, {
+			planner: pages, cases: byLine, check: allGood, accept: (_u, n) => ({ ...both('met'), changed: n ? [] : [{ what: 'the test wants another word', was: '-old line' }] }),
+			work: { ...pagesWork, T1: [act(write('a.txt', 'one'), write('a.test.js', 'new line')), say('a')] }
+		});
+		const r = await b.run();
+		assert.deepStrictEqual([end(r), r.job.tasks.length], ['done', 2]);
+	});
+
 	test('a fault that is put right is not put back as well', async () => {
 		const what = 'the names stand in the order of the numbers';
 		const look = (undo: string) => async () => {

@@ -131,7 +131,7 @@ class JobRunner extends Disposable implements IJobEngine {
 					await this.work();
 				}
 				this.ends();
-				text = await new FinalAnswer(this).give(this.stopReason());
+				text = await new FinalAnswer(this, acceptance.leftToTheAnswer()).give(this.stopReason());
 				// (the user may answer a question while the end is written)
 			} while (this.answered());
 		} catch (err) {

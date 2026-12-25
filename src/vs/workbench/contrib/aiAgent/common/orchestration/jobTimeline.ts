@@ -7,6 +7,7 @@ import { buildFinalEval, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTim
 import { someNames } from '../restorePoints.js';
 import { IJob, IJobAttempt, IJobStep, IJobTask, IJudgment, planSteps, ProgressClass, taskOf } from './jobModel.js';
 import { actionWords, changedNames, decisionWords, isNotNeeded, notChecked, planWords, taskStateWords, wholeIds, withNames } from './jobText.js';
+import { inOneLine } from './textParts.js';
 
 /*
  * AI-07: a job as the timeline (IIntentTimeline, intentPlan.ts) that was there before the agent engine: the website, the
@@ -21,7 +22,7 @@ const short = (text: string, max = 300) => {
 	const t = text.replace(/\s+/g, ' ').trim();
 	return t.length > max ? `${t.slice(0, max - 3)}...` : t;
 };
-const list = (lines: readonly string[], max = 300) => short(lines.join('; '), max);
+const list = (lines: readonly string[], max = 300) => short(inOneLine(lines), max);
 
 const LEVELS: Readonly<Record<ProgressClass, ProgressLevel>> = { progress: 'forward', partial: 'little', none: 'none', stagnation: 'none', regression: 'back', blocked: 'none' };
 

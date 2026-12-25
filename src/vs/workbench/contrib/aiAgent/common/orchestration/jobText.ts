@@ -5,6 +5,7 @@
 import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { someNames } from '../restorePoints.js';
 import { AttemptStart, BlockedKind, CaseResult, childrenOf, countedCases, currentAttempt, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobNeed, IJobPlan, IJobRequirement, IJobStep, IJobTask, IJudgment, isEnded, JOB_ROLES, jobCounts, JobEnd, JobEvent, JobPhase, JobRole, leafTasks, outcomeOf, planSteps, ProgressClass, RequirementState, ROLE_STOPPED, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from './jobModel.js';
+import { inOneLine } from './textParts.js';
 
 /*
  * AI-07: every word the user reads about a job: the names of states, results and decisions, the eight fields of a step,
@@ -72,7 +73,7 @@ export function taskStateWords(t: IJobTask): IWords {
 	const why = wholeIds(t, decidedLast(t), t.stateWhy || (t.state === 'blocked' ? t.blocker?.what : undefined) || '');
 	const unchecked = t.state === 'completed' ? planSteps(t).flatMap(notChecked) : [];
 	if (unchecked.length) {
-		return words('Done, not all checked', unchecked.join('; '));
+		return words('Done, not all checked', inOneLine(unchecked));
 	}
 	return isNotNeeded(t) ? words('Not needed', why.replace(NOT_NEEDED, '')) : words(TASK_STATE_LABELS[t.state], why);
 }
@@ -261,7 +262,7 @@ export function judgmentFields(job: IJob, on: string, j: IJudgment): { readonly 
 		lines: [
 			...(j.next ? [`Next: ${say(j.next)}`] : []),
 			...(j.causes.length ? [`Cause: ${j.causes.map(c => CAUSE_LABELS[c]).join('; ')}`] : []),
-			...(j.evidence.length ? [`It rests on: ${j.evidence.map(say).join('; ')}`] : []),
+			...(j.evidence.length ? [`It rests on: ${inOneLine(j.evidence.map(say))}`] : []),
 			...(j.keep === false ? [`The files were put back to what they were before this attempt${left.length ? `, but not ${someNames(left)}` : ''}`] : []),
 			...(j.corrected ? [`Corrected by the program: ${j.corrected}`] : [])
 		]
@@ -488,6 +489,20 @@ export function openPoints(job: IJob): string[] {
 		out.push(sentence(`The work did not begin${job.end.why ? `: ${job.end.why}` : ''}`));
 	}
 	return out;
+}
+
+/**
+ * The user only wants to be told this: every task the plan has for it answers and changes nothing ("say which points were
+ * wrong"). It is there when the final answer says it, and that is written last.
+ */
+export function onlyTold(job: IJob): IJobRequirement[] {
+	const planned = leafTasks(job).filter(t => t.by !== 'acceptance');
+	return job.requirements.filter(r => r.state !== 'dropped' && planned.some(t => t.serves.includes(r.id)) && planned.every(t => t.output === 'answer' || !t.serves.includes(r.id)));
+}
+
+/** A finished task that gives the answer of this one again, after more work: that one counts. */
+export function answeredAgain(job: IJob, t: IJobTask): IJobTask | undefined {
+	return t.output !== 'answer' || !t.serves.length ? undefined : leafTasks(job).find(o => o !== t && o.by === 'acceptance' && o.output === 'answer' && o.state === 'completed' && t.serves.every(r => o.serves.includes(r)));
 }
 
 /** What is done but could not be checked, each in one sentence. */

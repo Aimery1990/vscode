@@ -5,8 +5,9 @@
 import { IAgentLoopTool } from '../agentLoop.js';
 import { commitReminder } from '../restorePoints.js';
 import { sameApproach, triedApproaches } from './jobControl.js';
+import { plain } from './jobGraph.js';
 import { BlockedKind, childrenOf, countedCases, currentPlan, FINISHED_STEPS, IJob, IJobAttempt, IJobStep, IJobTask, isEnded, leafTasks, outcomeOf, planSteps, taskOf } from './jobModel.js';
-import { bullets, cutStart, paragraphs, said, saidList, saidObjects, section, textKey } from './textParts.js';
+import { bullets, cutStart, paragraphs, said, saidList, saidObjects, section } from './textParts.js';
 
 /*
  * AI-07: what the Executor of a task reads from the engine: its task, its steps, what the check gave and what has to be
@@ -106,7 +107,7 @@ export interface IPlannedStep {
 }
 
 /** Each line once. */
-const linesOf = (all: readonly string[]) => all.filter((l, i) => all.findIndex(x => textKey(x) === textKey(l)) === i);
+const linesOf = (all: readonly string[]) => all.filter((l, i) => all.findIndex(x => plain(x) === plain(l)) === i);
 
 /** Reads the arguments of submit_plan. `problems` go back to the worker. */
 export function readPlan(args: Record<string, unknown>, task: IJobTask, again: boolean): { readonly steps: readonly IPlannedStep[]; readonly differs: string; readonly problems: readonly string[] } {
@@ -135,8 +136,8 @@ export function readPlan(args: Record<string, unknown>, task: IJobTask, again: b
 	const last = steps[steps.length - 1];
 	if (last) {
 		// nothing the task has to reach may get lost: what no step names is asked of the last one
-		const have = new Set(steps.flatMap(s => s.expected).map(textKey));
-		last.expected.push(...task.doneWhen.filter(l => !have.has(textKey(l))));
+		const have = new Set(steps.flatMap(s => s.expected).map(plain));
+		last.expected.push(...task.doneWhen.filter(l => !have.has(plain(l))));
 		last.gives.push(...task.gives.filter(g => !steps.some(s => s.gives.includes(g))));
 	}
 	return { steps, differs, problems };
@@ -267,7 +268,7 @@ function failedLines(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string[
 		const c = step.cases.find(x => x.id === r.id);
 		return [
 			`- ${c?.what ?? `A test of an earlier step (${r.id})`}`,
-			c?.covers && textKey(c.covers) !== textKey(c.what) ? `  It has to show: ${c.covers}` : '',
+			c?.covers && plain(c.covers) !== plain(c.what) ? `  It has to show: ${c.covers}` : '',
 			c?.how === 'command' ? `  Command: ${c.command}` : c?.how === 'file' ? `  File: ${c.file}${c.contains ? ` must contain: ${c.contains}` : ' must be there'}` : '',
 			r.evidence ? `  What came out: ${cutStart(r.evidence, LIMITS.output)}` : '',
 			r.why && !(c?.how === 'command' && r.evidence) ? `  ${r.why}` : ''
