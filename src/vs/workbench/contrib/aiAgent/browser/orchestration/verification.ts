@@ -32,6 +32,8 @@ const FILE_CHARS = 12_000;
 const FILES_CHARS = 48_000;
 /** The number of the second look beside the calls that write test cases (up to three share the lines of a step). */
 const LOOK_BESIDE = 4;
+/** The number of the check of the text beside the look at the work. */
+const TEXT_BESIDE = 6;
 /** Turns the Verifier has to look things up. */
 const LOOK_TURNS = 8;
 /** A file no test can fail on. */
@@ -404,10 +406,11 @@ export class Verification {
 		const toRead = [...own.filter(c => c.how === 'look'), ...owed];
 		if (failed) {
 			toRead.forEach(c => add({ id: c.id, got: 'not_run', why: 'Not looked at: a test that runs failed first' }));
-		} else if (toRead.length) {
-			(await this.read(task, step, toRead, undefined, await o.diff(), token, last ? o.text : undefined))?.results.forEach(add);
 		}
+		const reading = failed || !toRead.length ? undefined : this.read(task, step, toRead, undefined, await o.diff(), token, last ? o.text : undefined);
+		const addLooked = async () => (await reading)?.results.forEach(add);
 		if (token.isCancellationRequested || o.text === undefined || (task.output !== 'answer' && !o.answers)) {
+			await addLooked();
 			return;
 		}
 		const answers = own.filter(c => c.how === 'answer');
@@ -418,11 +421,13 @@ export class Verification {
 		const auto = this.autoCase(step);
 		if (free || failed) {
 			// (the cheap check found something, or the work itself is not right yet: no model call for the text)
+			await addLooked();
 			add({ id: auto.id, got: free ? 'fail' : 'not_run', ...(free ? { why: free } : { why: 'Not checked: a test failed first' }) });
 			answers.forEach(c => add({ id: c.id, got: 'not_run', why: free ? 'Not checked: the text has to be corrected first' : 'Not checked: a test failed first' }));
 			return;
 		}
-		const reply = await this.read(task, step, answers, o.text, await o.diff(), token);
+		// (the work and the text are read at the same time)
+		const [reply] = await Promise.all([this.read(task, step, answers, o.text, await o.diff(), token), addLooked()]);
 		if (token.isCancellationRequested) {
 			return;
 		}
@@ -549,7 +554,7 @@ export class Verification {
 	private async read(task: IJobTask | undefined, step: IJobStep | undefined, cases: readonly IJobCase[], text: string | undefined, diff: string, token: CancellationToken, report?: string): Promise<{ readonly results: readonly Got[]; readonly wrong?: string; readonly doubt?: string } | undefined> {
 		const { store, roles, host, facts, known } = this.e;
 		const user = checkRequest(store.job, task, step, cases, { text, report, facts, diff, known, language: host.language });
-		const o = { role: 'verifier' as const, what: text === undefined ? 'look at the work' : 'check the text', task: task?.id, on: step?.id, system: CHECK_PROMPT, user, read: (json: Record<string, unknown>) => readCheck(json, step) };
+		const o = { role: 'verifier' as const, what: text === undefined ? 'look at the work' : 'check the text', task: task?.id, on: step?.id, ...(text === undefined ? {} : { beside: TEXT_BESIDE }), system: CHECK_PROMPT, user, read: (json: Record<string, unknown>) => readCheck(json, step) };
 		const withTools = text === undefined || host.options.verifyAnswersByReading;
 		const reply = withTools ? await roles.look<ICheckReply>({ ...o, maxTurns: LOOK_TURNS }, token) : await roles.ask<ICheckReply>(o, token);
 		const { value } = reply;

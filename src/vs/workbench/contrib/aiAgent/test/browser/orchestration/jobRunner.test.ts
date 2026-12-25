@@ -149,6 +149,28 @@ suite('AI-07 the closed loop', () => {
 		assert.deepStrictEqual([(await none.run()).stopReason, none.count('judge'), none.count('again')], ['done', 1, 1]);
 	});
 
+	test('the work and the text are read at the same time, and the results stand in their usual order', async () => {
+		let open = 0;
+		let most = 0;
+		const b: EngineBench = bench({ 'a.txt': 'blue' }, {
+			planner: () => planOf([{ title: 'Make it red', done_when: ['a.txt reads well'], changes: ['a.txt'] }]),
+			cases: () => ({ cases: [{ covers: 'a.txt reads well', what: 'It reads well', how: 'look', kind: 'new', look: 'a.txt' }] }),
+			check: user => ({ results: user.includes('C1') ? [{ id: 'C1', got: 'pass', why: 'It does', evidence: 'red' }] : [], false_claim: '', wrong_language: false }),
+			work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] }
+		}, {
+			transport: {
+				request: async (o, t) => {
+					const checks = String(o.data).includes('You check finished work against points');
+					most = Math.max(most, open += checks ? 1 : 0);
+					await new Promise(done => setTimeout(done, checks ? 5 : 0));
+					open -= checks ? 1 : 0;
+					return b.server.request(o, t);
+				}
+			}
+		});
+		assert.deepStrictEqual([(await b.run()).stopReason, most, b.story('got')], ['done', 2, ['got T1/S1/C1 pass', 'got T1/S1/C2 pass']]);
+	});
+
 	test('before the work: a file the step will make is no fault of the test, and what "holds already" but does not shows what the step brings', async () => {
 		const b: EngineBench = bench({ 'b.txt': 'old' }, {
 			planner: () => planOf([{ title: 'Make a red', done_when: ['a.txt says red', 'b.txt says new'], changes: ['a.txt', 'b.txt'] }]),
