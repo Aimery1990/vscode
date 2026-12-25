@@ -163,10 +163,14 @@ const idsIn = (text: string, id: RegExp) => [...text.matchAll(id)].map(m => m[1]
  */
 export function usualRoleReply(role: FakeRole, read: string): ScriptedReply {
 	switch (role) {
-		case 'planner': return jsonReply({
-			goal: 'The request is done', constraints: [], commits: false, unclear: [], requirements: [{ id: 'R1', title: 'The request', quote: '', done_when: ['it is answered'] }],
-			tasks: [{ id: 'T1', title: 'The request', why: 'It was asked for', for: ['R1'], output: 'answer', done_when: ['it is answered'], gives: [], needs: [], changes: ['unknown'], size: 'small' }]
-		});
+		case 'planner': {
+			// (the names of the request must be somewhere in the plan)
+			const asked = sectionOf(read, 'THE REQUEST').replace(/\s+/g, ' ').trim().slice(0, 2000) || 'The request';
+			return jsonReply({
+				goal: 'The request is done', constraints: [], commits: false, unclear: [], requirements: [{ id: 'R1', title: asked, quote: '', done_when: ['it is answered'] }],
+				tasks: [{ id: 'T1', title: asked, why: 'It was asked for', for: ['R1'], output: 'answer', done_when: ['it is answered'], gives: [], needs: [], changes: ['unknown'], size: 'small' }]
+			});
+		}
 		case 'cases': return jsonReply({ cases: idsIn(sectionOf(read, 'THE STEP').split('Expected:\n')[1] ?? '', /^- (.+)$/gm).map(line => ({ covers: line, what: line, kind: 'new', how: 'look' })) });
 		case 'check': {
 			const evidence = ['THE ANSWER', 'WHAT IS CHANGED', 'WHAT ITS TOOLS GAVE'].flatMap(t => sectionOf(read, t).split('\n')).find(l => /[\p{L}\p{N}]/u.test(l) && !/^(?:---|\+\+\+|@@|===)/.test(l)) ?? '';
@@ -232,7 +236,7 @@ export class FakeLlmTransport implements ILlmTransport {
 	readonly wordsRequests: IRecordedRequest[] = [];
 	/** AI-07: the calls of the roles of the agent engine beside the Executor, with what each got to read. */
 	readonly roleRequests: { readonly role: FakeRole; readonly read: string; readonly req: IRecordedRequest }[] = [];
-	constructor(private readonly replies: ScriptedReply[] | ((req: IRecordedRequest, n: number) => ScriptedReply), private readonly options: IFakeLlmOptions = {}) { }
+	constructor(private readonly replies: ScriptedReply[] | ((req: IRecordedRequest, n: number) => ScriptedReply | Promise<ScriptedReply>), private readonly options: IFakeLlmOptions = {}) { }
 
 	async request(options: IRequestOptions, token: CancellationToken): Promise<IRequestContext> {
 		if (options.type === 'GET' && options.url?.endsWith('/models')) {
@@ -259,7 +263,7 @@ export class FakeLlmTransport implements ILlmTransport {
 		} else {
 			this.requests.push(req);
 			const n = this.requests.length - 1;
-			reply = typeof this.replies === 'function' ? this.replies(req, n) : (this.replies[n] ?? { text: 'END' });
+			reply = typeof this.replies === 'function' ? await this.replies(req, n) : (this.replies[n] ?? { text: 'END' });
 			if ((this.options.stepFields ?? (this.options.plan === undefined ? 'fill' : 'as-is')) === 'fill') {
 				reply = withStepParts(reply, req);
 			}
