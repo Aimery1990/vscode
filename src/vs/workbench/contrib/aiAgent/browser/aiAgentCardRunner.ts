@@ -717,7 +717,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		/** The id of a call where all conversations meet (their models give the same ids). */
 		const idInRun = (id: string) => name ? `${name}/${id}` : id;
 		const inRun = <E extends AgentLoopEvent>(e: E): E => {
-			const { step, call }: { readonly step?: number; readonly call?: IAgentToolCall } = e;
+			const { step, call } = e as { readonly step?: number; readonly call?: IAgentToolCall };
 			return { ...e, ...(step === undefined ? {} : { step: turn }), ...(call ? { call: { ...call, id: idInRun(call.id) } } : {}) };
 		};
 		const exploreGuard = new ExploreRepeatGuard();
@@ -795,7 +795,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			// CI-217: the 10 s card only where it can be shown (and not after "Don't ask again in this run")
 			// CI-247: a command may change the files the run read or changed
 			const watched = call.name === RUN_COMMAND_TOOL ? { watchedFiles: [...new Set([...readFiles, ...filesAfter.keys()])].slice(-WATCHED_FILES_MAX) } : {};
-			const kept = restore?.begin();
+			const kept = restore?.begin(name || undefined);
 			const codingContext = () => ({ ...coding.context, ...watched, ...(kept ? { restore: kept } : {}), ...(ask && !noWait ? {} : { protectedWaitMs: 0 }) });
 			const r: Partial<ICodingToolRun> & IAskingRun = ask ? await runAskingPermission({
 				tool: call.name, args: call.args,
@@ -1172,6 +1172,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				return { text: remind ? `${repeat.text}\n\n${lang(NO_PROGRESS_NOTE)}` : repeat.text, blocked: repeat.text, notRun: { by: 'skipped' } };
 			}
 			let outcome = await invokeJudged(call, token, budget);
+			const said = outcome.text;
 			if (!ends) {
 				delivery.note(call, outcome);
 				refSeen.add(outcome.text, !!outcome.isError || !!outcome.blocked, call.args);
@@ -1199,7 +1200,8 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				return outcome;
 			}
 			// CI-202: with asking, a refusal is answered by the user (the run goes on); without it (no window) the old stop
-			const refusal: IAccessRefusal | undefined = deps.askPermission ? undefined : parseAccessRefusal(outcome.text);
+			// (a note added to the text above does not hide the refusal)
+			const refusal: IAccessRefusal | undefined = deps.askPermission ? undefined : parseAccessRefusal(said);
 			if (access.record(turn, refusal)) {
 				// the refusals repeat, or the agent goes on after it was told to stop: the run ends (goal not reached)
 				accessStopped = true;
