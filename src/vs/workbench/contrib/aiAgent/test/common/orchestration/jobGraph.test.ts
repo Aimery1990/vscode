@@ -518,6 +518,26 @@ suite('AI-07 jobGraph: who can begin, and why not', () => {
 		]);
 	});
 
+	test('a task that has not begun waits for the repair of a result it needs; one that is at work goes on, and a repair that failed is in nobody\'s way', () => {
+		const needs = [{ task: 'T1', what: 'x' }];
+		const p = new Play([{ gives: ['x'], changes: ['a.ts'] }, { needs }, { needs, changes: ['b.ts'] }, { needs, changes: ['c.ts'] }], 2);
+		p.start();
+		p.end('T1');
+		const begun = p.start();
+		const id = nextTaskId(p.job);
+		p.leave('T2',
+			{ e: 'task', id, title: 'Correct T1', serves: ['R1'], output: 'change', doneWhen: ['x has names'], changes: ['a.ts'], size: 'small', by: 'repair', repairs: 'T1' },
+			{ e: 'need', task: 'T2', on: id, kind: 'completion', state: 'open' });
+		const seen = [p.states()];
+		p.start();
+		p.end(id, 'failed', 'no names anywhere');
+		assert.deepStrictEqual([begun, ...seen, p.states().slice(1, 4)], [
+			['T2', 'T3'],
+			['T1 completed', 'T2 blocked: Waits for T5', 'T3 running', 'T4 blocked: Waits for "x" from T1 (T5 corrects it first)', 'T5 ready'],
+			['T2 blocked: Needs T5, which was not finished', 'T3 running', 'T4 ready']
+		]);
+	});
+
 	test('a requirement whose tasks have ended, and not all well, is not or partly met; work for it opens it again', () => {
 		const p = new Play([{ for: ['R1', 'R2'] }, { for: ['R2'] }, { for: ['R3', 'R4'] }, { for: ['R4'] }], 4, ['r1', 'r2', 'r3', 'r4'].map((title, i) => ({ id: `R${i + 1}`, title })));
 		const states = () => p.job.requirements.map(r => [r.state, ...(r.why ? [r.why] : [])].join(': '));

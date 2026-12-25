@@ -140,14 +140,14 @@ export class Acceptance {
 			const mine = job.tasks.filter(t => t.serves.includes(r.id));
 			if (r.state !== 'dropped' && mine.every(t => t.state === 'completed' || t.state === 'cancelled') && mine.some(t => t.state === 'completed')) {
 				const said = reply?.requirements.find(x => x.id === r.id);
-				this.set(r, said?.state ?? 'met', said?.missing);
+				this.set(r, said?.state ?? 'met', said?.missing, said?.untested ? `Not tried by running it: ${said.untested}` : undefined);
 			}
 		}
 	}
 
-	private set(r: IJobRequirement, state: RequirementState, missing?: string): void {
-		if (r.state !== state || r.missing !== missing) {
-			this.e.store.add({ e: 'req_state', id: r.id, state, ...(missing ? { missing } : {}) });
+	private set(r: IJobRequirement, state: RequirementState, missing?: string, why?: string): void {
+		if (r.state !== state || r.missing !== (missing || undefined) || r.why !== why) {
+			this.e.store.add({ e: 'req_state', id: r.id, state, ...(missing ? { missing } : {}), ...(why ? { why } : {}) });
 		}
 	}
 }

@@ -181,7 +181,7 @@ suite('AI-07 the closed loop', () => {
 				const f = /(\w)\.txt/.exec(line)![1];
 				return { cases: [proof(line, `has ${f}.txt red`)] };
 			},
-			accept: (_user, n) => ({ requirements: [{ id: 'R1', state: n ? 'met' : 'partly', why: '', missing: n ? '' : 'c.txt says red', untested: '' }], left_out: [{ what: 'A blue bird', quote: 'nobody said this' }] }),
+			accept: (_user, n) => ({ requirements: [{ id: 'R1', state: n ? 'met' : 'partly', why: '', missing: n ? '' : 'c.txt says red', untested: n ? 'how it looks printed' : '' }], left_out: [{ what: 'A blue bird', quote: 'nobody said this' }] }),
 			work: {
 				T1: [act(write('a.txt', 'red')), say('a.txt is red.')], T2: [act(write('b.txt', 'red'), write('a.txt', 'white')), say('b.txt is red.')],
 				T3: [act(write('a.txt', 'red')), say('a.txt is red again.')], T4: [act(write('c.txt', 'red')), say('c.txt is red.')]
@@ -191,7 +191,7 @@ suite('AI-07 the closed loop', () => {
 		assert.deepStrictEqual(b.story('task', 'req_state', 'end'), [
 			'task T1 by plan: Write a', 'task T2 by plan: Write b', 'task T3 by acceptance: Repair: a.txt says red (has a.txt red)', 'task T4 by acceptance: c.txt says red', 'R1 met', 'end done'
 		]);
-		assert.deepStrictEqual([r.stopReason, b.files.get('a.txt'), b.files.get('c.txt'), b.count('accept')], ['done', 'red', 'red', 2]);
+		assert.deepStrictEqual([r.stopReason, b.files.get('a.txt'), b.files.get('c.txt'), b.count('accept'), r.job.requirements[0].why], ['done', 'red', 'red', 2, 'Not tried by running it: how it looks printed']);
 	});
 
 	test('an answer: its lines are checked by reading; what the run did not do may not be claimed; a doubt that stays is said', async () => {

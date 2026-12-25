@@ -479,7 +479,7 @@ export function writerRequest(job: IJob, o: { readonly rules?: string; readonly 
 	const back = tasks.filter(t => t.state !== 'completed').flatMap(t => t.steps.flatMap(s => s.attempts)).filter(a => a.judgment?.keep === false).flatMap(a => a.files.map(f => f.path));
 	return ask([
 		theRequest(job), section('THE RULES', cutMiddle(o.rules ?? '', LIMITS.rules)),
-		section('WHAT WAS ASKED FOR, AND HOW IT STANDS', bullets(job.requirements.map(r => `${r.title}: ${STANDS[r.state]}${r.missing ? ` (${r.missing})` : ''}`))),
+		section('WHAT WAS ASKED FOR, AND HOW IT STANDS', bullets(job.requirements.map(r => `${r.title}: ${STANDS[r.state]}${[r.missing, r.state === 'met' ? r.why : ''].filter(x => x).map(x => ` (${x})`).join('')}`))),
 		section('WHAT WAS DONE', done),
 		section('NOT DONE', bullets(openPoints(job))), section('COULD NOT BE TESTED', bullets(uncheckedPoints(job))),
 		section('ASSUMED, BECAUSE NOBODY SAID IT', bullets(assumed)), section('PUT BACK AS IT WAS', bullets([...new Set(back)])),

@@ -500,6 +500,10 @@ class JobNow {
 		if (!on) {
 			return { state: 'met', why: `${n.on} is not in the plan` };
 		}
+		const repair = this.repairOf(on, t);
+		if (repair && (n.kind === 'data' || n.kind === 'completion')) {
+			return { state: 'open', why: `${repair.id} corrects it first` };
+		}
 		if (n.kind === 'data' && n.what && givenResult(this.job, n.on, n.what)) {
 			// (it was checked, so it is good also when the rest of the other task failed)
 			return { state: 'met' };
@@ -521,6 +525,11 @@ class JobNow {
 		// (only the same file: no reason to wait for the answer of the user to the other task, or for a task that waits for this one)
 		return !this.goesOn(on) ? { state: 'met', why: `${n.on} cannot go on now` }
 			: this.waitsFor(on, t.id, true) ? { state: 'met', why: `${n.on} waits for this task` } : { state: 'open' };
+	}
+
+	/** The task that corrects the result of another one now. Only one that nothing can hold up: nobody may wait for it in vain. */
+	private repairOf(on: IJobTask, t: IJobTask): IJobTask | undefined {
+		return this.job.tasks.find(r => r.repairs === on.id && r !== t && !t.needs.some(n => n.on === r.id) && !r.needs.length && !r.blocker && !this.end(r) && !childrenOf(this.job, r.id).length);
 	}
 
 	/**
@@ -567,9 +576,9 @@ class JobNow {
 		if (missing.length) {
 			return { why: `Needs ${listed(missing.map(n => this.wanted(t, n)))}, which ${new Set(missing.map(n => n.on)).size > 1 ? 'were' : 'was'} not finished`, stuck: true };
 		}
-		const open = needs.filter(x => x.now.state === 'open').map(x => x.n);
+		const open = needs.filter(x => x.now.state === 'open');
 		if (open.length) {
-			return { why: `Waits for ${listed(open.map(n => this.wanted(t, n)))}`, stuck: !this.goesOn(t) };
+			return { why: `Waits for ${listed(open.map(x => `${this.wanted(t, x.n)}${x.now.why ? ` (${x.now.why})` : ''}`))}`, stuck: !this.goesOn(t) };
 		}
 		const parts = this.openParts(t);
 		return parts.length && !this.goesOn(t) ? { why: `Its part ${parts[0].id}: ${this.hold(parts[0])!.why}`, stuck: true } : undefined;
