@@ -243,7 +243,7 @@ suite('Agent engine: the view of a job', () => {
 	}
 	const played = (job: samples.PlayedJob, running = false): IJobViewSource => {
 		store.add(job);
-		return { job: job.job, events: job.events, version: job.events.length, running };
+		return { job: { ...job.job, id: id() }, events: job.events, version: job.events.length, running };
 	};
 	const id = () => `job-view-${++jobs}`;
 
@@ -375,6 +375,29 @@ suite('Agent engine: the view of a job', () => {
 	test('a run that was cut off: what was at work is not shown as working', () => {
 		const v = show(bigJob(undefined, id()).source(false));
 		assert.deepStrictEqual([v.texts('.job-state'), v.texts('.job-progress-text'), v.texts('.job-filter').slice(0, 2), v.all('.job-now-line').length, v.all('.codicon-modifier-spin').length], [['Interrupted'], ['1 of 6 tasks done, 2 interrupted, 3 waiting'], ['All 6', 'Interrupted 2'], 0, 0]);
+	});
+
+	test('the name of a test in a text is a link that flows with the text; a long report ends at a word', () => {
+		const job = samples.bigJob();
+		job.add({ e: 'report', on: 'T1/S1', n: 1, by: 'text', text: `${'word '.repeat(47)}abcdefghijklmnop and more` });
+		const v = show(played(job));
+		v.view.reveal('T1/S1');
+		v.click('.job-target > .job-body > .job-attempt > summary');
+		assert.deepStrictEqual(v.texts('.job-target .job-attempt[data-n="1"] [data-field="result"] .job-text'), [`${'word '.repeat(47)}...`]);
+		const link = v.one('.job-target .job-attempt[data-n="1"] [data-field="decision"] .job-name-link')!;
+		link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+		assert.deepStrictEqual([link.tagName, v.all('.job-target').map(t => t.dataset.case)], ['A', ['T1/S1/C1']]);
+	});
+
+	test('each plan says how it differs from the one before it, and why it was given up', () => {
+		const v = show(bigJob(undefined, id()).add(1, { e: 'plan', task: 'T3', v: 3, by: 'planner', why: 'The cookie is too long.', differs: 'Only a number is in the cookie.', keeps: ['T3/S1'] }).source());
+		v.openAll();
+		const plans = '[data-row="v:T3"] > .job-body > .job-plan';
+		assert.deepStrictEqual([v.texts('.job-plan-head'), v.texts(`${plans} > summary .job-note`), v.texts(`${plans} > .job-body > [data-fact="differs"]`)], [
+			['Plan 3: Only a number is in the cookie.'],
+			['Given up: No session library may be added.', 'Given up: The cookie is too long.'],
+			['DifferentThe cookie is signed with the crypto module of Node instead of a session library.']
+		]);
 	});
 
 	test('a job that ended with a question: only the box asks it; the words of the states are those of the tasks; the attempt before is one click away', () => {

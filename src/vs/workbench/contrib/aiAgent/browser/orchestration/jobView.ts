@@ -449,7 +449,7 @@ export class JobView extends Disposable {
 		return [
 			{
 				key: 'head', sig: sigOf(goal, state, variant),
-				create: () => $('div.job-head', undefined, jobIcon(visual), $('div.job-goal', undefined, `Goal: ${goal}`),
+				create: () => $('div.job-head', undefined, jobIcon(visual), $(job.goal ? 'div.job-goal' : 'div.job-goal.job-goal-request', undefined, `Goal: ${goal}`),
 					named('job-state', accPill(state, variant)), copyButton(this.screen, 'job', 'Copy everything about this work', () => this.wholeText()))
 			},
 			...(why && job.end?.state !== 'done' && !asksOnly ? [linkedPart(this.screen, 'end', 'job-end-why', why)] : []),
@@ -757,7 +757,7 @@ export class JobView extends Disposable {
 		};
 		return [
 			...textFact(s, 'why', 'Why', t.why),
-			...textFact(s, 'from', 'Where from', origin && origin.charAt(0).toUpperCase() + origin.slice(1)),
+			...textFact(s, 'from', 'Origin', origin && origin.charAt(0).toUpperCase() + origin.slice(1)),
 			...fact('done', 'Done when', listPart(s, 'lines', t.doneWhen)),
 			...textFact(s, 'join', 'At the end', t.join && `The parts are put together: ${t.join}`),
 			// (what it really changed, as soon as that is known)
@@ -781,6 +781,7 @@ export class JobView extends Disposable {
 		const { job, live } = s;
 		const plan = currentPlan(t);
 		const earlier = t.plans.filter(p => p !== plan);
+		const differs = plan ? planWords(t, plan).differs : '';
 		const parts = childrenOf(job, t.id);
 		const own = this.seen.ownCalls(t.id);
 		const calls = (planning: boolean, title: string) => {
@@ -796,7 +797,7 @@ export class JobView extends Disposable {
 			...calls(true, 'Looked at before planning'),
 			...(last?.planning ? lastCall(s, last.call) : []),
 			...(plan ? [group(`plan ${plan.v}`, 'job-plan', [
-				...(earlier.length ? [linkedPart(s, 'head', 'job-plan-head', `Plan ${plan.v}${planWords(t, plan).differs && `: ${planWords(t, plan).differs}`}`)] : []),
+				...(earlier.length ? [{ key: 'head', sig: sigOf(plan.v, differs), create: () => $('div.job-plan-head', undefined, idWords(`Plan ${plan.v}`), ...linked(s, differs && `: ${differs}`)) }] : []),
 				...planSteps(t, plan).map((x, i) => stepRow(s, t, x, `Step ${i + 1}`))
 			], { 'data-v': String(plan.v), 'data-row': planKey(t.id, plan.v) })] : parts.length ? [] : [textPart('no plan', 'job-none', live && t.state === 'analyzing' ? 'The steps are being planned' : 'No steps yet')]),
 			...calls(false, 'After the last step'),
@@ -817,13 +818,14 @@ export class JobView extends Disposable {
 	private earlierPlan(t: IJobTask, p: IJobPlan): IKeyedPart {
 		const s = this.screen;
 		const next = t.plans.find(x => x.v > p.v);
-		const { why, differs, basis } = next ? planWords(t, next) : { why: '', differs: '', basis: '' };
+		// (why it was given up is told by the plan that came after it)
+		const { why, basis } = next ? planWords(t, next) : { why: '', basis: '' };
 		const steps = planSteps(t, p);
 		return fold(s, {
 			key: planKey(t.id, p.v), cls: 'job-plan', attrs: { 'data-v': String(p.v) }, sig: sigOf(steps.length, why),
 			row: () => [rowWords([idWords(`Plan ${p.v}`)], [plural(steps.length, 'step'), formatClockTime(Date.parse(p.at))], why ? linked(s, `Given up: ${why}`) : [])],
 			body: () => [
-				...textFact(s, 'differs', 'Different', differs),
+				...textFact(s, 'differs', 'Different', planWords(t, p).differs),
 				...textFact(s, 'basis', 'Rests on', basis),
 				...steps.map((x, i) => {
 					// a finished step that a later plan kept is shown there, with everything in it

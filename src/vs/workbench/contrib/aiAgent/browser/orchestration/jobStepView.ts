@@ -9,7 +9,7 @@ import { copyIconButton, showCopied } from '../../../../browser/copyIconButton.j
 import { accLink, accPill, accShortenedHint, setShortenedText } from '../../../customModules/browser/componentCardStyles.js';
 import { formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { CaseHow, countedCases, currentAttempt, Decision, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, JobRole, outcomeOf, planSteps, stepOfId } from '../../common/orchestration/jobModel.js';
-import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, IStepField, JOB_IDS, judgmentFields, notChecked, placeName, progressWords, ROLE_LABELS, stepFields, testsToRun, wholeIds } from '../../common/orchestration/jobText.js';
+import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, IStepField, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, testsToRun, wholeIds } from '../../common/orchestration/jobText.js';
 import { DrawBudget, drawKeyed, IKeyedPart } from '../liveDraw.js';
 import { ACTION_VISUALS, CASE_VISUALS, DECISION_PILLS, IJobVisual, jobIcon, JobTone, PROGRESS_VISUALS, ROLE_VISUALS, stepVisual, toneClass } from './jobIcons.js';
 import './media/jobView.css';
@@ -195,12 +195,29 @@ export function linked(s: IJobScreen, value: string): Words {
 		// (the only task needs no name)
 		const words = m[0].includes('/') || s.job.tasks.length > 1 ? placeName(s.job, m[0]) : undefined;
 		if (words) {
-			out.push(value.slice(at, m.index), accLink(words, () => s.reveal(m[0])));
+			out.push(value.slice(at, m.index), nameLink(words, () => s.reveal(m[0])));
 			at = m.index + m[0].length;
 		}
 	}
 	out.push(value.slice(at));
 	return out.filter(w => w !== '');
+}
+
+/** A link in the middle of a text. The name of a test is a whole sentence, and the words of a button do not flow with the text. */
+function nameLink(words: string, onClick: () => void): HTMLElement {
+	const link = $('a.acc-link.job-name-link', { role: 'button', tabindex: '0', title: words }, words);
+	const go = (e: Event) => {
+		e.preventDefault();
+		e.stopPropagation();
+		onClick();
+	};
+	link.onclick = go;
+	link.onkeydown = e => {
+		if (e.key === 'Enter' || e.key === ' ') {
+			go(e);
+		}
+	};
+	return link;
 }
 
 /** Copies the whole text, read at the click. */
@@ -225,7 +242,9 @@ const FIRST_CHARS = 240;
 /** The first lines of a text, and a button for the rest of it. */
 export function longText(s: IJobScreen, key: string, value: string): IKeyedPart[] {
 	const whole = value.trimEnd();
-	const first = whole.split('\n').slice(0, FIRST_LINES).join('\n').slice(0, FIRST_CHARS).trimEnd();
+	const lines = whole.split('\n').slice(0, FIRST_LINES).join('\n');
+	// (not in the middle of a word, unless the text has no spaces)
+	const first = (lines.length > FIRST_CHARS ? lines.slice(0, FIRST_CHARS + 1).replace(/^([\s\S]{200,})\s\S*$/, '$1').slice(0, FIRST_CHARS) : lines).trimEnd();
 	if (first === whole) {
 		return [textPart('text', 'job-text', whole)];
 	}
@@ -348,12 +367,15 @@ function resultParts(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined, 
 	return [...(f.text ? longText(s, `p:${nameOf(step, a)}:result`, f.text) : []), ...listPart(s, 'lines', f.lines ?? [])];
 }
 
-function executorState(s: IJobScreen, a: IJobAttempt | undefined): string {
+function executorState(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined): string {
+	if (a && onlyTestedAgain(step, a)) {
+		return '';
+	}
 	switch (a?.report?.by) {
 		case 'text': case 'tool': return 'done';
 		case 'blocked': return 'cannot go on';
 		case 'stall': case 'checkpoint': return 'paused for a check';
-		case undefined: return !a || a.start === 'recheck' ? '' : a.endedAt || !s.live ? 'interrupted' : 'working';
+		case undefined: return !a ? '' : a.endedAt || !s.live ? 'interrupted' : 'working';
 	}
 }
 
@@ -572,7 +594,7 @@ function rolePanels(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttemp
 		};
 	};
 	return group('roles', 'job-roles', [
-		panel('executor', 'does the work', !!a && a.start !== 'recheck', executorState(s, a), [
+		panel('executor', 'does the work', !!a && !onlyTestedAgain(step, a), executorState(s, step, a), [
 			field('action', action, actionParts(s, step, a, action)),
 			field('result', result, resultParts(s, step, a, result))
 		]),

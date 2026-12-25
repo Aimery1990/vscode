@@ -284,15 +284,22 @@ export interface IStepField {
 	readonly none?: string;
 }
 
+/** Nobody worked in this attempt: the program gave it the files and the report of the one before and ran the tests. */
+export function onlyTestedAgain(step: IJobStep, attempt: IJobAttempt): boolean {
+	const before = step.attempts[step.attempts.indexOf(attempt) - 1];
+	return attempt.start === 'recheck' && !attempt.actions.length && (!attempt.report || attempt.report.text === before?.report?.text);
+}
+
 /** The eight fields of a step with its newest (or the given) attempt; a field without a text says in `none` why. */
 export function stepFields(job: IJob, step: IJobStep, attempt: IJobAttempt | undefined = currentAttempt(step)): readonly IStepField[] {
 	const field = (label: IStepField['label'], text: string | undefined, lines: readonly string[] = [], none = 'Not given'): IStepField =>
 		text || lines.length ? { label, ...(text ? { text } : {}), ...(lines.length ? { lines } : {}) } : { label, none };
 	const j = attempt?.judgment;
 	const idle = step.state === 'replaced' ? 'Not done: the plan was changed before' : 'Not started';
-	const files = attempt?.files.length ? plural(attempt.files.length, 'file') : '';
+	const again = !!attempt && onlyTestedAgain(step, attempt);
+	const files = attempt?.files.length && !again ? plural(attempt.files.length, 'file') : '';
 	const action = attempt?.actions.length ? `${plural(attempt.actions.length, 'tool call')}${files ? `, ${files} changed` : ''}` : files && `${files} changed`;
-	const report = attempt ? reportFields(attempt) : { lines: [] };
+	const report = attempt && !again ? reportFields(attempt) : { lines: [] };
 	const decision = j && decisionFields(job, step.id, j);
 	const ready = countedCases(step).length;
 	const done = attempt?.check.length ?? 0;
@@ -516,7 +523,7 @@ function taskText(job: IJob, t: IJobTask): string[] {
 		...indented([
 			...stateLine(state),
 			...(t.why ? [`Why: ${t.why}`] : []),
-			...(taskOrigin(t) ? [`Where from: ${taskOrigin(t)}`] : []),
+			...(taskOrigin(t) ? [`Origin: ${taskOrigin(t)}`] : []),
 			...(t.join ? [`Put together at the end: ${t.join}`] : []),
 			...(t.serves.length ? [`For: ${t.serves.join(', ')}`] : []),
 			...list('Done when', t.doneWhen),

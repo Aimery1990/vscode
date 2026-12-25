@@ -203,6 +203,19 @@ suite('Agent engine: the words about a job', () => {
 		]);
 	});
 
+	test('the tests ran again on the same work: the report and the files of the attempt before are not told as new work', () => {
+		const files = [{ path: '1.txt', change: 'created' as const }];
+		const again = (report: string) => {
+			const j = begun();
+			j.attempt('T1/S1', 1, { report: 'It is written', files, got: { 1: 'fail' }, judge: ['judge', 'none', 'revise', 'The test is wrong'] });
+			j.attempt('T1/S1', 2, { start: 'recheck', report, files, got: { 1: 'pass' } });
+			return work(j).slice(0, 2);
+		};
+		assert.deepStrictEqual([again('It is written'), again('I also wrote 2.txt')], [
+			['Action (None: only the tests ran again)', 'Result (As before: only the tests ran again)'], ['Action: 1 file changed', 'Result: I also wrote 2.txt']
+		]);
+	});
+
 	test('every cause of a failure has its words', () => {
 		const causes: Record<FailureCause, string> = {
 			executor: 'the work is wrong or not finished', verifier: 'a test was wrong', planning: 'the plan did not lead to the goal', context: 'something was not known',

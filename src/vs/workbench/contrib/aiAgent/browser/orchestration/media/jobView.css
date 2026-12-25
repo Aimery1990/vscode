@@ -337,11 +337,15 @@
 }
 
 .job-goal {
-	display: -webkit-box;
 	flex: 1 1 auto;
 	min-width: 0;
-	overflow: hidden;
 	font-weight: 600;
+}
+
+/* until the goal is known: the request, which can be long (all of it is in "What you asked for") */
+.job-goal-request {
+	display: -webkit-box;
+	overflow: hidden;
 	-webkit-box-orient: vertical;
 	-webkit-line-clamp: 3;
 }
@@ -624,10 +628,6 @@
 	vertical-align: top;
 }
 
-.job-plan-head {
-	font-weight: 600;
-}
-
 .job-result-text {
 	max-height: 280px;
 	overflow: auto;
@@ -742,6 +742,14 @@
 
 .job-view[data-place='tab'] :is(.job-history, .job-all-calls) > .job-body {
 	max-height: none;
+}
+
+/* a long command is read in full when the call is opened */
+.job-call:not([open]) > summary .job-title {
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
 }
 
 /* the number of a call in the list of all calls */
