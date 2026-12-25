@@ -33,6 +33,33 @@ export function looksBroken(output: string, exitCode: number): boolean {
 	return exitCode === 126 || exitCode === 127 || BROKEN_TEST.test(output);
 }
 
+/**
+ * A test command whose last quote is missing: a model often forgets it at the end of a long line of code, and the shell
+ * then runs nothing of it. Left as it is where the end cannot be told for sure.
+ */
+export function withLastQuote(command: string): string {
+	if (/<<|\$'|"\$\(|(?:^|\s)#/.test(command)) {
+		return command;
+	}
+	let open = '';
+	for (let i = 0; i < command.length; i++) {
+		const ch = command[i];
+		if (ch === '\\' && open !== `'`) {
+			i++;
+		} else if (ch === open) {
+			open = '';
+		} else if (!open && (ch === '"' || ch === `'`)) {
+			open = ch;
+		}
+	}
+	return command + open;
+}
+
+/** What the shell said when it could not even read the command of a test: nothing of it ran, so it says nothing about the work. */
+export function unreadableCommand(output: string): string | undefined {
+	return /^\S*(?:sh: -c: line \d+|zsh:\d+): ((?:unexpected EOF|syntax error|parse error|unmatched).*)$/m.exec(output)?.[1];
+}
+
 /** The files, tickets and commits a sentence names. */
 const NAMED = /[\w@.\-]*(?:[/\\][\w@.\-]+)+|[\w\-]+\.[A-Za-z]\w{0,9}\b|\b[A-Z][A-Z0-9]+-\d+\b|\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/g;
 

@@ -61,6 +61,24 @@ suite('AI-07 the closed loop', () => {
 		assert.ok(b.readBy('cases', 1).includes('Why it is wrong: It wants capitals'), b.readBy('cases', 1));
 	});
 
+	test('REVISE: a corrected test the shell cannot read, or one that is wrong again, is no reason to go round: its line is read', async () => {
+		for (const [second, more] of [['garbled a.txt', []], ['has a.txt RED!', ['got T1/S1/C3 fail', 'got T1/S1/C2 not_run', 'judge: revise, none']]] as const) {
+			const b = bench({ 'a.txt': 'blue' }, {
+				cases: (_user, n) => ({ cases: [n ? proof('a.txt says red', second, { replaces: 'C1' }) : proof('a.txt says red', 'has a.txt RED')] }),
+				judge: (_user, n) => judged('revise', { causes: ['verifier: it wants capitals'], wrong_cases: [{ id: n ? 'C3' : 'C1', why: 'It wants capitals', quote: 'Make it red' }] }),
+				check: () => ({ results: [{ id: 'C4', got: 'pass', why: '', evidence: 'red' }], false_claim: '', wrong_language: false }),
+				work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] }
+			});
+			const r = await b.run();
+			const story = b.story('attempt', 'case', 'case_out', 'got', 'judge', 'end');
+			assert.deepStrictEqual(story.slice(story.indexOf('attempt T1/S1#2 recheck')), [
+				'attempt T1/S1#2 recheck', ...more, 'out T1/S1/C3', 'case T1/S1/C4 new look by program late', ...(more.length ? ['attempt T1/S1#3 recheck'] : []),
+				'got T1/S1/C4 pass', 'got T1/S1/C2 pass', 'rule: continue, progress', 'end done'
+			]);
+			assert.deepStrictEqual([b.count('cases'), r.stopReason], [2, 'done']);
+		}
+	});
+
 	test('REVISE of Expected: the Judge writes its lines anew, they get new tests, the work stays', async () => {
 		const b = bench({ 'a.txt': 'blue' }, {
 			planner: () => planOf([{ title: 'Make it red', done_when: ['a.txt says green', 'a.txt is there'] }]),

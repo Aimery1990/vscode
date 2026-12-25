@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { isWindows } from '../../../../../base/common/platform.js';
+import { withLastQuote } from './checkText.js';
 import { gainOf, IJudgeReply } from './jobControl.js';
 import { JobFacts } from './jobFacts.js';
 import { CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, taskOf, taskOfId } from './jobModel.js';
@@ -139,7 +141,7 @@ export function readCases(json: Record<string, unknown>, step: Pick<IJobStep, 'i
 	const cases: ICaseDraft[] = [];
 	const dropped: string[] = [];
 	for (const raw of saidObjects(json.cases, 'what')) {
-		const command = said(raw.command);
+		const command = isWindows ? said(raw.command) : withLastQuote(said(raw.command));
 		const file = said(raw.file).replace(/^\.\//, '');
 		const how: CaseHow = raw.how === 'command' || raw.how === 'file' || raw.how === 'look' ? raw.how : command ? 'command' : file ? 'file' : 'look';
 		if ((how === 'command' && !command) || (how === 'file' && !file) || (how === 'command' && !o.commands)) {

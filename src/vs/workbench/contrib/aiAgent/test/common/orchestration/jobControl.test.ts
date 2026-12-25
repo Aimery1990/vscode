@@ -190,6 +190,7 @@ suite('AI-07 jobControl: which decisions are open', () => {
 
 	test('used-up attempts, corrections and plans', () => {
 		const twice: readonly ITry[] = [{ got: 'fail fail', decision: 'revise' }, { got: 'fail fail', start: 'recheck', decision: 'revise' }];
+		const again: readonly ITry[] = [...twice, { got: 'fail fail', start: 'recheck', decision: 'revise' }];
 		assert.deepStrictEqual({
 			first: allowed(['fail fail']),
 			nothingFailed: allowed(['open open']),
@@ -198,7 +199,8 @@ suite('AI-07 jobControl: which decisions are open', () => {
 			afterACloserOne: allowed(['fail fail', 'pass fail', 'pass fail']),
 			revisedOnce: allowed([twice[0], { got: 'fail fail', start: 'recheck' }]),
 			revisedTwice: allowed([...twice, { got: 'fail fail', start: 'recheck' }]),
-			nothingLeft: allowed([...twice, 'fail fail', 'fail fail'], [...replaced(2, 'b'), ...replaced(3, 'c'), ...replaced(4, 'd')]),
+			revisedThreeTimes: allowed([...again, { got: 'fail fail', start: 'recheck' }]),
+			nothingLeft: allowed([...again, 'fail fail', 'fail fail'], [...replaced(2, 'b'), ...replaced(3, 'c'), ...replaced(4, 'd')]),
 			impossible: allowed([{ by: 'blocked', kind: 'impossible' }]),
 			blocked: allowed([{ by: 'blocked', kind: 'environment' }]),
 			// an answer never fails for a doubt
@@ -211,7 +213,8 @@ suite('AI-07 jobControl: which decisions are open', () => {
 			twoButCloser: 'retry revise replan block',
 			afterACloserOne: 'retry revise replan block',
 			revisedOnce: 'retry revise replan block',
-			revisedTwice: 'retry replan block',
+			revisedTwice: 'retry revise replan block',
+			revisedThreeTimes: 'retry replan block',
 			nothingLeft: 'block abort',
 			impossible: 'retry revise replan block abort',
 			blocked: 'retry revise replan block',

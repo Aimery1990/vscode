@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentToolOutcome } from '../../../common/agentLoop.js';
-import { claimState } from '../../../common/orchestration/checkText.js';
+import { claimState, unreadableCommand, withLastQuote } from '../../../common/orchestration/checkText.js';
 import { callWords, diffsText, JobFacts } from '../../../common/orchestration/jobFacts.js';
 import { jobOfEvents } from '../../../common/orchestration/jobModel.js';
 import { jobEventsOf } from '../../../common/orchestration/jobLog.js';
@@ -140,6 +140,20 @@ suite('Agent engine: what the calls of a job really did', () => {
 
 		const lines: [string, boolean, 'read' | 'ran'][] = [['cat src/a.ts | grep x', false, 'read'], ['python3 send.py', false, 'ran'], ['type src\\a.ts', true, 'read'], ['dir "C:\\my work\\"', true, 'read'], ['type src\\a.ts | findstr x', true, 'read'], ['del src\\a.ts', true, 'ran'], ['cat src/a.ts > b.ts', false, 'ran'], ['python send.py', true, 'ran']];
 		assert.deepStrictEqual(lines.map(([command, windows]) => calls(windows).run(command, 0).facts.calls().ran ? 'ran' : 'read'), lines.map(l => l[2]));
+	});
+
+	test('a test command whose last quote is missing gets it; what the shell could not read is told from a test that failed', () => {
+		const same = (...commands: string[]) => commands.filter(c => withLastQuote(c) !== c);
+		assert.deepStrictEqual([
+			withLastQuote(`node -e "const a=require('assert');a.ok(f('x \\"y\\"'))`), withLastQuote(`node -e 'console.log("it")`)
+		], [`node -e "const a=require('assert');a.ok(f('x \\"y\\"'))"`, `node -e 'console.log("it")'`]);
+		assert.deepStrictEqual(same(
+			'npm test', `node -e "console.log('a')"`, `grep -c "it's" a.txt`, `echo it\\'s`, `test "$(node -e "console.log(\\"don't\\")")" = "don't"`, `python3 - <<'E'\nprint("don't")\nE`, `npm test # don't`
+		), [], 'nothing is missing, or it cannot be told');
+		const read = `/bin/bash: -c: line 0: unexpected EOF while looking for matching \`"'\n/bin/bash: -c: line 1: syntax error: unexpected end of file`;
+		assert.deepStrictEqual([read, 'bash: -c: line 1: syntax error near unexpected token `)\'', 'zsh:1: unmatched "', 'clean.sh: line 3: syntax error near unexpected token `fi\'', 'SyntaxError: Unexpected token', '1 failed'].map(o => unreadableCommand(o)), [
+			'unexpected EOF while looking for matching `"\'', 'syntax error near unexpected token `)\'', 'unmatched "', undefined, undefined, undefined
+		]);
 	});
 
 	test('files with Windows paths: the name, and what was read before the change', () => {

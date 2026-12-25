@@ -17,7 +17,7 @@ export const CONTROL = {
 	attemptsWithoutGain: 2,
 	/** replan: only with fewer plan versions in a row without a finished step. */
 	plansWithoutGain: 3,
-	revisionsPerStep: 2,
+	revisionsPerStep: 3,
 	/** A look at the work after so many model turns, or input tokens, of one attempt; no limit, the work goes on. */
 	checkpointTurns: 40,
 	checkpointTokens: 1_500_000,

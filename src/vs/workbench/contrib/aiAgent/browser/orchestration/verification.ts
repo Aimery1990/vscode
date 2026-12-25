@@ -5,7 +5,7 @@
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { unsureClaimSentence } from '../../common/completionCheck.js';
 import { documentsNamedIn, isNamedFile } from '../../common/deliveryCheck.js';
-import { answerWrongMessage, claimState, fileCaseResult, looksBroken } from '../../common/orchestration/checkText.js';
+import { answerWrongMessage, claimState, fileCaseResult, looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
 import { caseNamed, correctedLines, IJudgeReply } from '../../common/orchestration/jobControl.js';
 import { nextCaseId } from '../../common/orchestration/jobGraph.js';
 import { countedCases, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, outcomeOf, planSteps, stepOfId } from '../../common/orchestration/jobModel.js';
@@ -35,7 +35,13 @@ const AUTO_WHAT = 'The text names nothing that does not exist and claims nothing
 
 type Got = IJobAttempt['check'][number];
 /** `broken`: what came out says that the test itself does not work. */
-type Run = { readonly r: Got; readonly broken: boolean };
+type Run = {
+	readonly r: Got;
+	/** It looks as if the test did not work, not the work. */
+	readonly broken: boolean;
+	/** The shell could not even read its command. */
+	readonly unreadable?: boolean;
+};
 
 export class Verification {
 	/** The steps whose cases are written or being written. */
@@ -173,13 +179,18 @@ export class Verification {
 		const add = (r: Got) => store.add({ e: 'got', on: step.id, n: attempt.n, ...r });
 		const plan = planSteps(task, currentPlan(task));
 		const last = plan[plan.length - 1] === step;
-		const own = countedCases(step);
+		let own = countedCases(step);
 		// what an earlier step proved must still be true when the task ends
 		const earlier = last ? plan.filter(s => s !== step).flatMap(countedCases).filter(c => c.how === 'command' || c.how === 'file') : [];
 		let failed = false;
 		for (const c of [...own, ...earlier].filter(x => x.how === 'command' || x.how === 'file')) {
 			const since = Date.now();
-			let { r } = await this.runCase(c, token);
+			let { r, unreadable } = await this.runCase(c, token);
+			if (unreadable && own.includes(c)) {
+				// (nobody can make the work pass it, and nothing is learned from it)
+				store.add({ e: 'case_out', id: c.id, why: r.why! });
+				continue;
+			}
 			if (r.got === 'fail' && this.e.gate.disturbed(task.id, since)) {
 				// another task was changing files meanwhile: what it gives in a quiet moment counts
 				r = (await this.e.gate.quiet(task.id, () => this.runCase(c, token), token))?.r ?? r;
@@ -190,6 +201,8 @@ export class Verification {
 			add(r);
 			failed ||= r.got === 'fail';
 		}
+		this.coverAll(task, step, true);
+		own = countedCases(step);
 		const look = own.filter(c => c.how === 'look');
 		if (failed) {
 			look.forEach(c => add({ id: c.id, got: 'not_run', why: 'Not looked at: a test that runs failed first' }));
@@ -266,7 +279,11 @@ export class Verification {
 			const owner = task.steps.find(s => s.id === of)!;
 			const cases = found.filter(x => stepOfId(x.c.id) === of);
 			cases.forEach(({ c, why, quote }) => store.add({ e: 'case_out', id: c.id, why, ...(quote ? { quote } : {}) }));
-			await this.writeAgain(task, owner, m => correctionRequest(store.job, task, owner, cases, m, this.e.host.language), 'correct a wrong test case', owner, worker, token);
+			// (one that was written again and is wrong again: from now on somebody reads whether its line is done)
+			const again = cases.filter(x => !x.c.late);
+			if (again.length) {
+				await this.writeAgain(task, owner, m => correctionRequest(store.job, task, owner, again, m, this.e.host.language), 'correct a wrong test case', owner, worker, token);
+			}
 			this.coverAll(task, owner, true);
 		}
 	}
@@ -300,6 +317,10 @@ export class Verification {
 		const notRun = r.changed.length ? `The test itself changed files (${r.changed.slice(0, 3).join(', ')}), so it does not count` : r.notRun ?? (r.timedOut ? `It was stopped after ${CASE_TIMEOUT_SEC} seconds` : undefined);
 		if (notRun) {
 			return { r: { id: c.id, got: 'not_run', why: notRun, evidence, ms: r.ms }, broken: false };
+		}
+		const unreadable = r.exitCode ? unreadableCommand(r.output) : undefined;
+		if (unreadable) {
+			return { r: { id: c.id, got: 'not_run', why: `The shell cannot read the command of this test: ${unreadable}`, evidence, ms: r.ms }, broken: true, unreadable: true };
 		}
 		return { r: { id: c.id, got: r.exitCode === 0 ? 'pass' : 'fail', ...(r.exitCode ? { why: `Exit code ${r.exitCode}` } : {}), evidence, ms: r.ms }, broken: r.exitCode !== 0 && looksBroken(r.output, r.exitCode) };
 	}
