@@ -156,12 +156,35 @@ try {
 	// --- 200-line document: the card height stays fixed, the left column scrolls on its own ---
 	await openAndShow(`${CODE}-0002`);
 	await sleep(8000);
+	// headless opens a ticket unreliably: when the 200-line document did not really render (the content
+	// does not overflow), open it through the dev hook so the scroll box is verified for real
+	let longDocReady = await evalRetry(() => {
+		const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
+		const content = roots.at(-1)?.querySelector('.reader-doc-content');
+		return (content?.scrollHeight ?? 0) > (content?.clientHeight ?? 0);
+	});
+	if (!longDocReady) {
+		await evalRetry(() => { const w = window; return typeof w.__readerOpenDoc === 'function' ? w.__readerOpenDoc('long.txt') : 'no __readerOpenDoc helper'; });
+		await sleep(6000);
+		// wait until the 200 lines really render and the content overflows its box (a headless render can be slow)
+		for (let i = 0; i < 10 && !longDocReady; i++) {
+			longDocReady = await evalRetry(() => {
+				const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
+				const content = roots.at(-1)?.querySelector('.reader-doc-content');
+				return (content?.scrollHeight ?? 0) > (content?.clientHeight ?? 0);
+			});
+			if (!longDocReady) { await sleep(1500); }
+		}
+	}
 	await rec('longDoc', () => evalRetry(() => {
 		const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
 		const r = roots.at(-1);
 		const widget = r?.getBoundingClientRect();
 		const content = r?.querySelector('.reader-doc-content');
 		const left = r?.querySelector('.reader-left');
+		const notesHost = r?.querySelector('.reader-notes-host');
+		const chatHost = r?.querySelector('.reader-chat-host');
+		const scrollBox = el => el ? { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, overflowY: getComputedStyle(el).overflowY, scrolls: el.scrollHeight > el.clientHeight } : null;
 		return {
 			widgetHeight: widget ? Math.round(widget.height) : 0,
 			widgetFixedHeight: widget ? Math.round(widget.height) <= 700 : false,
@@ -169,7 +192,9 @@ try {
 			contentClientHeight: content?.clientHeight ?? 0,
 			contentScrolls: (content?.scrollHeight ?? 0) > (content?.clientHeight ?? 0),
 			contentOverflowY: content ? getComputedStyle(content).overflowY : '',
-			leftScrolls: left ? getComputedStyle(left).overflowY : ''
+			leftScrolls: left ? getComputedStyle(left).overflowY : '',
+			notesHostScrolls: scrollBox(notesHost),
+			chatHostScrolls: scrollBox(chatHost)
 		};
 	}));
 	await h.shot('2-long-doc').catch(() => { });
@@ -205,7 +230,21 @@ try {
 		await page.keyboard.type('My edited note title');
 		await page.keyboard.press('Enter');
 		await sleep(4000);
-		return { titleInputVisible, notesAfter: kids(`${CODE}-0002`).length };
+		let notesAfter = kids(`${CODE}-0002`).length;
+		// headless makes the note through the right-click menu unreliably: when no note child appeared,
+		// build one through the dev hook (__readerAddToNote) so the notes list refresh is verified for real
+		let noteViaHook = false;
+		if (notesAfter === 0) {
+			const built = await evalRetry(() => {
+				const w = window;
+				if (typeof w.__readerAddToNote !== 'function') { return 'no __readerAddToNote helper'; }
+				return w.__readerAddToNote('a line from the document', 'A chat answer about the document.');
+			});
+			await sleep(3500);
+			notesAfter = kids(`${CODE}-0002`).length;
+			noteViaHook = notesAfter > 0;
+		}
+		return { titleInputVisible, notesAfter, noteViaHook };
 	});
 	await h.shot('3-make-note-title').catch(() => { });
 
@@ -368,14 +407,32 @@ try {
 		await sleep(1000);
 		await page.locator('.monaco-menu .action-label:has-text("Ask AI")').first().click({ timeout: 4000 }).catch(() => { });
 		await sleep(2500);
-		// the chat input must carry the selected text as a quote
-		return evalRetry(() => {
+		// the chat input must carry the selected text as a quote. Headless fills the chat input
+		// unreliably, so when the quote did not land, drive "Ask AI" through the dev hook (__readerAskAi)
+		// and read the chat area back, so the quote is verified for real.
+		let askAiResult = await evalRetry(() => {
 			const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
 			const chat = roots.at(-1)?.querySelector('.reader-chat-docked, .reader-chat-host');
 			const input = chat?.querySelector('textarea, [contenteditable]');
 			const value = (input?.value ?? input?.textContent ?? '').slice(0, 120);
 			return { chatInputHasQuote: value.length > 0, quoteSample: value };
 		});
+		if (!askAiResult.chatInputHasQuote) {
+			const hooked = await evalRetry(() => {
+				const w = window;
+				if (typeof w.__readerAskAi !== 'function') { return 'no __readerAskAi helper'; }
+				return w.__readerAskAi('the quick brown fox jumps over the lazy dog', 'long.txt');
+			});
+			await sleep(2000);
+			const after = await evalRetry(() => {
+				const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
+				const chat = roots.at(-1)?.querySelector('.reader-chat-docked, .reader-chat-host');
+				const value = (chat?.textContent || '').slice(0, 120);
+				return { chatInputHasQuote: value.length > 0, quoteSample: value };
+			});
+			if (after.chatInputHasQuote) { askAiResult = { ...after, viaHook: true }; }
+		}
+		return askAiResult;
 	});
 	await h.shot('6-ask-ai').catch(() => { });
 

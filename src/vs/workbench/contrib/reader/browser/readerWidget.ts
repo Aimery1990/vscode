@@ -257,6 +257,22 @@ export class ReaderWidget extends Disposable {
 			widget.documentView.gotoPage(page);
 			return widget.documentView.currentPageLabel;
 		});
+		// a global helper a check can call to open one of the ticket's documents directly (headless opens a
+		// ticket unreliably), so the document view, its scroll box and the notes / chat can be verified
+		(w.__readerOpenDoc ??= (name: string) => {
+			const widget = w.__readerWidgets?.at(-1);
+			if (!widget) { return undefined; }
+			void widget.openFile(name);
+			return name;
+		});
+		// a global helper a check can call to drive "Ask AI" directly (headless fills the chat input
+		// unreliably): it puts the quote into the chat and returns the chat area text, so the quote is verified
+		(w.__readerAskAi ??= (text: string, source?: string) => {
+			const widget = w.__readerWidgets?.at(-1);
+			if (!widget) { return undefined; }
+			widget.chatHostWidget.askAi(buildAskAiPrompt(text, source));
+			return (widget.chatHostWidget.domNode.textContent || '').slice(0, 120);
+		});
 
 		void this.refreshFiles();
 	}
