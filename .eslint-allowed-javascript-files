@@ -179,3 +179,4 @@ src/vs/workbench/contrib/reader/browser/media/pdf.worker.min.js
 .tmp-pdf-test/reader_cleanup_check.mjs
 .tmp-pdf-test/reader_beep_check.mjs
 .tmp-pdf-test/reader_review_gaps_check.mjs
+.tmp-pdf-test/reader_md_render_check.mjs
