@@ -30,6 +30,7 @@ export class JobBudget {
 	private readonly startedAt = Date.now();
 	private readonly all: ICount = { ...NOTHING };
 	private readonly own = new Map<string, ICount>();
+	private readonly byModel: Record<string, ICount> = {};
 
 	constructor(private readonly limits: IJobLimits) { }
 
@@ -43,12 +44,17 @@ export class JobBudget {
 	 * Tokens of a model call (the event `usage` of a loop). `worker`: the loop that made it. A call outside the workers
 	 * (RoleCalls) has a name of its own. Without a name they may be anybody's: they only count for the whole job.
 	 */
-	addTokens(use: IAgentUsage, worker = NO_NAME): void {
-		for (const c of [this.all, this.ownOf(worker)]) {
+	addTokens(use: IAgentUsage, worker = NO_NAME, model?: string): void {
+		for (const c of [this.all, this.ownOf(worker), ...(model ? [this.byModel[model] ??= { ...NOTHING }] : [])]) {
 			c.input += use.input;
 			c.output += use.output;
 			c.cached += use.cached ?? 0;
 		}
+	}
+
+	/** Everything the job used, for its result. */
+	total(): { readonly turns: number; readonly usage: IAgentUsage; readonly byModel: Readonly<Record<string, IAgentUsage>> } {
+		return { turns: this.all.turns, usage: usageOf(this.all), byModel: Object.fromEntries(Object.entries(this.byModel).map(([m, c]) => [m, usageOf(c)])) };
 	}
 
 	/** For runAgentLoop: the step limit of this loop now (Infinity: none). */
@@ -108,4 +114,8 @@ export class JobBudget {
 		}
 		return c;
 	}
+}
+
+function usageOf(c: ICount): IAgentUsage {
+	return { input: c.input, output: c.output, ...(c.cached ? { cached: c.cached } : {}) };
 }

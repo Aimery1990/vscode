@@ -4,9 +4,10 @@
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { describeStopReason, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IMAGES_NOT_SUPPORTED_NOTICE } from '../../common/agentLoop.js';
-import { jsonObjectIn } from '../../common/intentPlan.js';
 import { currentAttempt, JobRole, JobStore, stepOf, stepOfId } from '../../common/orchestration/jobModel.js';
+import { roleJsonIn } from '../../common/orchestration/roleJson.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
+import { ILlmTransport } from '../llmProviders/llmHttp.js';
 import { JobBudget } from './jobBudget.js';
 import { IJobHost, IJobPlace } from './jobHost.js';
 
@@ -51,7 +52,8 @@ export class RoleCalls {
 	/** The model refused the user's images: it would refuse them with every call. */
 	private noImages = false;
 
-	constructor(private readonly host: IJobHost, private readonly store: JobStore, private readonly budget: JobBudget) { }
+	/** `transport`: the model access of the job, with a place for every request (SlottedTransport). */
+	constructor(private readonly host: IJobHost, private readonly store: JobStore, private readonly budget: JobBudget, private readonly transport: ILlmTransport = host.transport) { }
 
 	/** One call without tools. An answer that cannot be used is asked for once more, with what is wrong. Never throws. */
 	ask<T>(o: IRoleAsk<T>, token: CancellationToken): Promise<IRoleReply<T>> {
@@ -108,7 +110,7 @@ export class RoleCalls {
 		const screen = host.worker(name, o.role);
 		let r: IAgentLoopResult;
 		try {
-			r = await runAgentLoop(host.transport, {
+			r = await runAgentLoop(this.transport, {
 				provider, systemPrompt: o.system, userMessage: o.user, tools, effort: 'default', reach: loop.reach,
 				userImages: this.noImages ? undefined : loop.userImages,
 				maxSteps: maxTurns, timeLimitMs: budget.timeLeftMs(),
@@ -123,7 +125,7 @@ export class RoleCalls {
 				invokeTool: async (call, tk) => tools.some(t => t.name === call.name) ? host.read(callInJob(call), tk) : { text: NOT_A_READ_TOOL, isError: true, blocked: NOT_A_READ_TOOL },
 				onEvent: e => {
 					if (e.kind === 'usage') {
-						budget.addTokens(e.usage, inBudget);
+						budget.addTokens(e.usage, inBudget, e.model);
 					} else if (e.kind === 'tool_result') {
 						seen.push(e.outcome.text);
 					}
@@ -164,7 +166,7 @@ export class RoleCalls {
 
 /** The value of an answer, or what is wrong with it. */
 function readReply<T>(o: IRoleAsk<T>, text: string): { readonly value?: T; readonly problem?: string } {
-	const json = jsonObjectIn(text);
+	const json = roleJsonIn(text);
 	if (!json) {
 		return { problem: whyNoJson(text) };
 	}
@@ -177,7 +179,7 @@ function readReply<T>(o: IRoleAsk<T>, text: string): { readonly value?: T; reado
 	}
 }
 
-/** What the model must know to write it right: jsonObjectIn() only says that there is none. */
+/** What the model must know to write it right: roleJsonIn() only says that there is none. */
 function whyNoJson(text: string): string {
 	const said = text.replace(/<think>[\s\S]*?<\/think>/gi, '');
 	const start = said.indexOf('{');

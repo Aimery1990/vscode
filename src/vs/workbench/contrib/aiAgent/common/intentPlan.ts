@@ -394,7 +394,7 @@ export function buildPlanRequest(request: string, context: string | undefined, l
 	].join('\n');
 }
 
-function stripThinking(text: string): string {
+export function stripThinking(text: string): string {
 	return String(text ?? '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
 }
 

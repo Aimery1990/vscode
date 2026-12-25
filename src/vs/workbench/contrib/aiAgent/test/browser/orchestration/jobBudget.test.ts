@@ -108,6 +108,22 @@ suite('AI-07 JobBudget', () => {
 		});
 	});
 
+	test('what the job used in all, and with which model', () => {
+		const b = new JobBudget({ maxSteps: 10 });
+		assert.deepStrictEqual(b.total(), { turns: 0, usage: { input: 0, output: 0 }, byModel: {} });
+		turns(b, 'T1', 2);
+		b.addTurn('T2', 3);
+		b.addTokens({ input: 100, output: 10, cached: 60 }, 'T1', 'big');
+		b.addTokens({ input: 40, output: 4 }, 'T2', 'small');
+		b.addTokens({ input: 5, output: 1 }, 'T2', 'big');
+		// a call whose model nobody named still counts for the job
+		b.addTokens({ input: 1, output: 1 });
+		assert.deepStrictEqual(b.total(), {
+			turns: 5, usage: { input: 146, output: 16, cached: 60 },
+			byModel: { big: { input: 105, output: 11, cached: 60 }, small: { input: 40, output: 4 } }
+		});
+	});
+
 	suite('time', () => {
 		let clock: sinon.SinonFakeTimers;
 		setup(() => { clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] }); });

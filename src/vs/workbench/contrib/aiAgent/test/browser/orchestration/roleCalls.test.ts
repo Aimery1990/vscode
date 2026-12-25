@@ -40,7 +40,7 @@ suite('AI-07 RoleCalls', () => {
 			loop: { systemPrompt: 'THE WORKER', tools: [tool('edit_file')], effort: 'high' },
 			options: { maxWorkers: 2, verifyAnswersByReading: true },
 			request: 'THE REQUEST', userMessage: 'THE MESSAGE',
-			gather: async () => '',
+			gather: async () => [],
 			worker: (name, role) => {
 				const w: IWorker = { name, role, events: [], disposed: 0 };
 				workers.push(w);
@@ -49,6 +49,7 @@ suite('AI-07 RoleCalls', () => {
 					onEvent: (event, place) => { w.events.push({ event, place }); },
 					repeated: () => undefined, approachChanged: () => { }, bind: () => { },
 					did: () => ({ list: '', calls: { changes: [], commands: [] } as unknown as ReturnType<ReturnType<IJobHost['worker']>['did']>['calls'] }),
+					readLast: () => [],
 					dispose: () => { w.disposed++; }
 				};
 			},
@@ -119,6 +120,20 @@ suite('AI-07 RoleCalls', () => {
 			assert.deepStrictEqual(uses(s.store).map(u => [u.calls, u.input, u.output, u.error]), [[2, 250, 15, undefined]]);
 		});
 
+		test('small slips in the JSON are put right without a second call', async () => {
+			const s = setUp([{ text: '{"ok": true,}' }]);
+			const r = await s.roles.ask(question, CancellationToken.None);
+			assert.deepStrictEqual([r.value, s.transport.requests.length], [{ ok: true }, 1]);
+		});
+
+		test('the requests go through the model access of the job; its tokens are kept with the model that answered', async () => {
+			const s = setUp([]);
+			const shared = new FakeLlmTransport([{ text: '{"ok": true}', usage: { input: 30, output: 3 } }]);
+			const r = await new RoleCalls(s.host, s.store, s.budget, shared).ask(question, CancellationToken.None);
+			assert.deepStrictEqual([r.value, s.transport.requests.length, shared.requests.length], [{ ok: true }, 0, 1]);
+			assert.deepStrictEqual(s.budget.total(), { turns: 0, usage: { input: 30, output: 3 }, byModel: { 'gpt-5.5': { input: 30, output: 3 } } });
+		});
+
 		test('refused twice: no third try, the error says the last problem', async () => {
 			const s = setUp([{ text: 'I think it is fine.' }, { text: '{"ok": 1}' }, { text: '{"ok": true}' }]);
 			const r = await s.roles.ask(question, CancellationToken.None);
@@ -136,7 +151,6 @@ suite('AI-07 RoleCalls', () => {
 				['["ok"]', /: there is no JSON object in it\.\n/],
 				// cut off
 				['{"ok": true, "why": "because', /: it is not valid JSON \(.+\)\.\n/],
-				['{"ok": true,}', /: it is not valid JSON \(.+\)\.\n/],
 				['{ok: true}', /: it is not valid JSON \(.+\)\.\n/],
 			];
 			for (const [text, problem] of cases) {

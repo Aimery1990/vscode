@@ -1,0 +1,167 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { IDisposable } from '../../../../../base/common/lifecycle.js';
+import { AgentLoopEvent, IAgentLoopCallbacks, IAgentLoopProvider, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
+import { IFileBeforeAfter } from '../../common/fileProgress.js';
+import { IJob, JobEvent, JobRole, JobStore } from '../../common/orchestration/jobModel.js';
+import { IChangeCalls } from '../../common/runEvidence.js';
+import { ILlmTransport } from '../llmProviders/llmHttp.js';
+
+/*
+ * AI-07: what the agent engine (jobRunner.ts) needs from the place it runs in: an AI Agent card (aiAgentCardRunner.ts) or
+ * an answer of Agent Central (centeredChatWidget.ts). The host owns the model access, the tools with all their checks
+ * (permissions, folders, protected locations, questions to the user), the screen and the log. The engine owns the plan,
+ * who works on what, the test cases, the checks and the decisions. It never touches a file or a tool itself.
+ */
+
+/** Where a model turn or a tool call belongs. */
+export interface IJobPlace {
+	readonly role: JobRole;
+	readonly task?: string;
+	/** The id of the step ("T1/S2"). */
+	readonly step?: string;
+	readonly attempt?: number;
+	/** tool_call / tool_result: the number of the call in the whole job, over all workers and rounds. */
+	readonly no?: number;
+	/** The text of this conversation is the answer the user reads: a job of one task, or the final answer. */
+	readonly answers?: boolean;
+}
+
+/** What the host keeps for one conversation (a worker has one at a time): never shared between two of them. */
+export interface IJobWorkerHost extends IDisposable {
+	/** Runs a tool call with every check of the host; `call.id` is unique in the job. Must not throw. */
+	invokeTool(call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome>;
+	/** Everything the loop reports, for the screen and the log. */
+	onEvent(event: AgentLoopEvent, place: IJobPlace): void;
+	readonly takeToolExchanges?: IAgentLoopCallbacks['takeToolExchanges'];
+	readonly maskSaved?: IAgentLoopCallbacks['maskSaved'];
+	/** The last calls when they only repeat what the model already has; undefined: it moves on. */
+	repeated(): readonly string[] | undefined;
+	/** The work goes another way (a decision of the Judge): count again, and let lost content be read once more. */
+	approachChanged(): void;
+	/** `holds` says whether a tool result is still whole in what the model reads. Called for every new conversation: what was read before it is not in it. */
+	bind(holds: (resultText: string) => boolean): void;
+	/** The files this worker read last, the newest first (the paths as the host shows them). */
+	readLast(): readonly string[];
+	/** What the worker really did since it was made, for the check of its text. */
+	did(): { readonly list: string; readonly calls: IChangeCalls };
+	/** The checks of an answer that need no model call (names that do not exist, files called done without a change, sums). A text: what is wrong. */
+	checkText?(text: string, token: CancellationToken): Promise<string | undefined>;
+}
+
+/** Copies of the files a job changes. */
+export interface IJobPoints {
+	/** Keeps the changed files as they are now; the name of the point (undefined: it could not be kept). */
+	keep(title: string): Promise<string | undefined>;
+	/** The text of these files at the point and now (only those that differ). */
+	since(point: string, paths: readonly string[]): Promise<readonly IFileBeforeAfter[]>;
+	/** Puts these files back to what they were at the point. A text: what could not be put back. */
+	putBack(point: string, paths: readonly string[]): Promise<string | undefined>;
+}
+
+export interface ICheckCommandResult {
+	readonly exitCode: number;
+	/** What it printed (the end of a long output). */
+	readonly output: string;
+	readonly timedOut?: boolean;
+	/** It could not be run at all: not allowed, too risky, the program is missing. */
+	readonly notRun?: string;
+	/** The files it changed (a check must not change the work). */
+	readonly changed: readonly string[];
+	readonly ms: number;
+}
+
+/** A text the program read before the plan; the Planner, the Verifier and the final check get it. */
+export interface IJobSource {
+	readonly kind: 'ticket' | 'file' | 'project';
+	/** `SHOP-7 "Weather service" (Todo)`, the path of the file, or "The project". */
+	readonly name: string;
+	readonly text: string;
+}
+
+/** The limits the user set, for the whole job (undefined / Infinity: none). The engine sets none of its own. */
+export interface IJobLimits {
+	readonly maxSteps: number;
+	/** The step limit now (Agent Central raises it while it builds). */
+	stepLimit?(): number | undefined;
+	readonly timeLimitMs?: number;
+	readonly maxTotalTokens?: number;
+}
+
+export interface IJobOptions {
+	/** How many tasks may be worked on at the same time (1: one after the other). */
+	readonly maxWorkers: number;
+	/** The Verifier looks up the facts of an answer itself, with the read tools (Agent Central's Deep level); else it judges from what the run read. */
+	readonly verifyAnswersByReading: boolean;
+	/** The tools that end a loop: the JSON answer of a card, "I cannot reach the goal". */
+	readonly answerTool?: string;
+	readonly cannotTool?: string;
+}
+
+export interface IJobHost {
+	readonly transport: ILlmTransport;
+	readonly provider: IAgentLoopProvider;
+	/** What every conversation of a worker gets: system prompt, tools, thinking ... as the host sent it before the engine. */
+	readonly loop: Omit<IAgentLoopRequest, 'provider' | 'userMessage' | 'maxSteps' | 'timeLimitMs' | 'maxTotalTokens' | 'intent' | 'endTools'>;
+	readonly limits: IJobLimits;
+	readonly options: IJobOptions;
+
+	/** The user's own words (the Goal of the card, the newest message of the chat). */
+	readonly request: string;
+	/** The whole first message as the host builds it (the goal with the card's values and context). */
+	readonly userMessage: string;
+	/** Rules that hold for all the work. */
+	readonly rules?: string;
+	/** A short text of the conversation before the request. */
+	readonly context?: string;
+	/** The language of the user ("Chinese"); undefined: not known. */
+	readonly language?: string;
+
+	/** The events of the rounds before (Continue), oldest first. */
+	readonly earlier?: readonly JobEvent[];
+	/** The conversation a task was left in, by task id: notes and the last steps as text (Continue). */
+	leftAt?(task: string): string | undefined;
+
+	/** Reads what the request and the rules name (tickets, files) and the project's overview: one entry each. No model call. */
+	gather(token: CancellationToken): Promise<readonly IJobSource[]>;
+	/** A worker of the job: the Executor of a task, or the Verifier. `name`: "T2", "T2-check". */
+	worker(name: string, role: JobRole): IJobWorkerHost;
+
+	/** What a call can change: files (also through a command), something else (tickets, workflows ...), or nothing. */
+	changes(call: IAgentToolCall): 'files' | 'other' | undefined;
+	/** The text of a file; undefined: there is none, or it may not be read. Never asks the user. */
+	readFile(path: string, token: CancellationToken): Promise<string | undefined>;
+	/** The tests that name one of these files, and the test commands the project has. No model call. */
+	testsOf(paths: readonly string[], token: CancellationToken): Promise<{ readonly files: readonly string[]; readonly commands: readonly string[] }>;
+	/** How commands run here, for whoever writes one: "zsh on macOS". */
+	readonly shell?: string;
+	/** Runs the command of a test case with the limits of the run; never asks the user. Undefined: this run may not run commands. */
+	readonly runCheck?: (command: string, timeoutSec: number, token: CancellationToken) => Promise<ICheckCommandResult>;
+	/** The tools that only read, for the Verifier; calls of them never ask the user. */
+	readonly readTools: readonly IAgentLoopTool[];
+	read(call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome>;
+	/** Undefined: no copies are kept here, so nothing can be put back. */
+	readonly points?: IJobPoints;
+	/** The changed files that are not committed; undefined: the job does not commit. */
+	notCommitted?(): Promise<readonly string[]>;
+	/** Masks secrets and protected content in a text that is saved. */
+	mask(text: string): string;
+	/** The state of the work so that it can be saved while it runs (after every model turn of a worker). */
+	onProgress?(task: string, left: () => string): void;
+}
+
+/** What a job ends with; the fields of a loop's result keep their meaning for the code around it. */
+export interface IJobResult extends IAgentLoopResult {
+	readonly job: IJob;
+	/** What is not done, each in one plain sentence (empty: everything is). */
+	readonly open: readonly string[];
+	/** The reason the goal cannot be reached, when the work ended with that. */
+	readonly notReached?: string;
+	/** The accepted value of `options.answerTool`. */
+	readonly answer?: unknown;
+}
+
+export type RunJob = (host: IJobHost, store: JobStore, token: CancellationToken) => Promise<IJobResult>;
