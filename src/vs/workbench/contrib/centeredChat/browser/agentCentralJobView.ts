@@ -2,7 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { getWindow } from '../../../../base/browser/dom.js';
+import { $, append, getWindow } from '../../../../base/browser/dom.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IJobViewHost, JobView } from '../../aiAgent/browser/orchestration/jobView.js';
 import { ISavedJob } from '../../aiAgent/browser/orchestration/savedJob.js';
@@ -14,6 +14,7 @@ import { ISavedJob } from '../../aiAgent/browser/orchestration/savedJob.js';
 
 /** So far before it can be seen, so that it is there when the user scrolls to it. */
 const NEAR = '600px 0px';
+const FILE_GONE = 'The full record of the work on this answer is missing or damaged, so its details cannot be shown.';
 
 export interface ISavedJobViewOptions {
 	readonly parent: HTMLElement;
@@ -56,6 +57,7 @@ export class SavedJobView extends Disposable {
 				this._register(new JobView(this.o.parent, { ...this.o.host, place: 'chat', callText: no => saved.callText(no) })).draw({ job, events, version: events.length, running: false });
 			} else {
 				this.o.gone();
+				append(this.o.parent, $('.centered-chat-job-gone', undefined, FILE_GONE));
 			}
 		});
 	}

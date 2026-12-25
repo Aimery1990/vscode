@@ -4,10 +4,11 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { encodeAnyAgentWebResponse } from '../../../../../platform/anyagentWeb/common/anyagentWeb.js';
 import { maskSecretsInTextForWeb } from '../../../workspacesExplorer/common/aiSecretMask.js';
 import { cutHeadForChat, IChatFullText, shownText } from '../../common/agentCentralFullText.js';
 import { AgentCentralProgress } from '../../common/agentCentralProgress.js';
-import { IWebChatMessage, WEB_CHAT_FULL_TEXT_MAX, webChatCopyText, webChatText, webChatWindow, webFullText, webImagePlaceholders, webProgressWithFullTexts, webSafeText, webToolBlockTexts } from '../../common/agentCentralWebChat.js';
+import { IWebChatMessage, WEB_CHAT_FULL_TEXT_MAX, webChatCopyText, webChatText, webChatWindow, webFitMessages, webFullText, webImagePlaceholders, webProgressWithFullTexts, webSafeText, webToolBlockTexts } from '../../common/agentCentralWebChat.js';
 
 /*
  * UI-160 (ANYAG-0789): AnyAgent Web shows the step rows and the messages shortened, but its Copy buttons copy the
@@ -117,5 +118,20 @@ suite('UI-160 AnyAgent Web chat: Copy copies the complete original', () => {
 		assert.deepStrictEqual(webChatWindow(msgs, undefined, 30, 120_000, 10).messages.length, 1);
 		assert.strictEqual(webChatWindow(msgs, undefined).messages.length, 10);
 		assert.ok(maskSecretsInTextForWeb(KEY) !== KEY);
+	});
+
+	test('AI-07: the answer of a long job stays below the 5 MB of the relay: its complete texts are cut, and say how much is missing', () => {
+		const row = (n: number) => ({ time: '09:00:00', kind: 'tool' as const, label: `Reading ${n}.md`, tool: 'anyagent_read_file', state: 'ok' as const, duration: '0.3 s', full_text: '中'.repeat(40_000) });
+		const progress = { done: false, step: 60, step_limit: 0, activity: '', meta: '', elapsed_s: 1, tokens: 1, tokens_text: '1 token', rows: Array.from({ length: 60 }, (_, i) => row(i)), summary: '' };
+		const live: IWebChatMessage = { id: 'r1', role: 'assistant', text: 'Working on it.', done: false, progress };
+		const short: IWebChatMessage = { id: 'm0', role: 'user', text: 'Do it', done: true };
+		const encoded = encodeAnyAgentWebResponse('1', { ok: true, result: { messages: webFitMessages([short, live]) } });
+		const got = JSON.parse(encoded);
+		assert.deepStrictEqual(
+			{ ok: got.ok, texts: got.result?.messages.map((m: IWebChatMessage) => m.text), rows: got.result?.messages[1].progress.rows.length, note: /\[Cut here.*/.exec(got.result?.messages[1].progress.rows[59].full_text)?.[0] },
+			{ ok: true, texts: ['Do it', 'Working on it.'], rows: 60, note: '[Cut here: 27500 more characters are on the computer.]' });
+		assert.deepStrictEqual(webFitMessages([short]), [short]);
+		// (a text that was cut before says what is missing in all)
+		assert.ok(webFitMessages([{ ...short, copy_text: webFullText('z'.repeat(WEB_CHAT_FULL_TEXT_MAX + 10)) }], 300_000)[0].copy_text!.endsWith('[Cut here: 200010 more characters are on the computer.]'));
 	});
 });

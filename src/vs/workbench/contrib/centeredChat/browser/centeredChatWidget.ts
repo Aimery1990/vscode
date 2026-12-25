@@ -3,14 +3,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/centeredChat.css';
-import { $, append, addDisposableListener, clearNode, getWindow, isHTMLInputElement, isHTMLTextAreaElement } from '../../../../base/browser/dom.js';
+import { $, append, addDisposableListener, clearNode, getActiveElement, getWindow, isHTMLInputElement, isHTMLTextAreaElement } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
 import { IAgentCredentialService, IAgentCredential, getDefaultBaseUrl, isOpenAICompatibleProvider, resolveDefaultModelId } from '../../../contrib/agentsManager/common/agentsManager.js';
-import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { INotificationHandle, INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -84,7 +84,7 @@ import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecisio
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
 import { AgentCentralProgress, IAgentProgressRecord } from '../common/agentCentralProgress.js';
 import { AgentCentralProgressView, IAgentProgressRowCopy } from './agentCentralProgressView.js';
-import { AGENT_CENTRAL_WEB_PROMPT, IWebChatMemoryLocation, IWebMemoryList, webFolderPath, webMemorySource, IWebChatImageResult, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, progressRowCopyTexts, webToolBlockTexts } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_PROMPT, IWebChatMemoryLocation, IWebMemoryList, webFolderPath, webMemorySource, IWebChatImageResult, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webFitMessages, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, progressRowCopyTexts, webToolBlockTexts } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { LRUCache } from '../../../../base/common/map.js';
 import { CHAT_REACH, ModelUnreachableError, unreachableFrom } from '../../aiAgent/common/modelReach.js';
@@ -434,6 +434,18 @@ const answerStoppers = new Map<string, () => void>();
 const tryAgainOf = new LRUCache<string, ITryAgain>(20);
 /** CI-223: the computer's message when the user sends while it answers a message from AnyAgent Web in the same chat. */
 const WEB_ANSWER_RUNNING_TEXT = 'This chat is answering a message from AnyAgent Web. Send yours when that answer is done (or press Stop on it).';
+/** AI-07: the same for an answer that the other Agent Central of this window (the side bar or the floating one) is writing. */
+const DESKTOP_ANSWER_RUNNING_TEXT = 'This chat is still being answered. Send your message when that answer is done.';
+
+/**
+ * AI-07: where the message of a running answer was sent from. The work of an answer goes on for minutes, and the user opens
+ * other tabs and chats meanwhile: its folders and what it may read there must not follow him.
+ */
+interface IAskedFrom {
+	readonly focus: IChatTicketFocus | undefined;
+	readonly entityUri: string | undefined;
+	readonly workspaceCode: string | undefined;
+}
 
 /** ANYAG-0573: the reply being written on this computer for a message sent from AnyAgent Web. */
 interface IWebReply {
@@ -769,6 +781,10 @@ export class CenteredChatWidget extends Disposable {
 	/** CI-53: the ticket this conversation is about; kept for follow-up messages (the context box is cleared after a send). */
 	private ticketFocus: IChatTicketFocus | undefined;
 	private ticketFocusEntityUri: string | undefined;
+	/** AI-07: of the running answers of this Agent Central, by chat (a web answer has none: it takes nothing from this window). */
+	private readonly askedFromOf = new Map<string, IAskedFrom>();
+	/** AI-07: the answer being written here; `show` puts its bubble into the chat that is drawn anew. */
+	private runningAnswer: { readonly sessionId: string; readonly answerId: string; show(messages: HTMLElement): void } | undefined;
 	private contextLocatorContainer: HTMLElement | undefined;
 
 	// Active Streaming state
@@ -870,6 +886,10 @@ export class CenteredChatWidget extends Disposable {
 
 		// CI-147: the other Agent Central changed a conversation: show it when it is the one on screen
 		this._register(onDidChangeSharedSessions.event(e => {
+			if (e.external) {
+				// AI-07: the answer of a chat that another window deleted stops like one of a chat deleted here
+				answerStoppers.forEach((stop, id) => { if (!this.sessions.some(x => x.id === id)) { stop(); } });
+			}
 			if (e.external && this.element && this.chatRendered && !this.isStreaming && !this.sessions.some(x => x.id === this.currentSessionId)) {
 				// CI-240: the chat on screen was deleted in another window: open the chat used last (or a new one)
 				this.renderSessionMessages(this.getOrCreateCurrentSession());
@@ -3175,8 +3195,8 @@ export class CenteredChatWidget extends Disposable {
 
 		// Send / Stop button
 		this.sendBtn = append(toolbarRight, $('button.centered-chat-popup-send-btn')) as HTMLButtonElement;
-		append(this.sendBtn, $('span.codicon.codicon-arrow-right'));
-		this.sendBtn.title = 'Send Prompt (Enter)';
+		// (closed and opened again while an answer runs: the button stops it)
+		this.updateSendButtonState();
 
 		// Event handlers
 		this.viewDisposables.add(addDisposableListener(fileInput, 'change', (e: Event) => this.handleFileSelection(e)));
@@ -3687,6 +3707,10 @@ export class CenteredChatWidget extends Disposable {
 		const sent = attachments.map(webAttachmentToAttachment);
 		const forModel = sent.length ? await this.attachmentsForModel(sent) : undefined;
 		const keptImages = forModel ? await this.keepSentImages(session.id, sent, forModel.byAttachment) : [];
+		if (webAnsweringSessions.has(session.id) || desktopAnsweringSessions.has(session.id)) {
+			// (another message came while this one was prepared)
+			throw new Error('The computer is still answering the last message. Wait for the answer first.');
+		}
 		const content = forModel?.block ? (clean ? `${clean}\n\n${forModel.block}` : forModel.block) : clean;
 		const userMessage: IChatMessageRecord = { id: generateUuid(), role: 'user', content, timestamp: time(), locatorTag: 'AnyAgent Web', ...(keptImages.length ? { images: keptImages } : {}) };
 		this.appendMessageToSession(session.id, userMessage);
@@ -3896,7 +3920,7 @@ export class CenteredChatWidget extends Disposable {
 				}
 				const apiKey = await this.agentCredentialService.getApiKey(cred.id);
 				const again = await this.answerAgain(session, record.id!);
-				if (!again || sessionId !== this.currentSessionId || webAnsweringSessions.has(sessionId)) {
+				if (!again || sessionId !== this.currentSessionId || webAnsweringSessions.has(sessionId) || desktopAnsweringSessions.has(sessionId)) {
 					this.showInlineNotice('This answer cannot be tried again any more. Send the question once more.');
 					return;
 				}
@@ -4014,7 +4038,7 @@ export class CenteredChatWidget extends Disposable {
 		const { session, messages, busy } = this.webChatMessages(sessionId, home);
 		// CI-162: the divider "Earlier messages are summarized for the AI" + View summary on the web too
 		const summary = webChatSummary(session.messages.map((m, i) => ({ id: webMessageId(m, i) })), session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, home);
-		return { session_id: sessionId, busy, messages: webChatMessagesAfter(messages, after), ...(summary ? { summary } : {}), ...webPermissionAnswers.state(`central:${sessionId}`, home), thinking: this.thinkingOf(sessionId), ...(await this.webChatSettingsOf(sessionId)) };
+		return { session_id: sessionId, busy, messages: webFitMessages(webChatMessagesAfter(messages, after)), ...(summary ? { summary } : {}), ...webPermissionAnswers.state(`central:${sessionId}`, home), thinking: this.thinkingOf(sessionId), ...(await this.webChatSettingsOf(sessionId)) };
 	}
 
 	/**
@@ -4054,7 +4078,7 @@ export class CenteredChatWidget extends Disposable {
 		const summary = webChatSummary(session.messages.map((m, i) => ({ id: webMessageId(m, i) })), session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, home);
 		return {
 			session_id: session.id, title: webSafeText(chatDisplayName(session), home), started_on: session.source === 'web' ? 'web' : 'computer',
-			busy, messages: window.messages, earlier_count: window.earlier_count, ...(summary ? { summary } : {}), ...webPermissionAnswers.state(`central:${session.id}`, home),
+			busy, messages: webFitMessages(window.messages), earlier_count: window.earlier_count, ...(summary ? { summary } : {}), ...webPermissionAnswers.state(`central:${session.id}`, home),
 			// UI-196: the chat's Thinking level (the website shows it and can change it with the next message)
 			thinking: this.thinkingOf(session.id), ...(await this.webChatSettingsOf(session.id))
 		};
@@ -4184,8 +4208,9 @@ export class CenteredChatWidget extends Disposable {
 		}
 
 		const running = this.webReplies.get(session.id);
+		const own = this.runningAnswer?.sessionId === session.id ? this.runningAnswer : undefined;
 		for (const msg of session.messages) {
-			if (running && !running.done && msg.id === running.messageId) {
+			if ((running && !running.done && msg.id === running.messageId) || (own && msg.id === own.answerId)) {
 				continue; // UI-212: the failed answer the running one takes the place of
 			}
 			if (msg.role === 'user') {
@@ -4288,6 +4313,8 @@ export class CenteredChatWidget extends Disposable {
 		}
 		// CI-223: the answer the computer is writing for a message from AnyAgent Web (its steps, its permission requests)
 		this.renderRunningWebReply(session.id);
+		// AI-07: the user comes back to a chat that is still being answered: also what the answer asks him is there again
+		own?.show(this.messagesContainer);
 
 		this.renderSummaryMarks(session);
 		this.scrollToBottom();
@@ -4466,6 +4493,8 @@ export class CenteredChatWidget extends Disposable {
 	}
 
 	private deleteSession(sessionId: string): void {
+		// AI-07: its answer stops: nobody would see any more what it goes on to do
+		answerStoppers.get(sessionId)?.();
 		// CI-240: deleted in every window (another window that still has it does not bring it back)
 		try {
 			sessionStoreFor(this.storageService).delete(sessionId);
@@ -4705,6 +4734,9 @@ export class CenteredChatWidget extends Disposable {
 				if (job) {
 					job.store.add({ e: 'reply', id: question.id, reply: text });
 				} else if (this.inputField && !this.isStreaming && !this.isSending && sessionId === this.currentSessionId) {
+					if (this.hasDraft) {
+						throw new Error('Your message box is not empty. Send or remove what is in it first.');
+					}
 					// (the job is over: the answer of the user is the next message of the chat)
 					this.inputField.value = `${question.question}\n${text}`;
 					await this.sendMessage();
@@ -5377,7 +5409,7 @@ ${AGENT_CENTRAL_ANSWER_RULE}`;
 		try {
 			const workspaces = (await this.workspacesExplorerService.getWorkspaces()) || [];
 			// CI-53: the conversation's ticket (the context box is already cleared when this prompt is built)
-			const activeTicketId = web ? undefined : (this.ticketFocus?.ticketId || this.activeContextLocator?.ticketId);
+			const activeTicketId = web ? undefined : (this.askedFrom(sessionId).focus?.ticketId || this.activeContextLocator?.ticketId);
 			const wsBlocks: string[] = [];
 
 			for (const w of workspaces) {
@@ -5448,7 +5480,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (web) {
 			return `${prompt}\n\n${AGENT_CENTRAL_WEB_PROMPT}`;
 		}
-		const focusPrompt = buildTicketFocusPrompt(this.ticketFocus);
+		const focusPrompt = buildTicketFocusPrompt(this.askedFrom(sessionId).focus);
 		if (focusPrompt) {
 			prompt += `\n\n${focusPrompt}`;
 		}
@@ -5467,10 +5499,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const memory = this.instantiationService.invokeFunction(a => a.get(IAgentMemoryService));
 			// CI-222: the workspace the chat is linked to (the "Workspace" chip); none: no workspace's instructions
 			// CI-223 / UI-201: a chat from AnyAgent Web: the chat's own chosen workspace (this window's focus is not its)
-			const ws = await memory.resolveWorkspace(web ? this.chatOwnWorkspaceCode(sessionId) : (this.ticketFocus?.workspaceId ?? this.centralWorkspaceCode()));
+			const { focus, entityUri, workspaceCode } = this.askedFrom(sessionId);
+			const ws = await memory.resolveWorkspace(web ? this.chatOwnWorkspaceCode(sessionId) : (focus?.workspaceId ?? workspaceCode));
 			let ticketFolder: string | undefined;
-			if (!web && this.ticketFocus && this.ticketFocusEntityUri) {
-				const uri = URI.parse(this.ticketFocusEntityUri);
+			if (!web && focus && entityUri) {
+				const uri = URI.parse(entityUri);
 				ticketFolder = (uri.path.endsWith('.md') ? URI.joinPath(uri, '..', /\/\.agents\/[^/]+\.md$/.test(uri.path) ? '..' : '.') : uri).fsPath;
 			}
 			const files = await readInstructionFiles(async p => (await this.fileService.readFile(URI.file(p))).value.toString(), ws.ok ? ws.target.folder.fsPath : undefined, ticketFolder);
@@ -5523,6 +5556,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 	}
 
+	/** The user is preparing a message: one that the program sends for him now would take its place, and its files along. */
+	private get hasDraft(): boolean {
+		return !!this.inputField?.value.trim() || this.activeAttachments.length > 0 || this.isRecording || this.isTranscribing;
+	}
+
 	private async sendMessageNow(): Promise<void> {
 
 		let text = this.inputField?.value.trim() || '';
@@ -5552,6 +5590,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-223: the chat is answering a message from AnyAgent Web: one answer at a time (the text stays in the input)
 		if (webAnsweringSessions.has(this.currentSessionId)) {
 			this.showInlineNotice(WEB_ANSWER_RUNNING_TEXT);
+			return;
+		}
+		if (desktopAnsweringSessions.has(this.currentSessionId)) {
+			this.showInlineNotice(DESKTOP_ANSWER_RUNNING_TEXT);
 			return;
 		}
 
@@ -5941,6 +5983,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		desktopAnsweringSessions.add(sessionId);
 		// CI-223: the website's Stop stops this answer like the Stop button here
 		answerStoppers.set(sessionId, () => cts.cancel());
+		const askedFrom = this.hereNow();
+		this.askedFromOf.set(sessionId, askedFrom);
 
 		const streamSessionDisposables = new DisposableStore();
 
@@ -6018,7 +6062,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const isAtBottom = this.messagesContainer.scrollHeight - this.messagesContainer.scrollTop - this.messagesContainer.clientHeight < 30;
 			isUserScrolledUp = !isAtBottom;
 		};
-		streamSessionDisposables.add(addDisposableListener(this.messagesContainer, 'scroll', scrollHandler));
+		const scrollListener = streamSessionDisposables.add(new MutableDisposable());
+		scrollListener.value = addDisposableListener(this.messagesContainer, 'scroll', scrollHandler);
 
 		const flushRender = (isFinal = false) => {
 			// Clean up previous rendered markdown
@@ -6041,7 +6086,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				aiContent.appendChild(typingCursor);
 			}
 
-			if (!isUserScrolledUp && this.messagesContainer) {
+			// (another chat may be on the screen)
+			if (!isUserScrolledUp && this.messagesContainer && aiMsg.isConnected) {
 				this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
 			}
 		};
@@ -6061,6 +6107,22 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const permissionHost = append(aiMsg, $('.centered-chat-permission-requests'));
 		const answerId = again?.replaces?.id ?? generateUuid();
 		const extras: IAnswerExtras = { answerId, memoryChanges: [], foundChats: [], fullTexts: [], claimGuard: new AgentCentralClaimGuard(), permissionHost, userWords: userWords ?? prompt, onIntent: updateIntent, ...this.againExtras(sessionId, again) };
+		const running = this.runningAnswer = {
+			sessionId, answerId,
+			show: messages => {
+				// (what was drawn in it went with the chat that was cleared)
+				intentHost.textContent = '';
+				jobView = undefined;
+				messages.appendChild(aiMsg);
+				isUserScrolledUp = false;
+				scrollListener.value = addDisposableListener(messages, 'scroll', scrollHandler);
+				progressView.update();
+				drawIntentNow();
+				if (fullResponseText) {
+					textDraw.request();
+				}
+			}
+		};
 		let failed: unknown;
 		let request: Promise<AgentStopReason> | undefined;
 		try {
@@ -6134,6 +6196,15 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			finished = true;
 			desktopAnsweringSessions.delete(sessionId);
 			answerStoppers.delete(sessionId);
+			if (this.runningAnswer === running) {
+				this.runningAnswer = undefined;
+			}
+			// (after Stop a tool may still be ending)
+			void Promise.allSettled([request]).then(() => {
+				if (this.askedFromOf.get(sessionId) === askedFrom) {
+					this.askedFromOf.delete(sessionId);
+				}
+			});
 			textDraw.dispose();
 			if (streamRenderDisposable) {
 				streamRenderDisposable.dispose();
@@ -6209,10 +6280,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			// CI-162: "Memory updated: <name>" (View / Undo) and the found chats, under this answer
 			this.renderAnswerExtras(aiMsg, sessionId, answerRecord);
 
-			if (this.messagesContainer) {
+			if (this.messagesContainer && aiMsg.isConnected) {
 				this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
+				// (an answer may take minutes: what the user types elsewhere meanwhile must not go on in this input)
+				const active = getActiveElement();
+				if (!active || active === active.ownerDocument.body || this.element?.contains(active)) {
+					this.inputField?.focus();
+				}
 			}
-			this.inputField?.focus();
 		}
 	}
 
@@ -6228,7 +6303,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		onToken(`\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
 		// CI-223: a chat from AnyAgent Web runs every tool like the computer (before: read tools only); the ticket of this
 		// window's focus is not the web chat's, so no "Different ticket" check there
-		const mismatch = web ? undefined : describeTicketContextMismatch(toolId, args, this.ticketFocus);
+		const mismatch = web ? undefined : describeTicketContextMismatch(toolId, args, this.askedFrom(chatSessionId).focus);
 		if (mismatch) {
 			onToken(`>\n> **Different ticket:** ${mismatch}\n`);
 		}
@@ -6460,8 +6535,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 	/** CI-222: the workspace a chat is linked to now: the "Workspace" chip for the chat on screen, else the chat's own. */
 	private linkedWorkspaceOf(sessionId: string): string | undefined {
-		if (sessionId === this.currentSessionId) {
-			return this.centralWorkspaceCode();
+		if (sessionId === this.currentSessionId || this.askedFromOf.has(sessionId)) {
+			return this.askedFrom(sessionId).workspaceCode;
 		}
 		// UI-201: a chat's chosen workspace (or None) wins
 		const session = this.sessions.find(x => x.id === sessionId);
@@ -6907,9 +6982,27 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	private showRequest(ask: { readonly host: HTMLElement | undefined } & Pick<ICentralAsk, 'onWait' | 'sayWhy'>, request: IPermissionRequest, token: CancellationToken): Promise<IPermissionAnswer> {
 		const view = ask.host && renderPermissionRequest(ask.host, request, a => permissionRequests.answer(request.id, a));
 		this.showPermissionCard(view);
+		const hint = view && !view.isConnected ? this.sayWhereItWaits(request) : undefined;
 		const asked = permissionRequests.ask(request, token);
 		ask.sayWhy?.(request, token);
-		return this.whileRequestShown(asked, ask).finally(() => view?.remove());
+		return this.whileRequestShown(asked, ask).finally(() => { view?.remove(); hint?.close(); });
+	}
+
+	/** AI-07: an answer asks in a chat that is not on the screen: without a word it would wait there for ever. */
+	private sayWhereItWaits(request: IPermissionRequest): INotificationHandle | undefined {
+		const session = this.sessions.find(s => `central:${s.id}` === request.key);
+		if (!session || this.isWebAnswer(session.id)) {
+			return undefined; // (a web answer: the website shows the request)
+		}
+		return this.notificationService.prompt(Severity.Info, `Agent Central needs your permission to go on in the chat "${chatDisplayName(session)}".`, [{
+			label: 'Open the chat',
+			run: () => {
+				if (!this.element) {
+					this.show();
+				}
+				this.switchSession(session.id);
+			}
+		}]);
 	}
 
 	/** CI-203: permission requests shown in this chat now (the short notices above the input never cover them). */
@@ -7046,13 +7139,23 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		return { content: [{ kind: 'text', value: r.text }], ...(error ? { toolResultError: error } : {}) };
 	}
 
+	/** AI-07: where the answer of a chat works: a running one where it was asked, whatever the user looks at now. */
+	private askedFrom(sessionId: string | undefined): IAskedFrom {
+		return this.askedFromOf.get(sessionId ?? this.currentSessionId) ?? this.hereNow();
+	}
+
+	private hereNow(): IAskedFrom {
+		return { focus: this.ticketFocus, entityUri: this.ticketFocusEntityUri, workspaceCode: this.centralWorkspaceCode() };
+	}
+
 	/** CI-188: the folder of the workspace Agent Central is focused on (its files and commands may use it). */
-	private async focusedWorkspaceFolder(): Promise<string | undefined> {
-		if (!this.ticketFocusEntityUri) {
+	private async focusedWorkspaceFolder(sessionId: string | undefined): Promise<string | undefined> {
+		const { entityUri } = this.askedFrom(sessionId);
+		if (!entityUri) {
 			return undefined;
 		}
 		try {
-			const root = await this.workspacesExplorerService.findWorkspaceRootUri(URI.parse(this.ticketFocusEntityUri));
+			const root = await this.workspacesExplorerService.findWorkspaceRootUri(URI.parse(entityUri));
 			return root?.scheme === 'file' ? root.fsPath : undefined;
 		} catch {
 			return undefined;
@@ -7064,7 +7167,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
 		// CI-223: an answer to AnyAgent Web: not this window's focused workspace (it is not the web chat's)
 		const web = this.isWebAnswer(sessionId);
-		const focused = web ? undefined : await this.focusedWorkspaceFolder();
+		const focused = web ? undefined : await this.focusedWorkspaceFolder(sessionId);
 		const ctx = await service.centralContext(focused ? [focused] : [], focused);
 		// CI-217: the workspace shown in the "Workspace" chip: its grants on protected locations count here
 		const workspaceCode = this.answerWorkspaceCode(sessionId);
@@ -7079,7 +7182,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	private async centralLimit(token: CancellationToken, ask: ICentralAsk | undefined, sessionId: string | undefined): Promise<IAiRunLimit> {
 		const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
 		const ctx = await this.centralCodingContext(sessionId);
-		const focused = this.isWebAnswer(sessionId) ? undefined : await this.focusedWorkspaceFolder();
+		const focused = this.isWebAnswer(sessionId) ? undefined : await this.focusedWorkspaceFolder(sessionId);
 		return service.createRunLimit({
 			asker: 'central', key: `central:${sessionId ?? this.currentSessionId}`, who: 'Agent Central',
 			folders: () => service.centralFolders(focused ? [focused] : []),
@@ -7118,7 +7221,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 	/** CI-217 / CI-223: the workspace whose grants count for an answer of chat `sessionId` (web: the chat's own). */
 	private answerWorkspaceCode(sessionId: string | undefined): string | undefined {
-		return this.isWebAnswer(sessionId) ? this.chatOwnWorkspaceCode(sessionId) : this.centralWorkspaceCode();
+		return this.isWebAnswer(sessionId) ? this.chatOwnWorkspaceCode(sessionId) : this.askedFrom(sessionId).workspaceCode;
 	}
 
 	/** CI-217: chats where the user chose "Don't ask again in this chat" (no wait before running with protected items left out). */
@@ -7287,7 +7390,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (taken || this.runningAnswers.has(sessionId)) {
 			return 'Ran again. The AI gets the new result in its next step.';
 		}
-		if (this.inputField && !this.isStreaming && !this.isSending) {
+		if (this.inputField && !this.isStreaming && !this.isSending && !this.hasDraft) {
 			this.inputField.value = 'Go on with the result of the call I ran again.';
 			void this.sendMessage();
 			return 'Ran again. The AI goes on with the new result.';

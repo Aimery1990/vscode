@@ -1541,6 +1541,13 @@ Streaming & Markdown Output Styles
 	opacity: 1;
 }
 
+/* AI-07: a saved answer whose job file cannot be read */
+.centered-chat-job-gone {
+	margin: 4px 0;
+	color: var(--vscode-descriptionForeground);
+	font-size: 12px;
+}
+
 /* UI-121: a failed voice transcription stays above the input with Retry until it is used or dismissed */
 .centered-chat-inline-notice.centered-chat-voice-notice {
 	display: none;
