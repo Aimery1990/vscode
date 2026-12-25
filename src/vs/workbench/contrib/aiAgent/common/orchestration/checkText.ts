@@ -4,7 +4,6 @@
 
 import { quoteInAnswer } from '../completionCheck.js';
 import { IChangeCalls } from '../runEvidence.js';
-import { BROKEN_TEST } from './jobControl.js';
 import { plain } from './jobGraph.js';
 import { CaseResult, IJobCase } from './jobModel.js';
 import { oneLine } from './textParts.js';
@@ -27,11 +26,18 @@ export function fileCaseResult(text: string | undefined, c: Pick<IJobCase, 'file
 }
 
 /**
- * The output of a test that could not test anything: it is written wrongly, or something it needs is not there. Before the
- * work a missing file may be right (the step makes it), so this is a reason to ask, never to decide.
+ * The script inside the command of a test cannot be read ("python3 -c", "node -e", or one that comes by "<<"): the file with
+ * the mistake is the script itself, not one of the project that it loads.
+ */
+const OWN_SYNTAX = /^(?:file:.*)?\[(?:eval|stdin)\d*\]:\d+\n(?:.*\n){0,5}SyntaxError: (?!.*does not provide an export)|File "<(?:string|stdin)>", line \d+\n(?: {4}.*\n)*(?:SyntaxError|IndentationError|TabError)\b/m;
+
+/**
+ * The output of a test that can never test anything, whatever the work brings: a program that is not there, or a script
+ * nobody can read. That a file, a module or a function is missing says nothing before the work: the work may be what makes
+ * it (on real runs that was so every time, and asking for another test cost four to ten minutes).
  */
 export function looksBroken(output: string, exitCode: number): boolean {
-	return exitCode === 126 || exitCode === 127 || BROKEN_TEST.test(output);
+	return exitCode === 126 || exitCode === 127 || OWN_SYNTAX.test(output);
 }
 
 /**

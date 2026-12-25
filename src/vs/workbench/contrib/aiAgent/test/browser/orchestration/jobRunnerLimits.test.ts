@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IJobHost } from '../../../browser/orchestration/jobHost.js';
 import { JobEvent } from '../../../common/orchestration/jobModel.js';
-import { act, EngineBench, IScript, planOf, proof, read, say, write } from './engineBench.js';
+import { act, EngineBench, IScript, planOf, proof, read, say, WorkTurn, write } from './engineBench.js';
 
 const judged = (decision: string, more: Record<string, unknown> = {}) => ({ causes: ['executor: the file does not say it'], progress: 'none', decision, why: 'The test shows it', evidence: ['C1'], next: 'Write red into a.txt', wrong_cases: [], expected: [], keep: true, question: '', ...more });
 /** Two files, one task each; the test of a line is the line itself. */
@@ -26,7 +26,7 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 			planner: () => planOf([{ title: 'Make it red', done_when: ['a.txt says red', 'b.txt says green'], changes: ['a.txt'] }]), cases: many,
 			check: user => ({ results: [...user.matchAll(/^(C\d+): /gm)].map(m => ({ id: m[1], got: 'pass', why: 'It says so', evidence: 'red' })), false_claim: '', wrong_language: false }),
 			work: { T1: [act(write('a.txt', 'red')), say('a.txt is red.')] }
-		});
+		}, { testsOf: async () => ({ files: [], commands: ['has b.txt blue'] }) });
 		const r = await b.run();
 		assert.deepStrictEqual(b.story('case', 'case_before', 'case_out'), [
 			'case T1/S1/C1 new command by verifier', 'case T1/S1/C2 still command by verifier', 'case T1/S1/C3 new command by verifier',
@@ -34,7 +34,7 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 			'before T1/S1/C4 fail', 'before T1/S1/C5 fail', 'out T1/S1/C2', 'case T1/S1/C6 new look by program', 'case T1/S1/C7 new auto by program'
 		]);
 		assert.deepStrictEqual([r.stopReason, b.count('cases'), b.store.job.tasks[0].steps[0].cases.find(c => c.how === 'look')?.covers], ['done', 2, 'b.txt says green']);
-		assert.ok(!b.readBy('cases', 1).includes('has b.txt'), b.readBy('cases', 1));
+		assert.ok(!/^C[23] /m.test(b.readBy('cases', 1)), b.readBy('cases', 1));
 	});
 
 	test('a worker that only reads and never gives a plan: it is told once, then the program plans, and the run comes to an end', async () => {
@@ -188,7 +188,7 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		const numbered = (title: string, fulfils: unknown, ...expected: string[]) => ({ title, why: 'It is needed', fulfils, expected, files: ['a.txt'] });
 		const b = bench({ 'a.txt': 'white' }, {
 			planner: () => planOf([{ title: 'Write a', done_when: ['one', 'two', 'three', 'four'].map(word), changes: ['a.txt'], size: 'large' }]),
-			cases: user => ({ cases: ['one', 'two', 'three', 'four', 'five'].map(word).filter(l => user.slice(user.indexOf('THE STEP ===')).split('=== FILE')[0].includes(`- ${l}`)).map(l => proof(l, `has a.txt ${l.slice(11)}`)) }),
+			cases: user => ({ cases: ['one', 'two', 'three', 'four', 'five'].map(word).filter(l => user.slice(user.indexOf('THE STEP ===')).split('\n=== ')[0].includes(`- ${l}`)).map(l => proof(l, `has a.txt ${l.slice(11)}`)) }),
 			work: {
 				T1: [
 					act(plan(numbered('Nothing', []), numbered('Begin', [1]))), act(plan(numbered('Begin', [1, '2']), numbered('Go on', [2, 3, 9], word('five'), word('three')), numbered('End', []))),
@@ -201,8 +201,71 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		const r = await b.run();
 		assert.ok(b.readBy('T1', 0).includes('It is done when:\n1. a.txt says one\n2. a.txt says two') && b.readBy('T1', 1).includes('Step 1 has no "expected".'), b.readBy('T1', 1));
 		assert.deepStrictEqual(b.story('step'), ['step T1/S1: a.txt says one', 'step T1/S2: a.txt says two / a.txt says three / a.txt says five / a.txt says four'], b.story().join('\n'));
-		assert.ok(b.readBy('cases', 0).includes('What later steps do (not there yet when your tests run): Go on') && !b.readBy('cases', 1).includes('What later steps do'), b.readBy('cases', 0));
+		const [begin, goOn] = ['Begin', 'Go on'].map(title => b.asked.find(a => a.by === 'cases' && a.text.includes(`=== THE STEP ===\n${title}\n`))!.text);
+		assert.ok(begin.includes('What later steps do (not there yet when your tests run): Go on') && !goOn.includes('What later steps do'), begin);
 		assert.strictEqual(r.stopReason, 'done');
+	});
+
+	test('the tests of the later steps are written while the first one is worked on, and added and tried when their step begins', async () => {
+		const step = (file: string, word: string) => ({ title: `Write ${file}`, why: 'It is needed', expected: [`${file} says ${word}`], files: [file] });
+		// (a call that is asked once more reads only what was wrong)
+		const theStep = (user: string) => /=== THE STEP ===\nWrite (\S+)/.exec(user)?.[1] ?? 'b.txt';
+		const wanted: Record<string, string> = { 'a.txt': 'red', 'b.txt': 'green', 'new.txt': 'blue' };
+		const steps = [step('a.txt', 'red'), step('b.txt', 'green'), step('new.txt', 'blue')];
+		const done = act({ name: 'submit_step_result', args: { result: 'It says so', self_test: [] } });
+		const asked: string[][] = [];
+		const script = (cases: IScript['cases'], work: (b: () => EngineBench) => readonly WorkTurn[]): EngineBench => {
+			const b: EngineBench = bench({ 'a.txt': 'white', 'b.txt': 'white' }, {
+				planner: () => planOf([{ title: 'Write all', done_when: Object.keys(wanted).map(f => `${f} says ${wanted[f]}`), changes: Object.keys(wanted), size: 'large' }]), cases, work: { T1: work(() => b) }
+			});
+			return b;
+		};
+		const usual = (user: string) => ({ cases: [proof(`${theStep(user)} says ${wanted[theStep(user)]}`, `has ${theStep(user)} ${wanted[theStep(user)]}`)] });
+		const work = (b: () => EngineBench): readonly WorkTurn[] => [
+			act(plan(...steps)), act(write('a.txt', 'red')), () => { asked.push(b().asked.filter(a => a.by === 'cases').map(a => theStep(a.text)).sort()); return done; },
+			act(write('b.txt', 'green')), done, () => { asked.push(b().asked.filter(a => a.by === 'cases').map(a => theStep(a.text)).sort()); return act(write('new.txt', 'blue')); }, done, say('All three are written.')
+		];
+		const b = script(usual, work);
+		assert.strictEqual((await b.run()).stopReason, 'done', b.story().join('\n'));
+		// what only makes a new file waits for its own step
+		assert.deepStrictEqual([asked[0], b.count('cases')], [['a.txt', 'b.txt'], 3]);
+		assert.deepStrictEqual(b.story('step_state', 'case', 'case_before').filter(l => l.includes('T1/S2')).slice(0, 3), ['T1/S2 running', 'case T1/S2/C1 new command by verifier', 'before T1/S2/C1 fail']);
+		const forB = b.asked.find(a => a.by === 'cases' && theStep(a.text) === 'b.txt')!.text;
+		assert.ok(/WHAT IS DONE BEFORE THIS STEP[^\n]*\nWrite a\.txt\n- a\.txt says red/.test(forB), forB);
+
+		// what came back is of no use: the step asks again when it begins
+		let n = 0;
+		const again = script(user => theStep(user) === 'b.txt' && ++n <= 2 ? 'I do not know' : usual(user), work);
+		assert.deepStrictEqual([(await again.run()).stopReason, n, again.story('got').filter(l => l.includes('T1/S2'))], ['done', 3, ['got T1/S2/C1 pass', 'got T1/S2/C1 pass']], again.story().join('\n'));
+	});
+
+	test('a test of a file that does not say what must be in it: the file is read, that it is there proves nothing', async () => {
+		const b = bench({ 'a.txt': 'blue' }, { cases: () => ({ cases: [{ covers: 'a.txt says red', what: 'The color is there', kind: 'new', how: 'file', file: 'a.txt', contains: '' }] }), work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } });
+		assert.strictEqual((await b.run()).stopReason, 'done');
+		assert.deepStrictEqual([b.story('case')[0], b.store.job.tasks[0].steps[0].cases[0].what, b.count('check') > 0], ['case T1/S1/C1 new look by verifier', 'a.txt: The color is there', true]);
+	});
+
+	test('tests that are still being written for a step that never begins: the call ends with the work', async () => {
+		let open = 0;
+		const b: EngineBench = bench({ 'a.txt': 'white', 'b.txt': 'white' }, {
+			planner: () => planOf([{ title: 'Write both', done_when: ['a.txt says red', 'b.txt says red'], changes: ['a.txt', 'b.txt'], size: 'large' }]), cases: byLine,
+			judge: () => judged('abort', { why: 'It cannot be done' }),
+			work: { T1: [act(plan(...['a.txt', 'b.txt'].map(f => ({ title: `Write ${f}`, why: 'It is needed', expected: [`${f} says red`], files: [f] })))), act(write('a.txt', 'green')), act({ name: 'submit_step_result', args: { result: 'It is green', self_test: [] } })] }
+		}, {
+			transport: {
+				request: async (o, t) => {
+					if (String(o.data).includes('THE STEP ===\\nWrite b.txt')) {
+						open++;
+						await new Promise<void>(ended => disposables.add(t.onCancellationRequested(() => ended())));
+						open--;
+						throw new Error('Canceled');
+					}
+					return b.server.request(o, t);
+				}
+			}
+		});
+		const r = await b.run();
+		assert.deepStrictEqual([r.stopReason === 'done', open, b.store.events.filter(e => e.e === 'use' && e.on === 'T1/S2').map(e => e.e === 'use' && e.error)], [false, 0, ['stopped']], b.story().join('\n'));
 	});
 
 	test('split_task: the parts are tasks of their own, and then they are put together', async () => {

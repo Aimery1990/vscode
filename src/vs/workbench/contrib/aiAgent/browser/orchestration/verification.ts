@@ -13,6 +13,7 @@ import { countedCases, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, o
 import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckReply, IMaterial, IWrongCase, readCases, readCasesAgain, readCheck, repairRequest, sharedLines } from '../../common/orchestration/jobPrompts.js';
 import { CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { ICheckCommandResult, IJobWorkerHost } from './jobHost.js';
+import type { IRoleReply } from './roleCalls.js';
 import type { IJobEngine } from './taskWorker.js';
 
 /*
@@ -48,6 +49,7 @@ type Run = {
 	readonly unreadable?: boolean;
 };
 
+type Drafts = readonly IRoleReply<readonly ICaseDraft[]>[];
 /** A second look at the test cases of a step, while the work is done. `found`: it has ended. */
 interface ILook { readonly stop: CancellationTokenSource; readonly ended: Promise<void>; found?: readonly IWrongCase[] }
 
@@ -56,6 +58,9 @@ export class Verification {
 	private readonly prepared = new Map<string, Promise<void>>();
 	/** Test commands of the project that could not run (too slow, a program is missing): not tried again. */
 	private readonly cannotRun = new Set<string>();
+	/** What was written for steps that have not begun yet, and per task the calls that write it. */
+	private readonly drafted = new Map<string, Promise<Drafts>>();
+	private readonly aheads = new Map<string, { readonly stop: CancellationTokenSource; readonly ended: Promise<void> }>();
 	/** The second looks of the steps that were not tested yet. */
 	private readonly looks = new Map<string, ILook>();
 
@@ -89,17 +94,37 @@ export class Verification {
 		}
 	}
 
-	private async write(task: IJobTask, step: IJobStep, changes: 'files' | 'other' | undefined, worker: IJobWorkerHost, token: CancellationToken): Promise<void> {
-		if (task.output === 'answer') {
-			// what it delivers is its text, whatever it ran to find it out (a test would look for that text in a file)
-			this.addLines(step, step.expected, 'answer', 'criteria');
+	/**
+	 * A step begins: the tests of the steps after it are written meanwhile, one step after the other, so that those need not
+	 * wait for them. They are added and tried when their step begins. (What only makes new files waits: where they belong is
+	 * not known yet.)
+	 */
+	ahead(task: IJobTask, step: IJobStep, worker: IJobWorkerHost, token: CancellationToken): void {
+		const plan = planSteps(task);
+		const later = plan.slice(plan.indexOf(step) + 1).filter(s => !s.cases.length);
+		if (task.output !== 'change' || later.every(s => this.drafted.has(s.id))) {
 			return;
 		}
-		if (changes === 'other') {
-			// tickets, workflows, templates: read again afterwards; there is nothing a command could prove
-			this.addLines(step, step.expected, 'look', 'criteria');
-			return;
-		}
+		this.aheads.get(task.id)?.stop.cancel();
+		const stop = new CancellationTokenSource(token);
+		const each = async () => {
+			for (const s of later) {
+				if (this.drafted.has(s.id) || this.prepared.has(s.id) || !(await Promise.all(s.files.map(f => this.readNow(f, stop.token)))).some(text => text !== undefined)) {
+					continue;
+				}
+				if (stop.token.isCancellationRequested) {
+					break;
+				}
+				const drafts = this.draft(task, s, worker, stop.token).then(r => r.replies);
+				this.drafted.set(s.id, drafts);
+				await drafts;
+			}
+		};
+		this.aheads.set(task.id, { stop, ended: each().catch(() => { /* its step asks for them itself then */ }).finally(() => stop.dispose()) });
+	}
+
+	/** Asks for the test cases of a step. */
+	private async draft(task: IJobTask, step: IJobStep, worker: IJobWorkerHost, token: CancellationToken): Promise<{ readonly replies: Drafts; readonly material: IMaterial }> {
 		const material = await this.material(task, step, worker, token);
 		const shares = sharedLines(step.expected);
 		const replies = await Promise.all(shares.map((lines, i) => this.e.roles.ask<readonly ICaseDraft[]>({
@@ -113,6 +138,23 @@ export class Verification {
 				return own.length ? own : `no case is for one of these lines: ${lines.join('; ')}`;
 			}
 		}, token)));
+		return { replies, material };
+	}
+
+	private async write(task: IJobTask, step: IJobStep, changes: 'files' | 'other' | undefined, worker: IJobWorkerHost, token: CancellationToken): Promise<void> {
+		if (task.output === 'answer') {
+			// what it delivers is its text, whatever it ran to find it out (a test would look for that text in a file)
+			this.addLines(step, step.expected, 'answer', 'criteria');
+			return;
+		}
+		if (changes === 'other') {
+			// tickets, workflows, templates: read again afterwards; there is nothing a command could prove
+			this.addLines(step, step.expected, 'look', 'criteria');
+			return;
+		}
+		const early = await this.drafted.get(step.id)?.catch(() => undefined);
+		this.drafted.delete(step.id);
+		const { replies, material } = early?.some(r => r.value) ? { replies: early, material: await this.material(task, step, worker, token) } : await this.draft(task, step, worker, token);
 		if (token.isCancellationRequested) {
 			// nothing was fixed: the next worker of this step asks again
 			this.prepared.delete(step.id);
@@ -133,8 +175,9 @@ export class Verification {
 
 	/**
 	 * The Verifier goes through the commands of its cases once more while the Executor works: with every value worked out by
-	 * hand it finds most of those a right solution would fail (measured: 14 of 17, no right one spoiled). It knows nothing of
-	 * the work, so the test is still fixed before anybody knows what comes out.
+	 * hand it finds most of those a right solution would fail. (Measured on 19 wrong ones: 10 to 14 found with little
+	 * thinking in one to two minutes; with more thinking 12 to 16, but that took longer than the work itself.) It knows
+	 * nothing of the work, so the test is still fixed before anybody knows what comes out.
 	 */
 	private lookAgain(task: IJobTask, step: IJobStep, material: IMaterial, token: CancellationToken): void {
 		const cases = countedCases(step).filter(c => c.how === 'command' && c.by === 'verifier');
@@ -147,7 +190,7 @@ export class Verification {
 		const look: ILook = {
 			stop,
 			ended: this.e.roles.ask<readonly IWrongCase[]>({
-				role: 'verifier', what: 'look at the test cases once more', task: task.id, on: step.id, beside: LOOK_BESIDE, system: CASES_AGAIN_PROMPT,
+				role: 'verifier', what: 'look at the test cases once more', task: task.id, on: step.id, beside: LOOK_BESIDE, system: CASES_AGAIN_PROMPT, effort: 'low',
 				user: casesAgainRequest(this.e.store.job, task, step, cases, material, this.e.host.language), read: json => readCasesAgain(json, step, cases)
 			}, stop.token).then(r => {
 				look.found = r.value ?? [];
@@ -166,8 +209,9 @@ export class Verification {
 
 	/** The work is over: no call goes on without anybody who waits for it. */
 	async end(): Promise<void> {
-		const open = [...this.looks.values()];
+		const open = [...this.looks.values(), ...this.aheads.values()];
 		this.looks.clear();
+		this.aheads.clear();
 		open.forEach(l => l.stop.cancel());
 		await Promise.all(open.map(l => l.ended));
 	}
@@ -200,12 +244,11 @@ export class Verification {
 		const runs = await this.tryEach(task, cases, token);
 		const broken = cases.filter(c => {
 			const x = runs.get(c.id);
-			// (the file it misses may be the one this step makes)
-			return c.by === 'verifier' && !!x && (x.r.got === 'not_run' || (x.broken && !material.missing.some(f => x.r.evidence?.includes(f.split('/').pop()!))));
+			return c.by === 'verifier' && !!x && (x.r.got === 'not_run' || x.broken);
 		});
 		if (broken.length && !token.isCancellationRequested) {
 			const reply = await roles.ask<readonly ICaseDraft[]>({
-				role: 'verifier', what: 'correct test cases that do not work', task: task.id, on: step.id, system: CASES_PROMPT,
+				role: 'verifier', what: 'correct test cases that do not work', task: task.id, on: step.id, system: CASES_PROMPT, effort: 'low',
 				user: repairRequest(store.job, task, step, broken.map(c => ({ c, r: runs.get(c.id)!.r })), material, this.e.host.language),
 				read: json => readCases(json, step, { commands: !!this.e.host.runCheck, mayBeEmpty: true })
 			}, token);
@@ -223,11 +266,12 @@ export class Verification {
 					this.cannotRun.add(c.command!);
 				}
 				store.add({ e: 'case_out', id: c.id, why: `It cannot run: ${got.why ?? 'no reason was given'}` });
-			} else if (got?.got === 'fail' && c.kind === 'still') {
+			} else if (got?.got === 'fail' && c.kind === 'still' && (!c.covers || material.commands.some(t => c.command?.includes(t)))) {
 				store.add({ e: 'case_out', id: c.id, why: 'It failed before the work began, so it says nothing about the work' });
 			}
 			// a new case that passes already stays: from now on it shows that nothing gets broken (caseKind). One that
-			// looks broken stays too, the Verifier saw it: the file it misses may be the one this step makes
+			// looks broken stays too, the Verifier saw it. One that "holds already" and does not is in truth a new one: it shows
+			// what the step brings (only the tests of the project say nothing when they failed before)
 		}
 		// a line whose tests all pass already: they cannot show that it was done, so somebody reads it too
 		const left = countedCases(step).filter(c => c.covers);

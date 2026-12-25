@@ -77,6 +77,21 @@ export function gainOf(step: IJobStep, attempt: IJobAttempt): IAttemptGain {
 	};
 }
 
+/**
+ * Two tests of which the work never passes both: one passed while the other failed, that was corrected, and then the first
+ * one failed. (Seen in a real run: two tests wanted different numbers in the same cell, and six attempts went from the one
+ * to the other.) `at`: the attempt that passed the first.
+ */
+export function atOdds(step: IJobStep, attempt: IJobAttempt): { readonly passed: string; readonly failed: string; readonly at: number }[] {
+	const ran = step.attempts.filter(a => a.n <= attempt.n && a.check.length);
+	const ids = countedCases(step).filter(c => c.how !== 'auto').map(c => c.id);
+	const got = (a: IJobAttempt, id: string) => outcomeOf(a, id)?.got;
+	const pairs = ran.slice(1).flatMap((now, i) => ids.filter(p => got(ran[i], p) === 'pass' && got(now, p) === 'fail')
+		.flatMap(p => ids.filter(f => got(ran[i], f) === 'fail' && got(now, f) !== 'fail').map(f => ({ passed: p, failed: f, at: ran[i].n }))));
+	const both = (p: { passed: string; failed: string }) => ran.some(a => got(a, p.passed) === 'pass' && got(a, p.failed) === 'pass');
+	return pairs.filter((p, i) => !both(p) && [p.passed, p.failed].some(id => got(attempt, id) === 'fail') && pairs.findIndex(q => q.passed === p.passed && q.failed === p.failed) === i);
+}
+
 /** The attempts in a row, up to this one, that came no closer. */
 function withoutGain(step: IJobStep, attempt: IJobAttempt): number {
 	let row = 0;

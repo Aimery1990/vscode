@@ -587,6 +587,9 @@ export class TaskWorker {
 			if (start === 'first') {
 				void this.e.checks.early(this.task, step, this.worker, this.e.token);
 			}
+			if (start === 'first' || start === 'resume') {
+				this.e.checks.ahead(this.task, step, this.worker, this.e.token);
+			}
 		}
 	}
 

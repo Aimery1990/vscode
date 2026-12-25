@@ -46,7 +46,7 @@ const tool = (name: string, description: string, properties: Record<string, obje
 export function workerTools(o: { readonly plans: boolean; readonly again: boolean; readonly maySplit: boolean; readonly steps: boolean; readonly cannotTool: boolean }): IAgentLoopTool[] {
 	const out: IAgentLoopTool[] = [];
 	if (o.plans) {
-		out.push(tool(SUBMIT_PLAN_TOOL, 'Gives your plan for this task. Call it once: after you looked at what you need to know, before you change anything. A step is one result that can be tested on its own; the steps are done in this order. Looking things up and running tests are no steps; the tests of a change and its documentation belong to the step that makes the change.', {
+		out.push(tool(SUBMIT_PLAN_TOOL, 'Gives your plan for this task. Call it once: after you looked at what you need to know, before you change anything. A step is one result that can be tested on its own; the steps are done in this order. Looking things up, only calculating and running tests are no steps; the tests of a change and its documentation belong to the step that makes the change.', {
 			steps: {
 				type: 'array', items: {
 					type: 'object', required: ['title', 'why', 'fulfils', 'expected', 'files'], properties: {
