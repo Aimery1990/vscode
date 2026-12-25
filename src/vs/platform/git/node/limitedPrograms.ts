@@ -8,7 +8,7 @@ import * as os from 'os';
 import { basename, dirname, join, resolve } from '../../../base/common/path.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { IGitExecResult } from '../common/localGitService.js';
-import { blockedPathsInOutput, IBlockedAction, INSIDE_LIMIT_ENV, runsLater, IResolvedWriteLimit, isInOrAt, IWriteLimit, mayWrite, readReport, tagOfReport, TOOL_CACHE_FOLDERS, writeLimitProfile } from '../common/writeLimit.js';
+import { blockedPathsInOutput, IBlockedAction, INSIDE_LIMIT_ENV, runsLater, IResolvedWriteLimit, isInOrAt, IWriteLimit, mayWrite, readReport, tagOfReport, TOOL_CACHE_FOLDERS, USER_CACHE_FOLDERS, writeLimitProfile } from '../common/writeLimit.js';
 
 /*
  * CI-276 (ANYAG-1093): puts the write limit of an AI run (common/writeLimit.ts) on a program, macOS only: the program is
@@ -91,6 +91,12 @@ export async function gitPlacesOf(folder: string): Promise<{ readonly allow: str
 export interface ILimitPlaces {
 	readonly home: string;
 	readonly temp: readonly string[];
+	/** DARWIN_USER_CACHE_DIR. */
+	readonly userCache?: string;
+}
+
+function userCacheFolder(): Promise<string | undefined> {
+	return new Promise(done => cp.execFile('/usr/bin/getconf', ['DARWIN_USER_CACHE_DIR'], { timeout: 5000 }, (err, out) => done(err || !out.trim().startsWith('/') ? undefined : out.trim())));
 }
 
 /** The limit with real paths, for a program that starts in `cwd`. */
@@ -119,7 +125,7 @@ export async function resolveWriteLimit(limit: IWriteLimit, cwd: string | undefi
 	const git = (await Promise.all([...folders].map(gitPlacesOf))).filter(g => !!g);
 	return {
 		temp, rules,
-		caches: await all(TOOL_CACHE_FOLDERS.map(c => join(places.home, c))),
+		caches: await all([...TOOL_CACHE_FOLDERS.map(c => join(places.home, c)), ...(places.userCache ? USER_CACHE_FOLDERS.map(c => join(places.userCache!, c)) : [])]),
 		gitAllow: [...new Set(git.flatMap(g => g!.allow))],
 		gitDeny: [...new Set(git.flatMap(g => g!.deny))],
 		places: await all(limit.places ?? []),
@@ -265,6 +271,7 @@ export class LimitedPrograms {
 	private readonly reports: LimitReports;
 	/** Profiles the system accepted (without their tag). */
 	private readonly checked = new Set<string>();
+	private userCache: Promise<string | undefined> | undefined;
 
 	constructor(onError: (message: string) => void, private readonly places: ILimitPlaces = { home: os.homedir(), temp: [os.tmpdir(), '/tmp'] }, private readonly sandboxExec = SANDBOX_EXEC) {
 		this.reports = new LimitReports(onError);
@@ -283,7 +290,8 @@ export class LimitedPrograms {
 			env: { [INSIDE_LIMIT_ENV]: '1', GIT_OPTIONAL_LOCKS: '0' },
 			wrap: async (executable, args) => {
 				try {
-					resolved = await resolveWriteLimit(limit, cwd, this.places);
+					const userCache = this.places.userCache ?? await (this.userCache ??= userCacheFolder());
+					resolved = await resolveWriteLimit(limit, cwd, { ...this.places, ...(userCache ? { userCache } : {}) });
 					const error = await this.check(writeLimitProfile(resolved, 'check'));
 					if (error) {
 						return { error };

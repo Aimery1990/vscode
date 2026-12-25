@@ -43,7 +43,7 @@ import { commandShape, ICommandShape, shapeShowsName, shapeShowsText } from '../
 import { IAgentPermissionsService, IProtectedLookup } from './agentPermissionsService.js';
 import { AiRunLimit, IAiRunLimitHost, ILimitMemory } from './aiRunLimit.js';
 import { IAiRunLimit, ILimitedRun, ILimitGrants, NO_GRANTS, writeRulesOf } from '../common/aiRunLimit.js';
-import { IWriteLimit, mayWrite } from '../../../../platform/git/common/writeLimit.js';
+import { isInOrAt, IWriteLimit, mayWrite } from '../../../../platform/git/common/writeLimit.js';
 import { isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
 import { attachmentPathsOf, permissionActionText, buildPermissionRequest, buildProjectRequest, buildProtectedRequest, buildWaitRequest, buildRiskRequest, centralSettingForPermission, foldersToOffer, IPermissionAnswer, IPermissionRequest, IRequestPlace, nearestProjectFolder, PermissionAsker, PROJECT_CHANGE_PERMISSIONS, requestFolders } from '../common/permissionRequest.js';
 import { parseMemoryFile, WORKSPACE_MEMORY_SUBPATH } from '../../centeredChat/common/agentMemory.js';
@@ -720,17 +720,7 @@ export class CodingToolsService implements ICodingToolsService {
 			return;
 		}
 		if (request.kind === 'folder') {
-			const had = this.configurationService.getValue<unknown>(CENTRAL_CODING_FOLDERS_SETTING);
-			const list = (Array.isArray(had) ? had : []).map(f => String(f ?? '')).filter(Boolean);
-			const add = requestFolders(request).filter(f => !list.includes(f));
-			if (add.length) {
-				await set(CENTRAL_CODING_FOLDERS_SETTING, [...list, ...add]);
-			}
-			// CI-276: a folder that was "Read only" can be changed from now on
-			const closed = this.configurationService.getValue<unknown>(CENTRAL_READ_ONLY_FOLDERS_SETTING);
-			if (Array.isArray(closed) && closed.some(f => requestFolders(request).includes(String(f)))) {
-				await set(CENTRAL_READ_ONLY_FOLDERS_SETTING, closed.filter(f => !requestFolders(request).includes(String(f))));
-			}
+			await this.openCentralFolders(requestFolders(request));
 			return;
 		}
 		if (answer.answer === 'always') {
@@ -752,6 +742,20 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 	}
 
+	/** These folders are in Agent Central's list as "Can change". */
+	private async openCentralFolders(folders: readonly string[]): Promise<void> {
+		const had = this.configurationService.getValue<unknown>(CENTRAL_CODING_FOLDERS_SETTING);
+		const list = (Array.isArray(had) ? had : []).map(f => String(f ?? '')).filter(Boolean);
+		const add = folders.filter(f => !list.includes(f));
+		if (add.length) {
+			await this.configurationService.updateValue(CENTRAL_CODING_FOLDERS_SETTING, [...list, ...add], ConfigurationTarget.USER);
+		}
+		const closed = this.configurationService.getValue<unknown>(CENTRAL_READ_ONLY_FOLDERS_SETTING);
+		if (Array.isArray(closed) && closed.some(f => folders.includes(String(f)))) {
+			await this.configurationService.updateValue(CENTRAL_READ_ONLY_FOLDERS_SETTING, closed.filter(f => !folders.includes(String(f))), ConfigurationTarget.USER);
+		}
+	}
+
 	async applySharedAnswer(request: IPermissionRequest, answer: IPermissionAnswer): Promise<boolean> {
 		if (request.kind !== 'project' && request.kind !== 'risk') {
 			return false;
@@ -759,6 +763,10 @@ export class CodingToolsService implements ICodingToolsService {
 		if (answer.answer === 'always' && request.project) {
 			if (request.kind === 'project') {
 				await this.permissionsService.addProjectGrant(request.project, 'change');
+				// CI-276: "Always allow" for a project in a "Read only" folder of Agent Central: it can be changed from now on
+				if (request.asker === 'central' && this.centralFolders().readOnly.some(f => isInOrAt(request.project!, f))) {
+					await this.openCentralFolders([request.project]);
+				}
 			} else {
 				// CI-217: each high-risk kind of the command on its own
 				for (const r of request.risks ?? []) {

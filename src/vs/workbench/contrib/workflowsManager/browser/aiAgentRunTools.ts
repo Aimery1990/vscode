@@ -6,8 +6,9 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
+import { runNoting } from '../../aiAgent/common/aiRunLimit.js';
 import { IPermissionAnswer, IShellConfirmAsk } from '../../aiAgent/common/permissionRequest.js';
-import { ISubWorkflowCallChain, withShellConfirmAsker } from '../common/subWorkflowCallGraph.js';
+import { ISubWorkflowCallChain, withAiRunLimit, withShellConfirmAsker } from '../common/subWorkflowCallGraph.js';
 import { IWorkflowExecutionService } from '../common/workflowExecutionService.js';
 import { ITicketWorkflowRuntimeService } from './ticketWorkflowRuntime.js';
 import { ExecuteWorkflowTool, ExecuteWorkflowToolId, IRunTicketTargetResolver, RunTicketTool, RunTicketToolId, RunTicketWithChildrenRunner } from './tools/workflowTools.js';
@@ -58,7 +59,7 @@ export function createAiAgentRunToolInvoker(deps: IAiAgentRunToolDeps, callChain
 	const executionService = deps.executionService;
 	const noProgress = { report: () => { } };
 	const countTokens = async (text: string) => Math.ceil(text.length / 4);
-	return (toolId, parameters, token, askShellConfirm) => {
+	const invoke = (callChain: ISubWorkflowCallChain, toolId: string, parameters: Record<string, unknown>, token: CancellationToken, askShellConfirm?: (shell: IShellConfirmAsk) => Promise<IPermissionAnswer>): Promise<IToolResult> | undefined => {
 		const invocation = { callId: generateUuid(), toolId, parameters, context: undefined };
 		// CI-203 (B5): the runs this call starts (workflow nodes, tickets of the run) ask a person's Confirm of an unconfirmed
 		// Shell script through this AI's request (unless the AI may run commands: then they run as before)
@@ -79,4 +80,7 @@ export function createAiAgentRunToolInvoker(deps: IAiAgentRunToolDeps, callChain
 		}
 		return undefined;
 	};
+	// CI-276: the AI reads what its folders held back in the run, also when the ticket went well without it
+	return (toolId, parameters, token, askShellConfirm) => toolId === RunTicketToolId || (toolId === ExecuteWorkflowToolId && executionService)
+		? runNoting(callChain.aiLimit, limit => invoke(withAiRunLimit(callChain, limit), toolId, parameters, token, askShellConfirm)!) : undefined;
 }

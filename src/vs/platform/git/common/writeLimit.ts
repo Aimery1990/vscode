@@ -47,6 +47,8 @@ export const TOOL_CACHE_FOLDERS: readonly string[] = [
 	'.npm', '.cache', '.node-gyp', '.cargo/registry', '.cargo/git', '.gradle/caches', '.m2/repository', 'go/pkg/mod', 'Library/pnpm/store',
 	'Library/Caches/pip', 'Library/Caches/node-gyp', 'Library/Caches/Yarn', 'Library/Caches/pnpm', 'Library/Caches/electron', 'Library/Caches/go-build', 'Library/Caches/com.apple.python'
 ];
+/** Below the cache folder macOS gives each user (DARWIN_USER_CACHE_DIR): compiled modules of clang. */
+export const USER_CACHE_FOLDERS: readonly string[] = ['clang'];
 
 /** Programs that run as another user (the system never starts them inside a limit). */
 const OTHER_USER_PROGRAMS = ['/usr/bin/sudo', '/usr/bin/su', '/usr/bin/login', '/usr/bin/crontab', '/usr/bin/at', '/usr/bin/batch', '/usr/bin/newgrp'];

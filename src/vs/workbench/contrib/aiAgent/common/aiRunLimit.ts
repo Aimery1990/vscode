@@ -69,6 +69,8 @@ export interface IAiRunLimit {
 	writeLimit(): IWriteLimit;
 	/** The same with folders the user allowed for one call. */
 	plus(folders: readonly string[] | undefined): IAiRunLimit;
+	/** The same; what the user does not allow is also written to `notes` (a run can go well without it). */
+	noting(notes: string[]): IAiRunLimit;
 	/** Folders the user always allows (also when the AI that started this run may not change them). */
 	allow(folders: readonly string[]): void;
 	/** Whether a file (its real path) may be changed (the file tools; what a command names). */
@@ -92,8 +94,8 @@ export function writeRulesOf(allowed: readonly string[], readOnly: readonly stri
 /** Programs whose whole job is outside a limit (another app, a job of the system, its settings, another user). */
 const OUTSIDE_PROGRAMS = /^(open|osascript|launchctl|defaults|sudo|su|crontab|at|batch|login|newgrp)$/;
 
-/** Written by the way by many programs; nothing is missing when it is not. */
-const BY_THE_WAY = /(^|\/)(__pycache__(\/|$)|[^/]+\.pyc(\.\d+)?$|\.DS_Store$|\.(zsh|bash|python|node_repl|sqlite|psql|irb)_history(\.[^/]*)?$|\.zcompdump[^/]*$|\.zsh_sessions(\/|$)|\.bash_sessions(\/|$)|\.lesshst|\.viminfo|\.CFUserTextEncoding$)/;
+/** Written by the way by many programs (also the caches macOS keeps for each user); nothing is missing when it is not. */
+const BY_THE_WAY = /(^|\/)(__pycache__(\/|$)|[^/]+\.pyc(\.\d+)?$|\.DS_Store$|\.(zsh|bash|python|node_repl|sqlite|psql|irb)_history(\.[^/]*)?$|\.zcompdump[^/]*$|\.zsh_sessions(\/|$)|\.bash_sessions(\/|$)|\.lesshst|\.viminfo|\.CFUserTextEncoding$)|^(\/private)?\/var\/folders\/[^/]+\/[^/]+\/C\//;
 
 export interface IOutsideNeeds {
 	/** Files that lie outside the folders the run may change. */
@@ -171,6 +173,8 @@ export interface ILimitRequest {
 	readonly ran: boolean;
 	/** The program, as the request names it. */
 	readonly action: string;
+	/** 'failed': the words of the system. */
+	readonly error?: string;
 }
 
 const lower = (t: string) => t.charAt(0).toLowerCase() + t.slice(1);
@@ -187,7 +191,7 @@ export function buildLimitRequest(o: {
 	const base = {
 		id: o.id, key: o.key, asker: o.asker, who: o.who, action: cut, tool: run.tool ?? 'anyagent_run_component',
 		args: JSON.stringify(run.args ?? { run: run.text, ...(run.cwd ? { in: run.cwd } : {}) }, undefined, 2),
-		offerAll: false, limit: { paths, what: o.what, ran: o.ran, action: cut } satisfies ILimitRequest,
+		offerAll: false, limit: { paths, what: o.what, ran: o.ran, action: cut, ...(o.failed ? { error: o.failed.slice(0, 400) } : {}) } satisfies ILimitRequest,
 		...(run.cwd ? { place: { cwd: run.cwd } } : {}), ...(run.why?.trim() ? { why: run.why.trim().slice(0, 400) } : {})
 	};
 	if (o.what === 'files' && o.folders?.length) {
@@ -256,6 +260,29 @@ export function limitedStart(limit: IAiRunLimit | undefined, action: string, app
 /** The error of a failed step with what the limit stopped. */
 export function withLimitNote(error: string | undefined, note: string | undefined): string | undefined {
 	return note ? [error, note].filter(Boolean).join('\n') : error;
+}
+
+/** The result of a tool (JSON) with what was stopped in it: a ticket can succeed although a program in it was held back. */
+export function withStoppedNotes(text: string, notes: readonly string[]): string {
+	const left = [...new Set(notes)].filter(n => !text.includes(JSON.stringify(n).slice(1, -1)));
+	if (!left.length) {
+		return text;
+	}
+	try {
+		const v: unknown = JSON.parse(text);
+		if (v && typeof v === 'object' && !Array.isArray(v)) {
+			return JSON.stringify({ ...v, folder_limit: left.join('\n') }, undefined, 2);
+		}
+	} catch { /* no JSON */ }
+	return `${text}\nfolder_limit: ${left.join('\n')}`;
+}
+
+/** Runs a tool that runs others with `limit`; the AI reads what was stopped in them. */
+export async function runNoting<T extends { content?: readonly { readonly kind: string; readonly value?: unknown }[] }>(limit: IAiRunLimit | undefined, run: (limit: IAiRunLimit | undefined) => Promise<T>): Promise<T> {
+	const notes: string[] = [];
+	const result = await run(limit?.noting(notes));
+	const first = notes.length ? result.content?.findIndex(c => c.kind === 'text') ?? -1 : -1;
+	return first < 0 ? result : { ...result, content: result.content!.map((c, i) => i === first ? { ...c, value: withStoppedNotes(String(c.value ?? ''), notes) } : c) };
 }
 
 /** Limits of what runs now, where no object carries them (the tools of the registry, a run that starts others by itself). */

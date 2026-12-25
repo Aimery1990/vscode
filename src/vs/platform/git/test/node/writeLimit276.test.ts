@@ -137,6 +137,20 @@ suite('CI-276 write limit on real programs', () => {
 		assert.strictEqual(r.blocked![0].program, 'zsh');
 	});
 
+	test('the module cache of clang can be written, the rest of that folder of macOS not', async function () {
+		this.timeout(20_000);
+		const cache = join(root, 'C');
+		fs.mkdirSync(cache);
+		const own = new LimitedPrograms(m => console.warn(m), { home: join(root, 'home'), temp: [join(root, 'tmp')], userCache: cache });
+		try {
+			const s = new LocalGitService(new NullLogService(), undefined, own);
+			await s.execShell('c', { shell: 'zsh', script: `mkdir -p '${cache}/clang/ModuleCache/a'; mkdir '${cache}/other'`, cwd: join(root, 'work'), limit });
+			assert.deepStrictEqual(fs.readdirSync(cache).concat(fs.existsSync(join(cache, 'clang/ModuleCache/a')) ? ['a'] : []), ['clang', 'a']);
+		} finally {
+			own.dispose();
+		}
+	});
+
 	test('two commands at once: each hears only of its own', async () => {
 		const rs = await Promise.all([1, 2, 3].map(i => sh(`for n in 1 2 3; do echo x > '${root}/outside/${i}-'$n; done 2>/dev/null`)));
 		rs.forEach((r, k) => assert.deepStrictEqual(blockedPaths(r), [1, 2, 3].map(n => join(root, `outside/${k + 1}-${n}`))));

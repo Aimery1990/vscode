@@ -493,7 +493,7 @@ export interface IOnceGrants {
  * commands" for that one call. CI-216: a command (project / risk) is allowed by its exact text; a protected location by
  * its entry; a project request without a command (a file change) gets its permission for the call.
  */
-export function grantFor<T extends { readonly permissions: readonly string[]; readonly allowedFolders: readonly string[] } & IOnceGrants>(ctx: T, r: Pick<IPermissionRequest, 'kind' | 'missing' | 'folders' | 'outside' | 'tool' | 'command' | 'hit' | 'level' | 'marks'>, args: Readonly<Record<string, unknown>>): T {
+export function grantFor<T extends { readonly permissions: readonly string[]; readonly allowedFolders: readonly string[] } & IOnceGrants>(ctx: T, r: Pick<IPermissionRequest, 'kind' | 'missing' | 'folders' | 'outside' | 'tool' | 'command' | 'hit' | 'level' | 'marks' | 'project'>, args: Readonly<Record<string, unknown>>): T {
 	if (r.kind === 'scope' || r.kind === 'once' || r.kind === 'confirm') {
 		return ctx;
 	}
@@ -510,7 +510,8 @@ export function grantFor<T extends { readonly permissions: readonly string[]; re
 		return r.hit ? { ...ctx, approvedProtected: [...(ctx.approvedProtected ?? []), r.level === 'change' ? `${r.hit.entry}:change` : r.hit.entry] } : ctx;
 	}
 	if ((r.kind === 'project' || r.kind === 'risk') && r.command) {
-		return { ...ctx, approvedCommands: [...(ctx.approvedCommands ?? []), r.command] };
+		// CI-276: the user said yes to this command changing this project: not asked once more because the folder is "Read only"
+		return { ...ctx, approvedCommands: [...(ctx.approvedCommands ?? []), r.command], ...(r.project ? { changeOnce: [...(ctx.changeOnce ?? []), r.project] } : {}) };
 	}
 	if (r.kind === 'risk') {
 		return ctx;

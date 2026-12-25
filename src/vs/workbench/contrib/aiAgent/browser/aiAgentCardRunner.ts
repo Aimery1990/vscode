@@ -27,7 +27,7 @@ import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, CARD_CONCLUSI
 import { IAiAgentRunInProgress } from '../common/aiAgentRunInProgress.js';
 import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
 import { ICodingToolRun, requestForAsk } from './codingToolsService.js';
-import { limitsOfToolCalls } from '../common/aiRunLimit.js';
+import { limitsOfToolCalls, runNoting } from '../common/aiRunLimit.js';
 import { fillRequestWords } from './requestWordsRunner.js';
 import { maskToolText, RunLogProtection } from './runLogProtection.js';
 import { AiAgentRunRecorder, IRunLogRaw } from '../common/aiAgentRunRecorder.js';
@@ -1341,7 +1341,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				const askShell = deps.askPermission ? async (shell: IShellConfirmAsk) => askOnCard(buildShellConfirmRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, shell }), token, call.why) : undefined;
 				const invokeOnce = async (params: Record<string, unknown>) => {
 					const invocation = { callId: call.id || generateUuid(), toolId: call.name, parameters: params, context: undefined };
-					return toolResultText(await (deps.invokeWithCallChain?.(call.name, params, token, askShell) ?? limitsOfToolCalls.during(invocation.callId, deps.coding?.context.limit, () => deps.tools.invokeTool(invocation, async t => Math.ceil(t.length / 4), token))));
+					return toolResultText(await (deps.invokeWithCallChain?.(call.name, params, token, askShell) ?? runNoting(deps.coding?.context.limit, limit => limitsOfToolCalls.during(invocation.callId, limit, () => deps.tools.invokeTool(invocation, async t => Math.ceil(t.length / 4), token)))));
 				};
 				// CI-203 (D3 / D5): a tool that needs the user's OK (unlock a canvas, high-risk card permissions) asks on the card
 				// and the same call goes on

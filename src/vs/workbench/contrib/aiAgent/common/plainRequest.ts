@@ -239,7 +239,7 @@ function limitFacts(limit: ILimitRequest): IFacts {
 		case 'files': return facts('Wants to change files outside its folders', [`Changes files outside the folders it may change, when it ${runs.replace(/^run /, 'runs ')}.`], 'care', change);
 		case 'git': return facts('Wants to change git hooks or settings', ['Changes git hooks or settings of a project. What is written there can start programs later by itself.'], 'danger', change);
 		case 'outside': return facts(`Wants to ${limit.paths.join(' and to ')}`, ['This one program then runs without the folder limit. It can change any of your files.'], 'danger', []);
-		case 'failed': return facts('Wants to run without the folder limit', ['AnyAgent could not keep this program to its folders, so it did not run.', 'If you allow it, this one program runs without the limit. It can change any of your files.'], 'danger', []);
+		case 'failed': return facts('Wants to run without the folder limit', ['AnyAgent could not keep this program to its folders, so it did not run.', 'If you allow it, this one program runs without the limit. It can change any of your files.', ...(limit.error ? [`Original error: ${limit.error}`] : [])], 'danger', []);
 	}
 }
 

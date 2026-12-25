@@ -46,7 +46,7 @@ import { createSubWorkflowCallChain, withAiRunLimit } from '../../workflowsManag
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
 import { ICodingToolRun, ICodingToolsService, requestForAsk } from '../../aiAgent/browser/codingToolsService.js';
 import { IOldRunProtection } from '../../aiAgent/browser/oldRunProtection.js';
-import { IAiRunLimit, limitsOfToolCalls } from '../../aiAgent/common/aiRunLimit.js';
+import { IAiRunLimit, limitsOfToolCalls, runNoting } from '../../aiAgent/common/aiRunLimit.js';
 import { CENTRAL_CODING_FOLDERS_SETTING } from '../../aiAgent/common/agentCentralSettings.js';
 // CI-193: model routing (the Fast model for look-ups and summaries) and the anyagent_explore helper
 import { agentRoutingFor, inputPriceReader, isAutoModelOn, pickContextFor, setAutoModelOn } from '../../aiAgent/browser/agentModelRouting.js';
@@ -6897,8 +6897,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const askShell = ask ? (shell: IShellConfirmAsk) => this.askInChat(ask, buildShellConfirmRequest({ id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, shell }), token) : undefined;
 		const limit = await this.centralLimit(token, ask, ask?.sessionId);
 		const invokeOnce = async (params: Record<string, unknown>) => {
-			last = await (this.centralRunTicket(toolId, params, token, limit, askShell) ?? limitsOfToolCalls.during(callId, limit,
-				() => this.languageModelToolsService.invokeTool({ callId, toolId, parameters: params, context: undefined }, async t => Math.ceil(t.length / 4), token)));
+			last = await (this.centralRunTicket(toolId, params, token, limit, askShell) ?? runNoting(limit, l => limitsOfToolCalls.during(callId, l,
+				() => this.languageModelToolsService.invokeTool({ callId, toolId, parameters: params, context: undefined }, async t => Math.ceil(t.length / 4), token))));
 			return asText(last);
 		};
 		if (!ask) {

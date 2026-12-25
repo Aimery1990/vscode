@@ -67,11 +67,16 @@ export class AiRunLimit implements IAiRunLimit {
 		private readonly deps: IAiRunLimitDeps,
 		private readonly extra: readonly string[] = [],
 		/** Requests wait for each other; how long they waited for the user. */
-		private readonly turn: { last: Promise<unknown>; waited: number } = { last: Promise.resolve(), waited: 0 }
+		private readonly turn: { last: Promise<unknown>; waited: number } = { last: Promise.resolve(), waited: 0 },
+		private readonly notes?: string[]
 	) { }
 
 	plus(folders: readonly string[] | undefined): IAiRunLimit {
-		return folders?.length ? new AiRunLimit(this.host, this.deps, [...this.extra, ...folders], this.turn) : this;
+		return folders?.length ? new AiRunLimit(this.host, this.deps, [...this.extra, ...folders], this.turn, this.notes) : this;
+	}
+
+	noting(notes: string[]): IAiRunLimit {
+		return new AiRunLimit(this.host, this.deps, this.extra, this.turn, notes);
 	}
 
 	allow(folders: readonly string[]): void {
@@ -121,6 +126,14 @@ export class AiRunLimit implements IAiRunLimit {
 	}
 
 	async settle(run: ILimitedRun, result: ILimitedResult, grants: ILimitGrants, last = false): Promise<{ readonly again?: ILimitGrants; readonly note?: string; readonly denied?: boolean }> {
+		const end = await this.settleOnce(run, result, grants, last);
+		if (end.denied && end.note) {
+			this.notes?.push(end.note);
+		}
+		return end;
+	}
+
+	private async settleOnce(run: ILimitedRun, result: ILimitedResult, grants: ILimitGrants, last: boolean): Promise<{ readonly again?: ILimitGrants; readonly note?: string; readonly denied?: boolean }> {
 		if (!this.deps.enforced) {
 			return {};
 		}

@@ -9,7 +9,8 @@ import { createSubWorkflowCallChain, extendSubWorkflowCallChain, withAiRunLimit,
 import { definitionsOf } from '../../../workflowsManager/common/pythonKernelHealth.js';
 import { AiRunLimit, IAiRunLimitHost } from '../../browser/aiRunLimit.js';
 import { foldersAfterAlways, pickAiAgentConfig } from '../../common/aiAgentConfig.js';
-import { ILimitedResult, LimitsByKey, limitedStart, outsideNeeds, tooWide, writeRulesOf } from '../../common/aiRunLimit.js';
+import { ILimitedResult, LimitsByKey, limitedStart, outsideNeeds, runNoting, tooWide, writeRulesOf } from '../../common/aiRunLimit.js';
+import { ICodingToolContext } from '../../common/codingTools.js';
 import { grantFor, IPermissionAnswer, IPermissionRequest } from '../../common/permissionRequest.js';
 import { plainRequest } from '../../common/plainRequest.js';
 
@@ -213,6 +214,22 @@ suite('CI-276: the limit of an AI run', () => {
 		const chain = withAiRunLimit(createSubWorkflowCallChain(), limit);
 		assert.strictEqual(withSubWorkflowCallParentRun(extendSubWorkflowCallChain(chain, { kind: 'ticket', key: 'T', label: 'T' }), 'r').aiLimit, limit);
 		assert.strictEqual(limitedStart(createSubWorkflowCallChain().aiLimit, 'x'), undefined);
+	});
+
+	test('a ticket that goes well without what was stopped: the AI reads it in the result; an allowed one says nothing', async () => {
+		const ticket = (answer: 'deny' | 'once') => runNoting(limitOf([answer]).limit, async limit => {
+			await limit!.run(run, program(['/u/me/other/x.txt']).start);
+			return { content: [{ kind: 'text', value: '{"success":true}' }], more: 1 };
+		});
+		const denied = JSON.parse((await ticket('deny')).content[0].value);
+		assert.strictEqual(denied.success, true);
+		assert.match(denied.folder_limit, /change \/u\/me\/other\/x\.txt.*The user did not allow it/);
+		assert.deepStrictEqual(await ticket('once'), { content: [{ kind: 'text', value: '{"success":true}' }], more: 1 });
+	});
+
+	test('a yes to a command that changes a project is not asked once more because the folder is "Read only"', () => {
+		const ctx: ICodingToolContext = { permissions: [], allowedFolders: ['/w/notes'], protectedFolders: [], who: 'Agent Central', whereToAdd: '' };
+		assert.deepStrictEqual(grantFor(ctx, { kind: 'project', missing: 'commands.run', command: 'git commit', project: '/w/notes', tool: 'anyagent_run_command' }, {}).changeOnce, ['/w/notes']);
 	});
 
 	test('limits by key', async () => {
