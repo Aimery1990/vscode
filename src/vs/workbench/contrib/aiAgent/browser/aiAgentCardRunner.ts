@@ -72,7 +72,7 @@ import { webAnsweredRequests } from '../../centeredChat/common/webAnsweredReques
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE, AI_CALLER_PARAM } from '../../workflowsManager/common/humanDecision.js';
 import { withAiAgentTemplatePermission } from '../../workflowsManager/common/workflowTemplateInputs.js';
-import { JobEvent } from '../common/orchestration/jobModel.js';
+import { IJob, JobEvent, openQuestions } from '../common/orchestration/jobModel.js';
 import { timelineOfJob } from '../common/orchestration/jobTimeline.js';
 import { AskQueue } from './orchestration/askQueue.js';
 import { earlierJob, jobRefOf, runCardJob } from './orchestration/cardJob.js';
@@ -207,6 +207,15 @@ export function goalNotReachedSentence(reason: string): string {
 	return `The AI Agent could not reach its goal${r ? `: ${r.length > 300 ? `${r.slice(0, 297)}...` : r}` : '.'}${/[.!?]$/.test(r) ? '' : r ? '.' : ''}`;
 }
 
+/** AI-07: the error of a job that ended by itself with something not done: what the user can do, then `original` (what is not done, and why). */
+export function jobNotDoneError(job: IJob, original: string, saved: boolean): string {
+	const asked = openQuestions(job, true).map(q => q.question);
+	const what = !saved ? ' Its answer and what was done are below.'
+		: asked.length ? ' Write the answer into the goal of the card, then press Continue: the work goes on from its saved progress.'
+			: ' Its answer and what was done are below, and its progress was saved: press Continue to go on from there with a new budget, or Run to start over.';
+	return `${asked.length ? `The AI Agent needs your answer before it can go on: ${asked.join(' ')}` : 'The AI Agent could not finish everything.'}${what}\n\nOriginal error: ${original}`;
+}
+
 /** CI-167: a failed-goal error: the plain sentence first, then the agent's own answer as the original text. */
 export function goalFailureError(sentence: string, answer: string): string {
 	const raw = answer.trim();
@@ -251,7 +260,7 @@ export interface IAiAgentCardRunInput {
 	/** CI-248: a step ended: `make` gives what is saved of the running run (AiAgentProgressSaver calls it when it writes). */
 	onStepDone?(make: () => Promise<IAiAgentRunInProgress>): void;
 	/** CI-254: the log of this run (aiAgentRunLogWriter.ts): takes a line at once, never throws. `apiKey`: masked in it. */
-	readonly runLog?: { add(raw: IRunLogRaw): void; setSecret(apiKey: string | undefined): void; /** Its name (known after its first line). */ name?(): string | undefined };
+	readonly runLog?: { add(raw: IRunLogRaw): void; setSecret(apiKey: string | undefined): void; /** Its name (known after its first line). */ name?(): string | undefined; /** Writes its lines now, so it has a name. Never throws. */ flush?(): Promise<void> };
 	/** AI-07: the events of a job in the log of an earlier run (Continue goes on with it). */
 	jobOf?(ref: IJobRef): Promise<readonly JobEvent[] | undefined>;
 	onLogProblem?(err: unknown): void;
@@ -766,11 +775,17 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			commandChanged.set(file.path, { ...commandChanged.get(file.path)!, after: file.after });
 		}
 	};
-	/** AI-07: the engine put these files back to a restore point (nobody has read them as they are now). */
-	const filesPutBack = async (files: readonly IFileBeforeAfter[]) => {
-		shared.noteChanged('', files.map(f => f.path));
+	/** AI-07: which task changed a file last. */
+	const changedBy = new Map<string, string>();
+	/**
+	 * AI-07: the engine put these files back to a restore point. It counts as a change of the task whose work is taken back:
+	 * that one is told so and may go on with them, any other one that knew them has to read them again. `byTests`: files a
+	 * test command changed: put back, they are no change of the run.
+	 */
+	const filesPutBack = async (files: readonly IFileBeforeAfter[], byTests: ReadonlySet<string>) => {
+		files.forEach(f => shared.noteChanged(changedBy.get(f.path) ?? '', [f.path]));
 		reads.forEach(r => r.record(RESTORE_POINTS_TOOL, {}, '', 0, false, false));
-		for (const file of files) {
+		for (const file of files.filter(f => !byTests.has(f.path) || filesBefore.has(f.path) || commandChanged.has(f.path))) {
 			await fileChanged(file, RESTORE_POINTS_TOOL, true, add => { live.changes = add(live.changes); });
 		}
 		changed();
@@ -925,7 +940,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			}
 			const ran = turnTaken as Partial<ICodingToolRun> & IAskingRun;
 			const r = ran.commandFiles ? { ...ran, commandFiles: ran.commandFiles.filter(f => own.own([f.path]).length) } : ran;
-			shared.noteChanged(name, [...(r.commandFiles ?? []).filter(f => f.before !== f.after), ...(r.restored?.files ?? []), ...(r.file ? [r.file] : [])].map(f => f.path));
+			const changedNow = [...(r.commandFiles ?? []).filter(f => f.before !== f.after), ...(r.restored?.files ?? []), ...(r.file ? [r.file] : [])].map(f => f.path);
+			shared.noteChanged(name, changedNow);
+			changedNow.forEach(f => changedBy.set(f, name));
 			if (r.leftOut?.length && ask) {
 				// CI-217: protected items were left out: the card offers the user "Allow access…" and "Run again"
 				live.leftOut = [...(live.leftOut ?? []), registerLeftOut({
@@ -1763,8 +1780,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		lastThinking = run.lastThinking;
 		// CI-247: a model on the user's own server folds its steps into notes only near its real context size
 		const contextTokens = isOwnServerKey(model.credential) ? await serverContextTokens(deps.transport, model.provider, cts.token) : undefined;
+		/** AI-07: Continue finds the job in the log: a run of a second had ended before its first lines were written and the log had a name. */
+		const logNamed = async () => input.runLog?.name?.() ? undefined : input.runLog?.flush?.();
 		/** CI-248: the progress is saved while the run goes on, so a crash or restart does not lose it. */
 		const savedNow = (state: () => { readonly steps: number; readonly toolCalls: number; readonly usage: IAgentUsage; readonly progress: IAgentLoopProgress; readonly job?: IJobRef; readonly tasks?: Readonly<Record<string, string>> }) => input.onStepDone?.(async () => {
+			await logNamed();
 			const s = state();
 			const done = whatWasDone(trace, live.changes, firstFolder);
 			const totals: IAiAgentRoundTotals = { steps: s.steps, toolCalls: s.toolCalls, input: s.usage.input, output: s.usage.output, cached: s.usage.cached ?? 0, durationMs: Date.now() - startedAt };
@@ -1819,9 +1839,14 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}, cts.token);
 			return { result, end: worker.end() };
 		};
-		const { result, end } = job ? { result: job.result as IAgentLoopResult, end: { notReached: job.result.notReached, ...(job.result.answer !== undefined ? { jsonAnswer: { value: job.result.answer } } : {}), schemaProblem: undefined, access: run.refusedInJob, accessStopped: false } } : await inOneLoop();
+		const { result, end } = job ? { result: job.result as IAgentLoopResult, end: { notReached: job.result.notReached, ...(job.result.answer !== undefined ? { jsonAnswer: { value: job.result.answer } } : {}), schemaProblem: job.schemaProblem, access: run.refusedInJob, accessStopped: false } } : await inOneLoop();
 		const { notReached, jsonAnswer, schemaProblem, access, accessStopped } = end;
 		const intent = job ? timelineOfJob(job.store.job) : result.intent;
+		if (job) {
+			await logNamed();
+		}
+		// (what the tasks of a job were left in is saved by task: jobLeft)
+		const lastSteps: IAgentLoopProgress | undefined = job ? { recent: '' } : result.progress;
 		/** AI-07: what Continue finds the job again with. */
 		const jobLeft = () => job ? { job: jobRefOf(job.store, input.runLog?.name?.()), tasks: job.left() } : {};
 
@@ -1900,11 +1925,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				error = `${describeStopReason(stopReason)}: the answer is still not valid (${schemaProblem}).`;
 			}
 		}
-		if (accessStopped || (notReached !== undefined && access.refusals.length > 0 && stopReason === 'done')) {
+		if (accessStopped || (access.refusals.length > 0 && (notReached !== undefined ? stopReason === 'done' : job && noFurther))) {
 			// CI-190: refused access (folder / permission): the plain sentence names what is missing and where to add
 			// it; the agent's own reason and the raw refusals are kept below
 			stopReason = 'error';
-			error = accessRefusalError(access.refusals, notReached);
+			error = accessRefusalError(access.refusals, notReached ?? (job && notDone.join(' ')));
 			goalNotReached = true;
 		} else if (stopReason === 'done') {
 			// CI-167: the agent said it could not reach its goal: the run FAILS (the workflow takes its failure path); the
@@ -1961,11 +1986,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				output = partialAnswerWithSummary(noFurther ? finalText : result.finalText, doneSummary);
 			}
 			if (input.ticket) {
-				progress = result.steps > 0 ? buildAiAgentProgress({ loop: result.progress, partialAnswer: result.finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume, ...jobLeft() }) : input.resume;
+				progress = result.steps > 0 ? buildAiAgentProgress({ loop: lastSteps, partialAnswer: result.finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume, ...jobLeft() }) : input.resume;
 			}
 			if (stopReason !== 'error' && stopReason !== 'done') {
 				const original = stopReason === 'token_budget' ? tokenLimitDetail(towardLimit, c.agentMaxTokens ?? 0, result.usage.cached ?? 0) : (error ?? describeStopReason(stopReason));
-				error = stoppedRunError(stopReason, original, !!progress);
+				error = job && noFurther ? jobNotDoneError(job.store.job, original, !!progress) : stoppedRunError(stopReason, original, !!progress);
 			} else if (progress) {
 				notices.push(PROGRESS_SAVED_NOTICE);
 			}
@@ -1974,21 +1999,26 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			// not a failure of its own (only the agent's own report makes it "goal not reached"); Continue goes on
 			if (input.ticket) {
 				doneSummary = whatThisRunDid();
-				progress = buildAiAgentProgress({ loop: result.progress, partialAnswer: finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume, ...jobLeft() });
+				progress = buildAiAgentProgress({ loop: lastSteps, partialAnswer: finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume, ...jobLeft() });
 			}
-			notices.push(progress ? STALLED_NOTICE : STALLED_NOTICE.split('.')[0] + '.');
+			if (!job) {
+				notices.push(progress ? STALLED_NOTICE : STALLED_NOTICE.split('.')[0] + '.');
+			} else if (progress) {
+				// (the agent said it, nothing was repeated)
+				notices.push(PROGRESS_SAVED_NOTICE);
+			}
 		} else if (result.progress && !result.wrappedUp && input.ticket && !accessStopped && stopReason === 'done') {
 			// CI-247: it ended by itself with an item not finished: Continue goes on with that item (not when the agent itself
 			// reported that the goal cannot be reached)
 			doneSummary = whatThisRunDid();
-			progress = buildAiAgentProgress({ loop: result.progress, partialAnswer: finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume, ...jobLeft() });
+			progress = buildAiAgentProgress({ loop: lastSteps, partialAnswer: finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume, ...jobLeft() });
 			notices.push(ITEMS_LEFT_NOTICE);
 		} else if (result.wrappedUp && input.ticket && !accessStopped && (stopReason === 'done' || goalNotReached)) {
 			// the AI was told to finish early (close to a limit) and answered with what it had: Continue goes on.
 			// CI-211 (ANYAG-0903): also when it then said the goal is not reached (it was stopped, not finished: DEMOW-0116
 			// showed only Run, which starts over)
 			doneSummary = whatThisRunDid();
-			progress = buildAiAgentProgress({ loop: result.progress, partialAnswer: result.finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume, ...jobLeft() });
+			progress = buildAiAgentProgress({ loop: lastSteps, partialAnswer: result.finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume, ...jobLeft() });
 			notices.push(goalNotReached ? WRAPPED_UP_NOT_REACHED_NOTICE : WRAPPED_UP_NOTICE);
 		}
 		// CI-141: an answer that names tickets this run never touched and that do not exist gets a visible warning

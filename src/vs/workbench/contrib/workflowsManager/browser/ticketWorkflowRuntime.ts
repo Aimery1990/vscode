@@ -7165,7 +7165,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				// AI-07: Continue goes on with the tasks of the round before (they are in the log of the run)
 				...(logPlace ? { jobOf: async ref => { const folder = await logPlace.folder(); return folder && (await savedJobOfRun(this.fileService, folder, ref))?.events; } } : {}),
 				...(runLog ? {
-					runLog: { add: raw => runLog.add(raw), setSecret: apiKey => { runLog.protection.secret = apiKey; }, name: () => runLog.file },
+					runLog: { add: raw => runLog.add(raw), setSecret: apiKey => { runLog.protection.secret = apiKey; }, name: () => runLog.file, flush: () => runLog.flush() },
 					onLogProblem: err => this.logService.warn(`[TicketWorkflowRuntime] The log of AI Agent '${fieldLabel}' misses an entry: ${err instanceof Error ? err.message : String(err)}`)
 				} : {})
 			});

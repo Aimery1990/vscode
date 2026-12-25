@@ -1,0 +1,525 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { VSBuffer } from '../../../../../../base/common/buffer.js';
+import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
+import { Event } from '../../../../../../base/common/event.js';
+import { Disposable } from '../../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../../base/common/network.js';
+import { URI } from '../../../../../../base/common/uri.js';
+import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { FileService } from '../../../../../../platform/files/common/fileService.js';
+import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { NullLogService } from '../../../../../../platform/log/common/log.js';
+import { TestSecretStorageService } from '../../../../../../platform/secrets/test/common/testSecretStorageService.js';
+import { IPathService } from '../../../../../services/path/common/pathService.js';
+import { TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
+import { IAnyAgentIdentityService } from '../../../../accountManagement/common/anyagentIdentity.js';
+import { IAgentCredential, IAgentCredentialService } from '../../../../agentsManager/common/agentsManager.js';
+import { IToolData, ToolDataSource } from '../../../../chat/common/tools/languageModelToolsService.js';
+import { AgentPermissionsService } from '../../../browser/agentPermissionsService.js';
+import { runAiAgentCard } from '../../../browser/aiAgentCardRunner.js';
+import { aiAgentLiveRuns, IAiAgentLiveRun } from '../../../browser/aiAgentLiveRuns.js';
+import { AiAgentRunLogWriter } from '../../../browser/aiAgentRunLogWriter.js';
+import { ICodingToolRun } from '../../../browser/codingToolsService.js';
+import { forgetPrograms } from '../../../browser/orchestration/cardJob.js';
+import { savedJobOfRun } from '../../../browser/orchestration/savedJob.js';
+import { RestorePointRun } from '../../../browser/restorePointRun.js';
+import { RunLogProtection } from '../../../browser/runLogProtection.js';
+import { refusalResultFor } from '../../../common/aiAgentAccessRefusal.js';
+import { effectiveAiAgentConfig, IAiAgentConfig, IAiAgentRunRecord } from '../../../common/aiAgentConfig.js';
+import { IAiAgentProgress } from '../../../common/aiAgentProgress.js';
+import { IAiAgentRunInProgress } from '../../../common/aiAgentRunInProgress.js';
+import { ICodingToolContext } from '../../../common/codingTools.js';
+import { JobEvent } from '../../../common/orchestration/jobModel.js';
+import { IPermissionAnswer, IPermissionRequest } from '../../../common/permissionRequest.js';
+import { FakeLlmTransport, FakeRole, IFakeLlmOptions, IRecordedRequest, jsonReply, ScriptedReply } from '../fakeLlmTransport.js';
+
+/*
+ * AI-07: an AI Agent card with the agent engine, from its start to the record that is saved. The model is scripted (the
+ * roles beside the Executor say the usual, fakeLlmTransport.ts), the files are in memory below /p, and the command tool
+ * knows these programs, joined with " && ":
+ *   has a.txt red     the file has the word (else it fails and prints what is in the file)
+ *   put a.txt red     writes the file
+ */
+
+type Args = Record<string, unknown>;
+type Turn = ScriptedReply | (() => ScriptedReply | Promise<ScriptedReply>);
+
+const USE = { input: 100, output: 10 };
+const say = (text: string): ScriptedReply => ({ text, usage: USE });
+const act = (...tools: readonly [string, Args][]): ScriptedReply => ({ tools: tools.map(([name, args], i) => ({ name, args, id: `call_${i}` })), usage: USE });
+const write = (path: string, content: string): [string, Args] => ['anyagent_write_file', { path, content }];
+const read = (path: string): [string, Args] => ['anyagent_read_file', { path }];
+const edit = (path: string, old_text: string, new_text: string): [string, Args] => ['anyagent_edit_file', { path, old_text, new_text }];
+
+/** The plan of a job, everything usual filled in. */
+const plan = (...tasks: readonly Args[]): ScriptedReply => {
+	const all = tasks.map((t, i): Args => ({ id: `T${i + 1}`, for: [`R${i + 1}`], why: 'It was asked for', output: 'change', changes: ['unknown'], gives: [], needs: [], size: 'small', ...t }));
+	return jsonReply({ goal: 'The goal', constraints: [], commits: false, unclear: [], tasks: all, requirements: all.map((t, i) => ({ id: `R${i + 1}`, title: t.title, quote: '', done_when: t.done_when })) });
+};
+const cases = (...commands: readonly [covers: string, command: string][]): ScriptedReply => jsonReply({ cases: commands.map(([covers, command]) => ({ covers, what: `${covers} (${command})`, kind: 'new', how: 'command', command })) });
+const decide = (decision: string, more: Args = {}): ScriptedReply => jsonReply({ causes: ['executor: a.txt says something else'], progress: 'none', decision, why: `Because of the test (${decision})`, evidence: ['C1'], next: `Write the right word (${decision})`, wrong_cases: [], expected: [], keep: true, question: '', ...more });
+/** One task that makes a.txt red, with a test that looks. */
+const RED: IFakeLlmOptions['roles'] = { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'] }), cases: () => cases(['a.txt says red', 'has a.txt red']) };
+
+const creds: IAgentCredential[] = [{ id: 'c-fake', name: 'Scripted', providerId: 'custom-openai', customUrl: 'http://127.0.0.1:9/v1', createdAt: 0, cachedModels: ['fake-max'] }];
+const API_KEY = 'key-of-the-user-1234567890';
+const credentials = {
+	getCredentials: async () => creds,
+	getDefaultModel: () => ({ providerId: 'custom-openai', modelId: 'fake-max', credentialId: 'c-fake' }),
+	getApiKey: async () => API_KEY
+} as unknown as IAgentCredentialService;
+const toolData = (id: string): IToolData => ({ id, displayName: id, modelDescription: `desc ${id}`, source: ToolDataSource.Internal, inputSchema: { type: 'object', properties: { path: {}, workspace_id: {} } } });
+
+interface IWorld {
+	readonly goal?: string;
+	readonly config?: IAiAgentConfig;
+	readonly files?: Readonly<Record<string, string>>;
+	/** What the Executor of each task says, turn by turn. */
+	readonly work: Readonly<Record<string, readonly Turn[]>>;
+	readonly roles?: Partial<Record<FakeRole, (read: string, n: number) => ScriptedReply | undefined>>;
+	/** The user's answer to a question; undefined: nobody can be asked. */
+	readonly answer?: (r: IPermissionRequest) => IPermissionAnswer | Promise<IPermissionAnswer>;
+	readonly protection?: RunLogProtection;
+	readonly resume?: IAiAgentProgress;
+}
+
+/** The events of a job without what the log writes in its own way: when a call began and how long it took; it names a changed file once. */
+const comparable = (events: readonly JobEvent[]) => events.filter(ev => ev.e !== 'action' || ev.state !== 'running').map((ev): unknown => JSON.parse(JSON.stringify(ev, (k, v) =>
+	k === 'ms' || k === 'at' ? undefined : k === 'changed' && ev.e === 'action' ? [...new Set((v as string[]).map(f => f.split('/').at(-1)))] : v)));
+
+/** Whose turn it is: the first message of a conversation names the task when there are several. */
+const taskOf = (r: IRecordedRequest) => /YOUR TASK \((T[\d.]+)[,:)]/.exec(JSON.stringify(r.body.messages))?.[1] ?? 'T1';
+
+/** Lets nobody through before `count` are there: they are at work at the same time. */
+class Barrier {
+	private here = 0;
+	private readonly open = new DeferredPromise<void>();
+
+	arrive(count: number): Promise<void> {
+		if (++this.here === count) {
+			void this.open.complete();
+		}
+		return this.open.p;
+	}
+}
+
+/** The card in its world: files, commands, log and saved progress stay for the next round. */
+class CardBench extends Disposable {
+	private static count = 0;
+	readonly files = this._register(new FileService(new NullLogService()));
+	/** Of the newest run. */
+	stop!: CancellationTokenSource;
+	readonly commands: string[] = [];
+	readonly asked: IPermissionRequest[] = [];
+	/** The progress as it would be saved after the newest turn. */
+	saved: (() => Promise<IAiAgentRunInProgress>) | undefined;
+	transport!: FakeLlmTransport;
+	private log: AiAgentRunLogWriter | undefined;
+
+	constructor() {
+		super();
+		this._register(this.files.registerProvider(Schemas.file, this._register(new InMemoryFileSystemProvider())));
+	}
+
+	async text(path: string): Promise<string | undefined> {
+		const file = URI.file(path.startsWith('/') ? path : `/p/${path}`);
+		return await this.files.exists(file) ? (await this.files.readFile(file)).value.toString() : undefined;
+	}
+
+	put(path: string, text: string): Promise<unknown> {
+		return this.files.writeFile(URI.file(path.startsWith('/') ? path : `/p/${path}`), VSBuffer.fromString(text));
+	}
+
+	/** The run as its card shows it now. */
+	now(): IAiAgentLiveRun {
+		return aiAgentLiveRuns.get(this.key)!;
+	}
+
+	/** The events of the job in the log that the record names, and those of the run itself: they must be the same. */
+	async eventsOf(r: IAiAgentRunRecord): Promise<{ readonly saved: unknown; readonly live: unknown }> {
+		return { saved: comparable((await savedJobOfRun(this.files, URI.file(this.ticket), r.job))?.events ?? []), live: comparable(this.now().job!.events) };
+	}
+
+	get logPath(): string {
+		return `${this.ticket}/.agents/ai_agent_runs/${this.log!.file}.log.jsonl`;
+	}
+
+	/** What is in the log of the run up to now. */
+	async logText(): Promise<string> {
+		await this.log?.flush();
+		return await this.text(this.logPath) ?? '';
+	}
+
+	private ticket = `/ws/T-${++CardBench.count}`;
+	private key = '';
+
+	async run(w: IWorld): Promise<IAiAgentRunRecord> {
+		const ticket = this.ticket;
+		const key = this.key = `${ticket}#agent`;
+		for (const [path, text] of Object.entries(w.files ?? {})) {
+			await this.put(path, text);
+		}
+		this.stop = this._register(new CancellationTokenSource());
+		const turns = new Map<string, number>();
+		const transport = this.transport = new FakeLlmTransport(r => {
+			const task = taskOf(r);
+			const n = turns.get(task) ?? 0;
+			turns.set(task, n + 1);
+			const turn = w.work[task]?.[n];
+			if (!turn) {
+				throw new Error(`The script of ${task} has no turn ${n + 1}. It read: ${JSON.stringify(r.body.messages).slice(-800)}`);
+			}
+			return typeof turn === 'function' ? turn() : turn;
+		}, { roles: w.roles, words: () => say('I want to see it.'), stepFields: 'as-is' });
+		const context: ICodingToolContext = { allowedFolders: ['/p'], permissions: ['files.read', 'files.create', 'files.change', 'commands.run'], who: 'This AI Agent', whereToAdd: 'the card' };
+		const protection = w.protection ?? new RunLogProtection();
+		const log = this.log = new AiAgentRunLogWriter('agent', async () => URI.file(ticket), !!w.resume, this.files, new NullLogService(), protection, { write: 0, readable: 1e9 });
+		try {
+			return await runAiAgentCard({
+				credentials, transport,
+				tools: { getTool: toolData, invokeTool: async () => ({ content: [{ kind: 'text', value: '{"status":"success","templates":[]}' }] }) },
+				resolveTicketFolder: async () => undefined,
+				coding: {
+					context,
+					restorePoints: (k, id) => RestorePointRun.open({ files: this.files, root: URI.file('/points'), isProtected: async () => false, shown: p => p.replace('/p/', ''), notCommitted: async () => [] }, k, id),
+					run: (tool, args, _token, ctx) => this.tool(tool, args, ctx ?? context)
+				},
+				...(w.answer ? { askPermission: async r => { this.asked.push(r); return w.answer!(r); } } : {})
+			}, {
+				config: effectiveAiAgentConfig({}, { targetCredentialId: 'c-fake', targetModel: 'fake-max', agentTools: ['files.read', 'files.create', 'files.change', 'commands.run'], agentMaxSteps: 0, agentTimeLimitSec: 0, ...w.config }),
+				cardLabel: 'Builder', cardKey: key,
+				ticket: { id: 'T-1', title: 'T', path: '/T-1', folder: ticket }, workspace: { folder: '/ws', code: 'T' },
+				goal: w.goal ?? 'Make it red.', instructions: '', contextCards: [], chainTicketIds: [], agentFramesOnChain: [],
+				token: this.stop.token,
+				...(w.protection ? { protection } : {}),
+				runLog: { add: raw => log.add(raw), setSecret: k => { protection.secret = k; }, name: () => log.file, flush: () => log.flush() },
+				onLogProblem: err => { throw err; },
+				onStepDone: make => { this.saved = make; },
+				jobOf: async ref => (await savedJobOfRun(this.files, URI.file(ticket), ref))?.events,
+				...(w.resume ? { resume: w.resume } : {})
+			});
+		} finally {
+			await log.end();
+		}
+	}
+
+	// ----- the file and command tools -----
+
+	private async tool(tool: string, args: Args, ctx: ICodingToolContext): Promise<ICodingToolRun> {
+		const failed = (error: string) => ({ text: JSON.stringify({ success: false, error }), isError: true });
+		if (tool === 'anyagent_run_command') {
+			return this.command(String(args.command), ctx);
+		}
+		const path = String(args.path);
+		if (path.startsWith('/') && !path.startsWith('/p/')) {
+			return { text: refusalResultFor({ whereToAdd: 'the card' }, { kind: 'folder', missing: '/out', whereToAdd: 'the card', error: `Refused: ${path} is not in the allowed folders.` }), isError: true };
+		}
+		const file = path.startsWith('/') ? path : `/p/${path}`;
+		const before = await this.text(file);
+		if (tool === 'anyagent_read_file') {
+			return before === undefined ? failed(`${path} does not exist`) : { text: JSON.stringify(args.whole_text ? { success: true, text: before } : { success: true, path, content: before.split('\n').map((l, i) => `${i + 1}: ${l}`).join('\n') }), isError: false };
+		}
+		if (tool !== 'anyagent_write_file' && !before?.includes(String(args.old_text))) {
+			return failed(`old_text is not in ${path}`);
+		}
+		const after = tool === 'anyagent_write_file' ? String(args.content) : before!.replace(String(args.old_text), String(args.new_text));
+		ctx.restore?.hold(file, before === undefined ? undefined : VSBuffer.fromString(before).buffer);
+		await ctx.restore?.aboutToChange(file);
+		await this.put(file, after);
+		return { text: JSON.stringify({ success: true, path }), isError: false, file: { path: file, ...(before !== undefined ? { before } : {}), after } };
+	}
+
+	private async command(line: string, ctx: ICodingToolContext): Promise<ICodingToolRun> {
+		this.commands.push(line);
+		const changed: { path: string; before?: string; after: string }[] = [];
+		let stdout = '';
+		let exitCode = 0;
+		for (const part of line.split(' && ')) {
+			const [verb, name, ...rest] = part.split(' ');
+			const path = `/p/${name}`;
+			const text = await this.text(path);
+			if (verb === 'put') {
+				ctx.restore?.hold(path, text === undefined ? undefined : VSBuffer.fromString(text).buffer);
+				await this.put(path, rest.join(' '));
+				changed.push({ path, ...(text !== undefined ? { before: text } : {}), after: rest.join(' ') });
+			} else if (verb === 'has' && !text?.includes(rest.join(' '))) {
+				stdout = text === undefined ? `there is no ${name}` : `${name} says: ${text}`;
+				exitCode = 1;
+				break;
+			}
+		}
+		return { text: JSON.stringify({ success: true, exit_code: exitCode, stdout, stderr: '' }), isError: false, command: { command: line, cwd: '/p', exitCode, status: exitCode ? 'failed' : 'succeeded' }, commandFiles: changed };
+	}
+}
+
+suite('AI-07 an AI Agent card with the agent engine', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const bench = () => store.add(new CardBench());
+	teardown(() => forgetPrograms());
+
+	/** What a run ended with, without what is different every time. */
+	const endOf = (r: IAiAgentRunRecord) => ({
+		stopReason: r.stopReason, ...(r.goalNotReached ? { goalNotReached: true } : {}), ...(r.error ? { error: r.error } : {}),
+		...(r.notices.length ? { notices: r.notices } : {}), done: `${r.job!.done} of ${r.job!.tasks}`, continues: !!r.progress
+	});
+	const rolesOf = (b: CardBench) => b.transport.roleRequests.map(r => r.role).join(' ');
+	/** What the Executor of a task read last in its turn `n`. */
+	const readBy = (b: CardBench, task: string, n = 0) => {
+		const mine = b.transport.requests.filter(r => taskOf(r) === task)[n];
+		return String((mine.body.messages as { content: string }[]).at(-1)!.content);
+	};
+	const names = (r: IAiAgentRunRecord) => (r.changes ?? []).map(c => `${c.kind} ${c.title} ${c.diff?.split('\n').filter(l => /^[-+][^-+]/.test(l)).join(' ') ?? ''}`);
+
+	test('a question: one task, its answer is checked, every call is counted once', async () => {
+		const b = bench();
+		const r = await b.run({ goal: 'What does a.txt say?', files: { 'a.txt': 'green' }, work: { T1: [act(read('a.txt')), say('It says green.')] } });
+		assert.deepStrictEqual([r.output, endOf(r), rolesOf(b)], ['It says green.', { stopReason: 'done', done: '1 of 1', continues: false }, 'planner check']);
+		// (two turns of the Executor and two calls of the roles, 100 + 10 tokens each; only the turns are steps)
+		assert.deepStrictEqual([r.steps, r.toolCalls, r.usage.input, r.usage.output, r.usage.total, b.now().tokens], [2, 1, 400, 40, 440, 440]);
+		assert.deepStrictEqual(r.intent!.items.map(x => [x.title, x.state, x.evidence]), [['What does a.txt say?', 'answered', 'It says green.']]);
+		const { saved, live } = await b.eventsOf(r);
+		assert.deepStrictEqual(saved, live, 'every event is in the log');
+	});
+
+	test('a change: tested before and after the work; a failed test goes back with what came out', async () => {
+		const b = bench();
+		const live: unknown[] = [];
+		const look = (turn: ScriptedReply) => () => { live.push([b.now().step, b.now().toolCalls, b.now().tokens, b.now().text]); return turn; };
+		const r = await b.run({
+			files: { 'a.txt': 'green' }, roles: { ...RED, judge: () => decide('retry') },
+			work: { T1: [look(act(write('a.txt', 'blue'))), look(say('It is red now.')), look(act(write('a.txt', 'red'))), look(say('It is red.'))] }
+		});
+		assert.deepStrictEqual([r.output, endOf(r), rolesOf(b), await b.text('a.txt')], ['It is red.', { stopReason: 'done', done: '1 of 1', continues: false }, 'planner cases judge check', 'red']);
+		assert.deepStrictEqual(b.commands.slice(1), Array(3).fill('has a.txt red'), 'before the work, and after each try');
+		assert.match(b.transport.roleRequests[2].read, /What came out|a\.txt says: blue/);
+		assert.match(readBy(b, 'T1', 2), /NOT DONE YET[^]*a\.txt says: blue[^]*Write the right word \(retry\)/);
+		assert.deepStrictEqual(names(r), ['file_changed a.txt -green +red']);
+		assert.deepStrictEqual(r.intent!.items.map(x => [x.state, x.made?.changes, x.made?.checks]), [['done', ['a.txt'], ['has a.txt red']]]);
+		// while it runs: the turn, the calls and tokens of all conversations so far (an answer that was sent back is no answer any more)
+		assert.deepStrictEqual(live, [[1, 0, 110, ''], [2, 1, 330, ''], [3, 1, 550, ''], [4, 2, 660, '']]);
+		assert.deepStrictEqual([b.now().tokens, r.usage.total], [880, 880]);
+		const events = await b.eventsOf(r);
+		assert.deepStrictEqual(events.saved, events.live);
+	});
+
+	/** Two tasks that both change a.txt, which their plan does not say (else they would not be done at the same time), and a third one that needs both. */
+	const THREE: IFakeLlmOptions['roles'] = {
+		planner: () => plan(
+			{ title: 'Make one red', done_when: ['a.txt says red'], gives: ['red'], changes: ['one.txt'] }, { title: 'Make two blue', done_when: ['a.txt says blue'], gives: ['blue'], changes: ['two.txt'] },
+			{ title: 'Say which colors there are', done_when: ['both colors are named'], output: 'answer', needs: [{ task: 'T1', what: 'red', if: '' }, { task: 'T2', what: 'blue', if: '' }] }
+		),
+		cases: r => r.includes('- a.txt says red') ? cases(['a.txt says red', 'has a.txt red']) : cases(['a.txt says blue', 'has a.txt blue'])
+	};
+	const three = (more: Partial<IWorld> = {}): IWorld => ({
+		goal: 'Make one red and two blue, then say which colors there are.', files: { 'a.txt': 'one two' }, roles: THREE,
+		work: {
+			T1: [act(edit('a.txt', 'one', 'red')), say('One is red.')],
+			T2: [act(edit('a.txt', 'two', 'blue')), say('Two is blue.')],
+			T3: [say('Red and blue.')]
+		}, ...more
+	});
+
+	test('two tasks at the same time: questions one by one, no edit is lost; the third waits for both', async () => {
+		const b = bench();
+		const both = new Barrier();
+		const meet = (turn: ScriptedReply) => async () => { await both.arrive(2); return turn; };
+		let open = 0;
+		const r = await b.run(three({
+			answer: async () => {
+				assert.strictEqual(++open, 1, 'one question at a time');
+				await timeout(3);
+				open--;
+				return { answer: 'once' };
+			},
+			work: {
+				T1: [meet(act(['anyagent_list_custom_modules', {}])), act(edit('a.txt', 'one', 'red')), say('One is red.')],
+				T2: [meet(act(['anyagent_get_ticket_data', { ticket_id: 'T-2' }])), act(edit('a.txt', 'two', 'blue')), say('Two is blue.')],
+				T3: [say('Red and blue.')]
+			}
+		}));
+		assert.deepStrictEqual([r.output, endOf(r), await b.text('a.txt')], ['Everything is done.', { stopReason: 'done', done: '3 of 3', continues: false }, 'red blue']);
+		assert.deepStrictEqual(b.asked.map(a => a.missing), ['templates.read', 'tickets.read']);
+		assert.deepStrictEqual(names(r), ['file_changed a.txt -one two +red blue']);
+		// (seven turns, seven calls of the roles, and the sentence of each question)
+		assert.deepStrictEqual([r.steps, r.toolCalls, r.usage.total], [7, 4, 110 * (7 + 7 + 2)]);
+		assert.strictEqual(b.transport.requests.map(taskOf).indexOf('T3'), 6);
+		assert.match(readBy(b, 'T3'), /One is red\.[^]*Two is blue\./);
+		const events = await b.eventsOf(r);
+		assert.deepStrictEqual(events.saved, events.live);
+	});
+
+	test('"One after the other": the second task begins when the first one is done', async () => {
+		const b = bench();
+		const r = await b.run(three({ config: { agentParallel: 'one' } }));
+		assert.deepStrictEqual([endOf(r).done, b.transport.requests.map(taskOf)], ['3 of 3', ['T1', 'T1', 'T2', 'T2', 'T3']]);
+	});
+
+	const SAVED = 'The progress of this run was saved: press Continue to go on from where it stopped, or Run to start over.';
+	const BELOW = 'Its partial answer and what was done are below, and its progress was saved: press Continue to go on from there with a new budget, or Run to start over.';
+	const green = { 'a.txt': 'green' };
+
+	test('how a job that is not done ends: what the user reads, and that Continue can go on', async () => {
+		const ends: Record<string, unknown> = {};
+		const run = async (name: string, w: (b: CardBench) => IWorld) => {
+			const b = bench();
+			const r = await b.run({ files: green, roles: RED, ...w(b) });
+			ends[name] = endOf(r);
+			assert.strictEqual(r.progress!.job!.id, b.now().job!.job.id);
+		};
+		const blocked = (kind: string, why: string) => act(['report_blocked', { kind, why, need: 'it' }]);
+		await run('impossible', () => ({ roles: { ...RED, judge: () => decide('abort') }, work: { T1: [act(['report_goal_not_reached', { reason: 'There is no paint.' }])] } }));
+		await run('question', () => ({ roles: { ...RED, judge: () => decide('block', { question: 'Which red?' }) }, work: { T1: [blocked('user', 'There are two reds.')] } }));
+		await run('given up', () => ({ roles: { ...RED, judge: (_r, n) => n ? decide('abort') : decide('replan', { next: 'Paint with a brush instead' }) }, work: { T1: [act(write('a.txt', 'blue')), say('Blue.'), act(write('a.txt', 'gray')), say('Gray.')] } }));
+		await run('stopped', b => ({ work: { T1: [act(read('a.txt')), () => { b.stop.cancel(); return say(''); }] } }));
+		await run('steps', () => ({ config: { agentMaxSteps: 1 }, work: { T1: [act(read('a.txt'))] } }));
+		await run('tokens', () => ({ config: { agentMaxTokens: 10_000 }, work: { T1: [{ tools: [{ name: 'anyagent_read_file', args: { path: 'a.txt' } }], usage: { input: 9_990, output: 0 } }] } }));
+		await run('model', () => ({ work: { T1: [act(read('a.txt')), { status: 401, error: `no such key ${API_KEY}` }] } }));
+		assert.deepStrictEqual(ends, {
+			impossible: { stopReason: 'error', goalNotReached: true, error: 'The AI Agent could not reach its goal: There is no paint.\n\nOriginal error: There is no paint.\n\nNot finished:\n- "Make it red" is not finished: Because of the test (abort).', notices: [SAVED], done: '0 of 1', continues: true },
+			question: { stopReason: 'no_progress', goalNotReached: true, error: 'The AI Agent needs your answer before it can go on: Which red? Write the answer into the goal of the card, then press Continue: the work goes on from its saved progress.\n\nOriginal error: Not finished: "Make it red" waits for your answer: Which red?', done: '0 of 1', continues: true },
+			'given up': { stopReason: 'no_progress', goalNotReached: true, error: 'The AI Agent could not finish everything. Its answer and what was done are below, and its progress was saved: press Continue to go on from there with a new budget, or Run to start over.\n\nOriginal error: Not finished: "Make it red" is not finished: Because of the test (abort).', done: '0 of 1', continues: true },
+			stopped: { stopReason: 'cancelled', error: `The run was stopped before it finished. ${BELOW}\n\nOriginal error: Stopped by you`, done: '0 of 1', continues: true },
+			steps: { stopReason: 'max_steps', error: `The agent used all its steps before it finished. ${BELOW}\n\nOriginal error: Stopped at step limit`, done: '0 of 1', continues: true },
+			tokens: { stopReason: 'token_budget', error: `The run used up its token limit before it finished. ${BELOW}\n\nOriginal error: Token limit reached: 10,100 of 10,000 tokens counted.`, done: '0 of 1', continues: true },
+			model: { stopReason: 'error', error: 'HTTP 401 Error from OPENAI API: no such key ••••', notices: [SAVED], done: '0 of 1', continues: true }
+		});
+	});
+
+	test('the time limit, and a model that cannot be reached', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 10_000 }, async () => {
+		const late = bench();
+		const r = await late.run({ files: green, roles: RED, config: { agentTimeLimitSec: 60 }, work: { T1: [async () => { await timeout(61_000); return act(read('a.txt')); }] } });
+		assert.deepStrictEqual(endOf(r), { stopReason: 'timeout', error: `The run reached its time limit before it finished. ${BELOW}\n\nOriginal error: Time limit reached`, done: '0 of 1', continues: true });
+		const gone = bench();
+		const g = await gone.run({ files: green, roles: RED, work: { T1: [act(read('a.txt')), ...Array(60).fill({ status: 503, error: 'loading' })] } });
+		assert.deepStrictEqual(endOf(g), { stopReason: 'error', error: 'No answer from the model "fake-max" (http://127.0.0.1:9/v1): its service may be off, busy or restarting.\n\nOriginal error: HTTP 503 Error from OPENAI API: loading', notices: [SAVED], done: '0 of 1', continues: true });
+	}));
+
+	test('refused access without a window: the error names the folder, also when another task was done', async () => {
+		const b = bench();
+		const one = await b.run({ goal: 'What does /out/x.txt say?', roles: { judge: () => decide('abort') }, work: { T1: [act(read('/out/x.txt')), act(['report_goal_not_reached', { reason: 'I may not read it.' }])] } });
+		assert.deepStrictEqual(endOf(one), { stopReason: 'error', goalNotReached: true, error: 'The AI Agent may not use the folder "/out": add it under the card, then run the card again.\n\nOriginal error: The agent said: I may not read it.\nRefused: /out/x.txt is not in the allowed folders.', notices: [SAVED], done: '0 of 1', continues: true });
+		const two = bench();
+		const r = await two.run({
+			goal: 'Make it red. What does /out/x.txt say?', files: green,
+			roles: { ...RED, planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'] }, { title: 'Read /out/x.txt', done_when: ['its text is known'], output: 'answer' }), judge: () => decide('abort') },
+			work: { T1: [act(write('a.txt', 'red')), say('Red.')], T2: [act(read('/out/x.txt')), act(['report_blocked', { kind: 'impossible', why: 'I may not read it.', need: 'the folder' }])] }
+		});
+		assert.deepStrictEqual([endOf(r), await two.text('a.txt')], [{ stopReason: 'error', goalNotReached: true, error: 'The AI Agent may not use the folder "/out": add it under the card, then run the card again.\n\nOriginal error: The agent said: "Read /out/x.txt" is not finished: Because of the test (abort).\nRefused: /out/x.txt is not in the allowed folders.', notices: [SAVED], done: '1 of 2', continues: true }, 'red']);
+	});
+
+	test('a JSON answer: one that does not match its schema goes back; the answer of several tasks is given in the same form', async () => {
+		const config: IAiAgentConfig = { agentAnswerFormat: 'json', agentAnswerSchema: '{"type":"object","required":["color"],"properties":{"color":{"type":"string"}}}' };
+		const answer = (o: Args) => act(['submit_final_answer', { answer: o }]);
+		const goal = 'Which color is in a.txt?';
+		const fixed = bench();
+		const f = await fixed.run({ goal, config, files: green, work: { T1: [act(read('a.txt')), answer({ colour: 'green' }), answer({ color: 'green' })] } });
+		assert.deepStrictEqual([f.output, endOf(f)], [{ color: 'green' }, { stopReason: 'done', done: '1 of 1', continues: false }]);
+		assert.match(readBy(fixed, 'T1', 2), /color/);
+
+		const never = bench();
+		const n = await never.run({ goal, config: { ...config, agentMaxSteps: 2 }, files: green, work: { T1: [answer({ colour: 'green' }), answer({ colour: 'green' })] } });
+		assert.deepStrictEqual(endOf(n), { stopReason: 'max_steps', error: `The agent used all its steps before it finished. ${BELOW}\n\nOriginal error: Stopped at step limit: the answer is still not valid (answer must have "color").`, done: '0 of 1', continues: true });
+
+		const several = bench();
+		const s = await several.run(three({ config, roles: { ...THREE, writer: (_r, n) => n ? answer({ color: 'red and blue' }) : say('Red and blue.') } }));
+		assert.deepStrictEqual([s.output, endOf(s), several.transport.roleRequests.filter(r => r.role === 'writer').length], [{ color: 'red and blue' }, { stopReason: 'done', done: '3 of 3', continues: false }, 2]);
+	});
+
+	test('secrets: no role reads them, in a file, in what is changed or in what a test prints', async () => {
+		const TOKEN = 'sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX';
+		const b = bench();
+		const r = await b.run({
+			files: { 'a.txt': `green "x?token=${TOKEN}"` }, roles: { ...RED, judge: () => decide('retry') },
+			work: { T1: [act(read('a.txt')), act(write('a.txt', `blue ${TOKEN}`)), say('It is red.'), act(write('a.txt', 'red')), say('It is red.')] }
+		});
+		const sent = [...b.transport.requests, ...b.transport.roleRequests.map(x => x.req)].map(x => JSON.stringify(x.body.messages)).filter(x => x.includes(TOKEN));
+		// (the Executor wrote it itself in its second turn: only its own conversation still has it)
+		assert.deepStrictEqual([endOf(r).done, sent.length, b.transport.roleRequests.filter(x => x.read.includes(TOKEN)).map(x => x.role)], ['1 of 1', 3, []]);
+		assert.match(b.transport.roleRequests.find(x => x.role === 'cases')!.read, /green "x\?token=••••"/, 'the rest of the file is there');
+		assert.match(b.transport.roleRequests.find(x => x.role === 'judge')!.read, /-green[^]*\+blue ••••/);
+		assert.deepStrictEqual([await b.logText(), JSON.stringify(b.now().job!.events)].map(x => x.includes(TOKEN)), [false, false]);
+	});
+
+	test('protected locations: what the Planner read there is not in the record, the log or what is saved for Continue', async () => {
+		const b = bench();
+		const permissions = store.add(new AgentPermissionsService(
+			store.add(new TestStorageService()), new TestSecretStorageService(), b.files, { userHome: (o?: { preferLocal: boolean }) => o?.preferLocal ? URI.file('/home/u') : Promise.resolve(URI.file('/home/u')) } as unknown as IPathService,
+			new TestConfigurationService(), { identityState: 'resolving', identity: undefined, onDidChangeIdentity: Event.None } as unknown as IAnyAgentIdentityService, new NullLogService()
+		));
+		await permissions.addEntry('/p/Vault');
+		const protection = new RunLogProtection({ permissions, fileService: b.files, context: () => ({ allowedFolders: ['/p'], permissions: ['files.read'], who: '', whereToAdd: '' }), mayShowProtected: async () => false });
+		let saved = '';
+		const why = 'The company is Zebrafish.';
+		const r = await b.run({
+			goal: 'Do what Vault/plan.txt says.', protection, files: { ...green, 'Vault/plan.txt': 'We buy the company Zebrafish in May' },
+			roles: { planner: () => plan({ title: 'Buy Zebrafish as Vault/plan.txt says', done_when: ['Zebrafish is bought'] }), cases: () => cases(['Zebrafish is bought', 'has a.txt Zebrafish']), judge: () => decide('abort', { why }) },
+			work: { T1: [act(read('a.txt')), async () => { saved = JSON.stringify(await b.saved!()); return act(['report_blocked', { kind: 'impossible', why, need: 'money for Zebrafish' }]); }] }
+		});
+		assert.match(b.transport.roleRequests[0].read, /We buy the company Zebrafish/, 'the plan is made with it');
+		const kept = { record: JSON.stringify(r), saved, log: await b.logText() };
+		assert.deepStrictEqual([Object.entries(kept).filter(([, text]) => /Zebrafish|plan\.txt/.test(text)).map(([where]) => where), saved.length > 0, r.job!.tasks], [[], true, 1]);
+	});
+
+	test('an attempt that is put back, and what a test command changed, are gone from the files and from the list of changes', async () => {
+		const b = bench();
+		const r = await b.run({
+			files: { ...green, 'c.txt': 'as it was' },
+			roles: { ...RED, cases: () => cases(['a.txt says red', 'has a.txt red'], ['a.txt says red', 'put c.txt changed']), judge: () => decide('retry', { keep: false }) },
+			work: { T1: [act(write('a.txt', 'blue'), write('b.txt', 'new')), say('It is red.'), act(write('a.txt', 'red')), say('It is red.')] }
+		});
+		assert.deepStrictEqual([endOf(r).done, await b.text('a.txt'), await b.text('b.txt'), await b.text('c.txt')], ['1 of 1', 'red', undefined, 'as it was']);
+		assert.deepStrictEqual(names(r), ['file_changed a.txt -green +red']);
+	});
+
+	/** The first round of a job of two tasks, as a crash while the second one is worked on leaves it. */
+	const crashed = async (b: CardBench) => {
+		let left: { readonly progress: IAiAgentProgress; readonly log: string } | undefined;
+		const first = await b.run(three({
+			config: { agentParallel: 'one' }, work: {
+				T1: [act(edit('a.txt', 'one', 'red')), say('One is red.')],
+				T2: [act(read('a.txt')), async () => { left = { progress: (await b.saved!()).progress, log: await b.logText() }; b.stop.cancel(); return say(''); }]
+			}
+		}));
+		await b.put(b.logPath, left!.log);
+		return { first, progress: left!.progress };
+	};
+
+	test('Continue after a crash: the same job goes on, a finished task is not done again', async () => {
+		const b = bench();
+		const { first, progress } = await crashed(b);
+		assert.deepStrictEqual([first.stopReason, progress.job, Object.keys(progress.tasks!)], ['cancelled', { id: first.job!.id, log: first.job!.log }, ['T2']]);
+		const r = await b.run(three({ resume: progress, files: {}, work: { T2: [act(edit('a.txt', 'two', 'blue')), say('Two is blue.')], T3: [say('Red and blue.')] } }));
+		assert.deepStrictEqual([endOf(r), r.job!.id, await b.text('a.txt'), rolesOf(b).includes('planner'), r.round], [{ stopReason: 'done', done: '3 of 3', continues: false }, first.job!.id, 'red blue', false, 2]);
+		assert.match(JSON.stringify(b.transport.requests[0].body.messages), /anyagent_read_file/, 'what T2 had done before');
+		// (the first round as it was saved, and this one)
+		assert.deepStrictEqual([r.allRounds!.steps, r.allRounds!.input], [progress.totals.steps + r.steps, progress.totals.input + r.usage.input]);
+		assert.deepStrictEqual([progress.totals.steps, r.steps], [4, 3]);
+	});
+
+	test('Continue after a limit goes on in the task; with another goal, or without the job, a new one begins that knows what was done', async () => {
+		const b = bench();
+		const stopped = await b.run({ files: green, roles: RED, config: { agentMaxSteps: 1 }, work: { T1: [act(write('b.txt', 'a note'))] } });
+		const goOn = await b.run({ resume: stopped.progress, roles: RED, work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } });
+		assert.deepStrictEqual([endOf(goOn).done, goOn.job!.id === stopped.job!.id, names(goOn)], ['1 of 1', true, ['file_changed a.txt -green +red']]);
+
+		const other = bench();
+		const half = await other.run({ files: green, roles: RED, config: { agentMaxSteps: 1 }, work: { T1: [act(write('b.txt', 'a note'))] } });
+		const blue = await other.run({ goal: 'Make it blue.', resume: half.progress, work: { T1: [act(write('a.txt', 'blue')), say('It is blue.')] } });
+		const old = bench();
+		const before = await old.run({ files: green, roles: RED, config: { agentMaxSteps: 1 }, work: { T1: [act(write('b.txt', 'a note'))] } });
+		const { job: _job, tasks: _tasks, ...older } = before.progress!;
+		const again = await old.run({ resume: older, roles: RED, work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } });
+		assert.deepStrictEqual([[blue, half], [again, before]].map(([now, was]) => [endOf(now).done, now.job!.id === was.job!.id]), [['1 of 1', false], ['1 of 1', false]]);
+		for (const x of [other, old]) {
+			assert.match(x.transport.roleRequests[0].read, /b\.txt/, 'the Planner knows it');
+			assert.match(JSON.stringify(x.transport.requests[0].body.messages), /b\.txt/, 'and the Executor');
+		}
+	});
+});

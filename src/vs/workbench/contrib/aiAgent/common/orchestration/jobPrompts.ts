@@ -2,6 +2,8 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { isWindows } from '../../../../../base/common/platform.js';
+import { withLastQuote } from './checkText.js';
 import { gainOf, IJudgeReply } from './jobControl.js';
 import { JobFacts } from './jobFacts.js';
 import { CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, taskOf, taskOfId } from './jobModel.js';
@@ -139,7 +141,7 @@ export function readCases(json: Record<string, unknown>, step: Pick<IJobStep, 'i
 	const cases: ICaseDraft[] = [];
 	const dropped: string[] = [];
 	for (const raw of saidObjects(json.cases, 'what')) {
-		const command = said(raw.command);
+		const command = isWindows ? said(raw.command) : withLastQuote(said(raw.command));
 		const file = said(raw.file).replace(/^\.\//, '');
 		const how: CaseHow = raw.how === 'command' || raw.how === 'file' || raw.how === 'look' ? raw.how : command ? 'command' : file ? 'file' : 'look';
 		if ((how === 'command' && !command) || (how === 'file' && !file) || (how === 'command' && !o.commands)) {
@@ -403,6 +405,8 @@ export interface IAcceptReply {
 	readonly requirements: readonly { readonly id: string; readonly state: RequirementState; readonly missing: string; readonly untested: string }[];
 	/** Asked for, and not there: each with the words of the request or a document (the caller looks whether they are there). */
 	readonly leftOut: readonly { readonly what: string; readonly quote: string }[];
+	/** Works in another way now, or is gone, though nobody asked for it; `was`: the old line (the caller looks whether it stood there). */
+	readonly changed: readonly { readonly what: string; readonly was: string }[];
 }
 
 export interface IAcceptMaterial {
@@ -447,7 +451,7 @@ export function readAccept(json: Record<string, unknown>, job: IJob): IAcceptRep
 	const states: readonly RequirementState[] = ['met', 'partly', 'not_met'];
 	const requirements = saidObjects(json.requirements, 'id').map(r => ({ id: said(r.id), state: states.find(s => s === said(r.state)), missing: said(r.missing), untested: said(r.untested) }))
 		.filter((r): r is IAcceptReply['requirements'][number] => !!r.state && job.requirements.some(x => x.id === r.id));
-	return { requirements, leftOut: saidObjects(json.left_out, 'what').map(l => ({ what: said(l.what), quote: said(l.quote) })).filter(l => l.what && l.quote) };
+	return { requirements, leftOut: saidObjects(json.left_out, 'what').map(l => ({ what: said(l.what), quote: said(l.quote) })).filter(l => l.what && l.quote), changed: saidObjects(json.changed, 'what').map(c => ({ what: said(c.what), was: said(c.was) })).filter(c => c.what && c.was) };
 }
 
 // ----- the answer -----

@@ -5,6 +5,7 @@
 import { quoteInAnswer } from '../completionCheck.js';
 import { IChangeCalls } from '../runEvidence.js';
 import { BROKEN_TEST } from './jobControl.js';
+import { plain } from './jobGraph.js';
 import { CaseResult, IJobCase } from './jobModel.js';
 import { oneLine } from './textParts.js';
 
@@ -31,6 +32,40 @@ export function fileCaseResult(text: string | undefined, c: Pick<IJobCase, 'file
  */
 export function looksBroken(output: string, exitCode: number): boolean {
 	return exitCode === 126 || exitCode === 127 || BROKEN_TEST.test(output);
+}
+
+/**
+ * A test command whose last quote is missing: a model often forgets it at the end of a long line of code, and the shell
+ * then runs nothing of it. Left as it is where the end cannot be told for sure.
+ */
+export function withLastQuote(command: string): string {
+	if (/<<|\$'|"\$\(|(?:^|\s)#/.test(command)) {
+		return command;
+	}
+	let open = '';
+	for (let i = 0; i < command.length; i++) {
+		const ch = command[i];
+		if (ch === '\\' && open !== `'`) {
+			i++;
+		} else if (ch === open) {
+			open = '';
+		} else if (!open && (ch === '"' || ch === `'`)) {
+			open = ch;
+		}
+	}
+	return command + open;
+}
+
+/** What the shell said when it could not even read the command of a test: nothing of it ran, so it says nothing about the work. */
+export function unreadableCommand(output: string): string | undefined {
+	return /^\S*(?:sh: -c: line \d+|zsh:\d+): ((?:unexpected EOF|syntax error|parse error|unmatched).*)$/m.exec(output)?.[1];
+}
+
+/** Whether these words stood in a file before the work and stand there no more. `was`: a line of a diff, or a part of one. */
+export function tookOut(was: string, file: { readonly before?: string; readonly after?: string }): boolean {
+	const said = plain(was.replace(/^\s*-/, ''));
+	const now = new Set((file.after ?? '').split('\n').map(plain));
+	return said.length >= 4 && (file.before ?? '').split('\n').map(plain).some(l => !!l && !now.has(l) && (l.includes(said) || (l.length >= 8 && said.includes(l))));
 }
 
 /** The files, tickets and commits a sentence names. */

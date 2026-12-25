@@ -798,8 +798,3 @@ export class TaskWorker {
 		}
 	}
 }
-
-/** The steps of the plan now that nobody has to touch any more. */
-export function finishedSteps(t: IJobTask): IJobStep[] {
-	return planSteps(t, currentPlan(t)).filter(s => FINISHED_STEPS.includes(s.state));
-}

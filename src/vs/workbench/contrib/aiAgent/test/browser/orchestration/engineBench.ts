@@ -198,6 +198,9 @@ export class EngineBench {
 				this.files.set(file, 'SPOILED');
 				return { exitCode: 0, output: '', changed: [file] };
 			}
+			if (verb === 'garbled') {
+				return { exitCode: 2, output: '/bin/bash: -c: line 0: unexpected EOF while looking for matching `"\'\n/bin/bash: -c: line 1: syntax error: unexpected end of file', changed: [] };
+			}
 			if (!['has', 'lacks', 'none'].includes(verb)) {
 				return { exitCode: 127, output: `bash: ${verb}: command not found`, changed: [] };
 			}

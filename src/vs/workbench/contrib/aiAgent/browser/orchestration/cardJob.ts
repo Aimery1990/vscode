@@ -16,8 +16,9 @@ import { IIntentTimeline } from '../../common/intentPlan.js';
 import { CARD_REACH } from '../../common/modelReach.js';
 import { JobEvent, JobStore } from '../../common/orchestration/jobModel.js';
 import { timelineOfJob } from '../../common/orchestration/jobTimeline.js';
-import type { IAiAgentCardDeps, IAiAgentCardRunInput, ICardRun } from '../aiAgentCardRunner.js';
+import type { IAiAgentCardDeps, IAiAgentCardRunInput, ICardRun, ICardWorkerEnd } from '../aiAgentCardRunner.js';
 import { IAiAgentLiveRun } from '../aiAgentLiveRuns.js';
+import { ICodingToolRun } from '../codingToolsService.js';
 import { maskToolText } from '../runLogProtection.js';
 import { changesOf } from './callChanges.js';
 import { checkRunner, ICheckCommandDeps } from './checkCommand.js';
@@ -41,6 +42,8 @@ export interface IEarlierJob {
 export interface ICardJob {
 	readonly store: JobStore;
 	readonly result: IJobResult;
+	/** A JSON card without an accepted answer: what was wrong with the last one. */
+	readonly schemaProblem: string | undefined;
 	/** The conversations of the tasks that are not done, for Continue (IAiAgentProgress.tasks). */
 	left(): Record<string, string>;
 }
@@ -88,14 +91,15 @@ export async function runCardJob(deps: IAiAgentCardDeps, input: IAiAgentCardRunI
 		}));
 		const lefts = new Map<string, () => string>();
 		const left = () => tasksLeft(store.job, lefts, earlier?.left);
+		let schemaProblem: string | undefined;
 		const host = await cardJobHost(deps, input, run, {
-			...o, onProgress: (task, now) => {
+			...o, onWorkerEnd: end => { schemaProblem = end.schemaProblem ?? schemaProblem; }, onProgress: (task, now) => {
 				lefts.set(task, now);
 				o.saved(() => ({ steps: live.step, toolCalls: live.toolCalls, usage: { ...usage }, progress: { recent: '' }, job: jobRefOf(store, input.runLog?.name?.()), tasks: left() }));
 			}
 		});
 		const result = await runJob(host, store, token);
-		return { store, result, left };
+		return { store, result, schemaProblem, left };
 	} finally {
 		disposables.dispose();
 	}
@@ -125,11 +129,20 @@ function showAsTimeline(live: IAiAgentLiveRun, store: JobStore): void {
 	});
 }
 
-async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, run: ICardRun, o: { readonly contextTokens?: number; readonly earlier?: IEarlierJob; onProgress(task: string, left: () => string): void }): Promise<IJobHost> {
+async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, run: ICardRun, o: { readonly contextTokens?: number; readonly earlier?: IEarlierJob; onProgress(task: string, left: () => string): void; onWorkerEnd(end: ICardWorkerEnd): void }): Promise<IJobHost> {
 	const { c, model, json, allowed, tools, routing, restore, protection, languageRule, shared } = run;
 	const coding = deps.coding;
 	const context = () => ({ ...coding!.context, protectedWaitMs: 0 });
-	const files: Pick<ICheckCommandDeps, 'run' | 'context'> | undefined = coding && c.agentTools.includes('files.read') ? { run: (tool, args, ctx, t) => coding.run(tool, args, t, ctx), context } : undefined;
+	// the Planner, the Verifier and the Judge read as the Executor does: no secrets, and what comes from a protected location is known from then on (no record repeats it)
+	const seen = async (tool: string, args: Record<string, unknown>, r: ICodingToolRun): Promise<ICodingToolRun> => {
+		const text = maskedResult(r.text);
+		if (input.protection) {
+			await protection.judge({ tool, args, result: text });
+		}
+		return { ...r, text };
+	};
+	const files: Pick<ICheckCommandDeps, 'run' | 'context'> | undefined = coding && c.agentTools.includes('files.read') ? { run: async (tool, args, ctx, t) => seen(tool, args, await coding.run(tool, args, t, ctx)), context } : undefined;
+	const byTests = new Set<string>();
 	const commands: ICheckCommandDeps | undefined = coding && (coding.mayRunCommands?.() ?? c.agentTools.includes('commands.run')) ? {
 		context,
 		// a test that changes files is undone by the engine: the copies are taken like for a command of the Executor
@@ -137,7 +150,8 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 			const kept = restore?.begin(CHECKS);
 			const r = await coding.run(tool, args, t, { ...ctx, watchedFiles: run.watchedFiles(), ...(kept ? { restore: kept } : {}) });
 			await kept?.after(r.commandFiles ?? []);
-			return r;
+			r.commandFiles?.forEach(f => byTests.add(f.path));
+			return seen(tool, args, r);
 		},
 		start: () => shared.start(CHECKS)
 	} : undefined;
@@ -147,6 +161,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		...(coding?.overview ? { overview: () => coding.overview!() } : {}),
 		...(coding?.checkReferences ? { findFiles: query => coding.checkReferences!(query) } : {})
 	});
+	const points = restore?.forJob(files => run.filesPutBack(files, byTests));
 	const readTools = tools.filter(t => t.name !== EXPLORE_TOOL && run.onlyReads(t.name));
 	return {
 		...knowledge,
@@ -159,7 +174,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		},
 		limits: { maxSteps: c.agentMaxSteps ?? Number.POSITIVE_INFINITY, timeLimitMs: c.agentTimeLimitSec ? c.agentTimeLimitSec * 1000 : undefined, maxTotalTokens: c.agentMaxTokens },
 		options: { maxWorkers: aiAgentWorkers(c.agentParallel), verifyAnswersByReading: false, cannotTool: GOAL_NOT_REACHED_TOOL, ...(json ? { answerTool: SUBMIT_FINAL_ANSWER_TOOL } : {}) },
-		request: input.goal, userMessage: run.baseUserMessage, language: run.cardLanguage,
+		request: input.goal, ...earlierWork(input, run, !!o.earlier), language: run.cardLanguage,
 		rules: [input.instructions, input.instructionFiles].filter(x => x?.trim()).join('\n\n') || undefined,
 		...(o.earlier ? { earlier: o.earlier.events, leftAt: task => o.earlier!.left[task] } : {}),
 		worker: (name, role) => {
@@ -168,17 +183,36 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 				invokeTool: w.invokeTool, onEvent: (event, place) => w.onEvent(event, place), takeToolExchanges: w.takeToolExchanges,
 				...(input.protection ? { maskSaved: (text: string) => protection.maskSeen(text) } : {}),
 				repeated: w.noProgress.repeated, approachChanged: w.noProgress.restart, bind: w.noProgress.bind,
-				readLast: w.filesRead, checkText: (text, t) => w.checkText(text, t), dispose: () => { w.end(); }
+				readLast: w.filesRead, checkText: (text, t) => w.checkText(text, t), dispose: () => o.onWorkerEnd(w.end())
 			};
 		},
 		changes: call => changesOf(call),
 		readTools, read: (call, t) => run.readQuietly(call, t),
 		...(commands ? { runCheck: checkRunner(commands), shell: isWindows ? 'cmd on Windows' : `bash on ${isMacintosh ? 'macOS (no "timeout", no GNU options)' : 'Linux'}`, programs: await programsHere(commands) } : {}),
-		...(restore ? { points: restore.forJob(files => run.filesPutBack(files)) } : {}),
+		...(points ? { points: { ...points, since: async (point, paths) => (await points.since(point, paths)).map(f => ({ ...f, before: masked(f.before), after: masked(f.after) })) } } : {}),
 		...(restore && commands ? { notCommitted: () => restore.notCommitted() } : {}),
 		mask: text => protection.maskSeen(maskToolText(text)),
 		onProgress: o.onProgress
 	};
+}
+
+/**
+ * Continue without a job to go on with (a run from before the agent engine, its log is gone, or another goal by now): a
+ * new job, whose Planner and Executors read what was done before.
+ */
+function earlierWork(input: Pick<IAiAgentCardRunInput, 'resume'>, run: ICardRun, goesOn: boolean): Pick<IJobHost, 'userMessage' | 'context'> {
+	return input.resume && !goesOn ? { userMessage: run.userMessage, context: input.resume.text } : { userMessage: run.baseUserMessage };
+}
+
+const masked = (text: string | undefined) => text === undefined ? undefined : maskToolText(text);
+
+/** A tool's result with its secrets masked, text by text: masking the whole JSON at once can take a quote away with a secret. */
+function maskedResult(text: string): string {
+	try {
+		return JSON.stringify(JSON.parse(text), (_key, value: unknown) => typeof value === 'string' ? maskToolText(value) : value);
+	} catch {
+		return maskToolText(text);
+	}
 }
 
 /** "node 24.1.0, Python 3.14.0, git 2.50": a test that needs something else could not run. */
