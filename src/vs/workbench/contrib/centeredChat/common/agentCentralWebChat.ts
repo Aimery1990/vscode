@@ -479,6 +479,35 @@ export function webFullText(text: string, max = WEB_CHAT_FULL_TEXT_MAX): string 
 	return text.length > max ? `${text.slice(0, max)}\n\n[Cut here: ${text.length - max} more characters are on the computer.]` : text;
 }
 
+/** AI-07: the most bytes the messages of one answer to the website have: the relay takes 5 MB in all. */
+export const WEB_CHAT_MESSAGES_MAX_BYTES = 4 * 1024 * 1024;
+const CUT_NOTE = /\n\n\[Cut here: (\d+) more characters are on the computer\.\]$/;
+
+/** {@link webFullText} of a text that may have been cut already: the note counts everything that is missing. */
+function webCutFurther(text: string, max: number): string {
+	const had = CUT_NOTE.exec(text);
+	const own = had ? text.slice(0, had.index) : text;
+	return own.length > max ? `${own.slice(0, max)}\n\n[Cut here: ${own.length - max + Number(had?.[1] ?? 0)} more characters are on the computer.]` : text;
+}
+
+/**
+ * AI-07: the messages as they are, or with their complete texts (what Copy copies) cut so far that the website gets them at
+ * all: a long job has some hundred calls, and an answer over 5 MB never arrives. What is shown stays whole.
+ */
+export function webFitMessages(messages: IWebChatMessage[], maxBytes = WEB_CHAT_MESSAGES_MAX_BYTES): IWebChatMessage[] {
+	const encoder = new TextEncoder();
+	const bytes = (list: IWebChatMessage[]) => encoder.encode(JSON.stringify(list)).length;
+	let out = messages;
+	for (let max = WEB_CHAT_FULL_TEXT_MAX / 2; max >= 500 && bytes(out) > maxBytes; max /= 2) {
+		out = messages.map(m => ({
+			...m,
+			...(m.copy_text !== undefined ? { copy_text: webCutFurther(m.copy_text, max) } : {}),
+			...(m.progress ? { progress: { ...m.progress, rows: m.progress.rows.map(r => r.full_text ? { ...r, full_text: webCutFurther(r.full_text, max) } : r) } } : {})
+		}));
+	}
+	return out;
+}
+
 /** One line of a quoted block without its quote mark ("> x" is "x", ">" is ""). */
 function unquoteLine(line: string): string {
 	return line.startsWith('> ') ? line.slice(2) : line.startsWith('>') ? line.slice(1) : line;
