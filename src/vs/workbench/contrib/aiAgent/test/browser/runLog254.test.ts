@@ -91,6 +91,7 @@ suite('CI-254 the log of an AI Agent run', () => {
 		const cred: IAgentCredential = { id: 'c1', name: 'K', providerId: 'custom-openai', customUrl: 'https://llm.example.com/v1', createdAt: 0, cachedModels: ['big'] };
 		const agentTools: IAiAgentConfig['agentTools'] = ['files.read', 'files.create', 'files.change', 'commands.run'];
 		return runAiAgentCard({
+			oneLoop: true,
 			credentials: { getCredentials: async () => [cred], getDefaultModel: () => ({ providerId: 'custom-openai', modelId: 'big', credentialId: 'c1' }), getApiKey: async () => 'key-of-test-254' } as unknown as IAgentCredentialService,
 			transport,
 			tools: {

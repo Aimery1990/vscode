@@ -213,6 +213,7 @@ suite('CI-202 read files by default, ask and go on', () => {
 		const asked: IPermissionRequest[] = [];
 		const grants: IPermissionRequest[] = [];
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials, transport,
 			tools: { getTool: id => toolData(id), invokeTool: async (): Promise<IToolResult> => ({ content: [{ kind: 'text', value: '{"success": true}' }] }) },
 			coding: {

@@ -234,6 +234,7 @@ suite('CI-191 long agent runs', () => {
 	async function runCard(config: IAiAgentConfig, replies: ScriptedReply[] | ((r: unknown, i: number) => ScriptedReply), over: Partial<IAiAgentCardRunInput> = {}) {
 		const transport = new FakeLlmTransport(replies as ScriptedReply[]);
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials,
 			transport,
 			tools: {

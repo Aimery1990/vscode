@@ -201,6 +201,7 @@ suite('CI-201 reference check', () => {
 		const transport = new FakeLlmTransport((_r: IRecordedRequest) => agent[a++] ?? { text: 'Done.' });
 		const lookups: IReferenceQuery[] = [];
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials: { getCredentials: async () => [cred], getDefaultModel: () => ({ providerId: 'custom-openai', modelId: 'm1', credentialId: 'c1' }), getApiKey: async () => 'key-of-test' } as unknown as IAgentCredentialService,
 			transport,
 			tools: {

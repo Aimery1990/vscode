@@ -44,6 +44,7 @@ suite('CI-196 completion check, JSON resubmit, model ceiling, permission hint', 
 		const transport = new FakeLlmTransport(replies);
 		const written: string[] = [];
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials: { getCredentials: async () => [cred], getDefaultModel: () => ({ providerId: 'custom-openai', modelId: 'qwen3.8-max', credentialId: 'c1' }), getApiKey: async () => 'key-of-test' } as unknown as IAgentCredentialService,
 			transport,
 			checkCompletion: opts.check ?? true,

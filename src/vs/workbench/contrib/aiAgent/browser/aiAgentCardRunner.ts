@@ -124,6 +124,8 @@ export interface IAiAgentCardDeps {
 	 * the agent goes on. The app always sets it; unit tests that script every model reply leave it out.
 	 */
 	readonly checkCompletion?: boolean;
+	/** AI-07: the way before the agent engine: one conversation that plans, works and answers. For the unit tests that script every reply of it. */
+	readonly oneLoop?: boolean;
 	/** CI-196: the estimated input price of a model (the saved price table), so helper models stay cheaper than the picked one. */
 	readonly priceOf?: (model: string) => number | undefined;
 	readonly coding?: {
@@ -1771,8 +1773,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			return mapRecordTexts(saved, await protection.masker());
 		});
 		// AI-07: the agent engine does the work. The way before it stays until both were compared on real work (test builds only).
-		const oldWay = !!processEnv['VSCODE_DEV'] && processEnv[ANYAGENT_AUTOTEST_AGENT_ENGINE_ENV] === 'old';
-		const job = oldWay ? undefined : await runCardJob(deps, input, live, run, { contextTokens, earlier: await earlierJob(input), saved: now => savedNow(now) }, cts.token);
+		const oneLoop = deps.oneLoop || !!processEnv['VSCODE_DEV'] && processEnv[ANYAGENT_AUTOTEST_AGENT_ENGINE_ENV] === 'old';
+		const job = oneLoop ? undefined : await runCardJob(deps, input, live, run, { contextTokens, earlier: await earlierJob(input), saved: now => savedNow(now) }, cts.token);
 		const inOneLoop = async (): Promise<{ readonly result: IAgentLoopResult; readonly end: ICardWorkerEnd }> => {
 			const worker = run.makeWorker('', 'executor');
 			const result = await runAgentLoop(deps.transport, {

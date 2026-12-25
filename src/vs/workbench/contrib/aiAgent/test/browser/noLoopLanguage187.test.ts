@@ -245,6 +245,7 @@ suite('UI-187 no read loops, answer language, no false corrections', () => {
 		const transport = new FakeLlmTransport(replies);
 		const reads: string[] = [];
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials: { getCredentials: async () => [cred], getDefaultModel: () => ({ providerId: 'custom-openai', modelId: 'qwen3-coder', credentialId: 'c1' }), getApiKey: async () => 'key-of-test' } as unknown as IAgentCredentialService,
 			transport,
 			checkCompletion: true,

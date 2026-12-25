@@ -41,6 +41,7 @@ suite('CI-141 AI Agent card: new tool groups, changes, answer check, JSON Schema
 		const transport = new FakeLlmTransport(typeof replies === 'function' ? (_r, n) => replies(n) : replies);
 		const invoked: IToolInvocation[] = [];
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials,
 			transport,
 			tools: {

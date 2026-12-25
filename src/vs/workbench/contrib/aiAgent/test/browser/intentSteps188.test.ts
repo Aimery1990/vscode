@@ -398,6 +398,7 @@ suite('UI-188 intent, reason per step, re-plan', () => {
 			{ text: '结论：读取器可以工作。' }
 		], { plan: () => ({ text: JSON.stringify({ items: [{ title: '判断读取器是否可用', done_when: '有运行结果' }] }) }) });
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials: { getCredentials: async () => [cred], getDefaultModel: () => ({ providerId: 'custom-openai', modelId: 'qwen3-coder', credentialId: 'c1' }), getApiKey: async () => 'k' } as unknown as IAgentCredentialService,
 			transport,
 			tools: {

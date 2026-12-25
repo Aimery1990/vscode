@@ -174,6 +174,7 @@ suite('CI-203 / CI-204 ask and go on (no dead ends)', () => {
 		const grants: IPermissionRequest[] = [];
 		const invoked: { toolId: string; params: Record<string, unknown> }[] = [];
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials, transport,
 			tools: {
 				getTool: id => toolData(id),

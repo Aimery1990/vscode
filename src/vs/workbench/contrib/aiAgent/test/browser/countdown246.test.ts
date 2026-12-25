@@ -238,6 +238,7 @@ suite('CI-246 countdown, pause, no answer, skipped reads', () => {
 		const transport = new FakeLlmTransport(replies);
 		const context: ICodingToolContext = { allowedFolders: ['/p'], permissions: ['files.read'], who: 'this AI Agent', whereToAdd: 'w', protectedWaitMs: waitMs };
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials: { getCredentials: async () => creds, getDefaultModel: () => ({ providerId: 'custom-openai', modelId: 'fake-model', credentialId: 'c-fake' }), getApiKey: async () => 'k' } as unknown as IAgentCredentialService,
 			transport,
 			tools: { getTool: (id: string): IToolData => ({ id, displayName: id, modelDescription: id, source: ToolDataSource.Internal, inputSchema: { type: 'object', properties: { path: {} } } }), invokeTool: async (): Promise<IToolResult> => ({ content: [{ kind: 'text', value: '{"success": true}' }] }) },

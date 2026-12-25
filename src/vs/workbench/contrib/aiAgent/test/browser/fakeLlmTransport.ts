@@ -9,6 +9,7 @@ import { ILlmTransport } from '../../browser/llmProviders/llmHttp.js';
 import { PLAN_SYSTEM_PROMPT, REPLAN_SYSTEM_PROMPT } from '../../common/intentPlan.js';
 import { STEP_CHECK_SYSTEM_PROMPT } from '../../common/stepCheck.js';
 import { REQUEST_WORDS_SYSTEM_PROMPT } from '../../common/requestWords.js';
+import { ACCEPT_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, WRITER_PROMPT } from '../../common/orchestration/rolePrompts.js';
 
 /*
  * CI-140: a scripted model for unit tests (no network, no key). Each request gets the next scripted answer, in the
@@ -128,6 +129,60 @@ export function isRequestWordsRequest(req: IRecordedRequest): boolean {
 export const DEFAULT_PLAN_REPLY: ScriptedReply = { text: '{"items":[{"title":"The request","done_when":"it is answered"}]}', usage: { input: 100, output: 10 } };
 export const DEFAULT_REPLAN_REPLY: ScriptedReply = { text: '{"decision":"new_approach","approach":"Try another way.","why":"The last steps brought nothing new."}', usage: { input: 100, output: 10 } };
 
+// ----- AI-07: the roles of the agent engine beside the Executor -----
+
+const ROLE_PROMPTS = {
+	planner: INTAKE_PROMPT, cases: CASES_PROMPT, check: CHECK_PROMPT, judge: JUDGE_PROMPT, condition: CONDITION_PROMPT, accept: ACCEPT_PROMPT, writer: WRITER_PROMPT
+};
+/** Who is asked: the Planner, the Verifier (it writes the test cases, checks the work, accepts the whole), the Judge (it decides, says whether a condition holds) or the Writer. */
+export type FakeRole = keyof typeof ROLE_PROMPTS;
+const ROLES = Object.keys(ROLE_PROMPTS) as FakeRole[];
+
+/** A reply that is one JSON object, with the usual tokens of a role call. */
+export const jsonReply = (o: object): ScriptedReply => ({ text: JSON.stringify(o), usage: { input: 100, output: 10 } });
+
+/** The texts of a request, whatever the wire format. */
+function textsIn(value: unknown): string[] {
+	return typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(textsIn) : [];
+}
+
+/** Which role a request is for (the first line of its prompt), and what that role gets to read. Undefined: an Executor, or a run without the engine. */
+export function roleOf(req: IRecordedRequest): { readonly role: FakeRole; readonly read: string } | undefined {
+	const texts = textsIn(req.body);
+	const role = ROLES.find(r => texts.some(t => t.startsWith(ROLE_PROMPTS[r].split('\n')[0])));
+	return role && { role, read: texts.filter(t => !t.startsWith(ROLE_PROMPTS[role].split('\n')[0])).join('\n') };
+}
+
+const sectionOf = (read: string, title: string) => read.split(`=== ${title}`)[1]?.split('\n\n=== ')[0].replace(/^.*\n/, '') ?? '';
+const idsIn = (text: string, id: RegExp) => [...text.matchAll(id)].map(m => m[1]);
+
+/**
+ * What a role says when a test does not care: the request is one small task whose result is a text, its points are seen in
+ * that text (else in the changes, or in what the tools gave), and all of it is there. The Judge lets the work go on, or have
+ * another try, as long as it may.
+ */
+export function usualRoleReply(role: FakeRole, read: string): ScriptedReply {
+	switch (role) {
+		case 'planner': return jsonReply({
+			goal: 'The request is done', constraints: [], commits: false, unclear: [], requirements: [{ id: 'R1', title: 'The request', quote: '', done_when: ['it is answered'] }],
+			tasks: [{ id: 'T1', title: 'The request', why: 'It was asked for', for: ['R1'], output: 'answer', done_when: ['it is answered'], gives: [], needs: [], changes: ['unknown'], size: 'small' }]
+		});
+		case 'cases': return jsonReply({ cases: idsIn(sectionOf(read, 'THE STEP').split('Expected:\n')[1] ?? '', /^- (.+)$/gm).map(line => ({ covers: line, what: line, kind: 'new', how: 'look' })) });
+		case 'check': {
+			const evidence = ['THE ANSWER', 'WHAT IS CHANGED', 'WHAT ITS TOOLS GAVE'].flatMap(t => sectionOf(read, t).split('\n')).find(l => /[\p{L}\p{N}]/u.test(l) && !/^(?:---|\+\+\+|@@|===)/.test(l)) ?? '';
+			return jsonReply({ results: idsIn(sectionOf(read, 'THE POINTS'), /^(C\d+): /gm).map(id => ({ id, got: 'pass', why: 'It is so', evidence })), false_claim: '', wrong_language: false });
+		}
+		case 'judge': {
+			const may = idsIn(sectionOf(read, 'DECISIONS YOU MAY TAKE'), /^- (\w+): /gm);
+			const decision = ['continue', 'retry', 'replan', 'block'].find(d => may.includes(d)) ?? 'block';
+			return jsonReply({ causes: ['executor: it is not finished'], progress: 'none', decision, why: 'It is not finished', evidence: [], next: `Do what is missing (${decision})`, wrong_cases: [], expected: [], keep: true, question: decision === 'block' ? 'How shall it go on?' : '' });
+		}
+		case 'condition': return jsonReply({ holds: true, why: 'The result says so' });
+		case 'accept': return jsonReply({ requirements: idsIn(sectionOf(read, 'THE REQUIREMENTS'), /^(R\d+): /gm).map(id => ({ id, state: 'met', why: 'All of it is there', missing: '', untested: '' })), left_out: [] });
+		case 'writer': return { text: 'Everything is done.', usage: { input: 100, output: 10 } };
+	}
+}
+
 export interface IFakeLlmOptions {
 	/**
 	 * UI-188: the replies of the plan / re-plan calls. Default: they are answered with DEFAULT_PLAN_REPLY /
@@ -146,6 +201,8 @@ export interface IFakeLlmOptions {
 	readonly check?: (req: IRecordedRequest, n: number) => ScriptedReply;
 	/** UI-210: the replies of the calls for a request's words (recorded in `wordsRequests`, never part of the script). Default: no words. */
 	readonly words?: (req: IRecordedRequest, n: number) => ScriptedReply;
+	/** AI-07: what the roles of the agent engine say (recorded in `roleRequests`, never part of the script). `n`: the how many-th call of this role. Default, and for undefined: usualRoleReply. */
+	readonly roles?: Partial<Record<FakeRole, (read: string, n: number) => ScriptedReply | undefined>>;
 	/** CI-247: the entries of the server's model list (GET <base>/models). Default: the server has no such list (404). */
 	readonly models?: readonly Record<string, unknown>[];
 }
@@ -173,6 +230,8 @@ export class FakeLlmTransport implements ILlmTransport {
 	readonly checkRequests: IRecordedRequest[] = [];
 	/** UI-210 */
 	readonly wordsRequests: IRecordedRequest[] = [];
+	/** AI-07: the calls of the roles of the agent engine beside the Executor, with what each got to read. */
+	readonly roleRequests: { readonly role: FakeRole; readonly read: string; readonly req: IRecordedRequest }[] = [];
 	constructor(private readonly replies: ScriptedReply[] | ((req: IRecordedRequest, n: number) => ScriptedReply), private readonly options: IFakeLlmOptions = {}) { }
 
 	async request(options: IRequestOptions, token: CancellationToken): Promise<IRequestContext> {
@@ -182,8 +241,13 @@ export class FakeLlmTransport implements ILlmTransport {
 		}
 		const req: IRecordedRequest = { url: options.url || '', headers: { ...(options.headers as Record<string, string>) }, body: JSON.parse(options.data || '{}') };
 		const plan = this.options.plan ?? 'default';
+		const asked = roleOf(req);
 		let reply: ScriptedReply;
-		if (isStepCheckRequest(req)) {
+		if (asked) {
+			const n = this.roleRequests.filter(r => r.role === asked.role).length;
+			this.roleRequests.push({ ...asked, req });
+			reply = this.options.roles?.[asked.role]?.(asked.read, n) ?? usualRoleReply(asked.role, asked.read);
+		} else if (isStepCheckRequest(req)) {
 			this.checkRequests.push(req);
 			reply = this.options.check?.(req, this.checkRequests.length - 1) ?? { text: `{"steps":[],"nearer":true,"nearer_step":${[...JSON.stringify(req.body).matchAll(/Step (\d+): (?!(?:(?!\\n).)*-> (?:blocked|failed))/g)].at(-1)?.[1] ?? 0}}` };
 		} else if (isRequestWordsRequest(req)) {

@@ -54,6 +54,7 @@ suite('CI-247 change the approach and go on', () => {
 		const calls: string[] = [];
 		const disk = new Map<string, string>();
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials: { getCredentials: async () => [cred], getDefaultModel: () => ({ providerId: 'custom-openai', modelId: 'big', credentialId: 'c1' }), getApiKey: async () => 'key-of-test' } as unknown as IAgentCredentialService,
 			transport,
 			tools: {

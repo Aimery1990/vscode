@@ -288,6 +288,7 @@ suite('CI-193 model routing', () => {
 		const transport = new FakeLlmTransport(replies);
 		const ran: { tool: string; args: Record<string, unknown> }[] = [];
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials: credentialsOf(list),
 			transport,
 			tools: {

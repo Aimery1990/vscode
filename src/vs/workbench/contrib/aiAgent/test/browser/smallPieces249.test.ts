@@ -49,6 +49,7 @@ suite('CI-249 small pieces and progress by real output', () => {
 		const disk = new Map<string, string>();
 		const agentTools: IAiAgentConfig['agentTools'] = ['files.read', 'files.create', 'files.change', 'commands.run', 'tickets.read', 'tickets.change', 'tickets.create'];
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials: { getCredentials: async () => [cred], getDefaultModel: () => ({ providerId: 'custom-openai', modelId: 'big', credentialId: 'c1' }), getApiKey: async () => 'key-of-test' } as unknown as IAgentCredentialService,
 			transport,
 			tools: {

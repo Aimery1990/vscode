@@ -464,6 +464,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 		const ctx = context({ permissions: agentTools });
 		const saved: IAiAgentRunInProgress[] = [];
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials: { getCredentials: async () => [cred], getDefaultModel: () => ({ providerId: 'custom-openai', modelId: 'big', credentialId: 'c1' }), getApiKey: async () => 'key-of-test' } as unknown as IAgentCredentialService,
 			transport,
 			tools: {

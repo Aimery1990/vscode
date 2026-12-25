@@ -39,6 +39,7 @@ suite('CI-140 AI Agent card run', () => {
 		const transport = new FakeLlmTransport(replies);
 		const invoked: IToolInvocation[] = [];
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials,
 			transport,
 			tools: {

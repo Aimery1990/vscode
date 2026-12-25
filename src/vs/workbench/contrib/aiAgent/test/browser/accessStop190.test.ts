@@ -36,6 +36,7 @@ suite('CI-190 AI Agent stops when access is refused', () => {
 		const transport = new FakeLlmTransport(replies);
 		const ran: string[] = [];
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials,
 			transport,
 			tools: {

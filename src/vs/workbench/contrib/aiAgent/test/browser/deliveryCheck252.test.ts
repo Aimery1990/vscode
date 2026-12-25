@@ -76,6 +76,7 @@ suite('CI-252 review of the finished work', () => {
 		const disk = new Map<string, string>([['/proj/docs/viewer.md', SPEC], ['/proj/src/palette.ts', 'old']]);
 		const ran: string[] = [];
 		const record = await runAiAgentCard({
+			oneLoop: true,
 			credentials: { getCredentials: async () => [cred], getDefaultModel: () => ({ providerId: 'custom-openai', modelId: 'big', credentialId: 'c1' }), getApiKey: async () => 'key-of-test' } as unknown as IAgentCredentialService,
 			transport, checkCompletion: true,
 			tools: {
