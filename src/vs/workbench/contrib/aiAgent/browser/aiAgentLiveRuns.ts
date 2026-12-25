@@ -46,6 +46,8 @@ export interface IAiAgentLiveRun {
 	reach?: IReachState;
 	/** UI-188: the plan of the run and its timeline so far. */
 	intent?: IIntentTimeline;
+	/** UI-218: a card of a workflow node: the folder of its workflow (node ids repeat in other workflows). */
+	workflow?: string;
 	/** CI-264: masks what came from protected locations in the texts above, for whoever sends or saves them (`result` has none). */
 	masker?: () => Promise<(text: string) => string>;
 	/** Set when the run ended (kept until the next run of the card starts). */
@@ -53,8 +55,16 @@ export interface IAiAgentLiveRun {
 	readonly cts: CancellationTokenSource;
 }
 
+/** UI-218: a card whose Run / Continue was pressed and whose run has not started yet, or could not be started. */
+export interface IAiAgentStart {
+	readonly at: number;
+	/** Why it could not be started (as it came). Kept until the card starts again. */
+	readonly error?: string;
+}
+
 class AiAgentLiveRuns {
 	private readonly runs = new Map<string, IAiAgentLiveRun>();
+	private readonly starts = new Map<string, IAiAgentStart>();
 	private readonly _onDidChange = new Emitter<string>();
 	/** Fires with the card key whenever a run of that card changes. */
 	readonly onDidChange: Event<string> = this._onDidChange.event;
@@ -69,8 +79,48 @@ class AiAgentLiveRuns {
 		return new Set([...this.runs.values()].filter(r => !r.result).map(r => r.key));
 	}
 
+	/** UI-218: Run / Continue was pressed: the card says so until its run starts. False: it starts or runs already. */
+	beginStart(key: string): boolean {
+		if (this.isRunning(key) || this.isStarting(key)) {
+			return false;
+		}
+		this.starts.set(key, { at: Date.now() });
+		this._onDidChange.fire(key);
+		return true;
+	}
+
+	isStarting(key: string): boolean {
+		const start = this.starts.get(key);
+		return !!start && start.error === undefined;
+	}
+
+	/** The start going on, or the last one that failed. */
+	startOf(key: string): IAiAgentStart | undefined {
+		return this.starts.get(key);
+	}
+
+	/** The start is over. `error` counts only when no run came of it (a run shows its own error). True: the start failed. */
+	endStart(key: string, error?: string): boolean {
+		const start = this.starts.get(key);
+		if (!start || start.error !== undefined) {
+			return false;
+		}
+		if (error === undefined) {
+			this.starts.delete(key);
+		} else {
+			this.starts.set(key, { at: start.at, error });
+		}
+		this._onDidChange.fire(key);
+		return error !== undefined;
+	}
+
 	get(key: string): IAiAgentLiveRun | undefined {
 		return this.runs.get(key);
+	}
+
+	/** UI-218: the run of a workflow node's card started last (`suffix`: `#<node>#<card>`). */
+	newestOfNode(workflow: string, suffix: string): IAiAgentLiveRun | undefined {
+		return [...this.runs.values()].filter(r => r.workflow === workflow && r.key.endsWith(suffix)).sort((a, b) => b.startedAt - a.startedAt)[0];
 	}
 
 	isRunning(key: string): boolean {
@@ -80,6 +130,7 @@ class AiAgentLiveRuns {
 
 	start(key: string, maxSteps: number, cts: CancellationTokenSource): IAiAgentLiveRun {
 		const run: IAiAgentLiveRun = { key, startedAt: Date.now(), maxSteps, step: 0, toolCalls: 0, tokens: 0, text: '', trace: [], notices: [], changes: [], cts };
+		this.starts.delete(key);
 		this.runs.set(key, run);
 		this._onDidChange.fire(key);
 		return run;
@@ -105,6 +156,7 @@ class AiAgentLiveRuns {
 		if (this.isRunning(key)) {
 			return;
 		}
+		this.starts.delete(key);
 		this.runs.set(key, { key, startedAt: Date.now(), maxSteps: 0, step: 0, toolCalls: 0, tokens: 0, text: '', trace: [], notices: [], changes: [], result, cts: new CancellationTokenSource() });
 		this._onDidChange.fire(key);
 	}

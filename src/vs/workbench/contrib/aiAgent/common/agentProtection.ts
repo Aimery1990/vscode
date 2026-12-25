@@ -46,6 +46,25 @@ export function isAbsolutePath(p: string, f: IPathFlavor): boolean {
  * path is taken from `base` (undefined without one). Symlinks are not resolved here (the caller passes a real path).
  */
 export function normalizeLocation(raw: string, f: IPathFlavor, base?: string): string | undefined {
+	const p = expandLocation(raw, f);
+	if (p === undefined) {
+		return undefined;
+	}
+	if (isAbsolutePath(p, f)) {
+		return resolveLocation(p, f);
+	}
+	const b = base ? normalizeLocation(base, f) : undefined;
+	return b ? resolveLocation(`${b}${sepOf(f)}${p}`, f) : undefined;
+}
+
+/** UI-218: `normalizeLocation(raw, f, base)` for each of `bases`, which are normalised already; an absolute path is the same from all of them. */
+export function locationsFrom(raw: string, f: IPathFlavor, bases: readonly string[]): string[] {
+	const p = expandLocation(raw, f);
+	return p === undefined ? [] : isAbsolutePath(p, f) ? [resolveLocation(p, f)] : bases.map(b => resolveLocation(`${b}${sepOf(f)}${p}`, f));
+}
+
+/** Without quotes and file://, ~ expanded. */
+function expandLocation(raw: string, f: IPathFlavor): string | undefined {
 	let p = String(raw ?? '').trim().replace(/^["']|["']$/g, '');
 	if (!p) {
 		return undefined;
@@ -66,16 +85,11 @@ export function normalizeLocation(raw: string, f: IPathFlavor, base?: string): s
 	} else if (p === '$HOME' || p.startsWith('$HOME/')) {
 		p = `${f.home.replace(/[\\/]+$/, '')}${p.slice(5)}`;
 	}
-	if (!isAbsolutePath(p, f)) {
-		if (!base) {
-			return undefined;
-		}
-		const b = normalizeLocation(base, f);
-		if (!b) {
-			return undefined;
-		}
-		p = `${b}${sepOf(f)}${p}`;
-	}
+	return p;
+}
+
+/** `.` / `..` resolved, separators made one kind. */
+function resolveLocation(p: string, f: IPathFlavor): string {
 	const sep = sepOf(f);
 	let prefix = '';
 	let rest = p;
@@ -299,13 +313,26 @@ export function protectedPlaceWords(hit: { readonly entry: string; readonly path
 	return (hit.entry.startsWith('builtin:') ? builtInPlainName(hit.entry, hit.path) : undefined) ?? 'one of the folders or files you protected';
 }
 
+/** UI-218: the normalised paths of the built-in locations, made once per flavor (a long text asks for thousands of paths). */
+const builtInPaths = new WeakMap<IPathFlavor, Map<IBuiltInProtected, readonly string[]>>();
+function builtInPathsOf(b: IBuiltInProtected, f: IPathFlavor): readonly string[] {
+	let all = builtInPaths.get(f);
+	if (!all) {
+		all = new Map();
+		builtInPaths.set(f, all);
+	}
+	let paths = all.get(b);
+	if (!paths) {
+		paths = b.paths.map(raw => normalizeLocation(raw, f)).filter((p): p is string => !!p);
+		all.set(b, paths);
+	}
+	return paths;
+}
+
 /** True when a normalised path is in (or is) the built-in location `b`. */
 export function isInBuiltIn(normalized: string, b: IBuiltInProtected, f: IPathFlavor): boolean {
-	for (const raw of b.paths) {
-		const loc = normalizeLocation(raw, f);
-		if (loc && isInsideLocation(normalized, loc, f)) {
-			return true;
-		}
+	if (builtInPathsOf(b, f).some(loc => isInsideLocation(normalized, loc, f))) {
+		return true;
 	}
 	if (b.pattern && b.pattern.test(normalized.replace(/\\/g, '/'))) {
 		return true;

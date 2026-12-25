@@ -201,6 +201,8 @@ export function writePermissionFor(exists: boolean): CodingPermission {
 export interface ICodingToolContext {
 	/** Folders the tools may use (file system paths); the first one is the default folder. */
 	readonly allowedFolders: readonly string[];
+	/** UI-218: only while the many calls of one ended run are checked: the real paths of these folders, looked up once. */
+	readonly realFolders?: Map<string, Promise<string | undefined>>;
 	/**
 	 * CI-253: folders the run may read (list, read, search, read-only commands) but not change: the workspace of an AI
 	 * Agent card. The coding tools service adds them to `allowedFolders` for the calls that only read.
@@ -415,7 +417,12 @@ export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw:
 	const requested = p.isAbsolute(text) ? p.normalize(text) : p.join(base, text);
 	const folders: string[] = [];
 	for (const f of ctx.allowedFolders) {
-		folders.push((await realpath(f)) ?? p.normalize(f));
+		let real = ctx.realFolders?.get(f);
+		if (!real) {
+			real = realpath(f);
+			ctx.realFolders?.set(f, real);
+		}
+		folders.push((await real) ?? p.normalize(f));
 	}
 	const named = ctx.allowedFolders.map(f => `"${f}"`).join(', ');
 	const outside = (): IPathRefusal => {

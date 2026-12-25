@@ -81,9 +81,10 @@ export class OldRunProtection extends Disposable implements IOldRunProtection {
 		for (let i = 0; i < 4 && dirname(bases[i]).path.split('/').length > 3; i++) {
 			bases.push(dirname(bases[i]));
 		}
+		const realFolders = new Map<string, Promise<string | undefined>>();
 		return new RunLogProtection({
 			permissions: this.permissions, fileService: this.fileService, mayShowProtected: (tool, args, ctx) => this.codingTools.mayShowProtected(tool, args, ctx),
-			context: () => ({ allowedFolders: [...bases.map(b => b.fsPath), ...used], permissions: [], who: '', whereToAdd: '' })
+			context: () => ({ allowedFolders: [...bases.map(b => b.fsPath), ...used], permissions: [], who: '', whereToAdd: '', realFolders })
 		});
 	}
 
@@ -135,7 +136,8 @@ export class OldRunProtection extends Disposable implements IOldRunProtection {
 	private async withoutNames(protection: RunLogProtection, record: JsonObject): Promise<JsonObject> {
 		const texts = new Set<string>();
 		mapRunTexts(record, t => { texts.add(t); return t; });
-		const masked = new Map(await Promise.all([...texts].map(async (t): Promise<[string, string]> => [t, await protection.maskPaths(t)])));
+		const mask = await protection.pathMasker();
+		const masked = new Map([...texts].map(t => [t, mask(t)]));
 		return mapRunTexts(record, t => masked.get(t) ?? t);
 	}
 

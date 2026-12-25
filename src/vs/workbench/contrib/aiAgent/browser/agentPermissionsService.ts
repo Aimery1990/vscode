@@ -503,17 +503,17 @@ export class AgentPermissionsService extends Disposable implements IAgentPermiss
 				if (!target) {
 					return undefined;
 				}
-				const project = projectOfPath(target, allowedFolders, f);
 				const b = builtInProtectedOf(target, f);
+				const at = kept.filter(k => k.locs.some(l => isInsideLocation(target, l, f)));
+				if (!b && !at.length) {
+					return undefined; // (UI-218: the usual case; the project is looked up only for a hit)
+				}
+				const project = projectOfPath(target, allowedFolders, f);
 				if (b && !free(b.id, project)) {
 					return { entry: b.id, path, project, builtIn: b.label };
 				}
-				for (const k of kept) {
-					if (!free(k.id, project) && entryApplies(k.entry, target, projects, f) && k.locs.some(l => isInsideLocation(target, l, f))) {
-						return { entry: k.id, path, project };
-					}
-				}
-				return undefined;
+				const k = at.find(x => !free(x.id, project) && entryApplies(x.entry, target, projects, f));
+				return k && { entry: k.id, path, project };
 			},
 			insideAll: (realFolder: string) => insideList(realFolder).map(x => ({ entry: x.id, path: x.shown, project: x.project, ...(x.builtIn ? { builtIn: x.builtIn } : {}) })),
 			inside: (realFolder: string) => {

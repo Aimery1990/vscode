@@ -6,7 +6,9 @@ import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicke
 import { permissionRequests, renderPermissionRequest } from '../../aiAgent/browser/permissionRequests.js';
 import { AiAgentRunHistory } from '../../aiAgent/browser/aiAgentRunHistory.js';
 import { runLogFolderOfWorkflow } from '../../aiAgent/browser/aiAgentRunLogWriter.js';
-import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { CodeWindow, mainWindow } from '../../../../base/browser/window.js';
+import { aiAgentLiveRuns, IAiAgentLiveRun } from '../../aiAgent/browser/aiAgentLiveRuns.js';
+import { ThrottledDraw } from '../../aiAgent/browser/liveDraw.js';
 import { runLogBase } from '../../aiAgent/common/aiAgentRunLog.js';
 import { componentTypeTag } from '../common/componentRegistry.js';
 import { effectiveTableAutoWriteDb, TABLE_AUTO_WRITE_DB_HINT, TABLE_AUTO_WRITE_DB_LABEL, tableAutoWriteDbStateText } from '../common/tableDbWrite.js';
@@ -75,7 +77,6 @@ import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.j
 import { IMediaSubtitleSettingsWidget, renderMediaSubtitleSettings } from './mediaSubtitleSettings.js';
 import { IMediaFileFacts } from '../../voiceModels/common/subtitleConfig.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
-import { CodeWindow } from '../../../../base/browser/window.js';
 import { clashesWithBuiltInTicketType } from '../common/templateNameClash.js';
 import { buildTicketTypeChoice, canonicalTicketType, findTicketTypeTemplate, isVariableTicketType } from '../common/ticketTypeChoice.js';
 import { checkTemplateCallCycle, renderSubWorkflowPickerRow, resolveSubWorkflowContract } from './subWorkflowTemplateCard.js';
@@ -103,7 +104,7 @@ import { storageJudgeStore } from '../../aiAgent/browser/aiJudgeStore.js';
 import { tableCopyNote } from '../../aiAgent/common/tableCopyCheck.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { permissionHintHost } from '../../aiAgent/browser/permissionHintRunner.js';
-import { aiAgentModelChoiceOf, IAiAgentModelChoice, renderAiAgentConfigForm, renderAiAgentRunView } from './aiAgentComponentView.js';
+import { aiAgentModelChoiceOf, IAiAgentModelChoice, IAiAgentRunViewState, liveRunViewState, renderAiAgentConfigForm, renderAiAgentRunView } from './aiAgentComponentView.js';
 import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { aiAgentRunOfNode, fullAiAgentRunForNode, isNodeFullRunFile, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { buildComponentOutputModel } from '../common/componentOutputModel.js';
@@ -4585,18 +4586,31 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const nodeAgentRun = isFlowchartNodeMode ? aiAgentRunOfNode(field as IRuntimeCustomField) : undefined;
 					// CI-254: an element of its own: drawing it again must not remove the permission request above it
 					const nodeRunMount = append(agentOutPanel, $('div.ai-agent-node-run', { style: 'min-width: 0;' }));
-					const drawNodeRun = (runList?: AiAgentRunHistory) => renderAiAgentRunView(nodeRunMount, {
-						running: false, maxSteps: shownAiAgentMaxSteps(migrateAiAgentContextCards(pickAiAgentConfig(field), {}).template), trace: [], notices: [],
-						record: nodeAgentRun?.record, logText: nodeAgentRun?.log, toolsUsed: nodeAgentRun?.toolsUsed,
-						emptyHint: OUTPUT_EMPTY_HINTS[isFlowchartNodeMode ? 'node' : 'template'], title: field.label || field.id,
-						format: { host: this._outputFormat, card: this._outputFormatCard(field) },
-						// UI-173: Copy / Copy all steps copy the full steps of the run (its file), not the node's shortened ones
-						...(nodeAgentRun ? { loadFull: () => this._loadNodeFullAiAgentRun(nodeAgentRun.record) } : {}),
-						...(runList ? { openLog: () => { void runList.open(); }, runList } : {})
-					}, text => {
-						this._clipboardService.writeText(text);
-						this.notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
-					});
+					/** UI-218: the newest run of this node's card in this window. */
+					let nodeLive: IAiAgentLiveRun | undefined;
+					let nodeRunList: AiAgentRunHistory | undefined;
+					const nodeRunState = (): IAiAgentRunViewState => {
+						const maxSteps = shownAiAgentMaxSteps(migrateAiAgentContextCards(pickAiAgentConfig(field), {}).template);
+						const place = { title: field.label || field.id, current: nodeRunState, format: { host: this._outputFormat, card: this._outputFormatCard(field) }, ...(nodeRunList ? { openLog: () => { void nodeRunList?.open(); }, runList: nodeRunList } : {}) };
+						if (nodeLive && !nodeLive.result) {
+							return { ...liveRunViewState(nodeLive), ...place };
+						}
+						if (nodeLive?.result && nodeLive.result.lastExecuted > (nodeAgentRun?.record.lastExecuted ?? '')) {
+							return { running: false, maxSteps, trace: [], notices: [], record: nodeLive.result, ...place };
+						}
+						return {
+							running: false, maxSteps, trace: [], notices: [], record: nodeAgentRun?.record, logText: nodeAgentRun?.log, toolsUsed: nodeAgentRun?.toolsUsed, emptyHint: OUTPUT_EMPTY_HINTS[isFlowchartNodeMode ? 'node' : 'template'],
+							// UI-173: Copy / Copy all steps copy the full steps of the run (its file), not the node's shortened ones
+							...(nodeAgentRun ? { loadFull: () => this._loadNodeFullAiAgentRun(nodeAgentRun.record) } : {}), ...place
+						};
+					};
+					const drawNodeRun = (runList = nodeRunList) => {
+						nodeRunList = runList;
+						renderAiAgentRunView(nodeRunMount, nodeRunState(), text => {
+							this._clipboardService.writeText(text);
+							this.notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
+						});
+					};
 					drawNodeRun();
 					// CI-202: a run of this node that waits for the user's permission shows its request here too
 					const nodeId = this.input instanceof CustomModuleSchemaEditorInput && isFlowchartNodeMode ? this.input.nodeId : undefined;
@@ -4615,6 +4629,29 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						// CI-254: the log of the card's newest run (also of one that runs now)
 						const workflowUri = schemaInput?.workflowUriProvider?.();
 						if (workflowUri) {
+							// UI-218: while the node runs: the run, never the result of the one before
+							const newest = () => aiAgentLiveRuns.newestOfNode(runLogFolderOfWorkflow(workflowUri).toString(), suffix);
+							const liveDraw = new ThrottledDraw(nodeRunMount, () => { nodeLive = newest(); drawNodeRun(); });
+							const changes = aiAgentLiveRuns.onDidChange(key => {
+								if (key.endsWith(suffix) && nodeRunMount.isConnected) {
+									liveDraw.request();
+								}
+							});
+							const ticker = mainWindow.setInterval(() => {
+								if (!nodeRunMount.isConnected) {
+									mainWindow.clearInterval(ticker);
+									changes.dispose();
+									liveDraw.dispose();
+								} else if (nodeLive && !nodeLive.result) {
+									liveDraw.request();
+								} else {
+									liveDraw.retry();
+								}
+							}, 1000);
+							nodeLive = newest();
+							if (nodeLive) {
+								drawNodeRun();
+							}
 							// UI-211: and of its other runs
 							const runList = this._instantiationService.createInstance(AiAgentRunHistory, {
 								folder: runLogFolderOfWorkflow(workflowUri), base: runLogBase(field.id || field.label, nodeId), card: field.label || field.id, saved: () => ({ record: nodeAgentRun?.record })

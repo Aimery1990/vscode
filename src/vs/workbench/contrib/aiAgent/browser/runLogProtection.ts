@@ -8,7 +8,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { maskJsonTextForAi, maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { redactSecret } from '../common/agentLoop.js';
-import { builtInProtectedOf, IPathFlavor, normalizeLocation } from '../common/agentProtection.js';
+import { builtInProtectedOf, IPathFlavor, locationsFrom, normalizeLocation } from '../common/agentProtection.js';
 import { IAiAgentRunRecord } from '../common/aiAgentConfig.js';
 import { IRunLogLine } from '../common/aiAgentRunLog.js';
 import { whatWasDoneOnly } from '../common/aiAgentRunList.js';
@@ -193,8 +193,13 @@ export class RunLogProtection {
 
 	/** UI-211: the paths of protected locations in a text left out. */
 	async maskPaths(text: string): Promise<string> {
+		return (await this.pathMasker())(text);
+	}
+
+	/** UI-218: the same for many texts: the list is read once, and a path that comes again is looked up once. */
+	async pathMasker(): Promise<(text: string) => string> {
 		const batch = await this.batch();
-		return this.aside(text, t => batch.mask(t));
+		return text => this.aside(text, t => batch.mask(t));
 	}
 
 	/**
@@ -273,18 +278,19 @@ export class RunLogProtection {
 			return { sure: false, flavor, bases, mask: () => PROTECTED_NOT_RECORDED, hit: () => true };
 		}
 		const seen = new Map<string, boolean>();
+		const from = (bases.length ? bases : ['/']).map(b => normalizeLocation(b, flavor)).filter((b): b is string => !!b);
 		// `card`: in the card's record a file that is protected by its name only (".env") counts when the run used it
 		const hit = (token: string, base?: string, card?: boolean): boolean => {
 			const key = `${card ? 1 : 0}${base ?? ''}|${token}`;
 			let r = seen.get(key);
 			if (r === undefined) {
-				r = (base ? [base, ...bases] : bases.length ? bases : ['/']).some(b => {
-					const p = normalizeLocation(token, flavor, b);
-					if (card && p) {
+				const own = base ? normalizeLocation(base, flavor) : undefined;
+				r = locationsFrom(token, flavor, base ? [...(own ? [own] : []), ...(bases.length ? from : [])] : from).some(p => {
+					if (card) {
 						const found = look.isProtected(p);
 						return (!!found && !found.builtIn) || ((!!found || !!builtInProtectedOf(p, flavor)) && [...this.names].some(n => n.toLowerCase() === p.split(/[\\/]/).pop()?.toLowerCase()));
 					}
-					return !!p && (!!look.isProtected(p) || !!builtInProtectedOf(p, flavor));
+					return !!look.isProtected(p) || !!builtInProtectedOf(p, flavor);
 				});
 				seen.set(key, r);
 			}

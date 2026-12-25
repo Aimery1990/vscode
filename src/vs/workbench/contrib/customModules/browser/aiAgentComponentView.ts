@@ -9,6 +9,7 @@ import { notRunHead, notRunOf, notRunReason, SKIPPED_READ_WORDS } from '../../ai
 import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { $, append, clearNode, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { IAiAgentRunInProgress, interruptedRunText } from '../../aiAgent/common/aiAgentRunInProgress.js';
+import { IAiAgentLiveRun } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { DrawBudget, drawKeyed, IKeyedPart, objectSig } from '../../aiAgent/browser/liveDraw.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
 import { copyIconButton as sharedCopyIconButton, showCopied } from '../../../browser/copyIconButton.js';
@@ -17,7 +18,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { bindThinkingSelect } from '../../aiAgent/browser/thinkingSelect.js';
 import { IThinkingTarget, thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
-import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, insertCardReference, allRoundsSteps, formatAiAgentAnswer, formatRunStatusLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, insertCardReference, allRoundsSteps, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -919,6 +920,10 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 /** What the run view shows: a run going on (live) or the last stored run. */
 export interface IAiAgentRunViewState {
 	readonly running: boolean;
+	/** UI-218: Run / Continue was pressed, the run has not started yet (`running` is true too). */
+	readonly starting?: boolean;
+	/** UI-218: the last start failed before there was a run: the error as it came. */
+	readonly startError?: string;
 	/** CI-202: the permission request the running run waits on (shown with its buttons; status "Waiting for your permission"). */
 	readonly permissionRequest?: IPermissionRequest;
 	/** UI-212: the model cannot be reached now; the run tries again (the status line says it, with the original error). */
@@ -973,6 +978,15 @@ export interface IAiAgentRunViewState {
 	readonly runList?: IRunListSource;
 	/** UI-211: a running continued run: the steps of the rounds before this one. */
 	readonly earlierSteps?: number;
+}
+
+/** UI-218: the view state of a run going on (the ticket's card and the settings of a workflow node). */
+export function liveRunViewState(live: IAiAgentLiveRun, maxSteps = live.maxSteps): IAiAgentRunViewState {
+	return {
+		running: true, step: live.step, maxSteps, toolCalls: live.toolCalls, tokens: live.tokens, cached: live.cached, round: live.round, startedAt: live.startedAt,
+		trace: [...live.trace], notices: [...live.notices], usedSettings: live.usedSettings, streamingText: live.text, changes: live.changes, permissionRequest: live.permissionRequest, reach: live.reach,
+		leftOut: live.leftOut ? [...live.leftOut] : undefined, intent: live.intent, earlierSteps: live.earlierSteps
+	};
 }
 
 const CHANGE_ICONS: Readonly<Record<AiAgentChangeKind, ThemeIcon>> = {
@@ -1264,6 +1278,10 @@ function appendOriginalError(box: HTMLElement, original: string): void {
  */
 function renderRunError(parent: HTMLElement, rec: IAiAgentRunRecord): void {
 	const { sentence, original } = explainAiAgentError(rec.stopReason, rec.error);
+	renderErrorBox(parent, sentence, original);
+}
+
+function renderErrorBox(parent: HTMLElement, sentence: string, original: string | undefined): void {
 	const box = append(parent, $('div.ai-agent-error', { role: 'alert', style: 'display: flex; flex-direction: column; gap: 4px; font-size: 12px;' }));
 	append(box, $('div.ai-agent-error-sentence', { style: 'display: flex; gap: 6px; align-items: flex-start; color: var(--vscode-errorForeground);' },
 		$(`span${ThemeIcon.asCSSSelector(Codicon.error)}`, { 'aria-hidden': 'true', style: 'margin-top: 1px;' }), $('span', undefined, sentence)));
@@ -1395,11 +1413,12 @@ function runViewParts(view: IRunView): IKeyedPart[] {
 	const rec = state.running ? undefined : state.record;
 	const interrupted = state.running ? undefined : state.interrupted;
 	const parts: IKeyedPart[] = [
+		...(!state.running && state.startError !== undefined ? [stillBy('startError', state.startError, host => renderErrorBox(host, 'The AI Agent could not be started. Please try again.', state.startError))] : []),
 		...(interrupted ? [still('interrupted', '', () => interruptedNote(interrupted, !!rec))] : []),
 		// 1. Answer (the AI Prompt card's output section)
 		{ key: 'answer', sig: '', create: () => accSection('acc-output-section ai-agent-answer-box'), update: section => drawAnswerSection(view, section, rec) }
 	];
-	if (!state.running && !rec) {
+	if (state.starting || (!state.running && !rec)) {
 		return parts;
 	}
 
@@ -1493,9 +1512,11 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 	const answer = state.running ? { text: state.streamingText || '', json: false } : formatAiAgentAnswer(rec?.output);
 	const done = rec?.stopReason === 'done';
 	section.setAttribute('data-answer-format', answer.json ? 'json' : 'text');
-	const parts: IKeyedPart[] = [still('header', [state.running, !!state.permissionRequest, !!state.reach], () => {
+	const parts: IKeyedPart[] = [still('header', [state.running, !!state.starting, !!state.permissionRequest, !!state.reach], () => {
 		let statusPill: HTMLElement;
-		if (state.running && state.permissionRequest) {
+		if (state.starting) {
+			statusPill = accPill('Starting', 'accent', undefined, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'running' });
+		} else if (state.running && state.permissionRequest) {
 			statusPill = accPill('Waiting for your permission', 'warning', Codicon.shield, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'waiting' });
 		} else if (state.running && state.reach) {
 			statusPill = accPill('Waiting for the model', 'warning', Codicon.debugDisconnect, { 'data-role': 'ai-agent-stop-pill', 'data-stop-reason': 'no_model' });
@@ -1510,19 +1531,19 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		}
 		// UI-175 (user): no copy buttons in this header; "Copy answer" sits inside the answer box, "Copy all steps" on the
 		// Steps header only
-		return accSectionHeader(state.running ? 'Answer (writing)' : (rec && !done && answer.text ? 'Partial answer' : 'Answer'), { titleExtras: [statusPill], aside: [view.format.button] })[0];
+		return accSectionHeader(state.running && !state.starting ? 'Answer (writing)' : (rec && !done && answer.text ? 'Partial answer' : 'Answer'), { titleExtras: [statusPill], aside: [view.format.button] })[0];
 	})];
 	if (state.running || rec) {
-		const statusText = state.running
+		const statusText = state.starting ? formatStartingLine(Date.now() - (state.startedAt ?? Date.now())) : state.running
 			? formatRunStatusLine({ step: state.step ?? 0, maxSteps: state.maxSteps, toolCalls: state.toolCalls ?? 0, durationMs: Date.now() - (state.startedAt ?? Date.now()), tokens: state.tokens ?? 0, earlierSteps: state.earlierSteps })
 			: `${rec!.steps} step${rec!.steps === 1 ? '' : 's'}${allRoundsSteps(rec!.steps, rec!.allRounds && rec!.allRounds.steps - rec!.steps)} · ${rec!.toolCalls} tool call${rec!.toolCalls === 1 ? '' : 's'} · ${Math.round(rec!.durationMs / 1000)} s · ${formatTokens(rec!.usage.total)} tokens${rec!.usage.estimated ? ' (estimated)' : ''}${rec!.model ? ` · ${rec!.model}` : ''}${rec!.lastExecuted ? ` · Executed: ${formatRunTime(rec!.lastExecuted)}` : ''}`;
 		parts.push({
 			key: 'status', sig: '', create: () => {
-				const statusRow = $('div.ai-agent-status', { style: `${HINT_STYLE} display: flex; align-items: center; gap: 6px; flex-wrap: wrap;` });
+				const statusRow = $('div.ai-agent-status', { style: `${HINT_STYLE} display: flex; align-items: center; gap: 6px;` });
 				if (state.running) {
 					append(statusRow, $(`span${ThemeIcon.asCSSSelector(Codicon.loading)}.codicon-modifier-spin`, { 'aria-hidden': 'true' }));
 				}
-				append(statusRow, $('span.ai-agent-status-text'));
+				append(statusRow, $('span.ai-agent-status-text', { style: 'flex: 1; min-width: 0;' }));
 				return statusRow;
 			}, update: row => setText(row.lastElementChild ?? row, statusText)
 		});
@@ -1577,7 +1598,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 		});
 	}
 	parts.push({
-		key: 'answer', sig: JSON.stringify([!!answer.text, answer.json]), create: () => {
+		key: 'answer', sig: JSON.stringify([!!answer.text, answer.json, !!state.starting]), create: () => {
 			const answerWrap = $('div.ai-agent-answer-wrap', { style: 'position: relative; min-width: 0;' });
 			const box = append(answerWrap, $(`div.acc-output.ai-agent-answer${answer.json ? '.ai-agent-answer-json' : ''}`));
 			view.format.release();
@@ -1601,7 +1622,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 					copy.style.cssText += 'position: absolute; top: 6px; right: 6px;';
 				}
 			} else if (state.running) {
-				append(box, accOutputPlaceholder('The agent is working. The answer appears here when it is done.'));
+				append(box, accOutputPlaceholder(state.starting ? 'The agent is starting. The answer appears here when it is done.' : 'The agent is working. The answer appears here when it is done.'));
 			} else if (rec) {
 				append(box, accOutputPlaceholder(done ? 'The agent gave an empty answer.' : 'No answer: the run did not finish. See the error above.'));
 			} else {

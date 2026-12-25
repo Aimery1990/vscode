@@ -7061,6 +7061,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				config,
 				cardLabel: fieldLabel,
 				cardKey: where.cardKey,
+				...(where.node ? { workflow: runLogFolderOfWorkflow(where.node.workflowUri).toString() } : {}),
 				ticket: where.ticket ? { id: where.ticket.id, title: where.ticket.title, path: ticketPath ? `/${ticketPath}` : undefined, folder: where.ticket.folder.fsPath } : undefined,
 				workspace: { folder: wsFolder, code: wsCode },
 				goal,

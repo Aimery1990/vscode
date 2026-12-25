@@ -215,7 +215,8 @@ export class AnyAgentWebActions {
 		if (ticketBusy) {
 			throw new Error(card ? `${t.ticketId} is already running on the computer; run the card '${card.name}' when it has finished.` : `${t.ticketId} is already running on the computer.`);
 		}
-		if (card && aiAgentLiveRuns.isRunning(aiAgentLiveRuns.cardKey(t.folder.fsPath, card.id))) {
+		const agentKey = card && aiAgentLiveRuns.cardKey(t.folder.fsPath, card.id);
+		if (card && agentKey && (aiAgentLiveRuns.isRunning(agentKey) || aiAgentLiveRuns.isStarting(agentKey))) {
 			throw new Error(`The card '${card.name}' is already running on the computer.`);
 		}
 		const startKey = card ? `${key}#${card.id}` : key;

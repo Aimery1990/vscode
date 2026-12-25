@@ -199,6 +199,8 @@ export function goalFailureError(sentence: string, answer: string): string {
 export interface IAiAgentCardRunInput {
 	readonly config: IResolvedAiAgentConfig;
 	readonly cardLabel: string;
+	/** UI-218: a card of a workflow node: the folder of its workflow. */
+	readonly workflow?: string;
 	/** aiAgentLiveRuns key of this card. */
 	readonly cardKey: string;
 	/** Ticket run: the ticket; a workflow node has none. */
@@ -416,6 +418,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 	const live = aiAgentLiveRuns.start(input.cardKey, c.agentMaxSteps ?? 0, cts);
 	const protection = input.protection ?? new RunLogProtection();
 	live.masker = () => protection.masker();
+	live.workflow = input.workflow;
 	let record: IAiAgentRunRecord | undefined;
 	let logged: ((f: (r: AiAgentRunRecorder) => void) => void) | undefined;
 	let lastThinking: (() => string | undefined) | undefined;
