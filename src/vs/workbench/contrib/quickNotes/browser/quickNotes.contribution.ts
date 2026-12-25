@@ -82,7 +82,9 @@ async function createAndFocusQuickNote(accessor: ServicesAccessor): Promise<void
 	const quickNotesService = accessor.get(IQuickNotesService);
 	const viewsService = accessor.get(IViewsService);
 
-	const note = quickNotesService.createNote();
+	// UI-219: a blank note that is already there is used again
+	const pane = viewsService.getViewWithId<QuickNotesPane>(QUICK_NOTES_VIEW_ID);
+	const note = quickNotesService.openBlankNote(id => !!pane?.isVoiceBusy(id));
 	const view = await viewsService.openView<QuickNotesPane>(QUICK_NOTES_VIEW_ID, true);
 	if (view) {
 		view.focusNote(note.id);
