@@ -20,6 +20,7 @@ import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { IRequestService } from '../../../../platform/request/common/request.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
+import { disposableTimeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
 import { ILanguageModelToolsService, IToolResult } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
@@ -385,6 +386,8 @@ const STORAGE_KEY_MODEL_ID = 'anyagent.centeredChat.activeModelId';
 const STORAGE_KEY_ACTIVE_SESSION = 'anyagent.centeredChat.activeSessionId.v1';
 /** How long a small confirmation stays above the chat input (UI-120). */
 const CENTERED_CHAT_NOTICE_MS = 2500;
+/** The Send button becomes Stop at the earliest so long after it was pressed. */
+const STOP_SHOWN_AFTER_MS = 800;
 /** Longest voice recording; it stops by itself at this length (UI-121). */
 const MAX_RECORDING_SECONDS = 300;
 
@@ -791,6 +794,8 @@ export class CenteredChatWidget extends Disposable {
 	private isStreaming = false;
 	/** UI-122: set the moment Send is pressed, before the model call starts (credentials, focus, system prompt are awaited first). */
 	private isSending = false;
+	private sentAt = 0;
+	private readonly stopShown = this._register(new MutableDisposable());
 	private activeCts: CancellationTokenSource | null = null;
 	private readonly requestService: IRequestService;
 
@@ -3202,7 +3207,7 @@ export class CenteredChatWidget extends Disposable {
 		this.viewDisposables.add(addDisposableListener(fileInput, 'change', (e: Event) => this.handleFileSelection(e)));
 		this.setupPasteAndDrop(inputArea);
 		this.viewDisposables.add(addDisposableListener(this.sendBtn, 'click', () => {
-			if (this.isSending && !this.isStreaming) {
+			if (this.isSending && !this.canStop) {
 				return;
 			}
 			if (this.isStreaming) {
@@ -5547,6 +5552,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (this.chatAccess() !== 'allowed') { return; }
 		if (this.isSending || this.isStreaming || this.isTranscribing || this.isRecording) { return; }
 		this.isSending = true;
+		this.sentAt = Date.now();
 		this.updateSendButtonState();
 		try {
 			await this.sendMessageNow();
@@ -7923,10 +7929,19 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		this.activeCts?.cancel();
 	}
 
+	/** The answer can begin so fast that the second click of a double click on Send would hit Stop and end it at once. */
+	private get canStop(): boolean {
+		return this.isStreaming && Date.now() - this.sentAt >= STOP_SHOWN_AFTER_MS;
+	}
+
 	private updateSendButtonState(): void {
 		if (!this.sendBtn) { return; }
+		this.stopShown.clear();
 		this.sendBtn.textContent = '';
-		if (this.isSending && !this.isStreaming) {
+		if (this.isSending && !this.canStop) {
+			if (this.isStreaming) {
+				this.stopShown.value = disposableTimeout(() => this.updateSendButtonState(), STOP_SHOWN_AFTER_MS - (Date.now() - this.sentAt));
+			}
 			// UI-122: pressed, the request is being prepared: show it is working and take no second click
 			this.sendBtn.disabled = true;
 			this.sendBtn.classList.remove('is-streaming');

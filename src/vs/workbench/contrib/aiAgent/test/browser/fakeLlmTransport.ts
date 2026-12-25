@@ -9,7 +9,7 @@ import { ILlmTransport } from '../../browser/llmProviders/llmHttp.js';
 import { PLAN_SYSTEM_PROMPT, REPLAN_SYSTEM_PROMPT } from '../../common/intentPlan.js';
 import { STEP_CHECK_SYSTEM_PROMPT } from '../../common/stepCheck.js';
 import { REQUEST_WORDS_SYSTEM_PROMPT } from '../../common/requestWords.js';
-import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, WRITER_PROMPT } from '../../common/orchestration/rolePrompts.js';
+import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, POINTS_CHECK_PROMPT, POINTS_PROMPT, WRITER_PROMPT } from '../../common/orchestration/rolePrompts.js';
 
 /*
  * CI-140: a scripted model for unit tests (no network, no key). Each request gets the next scripted answer, in the
@@ -132,9 +132,9 @@ export const DEFAULT_REPLAN_REPLY: ScriptedReply = { text: '{"decision":"new_app
 // ----- AI-07: the roles of the agent engine beside the Executor -----
 
 const ROLE_PROMPTS = {
-	planner: INTAKE_PROMPT, cases: CASES_PROMPT, again: CASES_AGAIN_PROMPT, check: CHECK_PROMPT, judge: JUDGE_PROMPT, condition: CONDITION_PROMPT, accept: ACCEPT_PROMPT, writer: WRITER_PROMPT
+	planner: INTAKE_PROMPT, cases: CASES_PROMPT, again: CASES_AGAIN_PROMPT, check: CHECK_PROMPT, judge: JUDGE_PROMPT, condition: CONDITION_PROMPT, accept: ACCEPT_PROMPT, scope: POINTS_PROMPT, points: POINTS_CHECK_PROMPT, writer: WRITER_PROMPT
 };
-/** Who is asked: the Planner, the Verifier (it writes the test cases, checks the work, accepts the whole), the Judge (it decides, says whether a condition holds) or the Writer. */
+/** Who is asked: the Planner, the Verifier (it writes the test cases, checks the work, accepts the whole, reads it point by point), the Judge (it decides, says whether a condition holds) or the Writer. */
 export type FakeRole = keyof typeof ROLE_PROMPTS;
 const ROLES = Object.keys(ROLE_PROMPTS) as FakeRole[];
 
@@ -185,6 +185,8 @@ export function usualRoleReply(role: FakeRole, read: string): ScriptedReply {
 		}
 		case 'condition': return jsonReply({ holds: true, why: 'The result says so' });
 		case 'accept': return jsonReply({ requirements: idsIn(sectionOf(read, 'THE REQUIREMENTS'), /^(R\d+): /gm).map(id => ({ id, state: 'met', why: 'All of it is there', missing: '', untested: '' })), left_out: [] });
+		case 'scope': return jsonReply({ points: 'all', why: 'All of it was asked for' });
+		case 'points': return jsonReply({ points: idsIn(sectionOf(read, 'YOUR POINTS'), /^\[(\d+)\]/gm).map(n => ({ n: Number(n), state: 'right', why: 'It does it' })) });
 		case 'writer': return { text: 'Everything is done.', usage: { input: 100, output: 10 } };
 	}
 }
