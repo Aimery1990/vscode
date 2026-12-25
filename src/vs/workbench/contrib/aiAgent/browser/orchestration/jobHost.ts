@@ -50,6 +50,8 @@ export interface IJobWorkerHost extends IDisposable {
 	readLast(): readonly string[];
 	/** The checks of an answer that need no model call (names that do not exist, files called done without a change, sums). A text: what is wrong. */
 	checkText?(text: string, token: CancellationToken): Promise<string | undefined>;
+	/** What the last of these checks looked at, in one line or more ("10 names checked, all found"). */
+	textChecked?(): string | undefined;
 }
 
 /** Copies of the files a job changes. */

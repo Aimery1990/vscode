@@ -149,20 +149,34 @@ async function readJob(fileService: IFileService, file: URI, id: string | undefi
 	}
 	// (only where the calls are: their texts are most of a log)
 	const calls = new Map<unknown, IPlace>();
+	/** By the number of the call: what its helper looked at, and the answers of the user to its questions. */
+	const more = new Map<unknown, IPlace[]>();
+	/** (these lines name the step of the log, and each log counts its own) */
+	const noOf = new Map<string, unknown>();
 	for (const { line, place } of lines) {
 		if ((line.t === 'step_started' || line.t === 'step') && line.no !== undefined) {
 			calls.set(line.no, place);
+			noOf.set(`${place.file} ${line.step}`, line.no);
+		}
+		if (line.t === 'sub_step' || line.t === 'permission_wait' && line.phase === 'end') {
+			const no = noOf.get(`${place.file} ${line.t === 'sub_step' ? line.of_step : line.during_step}`);
+			more.set(no, [...more.get(no) ?? [], place]);
 		}
 	}
-	return { job, events, callText: no => callTextAt(fileService, calls.get(no), no) };
+	return { job, events, callText: no => callTextAt(fileService, calls.get(no), more.get(no) ?? [], no) };
 }
 
-async function callTextAt(fileService: IFileService, place: IPlace | undefined, no: number): Promise<string | undefined> {
+async function lineAt(fileService: IFileService, { file, position, length }: IPlace): Promise<IRunLogLine | undefined> {
+	return parseRunLogLines((await streamToBuffer((await fileService.readFileStream(file, { position, length })).value)).toString())[0];
+}
+
+async function callTextAt(fileService: IFileService, place: IPlace | undefined, more: readonly IPlace[], no: number): Promise<string | undefined> {
 	try {
-		const part = place && await fileService.readFileStream(place.file, { position: place.position, length: place.length });
-		const line = part && parseRunLogLines((await streamToBuffer(part.value)).toString())[0];
+		const line = place && await lineAt(fileService, place);
 		if (line?.no === no) {
-			return callTextOf(line);
+			const text = callTextOf(line);
+			const rest = (await Promise.all(more.map(p => lineAt(fileService, p)))).filter(l => l !== undefined).map(moreTextOf);
+			return text === undefined ? undefined : [text, ...rest].join('\n');
 		}
 	} catch { /* removed since then: only the newest logs of a card stay */ }
 	return 'This call is not in the log of the run any more.';
@@ -171,10 +185,18 @@ async function callTextAt(fileService: IFileService, place: IPlace | undefined, 
 /** The same words as in a copied step of a card (formatAiAgentStep). */
 function callTextOf(l: IRunLogLine): string | undefined {
 	if (l.call === PROTECTED_NOT_RECORDED) {
-		return undefined;
+		return typeof l.not_run === 'string' ? `Why the call was not run:\n${l.not_run}` : undefined;
 	}
 	const answer = l.t === 'step_started' ? ['No result was saved: the call had not ended.']
 		: l.status === 'blocked' ? ['Why the call was not run:', l.not_run, l.result]
 			: [l.status === 'failed' ? 'Error:' : 'Result:', l.result];
 	return [`Arguments: ${l.call ?? ''}`, ...answer].filter(x => typeof x === 'string').join('\n');
+}
+
+/** A step of the helper this call started, or how the user answered a question it asked. */
+function moreTextOf(l: IRunLogLine): string {
+	if (l.t === 'permission_wait') {
+		return `You were asked (${l.asks}): ${l.answer}`;
+	}
+	return [`\nHelper (${l.model}), step ${l.sub_step}${l.tool ? `: ${l.tool}` : ''}`, l.tool ? `Arguments: ${l.call ?? ''}` : '', l.status === 'failed' ? 'Error:' : l.tool ? 'Result:' : '', l.result].filter(x => typeof x === 'string' && x).join('\n');
 }

@@ -296,7 +296,7 @@ export type AgentLoopEvent =
 	| { readonly kind: 'sent_back'; readonly step: number; readonly call: IAgentToolCall; readonly text: string }
 	/** UI-188: the plan and its timeline changed (a copy of it) */
 	| { readonly kind: 'intent'; readonly timeline: IIntentTimeline }
-	| { readonly kind: 'usage'; readonly step: number; readonly usage: IAgentUsage; readonly total: IAgentUsage; /** CI-193: the model that used them */ readonly model?: string; /** CI-193: tokens per model so far */ readonly byModel?: Readonly<Record<string, IAgentUsage>> };
+	| { readonly kind: 'usage'; readonly step: number; readonly usage: IAgentUsage; readonly total: IAgentUsage; /** CI-193: the model that used them */ readonly model?: string; /** AI-07: the requests these tokens are of (a helper makes several); else one */ readonly calls?: number; /** CI-193: tokens per model so far */ readonly byModel?: Readonly<Record<string, IAgentUsage>> };
 
 export interface IAgentLoopResult {
 	/** Text of the last model turn that had text (the answer when `stopReason` is `done`, else the partial answer). */

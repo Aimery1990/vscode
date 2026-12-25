@@ -7,7 +7,7 @@ import { withLastQuote } from './checkText.js';
 import { atOdds, gainOf, IJudgeReply } from './jobControl.js';
 import { JobFacts } from './jobFacts.js';
 import { plain } from './jobGraph.js';
-import { CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobRequirement, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, taskOf, taskOfId } from './jobModel.js';
+import { CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobRequirement, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, SILENT, taskOf, taskOfId } from './jobModel.js';
 import { answeredAgain, isNotNeeded, onlyTold, openPoints, uncheckedPoints } from './jobText.js';
 import { bullets, cutMiddle, cutStart, listed, oneLine, said, saidList, saidObjects, section, wordsOf } from './textParts.js';
 
@@ -367,6 +367,9 @@ function needLine(job: IJob, n: IJobNeed): string {
 function claimOf(r: IJobReport | undefined): string {
 	if (!r) {
 		return '(no report)';
+	}
+	if (r.by === 'stall' && r.text === SILENT) {
+		return '(no report: the worker stopped without an answer, also after it was asked to go on)';
 	}
 	if (r.by === 'stall') {
 		return `(no report: the work was stopped because the last calls only repeated what was already there)\n${r.text}`;

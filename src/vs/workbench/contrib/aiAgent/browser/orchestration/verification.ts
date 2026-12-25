@@ -33,6 +33,8 @@ import type { IJobEngine } from './taskWorker.js';
 const CASE_TIMEOUT_SEC = 120;
 /** The end of its output that is kept as evidence. */
 const EVIDENCE_CHARS = 1_500;
+/** Lines of Node's own code in a stack: they say nothing about the work, and take the place of other tests that failed. */
+const NODE_FRAMES = /^[ \t]+at .*\bnode:(?:internal|async_hooks|test)\b.*\r?\n?/gm;
 /** What the Verifier gets of one file, and of all files together. */
 const FILE_CHARS = 12_000;
 const FILES_CHARS = 48_000;
@@ -450,7 +452,7 @@ export class Verification {
 		}
 		reply?.results.forEach(add);
 		const wrong = fault(reply?.wrong);
-		add({ id: auto.id, ...(wrong ? { got: 'fail', why: wrong } : reply?.doubt ? { got: 'unclear', why: reply.doubt } : { got: 'pass' }) });
+		add({ id: auto.id, ...(wrong ? { got: 'fail', why: wrong } : reply?.doubt ? { got: 'unclear', why: reply.doubt } : { got: 'pass', ...(worker.textChecked?.() ? { evidence: worker.textChecked() } : {}) }) });
 	}
 
 	/** The last text for the user (the Writer's, or the end of a job of several steps): what is wrong with it. */
@@ -605,7 +607,7 @@ export class Verification {
 			return { r: { id: c.id, got: 'not_run', why: 'This run may not run commands' }, broken: false };
 		}
 		const r = await this.runAlone(c.id, c.command!, host.runCheck, token);
-		const evidence = host.mask(r.output.trim().slice(-EVIDENCE_CHARS));
+		const evidence = host.mask(r.output.replace(NODE_FRAMES, '').trim().slice(-EVIDENCE_CHARS));
 		const notRun = r.changed.length ? `The test itself changed files (${r.changed.slice(0, 3).join(', ')}), so it does not count` : r.notRun ?? (r.timedOut ? `It was stopped after ${CASE_TIMEOUT_SEC} seconds` : undefined);
 		if (notRun) {
 			return { r: { id: c.id, got: 'not_run', why: notRun, evidence, ms: r.ms }, broken: false };

@@ -9,7 +9,7 @@ import { copyIconButton, showCopied } from '../../../../browser/copyIconButton.j
 import { accLink, accPill, accShortenedHint, setShortenedText } from '../../../customModules/browser/componentCardStyles.js';
 import { formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { CaseHow, countedCases, currentAttempt, Decision, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, JobRole, outcomeOf, planSteps, stepOfId } from '../../common/orchestration/jobModel.js';
-import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, IStepField, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, testsToRun, wholeIds } from '../../common/orchestration/jobText.js';
+import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, IStepField, isOfText, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, testsToRun, wholeIds } from '../../common/orchestration/jobText.js';
 import { inOneLine } from '../../common/orchestration/textParts.js';
 import { DrawBudget, drawKeyed, IKeyedPart } from '../liveDraw.js';
 import { ACTION_VISUALS, CASE_VISUALS, DECISION_PILLS, IJobVisual, jobIcon, JobTone, PROGRESS_VISUALS, ROLE_VISUALS, stepVisual, toneClass } from './jobIcons.js';
@@ -304,11 +304,13 @@ export function filesPart(s: IJobScreen, files: readonly IJobFile[]): IKeyedPart
 // ----- the Executor: tool calls -----
 
 const toolName = (tool: string) => tool.replace(/^anyagent_/, '').replace(/_/g, ' ');
-const callSig = (s: IJobScreen, a: IJobAction) => sigOf(a.tool, a.on, a.why, a.state, a.ms, s.live);
+const callSig = (s: IJobScreen, a: IJobAction) => sigOf(a.tool, a.on, a.why, a.state, a.ms, a.notRun, s.live);
 const callWords = (a: IJobAction): Words => [$('span.job-tool', undefined, toolName(a.tool)), ` ${a.on}`];
 
 function callIcon(s: IJobScreen, a: IJobAction): HTMLElement {
-	return jobIcon(a.state === 'running' && !s.live ? CASE_VISUALS.not_run : ACTION_VISUALS[a.state]);
+	const looks = a.state === 'running' && !s.live ? CASE_VISUALS.not_run : ACTION_VISUALS[a.state];
+	// (that something was not allowed must not be overlooked; what was only skipped is no matter)
+	return jobIcon(a.state === 'blocked' && !/^skipped/i.test(a.notRun ?? '') ? { ...looks, tone: 'warn' } : looks);
 }
 
 /** IJobStepHost.callText gave nothing. */
@@ -436,7 +438,7 @@ function checkParts(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttemp
 	const cases = casesOf(task, step, a);
 	const failed = cases.filter(c => outcomeOf(a, c.id)?.got === 'fail');
 	const rows = (key: string, of: readonly IJobCase[]) => of.length ? [group(key, 'job-cases', of.map(c => caseRow(s, task, step, a, c)))] : [];
-	const first = newest ? cases.filter(c => !c.late).map(c => c.at).sort()[0] : undefined;
+	const first = newest ? cases.filter(c => !c.late && !isOfText(c)).map(c => c.at).sort()[0] : undefined;
 	const out = newest ? step.cases.filter(c => c.out) : [];
 	return [
 		// (the results themselves are the rows, their sum stands in the head of the panel)

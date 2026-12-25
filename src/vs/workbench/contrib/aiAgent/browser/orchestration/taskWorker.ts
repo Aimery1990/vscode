@@ -4,6 +4,7 @@
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { AgentLoopEvent, AgentStopReason, IAgentLoopResult, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
+import { WrapUpLimit } from '../../common/agentLongRun.js';
 import { parseJsonAnswer } from '../../common/aiAgentConfig.js';
 import { withLanguageRule } from '../../common/answerLanguage.js';
 import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
@@ -11,7 +12,7 @@ import { withDoubt } from '../../common/orchestration/answerText.js';
 import { allowedDecisions, CONTROL, fallbackJudgment, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
-import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, outcomeOf, planSteps, ReportBy, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
+import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, outcomeOf, planSteps, ReportBy, SILENT, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
 import { IJobSource, judgeRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
 import { JUDGE_PROMPT, WORKER_RULES } from '../../common/orchestration/rolePrompts.js';
 import { inOneLine } from '../../common/orchestration/textParts.js';
@@ -59,6 +60,8 @@ export interface IJobEngine {
 	nextCall(): number;
 	/** Something ends the whole job: a limit the user set, or the model cannot be used. */
 	stop(reason: AgentStopReason, error?: string, unreachable?: boolean): void;
+	/** What the loop of a worker told the user beside its answer: a limit was near, older steps could not be summarized. */
+	told(notices: readonly string[], nearLimit?: WrapUpLimit): void;
 	/** Nothing new may begin: Stop, a limit of the user, or a model that cannot be used. */
 	ends(): boolean;
 	/** No model call can be made any more, also none for a check: the tokens or the time of the user are used up. It stops the job. */
@@ -221,7 +224,7 @@ export class TaskWorker {
 		const result = await runAgentLoop(transport, {
 			...loop,
 			provider: this.host.provider,
-			systemPrompt: `${loop.systemPrompt}\n\n${WORKER_RULES}`,
+			systemPrompt: `${loop.systemPrompt}\n\n${single && options.cannotTool ? WORKER_RULES.replaceAll(REPORT_BLOCKED_TOOL, options.cannotTool) : WORKER_RULES}`,
 			userMessage: base(),
 			tools,
 			maxSteps: budget.stepLimitFor(loopName),
@@ -244,6 +247,7 @@ export class TaskWorker {
 			}) : undefined,
 			onEvent: ev => this.onEvent(ev)
 		}, token);
+		this.e.told(result.notices, result.wrappedUp);
 		await this.ended(result, token);
 	}
 
@@ -266,7 +270,7 @@ export class TaskWorker {
 		}
 		// it said nothing twice: what there is gets checked, and the work goes on in a new conversation
 		if (this.step) {
-			await this.settle({ by: 'stall', text: result.finalText || 'The Executor stopped without a word.' }, token);
+			await this.settle({ by: 'stall', text: result.finalText || SILENT }, token);
 		} else if (++this.planRefused > 2) {
 			this.planByProgram();
 		}
@@ -309,11 +313,16 @@ export class TaskWorker {
 				this.tokens += ev.usage.input;
 				this.e.budget.addTokens(ev.usage, this.loop, ev.model);
 				const { role, step } = this.place();
-				this.store.add({ e: 'use', role, what: role === 'planner' ? 'plan' : 'work', task: this.task.id, on: step, model: ev.model, calls: 1, input: ev.usage.input, output: ev.usage.output, ms: Date.now() - this.turnStart });
+				this.store.add({ e: 'use', role, what: role === 'planner' ? 'plan' : 'work', task: this.task.id, on: step, model: ev.model, calls: ev.calls ?? 1, input: ev.usage.input, output: ev.usage.output, ms: Date.now() - this.turnStart });
 				break;
 			}
 			case 'tool_call': case 'tool_result': case 'sent_back': {
 				const { id, no } = this.numbered(ev.call);
+				if (ev.kind === 'tool_result' && ev.call.argsProblem) {
+					// (such a call never comes to invoke(), but the list of all calls has it too)
+					const { step } = this;
+					this.store.add({ e: 'action', on: step?.id ?? this.task.id, n: currentAttempt(step)?.n ?? 0, no, tool: ev.call.name, target: '', state: 'blocked', ms: ev.durationMs, notRun: 'Not run: its arguments were not valid JSON' });
+				}
 				this.worker.onEvent({ ...ev, call: { ...ev.call, id } }, { ...this.place(no), ...(ev.kind === 'tool_call' ? { target: this.host.mask(callWords(ev.call)) } : {}) });
 				return;
 			}
@@ -407,7 +416,7 @@ export class TaskWorker {
 		if (this.over || this.leaving) {
 			return { text: 'Not run: this task has ended.', final: true };
 		}
-		const own = await this.ownTool(call, token, budget);
+		const own = await this.ownTool(call, no, token, budget);
 		if (own) {
 			return own;
 		}
@@ -437,7 +446,8 @@ export class TaskWorker {
 		this.store.add({ ...at, state: 'running' });
 		const started = Date.now();
 		const ref = this.closing && changes ? await this.host.points?.keep('before the commit') : undefined;
-		const run = () => this.worker.invokeTool(call, token, budget);
+		// (a question for a permission says what the call is for)
+		const run = () => this.worker.invokeTool({ ...call, why: call.why ?? step?.title ?? this.task.title }, token, budget);
 		// (undefined: Stop came while it waited for a test of another task)
 		const outcome = await (changes ? this.e.gate.write(this.task.id, run, token) : run()) ?? { text: 'Stopped.', isError: true, notRun: { by: 'skipped' as const } };
 		if (outcome.subSteps) {
@@ -472,7 +482,7 @@ export class TaskWorker {
 	}
 
 	/** The engine's own tools, and the host's tools that end the work. */
-	private async ownTool(call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome | undefined> {
+	private async ownTool(call: IAgentToolCall, no: number, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome | undefined> {
 		const { options } = this.host;
 		const reply = async (report: IReported): Promise<IAgentToolOutcome> => {
 			const say = await this.settle(report, token);
@@ -505,7 +515,11 @@ export class TaskWorker {
 		}
 		if (options.answerTool && call.name === options.answerTool) {
 			// the host checks the form of the answer; then it is a report like any other
+			const at = { e: 'action' as const, on: this.step?.id ?? this.task.id, n: currentAttempt(this.step)?.n ?? 0, no, tool: call.name, target: '' };
+			this.store.add({ ...at, state: 'running' });
+			const started = Date.now();
 			const formed = await this.worker.invokeTool(call, token, budget);
+			this.store.add({ ...at, state: formed.final ? 'ok' : 'failed', ms: Date.now() - started });
 			if (!formed.final) {
 				return formed;
 			}
@@ -719,7 +733,7 @@ export class TaskWorker {
 		const allowed = allowedDecisions(job, this.task, step, attempt);
 		if (host.options.writesStuckAnswer && report.by === 'stall' && !allowed.includes('retry') && this.task.output === 'answer' && this.e.single() && !this.task.steps.some(s => s.attempts.some(a => a.files.length))) {
 			// (it only reads: with another plan it reads the same again)
-			return { by: 'rule', progress: progressOf(step, attempt), decision: 'abort', why: 'It was told that its calls bring nothing new, and it only repeated them again', causes: [], evidence: [] };
+			return { by: 'rule', progress: progressOf(step, attempt), decision: 'abort', why: report.text === SILENT ? 'The AI stopped without an answer, also after it was asked to go on' : 'It was told that its calls bring nothing new, and it only repeated them again', causes: [], evidence: [] };
 		}
 		if (!allowed.includes('retry') && (report.by === 'text' || report.by === 'tool') && onlyDoubts(this.task, step, attempt)) {
 			// (an answer nobody could make better: the user gets it, and what speaks against it)

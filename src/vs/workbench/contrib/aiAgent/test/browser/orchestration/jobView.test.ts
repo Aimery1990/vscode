@@ -7,6 +7,7 @@ import { mainWindow } from '../../../../../../base/browser/window.js';
 import { timeout } from '../../../../../../base/common/async.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { toneClass } from '../../../browser/orchestration/jobIcons.js';
 import { IJobViewHost, IJobViewSource, JobView } from '../../../browser/orchestration/jobView.js';
 import { applyJobEvent, IJob, IJobQuestion, JobEvent, JobEventInput, newJob } from '../../../common/orchestration/jobModel.js';
 import * as samples from '../../common/orchestration/jobSamples.js';
@@ -323,6 +324,17 @@ suite('Agent engine: the view of a job', () => {
 		v.click('.job-head .job-copy');
 		await timeout(0);
 		assert.ok(v.copied[1].startsWith('Goal: Add a login page') && v.copied[1].endsWith(v.copied[0]), 'the whole work, with every call');
+	});
+
+	test('a call that was not allowed says so everywhere and is seen at once, one that was only skipped is not', async () => {
+		const on = 'T1/S1';
+		const v = show(smallJob(undefined, id()).add(1, ...['Not allowed (no answer in 10 s)', 'Skipped (already read)'].map((notRun, i): JobEventInput => ({ e: 'action', on, n: 1, no: 3 + i, tool: 'anyagent_read_file', target: `f${i}`, state: 'blocked', ms: 5, notRun }))).source(false), { runText: () => 'The state of the run and its diffs' });
+		v.click('.job-all-calls > summary');
+		const rows = v.all('.job-all-calls .job-call').slice(2);
+		assert.deepStrictEqual(rows.map(r => [/not allowed|skipped/i.exec(r.textContent!)?.[0].toLowerCase(), !!r.querySelector(`.${toneClass('warn')}`)]), [['not allowed', true], ['skipped', false]]);
+		v.click('.job-head .job-copy');
+		await timeout(0);
+		assert.ok(/\nThe run\nThe state of the run and its diffs\n[^]*\nAll tool calls\n/.test(v.copied[0]) && /not allowed/i.test(v.copied[0].split('All tool calls')[1]), v.copied[0]);
 	});
 
 	test('what is open, and what is typed, stays: over many drawings, after the end, on a page that is opened again', () => {

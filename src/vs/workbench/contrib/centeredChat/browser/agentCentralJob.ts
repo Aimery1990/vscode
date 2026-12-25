@@ -271,7 +271,7 @@ function centralWorkerHost(d: ICentralJobDeps, store: JobStore, name: string, ma
 		repeated: worker.noProgress.repeated, approachChanged: worker.noProgress.restart, bind: worker.noProgress.bind,
 		readLast: worker.filesRead,
 		// a tool record that was typed instead of made (CI-172), then what is not there and what was not done (CI-205, CI-215)
-		checkText: async (text, token) => (at?.answers ? claimGuard.onAnswer(text) : claimGuard.check(text) && FAKE_CLAIM_NUDGE) || worker.checkText(text, token),
+		checkText: async (text, token) => (at?.answers ? claimGuard.onAnswer(text) : undefined) || (claimGuard.check(text) && FAKE_CLAIM_NUDGE) || worker.checkText(text, token),
 		dispose: () => worker.end()
 	};
 }

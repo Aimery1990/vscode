@@ -7,9 +7,10 @@ import { CancellationToken, CancellationTokenSource } from '../../../../../base/
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { AgentStopReason, describeStopReason, IAgentLoopResult } from '../../common/agentLoop.js';
+import { WrapUpLimit } from '../../common/agentLongRun.js';
 import { JobFacts } from '../../common/orchestration/jobFacts.js';
 import { checkIntake, conditionsDue, fallbackIntake, IIntake, intakeEvents, needEvents, nextTasks, readIntake, stateEvents } from '../../common/orchestration/jobGraph.js';
-import { childrenOf, IJobTask, isEnded, JobEnd, JobStore, leafTasks, planSteps, rulesKey, taskOf } from '../../common/orchestration/jobModel.js';
+import { childrenOf, IJobTask, isEnded, JobEnd, JobStore, leafTasks, planSteps, rulesKey, SILENT, taskOf } from '../../common/orchestration/jobModel.js';
 import { conditionRequest, IJobSource, intakeRequest, readCondition } from '../../common/orchestration/jobPrompts.js';
 import { isNotNeeded, openPoints } from '../../common/orchestration/jobText.js';
 import { CONDITION_PROMPT, INTAKE_PROMPT } from '../../common/orchestration/rolePrompts.js';
@@ -60,6 +61,9 @@ class JobRunner extends Disposable implements IJobEngine {
 	/** The calls and the notes of the rounds before. */
 	private readonly callsBefore: number;
 	private readonly notesBefore: number;
+	private readonly loopNotices = new Set<string>();
+	/** A worker was asked for its result early, because this limit of the user was near. */
+	private nearLimit: WrapUpLimit | undefined;
 	private readonly running = new Map<string, Promise<void>>();
 	/** How the worker of a task begins, when it is not simply the first or the next time. */
 	private readonly starts = new Map<string, WorkStart>();
@@ -98,13 +102,18 @@ class JobRunner extends Disposable implements IJobEngine {
 		this.answer = { value };
 	}
 
+	told(notices: readonly string[], nearLimit?: WrapUpLimit): void {
+		notices.forEach(n => this.loopNotices.add(n));
+		this.nearLimit ??= nearLimit;
+	}
+
 	nextCall(): number {
 		return ++this.calls;
 	}
 
 	stop(reason: AgentStopReason, error?: string, unreachable?: boolean): void {
 		if (!this.stopped) {
-			this.stopped = { reason, ...(error ? { error } : {}), ...(unreachable ? { unreachable } : {}) };
+			this.stopped = { reason, ...(error ? { error: this.host.mask(error) } : {}), ...(unreachable ? { unreachable } : {}) };
 			this.cts.cancel();
 		}
 	}
@@ -359,13 +368,15 @@ class JobRunner extends Disposable implements IJobEngine {
 			steps: use.turns, toolCalls: this.calls - this.callsBefore,
 			usage: use.usage, usageByModel: use.byModel,
 			// (those of the rounds before were told then)
-			notices: job.notes.slice(this.notesBefore).map(n => n.text),
+			notices: [...this.loopNotices, ...job.notes.slice(this.notesBefore).map(n => n.text)],
+			...(this.nearLimit ? { wrappedUp: this.nearLimit } : {}),
 			...(this.stopped?.error ? { error: this.stopped.error } : {}),
 			...(this.stopped?.unreachable ? { unreachable: true } : {}),
 			...(state !== 'done' ? { progress: { recent: this.host.mask(job.goal) } } : {})
 		};
 		return {
 			...loop, job, open,
+			...(only?.state === 'failed' && lastJudged?.report?.text === SILENT ? { emptyAnswer: true } : {}),
 			...(only?.state === 'failed' && lastJudged?.report?.by === 'blocked' ? { notReached: lastJudged.report.text } : {}),
 			...(this.answer ? { answer: this.answer.value } : {})
 		};

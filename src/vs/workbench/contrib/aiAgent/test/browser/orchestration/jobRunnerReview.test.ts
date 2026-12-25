@@ -448,6 +448,23 @@ suite('AI-07 the closed loop: what the review found', () => {
 		assert.deepStrictEqual([end(r), b.count('judge'), r.finalText], ['done', 1, 'It is red as in z.txt.']);
 	});
 
+	test('the check that nothing false is named says what it looked at', async () => {
+		const b: EngineBench = bench({ 'a.txt': 'blue' }, { work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } }, { worker: () => ({ invokeTool: async call => b.invoke(call), checkText: async () => undefined, textChecked: () => '3 names checked, all found', onEvent: () => { }, repeated: () => undefined, approachChanged: () => { }, bind: () => { }, readLast: () => [], dispose: () => { } }) });
+		const step = (await b.run()).job.tasks[0].steps[0];
+		assert.strictEqual(step.attempts[0].check.find(r => r.id === step.cases.find(c => c.how === 'auto')!.id)?.evidence, '3 names checked, all found');
+	});
+
+	test('the output of a failed test is kept without the lines of Node\'s own code, so all that failed is seen', async () => {
+		const frames = Array.from({ length: 30 }, (_, i) => `    at Test.run (node:internal/test_runner/test:${900 + i}:25)\n    at async startSubtest (node:internal/test_runner/harness:${i}:3)`).join('\n');
+		const output = `not ok 1 - the total\n    at total (/w/shop/total.js:7:3)\n${frames}\nnot ok 2 - the mail\n    at mail (/w/shop/mail.js:3:9)\n${frames}\n`;
+		const b: EngineBench = bench({ 'a.txt': 'blue' }, { judge: () => judged('retry'), work: { T1: [act(write('a.txt', 'green')), say('It is red.'), act(write('a.txt', 'red')), say('It is red now.')] } }, {
+			runCheck: async () => b.files.get('a.txt') === 'red' ? { exitCode: 0, output: 'ok', changed: [], ms: 1 } : { exitCode: 1, output, changed: [], ms: 1 }
+		});
+		await b.run();
+		const evidence = b.store.job.tasks[0].steps[0].attempts[0].check[0].evidence!;
+		assert.strictEqual(evidence, 'not ok 1 - the total\n    at total (/w/shop/total.js:7:3)\nnot ok 2 - the mail\n    at mail (/w/shop/mail.js:3:9)');
+	});
+
 	test('the second round of a task that was set aside reads why, also when later steps of its plan never began', async () => {
 		const b = bench({ 'a.txt': 'blue' }, {
 			planner: () => planOf([{ title: 'Paint', done_when: ['a.txt says red', 'a.txt says big'], changes: ['a.txt'], size: 'large' }]), cases: byLine,

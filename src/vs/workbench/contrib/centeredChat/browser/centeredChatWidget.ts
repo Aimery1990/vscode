@@ -7728,7 +7728,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					result: { ...result, progress: unwritten?.steps },
 					onToken: (t: string) => shown.place().write(t),
 					unwritten: !!unwritten, open: unwritten?.open,
-					empty: !result.finalText.trim() && !answer.text.trim()
+					empty: !!result.emptyAnswer || !result.finalText.trim() && !answer.text.trim()
 				};
 			} finally {
 				store.dispose();

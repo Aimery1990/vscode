@@ -29,6 +29,7 @@ import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { pickAiAgentRunRecord } from '../../common/aiAgentConfig.js';
+import { formatAiAgentLog } from '../../common/aiAgentOutput.js';
 import { aiAgentLiveRuns, IAiAgentLiveRun } from '../aiAgentLiveRuns.js';
 import { readInterruptedRun } from '../aiAgentProgressSaver.js';
 import { ThrottledDraw } from '../liveDraw.js';
@@ -136,6 +137,7 @@ export class JobEditor extends EditorPane {
 				this.clipboardService.writeText(text);
 				this.notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
 			},
+			runText: () => run?.result ? formatAiAgentLog({ ...run.result, trace: [] }) : '',
 			read: () => draw(),
 			openFile: path => { void this.editorService.openEditor({ resource: URI.file(path), options: { pinned: true } }); },
 			shownPath: path => shownPathOf(path, run?.result?.changes ?? run?.changes ?? []),

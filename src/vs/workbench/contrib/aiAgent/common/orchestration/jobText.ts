@@ -403,7 +403,7 @@ export function historyLine(job: IJob, ev: JobEvent): IHistoryLine | undefined {
 			return ev.state === 'unproven' ? of('test', ev.id, `taken, but not everything could be checked${withoutHead(ev.why) ? `: ${withoutHead(ev.why)}` : ''}`)
 				: ev.state === 'failed' ? of('state', ev.id, `not finished${ev.why ? `: ${judged(ev.id, ev.why)}` : ''}`) : undefined;
 		case 'case':
-			return of('test', stepOfId(ev.id), `${ev.replaces ? 'test corrected' : ev.late ? 'test added after the work had begun' : 'test written before the work'}: ${ev.what}`);
+			return of('test', stepOfId(ev.id), `${ev.replaces ? 'test corrected' : ev.late ? 'test added after the work had begun' : isOfText(ev) ? 'what the answer is checked for' : 'test written before the work'}: ${ev.what}`);
 		case 'case_before': {
 			const c = caseOf(job, ev.id);
 			const asItShould = c && ev.got === (c.kind === 'new' ? 'fail' : 'pass');
@@ -470,6 +470,9 @@ export function jobSummaryLine(job: IJob): string {
 }
 
 /** What is not done, each in one sentence (empty: everything is). What is done but could not be checked is in uncheckedPoints(). */
+/** It looks at what was written for the user, when that is there: no test that somebody wrote before the work. */
+export const isOfText = (c: Pick<IJobCase, 'how'>) => c.how === 'answer' || c.how === 'auto';
+
 export function openPoints(job: IJob): string[] {
 	const missing = (t: IJobTask) => t.state !== 'completed' && !isNotNeeded(t);
 	// (a split task is open because of its parts, unless they are done)
@@ -516,7 +519,7 @@ const indented = (lines: readonly string[], by = '  ') => lines.flatMap(l => l.s
 function stepText(job: IJob, s: IJobStep, title: string): string[] {
 	const print = (fields: readonly IStepField[]) => fields.flatMap(f => [`${f.label}: ${f.text ?? f.none ?? ''}`.trimEnd(), ...indented(bullets(f.lines ?? []))]);
 	const tests = s.cases.map(c => [
-		`${c.what} (${caseHowWords(c)})`, c.late ? 'written after the work had begun' : 'written before the work', caseBeforeWords(c),
+		`${c.what} (${caseHowWords(c)})`, c.late ? 'written after the work had begun' : isOfText(c) ? '' : 'written before the work', caseBeforeWords(c),
 		c.out ? `taken out: ${c.out.why}${c.out.quote ? ` (the request says: "${c.out.quote}")` : ''}` : ''
 	].filter(Boolean).join('; '));
 	return [

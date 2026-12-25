@@ -459,6 +459,8 @@ export interface ICardWorker {
 	 * what is wrong with it. Each check says so only a few times; after that it leaves a notice, and nothing is wrong.
 	 */
 	checkText(text: string, token: CancellationToken, budget?: IAgentToolBudget, callId?: string): Promise<string | undefined>;
+	/** Which names and paths the last of these checks looked up, and what it found. */
+	textChecked(): string | undefined;
 	/** All checks of its answer: the JSON Schema, checkText, the review of the work and the goal (these two ask the model). */
 	onAnswer(text: string, budget: IAgentToolBudget, token: CancellationToken): Promise<IAgentAnswerReply>;
 	onAnswerSentBack(): void;
@@ -1066,10 +1068,12 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		// REFERENCE_RECHECKS times back to work. Names from the goal, rules and card values and the tool names are not checked.
 		let refChecks = 0;
 		let refSentBack = 0;
+		let refSaid: string | undefined;
 		const refIgnored = new Set<string>([...tools.map(t => t.name), ...AGENT_TOOLS.map(t => t.id), ...codeWordsOf([input.goal, input.instructions, ...input.contextCards.map(x => x.value)].join('\n'))]);
 		// CI-214 (ANYAG-0920): names and paths the run's tool results showed (ticket values, settings, listings, files) are real
 		const refSeen = inJob ? seenInJob : new SeenInToolResults();
 		const checkReferences = async (answerText: string, budget: IAgentToolBudget | undefined, token: CancellationToken, callId?: string): Promise<string | undefined> => {
+			refSaid = undefined;
 			const lookUp = deps.coding?.checkReferences;
 			if (!lookUp || !c.agentTools.includes('files.read') || notReached !== undefined || token.isCancellationRequested) {
 				return undefined;
@@ -1098,13 +1102,14 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			const n = ++refChecks;
 			const canGoOn = refSentBack < REFERENCE_RECHECKS && (budget?.stepsLeft === undefined || budget.stepsLeft >= 1) && (budget?.tokensLeft === undefined || budget.tokensLeft > 0);
 			const goesOn = result.missing.length > 0 && canGoOn;
+			refSaid = referenceStepText(result, goesOn);
 			const entries: IAiAgentTraceEntry[] = [];
 			if (goesOn && !callId && turnText.trim()) {
 				// the answer that was sent back stays in the steps (it is not the final answer)
 				entries.push({ step: turn, kind: 'text', text: keep(turnText.trim()) });
 				setTurnText('');
 			}
-			entries.push({ step: turn, kind: 'text', args: checkedArgs(referenceStepArgs(result, deps.coding?.context.allowedFolders ?? [])), text: keep(referenceStepText(result, goesOn)), durationMs: Date.now() - started, sub: { tool: REFERENCE_CHECK, model: REFERENCE_CHECK_BY, step: n } });
+			entries.push({ step: turn, kind: 'text', args: checkedArgs(referenceStepArgs(result, deps.coding?.context.allowedFolders ?? [])), text: keep(refSaid), durationMs: Date.now() - started, sub: { tool: REFERENCE_CHECK, model: REFERENCE_CHECK_BY, step: n } });
 			input.onProgress?.(`Step ${turn} · reference check: ${referenceStepSummary(result, goesOn)}`);
 			if (result.missing.length > 0 && !goesOn) {
 				const note = referenceUnverifiedNotice(result);
@@ -1757,7 +1762,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				}
 				changed();
 			},
-			checkText, did,
+			checkText, textChecked: () => refSaid, did,
 			filesRead: () => [...new Set([...read].reverse())],
 			end: () => {
 				ended = true;
@@ -2056,7 +2061,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			// CI-211 (ANYAG-0903): also when it then said the goal is not reached (it was stopped, not finished: DEMOW-0116
 			// showed only Run, which starts over)
 			doneSummary = whatThisRunDid();
-			progress = buildAiAgentProgress({ loop: lastSteps, partialAnswer: result.finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume, ...jobLeft() });
+			// (a job whose tasks are all done has nothing left to take up: Continue plans what is missing with what was done)
+			progress = buildAiAgentProgress({ loop: lastSteps, partialAnswer: result.finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume, ...(stopReason === 'done' ? {} : jobLeft()) });
 			notices.push(goalNotReached ? WRAPPED_UP_NOT_REACHED_NOTICE : WRAPPED_UP_NOTICE);
 		}
 		// CI-141: an answer that names tickets this run never touched and that do not exist gets a visible warning

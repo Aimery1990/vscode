@@ -124,6 +124,15 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 	};
 	const redAndBlue = () => planOf({ title: 'Make a.txt red', done_when: ['a.txt says red'] }, { title: 'Make b.txt blue', done_when: ['b.txt says blue'] });
 
+	test('a tool record that was only typed is a failed test each time, not only the first', async () => {
+		const typed = 'Done. [I used these tools: anyagent_write_file]';
+		const b = open({ work: [say(typed), say(typed), say('I changed nothing.')], roles: { judge: () => jsonReply({ causes: ['executor: no tool was called'], progress: 'none', decision: 'retry', why: 'It only says so', evidence: ['C1'], next: 'Use the tool', wrong_cases: [], expected: [], keep: true, question: '' }) } });
+		await b.run();
+		const step = b.store.job.tasks[0].steps[0];
+		const auto = step.cases.find(c => c.how === 'auto')!.id;
+		assert.deepStrictEqual([step.attempts.map(a => a.check.find(r => r.id === auto)?.got), b.reads()], [['fail', 'fail'], 'I changed nothing.'], 'it is asked once more, and that text is right');
+	});
+
 	test('a question: the plan, the answer, its check; the text the model writes is the answer', async () => {
 		const b = open({ work: [say('Paris.')] });
 		const { result } = await b.run();

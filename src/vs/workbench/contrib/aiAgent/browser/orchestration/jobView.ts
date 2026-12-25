@@ -41,6 +41,8 @@ export interface IJobViewSource {
 export interface IJobViewHost extends IJobStepHost {
 	readonly place: 'card' | 'node' | 'chat' | 'tab';
 	openTab?(): void;
+	/** The run around the job, for a copy of everything: its state, the tokens per model, the whole diffs. */
+	runText?(): string;
 	/** The answer of the user goes to the job (and Continue starts when it had ended). */
 	reply?(question: IJobQuestion, text: string): Promise<void>;
 }
@@ -139,9 +141,9 @@ class EventFacts {
 		} else if (ev.e === 'action') {
 			const had = this.calls.get(ev.no);
 			if (had?.on === ev.on) {
-				Object.assign(had.call, { state: ev.state, ms: ev.ms, changed: ev.changed });
+				Object.assign(had.call, { state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun });
 			} else {
-				this.calls.set(ev.no, { on: ev.on, planning: !this.accepted.has(ev.on), call: { no: ev.no, tool: ev.tool, on: ev.target, why: ev.why, state: ev.state, ms: ev.ms, changed: ev.changed } });
+				this.calls.set(ev.no, { on: ev.on, planning: !this.accepted.has(ev.on), call: { no: ev.no, tool: ev.tool, on: ev.target, why: ev.why, state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun } });
 			}
 		} else if (ev.e === 'step_state') {
 			const task = taskOfId(ev.id);
@@ -937,7 +939,8 @@ export class JobView extends Disposable {
 
 	private async wholeText(): Promise<string> {
 		const calls = this.seen.callCount ? await this.callsText() : '';
-		return [jobPlainText(this.screen.job), ...(calls ? ['', 'All tool calls', calls] : [])].join('\n');
+		const run = this.host.runText?.();
+		return [jobPlainText(this.screen.job), ...(run ? ['', 'The run', run] : []), ...(calls ? ['', 'All tool calls', calls] : [])].join('\n');
 	}
 
 	/** The newest ones of a long list, and a button for the ones before. */

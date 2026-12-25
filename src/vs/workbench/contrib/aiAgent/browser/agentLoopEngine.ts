@@ -196,14 +196,16 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		return report;
 	};
 	/** CI-193 / CI-196: tokens of model calls made inside a tool call or an answer check count toward the run. */
-	const addSubUsage = (sub: Readonly<Record<string, IAgentUsage>> | undefined, step: number) => {
-		for (const [model, usage] of Object.entries(sub ?? {})) {
+	const addSubUsage = (sub: Readonly<Record<string, IAgentUsage>> | undefined, step: number, requests = 1) => {
+		for (const [i, [model, usage]] of Object.entries(sub ?? {}).entries()) {
 			input += usage.input;
 			output += usage.output;
 			cached += usage.cached ?? 0;
 			estimated = estimated || !!usage.estimated;
 			countFor(model, usage);
-			emit({ kind: 'usage', step, usage, total: total(), model, byModel: { ...byModel } });
+			// (which model made how many is not known: every one has at least one)
+			const calls = i ? 1 : Math.max(1, requests - Object.keys(sub!).length + 1);
+			emit({ kind: 'usage', step, usage, total: total(), model, byModel: { ...byModel }, ...(calls > 1 ? { calls } : {}) });
 		}
 	};
 	/** CI-249: whether the run has a tool that can change something (else a reminder to write is useless). */
@@ -840,7 +842,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					outcome = { ...outcome, text: withGuideAfterFailure(outcome.text, guide) };
 				}
 				// CI-193: the model calls a tool made itself (anyagent_explore) are part of this run's usage and limits
-				addSubUsage(outcome.subUsage, step);
+				addSubUsage(outcome.subUsage, step, outcome.subSteps);
 				subSteps += outcome.subSteps ?? 0;
 				toolCalls++;
 				if (outcome.realChange && rounds) {

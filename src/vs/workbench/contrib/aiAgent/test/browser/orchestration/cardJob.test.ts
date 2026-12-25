@@ -23,7 +23,7 @@ import { IAnyAgentIdentityService } from '../../../../accountManagement/common/a
 import { IAgentCredential, IAgentCredentialService } from '../../../../agentsManager/common/agentsManager.js';
 import { IToolData, ToolDataSource } from '../../../../chat/common/tools/languageModelToolsService.js';
 import { AgentPermissionsService } from '../../../browser/agentPermissionsService.js';
-import { runAiAgentCard } from '../../../browser/aiAgentCardRunner.js';
+import { runAiAgentCard, WRAPPED_UP_NOTICE } from '../../../browser/aiAgentCardRunner.js';
 import { aiAgentLiveRuns, IAiAgentLiveRun } from '../../../browser/aiAgentLiveRuns.js';
 import { AiAgentRunLogWriter } from '../../../browser/aiAgentRunLogWriter.js';
 import { ICodingToolRun } from '../../../browser/codingToolsService.js';
@@ -35,6 +35,7 @@ import { refusalResultFor } from '../../../common/aiAgentAccessRefusal.js';
 import { effectiveAiAgentConfig, IAiAgentConfig, IAiAgentRunRecord } from '../../../common/aiAgentConfig.js';
 import { IAiAgentProgress } from '../../../common/aiAgentProgress.js';
 import { IAiAgentRunInProgress } from '../../../common/aiAgentRunInProgress.js';
+import { wrapUpNotice } from '../../../common/agentLongRun.js';
 import { ICodingToolContext } from '../../../common/codingTools.js';
 import { JobEvent } from '../../../common/orchestration/jobModel.js';
 import { IPermissionAnswer, IPermissionRequest } from '../../../common/permissionRequest.js';
@@ -438,6 +439,13 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.deepStrictEqual([endOf(r), await two.text('a.txt')], [{ stopReason: 'error', goalNotReached: true, error: 'The AI Agent may not use the folder "/out": add it under the card, then run the card again.\n\nOriginal error: The agent said: "Read /out/x.txt" is not finished: Because of the test (abort).\nRefused: /out/x.txt is not in the allowed folders.', notices: [SAVED], done: '1 of 2', continues: true }, 'red']);
 	});
 
+	test('an answer given early because the step limit was near says so, and Continue goes on', async () => {
+		const early = bench();
+		const e = await early.run({ goal: 'Which colors are there?', config: { agentMaxSteps: 2 }, files: green, work: { T1: [act(read('a.txt')), say('PARTIAL: a.txt says green. The other files were not read.')] } });
+		assert.deepStrictEqual([e.wrappedUp, endOf(e)], ['steps', { stopReason: 'done', notices: [wrapUpNotice('steps'), WRAPPED_UP_NOTICE], done: '1 of 1', continues: true }]);
+		assert.strictEqual(e.progress?.job, undefined);
+	});
+
 	test('a JSON answer: one that does not match its schema goes back; the answer of several tasks is given in the same form', async () => {
 		const config: IAiAgentConfig = { agentAnswerFormat: 'json', agentAnswerSchema: '{"type":"object","required":["color"],"properties":{"color":{"type":"string"}}}' };
 		const answer = (o: Args) => act(['submit_final_answer', { answer: o }]);
@@ -449,7 +457,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 
 		const never = bench();
 		const n = await never.run({ goal, config: { ...config, agentMaxSteps: 2 }, files: green, work: { T1: [answer({ colour: 'green' }), answer({ colour: 'green' })] } });
-		assert.deepStrictEqual(endOf(n), { stopReason: 'max_steps', error: `The agent used all its steps before it finished. ${BELOW}\n\nOriginal error: Stopped at step limit: the answer is still not valid (answer must have "color").`, done: '0 of 1', continues: true });
+		assert.deepStrictEqual(endOf(n), { stopReason: 'max_steps', error: `The agent used all its steps before it finished. ${BELOW}\n\nOriginal error: Stopped at step limit: the answer is still not valid (answer must have "color").`, notices: [wrapUpNotice('steps')], done: '0 of 1', continues: true });
 
 		const several = bench();
 		const s = await several.run(three({ config, roles: { ...THREE, writer: (_r, n) => n ? answer({ color: 'red and blue' }) : say('Red and blue.') } }));

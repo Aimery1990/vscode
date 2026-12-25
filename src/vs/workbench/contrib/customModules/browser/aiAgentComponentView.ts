@@ -1475,6 +1475,11 @@ function jobPanelOf(view: IRunView): JobPanel {
 		const created: JobPanel = new JobPanel({
 			place: view.state.viewKey ? 'card' : 'node', files: jobWindow?.files,
 			copy: text => now().onCopy(text),
+			runText: () => {
+				const { state } = now();
+				// (its steps are the job)
+				return state.running || !state.record ? '' : formatAiAgentLog({ ...state.record, trace: [] }, state.title);
+			},
 			read: redraw,
 			shownPath: path => shownPathOf(path, changes()),
 			openFile: path => {

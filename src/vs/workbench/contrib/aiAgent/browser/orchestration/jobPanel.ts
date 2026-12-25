@@ -41,6 +41,8 @@ export interface IJobPanelHost {
 	/** Undefined: there is no window service here (then only a job in memory is shown). */
 	readonly files: IFileService | undefined;
 	copy(text: string): void;
+	/** IJobViewHost.runText */
+	runText?(): string;
 	/** The log was read, or is not there: draw again. */
 	read(): void;
 	openFile?(path: string): void;
@@ -74,6 +76,7 @@ export class JobPanel extends Disposable {
 		this.view = this._register(new JobView(this.element, {
 			place: host.place,
 			callText: no => this.callText(no),
+			runText: () => host.runText?.() ?? '',
 			copy: text => host.copy(text),
 			...(host.openFile ? { openFile: path => host.openFile!(path) } : {}),
 			...(host.shownPath ? { shownPath: path => host.shownPath!(path) } : {}),

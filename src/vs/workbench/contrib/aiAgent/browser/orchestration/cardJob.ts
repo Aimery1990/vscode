@@ -208,7 +208,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 				onEvent: (event, place) => w.onEvent(event, place), takeToolExchanges: w.takeToolExchanges,
 				...(input.protection ? { maskSaved: (text: string) => protection.maskSeen(text) } : {}),
 				repeated: w.noProgress.repeated, approachChanged: w.noProgress.restart, bind: w.noProgress.bind,
-				readLast: w.filesRead, checkText: (text, t) => w.checkText(text, t), dispose: () => o.onWorkerEnd(w.end())
+				readLast: w.filesRead, checkText: (text, t) => w.checkText(text, t), textChecked: w.textChecked, dispose: () => o.onWorkerEnd(w.end())
 			};
 		},
 		changes: call => changesOf(call),

@@ -107,6 +107,20 @@ suite('Agent engine: the saved job of a run', () => {
 		assert.strictEqual(await saved.callText(2), 'Arguments: {"path":"out2.csv","content":"\u5bfc\u51fa;1"}\nError:\nno space');
 	});
 
+	test('a call says what its helper looked at, and how its question to the user was answered', async () => {
+		const { files, folder, write } = ticket();
+		const helper = (o: object): IRunLogLine => ({ t: 'sub_step', at: at(), of_step: 2, task: 'anyagent_explore', model: 'small', status: 'ok', ...o });
+		await write(FIRST, run('run_start'), start('job-1'), ...task('T1'), ...call(1),
+			call(2)[0], { t: 'permission_wait', at: at(), phase: 'start', during_step: 2, tool: 'x', asks: 'access to a folder' },
+			{ t: 'permission_wait', at: at(), phase: 'end', during_step: 2, tool: 'x', asks: 'access to a folder', answer: 'Allowed once', waited_ms: 5 },
+			call(2)[1], helper({ sub_step: 1, tool: 'anyagent_search_files', call: '{"query":"coupon"}', result: 'total.js:7' }), helper({ sub_step: 2, call: '', result: 'It is in total.js.' }));
+		const saved = await savedJobOfRun(files, folder, { id: 'job-1', log: FIRST });
+		assert.deepStrictEqual([await saved!.callText(1), await saved!.callText(2)], ['Arguments: {"path":"f1.ts"}\nResult:\ntext of f1.ts', [
+			'Arguments: {"path":"f2.ts"}', 'Result:', 'text of f2.ts', 'You were asked (access to a folder): Allowed once',
+			'', 'Helper (small), step 1: anyagent_search_files', 'Arguments: {"query":"coupon"}', 'Result:', 'total.js:7', '', 'Helper (small), step 2', 'It is in total.js.'
+		].join('\n')]);
+	});
+
 	test('the text of a call: a result, an error, not run, not ended, of the Verifier, protected, not there', async () => {
 		const { files, folder, write } = ticket();
 		await write(FIRST, run('run_start'), start('job-1'), ...task('T1'),
@@ -116,10 +130,11 @@ suite('Agent engine: the saved job of a run', () => {
 			call(4)[0],
 			...call(5, { role: 'verifier', task: 'T1', on: undefined, n: undefined, result: 'exit code 0' }),
 			...call(6, { call: PROTECTED_NOT_RECORDED, result: PROTECTED_NOT_RECORDED }),
+			...call(8, { call: PROTECTED_NOT_RECORDED, result: PROTECTED_NOT_RECORDED, status: 'blocked', not_run: 'Not allowed (no answer in 10 s)' }),
 			// (a later line of the worker names the call too)
 			{ t: 'notice', at: at(), no: 1, task: 'T1', on: 'T1/S1', n: 1, text: 'A note' });
 		const saved = await savedJobOfRun(files, folder, { id: 'job-1', log: FIRST });
-		const texts = await Promise.all([1, 2, 3, 4, 5, 6, 7].map(no => saved!.callText(no)));
+		const texts = await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map(no => saved!.callText(no)));
 		assert.deepStrictEqual(texts, [
 			'Arguments: {"path":"f1.ts"}\nResult:\ntext of f1.ts',
 			'Arguments: {"path":"f2.ts"}\nError:\nno such file',
@@ -127,7 +142,8 @@ suite('Agent engine: the saved job of a run', () => {
 			'Arguments: {"path":"f4.ts"}\nNo result was saved: the call had not ended.',
 			'Arguments: {"path":"f5.ts"}\nResult:\nexit code 0',
 			undefined,
-			'This call is not in the log of the run any more.'
+			'This call is not in the log of the run any more.',
+			'Why the call was not run:\nNot allowed (no answer in 10 s)'
 		]);
 		// another call is at its place now: never the text of that one
 		await write(FIRST, run('run_start'), start('job-1'), ...task('T1'), ...call(2), ...call(1));

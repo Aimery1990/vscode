@@ -3,10 +3,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { bufferToStream, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IJobHost } from '../../../browser/orchestration/jobHost.js';
+import { wrapUpNotice } from '../../../common/agentLongRun.js';
 import { JobEvent } from '../../../common/orchestration/jobModel.js';
-import { act, EngineBench, IScript, planOf, proof, read, say, WorkTurn, write } from './engineBench.js';
+import { act, EngineBench, IScript, planOf, proof, read, say, tool, WorkTurn, write } from './engineBench.js';
 
 const judged = (decision: string, more: Record<string, unknown> = {}) => ({ causes: ['executor: the file does not say it'], progress: 'none', decision, why: 'The test shows it', evidence: ['C1'], next: 'Write red into a.txt', wrong_cases: [], expected: [], keep: true, question: '', ...more });
 /** Two files, one task each; the test of a line is the line itself. */
@@ -85,6 +87,24 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		const r = await b.run();
 		assert.deepStrictEqual([r.stopReason, b.store.job.tasks.map(t => t.state), b.story('end'), b.count('accept'), b.count('writer')], ['cancelled', ['completed', 'cancelled'], ['end stopped'], 0, 0]);
 		assert.ok(r.open.length === 1 && r.open[0].includes('Write b'), r.open.join('\n'));
+	});
+
+	test('close to a limit: the worker is asked for its result, and the run says so', async () => {
+		const b = bench({}, { planner: () => twoFiles(), cases: byLine, work: { T1: [act(write('a.txt', 'red')), say('a.txt is red.')], T2: [act(write('b.txt', 'red')), say('b.txt is red.')] } },
+			{ limits: { maxSteps: 5 }, loop: { systemPrompt: 'THE WORKER', effort: 'default', tools: ['read_file', 'write_file'].map(tool), longRun: { wrapUp: { fraction: 0.5, reserveSteps: 1 } } } });
+		const r = await b.run();
+		assert.deepStrictEqual([r.stopReason, r.wrappedUp, r.notices.filter(n => n === wrapUpNotice('steps')).length], ['done', 'steps', 1], r.notices.join('\n'));
+		assert.strictEqual((await bench({ 'a.txt': 'blue' }, { work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } }).run()).wrappedUp, undefined);
+	});
+
+	test('every call of the worker is in the list of calls, also one whose arguments nobody can read; each says what it is for', async () => {
+		const why: (string | undefined)[] = [];
+		const b: EngineBench = bench({ 'a.txt': 'blue' }, { work: { T1: [act({ name: 'write_file', args: '{"path": "a.txt", "content": ' as never }), act(write('a.txt', 'red')), say('It is red.')] } }, {
+			worker: () => ({ invokeTool: async call => { why.push(call.why); return b.invoke(call); }, onEvent: () => { }, repeated: () => undefined, approachChanged: () => { }, bind: () => { }, readLast: () => [], dispose: () => { } })
+		});
+		await b.run();
+		assert.deepStrictEqual(b.story('action'), ['write_file blocked', 'write_file ok']);
+		assert.deepStrictEqual([b.store.events.flatMap(e => e.e === 'action' && e.notRun ? [`${e.on} ${e.no} ${e.notRun}`] : []), why], [['T1/S1 1 Not run: its arguments were not valid JSON'], ['Make it red']]);
 	});
 
 	test('the last model turn: it is finished, what it reports is checked, and nothing new begins', async () => {
@@ -339,6 +359,39 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		const b = bench({ 'a.txt': 'blue' }, { judge: () => judged('retry'), work: { T1: [act(write('a.txt', 'green')), act(answer('green')), act(write('a.txt', 'red')), act(answer('red'))] } }, { options: { maxWorkers: 1, verifyAnswersByReading: false, answerTool: 'answer' } });
 		const r = await b.run();
 		assert.deepStrictEqual([r.stopReason, r.answer, b.story('judge')], ['done', { word: 'red' }, ['judge: retry, none', 'rule: continue, progress']], b.story().join('\n'));
+		const calls = b.store.events.filter(e => e.e === 'action' && e.state !== 'running').map(e => e.e === 'action' && [e.no, e.tool, e.state]);
+		assert.deepStrictEqual(calls, [[1, 'write_file', 'ok'], [2, 'answer', 'ok'], [3, 'write_file', 'ok'], [4, 'answer', 'ok']], 'each answer is a call one can look at');
+	});
+
+	test('the worker is told the tool that is really there for "I cannot go on"', async () => {
+		const rules = async (cannotTool?: string) => {
+			let system = '';
+			const b: EngineBench = bench({ 'a.txt': 'blue' }, { work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } }, {
+				options: { maxWorkers: 1, verifyAnswersByReading: false, ...(cannotTool ? { cannotTool } : {}) },
+				transport: { request: (o, t) => { system ||= String(o.data).includes('HOW THIS WORK IS DONE') ? String(o.data) : ''; return b.server.request(o, t); } }
+			});
+			await b.run();
+			return ['report_blocked', 'give_up'].filter(t => system.includes(t));
+		};
+		assert.deepStrictEqual([await rules(), await rules('give_up')], [['report_blocked'], ['give_up']]);
+	});
+
+	test('a worker that says nothing, also after it was asked: the user reads that, not that it repeated itself', async () => {
+		const b = bench({ 'a.txt': 'blue' }, { work: { T1: Array.from({ length: 60 }, (_, i) => i % 3 ? say('') : act({ name: 'read_file', args: { path: 'a.txt' } })) }, judge: () => judged('retry') }, { options: { maxWorkers: 1, verifyAnswersByReading: false, writesStuckAnswer: true } });
+		const r = await b.run();
+		assert.ok(b.readBy('judge').includes('the worker stopped without an answer, also after it was asked to go on') && !b.readBy('judge').includes('only repeated what was already there'), b.readBy('judge'));
+		assert.deepStrictEqual([r.stopReason, r.emptyAnswer], ['no_progress', true], b.story().slice(-10).join('\n'));
+	});
+
+	test('a key in the words of the provider is nowhere in the job', async () => {
+		const refused = VSBuffer.fromString('{"error":{"message":"Incorrect API key provided: sk-proj-12345678"}}');
+		const b: EngineBench = bench({ 'a.txt': 'blue' }, { work: {} }, {
+			mask: t => t.replace(/sk-[\w-]+/g, '(key)'),
+			transport: { request: async (o, t) => String(o.data).includes('HOW THIS WORK IS DONE') ? { res: { statusCode: 401, headers: {} }, stream: bufferToStream(refused) } : b.server.request(o, t) }
+		});
+		const r = await b.run();
+		assert.ok(r.error?.includes('Incorrect API key provided: (key)'), r.error);
+		assert.ok(!JSON.stringify([b.store.events, r]).includes('sk-proj'), b.story().join('\n'));
 	});
 
 	test('the form the card asks for, given as a text: it is taken when it fits, else the worker is asked for it', async () => {
@@ -366,7 +419,7 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		const d = await defect.run();
 		assert.deepStrictEqual([defect.story('end').length, d.stopReason !== 'done' || d.notices.join('\n').includes('the disk is full')], [1, true], `${d.stopReason}\n${defect.story().join('\n')}`);
 
-		const gone = bench({}, { work: { T1: [] } }, { transport: { request: async () => ({ res: { statusCode: 401, headers: {} }, stream: (await import('../../../../../../base/common/buffer.js')).bufferToStream((await import('../../../../../../base/common/buffer.js')).VSBuffer.fromString('{"error":{"message":"bad key"}}')) }) } as IJobHost['transport'] });
+		const gone = bench({}, { work: { T1: [] } }, { transport: { request: async () => ({ res: { statusCode: 401, headers: {} }, stream: bufferToStream(VSBuffer.fromString('{"error":{"message":"bad key"}}')) }) } as IJobHost['transport'] });
 		const g = await gone.run();
 		assert.deepStrictEqual([g.stopReason, gone.story('end')], ['error', ['end error']], gone.story().join('\n'));
 		assert.ok(g.error?.includes('bad key'), g.error);

@@ -64,7 +64,7 @@ export function planOf(tasks: readonly Args[], more: Args = {}): object {
 }
 
 const nameOf = (t: string) => ({ [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work'> | undefined);
-const tool = (name: string): IAgentLoopTool => ({ name, description: name, inputSchema: { type: 'object', properties: {} } });
+export const tool = (name: string): IAgentLoopTool => ({ name, description: name, inputSchema: { type: 'object', properties: {} } });
 
 /** The numbers of the points a call is for. */
 export const pointsOf = (user: string) => [...(/^=== YOUR POINTS.*?$([^]*?)^(?:===|Check them)/m.exec(user)?.[1] ?? '').matchAll(/^\[(\d+)\]/gm)].map(m => Number(m[1]));

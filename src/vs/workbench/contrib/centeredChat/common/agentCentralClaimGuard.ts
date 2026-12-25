@@ -206,7 +206,8 @@ export class AgentCentralClaimGuard extends AgentCentralCallRecord {
 	onAnswer(text: string): string | undefined {
 		const flagged = this.check(text);
 		if (!flagged) {
-			if (this._state === 'nudged') {
+			// (an answer that is written once more can be right after two that were not)
+			if (this._state !== 'clean') {
 				this._state = 'fixed';
 			}
 			return undefined;

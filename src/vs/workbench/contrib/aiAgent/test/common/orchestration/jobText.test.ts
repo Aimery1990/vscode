@@ -314,6 +314,7 @@ suite('Agent engine: the words about a job', () => {
 			step_state: [[{ e: 'step_state', id: on, state: 'running' }, undefined], [{ e: 'step_state', id: on, state: 'failed', why: 'no way' }, 'state: T1, step 1: not finished: no way'], [{ e: 'step_state', id: on, state: 'unproven' }, 'test: T1, step 1: taken, but not everything could be checked']],
 			case: [
 				[{ e: 'case', id: `${on}/C2`, covers: '', what: 'It is good', how: 'look', kind: 'new', by: 'verifier' }, 'test: T1, step 1: test written before the work: It is good'],
+				[{ e: 'case', id: `${on}/C5`, covers: '', what: 'It names the day', how: 'answer', kind: 'new', by: 'criteria' }, 'test: T1, step 1: what the answer is checked for: It names the day'],
 				[{ e: 'case', id: `${on}/C2`, covers: '', what: 'It is good', how: 'look', kind: 'new', by: 'verifier', late: true }, 'test: T1, step 1: test added after the work had begun: It is good'],
 				[{ e: 'case', id: `${on}/C2`, covers: '', what: 'It is good', how: 'look', kind: 'new', by: 'verifier', late: true, replaces: `${on}/C1` }, 'test: T1, step 1: test corrected: It is good']
 			],
