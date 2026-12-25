@@ -20,7 +20,7 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 	const bench = (files: Record<string, string>, script: IScript, over?: Partial<IJobHost>, earlier?: readonly JobEvent[]) => disposables.add(new EngineBench(files, script, over, earlier));
 
 	test('tests before the work: only one that does not work is written again; what else comes out odd, the program settles', async () => {
-		const many = (user: string) => user.includes('nonsense') ? { cases: [proof('a.txt says red', 'has a.txt red', { replaces: 'C1' })] }
+		const many = (user: string) => user.includes('nonsense') ? { cases: [proof('a.txt says red', 'has a.txt red', { replaces: 'C1' }), proof('a.txt says red', 'lacks a.txt white', { replaces: 'C1' })] }
 			: { cases: [proof('a.txt says red', 'nonsense a.txt'), proof('', 'has b.txt blue', { kind: 'still' }), proof('b.txt says green', 'has b.txt green')] };
 		const b = bench({ 'a.txt': 'white', 'b.txt': 'green' }, {
 			planner: () => planOf([{ title: 'Make it red', done_when: ['a.txt says red', 'b.txt says green'], changes: ['a.txt'] }]), cases: many,
@@ -30,8 +30,8 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		const r = await b.run();
 		assert.deepStrictEqual(b.story('case', 'case_before', 'case_out'), [
 			'case T1/S1/C1 new command by verifier', 'case T1/S1/C2 still command by verifier', 'case T1/S1/C3 new command by verifier',
-			'before T1/S1/C1 fail', 'before T1/S1/C2 fail', 'before T1/S1/C3 pass', 'out T1/S1/C1', 'case T1/S1/C4 new command by verifier', 'before T1/S1/C4 fail',
-			'out T1/S1/C2', 'case T1/S1/C5 new look by program', 'case T1/S1/C6 new auto by program'
+			'before T1/S1/C1 fail', 'before T1/S1/C2 fail', 'before T1/S1/C3 pass', 'out T1/S1/C1', 'case T1/S1/C4 new command by verifier', 'case T1/S1/C5 new command by verifier',
+			'before T1/S1/C4 fail', 'before T1/S1/C5 fail', 'out T1/S1/C2', 'case T1/S1/C6 new look by program', 'case T1/S1/C7 new auto by program'
 		]);
 		assert.deepStrictEqual([r.stopReason, b.count('cases'), b.store.job.tasks[0].steps[0].cases.find(c => c.how === 'look')?.covers], ['done', 2, 'b.txt says green']);
 		assert.ok(!b.readBy('cases', 1).includes('has b.txt'), b.readBy('cases', 1));
@@ -180,6 +180,28 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 			'attempt T1/S2#1 first', 'judge: retry, regression', 'attempt T1/S2#2 retry', 'rule: continue, progress', 'T1/S2 accepted'
 		]);
 		assert.deepStrictEqual([r.stopReason, r.finalText, b.files.get('a.txt')], ['done', 'a.txt and b.txt say red now.', 'red']);
+	});
+
+	test('a plan names the criteria of the task by their numbers: each is tested with the last step that names it, one nobody names with the last', async () => {
+		const word = (w: string) => `a.txt says ${w}`;
+		const numbered = (title: string, fulfils: unknown, ...expected: string[]) => ({ title, why: 'It is needed', fulfils, expected, files: ['a.txt'] });
+		const b = bench({ 'a.txt': 'white' }, {
+			planner: () => planOf([{ title: 'Write a', done_when: ['one', 'two', 'three', 'four'].map(word), changes: ['a.txt'], size: 'large' }]),
+			cases: user => ({ cases: ['one', 'two', 'three', 'four', 'five'].map(word).filter(l => user.slice(user.indexOf('THE STEP ===')).split('=== FILE')[0].includes(`- ${l}`)).map(l => proof(l, `has a.txt ${l.slice(11)}`)) }),
+			work: {
+				T1: [
+					act(plan(numbered('Nothing', []), numbered('Begin', [1]))), act(plan(numbered('Begin', [1, '2']), numbered('Go on', [2, 3, 9], word('five'), word('three')), numbered('End', []))),
+					act(plan(numbered('Begin', [1, '2']), numbered('Go on', [2, 3, 9], word('five'), word('three')))),
+					act(write('a.txt', 'one two')), act({ name: 'submit_step_result', args: { result: 'one', self_test: [] } }),
+					act(write('a.txt', 'one two three four five')), act({ name: 'submit_step_result', args: { result: 'all', self_test: [] } }), say('All of it is there.')
+				]
+			}
+		});
+		const r = await b.run();
+		assert.ok(b.readBy('T1', 0).includes('It is done when:\n1. a.txt says one\n2. a.txt says two') && b.readBy('T1', 1).includes('Step 1 has no "expected".'), b.readBy('T1', 1));
+		assert.deepStrictEqual(b.story('step'), ['step T1/S1: a.txt says one', 'step T1/S2: a.txt says two / a.txt says three / a.txt says five / a.txt says four'], b.story().join('\n'));
+		assert.ok(b.readBy('cases', 0).includes('What later steps do (not there yet when your tests run): Go on') && !b.readBy('cases', 1).includes('What later steps do'), b.readBy('cases', 0));
+		assert.strictEqual(r.stopReason, 'done');
 	});
 
 	test('split_task: the parts are tasks of their own, and then they are put together', async () => {

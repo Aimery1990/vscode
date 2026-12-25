@@ -5,6 +5,7 @@
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { unsureClaimSentence } from '../../common/completionCheck.js';
 import { documentsNamedIn, isNamedFile } from '../../common/deliveryCheck.js';
+import { answerNotIn, AnswerLanguage } from '../../common/answerLanguage.js';
 import { answerWrongMessage, claimState, fileCaseResult, looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
 import { caseNamed, correctedLines, IJudgeReply } from '../../common/orchestration/jobControl.js';
 import { nextCaseId } from '../../common/orchestration/jobGraph.js';
@@ -70,13 +71,13 @@ export class Verification {
 
 	/**
 	 * A step begins: when it says which files it changes, its cases are written while the Executor still reads, so that its
-	 * first change does not have to wait. A step that only makes new files waits: what the Executor read by then shows the
-	 * Verifier where they belong.
+	 * first change does not have to wait. A step that only makes new files waits until the Executor has read something (for
+	 * a plan of its own it has): that shows the Verifier where they belong.
 	 */
 	async early(task: IJobTask, step: IJobStep, worker: IJobWorkerHost, token: CancellationToken): Promise<void> {
 		if (task.output === 'change' && step.files.length && step.files.every(f => /\.\w+$/.test(f))) {
 			const now = await Promise.all(step.files.map(f => this.readNow(f, token)));
-			if (now.some(text => text !== undefined) && !token.isCancellationRequested) {
+			if ((now.some(text => text !== undefined) || worker.readLast().length) && !token.isCancellationRequested) {
 				await this.prepare(task, step, 'files', worker, token);
 			}
 		}
@@ -147,8 +148,9 @@ export class Verification {
 				read: json => readCases(json, step, { commands: !!this.e.host.runCheck, mayBeEmpty: true })
 			}, token);
 			const better = (reply.value ?? []).filter(d => broken.some(c => c.id === d.replaces));
-			for (const d of better) {
-				store.add({ e: 'case_out', id: d.replaces!, why: `Written again, it did not work: ${runs.get(d.replaces!)?.r.why ?? 'no reason was given'}` });
+			// (one can become several)
+			for (const id of new Set(better.map(d => d.replaces!))) {
+				store.add({ e: 'case_out', id, why: `Written again, it did not work: ${runs.get(id)?.r.why ?? 'no reason was given'}` });
 			}
 			(await this.tryEach(this.addDrafts(step, better), token)).forEach((x, id) => runs.set(id, x));
 		}
@@ -243,7 +245,10 @@ export class Verification {
 			return;
 		}
 		reply?.results.forEach(add);
-		add({ id: auto.id, ...(reply?.wrong ? { got: 'fail', why: reply.wrong } : reply?.doubt ? { got: 'unclear', why: reply.doubt } : { got: 'pass' }) });
+		// (what the Judge found to be no fault stays none, however often the check says it again)
+		const refuted = task.steps.flatMap(s => s.cases.filter(c => c.how === 'auto' && c.out).flatMap(c => s.attempts.map(a => outcomeOf(a, c.id)?.why)));
+		const wrong = reply?.wrong && !refuted.includes(reply.wrong) ? reply.wrong : undefined;
+		add({ id: auto.id, ...(wrong ? { got: 'fail', why: wrong } : reply?.doubt ? { got: 'unclear', why: reply.doubt } : { got: 'pass' }) });
 	}
 
 	/** The last text for the user (the Writer's, or the end of a job of several steps). What is wrong with it, as a message to whoever wrote it. */
@@ -295,8 +300,8 @@ export class Verification {
 		// (a test of an earlier step runs again with the last one: it is corrected where it belongs)
 		for (const of of new Set(found.map(x => stepOfId(x.c.id)))) {
 			const owner = task.steps.find(s => s.id === of)!;
-			// (one that was written again and is wrong again: from now on somebody reads whether its line is done)
-			const again = found.filter(x => stepOfId(x.c.id) === of && !x.c.late);
+			// (one that was written again and is wrong again: from now on somebody reads whether its line is done; what the program itself looks at is not written anew)
+			const again = found.filter(x => stepOfId(x.c.id) === of && !x.c.late && x.c.how !== 'auto');
 			if (again.length) {
 				await this.writeAgain(task, owner, m => correctionRequest(store.job, task, owner, again, m, this.e.host.language), 'correct a wrong test case', owner, worker, token);
 			}
@@ -315,7 +320,8 @@ export class Verification {
 			role: 'verifier', what, task: task.id, on: step.id, system: CASES_PROMPT, user: user(material),
 			read: json => readCases(json, lines, { commands: !!this.e.host.runCheck, mayBeEmpty: true })
 		}, token);
-		this.addDrafts(step, reply.value ?? [], true);
+		// (an answer is not in the files: what has to be read, is read in the text)
+		this.addDrafts(step, (reply.value ?? []).map(d => d.how === 'look' && (task.output === 'answer' || step.cases.find(c => c.id === d.replaces)?.how === 'answer') ? { ...d, how: 'answer' } : d), true);
 	}
 
 	// ----- one case -----
@@ -371,7 +377,8 @@ export class Verification {
 		if (text === undefined) {
 			return { results };
 		}
-		if (value.wrongLanguage && host.language) {
+		// (what the letters show to be in the right language is no fault)
+		if (value.wrongLanguage && host.language && answerNotIn(host.language as AnswerLanguage, text)) {
 			return { results, wrong: `It is not written in ${host.language}.` };
 		}
 		const claim = claimState(value.falseClaim, text, facts.calls());

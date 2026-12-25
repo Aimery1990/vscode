@@ -283,6 +283,20 @@ suite('AI-07 the closed loop', () => {
 		assert.deepStrictEqual([r.stopReason, b.files.get('b.txt'), r.job.tasks[2].changes, b.count('accept')], ['done', 'one\nten a page\ntwo', ['b.txt'], 2]);
 	});
 
+	test('the acceptance: a change that was put back but was needed comes in again, and is not looked at twice', async () => {
+		const b = bench({ 'a.txt': 'blue\nold line' }, {
+			planner: () => planOf([{ title: 'Write a', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Write c', done_when: ['c.txt says red'], changes: ['c.txt'] }]),
+			cases: user => ({ cases: user.includes('Put back') ? [proof('The old line is there again', 'has a.txt old')] : [proof('It says red', user.includes('- a.txt says red') ? 'has a.txt red' : 'has c.txt red')] }),
+			accept: () => ({ requirements: [{ id: 'R1', state: 'met', why: '', missing: '', untested: '' }], left_out: [], changed: [{ what: 'The old line is gone', was: '-old line' }] }),
+			work: {
+				T1: [act(write('a.txt', 'red')), say('a.txt is red.')], T2: [act(write('c.txt', 'red')), say('c.txt is red.')], T3: [act(write('a.txt', 'blue\nold line')), say('As before.')]
+			}
+		});
+		const r = await b.run();
+		assert.deepStrictEqual(b.story('task', 'end').slice(2), ['task T3 by acceptance: Put back: The old line is gone', 'end done'], b.story().slice(-14).join('\n'));
+		assert.deepStrictEqual([r.stopReason, b.files.get('a.txt'), r.job.tasks[2].result, r.job.requirements[0].state], ['done', 'red', 'Taken back: what was asked for needs this change. Without it, this failed: It says red (has a.txt red)', 'met']);
+	});
+
 	test('the acceptance comes to an end: two results that break each other, and points that never get fewer, stay open', async () => {
 		const tasks = [{ title: 'Write a', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Write b', done_when: ['a.txt says blue'], changes: ['a.txt'] }];
 		const color = (user: string) => /says (red|blue)/.exec(user.slice(user.indexOf('Expected:')))![1];
@@ -313,6 +327,18 @@ suite('AI-07 the closed loop', () => {
 		const r = await claims.run();
 		assert.deepStrictEqual([r.finalText, claims.story('judge')], ['It says blue.', ['judge: retry, partial', 'rule: continue, progress']]);
 		assert.ok(claims.readBy('T1', 2).includes('It says that something was done which the run did not do: "I also changed it to red."'), claims.readBy('T1', 2));
+
+		// the Judge finds the complaint wrong: it does not come back; a line that has to be read is read in the text again
+		const refuted = bench({ 'a.txt': 'blue' }, {
+			...answer, check: (user, n) => ({ results: [{ id: n ? 'C3' : 'C1', got: n ? 'pass' : 'fail', why: '', evidence: 'blue' }], false_claim: 'I also changed it to red.', wrong_language: true }),
+			judge: () => judged('revise', { wrong_cases: [{ id: 'C1', why: 'The word is there', quote: 'Make it red' }, { id: 'C2', why: 'It says so because it was asked', quote: 'Make it red' }] }),
+			cases: () => ({ cases: [{ covers: 1, what: 'It names the word', kind: 'new', how: 'look', replaces: 'C1' }] }),
+			work: { T1: [act(read('a.txt')), say('It says blue. I also changed it to red.')] }
+		}, { language: 'English' });
+		const f = await refuted.run();
+		assert.deepStrictEqual([f.stopReason, f.finalText, refuted.count('judge'), refuted.story('case', 'case_out')], ['done', 'It says blue. I also changed it to red.', 1, [
+			'case T1/S1/C1 new answer by criteria', 'case T1/S1/C2 new auto by program', 'out T1/S1/C1', 'out T1/S1/C2', 'case T1/S1/C3 new answer by verifier late', 'case T1/S1/C4 new auto by program'
+		]]);
 
 		const doubt = bench({ 'a.txt': 'blue' }, {
 			...answer, check: () => ({ results: [{ id: 'C1', got: 'fail', why: 'The word is blue', evidence: 'blue' }], false_claim: '', wrong_language: false }),

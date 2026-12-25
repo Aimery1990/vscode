@@ -94,12 +94,19 @@ function documentParts(documents: readonly { readonly name: string; readonly tex
 	});
 }
 
+/** What the steps after this one do: nobody may ask it of this step. */
+function laterSteps(t: IJobTask, step: IJobStep, what: string): string {
+	const plan = planSteps(t);
+	const later = plan.slice(plan.indexOf(step) + 1);
+	return plan.includes(step) && later.length ? `What later steps do (${what}): ${later.map(s => s.title).join('; ')}` : '';
+}
+
 function casesParts(job: IJob, t: IJobTask, step: IJobStep, m: IMaterial): string[] {
 	const alone = leafTasks(job).length === 1 && planSteps(t).length <= 1;
 	return [
 		theRequest(job), theRules(job), ...documentParts(m.documents),
 		alone ? '' : section('THE TASK (the step is one part of it)', `${t.title}\nWhy: ${t.why}\nDone when:\n${bullets(t.doneWhen)}`),
-		section('THE STEP', [step.title, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, step.files.length ? `Files: ${step.files.join(', ')}` : ''].filter(x => x).join('\n')),
+		section('THE STEP', [step.title, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, step.files.length ? `Files: ${step.files.join(', ')}` : '', laterSteps(t, step, 'not there yet when your tests run')].filter(x => x).join('\n')),
 		...m.files.map(f => section(`FILE ${f.path} (as it is now)`, f.text)),
 		...m.missing.map(f => section(`FILE ${f} (as it is now)`, '(not there yet)')),
 		section('WHAT YOU MAY USE', [
@@ -283,7 +290,8 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 		theRequest(job), section('THE RULES', bullets(job.constraints)), ...documentParts((o.known ?? []).filter(k => k.kind !== 'project'), 'PART OF THE REQUEST: '),
 		section('THE TASK AND THE STEP', [
 			`Task ${t.id}: ${t.title}`, `Why: ${t.why}`, `Done when:\n${bullets(t.doneWhen)}`, ...t.needs.map(n => needLine(job, n)),
-			`Step ${plan.indexOf(step) + 1} of ${plan.length}: ${step.title}`, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, step.files.length ? `Files: ${step.files.join(', ')}` : ''
+			`Step ${plan.indexOf(step) + 1} of ${plan.length}: ${step.title}`, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, step.files.length ? `Files: ${step.files.join(', ')}` : '',
+			laterSteps(t, step, 'leave it to them')
 		].filter(x => x).join('\n')),
 		section('WHAT THE WORKER SAYS (a claim, no proof)', claimOf(a.report)),
 		section('WHAT REALLY CHANGED', [...files.map(f => `${f.path} (${f.change})`), cutMiddle(o.diff, LIMITS.judgeDiff)].filter(x => x).join('\n') || 'Nothing.'),

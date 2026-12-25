@@ -49,10 +49,11 @@ export function workerTools(o: { readonly plans: boolean; readonly again: boolea
 		out.push(tool(SUBMIT_PLAN_TOOL, 'Gives your plan for this task. Call it once: after you looked at what you need to know, before you change anything. A step is one result that can be tested on its own; the steps are done in this order. Looking things up and running tests are no steps; the tests of a change and its documentation belong to the step that makes the change.', {
 			steps: {
 				type: 'array', items: {
-					type: 'object', required: ['title', 'why', 'expected', 'files'], properties: {
+					type: 'object', required: ['title', 'why', 'fulfils', 'expected', 'files'], properties: {
 						title: text('What is done in this step, short.'),
 						why: text('Why it is needed.'),
-						expected: lines('What can be tested when the step is done. A line of "It is done when" that this step fulfils is copied word for word, never said again in other words. Beside them only what no such line says: each line one fact, with an input and what comes out, e.g. "find(\'ABC\') gives the entry abc".'),
+						fulfils: { type: 'array', items: { type: 'number' }, description: 'The numbers of the lines of "It is done when" that are true when this step is done: they are tested with it. [] when none is.' },
+						expected: lines('What else can be tested when the step is done and no such line says: each line one fact, with an input and what comes out, e.g. "find(\'ABC\') gives the entry abc". [] when "fulfils" says it all.'),
 						files: lines('The files it creates or changes.'),
 						gives: lines('Only when other tasks wait for a result of yours: the names of the results that are there after this step.')
 					}
@@ -104,12 +105,22 @@ export interface IPlannedStep {
 	readonly gives: readonly string[];
 }
 
+/** Each line once. */
+const linesOf = (all: readonly string[]) => all.filter((l, i) => all.findIndex(x => textKey(x) === textKey(l)) === i);
+
 /** Reads the arguments of submit_plan. `problems` go back to the worker. */
 export function readPlan(args: Record<string, unknown>, task: IJobTask, again: boolean): { readonly steps: readonly IPlannedStep[]; readonly differs: string; readonly problems: readonly string[] } {
 	const raw = Array.isArray(args.steps) ? saidObjects(args.steps, 'title') : [];
-	const steps = raw.map(s => ({ title: said(s.title), why: said(s.why), expected: saidList(s.expected), files: saidList(s.files), gives: saidList(s.gives).filter(g => task.gives.includes(g)) }));
+	const named = raw.map(s => new Set((Array.isArray(s.fulfils) ? s.fulfils : [s.fulfils]).map(Number)));
+	// a line two steps name is true after the later one (a step nothing else is said of keeps its lines)
+	const fulfils = (i: number) => {
+		const all = task.doneWhen.filter((_, n) => named[i].has(n + 1));
+		const own = task.doneWhen.filter((_, n) => named.findLastIndex(x => x.has(n + 1)) === i);
+		return own.length || saidList(raw[i].expected).length ? own : all;
+	};
+	const steps = raw.map((s, i) => ({ title: said(s.title), why: said(s.why), expected: linesOf([...fulfils(i), ...saidList(s.expected)]), files: saidList(s.files), gives: saidList(s.gives).filter(g => task.gives.includes(g)) }));
 	const differs = said(args.differs);
-	const problems = steps.flatMap((s, i) => [...(s.title ? [] : ['title']), ...(s.why ? [] : ['why']), ...(s.expected.length ? [] : ['expected'])].map(f => `Step ${i + 1} has no "${f}".`));
+	const problems = steps.flatMap((s, i) => [...(s.title ? [] : ['title']), ...(s.why ? [] : ['why']), ...(s.expected.length ? [] : ['expected'])].map(f => `Step ${i + 1} has no "${f}".${f === 'expected' ? ' Name the lines of "It is done when" it fulfils, or say what can be tested.' : ''}`));
 	if (!steps.length || steps.length > MOST_STEPS) {
 		problems.push(`A plan has 1 to ${MOST_STEPS} steps.`);
 	}
@@ -169,7 +180,7 @@ export function taskMessage(job: IJob, t: IJobTask, o: { readonly single: boolea
 	}
 	const of = leafTasks(job).length;
 	const body = [
-		t.title, t.why && `Why: ${t.why}`, `It is done when:\n${bullets(t.doneWhen)}`,
+		t.title, t.why && `Why: ${t.why}`, `It is done when:\n${own ? t.doneWhen.map((l, i) => `${i + 1}. ${l}`).join('\n') : bullets(t.doneWhen)}`,
 		t.changes.length && !t.changes.includes('unknown') ? `Files: ${t.changes.join(', ')}` : '',
 		t.gives.length ? `Other tasks wait for: ${t.gives.join(', ')}` : ''
 	].filter(x => x).join('\n');
