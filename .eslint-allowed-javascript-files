@@ -168,3 +168,4 @@ src/vs/workbench/contrib/reader/browser/media/pdf.worker.min.js
 .tmp-pdf-test/reader_tts_check.mjs
 .tmp-pdf-test/reader_full_check.mjs
 .tmp-pdf-test/reader_pdf_loop_check.mjs
+.tmp-pdf-test/reader_chat_note_check.mjs

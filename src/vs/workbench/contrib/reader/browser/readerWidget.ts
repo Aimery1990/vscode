@@ -30,6 +30,8 @@ export const IReaderContextMenuService = createDecorator<IReaderContextMenuServi
 export interface IReaderContextMenuService {
 	readonly _serviceBrand: undefined;
 	show(context: IReaderSelectionContext, host: { ticketFolder: URI; chatHost: ReaderChatHost; tts: ReaderTts; refreshNotes?: () => void; latestChatAnswer?: () => string | undefined }, x: number, y: number): void;
+	/** Builds a note from a chat answer (ticket DEMOW-0122); resolves to the created ticket id. */
+	addAnswerToNote?(selectedText: string, answer: string, ticketFolder: URI): Promise<string | undefined>;
 }
 
 /**
@@ -227,7 +229,7 @@ export class ReaderWidget extends Disposable {
 		// through the right-click menu. The instance is registered on `mainWindow` (a JS property on
 		// the DOM element would not be visible to a check reading the markup) and a `data-reader-widget`
 		// attribute marks the card. Dev convenience only; the menu still calls the same `readAloud`.
-		const w = mainWindow as Window & { __readerWidgets?: ReaderWidget[]; __readerReadAloud?: (text: string, source?: string) => unknown };
+		const w = mainWindow as Window & { __readerWidgets?: ReaderWidget[]; __readerReadAloud?: (text: string, source?: string) => unknown; __readerAddToNote?: (selectedText: string, answer: string) => unknown };
 		(w.__readerWidgets ??= []).push(this);
 		this.element.setAttribute('data-reader-widget', 'true');
 		// a global helper a check can call from the console / page.evaluate: it reads the text a
@@ -235,6 +237,16 @@ export class ReaderWidget extends Disposable {
 		(w.__readerReadAloud ??= (text: string, source?: string) => {
 			const widget = w.__readerWidgets?.at(-1);
 			return widget?.tts.readAloud(text, source);
+		});
+		// a global helper a check can call to drive "Add to note" directly (ticket DEMOW-0122): it builds
+		// the note from a chat answer without needing a real chat answer in the synthetic environment
+		(w.__readerAddToNote ??= (selectedText: string, answer: string) => {
+			const widget = w.__readerWidgets?.at(-1);
+			if (!widget) { return undefined; }
+			return widget.options.instantiationService.invokeFunction(accessor => {
+				const menu = accessor.get(IReaderContextMenuService);
+				return menu.addAnswerToNote?.(selectedText, answer, widget.options.ticketFolder);
+			});
 		});
 
 		void this.refreshFiles();

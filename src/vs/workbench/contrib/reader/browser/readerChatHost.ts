@@ -70,8 +70,23 @@ export class ReaderChatHost extends Disposable {
 	/** B6: the text of the latest chat answer, for "Add to note"; the chat keeps its own history. */
 	latestAnswer(): string | undefined {
 		try {
-			const answer = (this.widget as CenteredChatWidget & { getLatestResponse?: () => string | undefined }).getLatestResponse?.();
-			return typeof answer === 'string' && answer.trim() ? answer.trim() : undefined;
+			// read the current chat session's messages straight off the widget (a minimal shape, so this
+			// file does not depend on the chat's internal record types): the last assistant message is the
+			// latest answer. The old getLatestResponse() did not exist on the widget, so "Add to note"
+			// never got an answer (ticket DEMOW-0122).
+			const w = this.widget as CenteredChatWidget & {
+				sessions?: Array<{ messages?: Array<{ role?: string; content?: string }> }>;
+				currentSessionId?: string;
+			};
+			const session = w.sessions?.find(s => s.id === w.currentSessionId);
+			const messages = session?.messages ?? [];
+			for (let i = messages.length - 1; i >= 0; i--) {
+				const m = messages[i];
+				if (m && m.role === 'assistant' && typeof m.content === 'string' && m.content.trim()) {
+					return m.content.trim();
+				}
+			}
+			return undefined;
 		} catch {
 			return undefined;
 		}

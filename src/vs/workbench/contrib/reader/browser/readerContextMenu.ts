@@ -144,9 +144,16 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 				parentLabel: basename(ticketFolder)
 			});
 			this.notificationService.info(`Note ${result.ticketId} created with the chat answer.`);
+			return result.ticketId;
 		} catch (err) {
 			this.notificationService.error(`Could not add the answer to a note. Original error: ${(err as Error | undefined)?.message || String(err)}`);
+			return undefined;
 		}
+	}
+
+	/** Builds a note from a chat answer without a context menu (ticket DEMOW-0122 dev hook); the created ticket id. */
+	async addAnswerToNote(selectedText: string, answer: string, ticketFolder: URI): Promise<string | undefined> {
+		return this.addToNote({ place: 'chat', text: selectedText }, ticketFolder, selectedText, answer);
 	}
 
 	/** Makes a ticket of a workspace template type from the selection (quick pick of the types). */
