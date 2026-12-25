@@ -5,9 +5,8 @@
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { AgentLoopEvent, AgentStopReason, IAgentLoopResult, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { withLanguageRule } from '../../common/answerLanguage.js';
-import { actionText } from '../../common/intentPlan.js';
 import { allowedDecisions, CONTROL, fallbackJudgment, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment } from '../../common/orchestration/jobControl.js';
-import { diffsText, JobFacts } from '../../common/orchestration/jobFacts.js';
+import { callWords, diffsText, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
 import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, outcomeOf, planSteps, ReportBy, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
 import { IJobSource, judgeRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
@@ -378,7 +377,7 @@ export class TaskWorker {
 				}
 			}
 		}
-		const target = this.host.mask(actionText(call.name, call.args));
+		const target = this.host.mask(callWords(call));
 		const at = { e: 'action' as const, on: step?.id ?? this.task.id, n: attempt?.n ?? 0, no, tool: call.name, target, ...(call.why ? { why: this.host.mask(call.why) } : {}) };
 		this.store.add({ ...at, state: 'running' });
 		const started = Date.now();
@@ -390,7 +389,7 @@ export class TaskWorker {
 		}
 		const files = outcome.changedFiles ?? [];
 		const changed = [...new Set([...files, ...(outcome.made ?? [])])];
-		this.store.add({ ...at, state: outcome.blocked || outcome.notRun ? 'blocked' : outcome.isError ? 'failed' : 'ok', ms: Date.now() - started, ...(changed.length ? { changed } : {}) });
+		this.store.add({ ...at, state: outcome.blocked || outcome.notRun ? 'blocked' : outcome.isError || outcome.commandFailed ? 'failed' : 'ok', ms: Date.now() - started, ...(changed.length ? { changed } : {}) });
 		files.forEach(f => this.changedNow.add(f));
 		this.changedSinceCheck ||= changed.length > 0 || !!outcome.commits?.length;
 		this.e.facts.add(this.task.id, call, outcome, no, !changes);

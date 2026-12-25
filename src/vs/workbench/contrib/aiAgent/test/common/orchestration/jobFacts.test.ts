@@ -133,6 +133,7 @@ suite('Agent engine: what the calls of a job really did', () => {
 		const claims = (c: Calls, ...texts: string[]) => texts.map(t => claimState(t, t, c.facts.calls()));
 		const nothing = calls().read('src/a.ts', 'a').run('git status', 0).run('ls -la', 0);
 		assert.deepStrictEqual([nothing.facts.calls().succeeded, nothing.facts.calls().ran, ...claims(nothing, 'I changed src/a.ts', 'I sent the mail.')], [0, 0, 'untrue', 'untrue'], 'it only read');
+		assert.deepStrictEqual(claims(calls().edit('src/a.ts'), 'I changed src/a.ts.', 'I changed `src/a.ts`.', 'The dates are right in a.ts, src/a.ts...'), [undefined, undefined, undefined], 'the full stop is not part of the name');
 		const some = calls().edit('src/a.ts').add(EDIT, { path: 'src/b.ts' }, { text: json({ success: false, error: 'not found' }), isError: true });
 		assert.deepStrictEqual([some.facts.calls().failed, ...claims(some, 'I changed src/a.ts', 'I changed src/b.ts', 'I changed src/c.ts')], [1, undefined, 'untrue', 'untrue']);
 		assert.deepStrictEqual([some.edit('src/b.ts').facts.calls().failed, ...claims(some, 'I changed src/b.ts')], [0, undefined], 'done later');

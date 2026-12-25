@@ -2542,7 +2542,7 @@ export class CodingToolsService implements ICodingToolsService {
 				// CI-265: right before the rest of the line runs
 				job.closedNote = closes.byNumber.length ? await this.closeByNumber(svc, closes.byNumber, ctx, look) : undefined;
 				const run1 = (limit?: IWriteLimit) => svc.execShell(job.opId, {
-					shell: isMacintosh ? 'zsh' : 'bash',
+					shell: ctx.shell ?? (isMacintosh ? 'zsh' : 'bash'),
 					platformShell: true,
 					script: waited ? withoutLeadingSleep(script) : script,
 					cwd: g.real,
@@ -2936,7 +2936,7 @@ export class CodingToolsService implements ICodingToolsService {
 	/** The commands in the background that ended since: said once with the result of another call. */
 	private withEndedJobs(ctx: ICodingToolContext, r: ICodingToolRun): ICodingToolRun {
 		const ended = [...this.runStates.get(ctx.commandRunId ?? CENTRAL_RUN)?.jobs.values() ?? []].filter(j => j.result && !j.told && !j.announced);
-		if (!ended.length || r.ask) {
+		if (!ended.length || r.ask || ctx.byProgram) {
 			return r;
 		}
 		try {
@@ -2950,7 +2950,7 @@ export class CodingToolsService implements ICodingToolsService {
 
 	/** CI-263: programs of this run in the background that use very much, or were stopped to protect this computer: said once. */
 	private async withProgramNews(ctx: ICodingToolContext, r: ICodingToolRun): Promise<ICodingToolRun> {
-		if (r.ask || !(ctx.commandRunId ? this.commandRuns.has(ctx.commandRunId) : this.runStates.has(CENTRAL_RUN))) {
+		if (r.ask || ctx.byProgram || !(ctx.commandRunId ? this.commandRuns.has(ctx.commandRunId) : this.runStates.has(CENTRAL_RUN))) {
 			return r;
 		}
 		try {

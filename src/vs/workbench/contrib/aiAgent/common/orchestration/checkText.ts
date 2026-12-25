@@ -45,7 +45,8 @@ export function claimState(claim: string, text: string, calls: IChangeCalls): 'u
 	if (!claim || !quoteInAnswer(claim, text)) {
 		return undefined;
 	}
-	const last = (name: string) => (name.split(/[\\/]/).pop() ?? name).toLowerCase();
+	// (the full stop after "I changed src/a.ts." is not part of the name)
+	const last = (name: string) => (name.replace(/[.\-]+$/, '').split(/[\\/]/).pop() ?? name).toLowerCase();
 	const named = (claim.match(NAMED) ?? []).map(last);
 	const changed = new Set(calls.changedNames?.map(last));
 	const failed = new Set(calls.failedNames?.map(last));

@@ -58,7 +58,12 @@ export function jobKnowledge(deps: IJobKnowledgeDeps): Pick<IJobHost, 'gather' |
 
 const MOST = {
 	/** Characters of everything together, with the headings. */
-	all: 40_000, ticket: 4_000, file: 6_000,
+	all: 60_000,
+	/** A document or a ticket can be the whole specification: a rule that is cut out of it is a rule nobody does. */
+	document: 24_000, ticket: 12_000,
+	/** Lines after a ticket's text that stay when it is cut: its children, what it needs. */
+	ticketEnd: 2_000,
+	file: 6_000,
 	tickets: 6, files: 4,
 	/** More tickets are told with their titles only, up to this many in all. */
 	titles: 20,
@@ -92,8 +97,7 @@ async function gather(deps: IJobKnowledgeDeps, files: RunFiles, token: Cancellat
 	return fitted([
 		...tickets,
 		...named,
-		// (a file for the engine: it is part of what was asked for, so the Verifier gets it too)
-		{ kind: 'file' as const, name: 'Card values the agent is given', text: values ?? '', most: MOST.file },
+		{ kind: 'values' as const, name: 'Card values the agent is given', text: values ?? '', most: MOST.document },
 		{ kind: 'project' as const, name: 'Named, but not shown here', text: [...not].map(([why, names]) => `- ${names.join(', ')}: ${why}`).join('\n'), most: MOST.ticket },
 		{ kind: 'project' as const, name: 'The project', text: projectText(overview ?? ''), most: MOST.all }
 	].filter(p => p.text.trim() || p.kind === 'ticket'));
@@ -242,7 +246,7 @@ async function ticketText(deps: IJobKnowledgeDeps, data: Readonly<Record<string,
 		...(needs.length ? [`Depends on: ${needs.join(', ')}`] : []),
 		...(others.length ? [`Also in the ticket, not shown here: ${some(others, MOST.children)}`] : [])
 	].join('\n');
-	return text ? { text, ...(end ? { end: `\n${beginning(end, MOST.ticket / 2)}` } : {}) } : { text: end || '(It has no description.)' };
+	return text ? { text, ...(end ? { end: `\n${beginning(end, MOST.ticketEnd)}` } : {}) } : { text: end || '(It has no description.)' };
 }
 
 function some(names: readonly string[], max: number): string {
@@ -269,7 +273,7 @@ async function namedFiles(deps: IJobKnowledgeDeps, files: RunFiles, not: NotShow
 			// a document says what has to be done, so the Verifier gets it too. Another file is what the work changes: only the
 			// Planner sees how it was, everybody else reads it as it is then
 			const document = documentsNamedIn(shown).length > 0;
-			out.push({ kind: document ? 'file' : 'project', name: document ? shown : `File ${shown}`, text: found.text || '(The file is empty.)', most: MOST.file });
+			out.push({ kind: document ? 'file' : 'project', name: document ? shown : `File ${shown}`, text: found.text || '(The file is empty.)', most: document ? MOST.document : MOST.file });
 		}
 	}
 	return out;
@@ -513,7 +517,7 @@ class RunFiles {
 			return {};
 		}
 		const ctx: ICodingToolContext = {
-			...this.tools.context(), protectedWaitMs: 0,
+			...this.tools.context(), protectedWaitMs: 0, byProgram: true,
 			// what the user allowed for one call was for that call
 			changeOnce: undefined, approvedCommands: undefined, approvedProtected: undefined,
 			...(free ? { ignoreProtectedGrants: true, protectedCheck: undefined } : {})

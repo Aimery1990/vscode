@@ -271,6 +271,13 @@ export interface ICodingToolContext {
 	 * refused with exactly the words of a path outside the folders; only the window learns it was protected.
 	 */
 	readonly protectedCheck?: (realPath: string, access?: 'read' | 'change') => Promise<IProtectedPathHit | undefined>;
+	/**
+	 * AI-07: a call of the program itself (a test of the engine, a file it reads for a plan). No agent reads its result, so
+	 * what is said only once (a command in the background has ended) waits for the next call of the agent.
+	 */
+	readonly byProgram?: true;
+	/** AI-07: macOS and Linux: the shell of a command when it is not the usual one (tests are written for bash). */
+	readonly shell?: 'bash';
 }
 
 /** CI-216: a protected location a path hit (kept in the window; never in the model's text). */

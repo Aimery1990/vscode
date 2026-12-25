@@ -15,7 +15,7 @@ import { bullets, cutMiddle, cutStart, oneLine, said, saidList, saidObjects, sec
  */
 
 const LIMITS = {
-	context: 3_000, request: 12_000, rules: 4_000, known: 40_000, documents: 24_000, document: 40_000, answer: 12_000, diff: 12_000,
+	context: 3_000, request: 12_000, rules: 4_000, known: 62_000, documents: 40_000, document: 40_000, answer: 12_000, diff: 12_000,
 	did: 3_000, gave: 24_000, claim: 4_000, output: 1_500, test: 700, result: 8_000, lastCalls: 20,
 	/** acceptance: what a task says, and one of its tests */
 	taskSays: 2_000, taskTest: 600,
@@ -25,8 +25,9 @@ const LIMITS = {
 
 /** A text the program read before the plan. */
 export interface IJobSource {
-	readonly kind: 'ticket' | 'file' | 'project';
-	/** `SHOP-7 "Weather service" (Todo)`, the path of the file, or "The project". */
+	/** values: what a card gives the agent beside its goal. project: background, not part of what was asked for. */
+	readonly kind: 'ticket' | 'file' | 'values' | 'project';
+	/** `SHOP-7 "Weather service" (Todo)`, the path of the file, or a title such as "The project". */
 	readonly name: string;
 	readonly text: string;
 }
@@ -44,7 +45,7 @@ export function intakeRequest(o: { readonly request: string; readonly rules?: st
 		section('THE CONVERSATION BEFORE (short)', cutMiddle(o.context ?? '', LIMITS.context)),
 		section('THE REQUEST', cutMiddle(o.request, LIMITS.request)),
 		section('THE RULES (how to work; they are no tasks)', cutMiddle(o.rules ?? '', LIMITS.rules)),
-		section('WHAT IS KNOWN', cutMiddle(known, LIMITS.known))
+		section('WHAT IS KNOWN (to look things up; it sets no constraints)', cutMiddle(known, LIMITS.known))
 	], `Plan it now (JSON only).${o.language ? ` Answer in ${o.language} (the user's language).` : ''}`);
 }
 

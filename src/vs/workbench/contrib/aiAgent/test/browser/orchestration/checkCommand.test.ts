@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Emitter } from '../../../../../../base/common/event.js';
@@ -30,6 +31,7 @@ import { AgentPermissionsService, IAgentPermissionsService } from '../../../brow
 import { AiRunLimit } from '../../../browser/aiRunLimit.js';
 import { CodingToolsService, ICodingToolRun } from '../../../browser/codingToolsService.js';
 import { checkRunner, mayRunCommands } from '../../../browser/orchestration/checkCommand.js';
+import { jobKnowledge } from '../../../browser/orchestration/jobKnowledge.js';
 import { ICodingToolContext } from '../../../common/codingTools.js';
 import { IPermissionRequest } from '../../../common/permissionRequest.js';
 
@@ -71,6 +73,7 @@ suite('AI-07 the command of a test case', () => {
 			exec: async (_id: string, args: readonly string[]): Promise<IGitExecResult> => ({ exitCode: git.answer ? 0 : 128, stdout: git.answer?.(args) ?? '', stderr: '', durationMs: 1, timedOut: false }),
 			createCommandOutputFolder: async () => { await files.createFolder(URI.file('/tmp/anyagent-output-1')); return '/tmp/anyagent-output-1'; },
 			cancel: async () => { },
+			commandOutput: async () => undefined,
 			runningPrograms: async () => programs
 		} as unknown as ILocalGitService);
 		const permissions = store.add(inst.createInstance(AgentPermissionsService));
@@ -132,6 +135,22 @@ suite('AI-07 the command of a test case', () => {
 		await coding.run('anyagent_run_command', { command: 'npm run all', timeout_sec: 1800 }, card(), CancellationToken.None);
 		assert.strictEqual((await check('npm run all')).timedOut, true);
 		assert.strictEqual(ran.at(-1)!.timeoutMs, 1_800_000);
+	});
+
+	test('a test runs in bash, and news for the agent waits for a call of the agent', async () => {
+		const built = new DeferredPromise<Partial<IGitExecResult>>();
+		const { check, coding, card, ran, files } = await setup(req => req.script.includes('npm run build') ? built.p : { stdout: 'ok' });
+		await files.writeFile(URI.file('/p/b.md'), VSBuffer.fromString('B'));
+		const run = async (args: Record<string, unknown>) => JSON.parse((await coding.run('anyagent_run_command', args, card(), CancellationToken.None)).text);
+		const started = await run({ command: 'npm run build', background: true });
+		assert.deepStrictEqual([typeof started.background_id, started.background_ended], ['string', undefined]);
+		await built.complete({ stdout: 'built' });
+		await timeout(0);
+		assert.strictEqual((await check('test -f a.ts')).output, 'ok');
+		await jobKnowledge({ request: 'Read b.md', files: { run: coding.run.bind(coding), context: () => card() } }).gather(CancellationToken.None);
+		assert.deepStrictEqual([ran.length, ran[1].shell], [2, 'bash']);
+		const next = await run({ command: 'git status' });
+		assert.ok(next.background_ended?.startsWith(started.background_id), 'the agent is told with its next call');
 	});
 
 	test('the files it changed: those that are the work, not what tools keep for themselves', async () => {

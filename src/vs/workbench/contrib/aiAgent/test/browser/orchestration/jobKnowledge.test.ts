@@ -254,17 +254,17 @@ suite('AI-07 what a host knows without a model', () => {
 		});
 
 		test('one long text is cut at the end of a line and says so; its last lines stay', async () => {
-			const lines = Array.from({ length: 900 }, (_, i) => `line ${i}`).join('\n');
+			const lines = Array.from({ length: 3000 }, (_, i) => `line ${i}`).join('\n');
 			const { gather } = await setup({ '/p/a.md': lines }, { tickets: [ticket('DEMO-0009', 'Long', 'Todo', { description: lines, children: [{ ticket_id: 'DEMO-0010', title: 'Part', status: 'Todo' }] })] });
 			const [t, f] = await gather('DEMO-0009, a.md');
-			for (const [text, most, end] of [[t.text, 4000, '\nChild tickets: DEMO-0010 "Part" (Todo)'], [f.text, 6000, '']] as const) {
+			for (const [text, most, end] of [[t.text, 12_000, '\nChild tickets: DEMO-0010 "Part" (Todo)'], [f.text, 24_000, '']] as const) {
 				const [, shown, first, all] = /^([^]*)\n\.\.\. \(cut here: the first (\d+) of (\d+) characters\)/.exec(text)!;
 				assert.deepStrictEqual([shown.length, Number(all), text.length <= most && text.length > most - 100, lines.startsWith(`${shown}\n`), text.endsWith(`characters)${end}`)], [Number(first), lines.length, true, true, true]);
 			}
 		});
 
 		test('everything is long: it fits into what the Planner gets, short parts stay whole', async () => {
-			const long = 'word '.repeat(4000);
+			const long = 'word '.repeat(6000);
 			const ids = Array.from({ length: 6 }, (_, i) => `DEMO-000${i + 1}`);
 			const { gather } = await setup(Object.fromEntries(['a', 'b', 'c', 'd'].map(n => [`/p/${n}.md`, n === 'd' ? 'short' : long])), {
 				tickets: ids.map(id => ticket(id, 'T', 'Todo', { description: long })), overview: async () => `PROJECT OVERVIEW: /p\n${long}`,
@@ -272,9 +272,9 @@ suite('AI-07 what a host knows without a model', () => {
 			});
 			const sources = await gather(`${ids.join(' ')} a.md b.md c.md d.md`);
 			const text = known(sources)!;
-			assert.ok(text.length <= 40_000 && text.length > 39_000, String(text.length));
+			assert.ok(text.length <= 60_000 && text.length > 58_000, String(text.length));
 			assert.ok(!text.includes('characters left out here'), 'cut once more by the request');
-			assert.deepStrictEqual(sources.filter(s => !s.text.includes('(cut here')).map(s => [s.kind, s.name, s.text]), [['file', 'd.md', 'short'], ['file', 'Card values the agent is given', '### City\nRome']]);
+			assert.deepStrictEqual(sources.filter(s => !s.text.includes('(cut here')).map(s => [s.kind, s.name, s.text]), [['file', 'd.md', 'short'], ['values', 'Card values the agent is given', '### City\nRome']]);
 			assert.ok(sources.every(s => s.text.length >= 3000 || !s.text.includes('(cut here')), sources.map(s => s.text.length).join());
 		});
 

@@ -62,7 +62,7 @@ export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runC
 		const base = deps.context();
 		const limit = base.limit && new SilentLimit(base.limit);
 		const ctx: ICodingToolContext = {
-			...base, limit, protectedWaitMs: 0,
+			...base, limit, protectedWaitMs: 0, byProgram: true, shell: 'bash',
 			// (undefined: the tool would not look for changed files at all)
 			watchedFiles: base.watchedFiles ?? [],
 			// what the user allowed for one call was for that call

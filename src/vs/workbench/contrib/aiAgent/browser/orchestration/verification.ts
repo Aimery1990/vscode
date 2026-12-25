@@ -352,7 +352,10 @@ export class Verification {
 		const named = documentsNamedIn([task.title, task.why, ...task.doneWhen, step.title, ...step.expected].join('\n'))
 			.filter(n => ![...known.map(k => k.name), ...files.map(f => f.path)].some(p => isNamedFile(p, n)));
 		return {
-			files, missing: step.files.filter(f => !files.some(x => x.path === f)), commands: tests.commands, ...(host.runCheck ? { shell: host.shell ?? 'the shell of this computer', programs: host.programs } : {}),
+			// (a document is told once, unless the work changed it)
+			files: files.filter(f => !known.some(k => k.kind === 'file' && isNamedFile(f.path, k.name) && k.text.trim() === f.text.trim())),
+			missing: step.files.filter(f => !files.some(x => x.path === f)),
+			commands: tests.commands, ...(host.runCheck ? { shell: host.shell ?? 'the shell of this computer', programs: host.programs } : {}),
 			documents: [...known.filter(k => k.kind !== 'project').map(k => ({ name: k.name, text: k.text })), ...(await this.readAll(named, FILE_CHARS, FILE_CHARS, token)).map(d => ({ name: d.path, text: d.text }))]
 		};
 	}
