@@ -336,7 +336,7 @@ export class Card extends Disposable {
 			limit, who: 'this AI Agent', whereToAdd: 'the card'
 		};
 		const protection = new RunLogProtection();
-		const log = this.log = new AiAgentRunLogWriter('agent', async () => URI.file(ticket), !!w.resume, files, new NullLogService(), protection, { write: 0, readable: 1e9 });
+		const log = this.log = new AiAgentRunLogWriter('agent', async () => URI.file(ticket), !!w.resume, files, new NullLogService(), protection, { write: 0, readable: 0 });
 		let calls = 0;
 		try {
 			return await runAiAgentCard({
