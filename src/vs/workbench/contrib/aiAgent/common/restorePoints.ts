@@ -13,6 +13,7 @@ import { PROTECTED_NOT_RECORDED } from './protectedRecord.js';
  *   plan is finished (only when files changed since), and one before the agent goes back, so that this can be undone.
  * - Only copies of files are kept, in AnyAgent's own data folder (browser/restorePointRun.ts). Git is never written to.
  * - Files changed through commands are found as in CI-251 (what git and the files show around the command).
+ * - AI-07: several tasks of a run may change files at the same time. They share one record; each file knows who changed it.
  *
  * This file holds the pure parts: the record of the points, its limits and the tool's texts.
  */
@@ -53,7 +54,8 @@ export const RESTORE_POINTS_TOOL_DEF = {
 export type RestoreContent = string | null;
 export const NOT_KEPT = '-';
 
-export type RestorePointKind = 'start' | 'item' | 'back';
+/** job: kept for the agent engine (AI-07), which says in the title what the point is. */
+export type RestorePointKind = 'start' | 'item' | 'back' | 'job';
 
 export interface IRestorePoint {
 	readonly n: number;
@@ -76,6 +78,8 @@ export interface IRestoreFile {
 	protected?: boolean;
 	/** The newest point before a change by somebody else that the run then built on. */
 	others?: number;
+	/** AI-07: the tasks that changed it, each with the newest point before its last change. */
+	by?: Record<string, number>;
 }
 
 export interface IRestoreIndex {
@@ -114,7 +118,8 @@ export function parseRestoreIndex(text: string): IRestoreIndex | undefined {
 	try {
 		const r = JSON.parse(text) as IRestoreIndex;
 		const ok = isRecord(r) && r.v === 1 && typeof r.id === 'string' && typeof r.key === 'string' && isRecord(r.files) && isRecord(r.sizes)
-			&& Array.isArray(r.points) && r.points[0]?.kind === 'start' && r.points.every(p => isRecord(p) && Number.isInteger(p.n) && isRecord(p.files));
+			&& Array.isArray(r.points) && r.points[0]?.kind === 'start' && r.points.every(p => isRecord(p) && Number.isInteger(p.n) && isRecord(p.files))
+			&& Object.values(r.files).every(f => isRecord(f) && (f.by === undefined || (isRecord(f.by) && Object.values(f.by).every(n => Number.isInteger(n)))));
 		return ok ? r : undefined;
 	} catch {
 		return undefined;
@@ -130,6 +135,22 @@ export function contentsAt(index: IRestoreIndex, n: number): Map<string, Restore
 		}
 	}
 	return out;
+}
+
+/** The newest point in which the file is not what `content` says: going back to it, or to an older one, loses this content. */
+export function lastPointWithout(index: IRestoreIndex, path: string, content: RestoreContent): number | undefined {
+	let then: RestoreContent | undefined;
+	let last: number | undefined;
+	for (const p of index.points) {
+		then = Object.hasOwn(p.files, path) ? p.files[path] : then;
+		last = then !== content ? p.n : last;
+	}
+	return last;
+}
+
+/** The tasks that changed the file after point `n`. */
+export function changedSince(file: IRestoreFile, n: number): string[] {
+	return Object.entries(file.by ?? {}).filter(([, point]) => point >= n).map(([task]) => task);
 }
 
 /** Takes a point out; the next one takes over what only it said. Never point 1 or the newest. */
@@ -157,7 +178,7 @@ export function keptBytes(index: IRestoreIndex): number {
 }
 
 export function pointTitle(p: IRestorePoint): string {
-	return p.kind === 'start' ? 'before your first change' : p.kind === 'item' ? `after ${p.title}` : `before ${p.title}`;
+	return p.kind === 'start' ? 'before your first change' : p.kind === 'item' ? `after ${p.title}` : p.kind === 'job' ? p.title : `before ${p.title}`;
 }
 
 /** "a.ts, b.ts and 3 more" */
@@ -185,7 +206,7 @@ export interface IRestoreKept {
 	readonly note: string;
 }
 
-/** What the coding tools tell the restore points while a call runs (ICodingToolContext.restore). */
+/** What the coding tools tell the restore points while ONE call runs (ICodingToolContext.restore). */
 export interface IRestoreWatch {
 	/** The content a file has before the call (undefined: it does not exist), before anything changes. */
 	hold(path: string, bytes: Uint8Array | undefined): void;
@@ -193,6 +214,12 @@ export interface IRestoreWatch {
 	aboutToChange(path: string): Promise<void>;
 	/** Runs the tool. `check`: the path check of an edit (for compare: of a read); a refusal stops the call. */
 	runTool<R>(args: Readonly<Record<string, unknown>>, check: (path: string) => Promise<IRestorePathCheck<R>>): Promise<IRestoreToolRun | IRestoreRefused<R>>;
+}
+
+/** One call from its beginning to its end: calls that go on at the same time never see what another one holds. */
+export interface IRestoreCall extends IRestoreWatch {
+	/** The files the call changed (none: what was held is only forgotten). Never throws. */
+	after(changed: readonly IFileBeforeAfter[]): Promise<void>;
 }
 
 /** A path the call may not use: the refusal of the caller. */

@@ -2,21 +2,26 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { Sequencer } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { hashAsync } from '../../../../base/common/hash.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
-import { FileSystemProviderCapabilities, IFileService } from '../../../../platform/files/common/files.js';
+import { FileOperationResult, FileSystemProviderCapabilities, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { isLikelySecretPath, looksBinary, unifiedDiff } from '../common/codingTools.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
-import { contentsAt, dropPoint, holdsSecret, IRestoreIndex, IRestoreKept, IRestorePathCheck, IRestorePoint, IRestoreRefused, IRestoreToolRun, IRestoreWatch, keptBytes, newRestoreIndex, NOT_KEPT, parseRestoreIndex, pointTitle, RESTORE_LIMITS, RestoreContent, RestorePointKind, savedRestoreIndex, someNames, unusedContents } from '../common/restorePoints.js';
-import { TEXT_NOT_KNOWN } from './repoEvidence.js';
+import { changedSince, contentsAt, dropPoint, holdsSecret, IRestoreCall, IRestoreIndex, IRestoreKept, IRestorePathCheck, IRestorePoint, IRestoreRefused, IRestoreToolRun, keptBytes, lastPointWithout, newRestoreIndex, NOT_KEPT, parseRestoreIndex, pointTitle, RESTORE_LIMITS, RestoreContent, RestorePointKind, savedRestoreIndex, someNames, unusedContents } from '../common/restorePoints.js';
+import { IJobPoints } from './orchestration/jobHost.js';
+import { LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, TEXT_NOT_KNOWN } from './repoEvidence.js';
 
 /*
  * CI-259: the restore points of one AI Agent run on disk (common/restorePoints.ts): `<root>/<id>/index.json` and one file
  * per content in `<root>/<id>/contents`, below AnyAgent's own user data folder, which the AI's tools never use. The
  * record is saved after every call that changed a file, so Stop, Continue and a restart lose nothing. A write that fails
  * is said once and never stops the run.
+ *
+ * AI-07: several calls of a run go on at the same time. What a file was before a call belongs to that call (`begin`); the
+ * record belongs to the run, and everything that reads or changes it runs one after the other.
  */
 
 export interface IRestoreHost {
@@ -31,6 +36,29 @@ export interface IRestoreHost {
 	notCommitted(paths: readonly string[]): Promise<string[]>;
 }
 
+/** One call, from `begin` to `after`. */
+interface ICall {
+	/** The task it works for, when several are worked on at the same time. */
+	readonly task: string | undefined;
+	readonly began: number;
+	/**
+	 * What files were before the call, and what the run had left in them at that moment. `left` undefined: nobody can tell,
+	 * because another call was changing the file just then, or the run had not changed it yet.
+	 */
+	readonly held: Map<string, { readonly bytes: VSBuffer | null; readonly left: RestoreContent | undefined }>;
+}
+
+/** What going back did: the files put back, the ones left as they are with the reason, the ones somebody else's change is gone from too. */
+interface IWentBack {
+	readonly done: readonly IFileBeforeAfter[];
+	readonly left: readonly string[];
+	readonly mixed: readonly string[];
+	/** The point with the files as they were before. */
+	readonly undo?: number;
+	/** Why nothing was tried at all. */
+	readonly failed?: string;
+}
+
 type Now = { readonly hash: RestoreContent; readonly bytes?: VSBuffer; readonly why?: string };
 
 const NONE: Now = { hash: null };
@@ -39,11 +67,15 @@ const errText = (err: unknown) => err instanceof Error ? err.message : String(er
 /** (null is an answer too: it did not exist) */
 const at = (contents: ReadonlyMap<string, RestoreContent>, path: string): RestoreContent => contents.has(path) ? contents.get(path)! : NOT_KEPT;
 const TOO_LARGE = `larger than ${RESTORE_LIMITS.fileBytes / 1024 / 1024} MB`;
+/** Texts that stand for a content that is not known (they start like TEXT_NOT_KNOWN). Two different ones, or a file would look unchanged. */
+const notKnownThen = (why: string) => `${NOT_KNOWN_BEFORE} is not known: ${why}`;
+const notKnownNow = (why: string) => `${LARGE_FILE_TEXT}, or one whose content is not read: ${why}]`;
 
-export class RestorePointRun implements IRestoreWatch {
-	/** The contents files had before the call that runs now. */
-	private readonly held = new Map<string, VSBuffer | null>();
-	private callStart = 0;
+export class RestorePointRun {
+	/** Everything that reads or changes the record. (A method that is queued must not wait for another queued one.) */
+	private readonly order = new Sequencer();
+	/** The call that changes a file right now (the newest one), from before it writes until its `after`. */
+	private readonly writing = new Map<string, ICall>();
 	private saveError: string | undefined;
 	private toldSaveError = false;
 	private cleaned = false;
@@ -95,57 +127,87 @@ export class RestorePointRun implements IRestoreWatch {
 
 	// ----- while calls run -----
 
-	begin(): void {
-		this.held.clear();
-		this.callStart = Date.now();
-	}
-
-	hold(path: string, bytes: Uint8Array | undefined): void {
-		if (!this.held.has(path)) {
-			this.held.set(path, bytes ? VSBuffer.wrap(bytes) : null);
-		}
-	}
-
-	async aboutToChange(path: string): Promise<void> {
-		try {
-			const known = Object.hasOwn(this.index.files, path);
-			const held = this.held.get(path);
-			if (!known && held !== undefined) {
-				const before = await this.look(path, held);
-				if (await this.track(path, before)) {
-					const entry = this.index.files[path];
-					entry.last = entry.never ? NOT_KEPT : before.hash;
-					await this.save();
+	/** What one call uses until its `after` (ICodingToolContext.restore). `task`: the task it works for, when several are worked on at the same time. */
+	begin(task?: string): IRestoreCall {
+		const call: ICall = { task, began: Date.now(), held: new Map() };
+		return {
+			hold: (path, bytes) => {
+				if (!call.held.has(path)) {
+					call.held.set(path, { bytes: bytes ? VSBuffer.wrap(bytes) : null, left: this.writing.has(path) ? undefined : this.index.files[path]?.last });
 				}
-			}
+			},
+			aboutToChange: async path => {
+				this.writing.set(path, call);
+				await this.inOrder(() => this.keepFirst(call, path));
+			},
+			after: async changed => {
+				await this.inOrder(() => this.ended(call, changed));
+			},
+			runTool: (args, check) => this.runTool(args, check, task)
+		};
+	}
+
+	/** Never throws: a copy that cannot be made or saved does not stop the run. */
+	private async inOrder<T>(work: () => Promise<T>): Promise<T | undefined> {
+		try {
+			return await this.order.queue(work);
 		} catch (err) {
 			this.saveError ??= errText(err);
+			return undefined;
 		}
 	}
 
-	/** After a call: the files it changed (none: only forgets what was held). Never throws. */
-	async after(changed: readonly IFileBeforeAfter[]): Promise<void> {
+	private async keepFirst(call: ICall, path: string): Promise<void> {
+		const held = call.held.get(path);
+		if (held && !Object.hasOwn(this.index.files, path)) {
+			const before = await this.look(path, held.bytes);
+			if (await this.track(path, before)) {
+				const entry = this.index.files[path];
+				entry.last = entry.never ? NOT_KEPT : before.hash;
+				await this.save();
+			}
+		}
+	}
+
+	private async ended(call: ICall, changed: readonly IFileBeforeAfter[]): Promise<void> {
 		try {
 			for (const f of changed) {
 				const known = this.index.files[f.path];
-				const before = this.held.has(f.path) ? await this.look(f.path, this.held.get(f.path)!) : await this.fromText(f);
+				const held = call.held.get(f.path);
+				const before = held ? await this.look(f.path, held.bytes) : await this.fromText(f, call.began);
 				if (known) {
-					if (!known.never && known.last !== NOT_KEPT && before.hash !== NOT_KEPT && before.hash !== known.last) {
-						known.others = this.newest.n;
+					const left = held ? held.left : known.last;
+					const others = left !== undefined && left !== NOT_KEPT && before.hash !== NOT_KEPT && before.hash !== left ? lastPointWithout(this.index, f.path, before.hash) : undefined;
+					if (others !== undefined) {
+						known.others = Math.max(others, known.others ?? 0);
 					}
 				} else if (!await this.track(f.path, before)) {
 					continue;
 				}
 				const entry = this.index.files[f.path];
-				entry.last = entry.never ? NOT_KEPT : (await this.now(f.path)).hash;
+				// what a file tool wrote is known: anything else that is there by now is somebody else's
+				const wrote = this.writing.get(f.path) === call;
+				entry.last = entry.never ? NOT_KEPT : (wrote ? await this.look(f.path, f.after === undefined ? null : VSBuffer.fromString(f.after)) : await this.now(f.path)).hash;
+				this.mark(f.path, call.task);
 			}
 			if (changed.length) {
 				await this.save();
 			}
-		} catch (err) {
-			this.saveError ??= errText(err);
 		} finally {
-			this.held.clear();
+			call.held.clear();
+			for (const [path, by] of this.writing) {
+				if (by === call) {
+					this.writing.delete(path);
+				}
+			}
+		}
+	}
+
+	/** Notes that the task made the file what it is now. */
+	private mark(path: string, task: string | undefined): void {
+		const entry = this.index.files[path];
+		if (task) {
+			entry.by = { ...entry.by, [task]: Math.max(lastPointWithout(this.index, path, entry.last) ?? 0, entry.by?.[task] ?? 0) };
 		}
 	}
 
@@ -246,28 +308,33 @@ export class RestorePointRun implements IRestoreWatch {
 		return { hash: await hashAsync(bytes), bytes };
 	}
 
-	/** The content on disk. */
+	/** The content on disk. Another call may work on the file: an atomic read waits for a write that goes on, and the file can be gone at any moment. */
 	private async now(path: string): Promise<Now> {
 		const uri = URI.file(path);
-		if (!(await this.host.files.exists(uri))) {
-			return NONE;
+		try {
+			const stat = await this.host.files.stat(uri);
+			if (stat.isDirectory) {
+				return unknown('a folder is there now');
+			}
+			if (stat.size > RESTORE_LIMITS.fileBytes) {
+				return unknown(TOO_LARGE);
+			}
+			return await this.look(path, (await this.host.files.readFile(uri, { atomic: true })).value);
+		} catch (err) {
+			const result = toFileOperationResult(err);
+			return result === FileOperationResult.FILE_NOT_FOUND || result === FileOperationResult.FILE_NOT_DIRECTORY ? NONE : unknown(`could not be read: ${errText(err)}`);
 		}
-		const stat = await this.host.files.stat(uri);
-		if (stat.isDirectory) {
-			return unknown('a folder is there now');
-		}
-		if (stat.size > RESTORE_LIMITS.fileBytes) {
-			return unknown(TOO_LARGE);
-		}
-		return this.look(path, (await this.host.files.readFile(uri)).value);
 	}
 
-	/** The content before a command, from what git had (only when that is surely the text of the file). */
-	private async fromText(f: IFileBeforeAfter): Promise<Now> {
+	/** The content before a call that did not hold it, from its text (only when that is surely the text of the file). */
+	private async fromText(f: IFileBeforeAfter, began: number): Promise<Now> {
 		if (f.before === undefined) {
 			// new for git may only mean that it was ignored before: a file older than the call was there already
 			const born = await this.host.files.stat(URI.file(f.path)).then(s => s.ctime, () => undefined);
-			return born !== undefined && born < this.callStart - 1000 ? unknown('its content before the command is not known') : NONE;
+			return born !== undefined && born < began - 1000 ? unknown('its content before the command is not known') : NONE;
+		}
+		if (f.before.startsWith(LARGE_FILE_TEXT)) {
+			return unknown(TOO_LARGE);
 		}
 		if (TEXT_NOT_KNOWN.some(t => f.before!.startsWith(t)) || f.before.includes('\uFFFD') || f.before.startsWith('version https://git-lfs')) {
 			return unknown('its content before the command is not known');
@@ -280,8 +347,8 @@ export class RestorePointRun implements IRestoreWatch {
 	// ----- points -----
 
 	/** Keeps a point after a finished item; undefined: nothing changed since the last one. Never throws. */
-	async keep(title: string): Promise<IRestoreKept | undefined> {
-		try {
+	keep(title: string): Promise<IRestoreKept | undefined> {
+		return this.inOrder(async () => {
 			const point = await this.addPoint('item', title);
 			if (!point) {
 				return undefined;
@@ -295,10 +362,7 @@ export class RestorePointRun implements IRestoreWatch {
 			}
 			const notKept = left.length ? `; not kept: ${left.slice(0, 4).map(p => this.named(p)).join(', ')}${left.length > 4 ? ` and ${left.length - 4} more` : ''}` : '';
 			return { line: `${point.n}, ${pointTitle(point)}: ${this.shortNames(kept)}${notKept}`, note: `Restore point ${point.n} kept (${pointTitle(point)})${notKept}.` };
-		} catch (err) {
-			this.saveError ??= errText(err);
-			return undefined;
-		}
+		});
 	}
 
 	private names(paths: readonly string[]): string {
@@ -328,7 +392,7 @@ export class RestorePointRun implements IRestoreWatch {
 			if (entry.never) {
 				continue;
 			}
-			const now = await this.now(path).catch(err => unknown(`could not be read: ${errText(err)}`));
+			const now = await this.now(path);
 			if (now.hash !== before.get(path)) {
 				changed.push([path, now]);
 			}
@@ -355,23 +419,107 @@ export class RestorePointRun implements IRestoreWatch {
 		}
 	}
 
+	// ----- the agent engine (AI-07) -----
+
+	/** IJobHost.points. `wentBack` gets the files that were put back: the list of changes on the card has to follow. */
+	forJob(wentBack: (files: readonly IFileBeforeAfter[]) => void | Promise<void>): IJobPoints {
+		return {
+			keep: title => this.inOrder(async () => {
+				const point = await this.addPoint('job', title);
+				if (point) {
+					await this.save();
+				}
+				return String((point ?? this.newest).n);
+			}),
+			since: (point, paths) => this.order.queue(() => this.since(point, paths)),
+			putBack: async (point, paths) => {
+				const { done, said } = await this.order.queue(() => this.putBack(point, paths));
+				if (done.length) {
+					await wentBack(done);
+				}
+				return said;
+			}
+		};
+	}
+
+	private pointOf(n: unknown): IRestorePoint | undefined {
+		return this.index.points.find(p => p.n === Number(n));
+	}
+
+	/** In a protected location now, or when the run changed it (when nobody can tell: yes). */
+	private async hidden(path: string): Promise<boolean> {
+		return !!this.index.files[path]?.protected || this.host.isProtected(path).catch(() => true);
+	}
+
+	private async since(n: string, paths: readonly string[]): Promise<IFileBeforeAfter[]> {
+		const point = this.pointOf(n);
+		const then = point && contentsAt(this.index, point.n);
+		const out: IFileBeforeAfter[] = [];
+		for (const path of new Set(paths)) {
+			const hidden = await this.hidden(path) ? 'it is in a protected location' : undefined;
+			const old = then && !hidden ? at(then, path) : NOT_KEPT;
+			const now = hidden ? unknown(hidden) : await this.now(path);
+			if (old !== NOT_KEPT && old === now.hash) {
+				continue;
+			}
+			let before: string | undefined;
+			if (old === NOT_KEPT) {
+				before = notKnownThen(hidden ?? (point ? this.index.files[path]?.why ?? 'no copy of it was kept' : `restore point ${n} is not there any more`));
+			} else if (old !== null) {
+				before = (await this.content(old))?.toString() ?? notKnownThen('its copy is gone');
+			}
+			const after = now.hash === NOT_KEPT ? notKnownNow(now.why!) : now.bytes?.toString();
+			out.push({ path, ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}) });
+		}
+		return out;
+	}
+
+	private async putBack(n: string, paths: readonly string[]): Promise<{ readonly done: readonly IFileBeforeAfter[]; readonly said?: string }> {
+		const point = this.pointOf(n);
+		if (!point) {
+			return { done: [], said: `Nothing was put back: restore point ${n} is not there any more (the oldest ones go at ${RESTORE_LIMITS.points} points or ${RESTORE_LIMITS.runBytes / 1024 / 1024} MB).` };
+		}
+		const own: string[] = [];
+		const strange: string[] = [];
+		let hidden = 0;
+		for (const path of new Set(paths)) {
+			if (await this.hidden(path)) {
+				hidden++;
+			} else if (!this.index.files[path]) {
+				strange.push(`${this.host.shown(path)}: no copy of it was kept`);
+			} else {
+				own.push(path);
+			}
+		}
+		const r = await this.goBack(point, own, false);
+		// (what is said is saved with the job: a file in a protected location is not named)
+		const left = [...r.left, ...strange, ...(hidden ? [`${hidden} ${hidden === 1 ? 'file' : 'files'} in protected locations (never copied)`] : [])];
+		const said = [
+			r.failed ?? '',
+			left.length ? `Not put back: ${left.slice(0, 10).join('; ')}${left.length > 10 ? `; and ${left.length - 10} more` : ''}.` : '',
+			r.mixed.length ? this.mixedNote(r.mixed, point.n, r.undo) : ''
+		].filter(Boolean).join(' ');
+		return { done: r.done, ...(said ? { said } : {}) };
+	}
+
 	// ----- the tool -----
 
-	async runTool<R>(args: Readonly<Record<string, unknown>>, check: (path: string) => Promise<IRestorePathCheck<R>>): Promise<IRestoreToolRun | IRestoreRefused<R>> {
+	private async runTool<R>(args: Readonly<Record<string, unknown>>, check: (path: string) => Promise<IRestorePathCheck<R>>, task: string | undefined): Promise<IRestoreToolRun | IRestoreRefused<R>> {
 		const action = String(args.action ?? '').trim();
 		if (action === 'list') {
-			return { data: this.list() };
+			return this.order.queue(async () => ({ data: this.list(task) }));
 		}
 		if (action !== 'compare' && action !== 'restore') {
 			return fail('action must be list, compare or restore.');
 		}
-		const point = this.index.points.find(p => p.n === Number(args.point));
+		const point = this.pointOf(args.point);
+		const noPoint = () => fail(`There is no restore point ${args.point ?? '(point is missing)'}. Points: ${this.index.points.map(p => p.n).join(', ')}.`);
 		if (!point) {
-			return fail(`There is no restore point ${args.point ?? '(point is missing)'}. Points: ${this.index.points.map(p => p.n).join(', ')}.`);
+			return noPoint();
 		}
 		const raw = typeof args.path === 'string' ? args.path.trim() : '';
 		const paths: string[] = [];
-		for (const path of raw ? [raw] : Object.entries(this.index.files).filter(([, f]) => !f.never).map(([p]) => p)) {
+		for (const path of raw ? [raw] : this.changedBy(task).filter(p => !this.index.files[p].never)) {
 			const r = await check(path);
 			if (r.real === undefined) {
 				return { refused: r.refused };
@@ -384,16 +532,23 @@ export class RestorePointRun implements IRestoreWatch {
 		if (!paths.length) {
 			return fail('This run changed no file that could be kept.');
 		}
-		return action === 'compare' ? this.compare(point, paths, !!raw) : this.restore(point, paths);
+		// (another task may have kept points while the paths were checked, and this one went)
+		return this.order.queue(async () => !this.index.points.includes(point) ? noPoint() : action === 'compare' ? this.compare(point, paths, !!raw) : this.restore(point, paths, task));
 	}
 
-	private list(): Record<string, unknown> {
-		const left = Object.entries(this.index.files).filter(([, f]) => f.why).map(([p]) => this.named(p));
-		const used = this.paths.length > 0;
+	/** The files a task changed; without a task: all of the run. */
+	private changedBy(task: string | undefined): string[] {
+		return this.paths.filter(p => !task || Object.hasOwn(this.index.files[p].by ?? {}, task));
+	}
+
+	private list(task: string | undefined): Record<string, unknown> {
+		const paths = this.changedBy(task);
+		const left = paths.filter(p => this.index.files[p].why).map(p => this.named(p));
+		const used = paths.length > 0;
 		return {
 			success: true,
 			points: used ? this.index.points.map(p => `${p.n}: ${pointTitle(p)}${p.kind === 'start' ? '' : ` (${this.names(Object.keys(p.files))})`}`) : [],
-			...(used ? { files_you_changed: this.paths.map(p => this.host.shown(p)) } : { note: 'You changed no file yet.' }),
+			...(used ? { files_you_changed: paths.map(p => this.host.shown(p)) } : { note: 'You changed no file yet.' }),
 			...(left.length ? { some_contents_not_kept: left } : {}),
 			...(this.index.leftOut ? { files_of_earlier_rounds: this.index.leftOut } : {}),
 			...(this.index.more?.length ? { too_many_files: `only the first ${RESTORE_LIMITS.files} are kept, not: ${this.names(this.index.more)}` } : {})
@@ -438,8 +593,36 @@ export class RestorePointRun implements IRestoreWatch {
 		}
 	}
 
-	private async restore(point: IRestorePoint, paths: readonly string[]): Promise<IRestoreToolRun> {
+	private async restore(point: IRestorePoint, paths: readonly string[], task: string | undefined): Promise<IRestoreToolRun> {
 		const n = point.n;
+		const { done, left, mixed, undo, failed } = await this.goBack(point, paths, true, task);
+		if (!done.length) {
+			return failed ? fail(failed) : left.length ? fail(`Nothing was put back. ${left.join('; ')}.`) : { data: { success: true, note: `The files are already as at point ${n}.` } };
+		}
+		const names = done.map(f => `${this.host.shown(f.path)}${f.after === undefined ? ' (removed: it did not exist)' : ''}`);
+		return {
+			data: {
+				success: true, put_back: names, ...(left.length ? { not_put_back: left } : {}),
+				...(mixed.length ? { note: this.mixedNote(mixed, n, undo) } : {}),
+				undo: `restore point ${undo}`
+			},
+			files: done,
+			wentBack: `${n}, ${pointTitle(point)}: ${this.shortNames(done.map(f => f.path))}${left.length ? `; ${left.length} not put back` : ''} (undo: point ${undo})`
+		};
+	}
+
+	private mixedNote(names: readonly string[], n: number, undo: number | undefined): string {
+		return `Changes somebody else made to ${someNames(names)} after point ${n} are gone from the file too; they are in point ${undo}.`;
+	}
+
+	/**
+	 * Puts files back to a point, for the tool (`tool`: its words are for the agent) and for the engine. What somebody else
+	 * changed after the run's last change is left as it is. So is a file that another task than `task` changed after the
+	 * point: its work would be gone (nobody said for which task: a file that more than one changed).
+	 */
+	private async goBack(point: IRestorePoint, paths: readonly string[], tool: boolean, task?: string): Promise<IWentBack> {
+		const n = point.n;
+		const leave = tool ? 'so it was not overwritten. Read it and edit it instead' : 'so it was left as it is';
 		const then = contentsAt(this.index, n);
 		const left: string[] = [];
 		const todo: { path: string; to: RestoreContent; bytes?: VSBuffer; now: Now }[] = [];
@@ -449,19 +632,23 @@ export class RestorePointRun implements IRestoreWatch {
 			if (to !== NOT_KEPT && to === now.hash) {
 				continue;
 			}
-			const last = this.index.files[path].last;
+			const entry = this.index.files[path];
 			const bytes = to !== null && to !== NOT_KEPT ? await this.content(to) : undefined;
-			const why = to === NOT_KEPT || (to !== null && !bytes) ? `its content at point ${n} was not kept${this.index.files[path].why ? ` (${this.index.files[path].why})` : ''}`
-				: now.hash === NOT_KEPT || last === NOT_KEPT ? `its content now cannot be kept first (${now.why ?? this.index.files[path].why ?? 'not known'})`
-					: now.hash !== last ? 'somebody else changed it after your last change, so it was not overwritten. Read it and edit it instead' : undefined;
+			const tasks = changedSince(entry, n);
+			const why = to === NOT_KEPT || (to !== null && !bytes) ? `its content at point ${n} was not kept${entry.why ? ` (${entry.why})` : ''}`
+				: now.hash === NOT_KEPT || entry.last === NOT_KEPT ? `its content now cannot be kept first (${now.why ?? entry.why ?? 'not known'})`
+					: now.hash !== entry.last ? `somebody else changed it after ${tool ? 'your last change' : 'the last change of this run'}, ${leave}`
+						: (task ? tasks.some(t => t !== task) : tasks.length > 1) ? `another task changed it too after point ${n}, ${leave}` : undefined;
 			if (why) {
 				left.push(`${this.host.shown(path)}: ${why}`);
 			} else {
 				todo.push({ path, to, bytes, now });
 			}
 		}
+		const done: IFileBeforeAfter[] = [];
+		const mixed: string[] = [];
 		if (!todo.length) {
-			return left.length ? fail(`Nothing was put back. ${left.join('; ')}.`) : { data: { success: true, note: `The files are already as at point ${n}.` } };
+			return { done, left, mixed };
 		}
 		// going back can be undone: the state now is kept first, or nothing is changed
 		let undo: number;
@@ -469,11 +656,9 @@ export class RestorePointRun implements IRestoreWatch {
 			undo = (await this.addPoint('back', `going back to point ${n}`))?.n ?? this.newest.n;
 			await this.save();
 		} catch (err) {
-			return fail(`Nothing was put back: the files as they are now could not be kept first. Original error: ${errText(err)}`);
+			return { done, left, mixed, failed: `Nothing was put back: the files as they are now could not be kept first. Original error: ${errText(err)}` };
 		}
 		const kept = contentsAt(this.index, undo);
-		const done: IFileBeforeAfter[] = [];
-		const mixed: string[] = [];
 		for (const { path, to, bytes, now } of todo) {
 			const name = this.host.shown(path);
 			if (kept.get(path) !== now.hash) {
@@ -495,25 +680,18 @@ export class RestorePointRun implements IRestoreWatch {
 				if (entry.others !== undefined && entry.others >= n) {
 					mixed.push(name);
 				}
+				if (entry.by) {
+					// what the tasks changed after the point is gone from it
+					entry.by = Object.fromEntries(Object.entries(entry.by).map(([t, last]) => [t, Math.min(last, n - 1)]));
+				}
+				this.mark(path, task);
 				done.push({ path, ...(now.bytes ? { before: now.bytes.toString() } : {}), ...(bytes ? { after: bytes.toString() } : {}) });
 			} catch (err) {
 				left.push(`${name}: could not be written. Original error: ${errText(err)}`);
 			}
 		}
 		await this.save().catch(() => undefined);
-		if (!done.length) {
-			return fail(`Nothing was put back. ${left.join('; ')}.`);
-		}
-		const names = done.map(f => `${this.host.shown(f.path)}${f.after === undefined ? ' (removed: it did not exist)' : ''}`);
-		return {
-			data: {
-				success: true, put_back: names, ...(left.length ? { not_put_back: left } : {}),
-				...(mixed.length ? { note: `Changes somebody else made to ${someNames(mixed)} after point ${n} are gone from the file too; they are in point ${undo}.` } : {}),
-				undo: `restore point ${undo}`
-			},
-			files: done,
-			wentBack: `${n}, ${pointTitle(point)}: ${this.shortNames(done.map(f => f.path))}${left.length ? `; ${left.length} not put back` : ''} (undo: point ${undo})`
-		};
+		return { done, left, mixed, undo };
 	}
 }
 

@@ -16,10 +16,10 @@ import { env as processEnv } from '../../../../base/common/process.js';
 import { AGENT_WORK_GUIDE, isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
 import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
-import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentUsage, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolExchange, IAgentToolOutcome, redactSecret, GOAL_NOT_REACHED_TOOL } from '../common/agentLoop.js';
+import { AgentLoopEvent, AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentUsage, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolExchange, IAgentToolOutcome, INoProgressHost, redactSecret, GOAL_NOT_REACHED_TOOL } from '../common/agentLoop.js';
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, aiAgentRunStartLine, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer, withOwnServerLimits } from '../common/aiAgentConfig.js';
-import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
+import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, IAiAgentChange, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
 import { CODING_TOOL_DEFS, codingGuidance, ICodingToolContext, EDIT_FILE_TOOL, isCodingTool, READ_FILE_TOOL, RUN_COMMAND_TOOL, unifiedDiff } from '../common/codingTools.js';
 import { chatMessageText, COPY_GUIDE, CopyRead, copiedWords, ICopySeenText, isCopyError, prepareCopyArgs, TicketCopySource, withCopyNotes } from '../common/copyValue.js';
 import { isProjectMapTool } from '../common/projectMapTools.js';
@@ -44,7 +44,7 @@ import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_
 import { runAgentLoop } from './agentLoopEngine.js';
 import { notFinishedText } from '../common/approachChange.js';
 import { answeredByConclusion, notDoneItems, unfixedChangesText } from '../common/intentPlan.js';
-import { aiAgentLiveRuns } from './aiAgentLiveRuns.js';
+import { aiAgentLiveRuns, IAiAgentLiveRun } from './aiAgentLiveRuns.js';
 import { resolveAgentModel } from './aiAgentModel.js';
 import { accuracyCheckMessage, accuracyStepText, accuracySummary, accuracyUnverifiedNotice, ANSWER_ACCURACY_ROUNDS, ANSWER_CHECK, ChangeEvidence, checkAnswerAccuracy, ESTIMATE_RULE, EVIDENCE_RULE, modelIdentityLine } from '../common/answerAccuracy.js';
 // CI-193: model routing (the Fast model for look-ups and notes) and the anyagent_explore helper
@@ -62,11 +62,11 @@ import { NO_PROGRESS_NOTE, NoProgressTracker, RepeatedFileReads } from '../commo
 import { answerNotIn, decidedAnswerLanguageOf, languageRuleFor, rewriteRequest, rewriteSystemPrompt } from '../common/answerLanguage.js';
 import { aiAgentOpenWork, toolsUsedOfTrace } from '../common/aiAgentOutput.js';
 import { runCompletionCheck } from './completionCheckRunner.js';
-import { commitName, effectText, RunEvidence } from '../common/runEvidence.js';
+import { commitName, effectText, IChangeCalls, RunEvidence } from '../common/runEvidence.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import { codeWordsOf, extractReferences, IRefSource, SeenInToolResults, isCheckedDocument, judgeReferences, mergeReferenceAnswers, REFERENCE_CHECK, REFERENCE_CHECK_BY, REFERENCE_RECHECKS, referenceCheckMessage, referenceQuery, referenceStepArgs, referenceStepSummary, referenceStepText, referenceUnverifiedNotice } from '../common/referenceCheck.js';
 import { DeliveryCheck } from './deliveryCheckRunner.js';
-import { deliveryText, runShortfall } from '../common/deliveryState.js';
+import { deliveryText, IDeliveryVerdict, runShortfall } from '../common/deliveryState.js';
 import { registerLeftOut } from '../common/leftOutCalls.js';
 import { webAnsweredRequests } from '../../centeredChat/common/webAnsweredRequests.js';
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
@@ -77,6 +77,8 @@ import { withAiAgentTemplatePermission } from '../../workflowsManager/common/wor
  * CI-140: one run of an AI Agent card (ticket run, the card's Run, a workflow node). Builds the card's own system
  * prompt, gives the model only the tools of the ticked groups, checks every call again (aiAgentGuard.ts), masks
  * secrets in tool results, records the steps and returns the run record that is stored on the ticket.
+ * AI-07: a run can have several conversations (today it has one): openCardRun has what they share, its makeWorker what
+ * belongs to one of them.
  */
 
 /** The tools service calls the runner needs. */
@@ -401,144 +403,330 @@ export function guardGrantRequest(grant: GuardGrant, o: { readonly id: string; r
 	}
 }
 
+/** How a conversation ended, for the record of the run. */
+export interface ICardWorkerEnd {
+	/** CI-167: the "not reached" reason the agent gave (report_goal_not_reached). */
+	readonly notReached?: string;
+	/** A JSON card: the accepted answer, and what is wrong with the last one that was not. */
+	readonly jsonAnswer?: { readonly value: unknown };
+	readonly schemaProblem?: string;
+	/** CI-190: its access refusals, and whether they ended it. */
+	readonly access: AccessRefusalTracker;
+	readonly accessStopped: boolean;
+}
+
 /**
- * Runs the card. Never throws: a problem is a record with `stopReason` other than `done` and an `error` (the caller
- * fails the card with it).
+ * AI-07: one conversation of a run, with everything that belongs to it alone: what it read, sent and changed, its
+ * repeats, its evidence, the counters of its checks. Several can go on at the same time, and their models give the same
+ * call ids and turn numbers.
  */
-export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput): Promise<IAiAgentRunRecord> {
-	const startedAt = Date.now();
-	const startProblem = aiAgentStartProblem(input.cardKey, aiAgentLiveRuns.running(), input.agentFramesOnChain);
-	if (startProblem) {
-		return emptyRecord('error', startProblem, startedAt);
-	}
+export interface ICardWorker {
+	readonly name: string;
+	readonly role: string;
+	/** Runs a tool call with every check of the card. */
+	invokeTool(call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome>;
+	/** Everything the loop reports, for the screen and the log. `place.answers`: its text is the answer the user reads (without a place it is). */
+	onEvent(event: AgentLoopEvent, place?: { readonly answers?: boolean }): void;
+	takeToolExchanges(): readonly IAgentToolExchange[];
+	readonly noProgress: Required<Omit<INoProgressHost, 'once'>>;
+	/**
+	 * The checks of a text that need no model call (names that do not exist, files called done without a change, sums):
+	 * what is wrong with it. Each check says so only a few times; after that it leaves a notice, and nothing is wrong.
+	 */
+	checkText(text: string, token: CancellationToken, budget?: IAgentToolBudget, callId?: string): Promise<string | undefined>;
+	/** All checks of its answer: the JSON Schema, checkText, the review of the work and the goal (these two ask the model). */
+	onAnswer(text: string, budget: IAgentToolBudget, token: CancellationToken): Promise<IAgentAnswerReply>;
+	onAnswerSentBack(): void;
+	delivery(): IDeliveryVerdict | undefined;
+	/** What it really did so far, for the check of its text. */
+	did(): { readonly list: string; readonly calls: IChangeCalls };
+	/** The files it read, the newest first. */
+	filesRead(): readonly string[];
+	/** Its loop is over. */
+	end(): ICardWorkerEnd;
+}
+
+/**
+ * Opens a run: what all its conversations share (the model and the tools, what the user allowed, the changed files and
+ * their restore points, the protected locations, the steps, the notices, the log), and `makeWorker` for each of them.
+ * `failed`: it cannot start.
+ */
+export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, live: IAiAgentLiveRun, startedAt: number) {
 	let c = input.config;
-	if (!input.goal.trim()) {
-		// CI-152: the card shows this result (not the one of an earlier run)
-		const noGoal = emptyRecord('error', 'The AI Agent has no goal. Write what it should do in "Goal".', startedAt);
-		aiAgentLiveRuns.ended(input.cardKey, noGoal);
-		return noGoal;
-	}
-	const cts = new CancellationTokenSource(input.token);
-	const live = aiAgentLiveRuns.start(input.cardKey, c.agentMaxSteps ?? 0, cts);
 	const protection = input.protection ?? new RunLogProtection();
 	live.masker = () => protection.masker();
 	live.workflow = input.workflow;
-	let record: IAiAgentRunRecord | undefined;
-	let logged: ((f: (r: AiAgentRunRecorder) => void) => void) | undefined;
-	let lastThinking: (() => string | undefined) | undefined;
+	let model;
 	try {
-		let model;
+		model = await resolveAgentModel(deps.credentials, { credentialId: c.targetCredentialId, providerId: c.targetProvider, modelId: c.targetModel });
+	} catch (err) {
+		return { failed: emptyRecord('error', err instanceof Error ? err.message : String(err), startedAt, c.targetModel, c.targetProvider) };
+	}
+	// CI-212: a model on the user's own server costs nothing per token: steps and tokens have no limit unless the card set
+	// one (a host that does not say what the card set keeps the config's numbers)
+	if (input.limitsSetByCard && isOwnServerKey(model.credential)) {
+		c = withOwnServerLimits(c, input.limitsSetByCard, true);
+		live.maxSteps = c.agentMaxSteps ?? 0;
+	}
+	const allowed = allowedToolIds(c.agentTools);
+	// CI-218: the ticked tools decide the groups sent at first (the file and command tools given only to ask are not)
+	const ticked = new Set(allowed);
+	if (deps.askPermission && deps.coding) {
+		// CI-202: the file, command and component tools are given; a call that needs more than is ticked asks the user
+		[...CODING_TOOL_DEFS.map(t => t.id), RUN_COMPONENT_TOOL].forEach(id => allowed.add(id));
+	}
+	// CI-218: the workflow-as-code tool only when AnyAgent builds workflows by code (BUILD_WORKFLOWS_BY; dev builds: the test variable)
+	if (effectiveBuildMode(!processEnv['VSCODE_DEV'], processEnv[ANYAGENT_AUTOTEST_BUILD_MODE_ENV]) !== 'code') {
+		allowed.delete(WORKFLOW_CODE_TOOL_ID);
+	}
+	// CI-193: anyagent_explore is given below, only when the model is chosen automatically
+	const toolData = [...allowed].filter(id => id !== EXPLORE_TOOL).map(id => deps.tools.getTool(id)).filter((t): t is IToolData => !!t);
+	// CI-218: short descriptions and slim schemas; the full guides come from anyagent_tool_help
+	const tools: IAgentLoopTool[] = toolData.map(slimAgentTool);
+	const toolGroups = { sent: cardToolGroups(tools, ticked) };
+	if (!c.targetModel?.trim() && c.agentAutoModel) {
+		// CI-193: no model picked on the card: the key's Strong model does the strong work (the Default Model when it
+		// belongs to the key; CI-195: not when the Default Model is a small one like a flash model, then the key's
+		// big model; switch off: the model as before)
+		const strong = tierModelsOf(model.credential, defaultModelIdOf(model.credential, deps.credentials.getDefaultModel())).strong;
+		if (strong && strong !== model.provider.model) {
+			model = { ...model, provider: { ...model.provider, model: strong } };
+		}
+	}
+	// CI-236: the card shows plainly what this run really uses (provider and model after the key and the automatic
+	// choice are resolved, thinking, limits)
+	const startLine = aiAgentRunStartLine({ provider: model.provider.providerId, model: model.provider.model, keyName: model.credential?.name, thinkingKnown: isThinkingKnown(model.provider, thinkingApiOf(model.provider.providerId, true)) }, c);
+	live.usedSettings = startLine;
+	aiAgentLiveRuns.changed(input.cardKey);
+	// CI-193: which model does what in this run (the card's switch, the key's Fast model)
+	const routing = agentRoutingFor(model.provider, model.credential, c.agentAutoModel, deps.credentials.getDefaultModel(), deps.priceOf);
+	const exploreToolIds = exploreToolSubset(tools.map(t => t.name));
+	const exploreTools = tools.filter(t => exploreToolIds.includes(t.name));
+	if (routing.active && allowed.has(EXPLORE_TOOL) && canExplore([EXPLORE_TOOL, ...exploreToolIds])) {
+		tools.push({ name: EXPLORE_TOOL, description: EXPLORE_TOOL_DEF.description, inputSchema: EXPLORE_TOOL_DEF.inputSchema });
+	}
+	// CI-141: a JSON answer is given with submit_final_answer and checked against the card's JSON Schema
+	const json = c.agentAnswerFormat === 'json';
+	const schema = json ? parseJsonSchemaText(c.agentAnswerSchema) : { schema: {} };
+	if (schema.error) {
+		return { failed: emptyRecord('error', `${schema.error} Fix "JSON Schema" in the AI Agent settings.`, startedAt, model.provider.model, model.provider.providerId) };
+	}
+	// CI-167: the structured "not reached" ending (every format)
+	tools.push({
+		name: GOAL_NOT_REACHED_TOOL,
+		description: 'Call this ONLY when you cannot reach the goal: give the reason in one plain sentence (e.g. "I have no tool to create tickets."). The run ends and the card fails with this reason. Do not call it when the goal is reached.',
+		inputSchema: { type: 'object', properties: { reason: { type: 'string', description: 'Why the goal cannot be reached, in one plain sentence.' } }, required: ['reason'] }
+	});
+	if (json) {
+		tools.push({
+			name: SUBMIT_FINAL_ANSWER_TOOL,
+			description: 'Give your final answer (call it once, when you are done). The answer is checked against the card\'s JSON Schema; if it does not match, the result says what is wrong: fix it and call this tool again.',
+			inputSchema: { type: 'object', properties: { answer: schema.schema && Object.keys(schema.schema).length > 0 ? schema.schema : { description: 'Your answer as a JSON value (object, list, text, number ...).' } }, required: ['answer'] }
+		});
+	}
+	// CI-192: the project overview of the card's folders (built with no model call; '' when the card may not read files)
+	let projectOverview = '';
+	if (tools.some(t => isCodingTool(t.name)) && deps.coding?.overview) {
 		try {
-			model = await resolveAgentModel(deps.credentials, { credentialId: c.targetCredentialId, providerId: c.targetProvider, modelId: c.targetModel });
-		} catch (err) {
-			record = emptyRecord('error', err instanceof Error ? err.message : String(err), startedAt, c.targetModel, c.targetProvider);
-			return record;
+			projectOverview = await deps.coding.overview();
+		} catch {
+			projectOverview = '';
 		}
-		// CI-212: a model on the user's own server costs nothing per token: steps and tokens have no limit unless the card set
-		// one (a host that does not say what the card set keeps the config's numbers)
-		if (input.limitsSetByCard && isOwnServerKey(model.credential)) {
-			c = withOwnServerLimits(c, input.limitsSetByCard, true);
-			live.maxSteps = c.agentMaxSteps ?? 0;
+	}
+	// CI-259: the contents of the files this run changes are kept, so that the agent can go back
+	const restore = allowed.has(EDIT_FILE_TOOL) ? await deps.coding?.restorePoints?.(input.cardKey, input.resume?.restorePoints).catch(() => undefined) : undefined;
+	if (restore) {
+		tools.push({ ...RESTORE_POINTS_TOOL_DEF, group: 'files' });
+	}
+	const systemPrompt = buildAiAgentSystemPrompt({ ...input, config: c }, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview,
+		modelIdentityLine({ model: model.provider.model, keyName: model.credential?.name, providerId: model.provider.providerId, ownServer: isOwnServerKey(model.credential), auto: !c.targetModel?.trim() && c.agentAutoModel }), deps.coding?.context.readFolders,
+		{ readOnlyFolders: deps.coding?.context.readOnlyFolders, programsLimited: isMacintosh && !!deps.coding?.context.limit });
+	const withPoints = <T extends IAiAgentProgress | undefined>(p: T): T => p && restore ? { ...p, restorePoints: restore.id } : p;
+	const schemaProps = new Map(toolData.map(t => [t.id, Object.keys((t.inputSchema as { properties?: object } | undefined)?.properties ?? {})]));
+	const baseUserMessage = buildAiAgentUserMessage(input.goal, input.contextCards);
+	// UI-187 (ANYAG-0915): the answer language from the card's own Goal and Rules (nothing when they are mixed): every
+	// message AnyAgent adds names it, and an answer clearly in another language gets one rewrite
+	const cardLanguage = decidedAnswerLanguageOf(`${input.goal ?? ''}\n${input.instructions ?? ''}`);
+	const languageRule = languageRuleFor(cardLanguage, 'the language of the goal');
+	const lang = (text: string) => languageRule ? `${text} ${languageRule}` : text;
+	// CI-191: Continue starts from the saved progress
+	const userMessage = input.resume ? buildContinueMessage(baseUserMessage, input.resume) : baseUserMessage;
+	const round = (input.resume?.rounds ?? 0) + 1;
+	if (round > 1) {
+		live.round = round;
+		live.earlierSteps = input.resume?.totals.steps;
+	}
+	const startedWorkflowRunIds = new Set<string>();
+	/** IDs seen in this run's tool calls and results (an answer may name them). */
+	const touchedIds = new Set<string>();
+	let guardCtx: IAiAgentGuardContext = {
+		permissions: c.agentTools,
+		scope: c.agentScope,
+		cardLabel: input.cardLabel,
+		ticketId: input.ticket?.id,
+		ticketFolder: input.ticket?.folder,
+		workspaceFolder: input.workspace?.folder,
+		workspaceCode: input.workspace?.code,
+		chainTicketIds: input.chainTicketIds,
+		startedWorkflowRunIds,
+		resolveTicketFolder: (ref: string) => deps.resolveTicketFolder(ref),
+		templateExists: deps.templateExists ? (moduleId: string) => deps.templateExists!(moduleId) : undefined
+	};
+	const trace: IAiAgentTraceEntry[] = live.trace;
+	/** UI-173: step texts are kept whole (as the model saw them) up to the trace budget, so Copy copies them whole. */
+	let traceChars = 0;
+	const keep = (text: string) => {
+		const whole = protection.maskSeen(text);
+		const kept = cutText(whole, traceTextLimit(traceChars));
+		traceChars += kept.length;
+		if (kept !== whole) {
+			log(r => r.cutTo(kept, whole));
 		}
-		const allowed = allowedToolIds(c.agentTools);
-		// CI-218: the ticked tools decide the groups sent at first (the file and command tools given only to ask are not)
-		const ticked = new Set(allowed);
-		if (deps.askPermission && deps.coding) {
-			// CI-202: the file, command and component tools are given; a call that needs more than is ticked asks the user
-			[...CODING_TOOL_DEFS.map(t => t.id), RUN_COMPONENT_TOOL].forEach(id => allowed.add(id));
-		}
-		// CI-218: the workflow-as-code tool only when AnyAgent builds workflows by code (BUILD_WORKFLOWS_BY; dev builds: the test variable)
-		if (effectiveBuildMode(!processEnv['VSCODE_DEV'], processEnv[ANYAGENT_AUTOTEST_BUILD_MODE_ENV]) !== 'code') {
-			allowed.delete(WORKFLOW_CODE_TOOL_ID);
-		}
-		// CI-193: anyagent_explore is given below, only when the model is chosen automatically
-		const toolData = [...allowed].filter(id => id !== EXPLORE_TOOL).map(id => deps.tools.getTool(id)).filter((t): t is IToolData => !!t);
-		// CI-218: short descriptions and slim schemas; the full guides come from anyagent_tool_help
-		const tools: IAgentLoopTool[] = toolData.map(slimAgentTool);
-		const toolGroups = { sent: cardToolGroups(tools, ticked) };
-		if (!c.targetModel?.trim() && c.agentAutoModel) {
-			// CI-193: no model picked on the card: the key's Strong model does the strong work (the Default Model when it
-			// belongs to the key; CI-195: not when the Default Model is a small one like a flash model, then the key's
-			// big model; switch off: the model as before)
-			const strong = tierModelsOf(model.credential, defaultModelIdOf(model.credential, deps.credentials.getDefaultModel())).strong;
-			if (strong && strong !== model.provider.model) {
-				model = { ...model, provider: { ...model.provider, model: strong } };
+		return kept;
+	};
+	/** CI-264: what a review was given quotes the steps and their results: not kept once the run used something protected. */
+	const checkedArgs = (text: string) => protection.used ? PROTECTED_NOT_RECORDED : keep(text);
+	/** What the model thinks, by the number of its turn in the run. */
+	const thinking = new Map<number, string>();
+	// CI-254: the log of the run; a problem with it never touches the run
+	const recorder = input.runLog ? new AiAgentRunRecorder(raw => input.runLog!.add(raw)) : undefined;
+	const log = (f: (r: AiAgentRunRecorder) => void) => {
+		if (recorder) {
+			try {
+				f(recorder);
+			} catch (err) {
+				input.onLogProblem?.(err);
 			}
 		}
-		// CI-236: the card shows plainly what this run really uses (provider and model after the key and the automatic
-		// choice are resolved, thinking, limits)
-		const startLine = aiAgentRunStartLine({ provider: model.provider.providerId, model: model.provider.model, keyName: model.credential?.name, thinkingKnown: isThinkingKnown(model.provider, thinkingApiOf(model.provider.providerId, true)) }, c);
-		live.usedSettings = startLine;
+	};
+	const lastThinking = () => [...thinking.values()].join('\n\n');
+	input.runLog?.setSecret(model.provider.apiKey);
+	protection.secret = model.provider.apiKey;
+	log(r => r.start({
+		card: input.cardLabel, ticket: input.ticket?.id, goal: input.goal, rules: input.instructions, model: model.provider.model, provider: model.provider.providerId, settings: startLine,
+		limits: { steps: c.agentMaxSteps, seconds: c.agentTimeLimitSec, tokens: c.agentMaxTokens }, round,
+		...(input.resume ? { earlier: { rounds: input.resume.rounds, steps: input.resume.totals.steps, durationMs: input.resume.totals.durationMs, savedAt: input.resume.savedAt, text: input.resume.text } } : {})
+	}));
+	const changed = () => {
+		log(r => r.sync(trace));
 		aiAgentLiveRuns.changed(input.cardKey);
-		// CI-193: which model does what in this run (the card's switch, the key's Fast model)
-		const routing = agentRoutingFor(model.provider, model.credential, c.agentAutoModel, deps.credentials.getDefaultModel(), deps.priceOf);
-		const exploreToolIds = exploreToolSubset(tools.map(t => t.name));
-		const exploreTools = tools.filter(t => exploreToolIds.includes(t.name));
-		if (routing.active && allowed.has(EXPLORE_TOOL) && canExplore([EXPLORE_TOOL, ...exploreToolIds])) {
-			tools.push({ name: EXPLORE_TOOL, description: EXPLORE_TOOL_DEF.description, inputSchema: EXPLORE_TOOL_DEF.inputSchema });
+	};
+	/** CI-188: each file's content before this run first touched it (undefined: it did not exist). */
+	const filesBefore = new Map<string, string | undefined>();
+	/** CI-252: the files commands changed: the text before the run's first change, and now. */
+	const commandChanged = new Map<string, IFileBeforeAfter>();
+	/** CI-201: each file's content after this run's last change (undefined: deleted). */
+	const filesAfter = new Map<string, string | undefined>();
+	/** CI-247: whether the run really changes files (its changes of approach then start again). */
+	const fileProgress = new FileProgress();
+	/** CI-249: a changed file's name: its path inside the first folder, or "<folder>/<path>" inside another folder of the card. */
+	const producedName = (p: string) => {
+		const inFirst = shownPath(p);
+		const other = inFirst === p ? deps.coding?.context.allowedFolders.map(f => f.replace(/[/\\]+$/, '')).find(f => f && (p.startsWith(`${f}/`) || p.startsWith(`${f}\\`))) : undefined;
+		return other ? p.slice(other.length - (other.split(/[/\\]/).pop() ?? '').length) : inFirst;
+	};
+	let commandCount = 0;
+	let componentCount = 0;
+	const firstFolder = deps.coding?.context.allowedFolders[0]?.replace(/[/\\]+$/, '');
+	/** CI-253: the folders the agent may read: the allowed ones and the workspace of its ticket. */
+	const readableFolders = () => [...deps.coding?.context.allowedFolders ?? [], ...deps.coding?.context.readFolders ?? []];
+	const shownPath = (p: string) => firstFolder && (p.startsWith(`${firstFolder}/`) || p.startsWith(`${firstFolder}\\`)) ? p.slice(firstFolder.length + 1) : p;
+	/** CI-216: the reads outside the project the user allowed in this run (the summary lists them). */
+	const outsideReads: string[] = [];
+	/** UI-210: the tokens of the sentences in this run's permission requests. */
+	const wordsUsage: { readonly model: string; readonly usage: IAgentUsage }[] = [];
+	/** CI-217: "Don't ask again in this run" on the 10 s card. */
+	let noWait = false;
+	/**
+	 * CI-202: shows a permission request on the card ("Waiting for your permission") and waits for the click. `turn`: of
+	 * the call that asks (not known: the newest). Every question of the run comes through here, and the card shows one at a
+	 * time: conversations that can ask at the same time need a queue in this place.
+	 */
+	const askOnCard = async (request: IPermissionRequest, token: CancellationToken, why?: string, turn?: number): Promise<IPermissionAnswer> => {
+		live.permissionRequest = request;
+		if (deps.askPermission) {
+			// UI-210: the AI's own sentence for the user, filled into the request while it is shown (it waits for nothing)
+			void fillRequestWords(deps.transport, routing.providerFor('agent.requestWords'), {
+				request, task: protection.maskSeen(input.goal), why: protection.maskSeen(request.why ?? why ?? ''), ...(cardLanguage ? { language: cardLanguage } : {})
+			}, token).then(r => {
+				if (r) {
+					wordsUsage.push({ model: r.provider.model, usage: r.usage });
+				}
+			});
 		}
+		log(r => r.waitStart(request));
+		input.onProgress?.(`Step ${turn ?? live.step} · Waiting for your permission`);
+		changed();
+		let a: IPermissionAnswer = { answer: 'cancelled' };
+		try {
+			a = deps.askPermission ? await deps.askPermission(request, token) : a;
+			return a;
+		} finally {
+			live.permissionRequest = undefined;
+			if (request.kind === 'wait') {
+				// CI-217: the 10 s card leaves no note (the AI is not told about it)
+				noWait ||= !!a.noWaitAgain;
+				log(r => a.marks?.length ? r.waitEnd('Allowed for this call', undefined, true) : r.waitEnd('Ran with the protected items left out'));
+			} else {
+				// CI-216: a protected location is told like any path outside the folders (the steps go back to the model on Continue)
+				// UI-209: " Answered on AnyAgent Web." when the click came from there
+				const note = `Permission: ${permissionNoteText(request, a)}${webAnsweredRequests.suffix(request.id)}`;
+				log(r => r.waitEnd(`${permissionAnswerWords(a)}${webAnsweredRequests.suffix(request.id)}`, note));
+				live.notices.push(note);
+				trace.push({ step: turn ?? live.step, kind: 'notice', text: note });
+			}
+			changed();
+		}
+	};
+	if (deps.askPermission) {
+		deps.coding?.setLimitAsker?.(async (request, stopped) => {
+			const waiting = new CancellationTokenSource(live.cts.token);
+			const poll = mainWindow.setInterval(() => { if (stopped?.()) { waiting.cancel(); } }, 300);
+			try {
+				return await askOnCard(request, waiting.token, request.why);
+			} finally {
+				mainWindow.clearInterval(poll);
+				waiting.dispose();
+			}
+		});
+	}
+	/** The changed files in protected locations: how the list of changes calls them. */
+	const protectedFiles = new Map<string, string>();
+	let taskKnown = false;
+	const checkNotices: string[] = [];
+	/** CI-208: the files this run read (CI-247: a command may change them). */
+	const readFiles = new Set<string>();
+	/** What each conversation read: a change by one makes it out of date in all of them. */
+	const reads = new Set<RepeatedFileReads>();
+	/** Each loop counts its turns from 1; in the run (the steps, the log, the screen) every turn has its own number. */
+	let turns = 0;
+	/** A conversation of this run. `name`: its own ('' for the only one). */
+	const makeWorker = (name: string, role: string): ICardWorker => {
+		/** The turn that runs now: its number in this conversation (the one the model knows) and in the run. */
+		let step = 0;
+		let turn = 0;
+		/** What the model wrote in this turn. The card shows it while it comes when it is the answer the user reads. */
+		let turnText = '';
+		let answers = true;
+		const setTurnText = (text: string) => {
+			turnText = text;
+			if (answers) {
+				live.text = text;
+			}
+		};
+		/** The id of a call where all conversations meet (their models give the same ids). */
+		const idInRun = (id: string) => name ? `${name}/${id}` : id;
+		const inRun = <E extends AgentLoopEvent>(e: E): E => {
+			const { step, call }: { readonly step?: number; readonly call?: IAgentToolCall } = e;
+			return { ...e, ...(step === undefined ? {} : { step: turn }), ...(call ? { call: { ...call, id: idInRun(call.id) } } : {}) };
+		};
 		const exploreGuard = new ExploreRepeatGuard();
 		/** The helper's steps of each anyagent_explore call (shown under that call in the step list). */
 		const exploreSteps = new Map<string, readonly IExploreStep[]>();
-		// CI-141: a JSON answer is given with submit_final_answer and checked against the card's JSON Schema
-		const json = c.agentAnswerFormat === 'json';
-		const schema = json ? parseJsonSchemaText(c.agentAnswerSchema) : { schema: {} };
-		if (schema.error) {
-			record = emptyRecord('error', `${schema.error} Fix "JSON Schema" in the AI Agent settings.`, startedAt, model.provider.model, model.provider.providerId);
-			return record;
-		}
-		// CI-167: the structured "not reached" ending (every format)
-		tools.push({
-			name: GOAL_NOT_REACHED_TOOL,
-			description: 'Call this ONLY when you cannot reach the goal: give the reason in one plain sentence (e.g. "I have no tool to create tickets."). The run ends and the card fails with this reason. Do not call it when the goal is reached.',
-			inputSchema: { type: 'object', properties: { reason: { type: 'string', description: 'Why the goal cannot be reached, in one plain sentence.' } }, required: ['reason'] }
-		});
-		if (json) {
-			tools.push({
-				name: SUBMIT_FINAL_ANSWER_TOOL,
-				description: 'Give your final answer (call it once, when you are done). The answer is checked against the card\'s JSON Schema; if it does not match, the result says what is wrong: fix it and call this tool again.',
-				inputSchema: { type: 'object', properties: { answer: schema.schema && Object.keys(schema.schema).length > 0 ? schema.schema : { description: 'Your answer as a JSON value (object, list, text, number ...).' } }, required: ['answer'] }
-			});
-		}
-		// CI-192: the project overview of the card's folders (built with no model call; '' when the card may not read files)
-		let projectOverview = '';
-		if (tools.some(t => isCodingTool(t.name)) && deps.coding?.overview) {
-			try {
-				projectOverview = await deps.coding.overview();
-			} catch {
-				projectOverview = '';
-			}
-		}
-		// CI-259: the contents of the files this run changes are kept, so that the agent can go back
-		const restore = allowed.has(EDIT_FILE_TOOL) ? await deps.coding?.restorePoints?.(input.cardKey, input.resume?.restorePoints).catch(() => undefined) : undefined;
-		if (restore) {
-			tools.push({ ...RESTORE_POINTS_TOOL_DEF, group: 'files' });
-		}
-		const systemPrompt = buildAiAgentSystemPrompt({ ...input, config: c }, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview,
-			modelIdentityLine({ model: model.provider.model, keyName: model.credential?.name, providerId: model.provider.providerId, ownServer: isOwnServerKey(model.credential), auto: !c.targetModel?.trim() && c.agentAutoModel }), deps.coding?.context.readFolders,
-			{ readOnlyFolders: deps.coding?.context.readOnlyFolders, programsLimited: isMacintosh && !!deps.coding?.context.limit });
-		const withPoints = <T extends IAiAgentProgress | undefined>(p: T): T => p && restore ? { ...p, restorePoints: restore.id } : p;
-		const schemaProps = new Map(toolData.map(t => [t.id, Object.keys((t.inputSchema as { properties?: object } | undefined)?.properties ?? {})]));
 		/** CI-167: the "not reached" reason the agent gave (report_goal_not_reached). */
 		let notReached: string | undefined;
-		const baseUserMessage = buildAiAgentUserMessage(input.goal, input.contextCards);
-		// UI-187 (ANYAG-0915): the answer language from the card's own Goal and Rules (nothing when they are mixed): every
-		// message AnyAgent adds names it, and an answer clearly in another language gets one rewrite
-		const cardLanguage = decidedAnswerLanguageOf(`${input.goal ?? ''}\n${input.instructions ?? ''}`);
-		const languageRule = languageRuleFor(cardLanguage, 'the language of the goal');
-		const lang = (text: string) => languageRule ? `${text} ${languageRule}` : text;
-		// CI-191: Continue starts from the saved progress
-		const userMessage = input.resume ? buildContinueMessage(baseUserMessage, input.resume) : baseUserMessage;
-		const round = (input.resume?.rounds ?? 0) + 1;
-		if (round > 1) {
-			live.round = round;
-			live.earlierSteps = input.resume?.totals.steps;
-		}
-		const startedWorkflowRunIds = new Set<string>();
 		/** The parameters each call was really run with (the trace shows these). */
 		const sentParameters = new Map<string, Record<string, unknown>>();
-		/** IDs seen in this run's tool calls and results (an answer may name them). */
-		const touchedIds = new Set<string>();
 		let jsonAnswer: { value: unknown } | undefined;
 		let schemaProblem: string | undefined;
 		const acceptJson = (value: unknown): string | undefined => {
@@ -550,72 +738,6 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			jsonAnswer = { value };
 			schemaProblem = undefined;
 			return undefined;
-		};
-		let guardCtx: IAiAgentGuardContext = {
-			permissions: c.agentTools,
-			scope: c.agentScope,
-			cardLabel: input.cardLabel,
-			ticketId: input.ticket?.id,
-			ticketFolder: input.ticket?.folder,
-			workspaceFolder: input.workspace?.folder,
-			workspaceCode: input.workspace?.code,
-			chainTicketIds: input.chainTicketIds,
-			startedWorkflowRunIds,
-			resolveTicketFolder: (ref: string) => deps.resolveTicketFolder(ref),
-			templateExists: deps.templateExists ? (moduleId: string) => deps.templateExists!(moduleId) : undefined
-		};
-		const trace: IAiAgentTraceEntry[] = live.trace;
-		/** UI-173: step texts are kept whole (as the model saw them) up to the trace budget, so Copy copies them whole. */
-		let traceChars = 0;
-		const keep = (text: string) => {
-			const whole = protection.maskSeen(text);
-			const kept = cutText(whole, traceTextLimit(traceChars));
-			traceChars += kept.length;
-			if (kept !== whole) {
-				log(r => r.cutTo(kept, whole));
-			}
-			return kept;
-		};
-		/** CI-264: what a review was given quotes the steps and their results: not kept once the run used something protected. */
-		const checkedArgs = (text: string) => protection.used ? PROTECTED_NOT_RECORDED : keep(text);
-		const thinking = new Map<number, string>();
-		// CI-254: the log of the run; a problem with it never touches the run
-		const recorder = input.runLog ? new AiAgentRunRecorder(raw => input.runLog!.add(raw)) : undefined;
-		const log = (f: (r: AiAgentRunRecorder) => void) => {
-			if (recorder) {
-				try {
-					f(recorder);
-				} catch (err) {
-					input.onLogProblem?.(err);
-				}
-			}
-		};
-		logged = log;
-		lastThinking = () => [...thinking.values()].join('\n\n');
-		input.runLog?.setSecret(model.provider.apiKey);
-		protection.secret = model.provider.apiKey;
-		log(r => r.start({
-			card: input.cardLabel, ticket: input.ticket?.id, goal: input.goal, rules: input.instructions, model: model.provider.model, provider: model.provider.providerId, settings: startLine,
-			limits: { steps: c.agentMaxSteps, seconds: c.agentTimeLimitSec, tokens: c.agentMaxTokens }, round,
-			...(input.resume ? { earlier: { rounds: input.resume.rounds, steps: input.resume.totals.steps, durationMs: input.resume.totals.durationMs, savedAt: input.resume.savedAt, text: input.resume.text } } : {})
-		}));
-		const changed = () => {
-			log(r => r.sync(trace));
-			aiAgentLiveRuns.changed(input.cardKey);
-		};
-		/** CI-188: each file's content before this run first touched it (undefined: it did not exist). */
-		const filesBefore = new Map<string, string | undefined>();
-		/** CI-252: the files commands changed: the text before the run's first change, and now. */
-		const commandChanged = new Map<string, IFileBeforeAfter>();
-		/** CI-201: each file's content after this run's last change (undefined: deleted). */
-		const filesAfter = new Map<string, string | undefined>();
-		/** CI-247: whether the run really changes files (its changes of approach then start again). */
-		const fileProgress = new FileProgress();
-		/** CI-249: a changed file's name: its path inside the first folder, or "<folder>/<path>" inside another folder of the card. */
-		const producedName = (p: string) => {
-			const inFirst = shownPath(p);
-			const other = inFirst === p ? deps.coding?.context.allowedFolders.map(f => f.replace(/[/\\]+$/, '')).find(f => f && (p.startsWith(`${f}/`) || p.startsWith(`${f}\\`))) : undefined;
-			return other ? p.slice(other.length - (other.split(/[/\\]/).pop() ?? '').length) : inFirst;
 		};
 		/** CI-249: the commands and ticket runs that passed since the last real change (again without a change is nothing new). */
 		const passedChecks = new Set<string>();
@@ -630,76 +752,21 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			return { ...(made.length ? { realChange: true, made } : {}), ...(fresh ? { passed } : {}) };
 		};
-		let commandCount = 0;
-		let componentCount = 0;
-		const firstFolder = deps.coding?.context.allowedFolders[0]?.replace(/[/\\]+$/, '');
-		/** CI-253: the folders the agent may read: the allowed ones and the workspace of its ticket. */
-		const readableFolders = () => [...deps.coding?.context.allowedFolders ?? [], ...deps.coding?.context.readFolders ?? []];
-		const shownPath = (p: string) => firstFolder && (p.startsWith(`${firstFolder}/`) || p.startsWith(`${firstFolder}\\`)) ? p.slice(firstFolder.length + 1) : p;
-		/** CI-216: the reads outside the project the user allowed in this run (the summary lists them). */
-		const outsideReads: string[] = [];
-		/** UI-210: the tokens of the sentences in this run's permission requests. */
-		const wordsUsage: { readonly model: string; readonly usage: IAgentUsage }[] = [];
-		/** CI-217: "Don't ask again in this run" on the 10 s card. */
-		let noWait = false;
-		/** CI-202: shows a permission request on the card ("Waiting for your permission") and waits for the click. */
-		const askOnCard = async (request: IPermissionRequest, token: CancellationToken, why?: string): Promise<IPermissionAnswer> => {
-			live.permissionRequest = request;
-			if (deps.askPermission) {
-				// UI-210: the AI's own sentence for the user, filled into the request while it is shown (it waits for nothing)
-				void fillRequestWords(deps.transport, routing.providerFor('agent.requestWords'), {
-					request, task: protection.maskSeen(input.goal), why: protection.maskSeen(request.why ?? why ?? ''), ...(cardLanguage ? { language: cardLanguage } : {})
-				}, token).then(r => {
-					if (r) {
-						wordsUsage.push({ model: r.provider.model, usage: r.usage });
-					}
-				});
-			}
-			log(r => r.waitStart(request));
-			input.onProgress?.(`Step ${live.step} · Waiting for your permission`);
-			changed();
-			let a: IPermissionAnswer = { answer: 'cancelled' };
-			try {
-				a = deps.askPermission ? await deps.askPermission(request, token) : a;
-				return a;
-			} finally {
-				live.permissionRequest = undefined;
-				if (request.kind === 'wait') {
-					// CI-217: the 10 s card leaves no note (the AI is not told about it)
-					noWait ||= !!a.noWaitAgain;
-					log(r => a.marks?.length ? r.waitEnd('Allowed for this call', undefined, true) : r.waitEnd('Ran with the protected items left out'));
-				} else {
-					// CI-216: a protected location is told like any path outside the folders (the steps go back to the model on Continue)
-					// UI-209: " Answered on AnyAgent Web." when the click came from there
-					const note = `Permission: ${permissionNoteText(request, a)}${webAnsweredRequests.suffix(request.id)}`;
-					log(r => r.waitEnd(`${permissionAnswerWords(a)}${webAnsweredRequests.suffix(request.id)}`, note));
-					live.notices.push(note);
-					trace.push({ step: live.step, kind: 'notice', text: note });
-				}
-				changed();
-			}
+		/** What this conversation did: its part of `live.changes`, its tool calls, the files it wrote, and those it read (in this order, each time). */
+		let ownChanges: readonly IAiAgentChange[] = [];
+		const ownCalls: IAiAgentTraceEntry[] = [];
+		const wrote = new Set<string>();
+		const read: string[] = [];
+		const change = (add: (list: readonly IAiAgentChange[]) => readonly IAiAgentChange[]) => {
+			live.changes = add(live.changes);
+			ownChanges = add(ownChanges);
 		};
-		if (deps.askPermission) {
-			deps.coding?.setLimitAsker?.(async (request, stopped) => {
-				const waiting = new CancellationTokenSource(cts.token);
-				const poll = mainWindow.setInterval(() => { if (stopped?.()) { waiting.cancel(); } }, 300);
-				try {
-					return await askOnCard(request, waiting.token, request.why);
-				} finally {
-					mainWindow.clearInterval(poll);
-					waiting.dispose();
-				}
-			});
-		}
 		/** CI-217: calls the user ran again after opening access (they reach the AI as normal tool results). */
 		const exchanges: IAgentToolExchange[] = [];
 		let ended = false;
 		/** CI-264: the calls (by id; the reads made for a call are "<id>/copy1") that touch a protected location, and those the user was asked about one for. */
 		const touching = new Set<string>();
 		const askedProtected = new Set<string>();
-		/** The changed files in protected locations: how the list of changes calls them. */
-		const protectedFiles = new Map<string, string>();
-		let taskKnown = false;
 		const judge = async (call: IAgentToolCall, args: Record<string, unknown>, result: string, notRun: boolean): Promise<boolean> => {
 			if (!input.protection) {
 				return false;
@@ -728,8 +795,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			// CI-217: the 10 s card only where it can be shown (and not after "Don't ask again in this run")
 			// CI-247: a command may change the files the run read or changed
 			const watched = call.name === RUN_COMMAND_TOOL ? { watchedFiles: [...new Set([...readFiles, ...filesAfter.keys()])].slice(-WATCHED_FILES_MAX) } : {};
-			const codingContext = () => ({ ...coding.context, ...watched, ...(restore ? { restore } : {}), ...(ask && !noWait ? {} : { protectedWaitMs: 0 }) });
-			restore?.begin();
+			const kept = restore?.begin();
+			const codingContext = () => ({ ...coding.context, ...watched, ...(kept ? { restore: kept } : {}), ...(ask && !noWait ? {} : { protectedWaitMs: 0 }) });
 			const r: Partial<ICodingToolRun> & IAskingRun = ask ? await runAskingPermission({
 				tool: call.name, args: call.args,
 				context: codingContext,
@@ -746,7 +813,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					id: generateUuid(), key: input.cardKey, asker: 'card', who, refusal, tool: call.name, args: call.args, why: call.why,
 					folders: await foldersToOffer(refusal, folder => coding.suggestFolder?.(folder) ?? Promise.resolve(undefined))
 				}),
-				ask: request => askOnCard(request, token, call.why),
+				ask: request => askOnCard(request, token, call.why, turn),
 				confirm: async (request, a) => coding.confirmAnswer ? coding.confirmAnswer(request, a, who) : request.kind !== 'protected',
 				onAnswer: (request, a) => {
 					if (request.kind === 'protected' || a.marks?.length) {
@@ -785,12 +852,13 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			if (r.note) {
 				// CI-216: "Read-only command, allowed automatically" in the steps
-				trace.push({ step: live.step, kind: 'notice', text: r.note });
+				trace.push({ step: turn, kind: 'notice', text: r.note });
 				changed();
 			}
 			if (call.name === READ_FILE_TOOL && !r.isError && typeof call.args.path === 'string' && !/\/(copy\d+|seen)$/.test(call.id)) {
 				// CI-208: a file the AI read (the safety net compares long retyped texts with it)
 				readFiles.add(call.args.path);
+				read.push(call.args.path);
 			}
 			const touched = await judge(call, call.args, maskToolText(r.text), !!r.notRun || !!r.ask);
 			for (const file of r.file ? [r.file] : r.restored?.files ?? []) {
@@ -800,23 +868,24 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				}
 				const before = filesBefore.get(file.path);
 				filesAfter.set(file.path, file.after);
+				wrote.add(file.path);
 				const item = fileChangeItem(file.path, before, file.after, call.name, unifiedDiff(shownPath(file.path), before, file.after), shownPath(file.path));
 				if (input.protection && await protection.holds(file.path)) {
 					const id = protectedFiles.get(file.path) ?? `protected-${protectedFiles.size + 1}`;
 					protectedFiles.set(file.path, id);
-					live.changes = setFileChange(live.changes, id, item && { kind: item.kind, id, title: PROTECTED_NOT_RECORDED, open: item.open, target: '', tool: item.tool, what: item.what });
+					change(list => setFileChange(list, id, item && { kind: item.kind, id, title: PROTECTED_NOT_RECORDED, open: item.open, target: '', tool: item.tool, what: item.what }));
 				} else {
-					live.changes = setFileChange(live.changes, file.path, item);
+					change(list => setFileChange(list, file.path, item));
 				}
 				if (r.restored && commandChanged.has(file.path)) {
 					commandChanged.set(file.path, { ...commandChanged.get(file.path)!, after: file.after });
 				}
 			}
-			await restore?.after([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])]);
+			await kept?.after([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])]);
 			const restoreProblem = restore?.takeProblem();
 			if (restoreProblem) {
 				live.notices.push(restoreProblem);
-				trace.push({ step: live.step, kind: 'notice', text: restoreProblem });
+				trace.push({ step: turn, kind: 'notice', text: restoreProblem });
 				changed();
 			}
 			const commandFiles = (r.commandFiles ?? []).filter(f => f.before !== f.after);
@@ -832,10 +901,12 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			if (r.command) {
 				// CI-251: what the files and git show it changed
 				const effect = maskToolText(effectText(commandFiles.map(f => producedName(f.path)), commits));
-				live.changes = [...live.changes, commandChangeItem(++commandCount, touched ? PROTECTED_NOT_RECORDED : r.command.command, r.command.cwd, r.command.exitCode, r.command.status, effect, classifyCommand(r.command.command, isWindows).kind === 'read')];
+				const item = commandChangeItem(++commandCount, touched ? PROTECTED_NOT_RECORDED : r.command.command, r.command.cwd, r.command.exitCode, r.command.status, effect, classifyCommand(r.command.command, isWindows).kind === 'read');
+				change(list => [...list, item]);
 			}
 			if (r.component) {
-				live.changes = [...live.changes, componentChangeItem(++componentCount, r.component.type, r.component.label, r.component.status, r.component.durationMs)];
+				const item = componentChangeItem(++componentCount, r.component.type, r.component.label, r.component.status, r.component.durationMs);
+				change(list => [...list, item]);
 			}
 			// CI-246: the step says who or what stopped a refused call (no window to ask: a protected location, or a setting)
 			const notRun = r.notRun ?? (!ask && r.ask?.kind === 'protected' ? { by: 'protected' as const } : undefined);
@@ -855,7 +926,6 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		// CI-196: the completion check (by meaning) of each final answer; at most COMPLETION_RECHECKS times back to work
 		let checks = 0;
 		let sentBack = 0;
-		const checkNotices: string[] = [];
 		/** The check's trace entries of a submit_final_answer call (shown after that call's own entry). */
 		const checkStepsOf = new Map<string, IAiAgentTraceEntry[]>();
 		/** CI-201: the step entries of a check: after the submit_final_answer call that gave the answer, else now. */
@@ -874,14 +944,14 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const refIgnored = new Set<string>([...tools.map(t => t.name), ...AGENT_TOOLS.map(t => t.id), ...codeWordsOf([input.goal, input.instructions, ...input.contextCards.map(x => x.value)].join('\n'))]);
 		// CI-214 (ANYAG-0920): names and paths the run's tool results showed (ticket values, settings, listings, files) are real
 		const refSeen = new SeenInToolResults();
-		const checkReferences = async (answerText: string, budget: IAgentToolBudget | undefined, token: CancellationToken, callId?: string): Promise<IAgentAnswerReply | undefined> => {
+		const checkReferences = async (answerText: string, budget: IAgentToolBudget | undefined, token: CancellationToken, callId?: string): Promise<string | undefined> => {
 			const lookUp = deps.coding?.checkReferences;
 			if (!lookUp || !c.agentTools.includes('files.read') || notReached !== undefined || token.isCancellationRequested) {
 				return undefined;
 			}
 			const sources: IRefSource[] = [{ name: 'the final answer', text: answerText }];
 			for (const [p, text] of filesAfter) {
-				if (text !== undefined && isCheckedDocument(p)) {
+				if (wrote.has(p) && text !== undefined && isCheckedDocument(p)) {
 					sources.push({ name: shownPath(p), text });
 				}
 			}
@@ -904,25 +974,25 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			const canGoOn = refSentBack < REFERENCE_RECHECKS && (budget?.stepsLeft === undefined || budget.stepsLeft >= 1) && (budget?.tokensLeft === undefined || budget.tokensLeft > 0);
 			const goesOn = result.missing.length > 0 && canGoOn;
 			const entries: IAiAgentTraceEntry[] = [];
-			if (goesOn && !callId && live.text.trim()) {
+			if (goesOn && !callId && turnText.trim()) {
 				// the answer that was sent back stays in the steps (it is not the final answer)
-				entries.push({ step: live.step, kind: 'text', text: keep(live.text.trim()) });
-				live.text = '';
+				entries.push({ step: turn, kind: 'text', text: keep(turnText.trim()) });
+				setTurnText('');
 			}
-			entries.push({ step: live.step, kind: 'text', args: checkedArgs(referenceStepArgs(result, deps.coding?.context.allowedFolders ?? [])), text: keep(referenceStepText(result, goesOn)), durationMs: Date.now() - started, sub: { tool: REFERENCE_CHECK, model: REFERENCE_CHECK_BY, step: n } });
-			input.onProgress?.(`Step ${live.step} · reference check: ${referenceStepSummary(result, goesOn)}`);
+			entries.push({ step: turn, kind: 'text', args: checkedArgs(referenceStepArgs(result, deps.coding?.context.allowedFolders ?? [])), text: keep(referenceStepText(result, goesOn)), durationMs: Date.now() - started, sub: { tool: REFERENCE_CHECK, model: REFERENCE_CHECK_BY, step: n } });
+			input.onProgress?.(`Step ${turn} · reference check: ${referenceStepSummary(result, goesOn)}`);
 			if (result.missing.length > 0 && !goesOn) {
 				const note = referenceUnverifiedNotice(result);
 				if (!checkNotices.includes(note)) {
 					checkNotices.push(note);
 					live.notices.push(note);
-					entries.push({ step: live.step, kind: 'notice', text: note });
+					entries.push({ step: turn, kind: 'notice', text: note });
 				}
 			}
 			addCheckEntries(entries, callId);
 			if (goesOn) {
 				refSentBack++;
-				return { retry: lang(referenceCheckMessage(result)), backToTools: true };
+				return lang(referenceCheckMessage(result));
 			}
 			return undefined;
 		};
@@ -931,7 +1001,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const changeEvidence = new ChangeEvidence();
 		let accChecks = 0;
 		let accSentBack = 0;
-		const checkAccuracy = (answerText: string, budget: IAgentToolBudget | undefined, callId?: string): IAgentAnswerReply | undefined => {
+		const checkAccuracy = (answerText: string, budget: IAgentToolBudget | undefined, callId?: string): string | undefined => {
 			if (notReached !== undefined || !answerText.trim()) {
 				return undefined;
 			}
@@ -943,42 +1013,42 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			const n = ++accChecks;
 			const goesOn = accSentBack < ANSWER_ACCURACY_ROUNDS && (budget?.stepsLeft === undefined || budget.stepsLeft >= 1) && (budget?.tokensLeft === undefined || budget.tokensLeft > 0);
 			const entries: IAiAgentTraceEntry[] = [];
-			if (goesOn && !callId && live.text.trim()) {
+			if (goesOn && !callId && turnText.trim()) {
 				// the answer that was sent back stays in the steps (it is not the final answer)
-				entries.push({ step: live.step, kind: 'text', text: keep(live.text.trim()) });
-				live.text = '';
+				entries.push({ step: turn, kind: 'text', text: keep(turnText.trim()) });
+				setTurnText('');
 			}
-			entries.push({ step: live.step, kind: 'text', args: 'The final answer: files marked as done, against the commits, diffs and file changes of this run\'s tool results; estimates, against steps x time per step (no model call).', text: keep(accuracyStepText(result, changeEvidence, goesOn)), durationMs: Date.now() - started, sub: { tool: ANSWER_CHECK, model: REFERENCE_CHECK_BY, step: n } });
-			input.onProgress?.(`Step ${live.step} · answer check: ${accuracySummary(result)}`);
+			entries.push({ step: turn, kind: 'text', args: 'The final answer: files marked as done, against the commits, diffs and file changes of this run\'s tool results; estimates, against steps x time per step (no model call).', text: keep(accuracyStepText(result, changeEvidence, goesOn)), durationMs: Date.now() - started, sub: { tool: ANSWER_CHECK, model: REFERENCE_CHECK_BY, step: n } });
+			input.onProgress?.(`Step ${turn} · answer check: ${accuracySummary(result)}`);
 			if (!goesOn) {
 				const note = accuracyUnverifiedNotice(result, changeEvidence);
 				if (!checkNotices.includes(note)) {
 					checkNotices.push(note);
 					live.notices.push(note);
-					entries.push({ step: live.step, kind: 'notice', text: note });
+					entries.push({ step: turn, kind: 'notice', text: note });
 				}
 			}
 			addCheckEntries(entries, callId);
 			if (goesOn) {
 				accSentBack++;
-				return { retry: lang(accuracyCheckMessage(result, changeEvidence)), backToTools: true };
+				return lang(accuracyCheckMessage(result, changeEvidence));
 			}
 			return undefined;
+		};
+		const checkText = async (answerText: string, token: CancellationToken, budget?: IAgentToolBudget, callId?: string): Promise<string | undefined> => {
+			return await checkReferences(answerText, budget, token, callId) ?? checkAccuracy(answerText, budget, callId);
 		};
 		// UI-187 (ANYAG-0915): the tools that only read (a failed one is not a failed change); at most one correction round
 		const readOnlyTools = new Set(AI_AGENT_PERMISSIONS.filter(p => !p.changes).flatMap(p => p.tools));
 		let claimRounds = 0;
 		// CI-251: what the calls really changed, and the failures that were not done again
 		const evidence = new RunEvidence(isWindows);
+		const did = () => ({ list: runActivityList(ownChanges, toolsUsedOfTrace(ownCalls), evidence.failures()), calls: evidence.calls() });
 		const checkAnswer = async (answerText: string, budget: IAgentToolBudget | undefined, token: CancellationToken, callId?: string): Promise<IAgentAnswerReply> => {
 			// CI-201: first the references (free); a run sent back for them is not judged by the model this time
-			const refs = await checkReferences(answerText, budget, token, callId);
-			if (refs?.retry) {
-				return refs;
-			}
-			const accuracy = checkAccuracy(answerText, budget, callId);
-			if (accuracy?.retry) {
-				return accuracy;
+			const wrong = await checkText(answerText, token, budget, callId);
+			if (wrong) {
+				return { retry: wrong, backToTools: true };
 			}
 			if (!deps.checkCompletion || notReached !== undefined || !answerText.trim() || token.isCancellationRequested) {
 				return {};
@@ -986,18 +1056,18 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			// CI-252: are the items really checked, and is nothing left out? (a fresh call that does not see this answer)
 			const review = await delivery.onAnswer(budget, token);
 			const entries: IAiAgentTraceEntry[] = [];
-			if (review.retry && !callId && live.text.trim()) {
+			if (review.retry && !callId && turnText.trim()) {
 				// the answer that was sent back stays in the steps (it is not the final answer)
-				entries.push({ step: live.step, kind: 'text', text: keep(live.text.trim()) });
-				live.text = '';
+				entries.push({ step: turn, kind: 'text', text: keep(turnText.trim()) });
+				setTurnText('');
 			}
 			if (review.entry) {
-				entries.push({ step: live.step, kind: 'text', ...review.entry, args: checkedArgs(review.entry.args ?? ''), text: keep(review.entry.text ?? '') });
-				input.onProgress?.(`Step ${live.step} · review of the work (${review.entry.sub?.model})`);
+				entries.push({ step: turn, kind: 'text', ...review.entry, args: checkedArgs(review.entry.args ?? ''), text: keep(review.entry.text ?? '') });
+				input.onProgress?.(`Step ${turn} · review of the work (${review.entry.sub?.model})`);
 				if (review.notice && !checkNotices.includes(review.notice)) {
 					checkNotices.push(review.notice);
 					live.notices.push(review.notice);
-					entries.push({ step: live.step, kind: 'notice', text: review.notice });
+					entries.push({ step: turn, kind: 'notice', text: review.notice });
 				}
 			}
 			if (entries.length) {
@@ -1016,7 +1086,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				goal: input.goal,
 				rules: input.instructions,
 				answer: answerText,
-				did: runActivityList(live.changes, toolsUsedOfTrace(trace), evidence.failures()),
+				did: did().list,
 				...(cardLanguage ? { language: cardLanguage } : {})
 			}, token);
 			const subUsage: Record<string, IAgentUsage> | undefined = run.usage ? { [run.model]: run.usage } : undefined;
@@ -1029,13 +1099,13 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			// CI-252: after the review sent the agent back, only an untrue claim does so again (one limit for the rounds of a run)
 			const goesOn = !!verdict && !verdict.done && canGoOn && (verdict.falseClaim ? claimRounds < FALSE_CLAIM_CORRECTIONS : !delivery.wentBack);
 			const entries: IAiAgentTraceEntry[] = [];
-			if (goesOn && !callId && live.text.trim()) {
+			if (goesOn && !callId && turnText.trim()) {
 				// the answer that was sent back stays in the steps (it is not the final answer)
-				entries.push({ step: live.step, kind: 'text', text: keep(live.text.trim()) });
-				live.text = '';
+				entries.push({ step: turn, kind: 'text', text: keep(turnText.trim()) });
+				setTurnText('');
 			}
-			entries.push({ step: live.step, kind: 'text', args: checkedArgs(run.request), text: keep(`${completionStepText(verdict, run.error)}${confirmed?.ignored ? `\n${FALSE_CLAIM_IGNORED}` : ''}`), ...(run.error ? { isError: true } : {}), durationMs: run.durationMs, sub: { tool: COMPLETION_CHECK, model: run.model, step: n } });
-			input.onProgress?.(`Step ${live.step} · completion check (${run.model})`);
+			entries.push({ step: turn, kind: 'text', args: checkedArgs(run.request), text: keep(`${completionStepText(verdict, run.error)}${confirmed?.ignored ? `\n${FALSE_CLAIM_IGNORED}` : ''}`), ...(run.error ? { isError: true } : {}), durationMs: run.durationMs, sub: { tool: COMPLETION_CHECK, model: run.model, step: n } });
+			input.onProgress?.(`Step ${turn} · completion check (${run.model})`);
 			// UI-186 (ANYAG-0905): an answer that says a change was made that failed or was never made gets a notice (like
 			// the CI-141 warning of tickets the run never touched)
 			if (verdict?.falseClaim) {
@@ -1043,7 +1113,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				if (!(unsure && goesOn) && !checkNotices.includes(warning)) {
 					checkNotices.push(warning);
 					live.notices.push(warning);
-					entries.push({ step: live.step, kind: 'notice', text: warning });
+					entries.push({ step: turn, kind: 'notice', text: warning });
 				}
 			}
 			let note: string | undefined;
@@ -1055,7 +1125,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			if (note && !checkNotices.includes(note)) {
 				checkNotices.push(note);
 				live.notices.push(note);
-				entries.push({ step: live.step, kind: 'notice', text: note });
+				entries.push({ step: turn, kind: 'notice', text: note });
 			}
 			addCheckEntries(entries, callId);
 			if (goesOn) {
@@ -1074,7 +1144,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			timeline: () => live.intent, changes: () => live.changes ?? [],
 			shown: producedName,
 			commandFiles: () => commandChanged,
-			ownFiles: () => ({ created: [...filesBefore].filter(([, text]) => text === undefined).map(([p]) => p), changed: [...filesAfter.keys()], read: [...readFiles] }),
+			ownFiles: () => ({ created: [...filesBefore].filter(([, text]) => text === undefined).map(([p]) => p), changed: [...filesAfter.keys()], read: [...new Set(read)] }),
 			readTools: deps.coding && c.agentTools.includes('files.read') ? tools.filter(t => isCodingTool(t.name)) : [],
 			// (never a permission request: what the card may not read is left out of the review)
 			read: async (tool, args, token) => {
@@ -1092,10 +1162,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		// when the model no longer has the earlier result in full); calls in a row that bring nothing new get a note, then the loop changes the
 		// approach (CI-247, approachChange.ts)
 		const fileReads = new RepeatedFileReads({ keepRecent: AGENT_LONG_RUN_STUBS.keepRecent, maxChars: AGENT_LONG_RUN_STUBS.headChars }, languageRule);
+		reads.add(fileReads);
 		const noProgress = new NoProgressTracker();
 		const invokeTool = async (call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome> => {
 			const ends = call.name === GOAL_NOT_REACHED_TOOL || call.name === SUBMIT_FINAL_ANSWER_TOOL;
-			const repeat = ends ? undefined : fileReads.check(call.name, call.args, live.step);
+			const repeat = ends ? undefined : fileReads.check(call.name, call.args, step);
 			if (repeat?.kind === 'block') {
 				const remind = noProgress.onResult(call.name, repeat.text, true, call.args) === 'remind';
 				return { text: remind ? `${repeat.text}\n\n${lang(NO_PROGRESS_NOTE)}` : repeat.text, blocked: repeat.text, notRun: { by: 'skipped' } };
@@ -1106,7 +1177,10 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				refSeen.add(outcome.text, !!outcome.isError || !!outcome.blocked, call.args);
 				evidence.record({ tool: call.name, args: call.args, text: outcome.text, failed: !!outcome.isError || !!outcome.blocked, readOnly: readOnlyTools.has(call.name) || call.name === EXPLORE_TOOL || isRestoreLookup(call.name, call.args), files: outcome.changedFiles, commits: outcome.commits });
 				changeEvidence.add(call.name, call.args, outcome.text, !!outcome.isError || !!outcome.blocked);
-				fileReads.record(call.name, call.args, outcome.text, live.step, !!outcome.isError || !!outcome.blocked, readOnlyTools.has(call.name) || isRestoreLookup(call.name, call.args));
+				const onlyReads = readOnlyTools.has(call.name) || isRestoreLookup(call.name, call.args);
+				for (const r of onlyReads ? [fileReads] : reads) {
+					r.record(call.name, call.args, outcome.text, step, !!outcome.isError || !!outcome.blocked, onlyReads);
+				}
 				if (outcome.realChange) {
 					// CI-247: something new, also when the tool's own words are the same (an edit of the same file)
 					noProgress.restart();
@@ -1126,7 +1200,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			// CI-202: with asking, a refusal is answered by the user (the run goes on); without it (no window) the old stop
 			const refusal: IAccessRefusal | undefined = deps.askPermission ? undefined : parseAccessRefusal(outcome.text);
-			if (access.record(live.step, refusal)) {
+			if (access.record(turn, refusal)) {
 				// the refusals repeat, or the agent goes on after it was told to stop: the run ends (goal not reached)
 				accessStopped = true;
 				return { ...outcome, final: true };
@@ -1153,7 +1227,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
 				for (const grant of grants) {
 					const request = guardGrantRequest(grant, { id: generateUuid(), key: input.cardKey, who, tool: call.name, args: call.args, error: refused, workspace: input.workspace?.code });
-					const a = await askOnCard(request, token, call.why);
+					const a = await askOnCard(request, token, call.why, turn);
 					if (!isAllowAnswer(a)) {
 						return { ok: false, outcome: refusedRun(request, a) };
 					}
@@ -1175,8 +1249,6 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			return { ok: true, callCtx };
 		};
-		/** CI-208: the files this run read (the safety net compares long retyped texts with them). */
-		const readFiles = new Set<string>();
 		const readCopyFile = async (path: string, token: CancellationToken, id: string): Promise<CopyRead> => {
 			const r = await runCoding({ id, name: READ_FILE_TOOL, args: { path, whole_text: true } }, token);
 			try {
@@ -1231,7 +1303,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 							out.push({ label: `the card value "${c.label}"`, text: c.value, copy: { ticket_id: own, field: c.label } });
 						}
 					}
-					for (const path of readFiles) {
+					for (const path of new Set(read)) {
 						const r = await readCopyFile(path, token, `${call.id}/seen`);
 						if (!isCopyError(r)) {
 							out.push({ label: `the file "${path}"`, text: r.text, copy: { file: path } });
@@ -1247,7 +1319,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			if (said.length) {
 				const note = `${said.join('. ')}.`;
 				live.notices.push(note);
-				trace.push({ step: live.step, kind: 'notice', text: note });
+				trace.push({ step: turn, kind: 'notice', text: note });
 				changed();
 			}
 			return { ok: true, call: { ...call, args: prepared.args }, notes: prepared.notes };
@@ -1311,7 +1383,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					allowedFolders: readableFolders(),
 					guard: exploreGuard,
 					invoke: (sub, t) => invokeJudged({ ...sub, id: `${call.id}/${sub.id}` }, t),
-					onStep: s => input.onProgress?.(`Step ${live.step} · ${EXPLORE_TOOL} (${s.model}) · ${s.tool ?? 'answer'}`)
+					onStep: s => input.onProgress?.(`Step ${turn} · ${EXPLORE_TOOL} (${s.model}) · ${s.tool ?? 'answer'}`)
 				}, call.args, token, budget);
 				exploreSteps.set(call.id, run.steps);
 				return { ...run.outcome, text: maskToolText(run.outcome.text) };
@@ -1338,9 +1410,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				sentParameters.set(call.id, parameters);
 				const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
 				// CI-203 (B5): an AI-written Shell script in a ticket this agent runs asks a person's Confirm on the card
-				const askShell = deps.askPermission ? async (shell: IShellConfirmAsk) => askOnCard(buildShellConfirmRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, shell }), token, call.why) : undefined;
+				const askShell = deps.askPermission ? async (shell: IShellConfirmAsk) => askOnCard(buildShellConfirmRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, shell }), token, call.why, turn) : undefined;
 				const invokeOnce = async (params: Record<string, unknown>) => {
-					const invocation = { callId: call.id || generateUuid(), toolId: call.name, parameters: params, context: undefined };
+					const invocation = { callId: idInRun(call.id || generateUuid()), toolId: call.name, parameters: params, context: undefined };
 					return toolResultText(await (deps.invokeWithCallChain?.(call.name, params, token, askShell) ?? runNoting(deps.coding?.context.limit, limit => limitsOfToolCalls.during(invocation.callId, limit, () => deps.tools.invokeTool(invocation, async t => Math.ceil(t.length / 4), token)))));
 				};
 				// CI-203 (D3 / D5): a tool that needs the user's OK (unlock a canvas, high-risk card permissions) asks on the card
@@ -1348,7 +1420,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				const invokeAsking = (params: Record<string, unknown>) => deps.askPermission ? runAskingToolApproval({
 					args: params, run: invokeOnce,
 					ask: async need => {
-						const a = await askOnCard(toolApprovalRequest(need, { id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: params }), token, call.why);
+						const a = await askOnCard(toolApprovalRequest(need, { id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: params }), token, call.why, turn);
 						return a.answer === 'cancelled' ? 'cancelled' : isAllowAnswer(a) ? 'allow' : 'deny';
 					}
 				}) : invokeOnce(params);
@@ -1365,7 +1437,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					// CI-216: a file to attach in a protected location asks with the identity check
 					special: async result => requestForAsk(result as Partial<ICodingToolRun> & { text: string }, { id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: parameters, why: call.why, protectedWaitMs: coding.context.protectedWaitMs }),
 					confirm: async (request, a) => coding.confirmAnswer ? coding.confirmAnswer(request, a, who) : request.kind !== 'protected',
-					ask: request => askOnCard(request, token, call.why),
+					ask: request => askOnCard(request, token, call.why, turn),
 					onAnswer: request => {
 						if (request.kind === 'protected') {
 							askedProtected.add(call.id);
@@ -1382,7 +1454,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 					// CI-141: "What the agent changed" comes only from calls that ran and succeeded
 					const found = changesFromToolResult(call.name, parameters, text);
 					if (found.length > 0) {
-						live.changes = mergeAiAgentChanges(live.changes, found);
+						change(list => mergeAiAgentChanges(list, found));
 					}
 					// CI-249: ticket and template changes count like file changes
 					const ran = found.filter(f => f.kind === 'ran' && f.open === 'ticket');
@@ -1426,6 +1498,171 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}
 			return check;
 		};
+		return {
+			name, role, invokeTool,
+			// CI-217: calls the user ran again after "Allow access…" (as normal tool calls and results)
+			takeToolExchanges: () => exchanges.splice(0),
+			// CI-247: the calls only repeat what the agent already has: the loop changes the approach and goes on
+			noProgress: {
+				repeated: () => noProgress.repeated,
+				restart: () => { noProgress.restart(); fileReads.approachChanged(); },
+				repeating: () => noProgress.repeatsInARow > 0,
+				bind: holds => { fileReads.bind(holds); noProgress.bind(holds); }
+			},
+			// UI-190: the loop asked the agent to fix a wrong change first: the answer it had written stays in the steps
+			onAnswerSentBack: () => {
+				if (turnText.trim()) {
+					trace.push({ step: turn, kind: 'text', text: keep(turnText.trim()) });
+					setTurnText('');
+					changed();
+				}
+			},
+			delivery: () => delivery.result,
+			onAnswer: async (text: string, budget: IAgentToolBudget, token: CancellationToken): Promise<IAgentAnswerReply> => {
+				const reply = await answerReply(text, budget, token);
+				if (reply.retry !== undefined) {
+					noProgress.onResult('your answer, which was not accepted', '', true);
+				}
+				return reply;
+			},
+			onEvent: (e, place) => {
+				answers = !place || !!place.answers;
+				if (e.kind === 'step_start') {
+					step = e.step;
+					turn = ++turns;
+				}
+				if (e.kind !== 'tool_call') {
+					log(r => r.event(inRun(e), e.kind === 'tool_result' ? sentParameters.get(e.call.id) : undefined));
+				}
+				switch (e.kind) {
+					case 'step_start':
+						live.step = turn;
+						setTurnText('');
+						input.onProgress?.(`Step ${turn}${c.agentMaxSteps ? ` of ${c.agentMaxSteps}` : ''}`);
+						break;
+					case 'text_delta':
+						setTurnText(turnText + e.text);
+						break;
+					case 'thinking':
+						thinking.set(turn, (thinking.get(turn) ?? '') + e.text);
+						return;
+					case 'tool_call': {
+						const thought = thinking.get(turn);
+						if (thought && thought.trim()) {
+							trace.push({ step: turn, kind: 'thinking', text: keep(thought.trim()) });
+							thinking.delete(turn);
+						}
+						if (turnText.trim()) {
+							trace.push({ step: turn, kind: 'text', text: keep(turnText.trim()) });
+							setTurnText('');
+						}
+						// (what it thought and said comes before the call)
+						log(r => { r.sync(trace); r.event(inRun(e)); });
+						input.onProgress?.(`Step ${turn}${c.agentMaxSteps ? ` of ${c.agentMaxSteps}` : ''} · ${e.call.name}`);
+						break;
+					}
+					case 'tool_result':
+						live.toolCalls++;
+						if (e.call.name === TOOL_HELP_TOOL || e.call.argsProblem) {
+							// CI-247: these calls never reach invokeTool, but they can repeat for ever too
+							noProgress.onResult(e.call.name, e.outcome.text, !!e.call.argsProblem, e.call.argsProblem ? undefined : e.call.args);
+						}
+						ownCalls.push({
+							step: turn,
+							// CI-246: a call the user (or no answer) stopped was not run either
+							kind: e.outcome.blocked || e.outcome.notRun ? 'blocked' : 'tool',
+							tool: e.call.name,
+							// CI-175: arguments that were not valid JSON: what the AI sent (the call was not run)
+							args: e.outcome.protected ? PROTECTED_NOT_RECORDED : keep(maskToolText(e.call.argsProblem ? e.call.argsProblem.raw : JSON.stringify(sentParameters.get(e.call.id) ?? e.call.args))),
+							text: e.outcome.protected ? PROTECTED_NOT_RECORDED : keep(e.call.argsProblem ? `${toolArgsProblemSummary(e.call.argsProblem)}, so the tool was not run.\nOriginal error: ${e.call.argsProblem.parserError}` : (e.outcome.blocked ?? e.outcome.text)),
+							...(e.outcome.isError && !e.outcome.blocked && !e.outcome.notRun ? { isError: true } : {}),
+							...(e.outcome.notRun ? { notRun: e.outcome.notRun } : {}),
+							durationMs: e.durationMs
+						});
+						trace.push(ownCalls.at(-1)!);
+						// CI-193: the helper's own steps, nested under its call (each with the model that made it)
+						for (const s of exploreSteps.get(e.call.id) ?? []) {
+							trace.push({ step: turn, kind: s.kind, ...(s.tool ? { tool: s.tool } : {}), ...(s.args !== undefined ? { args: s.protected ? PROTECTED_NOT_RECORDED : keep(maskToolText(s.args)) } : {}), ...(s.text !== undefined ? { text: s.protected ? PROTECTED_NOT_RECORDED : keep(maskToolText(s.text)) } : {}), ...(s.isError ? { isError: true } : {}), ...(s.durationMs !== undefined ? { durationMs: s.durationMs } : {}), sub: { tool: EXPLORE_TOOL, model: s.model, step: s.step } });
+						}
+						exploreSteps.delete(e.call.id);
+						// CI-196: the completion check of a submitted answer
+						trace.push(...(checkStepsOf.get(e.call.id) ?? []));
+						checkStepsOf.delete(e.call.id);
+						break;
+					case 'notice':
+						live.notices.push(e.text);
+						trace.push({ step: turn, kind: 'notice', text: e.text });
+						break;
+					case 'reach': {
+						const over = e.reach.state === 'reached' || e.reach.state === 'gave_up';
+						live.reach = over ? undefined : e.reach;
+						if (over) {
+							trace.push({ step: Math.max(1, turn), kind: 'notice', text: `${reachStepText(e.reach, Date.now())}\nOriginal error: ${e.reach.error}` });
+						}
+						input.onProgress?.(over ? `Step ${Math.max(1, turn)}` : reachStatusText(e.reach, Date.now()));
+						break;
+					}
+					case 'usage':
+						// (a loop's own total is only a part of the run's)
+						live.tokens += e.usage.input + e.usage.output;
+						live.cached = (live.cached ?? 0) + (e.usage.cached ?? 0) || undefined;
+						break;
+					case 'intent':
+						// UI-188: the plan and its timeline (the card's run view draws it)
+						live.intent = e.timeline;
+						break;
+				}
+				changed();
+			},
+			checkText, did,
+			filesRead: () => [...new Set([...read].reverse())],
+			end: () => {
+				ended = true;
+				reads.delete(fileReads);
+				return { notReached, jsonAnswer, schemaProblem, access, accessStopped };
+			}
+		};
+	};
+	return {
+		c, model, json, allowed, tools, toolGroups, routing, restore, withPoints, systemPrompt, baseUserMessage, userMessage, cardLanguage, languageRule, round, startLine,
+		protection, trace, changed, firstFolder, outsideReads, wordsUsage, checkNotices, touchedIds, log, lastThinking, makeWorker
+	};
+}
+
+/**
+ * Runs the card. Never throws: a problem is a record with `stopReason` other than `done` and an `error` (the caller
+ * fails the card with it).
+ */
+export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput): Promise<IAiAgentRunRecord> {
+	const startedAt = Date.now();
+	const startProblem = aiAgentStartProblem(input.cardKey, aiAgentLiveRuns.running(), input.agentFramesOnChain);
+	if (startProblem) {
+		return emptyRecord('error', startProblem, startedAt);
+	}
+	if (!input.goal.trim()) {
+		// CI-152: the card shows this result (not the one of an earlier run)
+		const noGoal = emptyRecord('error', 'The AI Agent has no goal. Write what it should do in "Goal".', startedAt);
+		aiAgentLiveRuns.ended(input.cardKey, noGoal);
+		return noGoal;
+	}
+	const cts = new CancellationTokenSource(input.token);
+	const live = aiAgentLiveRuns.start(input.cardKey, input.config.agentMaxSteps ?? 0, cts);
+	let record: IAiAgentRunRecord | undefined;
+	let logged: ((f: (r: AiAgentRunRecorder) => void) => void) | undefined;
+	let lastThinking: (() => string | undefined) | undefined;
+	try {
+		const run = await openCardRun(deps, input, live, startedAt);
+		if (run.failed) {
+			record = run.failed;
+			return record;
+		}
+		const {
+			c, model, json, allowed, tools, toolGroups, routing, restore, withPoints, systemPrompt, baseUserMessage, userMessage, cardLanguage, languageRule, round, startLine,
+			protection, trace, changed, firstFolder, outsideReads, wordsUsage, checkNotices, touchedIds
+		} = run;
+		logged = run.log;
+		lastThinking = run.lastThinking;
+		const worker = run.makeWorker('', 'executor');
 		// CI-247: a model on the user's own server folds its steps into notes only near its real context size
 		const contextTokens = isOwnServerKey(model.credential) ? await serverContextTokens(deps.transport, model.provider, cts.token) : undefined;
 		const result = await runAgentLoop(deps.transport, {
@@ -1454,16 +1691,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			// CI-193: the run's own notes are written by the Fast model; several explore calls of a step run together
 			...(routing.active ? { systemProvider: routing.providerFor('agent.notes'), parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {})
 		}, {
-			invokeTool,
-			// CI-217: calls the user ran again after "Allow access…" (as normal tool calls and results)
-			takeToolExchanges: () => exchanges.splice(0),
-			// CI-247: the calls only repeat what the agent already has: the loop changes the approach and goes on
-			noProgress: {
-				repeated: () => noProgress.repeated,
-				restart: () => { noProgress.restart(); fileReads.approachChanged(); },
-				repeating: () => noProgress.repeatsInARow > 0,
-				bind: holds => { fileReads.bind(holds); noProgress.bind(holds); }
-			},
+			invokeTool: worker.invokeTool,
+			takeToolExchanges: worker.takeToolExchanges,
+			noProgress: worker.noProgress,
 			// CI-259: a restore point after each finished item; the reminder when the task asks for commits
 			...(restore ? { onItemFinished: async (item: string) => restore.keep((await protection.masker())(item)), ...(allowed.has(RUN_COMMAND_TOOL) ? { notCommitted: () => restore.notCommitted() } : {}) } : {}),
 			// CI-248: the progress is saved while the run goes on, so a crash or restart does not lose it
@@ -1477,106 +1707,12 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				const saved: IAiAgentRunInProgress = { version: 1, startedAt: new Date(startedAt).toISOString(), savedAt: progress.savedAt, steps: s.steps, toolCalls: s.toolCalls, model: model.provider.model, provider: model.provider.providerId, whatWasDone: maskSecretsInTextForWeb(redactSecret(done, model.provider.apiKey)), progress };
 				return mapRecordTexts(saved, await protection.masker());
 			}) : undefined,
-			// UI-190: the loop asked the agent to fix a wrong change first: the answer it had written stays in the steps
-			onAnswerSentBack: () => {
-				if (live.text.trim()) {
-					trace.push({ step: live.step, kind: 'text', text: keep(live.text.trim()) });
-					live.text = '';
-					changed();
-				}
-			},
-			delivery: () => delivery.result,
-			onAnswer: async (text: string, budget: IAgentToolBudget, token: CancellationToken): Promise<IAgentAnswerReply> => {
-				const reply = await answerReply(text, budget, token);
-				if (reply.retry !== undefined) {
-					noProgress.onResult('your answer, which was not accepted', '', true);
-				}
-				return reply;
-			},
-			onEvent: e => {
-				if (e.kind !== 'tool_call') {
-					log(r => r.event(e, e.kind === 'tool_result' ? sentParameters.get(e.call.id) : undefined));
-				}
-				switch (e.kind) {
-					case 'step_start':
-						live.step = e.step;
-						live.text = '';
-						input.onProgress?.(`Step ${e.step}${c.agentMaxSteps ? ` of ${c.agentMaxSteps}` : ''}`);
-						break;
-					case 'text_delta':
-						live.text += e.text;
-						break;
-					case 'thinking':
-						thinking.set(e.step, (thinking.get(e.step) ?? '') + e.text);
-						return;
-					case 'tool_call': {
-						const thought = thinking.get(e.step);
-						if (thought && thought.trim()) {
-							trace.push({ step: e.step, kind: 'thinking', text: keep(thought.trim()) });
-							thinking.delete(e.step);
-						}
-						if (live.text.trim()) {
-							trace.push({ step: e.step, kind: 'text', text: keep(live.text.trim()) });
-							live.text = '';
-						}
-						// (what it thought and said comes before the call)
-						log(r => { r.sync(trace); r.event(e); });
-						input.onProgress?.(`Step ${e.step}${c.agentMaxSteps ? ` of ${c.agentMaxSteps}` : ''} · ${e.call.name}`);
-						break;
-					}
-					case 'tool_result':
-						live.toolCalls++;
-						if (e.call.name === TOOL_HELP_TOOL || e.call.argsProblem) {
-							// CI-247: these calls never reach invokeTool, but they can repeat for ever too
-							noProgress.onResult(e.call.name, e.outcome.text, !!e.call.argsProblem, e.call.argsProblem ? undefined : e.call.args);
-						}
-						trace.push({
-							step: e.step,
-							// CI-246: a call the user (or no answer) stopped was not run either
-							kind: e.outcome.blocked || e.outcome.notRun ? 'blocked' : 'tool',
-							tool: e.call.name,
-							// CI-175: arguments that were not valid JSON: what the AI sent (the call was not run)
-							args: e.outcome.protected ? PROTECTED_NOT_RECORDED : keep(maskToolText(e.call.argsProblem ? e.call.argsProblem.raw : JSON.stringify(sentParameters.get(e.call.id) ?? e.call.args))),
-							text: e.outcome.protected ? PROTECTED_NOT_RECORDED : keep(e.call.argsProblem ? `${toolArgsProblemSummary(e.call.argsProblem)}, so the tool was not run.\nOriginal error: ${e.call.argsProblem.parserError}` : (e.outcome.blocked ?? e.outcome.text)),
-							...(e.outcome.isError && !e.outcome.blocked && !e.outcome.notRun ? { isError: true } : {}),
-							...(e.outcome.notRun ? { notRun: e.outcome.notRun } : {}),
-							durationMs: e.durationMs
-						});
-						// CI-193: the helper's own steps, nested under its call (each with the model that made it)
-						for (const s of exploreSteps.get(e.call.id) ?? []) {
-							trace.push({ step: e.step, kind: s.kind, ...(s.tool ? { tool: s.tool } : {}), ...(s.args !== undefined ? { args: s.protected ? PROTECTED_NOT_RECORDED : keep(maskToolText(s.args)) } : {}), ...(s.text !== undefined ? { text: s.protected ? PROTECTED_NOT_RECORDED : keep(maskToolText(s.text)) } : {}), ...(s.isError ? { isError: true } : {}), ...(s.durationMs !== undefined ? { durationMs: s.durationMs } : {}), sub: { tool: EXPLORE_TOOL, model: s.model, step: s.step } });
-						}
-						exploreSteps.delete(e.call.id);
-						// CI-196: the completion check of a submitted answer
-						trace.push(...(checkStepsOf.get(e.call.id) ?? []));
-						checkStepsOf.delete(e.call.id);
-						break;
-					case 'notice':
-						live.notices.push(e.text);
-						trace.push({ step: live.step, kind: 'notice', text: e.text });
-						break;
-					case 'reach': {
-						const over = e.reach.state === 'reached' || e.reach.state === 'gave_up';
-						live.reach = over ? undefined : e.reach;
-						if (over) {
-							trace.push({ step: Math.max(1, live.step), kind: 'notice', text: `${reachStepText(e.reach, Date.now())}\nOriginal error: ${e.reach.error}` });
-						}
-						input.onProgress?.(over ? `Step ${Math.max(1, live.step)}` : reachStatusText(e.reach, Date.now()));
-						break;
-					}
-					case 'usage':
-						live.tokens = e.total.input + e.total.output;
-						live.cached = e.total.cached;
-						break;
-					case 'intent':
-						// UI-188: the plan and its timeline (the card's run view draws it)
-						live.intent = e.timeline;
-						break;
-				}
-				changed();
-			}
+			onAnswerSentBack: worker.onAnswerSentBack,
+			delivery: worker.delivery,
+			onAnswer: worker.onAnswer,
+			onEvent: worker.onEvent
 		}, cts.token);
-		ended = true;
+		const { notReached, jsonAnswer, schemaProblem, access, accessStopped } = worker.end();
 
 		if (accessStopped) {
 			trace.push({ step: result.steps, kind: 'notice', text: `Stopped: the agent was refused access in ${access.refusedSteps} step${access.refusedSteps === 1 ? '' : 's'}${access.callsAfterRefusal ? ` and made ${access.callsAfterRefusal} more tool call${access.callsAfterRefusal === 1 ? '' : 's'} after it was told to stop` : ''}.` });

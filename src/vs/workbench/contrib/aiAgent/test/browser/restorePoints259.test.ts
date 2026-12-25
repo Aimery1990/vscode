@@ -76,12 +76,12 @@ suite('CI-259 restore points of the files a run changed', () => {
 	const host = (d: D, o: Partial<IRestoreHost> = {}): IRestoreHost => ({ files: d.files, root: ROOT, isProtected: async p => p.startsWith('/proj/vault'), shown: p => p.replace('/proj/', ''), notCommitted: async () => [], ...o });
 	/** One call of the run that writes files (undefined: deletes), the way a file tool does it. */
 	async function change(d: D, run: RestorePointRun, texts: Record<string, string | VSBuffer | undefined>) {
-		run.begin();
+		const call = run.begin();
 		const list = [];
 		for (const [path, text] of Object.entries(texts)) {
 			const before = await d.files.exists(URI.file(path)) ? (await d.files.readFile(URI.file(path))).value : undefined;
-			run.hold(path, before?.buffer);
-			await run.aboutToChange(path);
+			call.hold(path, before?.buffer);
+			await call.aboutToChange(path);
 			if (text === undefined) {
 				await d.files.del(URI.file(path));
 			} else {
@@ -89,10 +89,10 @@ suite('CI-259 restore points of the files a run changed', () => {
 			}
 			list.push({ path, before: before?.toString(), after: text?.toString() });
 		}
-		await run.after(list);
+		await call.after(list);
 	}
 	const use = async (run: RestorePointRun, args: Record<string, unknown>) => {
-		const r = await run.runTool(args, async path => ({ real: path.startsWith('/') ? path : `/proj/${path}` }));
+		const r = await run.begin().runTool(args, async path => ({ real: path.startsWith('/') ? path : `/proj/${path}` }));
 		assert.ok(r.data);
 		return r as { data: Record<string, unknown>; error?: string; wentBack?: string; files?: readonly { path: string }[] };
 	};
@@ -288,9 +288,9 @@ suite('CI-259 restore points of the files a run changed', () => {
 		const d = disk();
 		await d.write('/proj/a.ts', 'a0');
 		const run = await RestorePointRun.open(host(d), 'card', undefined);
-		run.begin();
-		run.hold('/proj/a.ts', VSBuffer.fromString('a0').buffer);
-		await run.aboutToChange('/proj/a.ts');
+		const cut = run.begin();
+		cut.hold('/proj/a.ts', VSBuffer.fromString('a0').buffer);
+		await cut.aboutToChange('/proj/a.ts');
 		assert.strictEqual(await d.read('/proj/a.ts'), 'a0');
 		const index = await indexOf(d, run.id);
 		assert.strictEqual(await d.read(`${ROOT.path}/${run.id}/contents/${index.points[0].files['/proj/a.ts']}`), 'a0');
@@ -391,9 +391,9 @@ suite('CI-259 restore points of the files a run changed', () => {
 		const gitBefore = await snapshot(d, '/proj/.git');
 		const restore = await coding.restorePoints('card', undefined, () => context());
 		const call = async (tool: string, args: Record<string, unknown>) => {
-			restore.begin();
-			const r = await coding.run(tool, args, context({ restore, watchedFiles: [] }), CancellationToken.None);
-			await restore.after([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])]);
+			const kept = restore.begin();
+			const r = await coding.run(tool, args, context({ restore: kept, watchedFiles: [] }), CancellationToken.None);
+			await kept.after([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])]);
 			return r;
 		};
 		git.run = async () => {
@@ -419,11 +419,12 @@ suite('CI-259 restore points of the files a run changed', () => {
 		const { coding } = await setup(d);
 		await d.write('/proj/a.ts', 'a0');
 		assert.match((await coding.run(RESTORE_POINTS_TOOL, { action: 'list' }, context(), CancellationToken.None)).text, /only works inside an AI Agent card run/);
-		const restore = await coding.restorePoints('card', undefined, () => context());
-		restore.begin();
-		const w = await coding.run('anyagent_write_file', { path: '/proj/a.ts', content: 'a1', overwrite: true }, context({ restore }), CancellationToken.None);
+		const points = await coding.restorePoints('card', undefined, () => context());
+		const writes = points.begin();
+		const w = await coding.run('anyagent_write_file', { path: '/proj/a.ts', content: 'a1', overwrite: true }, context({ restore: writes }), CancellationToken.None);
 		assert.ok(w.file, w.text);
-		await restore.after([w.file]);
+		await writes.after([w.file]);
+		const restore = points.begin();
 		const readOnly = context({ restore, permissions: ['files.read'] });
 		const refused = await coding.run(RESTORE_POINTS_TOOL, { action: 'restore', point: 1 }, readOnly, CancellationToken.None);
 		assert.ok(refused.isError && refused.ask, refused.text);
