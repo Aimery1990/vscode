@@ -10,7 +10,6 @@ import { GOAL_NOT_REACHED_TOOL, IAgentLoopProgress, IAgentUsage, SUBMIT_FINAL_AN
 import { AI_AGENT_TOOL_RESULT_LIMIT, aiAgentWorkers } from '../../common/aiAgentConfig.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP } from '../../common/agentLongRun.js';
 import { IJobRef } from '../../common/aiAgentProgress.js';
-import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { RUN_COMPONENT_TOOL } from '../../common/componentTools.js';
 import { EXPLORE_MAX_PARALLEL, EXPLORE_TOOL } from '../../common/exploreTool.js';
 import { IIntentTimeline } from '../../common/intentPlan.js';
@@ -238,12 +237,11 @@ function maskedResult(text: string): string {
 	}
 }
 
-/** "node 24.1.0, Python 3.14.0, git 2.50": a test that needs something else could not run. */
+/** "node 24.1.0, Python 3.14.0, git 2.50": a test that needs something else could not run. It is run like a test: nobody is asked about it. */
 export function programsHere(commands: ICheckCommandDeps): Promise<string | undefined> {
 	return programs ??= (async () => {
 		const line = PROGRAMS.map(p => `${p} --version`).join('; ');
-		const r = await commands.run(RUN_COMMAND_TOOL, { command: line, timeout_sec: 10 }, commands.context(), CancellationToken.None);
-		const printed = String((JSON.parse(r.text) as { stdout?: unknown }).stdout ?? '');
+		const { output: printed } = await checkRunner(commands)(line, 10, CancellationToken.None);
 		const found = PROGRAMS.flatMap(p => {
 			const said = printed.split('\n').find(l => l.trim() && (p === 'node' ? /^v\d/.test(l) : l.toLowerCase().includes(p === 'python3' ? 'python 3' : p)));
 			const version = said && /\d+(?:\.\d+)+/.exec(said)?.[0];

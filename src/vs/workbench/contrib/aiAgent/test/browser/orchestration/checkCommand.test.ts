@@ -30,6 +30,7 @@ import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '
 import { AgentPermissionsService, IAgentPermissionsService } from '../../../browser/agentPermissionsService.js';
 import { AiRunLimit } from '../../../browser/aiRunLimit.js';
 import { CodingToolsService, ICodingToolRun } from '../../../browser/codingToolsService.js';
+import { forgetPrograms, programsHere } from '../../../browser/orchestration/cardJob.js';
 import { checkRunner, mayRunCommands } from '../../../browser/orchestration/checkCommand.js';
 import { jobKnowledge } from '../../../browser/orchestration/jobKnowledge.js';
 import { ICodingToolContext } from '../../../common/codingTools.js';
@@ -41,7 +42,10 @@ type Shell = (req: IShellExecRequest) => Partial<IGitExecResult> | Promise<Parti
 suite('AI-07 the command of a test case', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	teardown(() => resetCurrentAnyAgentAccountForTests());
+	teardown(() => {
+		resetCurrentAnyAgentAccountForTests();
+		forgetPrograms();
+	});
 
 	async function setup(shell: Shell = () => ({})) {
 		setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa');
@@ -244,6 +248,14 @@ suite('AI-07 the command of a test case', () => {
 		assert.strictEqual((await check('node test.js')).notRun, 'AnyAgent could not hold it to the folders of this run. Original error: sandbox-exec: bad profile');
 		assert.strictEqual(asked.length, 0);
 		assert.strictEqual(ran.length, 6, 'each ran once');
+	});
+
+	test('the look at which programs there are asks nobody either, also where the limit cannot be put on', async () => {
+		const { coding, card, asked, ran, played } = await setup(() => ({ stdout: 'v24.1.0\nPython 3.14.0\ngit version 2.50.1\n', stderr: 'bash: line 1: jq: command not found' }));
+		const programs = () => { forgetPrograms(); return programsHere({ run: coding.run.bind(coding), context: () => card() }); };
+		assert.strictEqual(await programs(), 'node 24.1.0, python3 3.14.0, git 2.50.1');
+		played.shell = () => ({ exitCode: -1, limitFailed: 'sandbox-exec: sandbox_apply: Operation not permitted' });
+		assert.deepStrictEqual([await programs(), asked, ran.length], [undefined, [], 2]);
 	});
 
 	test('a program that is not there: not run; one that the project itself calls, or a file: a failed test', async () => {
