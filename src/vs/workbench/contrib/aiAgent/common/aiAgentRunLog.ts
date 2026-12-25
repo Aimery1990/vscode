@@ -114,9 +114,11 @@ export interface IRunLogCaps {
 	readonly call: number;
 	readonly result: number;
 	readonly text: number;
+	/** AI-07: the whole arguments and results of the calls come after their line (runLogRowsText). */
+	readonly whole?: true;
 }
 
-export const RUN_LOG_CAPS: IRunLogCaps = { call: 5000, result: 9000, text: 8000 };
+export const RUN_LOG_CAPS: IRunLogCaps = { call: 5000, result: 9000, text: 8000, whole: true };
 /** A very long run: smaller entries once its log has this many bytes. */
 export const RUN_LOG_SMALL_AFTER = 15 * 1024 * 1024;
 export const RUN_LOG_SMALL_CAPS: IRunLogCaps = { call: 1200, result: 2000, text: 1500 };
@@ -130,7 +132,7 @@ export function headAndTail(text: string, limit: number): string {
 	return `${text.slice(0, limit - tail)}\n[... ${text.length - limit} characters cut ...]\n${text.slice(text.length - tail)}`;
 }
 
-const LONG_FIELDS: Readonly<Record<string, keyof IRunLogCaps>> = { call: 'call', result: 'result', text: 'text', answer: 'text', goal: 'text', why: 'text', expected: 'text', error: 'text' };
+const LONG_FIELDS: Readonly<Record<string, 'call' | 'result' | 'text'>> = { call: 'call', result: 'result', text: 'text', answer: 'text', goal: 'text', why: 'text', expected: 'text', error: 'text' };
 
 /**
  * A line of the job: the job is made again from it, so it is whole as long as it fits. Else its texts get shorter, and its
@@ -186,6 +188,52 @@ export function runLogLineText(line: IRunLogLine, caps: IRunLogCaps = RUN_LOG_CA
 		}
 		scale *= 0.7;
 	}
+}
+
+/** AI-07: a part of a text that the line right before it has no room for. */
+export const LONG_TEXT_LINE = 'long_text';
+
+/**
+ * The line of the log, and after it the whole arguments and result of a call when the line had to shorten them: the copy
+ * button of a call copies all of it, wherever the run is looked at. A log that got very long has no such parts any more.
+ */
+export function runLogRowsText(line: IRunLogLine, caps: IRunLogCaps = RUN_LOG_CAPS): string {
+	const rows = [runLogLineText(line, caps)];
+	if (caps.whole && (line.t === 'step' || line.t === 'sub_step')) {
+		const said = parseRunLogLines(rows[0])[0];
+		for (const of of ['call', 'result']) {
+			const text = line[of];
+			if (typeof text !== 'string' || said?.[of] === text) {
+				continue;
+			}
+			for (let at = 0, part = 1; at < text.length; part++) {
+				let take = RUN_LOG_LINE_MAX - 500;
+				const row = () => JSON.stringify({ t: LONG_TEXT_LINE, at: line.at, of, part, ...(at + take >= text.length ? { last: true } : {}), text: text.slice(at, at + take) });
+				let out = row();
+				while (out.length > RUN_LOG_LINE_MAX) {
+					// (quotes and line breaks take two characters)
+					take = Math.floor(take * Math.min(0.9, RUN_LOG_LINE_MAX / out.length));
+					out = row();
+				}
+				rows.push(out);
+				at += take;
+			}
+		}
+	}
+	return rows.join('\n');
+}
+
+/** A line with the whole texts that came after it (`parts`); a text that is not complete there stays as the line has it. */
+export function withLongTexts(line: IRunLogLine, parts: readonly IRunLogLine[]): IRunLogLine {
+	const whole: Record<string, unknown> = {};
+	for (const of of ['call', 'result']) {
+		const mine = parts.filter(p => p.t === LONG_TEXT_LINE && p.of === of);
+		if (mine.length && mine.at(-1)!.last === true && mine.every((p, i) => p.part === i + 1)) {
+			whole[of] = mine.map(p => p.text).join('');
+			whole[`${of}_cut`] = undefined;
+		}
+	}
+	return { ...line, ...whole };
 }
 
 /** The lines of a log; a blank line or one that was not written to its end (the app was closed) is left out. */
@@ -369,6 +417,9 @@ export class RunLogView {
 	count = 0;
 
 	add(l: IRunLogLine): void {
+		if (l.t === LONG_TEXT_LINE) {
+			return;
+		}
 		this.count++;
 		this.lastAt = l.at || this.lastAt;
 		this.track.add(l);

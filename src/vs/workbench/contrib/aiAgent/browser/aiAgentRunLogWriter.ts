@@ -9,7 +9,7 @@ import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileSystemProviderCapabilities, IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { IRunLogLine, newestRunLog, parseRunLogLines, readableEveryMs, RUN_LOG_CAPS, RUN_LOG_FOLDER, RUN_LOG_READABLE_MS, RUN_LOG_SMALL_AFTER, RUN_LOG_SMALL_CAPS, runLogFiles, runLogLineText, runLogStem, runLogsToRemove, RunLogState, RunLogView } from '../common/aiAgentRunLog.js';
+import { IRunLogLine, newestRunLog, parseRunLogLines, readableEveryMs, RUN_LOG_CAPS, RUN_LOG_FOLDER, RUN_LOG_READABLE_MS, RUN_LOG_SMALL_AFTER, RUN_LOG_SMALL_CAPS, runLogFiles, runLogRowsText, runLogStem, runLogsToRemove, RunLogState, RunLogView } from '../common/aiAgentRunLog.js';
 import { IRunLogRaw, RUN_LOG_STEP_FIELDS } from '../common/aiAgentRunRecorder.js';
 import { RunLogRounds } from '../common/aiAgentRunRounds.js';
 import { JOB_LINE, ownJobWords } from '../common/orchestration/jobLog.js';
@@ -175,7 +175,7 @@ export class AiAgentRunLogWriter {
 			const shifted = [...this.before, ...(this.lost ? [{ t: 'notice', at: new Date().toISOString(), text: `${this.lost} lines of this log could not be written.` }] : []), ...lines.flatMap(l => this.earlierLines(l)).map(l => this.shift(l))];
 			this.addRounds(shifted);
 			const caps = this.bytes > RUN_LOG_SMALL_AFTER ? RUN_LOG_SMALL_CAPS : RUN_LOG_CAPS;
-			const data = VSBuffer.fromString(`${this.torn ? '\n' : ''}${shifted.map(l => runLogLineText(l, caps)).join('\n')}\n`);
+			const data = VSBuffer.fromString(`${this.torn ? '\n' : ''}${shifted.map(l => runLogRowsText(l, caps)).join('\n')}\n`);
 			this.torn = true;
 			await this.append(URI.joinPath(dir, runLogFiles(this.stem!).log), data);
 			this.torn = false;

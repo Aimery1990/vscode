@@ -7,7 +7,7 @@ import { streamToBuffer } from '../../../../../base/common/buffer.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IJobRecord, IJobRef } from '../../common/aiAgentProgress.js';
-import { IRunLogLine, parseRunLogLines, parseRunLogName, RUN_LOG_FOLDER, runLogFiles } from '../../common/aiAgentRunLog.js';
+import { IRunLogLine, LONG_TEXT_LINE, parseRunLogLines, parseRunLogName, RUN_LOG_FOLDER, runLogFiles, withLongTexts } from '../../common/aiAgentRunLog.js';
 import { JOB_LINE, jobEventsOf } from '../../common/orchestration/jobLog.js';
 import { IJob, jobCounts, JobEvent, jobOfEvents } from '../../common/orchestration/jobModel.js';
 import { PROTECTED_NOT_RECORDED } from '../../common/protectedRecord.js';
@@ -86,7 +86,8 @@ const PART = 512 * 1024;
 interface IPlace {
 	readonly file: URI;
 	readonly position: number;
-	readonly length: number;
+	/** With the parts of its long texts, which come right after it. */
+	length: number;
 }
 
 interface IPlacedLine {
@@ -101,7 +102,12 @@ async function linesOf(fileService: IFileService, file: URI): Promise<IPlacedLin
 		const end = value.buffer.indexOf(10, position);
 		const length = (end < 0 ? value.byteLength : end) - position;
 		const line = parseRunLogLines(value.slice(position, position + length).toString())[0];
-		if (line) {
+		const before = lines.at(-1)?.place;
+		if (line?.t === LONG_TEXT_LINE) {
+			if (before && before.position + before.length + 1 === position) {
+				before.length += length + 1;
+			}
+		} else if (line) {
 			lines.push({ line, place: { file, position, length } });
 		}
 		position += length + 1;
@@ -167,7 +173,8 @@ async function readJob(fileService: IFileService, file: URI, id: string | undefi
 }
 
 async function lineAt(fileService: IFileService, { file, position, length }: IPlace): Promise<IRunLogLine | undefined> {
-	return parseRunLogLines((await streamToBuffer((await fileService.readFileStream(file, { position, length })).value)).toString())[0];
+	const [line, ...parts] = parseRunLogLines((await streamToBuffer((await fileService.readFileStream(file, { position, length })).value)).toString());
+	return line && withLongTexts(line, parts);
 }
 
 async function callTextAt(fileService: IFileService, place: IPlace | undefined, more: readonly IPlace[], no: number): Promise<string | undefined> {

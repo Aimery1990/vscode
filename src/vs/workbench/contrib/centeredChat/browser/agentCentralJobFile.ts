@@ -6,7 +6,7 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileSystemProviderCapabilities, IFileService } from '../../../../platform/files/common/files.js';
 import { AgentLoopEvent } from '../../aiAgent/common/agentLoop.js';
-import { IRunLogLine, RUN_LOG_CAPS, RUN_LOG_SMALL_AFTER, RUN_LOG_SMALL_CAPS, runLogLineText } from '../../aiAgent/common/aiAgentRunLog.js';
+import { IRunLogLine, RUN_LOG_CAPS, RUN_LOG_SMALL_AFTER, RUN_LOG_SMALL_CAPS, runLogRowsText } from '../../aiAgent/common/aiAgentRunLog.js';
 import { AiAgentRunRecorder, IRunLogRaw } from '../../aiAgent/common/aiAgentRunRecorder.js';
 import { ownJobWords } from '../../aiAgent/common/orchestration/jobLog.js';
 import { JobEvent } from '../../aiAgent/common/orchestration/jobModel.js';
@@ -115,7 +115,7 @@ export class CentralJobFile {
 			const lines = (await this.protection.clean(raws)).map((line, i) => withJobWords(line, raws[i].line));
 			if (this.kept()) {
 				const caps = this.bytes > RUN_LOG_SMALL_AFTER ? RUN_LOG_SMALL_CAPS : RUN_LOG_CAPS;
-				const data = VSBuffer.fromString(`${this.torn ? '\n' : ''}${lines.map(l => runLogLineText(l, caps)).join('\n')}\n`);
+				const data = VSBuffer.fromString(`${this.torn ? '\n' : ''}${lines.map(l => runLogRowsText(l, caps)).join('\n')}\n`);
 				this.torn = this.bytes > 0;
 				await this.append(data);
 				this.torn = false;

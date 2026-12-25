@@ -12,7 +12,7 @@ import { InMemoryFileSystemProvider } from '../../../../../../platform/files/com
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { AiAgentRunLogWriter } from '../../../browser/aiAgentRunLogWriter.js';
 import { jobRecordOf, savedJobOfFile, savedJobOfRun, tasksLeft } from '../../../browser/orchestration/savedJob.js';
-import { IRunLogLine, RUN_LOG_FOLDER, runLogLineText } from '../../../common/aiAgentRunLog.js';
+import { IRunLogLine, RUN_LOG_FOLDER, RUN_LOG_LINE_MAX, runLogLineText } from '../../../common/aiAgentRunLog.js';
 import { AiAgentRunRecorder } from '../../../common/aiAgentRunRecorder.js';
 import { jobEventLine } from '../../../common/orchestration/jobLog.js';
 import { JobEvent, JobEventInput, jobOfEvents, JobStore } from '../../../common/orchestration/jobModel.js';
@@ -105,6 +105,26 @@ suite('Agent engine: the saved job of a run', () => {
 		assert.deepStrictEqual(saved.events, live.events);
 		assert.strictEqual(await saved.callText(1), 'Arguments: {"path":"out1.csv","content":"\u5bfc\u51fa;1"}\nResult:\nwritten');
 		assert.strictEqual(await saved.callText(2), 'Arguments: {"path":"out2.csv","content":"\u5bfc\u51fa;1"}\nError:\nno space');
+	});
+
+	test('a very long result and long arguments are there in full, however many quotes and line breaks they have', async () => {
+		const { files, folder, file } = ticket();
+		const w = new AiAgentRunLogWriter('agent_1', async () => folder, false, files, new NullLogService(), undefined, { write: 60_000, readable: 60_000 });
+		const long = `BEGIN ${'"\u5bfc\\\n'.repeat(9000)} \ud83d\ude00 END`;
+		const lines = [run('run_start'), start('job-1'), ...task('T1'), ...call(1, { result: long }), ...call(2, { call: `{"content":${JSON.stringify(long)}}` }), ...call(3), run('run_end')];
+		lines.forEach(line => w.add({ line }));
+		await w.end();
+		const text = (await files.readFile(file(w.file!))).value.toString();
+		assert.ok(text.split('\n').every(l => l.length <= RUN_LOG_LINE_MAX) && !text.includes('\n\n'), 'no line is too long for the file tools');
+		const saved = await savedJobOfRun(files, folder, { id: 'job-1', log: w.file! });
+		assert.deepStrictEqual([await saved!.callText(1), await saved!.callText(2), await saved!.callText(3)], [
+			`Arguments: {"path":"f1.ts"}\nResult:\n${long}`, `Arguments: {"content":${JSON.stringify(long)}}\nResult:\ntext of f2.ts`, 'Arguments: {"path":"f3.ts"}\nResult:\ntext of f3.ts'
+		]);
+		assert.deepStrictEqual(saved!.job.tasks[0].steps[0].attempts[0].actions.map(a => [a.no, a.state]), [[1, 'ok'], [2, 'ok'], [3, 'ok']]);
+		// the last part was not written to its end: what the line itself has is shown, and it says that something was cut
+		const cut = text.slice(0, text.lastIndexOf('"last":true') - 200);
+		await files.writeFile(file(w.file!), VSBuffer.fromString(cut));
+		assert.ok(/^Arguments: .*characters cut/s.test((await (await savedJobOfRun(files, folder, { id: 'job-1', log: w.file! }))!.callText(2))!));
 	});
 
 	test('a call says what its helper looked at, and how its question to the user was answered', async () => {
