@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { createDecorator } from '../../instantiation/common/instantiation.js';
+import { IBlockedAction, IWriteLimit } from './writeLimit.js';
 
 export const ILocalGitService = createDecorator<ILocalGitService>('localGitService');
 
@@ -25,6 +26,8 @@ export interface IGitExecOptions {
 	readonly keepTail?: boolean;
 	/** CI-188: remove inherited variables whose names look like secrets (secretEnv.ts), except the names in `keep`. */
 	readonly removeSecretEnv?: { readonly keep?: readonly string[] };
+	/** CI-276: an AI run started it: where it may write (macOS; elsewhere without effect). Not put on: it does not run. */
+	readonly limit?: IWriteLimit;
 }
 
 /** Result of {@link ILocalGitService.exec}. Never rejects for a failing git command: the exit code tells. */
@@ -55,6 +58,10 @@ export interface IGitExecResult {
 	readonly use?: ICommandUse;
 	/** CI-263 (follow): AnyAgent stopped the command to protect this computer. */
 	readonly stoppedFor?: IComputerStop;
+	/** CI-276 (limit): what the system stopped it, and what it started, from doing. */
+	readonly blocked?: readonly IBlockedAction[];
+	/** CI-276: the limit could not be put on, so the program did not run: the words of the system. */
+	readonly limitFailed?: string;
 }
 
 /** CI-263: what one program used, as far as it was seen (a look every few seconds). Memory: what is in RAM (RSS). */
@@ -194,6 +201,8 @@ export interface IShellExecRequest {
 	 * `keepId` (CI-265, instead of `runId`): what these commands start stays open, but is remembered as theirs.
 	 */
 	readonly follow?: { readonly runId?: string; readonly keepId?: string };
+	/** CI-276: an AI run started it: where it may write (macOS; elsewhere without effect). Not put on: it does not run. */
+	readonly limit?: IWriteLimit;
 }
 
 /**

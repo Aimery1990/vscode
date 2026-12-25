@@ -6,6 +6,7 @@ import * as cp from 'child_process';
 import { promises as fs } from 'fs';
 import { ICommandOutputSoFar, IGitExecOptions, IGitExecResult } from '../common/localGitService.js';
 import { secretEnvNamesToRemove } from '../common/secretEnv.js';
+import { ILimitedProgram } from './limitedPrograms.js';
 
 /*
  * Runs one local process for the AnyAgent `git` (CI-24) and `shell` (CI-55) components. The process never waits for a
@@ -45,6 +46,8 @@ export interface IProcessCommandSpec {
 	readonly notFoundMessage?: string;
 	/** CI-257: told what happens to the process (startedProcesses.ts). */
 	readonly observer?: IProcessObserver;
+	/** CI-276: puts the program inside a limit; with an error it does not run. */
+	readonly limited?: ILimitedProgram;
 }
 
 /** CI-257 */
@@ -211,6 +214,14 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 				return fail(`Directory does not exist: ${options.cwd}`);
 			}
 		}
+		let command: { readonly executable: string; readonly args: readonly string[] } = spec;
+		if (spec.limited) {
+			const wrapped = await spec.limited.wrap(spec.executable, spec.args);
+			if (wrapped.error !== undefined) {
+				return { ...fail(wrapped.error), limitFailed: wrapped.error };
+			}
+			command = wrapped;
+		}
 		if (killRequested) {
 			return { ...fail('Cancelled'), cancelled: true };
 		}
@@ -224,11 +235,11 @@ export function startProcessCommand(spec: IProcessCommandSpec, options: IGitExec
 				delete env[key];
 			}
 		}
-		Object.assign(env, spec.baseEnv ?? {}, options.env ?? {});
+		Object.assign(env, spec.baseEnv ?? {}, options.env ?? {}, spec.limited?.env ?? {});
 		return new Promise<IGitExecResult>(resolve => {
 			let spawnError: string | undefined;
 			try {
-				proc = cp.spawn(spec.executable, [...spec.args], {
+				proc = cp.spawn(command.executable, [...command.args], {
 					cwd: options.cwd,
 					env,
 					stdio: ['ignore', 'pipe', 'pipe'],

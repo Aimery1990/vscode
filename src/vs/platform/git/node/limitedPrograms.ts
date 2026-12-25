@@ -1,0 +1,325 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import * as cp from 'child_process';
+import { promises as fs } from 'fs';
+import * as os from 'os';
+import { basename, dirname, join, resolve } from '../../../base/common/path.js';
+import { generateUuid } from '../../../base/common/uuid.js';
+import { IGitExecResult } from '../common/localGitService.js';
+import { blockedPathsInOutput, IBlockedAction, INSIDE_LIMIT_ENV, runsLater, IResolvedWriteLimit, isInOrAt, IWriteLimit, mayWrite, readReport, tagOfReport, TOOL_CACHE_FOLDERS, writeLimitProfile } from '../common/writeLimit.js';
+
+/*
+ * CI-276 (ANYAG-1093): puts the write limit of an AI run (common/writeLimit.ts) on a program, macOS only: the program is
+ * started through `sandbox-exec`, which holds it and everything it starts to the profile. What the system stopped is read
+ * from the system's own reports in the log (each command has its own tag), not from the words of the program.
+ */
+
+export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
+const TAG_PREFIX = 'ANYAGENT_LIMIT_';
+
+/** The real path (the system's: names as they are on the disk, upper and lower case too); of what does not exist yet: that of its nearest folder that does. */
+async function realOf(path: string): Promise<string> {
+	let rest: string[] = [];
+	for (let cur = resolve(path); ; cur = dirname(cur)) {
+		try {
+			return join(await fs.realpath(cur), ...rest);
+		} catch {
+			if (dirname(cur) === cur) {
+				return resolve(path);
+			}
+			rest = [basename(cur), ...rest];
+		}
+	}
+}
+
+/**
+ * The real path of a folder that may be changed; undefined when a link on the way lies where the AI's programs can write:
+ * they could have put it there to open another place.
+ */
+async function realOfChangeable(path: string, openTo: (link: string) => boolean): Promise<string | undefined> {
+	let real = '/';
+	for (const part of resolve(path).split('/').filter(Boolean)) {
+		const next = join(real, part);
+		let isLink = false;
+		try {
+			isLink = (await fs.lstat(next)).isSymbolicLink();
+		} catch { /* not there yet */ }
+		if (isLink && openTo(next)) {
+			return undefined;
+		}
+		real = isLink ? await realOf(next) : next;
+	}
+	return realOf(real);
+}
+
+/**
+ * For a folder that is a git worktree or a submodule: what a commit in it needs in the repository it belongs to. Only when
+ * that repository names this folder too: a `.git` file alone can be written by anyone.
+ */
+export async function gitPlacesOf(folder: string): Promise<{ readonly allow: string[]; readonly deny: string[] } | undefined> {
+	try {
+		const link = join(folder, '.git');
+		if (!(await fs.lstat(link)).isFile()) {
+			return undefined;
+		}
+		const at = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(link, 'utf8'))?.[1];
+		if (!at) {
+			return undefined;
+		}
+		const own = await fs.realpath(resolve(folder, at));
+		const closedIn = (dir: string) => ['hooks', 'config', 'config.lock', 'config.worktree', 'config.worktree.lock', 'commondir', 'gitdir'].map(n => join(dir, n));
+		const common = await fs.readFile(join(own, 'commondir'), 'utf8').then(t => fs.realpath(resolve(own, t.trim())), () => undefined);
+		if (!common) {
+			const tree = /^\s*worktree\s*=\s*"?(.+?)"?\s*$/m.exec(await fs.readFile(join(own, 'config'), 'utf8'))?.[1];
+			return tree && await fs.realpath(resolve(own, tree)) === folder ? { allow: [own], deny: closedIn(own) } : undefined;
+		}
+		const back = (await fs.readFile(join(own, 'gitdir'), 'utf8')).trim();
+		if (dirname(await fs.realpath(resolve(own, back))) !== folder || own !== join(common, 'worktrees', basename(own))) {
+			return undefined;
+		}
+		return {
+			allow: [own, ...['objects', 'refs', 'logs', 'packed-refs', 'packed-refs.lock', 'packed-refs.new', 'gc.pid', 'gc.pid.lock', 'gc.log', 'gc.log.lock'].map(n => join(common, n))],
+			deny: [...closedIn(own), ...closedIn(common)]
+		};
+	} catch {
+		return undefined;
+	}
+}
+
+export interface ILimitPlaces {
+	readonly home: string;
+	readonly temp: readonly string[];
+}
+
+/** The limit with real paths, for a program that starts in `cwd`. */
+export async function resolveWriteLimit(limit: IWriteLimit, cwd: string | undefined, places: ILimitPlaces): Promise<IResolvedWriteLimit> {
+	const all = (paths: readonly string[]) => Promise.all(paths.map(realOf));
+	const temp = [...new Set(await all(places.temp))].filter(t => t !== '/' && !isInOrAt(places.home, t));
+	const closed = await Promise.all(limit.rules.filter(r => !r.write).map(async r => ({ path: await realOf(r.path), write: false })));
+	const listed = await Promise.all(limit.rules.filter(r => r.write).map(async r => ({ given: r.path, real: await realOf(r.path) })));
+	const rules = [...closed];
+	for (const r of listed) {
+		const openTo = (link: string) => temp.some(t => isInOrAt(link, t)) || (mayWrite([...closed, ...listed.filter(o => o !== r).map(o => ({ path: o.real, write: true }))], link));
+		const real = await realOfChangeable(r.given, openTo);
+		if (real) {
+			rules.push({ path: real, write: true });
+		}
+	}
+	const folders = new Set(rules.filter(r => r.write).map(r => r.path));
+	if (cwd) {
+		for (let dir = await realOf(cwd); mayWrite(rules, dir); dir = dirname(dir)) {
+			folders.add(dir);
+			if (dirname(dir) === dir) {
+				break;
+			}
+		}
+	}
+	const git = (await Promise.all([...folders].map(gitPlacesOf))).filter(g => !!g);
+	return {
+		temp, rules,
+		caches: await all(TOOL_CACHE_FOLDERS.map(c => join(places.home, c))),
+		gitAllow: [...new Set(git.flatMap(g => g!.allow))],
+		gitDeny: [...new Set(git.flatMap(g => g!.deny))],
+		places: await all(limit.places ?? []),
+		own: await all(limit.own ?? []),
+		never: [...new Set(await all(limit.never ?? []))]
+	};
+}
+
+/** The system's reports about limited programs, read from its log while some run. */
+export class LimitReports {
+	private process: cp.ChildProcess | undefined;
+	private ready: Promise<boolean> | undefined;
+	private readonly found = new Map<string, Map<string, IBlockedAction>>();
+	private readonly waiting = new Map<string, () => void>();
+	private users = 0;
+	private idle: ReturnType<typeof setTimeout> | undefined;
+
+	constructor(private readonly onError: (message: string) => void, private readonly idleMs = 60_000) { }
+
+	/** Before a program starts; false: the reports cannot be read. */
+	async begin(tag: string): Promise<boolean> {
+		this.users++;
+		clearTimeout(this.idle);
+		this.found.set(tag, new Map());
+		this.ready ??= this.start();
+		return this.ready;
+	}
+
+	/** After it ended: what the system stopped. */
+	async end(tag: string): Promise<IBlockedAction[]> {
+		if (await this.ready) {
+			// the reports come in order: what was stopped before this mark is here when the mark is
+			await this.mark(1500);
+		}
+		const found = [...this.found.get(tag)?.values() ?? []];
+		this.found.delete(tag);
+		if (--this.users === 0) {
+			this.idle = setTimeout(() => this.stop(), this.idleMs);
+		}
+		return found;
+	}
+
+	stop(): void {
+		this.process?.kill();
+		this.process = undefined;
+		this.ready = undefined;
+	}
+
+	private async start(): Promise<boolean> {
+		try {
+			const p = cp.spawn('/usr/bin/log', ['stream', '--style', 'ndjson', '--timeout', '6h', '--predicate', `processID == 0 AND eventMessage CONTAINS "${TAG_PREFIX}"`], { stdio: ['ignore', 'pipe', 'pipe'] });
+			this.process = p;
+			process.once('exit', () => p.kill());
+			let rest = '';
+			let errors = '';
+			p.stdout.setEncoding('utf8');
+			p.stdout.on('data', (text: string) => {
+				const lines = (rest + text).split('\n');
+				rest = lines.pop() ?? '';
+				lines.forEach(l => this.line(l));
+			});
+			p.stderr.on('data', (d: Buffer) => { errors = `${errors}${d}`.slice(-500); });
+			p.on('error', err => { errors = err.message; });
+			p.on('close', () => {
+				if (this.process === p) {
+					this.process = undefined;
+					this.ready = undefined;
+				}
+			});
+			for (let i = 0; i < 25 && this.process === p; i++) {
+				if (await this.mark(120)) {
+					return true;
+				}
+			}
+			this.onError(`The system's reports about limited programs cannot be read. ${errors}`);
+		} catch (err) {
+			this.onError(`The system's reports about limited programs cannot be read. ${err instanceof Error ? err.message : String(err)}`);
+		}
+		return false;
+	}
+
+	private line(line: string): void {
+		if (!line.startsWith('{')) {
+			return;
+		}
+		let message: unknown;
+		try {
+			message = JSON.parse(line).eventMessage;
+		} catch {
+			return;
+		}
+		const tag = typeof message === 'string' ? tagOfReport(message, TAG_PREFIX) : undefined;
+		if (!tag) {
+			return;
+		}
+		this.waiting.get(tag)?.();
+		const found = this.found.get(tag);
+		const action = found && readReport(message as string);
+		if (action && found.size < 500) {
+			found.set(`${action.kind} ${action.path ?? ''}`, action);
+		}
+	}
+
+	/** Has the system stop something harmless and waits for its report. */
+	private mark(waitMs: number): Promise<boolean> {
+		const tag = `${TAG_PREFIX}mark_${generateUuid()}`;
+		return new Promise<boolean>(done => {
+			const finish = (seen: boolean) => {
+				clearTimeout(timer);
+				this.waiting.delete(tag);
+				done(seen);
+			};
+			const timer = setTimeout(() => finish(false), waitMs);
+			this.waiting.set(tag, () => finish(true));
+			cp.spawn(SANDBOX_EXEC, ['-p', `(version 1)(allow default)(deny file-write* (with message "${tag}"))`, '/usr/bin/touch', join(os.tmpdir(), '.anyagent_limit_mark')], { stdio: 'ignore' }).on('error', () => finish(false));
+		});
+	}
+}
+
+/** One program with its limit. */
+export interface ILimitedProgram {
+	readonly env: Readonly<Record<string, string>>;
+	/** The program and its arguments, inside the limit; `error`: the limit cannot be put on, so it must not run. */
+	wrap(executable: string, args: readonly string[]): Promise<{ readonly executable: string; readonly args: readonly string[]; readonly error?: undefined } | { readonly error: string }>;
+	/** Its result with what the system stopped. */
+	ended(result: IGitExecResult): Promise<IGitExecResult>;
+}
+
+export class LimitedPrograms {
+	private readonly reports: LimitReports;
+	/** Profiles the system accepted (without their tag). */
+	private readonly checked = new Set<string>();
+
+	constructor(onError: (message: string) => void, private readonly places: ILimitPlaces = { home: os.homedir(), temp: [os.tmpdir(), '/tmp'] }, private readonly sandboxExec = SANDBOX_EXEC) {
+		this.reports = new LimitReports(onError);
+	}
+
+	dispose(): void {
+		this.reports.stop();
+	}
+
+	limit(limit: IWriteLimit, cwd: string | undefined): ILimitedProgram {
+		const tag = `${TAG_PREFIX}${generateUuid()}`;
+		let resolved: IResolvedWriteLimit | undefined;
+		let reporting: Promise<boolean> | undefined;
+		return {
+			env: { [INSIDE_LIMIT_ENV]: '1' },
+			wrap: async (executable, args) => {
+				try {
+					resolved = await resolveWriteLimit(limit, cwd, this.places);
+					const error = await this.check(writeLimitProfile(resolved, 'check'));
+					if (error) {
+						return { error };
+					}
+					reporting = this.reports.begin(tag);
+					await reporting;
+					return { executable: this.sandboxExec, args: ['-p', writeLimitProfile(resolved, tag), executable, ...args] };
+				} catch (err) {
+					return { error: err instanceof Error ? err.message : String(err) };
+				}
+			},
+			ended: async result => {
+				if (!reporting || !resolved) {
+					return result;
+				}
+				await reporting;
+				const reported = await this.reports.end(tag);
+				const r = resolved;
+				const closed = [...r.gitDeny, ...r.never];
+				const open = [...r.temp, ...r.caches, ...r.gitAllow, ...r.places, ...r.own];
+				const mayBe = (p: string) => (mayWrite(r.rules, p) || open.some(o => isInOrAt(p, o))) && !closed.some(c => isInOrAt(p, c)) && !runsLater(p);
+				const said: IBlockedAction[] = [];
+				for (const b of blockedPathsInOutput(`${result.stderr}\n${result.stdout}`, p => resolve(cwd ?? '/', p), () => false)) {
+					const real = await realOf(b.path!);
+					if (!mayBe(real) && !reported.some(x => x.path && (isInOrAt(x.path, real) || isInOrAt(real, x.path) || x.path === `${real}.lock`))) {
+						said.push({ ...b, path: real });
+					}
+				}
+				const blocked = [...reported, ...said];
+				// (it accepted this profile before, and does not now)
+				const refused = [64, 65, 71].includes(result.exitCode) && /^sandbox-exec: (?!execvp)/.test(result.stderr) ? result.stderr.trim() : undefined;
+				return { ...result, ...(blocked.length ? { blocked } : {}), ...(refused ? { exitCode: -1, limitFailed: refused, error: refused } : {}) };
+			}
+		};
+	}
+
+	/** Undefined: the system puts this profile on; else its words. */
+	private async check(profile: string): Promise<string | undefined> {
+		if (this.checked.has(profile)) {
+			return undefined;
+		}
+		const error = await new Promise<string | undefined>(done => {
+			cp.execFile(this.sandboxExec, ['-p', profile, '/usr/bin/true'], { timeout: 10_000 }, (err, _out, stderr) => done(err ? stderr.trim().split('\n')[0] || err.message : undefined));
+		});
+		if (!error) {
+			if (this.checked.size > 200) {
+				this.checked.clear();
+			}
+			this.checked.add(profile);
+		}
+		return error;
+	}
+}

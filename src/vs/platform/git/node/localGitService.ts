@@ -7,8 +7,10 @@ import * as cp from 'child_process';
 import { CancellationError } from '../../../base/common/errors.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { ICommandOutputSoFar, ICommandRunEnd, IGitExecOptions, IGitExecResult, IGitPullOptions, ILocalGitService, IProgramNews, IRunningProgram, IShellExecRequest } from '../common/localGitService.js';
+import { IWriteLimit } from '../common/writeLimit.js';
 import { createCommandOutputFolder } from './commandOutputFolder.js';
 import { IRunningGitCommand, startGitCommand } from './gitCommandRunner.js';
+import { ILimitedProgram, LimitedPrograms } from './limitedPrograms.js';
 import { processReader } from './processSnapshot.js';
 import { startShellCommand } from './shellCommandRunner.js';
 import { StartedProcesses } from './startedProcesses.js';
@@ -25,9 +27,19 @@ export class LocalGitService implements ILocalGitService {
 	constructor(
 		@ILogService private readonly _logService: ILogService,
 		private readonly _execFile: typeof cp.execFile = cp.execFile,
+		/** CI-276: the write limits of AI runs (macOS). */
+		private _limited?: LimitedPrograms,
 	) {
 		const reader = processReader();
 		this._started = reader ? new StartedProcesses(reader, { onError: m => this._logService.warn(`[LocalGitService] ${m}`) }) : undefined;
+	}
+
+	private _limitFor(limit: IWriteLimit | undefined, cwd: string | undefined): ILimitedProgram | undefined {
+		if (!limit || process.platform !== 'darwin') {
+			return undefined;
+		}
+		this._limited ??= new LimitedPrograms(m => this._logService.warn(`[LocalGitService] ${m}`));
+		return this._limited.limit(limit, cwd);
 	}
 
 	/** CI-257: what the followed commands started (undefined on Windows). */
@@ -170,13 +182,15 @@ export class LocalGitService implements ILocalGitService {
 
 	async exec(operationId: string, args: readonly string[], options?: IGitExecOptions): Promise<IGitExecResult> {
 		this._logService.trace(`[LocalGitService] exec git ${args.join(' ')}${options?.cwd ? ` (cwd: ${options.cwd})` : ''}`);
-		const running = startGitCommand(args, options);
+		const limited = this._limitFor(options?.limit, options?.cwd);
+		const running = startGitCommand(args, options, undefined, limited);
 		this._runningCommands.set(operationId, running);
 		if (this._cancelledEarly.delete(operationId)) {
 			running.kill();
 		}
 		try {
-			return await running.result;
+			const result = await running.result;
+			return limited ? await limited.ended(result) : result;
 		} finally {
 			this._runningCommands.delete(operationId);
 		}
@@ -191,15 +205,17 @@ export class LocalGitService implements ILocalGitService {
 		// CI-257: the AI Agent's commands are followed: what they start is known, also when it left the process group
 		// (keepId, CI-265: remembered as started by the same agent, never closed)
 		const followId = runId ?? request.follow?.keepId ?? generateUuid();
+		const limited = this._limitFor(request.limit, request.cwd);
 		const followed = request.follow ? this._started?.follow(followId, generateUuid(), request.script, { cwd: request.cwd, stop: () => running.kill() }) : undefined;
-		const running = startShellCommand(followed ? { ...request, env: { ...request.env, ...followed.env } } : request, followed);
+		const running = startShellCommand(followed ? { ...request, env: { ...request.env, ...followed.env } } : request, followed, limited);
 		this._runningCommands.set(operationId, running);
 		if (this._cancelledEarly.delete(operationId)) {
 			running.kill();
 		}
 		const done = (async (): Promise<IGitExecResult> => {
 			try {
-				const result = await running.result;
+				const raw = await running.result;
+				const result = limited ? await limited.ended(raw) : raw;
 				if (!followed) {
 					return result;
 				}

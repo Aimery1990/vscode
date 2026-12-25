@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IGitExecOptions, IGitExecResult } from '../common/localGitService.js';
+import { ILimitedProgram } from './limitedPrograms.js';
 import { IRunningProcessCommand, PROCESS_EXEC_DEFAULT_MAX_OUTPUT_BYTES, PROCESS_EXEC_DEFAULT_TIMEOUT_MS, startProcessCommand } from './processCommandRunner.js';
 
 /*
@@ -38,13 +39,14 @@ export const GIT_NON_INTERACTIVE_ENV: Readonly<Record<string, string>> = {
 export type IRunningGitCommand = IRunningProcessCommand;
 
 /** Starts `git <args>`; the result promise never rejects. */
-export function startGitCommand(args: readonly string[], options: IGitExecOptions = {}, gitPath = 'git'): IRunningGitCommand {
+export function startGitCommand(args: readonly string[], options: IGitExecOptions = {}, gitPath = 'git', limited?: ILimitedProgram): IRunningGitCommand {
 	return startProcessCommand({
 		executable: gitPath,
 		args,
 		label: 'git',
 		baseEnv: GIT_NON_INTERACTIVE_ENV,
-		notFoundMessage: `git executable not found ('${gitPath}'). Install git or add it to PATH.`
+		notFoundMessage: `git executable not found ('${gitPath}'). Install git or add it to PATH.`,
+		...(limited ? { limited } : {})
 	}, options);
 }
 

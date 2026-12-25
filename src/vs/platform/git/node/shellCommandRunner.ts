@@ -4,6 +4,7 @@
 
 import * as fs from 'fs';
 import { IGitExecResult, IShellExecRequest, LocalShellType } from '../common/localGitService.js';
+import { ILimitedProgram } from './limitedPrograms.js';
 import { IProcessObserver, IRunningProcessCommand, startProcessCommand } from './processCommandRunner.js';
 
 /*
@@ -42,8 +43,8 @@ export function resolveShellExecutable(shell: LocalShellType): string {
 	return shell;
 }
 
-/** Starts the script; the result promise never rejects. CI-257: `observer`: see processCommandRunner.ts. */
-export function startShellCommand(request: IShellExecRequest, observer?: IProcessObserver): IRunningProcessCommand {
+/** Starts the script; the result promise never rejects. CI-257: `observer`, CI-276: `limited`: see processCommandRunner.ts. */
+export function startShellCommand(request: IShellExecRequest, observer?: IProcessObserver, limited?: ILimitedProgram): IRunningProcessCommand {
 	if (process.platform === 'win32' && request.platformShell) {
 		// CI-188: the AI Agent's commands on Windows run with cmd.exe (the tree is killed with taskkill)
 		const comspec = process.env['ComSpec'] || 'cmd.exe';
@@ -70,7 +71,8 @@ export function startShellCommand(request: IShellExecRequest, observer?: IProces
 		baseEnv: SHELL_NON_INTERACTIVE_ENV,
 		removeEnv: REMOVED_ENV,
 		notFoundMessage: `${request.shell} was not found on this computer. Pick another shell.`,
-		...(observer ? { observer } : {})
+		...(observer ? { observer } : {}),
+		...(limited ? { limited } : {})
 	}, { cwd: request.cwd, env: request.env, timeoutMs: request.timeoutMs, maxOutputBytes: request.maxOutputBytes, keepTail: request.keepTail, removeSecretEnv: request.removeSecretEnv });
 }
 
