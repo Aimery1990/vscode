@@ -71,13 +71,20 @@ try {
 	};
 
 	// --- Markdown renders once: a heading, bold text, separated paragraphs ---
-	// open the Markdown ticket by clicking its row in the Workspaces tree (the quick input of openTicket
-	// is not reliable for the first ticket in a headless run), then wait until its Reader card shows
-	await page.locator(`.monaco-list-row:has-text("${CODE}-0001"), [role="treeitem"]:has-text("${CODE}-0001")`).first().click({ timeout: 6000 }).catch(() => { });
+	// open the Markdown ticket (openTicket, which the focused Markdown check proved reliable), poll for
+	// its Reader card, and fall back to clicking the ticket row in the tree if the card did not show
+	try { await h.openTicket(`${CODE}-0001`); } catch { /* fall through to the tree click below */ }
 	let mdCardReady = false;
-	for (let i = 0; i < 12 && !mdCardReady; i++) {
+	for (let i = 0; i < 15 && !mdCardReady; i++) {
 		mdCardReady = await evalRetry(() => [...document.querySelectorAll('.reader-widget[data-reader-widget]')].some(e => e.getBoundingClientRect().width > 0 && e.querySelector('.reader-doc-markdown')));
 		if (!mdCardReady) { await sleep(1500); }
+	}
+	if (!mdCardReady) {
+		await page.locator(`.monaco-list-row:has-text("${CODE}-0001"), [role="treeitem"]:has-text("${CODE}-0001")`).first().click({ timeout: 6000 }).catch(() => { });
+		for (let i = 0; i < 8 && !mdCardReady; i++) {
+			mdCardReady = await evalRetry(() => [...document.querySelectorAll('.reader-widget[data-reader-widget]')].some(e => e.getBoundingClientRect().width > 0 && e.querySelector('.reader-doc-markdown')));
+			if (!mdCardReady) { await sleep(1500); }
+		}
 	}
 	await evalRetry(() => {
 		const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
@@ -234,6 +241,92 @@ try {
 		});
 	});
 	await h.shot('5-read-aloud-play').catch(() => { });
+
+	// --- Ask AI takes the selected text into the chat as a quote ---
+	await rec('askAi', async () => {
+		await evalRetry(() => {
+			const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
+			const doc = roots.at(-1)?.querySelector('.reader-doc-text, .reader-doc-markdown');
+			if (doc) {
+				const walker = document.createTreeWalker(doc, NodeFilter.SHOW_TEXT);
+				const n = walker.nextNode();
+				if (n) { const range = document.createRange(); range.setStart(n, 0); range.setEnd(n, Math.min(30, n.textContent.length)); const s = getSelection(); s.removeAllRanges(); s.addRange(range); }
+			}
+		});
+		await sleep(400);
+		const pos = await evalRetry(() => {
+			const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
+			const b = roots.at(-1)?.querySelector('.reader-doc-text, .reader-doc-markdown')?.getBoundingClientRect();
+			return b ? { x: b.x + 40, y: b.y + 20 } : null;
+		});
+		if (pos) { await page.mouse.click(pos.x, pos.y, { button: 'right' }); }
+		await sleep(1000);
+		await page.locator('.monaco-menu .action-label:has-text("Ask AI")').first().click({ timeout: 4000 }).catch(() => { });
+		await sleep(2500);
+		// the chat input must carry the selected text as a quote
+		return evalRetry(() => {
+			const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
+			const chat = roots.at(-1)?.querySelector('.reader-chat-docked, .reader-chat-host');
+			const input = chat?.querySelector('textarea, [contenteditable]');
+			const value = (input?.value ?? input?.textContent ?? '').slice(0, 120);
+			return { chatInputHasQuote: value.length > 0, quoteSample: value };
+		});
+	});
+	await h.shot('6-ask-ai').catch(() => { });
+
+	// --- the toolbar controls are visible (a background or a text colour, not the plain white default) ---
+	await rec('toolbarControls', () => evalRetry(() => {
+		const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
+		const r = roots.at(-1);
+		const fileSelect = r?.querySelector('.reader-file-select');
+		const importBtn = r?.querySelector('.reader-import, .reader-toolbar button');
+		const refreshBtn = r?.querySelector('.reader-notes-refresh');
+		const vis = el => {
+			if (!el) { return null; }
+			const cs = getComputedStyle(el);
+			const bg = cs.backgroundColor;
+			const color = cs.color;
+			return { found: true, background: bg, color: color, visible: bg !== 'rgba(0, 0, 0, 0)' || (color !== 'rgba(0, 0, 0, 0)' && color !== 'transparent') };
+		};
+		return { fileSelect: vis(fileSelect), importBtn: vis(importBtn), refreshBtn: vis(refreshBtn) };
+	}));
+	await h.shot('7-toolbar-controls').catch(() => { });
+
+	// --- Make ticket: the success notification carries an Open button that reveals the new ticket ---
+	await rec('makeTicketNotify', async () => {
+		const before = kids(`${CODE}-0002`).length;
+		await evalRetry(() => {
+			const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
+			const doc = roots.at(-1)?.querySelector('.reader-doc-text, .reader-doc-markdown');
+			if (doc) {
+				const walker = document.createTreeWalker(doc, NodeFilter.SHOW_TEXT);
+				const n = walker.nextNode();
+				if (n) { const range = document.createRange(); range.setStart(n, 0); range.setEnd(n, Math.min(30, n.textContent.length)); const s = getSelection(); s.removeAllRanges(); s.addRange(range); }
+			}
+		});
+		await sleep(400);
+		const pos = await evalRetry(() => {
+			const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
+			const b = roots.at(-1)?.querySelector('.reader-doc-text, .reader-doc-markdown')?.getBoundingClientRect();
+			return b ? { x: b.x + 40, y: b.y + 20 } : null;
+		});
+		if (pos) { await page.mouse.click(pos.x, pos.y, { button: 'right' }); }
+		await sleep(1000);
+		await page.locator('.monaco-menu .action-label:has-text("Make ticket")').first().click({ timeout: 4000 }).catch(() => { });
+		await sleep(1500);
+		// pick the first type in the quick pick (Enter accepts it) so a ticket is made
+		await page.keyboard.press('Enter').catch(() => { });
+		await sleep(4000);
+		// the success notification must carry an Open button
+		const notify = await evalRetry(() => {
+			const notifications = [...document.querySelectorAll('.notifications-toasts .notification-list-item, .notification-toast')];
+			const texts = notifications.map(n => (n.textContent || '').slice(0, 80));
+			const openBtn = notifications.some(n => /Open/i.test(n.textContent || ''));
+			return { notificationCount: notifications.length, hasOpenButton: openBtn, texts: texts.slice(0, 3) };
+		});
+		return { ticketsBefore: before, ticketsAfter: kids(`${CODE}-0002`).length, notify };
+	});
+	await h.shot('8-make-ticket-notify').catch(() => { });
 } catch (e) {
 	console.log('FAILED', String(e).slice(0, 400));
 } finally {
