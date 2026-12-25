@@ -7,7 +7,7 @@ import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { AgentStopReason, IAgentLoopProvider, IAgentLoopProgress, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../../aiAgent/common/agentLoop.js';
-import { ICodingToolContext } from '../../aiAgent/common/codingTools.js';
+import { ICodingToolContext, READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
 import { EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
 import { IJobRecord } from '../../aiAgent/common/aiAgentProgress.js';
 import { IIntentTimeline } from '../../aiAgent/common/intentPlan.js';
@@ -25,6 +25,7 @@ import { jobRecordOf } from '../../aiAgent/browser/orchestration/savedJob.js';
 import { SharedFiles } from '../../aiAgent/browser/orchestration/sharedFiles.js';
 import { maskToolText, RunLogProtection } from '../../aiAgent/browser/runLogProtection.js';
 import { FAKE_CLAIM_NUDGE } from '../common/agentCentralClaimGuard.js';
+import { FolderSign, JobFolders } from '../common/agentCentralJobFolders.js';
 import { AgentCentralProgress } from '../common/agentCentralProgress.js';
 import { isAgentCentralReadTool } from '../common/agentCentralRepeatReads.js';
 import { AgentCentralAnswer, ICentralPlace, ICentralWorker } from './agentCentralConversation.js';
@@ -183,8 +184,10 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 	let ctx: ICodingToolContext = await d.access(CancellationToken.None);
 	const now = async (token: CancellationToken) => { ctx = await d.access(token); };
 	const mask = maskOf(d);
+	const folders = new JobFolders(() => ctx.allowedFolders);
+	const here = (): ICodingToolContext => ({ ...ctx, allowedFolders: folders.inOrder });
 	const files: Pick<ICheckCommandDeps, 'run' | 'context'> | undefined = coding && {
-		context: () => ctx,
+		context: here,
 		run: async (tool, args, c, t) => {
 			const r = await coding.run(tool, args, c, t);
 			// (what comes from a protected location is known from then on: nothing that is saved repeats it)
@@ -198,6 +201,18 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 		...(coding ? { overview: () => coding.projectOverview(ctx), findFiles: query => coding.checkReferences(ctx, query) } : {})
 	});
 	const check = files && checkRunner({ ...files, start: () => shared.start(CHECKS) });
+	/** A file of the plan, wherever it is. */
+	const find = async (path: string, token: CancellationToken): Promise<{ readonly path: string; readonly text: string } | undefined> => {
+		await now(token);
+		for (const place of folders.places(path)) {
+			const text = await knowledge.readFile(place, token);
+			if (text !== undefined) {
+				folders.saw(place, FolderSign.Named);
+				return { path: place, text };
+			}
+		}
+		return undefined;
+	};
 	return {
 		transport: d.transport, provider: d.provider, loop: d.loop,
 		limits: { maxSteps: d.maxSteps, stepLimit: () => answer.stepLimit(), timeLimitMs: d.timeLimitMs },
@@ -207,21 +222,35 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 			const alongside = d.alongside?.trim();
 			return [...(alongside ? [{ kind: 'values' as const, name: 'What goes with the message', text: alongside }] : []), ...await knowledge.gather(token)];
 		},
-		readFile: async (path, token) => { await now(token); return knowledge.readFile(path, token); },
-		testsOf: async (paths, token) => { await now(token); return knowledge.testsOf(paths, token); },
-		worker: name => centralWorkerHost(d, store, name, mask),
-		changes: call => isAgentCentralReadTool(call.name) || call.name === EXPLORE_TOOL ? undefined : changesOf(call),
-		get runCheck() {
-			return check && d.mayRunCommands(ctx) ? async (command: string, timeoutSec: number, token: CancellationToken) => { await now(token); return check(command, timeoutSec, token); } : undefined;
+		readFile: async (path, token) => (await find(path, token))?.text,
+		testsOf: async (paths, token) => {
+			const found = await Promise.all(paths.map(p => find(p, token)));
+			// (its commands are written for this folder; a file that is not there yet will be in it)
+			folders.tell();
+			return knowledge.testsOf(paths.map((p, i) => found[i]?.path ?? folders.places(p)[0] ?? p), token);
 		},
-		shell: isWindows ? 'cmd on Windows' : `bash on ${isMacintosh ? 'macOS (no "timeout", no GNU options)' : 'Linux'}`,
+		worker: name => centralWorkerHost(d, store, name, mask, folders),
+		changes: call => changesOf(call),
+		get runCheck() {
+			return check && d.mayRunCommands(here()) ? async (command: string, timeoutSec: number, token: CancellationToken) => { await now(token); return check(command, timeoutSec, token); } : undefined;
+		},
+		get shell() {
+			const folder = folders.tell();
+			const others = folders.inOrder.slice(1);
+			return `${isWindows ? 'cmd on Windows' : `bash on ${isMacintosh ? 'macOS (no "timeout", no GNU options)' : 'Linux'}`}${folder ? `. The folder is ${folder}${others.length ? ` (the others: ${others.join(', ')})` : ''}` : ''}`;
+		},
 		readTools: d.loop.tools.filter(t => isAgentCentralReadTool(t.name) && t.name !== EXPLORE_TOOL),
-		read: async (call, token) => judged(protection, call, await d.read(call, token)),
+		read: async (call, token) => {
+			// (a role reads a file by its name in the plan)
+			const { path } = call.args;
+			const found = call.name === READ_FILE_TOOL && typeof path === 'string' ? await find(path, token) : undefined;
+			return judged(protection, call, await d.read(found ? { ...call, args: { ...call.args, path: found.path } } : call, token));
+		},
 		mask, onProgress
 	};
 }
 
-function centralWorkerHost(d: ICentralJobDeps, store: JobStore, name: string, mask: (text: string) => string): ReturnType<IJobHost['worker']> {
+function centralWorkerHost(d: ICentralJobDeps, store: JobStore, name: string, mask: (text: string) => string, folders: JobFolders): ReturnType<IJobHost['worker']> {
 	const { claimGuard } = d.answer.host;
 	const worker: ICentralWorker = d.answer.makeWorker(name, '');
 	/** Where it works now. */
@@ -229,7 +258,14 @@ function centralWorkerHost(d: ICentralJobDeps, store: JobStore, name: string, ma
 	/** What the user reads as the reason when a call asks for a permission: the step it is made for. */
 	const why = () => at?.step && stepOf(store.job, at.step)?.title || at?.task && taskOf(store.job, at.task)?.title || undefined;
 	return {
-		invokeTool: async (call, token, budget) => judged(d.protection, call, await worker.invokeTool({ ...call, why: call.why ?? why() }, token, budget)),
+		invokeTool: async (call, token, budget) => {
+			const o = await worker.invokeTool({ ...call, why: call.why ?? why() }, token, budget);
+			if (call.name === READ_FILE_TOOL && !o.isError) {
+				folders.saw(call.args.path, FolderSign.Read);
+			}
+			o.changedFiles?.forEach(f => folders.saw(f, FolderSign.Changed));
+			return judged(d.protection, call, o);
+		},
 		onEvent: (event, place) => {
 			at = place;
 			d.file?.event(event, place);

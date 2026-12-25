@@ -2169,6 +2169,11 @@ Streaming & Markdown Output Styles
 	overflow-wrap: anywhere;
 }
 
+/* AI-07: the job of an answer stands above its text */
+.centered-chat-intent > .job-view {
+	margin-bottom: 10px;
+}
+
 .centered-chat-progress-rows {
 	display: flex;
 	flex-direction: column;

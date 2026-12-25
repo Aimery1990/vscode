@@ -7,6 +7,7 @@ import { formatUsageByModel } from '../../aiAgent/common/modelRouting.js';
 import { toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
 import { notRunRowReason, SKIPPED_READ_WORDS } from '../../aiAgent/common/notRun.js';
 import { IReachState, reachStatusText, reachStepText } from '../../aiAgent/common/modelReach.js';
+import { REPORT_BLOCKED_TOOL, SPLIT_TASK_TOOL, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL } from '../../aiAgent/common/orchestration/workerText.js';
 import { AgentCentralThinking, parseThinking, thinkingSummaryLabel } from './agentCentralThinking.js';
 
 /*
@@ -81,9 +82,17 @@ export const AGENT_CENTRAL_TOOL_PLAIN_NAMES: Readonly<Record<string, string>> = 
 	GET_PRIMITIVES_CATALOG: 'Reading the card types',
 };
 
+/** AI-07: how the AI talks to the engine that runs its job: rows like the others, but nothing it did for the user (no tool call that counts). */
+const ENGINE_TOOL_PLAIN_NAMES: ReadonlyMap<string, string> = new Map([
+	[SUBMIT_PLAN_TOOL, 'Planning the steps'],
+	[SUBMIT_STEP_TOOL, 'Handing in a step'],
+	[SPLIT_TASK_TOOL, 'Splitting the task into parts'],
+	[REPORT_BLOCKED_TOOL, 'Saying why it cannot go on']
+]);
+
 /** The plain name of a tool; a tool without one keeps its id. */
 export function plainToolName(toolId: string): string {
-	return Object.prototype.hasOwnProperty.call(AGENT_CENTRAL_TOOL_PLAIN_NAMES, toolId) ? AGENT_CENTRAL_TOOL_PLAIN_NAMES[toolId] : toolId;
+	return Object.prototype.hasOwnProperty.call(AGENT_CENTRAL_TOOL_PLAIN_NAMES, toolId) ? AGENT_CENTRAL_TOOL_PLAIN_NAMES[toolId] : ENGINE_TOOL_PLAIN_NAMES.get(toolId) ?? toolId;
 }
 
 export type AgentProgressActivity = 'waiting' | 'thinking' | 'writing' | 'tool' | 'done';
@@ -414,7 +423,9 @@ export class AgentCentralProgress {
 				break;
 			}
 			case 'tool_result': {
-				this.toolCalls++;
+				if (!ENGINE_TOOL_PLAIN_NAMES.has(e.call.name)) {
+					this.toolCalls++;
+				}
 				let row: IAgentStepRow | undefined;
 				for (let i = this.rows.length - 1; i >= 0; i--) {
 					if (this.rows[i].kind === 'tool' && this.rows[i].state === 'running' && this.rows[i].tool === e.call.name && this.rows[i].call === e.call.id) {

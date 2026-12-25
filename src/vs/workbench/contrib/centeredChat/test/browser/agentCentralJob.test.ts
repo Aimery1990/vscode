@@ -17,6 +17,7 @@ import { AgentCentralAnswer } from '../../browser/agentCentralConversation.js';
 import { CentralAnswerJob, centralJobHost, centralPlaceOf, ICentralJobDeps, runCentralJob } from '../../browser/agentCentralJob.js';
 import { AgentCentralAnswerText } from '../../common/agentCentralAnswerText.js';
 import { AgentCentralClaimGuard } from '../../common/agentCentralClaimGuard.js';
+import { FolderSign, JobFolders } from '../../common/agentCentralJobFolders.js';
 import { AgentCentralProgress } from '../../common/agentCentralProgress.js';
 
 type Args = Record<string, unknown>;
@@ -66,7 +67,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		const run = (call: Pick<IAgentToolCall, 'name' | 'args'>): { readonly text: string; readonly failed?: boolean } => {
 			const path = String(call.args.path);
 			switch (call.name) {
-				case READ: return files.has(path) ? { text: JSON.stringify({ success: true, path, lines: '1-1 of 1', content: `1: ${files.get(path)}` }) } : { text: JSON.stringify({ success: false, error: `There is no file ${path}` }), failed: true };
+				case READ: return files.has(path) ? { text: JSON.stringify({ success: true, path, lines: '1-1 of 1', content: `1: ${files.get(path)}`, ...(call.args.whole_text ? { text: files.get(path) } : {}) }) } : { text: JSON.stringify({ success: false, error: `There is no file ${path}` }), failed: true };
 				case WRITE: files.set(path, String(call.args.content)); return { text: '{"success":true}' };
 				default: return { text: JSON.stringify({ success: true, ticket_id: 'U1-0002' }) };
 			}
@@ -166,9 +167,9 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 	});
 
 	test('a limit: one task leaves its last steps for the conclusion and nothing is written; of several the answer says what is done', async () => {
-		const one = open({ maxSteps: 2, files: { 'a.txt': 'red' }, work: () => use(READ, { path: 'a.txt' }) });
+		const one = open({ maxSteps: 2, files: { 'a.txt': 'red' }, work: () => ({ ...use(READ, { path: 'a.txt' }), text: 'I look it up.' }) });
 		const end = await one.run();
-		assert.deepStrictEqual([one.reads(), end.result.stopReason, end.unwritten?.open, /1: red/.test(end.unwritten?.steps?.recent ?? '')], ['', 'max_steps', '', true]);
+		assert.deepStrictEqual([one.reads().includes('Paris'), end.result.stopReason, end.unwritten?.open, /1: red/.test(end.unwritten?.steps?.recent ?? '')], [false, 'max_steps', '', true]);
 		const two = open({
 			maxSteps: 3, request: 'Make a.txt red and b.txt blue', roles: { planner: redAndBlue, check: looksItUp },
 			work: (_req, n) => [use(WRITE, { path: 'a.txt', content: 'red' }), say('The first is done.')][n] ?? use(READ, { path: 'a.txt' })
@@ -185,6 +186,32 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		const asks = open({ roles: { judge: () => block }, work: [use('report_blocked', { kind: 'user', why: 'There are two reds.', needs: 'Which red?' })] });
 		const end = await asks.run();
 		assert.deepStrictEqual([end.unwritten, end.result.stopReason, asks.reads() === end.result.finalText, asks.reads().includes('Light red or dark red?')], [undefined, 'no_progress', true, true]);
+	});
+
+	test('the time is over while the answer is checked: the answer stands, the chat says the rest', async () => {
+		const b = open({ work: [say('Paris.'), { ...say('Too late.'), delayMs: 5000 }], over: { timeLimitMs: 700 }, roles: { check: () => ({ ...say('{}'), delayMs: 5000 }) } });
+		const end = await b.run();
+		assert.deepStrictEqual([end.result.stopReason, end.unwritten, b.reads()], ['timeout', undefined, 'Paris.']);
+	});
+
+	test('a final answer that was found wrong, and whose correction failed, gives way to one put together from the results', async () => {
+		const wrong = jsonReply({ results: [], false_claim: 'I wrote c.txt', wrong_language: false });
+		const b = open({
+			request: 'Make a.txt red and b.txt blue',
+			roles: { planner: redAndBlue, check: read => read.includes('I wrote c.txt') ? wrong : looksItUp(read), writer: (_read, n) => n ? { status: 400, error: 'bad request' } : say('Both are done. I wrote c.txt.') },
+			work: [use(WRITE, { path: 'a.txt', content: 'red' }), say('The first is done.'), use(WRITE, { path: 'b.txt', content: 'blue' }), say('The second is done.')]
+		});
+		await b.run();
+		assert.strictEqual(b.reads(), '2 of 2 tasks are done.\n\nDone:\n- Make a.txt red: The first is done.\n- Make b.txt blue: The second is done.');
+	});
+
+	test('an answer that was found wrong is gone, also when the next one comes with a tool', async () => {
+		const wrong = jsonReply({ results: [{ id: 'C1', got: 'fail', why: 'It is dark red', evidence: 'It is light red.' }], false_claim: '', wrong_language: false });
+		const again = jsonReply({ causes: ['plan: a look is missing'], progress: 'none', decision: 'replan', why: 'Nobody looked', evidence: [], next: 'Look first', wrong_cases: [], expected: [], keep: true, question: '' });
+		const plan = { steps: [{ title: 'Look and say it', why: 'It is needed', fulfils: [1], expected: [], files: [] }], differs: 'It looks first' };
+		const b = open({ roles: { check: (_read, n) => n ? undefined : wrong, judge: () => again }, work: [say('It is light red.'), use('submit_plan', plan), use('submit_step_result', { result: 'It is dark red.', self_test: [], problems: [] })] });
+		await b.run();
+		assert.strictEqual(b.reads(), 'It is dark red.');
 	});
 
 	test('Stop writes nothing, an error of the only task neither; what several tasks did before an error is said', async () => {
@@ -230,10 +257,50 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		const host = await centralJobHost({ ...b.deps, loop: { ...b.deps.loop, tools: [...b.deps.loop.tools, tool(explore)] } }, b.store);
 		const call = (name: string, args: Args = {}) => host.changes({ id: '1', name, args });
 		assert.deepStrictEqual([call(READ), call(explore), call(WRITE, { path: 'a' }), call(COMMAND, { command: 'ls' }), call(COMMAND, { command: 'touch a' }), call(TICKET)], [undefined, undefined, 'files', undefined, 'files', 'other']);
-		assert.deepStrictEqual([host.readTools.map(t => t.name), host.points, host.runCheck], [[READ], undefined, undefined]);
+		assert.deepStrictEqual([host.readTools.map(t => t.name), host.points, host.runCheck, /The folder is (.*)$/.exec(host.shell!)?.[1]], [[READ], undefined, undefined, '/p']);
+		// (what the program reads for the plan and the tests is known as protected too, before anything is saved)
+		const looked: string[] = [];
+		b.deps.protection.judge = async c => { looked.push(c.tool); return false; };
+		await host.readFile('a.txt', CancellationToken.None);
+		assert.deepStrictEqual(looked, [READ]);
 		may = true;
 		assert.strictEqual(typeof host.runCheck, 'function', 'the user allowed commands while the answer runs');
 		assert.strictEqual((await centralJobHost({ ...b.deps, coding: undefined, mayRunCommands: () => true }, b.store)).runCheck, undefined);
+	});
+
+	test('the project the user talks about is not the workspace he looks at: names of the plan are found there, its tests run there', async () => {
+		const ran: unknown[] = [];
+		const asked: string[][] = [];
+		const ctx: ICodingToolContext = { allowedFolders: ['/ws', '/shop', '/other'], permissions: [], who: 'Agent Central', whereToAdd: '' };
+		const b = open({
+			work: [], files: { '/shop/src/price.js': 'return sum;', '/other/README.md': 'Other' },
+			over: { access: async () => ctx, mayRunCommands: c => { asked.push([...c.allowedFolders]); return c.allowedFolders[0] === '/shop'; }, read: async call => { ran.push(call.args.path); return { text: '' }; } }
+		});
+		const { coding } = b.deps;
+		const host = await centralJobHost({ ...b.deps, coding: { ...coding!, run: async (tool, args, c, t) => { ran.push([tool, args.path ?? args.command, c.allowedFolders[0]]); return coding!.run(tool, args, c, t); } } }, b.store);
+		const none = CancellationToken.None;
+		assert.strictEqual(host.runCheck, undefined, 'the user allowed commands in the project, not in the workspace');
+		assert.strictEqual(await host.readFile('src/price.js', none), 'return sum;');
+		assert.match(host.shell!, /\. The folder is \/shop \(the others: \/ws, \/other\)$/);
+		assert.strictEqual(await host.readFile('README.md', none), 'Other');
+		ran.length = 0;
+		await host.runCheck!('npm test', 5, none);
+		await host.read({ id: '1', name: READ, args: { path: 'src/price.js' } }, none);
+		await host.read({ id: '2', name: READ, args: { path: 'new.js' } }, none);
+		assert.deepStrictEqual([asked.at(-1), ran.filter(r => !JSON.stringify(r).includes(READ))], [['/shop', '/ws', '/other'], [[COMMAND, 'npm test', '/shop'], '/shop/src/price.js', 'new.js']]);
+	});
+
+	test('the folder of the work: a file the plan names says more than one that was changed, and that more than one that was read', () => {
+		let all = ['/ws', '/shop', '/other'];
+		const first = (...saw: [string, FolderSign][]) => { const f = new JobFolders(() => all); saw.forEach(x => f.saw(...x)); return f; };
+		const { Read, Changed, Named } = FolderSign;
+		assert.deepStrictEqual([
+			first(), first(['/shop/a', Read]), first(['/shop/a', Changed], ['/other/b', Read]), first(['/shop/a', Named], ['/other/b', Changed]), first(['/shop/a', Read], ['/other/b', Read]), first(['b', Named], ['/shopping/b', Named])
+		].map(f => f.inOrder[0]), ['/ws', '/shop', '/shop', '/shop', '/other', '/ws']);
+		const told = first(['/shop/a', Read]);
+		assert.deepStrictEqual([told.tell(), (told.saw('/other/b', Named), told.inOrder), told.places('x/y.js'), told.places('/z.js')], ['/shop', ['/shop', '/ws', '/other'], ['/shop/x/y.js', '/ws/x/y.js', '/other/x/y.js'], ['/z.js']]);
+		all = ['/ws', '/other'];
+		assert.deepStrictEqual(told.inOrder, ['/other', '/ws'], 'the user took the folder away');
 	});
 
 	test('a ticket that got a new value was changed; the same value again is no change', async () => {

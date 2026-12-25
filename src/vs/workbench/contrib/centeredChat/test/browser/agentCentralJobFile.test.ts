@@ -41,10 +41,11 @@ suite('AI-07 the file of an answer\'s job', () => {
 	}
 
 	let answers = 0;
-	function open(withRules = false) {
+	/** `folder`: a location the user protected. */
+	function open(withRules = false, folder?: string) {
 		const files = disposables.add(new FileService(new NullLogService()));
-		// (the real rules for protected locations; the user added none, ".env" is one of the built-in ones)
-		const permissions = { flavor: () => pathFlavor('linux', '/home/u'), grants: () => [], entries: () => [], lookup: async () => ({ entryCount: 0, isProtected: () => undefined, insideAll: () => [] }) } as unknown as IAgentPermissionsService;
+		// (the real rules for protected locations; ".env" is one of the built-in ones)
+		const permissions = { flavor: () => pathFlavor('linux', '/home/u'), grants: () => [], entries: () => folder ? [folder] : [], lookup: async () => ({ entryCount: folder ? 1 : 0, isProtected: (path: string) => folder && path.startsWith(folder) ? { path: folder } : undefined, insideAll: () => folder ? [{ path: folder }] : [] }) } as unknown as IAgentPermissionsService;
 		const protection = withRules ? new RunLogProtection({ permissions, fileService: files, context: () => ({ allowedFolders: ['/p'], permissions: [], who: '', whereToAdd: '' }), mayShowProtected: async () => true }) : new RunLogProtection();
 		const disk = disposables.add(new Disk());
 		disposables.add(files.registerProvider(Schemas.file, disk));
@@ -129,6 +130,7 @@ suite('AI-07 the file of an answer\'s job', () => {
 		b.call(1, 'a.css', 'color: red');
 		await b.file.end();
 		assert.strictEqual(await b.files.exists(b.uri), false);
+		assert.ok(!b.disk.written.join('').includes('color: red'), 'not even for a moment');
 		const never = open();
 		never.chat.there = false;
 		await never.file.end();
@@ -142,6 +144,17 @@ suite('AI-07 the file of an answer\'s job', () => {
 		await b.file.end();
 		const text = await b.text();
 		assert.deepStrictEqual([text.includes('the secret value'), text.includes('.env'), text.includes('color: red'), text.includes(PROTECTED_NOT_RECORDED), text.includes('"T1/S1"')], [false, false, true, true, true]);
+		const step = (await b.saved())!.job.tasks[0].steps[0];
+		assert.deepStrictEqual(step.attempts[0].actions.map(a => [a.no, a.on]), [[1, PROTECTED_NOT_RECORDED], [2, 'a.css']]);
+	});
+
+	test('a protected folder with the name of a task takes nothing out of the job itself', async () => {
+		const b = open(true, '/p/T1');
+		b.call(1, 'T1/secret.txt', 'the secret value');
+		b.call(2, 'a.css', 'color: red');
+		await b.file.end();
+		const step = (await b.saved())!.job.tasks[0].steps[0];
+		assert.deepStrictEqual([step?.attempts[0].actions.map(a => [a.no, a.on]), (await b.text()).includes('secret.txt')], [[[1, PROTECTED_NOT_RECORDED], [2, 'a.css']], false]);
 	});
 
 	suite('in a saved answer', () => {
