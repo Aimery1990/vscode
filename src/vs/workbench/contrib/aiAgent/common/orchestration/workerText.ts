@@ -288,7 +288,8 @@ export function sentBackMessage(t: IJobTask, step: IJobStep, attempt: IJobAttemp
 		step.revisions.length ? `THE STEP WAS CORRECTED. Expected now:\n${bullets(step.expected)}` : '',
 		failed.length ? `NOT DONE YET. ${passed} of ${tests.length} tests passed. These failed:\n${failed.join('\n')}` : 'NOT DONE YET.',
 		attempt.judgment?.next && `What to do now: ${attempt.judgment.next}`, takenBack(attempt),
-		`Correct it, try it yourself, then ${reportAgain(t)}.`
+		// (seen in a real run: the user read "the row now explains ..., I ran the exact checker command from the failure")
+		`Correct it, try it yourself, then ${reportAgain(t)}.${currentPlan(t)?.by === 'planner' ? '' : ' Whoever reads it has seen neither your last reply nor these tests: write the whole result as it is now, and no word about what was corrected.'}`
 	);
 }
 

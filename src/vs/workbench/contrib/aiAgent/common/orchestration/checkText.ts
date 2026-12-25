@@ -106,5 +106,5 @@ export function claimState(claim: string, text: string, calls: IChangeCalls): 'u
 
 /** What goes back to whoever wrote a text that is not right. */
 export function answerWrongMessage(wrong: string): string {
-	return `Your answer cannot be given like this: ${wrong}\n\nWrite the whole answer again, corrected. Say only what was really done and what came out.`;
+	return `Your answer cannot be given like this: ${wrong}\n\nWrite the whole answer again. The user has not seen this one, so say nothing about a correction. Say only what was really done and what came out.`;
 }
