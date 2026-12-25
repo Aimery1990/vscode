@@ -50,8 +50,11 @@ suite('AI-07 the command of a test case', () => {
 	async function setup(shell: Shell = () => ({})) {
 		setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa');
 		const files = store.add(new FileService(new NullLogService()));
-		store.add(files.registerProvider(Schemas.file, store.add(new InMemoryFileSystemProvider())));
-		const write = (path: string, text: string) => files.writeFile(URI.file(path), VSBuffer.fromString(text));
+		// the programs write without the window: it knows nothing of it
+		const disk = store.add(new FileService(new NullLogService()));
+		const provider = store.add(new InMemoryFileSystemProvider());
+		[files, disk].forEach(f => store.add(f.registerProvider(Schemas.file, provider)));
+		const write = (path: string, text: string, on = files) => on.writeFile(URI.file(path), VSBuffer.fromString(text));
 		await write('/p/src/a.ts', 'export const a = 1;\n');
 		await write('/other/o.txt', 'OTHER\n');
 		await write('/home/u/x.txt', 'x');
@@ -94,7 +97,7 @@ suite('AI-07 the command of a test case', () => {
 		/** A card with "Run commands" ticked: consent for every command. */
 		const card = (o: Partial<ICodingToolContext> = {}): ICodingToolContext => ({ allowedFolders: ['/p'], permissions: ['files.read', 'commands.run'], commandsConsent: true, commandRunId: 'run1', limit, who: 'this AI Agent', whereToAdd: 'the card', ...o });
 		const check = (command: string, o: Partial<ICodingToolContext> = {}, seconds = 60) => checkRunner({ run: coding.run.bind(coding), context: () => card(o) })(command, seconds, CancellationToken.None);
-		return { files, write, ran, programs, git, played, permissions, coding, asked, card, check };
+		return { files, disk, write, ran, programs, git, played, permissions, coding, asked, card, check };
 	}
 
 	const passed = { exitCode: 0, output: 'ok', changed: [], ms: 5 };
@@ -158,11 +161,11 @@ suite('AI-07 the command of a test case', () => {
 	});
 
 	test('the files it changed: those that are the work, not what tools keep for themselves', async () => {
-		const { check, files, write, git, ran } = await setup(async () => {
-			await write('/p/src/a.ts', 'export const a = 2;\n');
-			await write('/p/seen.txt', 'new');
+		const { check, files, disk, write, git, ran } = await setup(async () => {
+			await write('/p/src/a.ts', 'export const a = 2;\n', disk);
+			await write('/p/seen.txt', 'new', disk);
 			for (const f of ['tests/__pycache__/a.cpython-312.pyc', '.pytest_cache/v/x', 'coverage/index.html', 'coverage/sorter.js', '.coverage', 'out.tsbuildinfo', 'coverage/plan.ts']) {
-				await write(`/p/${f}`, 'x');
+				await write(`/p/${f}`, 'x', disk);
 			}
 			return { stdout: 'ok' };
 		});

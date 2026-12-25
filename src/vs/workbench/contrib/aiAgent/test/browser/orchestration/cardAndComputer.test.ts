@@ -12,7 +12,7 @@ import { forgetPrograms } from '../../../browser/orchestration/cardJob.js';
 import { savedJobOfRun } from '../../../browser/orchestration/savedJob.js';
 import { IAiAgentProgress } from '../../../common/aiAgentProgress.js';
 import { limitsOfToolCalls } from '../../../common/aiRunLimit.js';
-import { ScriptedReply } from '../fakeLlmTransport.js';
+import { jsonReply, ScriptedReply } from '../fakeLlmTransport.js';
 import { act, Card, cases, command, Computer, decide, ICardWorld, IHeld, plan, read, say, taskOf, write } from './cardOnComputer.js';
 
 suite('AI-07 the card and the computer', () => {
@@ -115,6 +115,40 @@ suite('AI-07 the card and the computer', () => {
 		assert.deepStrictEqual([await stateOf(on, r.stopReason), back, card.results()], [['done', 'red', undefined, 'blue'], ['green', undefined], ['T2/S1 T2/S1/C1 pass', 'T1/S1 T1/S1/C1 fail: Exit code 1', 'T1/S1 T1/S1/C1 pass']]);
 	});
 
+	for (const what of ['test', 'command']) {
+		test(`the user saves files while a ${what} runs: they stay as he left them`, async () => {
+			const on = await computer();
+			const card = store.add(new Card(on));
+			const busy = on.hold('busy');
+			void busy.there.p.then(async () => {
+				await on.put('b.txt', 'mine');
+				await on.put('made.txt', 'mine too');
+				void busy.goOn.complete();
+			});
+			const byTest = what === 'test';
+			const r = await card.run({
+				roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', `${byTest ? 'hold busy && ' : ''}has a.txt red`]), judge: () => decide('retry', { keep: false }) },
+				work: { T1: [act(byTest ? write('a.txt', 'red') : command('hold busy && put a.txt gray && put c.txt x')), say('It is red.'), act(write('a.txt', 'red')), say('It is red.')] }
+			});
+			assert.deepStrictEqual([await stateOf(on, r.stopReason), await on.text('c.txt'), card.results()[0]], [['done', 'red', 'mine too', 'mine'], undefined, `T1/S1 T1/S1/C1 ${byTest ? 'pass' : 'fail: Exit code 1'}`]);
+		});
+	}
+
+	test('two cards in the same folder: what a command of one writes while a test of the other runs stays', async () => {
+		const on = await computer();
+		const cards = [store.add(new Card(on)), store.add(new Card(on))];
+		const [testing, building] = [on.hold('testing'), on.hold('building')];
+		const job = (file: string, word: string, test: string, first: ICardWorld['work'][string][number]): ICardWorld => ({
+			roles: { planner: () => plan({ title: 'Do it', done_when: [`${file} says ${word}`], changes: [file] }), cases: () => cases([`${file} says ${word}`, `${test}has ${file} ${word}`]) }, work: { T1: [first, say('It is done.')] }
+		});
+		void building.there.p.then(() => testing.goOn.complete());
+		const ended = await Promise.all([
+			cards[0].run(job('a.txt', 'red', 'hold testing && ', act(write('a.txt', 'red')))).finally(() => building.goOn.complete()),
+			cards[1].run(job('b.txt', 'blue', '', async () => { await testing.there.p; return act(command('put b.txt blue && put made.txt it && hold building')); }))
+		]);
+		assert.deepStrictEqual([ended[1].stopReason, await stateOf(on, ended[0].stopReason)], ['done', READY]);
+	});
+
 	// ----- what the programs of the run may change -----
 
 	/** Two tasks whose commands leave the folders of the run at the same time. */
@@ -166,6 +200,21 @@ suite('AI-07 the card and the computer', () => {
 			answer: () => ({ answer: 'once' }), work: { T1: [act(write('a.txt', 'red')), say('It is red.')] }
 		});
 		assert.deepStrictEqual([r.stopReason, card.asked.length, await on.text('/work/out/t.txt'), card.results()], ['done', 0, undefined, ['T1/S1 T1/S1/C2 pass', 'T1/S1 T1/S1/C3 pass']]);
+	});
+
+	test('who only checks the work reads what the card may read, changes nothing, and asks the user nothing', async () => {
+		const on = await computer({ 'a.txt': 'green', '.env': 'TOKEN=abcdefabcdef1234' });
+		await on.put('/work/out/x.txt', 'outside');
+		const card = store.add(new Card(on));
+		const r = await card.run({
+			roles: {
+				planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => jsonReply({ cases: [{ covers: 'a.txt says red', what: 'It is red', kind: 'new', how: 'look' }] }),
+				check: (_read, n) => n ? undefined : act(read('.env'), read('/work/out/x.txt'), write('b.txt', 'no'), command('put b.txt no'), read('a.txt'))
+			},
+			answer: () => ({ answer: 'once' }), work: { T1: [act(write('a.txt', 'red')), say('It is red.')] }
+		});
+		const got = card.transport.roleRequests.filter(q => q.role === 'check').flatMap(q => q.req.body.messages as { role: string; content: string }[]).filter(m => m.role === 'tool').map(m => /"error": "Refused|only the read tools|1: red/.exec(m.content)?.[0]);
+		assert.deepStrictEqual([r.stopReason, card.asked.length, await on.text('b.txt'), got], ['done', 0, undefined, ['"error": "Refused', '"error": "Refused', 'only the read tools', 'only the read tools', '1: red']]);
 	});
 
 	test('Stop while a question is open: the run ends, and the command does not run', async () => {
@@ -258,7 +307,7 @@ suite('AI-07 the card and the computer', () => {
 			const files = String(await all(on));
 			const twice = again.filter(t => finished.includes(t));
 			ended += r.stopReason === stops ? 1 : 0;
-			if (!['done', stops].includes(r.stopReason) || then !== now || next.stopReason !== 'done' || files !== 'red,blue,both' || twice.length || (next.job!.id !== r.job!.id && finished.length)) {
+			if (!['done', stops].includes(r.stopReason) || then !== now || next.stopReason !== 'done' || files !== 'red,blue,both' || twice.length || on.ran.some(x => !x.limit) || (next.job!.id !== r.job!.id && finished.length)) {
 				wrong.push({ at, stop: r.stopReason, error: r.error, then, now, finished, next: next.stopReason, nextError: next.error, twice, files });
 			}
 		}
@@ -296,7 +345,8 @@ suite('AI-07 the card and the computer', () => {
 			const { wrong, ended } = await atEveryMoment(calls, stops, (_on, _card, at) => ({ onCall: n => n === at ? reply : undefined }));
 			ends.push(...wrong, ...(ended ? [] : [reply]));
 		}
-		assert.deepStrictEqual(ends, []);
+		const away = await atEveryMoment(calls, 'done', (_on, _card, at) => ({ onCall: n => { if (n === at) { throw new Error('net::ERR_CONNECTION_REFUSED'); } } }));
+		assert.deepStrictEqual([ends, away], [[], { wrong: [], ended: calls }]);
 	})).timeout(90_000);
 
 	test('AnyAgent ends at any moment, also while it writes a line of the log: Continue finishes the job from what was saved', async () => {

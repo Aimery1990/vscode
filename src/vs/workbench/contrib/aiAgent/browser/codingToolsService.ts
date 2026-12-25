@@ -6,6 +6,7 @@ import { raceCancellation, raceTimeout, timeout } from '../../../../base/common/
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import * as glob from '../../../../base/common/glob.js';
+import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { IPath, posix, win32 } from '../../../../base/common/path.js';
 import { isLinux, isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { env as processEnv } from '../../../../base/common/process.js';
@@ -13,7 +14,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
-import { IFileService, IFileStat } from '../../../../platform/files/common/files.js';
+import { FileOperation, IFileService, IFileStat } from '../../../../platform/files/common/files.js';
 import { ISyntaxCheckResult, ISyntaxCheckService, syntaxLanguageOf } from '../../../../platform/syntaxCheck/common/syntaxCheck.js';
 import { IGitExecResult, ILocalGitService, IProgramNews, IRunningProgram, IStartedProcess } from '../../../../platform/git/common/localGitService.js';
 import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -80,7 +81,7 @@ export interface ICodingToolRun {
 	readonly command?: { readonly command: string; readonly cwd: string; readonly exitCode: number; readonly status: string };
 	/** CI-247: the files a command changed, of the ones it names and ICodingToolContext.watchedFiles. */
 	readonly commandFiles?: readonly IFileBeforeAfter[];
-	/** AI-07: the commands of the run (background_id) that ran in the background at the same time: they may have changed `commandFiles`. */
+	/** AI-07: the commands that ran at the same time and may have changed `commandFiles`: those of the run in the background (background_id), and ANOTHER_RUN. */
 	readonly beside?: readonly string[];
 	/** CI-259: the files a restore put back, and the line for the timeline. */
 	readonly restored?: { readonly files: readonly IFileBeforeAfter[]; readonly line: string };
@@ -329,6 +330,10 @@ interface ICommandJob {
 	shown: { readonly stdout: string; readonly stderr: string };
 	/** What the agent's other calls changed while it ran. */
 	readonly ownFiles: Map<string, string | undefined>;
+	/** AI-07: what this window wrote itself while it ran (undefined: it changes nothing). */
+	readonly written?: WrittenMeanwhile;
+	/** AI-07: a command of another card or of the chat ran in the same folder at the same time. */
+	metAnother?: boolean;
 	/** See ICodingToolRun.beside. */
 	beside?: readonly string[];
 	readonly ownCommits: Set<string>;
@@ -369,6 +374,37 @@ interface IRunState {
 
 /** The key of what Agent Central's commands of this window share (it has no runs). */
 const CENTRAL_RUN = '';
+/** AI-07: see ICodingToolRun.beside. */
+export const ANOTHER_RUN = 'another run';
+
+/** AI-07: the files this window writes itself while a command runs: the user saves one, or another card or the chat works. */
+class WrittenMeanwhile {
+	private readonly files = new Set<string>();
+	/** Moved, copied or deleted: with all that is in them. */
+	private readonly folders = new Set<string>();
+	private listener: IDisposable | undefined;
+
+	constructor(private readonly fileService: Pick<IFileService, 'onDidRunOperation'>) {
+		this.start();
+	}
+
+	/** (once more for a command that runs again) */
+	start(): void {
+		this.listener ??= this.fileService.onDidRunOperation(e => {
+			const to = e.operation === FileOperation.CREATE || e.operation === FileOperation.WRITE ? this.files : this.folders;
+			[e.resource, ...(e.target ? [e.target.resource] : [])].forEach(u => to.add(u.fsPath));
+		});
+	}
+
+	stop(): void {
+		this.listener?.dispose();
+		this.listener = undefined;
+	}
+
+	has(p: IPath, path: string): boolean {
+		return this.files.has(path) || [...this.folders].some(f => isInsideFolder(p, path, f));
+	}
+}
 const MAX_BACKGROUND_COMMANDS = 5;
 /** Ended ones (with their output) that can still be looked at. */
 const MAX_ENDED_JOBS = 5;
@@ -2525,9 +2561,17 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		// CI-217 / CI-234: what the excludes or the listing filter really leave out (checked before it runs)
 		const leftBefore = injection.script !== command || listing ? await this.wouldLeaveOut(cls, checked, ctx, injection.script !== command) : [];
-		const compared = ctx.watchedFiles && kind !== 'read' ? await this.contentsOf([...(checked.files ?? []), ...ctx.watchedFiles], ctx) : undefined;
-		const repos = compared ? await this.reposBefore(svc, cls, checked, look, ctx) : [];
+		const written = kind === 'read' ? undefined : new WrittenMeanwhile(this.fileService);
+		const filesNow = async () => {
+			const compared = ctx.watchedFiles && written ? await this.contentsOf([...(checked.files ?? []), ...ctx.watchedFiles], ctx) : undefined;
+			return { compared, repos: compared ? await this.reposBefore(svc, cls, checked, look, ctx) : [] };
+		};
+		const { compared, repos } = await filesNow().catch(err => {
+			written?.stop();
+			throw err;
+		});
 		if (token.isCancellationRequested) {
+			written?.stop();
 			return fail('Stopped before it ran.');
 		}
 		if (ctx.commandRunId && !this.commandRuns.has(ctx.commandRunId)) {
@@ -2536,11 +2580,11 @@ export class CodingToolsService implements ICodingToolsService {
 		const job: ICommandJob = {
 			redirects: cls.paths.filter(x => x.redirect && !!CodingToolsService.knownPath(x.path)).map(x => this.commandPath(x.base.reduce((d, b) => this.commandPath(d, b), g.real), CodingToolsService.knownPath(x.path)!)),
 			id: background ? `bg${++run.lastJob}` : '', opId: generateUuid(), svc, run, command, cwd: g.real, project: project0 ?? g.real, timeoutSec, startedAt: Date.now(), ctx, checked, closed, listing, leftBefore, compared, repos,
-			shown: { stdout: '', stderr: '' }, ownFiles: new Map(), ownCommits: new Set(), edited: new Set(), changed: { files: [], commits: [] }, finished: Promise.resolve(), grants: NO_GRANTS, ...(limited ? { limited } : {}), ...(waited ? { waited } : {})
+			shown: { stdout: '', stderr: '' }, ownFiles: new Map(), ownCommits: new Set(), edited: new Set(), changed: { files: [], commits: [] }, finished: Promise.resolve(), grants: NO_GRANTS, ...(written ? { written } : {}), ...(limited ? { limited } : {}), ...(waited ? { waited } : {})
 		};
 		const own = this.ownWritesOf(ctx);
 		const watch = kind === 'read' ? undefined : await own.begin(writeTargetsOf(command, cls, (base, p) => this.commandPath(base.reduce((d, b) => this.commandPath(d, b), g.real), p), CodingToolsService.knownPath));
-		const start = async (): Promise<void> => {
+		const runIt = async (): Promise<void> => {
 			let r: IGitExecResult;
 			const beside = [...run.jobs.values()].filter(j => !j.result);
 			try {
@@ -2585,7 +2629,7 @@ export class CodingToolsService implements ICodingToolsService {
 				await own.end(watch, r.exitCode !== -1, /\bmktemp\b/.test(command) ? await this.tempPathsIn(r.stdout) : []);
 			}
 			job.changed = await this.changedByCommand(job);
-			job.beside = [...run.jobs.values()].filter(j => j !== job && (beside.includes(j) || j.startedAt >= job.startedAt)).map(j => j.id);
+			job.beside = [...run.jobs.values()].filter(j => j !== job && (beside.includes(j) || j.startedAt >= job.startedAt)).map(j => j.id).concat(job.metAnother ? [ANOTHER_RUN] : []);
 			for (const other of run.jobs.values()) {
 				// what this command did is not what a command in the background did (a test: what changed beside it is left to that one)
 				if (other !== job && !other.result && !ctx.byProgram) {
@@ -2594,6 +2638,19 @@ export class CodingToolsService implements ICodingToolsService {
 				}
 			}
 			job.result = r;
+		};
+		const start = async (): Promise<void> => {
+			if (written) {
+				written.start();
+				[...this.changing].filter(j => j.run !== run && this.inSameFolder(j, job)).forEach(j => { j.metAnother = job.metAnother = true; });
+				this.changing.add(job);
+			}
+			try {
+				await runIt();
+			} finally {
+				written?.stop();
+				this.changing.delete(job);
+			}
 		};
 		job.start = start;
 		const finished = start();
@@ -2614,6 +2671,15 @@ export class CodingToolsService implements ICodingToolsService {
 		} finally {
 			listener.dispose();
 		}
+	}
+
+	/** AI-07: the commands of this window that run now and may change files. */
+	private readonly changing = new Set<ICommandJob>();
+
+	/** Whether two commands look at the same files for what they changed: the same repository, or one folder in the other. */
+	private inSameFolder(a: ICommandJob, b: ICommandJob): boolean {
+		const roots = (j: ICommandJob) => j.repos.length ? j.repos.map(r => r.root) : [j.cwd];
+		return roots(a).some(x => roots(b).some(y => isInsideFolder(this.path, x, y) || isInsideFolder(this.path, y, x)));
 	}
 
 	/** CI-267: the paths in the system's temporary folders that an output names. */
@@ -2665,7 +2731,10 @@ export class CodingToolsService implements ICodingToolsService {
 		return 'No need to send output to a temporary file: without "> file" it is in this result, and all of a long output is in output_file.';
 	}
 
-	/** CI-247 / CI-251: the files and commits a command made, without what the agent itself changed while it ran (CI-260). */
+	/**
+	 * CI-247 / CI-251: the files and commits a command made, without what the agent itself changed while it ran (CI-260),
+	 * and what the user saved or another card wrote meanwhile (AI-07: it would be put back with the work of the command).
+	 */
 	private async changedByCommand(job: ICommandJob): Promise<{ readonly files: readonly IFileBeforeAfter[]; readonly commits: readonly ICommitMade[] }> {
 		const files: IFileBeforeAfter[] = [];
 		const commits: ICommitMade[] = [];
@@ -2687,7 +2756,7 @@ export class CodingToolsService implements ICodingToolsService {
 				throw err;
 			}
 		}
-		return { files: files.filter(f => !(job.ownFiles.has(f.path) && job.ownFiles.get(f.path) === f.after)), commits: commits.filter(c => !job.ownCommits.has(c.id)) };
+		return { files: files.filter(f => job.ownFiles.has(f.path) ? job.ownFiles.get(f.path) !== f.after : !job.written?.has(this.path, f.path)), commits: commits.filter(c => !job.ownCommits.has(c.id)) };
 	}
 
 	/** The output of a command without what comes from protected locations (CI-217, asked anew for every look) and with secrets masked. */

@@ -65,11 +65,13 @@ suite('CI-259 restore points of the files a run changed', () => {
 	function disk() {
 		const files = store.add(new FileService(new NullLogService()));
 		const provider = store.add(new Disk());
-		store.add(files.registerProvider(Schemas.file, provider));
-		const write = (path: string, text: string | VSBuffer) => files.writeFile(URI.file(path), typeof text === 'string' ? VSBuffer.fromString(text) : text);
+		// (a program writes without the window: it knows nothing of it)
+		const ofPrograms = store.add(new FileService(new NullLogService()));
+		[files, ofPrograms].forEach(f => store.add(f.registerProvider(Schemas.file, provider)));
+		const write = (path: string, text: string | VSBuffer, on = files) => on.writeFile(URI.file(path), typeof text === 'string' ? VSBuffer.fromString(text) : text);
 		const read = async (path: string) => await files.exists(URI.file(path)) ? (await files.readFile(URI.file(path))).value.toString() : undefined;
 		const kept = async (id: string) => ((await files.resolve(URI.joinPath(ROOT, id, 'contents')).catch(() => undefined))?.children ?? []).map(c => c.name);
-		return { files, provider, write, read, kept };
+		return { files, ofPrograms, provider, write, read, kept };
 	}
 	type D = ReturnType<typeof disk>;
 
@@ -397,9 +399,9 @@ suite('CI-259 restore points of the files a run changed', () => {
 			return r;
 		};
 		git.run = async () => {
-			await d.write('/proj/dirty.ts', 'broken\n');
-			await d.write('/proj/clean.ts', 'broken too\n');
-			await d.write('/proj/made.ts', 'new\n');
+			await d.write('/proj/dirty.ts', 'broken\n', d.ofPrograms);
+			await d.write('/proj/clean.ts', 'broken too\n', d.ofPrograms);
+			await d.write('/proj/made.ts', 'new\n', d.ofPrograms);
 			git.state = [{ rel: 'dirty.ts' }, { rel: 'clean.ts' }, { rel: 'made.ts', isNew: true }];
 		};
 		const ran = await call('anyagent_run_command', { command: 'node change.js', cwd: '/proj' });

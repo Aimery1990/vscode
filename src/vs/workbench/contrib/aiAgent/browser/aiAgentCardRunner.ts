@@ -26,7 +26,7 @@ import { isProjectMapTool } from '../common/projectMapTools.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, CARD_CONCLUSION_SYSTEM_PROMPT, cardConclusionRequest, tokensTowardLimit } from '../common/agentLongRun.js';
 import { IAiAgentRunInProgress } from '../common/aiAgentRunInProgress.js';
 import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, IJobRef, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
-import { ICodingToolRun, requestForAsk } from './codingToolsService.js';
+import { ANOTHER_RUN, ICodingToolRun, requestForAsk } from './codingToolsService.js';
 import { limitsOfToolCalls, runNoting } from '../common/aiRunLimit.js';
 import { fillRequestWords } from './requestWordsRunner.js';
 import { maskToolText, RunLogProtection } from './runLogProtection.js';
@@ -1002,7 +1002,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			}
 			if (r.commandFiles?.length) {
 				// (a command of another task ran at the same time: these files may be its work, so nobody takes them back alone)
-				const others = new Set([...own.others(), ...(r.beside ?? []).map(id => inBackground.get(id) ?? name)].filter(o => o !== name));
+				const others = new Set([...own.others(), ...(r.beside ?? []).map(id => inBackground.get(id) ?? (id === ANOTHER_RUN ? id : name))].filter(o => o !== name));
 				for (const other of others) {
 					await restore?.begin(other || undefined).after(r.commandFiles);
 				}

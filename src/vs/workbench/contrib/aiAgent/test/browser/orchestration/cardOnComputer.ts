@@ -93,7 +93,10 @@ export interface IHeld {
 
 /** The computer the cards work on: files, git and programs. */
 export class Computer extends Disposable {
+	/** What the window writes: the user, the file tools. */
 	readonly files = this._register(new FileService(new NullLogService()));
+	/** The same files as the programs write them: the window hears nothing of it. */
+	private readonly disk = this._register(new FileService(new NullLogService()));
 	readonly inst = this._register(new TestInstantiationService());
 	readonly coding: CodingToolsService;
 	/** Every program that was started, with what the system let it change. */
@@ -107,7 +110,8 @@ export class Computer extends Disposable {
 
 	constructor() {
 		super();
-		this._register(this.files.registerProvider(Schemas.file, this._register(new InMemoryFileSystemProvider())));
+		const provider = this._register(new InMemoryFileSystemProvider());
+		[this.files, this.disk].forEach(f => this._register(f.registerProvider(Schemas.file, provider)));
 		const { inst, files } = this;
 		inst.stub(IFileService, files);
 		inst.stub(ILogService, new NullLogService());
@@ -157,8 +161,8 @@ export class Computer extends Disposable {
 		return await this.files.exists(this.uri(path)) ? (await this.files.readFile(this.uri(path))).value.toString() : undefined;
 	}
 
-	put(path: string, text: string): Promise<unknown> {
-		return this.files.writeFile(this.uri(path), VSBuffer.fromString(text));
+	put(path: string, text: string, on = this.files): Promise<unknown> {
+		return on.writeFile(this.uri(path), VSBuffer.fromString(text));
 	}
 
 	/** The names of the files in /p now. */
@@ -222,7 +226,7 @@ export class Computer extends Disposable {
 					if (limit && !mayWrite(limit.rules, path) && !(limit.places ?? []).some(p => isInOrAt(path, p))) {
 						return end(1, { stderr: `${verb}: ${path}: Operation not permitted`, blocked: [{ kind: 'write', path, program: verb }] });
 					}
-					await (verb === 'put' ? this.put(name, word) : this.files.del(this.uri(name)));
+					await (verb === 'put' ? this.put(name, word, this.disk) : this.disk.del(this.uri(name)));
 				} else if (verb === 'has') {
 					const text = await this.text(name);
 					if (!text?.includes(word)) {
