@@ -83,6 +83,8 @@ export class AgentCentralRepeatedReads {
 	private readonly noProgress = new NoProgressTracker();
 	/** CI-247: the approach of this answer was changed once (the next stall ends it) */
 	private changed = false;
+	/** AI-07: another conversation changed something while the call ran: its result may be from before the change. */
+	private changedMeanwhile = false;
 
 	/**
 	 * @param shortened which older tool results the loop shortens (UI-187: a read whose result was shortened may run once more)
@@ -176,6 +178,7 @@ export class AgentCentralRepeatedReads {
 	 * earlier result was shortened; the note goes after its result) or undefined (run it). Call {@link ran} after it ran.
 	 */
 	checkCall(toolId: string, args: Record<string, unknown> | undefined, step: number): FileReadCheck {
+		this.changedMeanwhile = false;
 		if (FILE_READ_TOOLS.includes(toolId)) {
 			// UI-187: a file range inside one already read, or the same list / search: never a third time
 			return this.fileReads.check(toolId, args, step);
@@ -204,6 +207,9 @@ export class AgentCentralRepeatedReads {
 			seen.text = resultText;
 		}
 		this.fileReads.record(toolId, args, resultText, step, failed, isAgentCentralReadTool(toolId));
+		if (this.changedMeanwhile) {
+			this.changedElsewhere();
+		}
 	}
 
 	/** After a call ran: a change call makes every earlier read stale; a build call raises the step limit. */
@@ -214,6 +220,13 @@ export class AgentCentralRepeatedReads {
 		if (AGENT_CENTRAL_BUILD_TOOLS.includes(toolId)) {
 			this.building = true;
 		}
+	}
+
+	/** AI-07: another conversation of the answer may have changed something: what this one read may be different now. */
+	changedElsewhere(): void {
+		this.changedMeanwhile = true;
+		this.seen.clear();
+		this.fileReads.record('', undefined, '', 0, false, false);
 	}
 
 	/** Whether this answer is building a workflow or template (it called a build tool). */

@@ -9,6 +9,7 @@ import { IAgentRouting } from '../../aiAgent/browser/agentModelRouting.js';
 import { runExplore } from '../../aiAgent/browser/exploreRunner.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
+import { IAnswerPlace } from '../common/agentCentralAnswerText.js';
 import { plainToolName } from '../common/agentCentralProgress.js';
 
 /*
@@ -26,15 +27,13 @@ export interface ICentralExploreHost {
 	readonly allowedFolders: readonly string[];
 	/** Runs one read tool the way Agent Central runs it for its own model (its settings and folders checked). */
 	runRead(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<IToolResult>;
-	/** Writes into the answer. */
-	onToken(text: string): void;
+	/** The place of a call's block in the answer. */
+	block(): IAnswerPlace;
 	/** A finished step of the helper (the live step rows). */
 	onHelperStep?(model: string, what: string, failed: boolean, ms: number): void;
 }
 
 export interface ICentralExplore {
-	/** Whether this answer can use the helper (routing is on, there is a Fast model, files may be read). */
-	readonly available: boolean;
 	invoke(call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome>;
 }
 
@@ -55,18 +54,24 @@ export function exploreChatBlock(args: Record<string, unknown>, model: string, s
 	return `\n\n> **AI Invoking Tool:** \`${EXPLORE_TOOL}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${quote(JSON.stringify(args, null, 2))}\n> \`\`\`\n>\n> **Explore helper (${model}):** ${lines.length ? `${lines.length} look-up${lines.length === 1 ? '' : 's'}` : 'no look-ups'}\n${lines.length ? `${lines.join('\n')}\n` : ''}>\n> **Result:**\n> \`\`\`json\n> ${quote(shown)}\n> \`\`\`\n${outcome.isError ? '> **Tool Failed:** the helper did not find an answer' : '> **Tool Completed Successfully**'}\n\n`;
 }
 
+/** Whether this answer can use the helper (routing is on, there is a Fast model, files may be read). */
+export function centralExploreAvailable(host: Pick<ICentralExploreHost, 'routing' | 'tools'>): boolean {
+	return host.routing.active && canExplore(host.tools.map(t => t.name));
+}
+
+/** The helper of one conversation (it does not ask the helper the same question again, and its blocks have an order). */
 export function createCentralExplore(host: ICentralExploreHost): ICentralExplore {
 	const toolIds = host.tools.map(t => t.name);
 	const subset = exploreToolSubset(toolIds);
-	const available = host.routing.active && canExplore(toolIds);
+	const available = centralExploreAvailable(host);
 	const helperTools = host.tools.filter(t => subset.includes(t.name));
 	const guard = new ExploreRepeatGuard();
 	const provider = host.routing.providerFor('agent.explore');
 	// the blocks of calls that run at the same time are written one after the other, in the order the calls were made
 	let writing: Promise<void> = Promise.resolve();
 	return {
-		available,
 		invoke: async (call, token, budget) => {
+			const block = host.block();
 			const turn = writing;
 			let done: () => void = () => { };
 			writing = new Promise<void>(resolve => { done = resolve; });
@@ -91,7 +96,7 @@ export function createCentralExplore(host: ICentralExploreHost): ICentralExplore
 					}
 				}, call.args, token, budget);
 				await turn;
-				host.onToken(exploreChatBlock(call.args, provider.model, run.steps, run.outcome));
+				block.write(exploreChatBlock(call.args, provider.model, run.steps, run.outcome));
 				return run.outcome;
 			} finally {
 				done();

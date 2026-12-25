@@ -102,28 +102,13 @@ export function toolResultFailed(text: string): boolean {
 
 export type ClaimGuardState = 'clean' | 'nudged' | 'fixed' | 'failed';
 
-/** The fake-claim guard of one Agent Central answer (see the header). */
-export class AgentCentralClaimGuard {
-	private readonly ok = new Map<string, number>();
-	private calls = 0;
+/** AI-07: the tool calls of one conversation, or of the whole answer: what they really did. */
+export class AgentCentralCallRecord {
+	protected readonly ok = new Map<string, number>();
+	protected calls = 0;
 	private readonly log: string[] = [];
-	private _state: ClaimGuardState = 'clean';
-	private readonly corrections: string[] = [];
 	/** CI-251: what the calls really changed, and the failures that were not done again */
 	private readonly evidence = new RunEvidence(isWindows);
-	/** UI-187: the answer rewritten into the user's language (the original text and its rewrite) */
-	private rewrite: { readonly from: string; readonly to: string; readonly line: string } | undefined;
-	/** CI-214: answers sent back by the reference check, as shown (with their "sent back" line) */
-	private readonly sentBack: string[] = [];
-
-	get state(): ClaimGuardState {
-		return this._state;
-	}
-
-	/** The answer still claimed changes without a tool call after the nudge: the warning is added. */
-	get failed(): boolean {
-		return this._state === 'failed';
-	}
 
 	/** After every tool call of the answer (blocked: not run). CI-251: `ran`: its arguments and what it changed. */
 	recordCall(toolId: string, resultText: string, blocked = false, ran: { readonly args?: Readonly<Record<string, unknown>>; readonly files?: readonly string[]; readonly commits?: readonly ICommitMade[] } = {}): void {
@@ -140,17 +125,49 @@ export class AgentCentralClaimGuard {
 		this.log.push(`${read ? 'Read with' : 'Called'} ${toolId}: ${ok ? 'succeeded' : blocked ? 'not run' : 'failed'}${!ok && !read ? ' (nothing changed)' : ''}${effect ? ` (${effect})` : ''}${why ? `: ${why}` : ''}`);
 	}
 
+	/** CI-251: the calls of this answer that changed something, and the failed ones that were not done again. */
+	changeCalls(): IChangeCalls {
+		return this.evidence.calls();
+	}
+
+	/** CI-196: the tool calls of this answer, numbered (what the completion check is told the answer did). */
+	didList(): string {
+		if (!this.log.length) {
+			return 'Nothing: no tool was called in this answer.';
+		}
+		const number = (lines: readonly string[]) => lines.map((l, i) => `${i + 1}. ${l}`).join('\n');
+		if (number(this.log).length <= DID_MAX_CHARS) {
+			return number(this.log);
+		}
+		// CI-251: a long answer: the newest first and without its reads, so the last changes are never cut off
+		return `${number(this.log.filter(l => !l.startsWith('Read with')).reverse())}`;
+	}
+}
+
+/** The fake-claim guard of one Agent Central answer (see the header), with the calls of all its conversations. */
+export class AgentCentralClaimGuard extends AgentCentralCallRecord {
+	private _state: ClaimGuardState = 'clean';
+	private readonly corrections: string[] = [];
+	/** UI-187: the answer rewritten into the user's language (the original text and its rewrite) */
+	private rewrite: { readonly from: string; readonly to: string; readonly line: string } | undefined;
+	/** CI-214: answers sent back by the reference check, as shown (with their "sent back" line) */
+	private readonly sentBack: string[] = [];
+
+	get state(): ClaimGuardState {
+		return this._state;
+	}
+
+	/** The answer still claimed changes without a tool call after the nudge: the warning is added. */
+	get failed(): boolean {
+		return this._state === 'failed';
+	}
+
 	/** UI-186: the completion check found an untrue claim in the answer: a correction line goes under it. */
 	addCorrection(claim: string, unsure = false): void {
 		const line = unsure ? unsureClaimSentence(claim) : falseClaimSentence(claim);
 		if (!this.corrections.includes(line)) {
 			this.corrections.push(line);
 		}
-	}
-
-	/** CI-251: the calls of this answer that changed something, and the failed ones that were not done again. */
-	changeCalls(): IChangeCalls {
-		return this.evidence.calls();
 	}
 
 	/**
@@ -180,19 +197,6 @@ export class AgentCentralClaimGuard {
 			return names.length ? names.some(n => !this.ok.has(n)) : this.ok.size === 0;
 		});
 		return fakeRecords.length ? { fakeRecords } : undefined;
-	}
-
-	/** CI-196: the tool calls of this answer, numbered (what the completion check is told the answer did). */
-	didList(): string {
-		if (!this.log.length) {
-			return 'Nothing: no tool was called in this answer.';
-		}
-		const number = (lines: readonly string[]) => lines.map((l, i) => `${i + 1}. ${l}`).join('\n');
-		if (number(this.log).length <= DID_MAX_CHARS) {
-			return number(this.log);
-		}
-		// CI-251: a long answer: the newest first and without its reads, so the last changes are never cut off
-		return `${number(this.log.filter(l => !l.startsWith('Read with')).reverse())}`;
 	}
 
 	/**

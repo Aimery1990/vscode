@@ -101,6 +101,8 @@ export interface IAgentStepRow {
 	ms?: number;
 	/** Tool rows: the tool id. */
 	readonly tool?: string;
+	/** Tool rows: the id of the call its result has too (never saved). */
+	readonly call?: string;
 	/** Model rows: tokens of this model call. */
 	tokens?: number;
 	/** Model rows: text came back / thinking came back / the tools it picked. */
@@ -394,7 +396,7 @@ export class AgentCentralProgress {
 				if (row) {
 					row.tools = (row.tools ?? 0) + 1;
 				}
-				this.rows.push({ kind: 'tool', step: e.step, at: this.elapsedAt(), state: 'running', tool: e.call.name });
+				this.rows.push({ kind: 'tool', step: e.step, at: this.elapsedAt(), state: 'running', tool: e.call.name, call: e.call.id });
 				break;
 			}
 			case 'intent': {
@@ -410,7 +412,7 @@ export class AgentCentralProgress {
 				this.toolCalls++;
 				let row: IAgentStepRow | undefined;
 				for (let i = this.rows.length - 1; i >= 0; i--) {
-					if (this.rows[i].kind === 'tool' && this.rows[i].state === 'running' && this.rows[i].tool === e.call.name) {
+					if (this.rows[i].kind === 'tool' && this.rows[i].state === 'running' && this.rows[i].tool === e.call.name && this.rows[i].call === e.call.id) {
 						row = this.rows[i];
 						break;
 					}
