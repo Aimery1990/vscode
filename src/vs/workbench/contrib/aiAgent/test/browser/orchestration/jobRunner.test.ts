@@ -352,6 +352,39 @@ suite('AI-07 the closed loop', () => {
 		assert.deepStrictEqual([r.stopReason, b.files.get('a.txt'), r.job.tasks[2].result, r.job.requirements[0].state], ['done', 'red', 'Taken back: what was asked for needs this change. Without it, this failed: It says red (has a.txt red)', 'met']);
 	});
 
+	test('the acceptance: a test that fails still after its repair was accepted is wrong itself, and is no open point', async () => {
+		const b = bench({}, {
+			planner: () => planOf([{ title: 'Write a', done_when: ['a.txt names a warm color'], changes: ['a.txt'] }, { title: 'Write b', done_when: ['b.txt says red'], changes: ['b.txt'] }]),
+			// the first test guessed a word that nobody gave
+			cases: user => ({ cases: [user.includes('b.txt says red') ? proof('b.txt says red', 'has b.txt red') : proof('a.txt names a warm color', user.includes('Repair') ? 'has a.txt orange' : 'has a.txt red')] }),
+			work: {
+				T1: [act(write('a.txt', 'red')), say('a.txt is red.')], T2: [act(write('b.txt', 'red'), write('a.txt', 'orange')), say('b.txt is red.')],
+				T3: [(_read, first) => { assert.ok(first.includes('The test: has a.txt red'), first); return act(write('a.txt', 'orange, a warm color')); }, say('Orange is warm.')]
+			}
+		});
+		const r = await b.run();
+		assert.deepStrictEqual(b.story('task', 'case_out', 'req_state', 'end'), [
+			'task T1 by plan: Write a', 'task T2 by plan: Write b', 'task T3 by acceptance: Repair: a.txt names a warm color (has a.txt red)', 'out T1/S1/C1', 'R1 met', 'end done'
+		]);
+		assert.deepStrictEqual([r.stopReason, b.files.get('a.txt')], ['done', 'orange, a warm color']);
+	});
+
+	test('the acceptance: what puts something back is not put back in its turn', async () => {
+		const changed = [[{ what: 'The page is one line now, before it had two', was: '-the second line' }], [{ what: 'The beginning has other words', was: '-the first line' }], []];
+		let n = 0;
+		const b = bench({ 'a.txt': 'blue', 'b.txt': 'the first line\nthe second line' }, {
+			planner: () => planOf([{ title: 'Write a', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Write c', done_when: ['c.txt says red'], changes: ['c.txt'] }]),
+			cases: user => ({ cases: [user.includes('Put back') ? proof('This is again as it was before the work', 'has b.txt the second line') : proof('It says red', user.includes('- a.txt says red') ? 'has a.txt red' : 'has c.txt red')] }),
+			accept: () => ({ requirements: [{ id: 'R1', state: 'met', why: '', missing: '', untested: '' }], left_out: [], changed: changed[Math.min(n++, 2)] }),
+			work: {
+				T1: [act(write('a.txt', 'red'), write('b.txt', 'both lines in one')), say('a.txt is red.')], T2: [act(write('c.txt', 'red')), say('c.txt is red.')],
+				T3: [act(write('b.txt', 'a new start\nthe second line')), say('Two lines again.')]
+			}
+		});
+		const r = await b.run();
+		assert.deepStrictEqual([r.stopReason, b.story('task').length, b.count('accept')], ['done', 3, 2], b.story().join('\n'));
+	});
+
 	test('the acceptance comes to an end: two results that break each other, and points that never get fewer, stay open', async () => {
 		const tasks = [{ title: 'Write a', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Write b', done_when: ['a.txt says blue'], changes: ['a.txt'] }];
 		const color = (user: string) => /says (red|blue)/.exec(user.slice(user.indexOf('Expected:')))![1];

@@ -49,6 +49,8 @@ export class Acceptance {
 	private notFewer = 0;
 	/** The tasks that put back what nobody asked to change, until their result is looked at. */
 	private readonly undos = new Set<string>();
+	/** The files somebody was asked to put back: once is enough, else each putting back would be put back in its turn. */
+	private readonly undone = new Set<string>();
 	/** What stays open whatever the verdict says, by requirement: it was repaired and is broken again, or it was asked for, got its task and is still not there. */
 	private readonly left = new Map<string, readonly string[]>();
 	/** The newest verdict on each requirement. */
@@ -77,7 +79,7 @@ export class Acceptance {
 		}
 		this.finished = done.length;
 		store.add({ e: 'phase', phase: 'accepting' });
-		const all = await this.withoutHarm(done);
+		const all = this.withoutWrongTests(await this.withoutHarm(done));
 		// (whoever was to repair it could not, or waits for something: nobody is sent the same way once more)
 		const given = all.filter(b => leafTasks(job).some(t => t.repairs === b.t.id && t.title === repairTitle(b.c) && t.state !== 'completed'));
 		const broken = all.filter(b => !given.includes(b));
@@ -96,7 +98,7 @@ export class Acceptance {
 			...(reply?.requirements ?? []).filter(r => r.state !== 'met' && r.missing && !waits(r.id)).map(r => ({ what: r.missing, requirement: r.id })),
 			...(reply?.leftOut ?? []).map(l => ({ ...l, requirement: undefined }))
 		].map(m => ({ ...m, by: this.covering(m.what) }));
-		const undo = (reply?.changed ?? []).filter(c => !this.covering(c.what));
+		const undo = (reply?.changed ?? []).filter(c => !this.covering(c.what) && !c.files.every(f => this.undone.has(f)));
 		const fresh = missing.filter(m => !m.by);
 		this.notFewer = fresh.length + undo.length < this.open ? 0 : this.notFewer + 1;
 		this.open = fresh.length + undo.length;
@@ -186,6 +188,24 @@ export class Acceptance {
 		return broken;
 	}
 
+	/**
+	 * A test fails still although its repair was accepted, and what was tested for the same lines there passes: it asks for
+	 * something else than the lines do, mostly for a name or a form it had guessed. (Seen in a real run: such a test was
+	 * repaired twice for nothing, and then three requirements were told as not finished.)
+	 */
+	private withoutWrongTests<T extends { readonly t: IJobTask; readonly c: IJobCase }>(broken: readonly T[]): T[] {
+		const { store } = this.e;
+		return broken.filter(b => {
+			const repaired = leafTasks(store.job).find(t => t.repairs === b.t.id && t.title === repairTitle(b.c) && t.state === 'completed');
+			const own = repaired ? planSteps(repaired).flatMap(countedCases).filter(c => c.how === 'command' || c.how === 'file') : [];
+			if (!repaired || !own.length || own.some(c => broken.some(x => x.c === c))) {
+				return true;
+			}
+			store.add({ e: 'case_out', id: b.c.id, why: `${repaired.id} was to repair this, and its own tests for the same lines pass: this test asks for something else` });
+			return false;
+		});
+	}
+
 	private async review(): Promise<IReview | undefined> {
 		const { store, roles, facts, host, known, token } = this.e;
 		const { job } = store;
@@ -228,7 +248,7 @@ export class Acceptance {
 	}
 
 	private addRepair(t: IJobTask, c: IJobCase, why: string): string {
-		return this.addTask({ title: repairTitle(c), why: `It worked when ${t.id} was finished and does not any more:\n${why}`.slice(0, 1500), serves: t.serves, doneWhen: [c.covers || c.what], changes: t.files.map(f => f.path), repairs: t.id });
+		return this.addTask({ title: repairTitle(c), why: `It worked when ${t.id} was finished and does not any more:\n${why}`.slice(0, 1500) + (c.command ? `\nThe test: ${c.command.slice(0, 1500)}` : ''), serves: t.serves, doneWhen: [c.covers || c.what], changes: t.files.map(f => f.path), repairs: t.id });
 	}
 
 	private addMissing(m: { readonly what: string; readonly quote?: string; readonly requirement?: string }): string {
@@ -240,6 +260,7 @@ export class Acceptance {
 	}
 
 	private addUndo(c: IReview['changed'][number]): string {
+		c.files.forEach(f => this.undone.add(f));
 		const id = this.addTask({
 			title: `Put back: ${c.what}`, why: `Nobody asked for this change. Before the work it was: ${c.was}`, serves: [], changes: c.files,
 			doneWhen: [`This is again as it was before the work, unless what was asked for cannot work without the change: ${c.was}`]
