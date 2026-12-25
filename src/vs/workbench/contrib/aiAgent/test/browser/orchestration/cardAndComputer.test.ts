@@ -4,11 +4,16 @@
 
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { URI } from '../../../../../../base/common/uri.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../../../customModules/common/anyagentAccountData.js';
 import { forgetPrograms } from '../../../browser/orchestration/cardJob.js';
-import { act, Card, cases, command, Computer, decide, ICardWorld, IHeld, plan, read, say, write } from './cardOnComputer.js';
+import { savedJobOfRun } from '../../../browser/orchestration/savedJob.js';
+import { IAiAgentProgress } from '../../../common/aiAgentProgress.js';
+import { limitsOfToolCalls } from '../../../common/aiRunLimit.js';
+import { ScriptedReply } from '../fakeLlmTransport.js';
+import { act, Card, cases, command, Computer, decide, ICardWorld, IHeld, plan, read, say, taskOf, write } from './cardOnComputer.js';
 
 suite('AI-07 the card and the computer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -185,4 +190,160 @@ suite('AI-07 the card and the computer', () => {
 		});
 		assert.deepStrictEqual([r.stopReason, await on.text('/work/out/a.txt'), card.now().permissionRequest], ['timeout', undefined, undefined]);
 	}));
+
+	test('two cards whose models give their calls the same id: each program runs in the limit of its own card', async () => {
+		const on = await computer();
+		const cards = [store.add(new Card(on)), store.add(new Card(on))];
+		const both = new DeferredPromise<void>();
+		const found: (string | undefined)[] = [];
+		await Promise.all(cards.map((card, i) => card.run({
+			config: { agentTools: ['files.read', 'tickets.change'], agentScope: 'workspace' }, folders: [`/p/${i}`], work: { T1: [act(['anyagent_operate_ticket_table', { ticket_id: 'T-1', operation: 'run_row' }]), say('It ran.')] },
+			tool: async ({ callId }) => {
+				// (as the tool does it: it asks for the limit of its call)
+				if (i) {
+					void both.complete();
+				}
+				await both.p;
+				await timeout(i * 20);
+				found[i] = limitsOfToolCalls.get(callId)?.writeLimit().rules.map(r => r.path).join();
+				return { content: [{ kind: 'text', value: '{"success":true}' }] };
+			}
+		})));
+		assert.deepStrictEqual(found, ['/p/0', '/p/1']);
+	});
+
+	// ----- the end of a run -----
+
+	/** A job of three tasks whose Executor looks at the files: it goes on from wherever it was stopped. */
+	const threeTasks = (on: Computer, worked: string[]): ICardWorld => ({
+		goal: 'Do three things.',
+		roles: {
+			planner: () => plan(
+				{ title: 'Do the first thing', done_when: ['a.txt says red'], changes: ['a.txt'], gives: ['red'] }, { title: 'Do the second thing', done_when: ['b.txt says blue'], changes: ['b.txt'], gives: ['blue'] },
+				{ title: 'Do the third thing', done_when: ['c.txt says both'], changes: ['c.txt'], needs: [{ task: 'T1', what: 'red', if: '' }, { task: 'T2', what: 'blue', if: '' }] }
+			),
+			cases: r => r.includes('- a.txt says red') ? cases(['a.txt says red', 'has a.txt red']) : r.includes('- b.txt says blue') ? cases(['b.txt says blue', 'has b.txt blue']) : cases(['c.txt says both', 'has c.txt both'])
+		},
+		work: {},
+		model: async r => {
+			const task = taskOf(r);
+			const [name, word] = { T1: ['a.txt', 'red'], T2: ['b.txt', 'blue'], T3: ['c.txt', 'both'] }[task]!;
+			if (await on.text(name) === word) {
+				return say(`${name} says ${word}.`);
+			}
+			worked.push(task);
+			return act(task === 'T2' ? command(`put ${name} ${word}`) : write(name, word));
+		}
+	});
+	const all = async (on: Computer) => [await on.text('a.txt'), await on.text('b.txt'), await on.text('c.txt')];
+
+	/** Runs the job once for each of the moments `begin` sets up, then Continue until it is done; what is wrong comes back. */
+	const atEveryMoment = async (count: number, stops: string, begin: (on: Computer, card: Card, at: number) => Pick<ICardWorld, 'onCall' | 'config' | 'model'>) => {
+		const wrong: unknown[] = [];
+		let ended = 0;
+		for (let at = 1; at <= count; at++) {
+			const on = await computer();
+			const card = store.add(new Card(on));
+			const { onCall, ...more } = begin(on, card, at);
+			let asked = 0;
+			const r = await card.run({ ...threeTasks(on, []), ...more, onCall: n => { asked = n; return onCall?.(n); } });
+			on.onProgram = undefined;
+			const state = async () => String([asked, on.ran.length, await all(on), card.now().job!.events.length]);
+			const then = await state();
+			await timeout(20);
+			const now = await state();
+			const finished = card.now().job!.job.tasks.filter(t => t.state === 'completed').map(t => t.id);
+			const again: string[] = [];
+			const next = r.stopReason === 'done' ? r : await card.run({ ...threeTasks(on, again), resume: r.progress });
+			const files = String(await all(on));
+			const twice = again.filter(t => finished.includes(t));
+			ended += r.stopReason === stops ? 1 : 0;
+			if (!['done', stops].includes(r.stopReason) || then !== now || next.stopReason !== 'done' || files !== 'red,blue,both' || twice.length || (next.job!.id !== r.job!.id && finished.length)) {
+				wrong.push({ at, stop: r.stopReason, error: r.error, then, now, finished, next: next.stopReason, nextError: next.error, twice, files });
+			}
+		}
+		return { wrong, ended };
+	};
+	/** How many calls of the model and programs the job has when nothing happens to it. */
+	const countAll = async () => {
+		const on = await computer();
+		let calls = 0;
+		const r = await store.add(new Card(on)).run({ ...threeTasks(on, []), onCall: n => { calls = n; } });
+		assert.deepStrictEqual([r.stopReason, await all(on)], ['done', ['red', 'blue', 'both']]);
+		return { calls, programs: on.ran.length };
+	};
+
+	test('Stop at every moment: the run ends, nothing goes on after it, and Continue finishes the same job without doing a thing twice', async () => {
+		const { calls, programs } = await countAll();
+		const model = await atEveryMoment(calls, 'cancelled', (_on, card, at) => ({ onCall: n => { if (n === at) { card.stop.cancel(); } } }));
+		forgetPrograms();
+		const running = await atEveryMoment(programs, 'cancelled', (on, card, at) => {
+			forgetPrograms();
+			on.onProgram = n => { if (n === at) { card.stop.cancel(); } };
+			return {};
+		});
+		assert.deepStrictEqual([model, running], [{ wrong: [], ended: calls }, { wrong: [], ended: programs }]);
+	}).timeout(60_000);
+
+	const BAD: readonly [string, ScriptedReply][] = [
+		['error', { status: 400, error: 'bad request' }], ['error', { status: 429, error: 'slow down' }], ['error', { status: 500, error: 'broken' }], ['done', { status: 503, error: 'loading' }], ['done', { text: '' }], ['done', { text: 'Hello there.' }], ['done', { text: '{"x":1}' }]
+	];
+
+	test('an error, an empty or a senseless reply of the model at every moment: the job is done all the same, or it ends with what the server said and Continue finishes it', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 1_000_000 }, async () => {
+		const { calls } = await countAll();
+		const ends: unknown[] = [];
+		for (const [stops, reply] of BAD) {
+			const { wrong, ended } = await atEveryMoment(calls, stops, (_on, _card, at) => ({ onCall: n => n === at ? reply : undefined }));
+			ends.push(...wrong, ...(ended ? [] : [reply]));
+		}
+		assert.deepStrictEqual(ends, []);
+	})).timeout(90_000);
+
+	test('AnyAgent ends at any moment, also while it writes a line of the log: Continue finishes the job from what was saved', async () => {
+		const { calls } = await countAll();
+		const wrong: unknown[] = [];
+		let saved = 0;
+		for (let at = 2; at <= calls; at++) {
+			for (const cut of [0, 40]) {
+				const on = await computer();
+				const card = store.add(new Card(on));
+				let left: { readonly progress: IAiAgentProgress | undefined; readonly log: string; readonly finished: readonly string[] } | undefined;
+				await card.run({
+					...threeTasks(on, []), onCall: async n => {
+						if (n === at) {
+							const finished = card.now().job!.job.tasks.filter(t => t.state === 'completed').map(t => t.id);
+							left = { progress: (await card.saved?.())?.progress, log: await card.logText(), finished };
+							card.stop.cancel();
+						}
+					}
+				});
+				// (nothing was saved yet: the user starts it again)
+				if (!left?.progress) {
+					continue;
+				}
+				saved++;
+				await on.put(card.logPath, left.log.slice(0, left.log.length - cut));
+				const again: string[] = [];
+				const next = await card.run({ ...threeTasks(on, again), resume: left.progress });
+				const files = String(await all(on));
+				const third = await savedJobOfRun(on.files, URI.file(card.ticket), next.job);
+				if (next.stopReason !== 'done' || files !== 'red,blue,both' || (!cut && again.some(t => left!.finished.includes(t))) || third?.job.end?.state !== 'done') {
+					wrong.push({ at, cut, next: next.stopReason, error: next.error, again, finished: left.finished, files, third: third?.job.end });
+				}
+			}
+		}
+		assert.deepStrictEqual([wrong, saved > 0], [[], true]);
+	}).timeout(60_000);
+
+	test('the limit of steps, tokens or time at every size: the run ends with it, and Continue finishes the job', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 1_000_000 }, async () => {
+		const { calls } = await countAll();
+		const steps = await atEveryMoment(5, 'max_steps', (_on, _card, at) => ({ config: { agentMaxSteps: at } }));
+		const tokens = await atEveryMoment(5, 'token_budget', (on, _card, at) => {
+			const { model } = threeTasks(on, []);
+			let turn = 0;
+			return { config: { agentMaxTokens: 10_000 }, model: async r => ({ ...await model!(r), ...(++turn === at ? { usage: { input: 9_990, output: 0 } } : {}) }) };
+		});
+		const time = await atEveryMoment(calls, 'timeout', (_on, _card, at) => ({ config: { agentTimeLimitSec: 10 * at + 5 }, onCall: async () => { await timeout(10_000); } }));
+		assert.deepStrictEqual([steps, tokens, time], [{ wrong: [], ended: 5 }, { wrong: [], ended: 5 }, { wrong: [], ended: calls }]);
+	})).timeout(90_000);
 });

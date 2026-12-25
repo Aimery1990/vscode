@@ -2501,9 +2501,6 @@ export class CodingToolsService implements ICodingToolsService {
 		}
 		const svc = service;
 		const waited = background ? undefined : await this.waitForOwn(command, run, svc, ctx, timeoutSec, look, token);
-		if (waited && token.isCancellationRequested) {
-			return fail('Stopped before it ran.');
-		}
 		const env: Record<string, string> = {};
 		if (processEnv['PATH']) {
 			env['PATH'] = processEnv['PATH'];
@@ -2530,6 +2527,9 @@ export class CodingToolsService implements ICodingToolsService {
 		const leftBefore = injection.script !== command || listing ? await this.wouldLeaveOut(cls, checked, ctx, injection.script !== command) : [];
 		const compared = ctx.watchedFiles && kind !== 'read' ? await this.contentsOf([...(checked.files ?? []), ...ctx.watchedFiles], ctx) : undefined;
 		const repos = compared ? await this.reposBefore(svc, cls, checked, look, ctx) : [];
+		if (token.isCancellationRequested) {
+			return fail('Stopped before it ran.');
+		}
 		if (ctx.commandRunId && !this.commandRuns.has(ctx.commandRunId)) {
 			this.commandRuns.set(ctx.commandRunId, new Map());
 		}

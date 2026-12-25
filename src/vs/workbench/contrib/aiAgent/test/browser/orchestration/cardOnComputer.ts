@@ -100,6 +100,8 @@ export class Computer extends Disposable {
 	readonly ran: IShellExecRequest[] = [];
 	/** The files of the last commit; undefined: /p is no git repository. */
 	commit: Map<string, string> | undefined = new Map();
+	/** A program starts: the how many-th. */
+	onProgram: ((n: number) => void) | undefined;
 	private readonly held = new Map<string, IHeld>();
 	private readonly running = new Map<string, CancellationTokenSource>();
 
@@ -195,6 +197,7 @@ export class Computer extends Disposable {
 
 	private async shell(id: string, req: IShellExecRequest): Promise<IGitExecResult> {
 		this.ran.push(req);
+		this.onProgram?.(this.ran.length);
 		const stop = new CancellationTokenSource();
 		this.running.set(id, stop);
 		const end = (exitCode: number, more: Partial<IGitExecResult> = {}): IGitExecResult => ({ exitCode, stdout: '', stderr: '', durationMs: 5, timedOut: false, ...more });
@@ -245,12 +248,16 @@ export interface ICardWorld {
 	/** The user's answer to a question; undefined: nobody can be asked. */
 	readonly answer?: (r: IPermissionRequest, card: Card) => IPermissionAnswer | Promise<IPermissionAnswer>;
 	readonly resume?: IAiAgentProgress;
+	/** The folders it may change (default: /p). */
+	readonly folders?: readonly string[];
 	/** The tools that are not files or commands. */
 	readonly tool?: (invocation: IToolInvocation) => Promise<IToolResult>;
 	/** The limit of the AI that started this card. */
 	readonly outer?: IAiRunLimit;
 	/** The model instead of the scripted Executor. */
 	readonly model?: (r: IRecordedRequest) => ScriptedReply | Promise<ScriptedReply>;
+	/** Before each call of the model (also of the roles), the first is 1. A reply given here comes instead of the scripted one. */
+	readonly onCall?: (n: number) => ScriptedReply | void | Promise<ScriptedReply | void>;
 }
 
 /** One card on the computer; its log and saved progress stay for the next round. */
@@ -321,14 +328,21 @@ export class Card extends Disposable {
 			persist: async request => { context = { ...context, allowedFolders: [...context.allowedFolders, ...requestFolders(request)] }; }
 		}, { home: '/home/u', ignoreCase: true, enforced: true, never: ['/home/u/.anyagent'], realpath: async p => p, suggestFolder: async f => f, protectedHit: async () => undefined, confirm: async () => true });
 		let context: ICodingToolContext = {
-			allowedFolders: ['/p'], permissions: ['files.read', 'files.create', 'files.change', 'files.delete', 'commands.run'], commandsConsent: true, commandRunId: `run-${key}-${Date.now()}`,
+			allowedFolders: w.folders ?? ['/p'], permissions: ['files.read', 'files.create', 'files.change', 'files.delete', 'commands.run'], commandsConsent: true, commandRunId: `run-${key}-${Date.now()}`,
 			limit, who: 'this AI Agent', whereToAdd: 'the card'
 		};
 		const protection = new RunLogProtection();
 		const log = this.log = new AiAgentRunLogWriter('agent', async () => URI.file(ticket), !!w.resume, files, new NullLogService(), protection, { write: 0, readable: 1e9 });
+		let calls = 0;
 		try {
 			return await runAiAgentCard({
-				credentials, transport,
+				credentials,
+				transport: {
+					request: async (options, token) => {
+						const wrong = options.type === 'GET' ? undefined : await w.onCall?.(++calls);
+						return wrong ? new FakeLlmTransport([wrong], { plan: 'script' }).request({ ...options, data: '{}' }, token) : transport.request(options, token);
+					}
+				},
 				tools: {
 					getTool: id => ({ id, displayName: id, modelDescription: `desc ${id}`, source: ToolDataSource.Internal, inputSchema: { type: 'object', properties: { path: {}, workspace_id: {} } } }),
 					invokeTool: async invocation => w.tool ? w.tool(invocation) : { content: [{ kind: 'text', value: '{"status":"success","templates":[]}' }] }

@@ -1541,7 +1541,8 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				// CI-203 (B5): an AI-written Shell script in a ticket this agent runs asks a person's Confirm on the card
 				const askShell = deps.askPermission ? async (shell: IShellConfirmAsk) => askOnCard(buildShellConfirmRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, shell }), token, call.why, turn, placeOf.get(call.id)) : undefined;
 				const invokeOnce = async (params: Record<string, unknown>) => {
-					const invocation = { callId: idInRun(call.id || generateUuid()), toolId: call.name, parameters: params, context: undefined };
+					// (its own id: another card at work can have a call with the same one, and the limit of a call is found by it)
+					const invocation = { callId: generateUuid(), toolId: call.name, parameters: params, context: undefined };
 					return toolResultText(await (deps.invokeWithCallChain?.(call.name, params, token, askShell) ?? runNoting(deps.coding?.context.limit, limit => limitsOfToolCalls.during(invocation.callId, limit, () => deps.tools.invokeTool(invocation, async t => Math.ceil(t.length / 4), token)))));
 				};
 				// CI-203 (D3 / D5): a tool that needs the user's OK (unlock a canvas, high-risk card permissions) asks on the card

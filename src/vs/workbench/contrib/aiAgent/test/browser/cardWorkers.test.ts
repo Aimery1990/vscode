@@ -220,7 +220,7 @@ suite('AI-07 two conversations in one run of an AI Agent card', () => {
 		assert.deepStrictEqual(progress, ['Step 1', 'Step 2', 'Step 1 · anyagent_generate_custom_module', 'Step 2 · anyagent_generate_custom_module']);
 		// the log of the run: each result belongs to its own call (step 1: of a, step 2: of b)
 		assert.deepStrictEqual(lines.filter(l => l.line.t === 'step').map(l => [l.line.step, l.line.turn, (l.call?.args as Record<string, unknown>).module_id]), [[2, 2, 'task'], [1, 1, 'bug']]);
-		assert.deepStrictEqual(callIds, ['T1/call_0', 'T2/call_0'], 'the tools see two calls');
+		assert.strictEqual(new Set(callIds).size, 2, 'the tools see two calls');
 		// what a turn without a call thought is still there at the end of the run
 		a.onEvent({ kind: 'step_start', step: 2 });
 		b.onEvent({ kind: 'step_start', step: 2 });
