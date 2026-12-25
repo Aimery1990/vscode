@@ -42,7 +42,7 @@ export function aiAgentSettingsForWeb(field: unknown, value: unknown, freestyle:
 	};
 }
 
-/** What a run saves for the computer only: the website reads the steps with agent.steps (UI-208). */
+/** What a run saves for the computer only: the website reads the steps with agent.steps (UI-208); of `intent` it gets {@link openOf}. */
 const RUN_DETAILS: readonly string[] = ['trace', 'intent'];
 
 /**
@@ -59,11 +59,20 @@ export function withoutRunDetailsForWeb(ticket: Record<string, unknown>): Record
 			continue;
 		}
 		const short = Object.fromEntries(Object.entries(run).filter(([k]) => !RUN_DETAILS.includes(k)));
-		// the page only asks whether Continue has something to go on from
-		const slim = run.progress ? { ...short, progress: { saved: true } } : short;
+		// the page only asks whether Continue has something to go on from, and what the run left open (its badge says so)
+		const slim = { ...short, ...(run.progress ? { progress: { saved: true } } : {}), ...(isRecord(run.intent) && Array.isArray(run.intent.items) ? { intent: openOf(run.intent) } : {}) };
 		out[name] = typeof value === 'string' ? JSON.stringify(slim) : slim;
 	}
 	return { ...ticket, self_defined_data: out };
+}
+
+/** AI-07: of the overview of a run only the states of its items: without them the page shows "Done" for a run that left tasks open. */
+function openOf(intent: Record<string, unknown>): Record<string, unknown> {
+	const { ended, items, testsNotRun } = intent;
+	return {
+		v: intent.v, ended: !!ended, items: (items as unknown[]).filter(isRecord).map(({ n, state, leftOut }) => ({ n, state, ...(leftOut ? { leftOut: true } : {}) })),
+		...(Array.isArray(testsNotRun) && testsNotRun.length ? { testsNotRun: testsNotRun.slice(0, 1) } : {})
+	};
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

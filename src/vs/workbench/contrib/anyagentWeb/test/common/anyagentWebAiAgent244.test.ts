@@ -68,4 +68,10 @@ suite('AnyAgent Web: AI Agent card settings come resolved from the computer (CI-
 		const out = withoutRunDetailsForWeb({ ticket_id: 'A-0001', self_defined_data: { Agent: run, Text: JSON.stringify(run), Other: other, Note: 'n' } });
 		assert.deepStrictEqual(out, { ticket_id: 'A-0001', self_defined_data: { Agent: slim, Text: JSON.stringify(slim), Other: other, Note: 'n' } });
 	});
+
+	test('AI-07: what a finished run left open stays, so that a large ticket does not show "Done" for it', () => {
+		const items = [{ n: 1, text: 'x'.repeat(1000), state: 'done', attempts: [] }, { n: 2, text: 'Write b.txt', state: 'open', leftOut: 'It was not finished' }];
+		const out = withoutRunDetailsForWeb({ self_defined_data: { Agent: { stopReason: 'done', output: 'Part.', intent: { v: 1, goal: 'g', ended: true, items, testsNotRun: ['npm test', 'npm run lint'], job: {} } } } });
+		assert.deepStrictEqual(out.self_defined_data, { Agent: { stopReason: 'done', output: 'Part.', intent: { v: 1, ended: true, items: [{ n: 1, state: 'done' }, { n: 2, state: 'open', leftOut: true }], testsNotRun: ['npm test'] } } });
+	});
 });
