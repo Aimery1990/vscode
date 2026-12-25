@@ -172,8 +172,8 @@ suite('AI-07 a test must not touch the work', () => {
 		const texts: (string | undefined)[] = [];
 		for (const [, n] of t.notes.join('\n').matchAll(/restore point (\d+)/g)) {
 			assert.ok(index.points.some(p => p.n === Number(n) && p.kind !== 'test'), `point ${n} stays`);
-			await t.points.putBack(`${t.id}/${n}`, [`/p/${name}`], true);
-			texts.push((await t.disk())[name]);
+			const hash = contentsAt(index, Number(n)).get(`/p/${name}`);
+			texts.push(hash && hash !== NOT_KEPT ? (await t.host.files.readFile(URI.file(`/points/${t.id}/contents/${hash}`))).value.toString() : undefined);
 		}
 		return texts;
 	};
@@ -209,34 +209,47 @@ suite('AI-07 a test must not touch the work', () => {
 	};
 
 	for (const when of ['right after the first run', 'when the files were put back after it']) {
-		test(`the user saves ${when}, and the second run writes over it: it is again as he saved it, the test does not count, and that is said`, async () => {
+		test(`the user saves ${when}, and the second run writes over it: nobody can tell who wrote what is there, so it stays, and his text is in a point that is named`, async () => {
 			const save = () => t.write('data.json', '{"by":"the user"}');
 			const t = await lone({ 'data.json': '{}', 'a.txt': 'a' }, disk => { disk['data.json'] = '{"run":true}'; disk['a.txt'] = 'spoiled'; }, { onRun: async n => { await (n === 1 && when.startsWith('right') ? save() : undefined); } });
 			if (when.startsWith('when')) {
 				whenPutBack(t, save);
 			}
-			assert.deepStrictEqual([t.changed(await t.run()).sort(), await t.disk()], [['a.txt', 'data.json'], { 'data.json': '{"by":"the user"}', 'a.txt': 'a' }]);
-			assert.deepStrictEqual(t.notes.map(n => n.replace(/ Should somebody.*/, '')), [
-				'The test C1 itself changed a.txt. It was put back to what it was before the test.', 'The test C1 itself changed data.json, and somebody else saved it between its two runs. So it is again what it was then.'
-			]);
+			assert.deepStrictEqual([t.changed(await t.run()).sort(), await t.disk()], [['a.txt', 'data.json'], { 'data.json': '{"run":true}', 'a.txt': 'a' }]);
+			assert.strictEqual(t.notes.length, 2);
+			assert.match(t.notes[0], /^The test C1 itself changed a\.txt\. It was put back to what it was before the test\./);
+			assert.match(t.notes[1], when.startsWith('right')
+				? /^data\.json changed each time the test C1 ran\. Nobody can tell whether only the test wrote that, so it stays as it is now\. Not put back: data\.json: somebody else changed it after the last change of this run, so it was left as it is\. Should somebody else have saved it just then: what data\.json was after the first run is in restore point \d+\.$/
+				: /^data\.json changed each time the test C1 ran\. Nobody can tell whether only the test wrote that, so it stays as it is now\. Should somebody else have saved it just then: what data\.json was between the two runs is in restore point \d+\.$/);
+			t.notes.shift();
+			assert.deepStrictEqual(await inPoints(t, 'data.json'), ['{"by":"the user"}']);
 		});
 	}
 
-	test('the user saves between the two runs, and the file cannot be written then: his text is in a point that is named', async () => {
-		let locked = false;
-		class Locked extends InMemoryFileSystemProvider {
-			override async writeFile(...args: Parameters<InMemoryFileSystemProvider['writeFile']>): Promise<void> {
-				if (locked && args[0].path === '/p/data.json') {
-					throw new Error('EBUSY');
-				}
-				await super.writeFile(...args);
-			}
-		}
-		const t = await lone({ 'data.json': '{}' }, disk => { disk['data.json'] = '{"run":true}'; }, { provider: store.add(new Locked()), onRun: async n => { await (n === 1 ? t.write('data.json', '{"by":"the user"}') : undefined); locked = n === 2; } });
+	test('the user saves three times, and the test never touches the file: his newest text stays, the older ones are in points that are named, and nothing says that it was the test', async () => {
+		const t = await lone({ 'notes.md': 'old notes' }, (disk, n) => { disk['notes.md'] = n === 1 ? 'the first text' : 'the third and newest text'; });
+		whenPutBack(t, () => t.write('notes.md', 'the second text'));
 		await t.run();
-		locked = false;
-		assert.match(t.notes.join('\n'), /^The test C1 itself changed data\.json\. Not put back: .*what data\.json was between the two runs is in restore point \d+\.$/);
+		assert.deepStrictEqual([await t.disk(), t.notes.length, t.notes[0].includes('itself')], [{ 'notes.md': 'the third and newest text' }, 1, false], t.notes[0]);
+		assert.deepStrictEqual(await inPoints(t, 'notes.md'), ['the first text', 'the second text']);
+	});
+
+	test('the command names the file it writes, and the user saves it between the two runs: his text is in a point that is named', async () => {
+		const t = await lone({ 'data.json': '{}' }, disk => { disk['data.json'] = '{"run":true}'; }, { command: 'node gen.js > data.json' });
+		whenPutBack(t, () => t.write('data.json', '{"by":"the user"}'));
+		await t.run();
+		assert.match(t.notes.join('\n'), /^The test C1 itself changed data\.json\. Not put back: data\.json: somebody else changed it too .* what data\.json was between the two runs is in restore point \d+\.$/);
 		assert.deepStrictEqual(await inPoints(t, 'data.json'), ['{"by":"the user"}']);
+	});
+
+	test('what cannot be put back for another reason: nobody saved it, and nothing says so', async () => {
+		const large = await lone({ 'big.csv': 'x'.repeat(RESTORE_LIMITS.fileBytes + 1) }, disk => { disk['big.csv'] = 'short'; }, { command: 'node gen.js > big.csv' });
+		assert.deepStrictEqual([large.changed(await large.run()), await large.disk()], [['big.csv'], { 'big.csv': 'short' }]);
+		assert.match(large.notes.join('\n'), /^The test C1 itself changed big\.csv\. Not put back: big\.csv: its content at point 1 was not kept \(larger than \d+ MB\)\.$/);
+		const secret = await lone({ 'state.json': '{"api_key":"sk-aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"}' }, (disk, n) => { disk['state.json'] = `{"at":${n}}`; });
+		await secret.run();
+		assert.deepStrictEqual([await secret.disk(), secret.notes.length], [{ 'state.json': '{"at":2}' }, 1]);
+		assert.match(secret.notes[0], /^state\.json changed each time the test C1 ran\. Nobody can tell whether only the test wrote that, so it stays as it is now\. Not put back: state\.json: its content at point 1 was not kept \(may hold secrets\)\./);
 	});
 
 	test('a new file saved again under the same name is kept too; one the command names, and a report with another name every time, are the test\'s', async () => {
@@ -443,6 +456,25 @@ suite('AI-07 a test must not touch the work', () => {
 		});
 	}
 
+	test('AnyAgent ends in the second run, which took away what the user had saved between the two: his newest text is there again, and the other one is named', async () => {
+		const seen: unknown[] = [];
+		const t = await lone({ 'a.txt': 'a' }, (disk, n) => { disk['idea.md'] = n === 1 ? 'of the test' : undefined; }, {
+			onRun: async n => {
+				if (n === 2) {
+					const { broughtBack } = await RestorePointRun.open(t.host, 'card', t.id);
+					seen.push((await t.disk())['idea.md'], broughtBack);
+				}
+			}
+		});
+		whenPutBack(t, () => t.write('idea.md', USER));
+		await t.run();
+		const start = 'AnyAgent was closed or stopped working while a test was tried out, and for that time some files were as before the test.';
+		assert.deepStrictEqual(seen, [USER, [
+			`${start} As it was just before that again: idea.md. Nobody can tell whether the test wrote that or somebody saved it, so look whether you want it. A copy from just before that is in restore point 3.`,
+			`${start} idea.md had another text while the test ran. A copy from just before that is in restore point 2.`
+		].join(' ')]);
+	});
+
 	test('AnyAgent ends in the second run, and the file was changed since: it stays, and the point with the text is named; nothing is open after a test', async () => {
 		let said: string | undefined;
 		const t = await lone({ 'notes.md': 'old notes' }, (disk, n) => { disk['notes.md'] = n === 1 ? 'two hours of work of the user' : disk['notes.md']; }, {
@@ -515,6 +547,7 @@ suite('AI-07 a test must not touch the work', () => {
 		assert.match(same.notes.join('\n'), /^shot\.png changed while the test C1 ran, and it stays as it is now\. Not put back: shot\.png: its content now cannot be kept first \(binary\)\.$/);
 		const other = await lone({ 'a.txt': 'a' }, (disk, n) => { disk['shot.png'] = `PNG\0${n}`; });
 		assert.deepStrictEqual(other.changed(await other.run()), ['shot.png']);
+		assert.ok(!other.notes.join('\n').includes('is in restore point'), `no point has it: ${other.notes.join('\n')}`);
 	});
 
 	test('the run is stopped after the first time: a deleted file comes back, the rest stays and is said', async () => {

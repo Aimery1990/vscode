@@ -644,8 +644,10 @@ export class RestorePointRun {
 			const said: string[] = [];
 			// (going back makes points too)
 			this.index.tries?.forEach(t => this.inUse.set(t.after, 1));
-			// (a test may be tried out while the work of a task is: what was first taken away comes back first)
-			for (const t of this.index.tries ?? []) {
+			// (a test may be tried out while the work of a task is: what was first taken away comes back first. Of one test the newest text does)
+			const tries = this.index.tries ?? [];
+			const first = (t: IRestoreTry) => tries.findIndex(o => o.before === t.before && o.work === t.work);
+			for (const t of [...tries].reverse().sort((a, b) => first(a) - first(b))) {
 				const point = this.pointOf(t.after);
 				if (!point) {
 					continue;
