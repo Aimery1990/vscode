@@ -6,7 +6,7 @@ import { applyDelivery } from '../deliveryState.js';
 import { buildFinalEval, IIntentEntry, IIntentItem, IIntentStepEntry, IIntentTimeline, IntentItemState, isChangeTool, IStepDecision, ProgressLevel, StepVerdict } from '../intentPlan.js';
 import { someNames } from '../restorePoints.js';
 import { IJob, IJobAttempt, IJobStep, IJobTask, IJudgment, planSteps, ProgressClass, taskOf } from './jobModel.js';
-import { actionWords, changedNames, decisionWords, isNotNeeded, notChecked, planWords, taskStateWords, wholeIds, withNames } from './jobText.js';
+import { actionWords, changedNames, decisionWords, expectedLines, isNotNeeded, notChecked, planWords, taskStateWords, wholeIds, withNames } from './jobText.js';
 import { inOneLine } from './textParts.js';
 
 /*
@@ -120,7 +120,7 @@ function stepEntries(job: IJob, t: IJobTask, s: IJobStep, a: IJobAttempt, reason
 			// (the readers take a step as not checked yet as long as no later one is there; other tasks go on meanwhile)
 			step: j || over ? c.no : last,
 			// the calls of an attempt serve one purpose: the first one, or one with a reason of its own, says it
-			...(why ? { why: short(named(job, t, s.id, why)), expect: list(s.expected) } : { same: true, group: anchor }),
+			...(why ? { why: short(named(job, t, s.id, why)), expect: list(expectedLines(s)) } : { same: true, group: anchor }),
 			act: short(words.charAt(0).toUpperCase() + words.slice(1), 200),
 			...(isChangeTool(c.tool) || changed ? { change: true, target: short(c.on, 200) } : {}),
 			...(state === 'running' ? {} : { got: short(changed ? `Changed ${changed}` : `${c.state === 'running' ? 'Interrupted' : state === 'ok' ? 'OK' : state === 'failed' ? 'Failed' : 'Not run'}: ${words}`) }),

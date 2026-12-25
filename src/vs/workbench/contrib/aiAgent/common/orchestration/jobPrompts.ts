@@ -4,6 +4,7 @@
 
 import { isWindows } from '../../../../../base/common/platform.js';
 import { withLastQuote } from './checkText.js';
+import { callsBefore, callsOf } from './howCalled.js';
 import { atOdds, gainOf, IJudgeReply } from './jobControl.js';
 import { JobFacts } from './jobFacts.js';
 import { plain } from './jobGraph.js';
@@ -112,7 +113,7 @@ function laterSteps(t: IJobTask, step: IJobStep, what: string): string {
 function earlierSteps(t: IJobTask, step: IJobStep): string {
 	const plan = planSteps(t);
 	const open = plan.slice(0, Math.max(0, plan.indexOf(step))).filter(s => !FINISHED_STEPS.includes(s.state));
-	return open.length ? section('WHAT IS DONE BEFORE THIS STEP (it is there when your tests run; the files below do not show all of it yet)', open.map(s => `${s.title}\n${bullets(s.expected)}`).join('\n')) : '';
+	return open.length ? section('WHAT IS DONE BEFORE THIS STEP (it is there when your tests run; the files below do not show all of it yet)', open.map(s => [s.title, bullets(s.expected), callsOf(s)].filter(x => x).join('\n')).join('\n')) : '';
 }
 
 function casesParts(job: IJob, t: IJobTask, step: IJobStep, m: IMaterial): string[] {
@@ -120,8 +121,8 @@ function casesParts(job: IJob, t: IJobTask, step: IJobStep, m: IMaterial): strin
 	return [
 		theRequest(job), theRules(job), ...documentParts(m.documents),
 		alone ? '' : section('THE TASK (the step is one part of it)', `${t.title}\nWhy: ${t.why}\nDone when:\n${bullets(t.doneWhen)}`),
-		section('THE STEP', [step.title, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, step.files.length ? `Files: ${step.files.join(', ')}` : '', laterSteps(t, step, 'not there yet when your tests run')].filter(x => x).join('\n')),
-		earlierSteps(t, step),
+		section('THE STEP', [step.title, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, callsOf(step), step.files.length ? `Files: ${step.files.join(', ')}` : '', laterSteps(t, step, 'not there yet when your tests run')].filter(x => x).join('\n')),
+		callsBefore(job, t), earlierSteps(t, step),
 		...m.files.map(f => section(`FILE ${f.path} (as it is now)`, f.text)),
 		...m.missing.map(f => section(`FILE ${f} (as it is now)`, '(not there yet)')),
 		section('WHAT YOU MAY USE', [
@@ -345,7 +346,7 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 		theRequest(job), section('THE RULES', bullets(job.constraints)), ...documentParts((o.known ?? []).filter(k => k.kind !== 'project'), 'PART OF THE REQUEST: '),
 		section('THE TASK AND THE STEP', [
 			`Task ${t.id}: ${t.title}`, `Why: ${t.why}`, `Done when:\n${bullets(t.doneWhen)}`, ...t.needs.map(n => needLine(job, n)),
-			`Step ${plan.indexOf(step) + 1} of ${plan.length}: ${step.title}`, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, step.files.length ? `Files: ${step.files.join(', ')}` : '',
+			`Step ${plan.indexOf(step) + 1} of ${plan.length}: ${step.title}`, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, callsOf(step), step.files.length ? `Files: ${step.files.join(', ')}` : '',
 			laterSteps(t, step, 'leave it to them')
 		].filter(x => x).join('\n')),
 		section('WHAT THE WORKER SAYS (a claim, no proof)', claimOf(a.report)),

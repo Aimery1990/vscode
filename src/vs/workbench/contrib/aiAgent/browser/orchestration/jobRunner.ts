@@ -9,6 +9,7 @@ import { isWindows } from '../../../../../base/common/platform.js';
 import { AgentStopReason, describeStopReason, IAgentLoopResult } from '../../common/agentLoop.js';
 import { WrapUpLimit } from '../../common/agentLongRun.js';
 import { JobFacts } from '../../common/orchestration/jobFacts.js';
+import { withPlans } from '../../common/orchestration/howCalled.js';
 import { checkIntake, conditionsDue, fallbackIntake, IIntake, intakeEvents, needEvents, nextTasks, readIntake, stateEvents } from '../../common/orchestration/jobGraph.js';
 import { childrenOf, IJobTask, isEnded, JobEnd, JobStore, leafTasks, planSteps, rulesKey, SILENT, taskOf } from '../../common/orchestration/jobModel.js';
 import { conditionRequest, IJobSource, intakeRequest, readCondition } from '../../common/orchestration/jobPrompts.js';
@@ -214,7 +215,11 @@ class JobRunner extends Disposable implements IJobEngine {
 			store.add({ e: 'note', text: `The request could not be split into tasks, so it is one task. ${reply.error ?? ''}`.trim() });
 		}
 		last?.notes.forEach(text => store.add({ e: 'note', text }));
-		intakeEvents(reply.value ?? fallbackIntake(host.request)).forEach(ev => store.add(ev));
+		const intake = reply.value ?? fallbackIntake(host.request);
+		const tasks = await withPlans(intake.tasks, f => host.readFile(f, this.cts.token));
+		if (!this.ends()) {
+			intakeEvents({ ...intake, tasks }).forEach(ev => store.add(ev));
+		}
 	}
 
 	/** Continue: what is done or was not needed stays; the rest is opened again (what it needs follows from the graph). */

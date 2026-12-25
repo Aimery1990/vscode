@@ -122,6 +122,12 @@ suite('Agent engine: the words about a job', () => {
 
 	// ----- the eight fields of a step -----
 
+	test('how something new is called stands with what is expected', () => {
+		const j = begun(1, 1);
+		j.add({ e: 'step', id: 'T1/S1', title: 'Do 1', expected: ['1 is there'], calledLike: ['total([2, 3]) gives 5'], revised: 'It had no name' });
+		assert.strictEqual(fields(j)[2], 'Expected: | 1 is there | Called like this: total([2, 3]) gives 5');
+	});
+
 	test('a step from its beginning to the decision: every field says what is known, and what is not', () => {
 		const j = begun(1, 2);
 		const on = 'T1/S1';

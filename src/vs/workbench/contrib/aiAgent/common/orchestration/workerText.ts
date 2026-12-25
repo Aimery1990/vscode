@@ -4,6 +4,7 @@
 
 import { IAgentLoopTool } from '../agentLoop.js';
 import { commitReminder } from '../restorePoints.js';
+import { calledLines, callsBefore } from './howCalled.js';
 import { sameApproach, triedApproaches } from './jobControl.js';
 import { plain } from './jobGraph.js';
 import { BlockedKind, childrenOf, countedCases, currentPlan, FINISHED_STEPS, IJob, IJobAttempt, IJobStep, IJobTask, isEnded, leafTasks, outcomeOf, planSteps, taskOf } from './jobModel.js';
@@ -50,12 +51,13 @@ export function workerTools(o: { readonly plans: boolean; readonly again: boolea
 		out.push(tool(SUBMIT_PLAN_TOOL, 'Gives your plan for this task. Call it once: after you looked at what you need to know, before you change anything. A step is one result that can be tested on its own; the steps are done in this order. Looking things up, only calculating and running tests are no steps; the tests of a change and its documentation belong to the step that makes the change.', {
 			steps: {
 				type: 'array', items: {
-					type: 'object', required: ['title', 'why', 'fulfils', 'expected', 'files'], properties: {
+					type: 'object', required: ['title', 'why', 'fulfils', 'expected', 'files', 'called_like'], properties: {
 						title: text('What is done in this step, short.'),
 						why: text('Why it is needed.'),
 						fulfils: { type: 'array', items: { type: 'number' }, description: 'The numbers of the lines of "It is done when" that are true when this step is done: they are tested with it. [] when none is.' },
 						expected: lines('What else can be tested when the step is done and no such line says: each line one fact, with an input and what comes out, e.g. "find(\'ABC\') gives the entry abc". [] when "fulfils" says it all.'),
 						files: lines('The files it creates or changes.'),
+						called_like: lines('How every new function, class or command of this step is called that a test, another file or a later step uses: the import or the command, the names and the kind of what goes in, and exactly what comes back, with example values, e.g. "from shop.cart import total; total([{\'price\': 250, \'count\': 2}]) gives 500 (cents)". Also what an error looks like. The tests call it exactly so. [] only when nothing new is called.'),
 						gives: lines('Only when other tasks wait for a result of yours: the names of the results that are there after this step.')
 					}
 				}
@@ -102,6 +104,7 @@ export interface IPlannedStep {
 	readonly title: string;
 	readonly why: string;
 	readonly expected: readonly string[];
+	readonly calledLike?: readonly string[];
 	readonly files: readonly string[];
 	readonly gives: readonly string[];
 }
@@ -119,7 +122,7 @@ export function readPlan(args: Record<string, unknown>, task: IJobTask, again: b
 		const own = task.doneWhen.filter((_, n) => named.findLastIndex(x => x.has(n + 1)) === i);
 		return own.length || saidList(raw[i].expected).length ? own : all;
 	};
-	const steps = raw.map((s, i) => ({ title: said(s.title), why: said(s.why), expected: linesOf([...fulfils(i), ...saidList(s.expected)]), files: saidList(s.files), gives: saidList(s.gives).filter(g => task.gives.includes(g)) }));
+	const steps = raw.map((s, i) => ({ title: said(s.title), why: said(s.why), expected: linesOf([...fulfils(i), ...saidList(s.expected)]), calledLike: calledLines(s.called_like), files: saidList(s.files), gives: saidList(s.gives).filter(g => task.gives.includes(g)) }));
 	const differs = said(args.differs);
 	const problems = steps.flatMap((s, i) => [...(s.title ? [] : ['title']), ...(s.why ? [] : ['why']), ...(s.expected.length ? [] : ['expected'])].map(f => `Step ${i + 1} has no "${f}".${f === 'expected' ? ' Name the lines of "It is done when" it fulfils, or say what can be tested.' : ''}`));
 	if (!steps.length || steps.length > MOST_STEPS) {
@@ -188,7 +191,7 @@ export function taskMessage(job: IJob, t: IJobTask, o: { readonly single: boolea
 	return paragraphs(
 		section(o.single ? 'YOUR TASK' : children.length ? `YOUR TASK (${t.id}: its parts were done by others)` : `YOUR TASK (${t.id}, one of ${of}; the others are done by others: do only yours)`, body),
 		section('OTHER TASKS OF THIS REQUEST (somebody else does them: leave their work to them)', bullets(othersWork(job, t))),
-		rules, assumed, answers, gifts(job, t), section('EARLIER WORK ON THIS TASK', earlier), first
+		rules, assumed, answers, gifts(job, t), callsBefore(job, t), section('EARLIER WORK ON THIS TASK', earlier), first
 	);
 }
 
@@ -242,7 +245,8 @@ export function stepMessage(t: IJobTask, step: IJobStep): string {
 	return paragraphs(
 		[
 			plan.length > 1 ? `STEP ${plan.indexOf(step) + 1} of ${plan.length}: ${step.title}` : step.title, step.why && `Why: ${step.why}`,
-			`Expected (this is tested):\n${bullets(step.expected)}`, step.files.length ? `Files: ${step.files.join(', ')}` : ''
+			`Expected (this is tested):\n${bullets(step.expected)}`, step.calledLike?.length ? `Called like this (you fixed it in the plan: make it exactly so, the tests and the other work call it so):\n${bullets(step.calledLike)}` : '',
+			step.files.length ? `Files: ${step.files.join(', ')}` : ''
 		].filter(x => x).join('\n'),
 		`Do only this step now. When all of it is there and you tried it, call ${SUBMIT_STEP_TOOL}.`
 	);
@@ -293,7 +297,7 @@ export function sentBackMessage(t: IJobTask, step: IJobStep, attempt: IJobAttemp
 	const tests = countedResults(t, attempt);
 	const passed = tests.filter(r => r.got === 'pass').length;
 	return paragraphs(
-		step.revisions.length ? `THE STEP WAS CORRECTED. Expected now:\n${bullets(step.expected)}` : '',
+		step.revisions.length ? `THE STEP WAS CORRECTED. Expected now${step.calledLike?.length ? ' (where it says something else than "Called like this", it counts)' : ''}:\n${bullets(step.expected)}` : '',
 		failed.length ? `NOT DONE YET. ${passed} of ${tests.length} tests passed. These failed:\n${failed.join('\n')}` : 'NOT DONE YET.',
 		attempt.judgment?.next && `What to do now: ${attempt.judgment.next}`, takenBack(attempt),
 		// (seen in a real run: the user read "the row now explains ..., I ran the exact checker command from the failure")

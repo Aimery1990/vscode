@@ -264,8 +264,8 @@ export function judgeProblems(reply: IJudgeReply, job: IJob, task: IJobTask, ste
 		const c = caseNamed(task, step, id);
 		if (!c) {
 			problems.push(`There is no test case ${id}.`);
-		} else if (!cannotRun(c, outcomeOf(attempt, c.id)) && !says([asked, ...step.expected, c.command ?? ''].join('\n'), quote)) {
-			problems.push(`${id}: the quote is not in the request, in Expected or in its command. A test case is wrong only when their words show it: copy them exactly. When there are none, take the case out of "wrong_cases" and decide without it (then "revise" is only right when another case or Expected is wrong).`);
+		} else if (!cannotRun(c, outcomeOf(attempt, c.id)) && !says([asked, ...step.expected, ...(step.calledLike ?? []), c.command ?? ''].join('\n'), quote)) {
+			problems.push(`${id}: the quote is not in the request, in the step (Expected, Called like this) or in its command. A test case is wrong only when their words show it: copy them exactly. When there are none, take the case out of "wrong_cases" and decide without it (then "revise" is only right when another case or Expected is wrong).`);
 		}
 	}
 	const { decision, next } = reply;

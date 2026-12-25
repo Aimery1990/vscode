@@ -48,9 +48,9 @@ Rules:
 1. Every case gets an entry. Be the program: take the start of the command, go through its calls one after the other, and write the values down in "goes". Only then look at what the command wants.
 2. A case is wrong when
 - it wants another value than the request gives (a count, an order, who comes next, what is left out or already used up),
-- it wants something the request leaves open: a wording, a name, a place, the order of keys, that a result has no further field, that a value is thrown and not returned,
+- it wants something that neither the request nor "Called like this" says: a wording, a name, a place, the order of keys, that a result has no further field, that a value is thrown and not returned,
 - the command itself has a mistake: quotes, a wrong variable, an exit code the wrong way round, a copy without a file it needs.
-3. A case is right when every solution that does what the request says passes it. That you would test it in another way does not make it wrong.
+3. A case is right when every solution that does what the request says, and is called as "Called like this" says, passes it. That you would test it in another way does not make it wrong.
 4. A corrected command tests the same thing and is as strict as before, only without the mistake. When a result may have further fields, it compares the fields that are known one by one. It ends with exit code 0 when all is right, and prints what came out when not.
 5. Write "why" and "what" in the user's language.`;
 
@@ -59,13 +59,13 @@ export const CASES_PROMPT = `You write the test cases for one step of a plan BEF
 {"cases":[{"covers":"<a line of Expected, copied>","what":"<what goes in and what must come out, at most 20 words>","kind":"new" or "still","how":"command" or "file" or "look","command":"<how command: one shell command>","file":"<how file: its path>","contains":"<how file: a text that must be in it; empty: the file only has to be there>"}]}
 Rules:
 1. Every line of Expected has a case. 1 to 6 cases. No case asks for more than Expected and the request say.
-2. Every right solution must pass. Test what comes out, never how it was made: use no name, wording, place or number that Expected, the request or the project does not give.
+2. Every right solution must pass. Test what comes out, never how it was made: use no name, wording, place or number that Expected, "Called like this", the request or the project does not give.
 3. A half done solution must fail: use several entries and both sides of a limit. Made-up data looks exactly like the data of the project.
 4. Most wrong cases have a wrong number in them, because several rules met in one result. So a case is about ONE rule: take the least data that shows it, with round numbers, chosen so that no other rule of the request changes the result. Compare only what this rule decides (one column, one field, the order), not a whole output in which other rules speak too.
 5. command: the best proof. It runs the real code with a real input and compares. Exit code 0 means passed. When it fails, its output must show what came out: use assert, or print it. It runs in the project folder, needs no person, ends within a minute, and needs nothing that is not there. It changes no file of the project: when the code writes a file, give it a copy in a folder from mktemp -d (nobody has to clean up).
 6. file: a text or a setting in a file. look: somebody reads the files. For code that needs a browser, for how something looks, and for whether a text is right and complete. "what" then says which files to open and what must be true there. Never let a command search a page, a style or a script for one way of doing it.
 7. new: fails now, passes when the step is done. still: holds already now and must stay so: a line of Expected that is true today, the existing tests.
-8. Something new without a given name is tested through what already calls it. Nothing calls it: take what the file exports then and does not export now.
+8. "Called like this" says how something new is called and what comes back: call it exactly so, never try several names or shapes. When nothing gives a name, test it through what already calls it; nothing calls it: take what the file exports then and does not export now.
 9. Write "what" in the user's language.
 
 Example. Request: "When I change the number of people, half an egg is rounded away. Keep the halves. And print the recipe in larger letters." Expected: "1 egg for 2 people becomes 2.5 for 5", "For the same number of people nothing changes", "The printed recipe has larger letters". The project has src/recipe.js with scale(recipe, people), tests, recipe.html and print.css.

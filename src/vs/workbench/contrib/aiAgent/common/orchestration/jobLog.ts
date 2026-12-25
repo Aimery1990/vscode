@@ -56,7 +56,7 @@ const FIELDS: { readonly [K in Exclude<JobEventKind, 'action'>]: Fields<K> } = {
 	blocker: { task: 'id', kind: wordsOf<BlockerKind>({ user: true, dependency: true, environment: true, aside: true }), what: 'text', question: 'id?' },
 	unblocked: { task: 'id', why: 'text?' },
 	plan: { task: 'id', v: 'number', by: wordsOf<EventOf<'plan'>['by']>({ planner: true, program: true }), why: 'text?', differs: 'text?', basis: 'text?', keeps: 'ids?' },
-	step: { id: 'id', title: 'text', why: 'text?', expected: 'texts', files: 'texts?', gives: 'texts?', revised: 'text?' },
+	step: { id: 'id', title: 'text', why: 'text?', expected: 'texts', calledLike: 'texts?', files: 'texts?', gives: 'texts?', revised: 'text?' },
 	step_state: { id: 'id', state: wordsOf<StepState>({ waiting: true, running: true, checking: true, accepted: true, unproven: true, failed: true, replaced: true }), why: 'text?' },
 	case: { id: 'id', covers: 'text', what: 'text', how: wordsOf<CaseHow>({ command: true, file: true, look: true, answer: true, auto: true }), kind: wordsOf<CaseKind>({ new: true, still: true }), command: 'text?', file: 'text?', contains: 'text?', by: wordsOf<EventOf<'case'>['by']>({ verifier: true, criteria: true, program: true }), late: 'flag?', replaces: 'id?' },
 	case_before: { id: 'id', got: RESULTS, why: 'text?' },
@@ -184,6 +184,10 @@ function eventOf(l: IRunLogLine): JobEvent | undefined {
 	if (Array.isArray(ev.proofs) && (l.doneWhen_cut !== undefined || l.proofs_cut !== undefined || ev.proofs.some(isMasked))) {
 		// (each command belongs to the line at its place)
 		delete ev.proofs;
+	}
+	if (l.e === 'step' && l.calledLike_cut !== undefined) {
+		// ("make it exactly so" is no word for half a line)
+		delete ev.calledLike;
 	}
 	return ev as unknown as JobEvent;
 }

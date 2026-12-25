@@ -318,10 +318,19 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 	const REPLY: IJudgeReply = { causes: [{ cause: 'executor', why: 'C2 fails' }], progress: 'none', decision: 'retry', why: 'The names are missing', evidence: ['C2'], next: 'Write the names', wrongCases: [], keep: true, question: '' };
 	const wrong = (id: string, quote: string) => ({ id, why: 'w', quote });
 
+	test('a test that calls something in another way than the plan says: the words of the plan show that it is wrong', () => {
+		const p = played(['pass fail'], { cases: 'command command' });
+		const wrongCases = [wrong('C2', 'total(list) gives a number of cents')];
+		const refused = () => judgeProblems({ ...REPLY, decision: 'revise', next: '', wrongCases }, p.job, p.task, p.step, p.attempt, ['retry', 'revise']).length;
+		const before = refused();
+		p.step.calledLike = ['total(list) gives a number of cents'];
+		assert.deepStrictEqual([before, refused()], [1, 0]);
+	});
+
 	test('every reason to refuse it', () => {
 		const p = played([{ got: 'pass fail', next: 'Copy the names from the seating plan into the table', decision: 'retry' }, 'no fail:Expected_2 fail:SyntaxError no'], { cases: 'command command command look' });
 		const problems = (reply: Partial<IJudgeReply>, allow: readonly Decision[] = ['retry', 'revise', 'replan', 'block', 'abort'], rules?: string) => judgeProblems({ ...REPLY, ...reply }, p.job, p.task, p.step, p.attempt, allow, rules);
-		const noQuote = (id: string) => `${id}: the quote is not in the request, in Expected or in its command. A test case is wrong only when their words show it: copy them exactly. When there are none, take the case out of "wrong_cases" and decide without it (then "revise" is only right when another case or Expected is wrong).`;
+		const noQuote = (id: string) => `${id}: the quote is not in the request, in the step (Expected, Called like this) or in its command. A test case is wrong only when their words show it: copy them exactly. When there are none, take the case out of "wrong_cases" and decide without it (then "revise" is only right when another case or Expected is wrong).`;
 		assert.deepStrictEqual({
 			good: problems({}),
 			notAllowed: problems({ decision: 'continue', why: '' }),

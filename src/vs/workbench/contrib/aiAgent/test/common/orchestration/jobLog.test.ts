@@ -34,7 +34,7 @@ const EVERY: { readonly [K in Exclude<JobEventKind, 'action'>]: IParts<K> } = {
 	blocker: { has: { task: 'T2', kind: 'aside', what: 'no server' }, may: { question: 'Q1' } },
 	unblocked: { has: { task: 'T2' }, may: { why: 'you answered' } },
 	plan: { has: { task: 'T1', v: 2, by: 'planner' }, may: { why: 'too slow', differs: 'one call', basis: 'C1 failed', keeps: ['T1/S1'] } },
-	step: { has: { id: 'T1/S2', title: 'Write it', expected: ['a', 'b'] }, may: { why: 'so', files: ['src/a.ts'], gives: ['page'], revised: 'it asked for too much' } },
+	step: { has: { id: 'T1/S2', title: 'Write it', expected: ['a', 'b'] }, may: { why: 'so', calledLike: ['a() gives 1'], files: ['src/a.ts'], gives: ['page'], revised: 'it asked for too much' } },
 	step_state: { has: { id: 'T1/S2', state: 'unproven' }, may: { why: 'one test could not run' } },
 	case: { has: { id: 'T1/S2/C1', covers: 'a', what: 'a is there', how: 'file', kind: 'still', by: 'program' }, may: { command: 'npm test', file: 'src/a.ts', contains: 'a = 1', late: false, replaces: 'T1/S2/C0' } },
 	case_before: { has: { id: 'T1/S2/C1', got: 'not_run' }, may: { why: 'no such file' } },
@@ -139,6 +139,11 @@ suite('Agent engine: the job in the log of its run', () => {
 				assert.ok((back[k] as string[]).length > 0 && (back[k] as string[]).every(x => x.startsWith('FIRST ')), `${e}.${k}`);
 			}
 		}
+	});
+
+	test('how something is called is read back whole or not at all', () => {
+		const step = (calledLike: string[]) => throughLog({ e: 'step', at: AT, id: 'T1/S1', title: 'Write it', expected: ['a'], calledLike })[0] as { readonly calledLike?: readonly string[] };
+		assert.deepStrictEqual([step(['a() gives 1', 'b() gives 2']).calledLike?.length, step(Array.from({ length: 40 }, (_, i) => `f${i}(${'x'.repeat(800)})`)).calledLike], [2, undefined]);
 	});
 
 	test('a text that just fits is whole; hundreds of changed files: the first ones, each with its whole path', () => {

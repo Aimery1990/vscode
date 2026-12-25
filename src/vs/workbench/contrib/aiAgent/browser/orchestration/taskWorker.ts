@@ -11,6 +11,7 @@ import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
 import { allowedDecisions, CONTROL, fallbackJudgment, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, JobFacts } from '../../common/orchestration/jobFacts.js';
+import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
 import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
 import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, outcomeOf, planSteps, ReportBy, SILENT, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
 import { IJobSource, judgeRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
@@ -114,6 +115,8 @@ export class TaskWorker {
 	private over = false;
 	/** The plan in use was given up in this conversation: it ends, the next one begins with a new plan. */
 	private leaving = false;
+	/** The plan came back once, because it did not say how new code is called. */
+	private askedForCalls = false;
 	/** Why the plan before was given up, and the new way. Until there is a new plan. */
 	private givenUp: { readonly why: string; readonly next: string; readonly basis: string } | undefined;
 	/** The whole work is accepted; the Executor only commits or writes the final answer (`final`). */
@@ -496,9 +499,9 @@ export class TaskWorker {
 		};
 		switch (call.name) {
 			case SUBMIT_PLAN_TOOL:
-				return this.takePlan(call.args);
+				return this.takePlan(call.args, token);
 			case SPLIT_TASK_TOOL:
-				return this.split(call.args);
+				return this.split(call.args, token);
 			case SUBMIT_STEP_TOOL: {
 				if (!this.step) {
 					return { text: this.closing ? this.closingText({ ...this.closing, commit: [] }) : PLAN_FIRST, isError: true };
@@ -576,17 +579,25 @@ export class TaskWorker {
 		const keeps = t.steps.filter(s => FINISHED_STEPS.includes(s.state)).map(s => s.id);
 		this.store.add({ e: 'plan', task: t.id, v: Math.max(0, ...t.plans.map(p => p.v)) + 1, by, keeps, ...(gone ? { why: gone.why, differs, basis: gone.basis } : {}) });
 		for (const s of steps) {
-			this.store.add({ e: 'step', id: nextStepId(t), title: s.title, why: s.why, expected: s.expected, files: s.files, gives: s.gives });
+			this.store.add({ e: 'step', id: nextStepId(t), title: s.title, why: s.why, expected: s.expected, files: s.files, gives: s.gives, ...(s.calledLike?.length ? { calledLike: s.calledLike } : {}) });
 		}
 	}
 
-	private takePlan(args: Record<string, unknown>): IAgentToolOutcome {
+	private async takePlan(args: Record<string, unknown>, token: CancellationToken): Promise<IAgentToolOutcome> {
 		if (this.step || this.closing) {
 			return { text: 'There is a plan already. Go on with the current step.', isError: true };
 		}
 		const { steps, differs, problems } = readPlan(args, this.task, !!this.givenUp);
 		if (problems.length) {
 			return { text: `Not accepted:\n${problems.map(p => `- ${p}`).join('\n')}\nCorrect it and call ${SUBMIT_PLAN_TOOL} again.`, isError: true };
+		}
+		if (!this.askedForCalls) {
+			// (asked once: it may be right that nothing calls it)
+			const silent = await Promise.all(steps.map(async s => s.calledLike?.length ? [] : newCodeFiles(s.files, f => this.host.readFile(f, token))));
+			if (silent.some(files => files.length)) {
+				this.askedForCalls = true;
+				return { text: `Not accepted:\n${silent.flatMap((files, i) => files.length ? [`- Step ${i + 1} makes ${files.join(', ')}, and its "called_like" is empty.`] : []).join('\n')}\nThe tests are written now, from "called_like": say there how what is new is called and what comes back, with example values. [] is right only when nothing else calls it. Then call ${SUBMIT_PLAN_TOOL} again with all steps.`, isError: true };
+			}
 		}
 		this.addPlan('planner', steps, differs || this.givenUp?.next);
 		const first = this.step!;
@@ -595,7 +606,7 @@ export class TaskWorker {
 		return { text: this.inLanguage(planAcceptedMessage(this.task, first))! };
 	}
 
-	private split(args: Record<string, unknown>): IAgentToolOutcome {
+	private async split(args: Record<string, unknown>, token: CancellationToken): Promise<IAgentToolOutcome> {
 		if (this.step || this.closing) {
 			return { text: 'The work on this task has begun: it cannot be split any more. Go on with the current step.', isError: true };
 		}
@@ -603,7 +614,7 @@ export class TaskWorker {
 		if (problems.length) {
 			return { text: `Not accepted:\n${problems.map(p => `- ${p}`).join('\n')}\nCorrect it, or call ${SUBMIT_PLAN_TOOL} and do it yourself step by step.`, isError: true };
 		}
-		splitEvents(this.task, parts, join).forEach(ev => this.store.add(ev));
+		splitEvents(this.task, await withPlans(parts, f => this.host.readFile(f, token)), join).forEach(ev => this.store.add(ev));
 		this.setState('running', 'Its parts are being done');
 		this.over = true;
 		return { text: 'Accepted: the parts are done as tasks of their own.', final: true };

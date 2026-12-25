@@ -73,7 +73,7 @@ const entries = (v: unknown, field: string): Record<string, unknown>[] =>
 	(Array.isArray(v) ? v : [v]).filter(x => x !== undefined && x !== null).map(x => typeof x === 'object' ? x : { [field]: x });
 
 /** `changes` of a task that cannot tell yet what it will change. */
-const UNKNOWN = 'unknown';
+export const UNKNOWN = 'unknown';
 /** A word where a list or a text was asked for. */
 const NOTHING = /^(?:none|nothing|no|n\/a|-)\.?$/i;
 
@@ -120,11 +120,14 @@ interface IPlace {
 	readonly parts: readonly string[];
 }
 
+/** The path in what a model wrote as one: "src/a.ts (new)", "src/a.ts:12", with or without quotes. */
+export function barePath(text: string): string {
+	const noQuotes = (t: string) => t.trim().replace(/^['"`]+|['"`]+$/g, '');
+	return noQuotes(noQuotes(text).replace(/^file:\/\//i, '').replace(/(?:\s+\(|\s*\uff08)[^()\uff08\uff09]*[)\uff09]$/, '').replace(/(?::\d+)+$/, ''));
+}
+
 function placeOf(text: string): IPlace {
-	const path = text.trim().replace(/^['"`]+|['"`]+$/g, '').replace(/^file:\/\//i, '')
-		// "src/a.ts (new)", "src/a.ts:12"
-		.replace(/(?:\s+\(|\s*\uff08)[^()\uff08\uff09]*[)\uff09]$/, '').replace(/(?::\d+)+$/, '')
-		.replace(/\\/g, '/').normalize('NFC').toLowerCase();
+	const path = barePath(text).replace(/\\/g, '/').normalize('NFC').toLowerCase();
 	const parts: string[] = [];
 	for (const part of path.replace(/^~(?=\/|$)/, '').split('/')) {
 		if (/[*{]/.test(part)) {

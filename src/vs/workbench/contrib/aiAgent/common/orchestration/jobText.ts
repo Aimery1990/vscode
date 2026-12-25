@@ -292,6 +292,9 @@ export function onlyTestedAgain(step: IJobStep, attempt: IJobAttempt): boolean {
 	return attempt.start === 'recheck' && !attempt.actions.length && (!attempt.report || attempt.report.text === before?.report?.text);
 }
 
+/** What is expected of a step, and how what it makes is called. */
+export const expectedLines = (step: IJobStep) => [...step.expected, ...(step.calledLike ?? []).map(l => `Called like this: ${l}`)];
+
 /** The eight fields of a step with its newest (or the given) attempt; a field without a text says in `none` why. */
 export function stepFields(job: IJob, step: IJobStep, attempt: IJobAttempt | undefined = currentAttempt(step)): readonly IStepField[] {
 	const field = (label: IStepField['label'], text: string | undefined, lines: readonly string[] = [], none = 'Not given'): IStepField =>
@@ -312,7 +315,7 @@ export function stepFields(job: IJob, step: IJobStep, attempt: IJobAttempt | und
 	return [
 		field('Reason', step.why),
 		field('Step', step.title, step.revisions.map(r => `Corrected: ${sentence(r.why || 'no reason given')} Before: ${r.title}`)),
-		field('Expected', undefined, step.expected),
+		field('Expected', undefined, expectedLines(step)),
 		field('Action', action, attempt?.actions.map(actionLine), !attempt ? idle : attempt.start === 'recheck' ? 'None: only the tests ran again' : attempt.report || interrupted ? 'No tool was used' : 'No tool was used yet'),
 		field('Result', report.text, report.lines, !attempt ? idle : attempt.start === 'recheck' ? 'As before: only the tests ran again' : attempt.report ? 'It said nothing about the result' : interrupted ? 'It was interrupted' : 'The work goes on'),
 		field('Check', check, attempt?.check.map(r => resultLine(job, r)), !attempt ? idle : j ? 'No test was run' : interrupted ? 'It was interrupted' : ready ? `${plural(ready, 'test')} ready, not run yet` : 'No tests yet'),

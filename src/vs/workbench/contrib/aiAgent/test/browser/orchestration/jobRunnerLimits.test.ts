@@ -261,6 +261,65 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		assert.deepStrictEqual([(await again.run()).stopReason, n, again.story('got').filter(l => l.includes('T1/S2'))], ['done', 3, ['got T1/S2/C1 pass', 'got T1/S2/C1 pass']], again.story().join('\n'));
 	});
 
+	test('how something new is called stands in the plan: the tests, the worker, the Judge and whoever uses it later read it', async () => {
+		const call = 'paint("a.txt") gives "red"';
+		const step = (file: string, ...calledLike: string[]) => ({ title: `Write ${file}`, why: 'It is needed', expected: [`${file} says red`], files: [file], called_like: calledLike });
+		const done = (result: string) => act({ name: 'submit_step_result', args: { result, self_test: [] } });
+		const files = ['a.txt', 'b.txt', 'new.txt', 'c.txt'];
+		const b = bench({ 'a.txt': 'white', 'b.txt': 'white', 'c.txt': 'white' }, {
+			planner: () => planOf([
+				{ title: 'Write three', done_when: files.slice(0, 3).map(f => `${f} says red`), changes: files.slice(0, 3), size: 'large', gives: ['the paint'] },
+				{ title: 'Write c', done_when: ['c.txt says red'], changes: ['c.txt'], needs: [{ task: 'T1', what: 'the paint' }] }
+			]),
+			cases: byLine, judge: () => judged('retry'),
+			work: {
+				T1: [act(plan(step('a.txt', call), step('b.txt'), step('new.txt'))), act(write('a.txt', 'green')), done('It is green'), act(write('a.txt', 'red')), done('It is red'),
+				act(write('b.txt', 'red')), done('b is red'), act(write('new.txt', 'red')), done('new is red'), say('All are red.')],
+				T2: [act(write('c.txt', 'red')), say('c is red.')]
+			}
+		});
+		assert.strictEqual((await b.run()).stopReason, 'done', b.story().join('\n'));
+		assert.deepStrictEqual(b.store.job.tasks[0].steps.map(s => s.calledLike), [[call], undefined, undefined]);
+		const parts = (text: string) => text.split('\n=== ').filter(p => p.includes(call)).map(p => p.split(/ ===|\(| \(/)[0].replace('=== ', ''));
+		const tests = (file: string) => parts(b.asked.find(a => a.by === 'cases' && /Expected:\n- (\S+)/.exec(a.text.slice(a.text.indexOf('=== THE STEP ===')))?.[1] === file)!.text);
+		assert.deepStrictEqual({
+			own: tests('a.txt'), whileItIsMade: tests('b.txt'), whenItIsDone: tests('new.txt'), otherTask: tests('c.txt'), judge: parts(b.readBy('judge', 0)), worker: b.readBy('T1', 1).includes(`call it so):\n- ${call}`), nextWorker: parts(b.readBy('T2', 0))
+		}, {
+			own: ['THE STEP'], whileItIsMade: ['WHAT IS DONE BEFORE THIS STEP'], whenItIsDone: ['HOW WHAT IS THERE ALREADY IS CALLED'], otherTask: ['HOW WHAT IS THERE ALREADY IS CALLED'],
+			judge: ['THE TASK AND THE STEP'], worker: true, nextWorker: ['HOW WHAT IS THERE ALREADY IS CALLED']
+		});
+	});
+
+	test('a plan that makes new code and does not say how it is called comes back once', async () => {
+		const step = (calledLike: unknown) => ({ title: 'Write it', why: 'It is needed', expected: ['a.txt says red'], files: ['a.txt', '`lib/sum.js` (new)', 'lib/sum.test.js'], called_like: calledLike });
+		const run = async (second: unknown) => {
+			const b = bench({ 'a.txt': 'white' }, {
+				planner: () => planOf([{ title: 'Write all', done_when: ['a.txt says red'], changes: ['a.txt'], size: 'large' }]), cases: byLine,
+				work: { T1: [act(plan(step([]))), act(plan(step(second))), act(write('a.txt', 'red')), act({ name: 'submit_step_result', args: { result: 'red', self_test: [] } }), say('It is red.')] }
+			});
+			assert.strictEqual((await b.run()).stopReason, 'done', b.story().join('\n'));
+			assert.ok(b.readBy('T1', 1).includes('- Step 1 makes lib/sum.js, and its "called_like" is empty.'), b.readBy('T1', 1));
+			return b.store.job.tasks[0].steps.map(s => s.calledLike);
+		};
+		assert.deepStrictEqual([await run([{ call: 'sum([1, 2])', gives: 3 }]), await run([])], [[['{"call":"sum([1, 2])","gives":3}']], [undefined]]);
+	});
+
+	test('a small task that makes a new code file for the code of another task plans first: only then somebody says how it is called', async () => {
+		const sizes = async (files: Record<string, string>, changes: string[], second: object) => {
+			const b = bench(files, {
+				planner: () => planOf([{ title: 'Write it', done_when: ['a.txt says red'], changes }, { title: 'Use it', done_when: ['b.txt says red'], changes: ['use.js'], needs: ['T1'], ...second }]), cases: byLine,
+				work: { T1: [say('I do nothing.')], T2: [say('I do nothing.')] }, judge: () => judged('abort', { why: 'It is not wanted' })
+			});
+			await b.run();
+			return b.store.events.flatMap(e => e.e === 'task' && e.by === 'plan' ? [e.size] : []).join(' ');
+		};
+		assert.deepStrictEqual({
+			made: await sizes({}, ['sum.js'], {}), saidAsNew: await sizes({}, ['README.md', '`lib/sum.py` (new)'], {}), usedSomewhere: await sizes({}, ['sum.js'], { changes: ['unknown'] }),
+			thereAlready: await sizes({ 'sum.js': 'x' }, ['sum.js'], {}), notUsed: await sizes({}, ['sum.js'], { needs: [] }), noCode: await sizes({}, ['README.md'], {}),
+			forAText: await sizes({}, ['sum.js'], { changes: ['README.md'] }), forAnAnswer: await sizes({}, ['sum.js'], { output: 'answer', changes: [] })
+		}, { made: 'large small', saidAsNew: 'large small', usedSomewhere: 'large small', thereAlready: 'small small', notUsed: 'small small', noCode: 'small small', forAText: 'small small', forAnAnswer: 'small small' });
+	});
+
 	test('the tests of the next step are still being written when it begins: it waits for them, they are not asked for twice', async () => {
 		const files = ['a.txt', 'b.txt', 'c.txt'];
 		let calls = 0;

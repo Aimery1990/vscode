@@ -27,7 +27,7 @@ const WORK: readonly JobEventInput[] = [
 	{ e: 'req', id: 'R1', title: 'A page', doneWhen: ['the page is there'] },
 	{ e: 'task', id: 'T1', ...TASK },
 	{ e: 'plan', task: 'T1', v: 1, by: 'planner' },
-	{ e: 'step', id: 'T1/S1', title: 'The form', why: 'It is what people see', expected: ['a form'], files: ['page.html'], gives: ['the form'] },
+	{ e: 'step', id: 'T1/S1', title: 'The form', why: 'It is what people see', expected: ['a form'], calledLike: ['formOf(names) gives the HTML of a form'], files: ['page.html'], gives: ['the form'] },
 	{ e: 'step', id: 'T1/S2', title: 'The style', expected: ['it is blue'] },
 	{ e: 'case', id: 'T1/S1/C1', covers: 'a form', what: 'there is a form', how: 'file', kind: 'new', file: 'page.html', contains: '<form', by: 'verifier' },
 	{ e: 'case', id: 'T1/S1/C2', covers: 'a form', what: 'the start page still opens', how: 'command', kind: 'still', command: 'npm test', by: 'verifier' },
@@ -213,7 +213,7 @@ suite('AI-07 jobModel: events make the job', () => {
 		const work = jobOf(...WORK);
 		apply(work, { e: 'step', id: 'T1/S1', title: 'The form with a name', expected: ['a form with a name'], revised: 'The name was forgotten' }, 60);
 		const s = stepOf(work, 'T1/S1')!;
-		assert.deepStrictEqual([s.title, s.expected, s.why, s.files, s.gives, s.cases.length, s.attempts.length], ['The form with a name', ['a form with a name'], 'It is what people see', ['page.html'], ['the form'], 2, 1]);
+		assert.deepStrictEqual([s.title, s.expected, s.why, s.calledLike, s.files, s.gives, s.cases.length, s.attempts.length], ['The form with a name', ['a form with a name'], 'It is what people see', ['formOf(names) gives the HTML of a form'], ['page.html'], ['the form'], 2, 1]);
 		assert.deepStrictEqual(s.revisions, [{ at: time(60), why: 'The name was forgotten', title: 'The form', expected: ['a form'] }]);
 		assert.deepStrictEqual(work.tasks[0].plans[0].steps, ['T1/S1', 'T1/S2'], 'it is not in the plan twice');
 	});

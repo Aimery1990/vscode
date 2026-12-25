@@ -218,6 +218,8 @@ export interface IJobStep {
 	/** Reason: why this step is needed. */
 	why: string;
 	expected: readonly string[];
+	/** How the new things it makes are called and what comes back, fixed before the tests are written: the work, its tests and the later work keep to it. */
+	calledLike?: readonly string[];
 	/** The files it will change. */
 	files: readonly string[];
 	/** The names of the results other tasks may use as soon as the step is accepted. */
@@ -354,7 +356,7 @@ interface IJobEvents {
 	/** A plan version; its new steps follow as `step` events. `keeps`: the finished steps of the plan before. */
 	plan: { task: string; v: number; by: IJobPlan['by']; why?: string; differs?: string; basis?: string; keeps?: readonly string[] };
 	/** A step is added to the newest plan of its task, or said anew (`revised`: why). */
-	step: { id: string; title: string; why?: string; expected: readonly string[]; files?: readonly string[]; gives?: readonly string[]; revised?: string };
+	step: { id: string; title: string; why?: string; expected: readonly string[]; calledLike?: readonly string[]; files?: readonly string[]; gives?: readonly string[]; revised?: string };
 	step_state: { id: string; state: StepState; why?: string };
 	case: { id: string; covers: string; what: string; how: CaseHow; kind: CaseKind; command?: string; file?: string; contains?: string; by: IJobCase['by']; late?: boolean; replaces?: string };
 	case_before: { id: string; got: CaseResult; why?: string };
@@ -633,9 +635,9 @@ export function applyJobEvent(job: IJob, ev: JobEvent): boolean {
 			const had = t?.steps.find(s => s.id === ev.id);
 			if (had) {
 				had.revisions.push({ at: ev.at, why: ev.revised ?? '', title: had.title, expected: had.expected });
-				Object.assign(had, { title: ev.title, why: ev.why ?? had.why, expected: ev.expected, files: ev.files ?? had.files, gives: ev.gives ?? had.gives });
+				Object.assign(had, { title: ev.title, why: ev.why ?? had.why, expected: ev.expected, files: ev.files ?? had.files, gives: ev.gives ?? had.gives, ...(ev.calledLike ? { calledLike: ev.calledLike } : {}) });
 			} else if (t && plan) {
-				t.steps.push({ id: ev.id, v: plan.v, title: ev.title, why: ev.why ?? '', expected: ev.expected, files: ev.files ?? [], gives: ev.gives ?? [], state: 'waiting', cases: [], attempts: [], revisions: [] });
+				t.steps.push({ id: ev.id, v: plan.v, title: ev.title, why: ev.why ?? '', expected: ev.expected, files: ev.files ?? [], gives: ev.gives ?? [], ...(ev.calledLike?.length ? { calledLike: ev.calledLike } : {}), state: 'waiting', cases: [], attempts: [], revisions: [] });
 				plan.steps.push(ev.id);
 			}
 			return !!had || !!plan;
