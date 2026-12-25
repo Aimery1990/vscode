@@ -199,4 +199,43 @@ suite('UI-209: the requests of AI Agent cards answered from AnyAgent Web', () =>
 		assert.strictEqual(other.shown, other.plain);
 		assert.strictEqual((await webPermissionAnswers.stateOf(NODE, HOME, run.protection)).permission, undefined);
 	}).timeout(10_000);
+
+	test('AI-07: what the website is not shown cannot be allowed for always there, and a high-risk command not at all', async () => {
+		const svc = permissionService(store);
+		await svc.addEntry(`${HOME}/p/Vault`);
+		const run = aiAgentLiveRuns.start(CARD, 0, store.add(new CancellationTokenSource()));
+		run.protection = new RunLogProtection({
+			permissions: svc, fileService: store.add(new FileService(new NullLogService())), mayShowProtected: async () => false,
+			context: () => ({ allowedFolders: [`${HOME}/p`], permissions: ['run_commands'], who: 'AI Agent "Reader"', whereToAdd: '' })
+		});
+		const folder = (id: string): IPermissionRequest => ({
+			...buildPermissionRequest({
+				id, key: CARD, asker: 'card', who: 'AI Agent "Reader"', refusal: { kind: 'folder', missing: `${HOME}/notes`, whereToAdd: 'Permissions', error: 'refused' },
+				tool: 'anyagent_run_command', args: { command: `rm -r ${HOME}/p/Vault`, cwd: `${HOME}/p` }
+			}), alwaysLabel: 'Always allow'
+		});
+		const waiting = permissionRequests.ask(folder('w1'), CancellationToken.None);
+		const buttons = async () => (await webPermissionAnswers.stateOf(CARD, HOME, run.protection)).permission!.buttons.map(b => b.action);
+		assert.deepStrictEqual(await buttons(), ['once', 'deny']);
+		assert.throws(() => webPermissionAnswers.answer(CARD, 'w1', 'always'), /no such button/);
+		assert.deepStrictEqual(webPermissionAnswers.answer(CARD, 'w1', 'once'), { answered: true });
+		assert.strictEqual((await waiting).answer, 'once');
+
+		const risk = permissionRequests.ask({ ...folder('w2'), kind: 'risk' }, CancellationToken.None);
+		assert.deepStrictEqual(await buttons(), ['deny']);
+		assert.throws(() => webPermissionAnswers.answer(CARD, 'w2', 'once'), /no such button/);
+		assert.deepStrictEqual(webPermissionAnswers.answer(CARD, 'w2', 'deny'), { answered: true });
+		assert.strictEqual((await risk).answer, 'deny');
+	}).timeout(10_000);
+
+	test('AI-07: an answer that has not looked at its folders yet (Quick never does) can be read from the website', async () => {
+		const svc = permissionService(store);
+		await svc.addEntry(`${HOME}/p/Vault`);
+		const protection = new RunLogProtection({
+			permissions: svc, fileService: store.add(new FileService(new NullLogService())), mayShowProtected: async () => false, context: () => undefined
+		});
+		const mask = await protection.masker();
+		assert.strictEqual(mask('all is well'), 'all is well');
+		assert.ok(!mask(`see ${HOME}/p/Vault/clients.txt`).includes('Vault'));
+	}).timeout(10_000);
 });

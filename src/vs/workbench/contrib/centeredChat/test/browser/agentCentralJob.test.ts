@@ -585,14 +585,14 @@ suite('AI-07 what the website gets of a call that uses a protected location', ()
 		assert.deepStrictEqual([file, command].map(p => /Private|taxes|4711|grep|not recorded/.exec(JSON.stringify(p))?.[0]), [undefined, undefined], JSON.stringify([file, command], undefined, 2));
 		assert.deepStrictEqual([file.sentence, file.why, file.buttons.map(b => [b.action, b.label]), file.plain?.places, command.sentence], [
 			'Agent Central wants to read a protected location. It is outside the folders it may use. Your computer shows the whole call.', 'find the refund in the protected location',
-			[['once', 'Allow once'], ['always', 'Always allow: add the protected folder (read and change)'], ['deny', 'Don\'t allow']], [],
+			[['once', 'Allow once'], ['deny', 'Don\'t allow']], [],
 			'Agent Central wants to run a command that reaches a protected location. It is outside the folders it may use. Your computer shows the whole call.'
 		]);
 	});
 
 	test('a file that is protected by its name, in a command and in the reason of the AI, is not named either', async () => {
 		const r = await waiting(await started(), folderRequest(COMMAND, { command: 'grep KEY /home/u/shop/.env' }, '/home/u/shop', 'read /home/u/shop/.env for the key'));
-		assert.deepStrictEqual([/\.env|grep/.test(JSON.stringify(r)), r.why, r.buttons[1].label], [false, 'read the protected location for the key', 'Always allow: add folder ~/shop'], JSON.stringify(r));
+		assert.deepStrictEqual([/\.env|grep/.test(JSON.stringify(r)), r.why, r.buttons.map(b => b.action), r.plain?.covers], [false, 'read the protected location for the key', ['once', 'deny'], 'To allow it for longer than this once, answer on your computer.'], JSON.stringify(r));
 	});
 
 	test('the request of any other call is sent whole; what it repeats from a protected location is taken out', async () => {

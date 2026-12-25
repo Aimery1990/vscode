@@ -214,7 +214,8 @@ const WITHOUT_CALL: Partial<Record<IPermissionRequest['kind'], string>> = {
 
 /**
  * AI-07: the request `w` of a call that names a protected location, as the website may have it: who asks for what kind of
- * thing, and the buttons. What the call is made with stays on this computer (a command holds more than the path).
+ * thing, and the buttons. What the call is made with stays on this computer (a command holds more than the path). Nobody
+ * allows for always, or a high-risk command at all, what is not shown: {@link mayAnswerWithoutCall}.
  */
 export function webRequestWithoutCall(w: IWebPermissionRequest, r: IPermissionRequest): IWebPermissionRequest {
 	if (r.kind === 'protected' || r.kind === 'private') {
@@ -225,18 +226,24 @@ export function webRequestWithoutCall(w: IWebPermissionRequest, r: IPermissionRe
 	const verb = verbOf(r.tool);
 	return {
 		...w, details: undefined, masked: undefined,
-		sentence: r.kind === 'wait' ? w.sentence : `${r.who} wants to ${verb === 'read' && !READ_TOOLS.includes(r.tool) ? 'use' : verb} a protected location.${WITHOUT_CALL[r.kind] ?? ''} Your computer shows the whole call.`,
+		sentence: r.kind === 'wait' ? w.sentence : `${r.who} wants to ${verb === 'read' && !READ_TOOLS.includes(r.tool) ? 'use' : verb} a protected location.${WITHOUT_CALL[r.kind] ?? ''} ${r.kind === 'risk' ? 'You can allow it on your computer, which shows the whole call.' : 'Your computer shows the whole call.'}`,
 		...(w.why ? { why: plain(w.why) } : {}),
 		...(w.plain ? {
 			plain: {
 				...w.plain, title: plain(w.plain.title), ...(w.plain.words ? { words: plain(w.plain.words) } : {}),
 				// (a sentence with a name of the call in it is left out)
 				does: [...(r.limit ? [] : w.plain.does.filter(d => !d.includes('('))), 'Uses a protected place. Your computer shows the whole call.'],
-				places: [], unclear: undefined, covers: plain(w.plain.covers), details: []
+				places: [], unclear: undefined, details: [],
+				covers: r.kind === 'wait' ? plain(w.plain.covers) : r.kind === 'risk' ? 'You can only allow it on your computer.' : r.alwaysLabel ? 'To allow it for longer than this once, answer on your computer.' : plain(w.plain.covers)
 			}
 		} : {}),
-		buttons: w.buttons.map(b => ({ ...b, label: plain(b.label), title: plain(b.title) }))
+		buttons: w.buttons.filter(b => mayAnswerWithoutCall(r, b.action)).map(b => ({ ...b, label: plain(b.label), title: plain(b.title) }))
 	};
+}
+
+/** AI-07: the answers the website may give to a request whose call it does not see. */
+export function mayAnswerWithoutCall(r: Pick<IPermissionRequest, 'kind'>, action: string): boolean {
+	return action !== 'always' && !(action === 'once' && r.kind === 'risk');
 }
 
 /** The answer of a button tapped on the website; undefined when this request has no such button. */

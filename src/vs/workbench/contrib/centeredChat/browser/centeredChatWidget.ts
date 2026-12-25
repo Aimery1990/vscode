@@ -7555,7 +7555,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		let access: ICodingToolContext | undefined;
 		const coding = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
 		const permissions = this.instantiationService.invokeFunction(a => a.get(IAgentPermissionsService));
-		const protection = new AnswerProtection({ permissions, fileService: this.fileService, context: () => access!, mayShowProtected: (tool, args, ctx) => coding.mayShowProtected(tool, args, ctx) });
+		const protection = new AnswerProtection({ permissions, fileService: this.fileService, context: () => access, mayShowProtected: (tool, args, ctx) => coding.mayShowProtected(tool, args, ctx) });
 		const judge: ICentralCaller['judge'] = async call => {
 			access = await this.centralCodingContext(options.chatSessionId);
 			return protection.judge(call);
