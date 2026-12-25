@@ -220,6 +220,8 @@ export class ReaderDocumentView extends Disposable {
 				const pageHost = appendTo(host, $('div.reader-pdf-page'));
 				pageHost.dataset.page = String(i);
 				pageHost.style.position = 'relative';
+				pageHost.style.overflow = 'hidden'; // the page never spills out and gets cut (DEMOW-0121 item 1)
+				pageHost.style.boxSizing = 'border-box';
 				this.pdfPageHosts.push(pageHost);
 				this._register(addDisposableListener(pageHost, EventType.CONTEXT_MENU, e => {
 					this.onPdfContextMenu(e as MouseEvent, i);
@@ -519,8 +521,20 @@ function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string;
 		span.style.color = 'transparent'; // over the canvas: the page shows, the mouse selects these words
 		span.style.lineHeight = '1';
 		span.style.transformOrigin = '0 0';
-		if (item.width && item.width > 0 && scale > 0) {
-			span.style.transform = `scaleX(${Math.max(0.01, (item.width * scale) / Math.max(1, item.str.length * fontSize * 0.5))})`;
+		// scale the span horizontally by the text matrix's own a / d components (a ~ horizontal, d ~
+		// vertical scale), so the selected words sit on the words the canvas shows (ticket DEMOW-0121
+		// item 2: the old width / (length * fontSize * 0.5) approximation stretched the text and the
+		// selection landed on the wrong lines). Fall back to the old estimate when a / d are missing.
+		const a = Array.isArray(item.transform) && item.transform[0] ? item.transform[0] : 0;
+		const d = Array.isArray(item.transform) && item.transform[3] ? item.transform[3] : 0;
+		let scaleX = 0;
+		if (a > 0 && fontSize > 0) {
+			scaleX = a / fontSize; // a already carries the font scale; dividing by fontSize normalises it
+		} else if (item.width && item.width > 0 && scale > 0) {
+			scaleX = (item.width * scale) / Math.max(1, item.str.length * fontSize * 0.5);
+		}
+		if (scaleX > 0) {
+			span.style.transform = `scaleX(${Math.max(0.01, Math.min(4, scaleX))})`;
 		}
 	}
 }
@@ -552,6 +566,13 @@ function appendButton(parent: HTMLElement, className: string, title: string, ico
 	button.style.alignItems = 'center';
 	button.style.justifyContent = 'center';
 	button.style.cursor = 'pointer';
+	// theme colours so the button is visible in dark AND light (a white default button made the icon
+	// hard to see in dark; ticket DEMOW-0121 item 3)
+	button.style.background = 'var(--vscode-button-secondaryBackground, rgba(148, 163, 184, 0.18))';
+	button.style.color = 'var(--vscode-button-secondaryForeground, inherit)';
+	button.style.border = '1px solid var(--vscode-button-border, transparent)';
+	button.style.borderRadius = '4px';
+	button.style.padding = '2px 6px';
 	return button;
 }
 

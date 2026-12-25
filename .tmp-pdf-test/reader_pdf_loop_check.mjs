@@ -146,6 +146,22 @@ try {
 	}));
 	await h.shot('pdf-after-stop').catch(() => { });
 	await h.shot('pdf-after-settle').catch(() => { });
+	// selection check (DEMOW-0121 item 2): select a word in the text layer and read it back, so the
+	// selected words are the words the canvas shows (the text layer must not be empty / misaligned)
+	await rec('selection', () => evalRetry(() => {
+		const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
+		const r = roots.at(-1);
+		const span = r?.querySelector('.reader-pdf-textlayer span');
+		if (!span) { return { error: 'no text layer span' }; }
+		const range = document.createRange();
+		range.selectNodeContents(span);
+		const sel = window.getSelection();
+		sel.removeAllRanges();
+		sel.addRange(range);
+		const rect = span.getBoundingClientRect();
+		return { selected: (sel.toString() || '').trim().slice(0, 60), spanWidth: Math.round(rect.width), spanHeight: Math.round(rect.height) };
+	}));
+	await h.shot('pdf-selection').catch(() => { });
 	await rec('console', async () => h.consoleLines.map(String).filter(l => /pdf|reader|Trusted|Content Security/i.test(l)).slice(0, 10).map(l => l.slice(0, 300)));
 } catch (e) {
 	console.log('FAILED', String(e).slice(0, 400));
