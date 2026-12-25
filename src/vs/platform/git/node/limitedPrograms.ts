@@ -201,15 +201,17 @@ export class LimitReports {
 
 	stop(): void {
 		this.process?.kill();
+		this.process?.stdin?.destroy();
 		this.process = undefined;
 		this.ready = undefined;
 	}
 
 	private async start(): Promise<boolean> {
 		try {
-			const p = cp.spawn('/usr/bin/log', ['stream', '--style', 'ndjson', '--timeout', '6h', '--predicate', `processID == 0 AND eventMessage CONTAINS "${TAG_PREFIX}"`], { stdio: ['ignore', 'pipe', 'pipe'] });
+			// it ends with this process, also when that is killed: then its input closes
+			const p = cp.spawn('/bin/sh', ['-c', 'exec 3<&0; (read -r _ <&3; kill $$) >/dev/null 2>&1 & exec /usr/bin/log "$@" 3<&- </dev/null', 'sh', 'stream', '--style', 'ndjson', '--timeout', '6h', '--predicate', `processID == 0 AND eventMessage CONTAINS "${TAG_PREFIX}"`], { stdio: 'pipe' });
+			p.stdin.on('error', () => { /* it ended */ });
 			this.process = p;
-			process.once('exit', () => p.kill());
 			let rest = '';
 			let errors = '';
 			p.stdout.setEncoding('utf8');
@@ -221,6 +223,7 @@ export class LimitReports {
 			p.stderr.on('data', (d: Buffer) => { errors = `${errors}${d}`.slice(-500); });
 			p.on('error', err => { errors = err.message; });
 			p.on('close', () => {
+				p.stdin.destroy();
 				if (this.process === p) {
 					this.process = undefined;
 					this.ready = undefined;
