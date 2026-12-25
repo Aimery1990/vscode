@@ -250,6 +250,9 @@ export async function readNoteBodyText(note: IReaderNoteEntry, fileService: IFil
 		const readmeUri = URI.joinPath(note.uri, '.agents', 'README.md');
 		if (await fileService.exists(readmeUri)) {
 			const readme = (await fileService.readFile(readmeUri)).value.toString();
+			// the description may point at a file (`@file(.agents/fields/...txt)`) or be written inline
+			// (`- **Description**: > quote ...`); read whichever is there so the excerpt is the note's own
+			// quote and not the raw ticket fields (ticket DEMOW-0128)
 			const fileMatch = readme.match(/\*\*Description\*\*:\s*@file\(([^)]+)\)/);
 			if (fileMatch) {
 				const descUri = URI.joinPath(note.uri, fileMatch[1]);
@@ -258,6 +261,10 @@ export async function readNoteBodyText(note: IReaderNoteEntry, fileService: IFil
 					// the description field may store one long line with literal \n escapes
 					return desc.includes('\\n') ? desc.replace(/\\n/g, '\n') : desc;
 				}
+			}
+			const inlineMatch = readme.match(/\*\*Description\*\*:\s*(.+)$/m);
+			if (inlineMatch && inlineMatch[1].trim() && !inlineMatch[1].includes('@file(')) {
+				return inlineMatch[1].trim();
 			}
 		}
 		const ticketUri = URI.joinPath(note.uri, '.agents', 'ticket.md');
