@@ -191,6 +191,18 @@
 	padding-left: 18px;
 }
 
+/* a task under one more requirement: one line, it stands in full where the link goes */
+.job-task-link > .job-title {
+	flex: 0 1 auto;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.job-task-link > .acc-link {
+	flex: none;
+}
+
 /* what it is, at the right how it stands (below when there is no room), under both what is to say about that */
 .job-words {
 	display: flex;

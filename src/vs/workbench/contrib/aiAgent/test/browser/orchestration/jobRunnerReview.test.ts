@@ -94,6 +94,78 @@ suite('AI-07 the closed loop: what the review found', () => {
 		assert.deepStrictEqual(commands.slice(-4).sort(), ['has a.js big', 'has a.js red', 'has b.js red', 'has t.js ok']);
 	});
 
+	test('a test of an earlier task that a later one made out of date is corrected; only what the request still wants is repaired', async () => {
+		const request = 'Write the names into a.txt. Sort them.';
+		const run = async (look: (user: string) => object) => {
+			const b = bench({}, {
+				planner: () => planOf([{ title: 'Write the names', done_when: ['a.txt says ba'], changes: ['a.txt'] }, { title: 'Sort them', done_when: ['a.txt says ab'], changes: ['a.txt'] }]),
+				cases: byLine, check: allGood, again: user => user.includes('DONE SINCE THEN') ? look(user) : { cases: [] }, accept: () => ({ requirements: [{ id: 'R1', state: 'met', missing: '' }], left_out: [] }),
+				work: { T1: [act(write('a.txt', 'ba')), say('b and a')], T2: [act(write('a.txt', 'ab')), say('Sorted.')], T3: [act(write('a.txt', 'ab ba')), say('Both are there.')] }
+			}, { request });
+			const r = await b.run();
+			return { b, r, looks: b.asked.filter(x => x.by === 'again' && x.text.includes('DONE SINCE THEN')), first: r.job.tasks[0].steps[0] };
+		};
+		const wrong = (command: string) => ({ cases: [{ id: 'C1', right: false, why: 'The names are sorted now', what: 'Both names are in a.txt', command }] });
+
+		const outdated = await run(() => wrong('has a.txt a'));
+		assert.deepStrictEqual([end(outdated.r), outdated.r.job.tasks.length, outdated.b.files.get('a.txt'), outdated.looks.length], ['done', 2, 'ab', 1]);
+		assert.ok(/=== DONE SINCE THEN ===[^]*Sort them\n- a\.txt says ab/.test(outdated.looks[0].text), outdated.looks[0].text);
+		assert.ok(!/It failed|What came out/.test(outdated.looks[0].text), 'it does not hear what came out');
+		assert.deepStrictEqual(outdated.first.cases.filter(c => c.how === 'command').map(c => [c.command, c.out?.why, c.replaces]),
+			[['has a.txt ba', 'It does not fit any more what was asked for: The names are sorted now', undefined], ['has a.txt a', undefined, 'T1/S1/C1']]);
+		assert.deepStrictEqual(outdated.first.attempts[0].check.map(c => [c.id, c.got]).at(-1), ['T1/S1/C2', 'pass'], 'the corrected one has its result');
+
+		const right = await run(() => ({ cases: [{ id: 'C1', right: true }] }));
+		assert.deepStrictEqual([end(right.r), right.r.job.tasks[2]?.title, right.r.job.tasks[2]?.broke, right.b.files.get('a.txt')], ['done', 'Repair: a.txt says ba (has a.txt ba)', ['T1/S1/C1'], 'ab ba']);
+
+		const both = await run(() => wrong('has a.txt ba!'));
+		assert.deepStrictEqual([both.r.job.tasks[2]?.broke, both.looks.length], [['T1/S1/C2'], 1], 'its corrected form fails too: this one is to be repaired');
+	});
+
+	test('a fault that is put right is not put back as well', async () => {
+		const what = 'the names stand in the order of the numbers';
+		const look = (undo: string) => async () => {
+			const b = bench({ 'a.txt': 'old line' }, {
+				planner: pages, cases: byLine, check: allGood, accept: (_u, n) => n ? both('met') : { ...both('partly', what), changed: [{ what: undo, was: '-old line' }] },
+				work: { ...pagesWork, T3: [act(write('a.txt', 'one x')), say('In the right order.')], T4: [act(write('a.txt', 'one old line')), say('It is there again.')] }
+			});
+			const r = await b.run();
+			return [end(r), r.job.tasks.slice(2).map(t => t.title)];
+		};
+		assert.deepStrictEqual([await look('the names stand in the order of the numbers now')(), await look('nobody can print the page any more')()],
+			[['done', ['Put right: Make it red']], ['done', ['Put right: Make it red', 'Put back: nobody can print the page any more']]]);
+	});
+
+	test('that nothing was run is only told where no command tried the work', async () => {
+		const b = bench({}, {
+			planner: pages, cases: user => /Expected:\n- b/.test(user) ? { cases: [{ covers: 'b.txt says two', what: 'Open b.txt', kind: 'new', how: 'look' }] } : byLine(user), check: () => ({ results: [{ id: 'C1', got: 'pass', why: 'It is so', evidence: 'write_file b.txt' }], false_claim: '', wrong_language: false }),
+			accept: () => ({ requirements: ['R1', 'R2'].map(id => ({ id, state: 'met', missing: '', untested: `how ${id} looks` })), left_out: [] }), work: pagesWork
+		});
+		const r = await b.run();
+		assert.deepStrictEqual([end(r), r.job.requirements.map(q => q.why)], ['done', [undefined, 'Not tried by running it: how R2 looks']]);
+	});
+
+	test('without restore points nobody knows what was changed: who reads the work gets the files as they are now', async () => {
+		const run = async (over?: Partial<IJobHost>) => {
+			const b = bench({ 'README.md': 'old' }, {
+				planner: () => planOf([{ title: 'Write a', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Describe it', done_when: ['README.md says how to start it'], changes: ['README.md'] }]),
+				cases: user => user.includes('README') && /Expected:\n- README/.test(user) ? { cases: [{ covers: 'README.md says how to start it', what: 'Open README.md', kind: 'new', how: 'look' }] } : byLine(user),
+				check: user => ({ results: [{ id: 'C1', got: 'pass', why: 'It says it', evidence: user.includes('npm start') ? 'npm start' : 'I trust it' }], false_claim: '', wrong_language: false }), accept: () => ({ requirements: [{ id: 'R1', state: 'met', missing: '' }], left_out: [] }),
+				work: { T1: [act(write('a.txt', 'red')), say('a')], T2: [act(write('notes.txt', 'n'), write('README.md', 'Start it: npm start')), say('It is described.')] }
+			}, over);
+			const r = await b.run();
+			const looked = b.asked.find(x => x.by === 'check' && x.text.includes('Open README.md'))!.text;
+			return { r, looked, accept: b.readBy('accept'), got: r.job.tasks[1].steps[0].attempts[0].check.find(c => c.id === 'T2/S1/C1')?.got };
+		};
+		const agentCentral = await run({ points: undefined });
+		assert.deepStrictEqual([end(agentCentral.r), agentCentral.got], ['done', 'pass']);
+		assert.ok(/=== FILE README\.md \(as it is now\) ===\nStart it: npm start[^]*=== FILE notes\.txt/.test(agentCentral.looked), agentCentral.looked);
+		assert.ok(/What stood in these files before the work is not known[^]*=== FILE a\.txt \(as it is now\) ===\nred/.test(agentCentral.accept) && !agentCentral.accept.includes('no file was changed'), agentCentral.accept);
+		const card = await run();
+		assert.ok(!card.looked.includes('=== FILE') && card.looked.includes('=== WHAT IS CHANGED ==='), card.looked);
+		assert.ok(!card.accept.includes('=== FILE'), card.accept);
+	});
+
 	test('several open points of one look are one task with a line for each, also the same one in other words', async () => {
 		const request = 'Write both pages. Put a legend under the picture and a number on each page.';
 		const legend = { what: 'the legend under the picture', quote: 'Put a legend under the picture' };

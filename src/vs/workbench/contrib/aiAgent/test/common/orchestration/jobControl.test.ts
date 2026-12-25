@@ -321,7 +321,7 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 	test('every reason to refuse it', () => {
 		const p = played([{ got: 'pass fail', next: 'Copy the names from the seating plan into the table', decision: 'retry' }, 'no fail:Expected_2 fail:SyntaxError no'], { cases: 'command command command look' });
 		const problems = (reply: Partial<IJudgeReply>, allow: readonly Decision[] = ['retry', 'revise', 'replan', 'block', 'abort'], rules?: string) => judgeProblems({ ...REPLY, ...reply }, p.job, p.task, p.step, p.attempt, allow, rules);
-		const noQuote = (id: string) => `${id}: the quote is not in the request or in Expected. A test case is wrong only when their words show it: copy them exactly. When there are none, take the case out of "wrong_cases" and decide without it (then "revise" is only right when another case or Expected is wrong).`;
+		const noQuote = (id: string) => `${id}: the quote is not in the request, in Expected or in its command. A test case is wrong only when their words show it: copy them exactly. When there are none, take the case out of "wrong_cases" and decide without it (then "revise" is only right when another case or Expected is wrong).`;
 		assert.deepStrictEqual({
 			good: problems({}),
 			notAllowed: problems({ decision: 'continue', why: '' }),
@@ -335,6 +335,8 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 			noSuchCase: problems({ decision: 'revise', wrongCases: [wrong('C9', 'The names must be sorted')] }),
 			notInTheRequest: problems({ decision: 'revise', wrongCases: [wrong('C2', 'a line of nobody here')] }),
 			tooShort: problems({ decision: 'revise', wrongCases: [wrong('C2', 'the')] }),
+			// (its command is written wrongly: these are the words that show it)
+			ofItsCommand: judgeProblems({ ...REPLY, decision: 'revise', wrongCases: [wrong('C2', '[ "$(wc -l < x)" = 3 ]')] }, p.job, p.task, { ...p.step, cases: p.step.cases.map(c => ({ ...c, command: 'cat x; [ "$(wc -l < x)" = 3 ]' })) }, p.attempt, ['revise']),
 			quoted: ['the names must be sorted', 'No new packages', 'Copy the plan of the hall', 'every seat has a name', 'list.md is there', 'they stand in rows', 'Rows of ten'].map(quote => problems({ decision: 'revise', wrongCases: [wrong('C2', quote)] }, undefined, 'The rule of the house: rows of ten.').length),
 			// a test that did not run, or that is broken itself, needs no words of the request
 			cannotRun: ['C1', 'C3', 'C4'].map(id => problems({ decision: 'revise', wrongCases: [wrong(id, '')] })),
@@ -357,6 +359,7 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 			noSuchCase: ['There is no test case C9.'],
 			notInTheRequest: [noQuote('C2')],
 			tooShort: [noQuote('C2')],
+			ofItsCommand: [],
 			quoted: [0, 0, 0, 0, 0, 0, 0],
 			cannotRun: [[], [], [noQuote('C4')]],
 			reviseWhat: ['Name the wrong test case in "wrong_cases", or take another decision.'],

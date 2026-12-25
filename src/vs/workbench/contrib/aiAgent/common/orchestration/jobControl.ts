@@ -49,7 +49,8 @@ export interface IAttemptGain {
 	readonly closer: boolean;
 }
 
-const shown = (r: ICaseOutcome) => (r.evidence || r.why || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+/** (A folder from `mktemp -d` has another name each time.) */
+const shown = (r: ICaseOutcome) => (r.evidence || r.why || '').replace(/(\/(?:T|tmp)\/)[^\s/'":]+/g, '$1').replace(/\s+/g, ' ').trim().slice(0, 200);
 
 export function gainOf(step: IJobStep, attempt: IJobAttempt): IAttemptGain {
 	// (a text that claims nothing false is no result of the work: it neither counts as a gain nor as something broken)
@@ -263,8 +264,8 @@ export function judgeProblems(reply: IJudgeReply, job: IJob, task: IJobTask, ste
 		const c = caseNamed(task, step, id);
 		if (!c) {
 			problems.push(`There is no test case ${id}.`);
-		} else if (!cannotRun(c, outcomeOf(attempt, c.id)) && !says([asked, ...step.expected].join('\n'), quote)) {
-			problems.push(`${id}: the quote is not in the request or in Expected. A test case is wrong only when their words show it: copy them exactly. When there are none, take the case out of "wrong_cases" and decide without it (then "revise" is only right when another case or Expected is wrong).`);
+		} else if (!cannotRun(c, outcomeOf(attempt, c.id)) && !says([asked, ...step.expected, c.command ?? ''].join('\n'), quote)) {
+			problems.push(`${id}: the quote is not in the request, in Expected or in its command. A test case is wrong only when their words show it: copy them exactly. When there are none, take the case out of "wrong_cases" and decide without it (then "revise" is only right when another case or Expected is wrong).`);
 		}
 	}
 	const { decision, next } = reply;

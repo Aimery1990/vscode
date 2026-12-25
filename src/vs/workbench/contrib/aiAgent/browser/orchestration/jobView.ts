@@ -712,7 +712,7 @@ export class JobView extends Disposable {
 		const visual = taskVisual(t, this.screen.live);
 		return {
 			key: `see ${t.id}`, sig: sigOf(t.title, visual, where), row: true,
-			create: () => $('div.job-task-link', undefined, jobIcon(visual), rowWords([idWords(t.id), ` ${t.title} (`, accLink(where, () => this.reveal(t.id)), ')']))
+			create: () => $('div.job-task-link', undefined, jobIcon(visual), $('span.job-title', { title: t.title }, idWords(t.id), ` ${t.title}`), accLink(where, () => this.reveal(t.id)))
 		};
 	}
 

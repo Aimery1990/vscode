@@ -206,7 +206,8 @@ export class Computer extends Disposable {
 		this.running.set(id, stop);
 		const end = (exitCode: number, more: Partial<IGitExecResult> = {}): IGitExecResult => ({ exitCode, stdout: '', stderr: '', durationMs: 5, timedOut: false, ...more });
 		try {
-			for (const part of req.script.split(' && ')) {
+			// (without the line that lets bash say where a test failed)
+			for (const part of req.script.replace(/^trap .* DEBUG\n/, '').split(' && ')) {
 				const [verb, name, ...rest] = part.trim().split(' ');
 				const word = rest.join(' ');
 				if (verb === 'hold') {

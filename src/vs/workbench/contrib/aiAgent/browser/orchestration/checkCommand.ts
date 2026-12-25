@@ -34,7 +34,7 @@ const OUTPUT_MAX = 6000;
 const SHORTER_OUTPUT_MAX = 700;
 
 /** What somebody has to know who writes a command for a test. */
-export const SHELL_OF_TESTS = isWindows ? 'cmd on Windows' : `bash on ${isMacintosh ? 'macOS (no "timeout", no GNU options)' : 'Linux'}`;
+export const SHELL_OF_TESTS = isWindows ? 'cmd on Windows' : `bash on ${isMacintosh ? 'macOS (no "timeout", no GNU options, "wc" prints spaces before its number: compare it with -eq)' : 'Linux'}`;
 
 /** A path as a command has it. */
 export const quoted = (path: string) => /^[\w./\\:@+-]+$/.test(path) ? path : isWindows ? `"${path}"` : `'${path.replace(/'/g, `'\\''`)}'`;

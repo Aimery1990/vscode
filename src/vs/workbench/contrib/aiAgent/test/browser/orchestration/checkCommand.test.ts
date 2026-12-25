@@ -8,6 +8,7 @@ import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { Schemas } from '../../../../../../base/common/network.js';
+import { isWindows } from '../../../../../../base/common/platform.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -34,6 +35,7 @@ import { forgetPrograms, programsHere } from '../../../browser/orchestration/car
 import { checkRunner, mayRunCommands } from '../../../browser/orchestration/checkCommand.js';
 import { jobKnowledge } from '../../../browser/orchestration/jobKnowledge.js';
 import { ICodingToolContext } from '../../../common/codingTools.js';
+import { tellingWhereItFails } from '../../../common/failedCommand.js';
 import { IPermissionRequest } from '../../../common/permissionRequest.js';
 
 type Shell = (req: IShellExecRequest) => Partial<IGitExecResult> | Promise<Partial<IGitExecResult>>;
@@ -311,7 +313,16 @@ suite('AI-07 the command of a test case', () => {
 		played.shell = req => req.script.startsWith('kill') ? {} : { stdout: 'ok', stillRunning: [{ pid: 4711, name: 'node', command: 'node server.js', startedAt }, { pid: 4712, name: 'node', command: 'node other.js', startedAt }] };
 		programs.push(...[4711, 4712].map(pid => ({ pid, ppid: 1, pgid: pid, start: 's', name: 'node', command: 'node server.js', of: 'run' as const })));
 		assert.deepStrictEqual(await check('node server.js & sleep 1; curl -s localhost:3000'), passed);
-		assert.deepStrictEqual(ran.map(r => r.script), ['node server.js & sleep 1; curl -s localhost:3000', 'kill 4711 4712; sleep 1']);
+		assert.deepStrictEqual(ran.map(r => r.script), ['node server.js & sleep 1; curl -s localhost:3000', 'kill 4711 4712; sleep 1'].map(tellingWhereItFails));
+	});
+
+	(isWindows ? test.skip : test)('the shell of a test says where it failed; the command of an agent runs as it is written', async () => {
+		const { check, coding, card, ran } = await setup(() => ({ exitCode: 1, stderr: 'It failed at: [ "$a" = 3 ]\n  with its values: [ "  3" = 3 ]\n' }));
+		const command = 'a=$(wc -l < x.txt); [ "$a" = 3 ]';
+		assert.strictEqual((await check(command)).output, 'It failed at: [ "$a" = 3 ]\n  with its values: [ "  3" = 3 ]');
+		await coding.run('anyagent_run_command', { command }, card(), CancellationToken.None);
+		assert.deepStrictEqual(ran.map(r => r.script), [tellingWhereItFails(command), command]);
+		assert.ok(ran[0].script.endsWith(`\n${command}`));
 	});
 
 	test('it has the rights of the run and nothing that was allowed for one call', async () => {

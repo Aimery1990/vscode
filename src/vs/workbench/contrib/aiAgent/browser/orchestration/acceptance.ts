@@ -8,7 +8,7 @@ import { tookOut } from '../../common/orchestration/checkText.js';
 import { diffsText } from '../../common/orchestration/jobFacts.js';
 import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { nextTaskId, quotedIn } from '../../common/orchestration/jobGraph.js';
-import { countedCases, currentAttempt, IJobCase, IJobRequirement, IJobTask, leafTasks, outcomeOf, planSteps, RequirementState } from '../../common/orchestration/jobModel.js';
+import { countedCases, currentAttempt, ICaseOutcome, IJobCase, IJobRequirement, IJobTask, leafTasks, outcomeOf, planSteps, RequirementState, taskOf, taskOfId } from '../../common/orchestration/jobModel.js';
 import { acceptRequest, IAcceptReply, readAccept } from '../../common/orchestration/jobPrompts.js';
 import { isNotNeeded } from '../../common/orchestration/jobText.js';
 import { ACCEPT_PROMPT } from '../../common/orchestration/rolePrompts.js';
@@ -33,6 +33,8 @@ const DIFF_CHARS = 70_000;
 
 /** So many of the words of an open point stand in a task that failed: it is the same point. */
 const SAME_POINT = 0.6;
+/** (a.txt is not c.txt, and page 3 is not page 4, however much of the rest is the same) */
+const saysIt = (words: readonly string[], has: ReadonlySet<string>) => words.every(w => has.has(w) || !/[\d./_]/.test(w)) && words.filter(w => has.has(w)).length >= Math.max(1, words.length * SAME_POINT);
 /** Rounds in which broken tests are repaired: two results that need the opposite would break each other for ever. */
 const MOST_REPAIRS = 2;
 
@@ -53,12 +55,18 @@ interface IReview extends Omit<IAcceptReply, 'changed'> {
 }
 
 /** A test that passed when its task was finished and fails now. */
-interface IBroken { readonly t: IJobTask; readonly c: IJobCase; readonly why: string }
+interface IBroken { readonly t: IJobTask; readonly c: IJobCase; readonly r: ICaseOutcome; readonly why: string }
+const brokenOf = (t: IJobTask, c: IJobCase, r: ICaseOutcome): IBroken => ({ t, c, r, why: [r.why, r.evidence].filter(x => !!x).join('\n') });
 
 /** In the reason of a task: each line after it names a fault. */
 const FAULTS = 'The faults now (what is wrong, not what is wanted):';
 /** The title of a task for several points; each stands in full under Expected. */
 const titleOf = (points: readonly string[]) => points.length > 1 ? points.map(p => oneLine(p, 70)).join('; ') : points[0];
+/**
+ * A command tried what this task made. Who reads the finished work often says that something was never run although a test
+ * did it (measured: in most of the replies), so where one ran this is not repeated to the user.
+ */
+const wasRun = (t: IJobTask) => planSteps(t).some(s => countedCases(s).some(c => c.how === 'command' && c.by === 'verifier' && outcomeOf(currentAttempt(s), c.id)?.got === 'pass'));
 const isRepairOf = (t: IJobTask, b: IBroken) => !!t.broke?.includes(b.c.id);
 /** The same test of several tasks (the tests of the project are one of every step) is one matter. */
 const sameTest = (b: IBroken) => b.c.command ?? b.c.id;
@@ -109,7 +117,7 @@ export class Acceptance {
 		}
 		this.finished = done.length;
 		store.add({ e: 'phase', phase: 'accepting' });
-		const all = this.withoutWrongTests(await this.withoutHarm(done));
+		const all = this.withoutWrongTests(await this.withoutOutdated(await this.withoutHarm(done)));
 		// (whoever was to repair it could not, or waits for something: nobody is sent the same way once more)
 		const given = all.filter(b => leafTasks(job).some(t => isRepairOf(t, b) && t.state !== 'completed'));
 		const broken = all.filter(b => !given.includes(b));
@@ -129,7 +137,8 @@ export class Acceptance {
 			...(reply?.requirements ?? []).filter(r => r.state !== 'met' && r.missing && !waits(r.id)).map(r => ({ what: r.missing, quote: r.quote, requirement: r.id })),
 			...(reply?.leftOut ?? []).map(l => ({ ...l, requirement: undefined }))
 		].map(m => ({ ...m, by: this.covering(m.what) }));
-		const undo = (reply?.changed ?? []).filter(c => !this.covering(c.what) && !c.files.every(f => this.undone.has(f)));
+		// (what is put right anyway is not put back as well: seen in the real program, both named the wrong order of one list)
+		const undo = (reply?.changed ?? []).filter(c => !this.covering(c.what) && !c.files.every(f => this.undone.has(f)) && !missing.some(m => saysIt([...wordsOf(c.what)], wordsOf(m.what))));
 		const fresh = missing.filter(m => !m.by);
 		this.notFewer = fresh.length + undo.length < this.open ? 0 : this.notFewer + 1;
 		this.open = fresh.length + undo.length;
@@ -192,7 +201,7 @@ export class Acceptance {
 		}
 		const of = new Map<IJobCase, IJobTask>();
 		changed.forEach(t => planSteps(t).flatMap(countedCases).filter(c => c.how === 'command' || c.how === 'file').forEach(c => of.set(c, t)));
-		return (await this.e.checks.again([...of.keys()], this.e.token)).map(({ c, r }) => ({ t: of.get(c)!, c, why: [r.why, r.evidence].filter(x => !!x).join('\n') }));
+		return (await this.e.checks.again([...of.keys()], this.e.token)).map(({ c, r }) => brokenOf(of.get(c)!, c, r));
 	}
 
 	/**
@@ -236,6 +245,18 @@ export class Acceptance {
 		return broken;
 	}
 
+	/** What a later task changed on purpose is not broken: the tests that wanted it as it was before are corrected. */
+	private async withoutOutdated(broken: readonly IBroken[]): Promise<readonly IBroken[]> {
+		const { checks, store, token } = this.e;
+		// (a repair is on its way or was there: its own tests decide)
+		const fresh = broken.filter(b => !leafTasks(store.job).some(t => isRepairOf(t, b)));
+		if (!fresh.length || token.isCancellationRequested) {
+			return broken;
+		}
+		const left = await checks.withoutOutdated(fresh.map(({ c, r }) => ({ c, r })), token);
+		return [...broken.filter(b => !fresh.includes(b)), ...left.map(({ c, r }) => brokenOf(fresh.find(b => b.c === c)?.t ?? taskOf(store.job, taskOfId(c.id))!, c, r))];
+	}
+
 	/**
 	 * A test fails still although its repair was accepted, and what was tested for the same lines there passes: it asks for
 	 * something else than the lines do, mostly for a name or a form it had guessed. (Seen in a real run: such a test was
@@ -265,9 +286,10 @@ export class Acceptance {
 		const project = paths.length ? await host.testsOf(paths, token) : undefined;
 		const tests = (project?.files ?? []).map(file => ({ file, ran: this.howItRan(file, project!.commands, broken) }));
 		let asked = 0;
+		const now = diff ? [] : await this.e.checks.asTheyAre(paths, DIFF_CHARS, token);
 		const reply = await roles.look<IAcceptReply>({
 			role: 'verifier', what: 'check the finished work against the request', system: ACCEPT_PROMPT,
-			user: acceptRequest(job, { diff, known, tests }),
+			user: acceptRequest(job, { diff, files: now, known, tests }),
 			read: json => readAccept(json, job, asked++ > 0), maxTurns: ACCEPT_TURNS
 		}, token);
 		if (!reply.value) {
@@ -352,13 +374,11 @@ export class Acceptance {
 	/** The task that names an open point already: one that is not finished, or one this check made for it. It needs no second one. */
 	private covering(what: string): IJobTask | undefined {
 		const words = [...wordsOf(what)];
-		// (a.txt is not c.txt, and page 3 is not page 4, however much of the rest is the same)
-		const names = words.filter(w => /[\d./_]/.test(w));
 		return !words.length ? undefined : leafTasks(this.e.store.job).find(t => {
 			// (several points of one task are several points: a new one is not covered because each of them has a word of it)
 			const faults = t.why.includes(FAULTS) ? t.why.slice(t.why.indexOf(FAULTS)).split('\n').slice(1) : [];
 			const said = t.by !== 'acceptance' ? t.state === 'completed' ? [] : [[t.title, ...t.doneWhen].join('\n')] : faults.length ? faults : t.doneWhen.length > 1 ? t.doneWhen : [[t.title, ...t.doneWhen].join('\n')];
-			return said.map(wordsOf).some(has => names.every(w => has.has(w)) && words.filter(w => has.has(w)).length >= Math.max(1, words.length * SAME_POINT));
+			return said.map(wordsOf).some(has => saysIt(words, has));
 		});
 	}
 
@@ -372,7 +392,7 @@ export class Acceptance {
 				const said = this.said.get(r.id);
 				const left = this.left.get(r.id) ?? [];
 				this.set(r, left.length && said?.state !== 'not_met' ? 'partly' : said?.state ?? 'met', [...left, said?.missing].filter(x => x).join('; '),
-					said ? said.untested ? `Not tried by running it: ${said.untested}` : undefined : byItself ? undefined : NOT_REVIEWED);
+					said ? said.untested && !mine.some(wasRun) ? `Not tried by running it: ${said.untested}` : undefined : byItself ? undefined : NOT_REVIEWED);
 			}
 		}
 	}

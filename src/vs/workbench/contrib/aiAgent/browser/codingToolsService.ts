@@ -25,6 +25,7 @@ import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecre
 import { AI_AGENT_PERMISSION_IDS, CODING_PERMISSIONS, permissionById } from '../common/aiAgentToolGroups.js';
 import { CENTRAL_REFUSAL_ADVICE, IAccessRefusal, oneFolderRefusal, parseAccessRefusal, permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { classifyCommand, CommandKind, ICommandClass, RiskKind } from '../common/commandKind.js';
+import { tellingWhereItFails } from '../common/failedCommand.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, parseGitState } from '../common/runEvidence.js';
 import { filesOfNewCommits, GitRead, LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, notCommittedFiles, sameText, textInCommit } from './repoEvidence.js';
@@ -2593,7 +2594,8 @@ export class CodingToolsService implements ICodingToolsService {
 				const run1 = (limit?: IWriteLimit) => svc.execShell(job.opId, {
 					shell: ctx.shell ?? (isMacintosh ? 'zsh' : 'bash'),
 					platformShell: true,
-					script: waited ? withoutLeadingSleep(script) : script,
+					// AI-07: (a test: when it fails, its shell says at which command)
+					script: ctx.shell === 'bash' && !isWindows ? tellingWhereItFails(script) : waited ? withoutLeadingSleep(script) : script,
 					cwd: g.real,
 					env,
 					timeoutMs: timeoutSec * 1000,

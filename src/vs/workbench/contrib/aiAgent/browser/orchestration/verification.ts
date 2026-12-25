@@ -3,8 +3,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { groupByMap } from '../../../../../base/common/collections.js';
 import { isEqualOrParent } from '../../../../../base/common/extpath.js';
-import { isAbsolute, join, relative } from '../../../../../base/common/path.js';
+import { basename, isAbsolute, join, relative } from '../../../../../base/common/path.js';
 import { isLinux } from '../../../../../base/common/platform.js';
 import { unsureClaimSentence } from '../../common/completionCheck.js';
 import { documentsNamedIn, isNamedFile } from '../../common/deliveryCheck.js';
@@ -12,8 +13,8 @@ import { answerNotIn, AnswerLanguage } from '../../common/answerLanguage.js';
 import { answerWrongMessage, claimState, fileCaseResult, looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
 import { brokenLine, caseNamed, correctedLines, IJudgeReply, newExpected } from '../../common/orchestration/jobControl.js';
 import { nextCaseId } from '../../common/orchestration/jobGraph.js';
-import { countedCases, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, outcomeOf, planSteps, stepOfId, taskOfId } from '../../common/orchestration/jobModel.js';
-import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckReply, IMaterial, IWrongCase, readCases, readCasesAgain, readCheck, repairRequest, sharedLines } from '../../common/orchestration/jobPrompts.js';
+import { countedCases, currentAttempt, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId } from '../../common/orchestration/jobModel.js';
+import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckReply, IMaterial, INamedText, IWrongCase, readCases, readCasesAgain, readCheck, repairRequest, sharedLines } from '../../common/orchestration/jobPrompts.js';
 import { someNames } from '../../common/restorePoints.js';
 import { CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { commandIn } from './checkCommand.js';
@@ -60,6 +61,9 @@ type Run = {
 	/** The shell could not even read its command. */
 	readonly unreadable?: boolean;
 };
+
+/** A test that failed, and how. */
+export interface IFailed { readonly c: IJobCase; readonly r: Got }
 
 type Drafts = readonly IRoleReply<readonly ICaseDraft[]>[];
 /** A second look at the test cases of a step, while the work is done. `found`: it has ended. */
@@ -465,7 +469,7 @@ export class Verification {
 	}
 
 	/** Runs cases of finished tasks once more (the acceptance). Only what fails is returned. */
-	async again(cases: readonly IJobCase[], token: CancellationToken): Promise<{ readonly c: IJobCase; readonly r: Got }[]> {
+	async again(cases: readonly IJobCase[], token: CancellationToken): Promise<IFailed[]> {
 		const out: { c: IJobCase; r: Got }[] = [];
 		const ran = new Map<string, Run>();
 		for (const c of cases) {
@@ -478,8 +482,55 @@ export class Verification {
 			if (r.got === 'fail') {
 				out.push({ c, r });
 			}
+			this.noteLate(c, r);
 		}
 		return out;
+	}
+
+	/** (what was written after the last attempt of its step has no result yet, or one from before a repair) */
+	private noteLate(c: IJobCase, r: Got): void {
+		const step = stepOf(this.e.store.job, stepOfId(c.id));
+		const attempt = currentAttempt(step);
+		if (step && attempt && c.late && outcomeOf(attempt, c.id)?.got !== r.got) {
+			this.e.store.add({ e: 'got', on: step.id, n: attempt.n, ...r });
+		}
+	}
+
+	/**
+	 * Tests of finished tasks that fail now. A later task may have changed on purpose what they look at (the list is sorted
+	 * now), then the test is out of date and not the work. So the Verifier looks at them once more with the whole request,
+	 * without knowing what came out. What it finds wrong is out, and its corrected form takes its place; only what fails
+	 * then is broken. (Seen in the real program: the repair of a list that was right was asked for, with a test that wanted
+	 * the order of before.)
+	 */
+	async withoutOutdated(failed: readonly IFailed[], token: CancellationToken): Promise<IFailed[]> {
+		const { store } = this.e;
+		const { job } = store;
+		const looked = await Promise.all([...groupByMap(failed.filter(f => f.c.how === 'command' && f.c.by === 'verifier'), f => stepOfId(f.c.id))].map(async ([id, list]) => {
+			const step = stepOf(job, id);
+			const task = taskOf(job, taskOfId(id));
+			const ended = currentAttempt(step)?.endedAt ?? '';
+			const since = step && task ? leafTasks(job).filter(t => t !== task && t.state === 'completed' && t.output === 'change' && t.files.length && t.steps.some(s => (currentAttempt(s)?.endedAt ?? '') > ended)) : [];
+			if (!step || !task || !since.length) {
+				return [];
+			}
+			const material = await this.material(task, step, { readLast: () => [] }, token);
+			const cases = list.map(f => f.c);
+			const reply = await this.e.roles.ask<readonly IWrongCase[]>({
+				role: 'verifier', what: 'see whether earlier test cases still fit', task: task.id, on: step.id, system: CASES_AGAIN_PROMPT,
+				user: casesAgainRequest(job, task, step, cases, material, this.e.host.language, since), read: json => readCasesAgain(json, step, cases)
+			}, token);
+			return (reply.value ?? []).map(w => ({ step, material, w, c: cases.find(c => c.id === w.id)! }));
+		}));
+		if (token.isCancellationRequested) {
+			return [...failed];
+		}
+		const wrong = looked.flat();
+		const corrected = wrong.flatMap(({ step, material, w, c }) => {
+			store.add({ e: 'case_out', id: c.id, why: `It does not fit any more what was asked for: ${w.why}` });
+			return this.addDrafts(step, [{ covers: c.covers, what: w.what, how: 'command', kind: c.kind, command: w.command, replaces: c.id }], material, true);
+		});
+		return [...failed.filter(f => !wrong.some(x => x.c === f.c)), ...await this.again(corrected, token)];
 	}
 
 	/** A command that is to show a fault of the finished work: whether it does, and what came out. */
@@ -600,7 +651,10 @@ export class Verification {
 	 */
 	private async read(task: IJobTask | undefined, step: IJobStep | undefined, cases: readonly IJobCase[], text: string | undefined, diff: string, token: CancellationToken, report?: string): Promise<{ readonly results: readonly Got[]; readonly wrong?: string; readonly doubt?: string } | undefined> {
 		const { store, roles, host, facts, known } = this.e;
-		const user = checkRequest(store.job, task, step, cases, { text, report, facts, diff, known, language: host.language });
+		// (no diff: Agent Central has no restore points. The words of a point name the files that matter most.)
+		const said = cases.map(c => `${c.what} ${c.covers}`).join('\n');
+		const files = task && text === undefined && !diff ? await this.asTheyAre(facts.changedPaths(task.id).sort((a, b) => Number(said.includes(basename(b))) - Number(said.includes(basename(a)))), FILES_CHARS, token) : [];
+		const user = checkRequest(store.job, task, step, cases, { text, report, facts, diff, files, known, language: host.language });
 		const o = { role: 'verifier' as const, what: text === undefined ? 'look at the work' : 'check the text', task: task?.id, on: step?.id, ...(text === undefined ? {} : { beside: TEXT_BESIDE }), system: CHECK_PROMPT, user, read: (json: Record<string, unknown>) => readCheck(json, step) };
 		const withTools = text === undefined || host.options.verifyAnswersByReading;
 		const reply = withTools ? await roles.look<ICheckReply>({ ...o, maxTurns: LOOK_TURNS }, token) : await roles.ask<ICheckReply>(o, token);
@@ -609,7 +663,7 @@ export class Verification {
 			const why = `The check gave no usable result: ${reply.error ?? 'no reply'}`;
 			return token.isCancellationRequested ? undefined : { results: cases.map(c => ({ id: c.id, got: 'not_run', why })), doubt: why };
 		}
-		const read = [diff, text ?? report ?? '', ...known.map(k => k.text), ...(reply.seen ?? [])];
+		const read = [diff, ...files.map(f => f.text), text ?? report ?? '', ...known.map(k => k.text), ...(reply.seen ?? [])];
 		const results = cases.map((c): Got => {
 			const r = value.results.find(x => x.id === c.id);
 			if (!r) {
@@ -635,7 +689,7 @@ export class Verification {
 	// ----- the material and the cases -----
 
 	/** What the request rests on, the files as they are now, the tests that name them and the project's test commands: facts, read by the program. */
-	private async material(task: IJobTask, step: IJobStep, worker: IJobWorkerHost, token: CancellationToken): Promise<IMaterial> {
+	private async material(task: IJobTask, step: IJobStep, worker: Pick<IJobWorkerHost, 'readLast'>, token: CancellationToken): Promise<IMaterial> {
 		const { host, known } = this.e;
 		const own = [...new Set([...step.files, ...worker.readLast()])];
 		const tests: Awaited<ReturnType<IJobHost['testsOf']>> = await host.testsOf(own, token).catch(() => ({ files: [], commands: [] }));
@@ -652,6 +706,11 @@ export class Verification {
 			commands: tests.commands, ...this.whereCommandsRun(tests.folder), ...(host.runCheck ? { shell: host.shell ?? 'the shell of this computer', programs: host.programs } : {}),
 			documents: [...known.filter(k => k.kind !== 'project').map(k => ({ name: k.name, text: k.text })), ...(await this.readAll(named, FILE_CHARS, FILE_CHARS, token)).map(d => ({ name: d.path, text: d.text }))]
 		};
+	}
+
+	/** These files with what stands in them now, together up to `max` characters. */
+	async asTheyAre(paths: readonly string[], max: number, token: CancellationToken): Promise<readonly INamedText[]> {
+		return this.notTold(await this.readAll(paths, FILE_CHARS, max, token));
 	}
 
 	/** The finished work: these files (the most important first) and those that were read for it. `missing`: what did not fit. */

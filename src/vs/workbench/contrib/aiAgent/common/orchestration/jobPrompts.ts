@@ -148,10 +148,17 @@ export function sharedLines(expected: readonly string[]): readonly (readonly str
 	return Array.from({ length: calls }, (_, i) => expected.slice(i * size, (i + 1) * size));
 }
 
-/** The commands of the test cases, to be looked at once more by somebody who does not know what the work gives. */
-export function casesAgainRequest(job: IJob, t: IJobTask, step: IJobStep, cases: readonly IJobCase[], m: IMaterial, language?: string): string {
+/**
+ * The commands of the test cases, to be looked at once more by somebody who does not know what the work gives. `since`: the
+ * step is done, these tasks were finished after it, and now the cases fail.
+ */
+export function casesAgainRequest(job: IJob, t: IJobTask, step: IJobStep, cases: readonly IJobCase[], m: IMaterial, language?: string, since: readonly IJobTask[] = []): string {
 	const told = cases.map(c => `${caseRef(step, c.id)} (${c.kind}): ${c.what}\nCovers: ${c.covers || '(what works already)'}\nCommand: ${c.command}`).join('\n\n');
-	return ask([...casesParts(job, t, step, m), section('THE TEST CASES', told)], `Look at every case now (JSON only).${write('"why" and "what"', language)}`);
+	const later = since.length ? section('DONE SINCE THEN', [
+		'The step is finished, and these tasks were finished after it. A case that wants what the request as a whole does not give any more (an order, a number, a text that one of them had to change) is wrong now: correct it, so that it still tests its own line. A case whose result the request still wants is right, whatever they did.',
+		...since.map(o => `${o.title}\n${bullets(o.doneWhen)}`)
+	].join('\n')) : '';
+	return ask([...casesParts(job, t, step, m), later, section('THE TEST CASES', told)], `Look at every case now (JSON only).${write('"why" and "what"', language)}`);
 }
 
 /** A test case that is wrong, and how it is right. */
@@ -260,6 +267,9 @@ export interface ICheckReply {
 	readonly wrongLanguage: boolean;
 }
 
+/** The text of a file. */
+export interface INamedText { readonly path: string; readonly text: string }
+
 export interface ICheckMaterial {
 	/** The text to check; undefined: the work itself is looked at. */
 	readonly text?: string;
@@ -268,9 +278,13 @@ export interface ICheckMaterial {
 	readonly facts: JobFacts;
 	/** What the step changed. */
 	readonly diff?: string;
+	/** The files the task changed, where nobody can say what was changed in them (no restore points). */
+	readonly files?: readonly INamedText[];
 	readonly known: readonly IJobSource[];
 	readonly language?: string;
 }
+
+const filesNow = (files: readonly INamedText[] | undefined) => (files ?? []).map(f => section(`FILE ${f.path} (as it is now)`, f.text));
 
 /** `task` undefined: a text about the whole job. */
 export function checkRequest(job: IJob, t: IJobTask | undefined, step: IJobStep | undefined, cases: readonly IJobCase[], o: ICheckMaterial): string {
@@ -281,7 +295,7 @@ export function checkRequest(job: IJob, t: IJobTask | undefined, step: IJobStep 
 		section('THE POINTS (fixed before the work began)', points || '(none: only look for a false claim and at the language)'),
 		section('WHAT THE RUN REALLY DID', o.facts.did(t?.id, LIMITS.did) || 'Nothing: no tool was called and nothing was changed.'),
 		section('WHAT ITS TOOLS GAVE (the newest first)', o.facts.gave(t?.id, LIMITS.gave)),
-		section('WHAT IS CHANGED', cutMiddle(o.diff ?? '', LIMITS.diff)),
+		section('WHAT IS CHANGED', cutMiddle(o.diff ?? '', LIMITS.diff)), ...filesNow(o.files),
 		o.text !== undefined && o.language ? section('ANSWER LANGUAGE', `${o.language} (the user's language)`) : '',
 		section('THE ANSWER', cutMiddle(o.text ?? '', LIMITS.answer)),
 		section('WHAT THE WORKER ANSWERS (for a point that asks something of the answer; of the work itself it proves nothing)', cutMiddle(o.report ?? '', LIMITS.answer))
@@ -552,6 +566,8 @@ export interface IAcceptReply {
 export interface IAcceptMaterial {
 	/** The changes of the whole job. */
 	readonly diff: string;
+	/** Without a diff: the files that were changed, as they are now. */
+	readonly files?: readonly INamedText[];
 	readonly known: readonly IJobSource[];
 	/** The tests of the project that name a changed file, and how they ran. */
 	readonly tests: readonly { readonly file: string; readonly ran: string }[];
@@ -580,7 +596,7 @@ export function acceptRequest(job: IJob, o: IAcceptMaterial): string {
 		section('THE REQUIREMENTS', job.requirements.map(r => [`${r.id}: ${r.title}`, ...r.doneWhen.map(d => `   done when: ${d}`)].join('\n')).join('\n')),
 		section('THE TASKS, WHAT THEY GAVE AND HOW THEY WERE TESTED', tasksText(job)),
 		section('EXISTING TESTS THAT NAME A CHANGED FILE', bullets(o.tests.map(t => `${t.file}: ${t.ran}`))),
-		section('THE CHANGES', o.diff || '(no file was changed)')
+		section('THE CHANGES', o.diff || (o.files?.length ? 'What stood in these files before the work is not known. They are shown as they are now.' : '(no file was changed)')), ...filesNow(o.files)
 	], 'Check it now (JSON only).');
 }
 
