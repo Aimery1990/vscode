@@ -212,14 +212,24 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	const canChange = request.tools.some(t => isChangeTool(t.name) || /run_command$/.test(t.name));
 	const schemaOf = new Map(request.tools.map(t => [t.name, t.inputSchema]));
 	const stoppedReason = (): AgentStopReason => timedOut ? 'timeout' : 'cancelled';
-	const addUserMessage = (text: string) => {
+	/** What was said about the limits of this run: a later run that reads what was done has limits of its own. */
+	const onlyThisRun = new Set<AgentLogItem>();
+	const addUserMessage = (text: string, aboutThisRun?: boolean) => {
 		adapter.addUserMessage(text);
-		log.push({ kind: 'user', text });
+		const item: AgentLogItem = { kind: 'user', text };
+		log.push(item);
+		if (aboutThisRun) {
+			onlyThisRun.add(item);
+		}
 	};
 
 	const saveAs = request.intent ? hash(request.intent.request) : 0;
 	/** CI-191: the notes and the steps since the last fold (what Continue goes on from). */
-	const progressNow = (plan: IIntentResume | undefined): IAgentLoopProgress => ({ ...(notes ? { notes } : {}), recent: renderTranscript(log.slice(foldedUpTo), long?.progressTranscript ?? PROGRESS_TRANSCRIPT), ...(callbacks.maskSaved ? { recentSaved: renderTranscript(log.slice(foldedUpTo), { ...(long?.progressTranscript ?? PROGRESS_TRANSCRIPT), saved: callbacks.maskSaved }) } : {}), ...(plan ? { plan } : {}) });
+	const progressNow = (plan: IIntentResume | undefined): IAgentLoopProgress => {
+		const items = log.slice(foldedUpTo).filter(it => !onlyThisRun.has(it));
+		const o = long?.progressTranscript ?? PROGRESS_TRANSCRIPT;
+		return { ...(notes ? { notes } : {}), recent: renderTranscript(items, o), ...(callbacks.maskSaved ? { recentSaved: renderTranscript(items, { ...o, saved: callbacks.maskSaved }) } : {}), ...(plan ? { plan } : {}) };
+	};
 
 	/**
 	 * CI-191: folds the steps since the last fold into the running notes (one model call without tools) and goes on
@@ -574,7 +584,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				if (limit) {
 					wrappedUp = limit;
 					wrapUpText = lang(wrapUpMessage(limit, leftOf(limit, maxSteps), long.wrapUp.extra));
-					addUserMessage(wrapUpText);
+					addUserMessage(wrapUpText, true);
 					notice(wrapUpNotice(limit));
 				}
 			}
@@ -586,14 +596,14 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				nothingLeft ||= rounds && !!tracker?.notDone().length;
 				toolsOffText = nothingLeft ? nothingLeftToTryMessage(tracker?.notDone() ?? []) : NO_PROGRESS_TOOLS_OFF_MESSAGE;
 				adapter.setToolsOff(true);
-				addUserMessage(lang(toolsOffText));
+				addUserMessage(lang(toolsOffText), true);
 				notice(nothingLeft ? NOTHING_LEFT_TO_TRY_NOTICE : NO_PROGRESS_TOOLS_OFF_NOTICE);
 			}
 			if (!toolsOff && steps > 0 && toolsOffDue(long?.wrapUp, Number.isFinite(maxSteps) ? maxSteps - steps - subSteps : undefined, wrappedUp)) {
 				// UI-185: the last steps go without tools: the model must write its answer with what it has
 				toolsOff = true;
 				adapter.setToolsOff(true);
-				addUserMessage(lang(TOOLS_OFF_MESSAGE));
+				addUserMessage(lang(TOOLS_OFF_MESSAGE), true);
 				notice(TOOLS_OFF_NOTICE);
 			}
 			steps++;

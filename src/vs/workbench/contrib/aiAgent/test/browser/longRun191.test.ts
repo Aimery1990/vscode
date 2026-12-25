@@ -139,6 +139,7 @@ suite('CI-191 long agent runs', () => {
 		assert.strictEqual(count, 1, 'only once');
 		assert.ok(result.notices.some(n => /close to its step limit/.test(n)));
 		assert.ok(result.progress, 'a long run that stopped leaves its progress');
+		assert.ok(result.progress.recent.includes('Result of anyagent_read_file') && !result.progress.recent.includes('You are close to your'), 'a later run has a limit of its own');
 	});
 
 	test('engine: close to the token limit the wrap-up message is sent before the limit is reached', async () => {
