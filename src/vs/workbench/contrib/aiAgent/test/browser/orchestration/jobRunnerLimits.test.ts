@@ -239,6 +239,33 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		assert.deepStrictEqual([(await again.run()).stopReason, n, again.story('got').filter(l => l.includes('T1/S2'))], ['done', 3, ['got T1/S2/C1 pass', 'got T1/S2/C1 pass']], again.story().join('\n'));
 	});
 
+	test('the tests of the next step are still being written when it begins: it waits for them, they are not asked for twice', async () => {
+		const files = ['a.txt', 'b.txt', 'c.txt'];
+		let calls = 0;
+		const b: EngineBench = bench({ 'a.txt': 'white', 'b.txt': 'white', 'c.txt': 'white' }, {
+			planner: () => planOf([{ title: 'Write all', done_when: files.map(f => `${f} says red`), changes: files, size: 'large' }]), cases: byLine,
+			work: {
+				T1: [act(plan(...files.map(f => ({ title: `Write ${f}`, why: 'It is needed', expected: [`${f} says red`], files: [f] })))),
+				...files.flatMap(f => [act(write(f, 'red')), act({ name: 'submit_step_result', args: { result: `${f} is red`, self_test: [] } })]), say('All are red.')]
+			}
+		}, {
+			transport: {
+				request: async (o, t) => {
+					if (String(o.data).includes('THE STEP ===\\nWrite b.txt') && String(o.data).includes('Write the test cases now')) {
+						calls++;
+						await new Promise<void>(done => disposables.add(b.store.onDidAdd(e => { if (e.e === 'attempt' && e.on === 'T1/S2') { setTimeout(done, 20); } })));
+						if (t.isCancellationRequested) {
+							throw new Error('Canceled');
+						}
+					}
+					return b.server.request(o, t);
+				}
+			}
+		});
+		const r = await b.run();
+		assert.deepStrictEqual([r.stopReason, calls, b.count('cases'), b.store.events.filter(e => e.e === 'use' && e.error).length], ['done', 1, 3, 0], b.story().join('\n'));
+	});
+
 	test('a test of a file that does not say what must be in it: the file is read, that it is there proves nothing', async () => {
 		const b = bench({ 'a.txt': 'blue' }, { cases: () => ({ cases: [{ covers: 'a.txt says red', what: 'The color is there', kind: 'new', how: 'file', file: 'a.txt', contains: '' }] }), work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } });
 		assert.strictEqual((await b.run()).stopReason, 'done');

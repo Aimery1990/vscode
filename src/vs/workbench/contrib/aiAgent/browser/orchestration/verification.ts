@@ -60,7 +60,7 @@ export class Verification {
 	private readonly cannotRun = new Set<string>();
 	/** What was written for steps that have not begun yet, and per task the calls that write it. */
 	private readonly drafted = new Map<string, Promise<Drafts>>();
-	private readonly aheads = new Map<string, { readonly stop: CancellationTokenSource; readonly ended: Promise<void> }>();
+	private readonly aheads = new Map<string, { readonly stop: CancellationTokenSource; readonly ended: Promise<void>; readonly plan: number; over?: boolean }>();
 	/** The second looks of the steps that were not tested yet. */
 	private readonly looks = new Map<string, ILook>();
 
@@ -102,10 +102,16 @@ export class Verification {
 	ahead(task: IJobTask, step: IJobStep, worker: IJobWorkerHost, token: CancellationToken): void {
 		const plan = planSteps(task);
 		const later = plan.slice(plan.indexOf(step) + 1).filter(s => !s.cases.length);
+		const now = this.aheads.get(task.id);
+		if (now && now.plan !== step.v) {
+			now.stop.cancel();
+		} else if (now && !now.over) {
+			// (it goes on by itself; perhaps it writes the tests of this very step just now)
+			return;
+		}
 		if (task.output !== 'change' || later.every(s => this.drafted.has(s.id))) {
 			return;
 		}
-		this.aheads.get(task.id)?.stop.cancel();
 		const stop = new CancellationTokenSource(token);
 		const each = async () => {
 			for (const s of later) {
@@ -120,7 +126,12 @@ export class Verification {
 				await drafts;
 			}
 		};
-		this.aheads.set(task.id, { stop, ended: each().catch(() => { /* its step asks for them itself then */ }).finally(() => stop.dispose()) });
+		const ended = each().catch(() => { /* its step asks for them itself then */ }).finally(() => {
+			mine.over = true;
+			stop.dispose();
+		});
+		const mine: { stop: CancellationTokenSource; ended: Promise<void>; plan: number; over?: boolean } = { stop, ended, plan: step.v };
+		this.aheads.set(task.id, mine);
 	}
 
 	/** Asks for the test cases of a step. */
