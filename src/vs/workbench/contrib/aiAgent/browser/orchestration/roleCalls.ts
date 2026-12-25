@@ -24,6 +24,10 @@ export interface IRoleAsk<T> {
 	readonly task?: string;
 	/** The step or case it is about. */
 	readonly on?: string;
+	/** How hard the model thinks; undefined: as it does by itself. */
+	readonly effort?: 'low';
+	/** Several calls of the role share this at the same time: the number of this one, from the second on. */
+	readonly beside?: number;
 	readonly system: string;
 	readonly user: string;
 	/** Turns the JSON into the value. A text: what is wrong with it; the model reads exactly that and answers once more. */
@@ -86,7 +90,7 @@ export class RoleCalls {
 		const { loop, provider } = host;
 		const step = o.on !== undefined ? stepOf(store.job, stepOfId(o.on)) : undefined;
 		const place: IJobPlace = { role: o.role, task: o.task, step: step?.id, attempt: currentAttempt(step)?.n };
-		const name = `${o.task ?? 'job'}-${o.role === 'verifier' ? 'check' : o.role}`;
+		const name = `${o.task ?? 'job'}-${o.role === 'verifier' ? 'check' : o.role}${o.beside ? `-${o.beside}` : ''}`;
 		const inBudget = `${name}#${++this.made}`;
 		const startedAt = Date.now();
 
@@ -111,7 +115,7 @@ export class RoleCalls {
 		let r: IAgentLoopResult;
 		try {
 			r = await runAgentLoop(this.transport, {
-				provider, systemPrompt: o.system, userMessage: o.user, tools, effort: 'default', reach: loop.reach,
+				provider, systemPrompt: o.system, userMessage: o.user, tools, effort: o.effort ?? 'default', reach: loop.reach,
 				userImages: this.noImages ? undefined : loop.userImages,
 				maxSteps: maxTurns, timeLimitMs: budget.timeLeftMs(),
 				maxInputChars: loop.maxInputChars, toolResultLimit: loop.toolResultLimit,

@@ -64,7 +64,7 @@ export type WorkStart = 'first' | 'resume' | 'again' | 'join';
 /** Parts of parts: deeper than this a plan with steps says the same with less overhead. */
 const MOST_DEPTH = 2;
 /** What the Judge gets of the changes. */
-const DIFF_CHARS = 6_000;
+const DIFF_CHARS = 24_000;
 /** So many conversations in a row may end without a plan, a report or a decision. */
 const MOST_IDLE = 5;
 /** The turns a worker has for its commit or the final answer after everything was accepted. */
@@ -596,6 +596,10 @@ export class TaskWorker {
 					return goOnMessage(this.task, step, attempt);
 				case 'retry':
 					await this.putBack(attempt, judgment.keep);
+					if (reply?.wrongCases.length) {
+						// the work has to be corrected, and some of its tests too
+						checks.correctMeanwhile(this.task, step, attempt, reply, this.worker, token);
+					}
 					this.beginAttempt(step, 'retry');
 					return sentBackMessage(this.task, step, attempt);
 				case 'revise':
@@ -638,7 +642,7 @@ export class TaskWorker {
 		const rules = [host.rules ?? '', ...known.filter(k => k.kind !== 'project').map(k => k.text)].join('\n');
 		const reply = await this.e.roles.ask<IJudgeReply>({
 			role: 'judge', what: 'decide', task: this.task.id, on: step.id, system: JUDGE_PROMPT,
-			user: judgeRequest(job, this.task, step, attempt, { allowed, facts: this.e.facts, diff: await this.diffOf(step), language: this.host.language }),
+			user: judgeRequest(job, this.task, step, attempt, { allowed, facts: this.e.facts, diff: await this.diffOf(step), known, language: this.host.language }),
 			read: json => {
 				const r = readJudgeReply(json, step);
 				const problems = judgeProblems(r, job, this.task, step, attempt, allowed, rules);

@@ -52,7 +52,7 @@ suite('Agent engine: the words about a job', () => {
 		assert.strictEqual(decisionWords(judged({ decision: 'revise', causes: ['verifier'] })).label, 'Correct the test');
 		const by: Record<JudgedBy, string> = { rule: 'Decided by rule', judge: 'Decided by the Judge', program: 'Decided by the program' };
 		assert.deepStrictEqual(each(by, b => decisionWords(judged({ by: b })).by), by);
-		const progress: Record<ProgressClass, string> = { progress: 'Progress', partial: 'Some progress', none: 'No progress', stagnation: 'No progress, again', regression: 'Something that worked is broken now', blocked: 'Cannot go on' };
+		const progress: Record<ProgressClass, string> = { progress: 'Good progress', partial: 'Some progress', none: 'No progress', stagnation: 'No progress, again', regression: 'Something that worked is broken now', blocked: 'Cannot go on' };
 		assert.deepStrictEqual(each(progress, progressWords), progress);
 
 		const wanted: Record<RequirementState, string> = { open: 'Open', met: 'Met', partly: 'Partly met', not_met: 'Not met', dropped: 'No longer wanted' };
@@ -203,6 +203,19 @@ suite('Agent engine: the words about a job', () => {
 		]);
 	});
 
+	test('the tests ran again on the same work: the report and the files of the attempt before are not told as new work', () => {
+		const files = [{ path: '1.txt', change: 'created' as const }];
+		const again = (report: string) => {
+			const j = begun();
+			j.attempt('T1/S1', 1, { report: 'It is written', files, got: { 1: 'fail' }, judge: ['judge', 'none', 'revise', 'The test is wrong'] });
+			j.attempt('T1/S1', 2, { start: 'recheck', report, files, got: { 1: 'pass' } });
+			return work(j).slice(0, 2);
+		};
+		assert.deepStrictEqual([again('It is written'), again('I also wrote 2.txt')], [
+			['Action (None: only the tests ran again)', 'Result (As before: only the tests ran again)'], ['Action: 1 file changed', 'Result: I also wrote 2.txt']
+		]);
+	});
+
 	test('every cause of a failure has its words', () => {
 		const causes: Record<FailureCause, string> = {
 			executor: 'the work is wrong or not finished', verifier: 'a test was wrong', planning: 'the plan did not lead to the goal', context: 'something was not known',
@@ -220,7 +233,7 @@ suite('Agent engine: the words about a job', () => {
 		j.attempt('T1/S1', 1, { report: { kind: 'user', text: 'Which one?' }, judge: ['program', 'blocked', 'block', 'The Judge gave no usable answer: timeout'] });
 		assert.deepStrictEqual(work(j).slice(2), ['Check (No test was run)', 'Progress: Cannot go on', 'Decision: Wait. Decided by the program: The Judge gave no usable answer: timeout.']);
 		j.attempt('T1/S1', 2, { got: { 1: 'pass' }, judge: ['rule', 'progress', 'continue', 'The test passed'] });
-		assert.deepStrictEqual(work(j).slice(2), ['Check: 1 of 1 test passed | Passed: File 1 is there (1.txt is there).', 'Progress: Progress', 'Decision: Go on. Decided by rule: the test passed.']);
+		assert.deepStrictEqual(work(j).slice(2), ['Check: 1 of 1 test passed | Passed: File 1 is there (1.txt is there).', 'Progress: Good progress', 'Decision: Go on. Decided by rule: the test passed.']);
 		j.add({ e: 'step', id: 'T1/S1', title: 'Do it well', expected: ['1 is there'], revised: 'It asked for too little' }, { e: 'step', id: 'T1/S2', title: 'Do 2', expected: [] }, { e: 'plan', task: 'T1', v: 2, by: 'planner', keeps: ['T1/S1'] });
 		assert.strictEqual(fields(j)[1], 'Step: Do it well | Corrected: It asked for too little. Before: Do 1');
 		assert.deepStrictEqual(fields(j, 'T1/S2'), ['Reason (Not given)', 'Step: Do 2', 'Expected (Not given)', ...['Action', 'Result', 'Check', 'Progress', 'Decision'].map(l => `${l} (Not done: the plan was changed before)`)]);
@@ -415,7 +428,7 @@ suite('Agent engine: the words about a job', () => {
 			'      Result: The footer takes the year from the clock now.',
 			'      Check: 1 of 1 test passed',
 			'        - Passed: The footer has the year of today (command: node test/footer.mjs): exit code 0. What shows it: footer: 2026',
-			'      Progress: Progress',
+			'      Progress: Good progress',
 			'      Decision: Go on. Decided by rule: the test passed.',
 			'      Files:',
 			'        - web/footer.js (changed)',

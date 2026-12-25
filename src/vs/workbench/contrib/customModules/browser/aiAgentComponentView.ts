@@ -1424,24 +1424,30 @@ function logFolderOf(state: IAiAgentRunViewState): URI | undefined {
 /** The job the card shows when no run goes on: of the run that was cut off, else of the last one that ended. */
 const savedJobRef = (state: IAiAgentRunViewState): IJobRef | undefined => state.interrupted?.progress.job ?? state.record?.job;
 
+/** The id or the title of the ticket's card, when this job of it goes on or can be continued. */
+function cardToContinue(state: IAiAgentRunViewState, job: string | undefined): string | undefined {
+	const start = `${logFolderOf(state)?.fsPath}#`;
+	const saved = (state.interrupted ?? state.record)?.progress?.job?.id;
+	return state.viewKey?.startsWith(start) && job && (state.running || saved === job) ? state.viewKey.slice(start.length) : undefined;
+}
+
 /** The user's answer goes to the run that goes on, or starts the next round of a ticket's card that can go on. */
 function replyOf(state: IAiAgentRunViewState, panel: JobPanel): ((question: IJobQuestion, text: string) => Promise<void>) | undefined {
 	if (state.running) {
 		const run = liveRunOf(state);
 		return run && replyTo(run);
 	}
-	const { viewKey } = state;
 	const { job } = panel;
 	const folder = logFolderOf(state);
-	const start = folder && `${folder.fsPath}#`;
+	const card = cardToContinue(state, job);
 	const tabs = jobWindow;
-	if (!tabs || !start || !job || !viewKey?.startsWith(start) || (state.interrupted ?? state.record)?.progress?.job?.id !== job) {
+	if (!tabs || !folder || !job || card === undefined) {
 		return undefined;
 	}
 	return async (question, text) => {
 		panel.goesOn = true;
 		try {
-			await tabs.goOn({ key: viewKey, folder, card: viewKey.slice(start.length), job }, question.id, text);
+			await tabs.goOn({ folder, card, job }, question.id, text);
 		} finally {
 			panel.goesOn = false;
 		}
@@ -1485,7 +1491,7 @@ function jobPanelOf(view: IRunView): JobPanel {
 				const id = created.job;
 				const tabs = jobWindow;
 				const { ticket = undefined } = state.runList instanceof AiAgentRunHistory ? state.runList.place : {};
-				return tabs && folder && id ? () => { void created.logName().then(log => tabs.openTab({ id, folder, log, title: [ticket, state.title ?? 'AI Agent'].filter(x => x).join(' ') })); } : undefined;
+				return tabs && folder && id ? () => { void created.logName().then(log => tabs.openTab({ id, folder, log, title: [ticket, state.title ?? 'AI Agent'].filter(x => x).join(' '), card: cardToContinue(state, id) })); } : undefined;
 			},
 			reply: () => replyOf(now().state, created)
 		});
@@ -1512,8 +1518,9 @@ function drawJob(view: IRunView): JobPanelState | undefined {
 
 /** What is said in place of the job. */
 function jobNote(state: IAiAgentRunViewState, job: JobPanelState): string {
-	const { tasks, done } = !state.interrupted?.progress.job && state.record?.job || { tasks: 0, done: 0 };
-	return job === 'reading' ? 'Reading the run log...' : `The log of this run is not there any more, so only this short overview is left${tasks > 1 ? ` (${done} of ${tasks} tasks were done)` : ''}. The tests and the decisions were in the log.`;
+	// (the overview has numbers of its own)
+	const { tasks, done } = !state.interrupted?.progress.job && !state.record?.intent && state.record?.job || { tasks: 0, done: 0 };
+	return job === 'reading' ? 'Reading the run log...' : `The log of this run is not there any more, so only this short overview is left${tasks > 1 ? `: ${done} of ${tasks} tasks were done` : ''}. The tests and the decisions were in the log.`;
 }
 
 /** CI-248: rows (steps, changes) one drawing makes at most; the rest follows in the next frames. */

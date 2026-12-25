@@ -49,10 +49,11 @@ export function workerTools(o: { readonly plans: boolean; readonly again: boolea
 		out.push(tool(SUBMIT_PLAN_TOOL, 'Gives your plan for this task. Call it once: after you looked at what you need to know, before you change anything. A step is one result that can be tested on its own; the steps are done in this order. Looking things up and running tests are no steps; the tests of a change and its documentation belong to the step that makes the change.', {
 			steps: {
 				type: 'array', items: {
-					type: 'object', required: ['title', 'why', 'expected', 'files'], properties: {
+					type: 'object', required: ['title', 'why', 'fulfils', 'expected', 'files'], properties: {
 						title: text('What is done in this step, short.'),
 						why: text('Why it is needed.'),
-						expected: lines('What can be tested when the step is done: each line one fact, with an input and what comes out, e.g. "find(\'ABC\') gives the entry abc".'),
+						fulfils: { type: 'array', items: { type: 'number' }, description: 'The numbers of the lines of "It is done when" that are true when this step is done: they are tested with it. [] when none is.' },
+						expected: lines('What else can be tested when the step is done and no such line says: each line one fact, with an input and what comes out, e.g. "find(\'ABC\') gives the entry abc". [] when "fulfils" says it all.'),
 						files: lines('The files it creates or changes.'),
 						gives: lines('Only when other tasks wait for a result of yours: the names of the results that are there after this step.')
 					}
@@ -104,12 +105,22 @@ export interface IPlannedStep {
 	readonly gives: readonly string[];
 }
 
+/** Each line once. */
+const linesOf = (all: readonly string[]) => all.filter((l, i) => all.findIndex(x => textKey(x) === textKey(l)) === i);
+
 /** Reads the arguments of submit_plan. `problems` go back to the worker. */
 export function readPlan(args: Record<string, unknown>, task: IJobTask, again: boolean): { readonly steps: readonly IPlannedStep[]; readonly differs: string; readonly problems: readonly string[] } {
 	const raw = Array.isArray(args.steps) ? saidObjects(args.steps, 'title') : [];
-	const steps = raw.map(s => ({ title: said(s.title), why: said(s.why), expected: saidList(s.expected), files: saidList(s.files), gives: saidList(s.gives).filter(g => task.gives.includes(g)) }));
+	const named = raw.map(s => new Set((Array.isArray(s.fulfils) ? s.fulfils : [s.fulfils]).map(Number)));
+	// a line two steps name is true after the later one (a step nothing else is said of keeps its lines)
+	const fulfils = (i: number) => {
+		const all = task.doneWhen.filter((_, n) => named[i].has(n + 1));
+		const own = task.doneWhen.filter((_, n) => named.findLastIndex(x => x.has(n + 1)) === i);
+		return own.length || saidList(raw[i].expected).length ? own : all;
+	};
+	const steps = raw.map((s, i) => ({ title: said(s.title), why: said(s.why), expected: linesOf([...fulfils(i), ...saidList(s.expected)]), files: saidList(s.files), gives: saidList(s.gives).filter(g => task.gives.includes(g)) }));
 	const differs = said(args.differs);
-	const problems = steps.flatMap((s, i) => [...(s.title ? [] : ['title']), ...(s.why ? [] : ['why']), ...(s.expected.length ? [] : ['expected'])].map(f => `Step ${i + 1} has no "${f}".`));
+	const problems = steps.flatMap((s, i) => [...(s.title ? [] : ['title']), ...(s.why ? [] : ['why']), ...(s.expected.length ? [] : ['expected'])].map(f => `Step ${i + 1} has no "${f}".${f === 'expected' ? ' Name the lines of "It is done when" it fulfils, or say what can be tested.' : ''}`));
 	if (!steps.length || steps.length > MOST_STEPS) {
 		problems.push(`A plan has 1 to ${MOST_STEPS} steps.`);
 	}
@@ -169,7 +180,7 @@ export function taskMessage(job: IJob, t: IJobTask, o: { readonly single: boolea
 	}
 	const of = leafTasks(job).length;
 	const body = [
-		t.title, t.why && `Why: ${t.why}`, `It is done when:\n${bullets(t.doneWhen)}`,
+		t.title, t.why && `Why: ${t.why}`, `It is done when:\n${own ? t.doneWhen.map((l, i) => `${i + 1}. ${l}`).join('\n') : bullets(t.doneWhen)}`,
 		t.changes.length && !t.changes.includes('unknown') ? `Files: ${t.changes.join(', ')}` : '',
 		t.gives.length ? `Other tasks wait for: ${t.gives.join(', ')}` : ''
 	].filter(x => x).join('\n');
@@ -212,15 +223,15 @@ function earlierWork(job: IJob, t: IJobTask, left: string | undefined, gone: { r
 		}),
 		now?.differs || gone?.next ? `The new way: ${now?.differs || gone?.next}` : '',
 		done.length ? `These steps are done and stay:\n${bullets(done.map(s => s.title))}` : '',
-		open ? failedNow(open) : '',
+		open ? failedNow(t, open) : '',
 		left ? `Where the work was left:\n${left}` : ''
 	].filter(x => x).join('\n');
 }
 
 /** What the last check of a step gave, for somebody who takes it over. */
-function failedNow(step: IJobStep): string {
+function failedNow(t: IJobTask, step: IJobStep): string {
 	const last = [...step.attempts].reverse().find(a => a.check.length);
-	const failed = last ? failedLines(step, last) : [];
+	const failed = last ? failedLines(t, step, last) : [];
 	return failed.length ? `The last test of "${step.title}" failed:\n${failed.join('\n')}` : '';
 }
 
@@ -247,8 +258,11 @@ export function acceptedMessage(t: IJobTask, step: IJobStep, next: IJobStep, not
 	return paragraphs(`STEP ${n} IS ACCEPTED${step.state === 'accepted' ? ': its tests passed' : ''}.`, notCommitted.length ? commitReminder(notCommitted) : '', stepMessage(t, next));
 }
 
-function failedLines(step: IJobStep, attempt: IJobAttempt): string[] {
-	return attempt.check.filter(r => r.got === 'fail').map(r => {
+/** What the tests gave that still count: the Judge can have taken a wrong one out. */
+const countedResults = (t: IJobTask, attempt: IJobAttempt) => attempt.check.filter(r => !t.steps.some(s => s.cases.some(c => c.id === r.id && c.out)));
+
+function failedLines(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string[] {
+	return countedResults(t, attempt).filter(r => r.got === 'fail').map(r => {
 		// (a test of an earlier step may fail now: it is not one of this step)
 		const c = step.cases.find(x => x.id === r.id);
 		return [
@@ -267,11 +281,12 @@ const takenBack = (attempt: IJobAttempt) => attempt.judgment?.keep === false && 
 
 /** RETRY: what failed and what has to be done now. */
 export function sentBackMessage(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string {
-	const failed = failedLines(step, attempt);
-	const passed = attempt.check.filter(r => r.got === 'pass').length;
+	const failed = failedLines(t, step, attempt);
+	const tests = countedResults(t, attempt);
+	const passed = tests.filter(r => r.got === 'pass').length;
 	return paragraphs(
 		step.revisions.length ? `THE STEP WAS CORRECTED. Expected now:\n${bullets(step.expected)}` : '',
-		failed.length ? `NOT DONE YET. ${passed} of ${attempt.check.length} tests passed. These failed:\n${failed.join('\n')}` : 'NOT DONE YET.',
+		failed.length ? `NOT DONE YET. ${passed} of ${tests.length} tests passed. These failed:\n${failed.join('\n')}` : 'NOT DONE YET.',
 		attempt.judgment?.next && `What to do now: ${attempt.judgment.next}`, takenBack(attempt),
 		`Correct it, try it yourself, then ${reportAgain(t)}.`
 	);

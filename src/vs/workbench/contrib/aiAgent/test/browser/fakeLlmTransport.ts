@@ -165,10 +165,11 @@ export function usualRoleReply(role: FakeRole, read: string): ScriptedReply {
 	switch (role) {
 		case 'planner': {
 			// (the names of the request must be somewhere in the plan)
-			const asked = sectionOf(read, 'THE REQUEST').replace(/\s+/g, ' ').trim().slice(0, 2000) || 'The request';
+			const asked = sectionOf(read, 'THE REQUEST').replace(/\s+/g, ' ').trim() || 'The request';
+			const title = asked.slice(0, 200);
 			return jsonReply({
-				goal: 'The request is done', constraints: [], commits: false, unclear: [], requirements: [{ id: 'R1', title: asked, quote: '', done_when: ['it is answered'] }],
-				tasks: [{ id: 'T1', title: asked, why: 'It was asked for', for: ['R1'], output: 'answer', done_when: ['it is answered'], gives: [], needs: [], changes: ['unknown'], size: 'small' }]
+				goal: 'The request is done', constraints: [], commits: false, unclear: [], requirements: [{ id: 'R1', title, quote: '', done_when: ['it is answered'] }],
+				tasks: [{ id: 'T1', title, why: title === asked ? 'It was asked for' : `It was asked for: ${asked}`, for: ['R1'], output: 'answer', done_when: ['it is answered'], gives: [], needs: [], changes: ['unknown'], size: 'small' }]
 			});
 		}
 		case 'cases': return jsonReply({ cases: idsIn(sectionOf(read, 'THE STEP').split('Expected:\n')[1] ?? '', /^- (.+)$/gm).map(line => ({ covers: line, what: line, kind: 'new', how: 'look' })) });

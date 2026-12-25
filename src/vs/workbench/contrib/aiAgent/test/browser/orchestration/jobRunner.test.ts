@@ -47,6 +47,62 @@ suite('AI-07 the closed loop', () => {
 		assert.strictEqual(r.finalText, 'It is red now.');
 	});
 
+	test('RETRY with a wrong test beside the wrong work: the test is out at once, its new form is fixed before the next change', async () => {
+		const long = [...Array.from({ length: 60 }, () => 'has a.txt red'), 'lacks a.txt end-of-the-test'].join(' && \n');
+		const b = bench({ 'a.txt': 'blue' }, {
+			planner: () => planOf([{ title: 'Make it red', done_when: ['a.txt says red', 'a.txt says big'], changes: ['a.txt'] }]),
+			cases: (_u, n) => ({ cases: n ? [proof('a.txt says big', 'has a.txt big', { replaces: 'C2' })] : [proof('a.txt says red', long), proof('a.txt says big', 'has a.txt huge')] }),
+			judge: () => judged('retry', { wrong_cases: [{ id: 'C2', why: 'It looks for huge', quote: 'the word is big' }] }),
+			work: { T1: [act(write('a.txt', 'green big')), say('Done.'), act(write('a.txt', 'red big')), say('Now it is red.')] }
+		}, { gather: async () => [{ kind: 'file', name: 'rules.md', text: 'In this file the word is big.' }, { kind: 'project', name: 'The project', text: 'It has a.txt.' }] });
+		const r = await b.run();
+		assert.deepStrictEqual(b.story('case', 'case_out', 'attempt', 'action', 'got', 'judge', 'end').filter(l => !l.includes('/C3')), [
+			'attempt T1/S1#1 first', 'case T1/S1/C1 new command by verifier', 'case T1/S1/C2 new command by verifier', 'write_file ok', 'got T1/S1/C1 fail', 'got T1/S1/C2 fail', 'judge: retry, none',
+			'out T1/S1/C2', 'attempt T1/S1#2 retry', 'case T1/S1/C4 new command by verifier late', 'write_file ok', 'got T1/S1/C1 pass', 'got T1/S1/C4 pass', 'rule: continue, progress', 'end done'
+		]);
+		// the Judge reads what the request rests on and the whole test; the worker nothing of a test that is out
+		const asked = b.readBy('judge');
+		assert.ok(asked.includes('PART OF THE REQUEST: rules.md') && asked.includes('the word is big') && asked.includes('\n    lacks a.txt end-of-the-test') && !asked.includes('It has a.txt.'), asked);
+		const back = b.readBy('T1', 2);
+		assert.ok(back.includes('0 of 2 tests passed') && back.includes('has a.txt red') && !back.includes('huge'), back);
+		assert.strictEqual(r.finalText, 'Now it is red.');
+	});
+
+	test('many lines of Expected: several calls write their tests at the same time, each for its own lines, before the first change', async () => {
+		const words = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
+		const lines = words.map(w => `a.txt says ${w}`);
+		const b = bench({ 'a.txt': 'blue', 'b.txt': 'old' }, {
+			planner: () => planOf([{ title: 'Write a', done_when: lines, changes: ['a.txt'] }]),
+			cases: user => {
+				const own = lines.filter(l => user.slice(user.indexOf('Write the test cases now')).split('\n').includes(`- ${l}`));
+				// (the third call never says anything that can be used, also when it is asked again: its lines are read)
+				return { cases: !own.length || own.includes(lines[8]) ? [proof(lines[0], 'has a.txt one')] : [...own.map(l => proof(l, `has a.txt ${l.slice(11)}`)), proof(own[0], 'has b.txt old', { kind: 'still' }), proof(lines[8], 'has a.txt nine')] };
+			},
+			work: { T1: [act(write('a.txt', words.join(' '))), say('All of them.')] }
+		});
+		const r = await b.run();
+		const cases = r.job.tasks[0].steps[0].cases.filter(c => c.how !== 'auto');
+		assert.deepStrictEqual([r.stopReason, b.count('cases'), b.most.requests >= 3], ['done', 4, true]);
+		assert.deepStrictEqual(cases.map(c => `${c.covers.slice(11)} ${c.how}`), [...words.slice(0, 3), 'one', ...words.slice(3, 6)].map(w => `${w} command`).concat(words.slice(6).map(w => `${w} look`)));
+		const story = b.story('case', 'action', 'judge');
+		assert.ok(story.findIndex(l => l.startsWith('write_file')) > story.findLastIndex(l => l.includes('by verifier')), story.join('\n'));
+	});
+
+	test('the tests of the project belong to every change of code: they are added when the Verifier forgot them, and what failed before is no proof', async () => {
+		const run = async (command: string, cases: object[], files: string[]) => {
+			const b = bench({ 'a.js': 'blue', 'n.md': 'blue', 't.js': 'ok 2>&1 | tail -3' }, {
+				planner: () => planOf([{ title: 'Write a', done_when: ['a.js says red'], changes: files }]), cases: () => ({ cases: [proof('a.js says red', 'has a.js red'), ...cases] }),
+				work: { T1: [act(write('a.js', 'red')), say('a.js is red.')] }
+			}, { testsOf: async () => ({ files: [], commands: [command] }) });
+			const r = await b.run();
+			return [r.stopReason, ...r.job.tasks[0].steps[0].cases.filter(c => c.how === 'command').slice(1).map(c => `${c.by} ${c.command} ${c.kind} ${c.out?.why ?? 'counts'}`), b.count('cases')];
+		};
+		assert.deepStrictEqual(await run('has t.js ok', [], ['a.js']), ['done', 'program has t.js ok still counts', 1]);
+		assert.deepStrictEqual(await run('has t.js ok', [proof('a.js says red', 'has t.js ok 2>&1 | tail -3', { kind: 'still' })], ['a.js']), ['done', 'verifier has t.js ok 2>&1 | tail -3 still counts', 1]);
+		assert.deepStrictEqual(await run('has t.js ok', [], ['n.md']), ['done', 1]);
+		assert.deepStrictEqual(await run('has t.js bad', [], ['a.js']), ['done', 'program has t.js bad still It failed before the work began, so it says nothing about the work', 1]);
+	});
+
 	test('REVISE of a test: it is taken out with the reason, written anew and run on the same work', async () => {
 		const b = bench({ 'a.txt': 'blue' }, {
 			cases: (_user, n) => ({ cases: [n ? proof('a.txt says red', 'has a.txt red', { replaces: 'C1' }) : proof('a.txt says red', 'has a.txt RED')] }),
@@ -227,6 +283,20 @@ suite('AI-07 the closed loop', () => {
 		assert.deepStrictEqual([r.stopReason, b.files.get('b.txt'), r.job.tasks[2].changes, b.count('accept')], ['done', 'one\nten a page\ntwo', ['b.txt'], 2]);
 	});
 
+	test('the acceptance: a change that was put back but was needed comes in again, and is not looked at twice', async () => {
+		const b = bench({ 'a.txt': 'blue\nold line' }, {
+			planner: () => planOf([{ title: 'Write a', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Write c', done_when: ['c.txt says red'], changes: ['c.txt'] }]),
+			cases: user => ({ cases: user.includes('Put back') ? [proof('The old line is there again', 'has a.txt old')] : [proof('It says red', user.includes('- a.txt says red') ? 'has a.txt red' : 'has c.txt red')] }),
+			accept: () => ({ requirements: [{ id: 'R1', state: 'met', why: '', missing: '', untested: '' }], left_out: [], changed: [{ what: 'The old line is gone', was: '-old line' }] }),
+			work: {
+				T1: [act(write('a.txt', 'red')), say('a.txt is red.')], T2: [act(write('c.txt', 'red')), say('c.txt is red.')], T3: [act(write('a.txt', 'blue\nold line')), say('As before.')]
+			}
+		});
+		const r = await b.run();
+		assert.deepStrictEqual(b.story('task', 'end').slice(2), ['task T3 by acceptance: Put back: The old line is gone', 'end done'], b.story().slice(-14).join('\n'));
+		assert.deepStrictEqual([r.stopReason, b.files.get('a.txt'), r.job.tasks[2].result, r.job.requirements[0].state], ['done', 'red', 'Taken back: what was asked for needs this change. Without it, this failed: It says red (has a.txt red)', 'met']);
+	});
+
 	test('the acceptance comes to an end: two results that break each other, and points that never get fewer, stay open', async () => {
 		const tasks = [{ title: 'Write a', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Write b', done_when: ['a.txt says blue'], changes: ['a.txt'] }];
 		const color = (user: string) => /says (red|blue)/.exec(user.slice(user.indexOf('Expected:')))![1];
@@ -257,6 +327,18 @@ suite('AI-07 the closed loop', () => {
 		const r = await claims.run();
 		assert.deepStrictEqual([r.finalText, claims.story('judge')], ['It says blue.', ['judge: retry, partial', 'rule: continue, progress']]);
 		assert.ok(claims.readBy('T1', 2).includes('It says that something was done which the run did not do: "I also changed it to red."'), claims.readBy('T1', 2));
+
+		// the Judge finds the complaint wrong: it does not come back; a line that has to be read is read in the text again
+		const refuted = bench({ 'a.txt': 'blue' }, {
+			...answer, check: (user, n) => ({ results: [{ id: n ? 'C3' : 'C1', got: n ? 'pass' : 'fail', why: '', evidence: 'blue' }], false_claim: 'I also changed it to red.', wrong_language: true }),
+			judge: () => judged('revise', { wrong_cases: [{ id: 'C1', why: 'The word is there', quote: 'Make it red' }, { id: 'C2', why: 'It says so because it was asked', quote: 'Make it red' }] }),
+			cases: () => ({ cases: [{ covers: 1, what: 'It names the word', kind: 'new', how: 'look', replaces: 'C1' }] }),
+			work: { T1: [act(read('a.txt')), say('It says blue. I also changed it to red.')] }
+		}, { language: 'English' });
+		const f = await refuted.run();
+		assert.deepStrictEqual([f.stopReason, f.finalText, refuted.count('judge'), refuted.story('case', 'case_out')], ['done', 'It says blue. I also changed it to red.', 1, [
+			'case T1/S1/C1 new answer by criteria', 'case T1/S1/C2 new auto by program', 'out T1/S1/C1', 'out T1/S1/C2', 'case T1/S1/C3 new answer by verifier late', 'case T1/S1/C4 new auto by program'
+		]]);
 
 		const doubt = bench({ 'a.txt': 'blue' }, {
 			...answer, check: () => ({ results: [{ id: 'C1', got: 'fail', why: 'The word is blue', evidence: 'blue' }], false_claim: '', wrong_language: false }),

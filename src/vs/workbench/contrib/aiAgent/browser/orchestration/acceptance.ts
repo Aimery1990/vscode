@@ -41,6 +41,8 @@ export class Acceptance {
 	/** Open points of the round before, and the rounds in a row that did not bring them down: then it goes on no more. */
 	private open = Infinity;
 	private notFewer = 0;
+	/** The tasks that put back what nobody asked to change, until their result is looked at. */
+	private readonly undos = new Set<string>();
 	/** What was repaired and is broken again, by requirement: it stays open. */
 	private readonly left = new Map<string, string>();
 
@@ -63,7 +65,7 @@ export class Acceptance {
 		}
 		this.finished = done.length;
 		store.add({ e: 'phase', phase: 'accepting' });
-		const broken = await this.runAgain(done);
+		const broken = await this.withoutHarm(done);
 		const reply = await this.review();
 		if (this.e.token.isCancellationRequested) {
 			this.fromTasks();
@@ -92,6 +94,37 @@ export class Acceptance {
 		const of = new Map<IJobCase, IJobTask>();
 		changed.forEach(t => planSteps(t).flatMap(countedCases).filter(c => c.how === 'command' || c.how === 'file').forEach(c => of.set(c, t)));
 		return (await this.e.checks.again([...of.keys()], this.e.token)).map(({ c, r }) => ({ t: of.get(c)!, c, why: [r.why, r.evidence].filter(x => !!x).join('\n') }));
+	}
+
+	/**
+	 * What does not work any more. A change that was put back, and a test of what the user asked for fails since then: the
+	 * change was needed, so it stays, and what the task did is taken back (nothing else touched its files since).
+	 */
+	private async withoutHarm(done: readonly IJobTask[]): Promise<{ t: IJobTask; c: IJobCase; why: string }[]> {
+		const { store, host, token } = this.e;
+		let left = done;
+		let broken = await this.runAgain(left);
+		for (const id of [...this.undos].reverse()) {
+			this.undos.delete(id);
+			const t = left.find(x => x.id === id);
+			const from = t?.steps.flatMap(s => s.attempts).find(a => a.before !== undefined);
+			const paths = t?.files.map(f => f.path) ?? [];
+			const later = store.job.tasks.some(o => o !== t && o.files.some(f => paths.includes(f.path)) && o.steps.some(s => s.attempts.some(a => from && a.at > from.at)));
+			const harm = broken.find(b => b.t !== t);
+			if (!t || !from || !harm || later || !paths.length || !host.points || token.isCancellationRequested) {
+				continue;
+			}
+			const problem = await host.points.putBack(from.before!, paths);
+			if (problem) {
+				store.add({ e: 'note', text: `Not everything could be put back for ${id}: ${problem}` });
+			}
+			const why = `Taken back: what was asked for needs this change. Without it, this failed: ${harm.c.what}`;
+			planSteps(t).flatMap(countedCases).forEach(c => store.add({ e: 'case_out', id: c.id, why }));
+			store.add({ e: 'result', task: id, text: why, files: [] });
+			left = left.filter(x => x !== t);
+			broken = await this.runAgain(left);
+		}
+		return broken;
 	}
 
 	private async review(): Promise<IReview | undefined> {
@@ -143,10 +176,12 @@ export class Acceptance {
 	}
 
 	private addUndo(c: IReview['changed'][number]): string {
-		return this.addTask({
+		const id = this.addTask({
 			title: `Put back: ${c.what}`, why: `Nobody asked for this change. Before the work it was: ${c.was}`, serves: [], changes: c.files,
 			doneWhen: [`This is again as it was before the work, unless what was asked for cannot work without the change: ${c.was}`]
 		});
+		this.undos.add(id);
+		return id;
 	}
 
 	private addTask(t: Pick<IJobTask, 'title' | 'why' | 'serves' | 'doneWhen' | 'changes' | 'repairs'>): string {

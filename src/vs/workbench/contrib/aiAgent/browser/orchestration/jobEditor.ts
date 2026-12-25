@@ -28,7 +28,9 @@ import { EditorExtensions, IEditorFactoryRegistry, IEditorOpenContext, IEditorSe
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { pickAiAgentRunRecord } from '../../common/aiAgentConfig.js';
 import { aiAgentLiveRuns, IAiAgentLiveRun } from '../aiAgentLiveRuns.js';
+import { readInterruptedRun } from '../aiAgentProgressSaver.js';
 import { ThrottledDraw } from '../liveDraw.js';
 import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { ITicketWorkflowRuntimeService } from '../../../workflowsManager/browser/ticketWorkflowRuntime.js';
@@ -49,6 +51,8 @@ export interface IJobTab {
 	readonly log?: string;
 	/** The card and its ticket. */
 	readonly title: string;
+	/** The id or the title of the card, when its run can be continued (`folder` is its ticket then): a question can be answered in the tab too. */
+	readonly card?: string;
 }
 
 const jobEditorIcon = registerIcon('anyagent-job-editor-icon', Codicon.listTree, localize('anyagentJobEditorIcon', "Icon of the tab with the work of an AI Agent run."));
@@ -82,8 +86,8 @@ export class JobEditorInputSerializer implements IEditorSerializer {
 
 	deserialize(_instantiationService: IInstantiationService, raw: string): JobEditorInput | undefined {
 		try {
-			const { id, folder, log, title } = JSON.parse(raw) as Partial<Record<keyof IJobTab, unknown>>;
-			return typeof id === 'string' && typeof folder === 'string' && typeof title === 'string' ? new JobEditorInput({ id, folder: URI.parse(folder), title, ...(typeof log === 'string' ? { log } : {}) }) : undefined;
+			const { id, folder, log, title, card } = JSON.parse(raw) as Partial<Record<keyof IJobTab, unknown>>;
+			return typeof id === 'string' && typeof folder === 'string' && typeof title === 'string' ? new JobEditorInput({ id, folder: URI.parse(folder), title, ...(typeof log === 'string' ? { log } : {}), ...(typeof card === 'string' ? { card } : {}) }) : undefined;
 		} catch {
 			return undefined;
 		}
@@ -135,7 +139,10 @@ export class JobEditor extends EditorPane {
 			read: () => draw(),
 			openFile: path => { void this.editorService.openEditor({ resource: URI.file(path), options: { pinned: true } }); },
 			shownPath: path => shownPathOf(path, run?.result?.changes ?? run?.changes ?? []),
-			reply: () => run && !run.result ? replyTo(run) : undefined
+			reply: () => {
+				const { id, folder, card } = input.tab;
+				return run && !run.result ? replyTo(run) : card !== undefined && jobWindow ? (question, text) => jobWindow!.goOn({ folder, card, job: id }, question.id, text) : undefined;
+			}
 		}));
 		const note = append(this.content, $('div.job-editor-note', { role: 'status' }));
 		append(this.content, panel.element);
@@ -192,8 +199,6 @@ export function replyTo(run: IAiAgentLiveRun): (question: { readonly id: string 
 
 /** A card on a ticket whose run is over and can be continued. */
 export interface IEndedCard {
-	/** The key of its runs (aiAgentLiveRuns.cardKey). */
-	readonly key: string;
 	/** The folder of the ticket. */
 	readonly folder: URI;
 	/** The id or the title of the card. */
@@ -234,7 +239,8 @@ export class JobWindow extends Disposable implements IWorkbenchContribution {
 
 	/** The user's answer to a question of a job that has ended: the card's Continue, and the answer is there before its tasks are taken up again. */
 	async goOn(card: IEndedCard, question: string, text: string): Promise<void> {
-		const { key, folder } = card;
+		const { folder } = card;
+		const key = aiAgentLiveRuns.cardKey(folder.fsPath, card.card);
 		if (!aiAgentLiveRuns.beginStart(key)) {
 			throw new Error('The card is running already.');
 		}
@@ -255,8 +261,14 @@ export class JobWindow extends Disposable implements IWorkbenchContribution {
 		});
 		const run = async () => {
 			const { runtime, workspaces } = this.instantiationService.invokeFunction(accessor => ({ runtime: accessor.get(ITicketWorkflowRuntimeService), workspaces: accessor.get(IWorkspacesExplorerService) }));
-			const root = await workspaces.findWorkspaceRootUri(folder);
-			const result = await runtime.runTicket({ workspaceUri: root || folder, ticketIdOrPath: folder.toString(), onlyFieldId: card.card, runBy: 'User', aiAgentContinue: true });
+			const root = await workspaces.findWorkspaceRootUri(folder) ?? folder;
+			// (a tab can be older than the last run of its card)
+			const [ticket, cutOff] = await Promise.all([runtime.getTicket(root, folder.toString()), readInterruptedRun(this.files, key, folder, card.card, undefined)]);
+			const saved = [cutOff?.progress, ...Object.values(ticket.customMetadata).map(value => pickAiAgentRunRecord(value)?.progress)];
+			if (!saved.some(progress => progress?.job?.id === card.job)) {
+				return 'The card has no saved progress of this work any more: it was run anew, or its result was removed.';
+			}
+			const result = await runtime.runTicket({ workspaceUri: root, ticketIdOrPath: folder.toString(), onlyFieldId: card.card, runBy: 'User', aiAgentContinue: true });
 			return result.success ? undefined : result.stepResults.find(r => r.fieldType === 'ai_agent')?.error || result.error || 'unknown error';
 		};
 		run().catch(err => err instanceof Error ? err.message : String(err)).then(failure => {

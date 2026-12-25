@@ -11,7 +11,7 @@ import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../..
 import { formatTokens } from '../../common/aiAgentConfig.js';
 import { barRuns } from '../../common/intentPlan.js';
 import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobAction, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, planSteps, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from '../../common/orchestration/jobModel.js';
-import { actionWords, historyLine, IHistoryLine, IWords, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, placeName, planWords, requirementWords, ROLE_LABELS, TASK_STATE_LABELS, taskOrigin, taskStateWords } from '../../common/orchestration/jobText.js';
+import { actionWords, historyLine, IHistoryLine, isNotNeeded, IWords, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, placeName, planWords, requirementWords, ROLE_LABELS, TASK_STATE_LABELS, taskOrigin, taskStateWords } from '../../common/orchestration/jobText.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
 import { IJobVisual, jobIcon, JobTone, REQUIREMENT_VISUALS, taskVisual, toneClass } from './jobIcons.js';
@@ -444,13 +444,15 @@ export class JobView extends Disposable {
 		const state = job.end || live ? label : NOT_LIVE;
 		const goal = job.goal || job.request;
 		const { openTab } = this.host;
+		// (the box of the question says it)
+		const asksOnly = !!why && /waits for your answer/.test(why) && openQuestions(job, true).length > 0;
 		return [
 			{
 				key: 'head', sig: sigOf(goal, state, variant),
-				create: () => $('div.job-head', undefined, jobIcon(visual), $('div.job-goal', undefined, `Goal: ${goal}`),
+				create: () => $('div.job-head', undefined, jobIcon(visual), $(job.goal ? 'div.job-goal' : 'div.job-goal.job-goal-request', undefined, `Goal: ${goal}`),
 					named('job-state', accPill(state, variant)), copyButton(this.screen, 'job', 'Copy everything about this work', () => this.wholeText()))
 			},
-			...(why && job.end?.state !== 'done' ? [linkedPart(this.screen, 'end', 'job-end-why', why)] : []),
+			...(why && job.end?.state !== 'done' && !asksOnly ? [linkedPart(this.screen, 'end', 'job-end-why', why)] : []),
 			...(openTab && this.host.place !== 'tab' ? [{ key: 'tab', sig: '', create: () => $('div.job-open-tab', undefined, accLink('Open full view', () => this.host.openTab?.(), 'Open this in a tab of its own')) }] : []),
 			fold(this.screen, { key: 'asked', cls: 'job-asked', sig: '', row: () => [rowWords(['What you asked for'])], body: () => this.asked(leaves) }),
 			// (the first model call says nothing until it is ready)
@@ -637,7 +639,9 @@ export class JobView extends Disposable {
 	}
 
 	private stateLabel(state: TaskState): string {
-		return !this.screen.live && (state === 'running' || state === 'analyzing') ? NOT_LIVE : TASK_STATE_LABELS[state];
+		const { job, live } = this.screen;
+		return !live && (state === 'running' || state === 'analyzing') ? NOT_LIVE
+			: state === 'cancelled' && leafTasks(job).every(t => t.state !== state || isNotNeeded(t)) ? 'Not needed' : TASK_STATE_LABELS[state];
 	}
 
 	private taskWords(t: IJobTask): IWords {
@@ -712,15 +716,22 @@ export class JobView extends Disposable {
 		};
 	}
 
+	/** The word of its state; in colour when the user should look at it. */
+	private taskStands(t: IJobTask): Toned | string {
+		const { tone } = taskVisual(t, this.screen.live);
+		const { label } = this.taskWords(t);
+		return tone === 'warn' || tone === 'bad' ? [label, tone] : label;
+	}
+
 	private taskRow(t: IJobTask): IKeyedPart {
 		const visual = taskVisual(t, this.screen.live);
-		const { label, why } = this.taskWords(t);
+		const { why } = this.taskWords(t);
 		const steps = planSteps(t);
 		const step = currentStep(t);
 		const parts = childrenOf(this.screen.job, t.id);
 		const at = !works(t) ? '' : step && steps.length > 1 ? `step ${steps.indexOf(step) + 1} of ${steps.length}`
 			: parts.length ? `${parts.filter(p => p.state === 'completed').length} of ${parts.length} parts done` : '';
-		const stands: Toned | string = visual.tone === 'warn' || visual.tone === 'bad' ? [label, visual.tone] : label;
+		const stands = this.taskStands(t);
 		return fold(this.screen, {
 			key: taskKey(t.id), cls: 'job-task', attrs: { 'data-task': t.id, 'data-state': t.state }, sig: sigOf(t.title, visual, stands, why, at),
 			row: () => [jobIcon(visual), rowWords([idWords(t.id), ` ${t.title}`], at ? [stands, at] : [stands], why ? linked(this.screen, why) : [])],
@@ -742,11 +753,11 @@ export class JobView extends Disposable {
 		// (its text is the result of the step it comes from)
 		const given = (name: string) => {
 			const from = t.artifacts.find(a => a.name === name)?.from;
-			return !from ? 'not yet' : planSteps(t).length > 1 ? `there, the result of ${from}` : 'there';
+			return !from ? 'not yet' : planSteps(t).length > 1 ? `done, the result of ${from}` : 'done';
 		};
 		return [
 			...textFact(s, 'why', 'Why', t.why),
-			...textFact(s, 'from', 'Where from', origin && origin.charAt(0).toUpperCase() + origin.slice(1)),
+			...textFact(s, 'from', 'Origin', origin && origin.charAt(0).toUpperCase() + origin.slice(1)),
 			...fact('done', 'Done when', listPart(s, 'lines', t.doneWhen)),
 			...textFact(s, 'join', 'At the end', t.join && `The parts are put together: ${t.join}`),
 			// (what it really changed, as soon as that is known)
@@ -770,6 +781,7 @@ export class JobView extends Disposable {
 		const { job, live } = s;
 		const plan = currentPlan(t);
 		const earlier = t.plans.filter(p => p !== plan);
+		const differs = plan ? planWords(t, plan).differs : '';
 		const parts = childrenOf(job, t.id);
 		const own = this.seen.ownCalls(t.id);
 		const calls = (planning: boolean, title: string) => {
@@ -785,7 +797,7 @@ export class JobView extends Disposable {
 			...calls(true, 'Looked at before planning'),
 			...(last?.planning ? lastCall(s, last.call) : []),
 			...(plan ? [group(`plan ${plan.v}`, 'job-plan', [
-				...(earlier.length ? [linkedPart(s, 'head', 'job-plan-head', `Plan ${plan.v}${planWords(t, plan).differs && `: ${planWords(t, plan).differs}`}`)] : []),
+				...(earlier.length ? [{ key: 'head', sig: sigOf(plan.v, differs), create: () => $('div.job-plan-head', undefined, idWords(`Plan ${plan.v}`), ...linked(s, differs && `: ${differs}`)) }] : []),
 				...planSteps(t, plan).map((x, i) => stepRow(s, t, x, `Step ${i + 1}`))
 			], { 'data-v': String(plan.v), 'data-row': planKey(t.id, plan.v) })] : parts.length ? [] : [textPart('no plan', 'job-none', live && t.state === 'analyzing' ? 'The steps are being planned' : 'No steps yet')]),
 			...calls(false, 'After the last step'),
@@ -806,13 +818,14 @@ export class JobView extends Disposable {
 	private earlierPlan(t: IJobTask, p: IJobPlan): IKeyedPart {
 		const s = this.screen;
 		const next = t.plans.find(x => x.v > p.v);
-		const { why, differs, basis } = next ? planWords(t, next) : { why: '', differs: '', basis: '' };
+		// (why it was given up is told by the plan that came after it)
+		const { why, basis } = next ? planWords(t, next) : { why: '', basis: '' };
 		const steps = planSteps(t, p);
 		return fold(s, {
 			key: planKey(t.id, p.v), cls: 'job-plan', attrs: { 'data-v': String(p.v) }, sig: sigOf(steps.length, why),
 			row: () => [rowWords([idWords(`Plan ${p.v}`)], [plural(steps.length, 'step'), formatClockTime(Date.parse(p.at))], why ? linked(s, `Given up: ${why}`) : [])],
 			body: () => [
-				...textFact(s, 'differs', 'Different', differs),
+				...textFact(s, 'differs', 'Different', planWords(t, p).differs),
 				...textFact(s, 'basis', 'Rests on', basis),
 				...steps.map((x, i) => {
 					// a finished step that a later plan kept is shown there, with everything in it
@@ -893,8 +906,9 @@ export class JobView extends Disposable {
 
 	private detailHead(t: IJobTask): IKeyedPart {
 		const visual = taskVisual(t, this.screen.live);
-		const { label, why } = this.taskWords(t);
-		return { key: 'head', sig: sigOf(t.title, visual, label, why), create: () => $('div.job-detail-head', undefined, jobIcon(visual), rowWords([idWords(t.id), ` ${t.title}`], [label], why ? linked(this.screen, why) : [])) };
+		const { why } = this.taskWords(t);
+		const stands = this.taskStands(t);
+		return { key: 'head', sig: sigOf(t.title, visual, stands, why), create: () => $('div.job-detail-head', undefined, jobIcon(visual), rowWords([idWords(t.id), ` ${t.title}`], [stands], why ? linked(this.screen, why) : [])) };
 	}
 
 	// ----- all tool calls, model use, history -----

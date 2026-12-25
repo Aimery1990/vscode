@@ -298,6 +298,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		});
 		assert.deepStrictEqual([r.output, endOf(r), rolesOf(b), await b.text('a.txt')], ['It is red.', { stopReason: 'done', done: '1 of 1', continues: false }, 'planner cases judge check', 'red']);
 		assert.deepStrictEqual(b.commands.slice(1), Array(3).fill('has a.txt red'), 'before the work, and after each try');
+		assert.match(b.transport.roleRequests[1].read, /Commands run .*The folder is \/p\./, 'where the commands of the Verifier run');
 		assert.match(b.transport.roleRequests[2].read, /What came out|a\.txt says: blue/);
 		assert.match(readBy(b, 'T1', 2), /NOT DONE YET[^]*a\.txt says: blue[^]*Write the right word \(retry\)/);
 		assert.deepStrictEqual(names(r), ['file_changed a.txt -green +red']);
@@ -383,7 +384,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		await run('model', () => ({ work: { T1: [act(read('a.txt')), { status: 401, error: `no such key ${API_KEY}` }] } }));
 		assert.deepStrictEqual(ends, {
 			impossible: { stopReason: 'error', goalNotReached: true, error: 'The AI Agent could not reach its goal: There is no paint.\n\nOriginal error: There is no paint.\n\nNot finished:\n- "Make it red" is not finished: Because of the test (abort).', notices: [SAVED], done: '0 of 1', continues: true },
-			question: { stopReason: 'no_progress', goalNotReached: true, error: 'The AI Agent needs your answer before it can go on: Which red? Write the answer into the goal of the card, then press Continue: the work goes on from its saved progress.\n\nOriginal error: Not finished: "Make it red" waits for your answer: Which red?', done: '0 of 1', continues: true },
+			question: { stopReason: 'no_progress', goalNotReached: true, error: 'The AI Agent needs your answer before it can go on: Which red? Write your answer under the question and press "Answer and continue": the work goes on from its saved progress.\n\nOriginal error: Not finished: "Make it red" waits for your answer: Which red?', done: '0 of 1', continues: true },
 			'given up': { stopReason: 'no_progress', goalNotReached: true, error: 'The AI Agent could not finish everything. Its answer and what was done are below, and its progress was saved: press Continue to go on from there with a new budget, or Run to start over.\n\nOriginal error: Not finished: "Make it red" is not finished: Because of the test (abort).', done: '0 of 1', continues: true },
 			stopped: { stopReason: 'cancelled', error: `The run was stopped before it finished. ${BELOW}\n\nOriginal error: Stopped by you`, done: '0 of 1', continues: true },
 			steps: { stopReason: 'max_steps', error: `The agent used all its steps before it finished. ${BELOW}\n\nOriginal error: Stopped at step limit`, done: '0 of 1', continues: true },
@@ -472,10 +473,10 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		const r = await b.run({
 			files: { ...green, 'c.txt': 'as it was' },
 			roles: { ...RED, cases: () => cases(['a.txt says red', 'has a.txt red'], ['a.txt says red', 'put c.txt changed']), judge: () => decide('retry', { keep: false }) },
-			work: { T1: [act(write('a.txt', 'blue'), write('b.txt', 'new')), say('It is red.'), act(write('a.txt', 'red')), say('It is red.')] }
+			work: { T1: [act(write('a.txt', 'blue'), write('b.txt', 'new'), ['anyagent_run_command', { command: 'put d.txt made' }]), say('It is red.'), act(write('a.txt', 'red')), say('It is red.')] }
 		});
-		assert.deepStrictEqual([endOf(r).done, await b.text('a.txt'), await b.text('b.txt'), await b.text('c.txt')], ['1 of 1', 'red', undefined, 'as it was']);
-		assert.deepStrictEqual(names(r), ['file_changed a.txt -green +red']);
+		assert.deepStrictEqual([endOf(r).done, await b.text('a.txt'), await b.text('b.txt'), await b.text('c.txt'), await b.text('d.txt')], ['1 of 1', 'red', undefined, 'as it was', undefined]);
+		assert.deepStrictEqual(names(r), ['command put d.txt made ', 'file_changed a.txt -green +red']);
 	});
 
 	/** The first round of a job of two tasks, as a crash while the second one is worked on leaves it. */
@@ -501,6 +502,23 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		// (the first round as it was saved, and this one)
 		assert.deepStrictEqual([r.allRounds!.steps, r.allRounds!.input], [progress.totals.steps + r.steps, progress.totals.input + r.usage.input]);
 		assert.deepStrictEqual([progress.totals.steps, r.steps], [4, 3]);
+	});
+
+	test('the answer to a question reaches the task that waits for it, and the work goes on in the same job', async () => {
+		const b = bench();
+		const asked = await b.run({ files: green, roles: { ...RED, judge: () => decide('block', { question: 'Which red?' }) }, work: { T1: [act(['report_blocked', { kind: 'user', why: 'There are two reds.', need: 'which one' }])] } });
+		assert.strictEqual(asked.whatWasDone, '1. No tool was used.', 'to ask is nothing it did');
+		// as the view of the job does it: when Continue has read the job back
+		const listener = store.add(aiAgentLiveRuns.onDidChange(() => {
+			const job = b.now().result ? undefined : b.now().job;
+			if (job) {
+				listener.dispose();
+				job.add({ e: 'reply', id: job.job.questions[0].id, reply: 'The dark one' });
+			}
+		}));
+		const r = await b.run({ resume: asked.progress, roles: RED, work: { T1: [act(write('a.txt', 'dark red')), say('It is dark red.')] } });
+		assert.deepStrictEqual([endOf(r), r.job!.id === asked.job!.id, rolesOf(b), b.now().job!.job.questions.map(q => q.answer)], [{ stopReason: 'done', done: '1 of 1', continues: false }, true, 'cases check', ['The dark one']]);
+		assert.match(JSON.stringify(b.transport.requests[0].body.messages), /The dark one/);
 	});
 
 	test('Continue after a limit goes on in the task; with another goal, or without the job, a new one begins that knows what was done', async () => {

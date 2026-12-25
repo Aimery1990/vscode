@@ -251,7 +251,7 @@ suite('Agent engine: the job in the log of its run', () => {
 			'- Reason: The year is written by hand', '- Step: Show the year of today in the footer', '- Expected:', '  - the footer shows 2026',
 			'- Action: 2 tool calls, 1 file changed (call 1-2 below)', '- Result: The footer takes the year from the clock now.',
 			'- Check: 1 of 1 test passed', '  - Passed: The footer has the year of today (command: node test/footer.mjs): exit code 0. What shows it: footer: 2026',
-			'- Progress: Progress', '- Decision: Go on. Decided by rule: the test passed.', ''
+			'- Progress: Good progress', '- Decision: Go on. Decided by rule: the test passed.', ''
 		]);
 	});
 

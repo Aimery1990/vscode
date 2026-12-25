@@ -523,7 +523,7 @@ suite('AI-07 JobGraphView', () => {
 
 		test('every tone has a colour', () => {
 			const tones = new Set([TASK_VISUALS, STEP_VISUALS, REQUIREMENT_VISUALS, CASE_VISUALS, ACTION_VISUALS, PROGRESS_VISUALS, ROLE_VISUALS].flatMap(t => Object.values(t)).map(v => v.tone));
-			for (const name of ['descriptionForeground', 'progressBar-background', 'textLink-foreground', 'testing-iconPassed', 'editorWarning-foreground', 'errorForeground', 'charts-blue', 'charts-purple', 'charts-orange']) {
+			for (const name of ['descriptionForeground', 'progressBar-background', 'textLink-foreground', 'charts-green', 'editorWarning-foreground', 'errorForeground', 'charts-blue', 'charts-purple', 'symbolIcon-classForeground']) {
 				host.style.setProperty(`--vscode-${name}`, name);
 			}
 			const colours = [...tones].map(tone => {
