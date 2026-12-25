@@ -178,6 +178,18 @@ suite('AI-07 the closed loop', () => {
 		}
 	});
 
+	test('two tests that contradict each other: the Judge reads that no attempt passed both, and takes the wrong one out', async () => {
+		let asked = 0;
+		const b = bench({ 'a.txt': 'blue' }, {
+			planner: () => planOf([{ title: 'Make it red', done_when: ['a.txt says red', 'a.txt has one word'], changes: ['a.txt'] }]),
+			cases: () => ({ cases: [proof('a.txt says red', 'has a.txt red'), proof('a.txt has one word', 'lacks a.txt red')] }),
+			judge: () => ({ causes: ['verifier: C2'], progress: 'none', evidence: ['C2'], expected: [], keep: true, question: '', why: 'It fails', next: 'Correct it', ...(++asked < 2 ? { decision: 'retry', wrong_cases: [] } : { decision: 'revise', wrong_cases: [{ id: 'C2', why: 'It wants another word', quote: 'Make it red' }] }) }),
+			work: { T1: [act(write('a.txt', 'red')), say('It is red.'), act(write('a.txt', 'green')), say('It has no red now.'), act(write('a.txt', 'red')), say('It is red again.')] }
+		});
+		await b.run();
+		assert.ok(!b.readBy('judge', 0).includes('never passed together') && b.readBy('judge', 1).includes('C1 and C2 were never passed together: attempt 1 passed C1 and failed C2, and when that was corrected C1 failed.'), b.readBy('judge', 1));
+	});
+
 	test('REVISE of Expected: the Judge writes its lines anew, they get new tests, the work stays', async () => {
 		const b = bench({ 'a.txt': 'blue' }, {
 			planner: () => planOf([{ title: 'Make it red', done_when: ['a.txt says green', 'a.txt is there'] }]),

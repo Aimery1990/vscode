@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { allowedDecisions, caseNamed, correctedLines, fallbackJudgment, gainOf, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment, sameApproach, triedApproaches } from '../../../common/orchestration/jobControl.js';
+import { allowedDecisions, atOdds, caseNamed, correctedLines, fallbackJudgment, gainOf, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment, sameApproach, triedApproaches } from '../../../common/orchestration/jobControl.js';
 import { applyJobEvent, AttemptStart, BlockedKind, CaseHow, CaseResult, currentAttempt, Decision, IJobTask, JobEvent, JobEventInput, newJob, ReportBy, stepOf, taskOf } from '../../../common/orchestration/jobModel.js';
 
 const AT = '2026-01-05T00:00:00.000Z';
@@ -105,6 +105,22 @@ suite('AI-07 jobControl: what the tests say', () => {
 			autoAlone: ' |  |  | undefined false',
 			takenOut: ' |  | C2 | 0 false'
 		});
+	});
+
+	test('two tests that were never passed together: seen when the correction for the one breaks the other', () => {
+		const odds = (tries: readonly (string | ITry)[], cases?: string, more?: readonly JobEventInput[]) => {
+			const { step, attempt } = played(tries, { cases, more });
+			return atOdds(step, attempt).map(p => `${p.passed.slice(6)} at ${p.at}, not ${p.failed.slice(6)}`).join('; ');
+		};
+		assert.deepStrictEqual([
+			odds(['pass fail', 'fail pass']), odds(['pass fail', 'fail no']), odds(['fail pass', 'pass fail', 'fail no'], 'command look'),
+			// it is still so when the first one passes again
+			odds(['pass fail', 'fail no', 'pass fail']),
+			// nothing of the kind: the first try, no change for the worse, both failed, both passed once, one of them is out, only the text
+			odds(['pass fail']), odds(['pass fail', 'pass fail']), odds(['pass fail', 'fail fail']), odds(['pass pass', 'pass fail', 'fail pass']),
+			odds(['pass fail', 'fail pass'], undefined, [{ e: 'case_out', id: 'T1/S2/C2', why: 'wrong' }]), odds(['pass fail', 'fail pass'], 'command auto'),
+			odds(['pass fail', 'fail pass', 'open open'])
+		], ['C1 at 1, not C2', 'C1 at 1, not C2', 'C2 at 1, not C1; C1 at 2, not C2', 'C1 at 1, not C2', '', '', '', '', '', '', '']);
 	});
 
 	test('progress is counted, not guessed', () => {

@@ -4,7 +4,7 @@
 
 import { isWindows } from '../../../../../base/common/platform.js';
 import { withLastQuote } from './checkText.js';
-import { gainOf, IJudgeReply } from './jobControl.js';
+import { atOdds, gainOf, IJudgeReply } from './jobControl.js';
 import { JobFacts } from './jobFacts.js';
 import { CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, taskOf, taskOfId } from './jobModel.js';
 import { isNotNeeded, openPoints, uncheckedPoints } from './jobText.js';
@@ -413,6 +413,7 @@ function whereWeAre(job: IJob, t: IJobTask, step: IJobStep, a: IJobAttempt): str
 		ran ? `Newly passed: ${names(c.passed) || 'none'}.` : '',
 		ran && c.broken.length ? `Worked before and fails now: ${names(c.broken)}.` : '',
 		ran && c.same.length ? `Exactly the same failure as in the attempt before: ${names(c.same)}.` : '',
+		...(ran ? atOdds(step, a) : []).slice(0, 2).map(p => `${caseRef(step, p.passed)} and ${caseRef(step, p.failed)} were never passed together: attempt ${p.at} passed ${caseRef(step, p.passed)} and failed ${caseRef(step, p.failed)}, and when that was corrected ${caseRef(step, p.passed)} failed. Perhaps they contradict each other, and no work can pass both. Work out from the words of the request, one step after the other, which of them is right. If one is wrong: revise. Do not send the worker back to what was there before.`),
 		a.files.length ? a.before ? 'The files of this attempt can be put back to what they were before it.' : 'The files cannot be put back.' : '',
 		othersNow(job, t, a.at),
 		`Tokens used for this task: ${(t.use.input + t.use.output).toLocaleString('en-US')}.`
