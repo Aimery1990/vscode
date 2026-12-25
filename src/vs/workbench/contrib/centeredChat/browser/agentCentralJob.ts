@@ -106,11 +106,11 @@ export class CentralAnswerJob {
 
 export interface ICentralJobEnd {
 	readonly result: IJobResult;
-	/** The last steps of the work, for an answer that a limit stopped before it was written. */
-	readonly left?: IAgentLoopProgress;
+	/** The only task ended before the AI wrote an answer: a limit, or it only went round in circles. The chat has one written from the last steps. */
+	readonly unwritten?: { readonly steps?: IAgentLoopProgress; /** What the user reads under it: what is not done. */ readonly open: string };
 }
 
-/** Runs the job of an answer. Its text is in the answer when this ends, unless a limit stopped it before there was one. */
+/** Runs the job of an answer. Its text is in the answer when this ends, unless none was written (`unwritten`). */
 export async function runCentralJob(d: ICentralJobDeps, store: JobStore, token: CancellationToken): Promise<ICentralJobEnd> {
 	const disposables = new DisposableStore();
 	const { progress } = d.answer.host;
@@ -128,14 +128,24 @@ export async function runCentralJob(d: ICentralJobDeps, store: JobStore, token: 
 		}));
 		let left: (() => string) | undefined;
 		const result = await runJob(await centralJobHost(d, store, (_task, now) => { left = now; }), store, token);
+		if (!token.isCancellationRequested && isUnwritten(d.answer, result)) {
+			// (the chat says itself which limit it was)
+			return { result, unwritten: { ...(left ? { steps: { recent: left() } } : {}), open: isStoppedByLimit(result.stopReason) ? '' : result.finalText.trim() } };
+		}
 		if (!token.isCancellationRequested) {
 			writeEnd(d.answer, result, maskOf(d));
 		}
-		return { result, ...(left ? { left: { recent: left() } } : {}) };
+		return { result };
 	} finally {
 		disposables.dispose();
 		await d.file?.end();
 	}
+}
+
+/** It neither answered nor said what it needs: it was stopped, or its last calls brought nothing new. */
+function isUnwritten(answer: AgentCentralAnswer, { job, stopReason }: IJobResult): boolean {
+	const last = job.tasks.length === 1 ? job.tasks[0].steps.at(-1) : undefined;
+	return job.tasks.length <= 1 && !answer.text.trim() && (isStoppedByLimit(stopReason) || (stopReason === 'no_progress' && !!last && currentAttempt(last)?.report?.by === 'stall'));
 }
 
 /** The answer of the job in the text the user reads: what the last conversation wrote stands there already. */
@@ -144,7 +154,7 @@ function writeEnd(answer: AgentCentralAnswer, result: IJobResult, mask: (text: s
 	const standing = mask(answer.text).trim();
 	const text = result.finalText.trim();
 	if (!text || result.stopReason === 'error' && result.job.tasks.every(t => t.state !== 'completed') || isStoppedByLimit(result.stopReason) && result.job.tasks.length === 1) {
-		// (the chat says itself why a single task was stopped, and an error)
+		// (the chat says itself why the only task was stopped, and an error)
 		return;
 	}
 	if (standing && text.startsWith(standing)) {
@@ -163,7 +173,7 @@ function maskOf(d: ICentralJobDeps): (text: string) => string {
 	return text => d.protection.maskSeen(maskToolText(redactSecret(text, d.provider.apiKey)));
 }
 
-export function isStoppedByLimit(reason: AgentStopReason): boolean {
+function isStoppedByLimit(reason: AgentStopReason): boolean {
 	return reason === 'max_steps' || reason === 'timeout' || reason === 'token_budget';
 }
 
@@ -173,7 +183,15 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 	let ctx: ICodingToolContext = await d.access(CancellationToken.None);
 	const now = async (token: CancellationToken) => { ctx = await d.access(token); };
 	const mask = maskOf(d);
-	const files: Pick<ICheckCommandDeps, 'run' | 'context'> | undefined = coding && { run: (tool, args, c, t) => coding.run(tool, args, c, t), context: () => ctx };
+	const files: Pick<ICheckCommandDeps, 'run' | 'context'> | undefined = coding && {
+		context: () => ctx,
+		run: async (tool, args, c, t) => {
+			const r = await coding.run(tool, args, c, t);
+			// (what comes from a protected location is known from then on: nothing that is saved repeats it)
+			await protection.judge({ tool, args, result: r.text });
+			return r;
+		}
+	};
 	const knowledge = jobKnowledge({
 		request: d.request, rules: d.rules, files,
 		...(d.loop.tools.some(t => t.name === GET_TICKET_DATA_TOOL) ? { readTicket: (args, t) => d.read({ id: generateUuid(), name: GET_TICKET_DATA_TOOL, args: { ...args } }, t) } : {}),
@@ -206,12 +224,14 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 function centralWorkerHost(d: ICentralJobDeps, store: JobStore, name: string, mask: (text: string) => string): ReturnType<IJobHost['worker']> {
 	const { claimGuard } = d.answer.host;
 	const worker: ICentralWorker = d.answer.makeWorker(name, '');
-	/** The text it writes now is the answer the user reads. */
-	let answers = false;
+	/** Where it works now. */
+	let at: IJobPlace | undefined;
+	/** What the user reads as the reason when a call asks for a permission: the step it is made for. */
+	const why = () => at?.step && stepOf(store.job, at.step)?.title || at?.task && taskOf(store.job, at.task)?.title || undefined;
 	return {
-		invokeTool: async (call, token, budget) => judged(d.protection, call, await worker.invokeTool(call, token, budget)),
+		invokeTool: async (call, token, budget) => judged(d.protection, call, await worker.invokeTool({ ...call, why: call.why ?? why() }, token, budget)),
 		onEvent: (event, place) => {
-			answers = !!place.answers;
+			at = place;
 			d.file?.event(event, place);
 			worker.onEvent(event, centralPlaceOf(store.job, place));
 		},
@@ -220,7 +240,7 @@ function centralWorkerHost(d: ICentralJobDeps, store: JobStore, name: string, ma
 		repeated: worker.noProgress.repeated, approachChanged: worker.noProgress.restart, bind: worker.noProgress.bind,
 		readLast: worker.filesRead,
 		// a tool record that was typed instead of made (CI-172), then what is not there and what was not done (CI-205, CI-215)
-		checkText: async (text, token) => (answers ? claimGuard.onAnswer(text) : claimGuard.check(text) && FAKE_CLAIM_NUDGE) || worker.checkText(text, token),
+		checkText: async (text, token) => (at?.answers ? claimGuard.onAnswer(text) : claimGuard.check(text) && FAKE_CLAIM_NUDGE) || worker.checkText(text, token),
 		dispose: () => worker.end()
 	};
 }

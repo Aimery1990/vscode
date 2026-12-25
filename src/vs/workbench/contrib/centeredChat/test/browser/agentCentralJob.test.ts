@@ -58,6 +58,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 	function open(o: IBench) {
 		const files = new Map(Object.entries(o.files ?? {}));
 		const doings: string[] = [];
+		const whys: (string | undefined)[] = [];
 		const progress = new AgentCentralProgress(20, () => 0);
 		const claimGuard = new AgentCentralClaimGuard();
 		const shown = new AgentCentralAnswerText(() => { }, []);
@@ -75,6 +76,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 			onProgress: () => { const now = progress.activityText(); if (doings.at(-1) !== now) { doings.push(now); } },
 			runTool: async (call, _token, block, outcome) => {
 				const r = run(call);
+				whys.push(outcome.why);
 				outcome.failed = r.failed;
 				outcome.made = call.name === WRITE && !r.failed ? { changedFiles: [String(call.args.path)] } : undefined;
 				block.write(`\n\n> **AI Invoking Tool:** \`${call.name}\`\n>\n> ${r.text}\n\n`);
@@ -102,7 +104,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		const job = new CentralAnswerJob(store, async () => undefined);
 		const stop = disposables.add(new CancellationTokenSource());
 		return {
-			files, progress, claimGuard, shown, transport, answer, deps, store, job, doings, stop,
+			files, progress, claimGuard, shown, transport, answer, deps, store, job, doings, whys, stop,
 			run: () => runCentralJob(deps, store, stop.token),
 			/** What the user reads at the end, without the tool blocks. */
 			reads: () => claimGuard.finishAnswer(shown.text).split('\n').filter(l => !l.startsWith('>')).join('\n').replace(/\n{3,}/g, '\n\n').trim(),
@@ -128,7 +130,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		const plan = b.transport.roleRequests[0].read;
 		assert.match(plan, /=== THE REQUEST[^\n]*\nWhat is the capital of France\?\n/);
 		assert.match(plan, /What goes with the message[^\n]*\n<focus>/);
-		assert.deepStrictEqual([b.job.record, b.job.timeline.items.map(i => [i.title, i.state])], [{ id: 'job1', tasks: 1, done: 1 }, [['The request', 'answered']]]);
+		assert.deepStrictEqual([b.job.record, b.job.timeline.items.map(i => [i.title, i.state])], [{ id: 'job1', tasks: 1, done: 1 }, [['What is the capital of France?', 'answered']]]);
 	});
 
 	test('an answer that is wrong goes back with the reason; the user reads only the corrected one', async () => {
@@ -152,6 +154,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		const { result } = await b.run();
 		assert.deepStrictEqual([b.reads(), result.finalText, [...b.files], b.job.record], ['a.txt is red and b.txt is blue.', 'a.txt is red and b.txt is blue.', [['a.txt', 'red'], ['b.txt', 'blue']], { id: 'job1', tasks: 2, done: 2 }]);
 		assert.strictEqual(b.shown.text.split('AI Invoking Tool').length - 1, 2, 'what a role read is not in the answer');
+		assert.deepStrictEqual(b.whys, ['Make a.txt red', 'Make b.txt blue'], 'the reason in a request for a permission');
 		assert.deepStrictEqual(b.rows(), [
 			'Understood the request: 2 tasks', 'model 1', `tool 1 ${WRITE}`, 'model 2', 'Checked "Make a.txt red": 1 of 1 point right',
 			'model 3', `tool 3 ${WRITE}`, 'model 4', 'Checked "Make b.txt blue": 1 of 1 point right', 'Checked the whole result: 2 of 2 things you asked for are done', 'model 5'
@@ -165,13 +168,23 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 	test('a limit: one task leaves its last steps for the conclusion and nothing is written; of several the answer says what is done', async () => {
 		const one = open({ maxSteps: 2, files: { 'a.txt': 'red' }, work: () => use(READ, { path: 'a.txt' }) });
 		const end = await one.run();
-		assert.deepStrictEqual([one.reads(), end.result.stopReason, /1: red/.test(typeof end.left?.recent === 'string' ? end.left.recent : '')], ['', 'max_steps', true]);
+		assert.deepStrictEqual([one.reads(), end.result.stopReason, end.unwritten?.open, /1: red/.test(end.unwritten?.steps?.recent ?? '')], ['', 'max_steps', '', true]);
 		const two = open({
 			maxSteps: 3, request: 'Make a.txt red and b.txt blue', roles: { planner: redAndBlue, check: looksItUp },
 			work: (_req, n) => [use(WRITE, { path: 'a.txt', content: 'red' }), say('The first is done.')][n] ?? use(READ, { path: 'a.txt' })
 		});
 		const { result } = await two.run();
 		assert.deepStrictEqual([result.stopReason, two.reads()], ['max_steps', '1 of 2 tasks are done.\n\nDone:\n- Make a.txt red: The first is done.\n\nNot finished:\n- "Make b.txt blue" is not finished: Stopped at step limit.']);
+	});
+
+	test('it only goes round in circles: the answer comes from its last steps, with what is not done; a question to the user stands as it is', async () => {
+		const b = open({ maxSteps: 200, files: { 'a.txt': 'red' }, work: () => use(READ, { path: 'a.txt' }) });
+		const { result, unwritten } = await b.run();
+		assert.deepStrictEqual([b.reads(), result.stopReason, unwritten?.open.startsWith('Not finished:\n- '), /1: red/.test(unwritten?.steps?.recent ?? '')], ['', 'no_progress', true, true]);
+		const block = jsonReply({ causes: ['dependency: there are two reds'], progress: 'blocked', decision: 'block', why: 'There are two reds', evidence: [], next: 'Ask', wrong_cases: [], expected: [], keep: true, question: 'Light red or dark red?' });
+		const asks = open({ roles: { judge: () => block }, work: [use('report_blocked', { kind: 'user', why: 'There are two reds.', needs: 'Which red?' })] });
+		const end = await asks.run();
+		assert.deepStrictEqual([end.unwritten, end.result.stopReason, asks.reads() === end.result.finalText, asks.reads().includes('Light red or dark red?')], [undefined, 'no_progress', true, true]);
 	});
 
 	test('Stop writes nothing, an error of the only task neither; what several tasks did before an error is said', async () => {

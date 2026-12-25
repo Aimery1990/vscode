@@ -55,7 +55,7 @@ import { ModelTaskKind } from '../../aiAgent/common/modelRouting.js';
 import { createAutoModelControl, IAutoModelControl } from './agentCentralAutoModel.js';
 import { centralExploreAvailable } from './agentCentralExplore.js';
 import { AgentCentralAnswer, CHAT_TOOL_TEXT_MAX, IChatToolOutcome, ICentralAnswerHost } from './agentCentralConversation.js';
-import { CentralAnswerJob, ICentralJobDeps, isStoppedByLimit, runCentralJob } from './agentCentralJob.js';
+import { CentralAnswerJob, ICentralJobDeps, runCentralJob } from './agentCentralJob.js';
 import { centralJobFile, CentralJobFile } from './agentCentralJobFile.js';
 import { SavedJobView } from './agentCentralJobView.js';
 import { AskQueue } from '../../aiAgent/browser/orchestration/askQueue.js';
@@ -7576,7 +7576,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			return {
 				result, onToken,
 				// UI-187: stopped while still asking for tools: its last words are not an answer
-				unwritten: needsConclusionCall(result.stopReason, shown.text, !!result.stalled) || !!result.endedAskingTools,
+				unwritten: needsConclusionCall(result.stopReason, shown.text, !!result.stalled) || !!result.endedAskingTools, open: undefined,
 				empty: !!result.emptyAnswer
 			};
 		};
@@ -7595,7 +7595,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				if (options.extras) {
 					options.extras.job = new CentralAnswerJob(store, async no => file?.callText(no));
 				}
-				const { result, left } = await runCentralJob({
+				const { result, unwritten } = await runCentralJob({
 					transport: this.requestService, provider: mainProvider, answer, loop,
 					maxSteps: centralMaxSteps, timeLimitMs: limits.timeLimitMs,
 					maxWorkers: centralWorkers(this.instantiationService.invokeFunction(a => a.get(IConfigurationService)).getValue<unknown>(CENTRAL_TASKS_AT_THE_SAME_TIME_SETTING)),
@@ -7611,16 +7611,16 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					onChange: options.extras?.onIntent
 				}, store, cancellationTokenSource.token);
 				return {
-					result: { ...result, ...(left ? { progress: left } : {}) },
+					result: { ...result, progress: unwritten?.steps },
 					onToken: (t: string) => shown.place().write(t),
-					unwritten: isStoppedByLimit(result.stopReason) && result.job.tasks.length <= 1 && !answer.text.trim(),
+					unwritten: !!unwritten, open: unwritten?.open,
 					empty: !result.finalText.trim() && !answer.text.trim()
 				};
 			} finally {
 				store.dispose();
 			}
 		};
-		const { result, onToken, unwritten, empty } = await (oneLoop ? inOneLoop() : asJob());
+		const { result, onToken, unwritten, open, empty } = await (oneLoop ? inOneLoop() : asJob());
 		if (result.stopReason === 'error') {
 			throw unreachableFrom(result) ?? new Error(result.error || 'The AI model call failed.');
 		}
@@ -7636,6 +7636,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				options.extras.intent = answeredByConclusion(options.extras.intent);
 				options.extras.onIntent?.();
 			}
+		}
+		if (open) {
+			onToken(`\n\n${open}`);
 		}
 		// UI-187: an answer mostly in another language than the user's gets one rewrite (no tools) into the user's language
 		// (a job sends an answer in another language back itself)
