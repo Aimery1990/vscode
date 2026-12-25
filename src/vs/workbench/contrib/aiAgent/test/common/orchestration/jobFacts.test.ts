@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentToolOutcome } from '../../../common/agentLoop.js';
-import { claimState, tookOut, unreadableCommand, withLastQuote } from '../../../common/orchestration/checkText.js';
+import { claimState, looksBroken, tookOut, unreadableCommand, withLastQuote } from '../../../common/orchestration/checkText.js';
 import { callWords, diffsText, JobFacts } from '../../../common/orchestration/jobFacts.js';
 import { jobOfEvents } from '../../../common/orchestration/jobModel.js';
 import { jobEventsOf } from '../../../common/orchestration/jobLog.js';
@@ -160,6 +160,23 @@ suite('Agent engine: what the calls of a job really did', () => {
 		assert.deepStrictEqual([read, 'bash: -c: line 1: syntax error near unexpected token `)\'', 'zsh:1: unmatched "', 'clean.sh: line 3: syntax error near unexpected token `fi\'', 'SyntaxError: Unexpected token', '1 failed'].map(o => unreadableCommand(o)), [
 			'unexpected EOF while looking for matching `"\'', 'syntax error near unexpected token `)\'', 'unmatched "', undefined, undefined, undefined
 		]);
+	});
+
+	test('a test whose own script nobody can read is broken; that something is missing, or that the project has a mistake, is not', () => {
+		const at = '\n    at makeContextifyScript (node:internal/vm:194:14)';
+		const broken = [
+			`  File "<string>", line 1\n    print('a'\n         ^\nSyntaxError: '(' was never closed`, `  File "<stdin>", line 1\n    x = (\n        ^\nSyntaxError: '(' was never closed`,
+			`[eval]:1\nconst a = ;\n          ^\nExpression expected\n\nSyntaxError: Unexpected token ';'${at}`, `[stdin]:1\nconst a = ;\n          ^\n\nSyntaxError: Unexpected token ';'${at}`,
+			`file:///p/[eval1]:1\nconst a = ;\n          ^\n\nSyntaxError: Unexpected token ';'${at}`
+		];
+		const work = [
+			`Traceback (most recent call last):\n  File "<string>", line 1, in <module>\n    import bad\n  File "/p/bad.py", line 1\n    def f(:\n          ^\nSyntaxError: invalid syntax`,
+			`Traceback (most recent call last):\n  File "<string>", line 1, in <module>\nModuleNotFoundError: No module named 'ledger'`, `/p/bad.js:1\nconst a = ;\n          ^\n\nSyntaxError: Unexpected token ';'${at}`,
+			`node:internal/modules/cjs/loader:1372\n  throw err;\n  ^\n\nError: Cannot find module './nothere'\nRequire stack:\n- /p/[eval]${at}`, 'cat: report.md: No such file or directory',
+			`<anonymous_script>:1\n{\n\nSyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)\n    at JSON.parse (<anonymous>)\n    at [eval]:1:6`,
+			`file:///p/[eval1]:1\nimport {b} from './m.mjs'\n        ^\nSyntaxError: The requested module './m.mjs' does not provide an export named 'b'${at}`
+		];
+		assert.deepStrictEqual([broken.map(o => looksBroken(o, 1)), work.map(o => looksBroken(o, 1)), looksBroken('bash: pytest: command not found', 127)], [broken.map(() => true), work.map(() => false), true]);
 	});
 
 	test('files with Windows paths: the name, and what was read before the change', () => {

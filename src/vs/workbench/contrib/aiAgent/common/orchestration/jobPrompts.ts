@@ -6,7 +6,7 @@ import { isWindows } from '../../../../../base/common/platform.js';
 import { withLastQuote } from './checkText.js';
 import { gainOf, IJudgeReply } from './jobControl.js';
 import { JobFacts } from './jobFacts.js';
-import { CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, taskOf, taskOfId } from './jobModel.js';
+import { CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, taskOf, taskOfId } from './jobModel.js';
 import { isNotNeeded, openPoints, uncheckedPoints } from './jobText.js';
 import { bullets, cutMiddle, cutStart, oneLine, said, saidList, saidObjects, section, textKey, wordsOf } from './textParts.js';
 
@@ -101,12 +101,20 @@ function laterSteps(t: IJobTask, step: IJobStep, what: string): string {
 	return plan.includes(step) && later.length ? `What later steps do (${what}): ${later.map(s => s.title).join('; ')}` : '';
 }
 
+/** What stands before a step whose tests are written while the ones before it are still at work. */
+function earlierSteps(t: IJobTask, step: IJobStep): string {
+	const plan = planSteps(t);
+	const open = plan.slice(0, Math.max(0, plan.indexOf(step))).filter(s => !FINISHED_STEPS.includes(s.state));
+	return open.length ? section('WHAT IS DONE BEFORE THIS STEP (it is there when your tests run; the files below do not show all of it yet)', open.map(s => `${s.title}\n${bullets(s.expected)}`).join('\n')) : '';
+}
+
 function casesParts(job: IJob, t: IJobTask, step: IJobStep, m: IMaterial): string[] {
 	const alone = leafTasks(job).length === 1 && planSteps(t).length <= 1;
 	return [
 		theRequest(job), theRules(job), ...documentParts(m.documents),
 		alone ? '' : section('THE TASK (the step is one part of it)', `${t.title}\nWhy: ${t.why}\nDone when:\n${bullets(t.doneWhen)}`),
 		section('THE STEP', [step.title, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, step.files.length ? `Files: ${step.files.join(', ')}` : '', laterSteps(t, step, 'not there yet when your tests run')].filter(x => x).join('\n')),
+		earlierSteps(t, step),
 		...m.files.map(f => section(`FILE ${f.path} (as it is now)`, f.text)),
 		...m.missing.map(f => section(`FILE ${f} (as it is now)`, '(not there yet)')),
 		section('WHAT YOU MAY USE', [

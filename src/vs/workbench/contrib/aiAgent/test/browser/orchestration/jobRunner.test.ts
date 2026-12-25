@@ -133,6 +133,19 @@ suite('AI-07 the closed loop', () => {
 		assert.deepStrictEqual([(await none.run()).stopReason, none.count('judge'), none.count('again')], ['done', 1, 1]);
 	});
 
+	test('before the work: a file the step will make is no fault of the test, and what "holds already" but does not shows what the step brings', async () => {
+		const b: EngineBench = bench({ 'b.txt': 'old' }, {
+			planner: () => planOf([{ title: 'Make a red', done_when: ['a.txt says red', 'b.txt says new'], changes: ['a.txt', 'b.txt'] }]),
+			cases: () => ({ cases: [proof('a.txt says red', 'has a.txt red'), proof('b.txt says new', 'has b.txt new', { kind: 'still' }), proof('b.txt says new', 'npm test && has b.txt new', { kind: 'still' })] }),
+			work: { T1: [act(write('a.txt', 'red'), write('b.txt', 'new')), say('Both are written.')] }
+		}, {
+			testsOf: async () => ({ files: [], commands: ['npm test'] }),
+			runCheck: async c => { const r = [['a.txt', 'red'], ['b.txt', 'new']].filter(([f]) => c.includes(f)).every(([f, w]) => b.files.get(f) === w); return { exitCode: r ? 0 : 1, output: b.files.has('a.txt') ? 'no' : 'cat: a.txt: No such file or directory', changed: [], ms: 1 }; }
+		});
+		const r = await b.run();
+		assert.deepStrictEqual([r.stopReason, b.count('cases'), b.story('case_out'), b.story('got').slice(0, 2)], ['done', 1, ['out T1/S1/C3'], ['got T1/S1/C1 pass', 'got T1/S1/C2 pass']]);
+	});
+
 	test('REVISE of a test: it is taken out with the reason, written anew and run on the same work', async () => {
 		const b = bench({ 'a.txt': 'blue' }, {
 			cases: (_user, n) => ({ cases: [n ? proof('a.txt says red', 'has a.txt red', { replaces: 'C1' }) : proof('a.txt says red', 'has a.txt RED')] }),
