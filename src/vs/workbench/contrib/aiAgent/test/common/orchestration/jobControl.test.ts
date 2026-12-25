@@ -321,7 +321,7 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 	test('every reason to refuse it', () => {
 		const p = played([{ got: 'pass fail', next: 'Copy the names from the seating plan into the table', decision: 'retry' }, 'no fail:Expected_2 fail:SyntaxError no'], { cases: 'command command command look' });
 		const problems = (reply: Partial<IJudgeReply>, allow: readonly Decision[] = ['retry', 'revise', 'replan', 'block', 'abort'], rules?: string) => judgeProblems({ ...REPLY, ...reply }, p.job, p.task, p.step, p.attempt, allow, rules);
-		const noQuote = (id: string) => `${id}: the quote is not in the request or in Expected. A test case is wrong only when their words show it; else take it out of "wrong_cases".`;
+		const noQuote = (id: string) => `${id}: the quote is not in the request or in Expected. A test case is wrong only when their words show it: copy them exactly. When there are none, take the case out of "wrong_cases" and decide without it (then "revise" is only right when another case or Expected is wrong).`;
 		assert.deepStrictEqual({
 			good: problems({}),
 			notAllowed: problems({ decision: 'continue', why: '' }),
