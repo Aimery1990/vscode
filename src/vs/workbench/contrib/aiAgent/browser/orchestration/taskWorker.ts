@@ -8,6 +8,7 @@ import { WrapUpLimit } from '../../common/agentLongRun.js';
 import { parseJsonAnswer } from '../../common/aiAgentConfig.js';
 import { withLanguageRule } from '../../common/answerLanguage.js';
 import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
+import { isSameFile } from '../../common/fileProgress.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
 import { allowedDecisions, CONTROL, fallbackJudgment, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, JobFacts } from '../../common/orchestration/jobFacts.js';
@@ -17,6 +18,7 @@ import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, cu
 import { IJobSource, judgeRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
 import { JUDGE_PROMPT, WORKER_RULES } from '../../common/orchestration/rolePrompts.js';
 import { inOneLine } from '../../common/orchestration/textParts.js';
+import { importedFiles, isOwnCode, notImported, openPlaces, usersOfChanges } from '../../common/orchestration/usedElsewhere.js';
 import { notRunHead } from '../../common/notRun.js';
 import { acceptedMessage, acceptedText, blockedArgs, closingMessage, goOnMessage, IPlannedStep, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
@@ -117,6 +119,8 @@ export class TaskWorker {
 	private leaving = false;
 	/** The plan came back once, because it did not say how new code is called. */
 	private askedForCalls = false;
+	/** The places the worker was told about (openPlaces): each one once. */
+	private readonly toldPlaces = new Set<string>();
 	/** Why the plan before was given up, and the new way. Until there is a new plan. */
 	private givenUp: { readonly why: string; readonly next: string; readonly basis: string } | undefined;
 	/** The whole work is accepted; the Executor only commits or writes the final answer (`final`). */
@@ -396,7 +400,8 @@ export class TaskWorker {
 		if (this.closing) {
 			return this.closed(formed?.text ?? text, token, formed?.answer);
 		}
-		return this.settle(formed?.answer ? { by: 'tool', text: formed.text!, answer: formed.answer } : { by: 'text', text }, token);
+		const open = await this.openPlaces(token);
+		return open ? `${open} Then give your report again.` : this.settle(formed?.answer ? { by: 'tool', text: formed.text!, answer: formed.answer } : { by: 'text', text }, token);
 	}
 
 	/**
@@ -507,7 +512,11 @@ export class TaskWorker {
 					return { text: this.closing ? this.closingText({ ...this.closing, commit: [] }) : PLAN_FIRST, isError: true };
 				}
 				const r = stepArgs(call.args);
-				return typeof r === 'string' ? { text: r, isError: true } : reply({ by: 'tool', ...r });
+				if (typeof r === 'string') {
+					return { text: r, isError: true };
+				}
+				const open = await this.openPlaces(token);
+				return open ? { text: `${open} Then call ${SUBMIT_STEP_TOOL} again.`, isError: true } : reply({ by: 'tool', ...r });
 			}
 			case REPORT_BLOCKED_TOOL: {
 				const r = blockedArgs(call.args);
@@ -523,6 +532,10 @@ export class TaskWorker {
 			return reply({ by: 'blocked', kind: 'impossible', text: String(call.args.reason ?? '').trim() || 'No reason was given.' });
 		}
 		if (options.answerTool && call.name === options.answerTool) {
+			const open = this.closing ? undefined : await this.openPlaces(token);
+			if (open) {
+				return { text: `${open} Then give the answer again.`, isError: true };
+			}
 			// the host checks the form of the answer; then it is a report like any other
 			const formed = await this.worker.invokeTool(call, token, budget);
 			if (!formed.final) {
@@ -907,6 +920,35 @@ export class TaskWorker {
 			? (await this.host.points.since(attempt.before, paths)).map(f => ({ path: f.path, change: f.before === undefined ? 'created' : f.after === undefined ? 'deleted' : 'changed' }))
 			: paths.map(path => ({ path, change: 'changed' }));
 		this.store.add({ e: 'changed', on: step.id, n: attempt.n, files });
+	}
+
+	/**
+	 * What the program itself sees in the change before anything is tested: a function that is called and not imported, and
+	 * code that uses what is different now and that nobody looked at. The worker hears of each place once.
+	 */
+	private async openPlaces(token: CancellationToken): Promise<string | undefined> {
+		const { step, host } = this;
+		const { facts } = this.e;
+		const paths = [...new Set([...step?.attempts.flatMap(a => a.files.map(f => f.path)) ?? [], ...this.changedNow])];
+		const from = step?.attempts.find(a => a.before)?.before;
+		if (!from || !host.points || !paths.some(isOwnCode)) {
+			return undefined;
+		}
+		try {
+			const changes = await host.points.since(from, paths);
+			const now = changes.flatMap(c => isOwnCode(c.path) && c.after !== undefined ? [{ path: c.path, text: c.after }] : []);
+			const read = async (files: readonly string[]) => (await Promise.all([...new Set(files)].map(async path => ({ path, text: await host.readFile(path, token) ?? '' })))).filter(f => f.text);
+			const made = facts.changedPaths().filter(isOwnCode);
+			const lacking = (await Promise.all(now.map(async f => notImported(f, await read([...importedFiles(f), ...made])).map(l => ({ path: f.path, ...l }))))).flat();
+			const seen = (p: string) => paths.some(own => isSameFile(own, p)) || facts.knows(p) || facts.of().some(f => f.call.includes(p.split(/[\\/]/).pop()!));
+			const old = changes.filter(c => c.before !== undefined && isOwnCode(c.path)).map(c => c.path);
+			const uses = usersOfChanges(changes, await read((old.length ? await host.usersOf?.(old, token) ?? [] : []).filter(p => !seen(p))));
+			const isNew = (place: string) => !this.toldPlaces.has(place) && !!this.toldPlaces.add(place);
+			return token.isCancellationRequested ? undefined : openPlaces(lacking.filter(l => isNew(`${l.path} ${l.name}`)), uses.filter(u => isNew(`${u.path} ${u.of}`)));
+		} catch {
+			// (a help, no test: the tests say what is wrong)
+			return undefined;
+		}
 	}
 
 	/** What the step changed so far, over all its attempts (empty: nothing, or no copies are kept here). */

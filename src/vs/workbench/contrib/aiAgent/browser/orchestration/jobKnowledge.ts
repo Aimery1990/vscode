@@ -15,15 +15,16 @@ import { getTemplateFields } from '../../../customModules/common/templateYaml.js
 import { IAgentToolOutcome } from '../../common/agentLoop.js';
 import { parseAccessRefusal } from '../../common/aiAgentAccessRefusal.js';
 import { ICodingToolContext, LIST_FILES_TOOL, READ_FILE_TOOL, SEARCH_FILES_TOOL } from '../../common/codingTools.js';
-import { coveringTests, coveringTestsSearch, documentsNamedIn } from '../../common/deliveryCheck.js';
+import { coveringTests, coveringTestsSearch, documentsNamedIn, isTestFile } from '../../common/deliveryCheck.js';
 import { namesIn } from '../../common/orchestration/jobGraph.js';
 import { IJobSource } from '../../common/orchestration/jobPrompts.js';
 import { oneLine } from '../../common/orchestration/textParts.js';
+import { usersSearch } from '../../common/orchestration/usedElsewhere.js';
 import { ICheckCommandDeps, quoted } from './checkCommand.js';
 import { IJobHost } from './jobHost.js';
 
 /*
- * AI-07: what a host knows without a model (IJobHost.gather, testsOf, readFile): the tickets and files a request names,
+ * AI-07: what a host knows without a model (IJobHost.gather, testsOf, usersOf, readFile): the tickets and files a request names,
  * the project, its tests. Everything is read with the tools of the run, so its folders hold here too. Nobody is ever
  * asked: what may not be read freely stays out, and the Planner is told so, as it is told what is not there at all and
  * what was cut. The form of the texts was measured (docs/agent_engine/tools/intake_accuracy.py, known_text()).
@@ -47,11 +48,12 @@ export interface IJobKnowledgeDeps {
 	findFiles?(query: IReferenceQuery): Promise<readonly IReferenceAnswer[] | undefined>;
 }
 
-export function jobKnowledge(deps: IJobKnowledgeDeps): Pick<IJobHost, 'gather' | 'testsOf' | 'readFile'> {
+export function jobKnowledge(deps: IJobKnowledgeDeps): Pick<IJobHost, 'gather' | 'testsOf' | 'readFile'> & Required<Pick<IJobHost, 'usersOf'>> {
 	const files = new RunFiles(deps.files);
 	return {
 		gather: async token => await raceCancellation(gather(deps, files, token), token) ?? [],
 		testsOf: async (paths, token) => await raceCancellation(testsOf(files, paths, token), token) ?? { files: [], commands: [] },
+		usersOf: async (paths, token) => await raceCancellation(usersOf(files, paths, token), token) ?? [],
 		readFile: async (path, token) => (await files.read(files.full(path), token)).text
 	};
 }
@@ -72,7 +74,7 @@ const MOST = {
 	children: 20, dependencies: 6,
 	/** Fields of a very large ticket that are read one by one, and the characters of one. */
 	fields: 6, field: 200_000,
-	projects: 3, tests: 12, commands: 6, changed: 12
+	projects: 3, tests: 12, commands: 6, changed: 12, users: 30
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -340,6 +342,18 @@ async function testsOf(files: RunFiles, paths: readonly string[], token: Cancell
 	const [near, naming, commands] = await Promise.all([testsWithTheName(files, changed, token), testsThatName(files, changed, token), declaredTests(files, changed, token)]);
 	const tests = [...new Set([...near, ...naming])].filter(t => !changed.some(c => files.same(c, t))).slice(0, MOST.tests);
 	return { files: tests.map(t => files.shown(t)), commands: commands.length ? commands : await pythonTests(files, changed, token) };
+}
+
+/** The code files that import one of these. */
+async function usersOf(files: RunFiles, paths: readonly string[], token: CancellationToken): Promise<string[]> {
+	const changed = [...new Set(paths.map(p => files.full(p)))].filter(p => files.rootOf(p)).slice(0, MOST.changed);
+	const search = usersSearch(changed);
+	const roots = [...new Set(changed.map(p => files.rootOf(p)!))].slice(0, MOST.projects);
+	const found = search ? await Promise.all(roots.map(async folder => {
+		const r = await files.call(SEARCH_FILES_TOOL, { ...search, is_regex: true, case_sensitive: true, folder }, token);
+		return textsOf(r.data?.matches).flatMap(m => /^(.+?):\d+: /.exec(m)?.[1] ?? []).map(f => join(folder, f));
+	})) : [];
+	return [...new Set(found.flat())].filter(f => !isTestFile(f) && !changed.some(c => files.same(c, f))).slice(0, MOST.users).map(f => files.shown(f));
 }
 
 async function testsThatName(files: RunFiles, changed: readonly string[], token: CancellationToken): Promise<string[]> {

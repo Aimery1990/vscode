@@ -181,7 +181,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 	// (running a component also reads outputs, but it can run a script too: whoever only checks gets no such tool)
 	const readTools = tools.filter(t => t.name !== EXPLORE_TOOL && t.name !== RUN_COMPONENT_TOOL && run.onlyReads(t.name));
 	return {
-		gather: knowledge.gather, readFile: work?.readFile ?? knowledge.readFile, testsOf: work?.testsOf ?? knowledge.testsOf,
+		gather: knowledge.gather, readFile: work?.readFile ?? knowledge.readFile, testsOf: work?.testsOf ?? knowledge.testsOf, usersOf: work?.usersOf ?? knowledge.usersOf,
 		transport: deps.transport, provider: model.provider,
 		loop: {
 			systemPrompt: run.systemPrompt, tools, toolGroups: run.toolGroups, effort: c.agentEffort, reach: CARD_REACH, toolResultLimit: AI_AGENT_TOOL_RESULT_LIMIT,

@@ -59,13 +59,13 @@ export class JobFolders {
 	}
 }
 
-export interface IFolderWork extends Pick<IJobHost, 'readFile' | 'testsOf'> {
+export interface IFolderWork extends Pick<IJobHost, 'readFile' | 'testsOf'>, Required<Pick<IJobHost, 'usersOf'>> {
 	/** A role names a file or a folder as the plan does: the call with the place where it is. */
 	placed(call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolCall>;
 }
 
 /** What the program reads for a job, wherever its work is. `knowledge`: jobKnowledge() with this context. */
-export function workInFolders(folders: JobFolders, context: () => ICodingToolContext, knowledge: (context: () => ICodingToolContext) => Pick<IJobHost, 'readFile' | 'testsOf'>): IFolderWork {
+export function workInFolders(folders: JobFolders, context: () => ICodingToolContext, knowledge: (context: () => ICodingToolContext) => Pick<IFolderWork, 'readFile' | 'testsOf' | 'usersOf'>): IFolderWork {
 	const first = (folder: string | undefined) => (): ICodingToolContext => {
 		const ctx = context();
 		return folder === undefined ? ctx : { ...ctx, allowedFolders: [folder, ...ctx.allowedFolders.filter(f => f !== folder)] };
@@ -89,6 +89,10 @@ export function workInFolders(folders: JobFolders, context: () => ICodingToolCon
 			// (a file that is not there yet will be in this folder)
 			const tests = await knowledge(first(folder)).testsOf(paths.map((p, i) => found[i]?.path ?? (folder === undefined || isAbsolute(p) || p.startsWith('~') ? p : join(folder, p))), token);
 			return { ...tests, ...(folder !== undefined ? { folder } : {}) };
+		},
+		usersOf: async (paths, token) => {
+			const found = (await Promise.all(paths.map(p => find(p, token)))).flatMap(f => f ? [f.path] : []);
+			return knowledge(first(folders.of(found))).usersOf(found, token);
 		},
 		placed: async (call, token) => {
 			const { path, folder } = call.args;

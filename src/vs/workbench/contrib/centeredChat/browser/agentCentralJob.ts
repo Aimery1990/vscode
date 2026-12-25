@@ -227,6 +227,7 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 		},
 		readFile: async (path, token) => { await now(token); return work.readFile(path, token); },
 		testsOf: async (paths, token) => { await now(token); return work.testsOf(paths, token); },
+		usersOf: async (paths, token) => { await now(token); return work.usersOf(paths, token); },
 		worker: name => centralWorkerHost(d, store, name, mask, folders),
 		changes: call => changesOf(call),
 		get runCheck() {

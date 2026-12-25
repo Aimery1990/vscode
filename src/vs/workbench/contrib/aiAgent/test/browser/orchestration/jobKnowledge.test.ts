@@ -303,6 +303,16 @@ suite('AI-07 what a host knows without a model', () => {
 				['tests/test_cart.py', 'test/OrderTest.java', 'a/sum_test.go']);
 		});
 
+		test('the code that imports a file: no tests, not the file itself', async () => {
+			const usersOf = async (files: Record<string, string>, paths: readonly string[], ctx?: Partial<ICodingToolContext>) => (await setup(files, { ctx })).knowledge('x').usersOf(paths, None);
+			const files = {
+				'/p/src/cart.ts': `import x from './cart';`, '/p/src/shop.ts': `import {\n	a\n} from './cart.js';\nimport y from './cart';`, '/p/src/cart.test.ts': `import './cart';`, '/p/src/view.ts': 'cart.add();', '/p/notes.md': 'from cart',
+				'/p/app/week.py': 'from . import cart', '/q/x.ts': `const c = require('/p/src/cart');`, '/p/node_modules/m/a.ts': `import './cart';`
+			};
+			assert.deepStrictEqual([...await usersOf(files, ['src/cart.ts'])].sort(), ['app/week.py', 'src/shop.ts']);
+			assert.deepStrictEqual([await usersOf(files, ['notes.md']), await usersOf(files, ['/x/y.ts']), await usersOf(files, [])], [[], [], []]);
+		});
+
 		test('a protected folder is left out, and nobody is waited for', async () => {
 			const { knowledge, permissions, asked } = await setup({ '/p/cart.ts': '', '/p/tests/cart.test.ts': 'cart', '/p/tests/closed/cart.test.ts': 'cart', '/p/package.json': '{"scripts":{"test":"x"}}' });
 			await permissions.addEntry('/p/tests/closed', '/p');

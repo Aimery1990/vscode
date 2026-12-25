@@ -290,6 +290,24 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		});
 	});
 
+	test('before its step is tested, the worker hears once of a call without an import and of code nobody looked at that uses what is different', async () => {
+		const files = { 'a.txt': 'white', 'src/dates.js': 'function days(b) {\n	return [b];\n}\nmodule.exports = { days };', 'src/list.js': `const { days } = require('./dates');\nshow(days(1));`, 'src/other.js': `const { days } = require('./dates');\ndays(2);` };
+		const run = async (report: WorkTurn, ...look: WorkTurn[]) => {
+			const b = bench(files, {
+				planner: () => planOf([{ title: 'Write all', done_when: ['a.txt says red'], changes: ['a.txt', 'src/dates.js'] }]), cases: byLine,
+				work: { T1: [...look, act(write('src/dates.js', 'function days(b) {\n	return [b, b];\n}\nmodule.exports = { days };')), act(write('src/new.js', `const { x } = require('./dates');\ndays(3);`)), act(write('a.txt', 'red')), report, report, say('It is red.')] }
+			}, { usersOf: async paths => paths.includes('src/dates.js') ? ['src/list.js', 'src/other.js', 'src/new.js'] : [] });
+			assert.strictEqual((await b.run()).stopReason, 'done', b.story().join('\n'));
+			assert.strictEqual(b.story('attempt').length, 1, b.story().join('\n'));
+			return b.readBy('T1', 4 + look.length);
+		};
+		const lacks = '- src/new.js calls days(), which src/dates.js has, but it does not import it';
+		const uses = (file: string, line: string) => `- src/${file} uses days() of src/dates.js, which is different now, and nobody has looked at it yet:\n    2: ${line}`;
+		const [tool, text, looked] = [await run(act({ name: 'submit_step_result', args: { result: 'red', self_test: [] } })), await run(say('It is red.')), await run(say('It is red.'), act(read('src/list.js')))];
+		assert.deepStrictEqual([tool, text].map(t => [t.includes(lacks), t.includes(uses('list.js', 'show(days(1));')), t.includes(uses('other.js', 'days(2);'))]), [[true, true, true], [true, true, true]], tool);
+		assert.deepStrictEqual([tool.includes('Then call submit_step_result again.'), text.includes('Then give your report again.'), looked.includes('src/list.js uses'), looked.includes('src/other.js uses')], [true, true, false, true]);
+	});
+
 	test('a plan that makes new code and does not say how it is called comes back once', async () => {
 		const step = (calledLike: unknown) => ({ title: 'Write it', why: 'It is needed', expected: ['a.txt says red'], files: ['a.txt', '`lib/sum.js` (new)', 'lib/sum.test.js'], called_like: calledLike });
 		const run = async (second: unknown) => {
