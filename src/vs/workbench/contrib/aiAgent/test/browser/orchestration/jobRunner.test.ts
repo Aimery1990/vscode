@@ -263,7 +263,7 @@ suite('AI-07 the closed loop', () => {
 		});
 		const r = await b.run();
 		assert.deepStrictEqual(b.story('task', 'req_state', 'end'), [
-			'task T1 by plan: Write a', 'task T2 by plan: Write b', 'task T3 by acceptance: Repair: a.txt says red (has a.txt red)', 'task T4 by acceptance: c.txt says red', 'R1 met', 'end done'
+			'task T1 by plan: Write a', 'task T2 by plan: Write b', 'task T3 by acceptance: Repair: a.txt says red (has a.txt red)', 'task T4 by acceptance: Put right: c.txt says red', 'R1 met', 'end done'
 		]);
 		assert.deepStrictEqual([r.stopReason, b.files.get('a.txt'), b.files.get('c.txt'), b.count('accept'), r.job.requirements[0].why], ['done', 'red', 'red', 2, 'Not tried by running it: how it looks printed']);
 	});

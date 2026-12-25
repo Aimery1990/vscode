@@ -172,7 +172,11 @@ export class Acceptance {
 	}
 
 	private addMissing(m: { readonly what: string; readonly quote?: string; readonly requirement?: string }): string {
-		return this.addTask({ title: m.what, why: `It was asked for and is not there yet${m.quote ? `: "${m.quote}"` : ''}`, serves: m.requirement ? [m.requirement] : [], doneWhen: [m.what], changes: ['unknown'] });
+		// (the words name what is wrong: as a criterion they would ask for the fault itself)
+		return this.addTask({
+			title: `Put right: ${m.what}`, why: `The check of the finished work found this wrong or missing${m.quote ? `. It was asked for: "${m.quote}"` : ''}`, serves: m.requirement ? [m.requirement] : [],
+			doneWhen: [`This was found wrong or missing and is right now, as the request wants it: ${m.what}`], changes: ['unknown']
+		});
 	}
 
 	private addUndo(c: IReview['changed'][number]): string {
