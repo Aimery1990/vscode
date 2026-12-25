@@ -296,6 +296,29 @@ export class ReaderDocumentView extends Disposable {
 		this.updateCurrentPageFromScroll();
 	}
 
+	/** Jumps the PDF view to a 1-based page (the notes list "Go to page" calls this). */
+	gotoPage(page: number): void {
+		if (!this.pdfDoc) {
+			return;
+		}
+		const total = this.pdfDoc.numPages;
+		const target = Math.max(1, Math.min(Math.round(page), total));
+		this.pdfPage = target;
+		this.updatePageLabel();
+		this.options.onStateChange?.({ page: target });
+		const host = this.pdfPageHosts[target - 1];
+		if (host && this.content) {
+			this.content.scrollTop = host.offsetTop - this.toolbar.offsetHeight;
+		}
+		host?.scrollIntoView({ block: 'start' });
+		this.updateCurrentPageFromScroll();
+	}
+
+	/** The current PDF page label text (for a check or the console to read the page after a jump). */
+	get currentPageLabel(): string {
+		return (this.pageLabel.textContent || '').trim();
+	}
+
 	/** Sets the PDF zoom and re-renders every page that is kept rendered. */
 	private setPdfZoom(zoom: number): void {
 		const clamped = Math.max(PDF_ZOOM_MIN, Math.min(PDF_ZOOM_MAX, Math.round(zoom * 100) / 100));

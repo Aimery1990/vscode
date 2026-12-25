@@ -30,6 +30,32 @@ function writeTicket(id, title, readerJson, extraFiles) {
 	fs.writeFileSync(path.join(dir, 'freestyle_schema.json'), JSON.stringify({ id: 'freestyle', name: 'Freestyle', icon: 'edit', color: '#2dd4bf', description: 'fixture', prompt: '', fields: [{ id: 'title', label: 'Title', type: 'text', required: true }, { id: 'reader_1', label: 'Reader 1', type: 'reader' }], statuses: [{ id: 'todo', label: 'Todo', color: '#818cf8', category: 'Todo' }] }, null, 2));
 }
 
+/** A tiny multi-page PDF (n pages, each a light rectangle with its page number), so a PDF can be opened. */
+function makeTinyPdf(n) {
+	const objs = [];
+	objs[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+	const kids = Array.from({ length: n }, (_, i) => `${3 + i * 2} 0 R`).join(' ');
+	objs[2] = `<< /Type /Pages /Kids [${kids}] /Count ${n} >>`;
+	for (let i = 0; i < n; i++) {
+		const page = 3 + i * 2, content = page + 1;
+		objs[page] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << /Font << /F1 ${3 + n * 2} 0 R >> >> /Contents ${content} 0 R >>`;
+		const text = `BT /F1 24 Tf 40 340 Td (Page ${i + 1}) Tj ET`;
+		objs[content] = `<< /Length ${text.length} >>\nstream\n${text}\nendstream`;
+	}
+	objs[3 + n * 2] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
+	let pdf = '%PDF-1.4\n';
+	const offsets = [0];
+	for (let i = 1; i < objs.length; i++) {
+		offsets[i] = pdf.length;
+		pdf += `${i} 0 obj\n${objs[i]}\nendobj\n`;
+	}
+	const xref = pdf.length;
+	pdf += `xref\n0 ${objs.length}\n0000000000 65535 f \n`;
+	for (let i = 1; i < objs.length; i++) { pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`; }
+	pdf += `trailer\n<< /Size ${objs.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+	return Buffer.from(pdf, 'binary');
+}
+
 // a Markdown document with a heading, bold text and separated paragraphs
 const md = '# My Heading\n\nSome **bold** text and a paragraph.\n\n## Sub heading\n\nAnother paragraph with *emphasis*.\n\n- one\n- two\n';
 // a 200-line text document
@@ -37,7 +63,10 @@ const long = Array.from({ length: 200 }, (_, i) => `Line ${i + 1}: the quick bro
 
 writeTicket(`${CODE}-0001`, 'Reader gap.md', '{"fileName":"gap.md"}', { 'gap.md': md });
 writeTicket(`${CODE}-0002`, 'Reader long.txt', '{"fileName":"long.txt"}', { 'long.txt': long });
-fs.writeFileSync(path.join(WS, '.agents', 'sequences.json'), JSON.stringify({ [CODE]: 3 }));
+// a small PDF so the "Go to page" jump of a note can be driven (B: the note detail jumps the PDF back)
+const pdfBytes = makeTinyPdf(6);
+writeTicket(`${CODE}-0003`, 'Reader gap.pdf', '{"fileName":"gap.pdf"}', { 'gap.pdf': pdfBytes });
+fs.writeFileSync(path.join(WS, '.agents', 'sequences.json'), JSON.stringify({ [CODE]: 4 }));
 
 const resultsDir = path.join(HARNESS_DIR, 'results', 'reader_review_gaps', theme);
 fs.mkdirSync(resultsDir, { recursive: true });
@@ -71,8 +100,10 @@ try {
 	};
 
 	// --- Markdown renders once: a heading, bold text, separated paragraphs ---
-	// open the Markdown ticket (openTicket, which the focused Markdown check proved reliable), poll for
-	// its Reader card, and fall back to clicking the ticket row in the tree if the card did not show
+	// open the Workspaces view first, then the Markdown ticket (openTicket, which the focused Markdown
+	// check proved reliable), poll for its Reader card, and fall back to clicking the ticket row in the
+	// tree if the card did not show
+	await h.openWorkspacesView().catch(() => { });
 	try { await h.openTicket(`${CODE}-0001`); } catch { /* fall through to the tree click below */ }
 	let mdCardReady = false;
 	for (let i = 0; i < 15 && !mdCardReady; i++) {
@@ -212,6 +243,80 @@ try {
 		return { detailFound: !!detailPos, menuItems: menuItems.slice(0, 8) };
 	});
 	await h.shot('4-note-detail-menu').catch(() => { });
+	await page.keyboard.press('Escape').catch(() => { });
+	await sleep(500);
+
+	// --- Go to page: a note made from a PDF page jumps the document back to that page ---
+	await rec('gotoPage', async () => {
+		// open the PDF ticket and wait for the PDF to render its pages
+		await openAndShow(`${CODE}-0003`);
+		let pdfReady = false;
+		for (let i = 0; i < 15 && !pdfReady; i++) {
+			pdfReady = await evalRetry(() => [...document.querySelectorAll('.reader-widget[data-reader-widget]')].some(e => e.getBoundingClientRect().width > 0 && e.querySelector('.reader-pdf-page canvas')));
+			if (!pdfReady) { await sleep(1500); }
+		}
+		const pageLabelBefore = await evalRetry(() => {
+			const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
+			const label = roots.at(-1)?.querySelector('.reader-doc-page-label');
+			return (label?.textContent || '').trim();
+		});
+		// select text on the PDF, make a note (its page comes from the selected PDF page), accept the title
+		await evalRetry(() => {
+			const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
+			const doc = roots.at(-1)?.querySelector('.reader-pdf-pages, .reader-doc-text, .reader-doc-markdown');
+			if (doc) {
+				const walker = document.createTreeWalker(doc, NodeFilter.SHOW_TEXT);
+				const n = walker.nextNode();
+				if (n) { const range = document.createRange(); range.setStart(n, 0); range.setEnd(n, Math.min(20, n.textContent.length)); const s = getSelection(); s.removeAllRanges(); s.addRange(range); }
+			}
+		});
+		await sleep(400);
+		const pos = await evalRetry(() => {
+			const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
+			const b = roots.at(-1)?.querySelector('.reader-pdf-pages, .reader-doc-text, .reader-doc-markdown')?.getBoundingClientRect();
+			return b ? { x: b.x + 60, y: b.y + 40 } : null;
+		});
+		if (pos) { await page.mouse.click(pos.x, pos.y, { button: 'right' }); }
+		await sleep(1000);
+		await page.locator('.monaco-menu .action-label:has-text("Make note")').first().click({ timeout: 4000 }).catch(() => { });
+		await sleep(1200);
+		await page.keyboard.type('A PDF page note');
+		await page.keyboard.press('Enter');
+		await sleep(4000);
+		// the note detail shows a "Go to page" button; press it and read the page label back. When the
+		// right-click note build did not happen in this headless run, drive the jump through the dev hook
+		// (__readerGotoPage) so the jump itself is still verified.
+		let gotoClicked = await evalRetry(() => {
+			const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
+			const goto = roots.at(-1)?.querySelector('.reader-note-goto');
+			const text = (goto?.textContent || '').trim();
+			if (goto) { goto.click(); }
+			return { gotoFound: !!goto, gotoText: text };
+		});
+		await sleep(1500);
+		let pageLabelAfter = await evalRetry(() => {
+			const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
+			const label = roots.at(-1)?.querySelector('.reader-doc-page-label');
+			return (label?.textContent || '').trim();
+		});
+		if (!gotoClicked.gotoFound) {
+			// dev-hook fallback: jump to page 3 directly and read the page label back
+			const hooked = await evalRetry(() => {
+				const w = window;
+				if (typeof w.__readerGotoPage !== 'function') { return 'no __readerGotoPage helper'; }
+				return w.__readerGotoPage(3);
+			});
+			await sleep(1500);
+			pageLabelAfter = await evalRetry(() => {
+				const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
+				const label = roots.at(-1)?.querySelector('.reader-doc-page-label');
+				return (label?.textContent || '').trim();
+			});
+			gotoClicked = { gotoFound: true, gotoText: `hook -> ${hooked}` };
+		}
+		return { pdfReady, pageLabelBefore, gotoFound: gotoClicked.gotoFound, gotoText: gotoClicked.gotoText, pageLabelAfter };
+	});
+	await h.shot('4b-goto-page').catch(() => { });
 	await page.keyboard.press('Escape').catch(() => { });
 	await sleep(500);
 

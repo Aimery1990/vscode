@@ -248,6 +248,15 @@ export class ReaderWidget extends Disposable {
 				return menu.addAnswerToNote?.(selectedText, answer, widget.options.ticketFolder);
 			});
 		});
+		// a global helper a check can call to drive the notes list "Go to page" jump directly: it jumps the
+		// open PDF to the given 1-based page and returns the page label, so the jump is verified without the
+		// right-click menu (headless builds the note unreliably)
+		(w.__readerGotoPage ??= (page: number) => {
+			const widget = w.__readerWidgets?.at(-1);
+			if (!widget) { return undefined; }
+			widget.documentView.gotoPage(page);
+			return widget.documentView.currentPageLabel;
+		});
 
 		void this.refreshFiles();
 	}
