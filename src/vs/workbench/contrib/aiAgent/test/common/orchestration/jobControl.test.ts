@@ -259,15 +259,20 @@ suite('AI-07 jobControl: which decisions are open', () => {
 			first: allowed([look('fail:a fail:b')]),
 			other: allowed([look('fail:a fail:b'), look('fail:a fail:c')]),
 			same: allowed([look('fail:a fail:b'), look('fail:a fail:b')]),
-			notTested: allowed([1, 2, 3, 4].map(() => look(''))),
-			notTestedFiveTimes: allowed([1, 2, 3, 4, 5].map(() => look(''))),
+			// (who reads for hours has nothing to test yet: that is no failed try)
+			notTested: allowed(Array.from({ length: 20 }, () => look(''))),
+			reportedAfterThem: allowed([look(''), look(''), look('fail:a fail:b'), { got: 'fail:a fail:b' }]),
+			testedFiveTimes: allowed([1, 2, 3, 4, 5].map(n => look(`fail:a${n} fail:b${n}`))),
+			sentBackTwice: allowed([{ ...look('fail:a fail:b'), decision: 'retry' }, { ...look('fail:a fail:c'), decision: 'retry' }, look('fail:a fail:d')]),
 			stall: allowed([look('open open', 'stall')])
 		}, {
 			first: 'continue retry revise replan block',
-			other: 'continue revise replan block',
-			same: 'revise replan block',
-			notTested: 'continue revise replan block',
-			notTestedFiveTimes: 'revise replan block',
+			other: 'continue retry revise replan block',
+			same: 'retry revise replan block',
+			notTested: 'continue retry revise replan block',
+			reportedAfterThem: 'retry revise replan block',
+			testedFiveTimes: 'retry revise replan block',
+			sentBackTwice: 'continue revise replan block',
 			stall: 'retry revise replan block'
 		});
 	});

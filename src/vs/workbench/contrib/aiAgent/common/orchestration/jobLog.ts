@@ -41,7 +41,7 @@ const RESULTS = wordsOf<CaseResult>({ pass: true, fail: true, unclear: true, not
 const BLOCKED = wordsOf<BlockedKind>({ user: true, dependency: true, environment: true, impossible: true });
 
 const FIELDS: { readonly [K in Exclude<JobEventKind, 'action'>]: Fields<K> } = {
-	start: { id: 'text', round: 'number', request: 'text', model: 'text?' },
+	start: { id: 'text', round: 'number', request: 'text', model: 'text?', rules: 'text?' },
 	phase: { phase: wordsOf<JobPhase>({ planning: true, working: true, accepting: true, writing: true, ended: true }) },
 	goal: { goal: 'text', constraints: 'texts', commits: 'flag?' },
 	question: { id: 'id', question: 'text', assume: 'text?', task: 'id?' },
@@ -250,7 +250,7 @@ export class JobLogReader {
 		const ms = num(l.duration_ms);
 		const ev: EventOf<'action'> = {
 			e: 'action', at: l.at, on, n, no, tool: str(l.tool) ?? had?.tool ?? '', target: str(l.target) ?? had?.target ?? '', ...(why !== undefined ? { why } : {}), state,
-			...(ms !== undefined ? { ms } : {}), ...(Array.isArray(l.changed) ? { changed: l.changed.filter((x): x is string => typeof x === 'string') } : {})
+			...(ms !== undefined ? { ms } : {}), ...(str(l.not_run) ? { notRun: str(l.not_run)!.split(': ')[0] } : {}), ...(Array.isArray(l.changed) ? { changed: l.changed.filter((x): x is string => typeof x === 'string') } : {})
 		};
 		if (state === 'running') {
 			this.running.set(no, ev);

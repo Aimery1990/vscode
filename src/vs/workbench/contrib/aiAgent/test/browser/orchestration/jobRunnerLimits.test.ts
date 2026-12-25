@@ -245,6 +245,19 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		assert.deepStrictEqual([b.story('case')[0], b.store.job.tasks[0].steps[0].cases[0].what, b.count('check') > 0], ['case T1/S1/C1 new look by verifier', 'a.txt: The color is there', true]);
 	});
 
+	test('a point of a change that asks something of the answer: the Verifier reads what the worker says', async () => {
+		const said = 'The rule was missing. It is red now.';
+		const b = bench({ 'a.txt': 'blue' }, {
+			planner: () => planOf([{ title: 'Make it red', done_when: ['a.txt says red', 'the answer names the fault'], changes: ['a.txt'] }]),
+			cases: () => ({ cases: [proof('a.txt says red', 'has a.txt red'), { covers: 'the answer names the fault', what: 'The answer names the fault', kind: 'new', how: 'look' }] }),
+			check: user => ({ results: [...user.matchAll(/^(C\d+): /gm)].map(m => ({ id: m[1], got: 'pass', why: 'It says so', evidence: 'The rule was missing' })), false_claim: '', wrong_language: false }),
+			work: { T1: [act(write('a.txt', 'red')), say(said)] }
+		});
+		const r = await b.run();
+		assert.ok(b.readBy('check', 0).includes(`it proves nothing) ===\n${said}`), b.readBy('check', 0));
+		assert.deepStrictEqual([r.stopReason, r.finalText, b.story('got').filter(l => l.includes('C2'))], ['done', said, ['got T1/S1/C2 pass']]);
+	});
+
 	test('tests that are still being written for a step that never begins: the call ends with the work', async () => {
 		let open = 0;
 		const b: EngineBench = bench({ 'a.txt': 'white', 'b.txt': 'white' }, {
@@ -299,6 +312,18 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		const b = bench({ 'a.txt': 'blue' }, { judge: () => judged('retry'), work: { T1: [act(write('a.txt', 'green')), act(answer('green')), act(write('a.txt', 'red')), act(answer('red'))] } }, { options: { maxWorkers: 1, verifyAnswersByReading: false, answerTool: 'answer' } });
 		const r = await b.run();
 		assert.deepStrictEqual([r.stopReason, r.answer, b.story('judge')], ['done', { word: 'red' }, ['judge: retry, none', 'rule: continue, progress']], b.story().join('\n'));
+	});
+
+	test('the form the card asks for, given as a text: it is taken when it fits, else the worker is asked for it', async () => {
+		const card = (...turns: WorkTurn[]) => bench({ 'a.txt': 'blue' }, { work: { T1: [act(write('a.txt', 'red')), ...turns] } }, { options: { maxWorkers: 1, verifyAnswersByReading: false, answerTool: 'answer' } });
+		const fits = card(say('```json\n{ "word": "red" }\n```'));
+		assert.deepStrictEqual([(await fits.run()).answer, fits.count('T1')], [{ word: 'red' }, 2]);
+		const asked = card(say('It is red now.'), act({ name: 'answer', args: { answer: { word: 'red' } } }));
+		assert.deepStrictEqual([(await asked.run()).answer, asked.readBy('T1', 2).includes('Give it by calling answer.')], [{ word: 'red' }, true]);
+		// it never comes in that form: the run still ends
+		const never = card(...Array.from({ length: 9 }, () => say('It is red now.')));
+		const r = await never.run();
+		assert.deepStrictEqual([r.answer, r.finalText.includes('It is red now.'), never.count('T1') < 9], [undefined, true, true]);
 	});
 
 	test('a commit that was asked for: the worker is told once what is not committed yet', async () => {

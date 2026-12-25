@@ -240,7 +240,7 @@ export function changedNames(changed: readonly string[]): string[] {
 const ACTION_STATES: Readonly<Record<IJobAction['state'], string>> = { running: 'running', ok: 'ok', failed: 'failed', blocked: 'not run' };
 
 function actionLine(a: IJobAction): string {
-	return `${a.no}. ${actionWords(a)} (${[ACTION_STATES[a.state], a.ms !== undefined ? formatRunDuration(a.ms) : ''].filter(Boolean).join(', ')})${a.why ? `: ${oneLine(a.why)}` : ''}`;
+	return `${a.no}. ${actionWords(a)} (${[a.notRun?.toLowerCase() ?? ACTION_STATES[a.state], a.ms !== undefined ? formatRunDuration(a.ms) : ''].filter(Boolean).join(', ')})${a.why ? `: ${oneLine(a.why)}` : ''}`;
 }
 
 function reportFields(a: IJobAttempt): { text?: string; lines: string[] } {

@@ -14,7 +14,7 @@ import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { EXPLORE_MAX_PARALLEL, EXPLORE_TOOL } from '../../common/exploreTool.js';
 import { IIntentTimeline } from '../../common/intentPlan.js';
 import { CARD_REACH } from '../../common/modelReach.js';
-import { JobEvent, JobStore } from '../../common/orchestration/jobModel.js';
+import { JobEvent, JobStore, rulesKey } from '../../common/orchestration/jobModel.js';
 import { timelineOfJob } from '../../common/orchestration/jobTimeline.js';
 import { PROTECTED_NOT_RECORDED, PROTECTED_ON_CONTINUE } from '../../common/protectedRecord.js';
 import type { IAiAgentCardDeps, IAiAgentCardRunInput, ICardRun, ICardWorkerEnd } from '../aiAgentCardRunner.js';
@@ -56,12 +56,16 @@ const CHECKS = 'checks';
 const PROGRAMS = ['node', 'python3', 'git', 'jq', 'curl'];
 let programs: Promise<string | undefined> | undefined;
 
+/** What the Rules of the card and the instruction files of the project say. */
+const rulesOf = (input: Pick<IAiAgentCardRunInput, 'instructions' | 'instructionFiles'>) => [input.instructions, input.instructionFiles].filter(x => x?.trim()).join('\n\n') || undefined;
+
 /** The job Continue goes on with. Undefined: there is none (an older run, its log is gone), or the user wants something else by now. */
-export async function earlierJob(input: Pick<IAiAgentCardRunInput, 'goal' | 'resume' | 'jobOf'>): Promise<IEarlierJob | undefined> {
+export async function earlierJob(input: Pick<IAiAgentCardRunInput, 'goal' | 'instructions' | 'instructionFiles' | 'resume' | 'jobOf'>): Promise<IEarlierJob | undefined> {
 	const ref = input.resume?.job;
 	const events = ref && await input.jobOf?.(ref).catch(() => undefined);
-	const request = events?.filter(ev => ev.e === 'start').at(-1);
-	return events && request?.e === 'start' && request.request === input.goal ? { events, left: input.resume!.tasks ?? {} } : undefined;
+	const start = events?.filter(ev => ev.e === 'start').at(-1);
+	const same = start?.e === 'start' && start.request === input.goal && (start.rules === undefined || start.rules === rulesKey(rulesOf(input)));
+	return events && same ? { events, left: input.resume!.tasks ?? {} } : undefined;
 }
 
 /** The job as Continue finds it again. */
@@ -176,7 +180,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		limits: { maxSteps: c.agentMaxSteps ?? Number.POSITIVE_INFINITY, timeLimitMs: c.agentTimeLimitSec ? c.agentTimeLimitSec * 1000 : undefined, maxTotalTokens: c.agentMaxTokens },
 		options: { maxWorkers: aiAgentWorkers(c.agentParallel), verifyAnswersByReading: false, cannotTool: GOAL_NOT_REACHED_TOOL, ...(json ? { answerTool: SUBMIT_FINAL_ANSWER_TOOL } : {}) },
 		request: input.goal, ...earlierWork(input, run, !!o.earlier), language: run.cardLanguage,
-		rules: [input.instructions, input.instructionFiles].filter(x => x?.trim()).join('\n\n') || undefined,
+		rules: rulesOf(input),
 		...(o.earlier ? { earlier: o.earlier.events, leftAt: task => whereLeft(o.earlier!.left[task]) } : {}),
 		worker: (name, role) => {
 			const w = run.makeWorker(name, role, true);

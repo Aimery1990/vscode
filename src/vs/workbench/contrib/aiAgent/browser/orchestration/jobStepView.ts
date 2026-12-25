@@ -315,7 +315,7 @@ export const CALL_NOT_SAVED = 'The text of this call was not saved: it touched a
 export const callKey = (no: number) => `c:${no}`;
 
 /** The state of a call when it is not simply done. */
-export const callStateWords = (s: IJobScreen, a: IJobAction) => ({ running: s.live ? 'running' : 'interrupted', ok: '', failed: 'failed', blocked: 'not run' })[a.state];
+export const callStateWords = (s: IJobScreen, a: IJobAction) => ({ running: s.live ? 'running' : 'interrupted', ok: '', failed: 'failed', blocked: a.notRun?.toLowerCase() ?? 'not run' })[a.state];
 
 /** One tool call; opened: the whole call and its result. `on`: the list of all calls says where each one was made. */
 export function callRow(s: IJobScreen, a: IJobAction, on?: { readonly key: string; readonly place: string; readonly words: string }): IKeyedPart {

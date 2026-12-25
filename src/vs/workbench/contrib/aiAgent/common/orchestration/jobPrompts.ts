@@ -257,6 +257,8 @@ export interface ICheckReply {
 export interface ICheckMaterial {
 	/** The text to check; undefined: the work itself is looked at. */
 	readonly text?: string;
+	/** Beside the work: what its worker says at the end. */
+	readonly report?: string;
 	readonly facts: JobFacts;
 	/** What the step changed. */
 	readonly diff?: string;
@@ -275,7 +277,8 @@ export function checkRequest(job: IJob, t: IJobTask | undefined, step: IJobStep 
 		section('WHAT ITS TOOLS GAVE (the newest first)', o.facts.gave(t?.id, LIMITS.gave)),
 		section('WHAT IS CHANGED', cutMiddle(o.diff ?? '', LIMITS.diff)),
 		o.text !== undefined && o.language ? section('ANSWER LANGUAGE', `${o.language} (the user's language)`) : '',
-		section('THE ANSWER', cutMiddle(o.text ?? '', LIMITS.answer))
+		section('THE ANSWER', cutMiddle(o.text ?? '', LIMITS.answer)),
+		section('WHAT THE WORKER ANSWERS (for a point that asks something of the answer; of the work itself it proves nothing)', cutMiddle(o.report ?? '', LIMITS.answer))
 	], `Check every point now (JSON only).${write('"why"', o.language)}`);
 }
 

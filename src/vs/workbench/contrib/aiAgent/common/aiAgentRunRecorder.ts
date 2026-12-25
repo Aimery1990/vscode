@@ -82,6 +82,8 @@ export interface IRunLogPlace {
 	readonly attempt?: number;
 	/** The number of the call in the whole job. */
 	readonly no?: number;
+	/** What the call is made on, when it begins. */
+	readonly target?: string;
 }
 
 /** What belongs to one conversation: a run has one, a job one per worker. */
@@ -218,7 +220,7 @@ export class AiAgentRunRecorder {
 		if (entry) {
 			this.unjudged.set(entry, n);
 		}
-		const where = { ...this.at(place), ...(place ? { target: this.targets.get(place.no ?? 0) } : {}) };
+		const where = { ...this.at(place), ...(place ? { target: place.target ?? this.targets.get(place.no ?? 0) } : {}) };
 		const base: Record<string, unknown> = {
 			step: n, turn, ...where, ...(entry ? { card_step: entry.no, item: entry.item, item_title: this.items?.get(entry.item)?.title } : {}), tool: call.name, why: entry?.why ?? call.why, expected: entry?.expect,
 			...(entry?.auto?.length ? { not_given_by_agent: entry.auto } : {}), model: this.model, ...(first ? { model_ms: talk.modelMs } : {})

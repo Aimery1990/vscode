@@ -4,6 +4,7 @@
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { AgentLoopEvent, AgentStopReason, IAgentLoopResult, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
+import { parseJsonAnswer } from '../../common/aiAgentConfig.js';
 import { withLanguageRule } from '../../common/answerLanguage.js';
 import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
@@ -13,6 +14,7 @@ import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../
 import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, outcomeOf, planSteps, ReportBy, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
 import { IJobSource, judgeRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
 import { JUDGE_PROMPT, WORKER_RULES } from '../../common/orchestration/rolePrompts.js';
+import { notRunHead } from '../../common/notRun.js';
 import { acceptedMessage, acceptedText, blockedArgs, closingMessage, goOnMessage, IPlannedStep, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
@@ -111,6 +113,8 @@ export class TaskWorker {
 	/** The whole work is accepted; the Executor only commits or writes the final answer (`final`). */
 	private closing: { readonly final: boolean; readonly commit: readonly string[]; asked: boolean; turns: number } | undefined;
 	private planRefused = 0;
+	/** Texts that were no answer in the form the card asks for. */
+	private unformed = 0;
 	/** The name of the loop that runs now: a new conversation counts its turns and tokens from 0 (JobBudget). */
 	private loop = '';
 	private loops = 0;
@@ -309,7 +313,7 @@ export class TaskWorker {
 			}
 			case 'tool_call': case 'tool_result': case 'sent_back': {
 				const { id, no } = this.numbered(ev.call);
-				this.worker.onEvent({ ...ev, call: { ...ev.call, id } }, this.place(no));
+				this.worker.onEvent({ ...ev, call: { ...ev.call, id } }, { ...this.place(no), ...(ev.kind === 'tool_call' ? { target: this.host.mask(callWords(ev.call)) } : {}) });
 				return;
 			}
 		}
@@ -360,17 +364,38 @@ export class TaskWorker {
 			// (an empty reply: the loop asks for an answer once by itself)
 			return undefined;
 		}
-		if (this.closing) {
-			return this.closed(text, token);
-		}
-		if (!this.step) {
+		if (!this.step && !this.closing) {
 			if (++this.planRefused <= 1) {
 				return PLAN_FIRST;
 			}
 			// it wants to answer instead of planning: one step, and this is its report
 			this.planByProgram();
 		}
-		return this.settle({ by: 'text', text }, token);
+		const formed = await this.formed(text, token);
+		if (formed?.say !== undefined) {
+			return formed.say;
+		}
+		if (this.closing) {
+			return this.closed(formed?.text ?? text, token, formed?.answer);
+		}
+		return this.settle(formed?.answer ? { by: 'tool', text: formed.text!, answer: formed.answer } : { by: 'text', text }, token);
+	}
+
+	/**
+	 * A card that asks for a fixed form gets a text where its answer is due: it is taken when it has that form, else the
+	 * Executor is asked for it (twice; then the text is checked as it is, and the card says that its answer is not valid).
+	 */
+	private async formed(text: string, token: CancellationToken): Promise<{ readonly say?: string; readonly text?: string; readonly answer?: IReported['answer'] } | undefined> {
+		const { answerTool } = this.host.options;
+		if (!answerTool || !this.place().answers || (this.closing && !this.closing.final)) {
+			return undefined;
+		}
+		const { value, error } = parseJsonAnswer(text);
+		const got = error === undefined ? await this.worker.invokeTool({ id: `${this.task.id}/form/${this.unformed}`, name: answerTool, args: { answer: value } }, token) : undefined;
+		if (got?.final) {
+			return { text: JSON.stringify(value, null, 2), answer: { value } };
+		}
+		return ++this.unformed <= 2 ? { say: `${got?.text ?? `Your answer was not accepted: ${error}.`} Give it by calling ${answerTool}.` } : undefined;
 	}
 
 	// ----- the tools -----
@@ -419,7 +444,7 @@ export class TaskWorker {
 		}
 		const files = outcome.changedFiles ?? [];
 		const changed = [...new Set([...files, ...(outcome.made ?? [])])];
-		this.store.add({ ...at, state: outcome.blocked || outcome.notRun ? 'blocked' : outcome.isError || outcome.commandFailed ? 'failed' : 'ok', ms: Date.now() - started, ...(changed.length ? { changed } : {}) });
+		this.store.add({ ...at, state: outcome.blocked || outcome.notRun ? 'blocked' : outcome.isError || outcome.commandFailed ? 'failed' : 'ok', ms: Date.now() - started, ...(changed.length ? { changed } : {}), ...(outcome.notRun ? { notRun: notRunHead(outcome.notRun) } : {}) });
 		files.forEach(f => this.changedNow.add(f));
 		this.changedSinceCheck ||= changed.length > 0 || !!outcome.commits?.length;
 		this.e.facts.add(this.task.id, call, outcome, no, !changes);

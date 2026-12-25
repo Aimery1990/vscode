@@ -26,6 +26,8 @@ export interface IJobPlace {
 	readonly attempt?: number;
 	/** tool_call / tool_result: the number of the call in the whole job, over all workers and rounds. */
 	readonly no?: number;
+	/** tool_call: what it is made on, in a few words. */
+	readonly target?: string;
 	/** The text of this conversation is the answer the user reads: a job of one task, or the final answer. */
 	readonly answers?: boolean;
 }
