@@ -42,6 +42,8 @@ export interface IRoleReply<T> {
 	readonly text: string;
 	/** look(): what its tool calls gave, as the model read it (a quote is checked against it). */
 	readonly seen?: readonly string[];
+	/** The call itself failed (no connection, an error of the server): the model did not answer, which is no wrong answer. */
+	readonly failed?: boolean;
 	/** The model could not be reached: no other call will get an answer now (IAgentLoopResult.unreachable). */
 	readonly unreachable?: boolean;
 }
@@ -154,7 +156,7 @@ export class RoleCalls {
 
 		const error = token.isCancellationRequested ? ROLE_STOPPED : value !== undefined ? undefined : whyNoValue(r, problem);
 		store.add({ e: 'use', role: o.role, what: o.what, task: o.task, on: o.on, model: provider.model, calls: r.steps, input: r.usage.input, output: r.usage.output, ms: Date.now() - startedAt, ...(error !== undefined ? { error } : {}) });
-		return { ...(error !== undefined ? { error } : { value }), text, ...(seen.length ? { seen } : {}), ...(r.unreachable ? { unreachable: true } : {}) };
+		return { ...(error !== undefined ? { error } : { value }), text, ...(seen.length ? { seen } : {}), ...(error !== undefined && r.stopReason === 'error' ? { failed: true } : {}), ...(r.unreachable ? { unreachable: true } : {}) };
 	}
 
 	/** `<worker>/<id of the model>`; with a counter when the job had it already. */

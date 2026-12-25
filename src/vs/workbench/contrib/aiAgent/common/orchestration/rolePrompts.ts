@@ -130,6 +130,7 @@ export const WRITER_PROMPT = `You write the final answer to the user. Others did
 /** What every Executor gets after the system prompt of its place. */
 export const WORKER_RULES = `HOW THIS WORK IS DONE
 - You do one task: all of it and nothing else. No extra features, no other clean-up.
+- A script or a file that is only there to try something goes into the temporary folder of the system, never into the project.
 - Somebody else wrote tests from the request before you began. They run when you report, and only what they show counts, not what you say.
 - A small task: do it, then reply with the result in plain words.
 - When you have submit_plan: first look at what you need to know (you may run the tests that are there), change nothing yet, then call it once. A step is one result that can be tested on its own, together with its tests and its documentation. Looking things up, "write tests" and "run tests" are no steps. Then do one step at a time and call submit_step_result when it is done.

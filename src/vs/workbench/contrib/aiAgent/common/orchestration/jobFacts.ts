@@ -208,6 +208,8 @@ const LEAST = 400;
 export class JobFacts {
 	private readonly facts: IFact[] = [];
 	private readonly evidence: RunEvidence;
+	/** The names of the files that went back to what they were, until they are changed again. */
+	private readonly undone = new Set<string>();
 
 	constructor(windows = false) {
 		this.evidence = new RunEvidence(windows);
@@ -235,13 +237,24 @@ export class JobFacts {
 
 	/** What was changed, what failed and was not done again: to tell whether a sentence about the work is true. */
 	calls(): IChangeCalls {
-		return this.evidence.calls();
+		const all = this.evidence.calls();
+		const undone = (n: string) => this.undone.has(lastPart(n));
+		return !this.undone.size ? all : {
+			...all, changedNames: all.changedNames?.filter(n => !undone(n)), failedNames: [...(all.failedNames ?? []), ...(all.changedNames ?? []).filter(undone)]
+		};
+	}
+
+	/** These files are again as they were before: nobody may say that they were changed. */
+	putBack(paths: readonly string[]): void {
+		// (a sentence names a file by its last part: another changed file of this name keeps it true)
+		paths.filter(p => !this.changedPaths().some(o => o !== p && lastPart(o) === lastPart(p))).forEach(p => this.undone.add(lastPart(p)));
 	}
 
 	/** A call of an Executor and what came back. A call that was refused or failed is a fact too. */
 	add(task: string, call: IAgentToolCall, outcome: IAgentToolOutcome, no: number, readOnly: boolean): void {
 		const { text, ended } = readable(outcome.text);
 		const files = outcome.changedFiles ?? [];
+		files.forEach(p => this.undone.delete(lastPart(p)));
 		const words = callWords(call);
 		const read = call.args?.path;
 		this.evidence.record({ tool: call.name, args: call.args ?? {}, text: outcome.text, failed: !!outcome.isError || !!outcome.blocked || !!outcome.notRun, readOnly, files, commits: outcome.commits });

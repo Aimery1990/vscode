@@ -57,8 +57,9 @@ class JobRunner extends Disposable implements IJobEngine {
 	private answer: { readonly value: unknown } | undefined;
 	private stopped: { readonly reason: AgentStopReason; readonly error?: string; readonly unreachable?: boolean } | undefined;
 	private calls: number;
-	/** The calls of the rounds before. */
+	/** The calls and the notes of the rounds before. */
 	private readonly callsBefore: number;
+	private readonly notesBefore: number;
 	private readonly running = new Map<string, Promise<void>>();
 	/** How the worker of a task begins, when it is not simply the first or the next time. */
 	private readonly starts = new Map<string, WorkStart>();
@@ -75,6 +76,7 @@ class JobRunner extends Disposable implements IJobEngine {
 		this.checks = new Verification(this);
 		// (the numbers go on over the rounds: a number is one call of the whole job)
 		this.callsBefore = this.calls = Math.max(0, ...store.job.tasks.flatMap(t => t.steps.flatMap(s => s.attempts.flatMap(a => a.actions.map(x => x.no)))));
+		this.notesBefore = store.job.notes.length;
 		this._register(store.onDidAdd(ev => {
 			if (NEWS.has(ev.e)) {
 				const news = this.news;
@@ -123,11 +125,15 @@ class JobRunner extends Disposable implements IJobEngine {
 			}
 			await this.work();
 			const acceptance = new Acceptance(this);
-			while (!this.ends() && await acceptance.findsWork()) {
-				await this.work();
-			}
-			this.ends();
-			text = await new FinalAnswer(this).give(this.stopReason());
+			do {
+				// (a task of one step was accepted with its own check: this costs nothing, so it is said also at a limit)
+				while (this.answered() || (acceptance.isByItself() || !this.ends()) && await acceptance.findsWork()) {
+					await this.work();
+				}
+				this.ends();
+				text = await new FinalAnswer(this).give(this.stopReason());
+				// (the user may answer a question while the end is written)
+			} while (this.answered());
 		} catch (err) {
 			// a defect of the engine: the run ends, and what is done stays
 			this.stop('error', err instanceof Error ? err.message : String(err));
@@ -135,6 +141,19 @@ class JobRunner extends Disposable implements IJobEngine {
 			await Promise.all(this.running.values());
 		}
 		return this.result(text);
+	}
+
+	spent(): boolean {
+		const limit = this.budget.reached();
+		if (limit === 'token_budget' || limit === 'timeout') {
+			this.stop(limit);
+		}
+		return !!this.stopped;
+	}
+
+	/** The user answered, and the task that asked did not go on yet. */
+	private answered(): boolean {
+		return !this.stopped && !this.userToken.isCancellationRequested && !this.budget.reached() && this.store.job.tasks.some(t => t.blocker?.kind === 'user' && !this.asksUser(t));
 	}
 
 	ends(): boolean {
@@ -151,7 +170,11 @@ class JobRunner extends Disposable implements IJobEngine {
 
 	/** Why the work ended before it was finished; undefined: it ended by itself. */
 	private stopReason(): AgentStopReason | undefined {
-		return this.userToken.isCancellationRequested ? 'cancelled' : this.stopped?.reason;
+		const { job } = this.store;
+		const reason = this.userToken.isCancellationRequested ? 'cancelled' : this.stopped?.reason;
+		// (one task that was finished and tested with the last turn, or the last tokens, the user allows)
+		const finished = this.single() && job.tasks[0].state === 'completed' && job.requirements.every(r => r.state !== 'open');
+		return finished && (reason === 'max_steps' || reason === 'token_budget' || reason === 'timeout') ? undefined : reason;
 	}
 
 	// ----- the plan -----
@@ -169,6 +192,11 @@ class JobRunner extends Disposable implements IJobEngine {
 			}
 		}, this.cts.token);
 		if (this.ends()) {
+			return;
+		}
+		if (reply.failed) {
+			// (the model gave no answer at all: Continue asks for the plan again)
+			this.stop('error', reply.error, reply.unreachable);
 			return;
 		}
 		if (!reply.value) {
@@ -263,11 +291,17 @@ class JobRunner extends Disposable implements IJobEngine {
 			const reply = await this.roles.ask<{ readonly holds?: boolean; readonly why: string }>({
 				role: 'judge', what: 'decide a condition', task: task.id, system: CONDITION_PROMPT, user: conditionRequest(need, taskOf(this.store.job, need.on)!, this.host.language), read: readCondition
 			}, this.cts.token);
+			if (reply.failed) {
+				this.stop('error', reply.error, reply.unreachable);
+			}
 			if (this.ends()) {
 				return;
 			}
-			// (nobody can tell: rather do the work than leave it out)
 			const holds = reply.value?.holds ?? true;
+			if (reply.value?.holds === undefined) {
+				// (rather do the work than leave it out, and say so)
+				this.store.add({ e: 'note', text: `"${task.title}" is only needed ${need.when ? `if ${need.when}` : 'on a condition'}. Nobody could tell whether that is so, so it is done. ${reply.value?.why || reply.error || ''}`.trim() });
+			}
 			this.store.add({ e: 'need', task: task.id, on: need.on, kind: need.kind, what: need.what, when: need.when, state: holds ? 'met' : 'not_met', why: reply.value?.why || reply.error });
 		}
 	}
@@ -320,7 +354,8 @@ class JobRunner extends Disposable implements IJobEngine {
 			stopReason: reason ?? (state === 'not_done' ? 'no_progress' : 'done'),
 			steps: use.turns, toolCalls: this.calls - this.callsBefore,
 			usage: use.usage, usageByModel: use.byModel,
-			notices: job.notes.map(n => n.text),
+			// (those of the rounds before were told then)
+			notices: job.notes.slice(this.notesBefore).map(n => n.text),
 			...(this.stopped?.error ? { error: this.stopped.error } : {}),
 			...(this.stopped?.unreachable ? { unreachable: true } : {}),
 			...(state !== 'done' ? { progress: { recent: this.host.mask(job.goal) } } : {})

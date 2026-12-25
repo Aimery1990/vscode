@@ -474,13 +474,18 @@ export function acceptRequest(job: IJob, o: IAcceptMaterial): string {
 	], 'Check it now (JSON only).');
 }
 
-export function readAccept(json: Record<string, unknown>, job: IJob): IAcceptReply | string {
+/** `mayLack`: a requirement without a verdict is no reason to ask again (it was asked for already). */
+export function readAccept(json: Record<string, unknown>, job: IJob, mayLack = false): IAcceptReply | string {
 	if (!Array.isArray(json.requirements)) {
 		return 'it has no "requirements" list.';
 	}
 	const states: readonly RequirementState[] = ['met', 'partly', 'not_met'];
-	const requirements = saidObjects(json.requirements, 'id').map(r => ({ id: said(r.id), state: states.find(s => s === said(r.state)), missing: said(r.missing), untested: said(r.untested) }))
+	const requirements = saidObjects(json.requirements, 'id').map(r => ({ id: said(r.id).toUpperCase(), state: states.find(s => s === said(r.state).toLowerCase().replace(/[\s-]+/g, '_')), missing: said(r.missing), untested: said(r.untested) }))
 		.filter((r): r is IAcceptReply['requirements'][number] => !!r.state && job.requirements.some(x => x.id === r.id));
+	const lacks = job.requirements.filter(r => r.state !== 'dropped' && !requirements.some(x => x.id === r.id)).map(r => r.id);
+	if (lacks.length && !mayLack) {
+		return `"requirements" needs one entry with "state": "met", "partly" or "not_met" for each of ${lacks.join(', ')}.`;
+	}
 	return { requirements, leftOut: saidObjects(json.left_out, 'what').map(l => ({ what: said(l.what), quote: said(l.quote) })).filter(l => l.what && l.quote), changed: saidObjects(json.changed, 'what').map(c => ({ what: said(c.what), was: said(c.was) })).filter(c => c.what && c.was) };
 }
 

@@ -169,7 +169,8 @@ export class EngineBench {
 		throw new Error(`Nobody expected a call of the ${role}: ${user.slice(-1500)}`);
 	}
 
-	private readonly transport: IJobHost['transport'] = {
+	/** The server of the model as the script has it. */
+	readonly server: IJobHost['transport'] = {
 		request: async options => {
 			this.most.requests = Math.max(this.most.requests, ++this.now);
 			// (the others get their turn, as with a real server)
@@ -229,7 +230,7 @@ export class EngineBench {
 	private host(): IJobHost {
 		const { files, kept } = this;
 		return {
-			transport: this.transport,
+			transport: this.server,
 			provider: { providerId: 'custom-openai', model: 'fake', apiKey: 'none', baseUrl: 'http://127.0.0.1:1/v1' },
 			loop: { systemPrompt: 'THE WORKER', effort: 'default', tools: ['read_file', 'write_file', ...(this.over.options?.answerTool ? ['answer'] : [])].map(tool) },
 			limits: { maxSteps: Infinity }, options: { maxWorkers: 1, verifyAnswersByReading: false },
@@ -249,10 +250,11 @@ export class EngineBench {
 			read: async call => this.invoke(call),
 			points: {
 				keep: async () => String(kept.push(new Map(files))),
-				since: async (point, paths) => paths.map(path => ({ path, before: kept[Number(point) - 1].get(path), after: files.get(path) })).filter(f => f.before !== f.after),
+				// (a point of a round before is not known here, as when the oldest ones were deleted)
+				since: async (point, paths) => paths.map(path => ({ path, before: kept[Number(point) - 1] ? kept[Number(point) - 1].get(path) : 'not known any more', after: files.get(path) })).filter(f => f.before !== f.after),
 				putBack: async (point, paths) => {
 					for (const p of paths) {
-						const was = kept[Number(point) - 1].get(p);
+						const was = kept[Number(point) - 1]?.get(p);
 						if (was === undefined) {
 							files.delete(p);
 						} else {

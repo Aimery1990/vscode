@@ -7,7 +7,7 @@ import { unsureClaimSentence } from '../../common/completionCheck.js';
 import { documentsNamedIn, isNamedFile } from '../../common/deliveryCheck.js';
 import { answerNotIn, AnswerLanguage } from '../../common/answerLanguage.js';
 import { answerWrongMessage, claimState, fileCaseResult, looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
-import { caseNamed, correctedLines, IJudgeReply } from '../../common/orchestration/jobControl.js';
+import { brokenLine, caseNamed, correctedLines, IJudgeReply, newExpected } from '../../common/orchestration/jobControl.js';
 import { nextCaseId } from '../../common/orchestration/jobGraph.js';
 import { countedCases, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, outcomeOf, planSteps, stepOfId } from '../../common/orchestration/jobModel.js';
 import { casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckReply, IMaterial, readCases, readCheck, repairRequest, sharedLines } from '../../common/orchestration/jobPrompts.js';
@@ -62,8 +62,7 @@ export class Verification {
 	prepare(task: IJobTask, step: IJobStep, changes: 'files' | 'other' | undefined, worker: IJobWorkerHost, token: CancellationToken): Promise<void> {
 		let p = this.prepared.get(step.id);
 		if (!p) {
-			// (Continue: they are there already)
-			p = step.cases.length ? Promise.resolve() : this.write(task, step, changes, worker, token).catch(err => this.byReading(task, step, errorText(err)));
+			p = (step.cases.length ? this.goOn(task, step, worker, token) : this.write(task, step, changes, worker, token)).catch(err => this.byReading(task, step, errorText(err)));
 			this.prepared.set(step.id, p);
 		}
 		return p;
@@ -124,6 +123,14 @@ export class Verification {
 		this.coverAll(task, step);
 	}
 
+	/** Continue: the cases are there. Those that were not tried before the work are tried now, while nothing is changed yet. */
+	private async goOn(task: IJobTask, step: IJobStep, worker: IJobWorkerHost, token: CancellationToken): Promise<void> {
+		const left = countedCases(step).filter(c => (c.how === 'command' || c.how === 'file') && !c.late && !c.before);
+		if (left.length && !step.attempts.some(a => a.before !== undefined || a.files.length)) {
+			await this.tryBefore(task, step, left, await this.material(task, step, worker, token), token);
+		}
+	}
+
 	private byReading(task: IJobTask, step: IJobStep, why: string): void {
 		this.e.store.add({ e: 'note', text: `No test cases could be written for ${step.id}, so its own lines are checked by reading. ${why}`.trim() });
 		this.coverAll(task, step);
@@ -135,7 +142,7 @@ export class Verification {
 	 */
 	private async tryBefore(task: IJobTask, step: IJobStep, cases: readonly IJobCase[], material: IMaterial, token: CancellationToken): Promise<void> {
 		const { store, roles } = this.e;
-		const runs = await this.tryEach(cases, token);
+		const runs = await this.tryEach(task, cases, token);
 		const broken = cases.filter(c => {
 			const x = runs.get(c.id);
 			// (the file it misses may be the one this step makes)
@@ -152,7 +159,7 @@ export class Verification {
 			for (const id of new Set(better.map(d => d.replaces!))) {
 				store.add({ e: 'case_out', id, why: `Written again, it did not work: ${runs.get(id)?.r.why ?? 'no reason was given'}` });
 			}
-			(await this.tryEach(this.addDrafts(step, better), token)).forEach((x, id) => runs.set(id, x));
+			(await this.tryEach(task, this.addDrafts(step, better), token)).forEach((x, id) => runs.set(id, x));
 		}
 		for (const c of countedCases(step)) {
 			const got = runs.get(c.id)?.r;
@@ -169,17 +176,17 @@ export class Verification {
 		}
 		// a line whose tests all pass already: they cannot show that it was done, so somebody reads it too
 		const left = countedCases(step).filter(c => c.covers);
-		const shows = (c: IJobCase) => c.kind === 'still' || runs.get(c.id)?.r.got !== 'pass';
+		const shows = (c: IJobCase) => c.kind === 'still' || (runs.get(c.id)?.r.got ?? c.before?.got) !== 'pass';
 		this.addLines(step, step.expected.filter(l => left.some(c => c.covers === l) && !left.some(c => c.covers === l && shows(c))), 'look', 'program');
 	}
 
-	private async tryEach(cases: readonly IJobCase[], token: CancellationToken): Promise<Map<string, Run>> {
+	private async tryEach(task: IJobTask, cases: readonly IJobCase[], token: CancellationToken): Promise<Map<string, Run>> {
 		const out = new Map<string, Run>();
 		for (const c of cases) {
 			if (c.how !== 'command' && c.how !== 'file') {
 				continue;
 			}
-			const run = await this.runCase(c, token);
+			const run = await this.runQuietly(task, c, token);
 			if (token.isCancellationRequested) {
 				break;
 			}
@@ -187,6 +194,14 @@ export class Verification {
 			this.e.store.add({ e: 'case_before', id: c.id, got: run.r.got, ...(run.r.why ? { why: run.r.why } : {}) });
 		}
 		return out;
+	}
+
+	/** A case that did not pass while another task was changing files: what it gives in a quiet moment counts. */
+	private async runQuietly(task: IJobTask, c: IJobCase, token: CancellationToken): Promise<Run> {
+		const { gate } = this.e;
+		const since = Date.now();
+		const run = await this.runCase(c, token);
+		return run.r.got !== 'pass' && gate.disturbed(task.id, since) ? await gate.quiet(task.id, () => this.runCase(c, token), token) ?? run : run;
 	}
 
 	// ----- after the work -----
@@ -200,29 +215,30 @@ export class Verification {
 		const last = plan[plan.length - 1] === step;
 		let own = countedCases(step);
 		// what an earlier step proved must still be true when the task ends
-		const earlier = last ? plan.filter(s => s !== step).flatMap(countedCases).filter(c => c.how === 'command' || c.how === 'file') : [];
+		const before = last ? plan.filter(s => s !== step).flatMap(countedCases) : [];
+		const earlier = before.filter(c => c.how === 'command' || c.how === 'file');
+		// (a test that was taken out after its step was done, and is read now: nobody looked yet)
+		const owed = before.filter(c => c.how === 'look' && c.late && !task.steps.some(s => s.attempts.some(a => outcomeOf(a, c.id)?.got === 'pass')));
 		let failed = false;
 		for (const c of [...own, ...earlier].filter(x => x.how === 'command' || x.how === 'file')) {
-			const since = Date.now();
-			let { r, unreadable } = await this.runCase(c, token);
-			if (unreadable && own.includes(c)) {
+			let { r, unreadable } = await this.runQuietly(task, c, token);
+			if (token.isCancellationRequested) {
+				return;
+			}
+			if (unreadable && (c.before?.got === 'pass' || c.before?.got === 'fail')) {
+				// (the shell could read it before the work: this is what the work says now)
+				r = { ...r, got: 'fail' };
+			} else if (unreadable && own.includes(c)) {
 				// (nobody can make the work pass it, and nothing is learned from it)
 				store.add({ e: 'case_out', id: c.id, why: r.why! });
 				continue;
-			}
-			if (r.got === 'fail' && this.e.gate.disturbed(task.id, since)) {
-				// another task was changing files meanwhile: what it gives in a quiet moment counts
-				r = (await this.e.gate.quiet(task.id, () => this.runCase(c, token), token))?.r ?? r;
-			}
-			if (token.isCancellationRequested) {
-				return;
 			}
 			add(r);
 			failed ||= r.got === 'fail';
 		}
 		this.coverAll(task, step, true);
 		own = countedCases(step);
-		const look = own.filter(c => c.how === 'look');
+		const look = [...own.filter(c => c.how === 'look'), ...owed];
 		if (failed) {
 			look.forEach(c => add({ id: c.id, got: 'not_run', why: 'Not looked at: a test that runs failed first' }));
 		} else if (look.length) {
@@ -232,7 +248,10 @@ export class Verification {
 			return;
 		}
 		const answers = own.filter(c => c.how === 'answer');
-		const free = await this.checkFree(o.text, worker, token);
+		// (what the Judge found to be no fault stays none, however often a check says it again)
+		const refuted = task.steps.flatMap(s => s.cases.filter(c => c.how === 'auto' && c.out).flatMap(c => s.attempts.map(a => outcomeOf(a, c.id)?.why)));
+		const fault = (said: string | undefined) => said && !refuted.includes(said) ? said : undefined;
+		const free = fault(await this.checkFree(o.text, worker, token));
 		const auto = this.autoCase(step);
 		if (free || failed) {
 			// (the cheap check found something, or the work itself is not right yet: no model call for the text)
@@ -245,20 +264,23 @@ export class Verification {
 			return;
 		}
 		reply?.results.forEach(add);
-		// (what the Judge found to be no fault stays none, however often the check says it again)
-		const refuted = task.steps.flatMap(s => s.cases.filter(c => c.how === 'auto' && c.out).flatMap(c => s.attempts.map(a => outcomeOf(a, c.id)?.why)));
-		const wrong = reply?.wrong && !refuted.includes(reply.wrong) ? reply.wrong : undefined;
+		const wrong = fault(reply?.wrong);
 		add({ id: auto.id, ...(wrong ? { got: 'fail', why: wrong } : reply?.doubt ? { got: 'unclear', why: reply.doubt } : { got: 'pass' }) });
 	}
 
-	/** The last text for the user (the Writer's, or the end of a job of several steps). What is wrong with it, as a message to whoever wrote it. */
+	/** The last text for the user (the Writer's, or the end of a job of several steps): what is wrong with it. */
 	async checkAnswer(task: IJobTask | undefined, text: string, worker: IJobWorkerHost, token: CancellationToken): Promise<string | undefined> {
 		const wrong = await this.checkFree(text, worker, token) ?? (await this.read(task, undefined, [], text, '', token))?.wrong;
-		if (!wrong || token.isCancellationRequested) {
-			return undefined;
+		return token.isCancellationRequested ? undefined : wrong;
+	}
+
+	/** The same as a message to whoever wrote it, once: a second correction rarely says anything better. */
+	async sendBack(task: IJobTask | undefined, text: string, worker: IJobWorkerHost, token: CancellationToken): Promise<string | undefined> {
+		const wrong = await this.checkAnswer(task, text, worker, token);
+		if (wrong) {
+			this.e.store.add({ e: 'note', text: `The answer was written again. ${wrong}` });
 		}
-		this.e.store.add({ e: 'note', text: `The answer was written again. ${wrong}` });
-		return answerWrongMessage(wrong);
+		return wrong && answerWrongMessage(wrong);
 	}
 
 	/** Runs cases of finished tasks once more (the acceptance). Only what fails is returned. */
@@ -286,8 +308,8 @@ export class Verification {
 		const { store } = this.e;
 		const lines = correctedLines(reply, step);
 		if (lines.length) {
-			store.add({ e: 'step', id: step.id, title: step.title, expected: reply.expected!, revised: reply.why });
-			countedCases(step).filter(c => c.how !== 'auto' && !step.expected.includes(c.covers)).forEach(c => store.add({ e: 'case_out', id: c.id, why: `The step asks for something else now: ${reply.why}`, ...(quoteFor(reply, c, task, step) ?? {}) }));
+			store.add({ e: 'step', id: step.id, title: step.title, expected: newExpected(reply, task, step), revised: reply.why });
+			countedCases(step).filter(c => c.covers && !step.expected.includes(c.covers)).forEach(c => store.add({ e: 'case_out', id: c.id, why: `The step asks for something else now: ${reply.why}`, ...(quoteFor(reply, c, task, step) ?? {}) }));
 			const open = step.expected.filter(l => !countedCases(step).some(c => c.covers === l));
 			if (open.length && task.output === 'change') {
 				await this.writeAgain(task, step, m => casesRequest(store.job, task, { ...step, expected: open }, m, this.e.host.language), 'write the test cases of the corrected step', { id: step.id, expected: open }, worker, token);
@@ -349,7 +371,7 @@ export class Verification {
 		if (unreadable) {
 			return { r: { id: c.id, got: 'not_run', why: `The shell cannot read the command of this test: ${unreadable}`, evidence, ms: r.ms }, broken: true, unreadable: true };
 		}
-		return { r: { id: c.id, got: r.exitCode === 0 ? 'pass' : 'fail', ...(r.exitCode ? { why: `Exit code ${r.exitCode}` } : {}), evidence, ms: r.ms }, broken: r.exitCode !== 0 && looksBroken(r.output, r.exitCode) };
+		return { r: { id: c.id, got: r.exitCode === 0 ? 'pass' : 'fail', ...(r.exitCode ? { why: [`Exit code ${r.exitCode}`, brokenLine(r.output)].filter(x => x).join(': ') } : {}), evidence, ms: r.ms }, broken: r.exitCode !== 0 && looksBroken(r.output, r.exitCode) };
 	}
 
 	// ----- what has to be read -----
