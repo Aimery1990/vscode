@@ -18,7 +18,9 @@ import { bullets, cutMiddle, cutStart, oneLine, said, saidList, saidObjects, sec
 
 const LIMITS = {
 	context: 3_000, request: 12_000, rules: 4_000, known: 62_000, documents: 40_000, document: 40_000, answer: 12_000, diff: 12_000,
-	did: 3_000, gave: 24_000, claim: 4_000, output: 1_500, test: 700, result: 8_000, lastCalls: 20,
+	did: 3_000, gave: 24_000, claim: 4_000, output: 1_500, result: 8_000, lastCalls: 20,
+	/** the Judge: the changes, a test that failed (only with the whole of it can be seen whether the test is wrong), one that passed */
+	judgeDiff: 24_000, failedTest: 5_000, test: 300,
 	/** acceptance: what a task says, and one of its tests */
 	taskSays: 2_000, taskTest: 600,
 	/** the answer: the results of all tasks together */
@@ -82,16 +84,20 @@ export interface ICaseDraft {
 	readonly replaces?: string;
 }
 
-function casesParts(job: IJob, t: IJobTask, step: IJobStep, m: IMaterial): string[] {
-	const alone = leafTasks(job).length === 1 && planSteps(t).length <= 1;
+/** What the request rests on, in sections of their own, all together up to the limit. */
+function documentParts(documents: readonly { readonly name: string; readonly text: string }[], heading = ''): string[] {
 	let room = LIMITS.documents;
-	const documents = m.documents.map(d => {
+	return documents.map(d => {
 		const text = room > 0 ? cutMiddle(d.text, room) : '';
 		room -= text.length;
-		return section(d.name, text);
+		return section(`${heading}${d.name}`, text);
 	});
+}
+
+function casesParts(job: IJob, t: IJobTask, step: IJobStep, m: IMaterial): string[] {
+	const alone = leafTasks(job).length === 1 && planSteps(t).length <= 1;
 	return [
-		theRequest(job), theRules(job), ...documents,
+		theRequest(job), theRules(job), ...documentParts(m.documents),
 		alone ? '' : section('THE TASK (the step is one part of it)', `${t.title}\nWhy: ${t.why}\nDone when:\n${bullets(t.doneWhen)}`),
 		section('THE STEP', [step.title, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, step.files.length ? `Files: ${step.files.join(', ')}` : ''].filter(x => x).join('\n')),
 		...m.files.map(f => section(`FILE ${f.path} (as it is now)`, f.text)),
@@ -103,8 +109,22 @@ function casesParts(job: IJob, t: IJobTask, step: IJobStep, m: IMaterial): strin
 	];
 }
 
-export function casesRequest(job: IJob, t: IJobTask, step: IJobStep, m: IMaterial, language?: string): string {
-	return ask(casesParts(job, t, step, m), `Write the test cases now (JSON only).${write('"what" and "look"', language)}`);
+/** `lines`: only for these lines of Expected (the end of the request, so that what several calls share is read once). */
+export function casesRequest(job: IJob, t: IJobTask, step: IJobStep, m: IMaterial, language?: string, lines: readonly string[] = step.expected): string {
+	const last = lines.length === step.expected.length ? 'Write the test cases now (JSON only).'
+		: `Write the test cases now, only for these lines of Expected (somebody else writes those of the other lines; JSON only):\n${bullets(lines)}\n`;
+	return ask(casesParts(job, t, step, m), `${last}${write('"what" and "look"', language)}`.trim());
+}
+
+/** One call writes the cases of so many lines well; a longer Expected is shared, and the calls run at the same time. */
+const LINES_OF_A_CALL = 4;
+const MOST_CALLS = 3;
+
+/** The lines of Expected, shared between the calls that write test cases for them. */
+export function sharedLines(expected: readonly string[]): readonly (readonly string[])[] {
+	const calls = expected.length <= LINES_OF_A_CALL + 1 ? 1 : Math.min(MOST_CALLS, Math.ceil(expected.length / LINES_OF_A_CALL));
+	const size = Math.ceil(expected.length / calls);
+	return Array.from({ length: calls }, (_, i) => expected.slice(i * size, (i + 1) * size));
 }
 
 const testOf = (c: IJobCase) => c.how === 'command' ? `command: ${c.command}` : c.how === 'file' ? `file: ${c.file}${c.contains ? ` contains: ${c.contains}` : ' is there'}` : 'somebody reads it';
@@ -251,6 +271,8 @@ export interface IJudgeMaterial {
 	readonly facts: JobFacts;
 	/** What the step changed so far, over all its attempts. */
 	readonly diff: string;
+	/** The tickets and documents the request names. */
+	readonly known?: readonly IJobSource[];
 	readonly language?: string;
 }
 
@@ -258,13 +280,13 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 	const plan = planSteps(t);
 	const files = [...new Map(step.attempts.flatMap(x => x.files).map(f => [f.path, f])).values()];
 	return ask([
-		theRequest(job), section('THE RULES', bullets(job.constraints)),
+		theRequest(job), section('THE RULES', bullets(job.constraints)), ...documentParts((o.known ?? []).filter(k => k.kind !== 'project'), 'PART OF THE REQUEST: '),
 		section('THE TASK AND THE STEP', [
 			`Task ${t.id}: ${t.title}`, `Why: ${t.why}`, `Done when:\n${bullets(t.doneWhen)}`, ...t.needs.map(n => needLine(job, n)),
 			`Step ${plan.indexOf(step) + 1} of ${plan.length}: ${step.title}`, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, step.files.length ? `Files: ${step.files.join(', ')}` : ''
 		].filter(x => x).join('\n')),
 		section('WHAT THE WORKER SAYS (a claim, no proof)', claimOf(a.report)),
-		section('WHAT REALLY CHANGED', [...files.map(f => `${f.path} (${f.change})`), cutMiddle(o.diff, LIMITS.diff)].filter(x => x).join('\n') || 'Nothing.'),
+		section('WHAT REALLY CHANGED', [...files.map(f => `${f.path} (${f.change})`), cutMiddle(o.diff, LIMITS.judgeDiff)].filter(x => x).join('\n') || 'Nothing.'),
 		section('WHAT THE RUN DID (the last calls)', o.facts.last(t.id, LIMITS.lastCalls).join('\n')),
 		section('THE TEST REPORT', reportLines(step, a) || 'No test case was run.'),
 		section('EARLIER ATTEMPTS', attemptLines(t, step, a) || 'None, this is the first attempt.'),
@@ -302,7 +324,7 @@ function reportLines(step: IJobStep, a: IJobAttempt): string {
 	const lines = countedCases(step).map(c => {
 		const r = outcomeOf(a, c.id);
 		return [
-			`${caseRef(step, c.id)} (${c.kind}): ${c.what}`, `  test: ${oneLine(testOf(c), LIMITS.test)}`,
+			`${caseRef(step, c.id)} (${c.kind}): ${c.what}`, r?.got === 'fail' && c.command?.includes('\n') ? `  test:\n${indented(cutMiddle(testOf(c), LIMITS.failedTest))}` : `  test: ${oneLine(testOf(c), r?.got === 'fail' ? LIMITS.failedTest : LIMITS.test)}`,
 			off || !r ? '' : `  ${c.before ? `before the work: ${GOT[c.before.got]}, now: ` : 'now: '}${GOT[r.got]}${r.why ? ` (${r.why})` : ''}`,
 			!off && r?.got === 'fail' && r.evidence ? `  the end of its output:\n${indented(r.evidence.slice(-LIMITS.output))}` : ''
 		].filter(x => x).join('\n');

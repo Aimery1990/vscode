@@ -52,7 +52,7 @@ export function workerTools(o: { readonly plans: boolean; readonly again: boolea
 					type: 'object', required: ['title', 'why', 'expected', 'files'], properties: {
 						title: text('What is done in this step, short.'),
 						why: text('Why it is needed.'),
-						expected: lines('What can be tested when the step is done: each line one fact, with an input and what comes out, e.g. "find(\'ABC\') gives the entry abc".'),
+						expected: lines('What can be tested when the step is done. A line of "It is done when" that this step fulfils is copied word for word, never said again in other words. Beside them only what no such line says: each line one fact, with an input and what comes out, e.g. "find(\'ABC\') gives the entry abc".'),
 						files: lines('The files it creates or changes.'),
 						gives: lines('Only when other tasks wait for a result of yours: the names of the results that are there after this step.')
 					}
@@ -212,15 +212,15 @@ function earlierWork(job: IJob, t: IJobTask, left: string | undefined, gone: { r
 		}),
 		now?.differs || gone?.next ? `The new way: ${now?.differs || gone?.next}` : '',
 		done.length ? `These steps are done and stay:\n${bullets(done.map(s => s.title))}` : '',
-		open ? failedNow(open) : '',
+		open ? failedNow(t, open) : '',
 		left ? `Where the work was left:\n${left}` : ''
 	].filter(x => x).join('\n');
 }
 
 /** What the last check of a step gave, for somebody who takes it over. */
-function failedNow(step: IJobStep): string {
+function failedNow(t: IJobTask, step: IJobStep): string {
 	const last = [...step.attempts].reverse().find(a => a.check.length);
-	const failed = last ? failedLines(step, last) : [];
+	const failed = last ? failedLines(t, step, last) : [];
 	return failed.length ? `The last test of "${step.title}" failed:\n${failed.join('\n')}` : '';
 }
 
@@ -247,8 +247,11 @@ export function acceptedMessage(t: IJobTask, step: IJobStep, next: IJobStep, not
 	return paragraphs(`STEP ${n} IS ACCEPTED${step.state === 'accepted' ? ': its tests passed' : ''}.`, notCommitted.length ? commitReminder(notCommitted) : '', stepMessage(t, next));
 }
 
-function failedLines(step: IJobStep, attempt: IJobAttempt): string[] {
-	return attempt.check.filter(r => r.got === 'fail').map(r => {
+/** What the tests gave that still count: the Judge can have taken a wrong one out. */
+const countedResults = (t: IJobTask, attempt: IJobAttempt) => attempt.check.filter(r => !t.steps.some(s => s.cases.some(c => c.id === r.id && c.out)));
+
+function failedLines(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string[] {
+	return countedResults(t, attempt).filter(r => r.got === 'fail').map(r => {
 		// (a test of an earlier step may fail now: it is not one of this step)
 		const c = step.cases.find(x => x.id === r.id);
 		return [
@@ -267,11 +270,12 @@ const takenBack = (attempt: IJobAttempt) => attempt.judgment?.keep === false && 
 
 /** RETRY: what failed and what has to be done now. */
 export function sentBackMessage(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string {
-	const failed = failedLines(step, attempt);
-	const passed = attempt.check.filter(r => r.got === 'pass').length;
+	const failed = failedLines(t, step, attempt);
+	const tests = countedResults(t, attempt);
+	const passed = tests.filter(r => r.got === 'pass').length;
 	return paragraphs(
 		step.revisions.length ? `THE STEP WAS CORRECTED. Expected now:\n${bullets(step.expected)}` : '',
-		failed.length ? `NOT DONE YET. ${passed} of ${attempt.check.length} tests passed. These failed:\n${failed.join('\n')}` : 'NOT DONE YET.',
+		failed.length ? `NOT DONE YET. ${passed} of ${tests.length} tests passed. These failed:\n${failed.join('\n')}` : 'NOT DONE YET.',
 		attempt.judgment?.next && `What to do now: ${attempt.judgment.next}`, takenBack(attempt),
 		`Correct it, try it yourself, then ${reportAgain(t)}.`
 	);

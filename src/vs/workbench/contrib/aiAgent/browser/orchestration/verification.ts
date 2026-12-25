@@ -9,7 +9,7 @@ import { answerWrongMessage, claimState, fileCaseResult, looksBroken, unreadable
 import { caseNamed, correctedLines, IJudgeReply } from '../../common/orchestration/jobControl.js';
 import { nextCaseId } from '../../common/orchestration/jobGraph.js';
 import { countedCases, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, outcomeOf, planSteps, stepOfId } from '../../common/orchestration/jobModel.js';
-import { casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckReply, IMaterial, readCases, readCheck, repairRequest } from '../../common/orchestration/jobPrompts.js';
+import { casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckReply, IMaterial, readCases, readCheck, repairRequest, sharedLines } from '../../common/orchestration/jobPrompts.js';
 import { CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { ICheckCommandResult, IJobWorkerHost } from './jobHost.js';
 import type { IJobEngine } from './taskWorker.js';
@@ -30,6 +30,8 @@ const FILE_CHARS = 12_000;
 const FILES_CHARS = 48_000;
 /** Turns the Verifier has to look things up. */
 const LOOK_TURNS = 8;
+/** A file no test can fail on. */
+const DOCUMENT = /\.(?:md|markdown|txt|rst|adoc|csv|svg|png|jpe?g|gif)$/i;
 /** What the auto case of a text stands for. */
 const AUTO_WHAT = 'The text names nothing that does not exist and claims nothing that was not done';
 
@@ -46,6 +48,8 @@ type Run = {
 export class Verification {
 	/** The steps whose cases are written or being written. */
 	private readonly prepared = new Map<string, Promise<void>>();
+	/** Test commands of the project that could not run (too slow, a program is missing): not tried again. */
+	private readonly cannotRun = new Set<string>();
 
 	constructor(private readonly e: IJobEngine) { }
 
@@ -90,21 +94,31 @@ export class Verification {
 			return;
 		}
 		const material = await this.material(task, step, worker, token);
-		const reply = await this.e.roles.ask<readonly ICaseDraft[]>({
-			role: 'verifier', what: 'write the test cases', task: task.id, on: step.id, system: CASES_PROMPT,
-			user: casesRequest(this.e.store.job, task, step, material, this.e.host.language),
-			read: json => readCases(json, step, { commands: !!this.e.host.runCheck })
-		}, token);
+		const shares = sharedLines(step.expected);
+		const replies = await Promise.all(shares.map((lines, i) => this.e.roles.ask<readonly ICaseDraft[]>({
+			role: 'verifier', what: 'write the test cases', task: task.id, on: step.id, system: CASES_PROMPT, ...(i ? { beside: i + 1 } : {}),
+			// (measured on a document with 35 rules: each call thought about all of it, for minutes, and its tests were not better)
+			...(shares.length > 1 ? { effort: 'low' as const } : {}),
+			user: casesRequest(this.e.store.job, task, step, material, this.e.host.language, lines),
+			read: json => {
+				const drafts = readCases(json, step, { commands: !!this.e.host.runCheck });
+				const own = typeof drafts === 'string' ? drafts : drafts.filter(d => lines.includes(d.covers));
+				return own.length ? own : `no case is for one of these lines: ${lines.join('; ')}`;
+			}
+		}, token)));
 		if (token.isCancellationRequested) {
 			// nothing was fixed: the next worker of this step asks again
 			this.prepared.delete(step.id);
 			return;
 		}
-		if (!reply.value) {
-			this.byReading(task, step, reply.error ?? '');
+		if (replies.every(r => !r.value)) {
+			this.byReading(task, step, replies[0].error ?? '');
 			return;
 		}
-		const cases = this.addDrafts(step, reply.value);
+		// (every call thinks of the existing tests)
+		const drafts = replies.flatMap(r => r.value ?? []);
+		const cases = this.addDrafts(step, drafts.filter((d, i) => !d.command || drafts.findIndex(x => x.command === d.command) === i));
+		cases.push(...this.addProjectTests(step, drafts, material));
 		await this.tryBefore(task, step, cases, material, token);
 		this.coverAll(task, step);
 	}
@@ -124,7 +138,7 @@ export class Verification {
 		const broken = cases.filter(c => {
 			const x = runs.get(c.id);
 			// (the file it misses may be the one this step makes)
-			return !!x && (x.r.got === 'not_run' || (x.broken && !material.missing.some(f => x.r.evidence?.includes(f.split('/').pop()!))));
+			return c.by === 'verifier' && !!x && (x.r.got === 'not_run' || (x.broken && !material.missing.some(f => x.r.evidence?.includes(f.split('/').pop()!))));
 		});
 		if (broken.length && !token.isCancellationRequested) {
 			const reply = await roles.ask<readonly ICaseDraft[]>({
@@ -141,6 +155,9 @@ export class Verification {
 		for (const c of countedCases(step)) {
 			const got = runs.get(c.id)?.r;
 			if (got?.got === 'not_run') {
+				if (c.by === 'program') {
+					this.cannotRun.add(c.command!);
+				}
 				store.add({ e: 'case_out', id: c.id, why: `It cannot run: ${got.why ?? 'no reason was given'}` });
 			} else if (got?.got === 'fail' && c.kind === 'still') {
 				store.add({ e: 'case_out', id: c.id, why: 'It failed before the work began, so it says nothing about the work' });
@@ -274,18 +291,22 @@ export class Verification {
 		}
 		const found = reply.wrongCases.map(w => ({ ...w, c: caseNamed(task, step, w.id) })).filter((x): x is typeof x & { c: IJobCase } => !!x.c && !x.c.out)
 			.map(({ c, why, quote }) => ({ c, why, quote, r: outcomeOf(attempt, c.id) }));
+		found.forEach(({ c, why, quote }) => store.add({ e: 'case_out', id: c.id, why, ...(quote ? { quote } : {}) }));
 		// (a test of an earlier step runs again with the last one: it is corrected where it belongs)
 		for (const of of new Set(found.map(x => stepOfId(x.c.id)))) {
 			const owner = task.steps.find(s => s.id === of)!;
-			const cases = found.filter(x => stepOfId(x.c.id) === of);
-			cases.forEach(({ c, why, quote }) => store.add({ e: 'case_out', id: c.id, why, ...(quote ? { quote } : {}) }));
 			// (one that was written again and is wrong again: from now on somebody reads whether its line is done)
-			const again = cases.filter(x => !x.c.late);
+			const again = found.filter(x => stepOfId(x.c.id) === of && !x.c.late);
 			if (again.length) {
 				await this.writeAgain(task, owner, m => correctionRequest(store.job, task, owner, again, m, this.e.host.language), 'correct a wrong test case', owner, worker, token);
 			}
 			this.coverAll(task, owner, true);
 		}
+	}
+
+	/** The same while the Executor reads what it has to correct: the wrong tests are out at once, its next change waits for the new ones. */
+	correctMeanwhile(task: IJobTask, step: IJobStep, attempt: IJobAttempt, reply: Pick<IJudgeReply, 'wrongCases' | 'why'>, worker: IJobWorkerHost, token: CancellationToken): void {
+		this.prepared.set(step.id, this.correct(task, step, attempt, { wrongCases: reply.wrongCases, why: reply.why }, worker, token).catch(err => this.byReading(task, step, errorText(err))));
 	}
 
 	private async writeAgain(task: IJobTask, step: IJobStep, user: (m: IMaterial) => string, what: string, lines: Pick<IJobStep, 'id' | 'expected'>, worker: IJobWorkerHost, token: CancellationToken): Promise<void> {
@@ -412,6 +433,21 @@ export class Verification {
 		for (const line of lines) {
 			this.e.store.add({ e: 'case', id: nextCaseId(step), covers: line, what: line, how, kind: 'new', by, ...(late ? { late } : {}) });
 		}
+	}
+
+	/**
+	 * The tests of the project, when the Verifier did not think of them: what passed before this step still has to pass after
+	 * it. (A step that changes only documents cannot break them.)
+	 */
+	private addProjectTests(step: IJobStep, drafts: readonly ICaseDraft[], m: IMaterial): IJobCase[] {
+		const command = m.commands[0];
+		const same = (d: ICaseDraft) => d.command?.replace(/\s*(?:\d?>|\|).*$/s, '').trim() === command;
+		if (!command || !this.e.host.runCheck || this.cannotRun.has(command) || drafts.some(same) || (step.files.length && step.files.every(f => DOCUMENT.test(f)))) {
+			return [];
+		}
+		const id = nextCaseId(step);
+		this.e.store.add({ e: 'case', id, covers: '', what: 'The tests of the project still pass', how: 'command', kind: 'still', by: 'program', command });
+		return step.cases.filter(c => c.id === id);
 	}
 
 	/** Every line of Expected has a case that counts: one without gets read. */

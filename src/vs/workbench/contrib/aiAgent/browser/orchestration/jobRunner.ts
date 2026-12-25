@@ -29,8 +29,8 @@ import { WriteGate } from './writeGate.js';
  * one task is done, checked and judged is taskWorker.ts.
  */
 
-/** Requests at once: a worker sends one at a time, and the checks of the others go beside it. */
-const SPARE_REQUESTS = 2;
+/** Requests at once: a worker sends one at a time, and the checks (up to three calls for one step) go beside it. */
+const SPARE_REQUESTS = 3;
 
 /** The events after which another task may be able to start while the running ones go on. */
 const NEWS = new Set(['artifact', 'result', 'reply']);
