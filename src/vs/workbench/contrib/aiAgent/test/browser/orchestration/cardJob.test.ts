@@ -473,10 +473,10 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		const r = await b.run({
 			files: { ...green, 'c.txt': 'as it was' },
 			roles: { ...RED, cases: () => cases(['a.txt says red', 'has a.txt red'], ['a.txt says red', 'put c.txt changed']), judge: () => decide('retry', { keep: false }) },
-			work: { T1: [act(write('a.txt', 'blue'), write('b.txt', 'new')), say('It is red.'), act(write('a.txt', 'red')), say('It is red.')] }
+			work: { T1: [act(write('a.txt', 'blue'), write('b.txt', 'new'), ['anyagent_run_command', { command: 'put d.txt made' }]), say('It is red.'), act(write('a.txt', 'red')), say('It is red.')] }
 		});
-		assert.deepStrictEqual([endOf(r).done, await b.text('a.txt'), await b.text('b.txt'), await b.text('c.txt')], ['1 of 1', 'red', undefined, 'as it was']);
-		assert.deepStrictEqual(names(r), ['file_changed a.txt -green +red']);
+		assert.deepStrictEqual([endOf(r).done, await b.text('a.txt'), await b.text('b.txt'), await b.text('c.txt'), await b.text('d.txt')], ['1 of 1', 'red', undefined, 'as it was', undefined]);
+		assert.deepStrictEqual(names(r), ['command put d.txt made ', 'file_changed a.txt -green +red']);
 	});
 
 	/** The first round of a job of two tasks, as a crash while the second one is worked on leaves it. */

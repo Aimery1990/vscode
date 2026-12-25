@@ -761,8 +761,10 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	/** A file was written, or put back to an earlier content (`back`): the list of changes shows what is different since the run began. */
 	const fileChanged = async (file: IFileBeforeAfter, tool: string, back: boolean, change: (add: (list: readonly IAiAgentChange[]) => readonly IAiAgentChange[]) => void) => {
 		if (!filesBefore.has(file.path)) {
-			const first = back ? commandChanged.get(file.path)?.before : undefined;
-			filesBefore.set(file.path, first !== undefined && !TEXT_NOT_KNOWN.some(t => first.startsWith(t)) ? first : file.before);
+			// (what a command changed: its text before that command; undefined: the command made the file)
+			const byCommand = back ? commandChanged.get(file.path) : undefined;
+			const first = byCommand?.before;
+			filesBefore.set(file.path, byCommand && !TEXT_NOT_KNOWN.some(t => first?.startsWith(t)) ? first : file.before);
 		}
 		const before = filesBefore.get(file.path);
 		filesAfter.set(file.path, file.after);
