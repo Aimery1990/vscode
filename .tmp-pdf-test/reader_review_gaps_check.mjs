@@ -324,7 +324,27 @@ try {
 			const openBtn = notifications.some(n => /Open/i.test(n.textContent || ''));
 			return { notificationCount: notifications.length, hasOpenButton: openBtn, texts: texts.slice(0, 3) };
 		});
-		return { ticketsBefore: before, ticketsAfter: kids(`${CODE}-0002`).length, notify };
+		// click the Open button of the success notification: it must reveal / open the new ticket
+		const newTicketId = kids(`${CODE}-0002`).find(id => !String(before === 2 ? [`${CODE}-0001`, `${CODE}-0002`] : []).includes(id)) ?? kids(`${CODE}-0002`).at(-1);
+		const clickedOpen = await evalRetry(() => {
+			const notifications = [...document.querySelectorAll('.notifications-toasts .notification-list-item, .notification-toast')];
+			for (const n of notifications) {
+				const btns = [...n.querySelectorAll('a, .action-label, button, [role="button"]')];
+				const open = btns.find(b => /Open/i.test(b.textContent || ''));
+				if (open) { open.click(); return (open.textContent || '').trim().slice(0, 20); }
+			}
+			return null;
+		});
+		await sleep(4000);
+		// the clicked notification's Open must have revealed / opened a ticket in the workbench
+		const openedTicket = await evalRetry(() => {
+			const tabs = [...document.querySelectorAll('.tabs-container .tab, .editor-instance .tab')].map(t => (t.getAttribute('aria-label') || t.textContent || '').trim()).filter(Boolean);
+			const activeTab = document.querySelector('.tabs-container .tab.active, .editor-instance .tab.active');
+			const revealed = tabs.some(t => /GAP-/.test(t));
+			const bodyText = document.body.textContent || '';
+			return { openTabCount: tabs.length, tabsSample: tabs.slice(0, 6), activeTab: activeTab ? (activeTab.getAttribute('aria-label') || activeTab.textContent || '').trim().slice(0, 40) : '', revealedGapTab: revealed };
+		});
+		return { ticketsBefore: before, ticketsAfter: kids(`${CODE}-0002`).length, newTicketId, clickedOpenLabel: clickedOpen, notify, openedTicket };
 	});
 	await h.shot('8-make-ticket-notify').catch(() => { });
 } catch (e) {
