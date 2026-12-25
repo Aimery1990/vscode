@@ -4,7 +4,7 @@
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { describeStopReason, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IMAGES_NOT_SUPPORTED_NOTICE } from '../../common/agentLoop.js';
-import { currentAttempt, JobRole, JobStore, stepOf, stepOfId } from '../../common/orchestration/jobModel.js';
+import { currentAttempt, JobRole, JobStore, stepOf, stepOfId, ROLE_STOPPED } from '../../common/orchestration/jobModel.js';
 import { roleJsonIn } from '../../common/orchestration/roleJson.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
@@ -48,7 +48,6 @@ export interface IRoleReply<T> {
 	readonly unreachable?: boolean;
 }
 
-export const ROLE_STOPPED = 'stopped';
 const NOT_A_READ_TOOL = 'Not run: only the read tools can be used here.';
 const JSON_ONLY = 'Reply with the JSON only, as described at the start.';
 

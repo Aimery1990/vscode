@@ -8,7 +8,7 @@ import { runJob } from '../../../browser/orchestration/jobRunner.js';
 import { IJobHost, IJobPlace, IJobResult } from '../../../browser/orchestration/jobHost.js';
 import { AgentLoopEvent, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome } from '../../../common/agentLoop.js';
 import { JobEvent, JobStore } from '../../../common/orchestration/jobModel.js';
-import { ACCEPT_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
+import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
 import { openAiChatBody, ScriptedReply } from '../fakeLlmTransport.js';
 
 /*
@@ -33,6 +33,8 @@ type RoleReply = (user: string, n: number) => object | string;
 export interface IScript {
 	readonly planner?: RoleReply;
 	readonly cases?: RoleReply;
+	/** The second look at the test cases. */
+	readonly again?: RoleReply;
 	readonly check?: RoleReply;
 	readonly judge?: RoleReply;
 	readonly condition?: RoleReply;
@@ -58,7 +60,7 @@ export function planOf(tasks: readonly Args[], more: Args = {}): object {
 	};
 }
 
-const nameOf = (t: string) => ({ [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer' }[t] as Exclude<keyof IScript, 'work'> | undefined);
+const nameOf = (t: string) => ({ [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer' }[t] as Exclude<keyof IScript, 'work'> | undefined);
 const tool = (name: string): IAgentLoopTool => ({ name, description: name, inputSchema: { type: 'object', properties: {} } });
 
 const PASS = { results: [], false_claim: '', wrong_language: false };
@@ -161,6 +163,7 @@ export class EngineBench {
 		switch (role) {
 			case 'planner': return planOf([{ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }]);
 			case 'cases': return { cases: [proof('a.txt says red', 'has a.txt red')] };
+			case 'again': return { cases: [] };
 			case 'check': return { ...PASS, results: [...user.matchAll(/^(C\d+): /gm)].map(m => ({ id: m[1], got: 'pass', why: 'It is so', evidence: 'It is there' })) };
 			case 'accept': return { requirements: [{ id: 'R1', state: 'met', why: 'All is there', missing: '', untested: '' }], left_out: [] };
 			case 'writer': return 'Everything is done.';

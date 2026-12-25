@@ -2,16 +2,16 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { unsureClaimSentence } from '../../common/completionCheck.js';
 import { documentsNamedIn, isNamedFile } from '../../common/deliveryCheck.js';
 import { answerNotIn, AnswerLanguage } from '../../common/answerLanguage.js';
 import { answerWrongMessage, claimState, fileCaseResult, looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
 import { brokenLine, caseNamed, correctedLines, IJudgeReply, newExpected } from '../../common/orchestration/jobControl.js';
 import { nextCaseId } from '../../common/orchestration/jobGraph.js';
-import { countedCases, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, outcomeOf, planSteps, stepOfId } from '../../common/orchestration/jobModel.js';
-import { casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckReply, IMaterial, readCases, readCheck, repairRequest, sharedLines } from '../../common/orchestration/jobPrompts.js';
-import { CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
+import { countedCases, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, outcomeOf, planSteps, stepOfId, taskOfId } from '../../common/orchestration/jobModel.js';
+import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckReply, IMaterial, IWrongCase, readCases, readCasesAgain, readCheck, repairRequest, sharedLines } from '../../common/orchestration/jobPrompts.js';
+import { CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { ICheckCommandResult, IJobWorkerHost } from './jobHost.js';
 import type { IJobEngine } from './taskWorker.js';
 
@@ -29,6 +29,8 @@ const EVIDENCE_CHARS = 1_500;
 /** What the Verifier gets of one file, and of all files together. */
 const FILE_CHARS = 12_000;
 const FILES_CHARS = 48_000;
+/** The number of the second look beside the calls that write test cases (up to three share the lines of a step). */
+const LOOK_BESIDE = 4;
 /** Turns the Verifier has to look things up. */
 const LOOK_TURNS = 8;
 /** A file no test can fail on. */
@@ -46,11 +48,16 @@ type Run = {
 	readonly unreadable?: boolean;
 };
 
+/** A second look at the test cases of a step, while the work is done. `found`: it has ended. */
+interface ILook { readonly stop: CancellationTokenSource; readonly ended: Promise<void>; found?: readonly IWrongCase[] }
+
 export class Verification {
 	/** The steps whose cases are written or being written. */
 	private readonly prepared = new Map<string, Promise<void>>();
 	/** Test commands of the project that could not run (too slow, a program is missing): not tried again. */
 	private readonly cannotRun = new Set<string>();
+	/** The second looks of the steps that were not tested yet. */
+	private readonly looks = new Map<string, ILook>();
 
 	constructor(private readonly e: IJobEngine) { }
 
@@ -121,14 +128,62 @@ export class Verification {
 		cases.push(...this.addProjectTests(step, drafts, material));
 		await this.tryBefore(task, step, cases, material, token);
 		this.coverAll(task, step);
+		this.lookAgain(task, step, material, token);
+	}
+
+	/**
+	 * The Verifier goes through the commands of its cases once more while the Executor works: with every value worked out by
+	 * hand it finds most of those a right solution would fail (measured: 14 of 17, no right one spoiled). It knows nothing of
+	 * the work, so the test is still fixed before anybody knows what comes out.
+	 */
+	private lookAgain(task: IJobTask, step: IJobStep, material: IMaterial, token: CancellationToken): void {
+		const cases = countedCases(step).filter(c => c.how === 'command' && c.by === 'verifier');
+		if (!cases.length || token.isCancellationRequested) {
+			return;
+		}
+		// (a step that was given up was never tested: nobody waits for the look at its cases)
+		[...this.looks].filter(([id]) => id !== step.id && taskOfId(id) === task.id).forEach(([id, l]) => { l.stop.cancel(); this.looks.delete(id); });
+		const stop = new CancellationTokenSource(token);
+		const look: ILook = {
+			stop,
+			ended: this.e.roles.ask<readonly IWrongCase[]>({
+				role: 'verifier', what: 'look at the test cases once more', task: task.id, on: step.id, beside: LOOK_BESIDE, system: CASES_AGAIN_PROMPT,
+				user: casesAgainRequest(this.e.store.job, task, step, cases, material, this.e.host.language), read: json => readCasesAgain(json, step, cases)
+			}, stop.token).then(r => {
+				look.found = r.value ?? [];
+				stop.dispose();
+			})
+		};
+		this.looks.set(step.id, look);
+	}
+
+	/** What the second look found wrong is out, and its corrected form is there instead. */
+	private takeUp(step: IJobStep, look: ILook | undefined): IJobCase[] {
+		const wrong = (look?.found ?? []).flatMap(w => countedCases(step).filter(c => c.id === w.id).map(c => ({ c, w })));
+		wrong.forEach(({ c, w }) => this.e.store.add({ e: 'case_out', id: c.id, why: `A second look, without knowing what the work gives, found it wrong: ${w.why}` }));
+		return this.addDrafts(step, wrong.map(({ c, w }) => ({ covers: c.covers, what: w.what, how: 'command', kind: c.kind, command: w.command, replaces: c.id })), true);
+	}
+
+	/** The work is over: no call goes on without anybody who waits for it. */
+	async end(): Promise<void> {
+		const open = [...this.looks.values()];
+		this.looks.clear();
+		open.forEach(l => l.stop.cancel());
+		await Promise.all(open.map(l => l.ended));
 	}
 
 	/** Continue: the cases are there. Those that were not tried before the work are tried now, while nothing is changed yet. */
 	private async goOn(task: IJobTask, step: IJobStep, worker: IJobWorkerHost, token: CancellationToken): Promise<void> {
 		const left = countedCases(step).filter(c => (c.how === 'command' || c.how === 'file') && !c.late && !c.before);
-		if (left.length && !step.attempts.some(a => a.before !== undefined || a.files.length)) {
-			await this.tryBefore(task, step, left, await this.material(task, step, worker, token), token);
+		const untouched = !step.attempts.some(a => a.before !== undefined || a.files.length);
+		if (task.output !== 'change' || step.attempts.some(a => a.check.length)) {
+			return;
 		}
+		const material = await this.material(task, step, worker, token);
+		if (left.length && untouched) {
+			await this.tryBefore(task, step, left, material, token);
+		}
+		this.lookAgain(task, step, material, token);
 	}
 
 	private byReading(task: IJobTask, step: IJobStep, why: string): void {
@@ -213,6 +268,9 @@ export class Verification {
 		const add = (r: Got) => store.add({ e: 'got', on: step.id, n: attempt.n, ...r });
 		const plan = planSteps(task, currentPlan(task));
 		const last = plan[plan.length - 1] === step;
+		const look = this.looks.get(step.id);
+		this.looks.delete(step.id);
+		this.takeUp(step, look);
 		let own = countedCases(step);
 		// what an earlier step proved must still be true when the task ends
 		const before = last ? plan.filter(s => s !== step).flatMap(countedCases) : [];
@@ -220,29 +278,52 @@ export class Verification {
 		// (a test that was taken out after its step was done, and is read now: nobody looked yet)
 		const owed = before.filter(c => c.how === 'look' && c.late && !task.steps.some(s => s.attempts.some(a => outcomeOf(a, c.id)?.got === 'pass')));
 		let failed = false;
-		for (const c of [...own, ...earlier].filter(x => x.how === 'command' || x.how === 'file')) {
-			let { r, unreadable } = await this.runQuietly(task, c, token);
+		const told = (r: Got) => {
+			add(r);
+			failed ||= r.got === 'fail';
+		};
+		/** What did not pass while the second look still goes on: it may be the test. */
+		const held: Got[] = [];
+		const tryIt = async (c: IJobCase) => {
+			const { r, unreadable } = await this.runQuietly(task, c, token);
 			if (token.isCancellationRequested) {
 				return;
 			}
-			if (unreadable && (c.before?.got === 'pass' || c.before?.got === 'fail')) {
-				// (the shell could read it before the work: this is what the work says now)
-				r = { ...r, got: 'fail' };
-			} else if (unreadable && own.includes(c)) {
+			if (unreadable && c.before?.got !== 'pass' && c.before?.got !== 'fail' && own.includes(c)) {
 				// (nobody can make the work pass it, and nothing is learned from it)
 				store.add({ e: 'case_out', id: c.id, why: r.why! });
-				continue;
+			} else if (r.got !== 'pass' && look && !look.found && own.includes(c)) {
+				held.push(r);
+			} else {
+				// (what the shell could read before the work and cannot read now: this is what the work says)
+				told(unreadable ? { ...r, got: 'fail' } : r);
 			}
-			add(r);
-			failed ||= r.got === 'fail';
+		};
+		const runs = (cases: readonly IJobCase[]) => cases.filter(x => x.how === 'command' || x.how === 'file');
+		for (const c of runs([...own, ...earlier])) {
+			await tryIt(c);
+		}
+		if (held.length && look && !token.isCancellationRequested) {
+			await look.ended;
+			const corrected = this.takeUp(step, look);
+			own = countedCases(step);
+			held.filter(r => own.some(c => c.id === r.id)).forEach(told);
+			for (const c of corrected) {
+				await tryIt(c);
+			}
+		} else {
+			look?.stop.cancel();
+		}
+		if (token.isCancellationRequested) {
+			return;
 		}
 		this.coverAll(task, step, true);
 		own = countedCases(step);
-		const look = [...own.filter(c => c.how === 'look'), ...owed];
+		const toRead = [...own.filter(c => c.how === 'look'), ...owed];
 		if (failed) {
-			look.forEach(c => add({ id: c.id, got: 'not_run', why: 'Not looked at: a test that runs failed first' }));
-		} else if (look.length) {
-			(await this.read(task, step, look, undefined, await o.diff(), token))?.results.forEach(add);
+			toRead.forEach(c => add({ id: c.id, got: 'not_run', why: 'Not looked at: a test that runs failed first' }));
+		} else if (toRead.length) {
+			(await this.read(task, step, toRead, undefined, await o.diff(), token))?.results.forEach(add);
 		}
 		if (token.isCancellationRequested || o.text === undefined || (task.output !== 'answer' && !o.answers)) {
 			return;

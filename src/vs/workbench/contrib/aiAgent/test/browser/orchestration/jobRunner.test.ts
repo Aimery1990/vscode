@@ -103,6 +103,36 @@ suite('AI-07 the closed loop', () => {
 		assert.deepStrictEqual(await run('has t.js bad', [], ['a.js']), ['done', 'program has t.js bad still It failed before the work began, so it says nothing about the work', 1]);
 	});
 
+	test('a second look at the tests while the work is done: what it corrects costs no decision, and nobody waits for it when all passes', async () => {
+		const wrong = { cases: [{ id: 'C1', goes: 'a.txt has red', right: false, why: 'The request does not say capitals', what: 'a.txt says red', command: 'has a.txt red' }] };
+		const script = (again: () => object, more: Partial<IScript> = {}): IScript => ({ cases: () => ({ cases: [proof('a.txt says red', 'has a.txt RED')] }), again, work: { T1: [act(write('a.txt', 'red')), say('It is red now.')] }, ...more });
+		// it is there before the work is tested
+		const before = bench({ 'a.txt': 'blue' }, script(() => wrong));
+		assert.strictEqual((await before.run()).stopReason, 'done');
+		assert.deepStrictEqual(before.story('case', 'case_out', 'got', 'judge'), [
+			'case T1/S1/C1 new command by verifier', 'out T1/S1/C1', 'case T1/S1/C2 new command by verifier late', 'got T1/S1/C2 pass', 'case T1/S1/C3 new auto by program', 'got T1/S1/C3 pass', 'rule: continue, progress'
+		]);
+		assert.ok(before.readBy('again').includes('Command: has a.txt RED') && !before.readBy('again').includes('It is red now'), before.readBy('again'));
+
+		// it is still going on when the test fails: then it is waited for
+		let open: (() => void) | undefined;
+		const slow: EngineBench = bench({ 'a.txt': 'blue' }, script(() => wrong), {
+			transport: { request: async (o, t) => { if (String(o.data).includes('You look once more at the test cases')) { await new Promise<void>(done => open = done); } return slow.server.request(o, t); } },
+			runCheck: async c => { const passed = c === 'has a.txt red' && slow.files.get('a.txt') === 'red'; if (slow.files.get('a.txt') === 'red') { open?.(); } return { exitCode: passed ? 0 : 1, output: 'x', changed: [], ms: 1 }; }
+		});
+		assert.deepStrictEqual([(await slow.run()).stopReason, slow.count('judge'), slow.story('case_out'), slow.story('got')], ['done', 0, ['out T1/S1/C1'], ['got T1/S1/C2 pass', 'got T1/S1/C3 pass']]);
+
+		// all passes: the look is ended, and nothing is told as a failure
+		const good: EngineBench = bench({ 'a.txt': 'blue' }, script(() => wrong, { cases: undefined }), {
+			transport: { request: async (o, t) => { if (String(o.data).includes('You look once more at the test cases')) { await new Promise<void>(done => disposables.add(t.onCancellationRequested(() => done()))); throw new Error('Canceled'); } return good.server.request(o, t); } }
+		});
+		assert.deepStrictEqual([(await good.run()).stopReason, good.story('case_out'), good.store.events.filter(e => e.e === 'use' && e.error).map(e => e.e === 'use' && e.error)], ['done', [], ['stopped']]);
+
+		// it finds nothing: the Judge decides as before
+		const none = bench({ 'a.txt': 'blue' }, script(() => ({ cases: [] }), { judge: () => ({ causes: ['verifier: capitals'], progress: 'none', decision: 'revise', why: 'Capitals', evidence: ['C1'], next: '', wrong_cases: [{ id: 'C1', why: 'Capitals', quote: 'Make it red' }], expected: [], keep: true, question: '' }), cases: (_u, n) => ({ cases: [n ? proof('a.txt says red', 'has a.txt red', { replaces: 'C1' }) : proof('a.txt says red', 'has a.txt RED')] }) }));
+		assert.deepStrictEqual([(await none.run()).stopReason, none.count('judge'), none.count('again')], ['done', 1, 1]);
+	});
+
 	test('REVISE of a test: it is taken out with the reason, written anew and run on the same work', async () => {
 		const b = bench({ 'a.txt': 'blue' }, {
 			cases: (_user, n) => ({ cases: [n ? proof('a.txt says red', 'has a.txt red', { replaces: 'C1' }) : proof('a.txt says red', 'has a.txt RED')] }),

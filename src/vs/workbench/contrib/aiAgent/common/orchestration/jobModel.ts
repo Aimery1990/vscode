@@ -57,6 +57,8 @@ export const FAILURE_CAUSES: readonly FailureCause[] = ['executor', 'verifier', 
 
 export type JobRole = 'planner' | 'executor' | 'verifier' | 'judge' | 'writer';
 export const JOB_ROLES: readonly JobRole[] = ['planner', 'executor', 'verifier', 'judge', 'writer'];
+/** The error of a call of a role that was stopped: nothing failed. */
+export const ROLE_STOPPED = 'stopped';
 export type JobPhase = 'planning' | 'working' | 'accepting' | 'writing' | 'ended';
 /** done: every requirement is met; not_done: it ended by itself with something open; stopped: by the user or a limit the user set. */
 export type JobEnd = 'done' | 'not_done' | 'stopped' | 'error';

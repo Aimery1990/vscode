@@ -102,7 +102,8 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		const b = bench({}, { planner: () => twoFiles(), cases: byLine, work: { T1: [act(write('a.txt', 'red')), say('a.txt is red.')], T2: [] } }, { limits: { maxSteps: Infinity, maxTotalTokens: 350 } });
 		const r = await b.run();
 		assert.deepStrictEqual([r.stopReason, b.store.job.tasks[1].state, b.count('accept'), b.count('writer')], ['token_budget', 'cancelled', 0, 0]);
-		assert.ok(r.usage.input + r.usage.output <= 350 + 110, JSON.stringify(r.usage));
+		// (the requests that were on their way: the worker's, and the second look at the tests)
+		assert.ok(r.usage.input + r.usage.output <= 350 + 2 * 110, JSON.stringify(r.usage));
 	});
 
 	test('Continue: what is done stays, the task that was at work goes on with its plan and reads where it was left', async () => {

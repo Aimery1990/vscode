@@ -134,6 +134,27 @@ export function sharedLines(expected: readonly string[]): readonly (readonly str
 	return Array.from({ length: calls }, (_, i) => expected.slice(i * size, (i + 1) * size));
 }
 
+/** The commands of the test cases, to be looked at once more by somebody who does not know what the work gives. */
+export function casesAgainRequest(job: IJob, t: IJobTask, step: IJobStep, cases: readonly IJobCase[], m: IMaterial, language?: string): string {
+	const told = cases.map(c => `${caseRef(step, c.id)} (${c.kind}): ${c.what}\nCovers: ${c.covers || '(what works already)'}\nCommand: ${c.command}`).join('\n\n');
+	return ask([...casesParts(job, t, step, m), section('THE TEST CASES', told)], `Look at every case now (JSON only).${write('"why" and "what"', language)}`);
+}
+
+/** A test case that is wrong, and how it is right. */
+export interface IWrongCase { readonly id: string; readonly why: string; readonly what: string; readonly command: string }
+
+/** The cases the second look found wrong. A finding without another command says nothing that could be used. */
+export function readCasesAgain(json: Record<string, unknown>, step: Pick<IJobStep, 'id'>, cases: readonly IJobCase[]): readonly IWrongCase[] | string {
+	if (!Array.isArray(json.cases)) {
+		return 'it has no "cases" list.';
+	}
+	return saidObjects(json.cases, 'id').filter(raw => raw.right === false).flatMap(raw => {
+		const c = cases.find(x => x.id === caseOfRef(step.id, said(raw.id)));
+		const command = isWindows ? said(raw.command) : withLastQuote(said(raw.command));
+		return c && command && command !== c.command ? [{ id: c.id, why: oneLine(said(raw.why)) || 'It asks for something else than the request', what: oneLine(said(raw.what)) || c.what, command }] : [];
+	});
+}
+
 const testOf = (c: IJobCase) => c.how === 'command' ? `command: ${c.command}` : c.how === 'file' ? `file: ${c.file}${c.contains ? ` contains: ${c.contains}` : ' is there'}` : 'somebody reads it';
 
 /** The cases that could not run when they were tried before the work. */

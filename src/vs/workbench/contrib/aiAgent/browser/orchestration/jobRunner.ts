@@ -139,6 +139,8 @@ class JobRunner extends Disposable implements IJobEngine {
 			this.stop('error', err instanceof Error ? err.message : String(err));
 			store.add({ e: 'note', text: `The run stopped because of an error in AnyAgent: ${err instanceof Error ? err.stack ?? err.message : String(err)}` });
 			await Promise.all(this.running.values());
+		} finally {
+			await this.checks.end();
 		}
 		return this.result(text);
 	}
