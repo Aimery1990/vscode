@@ -4734,6 +4734,9 @@ export class CenteredChatWidget extends Disposable {
 				if (job) {
 					job.store.add({ e: 'reply', id: question.id, reply: text });
 				} else if (this.inputField && !this.isStreaming && !this.isSending && sessionId === this.currentSessionId) {
+					if (this.hasDraft) {
+						throw new Error('Your message box is not empty. Send or remove what is in it first.');
+					}
 					// (the job is over: the answer of the user is the next message of the chat)
 					this.inputField.value = `${question.question}\n${text}`;
 					await this.sendMessage();
@@ -5551,6 +5554,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			this.isSending = false;
 			this.updateSendButtonState();
 		}
+	}
+
+	/** The user is preparing a message: one that the program sends for him now would take its place, and its files along. */
+	private get hasDraft(): boolean {
+		return !!this.inputField?.value.trim() || this.activeAttachments.length > 0 || this.isRecording || this.isTranscribing;
 	}
 
 	private async sendMessageNow(): Promise<void> {
@@ -7382,7 +7390,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (taken || this.runningAnswers.has(sessionId)) {
 			return 'Ran again. The AI gets the new result in its next step.';
 		}
-		if (this.inputField && !this.isStreaming && !this.isSending) {
+		if (this.inputField && !this.isStreaming && !this.isSending && !this.hasDraft) {
 			this.inputField.value = 'Go on with the result of the call I ran again.';
 			void this.sendMessage();
 			return 'Ran again. The AI goes on with the new result.';
