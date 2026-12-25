@@ -11,6 +11,7 @@ import { AI_AGENT_TOOL_RESULT_LIMIT, aiAgentWorkers } from '../../common/aiAgent
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP } from '../../common/agentLongRun.js';
 import { IJobRef } from '../../common/aiAgentProgress.js';
 import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
+import { RUN_COMPONENT_TOOL } from '../../common/componentTools.js';
 import { EXPLORE_MAX_PARALLEL, EXPLORE_TOOL } from '../../common/exploreTool.js';
 import { IIntentTimeline } from '../../common/intentPlan.js';
 import { CARD_REACH } from '../../common/modelReach.js';
@@ -167,7 +168,8 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		...(coding?.checkReferences ? { findFiles: query => coding.checkReferences!(query) } : {})
 	});
 	const points = restore?.forJob(files => run.filesPutBack(files, byTests));
-	const readTools = tools.filter(t => t.name !== EXPLORE_TOOL && run.onlyReads(t.name));
+	// (running a component also reads outputs, but it can run a script too: whoever only checks gets no such tool)
+	const readTools = tools.filter(t => t.name !== EXPLORE_TOOL && t.name !== RUN_COMPONENT_TOOL && run.onlyReads(t.name));
 	return {
 		...knowledge,
 		transport: deps.transport, provider: model.provider,
@@ -205,7 +207,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 const whereLeft = (text: string | undefined) => text?.includes(PROTECTED_NOT_RECORDED) ? `${text}\n\n${PROTECTED_ON_CONTINUE}` : text;
 
 /** What the Verifier has to know to write a command. The folder: it is not always the one of the files of the task. */
-function shellOf(folder: string | undefined): string {
+export function shellOf(folder: string | undefined): string {
 	const shell = isWindows ? 'cmd on Windows' : `bash on ${isMacintosh ? 'macOS (no "timeout", no GNU options)' : 'Linux'}`;
 	return folder ? `${shell}. The folder is ${folder}` : shell;
 }
@@ -230,7 +232,7 @@ function maskedResult(text: string): string {
 }
 
 /** "node 24.1.0, Python 3.14.0, git 2.50": a test that needs something else could not run. */
-function programsHere(commands: ICheckCommandDeps): Promise<string | undefined> {
+export function programsHere(commands: ICheckCommandDeps): Promise<string | undefined> {
 	return programs ??= (async () => {
 		const line = PROGRAMS.map(p => `${p} --version`).join('; ');
 		const r = await commands.run(RUN_COMMAND_TOOL, { command: line, timeout_sec: 10 }, commands.context(), CancellationToken.None);

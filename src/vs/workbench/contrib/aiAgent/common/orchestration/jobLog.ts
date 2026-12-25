@@ -48,7 +48,7 @@ const FIELDS: { readonly [K in Exclude<JobEventKind, 'action'>]: Fields<K> } = {
 	reply: { id: 'id', reply: 'text' },
 	req: { id: 'id', title: 'text', quote: 'text?', doneWhen: 'texts' },
 	req_state: { id: 'id', state: wordsOf<RequirementState>({ open: true, met: true, partly: true, not_met: true, dropped: true }), why: 'text?', missing: 'text?' },
-	task: { id: 'id', parent: 'id?', title: 'text', why: 'text?', serves: 'ids', output: wordsOf<IJobTask['output']>({ change: true, answer: true }), doneWhen: 'texts', gives: 'texts?', changes: 'texts?', size: wordsOf<IJobTask['size']>({ small: true, large: true }), by: wordsOf<IJobTask['by']>({ plan: true, split: true, acceptance: true, repair: true }), repairs: 'id?' },
+	task: { id: 'id', parent: 'id?', title: 'text', why: 'text?', serves: 'ids', output: wordsOf<IJobTask['output']>({ change: true, answer: true }), doneWhen: 'texts', gives: 'texts?', changes: 'texts?', size: wordsOf<IJobTask['size']>({ small: true, large: true }), by: wordsOf<IJobTask['by']>({ plan: true, split: true, acceptance: true, repair: true }), repairs: 'id?', broke: 'ids?' },
 	task_state: { task: 'id', state: TASK_STATES, why: 'text?' },
 	split: { task: 'id', join: 'text?' },
 	need: { task: 'id', on: 'id', kind: wordsOf<NeedKind>({ data: true, logical: true, completion: true, condition: true }), what: 'text?', when: 'text?', state: wordsOf<NeedState>({ open: true, met: true, not_met: true }), why: 'text?' },

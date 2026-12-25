@@ -265,6 +265,8 @@ export interface IJobTask {
 	by: 'plan' | 'split' | 'acceptance' | 'repair';
 	/** The finished task whose result it corrects. */
 	readonly repairs?: string;
+	/** The test cases that passed when their task was finished and fail now: they are its own tests. */
+	readonly broke?: readonly string[];
 	/** Split: what has to be put together when the parts are done; empty: nothing. */
 	join?: string;
 	needs: IJobNeed[];
@@ -330,7 +332,7 @@ interface IJobEvents {
 	req: { id: string; title: string; quote?: string; doneWhen: readonly string[] };
 	req_state: { id: string; state: RequirementState; why?: string; missing?: string };
 	/** A task is added or said anew (its needs come as `need` events). */
-	task: { id: string; parent?: string; title: string; why?: string; serves: readonly string[]; output: 'change' | 'answer'; doneWhen: readonly string[]; gives?: readonly string[]; changes?: readonly string[]; size: 'small' | 'large'; by: IJobTask['by']; repairs?: string };
+	task: { id: string; parent?: string; title: string; why?: string; serves: readonly string[]; output: 'change' | 'answer'; doneWhen: readonly string[]; gives?: readonly string[]; changes?: readonly string[]; size: 'small' | 'large'; by: IJobTask['by']; repairs?: string; broke?: readonly string[] };
 	task_state: { task: string; state: TaskState; why?: string };
 	/** The task was split into its parts. */
 	split: { task: string; join?: string };
@@ -578,7 +580,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent): boolean {
 			} else {
 				// (a part whose parent is not there, a lost line of a log, is a task of its own: nobody would ever show or do it)
 				const parent = ev.parent !== undefined && taskOf(job, ev.parent) ? ev.parent : undefined;
-				job.tasks.push({ id: ev.id, parent, by: ev.by, repairs: ev.repairs, ...said, needs: [], state: 'draft', at: ev.at, plans: [], steps: [], files: [], artifacts: [], use: NO_USE() });
+				job.tasks.push({ id: ev.id, parent, by: ev.by, repairs: ev.repairs, ...(ev.broke ? { broke: ev.broke } : {}), ...said, needs: [], state: 'draft', at: ev.at, plans: [], steps: [], files: [], artifacts: [], use: NO_USE() });
 			}
 			return true;
 		}

@@ -368,11 +368,12 @@ suite('AI-07 the closed loop', () => {
 		assert.deepStrictEqual([r.stopReason, b.files.get('a.txt'), r.job.tasks[2].result, r.job.requirements[0].state], ['done', 'red', 'Taken back: what was asked for needs this change. Without it, this failed: It says red (has a.txt red)', 'met']);
 	});
 
-	test('the acceptance: a test that fails still after its repair was accepted is wrong itself, and is no open point', async () => {
+	test('the acceptance: the test that failed was wrong itself: the Judge says so in the repair, and then it is no open point either', async () => {
 		const b = bench({}, {
 			planner: () => planOf([{ title: 'Write a', done_when: ['a.txt names a warm color'], changes: ['a.txt'] }, { title: 'Write b', done_when: ['b.txt says red'], changes: ['b.txt'] }]),
 			// the first test guessed a word that nobody gave
-			cases: user => ({ cases: [user.includes('b.txt says red') ? proof('b.txt says red', 'has b.txt red') : proof('a.txt names a warm color', user.includes('Repair') ? 'has a.txt orange' : 'has a.txt red')] }),
+			cases: user => ({ cases: [user.includes('b.txt says red') ? proof('b.txt says red', 'has b.txt red') : proof('a.txt names a warm color', user.includes('Why it is wrong') ? 'has a.txt orange' : 'has a.txt red')] }),
+			judge: () => judged('revise', { causes: ['verifier: a word nobody gave'], wrong_cases: [{ id: 'C1', why: 'It wants one word', quote: 'Make it red' }] }),
 			work: {
 				T1: [act(write('a.txt', 'red')), say('a.txt is red.')], T2: [act(write('b.txt', 'red'), write('a.txt', 'orange')), say('b.txt is red.')],
 				T3: [(_read, first) => { assert.ok(first.includes('The test: has a.txt red'), first); return act(write('a.txt', 'orange, a warm color')); }, say('Orange is warm.')]
@@ -380,7 +381,7 @@ suite('AI-07 the closed loop', () => {
 		});
 		const r = await b.run();
 		assert.deepStrictEqual(b.story('task', 'case_out', 'req_state', 'end'), [
-			'task T1 by plan: Write a', 'task T2 by plan: Write b', 'task T3 by acceptance: Repair: a.txt names a warm color (has a.txt red)', 'out T1/S1/C1', 'R1 met', 'end done'
+			'task T1 by plan: Write a', 'task T2 by plan: Write b', 'task T3 by acceptance: Repair: a.txt names a warm color (has a.txt red)', 'out T3/S1/C1', 'out T1/S1/C1', 'R1 met', 'end done'
 		]);
 		assert.deepStrictEqual([r.stopReason, b.files.get('a.txt')], ['done', 'orange, a warm color']);
 	});

@@ -152,6 +152,14 @@ export class Verification {
 		return { replies, material };
 	}
 
+	/** A repair: the tests that fail now are its tests, as far as this step is for their lines. */
+	private failedBefore(task: IJobTask, step: IJobStep): ICaseDraft[] {
+		const all = task.broke?.length ? this.e.store.job.tasks.flatMap(t => t.steps.flatMap(s => s.cases)) : [];
+		return all.filter(c => task.broke!.includes(c.id) && step.expected.includes(c.covers || c.what) && (c.how === 'command' || c.how === 'file')).map(c => ({
+			covers: c.covers || c.what, what: c.what, how: c.how as 'command' | 'file', kind: 'new', ...(c.command ? { command: c.command } : {}), ...(c.file ? { file: c.file } : {}), ...(c.contains ? { contains: c.contains } : {})
+		}));
+	}
+
 	private async write(task: IJobTask, step: IJobStep, changes: 'files' | 'other' | undefined, worker: IJobWorkerHost, token: CancellationToken): Promise<void> {
 		if (task.output === 'answer') {
 			// what it delivers is its text, whatever it ran to find it out (a test would look for that text in a file)
@@ -163,20 +171,27 @@ export class Verification {
 			this.addLines(step, step.expected, 'look', 'criteria');
 			return;
 		}
+		const known = this.failedBefore(task, step);
 		const early = await this.drafted.get(step.id)?.catch(() => undefined);
 		this.drafted.delete(step.id);
-		const { replies, material } = early?.some(r => r.value) ? { replies: early, material: await this.material(task, step, worker, token) } : await this.draft(task, step, worker, token);
+		// (nobody has to write a test when the ones that failed are for every line)
+		const there = known.length && step.expected.every(l => known.some(d => d.covers === l)) ? [] : early?.some(r => r.value) ? early : undefined;
+		const { replies, material } = there ? { replies: there, material: await this.material(task, step, worker, token) } : await this.draft(task, step, worker, token);
 		if (token.isCancellationRequested) {
 			// nothing was fixed: the next worker of this step asks again
 			this.prepared.delete(step.id);
 			return;
 		}
-		if (replies.every(r => !r.value)) {
+		if (!known.length && replies.every(r => !r.value)) {
 			this.byReading(task, step, replies[0].error ?? '');
 			return;
 		}
 		// (every call thinks of the existing tests)
-		const drafts = replies.flatMap(r => r.value ?? []);
+		await this.begin(task, step, [...known, ...replies.flatMap(r => r.value ?? [])], material, token);
+	}
+
+	/** The tests of a step are there: they are added, tried on the work as it is, and looked at once more. */
+	private async begin(task: IJobTask, step: IJobStep, drafts: readonly ICaseDraft[], material: IMaterial, token: CancellationToken): Promise<void> {
 		const cases = this.addDrafts(step, drafts.filter((d, i) => !d.command || drafts.findIndex(x => x.command === d.command) === i));
 		cases.push(...this.addProjectTests(step, drafts, material));
 		await this.tryBefore(task, step, cases, material, token);
@@ -341,8 +356,13 @@ export class Verification {
 		/** What did not pass while the second look still goes on: it may be the test. */
 		const held: Got[] = [];
 		let looked = false;
+		/** (the tests of the project belong to every step: once is enough) */
+		const ran = new Map<string, Run>();
 		const tryIt = async (c: IJobCase) => {
-			const { r, unreadable } = await this.runQuietly(task, c, token);
+			const run = c.command && ran.get(c.command) || await this.runQuietly(task, c, token);
+			ran.set(c.command ?? c.id, run);
+			const { unreadable } = run;
+			const r = { ...run.r, id: c.id };
 			if (token.isCancellationRequested) {
 				return;
 			}
@@ -429,8 +449,11 @@ export class Verification {
 	/** Runs cases of finished tasks once more (the acceptance). Only what fails is returned. */
 	async again(cases: readonly IJobCase[], token: CancellationToken): Promise<{ readonly c: IJobCase; readonly r: Got }[]> {
 		const out: { c: IJobCase; r: Got }[] = [];
+		const ran = new Map<string, Run>();
 		for (const c of cases) {
-			const { r } = await this.runCase(c, token);
+			const run = c.command && ran.get(c.command) || await this.runCase(c, token);
+			ran.set(c.command ?? c.id, run);
+			const r = { ...run.r, id: c.id };
 			if (token.isCancellationRequested) {
 				break;
 			}

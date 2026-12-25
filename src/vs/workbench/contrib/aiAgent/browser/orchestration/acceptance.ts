@@ -2,16 +2,17 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { groupByMap } from '../../../../../base/common/collections.js';
 import { NOT_REVIEWED } from '../../common/orchestration/answerText.js';
 import { tookOut } from '../../common/orchestration/checkText.js';
 import { diffsText } from '../../common/orchestration/jobFacts.js';
 import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { nextTaskId, quotedIn } from '../../common/orchestration/jobGraph.js';
-import { countedCases, IJobCase, IJobRequirement, IJobTask, leafTasks, planSteps, RequirementState } from '../../common/orchestration/jobModel.js';
+import { countedCases, currentAttempt, IJobCase, IJobRequirement, IJobTask, leafTasks, outcomeOf, planSteps, RequirementState } from '../../common/orchestration/jobModel.js';
 import { acceptRequest, IAcceptReply, readAccept } from '../../common/orchestration/jobPrompts.js';
 import { isNotNeeded } from '../../common/orchestration/jobText.js';
 import { ACCEPT_PROMPT } from '../../common/orchestration/rolePrompts.js';
-import { wordsOf } from '../../common/orchestration/textParts.js';
+import { oneLine, wordsOf } from '../../common/orchestration/textParts.js';
 import { IJobEngine } from './taskWorker.js';
 
 /*
@@ -46,7 +47,14 @@ interface IReview extends Omit<IAcceptReply, 'changed'> {
 	readonly changed: readonly { readonly what: string; readonly was: string; readonly files: readonly string[] }[];
 }
 
-const repairTitle = (c: IJobCase) => `Repair: ${c.what}`;
+/** A test that passed when its task was finished and fails now. */
+interface IBroken { readonly t: IJobTask; readonly c: IJobCase; readonly why: string }
+
+/** The title of a task for several points; each stands in full under Expected. */
+const titleOf = (points: readonly string[]) => points.length > 1 ? points.map(p => oneLine(p, 70)).join('; ') : points[0];
+const isRepairOf = (t: IJobTask, b: IBroken) => !!t.broke?.includes(b.c.id);
+/** The same test of several tasks (the tests of the project are one of every step) is one matter. */
+const sameTest = (b: IBroken) => b.c.command ?? b.c.id;
 
 export class Acceptance {
 	/** Tasks finished when it was asked the last time: a round that finished nothing new is the last one. */
@@ -89,9 +97,9 @@ export class Acceptance {
 		store.add({ e: 'phase', phase: 'accepting' });
 		const all = this.withoutWrongTests(await this.withoutHarm(done));
 		// (whoever was to repair it could not, or waits for something: nobody is sent the same way once more)
-		const given = all.filter(b => leafTasks(job).some(t => t.repairs === b.t.id && t.title === repairTitle(b.c) && t.state !== 'completed'));
+		const given = all.filter(b => leafTasks(job).some(t => isRepairOf(t, b) && t.state !== 'completed'));
 		const broken = all.filter(b => !given.includes(b));
-		const reply = await this.review();
+		const reply = await this.review(all.map(b => b.c));
 		if (this.e.token.isCancellationRequested) {
 			// nobody looked at all of it: Continue does
 			return false;
@@ -112,7 +120,7 @@ export class Acceptance {
 		this.open = fresh.length + undo.length;
 		const goesOn = this.notFewer <= 1;
 		const added = [
-			...(again ? [] : broken.map(b => this.addRepair(b.t, b.c, b.why))),
+			...(again ? [] : inGroups([...groupByMap(broken, sameTest).values()], POINTS_PER_TASK).map(tests => this.addRepair(tests))),
 			...(goesOn ? [...inGroups(fresh, POINTS_PER_TASK).map(points => this.addMissing(points)), ...undo.map(c => this.addUndo(c))] : [])
 		];
 		// what was left out belongs to no verdict: nobody would hear of it
@@ -145,7 +153,7 @@ export class Acceptance {
 	}
 
 	/** Every test of the finished work, when several tasks (`least`) changed files. */
-	private async runAgain(done: readonly IJobTask[], least = 2): Promise<{ t: IJobTask; c: IJobCase; why: string }[]> {
+	private async runAgain(done: readonly IJobTask[], least = 2): Promise<IBroken[]> {
 		const changed = done.filter(t => t.output === 'change' && t.files.length);
 		if (changed.length < least) {
 			return [];
@@ -159,7 +167,7 @@ export class Acceptance {
 	 * What does not work any more. A change that was put back, and a test of what the user asked for fails since then: the
 	 * change was needed, so it stays, and what the task did is taken back (nothing else touched its files since).
 	 */
-	private async withoutHarm(done: readonly IJobTask[]): Promise<{ t: IJobTask; c: IJobCase; why: string }[]> {
+	private async withoutHarm(done: readonly IJobTask[]): Promise<IBroken[]> {
 		const { store, host, token } = this.e;
 		let left = done;
 		let broken = await this.runAgain(left);
@@ -201,10 +209,10 @@ export class Acceptance {
 	 * something else than the lines do, mostly for a name or a form it had guessed. (Seen in a real run: such a test was
 	 * repaired twice for nothing, and then three requirements were told as not finished.)
 	 */
-	private withoutWrongTests<T extends { readonly t: IJobTask; readonly c: IJobCase }>(broken: readonly T[]): T[] {
+	private withoutWrongTests(broken: readonly IBroken[]): IBroken[] {
 		const { store } = this.e;
 		return broken.filter(b => {
-			const repaired = leafTasks(store.job).find(t => t.repairs === b.t.id && t.title === repairTitle(b.c) && t.state === 'completed');
+			const repaired = leafTasks(store.job).find(t => isRepairOf(t, b) && t.state === 'completed');
 			const own = repaired ? planSteps(repaired).flatMap(countedCases).filter(c => c.how === 'command' || c.how === 'file') : [];
 			if (!repaired || !own.length || own.some(c => broken.some(x => x.c === c))) {
 				return true;
@@ -214,7 +222,7 @@ export class Acceptance {
 		});
 	}
 
-	private async review(): Promise<IReview | undefined> {
+	private async review(broken: readonly IJobCase[]): Promise<IReview | undefined> {
 		const { store, roles, facts, host, known, token } = this.e;
 		const { job } = store;
 		const paths = [...new Set([...job.tasks.flatMap(t => t.files.map(f => f.path)), ...facts.changedPaths()])];
@@ -222,7 +230,8 @@ export class Acceptance {
 		const start = job.tasks.flatMap(t => t.steps.flatMap(s => s.attempts)).filter(a => a.before !== undefined).sort((a, b) => a.at < b.at ? -1 : 1)[0]?.before;
 		const files = start !== undefined && host.points && paths.length ? await host.points.since(start, paths) : [];
 		const diff = diffsText(files, DIFF_CHARS);
-		const tests = paths.length ? (await host.testsOf(paths, token)).files.map(file => ({ file, ran: this.howItRan(file) })) : [];
+		const project = paths.length ? await host.testsOf(paths, token) : undefined;
+		const tests = (project?.files ?? []).map(file => ({ file, ran: this.howItRan(file, project!.commands, broken) }));
 		let asked = 0;
 		const reply = await roles.look<IAcceptReply>({
 			role: 'verifier', what: 'check the finished work against the request', system: ACCEPT_PROMPT,
@@ -243,9 +252,14 @@ export class Acceptance {
 		};
 	}
 
-	/** Whether a test of the project ran after the last change, and how it ended. */
-	private howItRan(file: string): string {
+	/** Whether a test of the project ran after the last change, and how it ended: as a test of a task (`broken`: those that fail now), or by the worker. */
+	private howItRan(file: string, commands: readonly string[], broken: readonly IJobCase[]): string {
 		const name = file.split('/').pop()!;
+		const tests = leafTasks(this.e.store.job).filter(t => t.state === 'completed').flatMap(t => planSteps(t).flatMap(s => countedCases(s).map(c => ({ c, r: outcomeOf(currentAttempt(s), c.id) }))))
+			.filter(({ c, r }) => c.how === 'command' && r && r.got !== 'not_run' && [name, ...commands].some(x => c.command?.includes(x)));
+		if (tests.length) {
+			return `ran after the last change (${tests[0].c.command}), ${tests.every(({ c, r }) => r!.got === 'pass' && !broken.includes(c)) ? 'passed' : 'failed'}`;
+		}
 		const calls = this.e.facts.of();
 		const ran = calls.filter(f => f.tool === RUN_COMMAND_TOOL && (f.call.includes(name) || f.text.includes(name))).at(-1);
 		if (!ran) {
@@ -255,14 +269,24 @@ export class Acceptance {
 		return `ran ${late ? 'before' : 'after'} the last change, ${ran.ok ? 'passed' : 'failed'}`;
 	}
 
-	private addRepair(t: IJobTask, c: IJobCase, why: string): string {
-		return this.addTask({ title: repairTitle(c), why: `It worked when ${t.id} was finished and does not any more:\n${why}`.slice(0, 1500) + (c.command ? `\nThe test: ${c.command.slice(0, 1500)}` : ''), serves: t.serves, doneWhen: [c.covers || c.what], changes: t.files.map(f => f.path), repairs: t.id });
+	/**
+	 * One task for what was broken: nobody knows the causes yet, and often it is one for all. Its tests are the ones that
+	 * failed. (Seen in a real run: with new tests, written without knowing them, two repairs were accepted that had not
+	 * found what was wrong, a row somebody had left in a file; twice, for minutes.)
+	 */
+	private addRepair(tests: readonly (readonly IBroken[])[]): string {
+		const each = tests.map(([{ t, c, why }]) => `It worked when ${t.id} was finished and does not any more: ${c.what}\n${why.slice(0, 1200)}${c.command ? `\nThe test: ${c.command.slice(0, 1200)}` : ''}`);
+		const all = tests.flat();
+		return this.addTask({
+			title: `Repair: ${titleOf(tests.map(([b]) => b.c.what))}`, why: each.join('\n\n'), serves: [...new Set(all.flatMap(b => b.t.serves))],
+			doneWhen: [...new Set(tests.map(([b]) => b.c.covers || b.c.what))], changes: [...new Set(all.flatMap(b => b.t.files.map(f => f.path)))], repairs: all[0].t.id, broke: all.map(b => b.c.id)
+		});
 	}
 
 	private addMissing(points: readonly { readonly what: string; readonly quote?: string; readonly requirement?: string }[]): string {
 		const quotes = [...new Set(points.map(m => m.quote).filter(q => q))];
 		return this.addTask({
-			title: `Put right: ${points.map(m => m.what).join('; ')}`, serves: [...new Set(points.map(m => m.requirement).filter(r => r !== undefined))],
+			title: `Put right: ${titleOf(points.map(m => m.what))}`, serves: [...new Set(points.map(m => m.requirement).filter(r => r !== undefined))],
 			why: `The check of the finished work found ${points.length > 1 ? 'these points' : 'this'} wrong or missing${quotes.length ? `. It was asked for: ${quotes.map(q => `"${q}"`).join(', ')}` : ''}`,
 			// (the words name what is wrong: as a criterion they would ask for the fault itself)
 			doneWhen: points.map(m => `This was found wrong or missing and is right now, as the request wants it: ${m.what}`), changes: ['unknown']
@@ -279,7 +303,7 @@ export class Acceptance {
 		return id;
 	}
 
-	private addTask(t: Pick<IJobTask, 'title' | 'why' | 'serves' | 'doneWhen' | 'changes' | 'repairs'>): string {
+	private addTask(t: Pick<IJobTask, 'title' | 'why' | 'serves' | 'doneWhen' | 'changes' | 'repairs' | 'broke'>): string {
 		const { store } = this.e;
 		const id = nextTaskId(store.job);
 		store.add({ e: 'task', id, ...t, output: 'change', size: 'small', by: 'acceptance' });

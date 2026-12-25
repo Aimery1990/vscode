@@ -27,7 +27,7 @@ const EVERY: { readonly [K in Exclude<JobEventKind, 'action'>]: IParts<K> } = {
 	reply: { has: { id: 'Q1', reply: 'The second' }, may: {} },
 	req: { has: { id: 'R1', title: 'It works', doneWhen: [] }, may: { quote: 'make it work' } },
 	req_state: { has: { id: 'R1', state: 'not_met' }, may: { why: 'T1 was not finished', missing: 'the page' } },
-	task: { has: { id: 'T2.1', title: 'Write', serves: ['R1', 'R2'], output: 'change', doneWhen: ['it is there'], size: 'large', by: 'repair' }, may: { parent: 'T2', why: 'It is needed', gives: ['page'], changes: ['src/a.ts'], repairs: 'T1' } },
+	task: { has: { id: 'T2.1', title: 'Write', serves: ['R1', 'R2'], output: 'change', doneWhen: ['it is there'], size: 'large', by: 'repair' }, may: { parent: 'T2', why: 'It is needed', gives: ['page'], changes: ['src/a.ts'], repairs: 'T1', broke: ['T1/S1/C1'] } },
 	task_state: { has: { task: 'T1', state: 'queued' }, may: { why: 'Waits for its turn' } },
 	split: { has: { task: 'T2' }, may: { join: 'put together' } },
 	need: { has: { task: 'T2', on: 'T1', kind: 'condition', state: 'not_met' }, may: { what: 'page', when: 'it is large', why: 'it is small' } },

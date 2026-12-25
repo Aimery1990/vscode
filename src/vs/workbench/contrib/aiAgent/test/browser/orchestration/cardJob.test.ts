@@ -298,12 +298,15 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		const live: unknown[] = [];
 		const look = (turn: ScriptedReply) => () => { live.push([b.now().step, b.now().toolCalls, b.now().tokens - secondLooks(b), b.now().text]); return turn; };
 		const r = await b.run({
-			files: { 'a.txt': 'green' }, roles: { ...RED, judge: () => decide('retry') },
+			files: { 'a.txt': 'green' }, roles: { ...RED, judge: () => decide('retry') }, config: { agentTools: ['files.read', 'files.create', 'files.change', 'commands.run', 'components.run', 'tickets.read'] },
 			work: { T1: [look(act(write('a.txt', 'blue'))), look(say('It is red now.')), look(act(write('a.txt', 'red'))), look(say('It is red.'))] }
 		});
 		assert.deepStrictEqual([r.output, endOf(r), rolesOf(b), await b.text('a.txt')], ['It is red.', { stopReason: 'done', done: '1 of 1', continues: false }, 'planner cases judge check', 'red']);
 		assert.deepStrictEqual(b.commands.slice(1), Array(3).fill('has a.txt red'), 'before the work, and after each try');
 		assert.match(b.transport.roleRequests[1].read, /Commands run .*The folder is \/p\./, 'where the commands of the Verifier run');
+		const toolsOf = (x: { body: { tools?: { function: { name: string } }[] } }) => (x.body.tools ?? []).map(t => t.function.name);
+		assert.ok(toolsOf(b.transport.requests[0] as never).includes('anyagent_run_component'), JSON.stringify(b.transport.requests[0].body));
+		assert.deepStrictEqual(b.transport.roleRequests.map(x => toolsOf(x.req as never)).filter(t => t.some(name => /run_|write_|edit_|delete_/.test(name))), [], 'whoever only checks has no tool that runs or changes something');
 		assert.match(b.transport.roleRequests.find(x => x.role === 'judge')!.read, /What came out|a\.txt says: blue/);
 		assert.match(readBy(b, 'T1', 2), /NOT DONE YET[^]*a\.txt says: blue[^]*Write the right word \(retry\)/);
 		assert.deepStrictEqual(names(r), ['file_changed a.txt -green +red']);

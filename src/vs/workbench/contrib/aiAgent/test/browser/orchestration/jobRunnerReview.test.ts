@@ -54,6 +54,46 @@ suite('AI-07 the closed loop: what the review found', () => {
 		assert.ok(r2.finalText.includes('nobody checked it against the whole request'), r2.finalText);
 	});
 
+	test('the final check reads that the program ran the tests of the project, so nobody says that they were not tried', async () => {
+		const scripts = () => planOf(['a', 'b'].map(n => ({ title: `Write ${n}`, done_when: [`${n}.js says red`], changes: [`${n}.js`] })));
+		const run = async (commands: string[]) => {
+			const b = bench({ 't.js': 'ok' }, {
+				planner: scripts, cases: byLine, check: allGood, accept: () => ({ requirements: [{ id: 'R1', state: 'met', missing: '' }], left_out: [] }),
+				work: { T1: [act(write('a.js', 'red')), say('a')], T2: [act(write('b.js', 'red')), say('b')] }
+			}, { testsOf: async () => ({ files: ['t.js'], commands }) });
+			await b.run();
+			return /^- t\.js: .*$/m.exec(b.readBy('accept'))?.[0];
+		};
+		assert.deepStrictEqual([await run(['has t.js ok']), await run([])], ['- t.js: ran after the last change (has t.js ok), passed', '- t.js: not run']);
+	});
+
+	test('a repair is tested by the tests that failed, and what broke in one round is one task; the tests of the project count once', async () => {
+		const commands: string[] = [];
+		const b: EngineBench = bench({ 'a.js': '', 't.js': 'ok' }, {
+			planner: () => planOf([{ title: 'Write a', done_when: ['a.js says red', 'a.js says big'], changes: ['a.js'] }, { title: 'Write b', done_when: ['b.js says red'], changes: ['b.js'] }]),
+			cases: byLine, check: allGood, accept: () => ({ requirements: [{ id: 'R1', state: 'met', missing: '' }], left_out: [] }), judge: () => judged('retry'),
+			work: {
+				T1: [act(write('a.js', 'red big')), say('a')], T2: [act(write('b.js', 'red'), write('a.js', 'small'), write('t.js', 'bad')), say('b'), act(write('t.js', 'ok')), say('b')],
+				T3: [act(read('b.js')), say('I looked, all is well.'), act(write('a.js', 'red big')), say('Both words are there again.')]
+			}
+		}, {
+			testsOf: async () => ({ files: [], commands: ['has t.js ok'] }),
+			runCheck: async c => {
+				commands.push(c);
+				const [, file, word] = c.split(' ');
+				return { exitCode: b.files.get(file)?.includes(word) ? 0 : 1, output: `${file} says ${b.files.get(file)}`, changed: [], ms: 1 };
+			}
+		});
+		const r = await b.run();
+		const repair = r.job.tasks[2];
+		assert.deepStrictEqual([end(r), r.job.tasks.length, repair.title, repair.doneWhen, repair.broke, b.files.get('a.js')],
+			['done', 3, 'Repair: a.js says red (has a.js red); a.js says big (has a.js big)', ['a.js says red', 'a.js says big'], ['T1/S1/C1', 'T1/S1/C2'], 'red big']);
+		assert.deepStrictEqual([b.count('cases'), repair.steps[0].cases.filter(c => c.how === 'command').map(c => c.command)], [2, ['has a.js red', 'has a.js big', 'has t.js ok']], 'nobody writes a test for it');
+		assert.deepStrictEqual(repair.steps[0].attempts.map(a => a.judgment!.decision), ['retry', 'continue'], 'it is not done while they fail');
+		// the last round: every test of the three tasks once
+		assert.deepStrictEqual(commands.slice(-4).sort(), ['has a.js big', 'has a.js red', 'has b.js red', 'has t.js ok']);
+	});
+
 	test('several open points of one look are one task with a line for each, also the same one in other words', async () => {
 		const request = 'Write both pages. Put a legend under the picture and a number on each page.';
 		const legend = { what: 'the legend under the picture', quote: 'Put a legend under the picture' };

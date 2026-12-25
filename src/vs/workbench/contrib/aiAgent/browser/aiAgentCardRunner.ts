@@ -208,7 +208,7 @@ export function goalNotReachedSentence(reason: string): string {
 	return `The AI Agent could not reach its goal${r ? `: ${r.length > 300 ? `${r.slice(0, 297)}...` : r}` : '.'}${/[.!?]$/.test(r) ? '' : r ? '.' : ''}`;
 }
 
-const ENGINE_TOOLS: ReadonlySet<string> = new Set([SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, SPLIT_TASK_TOOL, REPORT_BLOCKED_TOOL]);
+const ENGINE_TOOLS: ReadonlySet<string> = new Set([SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, SPLIT_TASK_TOOL, REPORT_BLOCKED_TOOL, GOAL_NOT_REACHED_TOOL]);
 
 /** AI-07: the error of a job that ended by itself with something not done: what the user can do, then `original` (what is not done, and why). */
 export function jobNotDoneError(job: IJob, original: string, saved: boolean): string {
