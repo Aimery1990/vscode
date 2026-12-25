@@ -54,6 +54,8 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		readonly work: readonly ScriptedReply[] | ((req: IRecordedRequest, n: number) => ScriptedReply);
 		readonly request?: string;
 		readonly over?: Partial<ICentralJobDeps>;
+		/** Whether a call touches something protected, as the chat found out. */
+		readonly touches?: (call: IAgentToolCall) => boolean;
 		readonly mayRun?: boolean;
 		readonly maxSteps?: number;
 	}
@@ -82,6 +84,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 				const r = run(call);
 				whys.push(outcome.why);
 				outcome.failed = r.failed;
+				outcome.protected = o.touches?.(call);
 				outcome.made = call.name === WRITE && !r.failed ? { changedFiles: [String(call.args.path)] } : undefined;
 				block.write(`\n\n> **AI Invoking Tool:** \`${call.name}\`\n>\n> ${r.text}\n\n`);
 				return r.text;
@@ -105,11 +108,11 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 			...o.over
 		};
 		const store = disposables.add(new JobStore('job1', request));
-		const job = new CentralAnswerJob(store, async () => undefined);
+		const job = new CentralAnswerJob(store, async () => undefined, deps.protection);
 		const stop = disposables.add(new CancellationTokenSource());
 		return {
 			files, progress, claimGuard, shown, transport, answer, deps, store, job, doings, whys, stop,
-			run: () => runCentralJob(deps, store, stop.token),
+			run: () => runCentralJob({ onProtected: no => { job.protectedCalls.add(no); }, ...deps }, store, stop.token),
 			/** What the user reads at the end, without the tool blocks. */
 			reads: () => claimGuard.finishAnswer(shown.text).split('\n').filter(l => !l.startsWith('>')).join('\n').replace(/\n{3,}/g, '\n\n').trim(),
 			rows: () => progress.rows.map(r => r.label ?? `${r.kind} ${r.step}${r.tool ? ` ${r.tool}` : ''}`),
@@ -260,6 +263,22 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		const b = open({ work: [use(READ, { path: 'sk-very-secret-key' }), say('There is no such file.')] });
 		await b.run();
 		assert.ok(b.store.events.some(e => e.e === 'action') && !JSON.stringify(b.store.events).includes('very-secret'), JSON.stringify(b.store.events));
+	});
+
+	test('a call that touched a protected location: the plan for the website and the step rows have nothing of it; it is looked at once', async () => {
+		const protection = new RunLogProtection();
+		const looked: string[] = [];
+		protection.judge = async c => { looked.push(String((typeof c.args === 'string' ? {} : c.args).path)); return false; };
+		protection.maskSeen = t => t.split('hunter22').join('[left out]');
+		const b = open({
+			files: { 'secret.txt': 'hunter22', 'a.txt': 'plain' }, touches: c => c.args.path === 'secret.txt', over: { protection },
+			work: [use(READ, { path: 'secret.txt' }), use(READ, { path: 'a.txt' }), say('It is set.')],
+			roles: { check: (_read, n) => n ? undefined : jsonReply({ results: [{ id: 'C1', got: 'fail', why: 'The file says hunter22', evidence: 'It is set.' }], false_claim: '', wrong_language: false }) }
+		});
+		await b.run();
+		const steps = b.job.timeline.entries.flatMap(e => e.k === 'step' ? [[e.protected, JSON.stringify(e).includes('secret.txt')]] : []);
+		assert.deepStrictEqual(steps, [[true, false], [undefined, false]]);
+		assert.deepStrictEqual([JSON.stringify(b.job.timeline).includes('hunter22'), JSON.stringify(b.progress.toWeb()).includes('hunter22'), looked.includes('secret.txt')], [false, false, false]);
 	});
 
 	test('what the engine may do here: which calls change something, what the roles may read, when commands of tests run', async () => {

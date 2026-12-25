@@ -6,9 +6,10 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { encodeAnyAgentWebResponse } from '../../../../../platform/anyagentWeb/common/anyagentWeb.js';
 import { maskSecretsInTextForWeb } from '../../../workspacesExplorer/common/aiSecretMask.js';
+import { PROTECTED_NOT_RECORDED } from '../../../aiAgent/common/protectedRecord.js';
 import { cutHeadForChat, IChatFullText, shownText } from '../../common/agentCentralFullText.js';
 import { AgentCentralProgress } from '../../common/agentCentralProgress.js';
-import { IWebChatMessage, WEB_CHAT_FULL_TEXT_MAX, webChatCopyText, webChatText, webChatWindow, webFitMessages, webFullText, webImagePlaceholders, webProgressWithFullTexts, webSafeText, webToolBlockTexts } from '../../common/agentCentralWebChat.js';
+import { IWebChatMessage, PROTECTED_CALL_LINE, webWithoutProtected, WEB_CHAT_FULL_TEXT_MAX, webChatCopyText, webChatText, webChatWindow, progressRowCopyTexts, webFitMessages, webFullText, webImagePlaceholders, webProgressWithFullTexts, webSafeText, webToolBlockTexts } from '../../common/agentCentralWebChat.js';
 
 /*
  * UI-160 (ANYAG-0789): AnyAgent Web shows the step rows and the messages shortened, but its Copy buttons copy the
@@ -74,9 +75,9 @@ suite('UI-160 AnyAgent Web chat: Copy copies the complete original', () => {
 		// the labels stay short; the rest of the progress is the same
 		assert.deepStrictEqual(out.rows.map(r => r.label), web.rows.map(r => r.label));
 		assert.strictEqual(out.summary, web.summary);
-		// an answer without tool rows is returned as it is
+		// an answer without tool rows gets no texts
 		const plain = { ...web, rows: web.rows.filter(r => r.kind === 'model') };
-		assert.strictEqual(webProgressWithFullTexts(plain, content, fullTexts, safe), plain);
+		assert.deepStrictEqual(webProgressWithFullTexts(plain, content, fullTexts, safe), plain);
 	});
 
 	test('a row whose block is missing keeps no full_text (rows and blocks matched by tool id, in order)', () => {
@@ -101,6 +102,37 @@ suite('UI-160 AnyAgent Web chat: Copy copies the complete original', () => {
 		assert.ok(longShown.length < long.length && longShown.includes('Copy copies all of it'));
 		assert.strictEqual(webChatCopyText('user', long, undefined, longShown, HOME), long);
 		assert.strictEqual(webChatCopyText('user', 'hi', undefined, webChatText('user', 'hi', HOME), HOME), undefined);
+	});
+
+	test('AI-07: a call that touched a protected location, or that still runs: the website gets which tool it was, this computer keeps all of it', () => {
+		const call = (args: string, rest: string) => `> **AI Invoking Tool:** \`anyagent_read_file\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${quote(args)}\n> \`\`\`\n${rest}`;
+		const result = (text: string, end = '> **Tool Completed Successfully**') => `>\n> **Result:**\n> \`\`\`json\n> ${quote(text)}\n> \`\`\`\n${end}\n\n`;
+		const mark = `>\n> ${PROTECTED_CALL_LINE}\n`;
+		const fullTexts: IChatFullText[] = [{ shown: 'PASS=hun... (cut)', full: 'PASS=hunter22\n\nand all of it' }];
+		const asked = `>\n> **Permission:** Read /x/secret.txt (needs the folder /x): Allowed once by you. Answered on AnyAgent Web.\n`;
+		const content = `I look.\n\n${call('{"path": "/x/secret.txt"}', asked + mark + result('PASS=hun... (cut)'))}${call('{"path": "/x/a.txt"}', result('plain\n**AI Invoking Tool:** `anyagent_read_file`\nhunter22 is no secret here'))}`
+			+ `${call('{"path": "/x/secret2.txt"}', mark + result('**AI Invoking Tool:** `anyagent_read_file`\n**Result:**\nhunter33', '> **Tool Failed:** /x/secret2.txt is locked'))}The answer.\n\n${call('{"path": "/x/hunter44"}', '')}`;
+		const web = webWithoutProtected(content);
+		assert.deepStrictEqual([web.includes('secret.txt'), web.includes('PASS'), web.includes('secret2'), web.includes('hunter33'), web.includes('hunter44'), web.includes('hunter22 is no secret here')], [false, false, false, false, false, true], web);
+		assert.ok(web.includes('> **Permission:** Allowed once by you. Answered on AnyAgent Web.\n'), web);
+		assert.deepStrictEqual([web.split(PROTECTED_NOT_RECORDED).length - 1, web.startsWith('I look.'), web.includes('\nThe answer.\n')], [2, true, true]);
+		assert.strictEqual(webWithoutProtected(answer().content), answer().content, 'other calls are sent as they were');
+		const copy = webChatCopyText('assistant', content, fullTexts, webChatText('assistant', content, HOME), HOME)!;
+		assert.deepStrictEqual(['hunter33', 'hunter44', 'all of it', 'PASS'].filter(t => copy.includes(t)), []);
+		const p = new AgentCentralProgress(40, () => 1000);
+		const read = { id: 'c1', name: 'anyagent_read_file', args: { path: '/x/secret.txt' } };
+		p.handle({ kind: 'step_start', step: 1 });
+		// (the head of a block inside a result counts as one more, so the fourth row is the third call)
+		for (let i = 0; i < 4; i++) {
+			p.handle({ kind: 'tool_call', step: 1, call: read });
+			p.handle({ kind: 'tool_result', step: 1, call: read, outcome: { text: '{}' }, durationMs: 100 });
+		}
+		p.addJobRow(`Checked ${HOME}/x`, `The key is ${KEY}`, 0, 'ok');
+		const rows = webProgressWithFullTexts(p.toWeb(), content, fullTexts, safe).rows;
+		assert.ok(!/hunter33|hunter44|all of it|PASS|someone|FAKEFAKE/.test(JSON.stringify(rows)), JSON.stringify(rows));
+		assert.strictEqual(rows.filter(r => r.full_text?.includes(PROTECTED_NOT_RECORDED)).length, 2);
+		// what the computer's own Copy gives is whole
+		assert.ok(progressRowCopyTexts(p.toWeb(), content, fullTexts)[1].includes('and all of it'));
 	});
 
 	test('a complete text is cut only past the limit, with a note', () => {

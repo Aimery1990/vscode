@@ -126,7 +126,7 @@ import { effectiveTableAutoWriteDb, ITableDbWriteChoice, keptTableValueOf, planS
 import { buildCheckTicketValue, effectiveCheckConfig, normalizeCheckTicketValue, pickCheckConfig, runCheckCard } from '../../customModules/common/checkComponent.js';
 import { classifyStepFailure, NOT_IGNORED_NOTE, stepFailureOutcome } from '../../customModules/common/ignoreError.js';
 import { isAnyAgentWriteAllowed, whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
-import { ITicketRunActivityService, ticketRunKey, workflowTicketFolder } from '../common/ticketRunActivity.js';
+import { ITicketRunActivityService, workflowTicketFolder } from '../common/ticketRunActivity.js';
 import { runStepDetailsFromResults } from '../common/ticketRunHistory.js';
 import { summarizeRunChecks } from '../common/ticketRunWithChildren.js';
 import { readTicketStatus, readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
@@ -2034,8 +2034,6 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			let runnableFieldIndex = 0;
 			if (activity) {
 				try {
-					// CI-276: tickets that run after this one keep its limit (ticketAutoRunner.ts)
-					limitsOfTicketRuns.set(ticketRunKey(ticketUri.path.endsWith('.md') ? ticketFolderOfFile(ticketUri) : ticketUri), options.callChain?.aiLimit);
 					activityRunId = activity.beginRun({
 						// CI-141: only one card ran: a "card" run record
 						...(onlyField ? { kind: 'card' as const, onlyCard: onlyField.label || onlyField.id } : {}),
@@ -2051,6 +2049,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						batchRootId: options.runBatchRootId,
 						totalSteps: runnableFieldCount
 					});
+					// CI-276: tickets that run after this one keep its limit (ticketAutoRunner.ts)
+					limitsOfTicketRuns.set(activityRunId, options.callChain?.aiLimit);
 				} catch (err) {
 					this.logService.warn('[TicketWorkflowRuntime] could not report the run start', err);
 				}

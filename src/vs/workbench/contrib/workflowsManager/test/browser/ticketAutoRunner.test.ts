@@ -12,6 +12,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { IAiRunLimit, limitsOfTicketRuns } from '../../../aiAgent/common/aiRunLimit.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../../workspacesExplorer/common/templateStatuses.js';
 import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
 import { ILiveTicketRun, ITicketRunActivityService, ITicketRunStateChange, markPlannedInBatch, ticketRunKey } from '../../common/ticketRunActivity.js';
@@ -41,11 +42,11 @@ suite('TicketAutoRunner (CI-132)', () => {
 	async function lastRun(ws: URI, rel: string, status: 'Completed' | 'Failed', at: string): Promise<void> {
 		await write(URI.joinPath(folder(ws, rel), '.agents', 'last_run.json'), JSON.stringify({ status, at }));
 	}
-	async function passed(ws: URI, rel: string, at: string, outcome: 'succeeded' | 'failed' = 'succeeded'): Promise<void> {
+	async function passed(ws: URI, rel: string, at: string, outcome: 'succeeded' | 'failed' = 'succeeded', runId = `r${Math.random()}`): Promise<void> {
 		await lastRun(ws, rel, outcome === 'succeeded' ? 'Completed' : 'Failed', at);
 		const key = ticketRunKey(folder(ws, rel));
 		live.delete(key);
-		const run = { runId: `r${Math.random()}`, kind: 'ticket', ticketUri: key, ticketId: rel.split('/').pop()!, state: 'running', startedAt: Date.now() } as ILiveTicketRun;
+		const run = { runId, kind: 'ticket', ticketUri: key, ticketId: rel.split('/').pop()!, state: 'running', startedAt: Date.now() } as ILiveTicketRun;
 		onState.fire({ ticketUri: key, state: 'ended', run, outcome });
 		await runner.whenIdle();
 	}
@@ -90,6 +91,26 @@ suite('TicketAutoRunner (CI-132)', () => {
 		assert.deepStrictEqual(startedIds(), [], 'own run newer: no run');
 		await passed(wsA, 'AAA-0001', '2026-12-06T10:02:00.000Z');
 		assert.deepStrictEqual(startedIds(), ['AAA-0002'], 'a new round');
+	});
+
+	test('CI-276: what starts after a run keeps the limit of this very run, also when the ticket ran twice at the same time or was moved', async () => {
+		await ticket(wsA, 'AAA-0001');
+		await ticket(wsA, 'AAA-0002', ['- **Depends On**: AAA-0001']);
+		const one = {} as IAiRunLimit;
+		const two = {} as IAiRunLimit;
+		const limitOfLast = () => started.pop()!.callChain?.aiLimit;
+		limitsOfTicketRuns.set('run one', one);
+		limitsOfTicketRuns.set('run two', two);
+		await passed(wsA, 'AAA-0001', '2026-12-06T10:00:00.000Z', 'succeeded', 'run one');
+		assert.strictEqual(limitOfLast(), one);
+		live.clear();
+		await passed(wsA, 'AAA-0001', '2026-12-06T10:01:00.000Z', 'succeeded', 'run two');
+		assert.strictEqual(limitOfLast(), two);
+		live.clear();
+		// (a run the user starts himself, after the runs of an AI)
+		await passed(wsA, 'AAA-0001', '2026-12-06T10:02:00.000Z', 'succeeded', 'run of the user');
+		assert.strictEqual(limitOfLast(), undefined);
+		assert.deepStrictEqual([limitsOfTicketRuns.get('run one'), limitsOfTicketRuns.get('run two')], [undefined, undefined], 'nothing is kept of a run that ended');
 	});
 
 	test('a failed run starts nothing; a dependency not passed yet holds the dependent', async () => {

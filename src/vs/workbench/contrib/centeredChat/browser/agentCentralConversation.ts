@@ -67,6 +67,8 @@ export interface IChatToolOutcome {
 	leftOutKey?: string;
 	/** CI-246: the call was not run: who or what stopped it (for its step row). */
 	notRun?: INotRun;
+	/** CI-264: it touched something protected (undefined: not looked at). */
+	protected?: boolean;
 	/** CI-251: the files and commits the call made. */
 	made?: { readonly changedFiles?: readonly string[]; readonly commits?: readonly ICommitMade[]; readonly commandFailed?: true };
 	/** CI-217: gives the conversation of the call its new result when the user runs it again. False: the conversation is over. */
@@ -421,7 +423,7 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 			// UI-187: a re-read of a shortened result says so
 			const notes = [repeated?.kind === 'reread' ? repeated.text : undefined, reminder, noProgress].filter((n): n is string => !!n);
 			const forModel = notes.length ? `${text}\n\n${notes.join('\n\n')}` : text;
-			return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(outcome.note ? { note: outcome.note } : {}), ...(outcome.leftOutKey ? { leftOutKey: outcome.leftOutKey } : {}), ...(outcome.failed && outcome.notRun ? { notRun: outcome.notRun } : {}), ...(outcome.failed ? {} : outcome.made), ...(made.length ? { made } : {}) };
+			return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(outcome.note ? { note: outcome.note } : {}), ...(outcome.leftOutKey ? { leftOutKey: outcome.leftOutKey } : {}), ...(outcome.failed && outcome.notRun ? { notRun: outcome.notRun } : {}), ...(outcome.protected !== undefined ? { protected: outcome.protected } : {}), ...(outcome.failed ? {} : outcome.made), ...(made.length ? { made } : {}) };
 		},
 		onEvent: (e, at) => {
 			inJob = !!at;

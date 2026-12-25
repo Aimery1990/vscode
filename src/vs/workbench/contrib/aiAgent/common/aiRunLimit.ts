@@ -321,5 +321,5 @@ export class LimitsByKey {
 
 /** By the id of a tool call of an AI. */
 export const limitsOfToolCalls = new LimitsByKey();
-/** By the key of a ticket (ticketRunKey): of its last run. */
+/** By the id of a run (its record in the run history), from its start until what waits for it has been started. */
 export const limitsOfTicketRuns = new LimitsByKey();

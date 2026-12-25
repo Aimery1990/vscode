@@ -496,15 +496,18 @@ export class AnyAgentWebActions {
 	}
 
 	/** UI-209: the AI Agent cards in nodes of this workflow's run that wait for a permission or had one answered. */
-	private nodePermissions(t: IFoundTicket): IWebNodePermission[] {
+	private async nodePermissions(t: IFoundTicket): Promise<IWebNodePermission[]> {
 		const home = this.home();
-		return webPermissionAnswers.keys().flatMap(key => {
+		const out: IWebNodePermission[] = [];
+		for (const key of webPermissionAnswers.keys()) {
 			const k = parsePermissionKey(key);
-			if (k?.kind !== 'node' || !this.ownsPermissionKey(t, key)) {
-				return [];
+			if (k?.kind === 'node' && this.ownsPermissionKey(t, key)) {
+				const live = aiAgentLiveRuns.get(key);
+				const mask = live && !live.result ? await live.masker?.() : undefined;
+				out.push({ node_id: k.nodeId, node_label: this.nodeLabel(k.runId, k.nodeId), card_id: k.cardId, ...webPermissionAnswers.state(key, home, mask) });
 			}
-			return [{ node_id: k.nodeId, node_label: this.nodeLabel(k.runId, k.nodeId), card_id: k.cardId, ...webPermissionAnswers.state(key, home) }];
-		});
+		}
+		return out;
 	}
 
 	private nodeLabel(runId: string, nodeId: string): string {
@@ -635,8 +638,8 @@ export class AnyAgentWebActions {
 			}
 			const web = this.webCardRuns.get(`${key}#${id}`);
 			const live = (card.type || '').toLowerCase() === 'ai_agent' ? aiAgentLiveRuns.get(aiAgentLiveRuns.cardKey(t.folder.fsPath, id)) : undefined;
-			const permission = live ? cardPermissionForWeb(webPermissionAnswers.state(live.key, this.home())) : {};
 			const mask = live && !live.result ? await live.masker?.() : undefined;
+			const permission = live ? cardPermissionForWeb(webPermissionAnswers.state(live.key, this.home(), mask)) : {};
 			const agent = live ? { ...agentCardStateForWeb(live, text => maskSecretsInTextForWeb(mask ? mask(text) : text)), ...permission } : undefined;
 			if (!web && !agent) {
 				if ((card.type || '').toLowerCase() === 'ai_agent' && await this.fileService.exists(joinPath(t.folder, ...runInProgressPath(id))) && await this.storedAgentProgress(t, card)) {
@@ -676,7 +679,7 @@ export class AnyAgentWebActions {
 		// UI-195: what the web may stop or resume, and each card's run
 		const workflowRun = isWorkflowTicketType(t.node?.type) ? workflowRunForWeb(await this.activeWorkflowRun(t)) : undefined;
 		const cards = await this.cardsRunState(t, key);
-		const nodePermissions = this.nodePermissions(t);
+		const nodePermissions = await this.nodePermissions(t);
 		// UI-197: the decisions this ticket (or its workflow's run) waits on, and the ones that ended lately
 		const owner = await this.decisionOwner(t);
 		const decisions = this.decisions.getPending().filter(p => decisionBelongsTo(p, owner)).map(p => decisionForWeb(p, maskSecretsInTextForWeb));

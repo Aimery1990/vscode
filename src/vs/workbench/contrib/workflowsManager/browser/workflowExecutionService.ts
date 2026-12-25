@@ -1115,7 +1115,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 		// UI-51: every workflow run (workflow tickets, Sub-Workflow runs, runs from the editor) is recorded in the run history
 		// (missing when the service is built by hand without it, e.g. an older test setup)
 		if (runActivityService) {
-			this._runRecording.add(new WorkflowRunRecorder(this, runActivityService, workspacesExplorerService));
+			this._runRecording.add(new WorkflowRunRecorder(this, runActivityService, workspacesExplorerService, run => (run as IInternalWorkflowRun)._callChain?.aiLimit));
 		}
 		// Button Group gates (CI-25): mirror pending decisions as the existing waiting_human run / node state
 		this.humanDecisionService.onDidChange(() => this._syncHumanDecisionStates());

@@ -13,7 +13,8 @@ import { IJobRecord } from '../../aiAgent/common/aiAgentProgress.js';
 import { IIntentTimeline } from '../../aiAgent/common/intentPlan.js';
 import { countedCases, currentAttempt, IJob, IJobStep, IJobTask, JobEvent, JobStore, outcomeOf, planSteps, stepOf, taskOf } from '../../aiAgent/common/orchestration/jobModel.js';
 import { CASE_RESULT_LABELS, decisionWords, requirementWords } from '../../aiAgent/common/orchestration/jobText.js';
-import { timelineOfJob } from '../../aiAgent/common/orchestration/jobTimeline.js';
+import { timelineOfJob, withProtected } from '../../aiAgent/common/orchestration/jobTimeline.js';
+import { mapRecordTexts } from '../../aiAgent/common/protectedRecord.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { changesOf } from '../../aiAgent/browser/orchestration/callChanges.js';
@@ -82,19 +83,25 @@ export interface ICentralJobDeps {
 	readonly file?: CentralJobFile;
 	/** Something happened in the job. */
 	readonly onChange?: () => void;
+	/** The call with this number touched something protected. */
+	readonly onProtected?: (no: number) => void;
 }
 
 /** The job of an answer for everything that shows, sends or saves it. */
 export class CentralAnswerJob {
-	private made: { readonly version: number; readonly timeline: IIntentTimeline } | undefined;
+	private made: { readonly version: string; readonly timeline: IIntentTimeline } | undefined;
+	/** The numbers of the calls that touched something protected. */
+	readonly protectedCalls = new Set<number>();
 
 	/** `callText`: what a tool call was made with and gave, by its number in the job. */
-	constructor(readonly store: JobStore, readonly callText: (no: number) => Promise<string | undefined>) { }
+	constructor(readonly store: JobStore, readonly callText: (no: number) => Promise<string | undefined>, private readonly protection?: Pick<RunLogProtection, 'maskSeen'>) { }
 
-	/** The plan as the website, the phone and older versions read it. */
+	/** The plan as the website, the phone and older versions read it: with nothing of what came from a protected location. */
 	get timeline(): IIntentTimeline {
-		if (this.made?.version !== this.store.version) {
-			this.made = { version: this.store.version, timeline: timelineOfJob(this.store.job) };
+		// (that a call touched one is known a moment after its result is in the store)
+		const version = `${this.store.version} ${this.protectedCalls.size}`;
+		if (this.made?.version !== version) {
+			this.made = { version, timeline: mapRecordTexts(withProtected(timelineOfJob(this.store.job), this.protectedCalls), t => this.protection?.maskSeen(t) ?? t) };
 		}
 		return this.made.timeline;
 	}
@@ -122,7 +129,7 @@ export async function runCentralJob(d: ICentralJobDeps, store: JobStore, token: 
 		disposables.add(store.onDidAdd(ev => {
 			d.file?.job(ev);
 			if (progress) {
-				addJobRows(progress, store.job, store.events, ev);
+				addJobRows(progress, store.job, store.events, ev, maskOf(d));
 				d.answer.host.onProgress?.();
 			}
 			d.onChange?.();
@@ -264,6 +271,9 @@ function centralWorkerHost(d: ICentralJobDeps, store: JobStore, name: string, ma
 		},
 		onEvent: (event, place) => {
 			at = place;
+			if (event.kind === 'tool_result' && event.outcome.protected && place.no !== undefined) {
+				d.onProtected?.(place.no);
+			}
 			d.file?.event(event, place);
 			worker.onEvent(event, centralPlaceOf(store.job, place));
 		},
@@ -279,7 +289,8 @@ function centralWorkerHost(d: ICentralJobDeps, store: JobStore, name: string, ma
 
 /** Whether a call touched something protected is known from now on: later texts that repeat it are masked. */
 async function judged(protection: RunLogProtection, call: IAgentToolCall, o: IAgentToolOutcome): Promise<IAgentToolOutcome> {
-	return { ...o, protected: await protection.judge({ tool: call.name, args: call.args, result: o.text, ...(o.blocked || o.notRun ? { notRun: true } : {}) }) };
+	// (a call that ran in the chat was looked at there)
+	return o.protected !== undefined ? o : { ...o, protected: await protection.judge({ tool: call.name, args: call.args, result: o.text, ...(o.blocked || o.notRun ? { notRun: true } : {}) }) };
 }
 
 // ----- what the chat shows of the job while it runs -----
@@ -311,25 +322,26 @@ export function centralPlaceOf(job: IJob, p: IJobPlace): ICentralPlace {
 const thingOf = (t: IJobTask) => t.output === 'answer' ? 'the answer' : 'the work';
 
 /** The steps of the answer: what was understood, and what every check found. */
-function addJobRows(progress: AgentCentralProgress, job: IJob, events: readonly JobEvent[], ev: JobEvent): void {
+function addJobRows(progress: AgentCentralProgress, job: IJob, events: readonly JobEvent[], ev: JobEvent, mask: (text: string) => string): void {
+	const add = (label: string, detail: string, ms: number, state: 'ok' | 'failed' | 'warning') => progress.addJobRow(mask(label), mask(detail), ms, state);
 	const msSince = (at: string | undefined) => at ? Math.max(0, Date.parse(ev.at) - Date.parse(at)) : 0;
 	if (ev.e === 'phase' && ev.phase === 'working' && events.filter(x => x.e === 'phase' && x.phase === 'working').length === 1) {
 		const n = job.tasks.length;
 		const label = `Understood the request: ${n} task${n === 1 ? '' : 's'}`;
-		progress.addJobRow(label, [label, ...job.tasks.map(t => `${t.id}. ${t.title}${t.doneWhen.length ? ` (done when: ${t.doneWhen.join('; ')})` : ''}`), ...job.notes.map(x => x.text)].join('\n'), msSince(events[0]?.at), job.notes.length ? 'warning' : 'ok');
+		add(label, [label, ...job.tasks.map(t => `${t.id}. ${t.title}${t.doneWhen.length ? ` (done when: ${t.doneWhen.join('; ')})` : ''}`), ...job.notes.map(x => x.text)].join('\n'), msSince(events[0]?.at), job.notes.length ? 'warning' : 'ok');
 	} else if (ev.e === 'judge') {
 		const step = stepOf(job, ev.on);
 		const task = taskOf(job, ev.on.split('/')[0]);
 		if (step && task) {
 			const since = events.findLast(x => x.e === 'checking' && x.on === ev.on && x.n === ev.n)?.at;
 			const row = checkRow(job, task, step);
-			progress.addJobRow(row.label, row.detail, msSince(since), row.state);
+			add(row.label, row.detail, msSince(since), row.state);
 		}
 	} else if (ev.e === 'phase' && ev.phase === 'writing') {
 		const met = job.requirements.filter(r => r.state === 'met').length;
 		const wanted = job.requirements.filter(r => r.state !== 'dropped');
 		const label = `Checked the whole result: ${met} of ${wanted.length} ${wanted.length === 1 ? 'thing' : 'things'} you asked for ${met === 1 ? 'is' : 'are'} done`;
-		progress.addJobRow(label, [label, ...wanted.map(r => `${r.id}. ${r.title}: ${requirementWords(r).label}${r.why ? ` (${r.why})` : ''}`)].join('\n'), msSince(events.findLast(x => x.e === 'phase' && x.phase === 'accepting')?.at), met === wanted.length ? 'ok' : 'warning');
+		add(label, [label, ...wanted.map(r => `${r.id}. ${r.title}: ${requirementWords(r).label}${r.why ? ` (${r.why})` : ''}`)].join('\n'), msSince(events.findLast(x => x.e === 'phase' && x.phase === 'accepting')?.at), met === wanted.length ? 'ok' : 'warning');
 	}
 }
 

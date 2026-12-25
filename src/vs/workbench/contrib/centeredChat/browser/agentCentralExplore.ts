@@ -9,7 +9,9 @@ import { IAgentRouting } from '../../aiAgent/browser/agentModelRouting.js';
 import { runExplore } from '../../aiAgent/browser/exploreRunner.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
+import { IRunLogCall } from '../../aiAgent/common/aiAgentRunRecorder.js';
 import { IAnswerPlace } from '../common/agentCentralAnswerText.js';
+import { PROTECTED_CALL_LINE } from '../common/agentCentralWebChat.js';
 import { plainToolName } from '../common/agentCentralProgress.js';
 
 /*
@@ -27,6 +29,8 @@ export interface ICentralExploreHost {
 	readonly allowedFolders: readonly string[];
 	/** Runs one read tool the way Agent Central runs it for its own model (its settings and folders checked). */
 	runRead(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<IToolResult>;
+	/** CI-264: whether a read of the helper touched something protected. */
+	judge?(call: IRunLogCall): Promise<boolean>;
 	/** The place of a call's block in the answer. */
 	block(): IAnswerPlace;
 	/** A finished step of the helper (the live step rows). */
@@ -51,7 +55,7 @@ export function exploreChatBlock(args: Record<string, unknown>, model: string, s
 	const lines = steps.filter(s => s.kind === 'tool').map((s, i) => `> ${i + 1}. Step ${s.step}: ${plainToolName(s.tool ?? '')} (\`${s.tool}\`) ${short(s.args ?? '', 160)}${s.isError ? ' (failed)' : ''}`);
 	let shown = outcome.text;
 	try { shown = JSON.stringify(JSON.parse(outcome.text), null, 2); } catch { /* as it is */ }
-	return `\n\n> **AI Invoking Tool:** \`${EXPLORE_TOOL}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${quote(JSON.stringify(args, null, 2))}\n> \`\`\`\n>\n> **Explore helper (${model}):** ${lines.length ? `${lines.length} look-up${lines.length === 1 ? '' : 's'}` : 'no look-ups'}\n${lines.length ? `${lines.join('\n')}\n` : ''}>\n> **Result:**\n> \`\`\`json\n> ${quote(shown)}\n> \`\`\`\n${outcome.isError ? '> **Tool Failed:** the helper did not find an answer' : '> **Tool Completed Successfully**'}\n\n`;
+	return `\n\n> **AI Invoking Tool:** \`${EXPLORE_TOOL}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${quote(JSON.stringify(args, null, 2))}\n> \`\`\`\n>\n> **Explore helper (${model}):** ${lines.length ? `${lines.length} look-up${lines.length === 1 ? '' : 's'}` : 'no look-ups'}\n${lines.length ? `${lines.join('\n')}\n` : ''}${steps.some(s => s.protected) ? `>\n> ${PROTECTED_CALL_LINE}\n` : ''}>\n> **Result:**\n> \`\`\`json\n> ${quote(shown)}\n> \`\`\`\n${outcome.isError ? '> **Tool Failed:** the helper did not find an answer' : '> **Tool Completed Successfully**'}\n\n`;
 }
 
 /** Whether this answer can use the helper (routing is on, there is a Fast model, files may be read). */
@@ -87,7 +91,8 @@ export function createCentralExplore(host: ICentralExploreHost): ICentralExplore
 					guard,
 					invoke: async (sub, t) => {
 						const r = resultText(await host.runRead(sub.name, sub.args, t));
-						return { text: r.text, ...(r.isError ? { isError: true } : {}) };
+						const isProtected = await host.judge?.({ tool: sub.name, args: sub.args, result: r.text });
+						return { text: r.text, ...(r.isError ? { isError: true } : {}), ...(isProtected ? { protected: true } : {}) };
 					},
 					onStep: s => {
 						if (s.kind === 'tool') {
@@ -97,7 +102,8 @@ export function createCentralExplore(host: ICentralExploreHost): ICentralExplore
 				}, call.args, token, budget);
 				await turn;
 				block.write(exploreChatBlock(call.args, provider.model, run.steps, run.outcome));
-				return run.outcome;
+				// (what it found out may quote what it read)
+				return run.steps.some(s => s.protected) ? { ...run.outcome, protected: true } : run.outcome;
 			} finally {
 				done();
 			}

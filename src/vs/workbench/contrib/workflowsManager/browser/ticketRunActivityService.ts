@@ -12,6 +12,7 @@ import { FileOperation, FileSystemProviderCapabilities, IFileService } from '../
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
+import { IAiRunLimit, limitsOfTicketRuns } from '../../aiAgent/common/aiRunLimit.js';
 import { getAnyAgentGlobalFolders } from '../../customModules/common/anyagentGlobalPaths.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
@@ -401,7 +402,9 @@ export class WorkflowRunRecorder implements IDisposable {
 	constructor(
 		events: { readonly onDidChangeRunState: Event<IWorkflowExecutionRun>; readonly onDidChangeSubWorkflowRun: Event<IWorkflowExecutionRun> },
 		private readonly _activity: ITicketRunActivityService,
-		private readonly _explorer: Pick<IWorkspacesExplorerService, 'findWorkspaceRootUri' | 'getMetadataSnapshot'> | undefined
+		private readonly _explorer: Pick<IWorkspacesExplorerService, 'findWorkspaceRootUri' | 'getMetadataSnapshot'> | undefined,
+		/** CI-276: what the programs of this run may change, when an AI started it. */
+		private readonly _limitOf?: (run: IWorkflowExecutionRun) => IAiRunLimit | undefined
 	) {
 		this._disposables.push(events.onDidChangeRunState(r => this._observe(r)));
 		this._disposables.push(events.onDidChangeSubWorkflowRun(r => this._observe(r)));
@@ -422,6 +425,8 @@ export class WorkflowRunRecorder implements IDisposable {
 				// CI-80: a run whose caller began the record (a workflow ticket run as a ticket) reports into that record
 				recordId = run.historyRecordId || await this._begin(run);
 				this._records.set(run.runId, recordId);
+				// CI-276: tickets that run after this one keep its limit (ticketAutoRunner.ts)
+				limitsOfTicketRuns.set(recordId, this._limitOf?.(run));
 			}
 			if (snapshot.waiting) {
 				const gate = Object.values(run.nodeStates || {}).find(s => s.status === 'waiting_human');

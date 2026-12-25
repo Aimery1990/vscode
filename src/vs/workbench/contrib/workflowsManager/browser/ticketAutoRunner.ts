@@ -58,7 +58,9 @@ export class TicketAutoRunner extends Disposable implements IWorkbenchContributi
 				return;
 			}
 			const key = ticketRunKey(e.ticketUri);
-			const limit = limitsOfTicketRuns.get(key);
+			// CI-276: the limit of this very run; the same ticket may run more than once at the same time, or have moved
+			const limit = limitsOfTicketRuns.get(e.run.runId);
+			limitsOfTicketRuns.set(e.run.runId, undefined);
 			const round = this._rounds.get(key) ?? [e.run.ticketId.toUpperCase()];
 			this._rounds.delete(key);
 			if (e.outcome !== 'succeeded') {

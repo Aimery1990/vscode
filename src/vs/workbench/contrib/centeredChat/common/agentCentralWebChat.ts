@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { PROTECTED_NOT_RECORDED } from '../../aiAgent/common/protectedRecord.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { expandFullTexts, IChatFullText } from './agentCentralFullText.js';
 import type { IWebChatProgress } from './agentCentralProgress.js';
@@ -508,6 +509,37 @@ export function webFitMessages(messages: IWebChatMessage[], maxBytes = WEB_CHAT_
 	return out;
 }
 
+/** AI-07: in the block of a call that touched a protected location: what it was made with and gave stays on this computer. */
+export const PROTECTED_CALL_LINE = '**Protected:** this call used a protected location. The website and the phone do not get its text.';
+/** A block has one of these once its call has ended (a call that still runs, or was stopped, was not looked at yet). */
+const WEB_TOOL_BLOCK_END = /^> \*\*(?:Result|Tool Completed Successfully|Tool Failed|Tool Error|Not run):?\*\*/;
+
+/** An answer as it may leave this computer: of a call that touched a protected location, and of one that has not ended, only which tool it was. */
+export function webWithoutProtected(content: string): string {
+	const lines = String(content ?? '').split('\n');
+	const out: string[] = [];
+	for (let i = 0; i < lines.length;) {
+		if (!WEB_TOOL_BLOCK_START.test(lines[i])) {
+			out.push(lines[i++]);
+			continue;
+		}
+		const block = [lines[i++]];
+		// (up to the end of the quote: a result can hold a line that looks like the head of a block)
+		while (i < lines.length && lines[i].startsWith('>')) {
+			block.push(lines[i++]);
+		}
+		if (block.includes(`> ${PROTECTED_CALL_LINE}`)) {
+			// (what the user answered stays, without what it was about)
+			const answers = block.flatMap(l => /^> \*\*Permission:\*\* .*\): (.+)$/.exec(l)?.[1] ?? []).flatMap(words => ['>', `> **Permission:** ${words}`]);
+			const failed = block.some(l => /^> \*\*Tool (?:Failed|Error):?\*\*/.test(l));
+			out.push(block[0], ...answers, '>', `> ${PROTECTED_NOT_RECORDED}`, ...(failed ? ['>', '> **Tool Failed**'] : []));
+		} else {
+			out.push(...(block.some(l => WEB_TOOL_BLOCK_END.test(l)) ? block : [block[0]]));
+		}
+	}
+	return out.join('\n');
+}
+
 /** One line of a quoted block without its quote mark ("> x" is "x", ">" is ""). */
 function unquoteLine(line: string): string {
 	return line.startsWith('> ') ? line.slice(2) : line.startsWith('>') ? line.slice(1) : line;
@@ -549,10 +581,15 @@ export function webToolBlockTexts(content: string): { tool: string; text: string
  * `safe` makes a text safe for the website (home as ~, secrets masked, pictures as placeholders).
  */
 export function webProgressWithFullTexts(progress: IWebChatProgress, content: string, fullTexts: readonly IChatFullText[] | undefined, safe: (text: string) => string): IWebChatProgress {
+	const shown = { ...progress, activity: safe(progress.activity), rows: progress.rows.map(r => ({ ...r, label: safe(r.label) })) };
+	return rowsWithFullTexts(shown, webWithoutProtected(expandFullTexts(content, fullTexts)), safe);
+}
+
+function rowsWithFullTexts(progress: IWebChatProgress, content: string, safe: (text: string) => string): IWebChatProgress {
 	if (!progress.rows.some(r => r.kind === 'tool')) {
 		return progress;
 	}
-	const blocks = webToolBlockTexts(expandFullTexts(content, fullTexts));
+	const blocks = webToolBlockTexts(content);
 	let next = 0;
 	const rows = progress.rows.map(r => {
 		if (r.kind !== 'tool' || r.state === 'blocked' || !r.tool) {
@@ -579,7 +616,7 @@ export function webProgressWithFullTexts(progress: IWebChatProgress, content: st
  * is the same as the text the website shows.
  */
 export function webChatCopyText(role: 'user' | 'assistant', content: string, fullTexts: readonly IChatFullText[] | undefined, shown: string, home: string | undefined): string | undefined {
-	const raw = role === 'assistant' ? expandFullTexts(String(content ?? ''), fullTexts) : String(content ?? '');
+	const raw = role === 'assistant' ? webWithoutProtected(expandFullTexts(String(content ?? ''), fullTexts)) : String(content ?? '');
 	const full = webFullText(webSafeText(webImagePlaceholders(raw), home));
 	return full === shown ? undefined : full;
 }
@@ -601,5 +638,5 @@ export function stepRowCopyText(row: { readonly label: string; readonly tool?: s
  * on this computer). `content` and `fullTexts` are the answer so far (a running answer: what is written yet).
  */
 export function progressRowCopyTexts(progress: IWebChatProgress, content: string, fullTexts: readonly IChatFullText[] | undefined): string[] {
-	return webProgressWithFullTexts(progress, content, fullTexts, t => t).rows.map(stepRowCopyText);
+	return rowsWithFullTexts(progress, expandFullTexts(content, fullTexts), t => t).rows.map(stepRowCopyText);
 }

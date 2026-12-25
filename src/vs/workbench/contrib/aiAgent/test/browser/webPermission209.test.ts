@@ -72,6 +72,7 @@ suite('UI-209: the requests of AI Agent cards answered from AnyAgent Web', () =>
 		assert.match(w.details!.text, /~\/notes\/a\.md/);
 		assert.ok(!w.details!.text.includes('abcdef123456'));
 		assert.strictEqual(w.masked, true);
+		assert.ok(!/notes/.test(webPermissionAnswers.state(CARD, HOME, t => t.split('notes').join('[left out]')).permission!.details!.text), 'what the run got from a protected location is masked');
 		assert.deepStrictEqual(webPermissionAnswers.state(NODE, HOME), {}, 'another card has nothing to answer');
 	});
 

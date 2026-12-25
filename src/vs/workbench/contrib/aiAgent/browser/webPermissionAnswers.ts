@@ -83,13 +83,16 @@ class WebPermissionAnswers {
 		return [...aiAgentLiveRuns.running()].find(k => this.leftOutOf(k).includes(target.id));
 	}
 
-	/** What the website shows of a chat or card: its waiting request (without protected paths), who answered the last, the left-out calls. */
-	state(key: string, home: string | undefined): IWebPermissionState {
+	/**
+	 * What the website shows of a chat or card: its waiting request (without protected paths), who answered the last, the
+	 * left-out calls. `mask`: of the run that asks (a call may repeat what the run got from a protected location).
+	 */
+	state(key: string, home: string | undefined, mask: (text: string) => string = t => t): IWebPermissionState {
 		const r = permissionRequests.waitingFor(key);
 		const answered = this.answered.get(key);
 		const leftOut = this.leftOutOf(key);
 		return {
-			...(r ? { permission: webPermissionRequest(r, permissionRequests.countdownEnd(r.id), Date.now(), t => webSafeText(t, home), permissionRequests.aiWords(r.id)) } : {}),
+			...(r ? { permission: webPermissionRequest(r, permissionRequests.countdownEnd(r.id), Date.now(), t => webSafeText(mask(t), home), permissionRequests.aiWords(r.id)) } : {}),
 			...(answered ? { permission_answered: answered } : {}),
 			...(leftOut.length ? { left_out: leftOut } : {})
 		};
