@@ -1723,7 +1723,7 @@ export class CodingToolsService implements ICodingToolsService {
 	}
 
 	private async writeFile(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun> {
-		const g = await this.guard(ctx, args.path, 'path', 'change');
+		const g = await this.guard(ctx, args.path, 'path', 'change', true);
 		if (isRun(g)) {
 			return g;
 		}
@@ -1746,6 +1746,11 @@ export class CodingToolsService implements ICodingToolsService {
 			return refusePermission(ctx, need, exists
 				? `Not run: "${String(args.path)}" exists, and ${ctx.who} may not change files ("Change files" is not allowed).`
 				: `Not run: "${String(args.path)}" does not exist, and ${ctx.who} may not create files ("Create files" is not allowed).`);
+		}
+		// CI-276: after the permission: a yes for the project also answers for its "Read only" folder (one question)
+		const closed = await this.guard(ctx, args.path, 'path', 'change');
+		if (isRun(closed)) {
+			return closed;
 		}
 		const before = exists ? await this.contentForDiff(g.real, ctx) : undefined;
 		if (!exists) {

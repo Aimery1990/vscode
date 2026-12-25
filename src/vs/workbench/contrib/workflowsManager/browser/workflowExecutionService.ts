@@ -2553,6 +2553,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 	/** CI-276: the Python steps each run (one an AI started) runs now, and the imports, functions and classes of its steps. */
 	private readonly _pythonStepsNow = new Map<string, number>();
 	private readonly _pythonDefinitions = new WeakMap<IWorkflowExecutionRun, string[]>();
+	/** CI-276: when it was last asked what the limit stopped in the Python of a run. */
+	private readonly _kernelLookedAt = new WeakMap<IWorkflowExecutionRun, number>();
 	/** CI-157: one restart at a time per run (parallel branches that all find the kernel gone share it). */
 	private readonly _kernelRestarts = new Map<string, Promise<void>>();
 	/** CI-157: node variable operations already reported as not run (one warning per node and variable per run). */
@@ -7987,7 +7989,12 @@ finally:
 				await this._kernelRestarts.get(run.runId)!.catch(() => undefined);
 			}
 			this._pythonStepsNow.set(run.runId, (this._pythonStepsNow.get(run.runId) ?? 0) + 1);
+			let before: readonly IBlockedAction[] = [];
 			try {
+				if (Date.now() - (this._kernelLookedAt.get(run) ?? 0) > 5000) {
+					// (the system then does not lose the first report of this step: LimitReports.wake)
+					before = await this._kernelBlocked(this._pythonKernels.get(run.runId)?.terminal);
+				}
 				value = await this._executePythonStep(run, node, stepIndex, state, pathStep, code, mode, undo);
 			} catch (err) {
 				error = err instanceof Error ? err : new Error(String(err));
@@ -7995,7 +8002,8 @@ finally:
 				this._pythonStepsNow.set(run.runId, (this._pythonStepsNow.get(run.runId) ?? 1) - 1);
 			}
 			const kernel = this._pythonKernels.get(run.runId);
-			const blocked = await this._kernelBlocked(kernel?.terminal);
+			const blocked = [...before, ...await this._kernelBlocked(kernel?.terminal)];
+			this._kernelLookedAt.set(run, Date.now());
 			const end = !kernel || asked >= 8 || (!blocked.length && !error) ? {} : await limit.settle(
 				{ ...this._kernelProgram(run, stepIndex >= 0 ? `node "${node.label || node.id}", step ${stepIndex + 1}` : `node "${node.label || node.id}"`, code), cwd: kernel.cwd },
 				{ exitCode: error ? 1 : 0, stdout: '', stderr: error?.message ?? '', blocked, readWords: true }, kernel.grants ?? NO_GRANTS);

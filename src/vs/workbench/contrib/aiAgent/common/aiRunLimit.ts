@@ -96,8 +96,8 @@ export function writeRulesOf(allowed: readonly string[], readOnly: readonly stri
 /** Programs whose whole job is outside a limit (another app, a job of the system, its settings, another user). */
 const OUTSIDE_PROGRAMS = /^(open|osascript|launchctl|defaults|sudo|su|crontab|at|batch|login|newgrp)$/;
 
-/** Written by the way by many programs (also the caches macOS keeps for each user); nothing is missing when it is not. */
-const BY_THE_WAY = /(^|\/)(__pycache__(\/|$)|[^/]+\.pyc(\.\d+)?$|\.DS_Store$|\.(zsh|bash|python|node_repl|sqlite|psql|irb)_history(\.[^/]*)?$|\.zcompdump[^/]*$|\.zsh_sessions(\/|$)|\.bash_sessions(\/|$)|\.lesshst|\.viminfo|\.CFUserTextEncoding$)|^(\/private)?\/var\/folders\/[^/]+\/[^/]+\/C\//;
+/** Written by the way by many programs (also the caches macOS keeps for each user, and the locks of windows in its own temp folder); nothing is missing when it is not. */
+const BY_THE_WAY = /(^|\/)(__pycache__(\/|$)|[^/]+\.pyc(\.\d+)?$|\.DS_Store$|\.(zsh|bash|python|node_repl|sqlite|psql|irb)_history(\.[^/]*)?$|\.zcompdump[^/]*$|\.zsh_sessions(\/|$)|\.bash_sessions(\/|$)|\.lesshst|\.viminfo|\.CFUserTextEncoding$)|^(\/private)?\/var\/folders\/[^/]+\/[^/]+\/(C\/|T\/\.[^/]+$)/;
 
 export interface IOutsideNeeds {
 	/** Files that lie outside the folders the run may change. */

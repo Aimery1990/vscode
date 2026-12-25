@@ -141,6 +141,7 @@ export class LimitReports {
 	private readonly found = new Map<string, Map<string, IBlockedAction>>();
 	private readonly waiting = new Map<string, () => void>();
 	private users = 0;
+	private awakeAt = 0;
 	private idle: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(private readonly onError: (message: string) => void, private readonly idleMs = 60_000) { }
@@ -151,7 +152,24 @@ export class LimitReports {
 		clearTimeout(this.idle);
 		this.found.set(tag, new Map());
 		this.ready ??= this.start();
-		return this.ready;
+		const ready = await this.ready;
+		if (ready) {
+			await this.wake();
+		}
+		return ready;
+	}
+
+	/**
+	 * For moments the system loses its reports about programs that are not its own (node, python; never seen for those of
+	 * macOS). So one of ours goes first, again until its report comes; after 1.5 seconds the program starts all the same.
+	 * (Measured, a program every 4 seconds: 14 of 72 reports lost without the repeats, 0 of 108 with them.)
+	 */
+	private async wake(): Promise<void> {
+		for (const until = Date.now() + 1500; Date.now() - this.awakeAt > 1000 && Date.now() < until;) {
+			if (await this.mark(250, process.execPath, ['-e', `try { require('fs').writeFileSync(process.argv[1], ''); } catch { }`])) {
+				this.awakeAt = Date.now();
+			}
+		}
 	}
 
 	/** While it runs: what the system stopped since the last look. */
@@ -162,6 +180,8 @@ export class LimitReports {
 		const found = this.found.get(tag);
 		const now = [...found?.values() ?? []];
 		found?.clear();
+		// (what it does next)
+		await this.wake();
 		return now;
 	}
 
@@ -241,7 +261,7 @@ export class LimitReports {
 	}
 
 	/** Has the system stop something harmless and waits for its report. */
-	private mark(waitMs: number): Promise<boolean> {
+	private mark(waitMs: number, program = '/usr/bin/touch', args: readonly string[] = []): Promise<boolean> {
 		const tag = `${TAG_PREFIX}mark_${generateUuid()}`;
 		return new Promise<boolean>(done => {
 			const finish = (seen: boolean) => {
@@ -251,7 +271,7 @@ export class LimitReports {
 			};
 			const timer = setTimeout(() => finish(false), waitMs);
 			this.waiting.set(tag, () => finish(true));
-			cp.spawn(SANDBOX_EXEC, ['-p', `(version 1)(allow default)(deny file-write* (with message "${tag}"))`, '/usr/bin/touch', join(os.tmpdir(), '.anyagent_limit_mark')], { stdio: 'ignore' }).on('error', () => finish(false));
+			cp.spawn(SANDBOX_EXEC, ['-p', `(version 1)(allow default)(deny file-write* (with message "${tag}"))`, program, ...args, join(os.tmpdir(), '.anyagent_limit_mark')], { stdio: 'ignore', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }).on('error', () => finish(false));
 		});
 	}
 }

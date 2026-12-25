@@ -529,7 +529,7 @@ export function grantFor<T extends { readonly permissions: readonly string[]; re
 			add.push('commands.run');
 		}
 	}
-	return { ...ctx, permissions: [...new Set([...ctx.permissions, ...add])] };
+	return { ...ctx, permissions: [...new Set([...ctx.permissions, ...add])], ...(r.kind === 'project' && r.project ? { changeOnce: [...(ctx.changeOnce ?? []), r.project] } : {}) };
 }
 
 /** CI-202: one tool run (the coding tools service's result: the JSON text the model reads). */

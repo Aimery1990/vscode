@@ -188,7 +188,7 @@ suite('CI-276: the limit of an AI run', () => {
 	test('what is worth a request', () => {
 		const limit: IWriteLimit = { rules: [{ path: '/u/me/app', write: true }] };
 		const needs = (exitCode: number, ...paths: string[]) => outsideNeeds({ ...ok, exitCode, blocked: paths.map(write) }, limit, '/u/me').files;
-		assert.deepStrictEqual(needs(0, '/u/me/.cache2/x', '/u/me/lib/__pycache__/a.pyc', '/u/me/Library/Caches/x', '/u/me/lib/out'), ['/u/me/lib/out']);
+		assert.deepStrictEqual(needs(0, '/u/me/.cache2/x', '/u/me/lib/__pycache__/a.pyc', '/u/me/Library/Caches/x', '/private/var/folders/8/x/C/com.a/b', '/private/var/folders/8/x/T/.com.anyagent.desktop.AbC', '/private/var/folders/8/x/T/kept/.a', '/u/me/lib/out'), ['/private/var/folders/8/x/T/kept/.a', '/u/me/lib/out']);
 		assert.deepStrictEqual(needs(1, '/u/me/.cache2/x', '/u/me/Library/Caches/x'), ['/u/me/.cache2/x']);
 		assert.deepStrictEqual(['/', '/u/me', '/u', '/usr/local/lib', '/private/etc', '/Applications/X.app', '/u/me/app'].map(f => tooWide(f, '/u/me')), [true, true, true, true, true, true, false]);
 	});
@@ -227,9 +227,10 @@ suite('CI-276: the limit of an AI run', () => {
 		assert.deepStrictEqual(await ticket('once'), { content: [{ kind: 'text', value: '{"success":true}' }], more: 1 });
 	});
 
-	test('a yes to a command that changes a project is not asked once more because the folder is "Read only"', () => {
+	test('a yes to a command or a file change in a project is not asked once more because the folder is "Read only"', () => {
 		const ctx: ICodingToolContext = { permissions: [], allowedFolders: ['/w/notes'], protectedFolders: [], who: 'Agent Central', whereToAdd: '' };
 		assert.deepStrictEqual(grantFor(ctx, { kind: 'project', missing: 'commands.run', command: 'git commit', project: '/w/notes', tool: 'anyagent_run_command' }, {}).changeOnce, ['/w/notes']);
+		assert.deepStrictEqual(grantFor(ctx, { kind: 'project', missing: 'files.write', project: '/w/notes', tool: 'anyagent_write_file' }, {}).changeOnce, ['/w/notes']);
 	});
 
 	test('a Python step whose report was lost: the file its error names is asked for', async () => {
