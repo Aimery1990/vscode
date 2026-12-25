@@ -129,6 +129,13 @@ export class ReaderDocumentView extends Disposable {
 		this.pdfHost = undefined;
 		this.pdfPageHosts = [];
 		clearNode(this.content);
+		// clear the old document's toolbar buttons so switching files does not pile them up (ticket
+		// DEMOW-0127 item 1); the page label stays (openPdf shows it again for a PDF)
+		for (const child of [...this.toolbar.children]) {
+			if (child !== this.pageLabel) {
+				child.remove();
+			}
+		}
 		this.pageLabel.style.display = 'none';
 		this.pdfDoc = undefined;
 		try {
@@ -600,9 +607,10 @@ function appendButton(parent: HTMLElement, className: string, title: string, ico
 	button.style.justifyContent = 'center';
 	button.style.cursor = 'pointer';
 	// theme colours so the button is visible in dark AND light (a white default button made the icon
-	// hard to see in dark; ticket DEMOW-0121 item 3)
-	button.style.background = 'var(--vscode-button-secondaryBackground, rgba(148, 163, 184, 0.18))';
-	button.style.color = 'var(--vscode-button-secondaryForeground, inherit)';
+	// hard to see in dark; ticket DEMOW-0121 item 3). --vscode-button-background is the workbench's own
+	// button colour and is always defined, so the button never falls back to a transparent background.
+	button.style.background = 'var(--vscode-button-background, #4d4d4d)';
+	button.style.color = 'var(--vscode-button-foreground, #ffffff)';
 	button.style.border = '1px solid var(--vscode-button-border, transparent)';
 	button.style.borderRadius = '4px';
 	button.style.padding = '2px 6px';
