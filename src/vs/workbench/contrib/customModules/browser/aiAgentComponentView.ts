@@ -651,7 +651,7 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		for (const f of folders()) {
 			const row = append(folderList, $('div.ai-agent-folder-row', { 'data-folder': f, style: 'display: flex; align-items: center; gap: 6px; min-width: 0;' }));
 			append(row, $(`span${ThemeIcon.asCSSSelector(Codicon.folder)}`, { 'aria-hidden': 'true', style: 'opacity: 0.75; flex: none;' }));
-			append(row, $('span.ai-agent-folder-path', { title: f, style: `${MONO} font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto;` }, f));
+			append(row, $('span.ai-agent-folder-path', { title: f, style: `${MONO} font-size: 11.5px; overflow-wrap: anywhere; min-width: 0; flex: 1 1 auto;` }, f));
 			append(row, folderAccessSelect(f, readOnlyFolders().includes(f), ro, closed => {
 				config.agentReadOnlyFolders = [...readOnlyFolders().filter(x => x !== f), ...(closed ? [f] : [])];
 				emit('agentReadOnlyFolders');
