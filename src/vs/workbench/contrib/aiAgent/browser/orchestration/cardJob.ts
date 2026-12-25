@@ -16,6 +16,7 @@ import { IIntentTimeline } from '../../common/intentPlan.js';
 import { CARD_REACH } from '../../common/modelReach.js';
 import { JobEvent, JobStore } from '../../common/orchestration/jobModel.js';
 import { timelineOfJob } from '../../common/orchestration/jobTimeline.js';
+import { PROTECTED_NOT_RECORDED, PROTECTED_ON_CONTINUE } from '../../common/protectedRecord.js';
 import type { IAiAgentCardDeps, IAiAgentCardRunInput, ICardRun, ICardWorkerEnd } from '../aiAgentCardRunner.js';
 import { IAiAgentLiveRun } from '../aiAgentLiveRuns.js';
 import { ICodingToolRun } from '../codingToolsService.js';
@@ -176,7 +177,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		options: { maxWorkers: aiAgentWorkers(c.agentParallel), verifyAnswersByReading: false, cannotTool: GOAL_NOT_REACHED_TOOL, ...(json ? { answerTool: SUBMIT_FINAL_ANSWER_TOOL } : {}) },
 		request: input.goal, ...earlierWork(input, run, !!o.earlier), language: run.cardLanguage,
 		rules: [input.instructions, input.instructionFiles].filter(x => x?.trim()).join('\n\n') || undefined,
-		...(o.earlier ? { earlier: o.earlier.events, leftAt: task => o.earlier!.left[task] } : {}),
+		...(o.earlier ? { earlier: o.earlier.events, leftAt: task => whereLeft(o.earlier!.left[task]) } : {}),
 		worker: (name, role) => {
 			const w = run.makeWorker(name, role, true);
 			return {
@@ -195,6 +196,9 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		onProgress: o.onProgress
 	};
 }
+
+/** Where a task was left, for its Executor: what was protected is not in it, and he may read it again. */
+const whereLeft = (text: string | undefined) => text?.includes(PROTECTED_NOT_RECORDED) ? `${text}\n\n${PROTECTED_ON_CONTINUE}` : text;
 
 /** What the Verifier has to know to write a command. The folder: it is not always the one of the files of the task. */
 function shellOf(folder: string | undefined): string {

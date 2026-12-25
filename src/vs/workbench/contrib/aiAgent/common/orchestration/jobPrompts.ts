@@ -134,6 +134,27 @@ export function sharedLines(expected: readonly string[]): readonly (readonly str
 	return Array.from({ length: calls }, (_, i) => expected.slice(i * size, (i + 1) * size));
 }
 
+/** The commands of the test cases, to be looked at once more by somebody who does not know what the work gives. */
+export function casesAgainRequest(job: IJob, t: IJobTask, step: IJobStep, cases: readonly IJobCase[], m: IMaterial, language?: string): string {
+	const told = cases.map(c => `${caseRef(step, c.id)} (${c.kind}): ${c.what}\nCovers: ${c.covers || '(what works already)'}\nCommand: ${c.command}`).join('\n\n');
+	return ask([...casesParts(job, t, step, m), section('THE TEST CASES', told)], `Look at every case now (JSON only).${write('"why" and "what"', language)}`);
+}
+
+/** A test case that is wrong, and how it is right. */
+export interface IWrongCase { readonly id: string; readonly why: string; readonly what: string; readonly command: string }
+
+/** The cases the second look found wrong. A finding without another command says nothing that could be used. */
+export function readCasesAgain(json: Record<string, unknown>, step: Pick<IJobStep, 'id'>, cases: readonly IJobCase[]): readonly IWrongCase[] | string {
+	if (!Array.isArray(json.cases)) {
+		return 'it has no "cases" list.';
+	}
+	return saidObjects(json.cases, 'id').filter(raw => raw.right === false).flatMap(raw => {
+		const c = cases.find(x => x.id === caseOfRef(step.id, said(raw.id)));
+		const command = isWindows ? said(raw.command) : withLastQuote(said(raw.command));
+		return c && command && command !== c.command ? [{ id: c.id, why: oneLine(said(raw.why)) || 'It asks for something else than the request', what: oneLine(said(raw.what)) || c.what, command }] : [];
+	});
+}
+
 const testOf = (c: IJobCase) => c.how === 'command' ? `command: ${c.command}` : c.how === 'file' ? `file: ${c.file}${c.contains ? ` contains: ${c.contains}` : ' is there'}` : 'somebody reads it';
 
 /** The cases that could not run when they were tried before the work. */
@@ -474,13 +495,18 @@ export function acceptRequest(job: IJob, o: IAcceptMaterial): string {
 	], 'Check it now (JSON only).');
 }
 
-export function readAccept(json: Record<string, unknown>, job: IJob): IAcceptReply | string {
+/** `mayLack`: a requirement without a verdict is no reason to ask again (it was asked for already). */
+export function readAccept(json: Record<string, unknown>, job: IJob, mayLack = false): IAcceptReply | string {
 	if (!Array.isArray(json.requirements)) {
 		return 'it has no "requirements" list.';
 	}
 	const states: readonly RequirementState[] = ['met', 'partly', 'not_met'];
-	const requirements = saidObjects(json.requirements, 'id').map(r => ({ id: said(r.id), state: states.find(s => s === said(r.state)), missing: said(r.missing), untested: said(r.untested) }))
+	const requirements = saidObjects(json.requirements, 'id').map(r => ({ id: said(r.id).toUpperCase(), state: states.find(s => s === said(r.state).toLowerCase().replace(/[\s-]+/g, '_')), missing: said(r.missing), untested: said(r.untested) }))
 		.filter((r): r is IAcceptReply['requirements'][number] => !!r.state && job.requirements.some(x => x.id === r.id));
+	const lacks = job.requirements.filter(r => r.state !== 'dropped' && !requirements.some(x => x.id === r.id)).map(r => r.id);
+	if (lacks.length && !mayLack) {
+		return `"requirements" needs one entry with "state": "met", "partly" or "not_met" for each of ${lacks.join(', ')}.`;
+	}
 	return { requirements, leftOut: saidObjects(json.left_out, 'what').map(l => ({ what: said(l.what), quote: said(l.quote) })).filter(l => l.what && l.quote), changed: saidObjects(json.changed, 'what').map(c => ({ what: said(c.what), was: said(c.was) })).filter(c => c.what && c.was) };
 }
 

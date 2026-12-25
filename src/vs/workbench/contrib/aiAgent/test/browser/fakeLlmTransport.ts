@@ -9,7 +9,7 @@ import { ILlmTransport } from '../../browser/llmProviders/llmHttp.js';
 import { PLAN_SYSTEM_PROMPT, REPLAN_SYSTEM_PROMPT } from '../../common/intentPlan.js';
 import { STEP_CHECK_SYSTEM_PROMPT } from '../../common/stepCheck.js';
 import { REQUEST_WORDS_SYSTEM_PROMPT } from '../../common/requestWords.js';
-import { ACCEPT_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, WRITER_PROMPT } from '../../common/orchestration/rolePrompts.js';
+import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, WRITER_PROMPT } from '../../common/orchestration/rolePrompts.js';
 
 /*
  * CI-140: a scripted model for unit tests (no network, no key). Each request gets the next scripted answer, in the
@@ -132,7 +132,7 @@ export const DEFAULT_REPLAN_REPLY: ScriptedReply = { text: '{"decision":"new_app
 // ----- AI-07: the roles of the agent engine beside the Executor -----
 
 const ROLE_PROMPTS = {
-	planner: INTAKE_PROMPT, cases: CASES_PROMPT, check: CHECK_PROMPT, judge: JUDGE_PROMPT, condition: CONDITION_PROMPT, accept: ACCEPT_PROMPT, writer: WRITER_PROMPT
+	planner: INTAKE_PROMPT, cases: CASES_PROMPT, again: CASES_AGAIN_PROMPT, check: CHECK_PROMPT, judge: JUDGE_PROMPT, condition: CONDITION_PROMPT, accept: ACCEPT_PROMPT, writer: WRITER_PROMPT
 };
 /** Who is asked: the Planner, the Verifier (it writes the test cases, checks the work, accepts the whole), the Judge (it decides, says whether a condition holds) or the Writer. */
 export type FakeRole = keyof typeof ROLE_PROMPTS;
@@ -165,7 +165,7 @@ export function usualRoleReply(role: FakeRole, read: string): ScriptedReply {
 	switch (role) {
 		case 'planner': {
 			// (the names of the request must be somewhere in the plan)
-			const asked = sectionOf(read, 'THE REQUEST').replace(/\s+/g, ' ').trim() || 'The request';
+			const asked = sectionOf(read, 'THE REQUEST').replace(/\n\nPlan it now[^]*$/, '').replace(/\s+/g, ' ').trim() || 'The request';
 			const title = asked.slice(0, 200);
 			return jsonReply({
 				goal: 'The request is done', constraints: [], commits: false, unclear: [], requirements: [{ id: 'R1', title, quote: '', done_when: ['it is answered'] }],
@@ -173,14 +173,15 @@ export function usualRoleReply(role: FakeRole, read: string): ScriptedReply {
 			});
 		}
 		case 'cases': return jsonReply({ cases: idsIn(sectionOf(read, 'THE STEP').split('Expected:\n')[1] ?? '', /^- (.+)$/gm).map(line => ({ covers: line, what: line, kind: 'new', how: 'look' })) });
+		case 'again': return jsonReply({ cases: [] });
 		case 'check': {
 			const evidence = ['THE ANSWER', 'WHAT IS CHANGED', 'WHAT ITS TOOLS GAVE'].flatMap(t => sectionOf(read, t).split('\n')).find(l => /[\p{L}\p{N}]/u.test(l) && !/^(?:---|\+\+\+|@@|===)/.test(l)) ?? '';
 			return jsonReply({ results: idsIn(sectionOf(read, 'THE POINTS'), /^(C\d+): /gm).map(id => ({ id, got: 'pass', why: 'It is so', evidence })), false_claim: '', wrong_language: false });
 		}
 		case 'judge': {
 			const may = idsIn(sectionOf(read, 'DECISIONS YOU MAY TAKE'), /^- (\w+): /gm);
-			const decision = ['continue', 'retry', 'replan', 'block'].find(d => may.includes(d)) ?? 'block';
-			return jsonReply({ causes: ['executor: it is not finished'], progress: 'none', decision, why: 'It is not finished', evidence: [], next: `Do what is missing (${decision})`, wrong_cases: [], expected: [], keep: true, question: decision === 'block' ? 'How shall it go on?' : '' });
+			const decision = [...(read.includes('It says that it cannot go on (impossible)') ? ['abort'] : []), 'continue', 'retry', 'replan', 'block'].find(d => may.includes(d)) ?? 'block';
+			return jsonReply({ causes: ['executor: it is not finished'], progress: 'none', decision, why: 'It is not finished', evidence: ['What the worker says'], next: `Do what is missing (${decision})`, wrong_cases: [], expected: [], keep: true, question: decision === 'block' ? 'How shall it go on?' : '' });
 		}
 		case 'condition': return jsonReply({ holds: true, why: 'The result says so' });
 		case 'accept': return jsonReply({ requirements: idsIn(sectionOf(read, 'THE REQUIREMENTS'), /^(R\d+): /gm).map(id => ({ id, state: 'met', why: 'All of it is there', missing: '', untested: '' })), left_out: [] });

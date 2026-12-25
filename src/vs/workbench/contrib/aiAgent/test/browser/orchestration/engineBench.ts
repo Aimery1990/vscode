@@ -8,7 +8,7 @@ import { runJob } from '../../../browser/orchestration/jobRunner.js';
 import { IJobHost, IJobPlace, IJobResult } from '../../../browser/orchestration/jobHost.js';
 import { AgentLoopEvent, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome } from '../../../common/agentLoop.js';
 import { JobEvent, JobStore } from '../../../common/orchestration/jobModel.js';
-import { ACCEPT_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
+import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
 import { openAiChatBody, ScriptedReply } from '../fakeLlmTransport.js';
 
 /*
@@ -33,6 +33,8 @@ type RoleReply = (user: string, n: number) => object | string;
 export interface IScript {
 	readonly planner?: RoleReply;
 	readonly cases?: RoleReply;
+	/** The second look at the test cases. */
+	readonly again?: RoleReply;
 	readonly check?: RoleReply;
 	readonly judge?: RoleReply;
 	readonly condition?: RoleReply;
@@ -58,7 +60,7 @@ export function planOf(tasks: readonly Args[], more: Args = {}): object {
 	};
 }
 
-const nameOf = (t: string) => ({ [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer' }[t] as Exclude<keyof IScript, 'work'> | undefined);
+const nameOf = (t: string) => ({ [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer' }[t] as Exclude<keyof IScript, 'work'> | undefined);
 const tool = (name: string): IAgentLoopTool => ({ name, description: name, inputSchema: { type: 'object', properties: {} } });
 
 const PASS = { results: [], false_claim: '', wrong_language: false };
@@ -161,6 +163,7 @@ export class EngineBench {
 		switch (role) {
 			case 'planner': return planOf([{ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }]);
 			case 'cases': return { cases: [proof('a.txt says red', 'has a.txt red')] };
+			case 'again': return { cases: [] };
 			case 'check': return { ...PASS, results: [...user.matchAll(/^(C\d+): /gm)].map(m => ({ id: m[1], got: 'pass', why: 'It is so', evidence: 'It is there' })) };
 			case 'accept': return { requirements: [{ id: 'R1', state: 'met', why: 'All is there', missing: '', untested: '' }], left_out: [] };
 			case 'writer': return 'Everything is done.';
@@ -169,7 +172,8 @@ export class EngineBench {
 		throw new Error(`Nobody expected a call of the ${role}: ${user.slice(-1500)}`);
 	}
 
-	private readonly transport: IJobHost['transport'] = {
+	/** The server of the model as the script has it. */
+	readonly server: IJobHost['transport'] = {
 		request: async options => {
 			this.most.requests = Math.max(this.most.requests, ++this.now);
 			// (the others get their turn, as with a real server)
@@ -229,7 +233,7 @@ export class EngineBench {
 	private host(): IJobHost {
 		const { files, kept } = this;
 		return {
-			transport: this.transport,
+			transport: this.server,
 			provider: { providerId: 'custom-openai', model: 'fake', apiKey: 'none', baseUrl: 'http://127.0.0.1:1/v1' },
 			loop: { systemPrompt: 'THE WORKER', effort: 'default', tools: ['read_file', 'write_file', ...(this.over.options?.answerTool ? ['answer'] : [])].map(tool) },
 			limits: { maxSteps: Infinity }, options: { maxWorkers: 1, verifyAnswersByReading: false },
@@ -249,10 +253,11 @@ export class EngineBench {
 			read: async call => this.invoke(call),
 			points: {
 				keep: async () => String(kept.push(new Map(files))),
-				since: async (point, paths) => paths.map(path => ({ path, before: kept[Number(point) - 1].get(path), after: files.get(path) })).filter(f => f.before !== f.after),
+				// (a point of a round before is not known here, as when the oldest ones were deleted)
+				since: async (point, paths) => paths.map(path => ({ path, before: kept[Number(point) - 1] ? kept[Number(point) - 1].get(path) : 'not known any more', after: files.get(path) })).filter(f => f.before !== f.after),
 				putBack: async (point, paths) => {
 					for (const p of paths) {
-						const was = kept[Number(point) - 1].get(p);
+						const was = kept[Number(point) - 1]?.get(p);
 						if (was === undefined) {
 							files.delete(p);
 						} else {

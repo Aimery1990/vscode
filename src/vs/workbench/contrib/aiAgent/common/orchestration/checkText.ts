@@ -71,6 +71,10 @@ export function tookOut(was: string, file: { readonly before?: string; readonly 
 /** The files, tickets and commits a sentence names. */
 const NAMED = /[\w@.\-]*(?:[/\\][\w@.\-]+)+|[\w\-]+\.[A-Za-z]\w{0,9}\b|\b[A-Z][A-Z0-9]+-\d+\b|\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/g;
 
+/** A sentence about running, testing or sending something. */
+// allow-any-unicode-next-line
+const MORE_THAN_A_CHANGE = /\b(?:ran|run|runs|tested|tests?|passe[sd]|sent|send|mailed|deployed|published|pushed|installed)\b|运行|跑了|跑过|测试|测过|通过|发送|发了|发给|部署|发布|推送|安装/i;
+
 /**
  * What a sentence is worth that the Verifier calls a false claim. A change that worked backs only a sentence that names
  * nothing else than what was changed: "I also updated docs/setup.md" stays false when only README.md was changed.
@@ -86,7 +90,8 @@ export function claimState(claim: string, text: string, calls: IChangeCalls): 'u
 	const changed = new Set(calls.changedNames?.map(last));
 	const failed = new Set(calls.failedNames?.map(last));
 	if (named.length && named.every(n => changed.has(n) && !failed.has(n))) {
-		return undefined;
+		// (that a.txt was changed does not show that its tests were run, or that it was sent)
+		return !calls.ran && MORE_THAN_A_CHANGE.test(claim) ? 'unsure' : undefined;
 	}
 	const nothingDone = !calls.succeeded && !calls.ran;
 	const notDone = named.some(n => failed.has(n) && !changed.has(n)) || (named.length > 0 && !calls.ran && !named.some(n => changed.has(n)));

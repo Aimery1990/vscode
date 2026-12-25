@@ -41,6 +41,19 @@ Example 4. Request: "In parse.ts, first read the header, then use the header to 
 Example 5. Request: "Where is the volume saved?" A question: 1 task.
 {"goal":"The user knows where the volume is saved","requirements":[{"id":"R1","title":"Where the volume is saved","quote":"Where is the volume saved?","done_when":["the answer names the file and the place in it"]}],"constraints":[],"tasks":[{"id":"T1","title":"Find where the volume is saved","why":"The answer is in the code","for":["R1"],"output":"answer","done_when":["the answer names the file and the place in it"],"gives":[],"needs":[],"changes":[],"size":"small"}],"unclear":[],"commits":false}`;
 
+/** The Verifier looks once more at the commands of its test cases, while the work is done: what it corrects now never cost a round. */
+export const CASES_AGAIN_PROMPT = `You look once more at the test cases of one step of a plan. They were written BEFORE the work is done. Somebody else does the work, in his own way, and these cases decide about it. A case that a right solution fails costs a lot of work for nothing. Find these cases and correct them. Reply with JSON only, no other text:
+{"cases":[{"id":"C1","goes":"<what is there after each call of the command when the program does what the request says, and what comes out at the end: names and values, no sentences>","right":true or false,"why":"<right false: what is wrong, at most 25 words; else empty>","what":"<right false: what goes in and what must come out, corrected, at most 20 words; else empty>","command":"<right false: the whole corrected command; else empty>"}]}
+Rules:
+1. Every case gets an entry. Be the program: take the start of the command, go through its calls one after the other, and write the values down in "goes". Only then look at what the command wants.
+2. A case is wrong when
+- it wants another value than the request gives (a count, an order, who comes next, what is left out or already used up),
+- it wants something the request leaves open: a wording, a name, a place, the order of keys, that a result has no further field, that a value is thrown and not returned,
+- the command itself has a mistake: quotes, a wrong variable, an exit code the wrong way round, a copy without a file it needs.
+3. A case is right when every solution that does what the request says passes it. That you would test it in another way does not make it wrong.
+4. A corrected command tests the same thing and is as strict as before, only without the mistake. When a result may have further fields, it compares the fields that are known one by one. It ends with exit code 0 when all is right, and prints what came out when not.
+5. Write "why" and "what" in the user's language.`;
+
 /** The Verifier writes the test cases of a step, before the work. */
 export const CASES_PROMPT = `You write the test cases for one step of a plan BEFORE the work is done. Somebody else does the work, in his own way. Reply with JSON only, no other text:
 {"cases":[{"covers":"<a line of Expected, copied>","what":"<what goes in and what must come out, at most 20 words>","kind":"new" or "still","how":"command" or "file" or "look","command":"<how command: one shell command>","file":"<how file: its path>","contains":"<how file: a text that must be in it; empty: the file only has to be there>"}]}
@@ -130,6 +143,7 @@ export const WRITER_PROMPT = `You write the final answer to the user. Others did
 /** What every Executor gets after the system prompt of its place. */
 export const WORKER_RULES = `HOW THIS WORK IS DONE
 - You do one task: all of it and nothing else. No extra features, no other clean-up.
+- A script or a file that is only there to try something goes into the temporary folder of the system, never into the project.
 - Somebody else wrote tests from the request before you began. They run when you report, and only what they show counts, not what you say.
 - A small task: do it, then reply with the result in plain words.
 - When you have submit_plan: first look at what you need to know (you may run the tests that are there), change nothing yet, then call it once. A step is one result that can be tested on its own, together with its tests and its documentation. Looking things up, "write tests" and "run tests" are no steps. Then do one step at a time and call submit_step_result when it is done.

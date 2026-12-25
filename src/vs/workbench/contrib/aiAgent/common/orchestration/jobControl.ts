@@ -114,7 +114,10 @@ const isRead = (c: IJobCase | undefined) => c?.how === 'look' || c?.how === 'ans
  */
 export function ruleJudgment(step: IJobStep, attempt: IJobAttempt): { readonly progress: ProgressClass; readonly decision: 'continue'; readonly why: string; readonly unproven: readonly string[] } | undefined {
 	const now = resultsOf(step, attempt);
-	const passed = now.filter(r => r.got === 'pass').length;
+	const how = (r: ICaseOutcome) => step.cases.find(c => c.id === r.id)?.how;
+	// (that a text claims nothing false proves nothing about work that a command was to try)
+	const proves = now.every(r => how(r) !== 'command') ? now : now.filter(r => how(r) !== 'auto');
+	const passed = proves.filter(r => r.got === 'pass').length;
 	const open = now.filter(r => r.got !== 'pass');
 	// (only the Verifier could look, it was asked and gave no answer; a command that did not run, or a look at the work in
 	// which nothing was tested, is for the Judge: else who only repeats himself would be told to go on for ever)
@@ -123,7 +126,7 @@ export function ruleJudgment(step: IJobStep, attempt: IJobAttempt): { readonly p
 		return undefined;
 	}
 	const why = !open.length ? now.length > 1 ? `All ${now.length} tests passed` : 'The test passed'
-		: passed ? `${passed} of ${now.length} tests passed, none failed` : `The tests could not run${open[0].why ? `: ${open[0].why}` : ''}`;
+		: passed ? `${now.length - open.length} of ${now.length} tests passed, none failed` : `The tests could not run${open[0].why ? `: ${open[0].why}` : ''}`;
 	return { progress: progressOf(step, attempt), decision: 'continue', why, unproven: open.map(r => `${step.cases.find(c => c.id === r.id)?.what ?? r.id}${r.why ? ` (${r.why})` : ''}`) };
 }
 
@@ -187,6 +190,17 @@ export function correctedLines(reply: Pick<IJudgeReply, 'expected'>, step: IJobS
 	return (reply.expected ?? []).filter(e => plain(e) && !had.has(plain(e)));
 }
 
+/**
+ * Expected after the Judge wrote lines of it anew. Only the lines whose tests it named as wrong give way: a line it left
+ * out of its reply is still asked for.
+ */
+export function newExpected(reply: Pick<IJudgeReply, 'expected' | 'wrongCases'>, task: IJobTask, step: IJobStep): string[] {
+	const had = new Map(step.expected.map(l => [plain(l), l]));
+	const said = [...new Set((reply.expected ?? []).filter(l => plain(l)).map(l => had.get(plain(l)) ?? l))];
+	const wrong = new Set(reply.wrongCases.map(w => caseNamed(task, step, w.id)?.covers));
+	return [...said, ...step.expected.filter(l => !said.includes(l) && !wrong.has(l))];
+}
+
 /** The case a reply means with "C2", "S1/C2" or the whole id: one of this step, else one of an earlier step that ran again. */
 export function caseNamed(task: IJobTask, step: IJobStep, name: string): IJobCase | undefined {
 	const said = /\b(?:[\w.]+\/)*C\d+\b/i.exec(name)?.[0].toUpperCase();
@@ -197,8 +211,18 @@ export function caseNamed(task: IJobTask, step: IJobStep, name: string): IJobCas
 /** The output of a command says that the test itself is broken, not the work. */
 export const BROKEN_TEST = /SyntaxError|syntax error|unexpected (?:token|EOF|end)|parse error|unmatched ['"(]|command not found|No such file or directory|can't open file|Cannot find (?:module|package)|mktemp: |mkdtemp failed|ModuleNotFoundError|ERR_MODULE_NOT_FOUND/i;
 
+/** The line of an output that says so. */
+export function brokenLine(output: string): string | undefined {
+	return output.split('\n').find(l => BROKEN_TEST.test(l))?.trim().slice(0, 200);
+}
+
+/** It did not run, or it is broken itself: a new test, or one that said the same before the work began (else the work may be what is broken). */
 function cannotRun(c: IJobCase, r: ICaseOutcome | undefined): boolean {
-	return !isRead(c) && !!r && (r.got === 'not_run' || (r.got === 'fail' && BROKEN_TEST.test(`${r.why ?? ''}\n${r.evidence ?? ''}`)));
+	if (isRead(c) || !r || (r.got !== 'fail' && r.got !== 'not_run')) {
+		return false;
+	}
+	const line = r.got === 'fail' ? brokenLine(`${r.why ?? ''}\n${r.evidence ?? ''}`) : '';
+	return line !== undefined && (!line || !c.before || !!c.before.why?.includes(line));
 }
 
 /** So few letters stand in every text. */
@@ -257,7 +281,8 @@ export function judgmentOf(reply: IJudgeReply, step: IJobStep, attempt: IJobAtte
 	if (reply.progress && reply.progress !== 'blocked' && progress !== 'blocked' && measured(reply.progress) !== measured(progress)) {
 		corrected.push(`the Judge said "${progressWords(reply.progress)}", the tests show "${progressWords(progress)}"`);
 	}
-	const back = !reply.keep && reply.decision !== 'continue' && attempt.files.length > 0;
+	// (revise tests the same work again: nothing is put back)
+	const back = !reply.keep && reply.decision !== 'continue' && reply.decision !== 'revise' && attempt.files.length > 0;
 	if (back && attempt.before === undefined) {
 		corrected.push('the Judge wanted the files put back, but there is no copy of them from before this try');
 	}

@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AgentLoopEvent, AgentStopReason } from '../../common/agentLoop.js';
-import { answerByCode, currentText, withOpenPoints } from '../../common/orchestration/answerText.js';
+import { answerByCode, answerOfTask, withDoubt, withOpenPoints } from '../../common/orchestration/answerText.js';
 import { writerRequest } from '../../common/orchestration/jobPrompts.js';
 import { WRITER_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
@@ -25,7 +25,7 @@ export class FinalAnswer {
 	async give(stopped: AgentStopReason | undefined): Promise<string> {
 		const { store } = this.e;
 		if (this.e.single()) {
-			return withOpenPoints(currentText(store.job.tasks[0]), store.job);
+			return answerOfTask(store.job.tasks[0], store.job);
 		}
 		if (stopped) {
 			return answerByCode(store.job);
@@ -40,13 +40,15 @@ export class FinalAnswer {
 		const { answerTool } = host.options;
 		const worker = host.worker(WRITER, 'writer');
 		let corrected = false;
-		/** What is wrong with the text (asked once: a second correction rarely says anything better). */
+		let doubt: string | undefined;
+		/** What is wrong with the text, once. What is still wrong after that is told to the user. */
 		const wrong = async (text: string) => {
 			if (corrected) {
+				doubt = await checks.checkAnswer(undefined, text, worker, token);
 				return undefined;
 			}
 			corrected = true;
-			return checks.checkAnswer(undefined, text, worker, token);
+			return checks.sendBack(undefined, text, worker, token);
 		};
 		let started = 0;
 		try {
@@ -79,7 +81,10 @@ export class FinalAnswer {
 				store.add({ e: 'note', text: `The answer could not be written: ${result.error ?? result.stopReason}. It is put together from the results.` });
 				return '';
 			}
-			return result.finalText;
+			if (doubt && answerTool) {
+				store.add({ e: 'note', text: `The check of the answer did not agree: ${doubt}` });
+			}
+			return answerTool ? result.finalText : withDoubt(result.finalText, doubt);
 		} finally {
 			worker.dispose();
 		}

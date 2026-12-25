@@ -4,7 +4,7 @@
 
 import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { someNames } from '../restorePoints.js';
-import { AttemptStart, BlockedKind, CaseResult, childrenOf, countedCases, currentAttempt, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobNeed, IJobPlan, IJobRequirement, IJobStep, IJobTask, IJudgment, isEnded, JOB_ROLES, jobCounts, JobEnd, JobEvent, JobPhase, JobRole, leafTasks, outcomeOf, planSteps, ProgressClass, RequirementState, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from './jobModel.js';
+import { AttemptStart, BlockedKind, CaseResult, childrenOf, countedCases, currentAttempt, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobNeed, IJobPlan, IJobRequirement, IJobStep, IJobTask, IJudgment, isEnded, JOB_ROLES, jobCounts, JobEnd, JobEvent, JobPhase, JobRole, leafTasks, outcomeOf, planSteps, ProgressClass, RequirementState, ROLE_STOPPED, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from './jobModel.js';
 
 /*
  * AI-07: every word the user reads about a job: the names of states, results and decisions, the eight fields of a step,
@@ -432,7 +432,7 @@ export function historyLine(job: IJob, ev: JobEvent): IHistoryLine | undefined {
 		case 'artifact':
 			return of('work', ev.task, `the result "${ev.name}" is ready`);
 		case 'use':
-			return ev.error ? line('note', `A call of the model failed (${ROLE_LABELS[ev.role]}): ${ev.error}`) : undefined;
+			return ev.error && ev.error !== ROLE_STOPPED ? line('note', `A call of the model failed (${ROLE_LABELS[ev.role]}): ${ev.error}`) : undefined;
 		case 'note':
 			return line('note', ev.text);
 		case 'end':

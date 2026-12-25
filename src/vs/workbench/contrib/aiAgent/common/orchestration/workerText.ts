@@ -311,9 +311,15 @@ export function closingMessage(t: IJobTask, o: { readonly commit: readonly strin
 	);
 }
 
+/** What the Executor said about accepted work; the program's own words when it never reported. */
+export function acceptedText(a: IJobAttempt | undefined): string {
+	return !a?.report ? '' : a.report.by !== 'stall' && a.report.by !== 'checkpoint' ? a.report.text
+		: `It is done and all its tests passed. The AI gave no report of its own.${a.files.length ? ` Files: ${a.files.map(f => f.path).join(', ')}` : ''}`;
+}
+
 /** What the other tasks and the final answer get from a task: the reports of its accepted steps. */
 export function resultText(t: IJobTask): string {
 	const steps = planSteps(t).filter(s => FINISHED_STEPS.includes(s.state));
-	const reports = steps.map(s => ({ s, text: [...s.attempts].reverse().find(a => a.report && a.judgment?.decision === 'continue')?.report?.text ?? '' }));
+	const reports = steps.map(s => ({ s, text: acceptedText([...s.attempts].reverse().find(a => a.report && a.judgment?.decision === 'continue')) }));
 	return reports.length === 1 ? reports[0].text : reports.map(({ s, text }) => `${s.title}: ${cut(text, LIMITS.ownResult)}`).join('\n');
 }

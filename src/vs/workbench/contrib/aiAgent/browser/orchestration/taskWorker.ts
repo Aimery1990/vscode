@@ -5,13 +5,15 @@
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { AgentLoopEvent, AgentStopReason, IAgentLoopResult, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { withLanguageRule } from '../../common/answerLanguage.js';
+import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
+import { withDoubt } from '../../common/orchestration/answerText.js';
 import { allowedDecisions, CONTROL, fallbackJudgment, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
-import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, outcomeOf, planSteps, ReportBy, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
+import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, outcomeOf, planSteps, ReportBy, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
 import { IJobSource, judgeRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
 import { JUDGE_PROMPT, WORKER_RULES } from '../../common/orchestration/rolePrompts.js';
-import { acceptedMessage, blockedArgs, closingMessage, goOnMessage, IPlannedStep, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
+import { acceptedMessage, acceptedText, blockedArgs, closingMessage, goOnMessage, IPlannedStep, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
 import { JobBudget } from './jobBudget.js';
@@ -56,6 +58,8 @@ export interface IJobEngine {
 	stop(reason: AgentStopReason, error?: string, unreachable?: boolean): void;
 	/** Nothing new may begin: Stop, a limit of the user, or a model that cannot be used. */
 	ends(): boolean;
+	/** No model call can be made any more, also none for a check: the tokens or the time of the user are used up. It stops the job. */
+	spent(): boolean;
 }
 
 /** first: nobody worked on it; resume: go on with its plan (Continue, the user answered); again: a new way (second round); join: put the results of its parts together. */
@@ -87,6 +91,10 @@ interface IDecided extends Omit<IJudgment, 'at'> {
 	readonly reply?: IJudgeReply;
 }
 
+const NOT_AFTER_THE_END = 'Not run: everything is accepted and tested, so nothing is changed any more. Reply with your final text.';
+
+const allPass = (step: IJobStep, attempt: IJobAttempt | undefined) => !!attempt?.check.length && countedCases(step).every(c => outcomeOf(attempt, c.id)?.got === 'pass') && attempt.check.every(r => r.got === 'pass' || !!step.cases.find(c => c.id === r.id)?.out);
+
 export class TaskWorker {
 	private readonly host: IJobHost;
 	private readonly store: JobStore;
@@ -101,7 +109,7 @@ export class TaskWorker {
 	/** Why the plan before was given up, and the new way. Until there is a new plan. */
 	private givenUp: { readonly why: string; readonly next: string; readonly basis: string } | undefined;
 	/** The whole work is accepted; the Executor only commits or writes the final answer (`final`). */
-	private closing: { readonly final: boolean; asked: boolean; turns: number } | undefined;
+	private closing: { readonly final: boolean; readonly commit: readonly string[]; asked: boolean; turns: number } | undefined;
 	private planRefused = 0;
 	/** The name of the loop that runs now: a new conversation counts its turns and tokens from 0 (JobBudget). */
 	private loop = '';
@@ -123,12 +131,21 @@ export class TaskWorker {
 	async run(token: CancellationToken): Promise<void> {
 		try {
 			const last = currentPlan(this.task);
+			const newest = this.task.steps.flatMap(s => s.attempts).filter(a => a.judgment).sort((a, b) => a.at < b.at ? -1 : 1).at(-1)?.judgment;
+			const open = this.start === 'resume' ? currentAttempt(currentStep(this.task))?.judgment : undefined;
 			if (this.start === 'again') {
-				const judged = currentAttempt(this.task.steps[this.task.steps.length - 1])?.judgment;
+				const judged = newest;
 				this.givenUp = { why: judged?.why ?? this.task.stateWhy ?? 'It was set aside', next: judged?.next ?? '', basis: 'The other tasks are finished; this is the second round.' };
 			} else if (this.start === 'resume' && last?.by === 'program' && this.makesOwnPlan() && !this.task.steps.some(s => s.attempts.some(a => a.files.length))) {
 				// it stopped to ask before there was a real plan
 				this.givenUp = { why: 'The work had to wait before there was a plan', next: '', basis: '' };
+			} else if (open?.decision === 'replan') {
+				// it stopped before there was a new plan: the one of before stays given up
+				this.givenUp = this.newWay(open);
+			} else if (this.start === 'resume' && last && planSteps(this.task).length && !this.step) {
+				// it stopped when everything was accepted: only the end is missing
+				const by = currentAttempt(planSteps(this.task).at(-1))?.report?.by;
+				await this.close(by === 'text' || by === 'tool');
 			}
 			for (let idle = 0; !this.over && !token.isCancellationRequested;) {
 				if (this.e.ends()) {
@@ -154,6 +171,10 @@ export class TaskWorker {
 		return this.givenUp ? undefined : currentStep(this.task);
 	}
 
+	private newWay(j: Pick<IJudgment, 'why' | 'next' | 'evidence'>): { readonly why: string; readonly next: string; readonly basis: string } {
+		return { why: j.why, next: j.next ?? '', basis: j.evidence.join('; ') };
+	}
+
 	/** What a conversation brings the task forward by: plans, attempts, decisions. */
 	private moved(): number {
 		return this.task.plans.length + this.task.steps.reduce((n, s) => n + s.attempts.reduce((m, a) => m + 1 + (a.judgment ? 1 : 0), 0), 0);
@@ -172,16 +193,18 @@ export class TaskWorker {
 		const { task } = this;
 		const loopName = this.loop = `${task.id}#${++this.loops}`;
 		const resumed = this.start === 'resume' && !this.givenUp && task.steps.length > 0;
-		const planned = this.takePlanOfTask();
+		const { closing } = this;
+		const planned = !!closing || this.takePlanOfTask();
 		this.setState(planned ? 'running' : 'analyzing');
 		const single = this.e.single();
 		const left = resumed ? this.host.leftAt?.(task.id) : undefined;
 		const base = () => {
 			const step = this.step;
-			return `${this.host.userMessage}\n\n${taskMessage(this.store.job, task, { single, left, gone: this.givenUp })}${step && currentPlan(task)?.by === 'planner' ? `\n\n${stepMessage(task, step)}` : ''}`;
+			return `${this.host.userMessage}\n\n${taskMessage(this.store.job, task, { single, left, gone: this.givenUp })}${step && currentPlan(task)?.by === 'planner' ? `\n\n${stepMessage(task, step)}` : ''}${closing ? `\n\n${this.closingText(closing)}` : ''}`;
 		};
-		if (planned) {
-			this.beginAttempt(this.step!, resumed ? 'resume' : 'first');
+		if (planned && !closing) {
+			// (only Continue begins the count of the tries anew: a conversation that ended without a word is no new beginning)
+			this.beginAttempt(this.step!, !resumed ? 'first' : this.loops > 1 ? 'more' : 'resume');
 		}
 		const time = budget.timeLeftMs();
 		const answers = [options.answerTool, options.cannotTool];
@@ -226,11 +249,14 @@ export class TaskWorker {
 		}
 		if (result.stopReason !== 'done') {
 			this.over = true;
-			this.e.stop(result.stopReason, result.error, result.unreachable);
+			if (result.stopReason !== 'max_steps') {
+				this.e.stop(result.stopReason, result.error, result.unreachable);
+			}
+			// (else another task may still have the last turn the user allows: the job stops when nobody works any more)
 			return;
 		}
 		if (this.closing) {
-			this.finish(result.finalText);
+			await this.finish(result.finalText);
 			return;
 		}
 		// it said nothing twice: what there is gets checked, and the work goes on in a new conversation
@@ -276,7 +302,7 @@ export class TaskWorker {
 				break;
 			case 'usage': {
 				this.tokens += ev.usage.input;
-				this.e.budget.addTokens(ev.usage, this.loop);
+				this.e.budget.addTokens(ev.usage, this.loop, ev.model);
 				const { role, step } = this.place();
 				this.store.add({ e: 'use', role, what: role === 'planner' ? 'plan' : 'work', task: this.task.id, on: step, model: ev.model, calls: 1, input: ev.usage.input, output: ev.usage.output, ms: Date.now() - this.turnStart });
 				break;
@@ -298,7 +324,7 @@ export class TaskWorker {
 		const repeated = this.worker.repeated();
 		if (this.closing && (repeated || ++this.closing.turns > CLOSING_TURNS)) {
 			// the work itself is accepted: nothing is worth more turns now
-			this.finish();
+			await this.finish();
 			return { stop: true };
 		}
 		const step = this.step;
@@ -364,6 +390,9 @@ export class TaskWorker {
 		if (!step && !this.closing && changes) {
 			return { text: NOT_BEFORE_PLAN, isError: true, notRun: { by: 'rule' } };
 		}
+		if (this.closing && changes && !(this.closing.commit.length && call.name === RUN_COMMAND_TOOL)) {
+			return { text: NOT_AFTER_THE_END, isError: true, notRun: { by: 'rule' } };
+		}
 		const attempt = currentAttempt(step);
 		if (step && changes) {
 			await this.e.checks.prepare(this.task, step, changes, this.worker, token);
@@ -381,6 +410,7 @@ export class TaskWorker {
 		const at = { e: 'action' as const, on: step?.id ?? this.task.id, n: attempt?.n ?? 0, no, tool: call.name, target, ...(call.why ? { why: this.host.mask(call.why) } : {}) };
 		this.store.add({ ...at, state: 'running' });
 		const started = Date.now();
+		const ref = this.closing && changes ? await this.host.points?.keep('before the commit') : undefined;
 		const run = () => this.worker.invokeTool(call, token, budget);
 		// (undefined: Stop came while it waited for a test of another task)
 		const outcome = await (changes ? this.e.gate.write(this.task.id, run, token) : run()) ?? { text: 'Stopped.', isError: true, notRun: { by: 'skipped' as const } };
@@ -393,7 +423,25 @@ export class TaskWorker {
 		files.forEach(f => this.changedNow.add(f));
 		this.changedSinceCheck ||= changed.length > 0 || !!outcome.commits?.length;
 		this.e.facts.add(this.task.id, call, outcome, no, !changes);
+		if (this.closing && files.length) {
+			const harm = await this.changedAtTheEnd(files, ref, token);
+			return harm ? { ...outcome, text: `${outcome.text}\n\n${harm}` } : outcome;
+		}
 		return outcome;
+	}
+
+	/** A command changed files after everything was accepted (a commit that formats them): the tests must still pass, else they go back. */
+	private async changedAtTheEnd(files: readonly string[], ref: string | undefined, token: CancellationToken): Promise<string | undefined> {
+		const cases = planSteps(this.task).flatMap(countedCases).filter(c => c.how === 'command' || c.how === 'file');
+		const [failed] = await this.e.checks.again(cases, token);
+		const step = planSteps(this.task).at(-1)!;
+		if (!failed || ref === undefined || !this.host.points) {
+			await this.noteChanges(step, currentAttempt(step)!);
+			return undefined;
+		}
+		await this.host.points.putBack(ref, files);
+		this.e.facts.putBack(files);
+		return `This changed ${files.join(', ')}, and after it a test failed (${failed.c.what}). The files were put back: change nothing any more.`;
 	}
 
 	/** The engine's own tools, and the host's tools that end the work. */
@@ -410,7 +458,7 @@ export class TaskWorker {
 				return this.split(call.args);
 			case SUBMIT_STEP_TOOL: {
 				if (!this.step) {
-					return { text: this.closing ? closingMessage(this.task, { answerTool: options.answerTool, commit: [], final: this.e.single() }) : PLAN_FIRST, isError: true };
+					return { text: this.closing ? this.closingText({ ...this.closing, commit: [] }) : PLAN_FIRST, isError: true };
 				}
 				const r = stepArgs(call.args);
 				return typeof r === 'string' ? { text: r, isError: true } : reply({ by: 'tool', ...r });
@@ -483,7 +531,7 @@ export class TaskWorker {
 		const gone = this.givenUp;
 		this.givenUp = undefined;
 		const keeps = t.steps.filter(s => FINISHED_STEPS.includes(s.state)).map(s => s.id);
-		this.store.add({ e: 'plan', task: t.id, v: t.plans.length + 1, by, keeps, ...(gone ? { why: gone.why, differs, basis: gone.basis } : {}) });
+		this.store.add({ e: 'plan', task: t.id, v: Math.max(0, ...t.plans.map(p => p.v)) + 1, by, keeps, ...(gone ? { why: gone.why, differs, basis: gone.basis } : {}) });
 		for (const s of steps) {
 			this.store.add({ e: 'step', id: nextStepId(t), title: s.title, why: s.why, expected: s.expected, files: s.files, gives: s.gives });
 		}
@@ -526,7 +574,7 @@ export class TaskWorker {
 		this.tokens = 0;
 		this.changedSinceCheck = false;
 		this.store.add({ e: 'step_state', id: step.id, state: 'running' });
-		const n = step.attempts.length + 1;
+		const n = Math.max(0, ...step.attempts.map(a => a.n)) + 1;
 		this.store.add({ e: 'attempt', on: step.id, n, start });
 		if (start === 'recheck') {
 			// the same work once more: what it changed still counts from the same beginning
@@ -579,11 +627,12 @@ export class TaskWorker {
 				await checks.check(this.task, step, attempt, { ...(real ? { text: report.text } : {}), answers: !!this.place().answers, diff: () => this.diffOf(step) }, this.worker, token);
 				this.changedSinceCheck = false;
 			}
-			if (token.isCancellationRequested) {
+			// (tokens or time ran out: what nobody could check or judge stays open, Continue goes on from here)
+			if (token.isCancellationRequested || (!allPass(step, attempt) && this.e.spent())) {
 				return undefined;
 			}
 			const { reply, ...judgment } = await this.decide(step, attempt, report, token);
-			if (token.isCancellationRequested) {
+			if (token.isCancellationRequested || (judgment.by === 'program' && this.e.spent())) {
 				return undefined;
 			}
 			this.store.add({ e: 'judge', on: step.id, n: attempt.n, ...judgment });
@@ -591,6 +640,10 @@ export class TaskWorker {
 				case 'continue':
 					if (real) {
 						return this.accept(step, attempt, report);
+					}
+					if (attempt.start === 'more' && allPass(step, attempt) && allPass(step, step.attempts.at(-2))) {
+						// (it was told to finish and goes on all the same: the work is proven, so it is taken)
+						return this.accept(step, attempt, { by: report.by, text: acceptedText(attempt) });
 					}
 					this.beginAttempt(step, 'more');
 					return goOnMessage(this.task, step, attempt);
@@ -609,7 +662,7 @@ export class TaskWorker {
 					continue;
 				case 'replan':
 					await this.putBack(attempt, judgment.keep);
-					this.givenUp = { why: judgment.why, next: judgment.next ?? '', basis: judgment.evidence.join('; ') };
+					this.givenUp = this.newWay(judgment);
 					this.leaving = true;
 					return undefined;
 				case 'block':
@@ -649,6 +702,9 @@ export class TaskWorker {
 				return problems.length ? problems.join('\n') : r;
 			}
 		}, token);
+		if (reply.value?.decision === 'block' && !reply.value.question && this.start === 'again' && report.by !== 'blocked' && onlyDoubts(this.task, step, attempt)) {
+			return { by: 'rule', progress: progressOf(step, attempt), decision: 'continue', why: `Nobody can make this answer better, so it is given together with the doubt. The Judge: ${reply.value.why}`, causes: [], evidence: [] };
+		}
 		return reply.value
 			? { ...judgmentOf(reply.value, step, attempt), reply: reply.value }
 			: fallbackJudgment(step, attempt, allowed, `The Judge gave no usable answer: ${reply.error ?? 'no reply'}`);
@@ -657,55 +713,75 @@ export class TaskWorker {
 	/** The step is done: its results are there for the others, and the next step begins. */
 	private async accept(step: IJobStep, attempt: IJobAttempt, report: IReported): Promise<string | undefined> {
 		const t = this.task;
-		const unproven = countedCases(step).map(c => ({ c, r: outcomeOf(attempt, c.id) })).filter(({ r }) => r?.got !== 'pass').map(({ c, r }) => `${c.what}${r?.why ? ` (${r.why})` : ''}`);
+		const later = attempt.check.filter(r => stepOfId(r.id) !== step.id).map(r => t.steps.flatMap(s => s.cases).find(c => c.id === r.id)).filter((c): c is IJobCase => !!c);
+		const unproven = [...countedCases(step), ...later].map(c => ({ c, r: outcomeOf(attempt, c.id) })).filter(({ r }) => r?.got !== 'pass').map(({ c, r }) => `${c.what}${r?.why ? ` (${r.why})` : ''}`);
 		this.store.add({ e: 'step_state', id: step.id, state: unproven.length ? 'unproven' : 'accepted', ...(unproven.length ? { why: `Not checked: ${unproven.join('; ')}` } : {}) });
 		for (const name of step.gives) {
 			this.store.add({ e: 'artifact', task: t.id, name, from: step.id, text: this.host.mask(report.text).slice(0, 2000) });
 		}
 		await this.host.points?.keep(`${step.id} (${step.title})`);
-		const open = await this.openCommits();
 		const next = this.step;
 		if (next) {
+			const open = await this.openCommits();
 			this.beginAttempt(next, 'first');
 			return acceptedMessage(t, step, next, open);
 		}
 		if (report.answer) {
 			this.e.setAnswer(report.answer.value);
 		}
-		const final = this.e.single() && planSteps(t).length > 1;
-		if (final || open.length) {
-			this.closing = { final, asked: false, turns: 0 };
-			return closingMessage(t, { answerTool: this.host.options.answerTool, commit: open, final });
+		return this.close(report.by === 'text' || report.by === 'tool');
+	}
+
+	/** Every step is accepted. `reported`: by the Executor itself. What it still has to do: a commit, the final answer; undefined: nothing, the task is done. */
+	private async close(reported: boolean): Promise<string | undefined> {
+		const commit = await this.openCommits();
+		const final = this.e.single() && (planSteps(this.task).length > 1 || !reported);
+		if (!final && !commit.length) {
+			await this.finish();
+			return undefined;
 		}
-		this.finish();
-		return undefined;
+		this.closing = { final, commit, asked: false, turns: 0 };
+		return this.closingText(this.closing);
+	}
+
+	private closingText(o: { readonly final: boolean; readonly commit: readonly string[] }): string {
+		return closingMessage(this.task, { answerTool: this.host.options.answerTool, commit: o.commit, final: o.final });
 	}
 
 	/** The last words after everything was accepted: a commit was made, or the final answer for the user is there. */
 	private async closed(text: string, token: CancellationToken, answer?: IReported['answer']): Promise<string | undefined> {
 		const closing = this.closing!;
+		let doubt: string | undefined;
 		if (closing.final && !closing.asked) {
 			closing.asked = true;
-			const wrong = await this.e.checks.checkAnswer(this.task, text, this.worker, token);
+			const wrong = await this.e.checks.sendBack(this.task, text, this.worker, token);
 			if (wrong) {
 				return wrong;
 			}
+		} else if (closing.final) {
+			doubt = await this.e.checks.checkAnswer(this.task, text, this.worker, token);
+		}
+		if (token.isCancellationRequested) {
+			return undefined;
 		}
 		if (answer) {
 			this.e.setAnswer(answer.value);
 		}
-		this.finish(closing.final ? text : undefined);
+		await this.finish(closing.final ? answer ? text : withDoubt(text, doubt) : undefined);
 		return undefined;
 	}
 
-	private finish(answer?: string): void {
+	private async finish(answer?: string): Promise<void> {
 		const t = this.task;
 		const files = new Map<string, IJobFile>();
 		t.steps.forEach(s => s.attempts.forEach(a => a.files.forEach(f => {
 			const had = files.get(f.path);
 			files.set(f.path, had?.change === 'created' && f.change === 'changed' ? had : f);
 		})));
-		this.store.add({ e: 'result', task: t.id, text: this.host.mask(answer ?? resultText(t)), files: [...files.values()] });
+		// (what an attempt changed may have been put back)
+		const from = t.steps.flatMap(s => s.attempts).filter(a => a.before !== undefined).sort((a, b) => a.at < b.at ? -1 : 1)[0]?.before;
+		const real = from !== undefined && files.size && this.host.points ? new Set((await this.host.points.since(from, [...files.keys()])).map(f => f.path)) : undefined;
+		this.store.add({ e: 'result', task: t.id, text: this.host.mask(answer ?? resultText(t)), files: [...files.values()].filter(f => !real || real.has(f.path)) });
 		const unproven = planSteps(t).filter(s => s.state === 'unproven');
 		this.setState('completed', unproven.length ? unproven.map(s => s.stateWhy).filter(x => !!x).join('; ') : undefined);
 		this.over = true;
@@ -744,7 +820,9 @@ export class TaskWorker {
 		const t = this.task;
 		const named = (said.match(/\bT\d+(?:\.\d+)*\b/g) ?? []).filter(id => id !== t.id).map(id => taskOf(job, id)).filter((x): x is IJobTask => !!x);
 		const open = named.find(x => !isEnded(x) && mayWaitFor(job, t.id, x.id));
-		const lacking = named.find(x => x.state === 'completed' && !t.needs.some(n => taskOf(job, n.on)?.repairs === x.id));
+		// (a correction that did not help is not corrected again: T3 repairs T1, so T1 had its second chance)
+		const first = (x: IJobTask | undefined): string | undefined => x?.repairs ? first(taskOf(job, x.repairs)) ?? x.repairs : x?.id;
+		const lacking = named.find(x => x.state === 'completed' && !t.needs.some(n => taskOf(job, n.on)?.repairs && first(taskOf(job, n.on)) === first(x)));
 		if (open || !lacking) {
 			return open;
 		}
@@ -786,6 +864,8 @@ export class TaskWorker {
 		const problem = await this.host.points.putBack(attempt.before, paths);
 		if (problem) {
 			this.store.add({ e: 'note', text: `Not everything could be put back for ${this.task.id}: ${problem}` });
+		} else {
+			this.e.facts.putBack(paths);
 		}
 	}
 

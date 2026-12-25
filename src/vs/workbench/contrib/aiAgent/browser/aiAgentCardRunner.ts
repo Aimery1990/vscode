@@ -43,7 +43,7 @@ import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, toolApprovalRequest, buildO
 import { AccessRefusalTracker, accessRefusalError, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE, IAccessRefusal, parseAccessRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
 import { runAgentLoop } from './agentLoopEngine.js';
 import { notFinishedText } from '../common/approachChange.js';
-import { answeredByConclusion, notDoneItems, unfixedChangesText } from '../common/intentPlan.js';
+import { answeredByConclusion, IIntentTimeline, notDoneItems, unfixedChangesText } from '../common/intentPlan.js';
 import { aiAgentLiveRuns, IAiAgentLiveRun } from './aiAgentLiveRuns.js';
 import { resolveAgentModel } from './aiAgentModel.js';
 import { accuracyCheckMessage, accuracyStepText, accuracySummary, accuracyUnverifiedNotice, ANSWER_ACCURACY_ROUNDS, ANSWER_CHECK, ChangeEvidence, checkAnswerAccuracy, ESTIMATE_RULE, EVIDENCE_RULE, modelIdentityLine } from '../common/answerAccuracy.js';
@@ -726,6 +726,8 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			}
 		});
 	}
+	/** AI-07: the calls of a job (their numbers) that touched something protected. */
+	const protectedCalls = new Set<number>();
 	/** The changed files in protected locations: how the list of changes calls them. */
 	const protectedFiles = new Map<string, string>();
 	let taskKnown = false;
@@ -1679,6 +1681,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 					}
 					case 'tool_result':
 						live.toolCalls++;
+						if (e.outcome.protected && place?.no !== undefined) {
+							protectedCalls.add(place.no);
+						}
 						if (e.call.name === TOOL_HELP_TOOL || e.call.argsProblem) {
 							// CI-247: these calls never reach invokeTool, but they can repeat for ever too
 							noProgress.onResult(e.call.name, e.outcome.text, !!e.call.argsProblem, e.call.argsProblem ? undefined : e.call.args);
@@ -1743,7 +1748,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	return {
 		c, model, json, allowed, tools, toolGroups, routing, restore, withPoints, systemPrompt, baseUserMessage, userMessage, cardLanguage, languageRule, round, startLine,
 		protection, trace, changed, firstFolder, outsideReads, wordsUsage, checkNotices, touchedIds, log, lastThinking, makeWorker,
-		shared, refusedInJob, watchedFiles, readQuietly, filesPutBack, onlyReads: (tool: string) => readOnlyTools.has(tool)
+		shared, refusedInJob, watchedFiles, readQuietly, filesPutBack, protectedCalls, onlyReads: (tool: string) => readOnlyTools.has(tool)
 	};
 }
 
@@ -1779,7 +1784,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		}
 		const {
 			c, model, json, allowed, tools, toolGroups, routing, restore, withPoints, systemPrompt, baseUserMessage, userMessage, cardLanguage, languageRule, round, startLine,
-			protection, trace, changed, firstFolder, outsideReads, wordsUsage, checkNotices, touchedIds
+			protection, trace, changed, firstFolder, outsideReads, wordsUsage, checkNotices, touchedIds, protectedCalls
 		} = run;
 		logged = run.log;
 		lastThinking = run.lastThinking;
@@ -1787,9 +1792,9 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		const contextTokens = isOwnServerKey(model.credential) ? await serverContextTokens(deps.transport, model.provider, cts.token) : undefined;
 		/** AI-07: Continue finds the job in the log: a run of a second had ended before its first lines were written and the log had a name. */
 		const logNamed = async () => input.runLog?.name?.() ? undefined : input.runLog?.flush?.();
-		/** CI-248: the progress is saved while the run goes on, so a crash or restart does not lose it. */
 		// (how the agent talks to the engine is nothing it did for the user)
 		const whatItDid = () => whatWasDone(trace.filter(t => !t.tool || !ENGINE_TOOLS.has(t.tool)), live.changes, firstFolder);
+		/** CI-248: the progress is saved while the run goes on, so a crash or restart does not lose it. */
 		const savedNow = (state: () => { readonly steps: number; readonly toolCalls: number; readonly usage: IAgentUsage; readonly progress: IAgentLoopProgress; readonly job?: IJobRef; readonly tasks?: Readonly<Record<string, string>> }) => input.onStepDone?.(async () => {
 			await logNamed();
 			const s = state();
@@ -1848,7 +1853,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		};
 		const { result, end } = job ? { result: job.result as IAgentLoopResult, end: { notReached: job.result.notReached, ...(job.result.answer !== undefined ? { jsonAnswer: { value: job.result.answer } } : {}), schemaProblem: job.schemaProblem, access: run.refusedInJob, accessStopped: false } } : await inOneLoop();
 		const { notReached, jsonAnswer, schemaProblem, access, accessStopped } = end;
-		const intent = job ? timelineOfJob(job.store.job) : result.intent;
+		const intent = job ? withProtected(timelineOfJob(job.store.job), protectedCalls) : result.intent;
 		if (job) {
 			await logNamed();
 		}
@@ -1911,6 +1916,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		if (open && !json && finalText.trim()) {
 			finalText = `${finalText.trim()}\n\n${open}`;
 		}
+		// AI-07: stopped in the middle, a job says what is not finished; what its only worker had written until then is kept
+		const withLastWords = (text: string) => {
+			const words = job!.store.job.tasks.length > 1 ? '' : live.text.trim() || trace.filter(t => t.kind === 'text').at(-1)?.text?.trim();
+			return words && !text.includes(words) ? `${text}\n\nWhat the AI said last:\n${words}` : text;
+		};
 		if (noFurther && !json && !job) {
 			// CI-247: always said, whatever the model wrote
 			finalText = `${finalText.trim()}\n\n${notFinishedText(notDone)}`.trim();
@@ -1990,7 +2000,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		if (loopStop !== 'done') {
 			doneSummary = whatThisRunDid();
 			if (!jsonAnswer) {
-				output = partialAnswerWithSummary(noFurther ? finalText : result.finalText, doneSummary);
+				output = partialAnswerWithSummary(noFurther ? finalText : job && !json ? withLastWords(result.finalText) : result.finalText, doneSummary);
 			}
 			if (input.ticket) {
 				progress = result.steps > 0 ? buildAiAgentProgress({ loop: lastSteps, partialAnswer: result.finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume, ...jobLeft() }) : input.resume;
@@ -2079,6 +2089,11 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		aiAgentLiveRuns.finish(input.cardKey, record ?? emptyRecord('error', 'The run ended unexpectedly.', startedAt));
 		cts.dispose();
 	}
+}
+
+/** The timeline of a job with the mark of these calls (CI-264: what they did and what came back is not saved). */
+function withProtected(t: IIntentTimeline, calls: ReadonlySet<number>): IIntentTimeline {
+	return { ...t, entries: t.entries.map(e => e.k === 'step' && e.no !== undefined && calls.has(e.no) ? { ...e, protected: true } : e) };
 }
 
 /** One line for logs / run details: "3 steps, 4 tool calls (anyagent_get_ticket_data ×2, ...), Done, 12.3k tokens". */

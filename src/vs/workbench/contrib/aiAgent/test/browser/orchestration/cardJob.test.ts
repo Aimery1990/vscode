@@ -38,6 +38,7 @@ import { IAiAgentRunInProgress } from '../../../common/aiAgentRunInProgress.js';
 import { ICodingToolContext } from '../../../common/codingTools.js';
 import { JobEvent } from '../../../common/orchestration/jobModel.js';
 import { IPermissionAnswer, IPermissionRequest } from '../../../common/permissionRequest.js';
+import { PROTECTED_NOT_RECORDED, PROTECTED_ON_CONTINUE } from '../../../common/protectedRecord.js';
 import { FakeLlmTransport, FakeRole, IFakeLlmOptions, IRecordedRequest, jsonReply, ScriptedReply } from '../fakeLlmTransport.js';
 
 /*
@@ -269,7 +270,9 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		stopReason: r.stopReason, ...(r.goalNotReached ? { goalNotReached: true } : {}), ...(r.error ? { error: r.error } : {}),
 		...(r.notices.length ? { notices: r.notices } : {}), done: `${r.job!.done} of ${r.job!.tasks}`, continues: !!r.progress
 	});
-	const rolesOf = (b: CardBench) => b.transport.roleRequests.map(r => r.role).join(' ');
+	/** The tokens of the second look at the tests: it runs beside the work, and nobody waits for it. */
+	const secondLooks = (b: CardBench) => 110 * b.transport.roleRequests.filter(r => r.role === 'again').length;
+	const rolesOf = (b: CardBench) => b.transport.roleRequests.map(r => r.role).filter(r => r !== 'again').join(' ');
 	/** What the Executor of a task read last in its turn `n`. */
 	const readBy = (b: CardBench, task: string, n = 0) => {
 		const mine = b.transport.requests.filter(r => taskOf(r) === task)[n];
@@ -291,7 +294,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 	test('a change: tested before and after the work; a failed test goes back with what came out', async () => {
 		const b = bench();
 		const live: unknown[] = [];
-		const look = (turn: ScriptedReply) => () => { live.push([b.now().step, b.now().toolCalls, b.now().tokens, b.now().text]); return turn; };
+		const look = (turn: ScriptedReply) => () => { live.push([b.now().step, b.now().toolCalls, b.now().tokens - secondLooks(b), b.now().text]); return turn; };
 		const r = await b.run({
 			files: { 'a.txt': 'green' }, roles: { ...RED, judge: () => decide('retry') },
 			work: { T1: [look(act(write('a.txt', 'blue'))), look(say('It is red now.')), look(act(write('a.txt', 'red'))), look(say('It is red.'))] }
@@ -299,13 +302,13 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.deepStrictEqual([r.output, endOf(r), rolesOf(b), await b.text('a.txt')], ['It is red.', { stopReason: 'done', done: '1 of 1', continues: false }, 'planner cases judge check', 'red']);
 		assert.deepStrictEqual(b.commands.slice(1), Array(3).fill('has a.txt red'), 'before the work, and after each try');
 		assert.match(b.transport.roleRequests[1].read, /Commands run .*The folder is \/p\./, 'where the commands of the Verifier run');
-		assert.match(b.transport.roleRequests[2].read, /What came out|a\.txt says: blue/);
+		assert.match(b.transport.roleRequests.find(x => x.role === 'judge')!.read, /What came out|a\.txt says: blue/);
 		assert.match(readBy(b, 'T1', 2), /NOT DONE YET[^]*a\.txt says: blue[^]*Write the right word \(retry\)/);
 		assert.deepStrictEqual(names(r), ['file_changed a.txt -green +red']);
 		assert.deepStrictEqual(r.intent!.items.map(x => [x.state, x.made?.changes, x.made?.checks]), [['done', ['a.txt'], ['has a.txt red']]]);
 		// while it runs: the turn, the calls and tokens of all conversations so far (an answer that was sent back is no answer any more)
 		assert.deepStrictEqual(live, [[1, 0, 110, ''], [2, 1, 330, ''], [3, 1, 550, ''], [4, 2, 660, '']]);
-		assert.deepStrictEqual([b.now().tokens, r.usage.total], [880, 880]);
+		assert.deepStrictEqual([b.now().tokens, r.usage.total].map(n => n - secondLooks(b)), [880, 880]);
 		const events = await b.eventsOf(r);
 		assert.deepStrictEqual(events.saved, events.live);
 	});
@@ -348,8 +351,8 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.deepStrictEqual([r.output, endOf(r), await b.text('a.txt')], ['Everything is done.', { stopReason: 'done', done: '3 of 3', continues: false }, 'red blue']);
 		assert.deepStrictEqual(b.asked.map(a => a.missing), ['templates.read', 'tickets.read']);
 		assert.deepStrictEqual(names(r), ['file_changed a.txt -one two +red blue']);
-		// (seven turns, seven calls of the roles, and the sentence of each question)
-		assert.deepStrictEqual([r.steps, r.toolCalls, r.usage.total], [7, 4, 110 * (7 + 7 + 2)]);
+		// (seven turns, the calls of the roles, and the sentence of each question)
+		assert.deepStrictEqual([r.steps, r.toolCalls, r.usage.total], [7, 4, 110 * (7 + b.transport.roleRequests.length + 2)]);
 		assert.strictEqual(b.transport.requests.map(taskOf).indexOf('T3'), 6);
 		assert.match(readBy(b, 'T3'), /One is red\.[^]*Two is blue\./);
 		const events = await b.eventsOf(r);
@@ -383,7 +386,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		await run('tokens', () => ({ config: { agentMaxTokens: 10_000 }, work: { T1: [{ tools: [{ name: 'anyagent_read_file', args: { path: 'a.txt' } }], usage: { input: 9_990, output: 0 } }] } }));
 		await run('model', () => ({ work: { T1: [act(read('a.txt')), { status: 401, error: `no such key ${API_KEY}` }] } }));
 		assert.deepStrictEqual(ends, {
-			impossible: { stopReason: 'error', goalNotReached: true, error: 'The AI Agent could not reach its goal: There is no paint.\n\nOriginal error: There is no paint.\n\nNot finished:\n- "Make it red" is not finished: Because of the test (abort).', notices: [SAVED], done: '0 of 1', continues: true },
+			impossible: { stopReason: 'error', goalNotReached: true, error: 'The AI Agent could not reach its goal: There is no paint.\n\nOriginal error: Not finished:\n- "Make it red" is not finished: Because of the test (abort).\n\nWhat the AI said last:\nThere is no paint.', notices: [SAVED], done: '0 of 1', continues: true },
 			question: { stopReason: 'no_progress', goalNotReached: true, error: 'The AI Agent needs your answer before it can go on: Which red? Write your answer under the question and press "Answer and continue": the work goes on from its saved progress.\n\nOriginal error: Not finished: "Make it red" waits for your answer: Which red?', done: '0 of 1', continues: true },
 			'given up': { stopReason: 'no_progress', goalNotReached: true, error: 'The AI Agent could not finish everything. Its answer and what was done are below, and its progress was saved: press Continue to go on from there with a new budget, or Run to start over.\n\nOriginal error: Not finished: "Make it red" is not finished: Because of the test (abort).', done: '0 of 1', continues: true },
 			stopped: { stopReason: 'cancelled', error: `The run was stopped before it finished. ${BELOW}\n\nOriginal error: Stopped by you`, done: '0 of 1', continues: true },
@@ -391,6 +394,14 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 			tokens: { stopReason: 'token_budget', error: `The run used up its token limit before it finished. ${BELOW}\n\nOriginal error: Token limit reached: 10,100 of 10,000 tokens counted.`, done: '0 of 1', continues: true },
 			model: { stopReason: 'error', error: 'HTTP 401 Error from OPENAI API: no such key ••••', notices: [SAVED], done: '0 of 1', continues: true }
 		});
+	});
+
+	test('stopped in the middle: what the only worker had written is kept; of several workers nobody wrote the answer', async () => {
+		const steps = { config: { agentMaxSteps: 1, agentParallel: 'one' as const }, work: { T1: [{ ...act(read('a.txt')), text: 'Half of the answer.' }] } };
+		const one = await bench().run({ files: green, ...steps });
+		const several = await bench().run(three(steps));
+		assert.match(String(one.output), /^Not finished:\n- "Make it red\." is not finished: Stopped at step limit\.\n\nWhat the AI said last:\nHalf of the answer\.\n\n---\n\nWhat was done/);
+		assert.doesNotMatch(String(several.output), /Half of the answer/);
 	});
 
 	test('the time limit, and a model that cannot be reached', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 10_000 }, async () => {
@@ -404,7 +415,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 
 	test('refused access without a window: the error names the folder, also when another task was done', async () => {
 		const b = bench();
-		const one = await b.run({ goal: 'What does /out/x.txt say?', roles: { judge: () => decide('abort') }, work: { T1: [act(read('/out/x.txt')), act(['report_goal_not_reached', { reason: 'I may not read it.' }])] } });
+		const one = await b.run({ goal: 'What does /out/x.txt say?', work: { T1: [act(read('/out/x.txt')), act(['report_goal_not_reached', { reason: 'I may not read it.' }])] } });
 		assert.deepStrictEqual(endOf(one), { stopReason: 'error', goalNotReached: true, error: 'The AI Agent may not use the folder "/out": add it under the card, then run the card again.\n\nOriginal error: The agent said: I may not read it.\nRefused: /out/x.txt is not in the allowed folders.', notices: [SAVED], done: '0 of 1', continues: true });
 		const two = bench();
 		const r = await two.run({
@@ -448,14 +459,19 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.deepStrictEqual([await b.logText(), JSON.stringify(b.now().job!.events)].map(x => x.includes(TOKEN)), [false, false]);
 	});
 
-	test('protected locations: what the Planner read there is not in the record, the log or what is saved for Continue', async () => {
-		const b = bench();
+	/** The user's protected locations, as a program that has just started knows them, and what keeps them out of the records. */
+	const protectedOf = (b: CardBench, storage = store.add(new TestStorageService())) => {
 		const permissions = store.add(new AgentPermissionsService(
-			store.add(new TestStorageService()), new TestSecretStorageService(), b.files, { userHome: (o?: { preferLocal: boolean }) => o?.preferLocal ? URI.file('/home/u') : Promise.resolve(URI.file('/home/u')) } as unknown as IPathService,
+			storage, new TestSecretStorageService(), b.files, { userHome: (o?: { preferLocal: boolean }) => o?.preferLocal ? URI.file('/home/u') : Promise.resolve(URI.file('/home/u')) } as unknown as IPathService,
 			new TestConfigurationService(), { identityState: 'resolving', identity: undefined, onDidChangeIdentity: Event.None } as unknown as IAnyAgentIdentityService, new NullLogService()
 		));
+		return { permissions, records: new RunLogProtection({ permissions, fileService: b.files, context: () => ({ allowedFolders: ['/p'], permissions: ['files.read'], who: '', whereToAdd: '' }), mayShowProtected: async () => false }) };
+	};
+
+	test('protected locations: what the Planner read there is not in the record, the log or what is saved for Continue', async () => {
+		const b = bench();
+		const { permissions, records: protection } = protectedOf(b);
 		await permissions.addEntry('/p/Vault');
-		const protection = new RunLogProtection({ permissions, fileService: b.files, context: () => ({ allowedFolders: ['/p'], permissions: ['files.read'], who: '', whereToAdd: '' }), mayShowProtected: async () => false });
 		let saved = '';
 		const why = 'The company is Zebrafish.';
 		const r = await b.run({
@@ -466,6 +482,23 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.match(b.transport.roleRequests[0].read, /We buy the company Zebrafish/, 'the plan is made with it');
 		const kept = { record: JSON.stringify(r), saved, log: await b.logText() };
 		assert.deepStrictEqual([Object.entries(kept).filter(([, text]) => /Zebrafish|plan\.txt/.test(text)).map(([where]) => where), saved.length > 0, r.job!.tasks], [[], true, 1]);
+	});
+
+	test('protected locations: after Continue the Executor may read again what was not saved, and no record names it', async () => {
+		const b = bench();
+		const storage = store.add(new TestStorageService());
+		const first = protectedOf(b, storage);
+		await first.permissions.addEntry('/p/Vault');
+		let saved: IAiAgentProgress | undefined;
+		await b.run({
+			goal: 'What is planned?', protection: first.records, files: { 'Vault/plan.txt': 'We buy the company Zebrafish in May' },
+			work: { T1: [act(read('Vault/plan.txt')), async () => { saved = (await b.saved!()).progress; b.stop.cancel(); return say(''); }] }
+		});
+		// (the locations themselves are kept elsewhere, and cannot be read after the restart)
+		const r = await b.run({ goal: 'What is planned?', protection: protectedOf(b, storage).records, resume: saved, work: { T1: [act(read('Vault/plan.txt')), say('It is planned for May.')] } });
+		assert.ok(readBy(b, 'T1').includes(PROTECTED_ON_CONTINUE), readBy(b, 'T1'));
+		const steps = r.intent!.entries.flatMap(e => e.k === 'step' ? [[e.no, e.tool, e.act, e.got]] : []);
+		assert.deepStrictEqual([steps.at(-1), /plan\.txt|Zebrafish/.test(JSON.stringify([r, saved]) + await b.logText())], [[2, 'anyagent_read_file', PROTECTED_NOT_RECORDED, PROTECTED_NOT_RECORDED], false]);
 	});
 
 	test('an attempt that is put back, and what a test command changed, are gone from the files and from the list of changes', async () => {
