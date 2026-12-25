@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentToolOutcome } from '../../../common/agentLoop.js';
 import { claimState, looksBroken, tookOut, unreadableCommand, withLastQuote } from '../../../common/orchestration/checkText.js';
-import { callWords, diffsText, JobFacts } from '../../../common/orchestration/jobFacts.js';
+import { asideText, callWords, diffsText, JobFacts } from '../../../common/orchestration/jobFacts.js';
 import { jobOfEvents } from '../../../common/orchestration/jobModel.js';
 import { jobEventsOf } from '../../../common/orchestration/jobLog.js';
 import { edit, PlayedJob, read, run } from './jobSamples.js';
@@ -60,6 +60,24 @@ suite('Agent engine: what the calls of a job really did', () => {
 		assert.deepStrictEqual([c.facts.asides(), c.facts.asides('T2')], [
 			[{ path: '/p/data/books.json', command: 'npm test' }, { path: '/p/data/shops.csv', command: 'node import.js' }], [{ path: '/p/data/shops.csv', command: 'node import.js' }]
 		]);
+	});
+
+	test('files that changed while commands of two tasks ran: each task has a word for it, also when the other one names the file; surely changed by one, that counts, and the first one of these stays', () => {
+		const path = '/p/data/books.json';
+		const both = { changedFiles: [path], overwrittenBeside: [path] };
+		const alone = { changedFiles: [path], overwritten: [path] };
+		const c = calls().run('npm test', 0, 'ok', both).run('node build.js', 0, '', both, 'T2').run('node gen.js > data/books.json', 0, '', both, 'T3');
+		const shared = (command: string) => ({ path, command, shared: true });
+		assert.deepStrictEqual([c.facts.asides(), c.facts.asides('T1'), c.facts.asides('T2'), c.facts.asides('T3')], [[shared('npm test')], [shared('npm test')], [shared('node build.js')], []]);
+		assert.match(asideText(c.facts.asides()[0]), /^this call does not name it, and another command ran at the same time: npm test\. Nobody can tell which of them wrote it, so it is no fault of this task/);
+		const d = calls().run('npm test', 0, 'ok', both).run('node try.js', 0, '', alone, 'T2').run('node again.js', 0, '', alone, 'T1');
+		assert.deepStrictEqual([d.facts.asides(), d.facts.asides('T1'), d.facts.asides('T2')], [[{ path, command: 'node try.js' }], [shared('npm test')], [{ path, command: 'node try.js' }]]);
+	});
+
+	test('a command in the background: what it works on by name is known when its result is looked at', () => {
+		const files = { changedFiles: ['/p/out.csv', '/p/books.json'], overwritten: ['/p/out.csv', '/p/books.json'] };
+		const c = calls().add(RUN, { command: 'node gen.js > out.csv', background: true }, { text: '{ "success": true, "background_id": "bg1" }' }).add(RUN, { background_id: 'bg1', wait_sec: 60 }, { text: '{ "success": true, "exit_code": 0 }', ...files });
+		assert.deepStrictEqual(c.facts.asides().map(a => a.path), ['/p/books.json']);
 	});
 
 	test('what each call did: the exit code, the changed files, why one failed; a skipped repeat is no call', () => {

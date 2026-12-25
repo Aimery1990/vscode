@@ -156,6 +156,32 @@ suite('AI-07 the card and the computer', () => {
 		});
 	}
 
+	for (const named of [true, false]) {
+		test(`a command of one task ends while one of another task still runs, and a file changed that ${named ? 'only the other one' : 'neither'} names: the worker is not sent after it, the user is told`, async () => {
+			const on = await computer({ 'a.txt': 'green', 'b.txt': 'green', 'prices.csv': 'apple,1' });
+			const card = store.add(new Card(on));
+			const [trying, building] = [on.hold('trying'), on.hold('building')];
+			void Promise.all([trying.there.p, building.there.p]).then(async () => {
+				if (!named) {
+					await on.put('prices.csv', 'apple,2', on.disk);
+				}
+				void trying.goOn.complete();
+				await timeout(100);
+				void building.goOn.complete();
+			});
+			const judged: string[] = [];
+			const r = await card.run({
+				goal: 'Do two things.', roles: { ...two('has a.txt red', `has b.txt blue${named ? ' && has prices.csv apple,2' : ''}`), judge: read => { judged.push(read); return decide('retry'); } },
+				work: {
+					T1: [act(write('a.txt', 'red')), act(command('hold trying')), say('It is red.')],
+					T2: [act(write('b.txt', 'blue')), act(command(named ? 'put prices.csv apple,2 && hold building' : 'hold building')), say('It is blue.')]
+				}
+			});
+			assert.deepStrictEqual([await stateOf(on, r.stopReason), await on.text('prices.csv'), judged], [['done', 'red', undefined, 'blue'], 'apple,2', []]);
+			assert.deepStrictEqual(card.now().job!.job.notes.map(n => n.text).filter(n => n.includes('prices.csv')), ['/p/prices.csv was there before, and it changed while this command and another one ran at the same time: hold trying. Nobody can tell which of them wrote that. Look whether you want that.']);
+		});
+	}
+
 	test('two cards in the same folder: what a command of one writes while a test of the other runs stays', async () => {
 		const on = await computer();
 		const cards = [store.add(new Card(on)), store.add(new Card(on))];

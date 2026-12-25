@@ -24,7 +24,7 @@ import { IJobHost, IJobPlace, IJobResult } from '../../aiAgent/browser/orchestra
 import { jobKnowledge } from '../../aiAgent/browser/orchestration/jobKnowledge.js';
 import { runJob } from '../../aiAgent/browser/orchestration/jobRunner.js';
 import { jobRecordOf } from '../../aiAgent/browser/orchestration/savedJob.js';
-import { SharedFiles } from '../../aiAgent/browser/orchestration/sharedFiles.js';
+import { mayWriteFiles, SharedFiles } from '../../aiAgent/browser/orchestration/sharedFiles.js';
 import { maskToolText } from '../../aiAgent/browser/runLogProtection.js';
 import { FAKE_CLAIM_NUDGE } from '../common/agentCentralClaimGuard.js';
 import { AgentCentralProgress } from '../common/agentCentralProgress.js';
@@ -229,7 +229,7 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 	const check = files && checkRunner({
 		...files,
 		run: async (tool, args, c, t) => {
-			const own = shared.start(CHECKS, true);
+			const own = shared.start(CHECKS, mayWriteFiles(tool, args));
 			try {
 				return withItsOwnFiles(await files.run(tool, args, c, t), own);
 			} finally {

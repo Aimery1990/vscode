@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { mainWindow } from '../../../../base/browser/window.js';
 import { raceCancellation, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
@@ -30,7 +31,7 @@ import { tellingWhereItFails } from '../common/failedCommand.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, parseGitState } from '../common/runEvidence.js';
 import { filesOfNewCommits, GitRead, LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, notCommittedFiles, sameText, textInCommit } from './repoEvidence.js';
-import { RestorePointRun } from './restorePointRun.js';
+import { endInterruptedTries, IBroughtBack, IRestoreHost, RestorePointRun } from './restorePointRun.js';
 import { RESTORE_POINTS_TOOL } from '../common/restorePoints.js';
 import { PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
 import { RunLogProtection } from './runLogProtection.js';
@@ -59,7 +60,7 @@ import { FILE_OUTLINE_TOOL, isProjectMapTool, projectMapEnabled, SAVE_PROJECT_NO
 import { IProjectMapService } from './projectMapService.js';
 import { IReferenceAnswer, IReferenceQuery } from '../../../../platform/projectMap/common/projectReferences.js';
 import {
-	applyExactEdit, closedPathOf, CODING_LIMITS, codingToolDef, commandNamesNeverReadable, commandTimeoutSec, commandTokens, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
+	ANOTHER_RUN, applyExactEdit, closedPathOf, CODING_LIMITS, codingToolDef, commandNamesNeverReadable, commandTimeoutSec, commandTokens, DEFAULT_SKIPPED_FOLDERS, DELETE_FILE_TOOL, EDIT_FILE_TOOL, formatCommandResult,
 	ICodingToolContext, IPathRefusal, IProtectedPathHit, IResolvedPath, isInsideFolder, isLikelySecretPath, LIST_FILES_TOOL, looksBinary, numberedLines, READ_FILE_TOOL, resolveAllowedPath, RUN_COMMAND_TOOL, SEARCH_FILES_TOOL, WRITE_FILE_TOOL,
 	withoutMapLines, writePermissionFor, isProjectMapIndexPath, PROJECT_MAP_WRITE_REFUSED
 } from '../common/codingTools.js';
@@ -171,6 +172,8 @@ export interface ICodingToolsService {
 	applySharedAnswer(request: IPermissionRequest, answer: IPermissionAnswer): Promise<boolean>;
 	/** CI-259: the restore points of a card's run (`id`: of the run Continue goes on with). */
 	restorePoints(key: string, id: string | undefined, ctx: () => ICodingToolContext): Promise<RestorePointRun>;
+	/** AI-07: files that were as before a test only for a moment when AnyAgent ended: they come back. `tell`: what the user has to know, card by card. */
+	endInterruptedTries(tell: (back: IBroughtBack) => void): Promise<void>;
 	/** CI-216: an Allow of a protected location: false when the identity check was not passed (then nothing is allowed). */
 	confirmAnswer(request: IPermissionRequest, answer: IPermissionAnswer, who: string): Promise<boolean>;
 	/**
@@ -380,8 +383,6 @@ interface IRunState {
 
 /** The key of what Agent Central's commands of this window share (it has no runs). */
 const CENTRAL_RUN = '';
-/** AI-07: see ICodingToolRun.beside. */
-export const ANOTHER_RUN = 'another run';
 
 /** AI-07: the files this window writes itself while a command runs: the user saves one, or another card or the chat works. */
 class WrittenMeanwhile {
@@ -1647,6 +1648,32 @@ export class CodingToolsService implements ICodingToolsService {
 
 	// ----- restore points (CI-259) -----
 
+	/** The parts of the host that need no run. */
+	private get pointsHost(): Pick<IRestoreHost, 'files' | 'root' | 'hold'> {
+		return {
+			files: this.fileService,
+			root: URI.joinPath(this.environmentService.userRoamingDataHome, 'anyagent', 'restorePoints'),
+			// (all windows see such a lock, and a window that is gone holds none)
+			hold: id => new Promise(resolve => {
+				const none = () => resolve(() => { });
+				const { locks } = mainWindow.navigator;
+				locks ? locks.request(`anyagent-restore-points:${id}`, () => new Promise<void>(over => resolve(over))).catch(none) : none();
+			})
+		};
+	}
+
+	endInterruptedTries(tell: (back: IBroughtBack) => void): Promise<void> {
+		return endInterruptedTries({
+			...this.pointsHost,
+			isProtected: async path => !!(await this.permissionsService.lookup(this.path.dirname(path), [], undefined, undefined, true)).isProtected(path),
+			shown: path => path,
+			// (AnyAgent took the content away itself a moment before it ended, and only a file that is still like that gets it back)
+			mayChange: async () => true,
+			notCommitted: async () => [],
+			makeProgram: async () => false
+		}, tell);
+	}
+
 	async restorePoints(key: string, id: string | undefined, ctx: () => ICodingToolContext): Promise<RestorePointRun> {
 		const p = this.path;
 		const git = (cwd: string): GitRead => async args => {
@@ -1660,8 +1687,7 @@ export class CodingToolsService implements ICodingToolsService {
 		const first = ctx().allowedFolders[0];
 		const base = first ? await this.realpath(first) ?? first : '';
 		const points = await RestorePointRun.open({
-			files: this.fileService,
-			root: URI.joinPath(this.environmentService.userRoamingDataHome, 'anyagent', 'restorePoints'),
+			...this.pointsHost,
 			isProtected: async path => !!(await this.permissionsService.lookup(p.dirname(path), ctx().allowedFolders, undefined, undefined, true)).isProtected(path),
 			shown: path => {
 				const rel = base ? p.relative(base, path) : '';

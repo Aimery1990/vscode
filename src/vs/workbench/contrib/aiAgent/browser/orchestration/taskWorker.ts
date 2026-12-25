@@ -794,8 +794,10 @@ export class TaskWorker {
 			this.store.add({ e: 'artifact', task: t.id, name, from: step.id, ...this.said(report.text, 2000) });
 		}
 		for (const a of await this.asides(step)) {
-			const text = this.host.mask(`${a.path} was there before, and it changed while a command ran that does not name it (${inOneLine([a.command])}). Look whether you want that.`);
-			if (!this.store.job.notes.some(n => n.text === text)) {
+			const begins = `${a.path} was there before, and it changed while `;
+			const text = this.host.mask(`${begins}${a.shared ? `this command and another one ran at the same time: ${inOneLine([a.command])}. Nobody can tell which of them wrote that` : `a command ran that does not name it (${inOneLine([a.command])})`}. Look whether you want that.`);
+			// (each of the tasks whose commands ran at the same time has a word for the same change: once is enough)
+			if (!this.store.job.notes.some(n => n.text === text || (a.shared && n.text.startsWith(this.host.mask(begins))))) {
 				this.store.add({ e: 'note', text });
 			}
 		}
@@ -948,7 +950,8 @@ export class TaskWorker {
 		const from = step?.attempts.find(a => a.before)?.before;
 		const isNew = (place: string) => !this.toldPlaces.has(place) && !!this.toldPlaces.add(place);
 		try {
-			const asides = (await this.asides(step)).filter(a => isNew(a.path));
+			// (what a command of another task may have written is not this worker's to take out)
+			const asides = (await this.asides(step)).filter(a => !a.shared && isNew(a.path));
 			if (!from || !host.points || !paths.some(isOwnCode)) {
 				return openPlaces([], [], asides);
 			}
@@ -969,7 +972,8 @@ export class TaskWorker {
 
 	/** The files a command changed by the way (JobFacts.asides), as far as they are still different and the plan does not name them. */
 	private async asides(step: IJobStep | undefined): Promise<readonly IAside[]> {
-		const found = this.e.facts.asides(this.task.id).filter(a => ![...this.task.changes, ...step?.files ?? []].some(f => isSameFile(f, a.path)));
+		const planned = (t: IJobTask) => [...t.changes, ...t.steps.flatMap(s => s.files)];
+		const found = this.e.facts.asides(this.task.id).filter(a => ![...this.task.changes, ...step?.files ?? [], ...(a.shared ? this.store.job.tasks.flatMap(planned) : [])].some(f => isSameFile(f, a.path)));
 		const from = step?.attempts.find(a => a.before)?.before;
 		if (!found.length || from === undefined || !this.host.points) {
 			return found;

@@ -67,9 +67,15 @@ export interface IJobPoints {
 	putBack(point: string, paths: readonly string[], proven?: boolean): Promise<string | undefined>;
 	/**
 	 * The test a point was kept for is over: until then it is never one of those that go when there are too many.
-	 * `keepAs`: it stays under this title; the number the user knows it by.
+	 * `keepAs`: it stays under this title; the number the user knows it by. `files`: only for these, so an older point that
+	 * has the same of them does as well.
 	 */
-	release(point: string, keepAs?: string): Promise<number | undefined>;
+	release(point: string, keepAs?: string, files?: readonly string[]): Promise<number | undefined>;
+	/**
+	 * Right before these files go back to `before` only to try something out: when AnyAgent ends before the result is
+	 * called, its next start brings them to what they are at `after`.
+	 */
+	tryOut(before: string, after: string, paths: readonly string[]): Promise<() => Promise<void>>;
 }
 
 export interface ICheckCommandResult {

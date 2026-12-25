@@ -241,17 +241,32 @@ export class Acceptance {
 				continue;
 			}
 			const now = await host.points.keep(`before the change of ${id} is taken back`);
-			const problem = await host.points.putBack(from.before!, paths);
-			const after = await this.runAgain(left.filter(x => x !== t), 1);
+			// (when AnyAgent ends meanwhile, the work is there again after its next start)
+			const over = now === undefined ? undefined : await host.points.tryOut(from.before!, now, paths);
+			let problem: string | undefined;
+			let after: IBroken[];
+			try {
+				problem = await host.points.putBack(from.before!, paths);
+				after = await this.runAgain(left.filter(x => x !== t), 1);
+			} catch (err) {
+				try {
+					await (now === undefined ? undefined : host.points.putBack(now, paths));
+				} finally {
+					await over?.();
+				}
+				throw err;
+			}
 			const harm = fails.find(b => !after.some(a => a.c === b.c));
 			if (token.isCancellationRequested || !harm) {
 				// it fails for another reason: the change stays put back
 				const lost = now === undefined ? 'no copy of it could be kept.' : await host.points.putBack(now, paths);
+				await over?.();
 				if (lost) {
 					store.add({ e: 'note', text: `The change of ${id} was taken away for a try, and not all of it could be brought back: ${lost}` });
 				}
 				continue;
 			}
+			await over?.();
 			if (problem) {
 				store.add({ e: 'note', text: `Not everything could be put back for ${id}: ${problem}` });
 			}

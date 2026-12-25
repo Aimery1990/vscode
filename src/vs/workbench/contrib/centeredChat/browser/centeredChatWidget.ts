@@ -66,7 +66,7 @@ import { AskQueue } from '../../aiAgent/browser/orchestration/askQueue.js';
 import { mayRunCommands } from '../../aiAgent/browser/orchestration/checkCommand.js';
 import { IJobViewHost, JobView } from '../../aiAgent/browser/orchestration/jobView.js';
 import { savedJobOfFile } from '../../aiAgent/browser/orchestration/savedJob.js';
-import { SharedFiles } from '../../aiAgent/browser/orchestration/sharedFiles.js';
+import { mayWriteFiles, SharedFiles } from '../../aiAgent/browser/orchestration/sharedFiles.js';
 import { JobStore } from '../../aiAgent/common/orchestration/jobModel.js';
 import { IJobRecord, pickJobRecord } from '../../aiAgent/common/aiAgentProgress.js';
 import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
@@ -534,7 +534,7 @@ interface ICentralAsk {
 	/** CI-246: the call was not run: who or what stopped it (for its step row). */
 	readonly onNotRun?: (notRun: INotRun | undefined) => void;
 	/** CI-251: the files and commits the call made. */
-	readonly onMade?: (made: { readonly changedFiles?: readonly string[]; readonly overwritten?: readonly string[]; readonly commits?: readonly ICommitMade[]; readonly commandFailed?: true }) => void;
+	readonly onMade?: (made: { readonly changedFiles?: readonly string[]; readonly overwritten?: readonly string[]; readonly overwrittenBeside?: readonly string[]; readonly commits?: readonly ICommitMade[]; readonly commandFailed?: true }) => void;
 }
 
 /** AI-07: what the tasks of an answer share, and the one a call is made for. */
@@ -7371,7 +7371,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const worker = caller?.worker ?? '';
 		const path = typeof args.path === 'string' ? args.path : undefined;
 		const readFrom = shared?.now;
-		const own = shared?.start(worker, toolId === RUN_COMMAND_TOOL);
+		const own = shared?.start(worker, mayWriteFiles(toolId, args));
 		let r: Partial<ICodingToolRun> & IAskingRun;
 		try {
 			const turn = shared && path !== undefined && [WRITE_FILE_TOOL, EDIT_FILE_TOOL, DELETE_FILE_TOOL].includes(toolId) ? await shared.change(worker, [path], toolId !== EDIT_FILE_TOOL, runIt, token) : await runIt();
@@ -7383,6 +7383,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const ran = turn as Partial<ICodingToolRun> & IAskingRun;
 			r = ran.commandFiles && own ? { ...ran, commandFiles: ran.commandFiles.filter(f => own.own([f.path]).length) } : ran;
 			shared?.noteChanged(worker, [...(r.commandFiles ?? []).filter(f => f.before !== f.after), ...(r.file ? [r.file] : [])].map(f => f.path));
+			shared?.noteBackground(worker, args, r.text ?? '');
 		} finally {
 			own?.end();
 		}
@@ -7396,7 +7397,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (!r.isError) {
 			const changedFiles = [...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])].filter(f => f.before !== f.after).map(f => f.path);
 			const overwritten = (r.commandFiles ?? []).filter(f => f.before !== undefined && f.before !== f.after).map(f => f.path);
-			ask?.onMade?.({ ...(changedFiles.length ? { changedFiles } : {}), ...(overwritten.length ? { overwritten } : {}), ...(r.commits?.length ? { commits: r.commits } : {}), ...(r.command && r.command.exitCode !== 0 ? { commandFailed: true as const } : {}) });
+			ask?.onMade?.({ ...(changedFiles.length ? { changedFiles } : {}), ...(overwritten.length ? own?.met(r.beside).length ? { overwrittenBeside: overwritten } : { overwritten } : {}), ...(r.commits?.length ? { commits: r.commits } : {}), ...(r.command && r.command.exitCode !== 0 ? { commandFailed: true as const } : {}) });
 		}
 		if (r.leftOut?.length && ask) {
 			// CI-217: protected items were left out: the step offers the user "Allow access…" and "Run again"

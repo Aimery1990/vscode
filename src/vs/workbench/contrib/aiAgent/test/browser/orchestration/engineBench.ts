@@ -295,7 +295,8 @@ export class EngineBench {
 					}
 					return undefined;
 				},
-				release: async point => Number(point)
+				release: async point => Number(point),
+				tryOut: async () => async () => { }
 			},
 			mask: text => text, maskSecrets: text => text,
 			...this.over

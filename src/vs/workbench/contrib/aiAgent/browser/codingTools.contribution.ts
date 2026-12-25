@@ -3,12 +3,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { toAction } from '../../../../base/common/actions.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
@@ -19,6 +22,7 @@ import { PROJECT_MAP_TOOL_DEFS, projectMapEnabled } from '../common/projectMapTo
 import { whenAnyAgentWriteAllowed } from '../../accountManagement/common/anyagentIdentity.js';
 import { whenAnyAgentAccountFolderReady } from '../../customModules/common/anyagentAccountData.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { IProjectMapService, ProjectMapService } from './projectMapService.js';
 import { AgentPermissionsService, IAgentPermissionsService } from './agentPermissionsService.js';
@@ -183,6 +187,25 @@ export class WorkspaceCodeKnowledgeMoveContribution extends Disposable implement
 }
 
 registerWorkbenchContribution2(WorkspaceCodeKnowledgeMoveContribution.ID, WorkspaceCodeKnowledgeMoveContribution, WorkbenchPhase.Eventually);
+
+/** AI-07: AnyAgent ended while a test was tried out, and files somebody may have saved were as before it for that time: they come back when the next window starts. */
+export class InterruptedTriesContribution implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.anyagentInterruptedTries';
+
+	constructor(@ICodingToolsService service: ICodingToolsService, @INotificationService notifications: INotificationService, @IEditorService editors: IEditorService, @ILogService logService: ILogService) {
+		void (async () => {
+			await whenAnyAgentAccountFolderReady();
+			await service.endInterruptedTries(({ key, text, files }) => {
+				const card = key.startsWith('workflow:') ? localize('anyagent.tries.workflow', "AI Agent in a workflow") : localize('anyagent.tries.card', "AI Agent in {0}", key.replace(/#[^#]*$/, '').split(/[\\/]/).pop());
+				notifications.notify({
+					severity: Severity.Info, sticky: true, message: `${card}: ${text}`,
+					actions: { primary: files.slice(0, 3).map(path => toAction({ id: 'anyagent.tries.open', label: localize('anyagent.tries.open', "Open {0}", path.split(/[\\/]/).pop()), run: () => editors.openEditor({ resource: URI.file(path) }) })) }
+				});
+			});
+		})().catch(err => logService.warn('[RestorePoints] bringing back files after AnyAgent had ended failed', err));
+	}
+}
+registerWorkbenchContribution2(InterruptedTriesContribution.ID, InterruptedTriesContribution, WorkbenchPhase.Eventually);
 
 /** CI-216 (ANYAG-0927): the access rules service starts with the window, so removing a project cleans its data at once. */
 export class AgentPermissionsStartContribution implements IWorkbenchContribution {

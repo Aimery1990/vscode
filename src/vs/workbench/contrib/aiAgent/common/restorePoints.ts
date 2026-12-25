@@ -31,6 +31,9 @@ export const RESTORE_LIMITS = {
 	days: 14,
 	/** Ten tasks at the same time make many: the one from before an attempt must still be there when the attempt is rejected. */
 	points: 100,
+	/** Of these, the ones of kind 'saved', and their copies: with more of them their oldest goes before a point of the work. */
+	saved: 20,
+	savedBytes: 10 * 1024 * 1024,
 	/** The agent gets a list of the newest ones. */
 	listed: 30,
 	files: 500,
@@ -57,8 +60,21 @@ export const RESTORE_POINTS_TOOL_DEF = {
 export type RestoreContent = string | null;
 export const NOT_KEPT = '-';
 
-/** job, test: kept for the agent engine (AI-07), which says in the title what the point is; test: only for the time a test runs. */
-export type RestorePointKind = 'start' | 'item' | 'back' | 'job' | 'test';
+/**
+ * job, test, saved: kept for the agent engine (AI-07), which says in the title what the point is; test: only for the time a
+ * test runs; saved: what a test left, because somebody else may have saved one of the files just then.
+ */
+export type RestorePointKind = 'start' | 'item' | 'back' | 'job' | 'test' | 'saved';
+
+/**
+ * AI-07: files are as at point `before` for a while, only to try something out, and then again as at point `after`. It is
+ * in the record as long as that lasts: when AnyAgent ends meanwhile, the next one brings the files back.
+ */
+export interface IRestoreTry {
+	readonly before: number;
+	readonly after: number;
+	readonly files: readonly string[];
+}
 
 /** Who else worked on a file, up to one moment. */
 export interface IRestoreMarks {
@@ -108,6 +124,8 @@ export interface IRestoreIndex {
 	points: IRestorePoint[];
 	/** Files changed after RESTORE_LIMITS.files others. */
 	more?: string[];
+	/** What is being tried out now. */
+	tries?: IRestoreTry[];
 	/** CI-264: the marker, when files in protected locations were changed too. */
 	leftOut?: string;
 	/** The bytes of each kept content. */
@@ -128,12 +146,14 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 	return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
+const isTry = (t: unknown) => isRecord(t) && Number.isInteger(t.before) && Number.isInteger(t.after) && Array.isArray(t.files) && t.files.every(f => typeof f === 'string');
+
 /** A saved record (undefined: not one, or damaged). */
 export function parseRestoreIndex(text: string): IRestoreIndex | undefined {
 	try {
 		const r = JSON.parse(text) as IRestoreIndex;
 		const ok = isRecord(r) && r.v === 1 && typeof r.id === 'string' && typeof r.key === 'string' && isRecord(r.files) && isRecord(r.sizes)
-			&& (r.was === undefined || Array.isArray(r.was)) && Array.isArray(r.points) && r.points[0]?.kind === 'start' && r.points.every(p => isRecord(p) && Number.isInteger(p.n) && isRecord(p.files) && (p.marks === undefined || isRecord(p.marks)))
+			&& (r.was === undefined || Array.isArray(r.was)) && (r.tries === undefined || (Array.isArray(r.tries) && r.tries.every(isTry))) && Array.isArray(r.points) && r.points[0]?.kind === 'start' && r.points.every(p => isRecord(p) && Number.isInteger(p.n) && isRecord(p.files) && (p.marks === undefined || isRecord(p.marks)))
 			&& Object.values(r.files).every(f => isRecord(f) && (f.by === undefined || (isRecord(f.by) && Object.values(f.by).every(n => Number.isInteger(n)))));
 		return ok ? r : undefined;
 	} catch {
@@ -201,7 +221,7 @@ export function keptBytes(index: IRestoreIndex): number {
 }
 
 export function pointTitle(p: IRestorePoint): string {
-	return p.kind === 'start' ? 'before your first change' : p.kind === 'item' ? `after ${p.title}` : p.kind === 'job' || p.kind === 'test' ? p.title : `before ${p.title}`;
+	return p.kind === 'start' ? 'before your first change' : p.kind === 'item' ? `after ${p.title}` : p.kind === 'job' || p.kind === 'test' || p.kind === 'saved' ? p.title : `before ${p.title}`;
 }
 
 /** "a.ts, b.ts and 3 more" */

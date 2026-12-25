@@ -71,7 +71,7 @@ export interface IChatToolOutcome {
 	/** CI-264: it touched something protected (undefined: not looked at). */
 	protected?: boolean;
 	/** CI-251: the files and commits the call made. */
-	made?: { readonly changedFiles?: readonly string[]; readonly overwritten?: readonly string[]; readonly commits?: readonly ICommitMade[]; readonly commandFailed?: true };
+	made?: { readonly changedFiles?: readonly string[]; readonly overwritten?: readonly string[]; readonly overwrittenBeside?: readonly string[]; readonly commits?: readonly ICommitMade[]; readonly commandFailed?: true };
 	/** CI-217: gives the conversation of the call its new result when the user runs it again. False: the conversation is over. */
 	readonly ranAgain?: (exchange: IAgentToolExchange) => boolean;
 }

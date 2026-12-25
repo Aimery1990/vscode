@@ -28,6 +28,7 @@ import { IJobHost, IJobResult } from './jobHost.js';
 import { jobKnowledge } from './jobKnowledge.js';
 import { runJob } from './jobRunner.js';
 import { tasksLeft } from './savedJob.js';
+import { mayWriteFiles } from './sharedFiles.js';
 
 /*
  * AI-07: the run of an AI Agent card as a job of the agent engine (jobRunner.ts). The card keeps everything it had: its
@@ -167,7 +168,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		// a test that changes files is undone by the engine: the copies are taken like for a command of the Executor
 		run: async (tool, args, ctx, t) => {
 			const kept = restore?.begin(CHECKS);
-			const own = shared.start(CHECKS, true);
+			const own = shared.start(CHECKS, mayWriteFiles(tool, args));
 			try {
 				// (whether a change is the test's own is tried out: Verification.runAlone)
 				const r = await coding.run(tool, args, t, { ...ctx, watchedFiles: run.watchedFiles(), ...(kept ? { restore: { ...kept, names: () => { } } } : {}) });

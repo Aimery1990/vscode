@@ -13,8 +13,8 @@ import { InMemoryFileSystemProvider } from '../../../../../../platform/files/com
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { ICheckCommandResult, IJobPoints } from '../../../browser/orchestration/jobHost.js';
 import { runTestAlone, shapeOf } from '../../../browser/orchestration/loneTest.js';
-import { RestorePointRun } from '../../../browser/restorePointRun.js';
-import { RESTORE_LIMITS } from '../../../common/restorePoints.js';
+import { cleanRestorePoints, endInterruptedTries, IRestoreHost, RestorePointRun } from '../../../browser/restorePointRun.js';
+import { contentsAt, NOT_KEPT, parseRestoreIndex, RESTORE_LIMITS } from '../../../common/restorePoints.js';
 import { IFileBeforeAfter } from '../../../common/fileProgress.js';
 
 /**
@@ -28,9 +28,9 @@ suite('AI-07 a test must not touch the work', () => {
 	/** What happens while the test runs the `n`-th time (what the test does, and what the user does). It changes `disk`. */
 	type Play = (disk: Disk, n: number) => { exitCode?: number; beside?: string[] } | void;
 
-	async function lone(texts: Disk, play: Play, o: { readonly command?: string; readonly points?: false; readonly times?: number; readonly onRun?: (n: number) => void } = {}) {
+	async function lone(texts: Disk, play: Play, o: { readonly command?: string; readonly points?: false; readonly onRun?: (n: number) => void; /** While the test runs the `n`-th time, before it changes anything. */ readonly during?: (n: number) => Promise<void>; readonly host?: Partial<IRestoreHost>; readonly provider?: InMemoryFileSystemProvider } = {}) {
 		const files = store.add(new FileService(new NullLogService()));
-		store.add(files.registerProvider(Schemas.file, store.add(new InMemoryFileSystemProvider())));
+		store.add(files.registerProvider(Schemas.file, o.provider ?? store.add(new InMemoryFileSystemProvider())));
 		const read = async (p: string) => await files.exists(URI.file(p)) ? (await files.readFile(URI.file(p))).value.toString() : undefined;
 		const write = (p: string, text: string | undefined) => text === undefined ? files.del(URI.file(p)) : files.writeFile(URI.file(p), VSBuffer.fromString(text));
 		const all = async (): Promise<Disk> => Object.fromEntries(await Promise.all(((await files.resolve(URI.file('/p'))).children ?? []).map(async c => [c.name, await read(c.resource.path)])));
@@ -38,7 +38,8 @@ suite('AI-07 a test must not touch the work', () => {
 		for (const [name, text] of Object.entries(texts)) {
 			await write(`/p/${name}`, text);
 		}
-		const restore = await RestorePointRun.open({ files, root: URI.file('/points'), isProtected: async () => false, shown: p => p.replace('/p/', ''), notCommitted: async () => [], mayChange: async () => true, makeProgram: async () => true }, 'card', undefined);
+		const host: IRestoreHost = { files, root: URI.file('/points'), isProtected: async () => false, shown: p => p.replace('/p/', ''), notCommitted: async () => [], mayChange: async () => true, makeProgram: async () => true, ...o.host };
+		const restore = await RestorePointRun.open(host, 'card', undefined);
 		const points: IJobPoints = restore.forJob(() => { });
 		const stop = store.add(new CancellationTokenSource());
 		const notes: string[] = [];
@@ -57,6 +58,7 @@ suite('AI-07 a test must not touch the work', () => {
 			await call.after(list);
 		};
 		const runCheck = async (): Promise<ICheckCommandResult> => {
+			await o.during?.(runs + 1);
 			const call = restore.begin('checks');
 			const before = await all();
 			Object.entries(before).forEach(([name, text]) => call.hold(`/p/${name}`, VSBuffer.fromString(text!).buffer));
@@ -77,7 +79,8 @@ suite('AI-07 a test must not touch the work', () => {
 		};
 		const toldBeside = new Set<string>();
 		const run = () => runTestAlone({ points: o.points === false ? undefined : points }, runCheck, { id: 'C1', command: o.command ?? 'npm test', timeoutSec: 60, note: text => { notes.push(text.replaceAll('/p/', '')); }, toldBeside }, stop.token);
-		return { id: restore.id, run, change, points, stop, notes, disk: all, runs: () => runs, changed: (r: ICheckCommandResult) => r.changed.map(p => p.replace('/p/', '')) };
+		const index = async () => parseRestoreIndex((await read(`/points/${restore.id}/index.json`))!)!;
+		return { id: restore.id, host, index, write: (name: string, text: string) => write(`/p/${name}`, text), run, change, points, stop, notes, disk: all, runs: () => runs, changed: (r: ICheckCommandResult) => r.changed.map(p => p.replace('/p/', '')) };
 	}
 
 	test('it changes nothing: it runs once', async () => {
@@ -89,7 +92,7 @@ suite('AI-07 a test must not touch the work', () => {
 		const t = await lone({ 'a.txt': 'a', 'b.txt': 'b' }, disk => { disk['a.txt'] = 'spoiled'; disk['new.txt'] = 'x'; disk['b.txt'] = undefined; });
 		const r = await t.run();
 		assert.deepStrictEqual([t.changed(r).sort(), t.runs(), await t.disk()], [['a.txt', 'b.txt', 'new.txt'], 2, { 'a.txt': 'a', 'b.txt': 'b' }], t.notes.join('\n'));
-		assert.deepStrictEqual(t.notes, ['The test C1 itself changed a.txt, b.txt, new.txt. It was put back to what it was before the test.']);
+		assert.deepStrictEqual(t.notes, ['The test C1 itself changed a.txt, b.txt, new.txt. It was put back to what it was before the test. Should somebody else have saved a.txt, new.txt just then: that text is in restore point 2.']);
 	});
 
 	test('a file it makes only once (init), and one it formats only when needed: the second run begins from the same files, so both go back', async () => {
@@ -159,6 +162,272 @@ suite('AI-07 a test must not touch the work', () => {
 		const n = /What it was after the first run is in restore point (\d+)\.$/.exec(t.notes.join('\n'))?.[1];
 		assert.ok(n, t.notes.join('\n'));
 		assert.deepStrictEqual([await t.points.putBack(`${t.id}/${n}`, ['/p/list.txt'], true), (await t.disk())['list.txt']], [undefined, 'first\nof the test\nof the user\n']);
+	});
+
+	// ----- the user saves the same text again (review of 2026-12-25, A) -----
+
+	/** The texts of a file in the restore points that the notes name. */
+	const inPoints = async (t: Awaited<ReturnType<typeof lone>>, name: string) => {
+		const said = /restore points? (\d+)(?: \(after the first run\) and (\d+))?/.exec(t.notes.join('\n')) ?? [];
+		const index = await t.index();
+		return Promise.all(said.slice(1).filter(n => n).map(async n => {
+			assert.ok(index.points.some(p => p.n === Number(n) && p.kind !== 'test'), `point ${n} stays`);
+			await t.points.putBack(`${t.id}/${n}`, [`/p/${name}`], true);
+			return (await t.disk())[name];
+		}));
+	};
+
+	test('the user\'s editor saves the same text in both runs: it is taken for the test\'s, and the point that has his text is named and stays', async () => {
+		const t = await lone({ 'notes.md': 'old notes', 'a.txt': 'a' }, disk => { disk['notes.md'] = 'two hours of work of the user'; });
+		assert.deepStrictEqual([t.changed(await t.run()), await t.disk()], [['notes.md'], { 'notes.md': 'old notes', 'a.txt': 'a' }]);
+		assert.deepStrictEqual(t.notes, ['The test C1 itself changed notes.md. It was put back to what it was before the test. Should somebody else have saved notes.md just then: that text is in restore point 2.']);
+		// (the points of many later tests do not push it out)
+		for (let i = 0; i <= RESTORE_LIMITS.points; i++) {
+			await t.change({ 'a.txt': `a${i}` });
+			await t.points.release((await t.points.keep(`before the test ${i}`, true))!);
+		}
+		assert.deepStrictEqual(await inPoints(t, 'notes.md'), ['two hours of work of the user']);
+	});
+
+	test('the two saves differ in a number only: both texts are kept and named', async () => {
+		const t = await lone({ 'prices.csv': 'apple,1\n' }, (disk, n) => { disk['prices.csv'] = `apple,${n + 4}\n`; });
+		assert.deepStrictEqual([t.changed(await t.run()), await t.disk()], [['prices.csv'], { 'prices.csv': 'apple,1\n' }]);
+		assert.match(t.notes.join('\n'), /Should somebody else have saved prices\.csv just then: that text is in restore points \d+ \(after the first run\) and \d+ \(after the second\)\.$/);
+		assert.deepStrictEqual(await inPoints(t, 'prices.csv'), ['apple,5\n', 'apple,6\n']);
+	});
+
+	test('a new file saved again under the same name is kept too; one the command names, and a report with another name every time, are the test\'s', async () => {
+		const t = await lone({ 'a.txt': 'a' }, disk => { disk['idea.md'] = 'an idea of the user'; });
+		await t.run();
+		assert.deepStrictEqual([await t.disk(), await inPoints(t, 'idea.md')], [{ 'a.txt': 'a' }, ['an idea of the user']]);
+		const named = await lone({ 'out.txt': '' }, (disk, n) => { disk['out.txt'] = 'x'; disk[`report-${n}.txt`] = 'ok'; }, { command: 'node gen.js > out.txt' });
+		await named.run();
+		assert.deepStrictEqual([named.notes, await named.disk()], [['The test C1 itself changed out.txt, report-1.txt, report-2.txt. It was put back to what it was before the test.'], { 'out.txt': '' }]);
+	});
+
+	test('a test that spoils the same file each time it is tried keeps one point for it, not one for each time', async () => {
+		const t = await lone({ 'data.json': '{}' }, disk => { disk['data.json'] = '{"run":true}'; });
+		for (let i = 0; i < 5; i++) {
+			await t.run();
+		}
+		assert.deepStrictEqual([new Set(t.notes).size, (await t.index()).points.filter(p => p.kind === 'saved').length], [1, 1], t.notes.join('\n'));
+	});
+
+	test('the same text is in an old point that is one of the next to go: the new one stays instead', async () => {
+		const t = await lone({ 'notes.md': 'old notes', 'a.txt': 'a' }, disk => { disk['notes.md'] = 'of the user'; });
+		await t.run();
+		const steps = async (count: number) => {
+			for (let i = 0; i < count; i++) {
+				await t.change({ 'a.txt': `a${i} of ${count}` });
+				await t.points.release((await t.points.keep(`step ${i}`))!);
+			}
+		};
+		await steps(RESTORE_LIMITS.points - 4);
+		t.notes.length = 0;
+		await t.run();
+		await steps(10);
+		assert.deepStrictEqual(await inPoints(t, 'notes.md'), ['of the user']);
+	});
+
+	test('a very long line without a number is compared in no time', () => {
+		const began = Date.now();
+		assert.strictEqual(shapeOf(`${'x'.repeat(1_000_000)} at 10:42`), `${'x'.repeat(1_000_000)} at #`);
+		assert.ok(Date.now() - began < 1000);
+	});
+
+	// ----- AnyAgent ends while the test runs once more (review of 2026-12-25, B) -----
+
+	const endTries = async (host: IRestoreHost) => {
+		const told: string[] = [];
+		await endInterruptedTries(host, back => { told.push(back.text); });
+		return told;
+	};
+
+	/** A disk that remembers what is on it after every write. */
+	class Remembering extends InMemoryFileSystemProvider {
+		readonly moments: ReadonlyMap<string, Uint8Array>[] = [];
+		private disk = new Map<string, Uint8Array>();
+		override async writeFile(...args: Parameters<InMemoryFileSystemProvider['writeFile']>): Promise<void> {
+			await super.writeFile(...args);
+			this.moments.push(this.disk = new Map([...this.disk, [args[0].path, args[1].slice()]]));
+		}
+		override async delete(...args: Parameters<InMemoryFileSystemProvider['delete']>): Promise<void> {
+			await super.delete(...args);
+			this.moments.push(this.disk = new Map([...this.disk].filter(([p]) => p !== args[0].path && !p.startsWith(`${args[0].path}/`))));
+		}
+	}
+
+	const USER = 'two hours of work of the user';
+	for (const [what, play, texts] of [
+		['only in the first run', (disk, n) => { disk['a.txt'] = 'spoiled'; disk['b.txt'] = 'spoiled'; disk['notes.md'] = n === 1 ? USER : disk['notes.md']; }, [USER]],
+		['the same in both runs', disk => { disk['a.txt'] = 'spoiled'; disk['notes.md'] = USER; }, [USER]],
+		['with another number each time', (disk, n) => { disk['notes.md'] = `${USER} ${n}`; }, [`${USER} 1`, `${USER} 2`]],
+		['with another text each time', (disk, n) => { disk['notes.md'] = n === 1 ? USER : 'and then something else'; }, [USER, 'and then something else']],
+		['a new file, in both runs', disk => { disk['b.txt'] = 'spoiled'; disk['idea.md'] = USER; }, [USER]]
+	] as [string, Play, string[]][]) {
+		test(`the user saves ${what}, and AnyAgent ends at any moment: what he saved is in the file, or in a point the user is told of`, async () => {
+			const provider = store.add(new Remembering());
+			/** After which write a run was over (what he saved), and a note was written. */
+			const saved: number[] = [];
+			const told: number[] = [];
+			const t = await lone({ 'a.txt': 'a', 'b.txt': 'b', 'notes.md': 'old notes' }, play, { provider, onRun: () => { saved.push(provider.moments.length); } });
+			const push = t.notes.push.bind(t.notes);
+			t.notes.push = (...notes) => { told.push(provider.moments.length); return push(...notes); };
+			await t.run();
+			const count = provider.moments.length;
+			assert.ok(count > saved[1], 'something is written after the second run');
+			for (let i = saved[0]; i <= count; i++) {
+				const files = store.add(new FileService(new NullLogService()));
+				store.add(files.registerProvider(Schemas.file, store.add(new InMemoryFileSystemProvider())));
+				for (const [path, bytes] of provider.moments[i - 1]) {
+					await files.writeFile(URI.file(path), VSBuffer.wrap(bytes));
+				}
+				const said = [...await endTries({ ...t.host, files }), ...t.notes.filter((_, at) => told[at] <= i)].join('\n');
+				const named = [...said.matchAll(/restore points? (\d+(?:(?:, | \(after the first run\) and )\d+)*)/g)].flatMap(m => m[1].match(/\d+/g)!);
+				const record = URI.file(`/points/${t.id}`);
+				const index = parseRestoreIndex((await files.readFile(URI.joinPath(record, 'index.json'))).value.toString())!;
+				const there = new Set<string>();
+				for (const c of (await files.resolve(URI.file('/p'))).children ?? []) {
+					there.add((await files.readFile(c.resource)).value.toString());
+				}
+				for (const n of named) {
+					for (const hash of contentsAt(index, Number(n)).values()) {
+						if (hash && hash !== NOT_KEPT) {
+							there.add((await files.readFile(URI.joinPath(record, 'contents', hash))).value.toString());
+						}
+					}
+				}
+				assert.deepStrictEqual(texts.slice(0, saved.filter(s => s <= i).length).filter(text => !there.has(text)), [], `after write ${i} of ${count}: ${said || 'nothing was said'}`);
+				if (what === 'only in the first run') {
+					assert.strictEqual((await files.readFile(URI.file('/p/notes.md'))).value.toString(), USER, `after write ${i} of ${count} it is in the file itself: ${said}`);
+				}
+				assert.strictEqual(index.tries, undefined, `after write ${i} of ${count}`);
+			}
+		});
+	}
+
+	test('a long run: the point with the text is not one of those that go when there are too many, and a record with something open is not cleaned away', async () => {
+		let seen: unknown;
+		const t = await lone({ 'notes.md': 'old notes', 'more.md': 'old', 'a.txt': 'a' }, (disk, n) => { if (n === 1) { disk['notes.md'] = USER; disk['more.md'] = USER; } }, {
+			during: async n => {
+				if (n === 2) {
+					// (the user writes on in one of them, and starts AnyAgent again after three weeks)
+					await t.write('more.md', 'begun again');
+					await cleanRestorePoints(t.host.files, t.host.root, 'another run', Date.now() + 21 * 24 * 60 * 60 * 1000);
+					const said = (await endTries(t.host)).join('\n');
+					const index = await t.index();
+					const point = Number(/restore point (\d+)\.$/.exec(said)?.[1]);
+					seen = [(await t.disk())['notes.md'], (await t.disk())['more.md'], index.points.some(p => p.n === point && p.kind === 'saved'), index.points.length <= RESTORE_LIMITS.points];
+				}
+			}
+		});
+		for (let i = 0; i < RESTORE_LIMITS.points + 5; i++) {
+			await t.change({ 'a.txt': `a${i}` });
+			await t.points.release((await t.points.keep(`step ${i}`))!);
+		}
+		await t.run();
+		assert.deepStrictEqual(seen, [USER, 'begun again', true, true]);
+	});
+
+	test('the next start tells of one card at once, also while a test of another one still runs in another window', async () => {
+		const t = await lone({ 'notes.md': 'old notes' }, (disk, n) => { disk['notes.md'] = n === 1 ? USER : disk['notes.md']; }, {
+			during: async n => {
+				if (n === 2) {
+					const other = `${t.id.slice(0, -4)}0000`;
+					await t.host.files.copy(URI.file(`/points/${t.id}`), URI.file(`/points/${other}`));
+					const told: string[] = [];
+					void endInterruptedTries({ ...t.host, hold: id => id === other ? new Promise(() => { }) : Promise.resolve(() => { }) }, back => { told.push(...back.files); });
+					await new Promise(resolve => setTimeout(resolve, 50));
+					assert.deepStrictEqual(told, ['/p/notes.md']);
+				}
+			}
+		});
+		await t.run();
+	});
+
+	test('what the user saved cannot be written back: the point that has it stays and is named', async () => {
+		let locked = false;
+		class Locked extends InMemoryFileSystemProvider {
+			override async writeFile(...args: Parameters<InMemoryFileSystemProvider['writeFile']>): Promise<void> {
+				if (locked && args[0].path === '/p/notes.md') {
+					throw new Error('EBUSY');
+				}
+				await super.writeFile(...args);
+			}
+		}
+		const t = await lone({ 'notes.md': 'old notes' }, (disk, n) => { disk['notes.md'] = n === 1 ? USER : disk['notes.md']; }, { provider: store.add(new Locked()), onRun: n => { locked = n === 2; } });
+		await t.run();
+		locked = false;
+		assert.match(t.notes.join('\n'), /could not be brought back\. .*EBUSY.* What it was after the first run is in restore point \d+\.$/);
+		assert.deepStrictEqual(await inPoints(t, 'notes.md'), [USER]);
+	});
+
+	test('large files that a test writes anew each time do not push out the point from before the work', async () => {
+		const t = await lone({ 'cli.js': 'as before' }, (disk, n) => { for (let i = 0; i < 4; i++) { disk[`out${'abcd'[i]}.txt`] = `${n} ${'abcd'[i].repeat(1_300_000)}`; } });
+		await t.change({ 'cli.js': 'as after the first step' });
+		const from = (await t.points.keep('before attempt 1'))!;
+		await t.change({ 'cli.js': 'by the AI' });
+		for (let i = 0; i < 12; i++) {
+			await t.run();
+		}
+		assert.deepStrictEqual([await t.points.putBack(from, ['/p/cli.js']), (await t.disk())['cli.js']], [undefined, 'as after the first step']);
+	}).timeout(20000);
+
+	for (const how of ['Continue', 'the next start']) {
+		test(`AnyAgent ends in the second run: ${how} brings the text of the user back and says so`, async () => {
+			const seen: unknown[] = [];
+			const t = await lone({ 'notes.md': 'old notes', 'a.txt': 'a' }, (disk, n) => { disk['notes.md'] = n === 1 ? 'two hours of work of the user' : disk['notes.md']; }, {
+				during: async n => {
+					if (n === 2) {
+						seen.push((await t.disk())['notes.md']);
+						const said = how === 'Continue' ? (await RestorePointRun.open(t.host, 'card', t.id)).broughtBack : (await endTries(t.host)).join('\n');
+						seen.push((await t.disk())['notes.md'], said, (await t.index()).tries);
+					}
+				}
+			});
+			await t.run();
+			assert.deepStrictEqual(seen, ['old notes', 'two hours of work of the user', 'AnyAgent was closed or stopped working while a test was tried out, and for that time some files were as before the test. As they were just before that again: notes.md. Nobody can tell whether the test wrote that or somebody saved it, so look whether you want it. What they were is also in restore point 2.', undefined]);
+		});
+	}
+
+	test('AnyAgent ends in the second run, and the file was changed since: it stays, and the point with the text is named; nothing is open after a test', async () => {
+		let said: string | undefined;
+		const t = await lone({ 'notes.md': 'old notes' }, (disk, n) => { disk['notes.md'] = n === 1 ? 'two hours of work of the user' : disk['notes.md']; }, {
+			during: async n => {
+				if (n === 2) {
+					await t.write('notes.md', 'begun again');
+					said = (await RestorePointRun.open(t.host, 'card', t.id)).broughtBack;
+				}
+			}
+		});
+		await t.run();
+		assert.strictEqual(said, 'AnyAgent was closed or stopped working while a test was tried out, and for that time some files were as before the test. notes.md was changed since, so it stays as it is now. What it was just before that is in restore point 2.');
+		const clean = await lone({ 'a.txt': 'a' }, disk => { disk['a.txt'] = 'spoiled'; });
+		await clean.run();
+		assert.deepStrictEqual([(await clean.index()).tries, await endTries(clean.host)], [undefined, []]);
+	});
+
+	test('another window starts while the test runs: it waits until the test is over, and changes nothing', async () => {
+		let free = Promise.resolve();
+		const hold = async () => {
+			const before = free;
+			let done!: () => void;
+			free = new Promise(resolve => { done = resolve; });
+			await before;
+			return done;
+		};
+		let other: Promise<readonly unknown[]> | undefined;
+		const t = await lone({ 'notes.md': 'old notes', 'a.txt': 'a' }, (disk, n) => { disk['a.txt'] = 'spoiled'; disk['notes.md'] = n === 1 ? 'of the user' : disk['notes.md']; }, {
+			host: { hold }, during: async n => { other = n === 2 ? endTries(t.host) : undefined; }
+		});
+		await t.run();
+		assert.deepStrictEqual([await other, await t.disk()], [[], { 'notes.md': 'of the user', 'a.txt': 'a' }]);
+	});
+
+	test('the second run breaks with an error of AnyAgent: the text of the user is there again', async () => {
+		const t = await lone({ 'notes.md': 'old notes' }, disk => { disk['notes.md'] = 'of the user'; }, { during: async n => { if (n === 2) { throw new Error('broken'); } } });
+		await assert.rejects(() => t.run(), /broken/);
+		assert.deepStrictEqual([await t.disk(), (await t.index()).tries], [{ 'notes.md': 'of the user' }, undefined]);
 	});
 
 	test('what changes only in the second run stays and is said', async () => {

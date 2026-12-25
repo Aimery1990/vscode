@@ -7,7 +7,7 @@ import { DeferredPromise, timeout } from '../../../../../../base/common/async.js
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { setTimeout0 } from '../../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { SharedFiles } from '../../../browser/orchestration/sharedFiles.js';
+import { mayWriteFiles, SharedFiles } from '../../../browser/orchestration/sharedFiles.js';
 import { pathFlavor } from '../../../common/agentProtection.js';
 
 const CHANGED = 'This file was changed by another task since you read it. Read it again, then change it.';
@@ -382,6 +382,27 @@ suite('AI-07 shared files', () => {
 			assert.deepStrictEqual(two.own(['/p/a', '/p/b', '/p/c']), ['/p/c']);
 			// one that begins now has nothing to do with it
 			assert.deepStrictEqual(files.start('T2').own(['/p/a']), ['/p/a']);
+		});
+
+		test('which commands of others ran at any time while one did: also one that ended before, or works in the background; none that only reads, none of its own', () => {
+			const one = files.start('T1', true);
+			const two = files.start('T2', true);
+			two.end();
+			const own = files.start('T1', true);
+			assert.deepStrictEqual([one.met(), one.others(), own.met(), two.met()], [['T2'], [], [], ['T1']]);
+			own.end();
+			one.end();
+			files.noteBackground('T2', { command: 'node import.js', background: true }, '{ "background_id": "bg1" }');
+			files.noteBackground('T1', { command: 'node serve.js', background: true }, '{ "background_id": "bg2" }');
+			const three = files.start('T1', true);
+			assert.deepStrictEqual([['bg1'], ['bg2'], ['bg7'], ['bg2', 'another run'], undefined].map(ids => three.met(ids)), [['T2'], [], [], ['another run'], []]);
+			assert.deepStrictEqual(three.others(['bg1', 'another run']), ['T2', 'another run']);
+			three.end();
+			const may = (tool: string, args: Record<string, unknown>) => mayWriteFiles(tool, args);
+			assert.deepStrictEqual([
+				may('anyagent_run_command', { command: 'npm test' }), may('anyagent_run_command', { background_id: 'bg1' }), may('anyagent_run_component', {}),
+				may('anyagent_run_command', { command: 'sleep 30' }), may('anyagent_run_command', { command: 'git status' }), may('anyagent_read_file', { path: 'a' })
+			], [true, true, true, false, false, false]);
 		});
 
 		test('a file named by a link: its real path is noted too', async () => {

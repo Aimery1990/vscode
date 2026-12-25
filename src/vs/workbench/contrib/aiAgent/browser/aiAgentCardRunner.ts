@@ -26,7 +26,7 @@ import { isProjectMapTool } from '../common/projectMapTools.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, CARD_CONCLUSION_SYSTEM_PROMPT, cardConclusionRequest, tokensTowardLimit } from '../common/agentLongRun.js';
 import { IAiAgentRunInProgress } from '../common/aiAgentRunInProgress.js';
 import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, IJobRef, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
-import { ANOTHER_RUN, ICodingToolRun, requestForAsk } from './codingToolsService.js';
+import { ICodingToolRun, requestForAsk } from './codingToolsService.js';
 import { limitsOfToolCalls, runNoting } from '../common/aiRunLimit.js';
 import { fillRequestWords } from './requestWordsRunner.js';
 import { maskToolText, RunLogProtection } from './runLogProtection.js';
@@ -79,7 +79,7 @@ import { AskQueue } from './orchestration/askQueue.js';
 import { earlierJob, jobRefOf, runCardJob } from './orchestration/cardJob.js';
 import { IJobPlace } from './orchestration/jobHost.js';
 import { jobRecordOf } from './orchestration/savedJob.js';
-import { IOwnFiles, SharedFiles } from './orchestration/sharedFiles.js';
+import { IOwnFiles, mayWriteFiles, SharedFiles } from './orchestration/sharedFiles.js';
 
 /*
  * CI-140: one run of an AI Agent card (ticket run, the card's Run, a workflow node). Builds the card's own system
@@ -639,6 +639,12 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		aiAgentLiveRuns.changed(input.cardKey);
 	};
 	const changed = () => changedAt();
+	if (restore?.broughtBack) {
+		// AI-07: AnyAgent ended while files were as before a test
+		live.notices.push(restore.broughtBack);
+		trace.push({ step: 0, kind: 'notice', text: restore.broughtBack });
+		changed();
+	}
 	/** CI-188: each file's content before this run first touched it (undefined: it did not exist). */
 	const filesBefore = new Map<string, string | undefined>();
 	/** CI-252: the files commands changed: the text before the run's first change, and now. */
@@ -786,8 +792,6 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	};
 	/** AI-07: which task changed a file last. */
 	const changedBy = new Map<string, string>();
-	/** AI-07: whose command in the background it is (background_id). */
-	const inBackground = new Map<string, string>();
 	/**
 	 * AI-07: the engine put these files back to a restore point. It counts as a change of the task whose work is taken back:
 	 * that one is told so and may go on with them, any other one that knew them has to read them again. `byTests`: files a
@@ -895,7 +899,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		};
 		const runCoding = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
 			// AI-07: other tasks may read and change files at the same time
-			const own = shared.start(name, call.name === RUN_COMMAND_TOOL || call.name === RUN_COMPONENT_TOOL);
+			const own = shared.start(name, mayWriteFiles(call.name, call.args));
 			try {
 				return await runCodingCall(call, token, own);
 			} finally {
@@ -998,14 +1002,10 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				await fileChanged(file, call.name, !!r.restored, change);
 			}
 			await kept?.after([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])]);
-			const background = call.args.background ? /"background_id": "([^"]+)"/.exec(r.text)?.[1] : undefined;
-			if (background) {
-				inBackground.set(background, name);
-			}
+			shared.noteBackground(name, call.args, r.text);
 			if (r.commandFiles?.length) {
 				// (a command of another task ran at the same time: these files may be its work, so nobody takes them back alone)
-				const others = new Set([...own.others(), ...(r.beside ?? []).map(id => inBackground.get(id) ?? (id === ANOTHER_RUN ? id : name))].filter(o => o !== name));
-				for (const other of others) {
+				for (const other of own.others(r.beside)) {
 					await restore?.mayBeOf(other, r.commandFiles.map(f => f.path));
 				}
 			}
@@ -1016,6 +1016,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				changed();
 			}
 			const commandFiles = (r.commandFiles ?? []).filter(f => f.before !== f.after);
+			const overwritten = commandFiles.filter(f => f.before !== undefined).map(f => f.path);
 			for (const f of commandFiles) {
 				// CI-252: for the review: the text before the run's first change of it, and now
 				const first = commandChanged.get(f.path) ?? (filesBefore.has(f.path) ? { before: filesBefore.get(f.path) } : f);
@@ -1044,7 +1045,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				text: maskToolText(r.text), isError: r.isError, ...(input.protection ? { protected: touched } : {}), ...(notRun ? { notRun } : {}), ...(r.isError ? {} : {
 					...producedBy([...(r.file ? [r.file] : []), ...commandFiles, ...(r.restored?.files ?? []), ...commits.map(x => ({ path: commitName(x), after: x.id }))], passed),
 					...(changedFiles.length ? { changedFiles } : {}),
-					...(commandFiles.some(f => f.before !== undefined) ? { overwritten: commandFiles.filter(f => f.before !== undefined).map(f => f.path) } : {}),
+					...(overwritten.length ? own.met(r.beside).length ? { overwrittenBeside: overwritten } : { overwritten } : {}),
 					...(commits.length ? { commits } : {}),
 					...(r.restored ? { wentBack: r.restored.line } : {}),
 					...(r.command && r.command.exitCode !== 0 ? { commandFailed: true as const } : {})

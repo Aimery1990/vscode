@@ -91,7 +91,8 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		const ref = (n: string) => `${run.id}/${n}`;
 		const points: IJobPoints = {
 			keep: async (title, forTest) => (await job.keep(title, forTest))?.replace(`${run.id}/`, ''),
-			since: (n, paths) => job.since(ref(n), paths), putBack: (n, paths, proven) => job.putBack(ref(n), paths, proven), release: (n, keepAs) => job.release(ref(n), keepAs)
+			since: (n, paths) => job.since(ref(n), paths), putBack: (n, paths, proven) => job.putBack(ref(n), paths, proven), release: (n, keepAs, files) => job.release(ref(n), keepAs, files),
+			tryOut: (before, after, paths) => job.tryOut(ref(before), ref(after), paths)
 		};
 		return { run, points, back, job };
 	}
@@ -841,6 +842,55 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		assert.ok(Object.values(saved.files).every(f => (f as { last?: unknown }).last !== undefined));
 	});
 
+	test('AnyAgent ends while the work of a task is taken away for a try, and a test in it runs once more: the work is there again, and one window waits for the other', async () => {
+		const d = await disk({ [A]: 'before', [B]: 'b' });
+		const locks = new Map<string, Promise<void>>();
+		const hold = async (id: string) => {
+			const before = locks.get(id);
+			let done!: () => void;
+			locks.set(id, new Promise(resolve => { done = resolve; }));
+			await before;
+			return done;
+		};
+		const { run, points } = await open(d, { hold });
+		await change(d, run, B, 'b1', 'T1');
+		const from = (await points.keep('attempt 1'))!;
+		await change(d, run, A, 'the work', 'T1');
+		const now = (await points.keep('before the change of T1 is taken back'))!;
+		const over = await points.tryOut(from, now, [A]);
+		await points.putBack(from, [A]);
+		// a test in it: it changes both files, and runs once more
+		const clean = (await points.keep('before the test', true))!;
+		await change(d, run, A, 'spoiled', 'checks');
+		await change(d, run, B, 'b2', 'checks');
+		const spoiled = (await points.keep('after the test', true))!;
+		const testOver = await points.tryOut(clean, spoiled, [A, B]);
+		await points.putBack(clean, [A, B], true);
+		assert.deepStrictEqual([await d.read(A), await d.read(B), (await indexOf(d, run)).tries?.length], ['before', 'b1', 2]);
+
+		// the computer goes off here: the next AnyAgent sees the same files (it has no locks of the old one)
+		const copy = await disk({ [A]: 'before', [B]: 'b1' });
+		const folder = `${ROOT.path}/${run.id}`;
+		for (const file of [`${folder}/index.json`, ...((await d.files.resolve(URI.file(`${folder}/contents`))).children ?? []).map(c => c.resource.path)]) {
+			await copy.write(file, (await d.bytes(file))!);
+		}
+		const next = await open(copy, {}, run.id);
+		assert.deepStrictEqual([await copy.read(A), await copy.read(B), (await indexOf(copy, next.run)).tries], ['the work', 'b2', undefined]);
+		assert.match(next.run.broughtBack!, /As they were just before that again: a\.ts, b\.ts\..* a\.ts had another text while the test ran: it is in restore point \d+\.$/);
+		assert.deepStrictEqual([(await open(copy, {}, run.id)).run.broughtBack], [undefined], 'it is said once');
+
+		// and without that: another window waits until both are over, then nothing is left to do
+		let waited = true;
+		const other = open(d, { hold }, run.id).then(o => { waited = false; return o; });
+		await testOver();
+		await testOver();
+		await new Promise(resolve => setTimeout(resolve, 20));
+		assert.strictEqual(waited, true);
+		await points.putBack(now, [A]);
+		await over();
+		assert.deepStrictEqual([(await other).run.broughtBack, await d.read(A), (await indexOf(d, run)).tries], [undefined, 'the work', undefined]);
+	});
+
 	test('Continue: who changed a file is known after a restart; a damaged record is not used', async () => {
 		const d = await disk({ [A]: 'a0' });
 		const first = await open(d);
@@ -866,6 +916,6 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		index.points = index.points.slice(0, 1);
 		assert.strictEqual(last('a', '1'), undefined, 'every point has it');
 		assert.deepStrictEqual([changedSince({ last: '1' }, 1), changedSince({ last: '1', by: { T1: 2, T2: 4 } }, 3), changedSince({ last: '1', by: { T1: 3, T2: 4 } }, 3)], [[], ['T2'], ['T1', 'T2']]);
-		assert.deepStrictEqual((['start', 'item', 'back', 'job'] as const).map(kind => pointTitle({ n: 1, kind, title: 'step 1', at: '', files: {} })), ['before your first change', 'after step 1', 'before step 1', 'step 1']);
+		assert.deepStrictEqual((['start', 'item', 'back', 'job', 'saved'] as const).map(kind => pointTitle({ n: 1, kind, title: 'step 1', at: '', files: {} })), ['before your first change', 'after step 1', 'before step 1', 'step 1', 'step 1']);
 	});
 });

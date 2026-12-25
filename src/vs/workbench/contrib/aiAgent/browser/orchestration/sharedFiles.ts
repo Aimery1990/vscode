@@ -7,6 +7,9 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { getOrSet } from '../../../../../base/common/map.js';
 import { isLinux, isWindows } from '../../../../../base/common/platform.js';
 import { normalizeLocation, pathFlavor } from '../../common/agentProtection.js';
+import { classifyCommand } from '../../common/commandKind.js';
+import { ANOTHER_RUN, backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
+import { RUN_COMPONENT_TOOL } from '../../common/componentTools.js';
 
 /*
  * AI-07: several workers in the same folders. Their file tools change a file one after the other, nobody replaces or
@@ -31,6 +34,8 @@ interface ICommand {
 	readonly worker: string;
 	/** What commands of others that ended meanwhile have as their change: it may be the work of this one as well. */
 	readonly shared: Set<string>;
+	/** The other workers whose commands ran at any time while this one did. */
+	readonly met: Set<string>;
 }
 
 /** Which of the files that changed since a command began are its own (SharedFiles.start). */
@@ -39,8 +44,10 @@ export interface IOwnFiles {
 	own(paths: readonly string[]): string[];
 	/** Its own for sure: no command of another worker runs that may have written them. */
 	sure(paths: readonly string[]): string[];
-	/** The other workers whose commands run now. */
-	others(): string[];
+	/** The other workers whose commands run now, or worked on in the background meanwhile (`ids`: ICodingToolRun.beside). ANOTHER_RUN: another card or chat. */
+	others(ids?: readonly string[]): string[];
+	/** The same, with every command that ran at any time while this one did: each of them may have written what changed. */
+	met(ids?: readonly string[]): string[];
 	/** The command is over, and what it changed is noted. */
 	end(): void;
 }
@@ -55,6 +62,8 @@ export class SharedFiles {
 	/** The calls that change files now or wait for one, in the order they came. */
 	private calls: IChangeCall[] = [];
 	private readonly commands = new Set<ICommand>();
+	/** The commands in the background (background_id), and whose they are. */
+	private readonly background = new Map<string, string>();
 
 	/** `folder`: where a relative path begins, as for the file tools: the first folder of the run. */
 	constructor(
@@ -127,11 +136,17 @@ export class SharedFiles {
 	 */
 	start(worker: string, runs = false): IOwnFiles {
 		const from = this.count;
-		const command: ICommand = { worker, shared: new Set() };
+		const command: ICommand = { worker, shared: new Set(), met: new Set() };
+		const others = () => [...this.commands].filter(c => c !== command && c.worker !== worker);
 		if (runs) {
+			for (const c of others()) {
+				c.met.add(worker);
+				command.met.add(c.worker);
+			}
 			this.commands.add(command);
 		}
-		const others = () => [...this.commands].filter(c => c.worker !== worker);
+		// (an id that is not known here is of a command nobody left in the background: it is among `commands`)
+		const whose = (ids: readonly string[] = []) => ids.map(id => id === ANOTHER_RUN ? id : this.background.get(id)).filter(w => w !== undefined && w !== worker) as string[];
 		const mine = (path: string) => {
 			const file = this.key(path);
 			// (a call that still runs may have written the file already)
@@ -144,9 +159,18 @@ export class SharedFiles {
 				return own;
 			},
 			sure: paths => others().length ? [] : paths.filter(mine),
-			others: () => [...new Set(others().map(c => c.worker))],
+			others: ids => [...new Set([...others().map(c => c.worker), ...whose(ids)])],
+			met: ids => [...new Set([...command.met, ...whose(ids)])],
 			end: () => { this.commands.delete(command); }
 		};
+	}
+
+	/** A command of this worker works on in the background: `result` names it (background_id). */
+	noteBackground(worker: string, args: Readonly<Record<string, unknown>>, result: string): void {
+		const id = backgroundIdOf(args, result);
+		if (id) {
+			this.background.set(id, worker);
+		}
 	}
 
 	private note(worker: string, files: Iterable<string>, whole: boolean): void {
@@ -187,6 +211,11 @@ export class SharedFiles {
 			.replace(/^\/private(?=\/(?:tmp|var)\/)/, '')
 			.normalize('NFC');
 	}
+}
+
+/** Whether a call may write files that it does not tell the file tools of: a component, a command that can do more than read. */
+export function mayWriteFiles(tool: string, args: Readonly<Record<string, unknown>>): boolean {
+	return tool === RUN_COMPONENT_TOOL || (tool === RUN_COMMAND_TOOL && (typeof args.command !== 'string' || classifyCommand(args.command, isWindows).kind !== 'read'));
 }
 
 /** The result of a tool call that failed, was refused or was not run. */

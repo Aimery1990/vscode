@@ -24,6 +24,10 @@ export const WRITE_FILE_TOOL = 'anyagent_write_file';
 export const EDIT_FILE_TOOL = 'anyagent_edit_file';
 export const DELETE_FILE_TOOL = 'anyagent_delete_file';
 export const RUN_COMMAND_TOOL = 'anyagent_run_command';
+/** AI-07: among the commands that ran beside one (ICodingToolRun.beside): one of another card or chat. */
+export const ANOTHER_RUN = 'another run';
+/** The number a command call got that goes on in the background. */
+export const backgroundIdOf = (args: Readonly<Record<string, unknown>> | undefined, result: string) => args?.background ? /"background_id": "([^"]+)"/.exec(result)?.[1] : undefined;
 
 export type CodingPermission = 'files.read' | 'files.create' | 'files.change' | 'files.delete' | 'commands.run';
 

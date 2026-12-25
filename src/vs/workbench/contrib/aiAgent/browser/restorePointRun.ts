@@ -12,7 +12,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { FileOperationResult, FileSystemProviderCapabilities, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { isLikelySecretPath, looksBinary, unifiedDiff } from '../common/codingTools.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
-import { changedSince, contentsAt, dropPoint, holdsSecret, IRestoreCall, IRestoreIndex, IRestoreKept, IRestoreMarks, IRestorePathCheck, IRestorePoint, IRestoreRefused, IRestoreToolRun, keptBytes, lastPointWithout, marksAt, newRestoreIndex, NOT_KEPT, parseRestoreIndex, pointTitle, RESTORE_LIMITS, RestoreContent, RestorePointKind, savedRestoreIndex, someNames, unusedContents } from '../common/restorePoints.js';
+import { changedSince, contentsAt, dropPoint, holdsSecret, IRestoreCall, IRestoreIndex, IRestoreKept, IRestoreMarks, IRestorePathCheck, IRestorePoint, IRestoreRefused, IRestoreToolRun, IRestoreTry, keptBytes, lastPointWithout, marksAt, newRestoreIndex, NOT_KEPT, parseRestoreIndex, pointTitle, RESTORE_LIMITS, RestoreContent, RestorePointKind, savedRestoreIndex, someNames, unusedContents } from '../common/restorePoints.js';
 import { IJobPoints } from './orchestration/jobHost.js';
 import { LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, TEXT_NOT_KNOWN } from './repoEvidence.js';
 
@@ -43,6 +43,8 @@ export interface IRestoreHost {
 	mayChange(path: string): Promise<boolean>;
 	/** Makes a file a program again (macOS, Linux). False: it could not be done. */
 	makeProgram(path: string): Promise<boolean>;
+	/** Waits until nobody else in any window tries something out in this record; the caller has it until it calls the result. A window that is gone holds nothing. */
+	hold?(id: string): Promise<() => void>;
 }
 
 /** One call, from `begin` to `after`. */
@@ -95,6 +97,10 @@ export class RestorePointRun {
 	private saveError: string | undefined;
 	private toldSaveError = false;
 	private cleaned = false;
+	/** Nobody else ends what is being tried out here (IRestoreHost.hold), and how many tries go on. */
+	private holding: { readonly over: Promise<(() => void) | undefined>; tries: number } | undefined;
+	/** Files are as they were before AnyAgent ended in the middle of a try: what the user is told. */
+	private back: string | undefined;
 
 	private constructor(private readonly host: IRestoreHost, private readonly index: IRestoreIndex) { }
 
@@ -102,24 +108,52 @@ export class RestorePointRun {
 	static async open(host: IRestoreHost, key: string, id: string | undefined): Promise<RestorePointRun> {
 		const at = new Date().toISOString();
 		if (id && /^[A-Za-z0-9-]{8,64}$/.test(id)) {
+			const back = await RestorePointRun.endTriesOf(host, id);
 			try {
 				const folder = URI.joinPath(host.root, id);
 				const index = parseRestoreIndex((await host.files.readFile(URI.joinPath(folder, 'index.json'))).value.toString());
 				if (index?.key === key) {
 					index.usedAt = at;
-					return new RestorePointRun(host, index);
+					const run = new RestorePointRun(host, index);
+					run.back = back?.text;
+					return run;
 				}
 				if (index) {
 					// the ticket was moved or copied: this card goes on with its own copy
 					const own: IRestoreIndex = { ...index, id: generateUuid(), was: [...index.was ?? [], index.id], key, usedAt: at };
 					await host.files.copy(folder, URI.joinPath(host.root, own.id));
 					const run = new RestorePointRun(host, own);
+					run.back = back?.text;
 					await run.save();
 					return run;
 				}
 			} catch { /* gone (cleaned up) or damaged: new points from here */ }
 		}
 		return new RestorePointRun(host, newRestoreIndex(generateUuid(), key, at));
+	}
+
+	/** The run before ended in the middle of a try (IRestoreTry): what came back, for the user. */
+	get broughtBack(): string | undefined {
+		return this.back;
+	}
+
+	/** Brings back what a run left open when AnyAgent ended (IRestoreTry), once no window works on it. Undefined: nothing was open. Never throws. */
+	static async endTriesOf(host: IRestoreHost, id: string): Promise<IBroughtBack | undefined> {
+		const read = async () => parseRestoreIndex((await host.files.readFile(URI.joinPath(host.root, id, 'index.json'))).value.toString());
+		let over: (() => void) | undefined;
+		try {
+			if (!(await read())?.tries?.length) {
+				return undefined;
+			}
+			over = await host.hold?.(id);
+			const index = await read();
+			const back = index?.tries?.length ? await new RestorePointRun(host, index).endTries() : undefined;
+			return back && { key: index!.key, ...back };
+		} catch {
+			return undefined;
+		} finally {
+			over?.();
+		}
 	}
 
 	/** What Continue needs to find the points again (known from the start: the saved progress may be older than the first change). */
@@ -489,7 +523,9 @@ export class RestorePointRun {
 	/** Too many points: the oldest one goes, first those that were only for a test. Never one that a test needs now. */
 	private dropOne(): boolean {
 		const old = this.index.points.slice(1, -1).filter(p => !this.inUse.has(p.n));
-		const point = old.find(p => p.kind === 'test') ?? old[0];
+		const saved = old.filter(p => p.kind === 'saved');
+		const bytes = [...new Set(saved.flatMap(p => Object.values(p.files)))].reduce((n, hash) => n + (this.index.sizes[hash ?? ''] ?? 0), 0);
+		const point = old.find(p => p.kind === 'test') ?? (saved.length > RESTORE_LIMITS.saved || bytes > RESTORE_LIMITS.savedBytes ? saved[0] : old[0]);
 		return !!point && dropPoint(this.index, point.n);
 	}
 
@@ -510,10 +546,11 @@ export class RestorePointRun {
 		return {
 			keep: (title, forTest) => this.inOrder(async () => {
 				const point = await this.addPoint(forTest ? 'test' : 'job', title);
-				const again = !point && !forTest && (this.newest.kind === 'test' || this.newest.kind === 'back');
+				const { kind, title: old } = this.newest;
+				const again = !point && !forTest && (kind === 'test' || kind === 'back' || kind === 'saved');
 				if (again) {
 					// (nothing changed since: that one is needed for longer now)
-					Object.assign(this.newest, { kind: 'job', title });
+					Object.assign(this.newest, { kind: 'job', title: kind === 'saved' ? `${title}; ${old}` : title });
 				}
 				const { n } = this.newest;
 				if (forTest) {
@@ -524,7 +561,7 @@ export class RestorePointRun {
 				}
 				return `${this.index.id}/${n}`;
 			}),
-			release: (ref, keepAs) => this.inOrder(async () => {
+			release: (ref, keepAs, files) => this.inOrder(async () => {
 				const { point } = this.pointNamed(ref);
 				if (!point) {
 					return undefined;
@@ -535,12 +572,18 @@ export class RestorePointRun {
 				} else {
 					this.inUse.delete(point.n);
 				}
-				if (keepAs && point.kind === 'test') {
-					Object.assign(point, { kind: 'job', title: keepAs });
-					await this.save();
+				if (!keepAs || point.kind !== 'test') {
+					return point.n;
 				}
+				const older = files?.length ? this.olderWithSame(point, files) : undefined;
+				if (older) {
+					return older.n;
+				}
+				Object.assign(point, { kind: 'saved', title: keepAs });
+				await this.save();
 				return point.n;
 			}),
+			tryOut: (before, after, paths) => this.tryOut(before, after, paths),
 			since: (point, paths) => this.order.queue(() => this.since(point, paths)),
 			putBack: async (point, paths, proven) => {
 				const { done, said } = await this.order.queue(() => this.putBack(point, paths, !!proven));
@@ -550,6 +593,104 @@ export class RestorePointRun {
 				return said;
 			}
 		};
+	}
+
+	/** An older point that has these files with the same contents, and is not one of the next to go: one of the newest, or the first one. */
+	private olderWithSame(point: IRestorePoint, files: readonly string[]): IRestorePoint | undefined {
+		const now = contentsAt(this.index, point.n);
+		const { points } = this.index;
+		return points.findLast((p, i) => {
+			const stays = p.n < point.n && p.kind !== 'test' && (i === 0 || i >= points.length - RESTORE_LIMITS.saved);
+			const then = stays ? contentsAt(this.index, p.n) : undefined;
+			return !!then && files.every(f => at(now, f) !== NOT_KEPT && at(now, f) === at(then, f));
+		});
+	}
+
+	/** IJobPoints.tryOut */
+	private async tryOut(before: string, after: string, paths: readonly string[]): Promise<() => Promise<void>> {
+		const [from, to] = [before, after].map(ref => this.pointNamed(ref).point);
+		const files = [...new Set(paths)].filter(p => Object.hasOwn(this.index.files, p) && !this.index.files[p].never);
+		if (!from || !to || !files.length) {
+			return async () => { };
+		}
+		// (the work of a task may be tried without it, and a test in it once more: one hold for both)
+		const holding = this.holding ??= { over: this.host.hold?.(this.index.id) ?? Promise.resolve(undefined), tries: 0 };
+		holding.tries++;
+		await holding.over;
+		const now: IRestoreTry = { before: from.n, after: to.n, files };
+		const set = (tries: IRestoreTry[]) => this.inOrder(async () => {
+			this.index.tries = tries.length ? tries : undefined;
+			await this.save();
+		});
+		await set([...this.index.tries ?? [], now]);
+		let isOver = false;
+		return async () => {
+			if (isOver) {
+				return;
+			}
+			isOver = true;
+			await set((this.index.tries ?? []).filter(t => t !== now));
+			if (!--holding.tries) {
+				this.holding = undefined;
+				(await holding.over)?.();
+			}
+		};
+	}
+
+	/** Brings back what was being tried out when AnyAgent ended: only the files that are still as at the beginning of the try. What the user is told. */
+	private endTries(): Promise<Pick<IBroughtBack, 'text' | 'files'> | undefined> {
+		return this.order.queue(async () => {
+			const back: string[] = [];
+			const since: string[] = [];
+			const left: string[] = [];
+			const other: string[] = [];
+			const kept = new Set<number>();
+			// (going back makes points too)
+			this.index.tries?.forEach(t => this.inUse.set(t.after, 1));
+			// (a test may be tried out while the work of a task is: what was first taken away comes back first)
+			for (const t of this.index.tries ?? []) {
+				const point = this.pointOf(t.after);
+				if (!point) {
+					continue;
+				}
+				const [from, to] = [t.before, t.after].map(n => contentsAt(this.index, n));
+				const still: string[] = [];
+				const changed: string[] = [];
+				for (const path of t.files) {
+					const now = await this.now(path);
+					if (now.hash !== at(to, path)) {
+						(now.hash !== NOT_KEPT && now.hash === at(from, path) ? still : changed).push(path);
+					}
+				}
+				const inTest = changed.filter(p => back.includes(p));
+				if (inTest.length) {
+					other.push(`${this.names(inTest)} had another text while the test ran: it is in restore point ${point.n}.`);
+				}
+				since.push(...changed.filter(p => !back.includes(p)));
+				const r = await this.goBack(point, still, { tool: false, proven: true, again: true });
+				back.push(...r.done.map(f => f.path));
+				left.push(...r.failed ? [r.failed] : r.left);
+				if (still.length || changed.length) {
+					kept.add(point.n);
+					Object.assign(point, { kind: point.kind === 'test' ? 'saved' : point.kind });
+				}
+			}
+			this.index.tries = undefined;
+			await this.save();
+			if (!kept.size) {
+				return undefined;
+			}
+			const points = `restore point${kept.size > 1 ? 's' : ''} ${[...kept].join(', ')}`;
+			const text = [
+				'AnyAgent was closed or stopped working while a test was tried out, and for that time some files were as before the test.',
+				back.length ? `As they were just before that again: ${this.names(back)}. Nobody can tell whether the test wrote that or somebody saved it, so look whether you want it.` : '',
+				since.length ? `${this.names(since)} ${since.length > 1 ? 'were changed since, so they stay as they are' : 'was changed since, so it stays as it is'} now.` : '',
+				left.length ? `Not brought back: ${left.slice(0, 10).join('; ')}.` : '',
+				back.length ? `What they were is also in ${points}.` : `What ${since.length + left.length > 1 ? 'they were' : 'it was'} just before that is in ${points}.`,
+				...other
+			].filter(x => x).join(' ');
+			return { text, files: back };
+		});
 	}
 
 	private pointOf(n: unknown): IRestorePoint | undefined {
@@ -740,7 +881,7 @@ export class RestorePointRun {
 	 * The engine goes back without being asked: it also leaves what somebody else changed, or may have changed, at any time
 	 * after the point (`proven`: that these changes are a test's own was tried out), and what the run may not change now.
 	 */
-	private async goBack(point: IRestorePoint, paths: readonly string[], { tool, task, proven }: { readonly tool: boolean; readonly task?: string; readonly proven?: boolean }): Promise<IWentBack> {
+	private async goBack(point: IRestorePoint, paths: readonly string[], { tool, task, proven, again }: { readonly tool: boolean; readonly task?: string; readonly proven?: boolean; /** It took them away itself a moment before AnyAgent ended (the record may not say that yet). */ readonly again?: boolean }): Promise<IWentBack> {
 		const n = point.n;
 		const leave = tool ? 'so it was not overwritten. Read it and edit it instead' : 'so it was left as it is';
 		const then = contentsAt(this.index, n);
@@ -758,7 +899,7 @@ export class RestorePointRun {
 			// (a file that is gone holds nobody's work)
 			const unsure = !proven && now.hash !== null && (entry.unsure ?? 0) >= n;
 			const why = to === NOT_KEPT || (to !== null && !bytes) ? `its content at point ${n} was not kept${entry.why ? ` (${entry.why})` : ''}`
-				: now.hash === NOT_KEPT || entry.last === NOT_KEPT ? `its content now cannot be kept first (${now.why ?? entry.why ?? 'not known'})`
+				: again ? undefined : now.hash === NOT_KEPT || entry.last === NOT_KEPT ? `its content now cannot be kept first (${now.why ?? entry.why ?? 'not known'})`
 					: now.hash !== entry.last ? `somebody else changed it after ${tool ? 'your last change' : 'the last change of this run'}, ${leave}`
 						: (task ? tasks.some(t => t !== task) : tasks.length > 1) ? `another task changed it too after point ${n}, ${leave}`
 							: tool ? undefined
@@ -824,6 +965,25 @@ export class RestorePointRun {
 	}
 }
 
+/** What came back after AnyAgent had ended in the middle of a try: for which card (its key), and what the user is told. */
+export interface IBroughtBack {
+	readonly key: string;
+	readonly text: string;
+	/** The files that are again as they were. */
+	readonly files: readonly string[];
+}
+
+/** All runs that were trying something out when their window ended (IRestoreTry). `tell` at once: another one may wait for a window that still works on it. Never throws. */
+export async function endInterruptedTries(host: IRestoreHost, tell: (back: IBroughtBack) => void): Promise<void> {
+	const runs = await host.files.resolve(host.root).then(s => s.children ?? [], () => []);
+	await Promise.all(runs.filter(c => c.isDirectory).map(async c => {
+		const back = await RestorePointRun.endTriesOf(host, c.name);
+		if (back) {
+			tell(back);
+		}
+	}));
+}
+
 function fail(error: string): IRestoreToolRun {
 	return { data: { success: false, error }, error };
 }
@@ -840,6 +1000,10 @@ export async function cleanRestorePoints(files: IFileService, root: URI, keepId:
 		let bytes = 0;
 		try {
 			const index = parseRestoreIndex((await files.readFile(URI.joinPath(c.resource, 'index.json'))).value.toString());
+			if (index?.tries?.length) {
+				// (AnyAgent ended in the middle of a test: what is only here goes back first)
+				continue;
+			}
 			used = Date.parse(index?.usedAt ?? '') || 0;
 			bytes = index ? keptBytes(index) : 0;
 		} catch {

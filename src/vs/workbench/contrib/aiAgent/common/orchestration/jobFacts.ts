@@ -5,8 +5,8 @@
 import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
 import { IAgentToolCall, IAgentToolOutcome } from '../agentLoop.js';
 import { fileChangeItem, IAiAgentChange } from '../aiAgentChanges.js';
-import { READ_FILE_TOOL, RUN_COMMAND_TOOL, unifiedDiff } from '../codingTools.js';
-import { filesOfCommand } from '../commandFiles.js';
+import { backgroundIdOf, READ_FILE_TOOL, RUN_COMMAND_TOOL, unifiedDiff } from '../codingTools.js';
+import { filesOfCommand, IsNamed } from '../commandFiles.js';
 import { callWorked, changesText } from '../deliveryCheck.js';
 import { IFileBeforeAfter, isSameFile } from '../fileProgress.js';
 import { someNames } from '../restorePoints.js';
@@ -54,6 +54,8 @@ interface IFact extends IJobFact {
 	readonly files: readonly string[];
 	/** Of these, the ones that were there before the command, which does not name them. */
 	readonly aside: readonly string[];
+	/** The same, when a command of another task ran at the same time and may have written them. */
+	readonly shared: readonly string[];
 	/** The text as quotes are looked up in it (made once: a run may have thousands of calls). */
 	readonly keys: readonly string[];
 }
@@ -210,9 +212,13 @@ const ENDED: Readonly<Record<IJobAction['state'], string | undefined>> = { ok: u
 export interface IAside {
 	readonly path: string;
 	readonly command: string;
+	/** Another command ran at the same time (of another task, card or chat) and may have written it. */
+	readonly shared?: true;
 }
 /** For the Judge and the last check, behind the name of a file. */
-export const asideText = (a: IAside) => `no call wrote it: it changed while this ran: ${clip(oneLine(a.command), 200)}. What a test or a try-out wrote into real data is a fault; what the request asks for, or somebody else may have saved just then, is none`;
+export const asideText = (a: IAside) => a.shared
+	? `this call does not name it, and another command ran at the same time: ${clip(oneLine(a.command), 200)}. Nobody can tell which of them wrote it, so it is no fault of this task; it is only taken out when the request says that it must stay as it was`
+	: `no call wrote it: it changed while this ran: ${clip(oneLine(a.command), 200)}. What a test or a try-out wrote into real data is a fault; what the request asks for, or somebody else may have saved just then, is none`;
 /** What a tool changes by the way because that is its work: the lists of package managers, what test runners and builds keep. */
 const KEPT_BY_TOOLS = /(?:^|\/)(?:package\.json|[\w.-]*lock(?:file)?(?:\.\w+)?|npm-shrinkwrap\.json|pyproject\.toml|Cargo\.toml|go\.(?:mod|sum)|Gemfile|composer\.json|requirements[\w.-]*\.txt|[\w.-]+\.(?:snap|tsbuildinfo|log|map|pyc)|\.coverage)$|(?:^|\/)(?:node_modules|dist|build|out|target|coverage|__pycache__|__snapshots__|\.[\w-]+)\//i;
 
@@ -224,6 +230,8 @@ export class JobFacts {
 	private readonly evidence: RunEvidence;
 	/** The names of the files that went back to what they were, until they are changed again. */
 	private readonly undone = new Set<string>();
+	/** What the commands in the background work on by name (background_id). */
+	private readonly background = new Map<string, IsNamed>();
 
 	constructor(windows = false) {
 		this.evidence = new RunEvidence(windows);
@@ -243,7 +251,7 @@ export class JobFacts {
 				}))];
 				const reads = !changed.length && readOnly(a.tool);
 				const ended = ENDED[a.state];
-				this.facts.push({ task: task.id, no: a.no, tool: a.tool, call: a.on, text: '', readOnly: reads, ok: a.state === 'ok', changed: names(changed), files, aside: [], repeat: false, keys: [], earlier: true, ...(ended ? { ended } : {}) });
+				this.facts.push({ task: task.id, no: a.no, tool: a.tool, call: a.on, text: '', readOnly: reads, ok: a.state === 'ok', changed: names(changed), files, aside: [], shared: [], repeat: false, keys: [], earlier: true, ...(ended ? { ended } : {}) });
 				this.evidence.record({ tool: a.tool, args: a.tool === RUN_COMMAND_TOOL ? { command: a.on } : { path: a.on }, text: '', failed: a.state !== 'ok', readOnly: reads, files: files.length ? files : changed });
 			}
 		}
@@ -272,13 +280,19 @@ export class JobFacts {
 		const words = callWords(call);
 		const read = call.args?.path;
 		const cwd = call.args?.cwd;
-		const named = call.name === RUN_COMMAND_TOOL && outcome.overwritten?.length ? filesOfCommand(words, undefined, typeof cwd === 'string' ? cwd : undefined) : undefined;
+		const id = backgroundIdOf(call.args, outcome.text);
+		const names = () => filesOfCommand(words, undefined, typeof cwd === 'string' ? cwd : undefined);
+		if (id) {
+			this.background.set(id, names());
+		}
+		const named = call.name === RUN_COMMAND_TOOL && (outcome.overwritten || outcome.overwrittenBeside) ? this.background.get(id ?? String(call.args?.background_id)) ?? names() : undefined;
+		const unnamed = (paths: readonly string[] = []) => named ? paths.filter(p => !named(p)) : [];
 		this.evidence.record({ tool: call.name, args: call.args ?? {}, text: outcome.text, failed: !!outcome.isError || !!outcome.blocked || !!outcome.notRun, readOnly, files, commits: outcome.commits });
 		this.facts.push({
 			task, no, tool: call.name, call: words, text, readOnly,
 			ok: callWorked(outcome.text, !!outcome.isError) && !outcome.blocked && !outcome.notRun && !outcome.commandFailed && !call.argsProblem,
 			changed: outcome.made?.length ? outcome.made : files.length ? files : outcome.realChange ? [words || shortName(call.name)] : [],
-			files, aside: named ? outcome.overwritten!.filter(p => !named(p)) : [], repeat: outcome.notRun?.by === 'skipped', keys: keysOf(text),
+			files, aside: unnamed(outcome.overwritten), shared: unnamed(outcome.overwrittenBeside), repeat: outcome.notRun?.by === 'skipped', keys: keysOf(text),
 			...(ended ? { ended } : {}), ...(call.name === READ_FILE_TOOL && typeof read === 'string' ? { read } : {}), ...(outcome.passed ? { passed: outcome.passed } : {})
 		});
 	}
@@ -360,15 +374,24 @@ export class JobFacts {
 	/**
 	 * The files that were there before the job, and that a command was the first to change, without naming them: a test or a
 	 * try-out may have written into real data. No code, and nothing that tools keep. (The user may have saved one just then: nobody can tell.)
+	 * `shared`: a file that is only known to have changed while another command ran too. Each task has its own of these.
 	 */
 	asides(task?: string): IAside[] {
-		const seen = new Set<string>();
-		const out: (IAside & { readonly task: string })[] = [];
+		/** What a call works on by name. */
+		const known = new Set<string>();
+		const sure = new Map<string, IAside & { readonly task: string }>();
+		const maybe: (IAside & { readonly task: string })[] = [];
 		for (const f of this.list(undefined)) {
-			out.push(...f.aside.filter(p => !seen.has(p) && !isOwnCode(p) && !KEPT_BY_TOOLS.test(p.replaceAll('\\', '/'))).map(path => ({ path, command: f.call, task: f.task })));
-			f.files.forEach(p => seen.add(p));
+			const data = (p: string) => !isOwnCode(p) && !KEPT_BY_TOOLS.test(p.replaceAll('\\', '/'));
+			f.aside.filter(p => data(p) && !known.has(p) && !sure.has(p)).forEach(path => sure.set(path, { path, command: f.call, task: f.task }));
+			maybe.push(...f.shared.filter(data).map(path => ({ path, command: f.call, task: f.task, shared: true as const })));
+			f.files.filter(p => !f.aside.includes(p) && !f.shared.includes(p)).forEach(p => known.add(p));
 		}
-		return out.filter(a => task === undefined || a.task === task).map(({ path, command }) => ({ path, command }));
+		const of = (a: { readonly task: string }) => task === undefined || a.task === task;
+		const out = [...sure.values()].filter(of);
+		// (the first one of each file; one that surely changed it says more than two that may have)
+		maybe.filter(of).forEach(a => out.some(o => o.path === a.path) || out.push(a));
+		return out.map(({ path, command, shared }) => ({ path, command, ...(shared ? { shared } : {}) }));
 	}
 
 	/** The paths of the files its calls changed (also by a command). */
