@@ -53,20 +53,20 @@ import { agentRoutingFor, inputPriceReader, isAutoModelOn, pickContextFor, setAu
 import { EXPLORE_GUIDANCE, EXPLORE_MAX_PARALLEL, EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
 import { ModelTaskKind } from '../../aiAgent/common/modelRouting.js';
 import { createAutoModelControl, IAutoModelControl } from './agentCentralAutoModel.js';
-import { createCentralExplore } from './agentCentralExplore.js';
-import { AgentCentralRepeatedReads } from '../common/agentCentralRepeatReads.js';
+import { centralExploreAvailable } from './agentCentralExplore.js';
+import { AgentCentralAnswer, CHAT_TOOL_TEXT_MAX, IChatToolOutcome, ICentralAnswerHost } from './agentCentralConversation.js';
+import { AgentCentralAnswerText, IAnswerPlace } from '../common/agentCentralAnswerText.js';
 import { IToolModelCards, modelCardsFromToolResult, modelCardsSentence, toolNotesSection, userNotesFromToolResult } from '../common/agentCentralToolNotes.js';
 import { agentCentralEmptyAnswerMessage, agentCentralStepLimitMessage, fitChatAnswerForDisplay, withStoppedNote } from '../common/agentCentralHistory.js';
 import { agentCentralLimits, agentCentralTimeLimitMessage, ANYAGENT_AUTOTEST_CENTRAL_TIME_LIMIT_ENV, testTimeLimitMsOf } from '../common/agentCentralLimits.js';
 import { isOwnServerKey } from '../../agentsManager/common/ownServer.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { env as processEnv } from '../../../../base/common/process.js';
-import { AGENT_CENTRAL_ANSWER_RULE, buildConclusionRequest, centralLongRun, CONCLUSION_SYSTEM_PROMPT, finalizeConclusion, intentContextOf, isMostlyChinese, needsConclusionCall, splitAnswerAndSteps, stepsFoldLabel, wrapUpRowLabel } from '../common/agentCentralConclusion.js';
+import { AGENT_CENTRAL_ANSWER_RULE, buildConclusionRequest, centralLongRun, CONCLUSION_SYSTEM_PROMPT, finalizeConclusion, intentContextOf, isMostlyChinese, needsConclusionCall, splitAnswerAndSteps, stepsFoldLabel } from '../common/agentCentralConclusion.js';
 import { chatDisplayName, hasChatMessages, normalizeChatName, pickSessionToOpen, sessionsByRecentUse } from '../common/agentCentralSessions.js';
 import { AgentCentralSessionStore, profileSessionStorage, syncWithOtherWindows } from '../common/agentCentralSessionSync.js';
-import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentHistoryMessage, IAgentImage, IAgentLoopProgress, IAgentLoopProvider, IAgentToolBudget, IAgentToolExchange, IMAGES_NOT_SUPPORTED_NOTICE } from '../../aiAgent/common/agentLoop.js';
-import { IToolArgsProblem, toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
-import { cutHeadForChat, cutMiddleForChat, expandFullTexts, fullTextOf, IChatFullText, shownText } from '../common/agentCentralFullText.js';
+import { AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentHistoryMessage, IAgentImage, IAgentLoopProgress, IAgentLoopProvider, IAgentToolBudget, IAgentToolExchange } from '../../aiAgent/common/agentLoop.js';
+import { cutHeadForChat, expandFullTexts, fullTextOf, IChatFullText, shownText } from '../common/agentCentralFullText.js';
 import { countBlockLines, foldButtonLabel, shouldFoldBlock } from '../common/agentCentralBlockFold.js';
 import { PREFER_FIXED_CARDS_TEMPLATE_RULE, WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecision.js';
@@ -90,10 +90,8 @@ import { ICommitMade } from '../../aiAgent/common/runEvidence.js';
 import { IWebSteps, IWebStepsRequest, webStepsOf } from '../../aiAgent/common/webSteps.js';
 import { AnswerLanguage, answerLanguageMismatch, answerLanguageOf, answerLanguageRule, rewriteRequest, rewriteSystemPrompt } from '../../aiAgent/common/answerLanguage.js';
 import { runCompletionCheck } from '../../aiAgent/browser/completionCheckRunner.js';
-import { createCentralReferenceCheck } from '../common/agentCentralReferenceCheck.js';
-import { createCentralAccuracyCheck } from '../common/agentCentralAnswerAccuracy.js';
-import { ChangeEvidence, modelIdentityLine } from '../../aiAgent/common/answerAccuracy.js';
-import { codeWordsOf, SeenInToolResults } from '../../aiAgent/common/referenceCheck.js';
+import { modelIdentityLine } from '../../aiAgent/common/answerAccuracy.js';
+import { codeWordsOf } from '../../aiAgent/common/referenceCheck.js';
 import { chatMessageText, COPY_GUIDE, COPY_LONG_TEXT_CHARS, CopyRead, CopySource, copiedWords, ICopySeenText, isCopyError, prepareCopyArgs, withCopyNotes } from '../../aiAgent/common/copyValue.js';
 import { TicketCopySourceReader } from '../../workspacesExplorer/browser/tools/copySourceReader.js';
 import { formatToolResultForChat, prepareToolResultForModel } from '../../aiAgent/common/toolResultFit.js';
@@ -351,25 +349,6 @@ function getTypeColorInfo(typeStr: string | undefined): { text: string; bg: stri
 
 const STORAGE_KEY_CREDENTIAL_ID = 'anyagent.centeredChat.activeCredentialId';
 
-/**
- * CI-146: the parameters and the result of a tool call are shown in the chat bubble up to this length. An answer with
- * many tool calls stayed under the markdown renderer's limit (100,000 characters; text after it is dropped), so the
- * answer's last lines (e.g. the step limit line) stay visible. CI-148: what the model got is said truthfully
- * (describeToolResultForChat): all of the result, or only its beginning when it was cut.
- */
-const CHAT_TOOL_TEXT_MAX = 2500;
-
-/**
- * CI-175: the chat block of a tool call that was not run because its arguments were not valid JSON: the plain reason,
- * the parser's own error and what the AI sent (its beginning and its end when it is long; `fullTexts` gets the whole).
- */
-function toolArgsProblemForChat(toolId: string, problem: IToolArgsProblem, fullTexts?: IChatFullText[]): string {
-	// shortened for display; the full text is kept with the answer (Copy copies all of it)
-	const raw = shownText(problem.raw, t => cutMiddleForChat(t, CHAT_TOOL_TEXT_MAX), fullTexts);
-	const quoted = raw.split('\n').join('\n> ');
-	return `\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Not run:** ${toolArgsProblemSummary(problem)}.\n>\n> Original error: ${problem.parserError}\n>\n> **What the AI sent (${problem.length.toLocaleString('en-US')} characters):**\n> \`\`\`\`text\n> ${quoted}\n> \`\`\`\`\n\n`;
-}
-
 /** CI-140: the provider of an Agent Central model call (CI-160: also of the call that summarizes the chat). */
 /** UI-185: in an answer's set of opened blocks (UI-162): its tool steps are open. */
 const STEPS_OPEN = -1;
@@ -514,6 +493,8 @@ interface ICentralAsk {
 	readonly onWait?: (waiting: boolean) => void;
 	/** CI-217: the result left protected items out (the key of the call, for the step's "Allow access…"). */
 	readonly onLeftOut?: (key: string) => void;
+	/** CI-217: gives the AI of this call its new result when the user ran it again; false: its conversation is over. */
+	readonly ranAgain?: (exchange: IAgentToolExchange) => boolean;
 	/** CI-246: the call was not run: who or what stopped it (for its step row). */
 	readonly onNotRun?: (notRun: INotRun | undefined) => void;
 	/** CI-251: the files and commits the call made. */
@@ -3710,7 +3691,7 @@ export class CenteredChatWidget extends Disposable {
 					credential: model.cred,
 					chatSessionId: webSessionId,
 					cancellationTokenSource: cts,
-					onToken: delta => { if (!cts.token.isCancellationRequested) { reply.text += delta; } },
+					onText: text => { if (!cts.token.isCancellationRequested) { reply.text = text; } },
 					web: true,
 					// UI-196: the chat's Thinking level (the website may set it with the message)
 					thinking: this.thinkingOf(webSessionId),
@@ -5963,12 +5944,12 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 
 		// CI-248: a long answer is not drawn again in full for every frame: the pause grows with what a drawing costs
 		const textDraw = streamSessionDisposables.add(new ThrottledDraw(aiContent, () => flushRender(false), 0));
-		const onToken = (delta: string) => {
+		const onText = (text: string) => {
 			if (finished) {
 				// UI-123: text of a stopped answer that arrives after Stop is not shown
 				return;
 			}
-			fullResponseText += delta;
+			fullResponseText = text;
 			textDraw.request();
 		};
 
@@ -5998,7 +5979,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				credential: cred,
 				chatSessionId: sessionId,
 				cancellationTokenSource: cts,
-				onToken,
+				onText,
 				// UI-196: the chat's Thinking level
 				thinking: this.thinkingOf(sessionId),
 				history,
@@ -6124,9 +6105,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * shown as "Tool Completed Successfully" before), and a call on a different ticket than the conversation's ticket is
 	 * flagged both to the user and to the model.
 	 */
-	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, onToken: (token: string) => void, web = false, chatSessionId?: string, extras?: IAnswerExtras, onUserNotes?: (notes: string[], modelCards?: IToolModelCards) => void, outcome?: { failed?: boolean; why?: string; note?: string; leftOutKey?: string; notRun?: INotRun; made?: Parameters<NonNullable<ICentralAsk['onMade']>>[0] }): Promise<string> {
+	private async _runChatToolCall(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, block: IAnswerPlace, web = false, chatSessionId?: string, extras?: IAnswerExtras, onUserNotes?: (notes: string[], modelCards?: IToolModelCards) => void, outcome?: IChatToolOutcome): Promise<string> {
+		const onToken = (t: string) => block.write(t);
 		// CI-175: shortened for display; the full parameters are kept with the answer (Copy copies all of them)
-		const formattedArgs = shownText(JSON.stringify(args, null, 2), t => cutHeadForChat(t, CHAT_TOOL_TEXT_MAX), extras?.fullTexts);
+		const formattedArgs = shownText(JSON.stringify(args, null, 2), t => cutHeadForChat(t, CHAT_TOOL_TEXT_MAX), block.fullTexts);
 		onToken(`\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${formattedArgs.split('\n').join('\n> ')}\n> \`\`\`\n`);
 		// CI-223: a chat from AnyAgent Web runs every tool like the computer (before: read tools only); the ticket of this
 		// window's focus is not the web chat's, so no "Different ticket" check there
@@ -6166,7 +6148,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					}
 					// UI-194: the website offers "Allow access…" for it too (the newest few per chat)
 					webPermissionAnswers.addLeftOut(`central:${chatSessionId}`, key);
-				}
+				},
+				ranAgain: outcome?.ranAgain
 			} : undefined;
 			let copyNotes: readonly string[] = [];
 			if (writesText(toolId)) {
@@ -6253,7 +6236,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const resultShown = formatToolResultForChat(prepared, CHAT_TOOL_TEXT_MAX);
 			const resultFull = formatToolResultForChat(prepared, Number.MAX_SAFE_INTEGER);
 			if (resultShown !== resultFull) {
-				extras?.fullTexts.push({ shown: resultShown, full: resultFull });
+				block.fullTexts.push({ shown: resultShown, full: resultFull });
 			}
 			onToken(`>\n> **Result:**\n> \`\`\`json\n> ${resultShown.split('\n').join('\n> ')}\n> \`\`\`\n${status}${note}\n\n`);
 			return prepared.text;
@@ -7142,7 +7125,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				entries: r.leftOut, who: 'Agent Central',
 				...(this.answerWorkspaceCode(sessionId) ? { workspace: this.answerWorkspaceCode(sessionId) } : {}),
 				project: (await this.centralCodingContext(sessionId)).allowedFolders.find(f => typeof args.cwd === 'string' ? args.cwd.startsWith(f) : true),
-				rerun: once => this.rerunWithAccess(sessionId, toolId, args, once)
+				rerun: once => this.rerunWithAccess(sessionId, toolId, args, once, ask.ranAgain)
 			}));
 		}
 		let error: string | undefined;
@@ -7152,20 +7135,28 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		return { content: [{ kind: 'text', value: r.text }], ...(error ? { toolResultError: error } : {}) };
 	}
 
-	/** CI-217: calls the user ran again after opening access, per chat: they reach the AI as normal tool results. */
+	/** CI-217: calls of ended answers the user ran again after opening access, per chat: they reach the AI as normal tool results. */
 	private readonly toolExchanges = new Map<string, IAgentToolExchange[]>();
 	/** CI-217: the chats whose answer is running now. */
 	private readonly runningAnswers = new Set<string>();
+
+	private keepToolExchanges(sessionId: string, exchanges: readonly IAgentToolExchange[]): void {
+		this.toolExchanges.set(sessionId, [...(this.toolExchanges.get(sessionId) ?? []), ...exchanges]);
+	}
 
 	/**
 	 * CI-217: runs a call again with the access the user just opened. The AI gets the new result as a normal tool call
 	 * with its result: in the next step of the running answer, or, when the answer has ended, in a short follow-up.
 	 */
-	private async rerunWithAccess(sessionId: string, toolId: string, args: Record<string, unknown>, once: readonly string[]): Promise<string> {
+	private async rerunWithAccess(sessionId: string, toolId: string, args: Record<string, unknown>, once: readonly string[], ranAgain?: (exchange: IAgentToolExchange) => boolean): Promise<string> {
 		const again = await this.runCentralCodingTool(toolId, args, CancellationToken.None, undefined, once, sessionId);
 		const text = again.content?.map(c => c.kind === 'text' ? c.value : '').join('') ?? '';
-		this.toolExchanges.set(sessionId, [...(this.toolExchanges.get(sessionId) ?? []), { name: toolId, args, text, ...(again.toolResultError ? { isError: true } : {}) }]);
-		if (this.runningAnswers.has(sessionId)) {
+		const exchange: IAgentToolExchange = { name: toolId, args, text, ...(again.toolResultError ? { isError: true } : {}) };
+		const taken = !!ranAgain?.(exchange);
+		if (!taken) {
+			this.keepToolExchanges(sessionId, [exchange]);
+		}
+		if (taken || this.runningAnswers.has(sessionId)) {
 			return 'Ran again. The AI gets the new result in its next step.';
 		}
 		if (this.inputField && !this.isStreaming && !this.isSending) {
@@ -7194,7 +7185,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		/** CI-161: the chat being answered (a memory written in it gets this chat as source) */
 		chatSessionId?: string;
 		cancellationTokenSource: CancellationTokenSource;
-		onToken: (token: string) => void;
+		/** Gets the whole text of the answer after every change. */
+		onText: (text: string) => void;
 		/** ANYAG-0573: a conversation from AnyAgent Web (read tools only, no ticket focus of this window) */
 		web?: boolean;
 		/** CI-146: the earlier turns of this conversation (see buildAgentCentralHistory) */
@@ -7232,16 +7224,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	private async executeLlmStreamRequestInner(options: Parameters<CenteredChatWidget['executeLlmStreamRequest']>[0]): Promise<AgentStopReason> {
 		const { providerId, modelId, prompt, apiKey, customUrl, cancellationTokenSource } = options;
 		// UI-185: the text shown so far (whether the answer has words after its last tool call)
-		let shown = '';
-		const onToken = (t: string) => {
-			shown += t;
-			options.onToken(t);
-		};
+		const shown = new AgentCentralAnswerText(options.onText, options.extras?.fullTexts);
 		const web = !!options.web;
 		if (options.extras && options.progress) {
 			// CI-216 / CI-223: "Waiting for your permission…" while a request of this answer waits
 			const progress = options.progress;
-			options.extras.onPermissionWait = waiting => { progress.waitingForPermission = waiting; options.onProgress?.(); };
+			let waits = 0;
+			options.extras.onPermissionWait = waiting => { waits += waiting ? 1 : -1; progress.waitingForPermission = waits > 0; options.onProgress?.(); };
 		}
 		// UI-196: the chat's Thinking level (Quick: a plain chat with a short prompt and no tools)
 		const think = thinkingSettings(options.thinking ?? DEFAULT_AGENT_CENTRAL_THINKING);
@@ -7279,16 +7268,16 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (routing?.active && allTools.some(t => t.name === EXPLORE_TOOL)) {
 			try { exploreFolders = (await this.centralCodingContext(options.chatSessionId)).allowedFolders; } catch { /* no folders */ }
 		}
-		const explore = routing && think.tools ? createCentralExplore({
+		const explore: ICentralAnswerHost['explore'] = routing && think.tools ? {
 			transport: this.requestService,
 			routing,
 			tools: allTools,
 			allowedFolders: exploreFolders,
 			runRead: (toolId, args, t) => isCodingTool(toolId) ? this.runCentralCodingTool(toolId, args, t) : this.languageModelToolsService.invokeTool({ callId: generateUuid(), toolId, parameters: args, context: undefined }, async text => Math.ceil(text.length / 4), t),
-			onToken,
 			onHelperStep: (model, what, failed, ms) => { options.progress?.addHelperRow(model, what, failed, ms); options.onProgress?.(); }
-		}) : undefined;
-		const tools = allTools.filter(t => t.name !== EXPLORE_TOOL || !!explore?.available);
+		} : undefined;
+		const canExplore = !!explore && centralExploreAvailable(explore);
+		const tools = allTools.filter(t => t.name !== EXPLORE_TOOL || canExplore);
 		// CI-215 (ANYAG-0926): the model knows which model and key answer (with automatic choice: the main model)
 		const identity = modelIdentityLine({ model: modelId, keyName: options.credential?.name, providerId, ownServer: options.ownServer ?? isOwnServerKey(options.credential), auto: !!routing?.active });
 		// UI-187 (ANYAG-0915): the language of the user's newest message: every message AnyAgent adds names it
@@ -7299,10 +7288,57 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// "Standard can look it up") and no tools; Standard / Deep the whole prompt with the identity line (CI-215)
 		const parts = centralRequestParts(think.level, { fullSystemPrompt: systemPrompt, identity, languageRule, tools, request: userText, context: intentContextOf(options.history) });
 		systemPrompt = parts.systemPrompt;
-		// CI-167: a repeated read is not run again; building raises the step limit. UI-187: also file ranges inside one
-		// already read (one re-read when the earlier result was shortened), and calls that bring nothing new end the reading
-		const repeats = new AgentCentralRepeatedReads(codingOn ? AGENT_CODING_COMPACTION : undefined, languageRule);
 		const claimGuard = options.extras?.claimGuard ?? new AgentCentralClaimGuard();
+		// CI-205: the reference check of the AI Agent card (CI-201): the answer's paths and code names are looked up in the
+		// project maps of Agent Central's folders (no model call); wrong ones go back to the AI (at most twice). CI-223: also on the web.
+		let refFolders: readonly string[] = [];
+		const userNotes: string[] = [];
+		const modelCards: IToolModelCards[] = [];
+		// AI-07: what belongs to one conversation with the model is in agentCentralConversation.ts; this answer has one
+		const answer = new AgentCentralAnswer({
+			shown,
+			claimGuard,
+			progress: options.progress,
+			onProgress: options.onProgress,
+			extras: options.extras,
+			maxSteps: centralMaxSteps,
+			shortened: codingOn ? AGENT_CODING_COMPACTION : undefined,
+			languageRule,
+			explore,
+			// UI-196: no answer checks in Quick
+			references: !parts.answerChecks ? undefined : {
+				lookUp: async query => {
+					const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
+					const ctx = await this.centralCodingContext(options.chatSessionId);
+					refFolders = ctx.allowedFolders;
+					return service.checkReferences(ctx, query);
+				},
+				folders: () => refFolders,
+				ignore: [...allTools.map(t => t.name), ...codeWordsOf([prompt, ...(options.history ?? []).filter(m => m.role === 'user').map(m => m.text)].join('\n'))]
+			},
+			runTool: (call, token, block, outcome) => {
+				// CI-218: a tool used in this chat keeps its group sent in the chat's next answers
+				rememberGroups(groupsOfTools([call.name]));
+				return this._runChatToolCall(call.id, call.name, call.args, token, block, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
+			},
+			// CI-217: calls the user ran again after opening access reach the AI as normal tool results
+			keepToolExchanges: exchanges => {
+				if (options.chatSessionId) {
+					this.keepToolExchanges(options.chatSessionId, exchanges);
+				}
+			},
+			takeToolExchanges: () => {
+				const sid = options.chatSessionId;
+				const q = sid ? this.toolExchanges.get(sid) ?? [] : [];
+				if (sid) {
+					this.toolExchanges.delete(sid);
+				}
+				return q;
+			},
+			onImagesRefused: options.onImagesRefused
+		});
+		const worker = answer.makeWorker('', 'executor');
+		const onToken = (t: string) => worker.write(t);
 		// CI-196: the answer is judged by meaning (it replaced the CI-172 / CI-173 word lists); at most twice back to work
 		let checkSentBack = 0;
 		// UI-187: at most one correction round per answer, and only for a claim quoted from the answer itself
@@ -7348,40 +7384,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			onToken(`\n\n${centralCheckMissingLine(verdict)}`);
 			return subUsage;
 		};
-		// CI-205: the reference check of the AI Agent card (CI-201): the answer's paths and code names are looked up in the
-		// project maps of Agent Central's folders (no model call); wrong ones go back to the AI (at most twice). CI-223: also on the web.
-		let refFolders: readonly string[] = [];
-		// CI-214: names and paths this answer's tool results showed are real (never sent back)
-		const seenInResults = new SeenInToolResults();
-		// CI-214: where the text of the current step starts in `shown` (an answer sent back is replaced by the next one)
-		let stepTextStart = 0;
-		// UI-196: no answer checks in Quick
-		const checkReferences = !parts.answerChecks ? undefined : createCentralReferenceCheck({
-			lookUp: async query => {
-				const service = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
-				const ctx = await this.centralCodingContext(options.chatSessionId);
-				refFolders = ctx.allowedFolders;
-				return service.checkReferences(ctx, query);
-			},
-			folders: () => refFolders,
-			ignore: [...allTools.map(t => t.name), ...codeWordsOf([prompt, ...(options.history ?? []).filter(m => m.role === 'user').map(m => m.text)].join('\n'))],
-			onRow: (label, full, ms) => { options.progress?.addReferenceRow(label, full, ms); options.onProgress?.(); },
-			onToken,
-			seen: seenInResults
-		});
-		// CI-215: files claimed as done need a commit / diff / file change of this answer's tool results; an estimate must add up
-		const changeEvidence = new ChangeEvidence();
-		const checkAccuracy = createCentralAccuracyCheck({
-			evidence: changeEvidence,
-			// a row only when something was flagged: the warning row
-			onRow: (label, full, ms) => { options.progress?.addReferenceRow(label, full, ms, 'warning'); options.onProgress?.(); },
-			onToken,
-			languageRule
-		});
-		const userNotes: string[] = [];
-		const modelCards: IToolModelCards[] = [];
-		let step = 0;
-		if (explore?.available) {
+		if (canExplore) {
 			systemPrompt += `\n\n${EXPLORE_GUIDANCE}`;
 		}
 		const result = await runAgentLoop(this.requestService, {
@@ -7389,7 +7392,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			systemPrompt,
 			userMessage: prompt,
 			// CI-193: several explore calls of one step run at the same time
-			...(explore?.available ? { parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {}),
+			...(canExplore ? { parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {}),
 			userImages: options.images,
 			history: options.history,
 			tools: parts.tools,
@@ -7411,49 +7414,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			// CI-188: long coding answers: older large tool results are shortened, the newest stay full
 			...(codingOn ? { compactOlderToolResults: AGENT_CODING_COMPACTION } : {})
 		}, {
-			invokeTool: async (call, token, budget) => {
-				// UI-212: an action of the answer being tried again is not done twice
-				const already = options.extras?.doneBefore?.take(call);
-				if (already) {
-					return { text: already };
-				}
-				if (call.name === EXPLORE_TOOL && explore) {
-					// CI-193: the helper on the Fast model, with Agent Central's own read tools and folders
-					const o = await explore.invoke(call, token, budget);
-					claimGuard.recordCall(call.name, o.text, !!o.isError);
-					seenInResults.add(o.text, !!o.isError, call.args);
-					changeEvidence.add(call.name, call.args, o.text, !!o.isError);
-					return o;
-				}
-				const repeated = repeats.checkCall(call.name, call.args, step);
-				if (repeated?.kind === 'block') {
-					claimGuard.recordCall(call.name, repeated.text, true);
-					// UI-187: calls in a row that bring nothing new: a note, then the loop changes the approach (CI-247)
-					const reminder = this.centralNoProgressReminder(repeats, call.name, repeated.text, true, options.progress, options.onProgress, false, call.args);
-					return { text: reminder ? `${repeated.text}\n\n${reminder}` : repeated.text, blocked: repeated.text, notRun: { by: 'skipped' } };
-				}
-				// CI-218: a tool used in this chat keeps its group sent in the chat's next answers
-				rememberGroups(groupsOfTools([call.name]));
-				const outcome: { failed?: boolean; why?: string; note?: string; leftOutKey?: string; notRun?: INotRun; made?: Parameters<NonNullable<ICentralAsk['onMade']>>[0] } = { why: call.why };
-				const text = await this._runChatToolCall(call.id, call.name, call.args, token, onToken, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
-				repeats.ran(call.name, call.args, text, step, !!outcome.failed);
-				seenInResults.add(text, !!outcome.failed, call.args);
-				changeEvidence.add(call.name, call.args, text, !!outcome.failed);
-				// a failed call is not a successful change (counted like a call that did not run)
-				claimGuard.recordCall(call.name, text, !!outcome.failed, { args: call.args, files: outcome.made?.changedFiles, commits: outcome.made?.commits });
-				// UI-185: a read loop (one small piece at a time) gets a reminder to answer now, after the result the model reads
-				const reminder = repeats.readLoopReminder(call.name, call.args);
-				if (reminder) {
-					options.progress?.addReferenceRow('Reminder to the AI: it has enough to answer, answer now', reminder, 0);
-					options.onProgress?.();
-				}
-				// CI-247: a re-read of content the model no longer has is no repeat
-				const noProgress = repeated && !repeated.counts ? undefined : this.centralNoProgressReminder(repeats, call.name, text, !!repeated?.counts, options.progress, options.onProgress, !!reminder, call.args);
-				// UI-187: a re-read of a shortened result says so
-				const notes = [repeated?.kind === 'reread' ? repeated.text : undefined, reminder, noProgress].filter((n): n is string => !!n);
-				const forModel = notes.length ? `${text}\n\n${notes.join('\n\n')}` : text;
-				return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(outcome.note ? { note: outcome.note } : {}), ...(outcome.leftOutKey ? { leftOutKey: outcome.leftOutKey } : {}), ...(outcome.failed && outcome.notRun ? { notRun: outcome.notRun } : {}), ...(outcome.failed ? {} : outcome.made) };
-			},
+			invokeTool: worker.invokeTool,
 			// CI-172: an answer with a typed tool record (structural) is sent back once; CI-196: then the check by meaning
 			// UI-196: Quick has no answer checks
 			onAnswer: !parts.answerChecks ? undefined : async (text, budget, token) => {
@@ -7462,78 +7423,24 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					onToken(`\n\n${FAKE_CLAIM_NUDGE_SHOWN}\n\n`);
 					return nudge;
 				}
-				// CI-205: first the references (free); an answer sent back for them is not judged by the model this time
-				const refs = await checkReferences?.(text, budget, token);
-				if (refs?.retry) {
-					// CI-214: the corrected answer takes the place of this one and its "sent back" line (not a second summary)
-					claimGuard.replaceSentBack(shown.slice(stepTextStart));
-					return refs;
-				}
-				// CI-215: then done claims without evidence and estimates that do not add up (free, one round)
-				const accuracy = checkAccuracy(text, budget);
-				if (accuracy?.retry) {
-					claimGuard.replaceSentBack(shown.slice(stepTextStart));
-					return accuracy;
-				}
-				return checkAnswer(text, budget, token);
+				const wrong = await worker.checkText(text, token, budget);
+				return wrong ? { retry: wrong, backToTools: true } : checkAnswer(text, budget, token);
 			},
-			stepLimit: () => repeats.stepLimit(centralMaxSteps),
+			stepLimit: () => answer.stepLimit(),
 			// CI-247: the calls only repeat what the AI already read: one change of approach, then (UI-187) tools off and it answers
-			noProgress: { once: true, repeated: () => repeats.repeated, restart: () => repeats.approachChanged(), bind: holds => repeats.bind(holds) },
-			// CI-217: calls the user ran again after opening access reach the AI as normal tool results
-			takeToolExchanges: () => {
-				const sid = options.chatSessionId;
-				const q = sid ? this.toolExchanges.get(sid) ?? [] : [];
-				if (sid) {
-					this.toolExchanges.delete(sid);
-				}
-				return q;
-			},
+			noProgress: { once: true, ...worker.noProgress },
+			takeToolExchanges: worker.takeToolExchanges,
 			// UI-190: the loop asked the AI to fix a wrong change first: its next answer takes the place of this one
-			onAnswerSentBack: () => claimGuard.replaceSentBack(shown.slice(stepTextStart)),
-			onEvent: e => {
-				if (e.kind === 'step_start') {
-					step = e.step;
-					stepTextStart = shown.length;
-				}
-				if (options.progress) {
-					// UI-154: the limit grows while the answer builds (CI-167)
-					options.progress.stepLimit = repeats.stepLimit(centralMaxSteps);
-					options.progress.handle(e);
-					options.onProgress?.();
-				}
-				if (e.kind === 'intent' && options.extras) {
-					// UI-188: the plan and its timeline (drawn above the answer, saved with it)
-					options.extras.intent = e.timeline;
-					options.extras.onIntent?.();
-				}
-				if (e.kind === 'tool_result' && !e.outcome.blocked && !e.outcome.notRun && !e.call.argsProblem) {
-					options.extras?.done.push({ name: e.call.name, args: e.call.args, text: e.outcome.text, ...(e.outcome.isError ? { isError: true } : {}), ...(e.outcome.protected ? { protected: true } : {}) });
-				}
-				if (e.kind === 'text_delta') {
-					onToken(e.text);
-				} else if (e.kind === 'tool_result' && e.call.argsProblem) {
-					// CI-175: the call was not run (its arguments were not valid JSON): the reason, the parser's error and what was sent
-					claimGuard.recordCall(e.call.name, e.outcome.text, true);
-					onToken(toolArgsProblemForChat(e.call.name, e.call.argsProblem, options.extras?.fullTexts));
-				} else if (e.kind === 'notice' && wrapUpRowLabel(e.text)) {
-					// UI-185: the wrap-up message was sent / the tools were turned off for the last steps (a row in the steps)
-					options.progress?.addReferenceRow(wrapUpRowLabel(e.text)!, e.text, 0);
-					options.onProgress?.();
-				} else if (e.kind === 'notice' && e.text === IMAGES_NOT_SUPPORTED_NOTICE) {
-					// UI-145: one plain sentence in the answer; the images stay in the input
-					onToken(`*${IMAGES_NOT_SUPPORTED_NOTICE}*\n\n`);
-					options.onImagesRefused?.();
-				}
-			}
-		}, cancellationTokenSource.token);
+			onAnswerSentBack: worker.onAnswerSentBack,
+			onEvent: worker.onEvent
+		}, cancellationTokenSource.token).finally(() => worker.end());
 		if (result.stopReason === 'error') {
 			throw unreachableFrom(result) ?? new Error(result.error || 'The AI model call failed.');
 		}
 		// UI-185: stopped at the step limit with no words after the last tool call: one call without tools writes the
 		// conclusion from what was read (a failed call leaves the step limit line alone, as before)
 		// UI-187: stopped while still asking for tools: its last words are not an answer
-		const conclusion = (needsConclusionCall(result.stopReason, shown, !!result.stalled) || !!result.endedAskingTools) && !cancellationTokenSource.token.isCancellationRequested
+		const conclusion = (needsConclusionCall(result.stopReason, shown.text, !!result.stalled) || !!result.endedAskingTools) && !cancellationTokenSource.token.isCancellationRequested
 			? await this.writeCentralConclusion(mainProvider, prompt, result.progress, options.progress, options.onProgress, cancellationTokenSource.token, languageRule)
 			: undefined;
 		if (conclusion) {
@@ -7569,10 +7476,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 		if (result.stopReason === 'max_steps') {
 			// CI-146: never stop silently; "continue" goes on (the next message carries this conversation)
-			onToken(`\n\n${agentCentralStepLimitMessage(result.steps, repeats.isBuilding, !!conclusion, isMostlyChinese(options.extras?.userWords ?? prompt))}`);
+			onToken(`\n\n${agentCentralStepLimitMessage(result.steps, answer.isBuilding, !!conclusion, isMostlyChinese(options.extras?.userWords ?? prompt))}`);
 		} else if (result.stopReason === 'timeout' && limits.timeLimitMs) {
 			// CI-212: own server: stopped at the time limit (the answer above, if any, is from what was read)
-			onToken(`\n\n${agentCentralTimeLimitMessage(limits.timeLimitMs, !!conclusion || !!splitAnswerAndSteps(shown).answer.trim(), isMostlyChinese(options.extras?.userWords ?? prompt))}`);
+			onToken(`\n\n${agentCentralTimeLimitMessage(limits.timeLimitMs, !!conclusion || !!splitAnswerAndSteps(shown.text).answer.trim(), isMostlyChinese(options.extras?.userWords ?? prompt))}`);
 		}
 		if (result.emptyAnswer && !conclusion) {
 			// CI-165: the model replied with nothing twice after using tools (it was told once to go on)
@@ -7617,22 +7524,6 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		progress?.addConclusionRow(provider.model, error, Date.now() - started);
 		onProgress?.();
 		return text;
-	}
-
-	/**
-	 * UI-187: after each tool call of an Agent Central answer: several calls in a row that brought nothing new get a
-	 * note (returned, for the model, with a row in the steps); `already`: another reminder was given
-	 * for this call. CI-247: when the model still goes on, the loop changes the approach once, then turns the tools off.
-	 */
-	private centralNoProgressReminder(repeats: AgentCentralRepeatedReads, toolId: string, text: string, blocked: boolean, progress: AgentCentralProgress | undefined, onProgress: (() => void) | undefined, already = false, args?: unknown): string | undefined {
-		const action = repeats.afterCall(toolId, text, blocked, args);
-		if (action !== 'remind' || already) {
-			return undefined;
-		}
-		const reminder = repeats.noProgressReminder;
-		progress?.addReferenceRow(repeats.noProgressRow, reminder, 0);
-		onProgress?.();
-		return reminder;
 	}
 
 	/**
