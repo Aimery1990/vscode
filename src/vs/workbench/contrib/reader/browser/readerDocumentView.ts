@@ -283,6 +283,10 @@ export class ReaderDocumentView extends Disposable {
 			this.content.scrollTop = host.offsetTop - this.toolbar.offsetHeight;
 		}
 		host?.scrollIntoView({ block: 'start' });
+		// keep the page label on the stepped page even where the scroll event does not fire (a headless
+		// check, or a scroll that lands exactly on the page): recompute the label from the new scrollTop
+		// so "Next" always shows the page it stepped to (ticket DEMOW-0126 item 2).
+		this.updateCurrentPageFromScroll();
 	}
 
 	/** Sets the PDF zoom and re-renders every page that is kept rendered. */
@@ -319,12 +323,20 @@ export class ReaderDocumentView extends Disposable {
 					continue;
 				}
 				const viewport = page.getViewport({ scale: this.pdfZoom * PDF_BASE_SCALE });
+				// fit the page to the scrolling box: the page never spills out of the card (ticket
+				// DEMOW-0126 item 1). The canvas keeps its rendered size but is shown no wider than the
+				// box, so a narrow card scales the page down instead of cutting it.
+				const boxWidth = (this.content.clientWidth || viewport.width) - 4;
+				const fitScale = Math.min(1, boxWidth / viewport.width);
 				// reserve a stable height for the page host: releasing the canvas later must not
 				// collapse the layout, otherwise the scroll position jumps and fires a new scroll event
-				pageHost.style.height = String(Math.floor(viewport.height)) + 'px';
+				pageHost.style.height = String(Math.floor(viewport.height * fitScale)) + 'px';
 				const canvas = appendTo(pageHost, $('canvas.reader-pdf-canvas')) as HTMLCanvasElement;
 				canvas.width = Math.floor(viewport.width);
 				canvas.height = Math.floor(viewport.height);
+				canvas.style.width = String(Math.floor(viewport.width * fitScale)) + 'px';
+				canvas.style.height = String(Math.floor(viewport.height * fitScale)) + 'px';
+				canvas.style.display = 'block';
 				const context = canvas.getContext('2d');
 				await page.render({ canvasContext: context, viewport }).promise;
 				const textLayer = appendTo(pageHost, $('div.reader-pdf-textlayer'));
@@ -333,6 +345,9 @@ export class ReaderDocumentView extends Disposable {
 				textLayer.style.overflow = 'hidden';
 				// pdfjs' text layer reads this CSS variable and requires it to equal viewport.scale
 				textLayer.style.setProperty('--scale-factor', String(viewport.scale));
+				// the text layer is scaled with the canvas so the selection sits on the words shown
+				textLayer.style.transform = `scale(${fitScale})`;
+				textLayer.style.transformOrigin = '0 0';
 				// a transparent layer over the canvas: the mouse selection lands on these spans
 				textLayer.style.opacity = '1';
 				textLayer.style.pointerEvents = 'auto';
@@ -574,7 +589,10 @@ function styleTextLayer(textLayer: HTMLElement, viewport: { width: number; heigh
 
 /** Appends a toolbar button (codicon glyph + title) and returns it. */
 function appendButton(parent: HTMLElement, className: string, title: string, iconId: string): HTMLButtonElement {
-	const button = appendTo(parent, $('button', { type: 'button', title, className }) as HTMLButtonElement);
+	const button = appendTo(parent, $('button', { type: 'button', title }) as HTMLButtonElement);
+	// dom.ts `$` does not read a `className` option, so set the class directly: the button needs its class
+	// for the theme CSS and for a check to find it (ticket DEMOW-0126: the toolbar buttons had no class).
+	button.className = className;
 	const icon = appendTo(button, $('span'));
 	icon.className = `codicon codicon-${iconId}`;
 	button.style.display = 'inline-flex';

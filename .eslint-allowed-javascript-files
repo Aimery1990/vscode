@@ -171,3 +171,4 @@ src/vs/workbench/contrib/reader/browser/media/pdf.worker.min.js
 .tmp-pdf-test/reader_chat_note_check.mjs
 .tmp-pdf-test/reader_tts_note_check.mjs
 .tmp-pdf-test/reader_pdf_text_check.mjs
+.tmp-pdf-test/reader_pdf_page_check.mjs
