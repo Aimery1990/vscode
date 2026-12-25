@@ -71,11 +71,22 @@ try {
 	};
 
 	// --- Markdown renders once: a heading, bold text, separated paragraphs ---
-	await openAndShow(`${CODE}-0001`);
-	await sleep(10000);
+	// open the Markdown ticket by clicking its row in the Workspaces tree (the quick input of openTicket
+	// is not reliable for the first ticket in a headless run), then wait until its Reader card shows
+	await page.locator(`.monaco-list-row:has-text("${CODE}-0001"), [role="treeitem"]:has-text("${CODE}-0001")`).first().click({ timeout: 6000 }).catch(() => { });
+	let mdCardReady = false;
+	for (let i = 0; i < 12 && !mdCardReady; i++) {
+		mdCardReady = await evalRetry(() => [...document.querySelectorAll('.reader-widget[data-reader-widget]')].some(e => e.getBoundingClientRect().width > 0 && e.querySelector('.reader-doc-markdown')));
+		if (!mdCardReady) { await sleep(1500); }
+	}
+	await evalRetry(() => {
+		const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
+		roots.at(-1)?.scrollIntoView({ block: 'center' });
+	});
+	await sleep(1000);
 	await rec('markdownDiag', () => evalRetry(() => {
 		const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
-		const r = roots.at(-1);
+		const r = roots.find(x => x.querySelector('.reader-doc-markdown')) ?? roots.at(-1);
 		const md = r?.querySelector('.reader-doc-markdown');
 		const content = r?.querySelector('.reader-doc-content');
 		return {
@@ -89,7 +100,7 @@ try {
 	}));
 	await rec('markdown', () => evalRetry(() => {
 		const roots = [...document.querySelectorAll('.reader-widget[data-reader-widget]')].filter(e => e.getBoundingClientRect().width);
-		const r = roots.at(-1);
+		const r = roots.find(x => x.querySelector('.reader-doc-markdown')) ?? roots.at(-1);
 		const md = r?.querySelector('.reader-doc-markdown');
 		const h1 = md?.querySelector('h1');
 		const bold = md?.querySelector('strong, b');
