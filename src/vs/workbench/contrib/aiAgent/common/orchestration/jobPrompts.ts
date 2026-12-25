@@ -69,7 +69,13 @@ export interface IMaterial {
 	readonly shell?: string;
 	/** The programs a command can use, with their versions. */
 	readonly programs?: string;
+	/** The folder the commands run in. */
+	readonly folder?: string;
+	/** The same folder when a command has to go there first (the program puts it in front). */
+	readonly goTo?: string;
 }
+
+const placeOfCommands = (m: IMaterial) => m.folder ?? 'the project folder';
 
 /** A test case as the Verifier wrote it. */
 export interface ICaseDraft {
@@ -118,7 +124,7 @@ function casesParts(job: IJob, t: IJobTask, step: IJobStep, m: IMaterial): strin
 		...m.files.map(f => section(`FILE ${f.path} (as it is now)`, f.text)),
 		...m.missing.map(f => section(`FILE ${f} (as it is now)`, '(not there yet)')),
 		section('WHAT YOU MAY USE', [
-			m.shell ? `command, file, look\nCommands run in the project folder with ${m.shell}.${m.programs ? ` There are: ${m.programs}` : ''}` : 'file, look (no commands here)',
+			m.shell ? `command, file, look\nCommands run in ${placeOfCommands(m)} with ${m.shell}.${m.programs ? ` There are: ${m.programs}` : ''}` : 'file, look (no commands here)',
 			m.commands.length ? `Tests of the project: ${m.commands.join(', ')}` : ''
 		].filter(x => x).join('\n'))
 	];
@@ -498,7 +504,7 @@ function pointCheckParts(job: IJob, document: string, points: readonly string[],
 		theRequest(job), theRules(job), ...documentParts(m.documents, 'DOCUMENT '),
 		...m.files.map(f => section(`FILE ${f.path} (as it is now)`, f.text)),
 		section('MORE FILES OF THE WORK (read them when a point needs them)', m.missing.join('\n')),
-		section('WHERE COMMANDS RUN', `The project folder, with ${m.shell}.${m.programs ? ` There are: ${m.programs}` : ''}`),
+		section('WHERE COMMANDS RUN', `${m.folder ?? 'The project folder'}, with ${m.shell}.${m.programs ? ` There are: ${m.programs}` : ''}`),
 		section(`YOUR POINTS, of ${document}`, points.join('\n'))
 	];
 }

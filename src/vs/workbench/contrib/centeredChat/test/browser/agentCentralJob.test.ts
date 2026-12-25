@@ -18,7 +18,7 @@ import { AgentCentralAnswer } from '../../browser/agentCentralConversation.js';
 import { CentralAnswerJob, centralJobHost, centralPlaceOf, ICentralJobDeps, runCentralJob } from '../../browser/agentCentralJob.js';
 import { AgentCentralAnswerText } from '../../common/agentCentralAnswerText.js';
 import { AgentCentralClaimGuard } from '../../common/agentCentralClaimGuard.js';
-import { FolderSign, JobFolders } from '../../common/agentCentralJobFolders.js';
+import { FolderSign, JobFolders } from '../../../aiAgent/browser/orchestration/jobFolders.js';
 import { AgentCentralProgress } from '../../common/agentCentralProgress.js';
 
 type Args = Record<string, unknown>;
@@ -260,7 +260,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		const host = await centralJobHost({ ...b.deps, loop: { ...b.deps.loop, tools: [...b.deps.loop.tools, ...[explore, 'anyagent_run_component', LIST].map(tool)] } }, b.store);
 		const call = (name: string, args: Args = {}) => host.changes({ id: '1', name, args });
 		assert.deepStrictEqual([call(READ), call(explore), call(WRITE, { path: 'a' }), call(COMMAND, { command: 'ls' }), call(COMMAND, { command: 'touch a' }), call(TICKET)], [undefined, undefined, 'files', undefined, 'files', 'other']);
-		assert.deepStrictEqual([host.readTools.map(t => t.name), host.points, host.runCheck, /The folder is (.*)$/.exec(host.shell!)?.[1]], [[READ, LIST], undefined, undefined, '/p']);
+		assert.deepStrictEqual([host.readTools.map(t => t.name), host.points, host.runCheck], [[READ, LIST], undefined, undefined]);
 		// (what the program reads for the plan and the tests is known as protected too, before anything is saved)
 		const looked: string[] = [];
 		b.deps.protection.judge = async c => { looked.push(c.tool); return false; };
@@ -282,29 +282,30 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		const { coding } = b.deps;
 		const host = await centralJobHost({ ...b.deps, coding: { ...coding!, run: async (tool, args, c, t) => { ran.push([tool, args.path ?? args.command, c.allowedFolders[0]]); return coding!.run(tool, args, c, t); } } }, b.store);
 		const none = CancellationToken.None;
-		assert.strictEqual(host.runCheck, undefined, 'the user allowed commands in the project, not in the workspace');
+		assert.strictEqual(typeof host.runCheck, 'function', 'the user allowed commands in one of the folders: each one is checked for the folder it runs in');
 		assert.strictEqual(await host.readFile('src/price.js', none), 'return sum;');
-		assert.match(host.shell!, /\. The folder is \/shop \(the others: \/ws, \/other\)$/);
 		assert.strictEqual(await host.readFile('README.md', none), 'Other');
 		ran.length = 0;
-		await host.runCheck!('npm test', 5, none);
+		await host.runCheck!('cd /shop && npm test', 5, none);
 		await host.read({ id: '1', name: READ, args: { path: 'src/price.js' } }, none);
 		await host.read({ id: '2', name: READ, args: { path: 'new.js' } }, none);
 		for (const folder of ['src', '/ws/x', undefined]) {
 			await host.read({ id: '3', name: LIST, args: folder ? { folder } : {} }, none);
 		}
-		assert.deepStrictEqual([asked.at(-1), ran.filter(r => !JSON.stringify([r]).includes(READ))], [['/shop', '/ws', '/other'], [[COMMAND, 'npm test', '/shop'], '/shop/src/price.js', 'new.js', '/shop/src', '/ws/x', undefined]]);
+		assert.deepStrictEqual([asked.at(-1), ran.filter(r => !JSON.stringify([r]).includes(READ))], [['/shop', '/ws', '/other'], [[COMMAND, 'cd /shop && npm test', '/shop'], '/shop/src/price.js', 'new.js', '/shop/src', '/ws/x', undefined]]);
 	});
 
-	test('the tests of the files of a plan are looked for where the files are, and from then on the folder of the commands stays', async () => {
+	test('the tests of the files of a step are looked for where the files are, and run there', async () => {
 		const npm = JSON.stringify({ scripts: { test: 'node --test' } });
 		const ctx: ICodingToolContext = { allowedFolders: ['/ws', '/shop', '/other'], permissions: [], who: 'Agent Central', whereToAdd: '' };
 		const b = open({ work: [], files: { '/shop/src/price.js': 'return sum;', '/shop/package.json': npm, '/other/lib/tax.js': 'return 1;', '/other/package.json': npm }, over: { access: async () => ctx } });
 		const host = await centralJobHost(b.deps, b.store);
 		const none = CancellationToken.None;
-		const { commands } = await host.testsOf(['src/price.js', 'lib/tax.js'], none);
-		await host.readFile('src/price.js', none);
-		assert.deepStrictEqual([commands, /The folder is (\S+)/.exec(host.shell!)![1]], [['cd /shop && npm run test', 'npm run test'], '/other']);
+		const of = async (...paths: string[]) => { const { commands, folder } = await host.testsOf(paths, none); return [commands, folder]; };
+		assert.deepStrictEqual([await of('src/price.js'), await of('lib/tax.js'), await of('src/price.js', 'new.js'), await of('src/price.js', 'lib/tax.js'), await of()], [
+			[['npm run test'], '/shop'], [['npm run test'], '/other'], [['npm run test'], '/shop'], [['npm run test', 'cd /other && npm run test'], '/shop'], [['npm run test'], '/other']
+		]);
+		assert.strictEqual(host.commandsRunIn, undefined, 'the user can change the folders while the answer runs: every test says where it runs');
 	});
 
 	test('before a plan names a file, the work is where the AI reads, and rather where it changes something', async () => {
@@ -317,7 +318,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 				await worker.invokeTool({ id: path, name, args: { path, content: 'x' } }, CancellationToken.None);
 			}
 			worker.dispose();
-			return /The folder is (\S+)/.exec(host.shell!)![1];
+			return (await host.testsOf([], CancellationToken.None)).folder;
 		};
 		assert.deepStrictEqual([await folderAfter(), await folderAfter([READ, '/shop/a.js']), await folderAfter([READ, '/shop/none.js']), await folderAfter([WRITE, '/other/c.js'], [READ, '/shop/a.js'])], ['/ws', '/shop', '/ws', '/other']);
 	});
@@ -330,7 +331,9 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 			first(), first(['/shop/a', Read]), first(['/shop/a', Changed], ['/other/b', Read]), first(['/shop/a', Named], ['/other/b', Changed]), first(['/shop/a', Read], ['/other/b', Read]), first(['b', Named], ['/shopping/b', Named])
 		].map(f => f.inOrder[0]), ['/ws', '/shop', '/shop', '/shop', '/other', '/ws']);
 		const told = first(['/shop/a', Read]);
-		assert.deepStrictEqual([told.tell(), (told.saw('/other/b', Named), told.inOrder), told.places('x/y.js'), told.places('/z.js')], ['/shop', ['/shop', '/ws', '/other'], ['/shop/x/y.js', '/ws/x/y.js', '/other/x/y.js'], ['/z.js']]);
+		assert.deepStrictEqual([told.inOrder, told.places('x/y.js'), told.places('/z.js')], [['/shop', '/ws', '/other'], ['/shop/x/y.js', '/ws/x/y.js', '/other/x/y.js'], ['/z.js']]);
+		assert.deepStrictEqual([told.of([]), told.of(['new.js']), told.of(['/other/a', '/ws/b', '/other/c']), told.of(['/ws/a', '/other/b'])], ['/shop', '/shop', '/other', '/ws'], 'where most of these files are');
+		told.saw('/other/b', Named);
 		all = ['/ws', '/other'];
 		assert.deepStrictEqual(told.inOrder, ['/other', '/ws'], 'the user took the folder away');
 		all = ['/ws', '/ws/tools'];

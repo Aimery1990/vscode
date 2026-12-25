@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
-import { isWindows } from '../../../../../base/common/platform.js';
+import { isMacintosh, isWindows } from '../../../../../base/common/platform.js';
 import { env as processEnv } from '../../../../../base/common/process.js';
 import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
 import { IWriteLimit } from '../../../../../platform/git/common/writeLimit.js';
@@ -33,6 +33,25 @@ const OUTPUT_MAX = 6000;
 /** Of the shorter one of the two outputs, which comes last: the end of the text then shows how both ended. */
 const SHORTER_OUTPUT_MAX = 700;
 
+/** What somebody has to know who writes a command for a test. */
+export const SHELL_OF_TESTS = isWindows ? 'cmd on Windows' : `bash on ${isMacintosh ? 'macOS (no "timeout", no GNU options)' : 'Linux'}`;
+
+/** A path as a command has it. */
+export const quoted = (path: string) => /^[\w./\\:@+-]+$/.test(path) ? path : isWindows ? `"${path}"` : `'${path.replace(/'/g, `'\\''`)}'`;
+
+/** The command with the folder it has to run in (undefined: it runs there by itself), unless it says it. */
+export function commandIn(folder: string | undefined, command: string): string {
+	return folder === undefined || goesTo(command, folder) ? command : `cd ${isWindows ? '/d ' : ''}${quoted(folder)} && ${command}`;
+}
+
+const goesTo = (command: string, folder: string) => new RegExp(`^\\s*cd\\s+(?:/d\\s+)?["']?${escapeRegExpCharacters(folder)}(?=["'\\s;&\\\\/]|$)`).test(command);
+
+/** The folder a command goes to comes first: it is the project whose permissions count. */
+function inItsFolder(ctx: ICodingToolContext, command: string): ICodingToolContext {
+	const folder = ctx.allowedFolders.filter(f => goesTo(command, f)).sort((a, b) => b.length - a.length)[0];
+	return folder === undefined ? ctx : { ...ctx, allowedFolders: [folder, ...ctx.allowedFolders.filter(f => f !== folder)] };
+}
+
 export interface ICheckCommandDeps {
 	/** ICodingToolsService.run. The host keeps the call in the log (role: verifier) and holds copies for its restore points (`ctx.restore`). */
 	run(tool: string, args: Record<string, unknown>, ctx: ICodingToolContext, token: CancellationToken): Promise<ICodingToolRun>;
@@ -57,7 +76,7 @@ export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runC
 		if (kind === 'high') {
 			return notRun(`A test may not do this: it ${reason}.`);
 		}
-		const base = deps.context();
+		const base = inItsFolder(deps.context(), command);
 		const limit = base.limit && new SilentLimit(base.limit);
 		const ctx: ICodingToolContext = {
 			...base, limit, protectedWaitMs: 0, byProgram: true, shell: 'bash',

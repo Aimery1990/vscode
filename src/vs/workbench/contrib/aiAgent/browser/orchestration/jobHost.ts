@@ -129,7 +129,9 @@ export interface IJobHost {
 	/** The text of a file; undefined: there is none, or it may not be read. Never asks the user. */
 	readFile(path: string, token: CancellationToken): Promise<string | undefined>;
 	/** The tests that name one of these files, and the test commands the project has. No model call. */
-	testsOf(paths: readonly string[], token: CancellationToken): Promise<{ readonly files: readonly string[]; readonly commands: readonly string[] }>;
+	testsOf(paths: readonly string[], token: CancellationToken): Promise<{ readonly files: readonly string[]; readonly commands: readonly string[]; readonly folder?: string }>;
+	/** Where the commands of test cases run when they do not say it themselves; undefined: that can change, so they always say it. */
+	readonly commandsRunIn?: string;
 	/** How the commands of test cases run here, for whoever writes one: "bash on macOS (no "timeout", no GNU options)". */
 	readonly shell?: string;
 	/** The programs they can use: "node 24, python3 3.14, curl". */

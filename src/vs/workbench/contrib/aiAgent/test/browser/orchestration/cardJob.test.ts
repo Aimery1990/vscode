@@ -84,6 +84,8 @@ interface IWorld {
 	readonly instructions?: string;
 	readonly config?: IAiAgentConfig;
 	readonly files?: Readonly<Record<string, string>>;
+	/** The folders of the card ('/p'): a relative path begins in the first one. */
+	readonly folders?: readonly string[];
 	/** What the Executor of each task says, turn by turn. */
 	readonly work: Readonly<Record<string, readonly Turn[]>>;
 	readonly roles?: Partial<Record<FakeRole, (read: string, n: number) => ScriptedReply | undefined>>;
@@ -181,7 +183,7 @@ class CardBench extends Disposable {
 			}
 			return typeof turn === 'function' ? turn() : turn;
 		}, { roles: w.roles, words: () => say('I want to see it.'), stepFields: 'as-is' });
-		const context: ICodingToolContext = { allowedFolders: ['/p'], permissions: ['files.read', 'files.create', 'files.change', 'commands.run'], who: 'This AI Agent', whereToAdd: 'the card' };
+		const context: ICodingToolContext = { allowedFolders: w.folders ?? ['/p'], permissions: ['files.read', 'files.create', 'files.change', 'commands.run'], who: 'This AI Agent', whereToAdd: 'the card' };
 		const protection = w.protection ?? new RunLogProtection();
 		const log = this.log = new AiAgentRunLogWriter('agent', async () => URI.file(ticket), !!w.resume, this.files, new NullLogService(), protection, { write: 0, readable: 1e9 });
 		try {
@@ -221,10 +223,10 @@ class CardBench extends Disposable {
 			return this.command(String(args.command), ctx);
 		}
 		const path = String(args.path);
-		if (path.startsWith('/') && !path.startsWith('/p/')) {
+		const file = path.startsWith('/') ? path : `${ctx.allowedFolders[0]}/${path}`;
+		if (!ctx.allowedFolders.some(f => file.startsWith(`${f}/`))) {
 			return { text: refusalResultFor({ whereToAdd: 'the card' }, { kind: 'folder', missing: '/out', whereToAdd: 'the card', error: `Refused: ${path} is not in the allowed folders.` }), isError: true };
 		}
-		const file = path.startsWith('/') ? path : `/p/${path}`;
 		const before = await this.text(file);
 		if (tool === 'anyagent_read_file') {
 			return before === undefined ? failed(`${path} does not exist`) : { text: JSON.stringify(args.whole_text ? { success: true, text: before } : { success: true, path, content: before.split('\n').map((l, i) => `${i + 1}: ${l}`).join('\n') }), isError: false };
@@ -244,9 +246,14 @@ class CardBench extends Disposable {
 		const changed: { path: string; before?: string; after: string }[] = [];
 		let stdout = '';
 		let exitCode = 0;
+		let cwd = ctx.allowedFolders[0];
 		for (const part of line.split(' && ')) {
 			const [verb, name, ...rest] = part.split(' ');
-			const path = `/p/${name}`;
+			if (verb === 'cd') {
+				cwd = name;
+				continue;
+			}
+			const path = `${cwd}/${name}`;
 			const text = await this.text(path);
 			if (verb === 'put') {
 				ctx.restore?.hold(path, text === undefined ? undefined : VSBuffer.fromString(text).buffer);
@@ -258,7 +265,7 @@ class CardBench extends Disposable {
 				break;
 			}
 		}
-		return { text: JSON.stringify({ success: true, exit_code: exitCode, stdout, stderr: '' }), isError: false, command: { command: line, cwd: '/p', exitCode, status: exitCode ? 'failed' : 'succeeded' }, commandFiles: changed };
+		return { text: JSON.stringify({ success: true, exit_code: exitCode, stdout, stderr: '' }), isError: false, command: { command: line, cwd: ctx.allowedFolders[0], exitCode, status: exitCode ? 'failed' : 'succeeded' }, commandFiles: changed };
 	}
 }
 
@@ -303,7 +310,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		});
 		assert.deepStrictEqual([r.output, endOf(r), rolesOf(b), await b.text('a.txt')], ['It is red.', { stopReason: 'done', done: '1 of 1', continues: false }, 'planner cases judge check', 'red']);
 		assert.deepStrictEqual(b.commands.slice(1), Array(3).fill('has a.txt red'), 'before the work, and after each try');
-		assert.match(b.transport.roleRequests[1].read, /Commands run .*The folder is \/p\./, 'where the commands of the Verifier run');
+		assert.match(b.transport.roleRequests[1].read, /Commands run in \/p with /, 'where the commands of the Verifier run');
 		const toolsOf = (x: { body: { tools?: { function: { name: string } }[] } }) => (x.body.tools ?? []).map(t => t.function.name);
 		assert.ok(toolsOf(b.transport.requests[0] as never).includes('anyagent_run_component'), JSON.stringify(b.transport.requests[0].body));
 		assert.deepStrictEqual(b.transport.roleRequests.map(x => toolsOf(x.req as never)).filter(t => t.some(name => /run_|write_|edit_|delete_/.test(name))), [], 'whoever only checks has no tool that runs or changes something');
@@ -504,6 +511,25 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.ok(readBy(b, 'T1').includes(PROTECTED_ON_CONTINUE), readBy(b, 'T1'));
 		const steps = r.intent!.entries.flatMap(e => e.k === 'step' ? [[e.no, e.tool, e.act, e.got]] : []);
 		assert.deepStrictEqual([steps.at(-1), /plan\.txt|Zebrafish/.test(JSON.stringify([r, saved]) + await b.logText())], [[2, 'anyagent_read_file', PROTECTED_NOT_RECORDED, PROTECTED_NOT_RECORDED], false]);
+	});
+
+	test('the project is not in the first folder of the card: the tests run where its files are, and say so themselves', async () => {
+		const b = bench();
+		const r = await b.run({
+			folders: ['/ws', '/p'], files: { 'src/a.txt': 'green', '/ws/notes.txt': 'mine' },
+			roles: {
+				planner: () => plan({ title: 'Make it red', done_when: ['src/a.txt says red', 'README names it'], changes: ['src/a.txt'] }),
+				cases: () => jsonReply({
+					cases: [{ covers: 'src/a.txt says red', what: 'red', kind: 'new', how: 'command', command: 'has src/a.txt red' }, { covers: 'README names it', what: 'red', kind: 'new', how: 'file', file: 'README.md', contains: 'red' }]
+				})
+			},
+			work: { T1: [act(read('/p/src/a.txt')), act(write('/p/src/a.txt', 'red')), act(write('/p/README.md', 'It is red.')), say('It is red.')] }
+		});
+		assert.deepStrictEqual([endOf(r).stopReason, b.commands.filter(c => c.includes('has '))], ['done', Array(2).fill('cd /p && has src/a.txt red')]);
+		const asked = b.transport.roleRequests.find(x => x.role === 'cases')!.read;
+		assert.match(asked, /Commands run in \/p with /);
+		assert.match(asked, /=== FILE src\/a\.txt \(as it is now\) ===\s+green/, 'its files, named from that folder');
+		assert.strictEqual(asked.split('=== FILE').length, 2, asked);
 	});
 
 	test('an attempt that is put back, and what a test command changed, are gone from the files and from the list of changes', async () => {

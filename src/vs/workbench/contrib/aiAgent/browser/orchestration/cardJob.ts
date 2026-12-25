@@ -4,12 +4,12 @@
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
-import { isMacintosh, isWindows } from '../../../../../base/common/platform.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { GOAL_NOT_REACHED_TOOL, IAgentLoopProgress, IAgentUsage, SUBMIT_FINAL_ANSWER_TOOL } from '../../common/agentLoop.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, aiAgentWorkers } from '../../common/aiAgentConfig.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP } from '../../common/agentLongRun.js';
 import { IJobRef } from '../../common/aiAgentProgress.js';
+import { ICodingToolContext, READ_FILE_TOOL } from '../../common/codingTools.js';
 import { RUN_COMPONENT_TOOL } from '../../common/componentTools.js';
 import { EXPLORE_MAX_PARALLEL, EXPLORE_TOOL } from '../../common/exploreTool.js';
 import { IIntentTimeline } from '../../common/intentPlan.js';
@@ -22,7 +22,8 @@ import { IAiAgentLiveRun } from '../aiAgentLiveRuns.js';
 import { ICodingToolRun } from '../codingToolsService.js';
 import { maskToolText } from '../runLogProtection.js';
 import { changesOf } from './callChanges.js';
-import { checkRunner, ICheckCommandDeps } from './checkCommand.js';
+import { checkRunner, ICheckCommandDeps, SHELL_OF_TESTS } from './checkCommand.js';
+import { FolderSign, JobFolders, workInFolders } from './jobFolders.js';
 import { IJobHost, IJobResult } from './jobHost.js';
 import { jobKnowledge } from './jobKnowledge.js';
 import { runJob } from './jobRunner.js';
@@ -167,17 +168,20 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 			}
 		}
 	} : undefined;
-	const knowledge = jobKnowledge({
-		request: input.goal, rules: input.instructions, values: input.contextCards, files,
+	const knowledgeWith = (ctx: () => ICodingToolContext) => jobKnowledge({
+		request: input.goal, rules: input.instructions, values: input.contextCards, files: files && { ...files, context: ctx },
 		...(allowed.has(GET_TICKET_DATA_TOOL) ? { readTicket: (args, t) => run.readQuietly({ id: generateUuid(), name: GET_TICKET_DATA_TOOL, args: { ...args } }, t) } : {}),
 		...(coding?.overview ? { overview: () => coding.overview!() } : {}),
 		...(coding?.checkReferences ? { findFiles: query => coding.checkReferences!(query) } : {})
 	});
+	const folders = new JobFolders(() => coding?.context.allowedFolders ?? []);
+	const knowledge = knowledgeWith(context);
+	const work = coding ? workInFolders(folders, context, knowledgeWith) : undefined;
 	const points = restore?.forJob(files => run.filesPutBack(files, byTests));
 	// (running a component also reads outputs, but it can run a script too: whoever only checks gets no such tool)
 	const readTools = tools.filter(t => t.name !== EXPLORE_TOOL && t.name !== RUN_COMPONENT_TOOL && run.onlyReads(t.name));
 	return {
-		...knowledge,
+		gather: knowledge.gather, readFile: work?.readFile ?? knowledge.readFile, testsOf: work?.testsOf ?? knowledge.testsOf,
 		transport: deps.transport, provider: model.provider,
 		loop: {
 			systemPrompt: run.systemPrompt, tools, toolGroups: run.toolGroups, effort: c.agentEffort, reach: CARD_REACH, toolResultLimit: AI_AGENT_TOOL_RESULT_LIMIT,
@@ -193,15 +197,23 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		worker: (name, role) => {
 			const w = run.makeWorker(name, role, true);
 			return {
-				invokeTool: w.invokeTool, onEvent: (event, place) => w.onEvent(event, place), takeToolExchanges: w.takeToolExchanges,
+				invokeTool: async (call, t, budget) => {
+					const done = await w.invokeTool(call, t, budget);
+					if (call.name === READ_FILE_TOOL && !done.isError) {
+						folders.saw(call.args.path, FolderSign.Read);
+					}
+					done.changedFiles?.forEach(f => folders.saw(f, FolderSign.Changed));
+					return done;
+				},
+				onEvent: (event, place) => w.onEvent(event, place), takeToolExchanges: w.takeToolExchanges,
 				...(input.protection ? { maskSaved: (text: string) => protection.maskSeen(text) } : {}),
 				repeated: w.noProgress.repeated, approachChanged: w.noProgress.restart, bind: w.noProgress.bind,
 				readLast: w.filesRead, checkText: (text, t) => w.checkText(text, t), dispose: () => o.onWorkerEnd(w.end())
 			};
 		},
 		changes: call => changesOf(call),
-		readTools, read: (call, t) => run.readQuietly(call, t),
-		...(commands ? { runCheck: checkRunner(commands), shell: shellOf(coding?.context.allowedFolders[0]), programs: await programsHere(commands) } : {}),
+		readTools, read: async (call, t) => run.readQuietly(await work?.placed(call, t) ?? call, t),
+		...(commands ? { runCheck: checkRunner(commands), commandsRunIn: coding?.context.allowedFolders[0], shell: SHELL_OF_TESTS, programs: await programsHere(commands) } : {}),
 		...(points ? { points: { ...points, since: async (point, paths) => (await points.since(point, paths)).map(f => ({ ...f, before: masked(f.before), after: masked(f.after) })) } } : {}),
 		...(restore && commands ? { notCommitted: () => restore.notCommitted() } : {}),
 		mask: text => protection.maskSeen(maskToolText(text)),
@@ -211,12 +223,6 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 
 /** Where a task was left, for its Executor: what was protected is not in it, and he may read it again. */
 const whereLeft = (text: string | undefined) => text?.includes(PROTECTED_NOT_RECORDED) ? `${text}\n\n${PROTECTED_ON_CONTINUE}` : text;
-
-/** What the Verifier has to know to write a command. The folder: it is not always the one of the files of the task. */
-export function shellOf(folder: string | undefined): string {
-	const shell = isWindows ? 'cmd on Windows' : `bash on ${isMacintosh ? 'macOS (no "timeout", no GNU options)' : 'Linux'}`;
-	return folder ? `${shell}. The folder is ${folder}` : shell;
-}
 
 /**
  * Continue without a job to go on with (a run from before the agent engine, its log is gone, or another goal by now): a

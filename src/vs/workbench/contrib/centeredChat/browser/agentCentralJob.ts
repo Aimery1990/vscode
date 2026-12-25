@@ -4,7 +4,6 @@
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
-import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { AgentStopReason, IAgentLoopProvider, IAgentLoopProgress, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../../aiAgent/common/agentLoop.js';
 import { ICodingToolContext, READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
@@ -18,7 +17,8 @@ import { timelineOfJob } from '../../aiAgent/common/orchestration/jobTimeline.js
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { changesOf } from '../../aiAgent/browser/orchestration/callChanges.js';
-import { checkRunner, ICheckCommandDeps } from '../../aiAgent/browser/orchestration/checkCommand.js';
+import { checkRunner, ICheckCommandDeps, SHELL_OF_TESTS } from '../../aiAgent/browser/orchestration/checkCommand.js';
+import { FolderSign, JobFolders, workInFolders } from '../../aiAgent/browser/orchestration/jobFolders.js';
 import { IJobHost, IJobPlace, IJobResult } from '../../aiAgent/browser/orchestration/jobHost.js';
 import { jobKnowledge } from '../../aiAgent/browser/orchestration/jobKnowledge.js';
 import { runJob } from '../../aiAgent/browser/orchestration/jobRunner.js';
@@ -26,7 +26,6 @@ import { jobRecordOf } from '../../aiAgent/browser/orchestration/savedJob.js';
 import { SharedFiles } from '../../aiAgent/browser/orchestration/sharedFiles.js';
 import { maskToolText, RunLogProtection } from '../../aiAgent/browser/runLogProtection.js';
 import { FAKE_CLAIM_NUDGE } from '../common/agentCentralClaimGuard.js';
-import { FolderSign, JobFolders } from '../common/agentCentralJobFolders.js';
 import { AgentCentralProgress } from '../common/agentCentralProgress.js';
 import { isAgentCentralReadTool } from '../common/agentCentralRepeatReads.js';
 import { AgentCentralAnswer, ICentralPlace, ICentralWorker } from './agentCentralConversation.js';
@@ -196,11 +195,13 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 			return r;
 		}
 	};
-	const knowledge = jobKnowledge({
-		request: d.request, rules: d.rules, files,
+	const knowledgeWith = (context: () => ICodingToolContext) => jobKnowledge({
+		request: d.request, rules: d.rules, files: files && { ...files, context },
 		...(d.loop.tools.some(t => t.name === GET_TICKET_DATA_TOOL) ? { readTicket: (args, t) => d.read({ id: generateUuid(), name: GET_TICKET_DATA_TOOL, args: { ...args } }, t) } : {}),
 		...(coding ? { overview: () => coding.projectOverview(ctx), findFiles: query => coding.checkReferences(ctx, query) } : {})
 	});
+	const knowledge = knowledgeWith(here);
+	const work = workInFolders(folders, here, knowledgeWith);
 	const check = files && checkRunner({
 		...files,
 		run: async (tool, args, c, t) => {
@@ -215,18 +216,6 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 			}
 		}
 	});
-	/** A file of the plan, wherever it is. */
-	const find = async (path: string, token: CancellationToken): Promise<{ readonly path: string; readonly text: string } | undefined> => {
-		await now(token);
-		for (const place of folders.places(path)) {
-			const text = await knowledge.readFile(place, token);
-			if (text !== undefined) {
-				folders.saw(place, FolderSign.Named);
-				return { path: place, text };
-			}
-		}
-		return undefined;
-	};
 	return {
 		transport: d.transport, provider: d.provider, loop: d.loop,
 		limits: { maxSteps: d.maxSteps, stepLimit: () => answer.stepLimit(), timeLimitMs: d.timeLimitMs },
@@ -236,31 +225,21 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 			const alongside = d.alongside?.trim();
 			return [...(alongside ? [{ kind: 'values' as const, name: 'What goes with the message', text: alongside }] : []), ...await knowledge.gather(token)];
 		},
-		readFile: async (path, token) => (await find(path, token))?.text,
-		testsOf: async (paths, token) => {
-			const found = await Promise.all(paths.map(p => find(p, token)));
-			// (its commands are written for this folder; a file that is not there yet will be in it)
-			folders.tell();
-			return knowledge.testsOf(paths.map((p, i) => found[i]?.path ?? folders.places(p)[0] ?? p), token);
-		},
+		readFile: async (path, token) => { await now(token); return work.readFile(path, token); },
+		testsOf: async (paths, token) => { await now(token); return work.testsOf(paths, token); },
 		worker: name => centralWorkerHost(d, store, name, mask, folders),
 		changes: call => changesOf(call),
 		get runCheck() {
-			return check && d.mayRunCommands(here()) ? async (command: string, timeoutSec: number, token: CancellationToken) => { await now(token); return check(command, timeoutSec, token); } : undefined;
+			// (each command is checked for the folder it runs in)
+			const allowed = () => ctx.allowedFolders.length ? ctx.allowedFolders.some(f => d.mayRunCommands({ ...ctx, allowedFolders: [f, ...ctx.allowedFolders.filter(x => x !== f)] })) : d.mayRunCommands(ctx);
+			return check && allowed() ? async (command: string, timeoutSec: number, token: CancellationToken) => { await now(token); return check(command, timeoutSec, token); } : undefined;
 		},
-		get shell() {
-			const folder = folders.tell();
-			const others = folders.inOrder.slice(1);
-			return `${isWindows ? 'cmd on Windows' : `bash on ${isMacintosh ? 'macOS (no "timeout", no GNU options)' : 'Linux'}`}${folder ? `. The folder is ${folder}${others.length ? ` (the others: ${others.join(', ')})` : ''}` : ''}`;
-		},
+		shell: SHELL_OF_TESTS,
 		// (what runs a component is among the tools that only read because of the components that do: it can run a command too)
 		readTools: d.loop.tools.filter(t => isAgentCentralReadTool(t.name) && t.name !== EXPLORE_TOOL && t.name !== RUN_COMPONENT_TOOL),
 		read: async (call, token) => {
-			// (a role names a file or folder as the plan does)
-			const { path, folder } = call.args;
-			const found = call.name === READ_FILE_TOOL && typeof path === 'string' ? await find(path, token) : undefined;
-			const place = typeof folder === 'string' ? folders.places(folder)[0] : undefined;
-			return judged(protection, call, await d.read({ ...call, args: { ...call.args, ...(found ? { path: found.path } : {}), ...(place ? { folder: place } : {}) } }, token));
+			await now(token);
+			return judged(protection, call, await d.read(await work.placed(call, token), token));
 		},
 		mask, onProgress
 	};

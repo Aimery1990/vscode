@@ -3,6 +3,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { isEqualOrParent } from '../../../../../base/common/extpath.js';
+import { isAbsolute, join, relative } from '../../../../../base/common/path.js';
+import { isLinux } from '../../../../../base/common/platform.js';
 import { unsureClaimSentence } from '../../common/completionCheck.js';
 import { documentsNamedIn, isNamedFile } from '../../common/deliveryCheck.js';
 import { answerNotIn, AnswerLanguage } from '../../common/answerLanguage.js';
@@ -13,6 +16,7 @@ import { countedCases, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, o
 import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckReply, IMaterial, IWrongCase, readCases, readCasesAgain, readCheck, repairRequest, sharedLines } from '../../common/orchestration/jobPrompts.js';
 import { someNames } from '../../common/restorePoints.js';
 import { CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
+import { commandIn } from './checkCommand.js';
 import { ICheckCommandResult, IJobHost, IJobWorkerHost } from './jobHost.js';
 import type { IRoleReply } from './roleCalls.js';
 import type { IJobEngine } from './taskWorker.js';
@@ -203,7 +207,7 @@ export class Verification {
 
 	/** The tests of a step are there: they are added, tried on the work as it is, and looked at once more. */
 	private async begin(task: IJobTask, step: IJobStep, drafts: readonly ICaseDraft[], material: IMaterial, token: CancellationToken): Promise<void> {
-		const cases = this.addDrafts(step, drafts.filter((d, i) => !d.command || drafts.findIndex(x => x.command === d.command) === i));
+		const cases = this.addDrafts(step, drafts.filter((d, i) => !d.command || drafts.findIndex(x => x.command === d.command) === i), material);
 		cases.push(...this.addProjectTests(step, drafts, material));
 		await this.tryBefore(task, step, cases, material, token);
 		this.coverAll(task, step);
@@ -242,7 +246,7 @@ export class Verification {
 	private takeUp(step: IJobStep, look: ILook | undefined): IJobCase[] {
 		const wrong = (look?.found ?? []).flatMap(w => countedCases(step).filter(c => c.id === w.id).map(c => ({ c, w })));
 		wrong.forEach(({ c, w }) => this.e.store.add({ e: 'case_out', id: c.id, why: `A second look, without knowing what the work gives, found it wrong: ${w.why}` }));
-		return this.addDrafts(step, wrong.map(({ c, w }) => ({ covers: c.covers, what: w.what, how: 'command', kind: c.kind, command: w.command, replaces: c.id })), true);
+		return this.addDrafts(step, wrong.map(({ c, w }) => ({ covers: c.covers, what: w.what, how: 'command', kind: c.kind, command: w.command, replaces: c.id })), look?.material ?? {}, true);
 	}
 
 	/** The work is over: no call goes on without anybody who waits for it. */
@@ -295,7 +299,7 @@ export class Verification {
 			for (const id of new Set(better.map(d => d.replaces!))) {
 				store.add({ e: 'case_out', id, why: `Written again, it did not work: ${runs.get(id)?.r.why ?? 'no reason was given'}` });
 			}
-			(await this.tryEach(task, this.addDrafts(step, better), token)).forEach((x, id) => runs.set(id, x));
+			(await this.tryEach(task, this.addDrafts(step, better, material), token)).forEach((x, id) => runs.set(id, x));
 		}
 		for (const c of countedCases(step)) {
 			const got = runs.get(c.id)?.r;
@@ -529,7 +533,7 @@ export class Verification {
 			read: json => readCases(json, lines, { commands: !!this.e.host.runCheck, mayBeEmpty: true })
 		}, token);
 		// (an answer is not in the files: what has to be read, is read in the text)
-		this.addDrafts(step, (reply.value ?? []).map(d => d.how === 'look' && (task.output === 'answer' || step.cases.find(c => c.id === d.replaces)?.how === 'answer') ? { ...d, how: 'answer' } : d), true);
+		this.addDrafts(step, (reply.value ?? []).map(d => d.how === 'look' && (task.output === 'answer' || step.cases.find(c => c.id === d.replaces)?.how === 'answer') ? { ...d, how: 'answer' } : d), material, true);
 	}
 
 	// ----- one case -----
@@ -634,15 +638,18 @@ export class Verification {
 	private async material(task: IJobTask, step: IJobStep, worker: IJobWorkerHost, token: CancellationToken): Promise<IMaterial> {
 		const { host, known } = this.e;
 		const own = [...new Set([...step.files, ...worker.readLast()])];
-		const tests = await host.testsOf(own, token).catch(() => ({ files: [], commands: [] }));
-		const files = await this.readAll([...own, ...tests.files], FILE_CHARS, FILES_CHARS, token);
+		const tests: Awaited<ReturnType<IJobHost['testsOf']>> = await host.testsOf(own, token).catch(() => ({ files: [], commands: [] }));
+		// (every path as it is from the folder where the commands run)
+		const at = tests.folder;
+		const shown = (path: string) => at !== undefined && isAbsolute(path) && isEqualOrParent(path, at, !isLinux) ? relative(at, path) || path : path;
+		const files = await this.readAll([...own, ...tests.files].map(shown), FILE_CHARS, FILES_CHARS, token, at);
 		// a document that only the task names (it stands in a ticket, say) belongs to what was asked for as well
 		const named = documentsNamedIn([task.title, task.why, ...task.doneWhen, step.title, ...step.expected].join('\n'))
 			.filter(n => ![...known.map(k => k.name), ...files.map(f => f.path)].some(p => isNamedFile(p, n)));
 		return {
 			files: this.notTold(files),
-			missing: step.files.filter(f => !files.some(x => x.path === f)),
-			commands: tests.commands, ...(host.runCheck ? { shell: host.shell ?? 'the shell of this computer', programs: host.programs } : {}),
+			missing: step.files.map(shown).filter(f => !files.some(x => x.path === f)),
+			commands: tests.commands, ...this.whereCommandsRun(tests.folder), ...(host.runCheck ? { shell: host.shell ?? 'the shell of this computer', programs: host.programs } : {}),
 			documents: [...known.filter(k => k.kind !== 'project').map(k => ({ name: k.name, text: k.text })), ...(await this.readAll(named, FILE_CHARS, FILE_CHARS, token)).map(d => ({ name: d.path, text: d.text }))]
 		};
 	}
@@ -655,8 +662,13 @@ export class Verification {
 		return {
 			files: this.notTold(all), documents: known.filter(k => k.kind !== 'project').map(k => ({ name: k.name, text: k.text })),
 			missing: paths.filter(p => { const f = all.find(x => x.path === p); return f ? CUT.test(f.text) : full; }),
-			commands: [], shell: host.shell ?? 'the shell of this computer', programs: host.programs
+			commands: [], ...this.whereCommandsRun((await host.testsOf(paths, token).catch(() => undefined))?.folder), shell: host.shell ?? 'the shell of this computer', programs: host.programs
 		};
+	}
+
+	private whereCommandsRun(folder: string | undefined): Pick<IMaterial, 'folder' | 'goTo'> {
+		const { commandsRunIn } = this.e.host;
+		return { folder: folder ?? commandsRunIn, ...(folder !== undefined && folder !== commandsRunIn ? { goTo: folder } : {}) };
 	}
 
 	/** Without the documents of the request that are as they were: each is told once. */
@@ -664,12 +676,12 @@ export class Verification {
 		return files.filter(f => !this.e.known.some(k => k.kind === 'file' && isNamedFile(f.path, k.name) && k.text.trim() === f.text.trim()));
 	}
 
-	/** The texts of these files, each up to `each` characters, all together up to `max`. */
-	private async readAll(paths: readonly string[], each: number, max: number, token: CancellationToken): Promise<{ readonly path: string; readonly text: string }[]> {
+	/** The texts of these files, each up to `each` characters, all together up to `max`. `folder`: where a relative path begins. */
+	private async readAll(paths: readonly string[], each: number, max: number, token: CancellationToken, folder?: string): Promise<{ readonly path: string; readonly text: string }[]> {
 		const out: { path: string; text: string }[] = [];
 		let room = max;
 		for (const path of new Set(paths)) {
-			const text = room > 0 ? await this.readNow(path, token) : undefined;
+			const text = room > 0 ? await this.readNow(folder === undefined || isAbsolute(path) ? path : join(folder, path), token) : undefined;
 			if (text !== undefined) {
 				const part = text.slice(0, Math.min(each, room));
 				room -= part.length;
@@ -683,10 +695,14 @@ export class Verification {
 		return this.e.host.readFile(path, token).catch(() => undefined);
 	}
 
-	private addDrafts(step: IJobStep, drafts: readonly ICaseDraft[], late = false): IJobCase[] {
+	/** `m`: what they were written from (a case that says itself where it runs still does so in the next round and after a restart). */
+	private addDrafts(step: IJobStep, drafts: readonly ICaseDraft[], m: Pick<IMaterial, 'goTo'>, late = false): IJobCase[] {
 		return drafts.map(d => {
 			const id = nextCaseId(step);
-			this.e.store.add({ e: 'case', id, by: 'verifier', ...d, ...(late ? { late } : {}) });
+			this.e.store.add({
+				e: 'case', id, by: 'verifier', ...d, ...(d.command ? { command: commandIn(m.goTo, d.command) } : {}),
+				...(d.file && m.goTo !== undefined && !isAbsolute(d.file) ? { file: join(m.goTo, d.file) } : {}), ...(late ? { late } : {})
+			});
 			return step.cases.find(c => c.id === id)!;
 		});
 	}
@@ -702,8 +718,10 @@ export class Verification {
 	 * it. (A step that changes only documents cannot break them.)
 	 */
 	private addProjectTests(step: IJobStep, drafts: readonly ICaseDraft[], m: IMaterial): IJobCase[] {
-		const command = m.commands[0];
-		const same = (d: ICaseDraft) => d.command?.replace(/\s*(?:\d?>|\|).*$/s, '').trim() === command;
+		const command = m.commands[0] && commandIn(m.goTo, m.commands[0]);
+		// ("npm test" is "npm run test")
+		const plain = (c: string) => commandIn(m.goTo, c).replace(/\s*(?:\d?>|\|).*$/s, '').replace(/\bnpm (?:run )?test\b/, 'npm test').trim();
+		const same = (d: ICaseDraft) => !!d.command && plain(d.command) === plain(command);
 		if (!command || !this.e.host.runCheck || this.cannotRun.has(command) || drafts.some(same) || (step.files.length && step.files.every(f => DOCUMENT.test(f)))) {
 			return [];
 		}

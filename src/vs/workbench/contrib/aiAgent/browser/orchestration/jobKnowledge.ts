@@ -19,7 +19,7 @@ import { coveringTests, coveringTestsSearch, documentsNamedIn } from '../../comm
 import { namesIn } from '../../common/orchestration/jobGraph.js';
 import { IJobSource } from '../../common/orchestration/jobPrompts.js';
 import { oneLine } from '../../common/orchestration/textParts.js';
-import { ICheckCommandDeps } from './checkCommand.js';
+import { ICheckCommandDeps, quoted } from './checkCommand.js';
 import { IJobHost } from './jobHost.js';
 
 /*
@@ -526,7 +526,6 @@ class RunFiles {
 	}
 }
 
-const quoted = (path: string) => /^[\w./\\:@+-]+$/.test(path) ? path : isWindows ? `"${path}"` : `'${path.replace(/'/g, `'\\''`)}'`;
 
 function once<K, V>(map: Map<K, V>, key: K, make: () => V): V {
 	let value = map.get(key);

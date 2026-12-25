@@ -7,6 +7,7 @@ import { leafTasks } from '../../common/orchestration/jobModel.js';
 import { IClaim, IMaterial, IPointReply, pointsAgainRequest, pointsCheckRequest, pointsRequest, readPointCheck, readPoints } from '../../common/orchestration/jobPrompts.js';
 import { POINTS_CHECK_PROMPT, POINTS_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { numberedPoints, oneLine } from '../../common/orchestration/textParts.js';
+import { commandIn } from './checkCommand.js';
 import type { IJobEngine } from './taskWorker.js';
 
 /*
@@ -142,9 +143,10 @@ export class PointCheck {
 		const shown = async (claims: readonly IPointReply[]): Promise<IClaim[]> => {
 			const left: IClaim[] = [];
 			for (const c of claims.filter(c => c.state === 'wrong')) {
-				const came = c.command && !token.isCancellationRequested ? await this.runs.queue(() => this.e.checks.tryCommand(c.command!, token)) : undefined;
+				const command = c.command && commandIn(material.goTo, c.command);
+				const came = command && !token.isCancellationRequested ? await this.runs.queue(() => this.e.checks.tryCommand(command, token)) : undefined;
 				if (came?.shows) {
-					faults.push({ point: points[c.at], why: c.why, ...(c.example ? { example: c.example } : {}), command: c.command! });
+					faults.push({ point: points[c.at], why: c.why, ...(c.example ? { example: c.example } : {}), command: command! });
 				} else {
 					left.push({ ...c, ...(came ? { came: came.text } : {}) });
 				}
