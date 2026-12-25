@@ -1,0 +1,296 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
+import { AgentStopReason, IAgentLoopProvider, IAgentLoopProgress, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../../aiAgent/common/agentLoop.js';
+import { ICodingToolContext } from '../../aiAgent/common/codingTools.js';
+import { EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
+import { IJobRecord } from '../../aiAgent/common/aiAgentProgress.js';
+import { IIntentTimeline } from '../../aiAgent/common/intentPlan.js';
+import { countedCases, currentAttempt, IJob, IJobStep, IJobTask, JobEvent, JobStore, outcomeOf, planSteps, stepOf, taskOf } from '../../aiAgent/common/orchestration/jobModel.js';
+import { CASE_RESULT_LABELS, decisionWords, requirementWords } from '../../aiAgent/common/orchestration/jobText.js';
+import { timelineOfJob } from '../../aiAgent/common/orchestration/jobTimeline.js';
+import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
+import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
+import { changesOf } from '../../aiAgent/browser/orchestration/callChanges.js';
+import { checkRunner, ICheckCommandDeps } from '../../aiAgent/browser/orchestration/checkCommand.js';
+import { IJobHost, IJobPlace, IJobResult } from '../../aiAgent/browser/orchestration/jobHost.js';
+import { jobKnowledge } from '../../aiAgent/browser/orchestration/jobKnowledge.js';
+import { runJob } from '../../aiAgent/browser/orchestration/jobRunner.js';
+import { jobRecordOf } from '../../aiAgent/browser/orchestration/savedJob.js';
+import { SharedFiles } from '../../aiAgent/browser/orchestration/sharedFiles.js';
+import { maskToolText, RunLogProtection } from '../../aiAgent/browser/runLogProtection.js';
+import { FAKE_CLAIM_NUDGE } from '../common/agentCentralClaimGuard.js';
+import { AgentCentralProgress } from '../common/agentCentralProgress.js';
+import { isAgentCentralReadTool } from '../common/agentCentralRepeatReads.js';
+import { AgentCentralAnswer, ICentralPlace, ICentralWorker } from './agentCentralConversation.js';
+import { CentralJobFile } from './agentCentralJobFile.js';
+
+/*
+ * AI-07: one answer of Agent Central (Standard and Deep) as a job of the agent engine (jobRunner.ts): the request is
+ * planned as tasks, each is done, tested and judged, and a message that asks for several things gets one answer at the
+ * end. The chat keeps everything it had: its model, tools, permissions and questions, limits, steps, its text. This file
+ * only says to the engine where each of them is (IJobHost), and to the chat what the job is doing.
+ *
+ * Agent Central keeps no copies of the files it changes, so nothing is put back after a failed attempt (no `points`).
+ */
+
+const GET_TICKET_DATA_TOOL = 'anyagent_get_ticket_data';
+/** The name of the worker the commands of the test cases run for, where files are shared. */
+const CHECKS = 'checks';
+
+export interface ICentralJobDeps {
+	readonly transport: ILlmTransport;
+	readonly provider: IAgentLoopProvider;
+	/** The answer the user reads; its conversations are the workers of the job. */
+	readonly answer: AgentCentralAnswer;
+	/** What every conversation gets: system prompt, tools, thinking, history, pictures ... */
+	readonly loop: IJobHost['loop'];
+	readonly maxSteps: number;
+	readonly timeLimitMs?: number;
+	/** How many tasks at the same time (the setting). */
+	readonly maxWorkers: number;
+	/** Deep: the Verifier looks the facts of an answer up itself. */
+	readonly verifyAnswersByReading: boolean;
+
+	/** The user's own words. */
+	readonly request: string;
+	/** What goes with them (attached files, what the user is looking at). */
+	readonly alongside?: string;
+	/** The whole message as it is sent. */
+	readonly userMessage: string;
+	readonly rules?: string;
+	/** The conversation before it, short. */
+	readonly context?: string;
+	readonly language?: string;
+
+	/** Undefined: there are no file tools in this window. */
+	readonly coding?: Pick<ICodingToolsService, 'run' | 'projectOverview' | 'checkReferences'>;
+	/** The folders and permissions of now, for calls that ask nobody. */
+	access(token: CancellationToken): Promise<ICodingToolContext>;
+	mayRunCommands(ctx: ICodingToolContext): boolean;
+	/** Runs a tool that only reads, for the roles; it never asks the user. */
+	read(call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome>;
+	readonly shared: SharedFiles;
+	readonly protection: RunLogProtection;
+	/** Where the job is saved (undefined: the chat is not saved). */
+	readonly file?: CentralJobFile;
+	/** Something happened in the job. */
+	readonly onChange?: () => void;
+}
+
+/** The job of an answer for everything that shows, sends or saves it. */
+export class CentralAnswerJob {
+	private made: { readonly version: number; readonly timeline: IIntentTimeline } | undefined;
+
+	/** `callText`: what a tool call was made with and gave, by its number in the job. */
+	constructor(readonly store: JobStore, readonly callText: (no: number) => Promise<string | undefined>) { }
+
+	/** The plan as the website, the phone and older versions read it. */
+	get timeline(): IIntentTimeline {
+		if (this.made?.version !== this.store.version) {
+			this.made = { version: this.store.version, timeline: timelineOfJob(this.store.job) };
+		}
+		return this.made.timeline;
+	}
+
+	/** What the saved message keeps of it (the rest is in the file of the answer). */
+	get record(): IJobRecord {
+		return jobRecordOf(this.store.job, undefined);
+	}
+}
+
+export interface ICentralJobEnd {
+	readonly result: IJobResult;
+	/** The last steps of the work, for an answer that a limit stopped before it was written. */
+	readonly left?: IAgentLoopProgress;
+}
+
+/** Runs the job of an answer. Its text is in the answer when this ends, unless a limit stopped it before there was one. */
+export async function runCentralJob(d: ICentralJobDeps, store: JobStore, token: CancellationToken): Promise<ICentralJobEnd> {
+	const disposables = new DisposableStore();
+	const { progress } = d.answer.host;
+	try {
+		// (what is saved never has the key; the user's own words are no secret that a protected file gave away)
+		d.protection.secret = d.provider.apiKey;
+		await d.protection.setOwnWords([d.request, d.alongside, d.rules]);
+		disposables.add(store.onDidAdd(ev => {
+			d.file?.job(ev);
+			if (progress) {
+				addJobRows(progress, store.job, store.events, ev);
+				d.answer.host.onProgress?.();
+			}
+			d.onChange?.();
+		}));
+		let left: (() => string) | undefined;
+		const result = await runJob(await centralJobHost(d, store, (_task, now) => { left = now; }), store, token);
+		if (!token.isCancellationRequested) {
+			writeEnd(d.answer, result, maskOf(d));
+		}
+		return { result, ...(left ? { left: { recent: left() } } : {}) };
+	} finally {
+		disposables.dispose();
+		await d.file?.end();
+	}
+}
+
+/** The answer of the job in the text the user reads: what the last conversation wrote stands there already. */
+function writeEnd(answer: AgentCentralAnswer, result: IJobResult, mask: (text: string) => string): void {
+	const { shown, claimGuard } = answer.host;
+	const standing = mask(answer.text).trim();
+	const text = result.finalText.trim();
+	if (!text || result.stopReason === 'error' && result.job.tasks.every(t => t.state !== 'completed') || isStoppedByLimit(result.stopReason) && result.job.tasks.length === 1) {
+		// (the chat says itself why a single task was stopped, and an error)
+		return;
+	}
+	if (standing && text.startsWith(standing)) {
+		const more = text.slice(standing.length).trim();
+		if (more) {
+			shown.place().write(`\n\n${more}\n\n`);
+		}
+		return;
+	}
+	claimGuard.replaceSentBack(answer.text);
+	shown.place().write(`\n\n${text}\n\n`);
+}
+
+/** For the texts of the job: the key, other secrets, and what came from a protected location. */
+function maskOf(d: ICentralJobDeps): (text: string) => string {
+	return text => d.protection.maskSeen(maskToolText(redactSecret(text, d.provider.apiKey)));
+}
+
+export function isStoppedByLimit(reason: AgentStopReason): boolean {
+	return reason === 'max_steps' || reason === 'timeout' || reason === 'token_budget';
+}
+
+export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProgress?: IJobHost['onProgress']): Promise<IJobHost> {
+	const { answer, coding, protection, shared } = d;
+	// what the calls of the program itself may do is asked anew before they run: the user allows things while the answer runs
+	let ctx: ICodingToolContext = await d.access(CancellationToken.None);
+	const now = async (token: CancellationToken) => { ctx = await d.access(token); };
+	const mask = maskOf(d);
+	const files: Pick<ICheckCommandDeps, 'run' | 'context'> | undefined = coding && { run: (tool, args, c, t) => coding.run(tool, args, c, t), context: () => ctx };
+	const knowledge = jobKnowledge({
+		request: d.request, rules: d.rules, files,
+		...(d.loop.tools.some(t => t.name === GET_TICKET_DATA_TOOL) ? { readTicket: (args, t) => d.read({ id: generateUuid(), name: GET_TICKET_DATA_TOOL, args: { ...args } }, t) } : {}),
+		...(coding ? { overview: () => coding.projectOverview(ctx), findFiles: query => coding.checkReferences(ctx, query) } : {})
+	});
+	const check = files && checkRunner({ ...files, start: () => shared.start(CHECKS) });
+	return {
+		transport: d.transport, provider: d.provider, loop: d.loop,
+		limits: { maxSteps: d.maxSteps, stepLimit: () => answer.stepLimit(), timeLimitMs: d.timeLimitMs },
+		options: { maxWorkers: d.maxWorkers, verifyAnswersByReading: d.verifyAnswersByReading },
+		request: d.request, userMessage: d.userMessage, rules: d.rules, context: d.context, language: d.language,
+		gather: async token => {
+			const alongside = d.alongside?.trim();
+			return [...(alongside ? [{ kind: 'values' as const, name: 'What goes with the message', text: alongside }] : []), ...await knowledge.gather(token)];
+		},
+		readFile: async (path, token) => { await now(token); return knowledge.readFile(path, token); },
+		testsOf: async (paths, token) => { await now(token); return knowledge.testsOf(paths, token); },
+		worker: name => centralWorkerHost(d, store, name, mask),
+		changes: call => isAgentCentralReadTool(call.name) || call.name === EXPLORE_TOOL ? undefined : changesOf(call),
+		get runCheck() {
+			return check && d.mayRunCommands(ctx) ? async (command: string, timeoutSec: number, token: CancellationToken) => { await now(token); return check(command, timeoutSec, token); } : undefined;
+		},
+		shell: isWindows ? 'cmd on Windows' : `bash on ${isMacintosh ? 'macOS (no "timeout", no GNU options)' : 'Linux'}`,
+		readTools: d.loop.tools.filter(t => isAgentCentralReadTool(t.name) && t.name !== EXPLORE_TOOL),
+		read: async (call, token) => judged(protection, call, await d.read(call, token)),
+		mask, onProgress
+	};
+}
+
+function centralWorkerHost(d: ICentralJobDeps, store: JobStore, name: string, mask: (text: string) => string): ReturnType<IJobHost['worker']> {
+	const { claimGuard } = d.answer.host;
+	const worker: ICentralWorker = d.answer.makeWorker(name, '');
+	/** The text it writes now is the answer the user reads. */
+	let answers = false;
+	return {
+		invokeTool: async (call, token, budget) => judged(d.protection, call, await worker.invokeTool(call, token, budget)),
+		onEvent: (event, place) => {
+			answers = !!place.answers;
+			d.file?.event(event, place);
+			worker.onEvent(event, centralPlaceOf(store.job, place));
+		},
+		takeToolExchanges: worker.takeToolExchanges,
+		maskSaved: mask,
+		repeated: worker.noProgress.repeated, approachChanged: worker.noProgress.restart, bind: worker.noProgress.bind,
+		readLast: worker.filesRead,
+		// a tool record that was typed instead of made (CI-172), then what is not there and what was not done (CI-205, CI-215)
+		checkText: async (text, token) => (answers ? claimGuard.onAnswer(text) : claimGuard.check(text) && FAKE_CLAIM_NUDGE) || worker.checkText(text, token),
+		dispose: () => worker.end()
+	};
+}
+
+/** Whether a call touched something protected is known from now on: later texts that repeat it are masked. */
+async function judged(protection: RunLogProtection, call: IAgentToolCall, o: IAgentToolOutcome): Promise<IAgentToolOutcome> {
+	return { ...o, protected: await protection.judge({ tool: call.name, args: call.args, result: o.text, ...(o.blocked || o.notRun ? { notRun: true } : {}) }) };
+}
+
+// ----- what the chat shows of the job while it runs -----
+
+const short = (title: string, max = 60) => title.length > max ? `${title.slice(0, max - 3).trimEnd()}...` : title;
+
+/** Where an event belongs, in the words of the status line. */
+export function centralPlaceOf(job: IJob, p: IJobPlace): ICentralPlace {
+	const task = p.task === undefined ? undefined : taskOf(job, p.task);
+	const title = task && job.tasks.length > 1 ? `${task.id} ${short(task.title)}` : '';
+	if (p.role === 'writer') {
+		return { answers: true };
+	}
+	if (p.role === 'executor' || (p.role === 'planner' && task)) {
+		const steps = task ? planSteps(task) : [];
+		const n = steps.findIndex(s => s.id === p.step) + 1;
+		const at = p.role === 'planner' ? 'planning' : steps.length > 1 && n ? `step ${n} of ${steps.length}` : '';
+		const where = [title, at].filter(Boolean).join(', ');
+		return { ...(p.answers ? { answers: true } : {}), where: where.charAt(0).toUpperCase() + where.slice(1) };
+	}
+	const step = task && p.step ? stepOf(job, p.step) : undefined;
+	const doing = p.role === 'planner' ? 'Understanding the request'
+		: p.role === 'judge' ? 'Deciding what to do next'
+			: !task ? 'Checking the whole result'
+				: !step || currentAttempt(step)?.report ? `Checking ${thingOf(task)}` : 'Preparing the tests';
+	return { beside: title ? `${title}: ${doing.charAt(0).toLowerCase()}${doing.slice(1)}` : doing };
+}
+
+const thingOf = (t: IJobTask) => t.output === 'answer' ? 'the answer' : 'the work';
+
+/** The steps of the answer: what was understood, and what every check found. */
+function addJobRows(progress: AgentCentralProgress, job: IJob, events: readonly JobEvent[], ev: JobEvent): void {
+	const msSince = (at: string | undefined) => at ? Math.max(0, Date.parse(ev.at) - Date.parse(at)) : 0;
+	if (ev.e === 'phase' && ev.phase === 'working' && events.filter(x => x.e === 'phase' && x.phase === 'working').length === 1) {
+		const n = job.tasks.length;
+		const label = `Understood the request: ${n} task${n === 1 ? '' : 's'}`;
+		progress.addJobRow(label, [label, ...job.tasks.map(t => `${t.id}. ${t.title}${t.doneWhen.length ? ` (done when: ${t.doneWhen.join('; ')})` : ''}`), ...job.notes.map(x => x.text)].join('\n'), msSince(events[0]?.at), job.notes.length ? 'warning' : 'ok');
+	} else if (ev.e === 'judge') {
+		const step = stepOf(job, ev.on);
+		const task = taskOf(job, ev.on.split('/')[0]);
+		if (step && task) {
+			const since = events.findLast(x => x.e === 'checking' && x.on === ev.on && x.n === ev.n)?.at;
+			const row = checkRow(job, task, step);
+			progress.addJobRow(row.label, row.detail, msSince(since), row.state);
+		}
+	} else if (ev.e === 'phase' && ev.phase === 'writing') {
+		const met = job.requirements.filter(r => r.state === 'met').length;
+		const wanted = job.requirements.filter(r => r.state !== 'dropped');
+		const label = `Checked the whole result: ${met} of ${wanted.length} ${wanted.length === 1 ? 'thing' : 'things'} you asked for ${met === 1 ? 'is' : 'are'} done`;
+		progress.addJobRow(label, [label, ...wanted.map(r => `${r.id}. ${r.title}: ${requirementWords(r).label}${r.why ? ` (${r.why})` : ''}`)].join('\n'), msSince(events.findLast(x => x.e === 'phase' && x.phase === 'accepting')?.at), met === wanted.length ? 'ok' : 'warning');
+	}
+}
+
+function checkRow(job: IJob, task: IJobTask, step: IJobStep): { readonly label: string; readonly detail: string; readonly state: 'ok' | 'failed' | 'warning' } {
+	const attempt = currentAttempt(step)!;
+	const j = attempt.judgment!;
+	const cases = countedCases(step).map(c => ({ c, r: outcomeOf(attempt, c.id) })).filter(x => x.r);
+	const passed = cases.filter(x => x.r!.got === 'pass').length;
+	const decided = j.decision === 'continue' ? '' : `. Now: ${decisionWords(j).label.toLowerCase()}`;
+	const of = job.tasks.length > 1 || planSteps(task).length > 1 ? `"${short(planSteps(task).length > 1 ? step.title : task.title)}"` : thingOf(task);
+	const label = `Checked ${of}: ${cases.length ? `${passed} of ${cases.length} ${cases.length === 1 ? 'point' : 'points'} right` : 'nothing could be checked'}${decided}`;
+	return {
+		label, state: j.decision === 'continue' ? passed === cases.length ? 'ok' : 'warning' : j.decision === 'abort' ? 'failed' : 'warning',
+		detail: [label, ...cases.map(({ c, r }) => `- ${c.what}: ${CASE_RESULT_LABELS[r!.got]}${r!.why ? ` (${r!.why})` : ''}`), ...(j.why ? [j.why] : [])].join('\n')
+	};
+}

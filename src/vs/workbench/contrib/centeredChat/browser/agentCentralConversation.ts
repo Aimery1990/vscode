@@ -7,6 +7,7 @@ import { AgentLoopEvent, IAgentToolBudget, IAgentToolCall, IAgentToolExchange, I
 import { ChangeEvidence } from '../../aiAgent/common/answerAccuracy.js';
 import { READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
 import { EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
+import { FileProgress, recordChanges } from '../../aiAgent/common/fileProgress.js';
 import { IIntentTimeline } from '../../aiAgent/common/intentPlan.js';
 import { addUsage, mergeModelUsage } from '../../aiAgent/common/modelRouting.js';
 import { INotRun } from '../../aiAgent/common/notRun.js';
@@ -101,14 +102,24 @@ export interface ICentralAnswerHost {
 	readonly explore?: Omit<ICentralExploreHost, 'block'>;
 	/** CI-205: how the reference check looks names up; undefined: no answer checks (UI-196: Quick). */
 	readonly references?: Pick<ICentralReferenceCheckDeps, 'lookUp' | 'folders' | 'ignore'>;
-	/** Runs a tool call with every check of Agent Central and writes its block at `block`; `call.id` is unique in the answer. */
-	runTool(call: IAgentToolCall, token: CancellationToken, block: IAnswerPlace, outcome: IChatToolOutcome): Promise<string>;
+	/** Runs a tool call of the conversation `worker` with every check of Agent Central and writes its block at `block`; `call.id` is unique in the answer. */
+	runTool(call: IAgentToolCall, token: CancellationToken, block: IAnswerPlace, outcome: IChatToolOutcome, worker: string): Promise<string>;
 	/** CI-217: calls of earlier answers of the chat the user ran again, and what "Try again" goes on with (UI-212): who asks first gets them. */
 	takeToolExchanges(): readonly IAgentToolExchange[];
 	/** CI-217: a conversation ended before it took these: they go to the next answer of the chat. */
 	keepToolExchanges(exchanges: readonly IAgentToolExchange[]): void;
 	/** UI-145: called when the model refused the images (the message was sent without them). */
 	readonly onImagesRefused?: () => void;
+}
+
+/** AI-07: where an event of a conversation belongs in the job of the answer. */
+export interface ICentralPlace {
+	/** Its text is the answer the user reads. */
+	readonly answers?: boolean;
+	/** The task and step it works on ("Login page, step 2 of 4"). */
+	readonly where?: string;
+	/** It works beside the task (the plan, the tests, a check, a decision): what it does now ("Checking the answer"). */
+	readonly beside?: string;
 }
 
 /**
@@ -120,8 +131,8 @@ export interface ICentralWorker {
 	readonly role: string;
 	/** Runs a tool call with every check of Agent Central. */
 	invokeTool(call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome>;
-	/** Everything the loop reports. `place.answers`: its text is the answer the user reads (without a place it is); else it stays out of it. */
-	onEvent(event: AgentLoopEvent, place?: { readonly answers?: boolean }): void;
+	/** Everything the loop reports. Without a place (an answer that is no job) its text is the answer the user reads. */
+	onEvent(event: AgentLoopEvent, place?: ICentralPlace): void;
 	/** Writes a line of AnyAgent into the answer, under what this conversation wrote (what a check found, a note). */
 	write(text: string): void;
 	takeToolExchanges(): readonly IAgentToolExchange[];
@@ -158,8 +169,13 @@ export class AgentCentralAnswer {
 	private readonly repeats: AgentCentralRepeatedReads[] = [];
 	/** Each loop counts its turns from 1; in the answer (the step rows, the status line) every turn has its own number. */
 	private turns = 0;
-	/** The newest usage event of each conversation: a loop's total is only its part of the answer's. */
-	private readonly used = new Map<ICallFacts, IUsageEvent>();
+	/** The newest usage event of each loop: its total is only its part of the answer's. */
+	private readonly used = new Map<object, IUsageEvent>();
+	/** AI-07: the text that is the answer now. The next one that is an answer takes its place, whoever writes it. */
+	private standing = '';
+	private refusedImages = false;
+	/** AI-07: what the calls gave the tickets and templates: the same value again is no change. */
+	private readonly records = new FileProgress();
 
 	constructor(readonly host: ICentralAnswerHost) {
 		this.all = { calls: host.claimGuard, seenInResults: new SeenInToolResults(), changeEvidence: new ChangeEvidence() };
@@ -189,8 +205,35 @@ export class AgentCentralAnswer {
 		return ++this.turns;
 	}
 
-	/** The event of a conversation (`of`: its calls) with the tokens of all of them. */
-	withAllTokens(e: IUsageEvent, of: ICallFacts): IUsageEvent {
+	/** The answer the user reads now, as the last conversation wrote it ('': there is none yet). */
+	get text(): string {
+		return this.standing;
+	}
+
+	/** A conversation writes (more of) an answer. `text`: what it wrote in this turn; `begins`: this is the first of it. */
+	answers(text: string, begins: boolean): void {
+		if (begins && this.standing.trim()) {
+			// CI-214: the user reads one answer, not every try of it
+			this.host.claimGuard.replaceSentBack(this.standing);
+		}
+		this.standing = text;
+	}
+
+	/** The tickets and templates a call that worked changed ("ticket U1-0002"). */
+	recordsChanged(toolId: string, args: Readonly<Record<string, unknown>>, result: string): string[] {
+		const parts = this.records.fresh(recordChanges(toolId, args, result));
+		return [...new Set(parts.map(p => p.replace(/^((?:ticket|template) \S+) \/.*$/, '$1')))];
+	}
+
+	/** The model refused the images. True: nobody has said so in this answer. */
+	imagesRefused(): boolean {
+		const first = !this.refusedImages;
+		this.refusedImages = true;
+		return first;
+	}
+
+	/** The event of a loop with the tokens of all loops of the answer. */
+	withAllTokens(e: IUsageEvent, of: object): IUsageEvent {
 		this.used.set(of, e);
 		const others = [...this.used].filter(([c]) => c !== of).map(([, u]) => u);
 		return others.reduce((sum, u) => ({ ...sum, total: addUsage(sum.total, u.total), byModel: mergeModelUsage(sum.byModel, u.byModel) }), e);
@@ -218,8 +261,10 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 	/** The turn that runs now: its number in this conversation (the one the model knows) and in the answer. */
 	let step = 0;
 	let turn = 0;
-	/** The id of a call where all conversations meet (their models give the same ids). */
-	const idInAnswer = (id: string) => name ? `${name}/${id}` : id;
+	/** A conversation can be several loops one after the other (a new plan): each counts its turns and tokens anew. */
+	let loop = {};
+	/** The id of a call where all conversations meet (their models give the same ids; the ids of a job are its own already). */
+	const idInAnswer = (id: string) => name && !id.startsWith(`${name}/`) ? `${name}/${id}` : id;
 	const inAnswer = (e: AgentLoopEvent): AgentLoopEvent => {
 		switch (e.kind) {
 			case 'notice':
@@ -230,7 +275,7 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 			case 'sent_back':
 				return { ...e, step: turn, call: { ...e.call, id: idInAnswer(e.call.id) } };
 			case 'usage':
-				return { ...answer.withAllTokens(e, own), step: turn };
+				return { ...answer.withAllTokens(e, loop), step: turn };
 			default:
 				return { ...e, step: turn };
 		}
@@ -240,6 +285,8 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 	// Where it writes in the answer now: the block of its last call, or its words. A call may write there after it ended:
 	// a request about a program it left in the background is answered while a later call looks at that program.
 	let place: IAnswerPlace | undefined;
+	/** AI-07: it belongs to a job: the engine decides what goes back to the model, and its view says why. */
+	let inJob = false;
 	const write = (t: string) => {
 		stepText += t;
 		place ??= host.shown.place();
@@ -249,6 +296,21 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 	const onToken = (t: string) => {
 		if (answers) {
 			write(t);
+		}
+	};
+	const onCheckLine = (t: string) => {
+		if (!inJob) {
+			onToken(t);
+		}
+	};
+	/** The words of its model. */
+	const says = (t: string) => {
+		if (inJob && answers && t) {
+			const begins = !stepText;
+			onToken(t);
+			answer.answers(stepText, begins);
+		} else {
+			onToken(t);
 		}
 	};
 	const onAnswerSentBack = () => {
@@ -264,16 +326,24 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 	const checkReferences = host.references && createCentralReferenceCheck({
 		...host.references,
 		onRow: (label, full, ms) => { host.progress?.addReferenceRow(label, full, ms); host.onProgress?.(); },
-		onToken,
+		onToken: onCheckLine,
 		get seen() { return facts().seenInResults; }
 	});
 	const checkAccuracy = createCentralAccuracyCheck({
 		get evidence() { return facts().changeEvidence; },
 		// a row only when something was flagged: the warning row
 		onRow: (label, full, ms) => { host.progress?.addReferenceRow(label, full, ms, 'warning'); host.onProgress?.(); },
-		onToken,
+		onToken: onCheckLine,
 		languageRule: host.languageRule
 	});
+
+	/** UI-145: one plain sentence in the answer; the images stay in the input. */
+	const saysImagesRefused = () => {
+		if (answer.imagesRefused()) {
+			host.shown.place().write(`${host.shown.text.trim() ? '\n\n' : ''}*${IMAGES_NOT_SUPPORTED_NOTICE}*\n\n`);
+			host.onImagesRefused?.();
+		}
+	};
 
 	/**
 	 * UI-187: after each tool call of an Agent Central answer: several calls in a row that brought nothing new get a
@@ -326,7 +396,7 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 				}
 			};
 			place = host.shown.place();
-			const text = await host.runTool({ ...call, id: idInAnswer(call.id) }, token, { write, fullTexts: place.fullTexts }, outcome);
+			const text = await host.runTool({ ...call, id: idInAnswer(call.id) }, token, { write, fullTexts: place.fullTexts }, outcome, name);
 			repeats.ran(call.name, call.args, text, step, !!outcome.failed);
 			answer.ran(call.name, repeats);
 			if (call.name === READ_FILE_TOOL && !outcome.failed && typeof call.args.path === 'string') {
@@ -339,6 +409,7 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 				// a failed call is not a successful change (counted like a call that did not run)
 				f.calls.recordCall(call.name, text, !!outcome.failed, { args: call.args, files: outcome.made?.changedFiles, commits: outcome.made?.commits });
 			}
+			const made = outcome.failed ? [] : answer.recordsChanged(call.name, call.args, text);
 			// UI-185: a read loop (one small piece at a time) gets a reminder to answer now, after the result the model reads
 			const reminder = repeats.readLoopReminder(call.name, call.args);
 			if (reminder) {
@@ -350,20 +421,34 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 			// UI-187: a re-read of a shortened result says so
 			const notes = [repeated?.kind === 'reread' ? repeated.text : undefined, reminder, noProgress].filter((n): n is string => !!n);
 			const forModel = notes.length ? `${text}\n\n${notes.join('\n\n')}` : text;
-			return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(outcome.note ? { note: outcome.note } : {}), ...(outcome.leftOutKey ? { leftOutKey: outcome.leftOutKey } : {}), ...(outcome.failed && outcome.notRun ? { notRun: outcome.notRun } : {}), ...(outcome.failed ? {} : outcome.made) };
+			return { text: forModel, ...(outcome.failed ? { isError: true } : {}), ...(outcome.note ? { note: outcome.note } : {}), ...(outcome.leftOutKey ? { leftOutKey: outcome.leftOutKey } : {}), ...(outcome.failed && outcome.notRun ? { notRun: outcome.notRun } : {}), ...(outcome.failed ? {} : outcome.made), ...(made.length ? { made } : {}) };
 		},
 		onEvent: (e, at) => {
+			inJob = !!at;
 			answers = !at || !!at.answers;
 			if (e.kind === 'step_start') {
+				if (e.step === 1) {
+					loop = {};
+				}
+				if (at?.beside === undefined) {
+					turn = answer.nextTurn();
+				}
 				step = e.step;
-				turn = answer.nextTurn();
 				stepText = '';
 				place = undefined;
+			}
+			if (at?.beside !== undefined) {
+				host.progress?.handleBeside(e.kind === 'usage' ? answer.withAllTokens(e, loop) : e, at.beside);
+				host.onProgress?.();
+				if (e.kind === 'notice' && e.text === IMAGES_NOT_SUPPORTED_NOTICE) {
+					saysImagesRefused();
+				}
+				return;
 			}
 			if (host.progress) {
 				// UI-154: the limit grows while the answer builds (CI-167)
 				host.progress.stepLimit = answer.stepLimit();
-				host.progress.handle(inAnswer(e));
+				host.progress.handle(inAnswer(e), at?.where);
 				host.onProgress?.();
 			}
 			if (e.kind === 'intent' && host.extras) {
@@ -374,8 +459,12 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 			if (e.kind === 'tool_result' && !e.outcome.blocked && !e.outcome.notRun && !e.call.argsProblem) {
 				host.extras?.done.push({ name: e.call.name, args: e.call.args, text: e.outcome.text, ...(e.outcome.isError ? { isError: true } : {}), ...(e.outcome.protected ? { protected: true } : {}) });
 			}
+			if (e.kind === 'tool_call' && inJob && answers && stepText && answer.text === stepText) {
+				// (words before a call are no answer)
+				answer.answers('', false);
+			}
 			if (e.kind === 'text_delta') {
-				onToken(e.text);
+				says(e.text);
 			} else if (e.kind === 'tool_result' && e.call.argsProblem) {
 				// CI-175: the call was not run (its arguments were not valid JSON): the reason, the parser's error and what was sent
 				both.forEach(f => f.calls.recordCall(e.call.name, e.outcome.text, true));
@@ -386,9 +475,7 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 				host.progress?.addReferenceRow(wrapUpRowLabel(e.text)!, e.text, 0);
 				host.onProgress?.();
 			} else if (e.kind === 'notice' && e.text === IMAGES_NOT_SUPPORTED_NOTICE) {
-				// UI-145: one plain sentence in the answer; the images stay in the input
-				onToken(`*${IMAGES_NOT_SUPPORTED_NOTICE}*\n\n`);
-				host.onImagesRefused?.();
+				saysImagesRefused();
 			}
 		},
 		write,
@@ -404,7 +491,7 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 			const refs = await checkReferences?.(text, budget, token);
 			// CI-215: then done claims without evidence and estimates that do not add up (free, one round)
 			const wrong = refs?.retry || checkAccuracy(text, budget)?.retry;
-			if (wrong) {
+			if (wrong && !inJob) {
 				// CI-214: the corrected answer takes the place of this one and its "sent back" line (not a second summary)
 				onAnswerSentBack();
 			}

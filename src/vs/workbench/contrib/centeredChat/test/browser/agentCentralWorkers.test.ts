@@ -223,23 +223,26 @@ suite('AI-07 two conversations in one answer of Agent Central', () => {
 		assert.ok(texts.at(-1)!.endsWith(`${done}\n\n*(AnyAgent check: this code reference was not found in the project: \`src/made/up.ts\`. The AI corrects them.)*\n\n`));
 	});
 
-	test('only the text of the conversation that answers is in the answer, and only that one is replaced when it is sent back', async () => {
+	test('only the text of the conversation that answers is in the answer, and only that one is replaced when it is sent back; refused pictures are said once', async () => {
 		const { a, b, claimGuard, shown, refused } = open();
 		says(a, 1, 'What the first task found. ', silent);
 		says(b, 1, 'The answer. ', { answers: true });
 		says(a, 2, 'More of the first task. ', silent);
 		b.onEvent({ kind: 'text_delta', step: 1, text: 'Its end. ' }, { answers: true });
 		a.onEvent({ kind: 'notice', text: IMAGES_NOT_SUPPORTED_NOTICE }, silent);
+		b.onEvent({ kind: 'notice', text: IMAGES_NOT_SUPPORTED_NOTICE }, silent);
+		b.onEvent({ kind: 'text_delta', step: 1, text: '' }, { answers: true });
 		b.write('(a check)');
-		assert.deepStrictEqual([shown.text, refused()], ['The answer. Its end. (a check)', 1]);
+		const said = `\n\n*${IMAGES_NOT_SUPPORTED_NOTICE}*\n\n`;
+		assert.deepStrictEqual([shown.text, refused()], [`The answer. Its end. (a check)${said}`, 1]);
 		a.write('(a note)');
 		a.onAnswerSentBack();
-		assert.strictEqual(claimGuard.finishAnswer(shown.text), 'The answer. Its end. (a check)(a note)');
+		assert.strictEqual(claimGuard.finishAnswer(shown.text), `The answer. Its end. (a check)${said}(a note)`);
 		b.onAnswerSentBack();
 		says(b, 2, 'The better answer.');
 		b.onAnswerSentBack();
 		says(b, 3, 'The best answer.');
-		assert.strictEqual(claimGuard.finishAnswer(shown.text).trim(), '(a note)The best answer.');
+		assert.strictEqual(claimGuard.finishAnswer(shown.text).trim(), `${said.trim()}\n\n(a note)The best answer.`);
 	});
 
 	test('a call the user runs again goes to the AI that made it; after its end to the next answer of the chat', async () => {

@@ -36,6 +36,10 @@ import { AGENT_CENTRAL_WEB_CHAT_TRY_AGAIN_COMMAND_ID, AGENT_CENTRAL_WEB_CHAT_STO
 import { IWebChatAttachment } from '../common/agentCentralWebAttachments.js';
 import { IWebSteps, IWebStepsRequest } from '../../aiAgent/common/webSteps.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
+import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { Registry } from '../../../../platform/registry/common/platform.js';
+import { AI_AGENT_DEFAULTS, AI_AGENT_PARALLEL, AI_AGENT_PARALLEL_LABELS } from '../../aiAgent/common/aiAgentConfig.js';
+import { CENTRAL_TASKS_AT_THE_SAME_TIME_SETTING } from '../common/agentCentralLimits.js';
 
 const chatIcon = registerIcon('centered-chat-icon', Codicon.sparkleFilled, localize('chatIcon', 'Icon for centered AI chat central.'));
 const TOGGLE_CENTERED_CHAT_COMMAND_ID = 'workbench.action.chat.toggleCenteredChatPopup';
@@ -43,6 +47,23 @@ const OPEN_DEFAULT_BROWSER_TAB_COMMAND_ID = 'workbench.action.browser.openDefaul
 
 /** CI-161: dev command that returns (and logs) the Agent Central system prompt. */
 export const DEV_SHOW_AGENT_CENTRAL_SYSTEM_PROMPT_COMMAND_ID = 'workbench.action.anyagent.dev.showAgentCentralSystemPrompt';
+
+// AI-07: a message that asks for several things is worked on as several tasks
+Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
+	id: 'anyagentAgentCentralTasks',
+	title: localize('anyagentAgentCentralTasks.title', "Agent Central: Tasks"),
+	type: 'object',
+	properties: {
+		[CENTRAL_TASKS_AT_THE_SAME_TIME_SETTING]: {
+			type: 'string',
+			enum: [...AI_AGENT_PARALLEL],
+			enumItemLabels: AI_AGENT_PARALLEL.map(v => AI_AGENT_PARALLEL_LABELS[v]),
+			default: AI_AGENT_DEFAULTS.agentParallel,
+			scope: ConfigurationScope.APPLICATION,
+			description: localize('anyagentAgentCentralTasks.parallel', "When you ask Agent Central for several things in one message, how many of them it works on at the same time. Things that need each other are always done one after the other.")
+		}
+	}
+});
 
 // Decoupled communication event for title bar click triggers
 const onToggleCenteredChat = new Emitter<ICenteredChatOpenContext | undefined>();

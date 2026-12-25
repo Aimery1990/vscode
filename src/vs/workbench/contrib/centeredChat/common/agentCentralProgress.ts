@@ -294,6 +294,10 @@ export class AgentCentralProgress {
 	byModel: Readonly<Record<string, IAgentUsage>> = {};
 	/** UI-196: the Thinking level the answer used (first in the summary line). */
 	level: AgentCentralThinking | undefined;
+	/** AI-07: the task and the step the work is at now ("Login page, step 2 of 4"); '': the answer has only one of them. */
+	private where = '';
+	/** AI-07: what goes on beside the work now ("Checking the answer"). */
+	private beside: string | undefined;
 
 	constructor(stepLimit: number, private readonly now: () => number = Date.now, startedAt?: number) {
 		this.stepLimit = stepLimit;
@@ -321,9 +325,14 @@ export class AgentCentralProgress {
 		return Math.max(0, this.now() - this.startedAt);
 	}
 
-	handle(e: AgentLoopEvent): void {
+	/** `where`: the task and step of a job the event belongs to. */
+	handle(e: AgentLoopEvent, where = ''): void {
 		if (this.done) {
 			return;
+		}
+		if (e.kind !== 'reach') {
+			this.where = where;
+			this.beside = undefined;
 		}
 		switch (e.kind) {
 			case 'step_start':
@@ -375,11 +384,7 @@ export class AgentCentralProgress {
 				break;
 			}
 			case 'usage': {
-				this.tokens = e.total.input + e.total.output;
-				this.estimated = this.estimated || !!e.total.estimated;
-				if (e.byModel) {
-					this.byModel = e.byModel;
-				}
+				this.countTokens(e);
 				const row = this.modelRow(e.step);
 				if (row && row.state === 'running') {
 					row.state = 'ok';
@@ -440,6 +445,34 @@ export class AgentCentralProgress {
 		}
 	}
 
+	/**
+	 * AI-07: an event of a model call beside the work of a job: its plan, its tests, their check, a decision. It is no step
+	 * and has no row (addJobRow says what came out); its tokens count. `doing`: "Checking the answer".
+	 */
+	handleBeside(e: AgentLoopEvent, doing: string): void {
+		if (this.done) {
+			return;
+		}
+		if (e.kind === 'reach') {
+			this.handle(e);
+			return;
+		}
+		// (the work itself is where it was: the tests are prepared while its first change waits)
+		this.beside = doing;
+		if (e.kind === 'usage') {
+			this.countTokens(e);
+			this.beside = undefined;
+		}
+	}
+
+	private countTokens(e: Extract<AgentLoopEvent, { readonly kind: 'usage' }>): void {
+		this.tokens = e.total.input + e.total.output;
+		this.estimated = this.estimated || !!e.total.estimated;
+		if (e.byModel) {
+			this.byModel = e.byModel;
+		}
+	}
+
 	/** The answer ended (`stopReason` 'done' or how it stopped). Rows still running are marked stopped. */
 	finish(stopReason: AgentStopReason = 'done'): void {
 		if (this.done) {
@@ -470,11 +503,16 @@ export class AgentCentralProgress {
 		if (this.reach && !this.done) {
 			return reachStatusText(this.reach, this.now());
 		}
+		if (this.beside && !this.done) {
+			return `${this.beside}…`;
+		}
+		const at = this.where ? `${this.where} · ` : '';
 		switch (this.activity) {
-			case 'waiting': return 'Waiting for the model…';
-			case 'thinking': return 'Thinking…';
-			case 'writing': return 'Writing the answer…';
-			case 'tool': return `Running: ${plainToolName(this.currentTool || '')}…`;
+			case 'waiting': return `${at}Waiting for the model…`;
+			case 'thinking': return `${at}Thinking…`;
+			// (with several tasks the words of one of them are not the answer)
+			case 'writing': return at ? `${at}Writing…` : 'Writing the answer…';
+			case 'tool': return `${at}Running: ${plainToolName(this.currentTool || '')}…`;
 			default: return '';
 		}
 	}
@@ -507,6 +545,14 @@ export class AgentCentralProgress {
 			return;
 		}
 		this.rows.push({ kind: 'tool', step: this.step, at: Math.max(0, this.elapsedAt() - ms), state: failed ? 'failed' : 'ok', ms, label: `Explore helper (${model}): ${what}` });
+	}
+
+	/** AI-07: something the job of the answer decided: the plan, a check of the work. `detail`: the whole of it (the row's Copy). */
+	addJobRow(label: string, detail: string, ms: number, state: 'ok' | 'failed' | 'warning' = 'ok'): void {
+		if (this.done) {
+			return;
+		}
+		this.rows.push({ kind: 'tool', step: this.step, at: Math.max(0, this.elapsedAt() - ms), state, ms, label, detail });
 	}
 
 	/** CI-196: a finished completion check of the answer, labelled with the model that made it. */
