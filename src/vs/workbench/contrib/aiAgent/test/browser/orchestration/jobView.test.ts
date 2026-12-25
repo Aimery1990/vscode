@@ -384,6 +384,15 @@ suite('Agent engine: the view of a job', () => {
 		assert.deepStrictEqual(show(bigJob(undefined, id()).source()).texts('.job-question :is(textarea, .acc-btn)'), []);
 	});
 
+	test('a task that was split: its parts come first, then the step that puts them together', () => {
+		const join: JobEventInput[] = [{ e: 'plan', task: 'T2', v: 1, by: 'program' }, { e: 'step', id: 'T2/S1', title: 'Put the page together', why: 'The parts are done.', expected: ['The page has both'] }];
+		const v = show(endedJob(undefined, id()).add(1, ...join).source(false));
+		v.view.reveal('T2/S1');
+		const rows = v.all('[data-task="T2"] > .job-body > *').map(textOf);
+		const at = (word: string) => rows.findIndex(r => r.includes(word));
+		assert.ok(at('T2.1') >= 0 && at('T2.1') < at('T2.2') && at('T2.2') < at('Put the page together'), rows.join('\n'));
+	});
+
 	test('a run that was cut off: what was at work is not shown as working', () => {
 		const v = show(bigJob(undefined, id()).source(false));
 		assert.deepStrictEqual([v.texts('.job-state'), v.texts('.job-progress-text'), v.texts('.job-filter').slice(0, 2), v.all('.job-now-line').length, v.all('.codicon-modifier-spin').length], [['Interrupted'], ['1 of 6 tasks done, 2 interrupted, 3 waiting'], ['All 6', 'Interrupted 2'], 0, 0]);

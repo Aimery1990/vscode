@@ -785,6 +785,9 @@ export class JobView extends Disposable {
 		const earlier = t.plans.filter(p => p !== plan);
 		const differs = plan ? planWords(t, plan).differs : '';
 		const parts = childrenOf(job, t.id);
+		const partRows = parts.map(p => this.taskRow(p));
+		// (a task that was split works itself when its parts are done: it puts them together)
+		const partsFirst = !!plan && parts.length > 0 && Date.parse(parts[0].at) <= Date.parse(plan.at);
 		const own = this.seen.ownCalls(t.id);
 		const calls = (planning: boolean, title: string) => {
 			const of = own.filter(c => c.planning === planning).map(c => c.call);
@@ -798,6 +801,7 @@ export class JobView extends Disposable {
 		return [
 			...calls(true, 'Looked at before planning'),
 			...(last?.planning ? lastCall(s, last.call) : []),
+			...(partsFirst ? partRows : []),
 			...(plan ? [group(`plan ${plan.v}`, 'job-plan', [
 				...(earlier.length ? [{ key: 'head', sig: sigOf(plan.v, differs), create: () => $('div.job-plan-head', undefined, idWords(`Plan ${plan.v}`), ...linked(s, differs && `: ${differs}`)) }] : []),
 				...planSteps(t, plan).map((x, i) => stepRow(s, t, x, `Step ${i + 1}`))
@@ -808,7 +812,7 @@ export class JobView extends Disposable {
 				key: plansKey(t.id), cls: 'job-plans', sig: String(earlier.length), row: () => [rowWords([`Earlier plans (${earlier.length})`])],
 				body: () => earlier.map(p => this.earlierPlan(t, p))
 			})] : []),
-			...parts.map(p => this.taskRow(p)),
+			...(partsFirst ? [] : partRows),
 			...(result ? [fold(s, {
 				key: `o:${t.id}`, cls: 'job-result', sig: '',
 				row: () => [rowWords(['Result'], [copyButton(s, `result ${t.id}`, 'Copy the whole result', () => t.result)])],
