@@ -727,7 +727,10 @@ export class RunLogView {
 		if (s.said) {
 			out.push(`- Said before: ${plain(s.said, 300)}`);
 		}
-		out.push(`- Why: ${s.why ? plain(s.why, 400) : 'not given'}`);
+		// (a call of a job belongs to a step, whose reason stands there)
+		if (s.why || s.no === undefined) {
+			out.push(`- Why: ${s.why ? plain(s.why, 400) : 'not given'}`);
+		}
 		if (s.expected) {
 			out.push(`- Expected: ${plain(s.expected, 300)}`);
 		}

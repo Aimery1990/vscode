@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import { hash } from '../../../../../base/common/hash.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 
 /*
@@ -141,6 +142,8 @@ export interface IJobAction {
 	ms?: number;
 	/** The files, tickets ... it gave a new content. */
 	changed?: readonly string[];
+	/** blocked: the words that say why it was not run ("Skipped (already read)"). */
+	notRun?: string;
 }
 
 export interface IJobFile {
@@ -316,8 +319,8 @@ export interface IJob {
 // ----- the events -----
 
 interface IJobEvents {
-	/** A new job, or the next round of one (Continue: round 2 and up). */
-	start: { id: string; round: number; request: string; model?: string };
+	/** A new job, or the next round of one (Continue: round 2 and up). `rules`: rulesKey() of the rules it works by. */
+	start: { id: string; round: number; request: string; model?: string; rules?: string };
 	phase: { phase: JobPhase };
 	goal: { goal: string; constraints: readonly string[]; commits?: boolean };
 	question: { id: string; question: string; assume?: string; task?: string };
@@ -345,7 +348,7 @@ interface IJobEvents {
 	case_out: { id: string; why: string; quote?: string };
 	attempt: { on: string; n: number; start: AttemptStart };
 	/** A tool call of the Executor began or ended (the log has it as its `step` line: jobLog.ts). */
-	action: { on: string; n: number; no: number; tool: string; target: string; why?: string; state: IJobAction['state']; ms?: number; changed?: readonly string[] };
+	action: { on: string; n: number; no: number; tool: string; target: string; why?: string; state: IJobAction['state']; ms?: number; changed?: readonly string[]; notRun?: string };
 	report: { on: string; n: number; by: ReportBy; kind?: BlockedKind; text: string; selfTest?: readonly string[]; problems?: readonly string[] };
 	/** The restore point kept before the first change of the attempt. */
 	before: { on: string; n: number; ref: string };
@@ -660,6 +663,11 @@ function endAttempts(job: IJob, at: string): void {
 	job.tasks.forEach(t => t.steps.forEach(s => endAttempt(currentAttempt(s), at)));
 }
 
+/** Tells whether the rules are still the same (the log does not repeat their text). */
+export function rulesKey(rules: string | undefined): string {
+	return (hash(rules?.trim() ?? '') >>> 0).toString(36);
+}
+
 type EventOf<K extends JobEventKind> = Extract<JobEvent, { readonly e: K }>;
 
 function applyToTask(t: IJobTask, ev: EventOf<'task_state' | 'split' | 'need' | 'blocker' | 'unblocked' | 'plan' | 'artifact' | 'result'>): boolean {
@@ -747,9 +755,9 @@ function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'befor
 		case 'action': {
 			const had = a.actions.find(x => x.no === ev.no);
 			if (had) {
-				Object.assign(had, { state: ev.state, ms: ev.ms, changed: ev.changed });
+				Object.assign(had, { state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun });
 			} else {
-				a.actions.push({ no: ev.no, tool: ev.tool, on: ev.target, why: ev.why, state: ev.state, ms: ev.ms, changed: ev.changed });
+				a.actions.push({ no: ev.no, tool: ev.tool, on: ev.target, why: ev.why, state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun });
 			}
 			return true;
 		}

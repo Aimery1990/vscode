@@ -367,7 +367,7 @@ export class Verification {
 		if (failed) {
 			toRead.forEach(c => add({ id: c.id, got: 'not_run', why: 'Not looked at: a test that runs failed first' }));
 		} else if (toRead.length) {
-			(await this.read(task, step, toRead, undefined, await o.diff(), token))?.results.forEach(add);
+			(await this.read(task, step, toRead, undefined, await o.diff(), token, last ? o.text : undefined))?.results.forEach(add);
 		}
 		if (token.isCancellationRequested || o.text === undefined || (task.output !== 'answer' && !o.answers)) {
 			return;
@@ -501,10 +501,13 @@ export class Verification {
 
 	// ----- what has to be read -----
 
-	/** One call of the Verifier for cases that need reading, and for a text. Undefined: it was stopped. */
-	private async read(task: IJobTask | undefined, step: IJobStep | undefined, cases: readonly IJobCase[], text: string | undefined, diff: string, token: CancellationToken): Promise<{ readonly results: readonly Got[]; readonly wrong?: string; readonly doubt?: string } | undefined> {
+	/**
+	 * One call of the Verifier for cases that need reading, and for a text. `report`: what the Executor says at the end of
+	 * the task, for a point that asks something of the answer. Undefined: it was stopped.
+	 */
+	private async read(task: IJobTask | undefined, step: IJobStep | undefined, cases: readonly IJobCase[], text: string | undefined, diff: string, token: CancellationToken, report?: string): Promise<{ readonly results: readonly Got[]; readonly wrong?: string; readonly doubt?: string } | undefined> {
 		const { store, roles, host, facts, known } = this.e;
-		const user = checkRequest(store.job, task, step, cases, { text, facts, diff, known, language: host.language });
+		const user = checkRequest(store.job, task, step, cases, { text, report, facts, diff, known, language: host.language });
 		const o = { role: 'verifier' as const, what: text === undefined ? 'look at the work' : 'check the text', task: task?.id, on: step?.id, system: CHECK_PROMPT, user, read: (json: Record<string, unknown>) => readCheck(json, step) };
 		const withTools = text === undefined || host.options.verifyAnswersByReading;
 		const reply = withTools ? await roles.look<ICheckReply>({ ...o, maxTurns: LOOK_TURNS }, token) : await roles.ask<ICheckReply>(o, token);
@@ -513,7 +516,7 @@ export class Verification {
 			const why = `The check gave no usable result: ${reply.error ?? 'no reply'}`;
 			return token.isCancellationRequested ? undefined : { results: cases.map(c => ({ id: c.id, got: 'not_run', why })), doubt: why };
 		}
-		const read = [diff, text ?? '', ...known.map(k => k.text), ...(reply.seen ?? [])];
+		const read = [diff, text ?? report ?? '', ...known.map(k => k.text), ...(reply.seen ?? [])];
 		const results = cases.map((c): Got => {
 			const r = value.results.find(x => x.id === c.id);
 			if (!r) {

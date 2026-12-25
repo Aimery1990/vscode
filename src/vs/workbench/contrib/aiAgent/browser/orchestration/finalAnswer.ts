@@ -71,7 +71,7 @@ export class FinalAnswer {
 					if (ev.kind === 'step_start') {
 						started = Date.now();
 					} else if (ev.kind === 'usage') {
-						budget.addTokens(ev.usage, WRITER);
+						budget.addTokens(ev.usage, WRITER, ev.model);
 						store.add({ e: 'use', role: 'writer', what: 'write the answer', model: ev.model, calls: 1, input: ev.usage.input, output: ev.usage.output, ms: Date.now() - started });
 					}
 					worker.onEvent(ev, { role: 'writer', answers: true });

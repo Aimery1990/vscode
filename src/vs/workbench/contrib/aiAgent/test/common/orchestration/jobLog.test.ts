@@ -20,7 +20,7 @@ interface IParts<K extends JobEventKind> {
 }
 
 const EVERY: { readonly [K in Exclude<JobEventKind, 'action'>]: IParts<K> } = {
-	start: { has: { id: 'job-1', round: 2, request: 'Write "it"\nand test it' }, may: { model: 'gpu-llm' } },
+	start: { has: { id: 'job-1', round: 2, request: 'Write "it"\nand test it' }, may: { model: 'gpu-llm', rules: '1x2y' } },
 	phase: { has: { phase: 'accepting' }, may: {} },
 	goal: { has: { goal: 'A page', constraints: ['no packages', ''] }, may: { commits: true } },
 	question: { has: { id: 'Q1', question: 'Which one?' }, may: { assume: 'the first', task: 'T2' } },
@@ -231,8 +231,8 @@ suite('Agent engine: the job in the log of its run', () => {
 		for (const t of ['interrupted', 'continue', 'run_start', 'run_end']) {
 			assert.deepStrictEqual(jobEventsOf([started, { t, at: later }, { t, at: later }]), [running, { ...running, at: later, state: 'failed' }], t);
 		}
-		assert.deepStrictEqual(jobEventsOf([started, { t: 'step', at: later, ...line, target: undefined, why: undefined, status: 'blocked', duration_ms: 5, changed: ['a.ts', 7] }]),
-			[running, { ...running, at: later, state: 'blocked', ms: 5, changed: ['a.ts'] }], 'what only the first line says is kept');
+		assert.deepStrictEqual(jobEventsOf([started, { t: 'step', at: later, ...line, target: undefined, why: undefined, status: 'blocked', not_run: 'Not allowed (no answer in 10 s): Nobody answered the request in 10 s.', duration_ms: 5, changed: ['a.ts', 7] }]),
+			[running, { ...running, at: later, state: 'blocked', ms: 5, changed: ['a.ts'], notRun: 'Not allowed (no answer in 10 s)' }], 'what only the first line says is kept');
 		assert.deepStrictEqual(jobEventsOf([{ ...started, role: 'verifier' }, { ...started, n: undefined }, { ...started, on: undefined }, { ...started, no: '4' }, { t: 'step', at: AT, step: 3, tool: 'x' }]), []);
 	});
 

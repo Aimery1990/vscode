@@ -92,8 +92,12 @@ export function atOdds(step: IJobStep, attempt: IJobAttempt): { readonly passed:
 	return pairs.filter((p, i) => !both(p) && [p.passed, p.failed].some(id => got(attempt, id) === 'fail') && pairs.findIndex(q => q.passed === p.passed && q.failed === p.failed) === i);
 }
 
-/** The attempts in a row, up to this one, that came no closer. */
-function withoutGain(step: IJobStep, attempt: IJobAttempt): number {
+/**
+ * The attempts in a row, up to this one, that came no closer. A checkpoint after which the work just went on is no try
+ * (`checkpoints`: it counts all the same when something was tested at it; who reads for a long time has no result yet, and
+ * who only repeats himself is stopped by a stall).
+ */
+function withoutGain(step: IJobStep, attempt: IJobAttempt, checkpoints = true): number {
 	let row = 0;
 	for (const a of step.attempts.filter(x => x.n <= attempt.n)) {
 		const { closer } = gainOf(step, a);
@@ -102,7 +106,8 @@ function withoutGain(step: IJobStep, attempt: IJobAttempt): number {
 			row = 0;
 		}
 		// (a new check alone is no try, and neither is an attempt that was interrupted)
-		if (!closer && a.start !== 'recheck' && (a.judgment || a.n === attempt.n)) {
+		const says = a.report?.by !== 'checkpoint' || (checkpoints && a.check.length > 0) || (!!a.judgment && a.judgment.decision !== 'continue');
+		if (!closer && says && a.start !== 'recheck' && (a.judgment || a.n === attempt.n)) {
 			row++;
 		}
 	}
@@ -136,7 +141,10 @@ export function ruleJudgment(step: IJobStep, attempt: IJobAttempt): { readonly p
 	const open = now.filter(r => r.got !== 'pass');
 	// (only the Verifier could look, it was asked and gave no answer; a command that did not run, or a look at the work in
 	// which nothing was tested, is for the Judge: else who only repeats himself would be told to go on for ever)
-	const noVerifier = attempt.check.length > 0 && now.every(r => r.got === 'not_run' && isRead(step.cases.find(c => c.id === r.id)));
+	const noVerifier = attempt.check.length > 0 && now.every(r => {
+		const c = step.cases.find(x => x.id === r.id);
+		return c?.how === 'auto' ? r.got !== 'fail' : r.got === 'not_run' && isRead(c);
+	});
 	if (attempt.report?.by === 'blocked' || now.some(r => r.got === 'fail') || (!passed && !noVerifier)) {
 		return undefined;
 	}
@@ -174,7 +182,7 @@ export function allowedDecisions(_job: IJob, task: IJobTask, step: IJobStep, att
 	const moves = row <= CONTROL.checkpointsWithoutGain && (!failed || gainOf(step, attempt).same.length < failed);
 	const open: Readonly<Record<Decision, boolean>> = {
 		continue: by === 'checkpoint' ? moves : by !== 'stall' && by !== 'blocked' && !failed,
-		retry: row < CONTROL.attemptsWithoutGain,
+		retry: withoutGain(step, attempt, false) < CONTROL.attemptsWithoutGain,
 		revise: step.attempts.filter(a => a.judgment?.decision === 'revise').length < CONTROL.revisionsPerStep,
 		replan: plansWithoutGain(task) < CONTROL.plansWithoutGain,
 		block: true,

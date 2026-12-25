@@ -80,6 +80,8 @@ const toolData = (id: string): IToolData => ({ id, displayName: id, modelDescrip
 
 interface IWorld {
 	readonly goal?: string;
+	/** The Rules of the card. */
+	readonly instructions?: string;
 	readonly config?: IAiAgentConfig;
 	readonly files?: Readonly<Record<string, string>>;
 	/** What the Executor of each task says, turn by turn. */
@@ -197,7 +199,7 @@ class CardBench extends Disposable {
 				config: effectiveAiAgentConfig({}, { targetCredentialId: 'c-fake', targetModel: 'fake-max', agentTools: ['files.read', 'files.create', 'files.change', 'commands.run'], agentMaxSteps: 0, agentTimeLimitSec: 0, ...w.config }),
 				cardLabel: 'Builder', cardKey: key,
 				ticket: { id: 'T-1', title: 'T', path: '/T-1', folder: ticket }, workspace: { folder: '/ws', code: 'T' },
-				goal: w.goal ?? 'Make it red.', instructions: '', contextCards: [], chainTicketIds: [], agentFramesOnChain: [],
+				goal: w.goal ?? 'Make it red.', instructions: w.instructions ?? '', contextCards: [], chainTicketIds: [], agentFramesOnChain: [],
 				token: this.stop.token,
 				...(w.protection ? { protection } : {}),
 				runLog: { add: raw => log.add(raw), setSecret: k => { protection.secret = k; }, name: () => log.file, flush: () => log.flush() },
@@ -554,7 +556,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.match(JSON.stringify(b.transport.requests[0].body.messages), /The dark one/);
 	});
 
-	test('Continue after a limit goes on in the task; with another goal, or without the job, a new one begins that knows what was done', async () => {
+	test('Continue after a limit goes on in the task; with another goal, other rules, or without the job, a new one begins that knows what was done', async () => {
 		const b = bench();
 		const stopped = await b.run({ files: green, roles: RED, config: { agentMaxSteps: 1 }, work: { T1: [act(write('b.txt', 'a note'))] } });
 		const goOn = await b.run({ resume: stopped.progress, roles: RED, work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } });
@@ -563,6 +565,11 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		const other = bench();
 		const half = await other.run({ files: green, roles: RED, config: { agentMaxSteps: 1 }, work: { T1: [act(write('b.txt', 'a note'))] } });
 		const blue = await other.run({ goal: 'Make it blue.', resume: half.progress, work: { T1: [act(write('a.txt', 'blue')), say('It is blue.')] } });
+		const ruled = bench();
+		const first = await ruled.run({ files: green, roles: RED, config: { agentMaxSteps: 1 }, instructions: 'Change one file only.', work: { T1: [act(write('b.txt', 'a note'))] } });
+		const sameRules = await ruled.run({ resume: first.progress, roles: RED, config: { agentMaxSteps: 1 }, instructions: 'Change one file only.', work: { T1: [act(write('b.txt', 'a longer note'))] } });
+		const newRules = await ruled.run({ resume: sameRules.progress, roles: RED, instructions: 'Say what you did.', work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } });
+		assert.deepStrictEqual([sameRules, newRules].map(x => x.job!.id === first.job!.id), [true, false]);
 		const old = bench();
 		const before = await old.run({ files: green, roles: RED, config: { agentMaxSteps: 1 }, work: { T1: [act(write('b.txt', 'a note'))] } });
 		const { job: _job, tasks: _tasks, ...older } = before.progress!;
