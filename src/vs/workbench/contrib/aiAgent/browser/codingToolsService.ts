@@ -24,13 +24,14 @@ import { ISearchService, QueryType, resultIsMatch } from '../../../services/sear
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AI_AGENT_PERMISSION_IDS, CODING_PERMISSIONS, permissionById } from '../common/aiAgentToolGroups.js';
 import { CENTRAL_REFUSAL_ADVICE, IAccessRefusal, oneFolderRefusal, parseAccessRefusal, permissionRefusal, refusalResultFor } from '../common/aiAgentAccessRefusal.js';
+import { filesOfCommand } from '../common/commandFiles.js';
 import { classifyCommand, CommandKind, ICommandClass, RiskKind } from '../common/commandKind.js';
 import { tellingWhereItFails } from '../common/failedCommand.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
 import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, parseGitState } from '../common/runEvidence.js';
 import { filesOfNewCommits, GitRead, LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, notCommittedFiles, sameText, textInCommit } from './repoEvidence.js';
 import { RestorePointRun } from './restorePointRun.js';
-import { namedInCommand, RESTORE_POINTS_TOOL } from '../common/restorePoints.js';
+import { RESTORE_POINTS_TOOL } from '../common/restorePoints.js';
 import { PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
 import { RunLogProtection } from './runLogProtection.js';
 import { filterProtectedOutput, ProtectedPathTest } from '../common/commandOutputFilter.js';
@@ -84,6 +85,8 @@ export interface ICodingToolRun {
 	readonly commandFiles?: readonly IFileBeforeAfter[];
 	/** AI-07: the commands that ran at the same time and may have changed `commandFiles`: those of the run in the background (background_id), and ANOTHER_RUN. */
 	readonly beside?: readonly string[];
+	/** AI-07: files that changed while a test ran `beside` those commands (withItsOwnFiles). */
+	readonly besideFiles?: readonly string[];
 	/** CI-259: the files a restore put back, and the line for the timeline. */
 	readonly restored?: { readonly files: readonly IFileBeforeAfter[]; readonly line: string };
 	/** CI-251: the commits a command made. */
@@ -287,6 +290,8 @@ const READING_TOOLS: readonly string[] = [LIST_FILES_TOOL, READ_FILE_TOOL, SEARC
 const MAX_DIFF_SOURCE_BYTES = 2 * 1024 * 1024;
 /** CI-251: at most this many files of a repository are compared around a command. */
 const MAX_COMPARED_REPO_FILES = 200;
+/** AI-07: at most this many files a command names are compared around it. */
+const MAX_NAMED_FILES = 20;
 /** CI-251: a repository that takes longer to ask for its state is not asked again. */
 const SLOW_GIT_STATE_MS = 2000;
 /** CI-252: the texts kept of the files that were changed before a command, together (characters). */
@@ -1678,7 +1683,15 @@ export class CodingToolsService implements ICodingToolsService {
 				return out;
 			},
 			// (what the user allowed for one call is not in the context of the run)
-			mayChange: async path => !isRun(await this.guard(ctx(), path, 'path', 'change'))
+			mayChange: async path => !isRun(await this.guard(ctx(), path, 'path', 'change')),
+			makeProgram: async path => {
+				try {
+					const r = await this.instantiationService.invokeFunction(a => a.get(ILocalGitService)).execShell(generateUuid(), { shell: 'sh', script: `chmod +x '${path.replace(/'/g, `'\\''`)}'`, timeoutMs: 5000, ...insideLimit(ctx()) });
+					return r.exitCode === 0;
+				} catch {
+					return false;
+				}
+			}
 		}, key, id);
 		// CI-267: Continue of the same card (in this window) goes on with what the run wrote itself
 		const before = id ? this.ownWritesOfPoints.get(`${key}|${id}`) : undefined;
@@ -1724,11 +1737,15 @@ export class CodingToolsService implements ICodingToolsService {
 			if (stat.isDirectory) {
 				return undefined;
 			}
+			if (stat.isSymbolicLink) {
+				// (what it leads to is another file)
+				return NOT_KNOWN_BEFORE;
+			}
 			if (stat.size > MAX_DIFF_SOURCE_BYTES) {
 				return `${LARGE_FILE_TEXT}, ${stat.size} bytes]`;
 			}
 			const c = await this.fileService.readFile(uri);
-			ctx?.restore?.hold(path, c.value.buffer);
+			ctx?.restore?.hold(path, c.value.buffer, stat.executable);
 			return looksBinary(c.value.buffer) ? `[binary file, ${stat.size} bytes]` : c.value.toString();
 		} catch {
 			return undefined;
@@ -2397,9 +2414,10 @@ export class CodingToolsService implements ICodingToolsService {
 				: secret ? NOT_READ
 					: stamp === undefined ? await textInCommit(git, before.state.head, rel)
 						: before.texts.has(rel) ? before.texts.get(rel) : NOT_KNOWN_BEFORE;
+			const was = s.stamp ? undefined : now.files.get(rel)?.was;
 			const text = !s.stamp ? undefined : secret ? `${NOT_READ} (changed)` : await this.contentForDiff(path);
 			if (!sameText(old, text)) {
-				files.push({ path, ...(old !== undefined ? { before: old } : {}), after: text });
+				files.push({ path, ...(old !== undefined ? { before: was === 'link' ? NOT_KNOWN_BEFORE : old } : {}), after: text, ...(was === 'program' ? { program: true } : {}) });
 			}
 		}
 		return { files, commits };
@@ -2566,7 +2584,9 @@ export class CodingToolsService implements ICodingToolsService {
 		const leftBefore = injection.script !== command || listing ? await this.wouldLeaveOut(cls, checked, ctx, injection.script !== command) : [];
 		const written = kind === 'read' ? undefined : new WrittenMeanwhile(this.fileService);
 		const filesNow = async () => {
-			const compared = ctx.watchedFiles && written ? await this.contentsOf([...(checked.files ?? []), ...ctx.watchedFiles], ctx) : undefined;
+			// AI-07: also what the command names (node gen.js made.txt): outside a repository nothing else shows a new file
+			const inIt = commandTokens(command).filter(t => /[^\\/.]\.\w+$/.test(t) && !/[$`*?{}~]|:\/\//.test(t)).slice(0, MAX_NAMED_FILES).map(t => this.commandPath(checked.cwd, t));
+			const compared = ctx.watchedFiles && written ? await this.contentsOf([...(checked.files ?? []), ...ctx.watchedFiles, ...inIt], ctx) : undefined;
 			return { compared, repos: compared ? await this.reposBefore(svc, cls, checked, look, ctx) : [] };
 		};
 		const { compared, repos } = await filesNow().catch(err => {
@@ -2586,10 +2606,14 @@ export class CodingToolsService implements ICodingToolsService {
 			shown: { stdout: '', stderr: '' }, ownFiles: new Map(), ownCommits: new Set(), edited: new Set(), changed: { files: [], commits: [] }, finished: Promise.resolve(), grants: NO_GRANTS, ...(written ? { written } : {}), ...(limited ? { limited } : {}), ...(waited ? { waited } : {})
 		};
 		const own = this.ownWritesOf(ctx);
-		// AI-07: what it names, or writes into a folder below the one it runs in, is its change; somebody else may save another file while it runs
-		const into = cls.paths.filter(x => x.role === 'write' && !!CodingToolsService.knownPath(x.path)).map(x => this.commandPath(x.base.reduce((d, b) => this.commandPath(d, b), g.real), CodingToolsService.knownPath(x.path)!)).filter(f => !isInsideFolder(this.path, g.real, f));
-		ctx.restore?.names(path => namedInCommand(command, path) || into.some(f => isInsideFolder(this.path, path, f)));
 		const watch = kind === 'read' ? undefined : await own.begin(writeTargetsOf(command, cls, (base, p) => this.commandPath(base.reduce((d, b) => this.commandPath(d, b), g.real), p), CodingToolsService.knownPath));
+		// AI-07: its own changes are the files it works on by name, what is in a folder it makes, and what it copies or moves
+		// into one that was there. Somebody else may save any other file while it runs.
+		const named = filesOfCommand(command, cls, g.real);
+		const sources = cls.paths.filter(x => x.role !== 'cd').map(x => this.path.basename(x.path)).filter(x => x && !/^\.+$/.test(x));
+		ctx.restore?.names((path, isNew) => named(path, isNew) || !!watch?.targets.some(t => t.writes && (t.path === path
+			|| (!t.existed && isNew && isInsideFolder(this.path, path, t.made))
+			|| (t.existed && sources.some(n => n !== this.path.basename(t.path) && isInsideFolder(this.path, path, this.path.join(t.path, n)))))));
 		const runIt = async (): Promise<void> => {
 			let r: IGitExecResult;
 			const beside = [...run.jobs.values()].filter(j => !j.result);

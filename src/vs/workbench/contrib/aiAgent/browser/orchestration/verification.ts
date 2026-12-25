@@ -3,10 +3,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { Sequencer } from '../../../../../base/common/async.js';
 import { groupByMap } from '../../../../../base/common/collections.js';
 import { isEqualOrParent } from '../../../../../base/common/extpath.js';
 import { basename, isAbsolute, join, relative } from '../../../../../base/common/path.js';
-import { isLinux } from '../../../../../base/common/platform.js';
+import { isLinux, isWindows } from '../../../../../base/common/platform.js';
+import { classifyCommand } from '../../common/commandKind.js';
 import { unsureClaimSentence } from '../../common/completionCheck.js';
 import { documentsNamedIn, isNamedFile } from '../../common/deliveryCheck.js';
 import { answerNotIn, AnswerLanguage } from '../../common/answerLanguage.js';
@@ -15,10 +17,10 @@ import { brokenLine, caseNamed, correctedLines, IJudgeReply, newExpected } from 
 import { nextCaseId } from '../../common/orchestration/jobGraph.js';
 import { countedCases, currentAttempt, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId } from '../../common/orchestration/jobModel.js';
 import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckReply, IMaterial, INamedText, IWrongCase, readCases, readCasesAgain, readCheck, repairRequest, sharedLines } from '../../common/orchestration/jobPrompts.js';
-import { someNames } from '../../common/restorePoints.js';
 import { CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT } from '../../common/orchestration/rolePrompts.js';
 import { commandIn } from './checkCommand.js';
-import { ICheckCommandResult, IJobHost, IJobWorkerHost } from './jobHost.js';
+import { IJobHost, IJobWorkerHost } from './jobHost.js';
+import { runTestAlone } from './loneTest.js';
 import type { IRoleReply } from './roleCalls.js';
 import type { IJobEngine } from './taskWorker.js';
 
@@ -62,10 +64,20 @@ type Run = {
 	readonly broken: boolean;
 	/** The shell could not even read its command. */
 	readonly unreadable?: boolean;
+	/** When it began (it may have waited for the test of another task). */
+	readonly began: number;
 };
 
 /** A test that failed, and how. */
 export interface IFailed { readonly c: IJobCase; readonly r: Got }
+
+/** A look at the last text for the user. */
+export interface ITextCheck {
+	/** What is wrong with it. */
+	readonly wrong?: string;
+	/** Why nobody can say whether something is: the check was not made, or gave nothing that can be used. */
+	readonly unfinished?: string;
+}
 
 type Drafts = readonly IRoleReply<readonly ICaseDraft[]>[];
 /** A second look at the test cases of a step, while the work is done. `found`: it has ended. */
@@ -76,6 +88,10 @@ export class Verification {
 	private readonly prepared = new Map<string, Promise<void>>();
 	/** Test commands of the project that could not run (too slow, a program is missing): not tried again. */
 	private readonly cannotRun = new Set<string>();
+	/** ILoneTest.toldBeside. */
+	private readonly toldBeside = new Set<string>();
+	/** Tests of two tasks at the same moment would take each other's files for their own (and a port, a database). One that only reads need not wait. */
+	private readonly oneByOne = new Sequencer();
 	/** What was written for steps that have not begun yet, and per task the calls that write it. */
 	private readonly drafted = new Map<string, Promise<Drafts>>();
 	private readonly aheads = new Map<string, { readonly stop: CancellationTokenSource; readonly ended: Promise<void>; readonly plan: number; over?: boolean }>();
@@ -333,7 +349,7 @@ export class Verification {
 			if (c.how !== 'command' && c.how !== 'file') {
 				continue;
 			}
-			const run = await this.runQuietly(task, c, token);
+			const run = await this.runQuietly(task, c, token, r => c.kind === 'new' && r.r.got === 'fail' && !r.broken);
 			if (token.isCancellationRequested) {
 				break;
 			}
@@ -343,12 +359,14 @@ export class Verification {
 		return out;
 	}
 
-	/** A case that did not pass while another task was changing files: what it gives in a quiet moment counts. */
-	private async runQuietly(task: IJobTask, c: IJobCase, token: CancellationToken): Promise<Run> {
+	/**
+	 * A case that did not pass while another task was changing files: what it gives in a quiet moment counts. `isExpected`:
+	 * not worth the wait for that moment (what the step will bring is not there before the work).
+	 */
+	private async runQuietly(task: IJobTask, c: IJobCase, token: CancellationToken, isExpected?: (run: Run) => boolean): Promise<Run> {
 		const { gate } = this.e;
-		const since = Date.now();
 		const run = await this.runCase(c, token);
-		return run.r.got !== 'pass' && gate.disturbed(task.id, since) ? await gate.quiet(task.id, () => this.runCase(c, token), token) ?? run : run;
+		return run.r.got !== 'pass' && !isExpected?.(run) && gate.disturbed(task.id, run.began) ? await gate.quiet(task.id, () => this.runCase(c, token), token) ?? run : run;
 	}
 
 	// ----- after the work -----
@@ -458,21 +476,31 @@ export class Verification {
 	}
 
 	/** The last text for the user (the Writer's, or the end of a job of several steps): what is wrong with it. */
-	async checkAnswer(task: IJobTask | undefined, text: string, worker: IJobWorkerHost, token: CancellationToken): Promise<string | undefined> {
-		const wrong = await this.checkFree(text, worker, token) ?? (await this.read(task, undefined, [], text, '', token))?.wrong;
-		return token.isCancellationRequested ? undefined : wrong;
+	async checkAnswer(task: IJobTask | undefined, text: string, worker: IJobWorkerHost, token: CancellationToken): Promise<ITextCheck> {
+		const free = await this.checkFree(text, worker, token);
+		const { wrong = free, failed: unfinished } = free ? {} : await this.read(task, undefined, [], text, '', token) ?? {};
+		return token.isCancellationRequested ? {} : { wrong, unfinished };
 	}
 
-	/** Which of these lines the last text for the user does not say; without a verdict on one it counts as not said. */
-	async notSaid(lines: readonly string[], text: string, token: CancellationToken): Promise<readonly string[]> {
+	/** Which of these lines the last text for the user does not say. One the check says nothing about counts as not said; a check that was not made says nothing about any. */
+	async notSaid(lines: readonly string[], text: string, token: CancellationToken): Promise<Pick<ITextCheck, 'unfinished'> & { readonly lacks: readonly string[] }> {
 		const cases = lines.map((l, i): IJobCase => ({ id: `C${i + 1}`, covers: l, what: l, how: 'answer', kind: 'new', by: 'program', at: '' }));
 		const reply = cases.length ? await this.read(undefined, undefined, cases, text, '', token) : undefined;
-		return lines.filter((_, i) => reply?.results.find(r => r.id === cases[i].id)?.got !== 'pass');
+		return !reply || reply.failed !== undefined ? { lacks: [], unfinished: reply?.failed } : { lacks: lines.filter((_, i) => reply.results.find(r => r.id === cases[i].id)?.got !== 'pass') };
+	}
+
+	/** What the user is told when nobody could look at the answer to its end. */
+	noteUnfinished({ unfinished }: ITextCheck): void {
+		if (unfinished !== undefined) {
+			this.e.store.add({ e: 'note', text: `The check of the answer was not finished: ${unfinished}` });
+		}
 	}
 
 	/** The same as a message to whoever wrote it, once: a second correction rarely says anything better. */
 	async sendBack(task: IJobTask | undefined, text: string, worker: IJobWorkerHost, token: CancellationToken): Promise<string | undefined> {
-		const wrong = await this.checkAnswer(task, text, worker, token);
+		const check = await this.checkAnswer(task, text, worker, token);
+		const { wrong } = check;
+		this.noteUnfinished(check);
 		if (wrong) {
 			this.e.store.add({ e: 'note', text: `The answer was written again. ${wrong}` });
 		}
@@ -602,84 +630,44 @@ export class Verification {
 
 	private async runCase(c: Pick<IJobCase, 'id' | 'how' | 'command' | 'file' | 'contains'>, token: CancellationToken): Promise<Run> {
 		const { host } = this.e;
+		let began = Date.now();
 		if (c.how === 'file') {
-			return { r: { id: c.id, ...fileCaseResult(await host.readFile(c.file!, token), c) }, broken: false };
+			return { r: { id: c.id, ...fileCaseResult(await host.readFile(c.file!, token), c) }, broken: false, began };
 		}
 		if (!host.runCheck) {
-			return { r: { id: c.id, got: 'not_run', why: 'This run may not run commands' }, broken: false };
+			return { r: { id: c.id, got: 'not_run', why: 'This run may not run commands' }, broken: false, began };
 		}
-		const r = await this.runAlone(c.id, c.command!, host.runCheck, token);
-		const evidence = host.mask(r.output.replace(NODE_FRAMES, '').trim().slice(-EVIDENCE_CHARS));
+		const { runCheck } = host;
+		const alone = () => {
+			began = Date.now();
+			return runTestAlone(host, runCheck, { id: c.id, command: c.command!, timeoutSec: CASE_TIMEOUT_SEC, note: text => this.e.store.add({ e: 'note', text }), toldBeside: this.toldBeside }, token);
+		};
+		const r = await (classifyCommand(c.command!, isWindows).kind === 'read' ? alone() : this.oneByOne.queue(alone));
+		const evidence = r.output.replace(NODE_FRAMES, '').trim().slice(-EVIDENCE_CHARS);
+		/** (the same run works on with the whole text: two failures that look the same once they are masked are not the same) */
+		const result = (got: Got['got'], why?: string): Got => {
+			const texts = (hide: (text: string) => string) => ({ ...(why ? { why: hide(why) } : {}), evidence: hide(evidence) });
+			const [masked, inFull] = [texts(host.mask), texts(host.maskSecrets)];
+			return { id: c.id, got, ...masked, ms: r.ms, ...(masked.why !== inFull.why || masked.evidence !== inFull.evidence ? { inFull } : {}) };
+		};
 		const notRun = r.changed.length ? `The test itself changed files (${r.changed.slice(0, 3).join(', ')}), so it does not count` : r.notRun ?? (r.timedOut ? `It was stopped after ${CASE_TIMEOUT_SEC} seconds` : undefined);
 		if (notRun) {
-			return { r: { id: c.id, got: 'not_run', why: notRun, evidence, ms: r.ms }, broken: false };
+			return { r: result('not_run', notRun), broken: false, began };
 		}
 		const unreadable = r.exitCode ? unreadableCommand(r.output) : undefined;
 		if (unreadable) {
-			return { r: { id: c.id, got: 'not_run', why: `The shell cannot read the command of this test: ${host.mask(unreadable)}`, evidence, ms: r.ms }, broken: true, unreadable: true };
+			return { r: result('not_run', `The shell cannot read the command of this test: ${unreadable}`), broken: true, unreadable: true, began };
 		}
-		return { r: { id: c.id, got: r.exitCode === 0 ? 'pass' : 'fail', ...(r.exitCode ? { why: [`Exit code ${r.exitCode}`, host.mask(brokenLine(r.output) ?? '')].filter(x => x).join(': ') } : {}), evidence, ms: r.ms }, broken: r.exitCode !== 0 && looksBroken(r.output, r.exitCode) };
-	}
-
-	/**
-	 * A test must not touch the work: what it changed goes back. But somebody else may have saved a file while it ran (the
-	 * user in another editor, another program), and nobody can see who wrote it. So the test runs once more: only what is
-	 * written then again was the test, and goes back. The rest stays as it is, and both are said.
-	 */
-	private async runAlone(id: string, command: string, runCheck: NonNullable<IJobHost['runCheck']>, token: CancellationToken): Promise<ICheckCommandResult> {
-		const { host, store } = this.e;
-		const { points } = host;
-		const note = (text: string) => store.add({ e: 'note', text });
-		const before = await points?.keep(`before the test ${id}`);
-		const one = await runCheck(command, CASE_TIMEOUT_SEC, token);
-		if (!one.changed.length) {
-			return one;
-		}
-		if (!points || before === undefined) {
-			// (no copies: a second run would only change them once more)
-			note(`${someNames(one.changed)} changed while the test ${id} ran. There is no copy to go back to, so it stays as it is now.`);
-			return one;
-		}
-		// (a file that is gone holds nobody's work: it is there again before the test shows whether it deletes it)
-		const there = await points.writtenAt(one.changed);
-		const gone = one.changed.filter((_p, i) => there[i] === undefined);
-		const notThere = gone.length ? await points.putBack(before, gone, true) : undefined;
-		if (token.isCancellationRequested) {
-			const changed = one.changed.filter(p => !gone.includes(p));
-			if (changed.length) {
-				note(`${someNames(changed)} changed while the test ${id} ran, and then the run was stopped. Nobody could try out whether the test wrote that, so it stays as it is now.`);
-			}
-			return one;
-		}
-		const written = await points.writtenAt(one.changed);
-		await points.keep(`before the test ${id} once more`);
-		const two = await runCheck(command, CASE_TIMEOUT_SEC, token);
-		const now = await points.writtenAt(one.changed);
-		// (a test that writes the same text once more changes nothing but the time)
-		const again = one.changed.filter((p, i) => two.changed.includes(p) || now[i] !== written[i]);
-		if (again.length) {
-			const problem = await points.putBack(before, again, true);
-			note(`The test ${id} itself changed ${someNames(again)}. ${problem ?? 'It was put back to what it was before the test.'}`);
-		}
-		const once = (paths: readonly string[]) => paths.filter(p => !again.includes(p));
-		const deleted = once(gone);
-		const left = once([...one.changed.filter(p => !gone.includes(p)), ...two.changed.filter(p => !one.changed.includes(p))]);
-		if (deleted.length) {
-			note(`${someNames(deleted)} was deleted while the test ${id} ran, and not when it ran once more. ${notThere ?? 'Nobody can tell who did that, so it is there again.'}`);
-		}
-		if (left.length) {
-			note(`${someNames(left)} changed while the test ${id} ran, and not when it ran once more. Nobody can tell who wrote that, so it was left as it is.`);
-		}
-		return { ...two, changed: again };
+		return { r: r.exitCode ? result('fail', [`Exit code ${r.exitCode}`, brokenLine(r.output) ?? ''].filter(x => x).join(': ')) : result('pass'), broken: r.exitCode !== 0 && looksBroken(r.output, r.exitCode), began };
 	}
 
 	// ----- what has to be read -----
 
 	/**
 	 * One call of the Verifier for cases that need reading, and for a text. `report`: what the Executor says at the end of
-	 * the task, for a point that asks something of the answer. Undefined: it was stopped.
+	 * the task, for a point that asks something of the answer. `failed`: why the call gave nothing. Undefined: it was stopped.
 	 */
-	private async read(task: IJobTask | undefined, step: IJobStep | undefined, cases: readonly IJobCase[], text: string | undefined, diff: string, token: CancellationToken, report?: string): Promise<{ readonly results: readonly Got[]; readonly wrong?: string; readonly doubt?: string } | undefined> {
+	private async read(task: IJobTask | undefined, step: IJobStep | undefined, cases: readonly IJobCase[], text: string | undefined, diff: string, token: CancellationToken, report?: string): Promise<{ readonly results: readonly Got[]; readonly wrong?: string; readonly doubt?: string; readonly failed?: string } | undefined> {
 		const { store, roles, host, facts, known } = this.e;
 		// (no diff: Agent Central has no restore points. The words of a point name the files that matter most.)
 		const said = cases.map(c => `${c.what} ${c.covers}`).join('\n');
@@ -690,8 +678,9 @@ export class Verification {
 		const reply = withTools ? await roles.look<ICheckReply>({ ...o, maxTurns: LOOK_TURNS }, token) : await roles.ask<ICheckReply>(o, token);
 		const { value } = reply;
 		if (!value) {
-			const why = `The check gave no usable result: ${reply.error ?? 'no reply'}`;
-			return token.isCancellationRequested ? undefined : { results: cases.map(c => ({ id: c.id, got: 'not_run', why })), doubt: why };
+			const failed = reply.error ?? 'no reply';
+			const why = `The check gave no usable result: ${failed}`;
+			return token.isCancellationRequested ? undefined : { results: cases.map(c => ({ id: c.id, got: 'not_run', why })), doubt: why, failed };
 		}
 		const read = [diff, ...files.map(f => f.text), text ?? report ?? '', ...known.map(k => k.text), ...(reply.seen ?? [])];
 		const results = cases.map((c): Got => {

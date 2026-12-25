@@ -1117,6 +1117,10 @@ export function aiAgentConfigProblems(value: Readonly<Record<string, unknown>>):
 	range('agentMaxSteps');
 	range('agentTimeLimitSec');
 	range('agentMaxTokens');
+	const tasks = value.agentConcurrentTasks;
+	if (tasks !== undefined && tasks !== null && tasks !== '' && concurrentTasksOf(tasks) === undefined) {
+		problems.push(`'agentConcurrentTasks' must be a whole number, 1 or more (got ${JSON.stringify(tasks)})`);
+	}
 	if (value.agentTools !== undefined && value.agentTools !== null) {
 		// CI-143: the permission IDs of the grid (tickets.read ...); anything else is an error that lists them
 		const known = AI_AGENT_PERMISSION_IDS.join(', ');

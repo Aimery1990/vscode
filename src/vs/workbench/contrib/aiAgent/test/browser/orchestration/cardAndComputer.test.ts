@@ -398,6 +398,130 @@ suite('AI-07 the card and the computer', () => {
 		assert.deepStrictEqual([steps, tokens, time.wrong, time.ended >= 5], [{ wrong: [], ended: 5 }, { wrong: [], ended: 5 }, [], true]);
 	})).timeout(90_000);
 
+	/** Two tasks that are done, and then the Writer. */
+	async function thenWritten(writer: (n: number) => ScriptedReply, config: ICardWorld['config'], check?: () => ScriptedReply) {
+		const card = store.add(new Card(await computer({ 'a.txt': 'blue', 'b.txt': 'blue' })));
+		let turns = 0;
+		const world: ICardWorld = {
+			goal: 'Make a.txt and b.txt red and say the color.', config,
+			roles: {
+				planner: () => plan({ title: 'Make a.txt red', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Make b.txt red', done_when: ['b.txt says red'], changes: ['b.txt'] }),
+				cases: r => cases(r.includes('b.txt says red') && !r.includes('a.txt says red') ? ['b.txt says red', 'has b.txt red'] : ['a.txt says red', 'has a.txt red']),
+				writer: () => writer(turns++), ...(check ? { check: () => turns ? check() : undefined } : {})
+			},
+			work: { T1: [act(write('a.txt', 'red')), say('a is red')], T2: [act(write('b.txt', 'red')), say('b is red')] }
+		};
+		return { r: await card.run(world), card, world };
+	}
+	const slowly = (reply: ScriptedReply): ScriptedReply => ({ ...reply, delayMs: 61_000 });
+
+	test('the time is up while the written answer is looked at or corrected: the user gets that answer, with what is wrong in it or that its check was not finished', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 1_000_000 }, async () => {
+		const claim = 'I also sent the mail to Anna.txt.';
+		const first = `Both are red. ${claim}`;
+		const wrong = () => jsonReply({ results: [], false_claim: claim, wrong_language: false });
+		for (const [writer, check, found] of [[(n: number) => n ? slowly(say('Both are red.')) : say(first), wrong, true], [() => say(first), () => slowly(wrong()), false]] as const) {
+			const { r } = await thenWritten(writer, { agentTimeLimitSec: 60 }, check);
+			assert.deepStrictEqual([String(r.output).startsWith(first), String(r.output).includes(`the check of the answer did not agree: It says that something was done which the run did not do: "${claim}"`)], [true, found], String(r.output));
+			assert.ok(r.notices?.some(x => x.startsWith(found ? 'The answer could not be corrected: ' : 'The check of the answer was not finished: ')), JSON.stringify(r.notices));
+		}
+		// (it took longer than that, and nobody set a limit)
+		assert.match(String((await thenWritten(n => n ? slowly(say('Both are red now.')) : say(first), {}, wrong)).r.output), /^Both are red now\./);
+	}));
+
+	test('a card with a fixed form, and a limit while its answer is corrected: it ends with the limit, and Continue writes the answer', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 1_000_000 }, async () => {
+		const form = { agentAnswerFormat: 'json' as const, agentAnswerSchema: '{"type":"object","required":["color"],"properties":{"color":{"type":"string"}}}' };
+		const answer = (o: object) => act(['submit_final_answer', { answer: o }]);
+		const red = answer({ color: 'red' });
+		for (const [config, writer, reason, said] of [
+			[{ agentTimeLimitSec: 60 }, (n: number) => n ? slowly(red) : answer({ colour: 1 }), 'timeout', /^The run reached its time limit/],
+			[{ agentMaxTokens: 10_000 }, (n: number) => n ? red : { ...answer({ colour: 1 }), usage: { input: 9_900, output: 50 } }, 'token_budget', /^The run used up its token limit/]
+		] as const) {
+			const { r, card, world } = await thenWritten(writer, { ...form, ...config });
+			assert.deepStrictEqual([r.stopReason, !!r.progress], [reason, true], r.error);
+			assert.match(r.error!, said);
+			const again = await card.run({ ...world, config: form, resume: r.progress, roles: { ...world.roles, writer: () => red } });
+			assert.deepStrictEqual([again.stopReason, again.output], ['done', { color: 'red' }], again.error);
+		}
+	}));
+
+	test('the check of the written answer gives nothing (no JSON, an error of the server, no tokens left): the user gets the answer and is told that its check was not finished', async () => {
+		const text = 'Both are red. I also sent the mail to Anna.txt.';
+		for (const [check, config, usage] of [[() => say('It looks fine.'), {}, undefined], [() => ({ status: 400, error: 'bad request' }), {}, undefined], [undefined, { agentMaxTokens: 10_000 }, { input: 9_900, output: 50 }]] as const) {
+			const { r } = await thenWritten(() => ({ ...say(text), ...(usage ? { usage } : {}) }), config, check);
+			assert.deepStrictEqual([r.stopReason, r.output, r.notices.filter(n => n.startsWith('The check of the answer was not finished: ')).length], ['done', text, 1], r.notices.join('\n'));
+		}
+	});
+
+	test('what only the answer has to say, and nobody could check whether it does: the run is not failed for it, and "Not checked" names it', async () => {
+		const text = 'a.txt was blue before, now it is red. b.txt was changed too.';
+		const seen = jsonReply({ results: [{ id: 'C1', got: 'pass', why: 'It is there', evidence: 'b.txt was changed too' }], false_claim: '', wrong_language: false });
+		for (const [check, unread] of [[() => seen, false], [() => say('It looks fine.'), true]] as const) {
+			const card = store.add(new Card(await computer({ 'a.txt': 'blue', 'b.txt': 'blue' })));
+			let turns = 0;
+			const r = await card.run({
+				goal: 'Make a.txt red. Tell me which files were changed.',
+				roles: {
+					planner: () => plan({ title: 'Make a.txt red', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Say which files were changed', output: 'answer', done_when: ['it names every changed file'], changes: [] }),
+					cases: () => cases(['a.txt says red', 'has a.txt red']),
+					accept: () => jsonReply({ requirements: [{ id: 'R1', state: 'met', missing: '', quote: '', untested: '' }, { id: 'R2', state: 'partly', missing: 'ANSWER: b.txt was changed too', quote: 'Tell me which files were changed', untested: '' }], left_out: [], changed: [] }),
+					writer: () => { turns++; return say(text); }, check: () => turns ? check() : undefined
+				},
+				work: { T1: [act(write('a.txt', 'red')), say('a is red')], T2: [say('a.txt was changed.')], T3: [say('a.txt was changed.')] }
+			});
+			assert.deepStrictEqual([r.stopReason, turns, r.output], ['done', 1, unread ? `${text}\n\nNot checked:\n- Nobody checked whether this answer says it: "Say which files were changed".` : text], r.error);
+			assert.strictEqual(r.notices.some(n => n.startsWith('The check of the answer was not finished: ')), unread);
+		}
+	});
+
+	test('a card with a fixed form, and the model fails or never finds the form: the run ends with the real reason, and Continue writes only the answer', async () => {
+		const form = { agentAnswerFormat: 'json' as const, agentAnswerSchema: '{"type":"object","required":["color"],"properties":{"color":{"type":"string"}}}' };
+		const red = act(['submit_final_answer', { answer: { color: 'red' } }]);
+		for (const [writer, said] of [
+			[() => ({ status: 401, error: 'invalid key' }), /HTTP 401[^]*invalid key/],
+			[() => act(['submit_final_answer', { answer: { colour: 1 } }]), /The answer could not be written in the form this card asks for: [^]*color/]
+		] as const) {
+			const { r, card, world } = await thenWritten(writer, form);
+			assert.deepStrictEqual([r.stopReason, !!r.progress], ['error', true], r.error);
+			assert.match(r.error!, said);
+			const plans = card.now().job!.events.filter(e => e.e === 'task').length;
+			const again = await card.run({ ...world, resume: r.progress, work: {}, roles: { ...world.roles, planner: undefined, writer: () => red } });
+			assert.deepStrictEqual([again.stopReason, again.output, card.now().job!.events.filter(e => e.e === 'task').length], ['done', { color: 'red' }, plans], again.error);
+		}
+	});
+
+	test('a card with a fixed form, and the time is up while a wrong answer is corrected: it is given, with what is wrong in it', () => runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 1_000_000 }, async () => {
+		const form = { agentAnswerFormat: 'json' as const, agentAnswerSchema: '{"type":"object","required":["color"],"properties":{"color":{"type":"string"}}}' };
+		const claim = 'I also sent the mail to Anna.txt.';
+		const answer = act(['submit_final_answer', { answer: { color: 'red', note: claim } }]);
+		const { r } = await thenWritten(n => n ? slowly(answer) : answer, { ...form, agentTimeLimitSec: 60 }, () => jsonReply({ results: [], false_claim: claim, wrong_language: false }));
+		assert.deepStrictEqual([r.stopReason, r.output], ['done', { color: 'red', note: claim }], r.error);
+		assert.ok(r.notices.some(n => n.startsWith('The answer could not be corrected: ') && n.includes(`The check of the answer did not agree: It says that something was done which the run did not do: "${claim}"`)), r.notices.join('\n'));
+	}));
+
+	test('two tasks are tested at the same time, and one test keeps a file for a while: the tests run one after the other, so both count and nothing is left', async () => {
+		const on = await computer({ 'a.txt': 'green', 'b.txt': 'green' });
+		const card = store.add(new Card(on));
+		const first = on.hold('one');
+		const tests = () => on.ran.filter(x => x.script.includes('has b.txt blue')).length;
+		let meanwhile = -1;
+		void first.there.p.then(async () => {
+			await timeout(50);
+			meanwhile = tests();
+			void first.goOn.complete();
+		});
+		let judged = 0;
+		const r = await card.run({
+			goal: 'Do two things.',
+			roles: {
+				planner: () => plan({ title: 'Do the first thing', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Do the second thing', done_when: ['b.txt says blue'], changes: ['b.txt'] }),
+				cases: read => read.includes('- a.txt says red') ? cases(['a.txt says red', 'put made.txt it && hold one && has made.txt it && erase made.txt && has a.txt red']) : cases(['b.txt says blue', 'has b.txt blue']),
+				judge: () => { judged++; return decide('retry'); }
+			},
+			work: { T1: [act(write('a.txt', 'red')), say('It is red.')], T2: [act(write('b.txt', 'blue')), say('It is blue.')] }
+		});
+		assert.deepStrictEqual([r.stopReason, judged, meanwhile, await on.text('made.txt'), r.notices.filter(n => n.includes('.txt'))], ['done', 0, 0, undefined, []], r.error);
+	});
+
 	test('Stop while a test runs before the work and the Executor still thinks: nobody can try out who wrote what changed, so it stays, and that is said', async () => {
 		const on = await computer();
 		const card = store.add(new Card(on));

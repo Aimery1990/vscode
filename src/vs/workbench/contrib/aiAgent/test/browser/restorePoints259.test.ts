@@ -75,7 +75,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 	}
 	type D = ReturnType<typeof disk>;
 
-	const host = (d: D, o: Partial<IRestoreHost> = {}): IRestoreHost => ({ files: d.files, root: ROOT, isProtected: async p => p.startsWith('/proj/vault'), shown: p => p.replace('/proj/', ''), notCommitted: async () => [], mayChange: async () => true, ...o });
+	const host = (d: D, o: Partial<IRestoreHost> = {}): IRestoreHost => ({ files: d.files, root: ROOT, isProtected: async p => p.startsWith('/proj/vault'), shown: p => p.replace('/proj/', ''), notCommitted: async () => [], mayChange: async () => true, makeProgram: async () => true, ...o });
 	/** One call of the run that writes files (undefined: deletes), the way a file tool does it. */
 	async function change(d: D, run: RestorePointRun, texts: Record<string, string | VSBuffer | undefined>) {
 		const call = run.begin();
@@ -202,21 +202,21 @@ suite('CI-259 restore points of the files a run changed', () => {
 		assert.ok(holdsSecret('-----BEGIN RSA PRIVATE KEY-----') && !holdsSecret('const task = "sk-button-primary-large-one"'));
 	});
 
-	test('limits: 30 points and 500 files; a dropped point gives its contents to the next; copies no point needs are deleted', async () => {
+	test('limits: 100 points and 500 files; a dropped point gives its contents to the next; copies no point needs are deleted', async () => {
 		const d = disk();
 		await d.write('/proj/a.ts', 'v0');
 		await d.write('/proj/once.ts', 'o0');
 		const run = await RestorePointRun.open(host(d), 'card', undefined);
 		await change(d, run, { '/proj/once.ts': 'o1' });
-		for (let i = 1; i <= 40; i++) {
+		for (let i = 1; i <= RESTORE_LIMITS.points + 10; i++) {
 			await change(d, run, { '/proj/a.ts': `v${i}` });
 			await run.keep(`item ${i} (I)`);
 		}
 		const index = await indexOf(d, run.id);
 		assert.strictEqual(index.points.length, RESTORE_LIMITS.points);
-		assert.deepStrictEqual([index.points[0].n, index.points[1].n, index.points.at(-1)!.n], [1, 13, 41]);
+		assert.deepStrictEqual([index.points[0].n, index.points[1].n, index.points.at(-1)!.n], [1, 13, RESTORE_LIMITS.points + 11]);
 		assert.strictEqual((await d.kept(run.id)).length, Object.keys(index.sizes).length);
-		assert.strictEqual(contentsAt(index, 13).get('/proj/once.ts'), contentsAt(index, 41).get('/proj/once.ts'), 'what only a dropped point said is still known');
+		assert.strictEqual(contentsAt(index, 13).get('/proj/once.ts'), contentsAt(index, RESTORE_LIMITS.points + 11).get('/proj/once.ts'), 'what only a dropped point said is still known');
 		await use(run, { action: 'restore', point: 13 });
 		assert.deepStrictEqual([await d.read('/proj/a.ts'), await d.read('/proj/once.ts')], ['v12', 'o1']);
 		await use(run, { action: 'restore', point: 1 });
@@ -329,11 +329,11 @@ suite('CI-259 restore points of the files a run changed', () => {
 
 	const TREE = '/proj';
 	/** git, for one repository at /proj: `state` is what `git status` lists, `head` the texts of HEAD. */
-	interface IFakeGit { state: { rel: string; isNew?: boolean }[]; head: Record<string, string>; run: (script: string) => Promise<void>; asked: (readonly string[])[] }
+	interface IFakeGit { state: { rel: string; isNew?: boolean; line?: string }[]; head: Record<string, string>; run: (script: string) => Promise<void>; asked: (readonly string[])[]; scripts: string[] }
 
 	async function setup(d: D) {
 		setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa');
-		const git: IFakeGit = { state: [], head: {}, run: async () => { }, asked: [] };
+		const git: IFakeGit = { state: [], head: {}, run: async () => { }, asked: [], scripts: [] };
 		const oid = 'a'.repeat(40);
 		const inst = store.add(new TestInstantiationService());
 		const identity = store.add(new Emitter<IAnyAgentIdentityChange>());
@@ -348,7 +348,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 		inst.stub(IEnvironmentService, { userRoamingDataHome: URI.file('/home/u/appdata/User') } as unknown as IEnvironmentService);
 		const done = (stdout: string, exitCode = 0): IGitExecResult => ({ exitCode, stdout, stderr: '', durationMs: 1, timedOut: false });
 		inst.stub(ILocalGitService, {
-			execShell: async (_id: string, req: IShellExecRequest) => { if (req.script.includes('change.js')) { await git.run(req.script); } return done('ok\n'); },
+			execShell: async (_id: string, req: IShellExecRequest) => { git.scripts.push(req.script); if (req.script.includes('change.js')) { await git.run(req.script); } return done('ok\n'); },
 			exec: async (_id: string, args: readonly string[]) => {
 				git.asked.push(args);
 				const line = args.join(' ');
@@ -357,7 +357,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 				}
 				if (line.includes('status')) {
 					const z = '0'.repeat(40);
-					return done([`# branch.oid ${oid}`, '# branch.head main', ...git.state.map(f => f.isNew ? `? ${f.rel}` : `1 .M N... 100644 100644 100644 ${z} ${z} ${f.rel}`)].join('\0') + '\0');
+					return done([`# branch.oid ${oid}`, '# branch.head main', ...git.state.map(f => f.line ? `${f.line.replaceAll('OID', z)}` : f.isNew ? `? ${f.rel}` : `1 .M N... 100644 100644 100644 ${z} ${z} ${f.rel}`)].join('\0') + '\0');
 				}
 				const shown = args.find(a => a.startsWith(`${oid}:`))?.slice(oid.length + 1);
 				return shown !== undefined && Object.hasOwn(git.head, shown) ? done(git.head[shown]) : done('', 1);
@@ -414,6 +414,77 @@ suite('CI-259 restore points of the files a run changed', () => {
 		const verbs = new Set(git.asked.map(a => a.filter((x, i) => !x.startsWith('-') && a[i - 1] !== '-c')[0]));
 		assert.ok([...verbs].every(v => ['status', 'show', 'rev-parse', 'reflog', 'log', 'diff-tree'].includes(v)), [...verbs].join());
 		assert.ok(git.asked.filter(a => a.includes('status')).every(a => a.includes('--no-optional-locks')));
+	});
+
+	/** One command of a run, what it (or the user meanwhile) does, and then the engine goes back to before it. */
+	async function backAfter(texts: Record<string, string>, command: string, work: (d: D, git: IFakeGit) => Promise<unknown>, o: { readonly cwd?: string; readonly state?: IFakeGit['state']; readonly head?: Record<string, string> } = {}) {
+		const d = disk();
+		const { coding, git } = await setup(d);
+		for (const [path, text] of Object.entries(texts)) {
+			await d.write(path, text);
+		}
+		Object.assign(git, { head: o.head ?? {}, state: o.state ?? [], run: async () => { await work(d, git); } });
+		const cwd = o.cwd ?? '/proj';
+		const restore = await coding.restorePoints('card', undefined, () => context({ allowedFolders: [cwd] }));
+		const job = restore.forJob(() => { });
+		const start = (await job.keep('before the attempt'))!;
+		const kept = restore.begin();
+		const r = await coding.run('anyagent_run_command', { command, cwd }, context({ allowedFolders: [cwd], restore: kept, watchedFiles: [] }), CancellationToken.None);
+		await kept.after(r.commandFiles ?? []);
+		git.scripts.length = 0;
+		const changed = (r.commandFiles ?? []).map(f => f.path);
+		return { d, git, changed, said: await job.putBack(start, changed) };
+	}
+
+	test('AI-07: outside a repository a new file is found when the command names it', async () => {
+		const t = await backAfter({ '/plain/gen.js': 'x' }, 'node change.js made.txt out/', d => d.write('/plain/made.txt', 'made', d.ofPrograms), { cwd: '/plain' });
+		assert.deepStrictEqual([t.changed, t.said, await t.d.read('/plain/made.txt')], [['/plain/made.txt'], undefined, undefined]);
+	});
+
+	test('AI-07: a folder in the command does not make every file in it the command\'s: what the user saves there meanwhile stays', async () => {
+		const user = '/proj/src/deep/user.js';
+		const saves = async (d: D, git: IFakeGit, ...more: string[]) => {
+			for (const p of [user, ...more]) {
+				await d.write(p, 'new', d.ofPrograms);
+			}
+			git.state = [{ rel: 'src/deep/user.js' }, ...more.map(p => ({ rel: p.slice('/proj/'.length), isNew: true }))];
+		};
+		for (const command of ['mkdir -p src && node change.js', 'chmod +x src && node change.js', 'cp conf.json src/ && node change.js', 'node --test src/deep/user.js && node change.js']) {
+			const t = await backAfter({ [user]: 'old', '/proj/conf.json': '{}' }, command, saves, { head: { 'src/deep/user.js': 'old' } });
+			assert.deepStrictEqual([t.changed, await t.d.read(user)], [[user], 'new'], command);
+			assert.match(t.said!, /src\/deep\/user\.js: it changed while a command ran, and nobody can tell who wrote that, so it was left as it is\.$/, command);
+		}
+		// what it copies there, and everything in a folder it makes, is its own
+		const copied = await backAfter({ [user]: 'old', '/proj/conf.json': '{}' }, 'cp conf.json src/ && node change.js', (d, git) => saves(d, git, '/proj/src/conf.json'), { head: { 'src/deep/user.js': 'old' } });
+		assert.deepStrictEqual([await copied.d.read('/proj/src/conf.json'), await copied.d.read(user)], [undefined, 'new'], copied.said);
+		const made = await backAfter({ '/proj/a.ts': 'a' }, 'mkdir -p gen/sub && node change.js', async (d, git) => {
+			await d.write('/proj/gen/sub/x.js', 'x', d.ofPrograms);
+			git.state = [{ rel: 'gen/sub/x.js', isNew: true }];
+		});
+		assert.deepStrictEqual([made.said, await made.d.read('/proj/gen/sub/x.js')], [undefined, undefined]);
+	});
+
+	test('AI-07: a pattern names its files; a file that got another name has the old one again; a deleted program can be run again; a link is not made a file', async () => {
+		const pattern = await backAfter({ '/proj/src/a.ts': 'x' }, 'sed -i "" s/x/y/ src/*.ts; node change.js', async (d, git) => {
+			await d.write('/proj/src/a.ts', 'y', d.ofPrograms);
+			git.state = [{ rel: 'src/a.ts' }];
+		}, { head: { 'src/a.ts': 'x' } });
+		assert.deepStrictEqual([pattern.said, await pattern.d.read('/proj/src/a.ts')], [undefined, 'x']);
+
+		const moved = await backAfter({ '/proj/old.sh': 'run\n' }, 'git mv old.* new.sh && node change.js', async (d, git) => {
+			await d.ofPrograms.del(URI.file('/proj/old.sh'));
+			await d.write('/proj/new.sh', 'run\n', d.ofPrograms);
+			git.state = [{ rel: 'new.sh', line: '2 R. N... 100755 100755 100755 OID OID R100 new.sh\0old.sh' }];
+		}, { head: { 'old.sh': 'run\n' } });
+		assert.deepStrictEqual([moved.changed.sort(), moved.said, await moved.d.read('/proj/old.sh'), await moved.d.read('/proj/new.sh')], [['/proj/new.sh', '/proj/old.sh'], undefined, 'run\n', undefined]);
+		assert.deepStrictEqual(moved.git.scripts, [`chmod +x '/proj/old.sh'`]);
+
+		const link = await backAfter({ '/proj/latest': 'target' }, 'node change.js', async (d, git) => {
+			await d.ofPrograms.del(URI.file('/proj/latest'));
+			git.state = [{ rel: 'latest', line: '1 .D N... 120000 120000 000000 OID OID latest' }];
+		}, { head: { latest: 'v2/file.txt' } });
+		assert.match(link.said ?? '', /^Not put back: latest: its content at point 1 was not kept/);
+		assert.strictEqual(await link.d.read('/proj/latest'), undefined);
 	});
 
 	test('the tool: outside a card run it says so; going back needs "Change files" and the folder, looking only needs reading', async () => {

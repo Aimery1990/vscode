@@ -688,7 +688,7 @@ export class TaskWorker {
 		const step = this.step!;
 		for (; ;) {
 			const attempt = currentAttempt(step)!;
-			this.store.add({ e: 'report', on: step.id, n: attempt.n, by: report.by, ...(report.kind ? { kind: report.kind } : {}), text: this.host.mask(report.text), selfTest: report.selfTest?.map(x => this.host.mask(x)), problems: report.problems?.map(x => this.host.mask(x)) });
+			this.store.add({ e: 'report', on: step.id, n: attempt.n, by: report.by, ...(report.kind ? { kind: report.kind } : {}), ...this.said(report.text), selfTest: report.selfTest?.map(x => this.host.mask(x)), problems: report.problems?.map(x => this.host.mask(x)) });
 			await this.noteChanges(step, attempt);
 			const real = report.by === 'text' || report.by === 'tool';
 			if (real || (report.by !== 'blocked' && this.changedSinceCheck) || attempt.start === 'recheck') {
@@ -791,7 +791,7 @@ export class TaskWorker {
 		const unproven = [...countedCases(step), ...later].map(c => ({ c, r: outcomeOf(attempt, c.id) })).filter(({ r }) => r?.got !== 'pass').map(({ c, r }) => `${c.what}${r?.why ? ` (${r.why})` : ''}`);
 		this.store.add({ e: 'step_state', id: step.id, state: unproven.length ? 'unproven' : 'accepted', ...(unproven.length ? { why: `Not checked: ${inOneLine(unproven)}` } : {}) });
 		for (const name of step.gives) {
-			this.store.add({ e: 'artifact', task: t.id, name, from: step.id, text: this.host.mask(report.text).slice(0, 2000) });
+			this.store.add({ e: 'artifact', task: t.id, name, from: step.id, ...this.said(report.text, 2000) });
 		}
 		await this.host.points?.keep(`${step.id} (${step.title})`);
 		const next = this.step;
@@ -833,7 +833,9 @@ export class TaskWorker {
 				return wrong;
 			}
 		} else if (closing.final) {
-			doubt = await this.e.checks.checkAnswer(this.task, text, this.worker, token);
+			const check = await this.e.checks.checkAnswer(this.task, text, this.worker, token);
+			this.e.checks.noteUnfinished(check);
+			doubt = check.wrong;
 		}
 		if (token.isCancellationRequested) {
 			return undefined;
@@ -843,6 +845,13 @@ export class TaskWorker {
 		}
 		await this.finish(closing.final ? answer ? text : withDoubt(text, doubt) : undefined);
 		return undefined;
+	}
+
+	/** For the event without what came from a protected location, for the rest of the run in full. */
+	private said(text: string, max?: number): { readonly text: string; readonly inFull?: string } {
+		const masked = this.host.mask(text).slice(0, max);
+		const inFull = text.slice(0, max);
+		return { text: masked, ...(masked !== inFull ? { inFull } : {}) };
 	}
 
 	private async finish(answer?: string): Promise<void> {
@@ -855,7 +864,7 @@ export class TaskWorker {
 		// (what an attempt changed may have been put back)
 		const from = t.steps.flatMap(s => s.attempts).filter(a => a.before !== undefined).sort((a, b) => a.at < b.at ? -1 : 1)[0]?.before;
 		const real = from !== undefined && files.size && this.host.points ? new Set((await this.host.points.since(from, [...files.keys()])).map(f => f.path)) : undefined;
-		this.store.add({ e: 'result', task: t.id, text: this.host.mask(answer ?? resultText(t)), files: [...files.values()].filter(f => !real || real.has(f.path)) });
+		this.store.add({ e: 'result', task: t.id, ...this.said(answer ?? resultText(t)), files: [...files.values()].filter(f => !real || real.has(f.path)) });
 		const unproven = planSteps(t).filter(s => s.state === 'unproven');
 		this.setState('completed', unproven.length ? inOneLine(unproven.map(s => s.stateWhy ?? '').filter(x => x)) : undefined);
 		this.over = true;

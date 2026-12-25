@@ -37,7 +37,7 @@ import { IAiAgentProgress } from '../../../common/aiAgentProgress.js';
 import { IAiAgentRunInProgress } from '../../../common/aiAgentRunInProgress.js';
 import { wrapUpNotice } from '../../../common/agentLongRun.js';
 import { ICodingToolContext } from '../../../common/codingTools.js';
-import { namedInCommand } from '../../../common/restorePoints.js';
+import { filesOfCommand } from '../../../common/commandFiles.js';
 import { JobEvent } from '../../../common/orchestration/jobModel.js';
 import { IPermissionAnswer, IPermissionRequest } from '../../../common/permissionRequest.js';
 import { PROTECTED_NOT_RECORDED, PROTECTED_ON_CONTINUE } from '../../../common/protectedRecord.js';
@@ -196,7 +196,7 @@ class CardBench extends Disposable {
 				resolveTicketFolder: async () => undefined,
 				coding: {
 					context,
-					restorePoints: (k, id) => RestorePointRun.open({ files: this.files, root: URI.file('/points'), isProtected: async () => false, shown: p => p.replace('/p/', ''), notCommitted: async () => [], mayChange: async () => true }, k, id),
+					restorePoints: (k, id) => RestorePointRun.open({ files: this.files, root: URI.file('/points'), isProtected: async () => false, shown: p => p.replace('/p/', ''), notCommitted: async () => [], mayChange: async () => true, makeProgram: async () => true }, k, id),
 					run: (tool, args, _token, ctx) => this.tool(tool, args, ctx ?? context)
 				},
 				...(w.answer ? { askPermission: async r => { this.asked.push(r); return w.answer!(r); } } : {})
@@ -246,7 +246,7 @@ class CardBench extends Disposable {
 
 	private async command(line: string, ctx: ICodingToolContext): Promise<ICodingToolRun> {
 		this.commands.push(line);
-		ctx.restore?.names(path => namedInCommand(line, path));
+		ctx.restore?.names(filesOfCommand(line));
 		const changed: { path: string; before?: string; after: string }[] = [];
 		let stdout = '';
 		let exitCode = 0;
@@ -505,6 +505,69 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		assert.match(b.transport.roleRequests[0].read, /We buy the company Zebrafish/, 'the plan is made with it');
 		const kept = { record: JSON.stringify(r), saved, log: await b.logText() };
 		assert.deepStrictEqual([Object.entries(kept).filter(([, text]) => /Zebrafish|plan\.txt/.test(text)).map(([where]) => where), saved.length > 0, r.job!.tasks], [[], true, 1]);
+	});
+
+	test('protected locations: the later tasks, the tests and the Writer of the same run read the whole result; every record has it masked', async () => {
+		const b = bench();
+		const { permissions, records: protection } = protectedOf(b);
+		await permissions.addEntry('/p/Vault');
+		let saved = '';
+		const secret = 'We buy the company Zebrafish in May for a very high price';
+		const r = await b.run({
+			goal: 'What is planned? Write it to b.txt too.', protection, files: { 'Vault/plan.txt': secret },
+			roles: {
+				planner: () => plan({ title: 'Read the plan', done_when: ['it says what is planned'], output: 'answer', gives: ['what is planned'] }, { title: 'Write b.txt', done_when: ['b.txt says it'], changes: ['b.txt'], needs: [{ task: 'T1', what: 'what is planned', if: '' }] }),
+				cases: () => cases(['b.txt says it', 'has b.txt company']), writer: () => say(`${secret}.`)
+			},
+			work: { T1: [act(read('Vault/plan.txt')), say(`${secret}.`)], T2: [act(write('b.txt', secret)), async () => { saved = JSON.stringify(await b.saved!()); return say('b.txt says it.'); }] }
+		});
+		assert.deepStrictEqual([endOf(r).done, r.output, await b.text('b.txt')], ['2 of 2', `[${PROTECTED_NOT_RECORDED}].`, secret]);
+		assert.ok(readBy(b, 'T2').includes(secret), readBy(b, 'T2'));
+		assert.ok(b.transport.roleRequests.find(x => x.role === 'writer')!.read.includes(secret));
+		const kept = { record: JSON.stringify({ ...r, output: undefined }), saved, log: await b.logText() };
+		assert.deepStrictEqual([Object.entries(kept).filter(([, text]) => /Zebrafish|plan\.txt/.test(text)).map(([where]) => where), saved.length > 0], [[], true]);
+	});
+
+	test('protected locations: what a test prints is whole for the Executor and the Judge of the same run, so another failure is another one; every record has it masked', async () => {
+		const b = bench();
+		const { permissions, records: protection } = protectedOf(b);
+		await permissions.addEntry('/p/Vault');
+		const secret = 'We buy the company Zebrafish in May for a very high price';
+		const other = 'and the company Quokka in June for a very low price too';
+		const judged: string[] = [];
+		const r = await b.run({
+			goal: 'Write to b.txt that the plan is ready.', protection, files: { 'Vault/plan.txt': `${secret}\n${other}` },
+			roles: {
+				planner: () => plan({ title: 'Write b.txt', done_when: ['b.txt says ready'], changes: ['b.txt'] }), cases: () => cases(['b.txt says ready', 'has b.txt ready']),
+				judge: user => judged.push(user) === 1 ? decide('retry', { next: 'Write the right word' }) : decide('replan', { next: 'Leave the plan alone, only one word is needed' })
+			},
+			work: { T1: [act(read('Vault/plan.txt')), act(write('b.txt', secret)), say('It is there.'), act(write('b.txt', other)), say('It is there now.'), act(write('b.txt', 'ready')), say('It is ready.')] }
+		});
+		assert.deepStrictEqual([r.stopReason, judged.length, judged[0].includes(secret), judged[1].includes(other), judged.some(j => j.includes('Exactly the same failure'))], ['done', 2, true, true, false], r.error);
+		assert.match(readBy(b, 'T1', 3), /b\.txt says: We buy the company Zebrafish in May/, 'what the test printed goes back to the Executor');
+		const kept = { record: JSON.stringify(r), log: await b.logText() };
+		assert.deepStrictEqual(Object.entries(kept).filter(([, text]) => /Zebrafish|Quokka/.test(text)).map(([where]) => where), []);
+	});
+
+	test('protected locations: after Continue what another task had read is not there: the next task is told that it can read it again, and the user that the answer was written without it', async () => {
+		const b = bench();
+		const storage = store.add(new TestStorageService());
+		const first = protectedOf(b, storage);
+		await first.permissions.addEntry('/p/Vault');
+		const secret = 'We buy the company Zebrafish in May for a very high price';
+		let saved: IAiAgentProgress | undefined;
+		const goal = 'What is planned? Write it to b.txt too.';
+		const roles: IWorld['roles'] = {
+			planner: () => plan({ title: 'Read the plan', done_when: ['it says what is planned'], output: 'answer', gives: ['what is planned'] }, { title: 'Write b.txt', done_when: ['b.txt says it'], changes: ['b.txt'], needs: [{ task: 'T1', what: 'what is planned', if: '' }] }),
+			cases: () => cases(['b.txt says it', 'has b.txt company']), writer: () => say('It is in b.txt.')
+		};
+		await b.run({ goal, protection: first.records, files: { 'Vault/plan.txt': secret }, roles, work: { T1: [act(read('Vault/plan.txt')), say(`${secret}.`)], T2: [async () => { saved = (await b.saved!()).progress; b.stop.cancel(); return say(''); }] } });
+		const r = await b.run({ goal, protection: protectedOf(b, storage).records, resume: saved, roles, work: { T2: [act(read('Vault/plan.txt')), act(write('b.txt', secret)), say('b.txt says it.')] } });
+		assert.strictEqual(r.stopReason, 'done', r.error);
+		assert.ok(readBy(b, 'T2').includes(PROTECTED_ON_CONTINUE), readBy(b, 'T2'));
+		const written = b.transport.roleRequests.find(x => x.role === 'writer')!.read;
+		assert.deepStrictEqual([written.includes(secret), written.includes('Do not guess it')], [false, true], written);
+		assert.ok(r.notices.includes('The answer was written without what "Read the plan" read in protected locations: it is not saved for Continue. A new run reads it again.'), r.notices.join('\n'));
 	});
 
 	test('protected locations: after Continue the Executor may read again what was not saved, and no record names it', async () => {

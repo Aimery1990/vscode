@@ -11,8 +11,9 @@ import { FileService } from '../../../../../../platform/files/common/fileService
 import { createFileSystemProviderError, FileSystemProviderCapabilities, FileSystemProviderErrorCode, FileType } from '../../../../../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
+import { filesOfCommand } from '../../../common/commandFiles.js';
 import { IFileBeforeAfter } from '../../../common/fileProgress.js';
-import { changedSince, contentsAt, IRestoreCall, IRestoreIndex, lastPointWithout, namedInCommand, newRestoreIndex, NOT_KEPT, parseRestoreIndex, pointTitle, RESTORE_LIMITS } from '../../../common/restorePoints.js';
+import { changedSince, contentsAt, IRestoreCall, IRestoreIndex, lastPointWithout, newRestoreIndex, NOT_KEPT, parseRestoreIndex, pointTitle, RESTORE_LIMITS } from '../../../common/restorePoints.js';
 import { IJobPoints } from '../../../browser/orchestration/jobHost.js';
 import { TEXT_NOT_KNOWN } from '../../../browser/repoEvidence.js';
 import { IRestoreHost, RestorePointRun } from '../../../browser/restorePointRun.js';
@@ -83,14 +84,14 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 	type D = Awaited<ReturnType<typeof disk>>;
 
 	async function open(d: D, o: Partial<IRestoreHost> = {}, id?: string) {
-		const run = await RestorePointRun.open({ files: d.files, root: ROOT, isProtected: async p => p.startsWith('/proj/vault'), shown: p => p.replace('/proj/', ''), notCommitted: async () => [], mayChange: async () => true, ...o }, 'card', id);
+		const run = await RestorePointRun.open({ files: d.files, root: ROOT, isProtected: async p => p.startsWith('/proj/vault'), shown: p => p.replace('/proj/', ''), notCommitted: async () => [], mayChange: async () => true, makeProgram: async () => true, ...o }, 'card', id);
 		const back: IFileBeforeAfter[][] = [];
 		const job = run.forJob(files => { back.push([...files]); });
 		// (a job names a point with the record it is in; here its number is enough)
 		const ref = (n: string) => `${run.id}/${n}`;
 		const points: IJobPoints = {
-			keep: async title => (await job.keep(title))?.replace(`${run.id}/`, ''),
-			since: (n, paths) => job.since(ref(n), paths), putBack: (n, paths, proven) => job.putBack(ref(n), paths, proven), writtenAt: job.writtenAt
+			keep: async (title, forTest) => (await job.keep(title, forTest))?.replace(`${run.id}/`, ''),
+			since: (n, paths) => job.since(ref(n), paths), putBack: (n, paths, proven) => job.putBack(ref(n), paths, proven), release: (n, keepAs) => job.release(ref(n), keepAs)
 		};
 		return { run, points, back, job };
 	}
@@ -124,7 +125,7 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 	/** A command: it holds the files it may change before it runs, and only its end tells what it changed. `line`: names some of them. */
 	async function command(d: D, run: RestorePointRun, watched: readonly string[], work: () => Promise<unknown>, task?: string, line = '') {
 		const call = run.begin(task);
-		call.names(path => namedInCommand(line, path));
+		call.names(filesOfCommand(line));
 		const before = new Map<string, string | undefined>();
 		for (const path of watched) {
 			const bytes = await d.bytes(path);
@@ -457,7 +458,7 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 			await d.write('/proj/c.ts', 'c by the command');
 			await d.del('/proj/d.ts');
 		}, undefined, 'npm test && node fix.js ./c.ts');
-		const nobody = 'it changed while a command ran that does not name it, and nobody can tell who wrote that, so it was left as it is';
+		const nobody = 'it changed while a command ran, and nobody can tell who wrote that, so it was left as it is';
 		assert.strictEqual(await points.putBack('2', [A, B, '/proj/c.ts', '/proj/d.ts']), `Not put back: a.ts: ${nobody}; b.ts: ${nobody}.`);
 		assert.deepStrictEqual([await d.read(A), await d.read(B), await d.read('/proj/c.ts'), await d.read('/proj/d.ts')], ['a1 + user', 'b by the user', 'c0', 'd0'], 'a file that is gone holds nobody\'s work: it is there again');
 		// the same after the run went on with the file, and after a restart
@@ -473,6 +474,102 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		// proven: a test that wrote it once more when it ran again
 		assert.strictEqual(await again.points.putBack('2', [A, B], true), undefined);
 		assert.deepStrictEqual([await d.read(A), await d.read(B)], ['a1', 'b0']);
+	});
+
+	test('a point with the work of somebody else in it: whoever goes back to it, and then further back, still leaves that work', async () => {
+		const d = await disk({ [A]: 'a0' });
+		const { run, points } = await open(d);
+		await change(d, run, A, 'a1');
+		await points.keep('step 1');
+		await d.write(A, 'a1 + user');
+		await points.keep('before the test', true);
+		await command(d, run, [A], () => d.write(A, 'by the test'), 'checks');
+		assert.strictEqual(await points.putBack('3', [A], true), undefined);
+		assert.strictEqual(await points.putBack('2', [A]), 'Not put back: a.ts: somebody else changed it too after point 2, so it was left as it is.');
+		await change(d, run, A, 'a1 + user + run');
+		assert.strictEqual(await points.putBack('2', [A]), 'Not put back: a.ts: somebody else changed it too after point 2, so it was left as it is.');
+		assert.strictEqual(await d.read(A), 'a1 + user + run');
+	});
+
+	test('the user saves a key into a file of the run, and the run writes it once more: there is no copy of his text, so nothing takes it away', async () => {
+		const d = await disk({ [A]: 'a0' });
+		const { run, points } = await open(d);
+		await change(d, run, A, 'a1');
+		await d.write(A, 'token = "sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX"');
+		await change(d, run, A, 'a2 with the line of the user');
+		assert.strictEqual(await points.putBack('1', [A]), 'Not put back: a.ts: somebody else changed it too after point 1, so it was left as it is.');
+		assert.strictEqual(await d.read(A), 'a2 with the line of the user');
+	});
+
+	test('the points for tests: the agent does not see them, they go first when there are too many, and one that is needed longer stays', async () => {
+		const d = await disk({ [A]: 'a0' });
+		const { run, points } = await open(d);
+		const list = async () => (await use(run.begin(), { action: 'list' })).data.points as string[];
+		await change(d, run, A, 'a1');
+		assert.strictEqual(await points.keep('step 1'), '2');
+		await change(d, run, A, 'a2');
+		assert.strictEqual(await points.keep('before the test C1', true), '3');
+		assert.deepStrictEqual((await list()).map(l => l.split(':')[0]), ['1', '2']);
+		// nothing changed since: the same one, and now it is a point of the work
+		assert.strictEqual(await points.keep('step 2'), '3');
+		assert.deepStrictEqual((await list()).map(l => l.split(':')[0]), ['1', '2', '3']);
+		for (let i = 0; i < RESTORE_LIMITS.points * 2; i++) {
+			await change(d, run, A, `test ${i}`);
+			await points.release((await points.keep(`before the test ${i}`, true))!);
+		}
+		const left = (await indexOf(d, run)).points;
+		assert.deepStrictEqual([left.length, left.slice(0, 3).map(p => p.kind)], [RESTORE_LIMITS.points, ['start', 'job', 'job']]);
+		assert.strictEqual(await points.putBack('2', [A]), undefined);
+		assert.strictEqual(await d.read(A), 'a1');
+	});
+
+	test('too many points: one that a test needs now stays, also when it is the only one of a test; so does the way back the agent was told', async () => {
+		const d = await disk({ [A]: 'a0' });
+		const { run, points } = await open(d);
+		const pointsNow = async () => (await indexOf(d, run)).points;
+		for (let i = 1; i < RESTORE_LIMITS.points; i++) {
+			await change(d, run, A, `a${i}`);
+			await points.keep(`step ${i}`);
+		}
+		await change(d, run, A, 'the work');
+		const before = (await points.keep('before the test C1', true))!;
+		await change(d, run, A, 'spoiled');
+		const after = (await points.keep('after the test C1', true))!;
+		assert.deepStrictEqual([await points.putBack(before, [A], true), await d.read(A), await points.putBack(after, [A], true), await d.read(A)], [undefined, 'the work', undefined, 'spoiled']);
+		assert.deepStrictEqual([(await pointsNow()).length, (await pointsNow()).slice(-3).map(p => p.kind)], [RESTORE_LIMITS.points, ['test', 'test', 'test']]);
+		// the test is over: its points are the first to go, but for the one that is kept for the user
+		assert.deepStrictEqual([await points.release(before), await points.release(after, 'after the first run of the test C1')], [Number(before), Number(after)]);
+		const r = await use(run.begin(), { action: 'restore', point: 50, path: A });
+		assert.match(String(r.data.undo), /^restore point \d+$/);
+		for (let i = 0; i < 5; i++) {
+			await change(d, run, A, `later ${i}`);
+			await points.keep(`later step ${i}`);
+		}
+		const left = await pointsNow();
+		assert.deepStrictEqual([left.some(p => `${p.n}` === before), left.find(p => `${p.n}` === after)?.title, left.some(p => `restore point ${p.n}` === r.data.undo)], [false, 'after the first run of the test C1', true]);
+		// (the agent gets the first one and the newest ones)
+		const list = (await use(run.begin(), { action: 'list' })).data.points as string[];
+		assert.deepStrictEqual([list.length, list[0].split(':')[0], list.at(-1)!.includes('later step 4')], [RESTORE_LIMITS.listed, '1', true]);
+	});
+
+	test('a program that was deleted is one again when it comes back; when that cannot be done, it is said', async () => {
+		const d = await disk({ [A]: 'run', [B]: 'text' });
+		const made: string[] = [];
+		const { run, points } = await open(d, { makeProgram: async p => { made.push(p); return made.length < 2; } });
+		const drop = async () => {
+			const call = run.begin();
+			for (const [path, program] of [[A, true], [B, false]] as const) {
+				call.hold(path, (await d.bytes(path))!.buffer, program);
+				await call.aboutToChange(path);
+				await d.del(path);
+			}
+			await call.after([{ path: A, before: 'run' }, { path: B, before: 'text' }]);
+		};
+		await drop();
+		assert.strictEqual(await points.putBack('1', [A, B]), undefined);
+		await drop();
+		assert.strictEqual(await points.putBack('1', [A, B]), 'Not put back: a.ts: it is back, but it cannot be run as a program now.');
+		assert.deepStrictEqual([made, await d.read(A), await d.read(B)], [[A, A], 'run', 'text']);
 	});
 
 	test('putBack: a file the run may not change now without asking stays (the user allowed one call, or the folder is read only by now); the tool asks by itself', async () => {
@@ -515,8 +612,8 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		assert.strictEqual(ref, `${first.run.id}/2`);
 		await change(d, first.run, A, 'a2');
 		// a copy of the ticket goes on with a copy of the record, twice
-		const copy = await RestorePointRun.open({ files: d.files, root: ROOT, isProtected: async () => false, shown: p => p, notCommitted: async () => [], mayChange: async () => true }, 'card 2', first.run.id);
-		const second = await RestorePointRun.open({ files: d.files, root: ROOT, isProtected: async () => false, shown: p => p, notCommitted: async () => [], mayChange: async () => true }, 'card 3', copy.id);
+		const copy = await RestorePointRun.open({ files: d.files, root: ROOT, isProtected: async () => false, shown: p => p, notCommitted: async () => [], mayChange: async () => true, makeProgram: async () => true }, 'card 2', first.run.id);
+		const second = await RestorePointRun.open({ files: d.files, root: ROOT, isProtected: async () => false, shown: p => p, notCommitted: async () => [], mayChange: async () => true, makeProgram: async () => true }, 'card 3', copy.id);
 		assert.strictEqual(new Set([first.run.id, copy.id, second.id]).size, 3);
 		assert.strictEqual(await second.forJob(() => { }).putBack(ref, [A]), undefined);
 		assert.strictEqual(await d.read(A), 'a1');
@@ -529,17 +626,6 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		assert.match((await fresh.job.putBack(ref, [A]))!, /^Nothing was put back: restore point 2 is not there any more/);
 		assert.match((await fresh.job.since(ref, [A]))[0].before!, /restore point 2 is not there any more/);
 		assert.strictEqual(await d.read(A), 'a4');
-	});
-
-	test('which files a command names', () => {
-		const names = (command: string) => ['/proj/a.ts', '/proj/src/a.ts', '/proj/src/my file.txt'].map(p => namedInCommand(command, p));
-		for (const [command, want] of [
-			['node fix.js a.ts', [true, true, false]], ['cd src && sed -i "" s/x/y/ a.ts', [true, true, false]], ['prettier --write src/a.ts', [false, true, false]], ['cat > "/proj/a.ts" <<EOF', [true, false, false]],
-			['python3 -c "open(\'../src/a.ts\',\'w\')"', [false, true, false]], ['rm "src/my file.txt"', [false, false, true]], ['npm test', [false, false, false]], ['node ba.ts a.tsx a.ts.map lib/a.ts', [false, false, false]],
-			['tool --out=./a.ts;ls', [true, true, false]], ['node src\\a.ts', [false, true, false]], ['', [false, false, false]]
-		] as const) {
-			assert.deepStrictEqual(names(command), want, command);
-		}
 	});
 
 	test('putBack: a file that changes while the state before is kept, or whose state cannot be kept, is left alone and named', async () => {
@@ -603,7 +689,7 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 		assert.match((await points.putBack('1', many))!, /m9\.ts: no copy of it was kept; and 3 more\.$/);
 	});
 
-	test('a point that was dropped (more than 30): putBack says so and changes nothing, since says that it is not known', async () => {
+	test('a point that was dropped (more than 100): putBack says so and changes nothing, since says that it is not known', async () => {
 		const d = await disk({ [A]: 'v0' });
 		const { run, points, back } = await open(d);
 		await change(d, run, A, 'v1');
@@ -613,7 +699,7 @@ suite('AI-07 restore points of several tasks at the same time', () => {
 			await points.keep(`point ${i}`);
 		}
 		const last = `v${RESTORE_LIMITS.points + 1}`;
-		assert.strictEqual(await points.putBack(early, [A]), 'Nothing was put back: restore point 2 is not there any more (the oldest ones go at 30 points or 50 MB).');
+		assert.strictEqual(await points.putBack(early, [A]), 'Nothing was put back: restore point 2 is not there any more (the oldest ones go at 100 points or 50 MB).');
 		assert.deepStrictEqual([await d.read(A), back], [last, []]);
 		assert.deepStrictEqual(await points.since(early, [A]), [{ path: A, before: '(its content before the command) is not known: restore point 2 is not there any more', after: last }]);
 		// the first and the newer ones are there

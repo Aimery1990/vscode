@@ -16,6 +16,9 @@ export const PROTECTED_IN_TEXT = `[${PROTECTED_NOT_RECORDED}]`;
 /** What the model is told on Continue about the markers in its saved progress. */
 export const PROTECTED_ON_CONTINUE = `"${PROTECTED_NOT_RECORDED}" stands for something from a protected location: it is not saved. If you need it, read it again (the user may be asked).`;
 
+/** A text for the AI: when something in it was not saved, with the word that it can be read again. */
+export const withReadAgain = (text: string): string => text.includes(PROTECTED_NOT_RECORDED) ? `${text}\n\n${PROTECTED_ON_CONTINUE}` : text;
+
 /** Fields of a saved run that hold a fixed word or a setting of AnyAgent, never a text of the run. */
 const FIXED: ReadonlySet<string> = new Set([
 	'k', 'kind', 'state', 'tool', 'open', 'by', 'verdict', 'said', 'check', 'level', 'outcome', 'output', 'stopReason', 'back', 'note', 'auto', 'made', 'progress', 'model', 'provider',

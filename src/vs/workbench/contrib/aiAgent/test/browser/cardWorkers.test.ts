@@ -373,7 +373,7 @@ suite('AI-07 two conversations in one run of an AI Agent card', () => {
 	test('restore points: each call belongs to the task of its conversation', async () => {
 		const files = store.add(new FileService(new NullLogService()));
 		store.add(files.registerProvider(Schemas.file, store.add(new InMemoryFileSystemProvider())));
-		const restore = await RestorePointRun.open({ files, root: URI.file('/points'), isProtected: async () => false, shown: p => p.replace('/p/', ''), notCommitted: async () => [], mayChange: async () => true }, 'card', undefined);
+		const restore = await RestorePointRun.open({ files, root: URI.file('/points'), isProtected: async () => false, shown: p => p.replace('/p/', ''), notCommitted: async () => [], mayChange: async () => true, makeProgram: async () => true }, 'card', undefined);
 		const calls = new Set<unknown>();
 		const write = (path: string, text: string) => files.writeFile(URI.file(path), VSBuffer.fromString(text));
 		await write('/p/a.ts', 'old');

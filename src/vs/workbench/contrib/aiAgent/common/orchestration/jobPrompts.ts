@@ -3,12 +3,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { isWindows } from '../../../../../base/common/platform.js';
+import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { withLastQuote } from './checkText.js';
 import { callsBefore, callsOf } from './howCalled.js';
 import { atOdds, gainOf, IJudgeReply } from './jobControl.js';
 import { JobFacts } from './jobFacts.js';
 import { plain } from './jobGraph.js';
-import { CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobRequirement, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, SILENT, taskOf, taskOfId } from './jobModel.js';
+import { allOf, CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobRequirement, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, SILENT, taskOf, taskOfId, whole } from './jobModel.js';
 import { answeredAgain, isNotNeeded, onlyTold, openPoints, uncheckedPoints } from './jobText.js';
 import { bullets, cutMiddle, cutStart, listed, oneLine, said, saidList, saidObjects, section, wordsOf } from './textParts.js';
 
@@ -182,7 +183,7 @@ const testOf = (c: IJobCase) => c.how === 'command' ? `command: ${c.command}` : 
 
 /** The cases that could not run when they were tried before the work. */
 export function repairRequest(job: IJob, t: IJobTask, step: IJobStep, broken: readonly { readonly c: IJobCase; readonly r: ICaseOutcome }[], m: IMaterial, language?: string): string {
-	const tried = broken.map(({ c, r }) => [
+	const tried = broken.map(({ c, r }) => ({ c, r: whole(r) })).map(({ c, r }) => [
 		`${caseRef(step, c.id)} (${c.kind}): ${c.what}`, `  ${testOf(c)}`,
 		'  It could not run as it is written.',
 		`  What came out: ${cutStart(r.evidence || r.why || '(nothing)', LIMITS.output)}`
@@ -193,7 +194,7 @@ export function repairRequest(job: IJob, t: IJobTask, step: IJobStep, broken: re
 
 /** The cases the Judge found wrong. */
 export function correctionRequest(job: IJob, t: IJobTask, step: IJobStep, wrong: readonly { readonly c: IJobCase; readonly r?: ICaseOutcome; readonly why: string; readonly quote: string }[], m: IMaterial, language?: string): string {
-	const told = wrong.map(({ c, r, why, quote }) => [
+	const told = wrong.map(x => ({ ...x, r: x.r && whole(x.r) })).map(({ c, r, why, quote }) => [
 		`${caseRef(step, c.id)}: ${c.what}`, `  It has to show: ${c.covers}`, `  ${testOf(c)}`,
 		r ? `  What came out: ${cutStart(r.evidence || r.why || '(nothing)', LIMITS.output)}` : '', `  Why it is wrong: ${why}`, quote ? `  The words that show it: "${quote}"` : ''
 	].filter(x => x).join('\n')).join('\n');
@@ -361,7 +362,7 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 
 function needLine(job: IJob, n: IJobNeed): string {
 	const on = taskOf(job, n.on);
-	const text = on?.artifacts.find(x => x.name === n.what)?.text ?? on?.result ?? '';
+	const text = allOf(on?.artifacts.find(x => x.name === n.what)) ?? on?.resultInFull ?? on?.result ?? '';
 	return on ? `It uses the result of ${on.id} "${n.what || on.title}" (${on.state}): ${oneLine(text, 400)}` : '';
 }
 
@@ -379,7 +380,7 @@ function claimOf(r: IJobReport | undefined): string {
 		return '(no report yet: the work goes on for a long time, so it is looked at now)';
 	}
 	return [
-		r.by === 'blocked' ? `It says that it cannot go on (${r.kind ?? 'environment'}).` : '', cutMiddle(r.text, LIMITS.claim),
+		r.by === 'blocked' ? `It says that it cannot go on (${r.kind ?? 'environment'}).` : '', cutMiddle(allOf(r)!, LIMITS.claim),
 		r.selfTest.length ? `Its own tests:\n${bullets(r.selfTest)}` : '', r.problems.length ? `Problems it names:\n${bullets(r.problems)}` : ''
 	].filter(x => x).join('\n');
 }
@@ -387,9 +388,10 @@ function claimOf(r: IJobReport | undefined): string {
 /** Every case with what it gave before the work and now; for a failed one the end of its output. */
 function reportLines(step: IJobStep, a: IJobAttempt): string {
 	const off = a.report?.by === 'blocked';
-	const earlier = a.check.filter(r => !step.cases.some(c => c.id === r.id) && r.got === 'fail');
+	const earlier = a.check.filter(r => !step.cases.some(c => c.id === r.id) && r.got === 'fail').map(whole);
 	const lines = countedCases(step).map(c => {
-		const r = outcomeOf(a, c.id);
+		const had = outcomeOf(a, c.id);
+		const r = had && whole(had);
 		return [
 			`${caseRef(step, c.id)} (${c.kind}): ${c.what}`, r?.got === 'fail' && c.command?.includes('\n') ? `  test:\n${indented(cutMiddle(testOf(c), LIMITS.failedTest))}` : `  test: ${oneLine(testOf(c), r?.got === 'fail' ? LIMITS.failedTest : LIMITS.test)}`,
 			off || !r ? '' : `  ${c.before ? `before the work: ${GOT[c.before.got]}, now: ` : 'now: '}${GOT[r.got]}${r.why ? ` (${r.why})` : ''}`,
@@ -414,7 +416,7 @@ function attemptLines(t: IJobTask, step: IJobStep, now: IJobAttempt): string {
 		lines.push(`Plan ${p.v}: ${steps.map(s => s.title).join('; ')}${next?.why ? `. Given up: ${next.why}` : ''}`);
 		for (const s of p === plan ? [step] : steps) {
 			for (const a of s.attempts.filter(x => x !== now && x.judgment)) {
-				const failed = a.check.filter(r => r.got === 'fail');
+				const failed = a.check.filter(r => r.got === 'fail').map(whole);
 				const what = (id: string) => p === plan ? caseRef(s, id) : s.cases.find(c => c.id === id)?.what ?? caseRef(s, id);
 				const passed = a.check.filter(r => r.got === 'pass').map(r => r.id);
 				lines.push(`- Attempt ${a.n}: ${p === plan ? `passed ${passed.map(what).join(', ') || 'nothing'}` : `${passed.length} of ${a.check.length} test cases passed`}${failed.length ? `; failed ${failed.map(r => `${what(r.id)} (${oneLine(r.evidence || r.why || '', 200)})`).join('; ')}` : ''}. Decision: ${a.judgment!.decision}${a.judgment!.next ? `: ${a.judgment!.next}` : ''}`);
@@ -475,7 +477,7 @@ export function readJudgeReply(json: Record<string, unknown>, step: Pick<IJobSte
 // ----- a condition -----
 
 export function conditionRequest(need: IJobNeed, on: IJobTask, language?: string): string {
-	return ask([section('THE CONDITION', need.when ?? ''), section(`THE RESULT OF ${on.id} "${on.title}"`, cutMiddle(on.result ?? '', LIMITS.result))], `Does the condition hold? (JSON only)${write('"why"', language)}`);
+	return ask([section('THE CONDITION', need.when ?? ''), section(`THE RESULT OF ${on.id} "${on.title}"`, cutMiddle(on.resultInFull ?? on.result ?? '', LIMITS.result))], `Does the condition hold? (JSON only)${write('"why"', language)}`);
 }
 
 /** `holds` undefined: the result does not say it. */
@@ -587,7 +589,7 @@ function tasksText(job: IJob): string {
 		const tested = planSteps(t).flatMap(s => countedCases(s).map(c => ({ c, r: outcomeOf(s.attempts[s.attempts.length - 1], c.id) }))).filter(x => x.r && x.c.how !== 'auto');
 		return [
 			`${t.id} (for ${t.serves.join(', ') || 'nothing named'}): ${t.title} - ${t.state}${t.state !== 'completed' && t.stateWhy ? `: ${t.stateWhy}` : ''}`,
-			answeredAgain(job, t) ? `   (answered again by ${answeredAgain(job, t)!.id}: only that counts)` : t.result ? `   result: ${under(cutMiddle(t.result, LIMITS.taskSays))}` : '',
+			answeredAgain(job, t) ? `   (answered again by ${answeredAgain(job, t)!.id}: only that counts)` : t.result ? `   result: ${under(cutMiddle(t.resultInFull ?? t.result, LIMITS.taskSays))}` : '',
 			...tested.map(({ c, r }) => `   ${RAN[r!.got]}: ${under(cutMiddle(c.what, LIMITS.taskTest))}`),
 			t.state === 'completed' && !tested.length && t.output === 'change' ? '   (nothing was tested)' : ''
 		].filter(x => x).join('\n');
@@ -644,17 +646,20 @@ function shares(sizes: readonly number[], max: number): number[] {
 
 const STANDS: Readonly<Record<RequirementState, string>> = { met: 'done', partly: 'partly', not_met: 'not done', open: 'not done', dropped: 'not needed' };
 
+/** Continue: the Writer reads no files. */
+const NOT_SAVED = `"${PROTECTED_NOT_RECORDED}" stands for something from a protected location: it was not saved, and you cannot read it. Do not guess it: say that it is missing where the answer needs it.`;
+
 /** `owed`: what the user only wants to be told and no result says in full yet: the answer itself has to. */
 export function writerRequest(job: IJob, o: { readonly rules?: string; readonly language?: string; readonly answerTool?: string; readonly owed?: readonly IJobRequirement[] }): string {
 	const tasks = leafTasks(job).filter(t => !isNotNeeded(t) && !answeredAgain(job, t));
 	const owed = o.owed ?? [];
 	const others = { ...job, requirements: job.requirements.filter(r => !owed.some(x => x.id === r.id)) };
-	const room = shares(tasks.map(t => (t.result ?? '').length), LIMITS.results);
+	const room = shares(tasks.map(t => (t.resultInFull ?? t.result ?? '').length), LIMITS.results);
 	const done = tasks.map((t, i) => {
 		const tested = planSteps(t).flatMap(s => countedCases(s).filter(c => c.how !== 'auto' && outcomeOf(s.attempts[s.attempts.length - 1], c.id)?.got === 'pass')).map(c => c.what);
 		return [
 			`--- ${t.title} (${t.state === 'completed' ? 'done' : 'not done'})`, t.state !== 'completed' && t.stateWhy ? `why: ${t.stateWhy}` : '',
-			t.result ? cutMiddle(t.result, room[i]) : '', t.files.length ? `files: ${t.files.map(f => f.path).join(', ')}` : '', tested.length ? `tested: ${tested.join('; ')}` : ''
+			t.result ? cutMiddle(t.resultInFull ?? t.result, room[i]) : '', t.files.length ? `files: ${t.files.map(f => f.path).join(', ')}` : '', tested.length ? `tested: ${tested.join('; ')}` : ''
 		].filter(x => x).join('\n');
 	}).join('\n\n');
 	const assumed = job.questions.filter(q => q.assume && q.answer === undefined).map(q => `${q.question} ${q.assume}`);
@@ -662,7 +667,7 @@ export function writerRequest(job: IJob, o: { readonly rules?: string; readonly 
 	return ask([
 		theRequest(job), section('THE RULES', cutMiddle(o.rules ?? '', LIMITS.rules)),
 		section('WHAT WAS ASKED FOR, AND HOW IT STANDS', bullets(others.requirements.map(r => `${r.title}: ${STANDS[r.state]}${[r.missing, r.state === 'met' ? r.why : ''].filter(x => x).map(x => ` (${x})`).join('')}`))),
-		section('WHAT WAS DONE', done),
+		section('WHAT WAS DONE', done), done.includes(PROTECTED_NOT_RECORDED) ? NOT_SAVED : '',
 		section('YOUR ANSWER ITSELF HAS TO SAY THIS', bullets(owed.map(r => `${r.doneWhen.join('; ') || r.title}${r.missing ? ` (the check of the results found: ${r.missing})` : ''}`))),
 		section('NOT DONE', bullets(openPoints(others))), section('COULD NOT BE TESTED', bullets(uncheckedPoints(job))),
 		section('ASSUMED, BECAUSE NOBODY SAID IT', bullets(assumed)), section('PUT BACK AS IT WAS', bullets([...new Set(back)])),

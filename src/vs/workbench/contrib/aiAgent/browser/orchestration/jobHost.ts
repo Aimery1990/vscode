@@ -56,8 +56,8 @@ export interface IJobWorkerHost extends IDisposable {
 
 /** Copies of the files a job changes. */
 export interface IJobPoints {
-	/** Keeps the changed files as they are now; the name of the point (undefined: it could not be kept). */
-	keep(title: string): Promise<string | undefined>;
+	/** Keeps the changed files as they are now; the name of the point (undefined: it could not be kept). `forTest`: only until the test is over. */
+	keep(title: string, forTest?: boolean): Promise<string | undefined>;
 	/** The text of these files at the point and now (only those that differ). */
 	since(point: string, paths: readonly string[]): Promise<readonly IFileBeforeAfter[]>;
 	/**
@@ -65,8 +65,11 @@ export interface IJobPoints {
 	 * wrote, or may have written while a command ran, stays. `proven`: that a test itself made these changes was tried out.
 	 */
 	putBack(point: string, paths: readonly string[], proven?: boolean): Promise<string | undefined>;
-	/** When each file was written last (undefined: it is not there). */
-	writtenAt(paths: readonly string[]): Promise<readonly (number | undefined)[]>;
+	/**
+	 * The test a point was kept for is over: until then it is never one of those that go when there are too many.
+	 * `keepAs`: it stays under this title; the number the user knows it by.
+	 */
+	release(point: string, keepAs?: string): Promise<number | undefined>;
 }
 
 export interface ICheckCommandResult {
@@ -78,6 +81,8 @@ export interface ICheckCommandResult {
 	readonly notRun?: string;
 	/** The files it changed (a check must not change the work). */
 	readonly changed: readonly string[];
+	/** Files that changed meanwhile, while a program of the run worked in the background: nobody can tell which of the two it was. */
+	readonly beside?: readonly string[];
 	readonly ms: number;
 }
 
@@ -160,6 +165,8 @@ export interface IJobHost {
 	notCommitted?(): Promise<readonly string[]>;
 	/** Masks secrets and protected content in a text that is saved. */
 	mask(text: string): string;
+	/** Only the keys and passwords in it masked: what the models of this run may read, also when it comes from a protected location the run may read. */
+	maskSecrets(text: string): string;
 	/** The state of the work so that it can be saved while it runs (after every model turn of a worker). */
 	onProgress?(task: string, left: () => string): void;
 }

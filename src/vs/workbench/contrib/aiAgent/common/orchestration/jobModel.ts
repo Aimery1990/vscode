@@ -154,7 +154,18 @@ export interface IJobFile {
 	readonly change: 'created' | 'changed' | 'deleted';
 }
 
-export interface IJobReport {
+/**
+ * What the AI said. The events have it without what came from a protected location, for they are saved and shown. The run
+ * itself works on with all of it (`inFull`, only when something was left out): the other tasks, the final answer.
+ */
+export interface ISaid {
+	readonly text?: string;
+	readonly inFull?: string;
+}
+
+export const allOf = (said: ISaid | undefined): string | undefined => said?.inFull ?? said?.text;
+
+export interface IJobReport extends ISaid {
 	readonly by: ReportBy;
 	readonly kind?: BlockedKind;
 	readonly text: string;
@@ -171,7 +182,14 @@ export interface ICaseOutcome {
 	/** What shows it: the end of an output, words copied from a file. */
 	readonly evidence?: string;
 	readonly ms?: number;
+	/** `why` and `evidence` whole, as long as the run goes on (ISaid). Not there: nothing was left out. */
+	readonly inFull?: ICaseTexts;
 }
+
+export type ICaseTexts = Pick<ICaseOutcome, 'why' | 'evidence'>;
+
+/** What a test gave, for whoever goes on working with it in the same run. */
+export const whole = (r: ICaseOutcome): ICaseOutcome => r.inFull ? { ...r, ...r.inFull } : r;
 
 export interface IJudgment {
 	readonly by: JudgedBy;
@@ -289,9 +307,11 @@ export interface IJobTask {
 	readonly steps: IJobStep[];
 	/** What the other tasks and the final answer get from it. */
 	result?: string;
+	/** All of it, as long as the run goes on (ISaid). */
+	resultInFull?: string;
 	files: readonly IJobFile[];
 	/** The results that are there and checked. */
-	readonly artifacts: { readonly name: string; readonly from: string; readonly text?: string }[];
+	readonly artifacts: (ISaid & { readonly name: string; readonly from: string })[];
 	readonly use: ITokenUse;
 }
 
@@ -392,6 +412,8 @@ export type JobEventKind = keyof IJobEvents;
 export type JobEvent = { [K in JobEventKind]: { readonly e: K; readonly at: string } & Readonly<IJobEvents[K]> }[JobEventKind];
 /** An event without its time (JobStore.add fills it in). */
 export type JobEventInput = { [K in JobEventKind]: { readonly e: K } & Readonly<IJobEvents[K]> }[JobEventKind];
+/** `inFull`: all of a text the event has only in part (`got`: of its two texts). It is in the job, never in an event. */
+export type JobNews = JobEventInput & { readonly inFull?: string | ICaseTexts };
 
 // ----- ids -----
 
@@ -543,7 +565,7 @@ function addUse(to: ITokenUse, u: Partial<ITokenUse>): ITokenUse {
  * Applies one event. An event that does not fit (an unknown task, a cut line of an old log) changes nothing: a damaged
  * log still gives the rest of the job. Returns whether anything changed.
  */
-export function applyJobEvent(job: IJob, ev: JobEvent): boolean {
+export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull']): boolean {
 	switch (ev.e) {
 		case 'start':
 			job.round = Math.max(job.round, ev.round);
@@ -627,7 +649,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent): boolean {
 			return true;
 		case 'task_state': case 'split': case 'need': case 'blocker': case 'unblocked': case 'plan': case 'artifact': case 'result': {
 			const t = taskOf(job, ev.task);
-			return !!t && applyToTask(t, ev);
+			return !!t && applyToTask(t, ev, typeof inFull === 'string' ? inFull : undefined);
 		}
 		case 'step': {
 			const t = taskOf(job, taskOfId(ev.id));
@@ -665,7 +687,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent): boolean {
 		}
 		case 'action': case 'report': case 'before': case 'not_back': case 'changed': case 'checking': case 'got': case 'judge': {
 			const a = stepOf(job, ev.on)?.attempts.find(x => x.n === ev.n);
-			return !!a && applyToAttempt(a, ev);
+			return !!a && applyToAttempt(a, ev, inFull);
 		}
 		default:
 			// a kind of a newer version, read from a log
@@ -693,7 +715,7 @@ export function askedKey(goal: string, rules: string | undefined): string {
 
 type EventOf<K extends JobEventKind> = Extract<JobEvent, { readonly e: K }>;
 
-function applyToTask(t: IJobTask, ev: EventOf<'task_state' | 'split' | 'need' | 'blocker' | 'unblocked' | 'plan' | 'artifact' | 'result'>): boolean {
+function applyToTask(t: IJobTask, ev: EventOf<'task_state' | 'split' | 'need' | 'blocker' | 'unblocked' | 'plan' | 'artifact' | 'result'>, inFull: string | undefined): boolean {
 	switch (ev.e) {
 		case 'task_state':
 			t.state = ev.state;
@@ -742,11 +764,12 @@ function applyToTask(t: IJobTask, ev: EventOf<'task_state' | 'split' | 'need' | 
 		case 'artifact': {
 			// (a later step that gives it again: its newer text counts)
 			const had = t.artifacts.findIndex(a => a.name === ev.name);
-			t.artifacts.splice(had < 0 ? t.artifacts.length : had, 1, { name: ev.name, from: ev.from, text: ev.text });
+			t.artifacts.splice(had < 0 ? t.artifacts.length : had, 1, { name: ev.name, from: ev.from, text: ev.text, ...(inFull !== undefined ? { inFull } : {}) });
 			return true;
 		}
 		case 'result':
 			t.result = ev.text;
+			t.resultInFull = inFull;
 			t.files = ev.files;
 			return true;
 	}
@@ -773,7 +796,7 @@ function applyToCases(s: IJobStep, ev: EventOf<'case' | 'case_before' | 'case_ou
 	return true;
 }
 
-function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'before' | 'not_back' | 'changed' | 'checking' | 'got' | 'judge'>): boolean {
+function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'before' | 'not_back' | 'changed' | 'checking' | 'got' | 'judge'>, inFull: JobNews['inFull']): boolean {
 	switch (ev.e) {
 		case 'action': {
 			const had = a.actions.find(x => x.no === ev.no);
@@ -785,7 +808,7 @@ function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'befor
 			return true;
 		}
 		case 'report':
-			a.report = { by: ev.by, kind: ev.kind, text: ev.text, selfTest: ev.selfTest ?? [], problems: ev.problems ?? [], at: ev.at };
+			a.report = { by: ev.by, kind: ev.kind, text: ev.text, ...(typeof inFull === 'string' ? { inFull } : {}), selfTest: ev.selfTest ?? [], problems: ev.problems ?? [], at: ev.at };
 			return true;
 		case 'not_back':
 			a.notBack = ev.paths;
@@ -801,7 +824,7 @@ function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'befor
 			a.check.length = 0;
 			return true;
 		case 'got': {
-			const r: ICaseOutcome = { id: ev.id, got: ev.got, why: ev.why, evidence: ev.evidence, ms: ev.ms };
+			const r: ICaseOutcome = { id: ev.id, got: ev.got, why: ev.why, evidence: ev.evidence, ms: ev.ms, ...(typeof inFull === 'object' ? { inFull } : {}) };
 			const i = a.check.findIndex(x => x.id === ev.id);
 			if (i >= 0) {
 				a.check[i] = r;
@@ -842,11 +865,10 @@ export class JobStore extends Disposable {
 		}
 	}
 
-	add(input: JobEventInput): JobEvent {
-		const at = this.now().toISOString();
-		const ev: JobEvent = { ...input, at };
+	add({ inFull, ...input }: JobNews): JobEvent {
+		const ev: JobEvent = Object.assign(input, { at: this.now().toISOString() });
 		this._events.push(ev);
-		applyJobEvent(this.job, ev);
+		applyJobEvent(this.job, ev, inFull);
 		this._onDidAdd.fire(ev);
 		return ev;
 	}

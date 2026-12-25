@@ -79,8 +79,6 @@ export class EngineBench {
 	readonly commands: string[] = [];
 	/** What somebody else does while a command runs (`n`: the how many-th one). */
 	meanwhile: ((command: string, n: number) => void) | undefined;
-	/** When a file was written last. */
-	private readonly times = new Map<string, number>();
 	readonly store: JobStore;
 	readonly stop = new CancellationTokenSource();
 	readonly events: { readonly event: AgentLoopEvent; readonly place: IJobPlace }[] = [];
@@ -102,7 +100,6 @@ export class EngineBench {
 
 	/** Writes a file (undefined: deletes it), as the user or a command does. */
 	save(path: string, text: string | undefined): void {
-		this.times.set(path, (this.times.get(path) ?? 0) + 1);
 		if (text === undefined) {
 			this.files.delete(path);
 		} else {
@@ -285,7 +282,6 @@ export class EngineBench {
 			read: async call => this.invoke(call),
 			points: {
 				keep: async () => String(kept.push(new Map(files))),
-				writtenAt: async paths => paths.map(p => files.has(p) ? this.times.get(p) ?? 0 : undefined),
 				// (a point of a round before is not known here, as when the oldest ones were deleted)
 				since: async (point, paths) => paths.map(path => ({ path, before: kept[Number(point) - 1] ? kept[Number(point) - 1].get(path) : 'not known any more', after: files.get(path) })).filter(f => f.before !== f.after),
 				putBack: async (point, paths) => {
@@ -298,9 +294,10 @@ export class EngineBench {
 						}
 					}
 					return undefined;
-				}
+				},
+				release: async point => Number(point)
 			},
-			mask: text => text,
+			mask: text => text, maskSecrets: text => text,
 			...this.over
 		};
 	}

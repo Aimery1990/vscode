@@ -11,13 +11,13 @@
  */
 
 import { webAnsweredRequests } from '../../centeredChat/common/webAnsweredRequests.js';
-import { answeredNote, answeredOnText, IWebAccessPanel, IWebPermissionAnswered, IWebPermissionState, parseWebAccessChoice, parseWebPrivateChoice, WEB_ACCESS_DURATIONS, WEB_ANSWERED_ON_COMPUTER, WEB_ANSWERED_ON_WEB, WEB_PRIVATE_DURATIONS, WEB_SET_PIN_FIRST, webPermissionAnswer, webPermissionRequest, webPin } from '../../centeredChat/common/agentCentralWebPermission.js';
+import { answeredNote, answeredOnText, IWebAccessPanel, IWebPermissionAnswered, IWebPermissionState, parseWebAccessChoice, parseWebPrivateChoice, webRequestWithoutCall, WEB_ACCESS_DURATIONS, WEB_ANSWERED_ON_COMPUTER, WEB_ANSWERED_ON_WEB, WEB_PRIVATE_DURATIONS, WEB_SET_PIN_FIRST, webPermissionAnswer, webPermissionRequest, webPin } from '../../centeredChat/common/agentCentralWebPermission.js';
 import { webHideHomeFolder, webSafeText } from '../../centeredChat/common/agentCentralWebChat.js';
 import { onceMark, ProtectedGrantLength } from '../common/agentProtection.js';
 import { ILeftOutCall, leftOutCallOf } from '../common/leftOutCalls.js';
 import { countsDown, endedByItselfText, IPermissionAnswer, IPermissionRequest } from '../common/permissionRequest.js';
 import { agentPermissionsForViews } from './agentPermissionsService.js';
-import { aiAgentLiveRuns } from './aiAgentLiveRuns.js';
+import { aiAgentLiveRuns, IRunWithProtection } from './aiAgentLiveRuns.js';
 import { permissionRequests } from './permissionRequests.js';
 
 /** What "Allow access…" is for: a waiting request, or the left-out call of a step. */
@@ -96,6 +96,17 @@ class WebPermissionAnswers {
 			...(answered ? { permission_answered: answered } : {}),
 			...(leftOut.length ? { left_out: leftOut } : {})
 		};
+	}
+
+	/** AI-07: {@link state} of a run that knows its protected locations: of a call that names one, neither the call nor the path. */
+	async stateOf(key: string, home: string | undefined, run: IRunWithProtection | undefined): Promise<IWebPermissionState> {
+		const mask = await run?.masker() ?? (t => t);
+		const request = permissionRequests.waitingFor(key);
+		// (the masker leaves a file that is protected by its name, .env, until the run used it)
+		const paths = request && await run?.isNamedIn(request) ? await run!.pathMasker() : undefined;
+		const { permission, ...state } = this.state(key, home, t => mask(paths ? paths(t) : t));
+		// (another one that came meanwhile was not looked at: the next poll has it)
+		return !permission || permission.id !== request?.id ? state : { ...state, permission: paths ? webRequestWithoutCall(permission, request) : permission };
 	}
 
 	private waiting(key: string, id: string): IPermissionRequest {

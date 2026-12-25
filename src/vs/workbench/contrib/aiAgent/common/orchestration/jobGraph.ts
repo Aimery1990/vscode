@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ticketIdsInText } from '../aiAgentChanges.js';
-import { caseId, childrenOf, currentPlan, depthOf, IJob, IJobFile, IJobNeed, IJobRequirement, IJobStep, IJobTask, isEnded, JobEventInput, NeedKind, NeedState, planSteps, stepId, taskOf, TaskState } from './jobModel.js';
+import { caseId, childrenOf, currentPlan, depthOf, IJob, IJobFile, IJobNeed, IJobRequirement, IJobStep, IJobTask, isEnded, JobEventInput, JobNews, NeedKind, NeedState, planSteps, stepId, taskOf, TaskState } from './jobModel.js';
 
 /*
  * AI-07: the graph of a job. The first half turns the plan a model wrote (the intake of a request, the parts of a split
@@ -669,12 +669,12 @@ class JobNow {
  * The needs that are met or not met now (conditions only when their task did not end well). A split task also gets the
  * results its parts gave, by the names it promised, so that whoever needs them finds them there.
  */
-export function needEvents(job: IJob): JobEventInput[] {
+export function needEvents(job: IJob): JobNews[] {
 	const now = new JobNow(job);
 	return [
-		...job.tasks.flatMap(t => t.gives.flatMap((name): JobEventInput[] => {
+		...job.tasks.flatMap(t => t.gives.flatMap((name): JobNews[] => {
 			const given = givenResult(job, t.id, name);
-			return !given || t.artifacts.includes(given) ? [] : [{ e: 'artifact', task: t.id, name, from: given.from, ...(given.text !== undefined ? { text: given.text } : {}) }];
+			return !given || t.artifacts.includes(given) ? [] : [{ e: 'artifact', task: t.id, name, from: given.from, ...(given.text !== undefined ? { text: given.text } : {}), ...(given.inFull !== undefined ? { inFull: given.inFull } : {}) }];
 		})),
 		...job.tasks.filter(t => !isEnded(t)).flatMap(t => t.needs.flatMap((n): JobEventInput[] => {
 			const { state, why } = now.need(t, n);
@@ -718,9 +718,9 @@ function requirementState(now: JobNow, r: IJobRequirement, tasks: readonly IJobT
  * has not ended and is not in `running` can begin: its end is written before it leaves `running`. A requirement whose tasks
  * have all ended, and not all well, is not (or partly) met; that it is met only the acceptance says.
  */
-export function stateEvents(job: IJob, running: ReadonlySet<string>, maxWorkers: number): JobEventInput[] {
+export function stateEvents(job: IJob, running: ReadonlySet<string>, maxWorkers: number): JobNews[] {
 	const now = new JobNow(job, running, maxWorkers);
-	const tasks = job.tasks.flatMap((t): JobEventInput[] => {
+	const tasks = job.tasks.flatMap((t): JobNews[] => {
 		const is = now.state(t);
 		// (why it runs or is ready was said by whoever made it so; what it waits for can change while it waits)
 		if (!is || is.state === t.state && ((is.why || undefined) === t.stateWhy || (is.state !== 'blocked' && is.state !== 'queued'))) {
@@ -728,8 +728,9 @@ export function stateEvents(job: IJob, running: ReadonlySet<string>, maxWorkers:
 		}
 		const { state, why } = is;
 		const parts = childrenOf(job, t.id).filter(p => p.state === 'completed');
+		const together = (result: (p: IJobTask) => string | undefined) => parts.map(p => `${p.title}:\n${result(p) ?? ''}`.trim()).join('\n\n');
 		return [
-			...(state === 'completed' ? [{ e: 'result' as const, task: t.id, text: parts.map(p => `${p.title}:\n${p.result ?? ''}`.trim()).join('\n\n'), files: filesOf(parts) }] : []),
+			...(state === 'completed' ? [{ e: 'result' as const, task: t.id, text: together(p => p.result), ...(parts.some(p => p.resultInFull !== undefined) ? { inFull: together(p => p.resultInFull ?? p.result) } : {}), files: filesOf(parts) }] : []),
 			{ e: 'task_state', task: t.id, state, ...(why ? { why } : {}) }
 		];
 	});

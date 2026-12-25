@@ -7,6 +7,8 @@ export interface IFileBeforeAfter {
 	readonly path: string;
 	readonly before?: string;
 	readonly after?: string;
+	/** It is gone, and it could be run (macOS, Linux). */
+	readonly program?: boolean;
 }
 
 const slashes = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');

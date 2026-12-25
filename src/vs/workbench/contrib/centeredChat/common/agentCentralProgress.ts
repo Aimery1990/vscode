@@ -128,6 +128,15 @@ export interface IAgentStepRow {
 	note?: string;
 	/** CI-217: the result left protected items out: the key of the call (the row offers "Allow access…"; never saved). */
 	leftOutKey?: string;
+	/** AI-07: a saved row whose words are not the same for the website: what the website gets. */
+	web?: IRowWords;
+}
+
+/** AI-07: the words of a row. */
+interface IRowWords {
+	readonly label: string;
+	readonly detail?: string;
+	readonly note?: string;
 }
 
 /** What is saved with a finished answer (short keys: it is stored with every answer of every chat). */
@@ -148,7 +157,8 @@ export interface IAgentProgressRecord {
 	readonly r?: AgentStopReason;
 	/**
 	 * rows: [ms after start, 'm' model | 't' tool, words, state, ms it took, tool id ('' none), CI-205: whole text of a row
-	 * with no tool ('' none), UI-199: the row's note (older records have it in the words after " · ")]
+	 * with no tool ('' none), UI-199: the row's note (older records have it in the words after " · "), AI-07: the words,
+	 * whole text and note this computer shows, when those before are without what came from a protected location]
 	 */
 	readonly rows?: readonly IAgentProgressRecordRow[];
 	/** CI-193: tokens per model name: [input, output, cached] */
@@ -157,7 +167,7 @@ export interface IAgentProgressRecord {
 	readonly l?: AgentCentralThinking;
 }
 
-export type IAgentProgressRecordRow = readonly [number, 'm' | 't', string, AgentStepRowState, number, string?, string?, string?];
+export type IAgentProgressRecordRow = readonly [number, 'm' | 't', string, AgentStepRowState, number, string?, string?, string?, IRowWords?];
 
 /** At most this many rows are saved with an answer (the summary keeps the real counts). */
 export const AGENT_PROGRESS_MAX_SAVED_ROWS = 120;
@@ -307,6 +317,8 @@ export class AgentCentralProgress {
 	private where = '';
 	/** AI-07: what goes on beside the work now ("Checking the answer"). */
 	private beside: string | undefined;
+	/** AI-07: takes out what came from a protected location, for the website and the saved record. This computer shows everything. */
+	maskForWeb: (text: string) => string = t => t;
 
 	constructor(stepLimit: number, private readonly now: () => number = Date.now, startedAt?: number) {
 		this.stepLimit = stepLimit;
@@ -505,8 +517,8 @@ export class AgentCentralProgress {
 		return Math.max(0, (this.finishedAt ?? this.now()) - this.startedAt);
 	}
 
-	/** What happens now, in plain words ('' when finished). */
-	activityText(): string {
+	/** What happens now, in plain words ('' when finished). `mask`: for the titles of the job in it. */
+	activityText(mask: (text: string) => string = t => t): string {
 		if (this.waitingForPermission && !this.done) {
 			// CI-216: AnyAgent Web shows this too; CI-223: the request is answered on the computer or on the website
 			return AGENT_CENTRAL_PERMISSION_WAIT_TEXT;
@@ -515,9 +527,9 @@ export class AgentCentralProgress {
 			return reachStatusText(this.reach, this.now());
 		}
 		if (this.beside && !this.done) {
-			return `${this.beside}…`;
+			return `${mask(this.beside)}…`;
 		}
-		const at = this.where ? `${this.where} · ` : '';
+		const at = this.where ? `${mask(this.where)} · ` : '';
 		switch (this.activity) {
 			case 'waiting': return `${at}Waiting for the model…`;
 			case 'thinking': return `${at}Thinking…`;
@@ -607,19 +619,35 @@ export class AgentCentralProgress {
 		return stepRowLabel(row, row === last || (row.kind === 'model' && row.step === this.step) ? this.activity : undefined);
 	}
 
+	private wordsOf(r: IAgentStepRow, mask: (text: string) => string = t => t): IRowWords {
+		const label = this.rowLabel(r);
+		// (AnyAgent's own words, "Reading a file", are no secret)
+		return { label: r.label === undefined && !r.reason ? label : mask(label), ...(r.detail ? { detail: mask(r.detail) } : {}), ...(r.note ? { note: mask(r.note) } : {}) };
+	}
+
+	private wordsForWeb(r: IAgentStepRow): IRowWords {
+		return r.web ?? this.wordsOf(r, this.maskForWeb);
+	}
+
 	/** The record saved with the finished answer. */
 	toRecord(): IAgentProgressRecord {
 		const rows: IAgentProgressRecordRow[] = this.rows.slice(0, AGENT_PROGRESS_MAX_SAVED_ROWS).map(r => {
 			// UI-199: the note is kept apart from the words (the saved row is drawn like the live one: words + muted note)
-			const row: [number, 'm' | 't', string, AgentStepRowState, number, string?, string?, string?] = [Math.round(r.at), r.kind === 'model' ? 'm' : 't', this.rowLabel(r), r.state, Math.round(r.ms ?? 0)];
-			if (r.tool || r.detail || r.note) {
+			const w = this.wordsForWeb(r);
+			const own = this.wordsOf(r);
+			const differs = w.label !== own.label || w.detail !== own.detail || w.note !== own.note;
+			const row: [number, 'm' | 't', string, AgentStepRowState, number, string?, string?, string?, IRowWords?] = [Math.round(r.at), r.kind === 'model' ? 'm' : 't', w.label, r.state, Math.round(r.ms ?? 0)];
+			if (r.tool || r.detail || r.note || differs) {
 				row.push(r.tool ?? '');
 			}
-			if (r.detail || r.note) {
-				row.push(r.detail ?? '');
+			if (r.detail || r.note || differs) {
+				row.push(w.detail ?? '');
 			}
-			if (r.note) {
-				row.push(r.note);
+			if (r.note || differs) {
+				row.push(w.note ?? '');
+			}
+			if (differs) {
+				row.push(own);
 			}
 			return row;
 		});
@@ -650,7 +678,14 @@ export class AgentCentralProgress {
 			if (!Array.isArray(row) || typeof row[2] !== 'string') {
 				continue;
 			}
-			p.rows.push({ kind: row[1] === 't' ? 'tool' : 'model', step: 0, at: Number(row[0]) || 0, label: row[2], state: row[3] || 'ok', ms: Number(row[4]) || 0, ...(typeof row[5] === 'string' && row[5] ? { tool: row[5] } : {}), ...(typeof row[6] === 'string' && row[6] ? { detail: row[6] } : {}), ...(typeof row[7] === 'string' && row[7] ? { note: row[7] } : {}) });
+			const text = (v: unknown) => typeof v === 'string' && v ? v : undefined;
+			const words = (label: string, detail: unknown, note: unknown): IRowWords => ({ label, ...(text(detail) ? { detail: text(detail) } : {}), ...(text(note) ? { note: text(note) } : {}) });
+			const saved = words(row[2], row[6], row[7]);
+			const own = row[8] as IRowWords | undefined;
+			p.rows.push({
+				kind: row[1] === 't' ? 'tool' : 'model', step: 0, at: Number(row[0]) || 0, state: row[3] || 'ok', ms: Number(row[4]) || 0, ...(text(row[5]) ? { tool: row[5] } : {}),
+				...(text(own?.label) ? { ...words(own!.label, own!.detail, own!.note), web: saved } : saved)
+			});
 		}
 		if (r.m && typeof r.m === 'object') {
 			const byModel: Record<string, IAgentUsage> = {};
@@ -665,27 +700,30 @@ export class AgentCentralProgress {
 		return p;
 	}
 
-	/** The progress for AnyAgent Web (chat.poll). */
-	toWeb(): IWebChatProgress {
+	/** The progress for AnyAgent Web (chat.poll). `whole`: the same with every word, for this computer (the Copy of a row). */
+	toWeb(whole = false): IWebChatProgress {
 		return {
 			done: this.done,
 			step: this.steps,
 			// CI-212: 0 = no step limit (AnyAgent Web then shows "Step n")
 			step_limit: Number.isFinite(this.stepLimit) ? this.stepLimit : 0,
-			activity: this.activityText(),
+			activity: this.activityText(whole ? undefined : this.maskForWeb),
 			meta: this.metaText(),
 			elapsed_s: Math.round(this.elapsedMs() / 100) / 10,
 			tokens: this.tokens,
 			tokens_text: formatTokens(this.tokens, this.estimated),
-			rows: this.rows.map(r => ({
-				time: clockTime(this.startedAt + r.at),
-				kind: r.kind,
-				label: `${this.rowLabel(r)}${r.note ? ` · ${r.note}` : ''}`,
-				...(r.tool ? { tool: r.tool } : {}),
-				state: r.state,
-				duration: r.state === 'running' ? '' : formatDuration(r.ms ?? 0, true),
-				...(r.detail && r.detail !== this.rowLabel(r) ? { full_text: r.detail } : {})
-			})),
+			rows: this.rows.map(r => {
+				const { label, detail, note } = whole ? this.wordsOf(r) : this.wordsForWeb(r);
+				return {
+					time: clockTime(this.startedAt + r.at),
+					kind: r.kind,
+					label: `${label}${note ? ` · ${note}` : ''}`,
+					...(r.tool ? { tool: r.tool } : {}),
+					state: r.state,
+					duration: r.state === 'running' ? '' : formatDuration(r.ms ?? 0, true),
+					...(detail && detail !== label ? { full_text: detail } : {})
+				};
+			}),
 			summary: this.done ? this.summary() : '',
 			...(this.modelsText() ? { models: this.modelsText() } : {})
 		};

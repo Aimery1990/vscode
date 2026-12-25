@@ -524,7 +524,7 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 	test('a key in the words of the provider is nowhere in the job', async () => {
 		const refused = VSBuffer.fromString('{"error":{"message":"Incorrect API key provided: sk-proj-12345678"}}');
 		const b: EngineBench = bench({ 'a.txt': 'blue' }, { work: {} }, {
-			mask: t => t.replace(/sk-[\w-]+/g, '(key)'),
+			mask: t => t.replace(/sk-[\w-]+/g, '(key)'), maskSecrets: t => t.replace(/sk-[\w-]+/g, '(key)'),
 			transport: { request: async (o, t) => String(o.data).includes('HOW THIS WORK IS DONE') ? { res: { statusCode: 401, headers: {} }, stream: bufferToStream(refused) } : b.server.request(o, t) }
 		});
 		const r = await b.run();

@@ -23,7 +23,8 @@ export interface ICommitMade {
 /** A git repository at one moment: its commit and the files that differ from it (path inside the repository: new or not). */
 export interface IGitState {
 	readonly head: string;
-	readonly files: ReadonlyMap<string, { readonly isNew: boolean }>;
+	/** `was`: not an ordinary file in the commit. */
+	readonly files: ReadonlyMap<string, { readonly isNew: boolean; readonly was?: 'link' | 'program' }>;
 }
 
 export const GIT_STATE_ARGS: readonly string[] = ['--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'];
@@ -32,7 +33,7 @@ export const GIT_HEAD_LOG_ARGS: readonly string[] = ['log', '-g', '-n', '30', '-
 
 /** Reads the output of {@link GIT_STATE_ARGS}. */
 export function parseGitState(out: string): IGitState | undefined {
-	const files = new Map<string, { isNew: boolean }>();
+	const files = new Map<string, { isNew: boolean; was?: 'link' | 'program' }>();
 	let head: string | undefined;
 	const parts = out.split('\0');
 	for (let i = 0; i < parts.length; i++) {
@@ -44,9 +45,13 @@ export function parseGitState(out: string): IGitState | undefined {
 		} else if (/^[12u] /.test(p)) {
 			// the path is the last field and may have spaces
 			const fields = p[0] === '1' ? 8 : p[0] === '2' ? 9 : 10;
-			files.set(p.split(' ').slice(fields).join(' '), { isNew: p[2] === 'A' });
-			if (p[0] === '2') {
-				i++; // the old name of a renamed file
+			const words = p.split(' ');
+			// (the mode in the commit; an entry with a conflict has others there)
+			const was = p[0] === 'u' ? undefined : words[3] === '120000' ? 'link' : words[3] === '100755' ? 'program' : undefined;
+			files.set(words.slice(fields).join(' '), { isNew: p[2] === 'A', ...(was ? { was } : {}) });
+			const old = p[0] === '2' ? parts[++i] : undefined;
+			if (old && !p.slice(2, 4).includes('C') && !files.has(old)) {
+				files.set(old, { isNew: false, ...(was ? { was } : {}) });
 			}
 		}
 	}

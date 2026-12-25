@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { plain, quotedIn } from './jobGraph.js';
-import { countedCases, Decision, DECISIONS, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobStep, IJobTask, IJudgment, outcomeOf, ProgressClass, stepOfId } from './jobModel.js';
+import { countedCases, Decision, DECISIONS, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobStep, IJobTask, IJudgment, outcomeOf, ProgressClass, stepOfId, whole } from './jobModel.js';
 import { progressWords } from './jobText.js';
 
 /*
@@ -50,7 +50,7 @@ export interface IAttemptGain {
 }
 
 /** (A folder from `mktemp -d` has another name each time.) */
-const shown = (r: ICaseOutcome) => (r.evidence || r.why || '').replace(/(\/(?:T|tmp)\/)[^\s/'":]+/g, '$1').replace(/\s+/g, ' ').trim().slice(0, 200);
+const shown = (r: ICaseOutcome) => (whole(r).evidence || whole(r).why || '').replace(/(\/(?:T|tmp)\/)[^\s/'":]+/g, '$1').replace(/\s+/g, ' ').trim().slice(0, 200);
 
 export function gainOf(step: IJobStep, attempt: IJobAttempt): IAttemptGain {
 	// (a text that claims nothing false is no result of the work: it neither counts as a gain nor as something broken)

@@ -7,6 +7,7 @@ import { AGENT_WRAP_UP, ITranscriptOptions, IWrapUpOptions, NO_PROGRESS_TOOLS_OF
 import { IIntentItem, IIntentTimeline } from '../../aiAgent/common/intentPlan.js';
 import { isMostlyChineseText } from '../../aiAgent/common/answerLanguage.js';
 import { ESTIMATE_RULE, EVIDENCE_RULE } from '../../aiAgent/common/answerAccuracy.js';
+import { PROTECTED_IN_TEXT } from '../../aiAgent/common/protectedRecord.js';
 import { labelledSummary } from './agentCentralSummaryTurn.js';
 
 /*
@@ -177,6 +178,8 @@ export function intentContextOf(history: readonly IAgentHistoryMessage[] | undef
 export function centralJobContext(history: readonly IAgentHistoryMessage[] | undefined, last: IIntentTimeline | undefined): string | undefined {
 	const isDone = (i: IIntentItem) => i.state === 'done' || i.state === 'answered';
 	const items = last?.items ?? [];
-	const open = items.some(i => !isDone(i)) ? `What the last answer worked on:\n${items.map(i => `- ${i.title}: ${isDone(i) ? 'done' : 'NOT finished'}`).join('\n')}` : undefined;
+	// (the saved titles are masked: the AI is never told that something is protected)
+	const title = (i: IIntentItem) => i.title.split(PROTECTED_IN_TEXT).join('a file the user allowed');
+	const open = items.some(i => !isDone(i)) ? `What the last answer worked on:\n${items.map(i => `- ${title(i)}: ${isDone(i) ? 'done' : 'NOT finished'}`).join('\n')}` : undefined;
 	return [intentContextOf(history), open].filter(Boolean).join('\n\n') || undefined;
 }

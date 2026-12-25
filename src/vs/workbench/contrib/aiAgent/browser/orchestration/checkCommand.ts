@@ -15,6 +15,7 @@ import { IAskingRun } from '../../common/permissionRequest.js';
 import { IAgentPermissionsService } from '../agentPermissionsService.js';
 import { ICodingToolRun } from '../codingToolsService.js';
 import { ICheckCommandResult, IJobHost } from './jobHost.js';
+import { IOwnFiles } from './sharedFiles.js';
 
 /*
  * AI-07: runs the command of a test case (IJobHost.runCheck). It goes through the command tool of the run, so the folders,
@@ -68,6 +69,12 @@ export function mayRunCommands(ctx: ICodingToolContext, permissions: Pick<IAgent
 	return ctx.permissions.includes('commands.run') || (!!project && permissions.hasProjectGrant(project, 'change'));
 }
 
+/** The result of a test with the files that are surely its own: what a worker or its command wrote meanwhile, or may have written, is its work and stays. */
+export function withItsOwnFiles(r: ICodingToolRun, own: Pick<IOwnFiles, 'sure'>): ICodingToolRun {
+	const files = r.commandFiles ?? [];
+	return r.beside && files.length ? { ...r, commandFiles: [], besideFiles: files.map(f => f.path) } : { ...r, commandFiles: files.filter(f => own.sure([f.path]).length) };
+}
+
 export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runCheck']> {
 	return async (command, timeoutSec, token) => {
 		const started = Date.now();
@@ -101,10 +108,13 @@ export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runC
 			// a server it did not close would answer the next test, with the code of now (a second: until its port is free)
 			await deps.run(RUN_COMMAND_TOOL, { command: `kill ${left}; sleep 1`, cwd, timeout_sec: 10 }, ctx, token).catch(() => undefined);
 		}
+		const ofWork = (f: string) => !KEPT_BY_TOOLS.some(k => k.test(f));
+		const beside = (run.besideFiles ?? []).filter(ofWork);
 		const result: ICheckCommandResult = {
 			exitCode, output: outputOf(data, limit?.note),
 			// (a commit is a change that no copy of a file puts back)
-			changed: [...(run.commandFiles ?? []).map(f => f.path).filter(f => !KEPT_BY_TOOLS.some(k => k.test(f))), ...(run.commits?.length ? [`${cwd}/.git`] : [])],
+			changed: [...(run.commandFiles ?? []).map(f => f.path).filter(ofWork), ...(run.commits?.length ? [`${cwd}/.git`] : [])],
+			...(beside.length ? { beside } : {}),
 			ms: typeof data.duration_ms === 'number' ? data.duration_ms : Date.now() - started
 		};
 		if (/^stopped after the time limit/.test(status)) {

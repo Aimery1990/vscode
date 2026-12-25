@@ -129,9 +129,9 @@ suite('CI-251 what a run really changed', () => {
 
 	test('what git says: files (with spaces, renamed), the commit, and new commits only', () => {
 		const h = (n: number) => String(n).repeat(40);
-		const s = parseGitState([`# branch.oid ${h(1)}`, '# branch.head main', `1 .M N... 100644 100644 100644 ${h(2)} ${h(2)} src/a b.ts`, `2 R. N... 100644 100644 100644 ${h(2)} ${h(2)} R100 new.ts`, 'old.ts', '? note.txt', ''].join('\0'));
+		const s = parseGitState([`# branch.oid ${h(1)}`, '# branch.head main', `1 .M N... 100644 100644 100644 ${h(2)} ${h(2)} src/a b.ts`, `2 R. N... 100755 100755 100755 ${h(2)} ${h(2)} R100 new.ts`, 'old.ts', `2 C. N... 100644 100644 100644 ${h(2)} ${h(2)} C100 copy.ts`, 'same.ts', `1 .D N... 120000 120000 000000 ${h(2)} ${h(2)} link`, '? note.txt', ''].join('\0'));
 		assert.strictEqual(s?.head, h(1));
-		assert.deepStrictEqual([...s!.files], [['src/a b.ts', { isNew: false }], ['new.ts', { isNew: false }], ['note.txt', { isNew: true }]]);
+		assert.deepStrictEqual([...s!.files], [['src/a b.ts', { isNew: false }], ['new.ts', { isNew: false, was: 'program' }], ['old.ts', { isNew: false, was: 'program' }], ['copy.ts', { isNew: false }], ['link', { isNew: false, was: 'link' }], ['note.txt', { isNew: true }]]);
 		assert.strictEqual(parseGitState('fatal: no'), undefined);
 		const log = [[h(4), '4444444', 'commit: Two', 'Two'], [h(3), '3333333', 'checkout: moving from a to b', 'Old'], [h(2), '2222222', 'commit (amend): One', 'One'], [h(1), '1111111', 'commit: Zero', 'Zero']].map(l => l.join('\t')).join('\n');
 		assert.deepStrictEqual(newCommits(log, h(1)), [{ id: '2222222', title: 'One' }, { id: '4444444', title: 'Two' }]);

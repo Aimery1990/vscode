@@ -37,8 +37,9 @@ import { runAskingToolApproval, withoutToolApproval } from '../../aiAgent/common
 import { DELETE_TICKET_TOOL, userAskedToDelete } from '../common/agentCentralDeleteAsk.js';
 import { permissionRequests, registerLeftOut, renderPermissionRequest, SECONDARY_BUTTON_STYLE } from '../../aiAgent/browser/permissionRequests.js';
 import { fillRequestWords } from '../../aiAgent/browser/requestWordsRunner.js';
-import { maskToolText, RunLogProtection } from '../../aiAgent/browser/runLogProtection.js';
+import { maskToolText } from '../../aiAgent/browser/runLogProtection.js';
 import { IRunLogCall } from '../../aiAgent/common/aiAgentRunRecorder.js';
+import { PROTECTED_IN_TEXT } from '../../aiAgent/common/protectedRecord.js';
 import { AGENT_WORK_GUIDE, isComponentTool } from '../../aiAgent/common/componentTools.js';
 import { isProjectMapTool } from '../../aiAgent/common/projectMapTools.js';
 import { agentToolEntry, toolAllowedBy, writesText } from '../../aiAgent/common/agentToolRegistry.js';
@@ -59,6 +60,7 @@ import { centralExploreAvailable } from './agentCentralExplore.js';
 import { AgentCentralAnswer, CHAT_TOOL_TEXT_MAX, IChatToolOutcome, ICentralAnswerHost } from './agentCentralConversation.js';
 import { CentralAnswerJob, ICentralJobDeps, runCentralJob } from './agentCentralJob.js';
 import { centralJobFile, CentralJobFile } from './agentCentralJobFile.js';
+import { AnswerProtection } from './agentCentralProtection.js';
 import { SavedJobView } from './agentCentralJobView.js';
 import { AskQueue } from '../../aiAgent/browser/orchestration/askQueue.js';
 import { mayRunCommands } from '../../aiAgent/browser/orchestration/checkCommand.js';
@@ -86,7 +88,7 @@ import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecisio
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
 import { AgentCentralProgress, IAgentProgressRecord } from '../common/agentCentralProgress.js';
 import { AgentCentralProgressView, IAgentProgressRowCopy } from './agentCentralProgressView.js';
-import { AGENT_CENTRAL_WEB_PROMPT, PROTECTED_CALL_LINE, webWithoutProtected, IWebChatMemoryLocation, IWebMemoryList, webFolderPath, webMemorySource, IWebChatImageResult, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webFitMessages, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, progressRowCopyTexts, webToolBlockTexts } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_PROMPT, PROTECTED_CALL_LINE, PROTECTED_TEXT_LINE, quotedLines, webWithoutProtected, IWebChatMemoryLocation, IWebMemoryList, webFolderPath, webMemorySource, IWebChatImageResult, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webFitMessages, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, progressRowCopyTexts, webToolBlockTexts } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { LRUCache } from '../../../../base/common/map.js';
 import { CHAT_REACH, ModelUnreachableError, unreachableFrom } from '../../aiAgent/common/modelReach.js';
@@ -520,7 +522,7 @@ interface ICentralAsk {
 	/** CI-216: a short note for the call's step row. */
 	readonly onNote?: (note: string) => void;
 	/** CI-216: a read outside the project the user allowed (listed at the end of the answer). */
-	readonly onOutside?: (line: string) => void;
+	readonly onOutside?: (request: IPermissionRequest) => void;
 	/** CI-216: a request of this answer waits (true) / was answered (false). */
 	readonly onWait?: (waiting: boolean) => void;
 	/** CI-217: the result left protected items out (the key of the call, for the step's "Allow access…"). */
@@ -542,6 +544,7 @@ interface ICentralCaller {
 	readonly asks: AskQueue;
 	/** CI-264: whether a call that ended touched something protected; texts that repeat it are masked from then on. */
 	readonly judge: (call: IRunLogCall) => Promise<boolean>;
+	readonly protection: AnswerProtection;
 }
 
 interface IAnswerExtras {
@@ -4048,7 +4051,7 @@ export class CenteredChatWidget extends Disposable {
 		const { session, messages, busy } = this.webChatMessages(sessionId, home);
 		// CI-162: the divider "Earlier messages are summarized for the AI" + View summary on the web too
 		const summary = webChatSummary(session.messages.map((m, i) => ({ id: webMessageId(m, i) })), session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, home);
-		return { session_id: sessionId, busy, messages: webFitMessages(webChatMessagesAfter(messages, after)), ...(summary ? { summary } : {}), ...this.webPermissionOf(sessionId, home), thinking: this.thinkingOf(sessionId), ...(await this.webChatSettingsOf(sessionId)) };
+		return { session_id: sessionId, busy, messages: webFitMessages(webChatMessagesAfter(messages, after)), ...(summary ? { summary } : {}), ...(await this.webPermissionOf(sessionId, home)), thinking: this.thinkingOf(sessionId), ...(await this.webChatSettingsOf(sessionId)) };
 	}
 
 	/**
@@ -4088,15 +4091,14 @@ export class CenteredChatWidget extends Disposable {
 		const summary = webChatSummary(session.messages.map((m, i) => ({ id: webMessageId(m, i) })), session.summary, AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, home);
 		return {
 			session_id: session.id, title: webSafeText(chatDisplayName(session), home), started_on: session.source === 'web' ? 'web' : 'computer',
-			busy, messages: webFitMessages(window.messages), earlier_count: window.earlier_count, ...(summary ? { summary } : {}), ...this.webPermissionOf(session.id, home),
+			busy, messages: webFitMessages(window.messages), earlier_count: window.earlier_count, ...(summary ? { summary } : {}), ...(await this.webPermissionOf(session.id, home)),
 			// UI-196: the chat's Thinking level (the website shows it and can change it with the next message)
 			thinking: this.thinkingOf(session.id), ...(await this.webChatSettingsOf(session.id))
 		};
 	}
 
-	private webPermissionOf(sessionId: string, home: string | undefined): IWebPermissionState {
-		const protection = this.runningAnswers.get(sessionId);
-		return webPermissionAnswers.state(`central:${sessionId}`, home, t => protection?.maskSeen(t) ?? t);
+	private webPermissionOf(sessionId: string, home: string | undefined): Promise<IWebPermissionState> {
+		return webPermissionAnswers.stateOf(`central:${sessionId}`, home, this.runningAnswers.get(sessionId)?.protection);
 	}
 
 	/** UI-208: the steps of one answer (also of the one being written) for the website. */
@@ -4774,7 +4776,7 @@ export class CenteredChatWidget extends Disposable {
 
 	private stepRowCopy(progress: AgentCentralProgress, content: () => string, fullTexts: () => readonly IChatFullText[] | undefined): IAgentProgressRowCopy {
 		return {
-			rowText: i => progressRowCopyTexts(progress.toWeb(), content() ?? '', fullTexts())[i] ?? '',
+			rowText: i => progressRowCopyTexts(progress.toWeb(true), content() ?? '', fullTexts())[i] ?? '',
 			write: text => this.clipboardService.writeText(text),
 		};
 	}
@@ -6315,13 +6317,21 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	private async _runChatToolCall(caller: ICentralCaller, callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, block: IAnswerPlace, web = false, chatSessionId?: string, extras?: IAnswerExtras, onUserNotes?: (notes: string[], modelCards?: IToolModelCards) => void, outcome?: IChatToolOutcome): Promise<string> {
 		const onToken = (t: string) => block.write(t);
 		let askedProtected = false;
-		/** CI-264: looks at the call that ended; the line of its block when it touched something protected. */
+		/** The reads outside the project the user allowed for this call. */
+		const outside: IPermissionRequest[] = [];
+		/** CI-264: looks at the call that ended; the line of its block when it touched something protected, or repeats what came from there. */
 		const protectedLine = async (result: string) => {
 			const isProtected = await caller.judge({ tool: toolId, args, result, ...(outcome?.notRun ? { notRun: true } : {}), ...(askedProtected ? { protected: true } : {}) }).catch(() => true);
 			if (outcome) {
 				outcome.protected = isProtected;
 			}
-			return isProtected ? `>\n> ${PROTECTED_CALL_LINE}\n` : '';
+			for (const r of outside.splice(0)) {
+				// (it stands in the answer, which the website, the phone and the next answer of the AI read: with no word that something is protected)
+				const line = outsideReadLine(isProtected ? { action: 'Read a file or folder you allowed', why: r.why } : r);
+				(extras!.outsideReads ??= []).push(caller.protection.mask(line).split(PROTECTED_IN_TEXT).join('a file you allowed'));
+			}
+			const line = isProtected ? PROTECTED_CALL_LINE : [JSON.stringify(args), result].some(t => caller.protection.repeats(t)) ? PROTECTED_TEXT_LINE : '';
+			return line && `>\n> ${line}\n`;
 		};
 		// CI-175: shortened for display; the full parameters are kept with the answer (Copy copies all of them)
 		const formattedArgs = shownText(JSON.stringify(args, null, 2), t => cutHeadForChat(t, CHAT_TOOL_TEXT_MAX), block.fullTexts);
@@ -6356,7 +6366,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				onNote: (note: string) => { if (outcome) { outcome.note = note; } },
 				onNotRun: (notRun: INotRun | undefined) => { if (outcome) { outcome.notRun = notRun; } },
 				onMade: (made: Parameters<NonNullable<ICentralAsk['onMade']>>[0]) => { if (outcome) { outcome.made = made; } },
-				onOutside: (line: string) => { (extras.outsideReads ??= []).push(line); },
+				onOutside: (request: IPermissionRequest) => { outside.push(request); },
 				onWait: (waiting: boolean) => extras.onPermissionWait?.(waiting),
 				onLeftOut: (key: string) => {
 					if (outcome) {
@@ -6378,7 +6388,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					if (outcome) {
 						outcome.failed = true;
 					}
-					onToken(`${await protectedLine(prepared.error)}>\n> **Tool Failed:** ${prepared.error}\n\n`);
+					onToken(`${await protectedLine(prepared.error)}>\n> **Tool Failed:** ${quotedLines(prepared.error)}\n\n`);
 					return JSON.stringify({ success: false, error: prepared.error });
 				}
 				if (prepared.copied.length) {
@@ -6441,8 +6451,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				outcome.failed = !!error || /^\s*\{\s*"success"\s*:\s*false\b/.test(resultContent);
 			}
 			const status = error
-				? `> **Tool Failed:** ${error}`
-				: `> **Tool Completed Successfully**${toolMsg ? `: ${toolMsg}` : ''}`;
+				? `> **Tool Failed:** ${quotedLines(error)}`
+				: `> **Tool Completed Successfully**${toolMsg ? `: ${quotedLines(toolMsg)}` : ''}`;
 			// the note again under the result, next to the confirmation the user reads
 			const note = mismatch ? `\n>\n> **Different ticket:** ${mismatch}` : '';
 			// CI-148: the model reads the result with binary / cached data left out and at most AGENT_TOOL_RESULT_MAX_CHARS
@@ -6462,7 +6472,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			if (outcome) {
 				outcome.failed = true;
 			}
-			onToken(`${await protectedLine(err.message || String(err))}>\n> **Tool Error:** ${err.message || String(err)}\n\n`);
+			onToken(`${await protectedLine(err.message || String(err))}>\n> **Tool Error:** ${quotedLines(err.message || String(err))}\n\n`);
 			return `Tool execution error: ${err.message || String(err)}`;
 		} finally {
 			memory?.setCallContext(callId, undefined);
@@ -7352,7 +7362,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				}
 				ask?.onToken(`>\n> **Permission:** ${permissionNoteText(request, a)}${webAnsweredRequests.suffix(request.id)}\n`);
 				if (request.outside && isAllowAnswer(a)) {
-					ask?.onOutside?.(outsideReadLine(request));
+					ask?.onOutside?.(request);
 				}
 			}
 		});
@@ -7407,7 +7417,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	/** CI-217: calls of ended answers the user ran again after opening access, per chat: they reach the AI as normal tool results. */
 	private readonly toolExchanges = new Map<string, IAgentToolExchange[]>();
 	/** CI-217: the chats whose answer is running now; CI-264: what it knows of protected locations. */
-	private readonly runningAnswers = new Map<string, RunLogProtection | undefined>();
+	private readonly runningAnswers = new Map<string, Pick<ICentralCaller, 'judge' | 'protection'> | undefined>();
 
 	private keepToolExchanges(sessionId: string, exchanges: readonly IAgentToolExchange[]): void {
 		this.toolExchanges.set(sessionId, [...(this.toolExchanges.get(sessionId) ?? []), ...exchanges]);
@@ -7420,7 +7430,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	private async rerunWithAccess(sessionId: string, toolId: string, args: Record<string, unknown>, once: readonly string[], ranAgain?: (exchange: IAgentToolExchange) => boolean, judge?: ICentralCaller['judge']): Promise<string> {
 		const again = await this.runCentralCodingTool(toolId, args, CancellationToken.None, undefined, once, sessionId);
 		const text = again.content?.map(c => c.kind === 'text' ? c.value : '').join('') ?? '';
-		await judge?.({ tool: toolId, args, result: text, protected: true });
+		const call: IRunLogCall = { tool: toolId, args, result: text, protected: true };
+		await judge?.(call);
+		// (another answer of the chat may run by now: it gets the result, and has to know it too)
+		const running = this.runningAnswers.get(sessionId)?.judge;
+		if (running !== judge) {
+			await running?.(call);
+		}
 		const exchange: IAgentToolExchange = { name: toolId, args, text, protected: true, ...(again.toolResultError ? { isError: true } : {}) };
 		const taken = !!ranAgain?.(exchange);
 		if (!taken) {
@@ -7538,13 +7554,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		let access: ICodingToolContext | undefined;
 		const coding = this.instantiationService.invokeFunction(a => a.get(ICodingToolsService));
 		const permissions = this.instantiationService.invokeFunction(a => a.get(IAgentPermissionsService));
-		const protection = new RunLogProtection({ permissions, fileService: this.fileService, context: () => access!, mayShowProtected: (tool, args, ctx) => coding.mayShowProtected(tool, args, ctx) });
+		const protection = new AnswerProtection({ permissions, fileService: this.fileService, context: () => access!, mayShowProtected: (tool, args, ctx) => coding.mayShowProtected(tool, args, ctx) });
 		const judge: ICentralCaller['judge'] = async call => {
 			access = await this.centralCodingContext(options.chatSessionId);
 			return protection.judge(call);
 		};
 		if (options.chatSessionId) {
-			this.runningAnswers.set(options.chatSessionId, protection);
+			this.runningAnswers.set(options.chatSessionId, { judge, protection });
 		}
 		let exploreFolders: readonly string[] = [];
 		if (routing?.active && allTools.some(t => t.name === EXPLORE_TOOL)) {
@@ -7557,6 +7573,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			allowedFolders: exploreFolders,
 			runRead: (toolId, args, t) => isCodingTool(toolId) ? this.runCentralCodingTool(toolId, args, t) : this.languageModelToolsService.invokeTool({ callId: generateUuid(), toolId, parameters: args, context: undefined }, async text => Math.ceil(text.length / 4), t),
 			judge,
+			repeats: text => protection.repeats(text),
 			onHelperStep: (model, what, failed, ms) => { options.progress?.addHelperRow(model, what, failed, ms); options.onProgress?.(); }
 		} : undefined;
 		const canExplore = !!explore && centralExploreAvailable(explore);
@@ -7606,7 +7623,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				// CI-218: a tool used in this chat keeps its group sent in the chat's next answers
 				rememberGroups(groupsOfTools([call.name]));
 				// (the ids of the model's calls are its own: a call of another chat, or of another answer, can have the same one)
-				return this._runChatToolCall({ worker: name, files, asks, judge }, generateUuid(), call.name, call.args, token, block, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
+				return this._runChatToolCall({ worker: name, files, asks, judge, protection }, generateUuid(), call.name, call.args, token, block, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
 			},
 			// CI-217: calls the user ran again after opening access reach the AI as normal tool results
 			keepToolExchanges: exchanges => {
@@ -7649,11 +7666,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// AI-07: Standard and Deep: the agent engine does the work. The way before it stays for Quick, and for comparing both
 		// on real work (test builds only).
 		const oneLoop = think.plan === 'none' || (!!processEnv['VSCODE_DEV'] && processEnv[ANYAGENT_AUTOTEST_AGENT_ENGINE_ENV] === 'old');
+		// AI-07: what the model gets before its first step (Run again, Try again)
+		const waiting = () => options.chatSessionId ? this.toolExchanges.get(options.chatSessionId) ?? [] : [];
 		const inOneLoop = async () => {
 			const worker = answer.makeWorker('', 'executor');
-			if (think.tools) {
+			if (think.tools || waiting().length) {
 				access = await this.centralCodingContext(options.chatSessionId);
 				await protection.setOwnWords([prompt]);
+				await protection.judgeAll(waiting());
 			}
 			const onToken = (t: string) => worker.write(t);
 			// CI-196: the answer is judged by meaning (it replaced the CI-172 / CI-173 word lists); at most twice back to work
@@ -7764,7 +7784,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					language,
 					coding, access: now, mayRunCommands: ctx => mayRunCommands(ctx, permissions),
 					read: (call, token) => this.readForJob(call, token, chatId),
-					shared: files, protection, file,
+					shared: files, protection, waiting, file,
 					onChange: options.extras?.onIntent,
 					onProtected: no => { job.protectedCalls.add(no); }
 				}, store, cancellationTokenSource.token);

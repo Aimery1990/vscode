@@ -27,6 +27,7 @@ import { registerLeftOut } from '../../common/leftOutCalls.js';
 import { AgentPermissionsService } from '../../browser/agentPermissionsService.js';
 import { aiAgentLiveRuns } from '../../browser/aiAgentLiveRuns.js';
 import { askCardPermission, permissionRequests } from '../../browser/permissionRequests.js';
+import { RunLogProtection } from '../../browser/runLogProtection.js';
 import { webPermissionAnswers } from '../../browser/webPermissionAnswers.js';
 
 suite('UI-209: the requests of AI Agent cards answered from AnyAgent Web', () => {
@@ -167,5 +168,35 @@ suite('UI-209: the requests of AI Agent cards answered from AnyAgent Web', () =>
 		assert.strictEqual((await webPermissionAnswers.access(CARD, left, '482913', false, HOME)).panel!.items.length, 1);
 		assert.deepStrictEqual(await webPermissionAnswers.grant(CARD, left, { entries: [id], duration: 'once', scope: 'project', level: 'read' }), { done: true, status: 'Ran again.' });
 		assert.strictEqual(rerun.length, 1);
+	}).timeout(10_000);
+
+	test('AI-07: a card\'s request whose command names a protected location shows neither the command nor the path; every other request stays whole', async () => {
+		const svc = permissionService(store);
+		await svc.addEntry(`${HOME}/p/Vault`);
+		const protection = new RunLogProtection({
+			permissions: svc, fileService: store.add(new FileService(new NullLogService())), mayShowProtected: async () => false,
+			context: () => ({ allowedFolders: [`${HOME}/p`], permissions: ['run_commands'], who: 'AI Agent "Reader"', whereToAdd: '' })
+		});
+		const run = aiAgentLiveRuns.start(CARD, 0, store.add(new CancellationTokenSource()));
+		run.protection = protection;
+		const ask = async (id: string, command: string) => {
+			const asked = permissionRequests.ask(buildPermissionRequest({
+				id, key: CARD, asker: 'card', who: 'AI Agent "Reader"', refusal: { kind: 'folder', missing: `${HOME}/notes`, whereToAdd: 'Permissions', error: 'refused' },
+				tool: 'anyagent_run_command', args: { command, cwd: `${HOME}/p` }, why: 'to compare the two lists'
+			}), CancellationToken.None);
+			const shown = JSON.stringify((await webPermissionAnswers.stateOf(CARD, HOME, run.protection)).permission);
+			const plain = JSON.stringify((await webPermissionAnswers.stateOf(CARD, HOME, undefined)).permission);
+			permissionRequests.answer(id, { answer: 'cancelled' });
+			await asked;
+			return { shown, plain };
+		};
+		const named = await ask('n1', `diff ${HOME}/p/Vault/clients.txt ${HOME}/notes/clients.txt --secret-word`);
+		assert.ok(named.plain.includes('--secret-word'), named.plain);
+		assert.ok(!/Vault|clients|secret-word/.test(named.shown), named.shown);
+		assert.ok(named.shown.includes('"id":"n1"') && named.shown.includes('"buttons"'), named.shown);
+		const other = await ask('n2', `ls ${HOME}/notes`);
+		assert.ok(other.shown.includes('ls ~/notes'), other.shown);
+		assert.strictEqual(other.shown, other.plain);
+		assert.strictEqual((await webPermissionAnswers.stateOf(NODE, HOME, run.protection)).permission, undefined);
 	}).timeout(10_000);
 });

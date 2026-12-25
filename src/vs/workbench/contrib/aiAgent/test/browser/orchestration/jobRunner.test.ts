@@ -390,6 +390,35 @@ suite('AI-07 the closed loop', () => {
 		assert.deepStrictEqual([r.stopReason, b.files.get('a.txt'), r.job.tasks[2].result, r.job.requirements[0].state], ['done', 'red', 'Taken back: what was asked for needs this change. Without it, this failed: It says red (has a.txt red)', 'met']);
 	});
 
+	test('the acceptance: a change that was taken away for a try and cannot be brought back is said', async () => {
+		const kept = new Map<string, ReadonlyMap<string, string>>();
+		const b: EngineBench = bench({ 'a.txt': 'blue', 'b.txt': 'ten a page' }, {
+			planner: () => planOf([{ title: 'Write a', done_when: ['a.txt says red'], changes: ['a.txt'] }, { title: 'Write c', done_when: ['c.txt says red'], changes: ['c.txt'] }]),
+			cases: user => ({ cases: user.includes('Put back') ? [proof('Ten again', 'has b.txt ten')] : [proof('It says red', user.includes('- a.txt says red') || user.includes('Repair') ? 'has a.txt red' : 'has c.txt red')] }),
+			accept: () => ({ requirements: [{ id: 'R1', state: 'met', why: '', missing: '', untested: '' }], left_out: [], changed: [{ what: 'A page has fifty lines', was: '-ten a page' }] }),
+			work: {
+				T1: [act(write('a.txt', 'red'), write('b.txt', 'fifty a page')), say('a.txt is red.')], T2: [act(write('c.txt', 'red')), say('c.txt is red.')],
+				T3: [act(write('b.txt', 'ten a page')), say('Ten again.')], T4: [act(write('a.txt', 'red')), say('Red again.')]
+			}
+		}, {
+			points: {
+				keep: async title => { kept.set(title, new Map(b.files)); return title; },
+				since: async (point, paths) => paths.map(path => ({ path, before: kept.get(point)?.get(path), after: b.files.get(path) })).filter(f => f.before !== f.after),
+				// (the user saved the file while it was away)
+				putBack: async point => point.startsWith('before the change of') ? 'Not put back: b.txt: somebody else changed it.' : undefined,
+				release: async () => undefined
+			}
+		});
+		// somebody else breaks a.txt: the test of T1 fails, and the try without T3 changes nothing about that
+		b.meanwhile = command => {
+			if (command === 'has b.txt ten' && !b.asked.some(a => a.by === 'T4')) {
+				b.save('a.txt', 'green');
+			}
+		};
+		await b.run();
+		assert.ok(b.store.events.some(e => e.e === 'note' && e.text === 'The change of T3 was taken away for a try, and not all of it could be brought back: Not put back: b.txt: somebody else changed it.'), b.story().join('\n'));
+	});
+
 	test('the acceptance: the test that failed was wrong itself: the Judge says so in the repair, and then it is no open point either', async () => {
 		const b = bench({}, {
 			planner: () => planOf([{ title: 'Write a', done_when: ['a.txt names a warm color'], changes: ['a.txt'] }, { title: 'Write b', done_when: ['b.txt says red'], changes: ['b.txt'] }]),

@@ -15,6 +15,7 @@ import { whatWasDoneOnly } from '../common/aiAgentRunList.js';
 import { IRunLogCall, IRunLogRaw } from '../common/aiAgentRunRecorder.js';
 import { classifyCommand } from '../common/commandKind.js';
 import { ICodingToolContext, isCodingTool, READ_FILE_TOOL, RUN_COMMAND_TOOL } from '../common/codingTools.js';
+import { IPermissionRequest } from '../common/permissionRequest.js';
 import { mapAnswer, mapRecordTexts, PROTECTED_IN_TEXT, PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
 import { IAgentPermissionsService, IProtectedLookup } from './agentPermissionsService.js';
 
@@ -160,6 +161,21 @@ export class RunLogProtection {
 		return Promise.all(calls.map(async c => !batch.sure || (await this.touches(c, batch)).touched));
 	}
 
+	/** AI-07: whether the call a request is about names a protected location, allowed or not (true: not known). */
+	async isNamedIn(r: Pick<IPermissionRequest, 'tool' | 'args'>): Promise<boolean> {
+		if (!this.src) {
+			return false;
+		}
+		let args: IRunLogCall['args'] = r.args;
+		try {
+			const parsed: unknown = JSON.parse(r.args);
+			if (parsed && typeof parsed === 'object') {
+				args = parsed as Record<string, unknown>;
+			}
+		} catch { /* a script, as it is */ }
+		return this.touchedCalls([{ tool: r.tool, args }]).then(([is]) => is, () => true);
+	}
+
 	/** Whether a file is in a protected location (also an allowed one, or when that is not known). */
 	async holds(path: string): Promise<boolean> {
 		return !!this.src && (await this.batch()).hit(path);
@@ -178,6 +194,11 @@ export class RunLogProtection {
 	/** The part of the mask that needs no list: texts this run got from protected locations. */
 	maskSeen(text: string): string {
 		return this.touched ? this.maskKnown(text) : text;
+	}
+
+	/** AI-07: whether a text has whole lines or values from a protected location (one word or a file name is not enough). */
+	repeats(text: string): boolean {
+		return this.touched && this.maskKnown(text, true) !== text.replace(MARKERS, '$1');
 	}
 
 	/** CI-264: a run's record as it is saved in the ticket or the workflow. */

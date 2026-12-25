@@ -246,8 +246,9 @@ export class Acceptance {
 			const harm = fails.find(b => !after.some(a => a.c === b.c));
 			if (token.isCancellationRequested || !harm) {
 				// it fails for another reason: the change stays put back
-				if (now !== undefined) {
-					await host.points.putBack(now, paths);
+				const lost = now === undefined ? 'no copy of it could be kept.' : await host.points.putBack(now, paths);
+				if (lost) {
+					store.add({ e: 'note', text: `The change of ${id} was taken away for a try, and not all of it could be brought back: ${lost}` });
 				}
 				continue;
 			}

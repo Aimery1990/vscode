@@ -11,7 +11,7 @@ import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
 import { IRunLogCall } from '../../aiAgent/common/aiAgentRunRecorder.js';
 import { IAnswerPlace } from '../common/agentCentralAnswerText.js';
-import { PROTECTED_CALL_LINE } from '../common/agentCentralWebChat.js';
+import { PROTECTED_CALL_LINE, PROTECTED_TEXT_LINE } from '../common/agentCentralWebChat.js';
 import { plainToolName } from '../common/agentCentralProgress.js';
 
 /*
@@ -31,6 +31,8 @@ export interface ICentralExploreHost {
 	runRead(toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<IToolResult>;
 	/** CI-264: whether a read of the helper touched something protected. */
 	judge?(call: IRunLogCall): Promise<boolean>;
+	/** AI-07: whether a text repeats what came from a protected location. */
+	repeats?(text: string): boolean;
 	/** The place of a call's block in the answer. */
 	block(): IAnswerPlace;
 	/** A finished step of the helper (the live step rows). */
@@ -50,12 +52,13 @@ function resultText(result: IToolResult): { text: string; isError: boolean } {
 const quote = (text: string) => text.split('\n').join('\n> ');
 const short = (text: string, max: number) => text.length > max ? `${text.slice(0, max)}...` : text;
 
-/** The block of one explore call in the answer (the same shape as the other tool blocks, plus the helper's steps). */
-export function exploreChatBlock(args: Record<string, unknown>, model: string, steps: readonly IExploreStep[], outcome: IAgentToolOutcome): string {
+/** The block of one explore call in the answer (the same shape as the other tool blocks, plus the helper's steps). `repeats`: it has text from a protected location. */
+export function exploreChatBlock(args: Record<string, unknown>, model: string, steps: readonly IExploreStep[], outcome: IAgentToolOutcome, repeats = false): string {
 	const lines = steps.filter(s => s.kind === 'tool').map((s, i) => `> ${i + 1}. Step ${s.step}: ${plainToolName(s.tool ?? '')} (\`${s.tool}\`) ${short(s.args ?? '', 160)}${s.isError ? ' (failed)' : ''}`);
 	let shown = outcome.text;
 	try { shown = JSON.stringify(JSON.parse(outcome.text), null, 2); } catch { /* as it is */ }
-	return `\n\n> **AI Invoking Tool:** \`${EXPLORE_TOOL}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${quote(JSON.stringify(args, null, 2))}\n> \`\`\`\n>\n> **Explore helper (${model}):** ${lines.length ? `${lines.length} look-up${lines.length === 1 ? '' : 's'}` : 'no look-ups'}\n${lines.length ? `${lines.join('\n')}\n` : ''}${steps.some(s => s.protected) ? `>\n> ${PROTECTED_CALL_LINE}\n` : ''}>\n> **Result:**\n> \`\`\`json\n> ${quote(shown)}\n> \`\`\`\n${outcome.isError ? '> **Tool Failed:** the helper did not find an answer' : '> **Tool Completed Successfully**'}\n\n`;
+	const kept = steps.some(s => s.protected) ? PROTECTED_CALL_LINE : repeats ? PROTECTED_TEXT_LINE : '';
+	return `\n\n> **AI Invoking Tool:** \`${EXPLORE_TOOL}\`\n>\n> **Parameters:**\n> \`\`\`json\n> ${quote(JSON.stringify(args, null, 2))}\n> \`\`\`\n>\n> **Explore helper (${model}):** ${lines.length ? `${lines.length} look-up${lines.length === 1 ? '' : 's'}` : 'no look-ups'}\n${lines.length ? `${lines.join('\n')}\n` : ''}${kept && `>\n> ${kept}\n`}>\n> **Result:**\n> \`\`\`json\n> ${quote(shown)}\n> \`\`\`\n${outcome.isError ? '> **Tool Failed:** the helper did not find an answer' : '> **Tool Completed Successfully**'}\n\n`;
 }
 
 /** Whether this answer can use the helper (routing is on, there is a Fast model, files may be read). */
@@ -101,7 +104,8 @@ export function createCentralExplore(host: ICentralExploreHost): ICentralExplore
 					}
 				}, call.args, token, budget);
 				await turn;
-				block.write(exploreChatBlock(call.args, provider.model, run.steps, run.outcome));
+				const repeats = [JSON.stringify(call.args), ...run.steps.map(s => s.args ?? ''), run.outcome.text].some(t => host.repeats?.(t));
+				block.write(exploreChatBlock(call.args, provider.model, run.steps, run.outcome, repeats));
 				// (what it found out may quote what it read)
 				return run.steps.some(s => s.protected) ? { ...run.outcome, protected: true } : run.outcome;
 			} finally {

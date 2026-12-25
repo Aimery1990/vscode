@@ -295,7 +295,7 @@ export class AnyAgentWebActions {
 		const running = !!live && !live.result;
 		const record = running ? undefined : live?.result ?? await this.oldRuns.answer(await this.storedAgentRecord(t, card), undefined, t.folder);
 		// CI-264: a running card's steps still hold what came from protected locations: it never leaves this computer
-		const mask = running ? await live.masker?.() : undefined;
+		const mask = running ? await live.protection?.masker() : undefined;
 		const shown = readIntentTimeline(running ? live.intent : record?.intent);
 		const timeline = mask ? mapRecordTexts(shown, mask) : shown;
 		const trace = running ? live.trace : record?.trace ?? [];
@@ -503,8 +503,7 @@ export class AnyAgentWebActions {
 			const k = parsePermissionKey(key);
 			if (k?.kind === 'node' && this.ownsPermissionKey(t, key)) {
 				const live = aiAgentLiveRuns.get(key);
-				const mask = live && !live.result ? await live.masker?.() : undefined;
-				out.push({ node_id: k.nodeId, node_label: this.nodeLabel(k.runId, k.nodeId), card_id: k.cardId, ...webPermissionAnswers.state(key, home, mask) });
+				out.push({ node_id: k.nodeId, node_label: this.nodeLabel(k.runId, k.nodeId), card_id: k.cardId, ...await webPermissionAnswers.stateOf(key, home, live?.result ? undefined : live?.protection) });
 			}
 		}
 		return out;
@@ -638,8 +637,9 @@ export class AnyAgentWebActions {
 			}
 			const web = this.webCardRuns.get(`${key}#${id}`);
 			const live = (card.type || '').toLowerCase() === 'ai_agent' ? aiAgentLiveRuns.get(aiAgentLiveRuns.cardKey(t.folder.fsPath, id)) : undefined;
-			const mask = live && !live.result ? await live.masker?.() : undefined;
-			const permission = live ? cardPermissionForWeb(webPermissionAnswers.state(live.key, this.home(), mask)) : {};
+			const protection = live?.result ? undefined : live?.protection;
+			const mask = await protection?.masker();
+			const permission = live ? cardPermissionForWeb(await webPermissionAnswers.stateOf(live.key, this.home(), protection)) : {};
 			const agent = live ? { ...agentCardStateForWeb(live, text => maskSecretsInTextForWeb(mask ? mask(text) : text)), ...permission } : undefined;
 			if (!web && !agent) {
 				if ((card.type || '').toLowerCase() === 'ai_agent' && await this.fileService.exists(joinPath(t.folder, ...runInProgressPath(id))) && await this.storedAgentProgress(t, card)) {

@@ -24,6 +24,7 @@ import { AgentCentralProgress } from '../common/agentCentralProgress.js';
 import { createCentralReferenceCheck, ICentralReferenceCheckDeps } from '../common/agentCentralReferenceCheck.js';
 import { AgentCentralRepeatedReads, isAgentCentralReadTool } from '../common/agentCentralRepeatReads.js';
 import { DoneActions } from '../common/agentCentralTryAgain.js';
+import { quotedLines } from '../common/agentCentralWebChat.js';
 import { createCentralExplore, ICentralExploreHost } from './agentCentralExplore.js';
 
 /*
@@ -53,7 +54,7 @@ function toolArgsProblemForChat(toolId: string, problem: IToolArgsProblem, fullT
 	// shortened for display; the full text is kept with the answer (Copy copies all of it)
 	const raw = shownText(problem.raw, t => cutMiddleForChat(t, CHAT_TOOL_TEXT_MAX), fullTexts);
 	const quoted = raw.split('\n').join('\n> ');
-	return `\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Not run:** ${toolArgsProblemSummary(problem)}.\n>\n> Original error: ${problem.parserError}\n>\n> **What the AI sent (${problem.length.toLocaleString('en-US')} characters):**\n> \`\`\`\`text\n> ${quoted}\n> \`\`\`\`\n\n`;
+	return `\n\n> **AI Invoking Tool:** \`${toolId}\`\n>\n> **Not run:** ${toolArgsProblemSummary(problem)}.\n>\n> Original error: ${quotedLines(problem.parserError)}\n>\n> **What the AI sent (${problem.length.toLocaleString('en-US')} characters):**\n> \`\`\`\`text\n> ${quoted}\n> \`\`\`\`\n\n`;
 }
 
 /** What a tool call of the chat tells besides its text. */

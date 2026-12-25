@@ -5,7 +5,7 @@
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
-import { AgentStopReason, IAgentLoopProvider, IAgentLoopProgress, IAgentToolCall, IAgentToolOutcome, redactSecret } from '../../aiAgent/common/agentLoop.js';
+import { AgentStopReason, IAgentLoopProvider, IAgentLoopProgress, IAgentToolCall, IAgentToolExchange, IAgentToolOutcome, redactSecret } from '../../aiAgent/common/agentLoop.js';
 import { ICodingToolContext, READ_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
 import { RUN_COMPONENT_TOOL } from '../../aiAgent/common/componentTools.js';
 import { EXPLORE_TOOL } from '../../aiAgent/common/exploreTool.js';
@@ -18,19 +18,20 @@ import { mapRecordTexts } from '../../aiAgent/common/protectedRecord.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { changesOf } from '../../aiAgent/browser/orchestration/callChanges.js';
-import { checkRunner, ICheckCommandDeps, SHELL_OF_TESTS } from '../../aiAgent/browser/orchestration/checkCommand.js';
+import { checkRunner, ICheckCommandDeps, SHELL_OF_TESTS, withItsOwnFiles } from '../../aiAgent/browser/orchestration/checkCommand.js';
 import { FolderSign, JobFolders, workInFolders } from '../../aiAgent/browser/orchestration/jobFolders.js';
 import { IJobHost, IJobPlace, IJobResult } from '../../aiAgent/browser/orchestration/jobHost.js';
 import { jobKnowledge } from '../../aiAgent/browser/orchestration/jobKnowledge.js';
 import { runJob } from '../../aiAgent/browser/orchestration/jobRunner.js';
 import { jobRecordOf } from '../../aiAgent/browser/orchestration/savedJob.js';
 import { SharedFiles } from '../../aiAgent/browser/orchestration/sharedFiles.js';
-import { maskToolText, RunLogProtection } from '../../aiAgent/browser/runLogProtection.js';
+import { maskToolText } from '../../aiAgent/browser/runLogProtection.js';
 import { FAKE_CLAIM_NUDGE } from '../common/agentCentralClaimGuard.js';
 import { AgentCentralProgress } from '../common/agentCentralProgress.js';
 import { isAgentCentralReadTool } from '../common/agentCentralRepeatReads.js';
 import { AgentCentralAnswer, ICentralPlace, ICentralWorker } from './agentCentralConversation.js';
 import { CentralJobFile } from './agentCentralJobFile.js';
+import { AnswerProtection } from './agentCentralProtection.js';
 
 /*
  * AI-07: one answer of Agent Central (Standard and Deep) as a job of the agent engine (jobRunner.ts): the request is
@@ -78,7 +79,9 @@ export interface ICentralJobDeps {
 	/** Runs a tool that only reads, for the roles; it never asks the user. */
 	read(call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome>;
 	readonly shared: SharedFiles;
-	readonly protection: RunLogProtection;
+	readonly protection: AnswerProtection;
+	/** The results the model gets before its first step (calls the user ran again, and what Try again goes on with). */
+	readonly waiting?: () => readonly IAgentToolExchange[];
 	/** Where the job is saved (undefined: the chat is not saved). */
 	readonly file?: CentralJobFile;
 	/** Something happened in the job. */
@@ -89,19 +92,24 @@ export interface ICentralJobDeps {
 
 /** The job of an answer for everything that shows, sends or saves it. */
 export class CentralAnswerJob {
-	private made: { readonly version: string; readonly timeline: IIntentTimeline } | undefined;
+	private made: { readonly version: string; readonly mask?: AnswerProtection['mask']; readonly timeline: IIntentTimeline } | undefined;
 	/** The numbers of the calls that touched something protected. */
 	readonly protectedCalls = new Set<number>();
 
 	/** `callText`: what a tool call was made with and gave, by its number in the job. */
-	constructor(readonly store: JobStore, readonly callText: (no: number) => Promise<string | undefined>, private readonly protection?: Pick<RunLogProtection, 'maskSeen'>) { }
+	constructor(readonly store: JobStore, readonly callText: (no: number) => Promise<string | undefined>, private readonly protection?: Pick<AnswerProtection, 'mask'>) { }
 
 	/** The plan as the website, the phone and older versions read it: with nothing of what came from a protected location. */
 	get timeline(): IIntentTimeline {
 		// (that a call touched one is known a moment after its result is in the store)
 		const version = `${this.store.version} ${this.protectedCalls.size}`;
-		if (this.made?.version !== version) {
-			this.made = { version, timeline: mapRecordTexts(withProtected(timelineOfJob(this.store.job), this.protectedCalls), t => this.protection?.maskSeen(t) ?? t) };
+		const mask = this.protection?.mask;
+		if (this.made?.version !== version || this.made.mask !== mask) {
+			const t = withProtected(timelineOfJob(this.store.job), this.protectedCalls);
+			// (of a call that runs, or was interrupted, only which tool it is: nobody has looked yet at what it touches)
+			const running = new Set(this.store.job.tasks.flatMap(x => x.steps.flatMap(s => s.attempts.flatMap(a => a.actions.filter(c => c.state === 'running').map(c => c.no)))));
+			const entries = t.entries.map(e => e.k === 'step' && e.no !== undefined && running.has(e.no) ? { ...e, act: undefined, target: undefined, madeWhat: undefined, got: e.got && 'Interrupted' } : e);
+			this.made = { version, mask, timeline: mapRecordTexts({ ...t, entries }, mask ?? (x => x)) };
 		}
 		return this.made.timeline;
 	}
@@ -126,10 +134,14 @@ export async function runCentralJob(d: ICentralJobDeps, store: JobStore, token: 
 		// (what is saved never has the key; the user's own words are no secret that a protected file gave away)
 		d.protection.secret = d.provider.apiKey;
 		await d.protection.setOwnWords([d.request, d.alongside, d.rules]);
+		await d.protection.judgeAll(d.waiting?.() ?? []);
+		if (progress) {
+			progress.maskForWeb = t => d.protection.mask(t);
+		}
 		disposables.add(store.onDidAdd(ev => {
 			d.file?.job(ev);
 			if (progress) {
-				addJobRows(progress, store.job, store.events, ev, maskOf(d));
+				addJobRows(progress, store.job, store.events, ev, secretsOf(d));
 				d.answer.host.onProgress?.();
 			}
 			d.onChange?.();
@@ -141,7 +153,7 @@ export async function runCentralJob(d: ICentralJobDeps, store: JobStore, token: 
 			return { result, unwritten: { ...(left ? { steps: { recent: left() } } : {}), open: isStoppedByLimit(result.stopReason) ? '' : result.finalText.trim() } };
 		}
 		if (!token.isCancellationRequested) {
-			writeEnd(d.answer, result, maskOf(d));
+			writeEnd(d.answer, result);
 		}
 		return { result };
 	} finally {
@@ -157,9 +169,9 @@ function isUnwritten(answer: AgentCentralAnswer, { job, stopReason }: IJobResult
 }
 
 /** The answer of the job in the text the user reads: what the last conversation wrote stands there already. */
-function writeEnd(answer: AgentCentralAnswer, result: IJobResult, mask: (text: string) => string): void {
+function writeEnd(answer: AgentCentralAnswer, result: IJobResult): void {
 	const { shown, claimGuard } = answer.host;
-	const standing = mask(answer.text).trim();
+	const standing = answer.text.trim();
 	const text = result.finalText.trim();
 	if (!text || result.stopReason === 'error' && result.job.tasks.every(t => t.state !== 'completed') || isStoppedByLimit(result.stopReason) && result.job.tasks.length === 1) {
 		// (the chat says itself why the only task was stopped, and an error)
@@ -178,7 +190,12 @@ function writeEnd(answer: AgentCentralAnswer, result: IJobResult, mask: (text: s
 
 /** For the texts of the job: the key, other secrets, and what came from a protected location. */
 function maskOf(d: ICentralJobDeps): (text: string) => string {
-	return text => d.protection.maskSeen(maskToolText(redactSecret(text, d.provider.apiKey)));
+	const secrets = secretsOf(d);
+	return text => d.protection.maskSeen(secrets(text));
+}
+
+function secretsOf(d: ICentralJobDeps): (text: string) => string {
+	return text => maskToolText(redactSecret(text, d.provider.apiKey));
 }
 
 function isStoppedByLimit(reason: AgentStopReason): boolean {
@@ -214,10 +231,7 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 		run: async (tool, args, c, t) => {
 			const own = shared.start(CHECKS, true);
 			try {
-				const r = await files.run(tool, args, c, t);
-				// (what a task or its command wrote meanwhile, or may have written, is its work)
-				const sure = r.beside ? [] : own.sure((r.commandFiles ?? []).map(f => f.path));
-				return { ...r, commandFiles: (r.commandFiles ?? []).filter(f => sure.includes(f.path)) };
+				return withItsOwnFiles(await files.run(tool, args, c, t), own);
 			} finally {
 				own.end();
 			}
@@ -235,7 +249,7 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 		readFile: async (path, token) => { await now(token); return work.readFile(path, token); },
 		testsOf: async (paths, token) => { await now(token); return work.testsOf(paths, token); },
 		usersOf: async (paths, token) => { await now(token); return work.usersOf(paths, token); },
-		worker: name => centralWorkerHost(d, store, name, mask, folders),
+		worker: name => centralWorkerHost(d, store, name, folders),
 		changes: call => changesOf(call),
 		get runCheck() {
 			// (each command is checked for the folder it runs in)
@@ -249,11 +263,11 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 			await now(token);
 			return judged(protection, call, await d.read(await work.placed(call, token), token));
 		},
-		mask, onProgress
+		mask, maskSecrets: secretsOf(d), onProgress
 	};
 }
 
-function centralWorkerHost(d: ICentralJobDeps, store: JobStore, name: string, mask: (text: string) => string, folders: JobFolders): ReturnType<IJobHost['worker']> {
+function centralWorkerHost(d: ICentralJobDeps, store: JobStore, name: string, folders: JobFolders): ReturnType<IJobHost['worker']> {
 	const { claimGuard } = d.answer.host;
 	const worker: ICentralWorker = d.answer.makeWorker(name, '');
 	/** Where it works now. */
@@ -278,7 +292,6 @@ function centralWorkerHost(d: ICentralJobDeps, store: JobStore, name: string, ma
 			worker.onEvent(event, centralPlaceOf(store.job, place));
 		},
 		takeToolExchanges: worker.takeToolExchanges,
-		maskSaved: mask,
 		repeated: worker.noProgress.repeated, approachChanged: worker.noProgress.restart, bind: worker.noProgress.bind,
 		readLast: worker.filesRead,
 		// a tool record that was typed instead of made (CI-172), then what is not there and what was not done (CI-205, CI-215)
@@ -288,7 +301,7 @@ function centralWorkerHost(d: ICentralJobDeps, store: JobStore, name: string, ma
 }
 
 /** Whether a call touched something protected is known from now on: later texts that repeat it are masked. */
-async function judged(protection: RunLogProtection, call: IAgentToolCall, o: IAgentToolOutcome): Promise<IAgentToolOutcome> {
+async function judged(protection: AnswerProtection, call: IAgentToolCall, o: IAgentToolOutcome): Promise<IAgentToolOutcome> {
 	// (a call that ran in the chat was looked at there)
 	return o.protected !== undefined ? o : { ...o, protected: await protection.judge({ tool: call.name, args: call.args, result: o.text, ...(o.blocked || o.notRun ? { notRun: true } : {}) }) };
 }
@@ -321,9 +334,9 @@ export function centralPlaceOf(job: IJob, p: IJobPlace): ICentralPlace {
 
 const thingOf = (t: IJobTask) => t.output === 'answer' ? 'the answer' : 'the work';
 
-/** The steps of the answer: what was understood, and what every check found. */
-function addJobRows(progress: AgentCentralProgress, job: IJob, events: readonly JobEvent[], ev: JobEvent, mask: (text: string) => string): void {
-	const add = (label: string, detail: string, ms: number, state: 'ok' | 'failed' | 'warning') => progress.addJobRow(mask(label), mask(detail), ms, state);
+/** The steps of the answer: what was understood, and what every check found. This computer shows them as they are; the progress masks them for the website. */
+function addJobRows(progress: AgentCentralProgress, job: IJob, events: readonly JobEvent[], ev: JobEvent, secrets: (text: string) => string): void {
+	const add = (label: string, detail: string, ms: number, state: 'ok' | 'failed' | 'warning') => progress.addJobRow(secrets(label), secrets(detail), ms, state);
 	const msSince = (at: string | undefined) => at ? Math.max(0, Date.parse(ev.at) - Date.parse(at)) : 0;
 	if (ev.e === 'phase' && ev.phase === 'working' && events.filter(x => x.e === 'phase' && x.phase === 'working').length === 1) {
 		const n = job.tasks.length;

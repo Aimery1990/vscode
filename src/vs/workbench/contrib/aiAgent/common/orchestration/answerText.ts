@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { plain } from './jobGraph.js';
-import { countedCases, currentAttempt, IJob, IJobTask, leafTasks, outcomeOf, planSteps } from './jobModel.js';
+import { allOf, countedCases, currentAttempt, IJob, IJobTask, leafTasks, outcomeOf, planSteps } from './jobModel.js';
 import { openPoints, uncheckedPoints } from './jobText.js';
 import { bullets } from './textParts.js';
 import { resultText } from './workerText.js';
@@ -19,16 +19,19 @@ const RESULT_CHARS = 1_500;
 /** Why a requirement counts as met although the check of the whole request gave no verdict on it. */
 export const NOT_REVIEWED = 'The work was tested, but nobody checked it against the whole request';
 
+/** Why a requirement that the answer itself fulfils counts as met although the check of the answer was not finished. */
+export const NOT_READ = 'Nobody checked whether this answer says it';
+
 /** (a point of several lines stays one point) */
 const points = (lines: readonly string[]) => bullets(lines.map(l => l.replace(/\n+/g, '\n  ')));
 
 /** The newest text of the one who works on a task: its result, or what it said last. */
 export function currentText(t: IJobTask): string {
 	if (t.result !== undefined) {
-		return t.result;
+		return t.resultInFull ?? t.result;
 	}
 	const reports = t.steps.flatMap(s => s.attempts).map(a => a.report).filter(r => r && r.by !== 'stall' && r.by !== 'checkpoint');
-	return reports[reports.length - 1]?.text ?? resultText(t);
+	return allOf(reports[reports.length - 1]) ?? resultText(t);
 }
 
 /** What an answer still says after it was corrected once, although the check did not agree. */
@@ -42,7 +45,7 @@ export function answerOfTask(t: IJobTask, job: IJob): string {
 		return withOpenPoints(currentText(t), job);
 	}
 	const last = t.steps.flatMap(s => s.attempts).filter(a => a.report && a.report.by !== 'stall' && a.report.by !== 'checkpoint').at(-1);
-	const said = last && last.judgment?.decision !== 'continue' ? last.report!.text.trim() : '';
+	const said = last && last.judgment?.decision !== 'continue' ? allOf(last.report)!.trim() : '';
 	return withOpenPoints(resultText(t), job, said && `What the AI said last${last!.report!.by === 'blocked' ? '' : ' (the checks did not confirm it)'}:\n${said}`);
 }
 
@@ -53,9 +56,11 @@ export function withOpenPoints(text: string, job: IJob, below = ''): string {
 	const open = openPoints(job).filter(isNew);
 	// (a doubt about an answer stands beside it in the job; under every answer it would only be noise)
 	const unreviewed = job.requirements.filter(r => r.state === 'met' && r.why === NOT_REVIEWED);
+	const unread = job.requirements.filter(r => r.state === 'met' && r.why === NOT_READ);
 	const unchecked = [
 		...(job.tasks.some(t => t.output === 'change') ? uncheckedPoints(job).filter(isNew) : []),
-		...(unreviewed.length ? [`${NOT_REVIEWED}${unreviewed.length < job.requirements.length ? `: ${unreviewed.map(r => `"${r.title}"`).join(', ')}` : ''}.`] : [])
+		...(unreviewed.length ? [`${NOT_REVIEWED}${unreviewed.length < job.requirements.length ? `: ${unreviewed.map(r => `"${r.title}"`).join(', ')}` : ''}.`] : []),
+		...(unread.length ? [`${NOT_READ}: ${unread.map(r => `"${r.title}"`).join(', ')}.`] : [])
 	];
 	const doubts = wrongPoints(job).filter(isNew);
 	return [

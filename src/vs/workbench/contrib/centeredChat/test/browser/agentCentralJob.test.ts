@@ -6,18 +6,27 @@ import assert from 'assert';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { basename, dirname } from '../../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { IAgentPermissionsService } from '../../../aiAgent/browser/agentPermissionsService.js';
 import { ICodingToolRun } from '../../../aiAgent/browser/codingToolsService.js';
 import { IJobPlace } from '../../../aiAgent/browser/orchestration/jobHost.js';
 import { SharedFiles } from '../../../aiAgent/browser/orchestration/sharedFiles.js';
-import { RunLogProtection } from '../../../aiAgent/browser/runLogProtection.js';
-import { IAgentLoopTool, IAgentToolCall } from '../../../aiAgent/common/agentLoop.js';
+import { permissionRequests } from '../../../aiAgent/browser/permissionRequests.js';
+import { IAgentLoopTool, IAgentToolCall, IAgentToolExchange } from '../../../aiAgent/common/agentLoop.js';
+import { pathFlavor } from '../../../aiAgent/common/agentProtection.js';
 import { ICodingToolContext } from '../../../aiAgent/common/codingTools.js';
 import { JobStore } from '../../../aiAgent/common/orchestration/jobModel.js';
+import { buildPermissionRequest, buildProtectedRequest, IPermissionRequest } from '../../../aiAgent/common/permissionRequest.js';
+import { webStepsOf } from '../../../aiAgent/common/webSteps.js';
 import { FakeLlmTransport, FakeRole, IRecordedRequest, jsonReply, ScriptedReply } from '../../../aiAgent/test/browser/fakeLlmTransport.js';
-import { AgentCentralAnswer } from '../../browser/agentCentralConversation.js';
+import { AgentCentralAnswer, IChatToolOutcome } from '../../browser/agentCentralConversation.js';
 import { CentralAnswerJob, centralJobHost, centralPlaceOf, ICentralJobDeps, runCentralJob } from '../../browser/agentCentralJob.js';
+import { AnswerProtection } from '../../browser/agentCentralProtection.js';
+import { CenteredChatWidget } from '../../browser/centeredChatWidget.js';
 import { AgentCentralAnswerText } from '../../common/agentCentralAnswerText.js';
 import { AgentCentralClaimGuard } from '../../common/agentCentralClaimGuard.js';
+import { PROTECTED_CALL_LINE, PROTECTED_TEXT_LINE, progressRowCopyTexts, webChatText, webWithoutProtected } from '../../common/agentCentralWebChat.js';
+import { IWebPermissionState } from '../../common/agentCentralWebPermission.js';
 import { FolderSign, JobFolders } from '../../../aiAgent/browser/orchestration/jobFolders.js';
 import { AgentCentralProgress } from '../../common/agentCentralProgress.js';
 
@@ -40,6 +49,17 @@ const planOf = (...tasks: Args[]) => jsonReply({
 	tasks: tasks.map((t, i) => ({ id: `T${i + 1}`, why: 'It was asked for', for: [`R${i + 1}`], output: 'change', gives: [], needs: [], changes: ['unknown'], size: 'small', ...t }))
 });
 
+const PRIVATE = '/home/u/Private';
+const TAXES = `${PRIVATE}/taxes.txt`;
+const INCOME = 'Total income 184220 euros';
+
+/** What an answer knows of protected locations, by the real rules: the user protected `folder`. */
+function protecting(folder = PRIVATE): AnswerProtection {
+	const permissions = { flavor: () => pathFlavor('linux', '/home/u'), grants: () => [], entries: () => [folder], lookup: async () => ({ entryCount: 1, isProtected: (p: string) => p === folder || p.startsWith(`${folder}/`) ? { path: folder } : undefined, insideAll: () => [{ path: folder }] }) } as unknown as IAgentPermissionsService;
+	const fileService = { exists: async () => false, realpath: async () => undefined } as unknown as IFileService;
+	return new AnswerProtection({ permissions, fileService, context: () => ({ allowedFolders: ['/p'], permissions: [], who: '', whereToAdd: '' }), mayShowProtected: async () => true });
+}
+
 /*
  * AI-07: an answer of Agent Central as a job of the engine. The engine, the answer (its conversations, its text, its
  * steps) and the job between them are the real ones; the model answers by a script and the tools work on files in memory.
@@ -55,7 +75,9 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		readonly request?: string;
 		readonly over?: Partial<ICentralJobDeps>;
 		/** Whether a call touches something protected, as the chat found out. */
-		readonly touches?: (call: IAgentToolCall) => boolean;
+		readonly touches?: (call: IAgentToolCall) => boolean | undefined;
+		/** Calls the user ran again before this answer. */
+		readonly ranAgain?: readonly IAgentToolExchange[];
 		readonly mayRun?: boolean;
 		readonly maxSteps?: number;
 	}
@@ -63,6 +85,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 	function open(o: IBench) {
 		const files = new Map(Object.entries(o.files ?? {}));
 		const doings: string[] = [];
+		const waiting = [...o.ranAgain ?? []];
 		const whys: (string | undefined)[] = [];
 		const progress = new AgentCentralProgress(20, () => 0);
 		const claimGuard = new AgentCentralClaimGuard();
@@ -73,7 +96,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 			switch (call.name) {
 				case READ: return files.has(path) ? { text: JSON.stringify({ success: true, path, lines: '1-1 of 1', content: `1: ${files.get(path)}`, ...(call.args.whole_text ? { text: files.get(path) } : {}) }) } : { text: JSON.stringify({ success: false, error: `There is no file ${path}` }), failed: true };
 				case WRITE: files.set(path, String(call.args.content)); return { text: '{"success":true}' };
-				case LIST: return { text: JSON.stringify({ success: true, entries: [...files.keys()].filter(f => dirname(f) === call.args.folder).map(f => basename(f)) }) };
+				case LIST: return { text: JSON.stringify({ success: true, folder: call.args.folder, entries: [...files.keys()].filter(f => dirname(f) === call.args.folder).map(f => basename(f)) }) };
 				default: return { text: JSON.stringify({ success: true, ticket_id: 'U1-0002' }) };
 			}
 		};
@@ -89,7 +112,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 				block.write(`\n\n> **AI Invoking Tool:** \`${call.name}\`\n>\n> ${r.text}\n\n`);
 				return r.text;
 			},
-			takeToolExchanges: () => [], keepToolExchanges: () => { }
+			takeToolExchanges: () => waiting.splice(0), keepToolExchanges: () => { }
 		});
 		const ctx: ICodingToolContext = { allowedFolders: ['/p'], permissions: [], who: 'Agent Central', whereToAdd: '' };
 		const request = o.request ?? 'What is the capital of France?';
@@ -104,7 +127,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 			},
 			access: async () => ctx, mayRunCommands: () => !!o.mayRun,
 			read: async call => { const r = run(call); return { text: r.text, isError: r.failed }; },
-			shared: new SharedFiles(() => '/p'), protection: new RunLogProtection(),
+			shared: new SharedFiles(() => '/p'), protection: new AnswerProtection(), waiting: () => waiting,
 			...o.over
 		};
 		const store = disposables.add(new JobStore('job1', request));
@@ -209,7 +232,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		assert.deepStrictEqual([end.result.stopReason, end.unwritten, b.reads()], ['timeout', undefined, 'Paris.']);
 	});
 
-	test('a final answer that was found wrong, and whose correction failed, gives way to one put together from the results', async () => {
+	test('a final answer that was found wrong, and whose correction failed, is given with what is wrong in it', async () => {
 		const wrong = jsonReply({ results: [], false_claim: 'I wrote c.txt', wrong_language: false });
 		const b = open({
 			request: 'Make a.txt red and b.txt blue',
@@ -217,7 +240,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 			work: [use(WRITE, { path: 'a.txt', content: 'red' }), say('The first is done.'), use(WRITE, { path: 'b.txt', content: 'blue' }), say('The second is done.')]
 		});
 		await b.run();
-		assert.strictEqual(b.reads(), '2 of 2 tasks are done.\n\nDone:\n- Make a.txt red: The first is done.\n- Make b.txt blue: The second is done.');
+		assert.strictEqual(b.reads(), 'Both are done. I wrote c.txt.\n\nPlease look at this yourself, the check of the answer did not agree: It says that something was done which the run did not do: "I wrote c.txt"');
 	});
 
 	test('an answer that was found wrong is gone, also when the next one comes with a tool', async () => {
@@ -265,20 +288,112 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		assert.ok(b.store.events.some(e => e.e === 'action') && !JSON.stringify(b.store.events).includes('very-secret'), JSON.stringify(b.store.events));
 	});
 
+	const SAYS_IT = jsonReply({ results: [{ id: 'C1', got: 'fail', why: `The file says ${INCOME}`, evidence: 'It is set.' }], false_claim: '', wrong_language: false });
+	/** A web answer's steps with everything the website can open. */
+	const webSteps = (b: ReturnType<typeof open>, running: boolean) => JSON.stringify([webStepsOf(b.job.timeline, () => undefined, running, {}, t => t), ...b.job.timeline.entries.map((_, i) => webStepsOf(b.job.timeline, () => undefined, running, { step: i + 1 }, t => t))]);
+
 	test('a call that touched a protected location: the plan for the website and the step rows have nothing of it; it is looked at once', async () => {
-		const protection = new RunLogProtection();
+		const protection = protecting();
 		const looked: string[] = [];
-		protection.judge = async c => { looked.push(String((typeof c.args === 'string' ? {} : c.args).path)); return false; };
-		protection.maskSeen = t => t.split('hunter22').join('[left out]');
+		const judge = protection.judge.bind(protection);
+		protection.judge = async c => { looked.push(String((typeof c.args === 'string' ? {} : c.args).path)); return judge(c); };
 		const b = open({
-			files: { 'secret.txt': 'hunter22', 'a.txt': 'plain' }, touches: c => c.args.path === 'secret.txt', over: { protection },
-			work: [use(READ, { path: 'secret.txt' }), use(READ, { path: 'a.txt' }), say('It is set.')],
-			roles: { check: (_read, n) => n ? undefined : jsonReply({ results: [{ id: 'C1', got: 'fail', why: 'The file says hunter22', evidence: 'It is set.' }], false_claim: '', wrong_language: false }) }
+			files: { [TAXES]: INCOME, 'a.txt': 'plain' }, over: { protection }, work: [use(READ, { path: TAXES }), use(READ, { path: 'a.txt' }), say('It is set.')],
+			roles: { check: (_read, n) => n ? undefined : SAYS_IT }
 		});
 		await b.run();
-		const steps = b.job.timeline.entries.flatMap(e => e.k === 'step' ? [[e.protected, JSON.stringify(e).includes('secret.txt')]] : []);
+		const steps = b.job.timeline.entries.flatMap(e => e.k === 'step' ? [[e.protected, JSON.stringify(e).includes('taxes.txt')]] : []);
 		assert.deepStrictEqual(steps, [[true, false], [undefined, false]]);
-		assert.deepStrictEqual([JSON.stringify(b.job.timeline).includes('hunter22'), JSON.stringify(b.progress.toWeb()).includes('hunter22'), looked.includes('secret.txt')], [false, false, false]);
+		assert.deepStrictEqual([JSON.stringify(b.job.timeline).includes('184220'), JSON.stringify(b.progress.toWeb()).includes('184220'), looked.filter(p => p === TAXES).length], [false, false, 1]);
+	});
+
+	test('what the user asked for from a protected location is in the answer, once; at the step limit it is there for the conclusion', async () => {
+		const files = { [TAXES]: INCOME };
+		const b = open({ files, over: { protection: protecting() }, request: 'What was my total income?', work: [use(READ, { path: TAXES }), say(INCOME)] });
+		await b.run();
+		assert.strictEqual(b.reads(), INCOME);
+		const limit = open({ files, maxSteps: 1, over: { protection: protecting() }, request: 'What was my total income?', work: () => ({ ...use(READ, { path: TAXES }), text: 'I look it up.' }) });
+		const { unwritten } = await limit.run();
+		assert.match(unwritten?.steps?.recent ?? '', /184220/);
+	});
+
+	test('a call that runs, or was stopped while it ran: the website gets only which tool it is, because nobody has looked at it yet', async () => {
+		const during: string[] = [];
+		const b = open({
+			files: { [TAXES]: INCOME }, over: { protection: protecting() }, work: [use(COMMAND, { command: `sqlite3 ${TAXES} "select 4711"` }), say('Done.')],
+			touches: () => { during.push(webSteps(b, true)); return undefined; }
+		});
+		await b.run();
+		// (the chat was closed, or the answer stopped, before the call ended)
+		const stopped = open({ work: [] });
+		stopped.store.add({ e: 'task', id: 'T1', title: 'Tell it', serves: [], output: 'answer', doneWhen: ['x'], size: 'small', by: 'plan' });
+		stopped.store.add({ e: 'plan', task: 'T1', v: 1, by: 'program' });
+		stopped.store.add({ e: 'step', id: 'T1/S1', title: 'Tell it', expected: ['x'] });
+		stopped.store.add({ e: 'attempt', on: 'T1/S1', n: 1, start: 'first' });
+		stopped.store.add({ e: 'action', on: 'T1/S1', n: 1, no: 1, tool: COMMAND, target: 'sqlite3 taxes.db "select 4711"', state: 'running' });
+		stopped.store.add({ e: 'end', state: 'stopped' });
+		during.push(webSteps(stopped, false));
+		assert.deepStrictEqual([during.length, during.filter(t => /sqlite3|taxes|4711/.test(t)), during.every(t => t.includes(`Action: ${COMMAND}`)), during[1].includes('Result: Interrupted')], [2, [], true, true], during.join('\n'));
+	});
+
+	test('the path of a protected location in the plan, a check and the status line stays on this computer', async () => {
+		const live: string[] = [];
+		const b = open({
+			files: { [TAXES]: INCOME, 'a.txt': 'red' }, over: { protection: protecting() }, request: 'Tell my income and make a.txt red',
+			roles: { planner: () => planOf({ title: `Read ${TAXES}`, done_when: [`The total income in ${TAXES} is told`], output: 'answer' }, { title: 'Make a.txt red', done_when: ['a.txt says red'] }), check: looksItUp, writer: () => say('Both are done.') },
+			work: [use(READ, { path: TAXES }), say(INCOME), use(WRITE, { path: 'a.txt', content: 'red' }), say('It is red.')],
+			touches: c => { if (c.args.path === TAXES) { live.push(b.progress.toWeb().activity, b.progress.activityText()); } return undefined; }
+		});
+		await b.run();
+		assert.deepStrictEqual(live, ['T1 Read [Protected content, not recorded.] · Running: Reading a file…', `T1 Read ${TAXES} · Running: Reading a file…`]);
+		const saved = AgentCentralProgress.fromRecord(JSON.parse(JSON.stringify(b.progress.toRecord())))!;
+		const sent = [webSteps(b, false), JSON.stringify(b.job.timeline), JSON.stringify(b.progress.toWeb()), JSON.stringify(saved.toWeb())];
+		assert.deepStrictEqual(sent.map(t => [t.includes(PRIVATE), t.includes('taxes'), t.includes('a.txt')]), sent.map(() => [false, false, true]));
+	});
+
+	test('the rows on this computer keep their words, also after a restart; the website gets them without the name of the protected folder', async () => {
+		const folder = '/home/u/work/report';
+		const b = open({
+			files: { [`${folder}/q3.txt`]: 'x' }, over: { protection: protecting(folder) }, request: '\u8bf7\u6574\u7406\u4e00\u4e0b',
+			roles: { planner: () => planOf({ title: 'Write the report', done_when: ['The report names the date'], output: 'answer' }), check: () => jsonReply({ results: [{ id: 'C1', got: 'pass', why: 'The report has it', evidence: 'It is done.' }], false_claim: '', wrong_language: false }) },
+			work: [use(LIST, { folder }), say('It is done.')]
+		});
+		await b.run();
+		const record = JSON.parse(JSON.stringify(b.progress.toRecord()));
+		const saved = AgentCentralProgress.fromRecord(record)!;
+		const row = (p: AgentCentralProgress) => p.rows.find(r => r.label?.startsWith('Checked'))!;
+		assert.ok(row(b.progress).detail?.includes('The report names the date'), row(b.progress).detail);
+		assert.deepStrictEqual([row(saved).label, row(saved).detail], [row(b.progress).label, row(b.progress).detail]);
+		// (the Copy of a row on this computer too)
+		const i = b.progress.rows.indexOf(row(b.progress));
+		assert.deepStrictEqual([b.progress, saved].map(p => progressRowCopyTexts(p.toWeb(true), '', undefined)[i]), [row(b.progress).detail, row(b.progress).detail]);
+		for (const p of [b.progress, saved, AgentCentralProgress.fromRecord(JSON.parse(JSON.stringify(saved.toRecord())))!]) {
+			const web = p.toWeb().rows[i];
+			assert.deepStrictEqual([web.label.startsWith('Checked'), /report/.test(JSON.stringify(web)), web.full_text?.includes('names the date')], [true, false, true], JSON.stringify(web));
+		}
+		// (a chat that was saved before has no such words)
+		assert.deepStrictEqual(AgentCentralProgress.fromRecord({ ...record, rows: record.rows.map((r: unknown[]) => r.slice(0, 7)) })!.rows[i].label, record.rows[i][2]);
+	});
+
+	test('a result the user ran again: what it holds is known before the AI can repeat it', async () => {
+		const b = open({
+			over: { protection: protecting() }, work: [say('It is set.'), say('It is set now.')], roles: { check: (_read, n) => n ? undefined : SAYS_IT },
+			ranAgain: [{ name: READ, args: { path: TAXES }, text: JSON.stringify({ success: true, path: TAXES, content: `1: ${INCOME}` }), protected: true }]
+		});
+		await b.run();
+		assert.ok(JSON.stringify(b.transport.requests[0].body).includes('184220'), 'the AI has it');
+		assert.ok(b.rows().includes('Checked the answer: 1 of 2 points right. Now: try again'), b.rows().join('\n'));
+		assert.deepStrictEqual([JSON.stringify(b.job.timeline), JSON.stringify(b.progress.toWeb())].map(t => t.includes('184220')), [false, false]);
+	});
+
+	test('arguments that could not be read: the website gets neither what the AI sent nor the original error', async () => {
+		const rawArgs = `{"path": "${TAXES}", "n": x\n${INCOME}`;
+		const b = open({ over: { protection: protecting() }, work: [{ tools: [{ name: READ, args: {}, rawArgs }], usage: { input: 1, output: 1 } }, say('I could not read it.')] });
+		await b.run();
+		assert.ok(b.shown.text.includes(TAXES) && b.shown.text.includes('Original error: '), b.shown.text);
+		assert.ok(b.shown.text.trim().split('\n').slice(0, -1).every(l => !l.trim() || l.startsWith('>')), 'all of it is in the quote');
+		const web = webWithoutProtected(b.shown.text);
+		assert.deepStrictEqual([/taxes|184220|Original error|What the AI sent/.test(web), /> \*\*Not run:\*\* The AI's tool request was not valid JSON/.test(web), web.trim().endsWith('I could not read it.')], [false, true, true], web);
 	});
 
 	test('what the engine may do here: which calls change something, what the roles may read, when commands of tests run', async () => {
@@ -402,5 +517,133 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		store.add({ e: 'attempt', on: 'T1/S2', n: 1, start: 'first' });
 		store.add({ e: 'report', on: 'T1/S2', n: 1, by: 'text', text: 'done' });
 		assert.deepStrictEqual([at({ role: 'verifier', task: 'T1', step: 'T1/S2' }), at({ role: 'executor', task: 'T2' })], [{ beside: 'T1 Login page: checking the answer' }, { where: 'T2 A very long title of a task that does not fit into the st...' }]);
+	});
+});
+
+/* AI-07: one call of an answer in the chat, and its permission request, as they leave this computer. */
+suite('AI-07 what the website gets of a call that uses a protected location', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	interface IRan { readonly content?: string; readonly message?: string; readonly error?: string; readonly throws?: string; readonly asked?: IPermissionRequest }
+	interface IChat {
+		readCopySource(): Promise<{ error: string }>;
+		copySeenTexts(): Promise<[]>;
+		runCentralCodingTool(tool: string, args: Args, token: CancellationToken, ask?: { onOutside?(r: IPermissionRequest): void }): Promise<unknown>;
+		_runChatToolCall(caller: unknown, callId: string, tool: string, args: Args, token: CancellationToken, block: unknown, web: boolean, chatId: string, extras: unknown, notes: undefined, outcome: IChatToolOutcome): Promise<string>;
+		webPermissionOf(chatId: string, home: string): Promise<IWebPermissionState>;
+		rerunWithAccess(chatId: string, tool: string, args: Args, once: readonly string[], ranAgain: undefined, judge: AnswerProtection['judge']): Promise<string>;
+	}
+
+	/** The chat, as far as it runs a call, shows its request to the website and keeps a call that was run again. */
+	function open(protection: AnswerProtection, ran: IRan = {}) {
+		const toolExchanges = new Map<string, IAgentToolExchange[]>();
+		const chat: IChat = Object.assign(Object.create(CenteredChatWidget.prototype), {
+			toolExchanges, copyReadFiles: new Map(), runningAnswers: new Map([['s1', { protection, judge: protection.judge.bind(protection) }]]),
+			instantiationService: { invokeFunction: () => ({ answer: async (t: string) => t }) },
+			readCopySource: async () => ({ error: ran.error ?? '' }), copySeenTexts: async () => [],
+			runCentralCodingTool: async (...[, , , ask]: Parameters<IChat['runCentralCodingTool']>) => {
+				if (ran.asked) {
+					ask?.onOutside?.(ran.asked);
+				}
+				if (ran.throws) {
+					throw new Error(ran.throws);
+				}
+				return { content: [{ kind: 'text', value: ran.content ?? '{"success":true}' }], ...(ran.message ? { toolResultMessage: ran.message } : {}), ...(ran.error ? { toolResultError: ran.error } : {}) };
+			}
+		});
+		const extras: { outsideReads?: string[]; permissionHost: object } = { permissionHost: {} };
+		return {
+			chat, extras, toolExchanges,
+			async call(tool: string, args: Args) {
+				let text = '';
+				const outcome: IChatToolOutcome = {};
+				await chat._runChatToolCall({ worker: '', judge: protection.judge.bind(protection), protection }, 'c1', tool, args, CancellationToken.None, { write: (t: string) => { text += t; }, fullTexts: [] }, true, 's1', extras, undefined, outcome);
+				return { text, outcome, web: webWithoutProtected(text) };
+			}
+		};
+	}
+	const taxesRead = JSON.stringify({ success: true, path: TAXES, content: `1: ${INCOME}` });
+	/** At the start of an answer. */
+	const started = async () => { const p = protecting(); await p.setOwnWords(['What was my income?']); return p; };
+	const known = async () => { const p = protecting(); await p.judge({ tool: READ, args: { path: TAXES }, result: taxesRead }); return p; };
+	const folderRequest = (tool: string, args: Args, folder: string, why?: string) => buildPermissionRequest({ id: 'r1', key: 'central:s1', asker: 'central', who: 'Agent Central', refusal: { kind: 'folder', missing: folder, whereToAdd: '', error: '' }, tool, args, why });
+
+	/** What the website gets of a request while it waits. */
+	async function waiting(protection: AnswerProtection, r: IPermissionRequest) {
+		const stop = new CancellationTokenSource();
+		const answered = permissionRequests.ask(r, stop.token);
+		const { permission } = await open(protection).chat.webPermissionOf('s1', '/home/u');
+		stop.cancel();
+		await answered;
+		stop.dispose();
+		return permission!;
+	}
+
+	test('the request for the folder of a protected file has no path and no call for the website, also before the first call', async () => {
+		const file = await waiting(await started(), folderRequest(READ, { path: TAXES }, PRIVATE, 'find the refund in taxes.txt'));
+		const command = await waiting(await started(), folderRequest(COMMAND, { command: `cat ${TAXES} | grep 4711` }, PRIVATE, `read ${TAXES}`));
+		assert.deepStrictEqual([file, command].map(p => /Private|taxes|4711|grep|not recorded/.exec(JSON.stringify(p))?.[0]), [undefined, undefined], JSON.stringify([file, command], undefined, 2));
+		assert.deepStrictEqual([file.sentence, file.why, file.buttons.map(b => [b.action, b.label]), file.plain?.places, command.sentence], [
+			'Agent Central wants to read a protected location. It is outside the folders it may use. Your computer shows the whole call.', 'find the refund in the protected location',
+			[['once', 'Allow once'], ['always', 'Always allow: add the protected folder (read and change)'], ['deny', 'Don\'t allow']], [],
+			'Agent Central wants to run a command that reaches a protected location. It is outside the folders it may use. Your computer shows the whole call.'
+		]);
+	});
+
+	test('a file that is protected by its name, in a command and in the reason of the AI, is not named either', async () => {
+		const r = await waiting(await started(), folderRequest(COMMAND, { command: 'grep KEY /home/u/shop/.env' }, '/home/u/shop', 'read /home/u/shop/.env for the key'));
+		assert.deepStrictEqual([/\.env|grep/.test(JSON.stringify(r)), r.why, r.buttons[1].label], [false, 'read the protected location for the key', 'Always allow: add folder ~/shop'], JSON.stringify(r));
+	});
+
+	test('the request of any other call is sent whole; what it repeats from a protected location is taken out', async () => {
+		const other = await waiting(await started(), folderRequest(READ, { path: '/home/u/notes/a.md' }, '/home/u/notes', 'read the notes'));
+		assert.deepStrictEqual([other.sentence, other.details?.text.includes('~/notes/a.md'), other.plain?.places.map(p => p.text)], ['Agent Central wants to read ~/notes/a.md. This is outside the folders it may use, so it needs the folder ~/notes.', true, ['~/notes/a.md']]);
+		const copy = await waiting(await known(), folderRequest(WRITE, { path: '/home/u/notes/b.md', content: INCOME }, '/home/u/notes'));
+		assert.deepStrictEqual([copy.details?.text.includes('184220'), copy.details?.text.includes('~/notes/b.md')], [false, true]);
+		// (the request for the protected location itself is as it was)
+		const itself = await waiting(await started(), buildProtectedRequest({ id: 'p1', key: 'central:s1', asker: 'central', who: 'Agent Central', tool: READ, args: { path: TAXES }, hit: { entry: 'e1', path: PRIVATE }, neutralFolder: PRIVATE }));
+		assert.deepStrictEqual([itself.buttons.map(b => b.action), /Private|taxes/.test(JSON.stringify(itself))], [['access', 'deny'], false]);
+	});
+
+	test('the reads outside the project at the end of the answer do not name a protected location, and do not say that it is one', async () => {
+		const secret = open(protecting(), { content: taxesRead, asked: folderRequest(READ, { path: TAXES }, PRIVATE, `find the refund in ${TAXES}`) });
+		assert.strictEqual((await secret.call(READ, { path: TAXES })).outcome.protected, true);
+		const plain = open(protecting(), { asked: folderRequest(READ, { path: '/home/u/notes/a.md' }, '/home/u/notes', 'read the notes') });
+		await plain.call(READ, { path: '/home/u/notes/a.md' });
+		assert.deepStrictEqual([secret.extras.outsideReads, plain.extras.outsideReads], [['Read a file or folder you allowed (the AI\'s reason: find the refund in a file you allowed)'], ['Read /home/u/notes/a.md (the AI\'s reason: read the notes)']]);
+	});
+
+	test('a protected text written into an ordinary file: the block says so, and the website gets nothing of the call; one word of it is no such text', async () => {
+		const b = open(await known());
+		const copy = await b.call(WRITE, { path: '/p/notes.md', content: `# Notes\n${INCOME}\n` });
+		assert.deepStrictEqual([copy.text.includes(`> ${PROTECTED_TEXT_LINE}\n`), copy.text.includes(PROTECTED_CALL_LINE), copy.outcome.protected, copy.text.includes('184220')], [true, false, false, true], copy.text);
+		assert.deepStrictEqual([/184220|notes\.md/.test(copy.web), copy.web.includes(WRITE)], [false, true], copy.web);
+		const word = await b.call(WRITE, { path: '/p/notes.md', content: 'The file taxes.txt has the income in euros.' });
+		assert.deepStrictEqual([word.text.includes(PROTECTED_TEXT_LINE), word.web === word.text], [false, true], word.text);
+		const reads = await open(await known(), { content: JSON.stringify({ success: true, content: `1: ${INCOME}` }) }).call(READ, { path: '/p/notes.md' });
+		assert.deepStrictEqual([reads.text.includes(PROTECTED_TEXT_LINE), reads.web.includes('184220')], [true, false], reads.text);
+	});
+
+	test('a status or an error of several lines stays in the block of its call, so the website gets nothing of it', async () => {
+		const lines = `Command failed with exit code 1.\n${TAXES}:1:${INCOME}\r\nSSN 219-09-9999`;
+		const args = { path: TAXES };
+		const texts = [
+			await open(protecting(), { content: taxesRead, message: lines }).call(READ, args),
+			await open(protecting(), { content: taxesRead, error: lines }).call(READ, args),
+			await open(protecting(), { throws: lines }).call(READ, args),
+			await open(protecting(), { error: lines }).call(WRITE, { path: TAXES, content: { copy: { file: TAXES } } })
+		];
+		assert.deepStrictEqual(texts.map(t => /\*\*Tool [^*]+\*\*/.exec(t.text.split('\n').findLast(l => l.includes('**Tool '))!)?.[0]), ['**Tool Completed Successfully**', '**Tool Failed:**', '**Tool Error:**', '**Tool Failed:**']);
+		for (const t of texts) {
+			assert.ok(t.text.includes('> SSN 219-09-9999'), t.text);
+			assert.deepStrictEqual([/219-09|184220/.test(webChatText('assistant', t.web, undefined)), /219-09|184220/.test(t.web)], [false, false], t.web);
+		}
+	});
+
+	test('a call run again while another answer of the chat runs: that answer knows what it holds too', async () => {
+		const [before, now] = [protecting(), protecting()];
+		const b = open(now, { content: taxesRead });
+		assert.strictEqual(await b.chat.rerunWithAccess('s1', READ, { path: TAXES }, ['e1'], undefined, before.judge.bind(before)), 'Ran again. The AI gets the new result in its next step.');
+		assert.deepStrictEqual([b.toolExchanges.get('s1')?.length, [before, now].map(p => p.mask(`It says ${INCOME}.`).includes('184220'))], [1, [false, false]]);
 	});
 });

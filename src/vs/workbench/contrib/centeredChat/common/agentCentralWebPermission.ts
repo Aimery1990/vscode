@@ -21,7 +21,8 @@
 
 import { CREDENTIAL_MASK } from '../../customModules/common/credentialVault.js';
 import { FACTS_COUNT, IPlainRequest, plainRequest } from '../../aiAgent/common/plainRequest.js';
-import { countdownTemplate, countdownText, countsDown, IPermissionAnswer, IPermissionRequest, PAUSED_TEXT } from '../../aiAgent/common/permissionRequest.js';
+import { countdownTemplate, countdownText, countsDown, IPermissionAnswer, IPermissionRequest, PAUSED_TEXT, READ_TOOLS } from '../../aiAgent/common/permissionRequest.js';
+import { PROTECTED_IN_TEXT } from '../../aiAgent/common/protectedRecord.js';
 
 /** A button of a request on the website (its words and what it answers). */
 export interface IWebPermissionButton {
@@ -204,6 +205,38 @@ export function webPermissionRequest(r: IPermissionRequest, countdownEnd: number
 	}
 	buttons.push(deny);
 	return { ...base, sentence: safe(r.sentence), details, ...masked, buttons };
+}
+
+/** AI-07: why a request of a call that uses a protected location is asked, without its path. */
+const WITHOUT_CALL: Partial<Record<IPermissionRequest['kind'], string>> = {
+	folder: ' It is outside the folders it may use.', project: ' It needs your OK in this project.', risk: ' It is a high-risk command.', confirm: ' No person has confirmed its script yet.'
+};
+
+/**
+ * AI-07: the request `w` of a call that names a protected location, as the website may have it: who asks for what kind of
+ * thing, and the buttons. What the call is made with stays on this computer (a command holds more than the path).
+ */
+export function webRequestWithoutCall(w: IWebPermissionRequest, r: IPermissionRequest): IWebPermissionRequest {
+	if (r.kind === 'protected' || r.kind === 'private') {
+		return w; // (it never has the call)
+	}
+	const path = /"path"\s*:\s*"([^"]+)"/.exec(r.args)?.[1];
+	const plain = (t: string) => withoutPath(t.split(`folder ${PROTECTED_IN_TEXT}`).join('the protected folder').split(PROTECTED_IN_TEXT).join('the protected location'), path);
+	const verb = verbOf(r.tool);
+	return {
+		...w, details: undefined, masked: undefined,
+		sentence: r.kind === 'wait' ? w.sentence : `${r.who} wants to ${verb === 'read' && !READ_TOOLS.includes(r.tool) ? 'use' : verb} a protected location.${WITHOUT_CALL[r.kind] ?? ''} Your computer shows the whole call.`,
+		...(w.why ? { why: plain(w.why) } : {}),
+		...(w.plain ? {
+			plain: {
+				...w.plain, title: plain(w.plain.title), ...(w.plain.words ? { words: plain(w.plain.words) } : {}),
+				// (a sentence with a name of the call in it is left out)
+				does: [...(r.limit ? [] : w.plain.does.filter(d => !d.includes('('))), 'Uses a protected place. Your computer shows the whole call.'],
+				places: [], unclear: undefined, covers: plain(w.plain.covers), details: []
+			}
+		} : {}),
+		buttons: w.buttons.map(b => ({ ...b, label: plain(b.label), title: plain(b.title) }))
+	};
 }
 
 /** The answer of a button tapped on the website; undefined when this request has no such button. */

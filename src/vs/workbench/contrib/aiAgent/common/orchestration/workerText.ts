@@ -3,11 +3,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IAgentLoopTool } from '../agentLoop.js';
+import { withReadAgain } from '../protectedRecord.js';
 import { commitReminder } from '../restorePoints.js';
 import { calledLines, callsBefore } from './howCalled.js';
 import { sameApproach, triedApproaches } from './jobControl.js';
 import { plain } from './jobGraph.js';
-import { BlockedKind, childrenOf, countedCases, currentPlan, FINISHED_STEPS, IJob, IJobAttempt, IJobStep, IJobTask, isEnded, leafTasks, outcomeOf, planSteps, taskOf } from './jobModel.js';
+import { allOf, BlockedKind, childrenOf, countedCases, currentPlan, FINISHED_STEPS, IJob, IJobAttempt, IJobStep, IJobTask, isEnded, leafTasks, outcomeOf, planSteps, taskOf, whole } from './jobModel.js';
 import { bullets, cutStart, paragraphs, said, saidList, saidObjects, section } from './textParts.js';
 
 /*
@@ -207,10 +208,10 @@ function gifts(job: IJob, t: IJobTask): string {
 	const from = children.length ? children : t.needs.filter(n => n.state === 'met').map(n => taskOf(job, n.on)).filter((x): x is IJobTask => !!x);
 	const text = [...new Set(from)].filter(x => x.result || x.artifacts.length).map(x => [
 		`${x.id} ${x.title}`,
-		x.result ? cut(x.result, LIMITS.result) : x.artifacts.map(a => `${a.name}: ${cut(a.text ?? '', LIMITS.artifact)}`).join('\n'),
+		x.result ? cut(x.resultInFull ?? x.result, LIMITS.result) : x.artifacts.map(a => `${a.name}: ${cut(allOf(a) ?? '', LIMITS.artifact)}`).join('\n'),
 		x.files.length ? `Files: ${x.files.map(f => `${f.path} (${f.change})`).join(', ')}` : ''
 	].filter(l => l).join('\n')).join('\n\n');
-	return section(children.length ? 'THE PARTS ARE DONE, EACH TESTED ON ITS OWN' : 'WHAT YOU GET FROM OTHER TASKS', text);
+	return section(children.length ? 'THE PARTS ARE DONE, EACH TESTED ON ITS OWN' : 'WHAT YOU GET FROM OTHER TASKS', withReadAgain(text));
 }
 
 /** The ways that were given up, the steps that are done, and where the work was left. */
@@ -264,7 +265,7 @@ export function acceptedMessage(t: IJobTask, step: IJobStep, next: IJobStep, not
 }
 
 /** What the tests gave that still count: the Judge can have taken a wrong one out. */
-const countedResults = (t: IJobTask, attempt: IJobAttempt) => attempt.check.filter(r => !t.steps.some(s => s.cases.some(c => c.id === r.id && c.out)));
+const countedResults = (t: IJobTask, attempt: IJobAttempt) => attempt.check.filter(r => !t.steps.some(s => s.cases.some(c => c.id === r.id && c.out))).map(whole);
 
 function failedLines(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string[] {
 	return countedResults(t, attempt).filter(r => r.got === 'fail').map(r => {
@@ -287,7 +288,7 @@ function takenBack(attempt: IJobAttempt): string {
 	const back = attempt.files.map(f => f.path).filter(p => !left.includes(p));
 	return attempt.judgment?.keep !== false ? '' : [
 		back.length ? `Your last changes were taken back: ${back.join(', ')} ${back.length > 1 ? 'are' : 'is'} as before this attempt.` : '',
-		left.length ? `Your last changes in ${left.join(', ')} are still there: they could not be taken back, for somebody else changed ${left.length > 1 ? 'these files' : 'this file'} too. Read ${left.length > 1 ? 'them' : 'it'} before you go on.` : ''
+		left.length ? `Your last changes in ${left.join(', ')} are still there: they could not be taken back, for somebody else changed ${left.length > 1 ? 'these files' : 'this file'} too, or may have. Read ${left.length > 1 ? 'them' : 'it'} before you go on.` : ''
 	].filter(x => x).join(' ');
 }
 
@@ -320,13 +321,13 @@ export function closingMessage(t: IJobTask, o: { readonly commit: readonly strin
 		'EVERYTHING IS ACCEPTED. Change nothing any more.',
 		o.commit.length ? commitReminder(o.commit) : '',
 		!o.final ? 'Then reply with one sentence.'
-			: `${o.commit.length ? 'Then give' : 'Give'} the final answer for the user${o.answerTool ? ` with ${o.answerTool}` : ''}: the result of the whole task, not only of the last step. What was done:\n${cut(resultText(t), LIMITS.answerSteps)}`
+			: `${o.commit.length ? 'Then give' : 'Give'} the final answer for the user${o.answerTool ? ` with ${o.answerTool}` : ''}: the result of the whole task, not only of the last step. What was done:\n${withReadAgain(cut(resultText(t), LIMITS.answerSteps))}`
 	);
 }
 
 /** What the Executor said about accepted work; the program's own words when it never reported. */
 export function acceptedText(a: IJobAttempt | undefined): string {
-	return !a?.report ? '' : a.report.by !== 'stall' && a.report.by !== 'checkpoint' ? a.report.text
+	return !a?.report ? '' : a.report.by !== 'stall' && a.report.by !== 'checkpoint' ? allOf(a.report)!
 		: `It is done and all its tests passed. The AI gave no report of its own.${a.files.length ? ` Files: ${a.files.map(f => f.path).join(', ')}` : ''}`;
 }
 

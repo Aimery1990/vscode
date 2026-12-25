@@ -57,7 +57,7 @@ suite('AI-07 RoleCalls', () => {
 			testsOf: async () => ({ files: [], commands: [] }),
 			readTools: [tool('read_file')],
 			read: async (call): Promise<IAgentToolOutcome> => { reads.push(call); return { text: `CONTENT OF ${call.args.path}` }; },
-			mask: text => text,
+			mask: text => text, maskSecrets: text => text,
 			...over
 		};
 		const store = disposables.add(new JobStore('job1', 'THE REQUEST'));

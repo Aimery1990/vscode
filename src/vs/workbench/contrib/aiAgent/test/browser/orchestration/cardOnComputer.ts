@@ -357,7 +357,7 @@ export class Card extends Disposable {
 					get context() { return context; },
 					endCommands: () => coding.endCommandRun(context.commandRunId!),
 					setLimitAsker: ask => { askLimit = ask; },
-					restorePoints: (k, id) => RestorePointRun.open({ files, root: URI.file('/points'), isProtected: async () => false, shown: p => p.replace('/p/', ''), notCommitted: async () => [], mayChange: path => limit.mayChange(path) }, k, id),
+					restorePoints: (k, id) => RestorePointRun.open({ files, root: URI.file('/points'), isProtected: async () => false, shown: p => p.replace('/p/', ''), notCommitted: async () => [], mayChange: path => limit.mayChange(path), makeProgram: async () => true }, k, id),
 					run: (tool, args, token, ctx) => coding.run(tool, args, ctx ?? context, token)
 				},
 				...(w.answer ? {

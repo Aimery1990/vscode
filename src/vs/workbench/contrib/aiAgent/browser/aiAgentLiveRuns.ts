@@ -17,6 +17,13 @@ import { JobStore } from '../common/orchestration/jobModel.js';
  * its Stop button cancels the run here, and a card that is already running cannot be started again.
  */
 
+/** What a run knows of protected locations (RunLogProtection). */
+export interface IRunWithProtection {
+	masker(): Promise<(text: string) => string>;
+	isNamedIn(r: IPermissionRequest): Promise<boolean>;
+	pathMasker(): Promise<(text: string) => string>;
+}
+
 export interface IAiAgentLiveRun {
 	readonly key: string;
 	readonly startedAt: number;
@@ -51,8 +58,8 @@ export interface IAiAgentLiveRun {
 	job?: JobStore;
 	/** UI-218: a card of a workflow node: the folder of its workflow (node ids repeat in other workflows). */
 	workflow?: string;
-	/** CI-264: masks what came from protected locations in the texts above, for whoever sends or saves them (`result` has none). */
-	masker?: () => Promise<(text: string) => string>;
+	/** CI-264: its masker takes out what came from protected locations in the texts above, for whoever sends or saves them (`result` has none). */
+	protection?: IRunWithProtection;
 	/** Set when the run ended (kept until the next run of the card starts). */
 	result?: IAiAgentRunRecord;
 	readonly cts: CancellationTokenSource;

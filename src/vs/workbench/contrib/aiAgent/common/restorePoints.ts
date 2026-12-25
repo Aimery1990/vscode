@@ -29,7 +29,10 @@ export const RESTORE_LIMITS = {
 	allBytes: 300 * 1024 * 1024,
 	/** A run not used for this many days is removed. */
 	days: 14,
-	points: 30,
+	/** Ten tasks at the same time make many: the one from before an attempt must still be there when the attempt is rejected. */
+	points: 100,
+	/** The agent gets a list of the newest ones. */
+	listed: 30,
 	files: 500,
 	/** Characters of the comparison of one file the agent gets. */
 	diffChars: 12000
@@ -54,20 +57,32 @@ export const RESTORE_POINTS_TOOL_DEF = {
 export type RestoreContent = string | null;
 export const NOT_KEPT = '-';
 
-/** job: kept for the agent engine (AI-07), which says in the title what the point is. */
-export type RestorePointKind = 'start' | 'item' | 'back' | 'job';
+/** job, test: kept for the agent engine (AI-07), which says in the title what the point is; test: only for the time a test runs. */
+export type RestorePointKind = 'start' | 'item' | 'back' | 'job' | 'test';
+
+/** Who else worked on a file, up to one moment. */
+export interface IRestoreMarks {
+	/** The newest point before a change by somebody else that the run then built on. */
+	others?: number;
+	/** AI-07: the newest point before a change that was found around a command which does not name the file: nobody can tell who wrote it. */
+	unsure?: number;
+	/** AI-07: the tasks that changed it, each with the newest point before its last change. */
+	by?: Record<string, number>;
+}
 
 export interface IRestorePoint {
 	readonly n: number;
-	readonly kind: RestorePointKind;
+	kind: RestorePointKind;
 	/** item: "item 2 (Search box)"; back: "going back to point 1". */
-	readonly title: string;
+	title: string;
 	readonly at: string;
 	/** The files that differ from the point before (path: content). Point 1: the files before the run changed them. */
 	files: Record<string, RestoreContent>;
+	/** AI-07: the marks that differ from the point before: going back takes away what happened after the point, no more. */
+	marks?: Record<string, IRestoreMarks>;
 }
 
-export interface IRestoreFile {
+export interface IRestoreFile extends IRestoreMarks {
 	/** The content after the run touched it last (NOT_KEPT: not known). Anything else on disk is somebody else's change. */
 	last: RestoreContent;
 	/** Why a content of it could not be kept (the newest reason). */
@@ -76,12 +91,8 @@ export interface IRestoreFile {
 	never?: boolean;
 	/** CI-264: in a protected location: its name is not saved either (known only while the run goes on). */
 	protected?: boolean;
-	/** The newest point before a change by somebody else that the run then built on. */
-	others?: number;
-	/** AI-07: the newest point before a change that was found around a command which does not name the file: nobody can tell who wrote it. */
-	unsure?: number;
-	/** AI-07: the tasks that changed it, each with the newest point before its last change. */
-	by?: Record<string, number>;
+	/** It could be run (macOS, Linux) before the run deleted it. */
+	program?: boolean;
 }
 
 export interface IRestoreIndex {
@@ -122,7 +133,7 @@ export function parseRestoreIndex(text: string): IRestoreIndex | undefined {
 	try {
 		const r = JSON.parse(text) as IRestoreIndex;
 		const ok = isRecord(r) && r.v === 1 && typeof r.id === 'string' && typeof r.key === 'string' && isRecord(r.files) && isRecord(r.sizes)
-			&& (r.was === undefined || Array.isArray(r.was)) && Array.isArray(r.points) && r.points[0]?.kind === 'start' && r.points.every(p => isRecord(p) && Number.isInteger(p.n) && isRecord(p.files))
+			&& (r.was === undefined || Array.isArray(r.was)) && Array.isArray(r.points) && r.points[0]?.kind === 'start' && r.points.every(p => isRecord(p) && Number.isInteger(p.n) && isRecord(p.files) && (p.marks === undefined || isRecord(p.marks)))
 			&& Object.values(r.files).every(f => isRecord(f) && (f.by === undefined || (isRecord(f.by) && Object.values(f.by).every(n => Number.isInteger(n)))));
 		return ok ? r : undefined;
 	} catch {
@@ -139,6 +150,11 @@ export function contentsAt(index: IRestoreIndex, n: number): Map<string, Restore
 		}
 	}
 	return out;
+}
+
+/** The marks of a file at point `n` (none: nobody else, or a record of the code before AI-07). */
+export function marksAt(index: IRestoreIndex, n: number, path: string): IRestoreMarks {
+	return index.points.findLast(p => p.n <= n && !!p.marks && Object.hasOwn(p.marks, path))?.marks![path] ?? {};
 }
 
 /** The newest point in which the file is not what `content` says: going back to it, or to an older one, loses this content. */
@@ -165,6 +181,9 @@ export function dropPoint(index: IRestoreIndex, n: number): boolean {
 	}
 	const next = index.points[i + 1];
 	next.files = { ...index.points[i].files, ...next.files };
+	if (index.points[i].marks) {
+		next.marks = { ...index.points[i].marks, ...next.marks };
+	}
 	index.points.splice(i, 1);
 	return true;
 }
@@ -182,7 +201,7 @@ export function keptBytes(index: IRestoreIndex): number {
 }
 
 export function pointTitle(p: IRestorePoint): string {
-	return p.kind === 'start' ? 'before your first change' : p.kind === 'item' ? `after ${p.title}` : p.kind === 'job' ? p.title : `before ${p.title}`;
+	return p.kind === 'start' ? 'before your first change' : p.kind === 'item' ? `after ${p.title}` : p.kind === 'job' || p.kind === 'test' ? p.title : `before ${p.title}`;
 }
 
 /** "a.ts, b.ts and 3 more" */
@@ -195,28 +214,6 @@ const TOKEN_LIKE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_[A-Za-z0-9
 /** Whether a text holds a private key or something shaped like a real access token. */
 export function holdsSecret(text: string): boolean {
 	return TOKEN_LIKE.test(text);
-}
-
-const WORD_ENDS = /[\s'"`()<>|&;,=:]/;
-
-/** AI-07: whether a command line names this file (its full path), from whatever folder. */
-export function namedInCommand(command: string, path: string): boolean {
-	const text = command.replaceAll('\\', '/');
-	const file = path.replaceAll('\\', '/');
-	const name = file.slice(file.lastIndexOf('/') + 1);
-	for (let i = name ? text.indexOf(name) : -1; i >= 0; i = text.indexOf(name, i + 1)) {
-		const end = i + name.length;
-		let from = i;
-		while (from > 0 && !WORD_ENDS.test(text[from - 1])) {
-			from--;
-		}
-		// (what stands before the first folder says only where the command runs)
-		const word = text.slice(from, end).replace(/^(?:(?:\.{0,2}|~|\$\w+)\/)+/, '');
-		if ((end === text.length || WORD_ENDS.test(text[end])) && file.endsWith(`/${word}`)) {
-			return true;
-		}
-	}
-	return false;
 }
 
 /** A call of the tool that changes nothing. */
@@ -234,12 +231,12 @@ export interface IRestoreKept {
 
 /** What the coding tools tell the restore points while ONE call runs (ICodingToolContext.restore). */
 export interface IRestoreWatch {
-	/** The content a file has before the call (undefined: it does not exist), before anything changes. */
-	hold(path: string, bytes: Uint8Array | undefined): void;
+	/** The content a file has before the call (undefined: it does not exist), before anything changes. `program`: it can be run. */
+	hold(path: string, bytes: Uint8Array | undefined, program?: boolean): void;
 	/** Right before a file tool writes: the first content of the file is saved first. Never throws. */
 	aboutToChange(path: string): Promise<void>;
-	/** AI-07: before a command runs: which files it names. What else changes while it runs may be somebody else's work. */
-	names(isNamed: (path: string) => boolean): void;
+	/** AI-07: before a command runs: which files it works on (`isNew`: it was not there before). What else changes while it runs may be somebody else's work. */
+	names(isNamed: (path: string, isNew: boolean) => boolean): void;
 	/** Runs the tool. `check`: the path check of an edit (for compare: of a read); a refusal stops the call. */
 	runTool<R>(args: Readonly<Record<string, unknown>>, check: (path: string) => Promise<IRestorePathCheck<R>>): Promise<IRestoreToolRun | IRestoreRefused<R>>;
 }

@@ -16,13 +16,13 @@ import { IIntentTimeline } from '../../common/intentPlan.js';
 import { CARD_REACH } from '../../common/modelReach.js';
 import { askedKey, JobEvent, JobStore } from '../../common/orchestration/jobModel.js';
 import { timelineOfJob, withProtected } from '../../common/orchestration/jobTimeline.js';
-import { PROTECTED_NOT_RECORDED, PROTECTED_ON_CONTINUE } from '../../common/protectedRecord.js';
+import { withReadAgain } from '../../common/protectedRecord.js';
 import type { IAiAgentCardDeps, IAiAgentCardRunInput, ICardRun, ICardWorkerEnd } from '../aiAgentCardRunner.js';
 import { IAiAgentLiveRun } from '../aiAgentLiveRuns.js';
 import { ICodingToolRun } from '../codingToolsService.js';
 import { maskToolText } from '../runLogProtection.js';
 import { changesOf } from './callChanges.js';
-import { checkRunner, ICheckCommandDeps, SHELL_OF_TESTS } from './checkCommand.js';
+import { checkRunner, ICheckCommandDeps, SHELL_OF_TESTS, withItsOwnFiles } from './checkCommand.js';
 import { FolderSign, JobFolders, workInFolders } from './jobFolders.js';
 import { IJobHost, IJobResult } from './jobHost.js';
 import { jobKnowledge } from './jobKnowledge.js';
@@ -171,12 +171,10 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 			try {
 				// (whether a change is the test's own is tried out: Verification.runAlone)
 				const r = await coding.run(tool, args, t, { ...ctx, watchedFiles: run.watchedFiles(), ...(kept ? { restore: { ...kept, names: () => { } } } : {}) });
-				// (what a worker or its command wrote meanwhile, or may have written, is its work: it stays)
-				const sure = r.beside ? [] : own.sure((r.commandFiles ?? []).map(f => f.path));
-				const commandFiles = (r.commandFiles ?? []).filter(f => sure.includes(f.path));
-				await kept?.after(commandFiles);
-				sure.forEach(f => byTests.add(f));
-				return seen(tool, args, { ...r, commandFiles });
+				const done = withItsOwnFiles(r, own);
+				await kept?.after(done.commandFiles ?? []);
+				done.commandFiles?.forEach(f => byTests.add(f.path));
+				return seen(tool, args, done);
 			} finally {
 				own.end();
 			}
@@ -207,7 +205,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		options: { maxWorkers: c.agentConcurrentTasks, verifyAnswersByReading: false, cannotTool: GOAL_NOT_REACHED_TOOL, ...(json ? { answerTool: SUBMIT_FINAL_ANSWER_TOOL } : {}) },
 		request: input.goal, ...earlierWork(input, run, !!o.earlier), language: run.cardLanguage,
 		rules: rulesOf(input), asked: askedIn(input), notGoingOn: o.notGoingOn,
-		...(o.earlier ? { earlier: o.earlier.events, leftAt: task => whereLeft(o.earlier!.left[task]) } : {}),
+		...(o.earlier ? { earlier: o.earlier.events, leftAt: task => o.earlier!.left[task] && withReadAgain(o.earlier!.left[task]) } : {}),
 		worker: (name, role) => {
 			const w = run.makeWorker(name, role, true);
 			return {
@@ -228,15 +226,12 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 		changes: call => changesOf(call),
 		readTools, read: async (call, t) => run.readQuietly(await work?.placed(call, t) ?? call, t),
 		...(commands ? { runCheck: checkRunner(commands), commandsRunIn: coding?.context.allowedFolders[0], shell: SHELL_OF_TESTS, programs: await programsHere(commands) } : {}),
-		...(points ? { points: { ...points, keep: async title => points.keep((await protection.masker())(title)), since: async (point, paths) => (await points.since(point, paths)).map(f => ({ ...f, before: masked(f.before), after: masked(f.after) })) } } : {}),
+		...(points ? { points: { ...points, keep: async (title, forTest) => points.keep((await protection.masker())(title), forTest), since: async (point, paths) => (await points.since(point, paths)).map(f => ({ ...f, before: masked(f.before), after: masked(f.after) })) } } : {}),
 		...(restore && commands ? { notCommitted: () => restore.notCommitted() } : {}),
-		mask: text => protection.maskSeen(maskToolText(text)),
+		mask: text => protection.maskSeen(maskToolText(text)), maskSecrets: maskToolText,
 		onProgress: o.onProgress
 	};
 }
-
-/** Where a task was left, for its Executor: what was protected is not in it, and he may read it again. */
-const whereLeft = (text: string | undefined) => text?.includes(PROTECTED_NOT_RECORDED) ? `${text}\n\n${PROTECTED_ON_CONTINUE}` : text;
 
 /**
  * Continue without a job to go on with (a run from before the agent engine, its log is gone, or another goal by now): a

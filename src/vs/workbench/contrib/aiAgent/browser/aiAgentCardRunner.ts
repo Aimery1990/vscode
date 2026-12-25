@@ -481,7 +481,7 @@ export interface ICardWorker {
 export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, live: IAiAgentLiveRun, startedAt: number) {
 	let c = input.config;
 	const protection = input.protection ?? new RunLogProtection();
-	live.masker = () => protection.masker();
+	live.protection = protection;
 	live.workflow = input.workflow;
 	let model;
 	try {

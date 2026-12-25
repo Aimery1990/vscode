@@ -511,10 +511,19 @@ export function webFitMessages(messages: IWebChatMessage[], maxBytes = WEB_CHAT_
 
 /** AI-07: in the block of a call that touched a protected location: what it was made with and gave stays on this computer. */
 export const PROTECTED_CALL_LINE = '**Protected:** this call used a protected location. The website and the phone do not get its text.';
+/** ... and in the block of another call that repeats what came from one (a protected text written into an ordinary file). */
+export const PROTECTED_TEXT_LINE = '**Protected text:** this call has text from a protected location. The website and the phone do not get it.';
+/** The block of a call whose arguments could not be read. */
+const NOT_RUN_LINE = '> **Not run:** ';
 /** A block has one of these once its call has ended (a call that still runs, or was stopped, was not looked at yet). */
 const WEB_TOOL_BLOCK_END = /^> \*\*(?:Result|Tool Completed Successfully|Tool Failed|Tool Error|Not run):?\*\*/;
 
-/** An answer as it may leave this computer: of a call that touched a protected location, and of one that has not ended, only which tool it was. */
+/** A text of several lines for a quoted block: every line of it stays in the quote. */
+export function quotedLines(text: string): string {
+	return text.split(/\r?\n/).join('\n> ');
+}
+
+/** An answer as it may leave this computer: of a call that touched a protected location (or has text from one), and of one that has not ended, only which tool it was. */
 export function webWithoutProtected(content: string): string {
 	const lines = String(content ?? '').split('\n');
 	const out: string[] = [];
@@ -528,7 +537,10 @@ export function webWithoutProtected(content: string): string {
 		while (i < lines.length && lines[i].startsWith('>')) {
 			block.push(lines[i++]);
 		}
-		if (block.includes(`> ${PROTECTED_CALL_LINE}`)) {
+		if (block[2]?.startsWith(NOT_RUN_LINE)) {
+			// (nobody could look at what the AI sent, and the original error can quote it)
+			out.push(...block.slice(0, 3));
+		} else if (block.includes(`> ${PROTECTED_CALL_LINE}`) || block.includes(`> ${PROTECTED_TEXT_LINE}`)) {
 			// (what the user answered stays, without what it was about)
 			const answers = block.flatMap(l => /^> \*\*Permission:\*\* .*\): (.+)$/.exec(l)?.[1] ?? []).flatMap(words => ['>', `> **Permission:** ${words}`]);
 			const failed = block.some(l => /^> \*\*Tool (?:Failed|Error):?\*\*/.test(l));

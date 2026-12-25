@@ -7,6 +7,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { AgentLoopEvent } from '../../../aiAgent/common/agentLoop.js';
 import { IIntentTimeline, IntentItemState } from '../../../aiAgent/common/intentPlan.js';
 import { REPORT_BLOCKED_TOOL, SPLIT_TASK_TOOL, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL } from '../../../aiAgent/common/orchestration/workerText.js';
+import { PROTECTED_IN_TEXT } from '../../../aiAgent/common/protectedRecord.js';
 import { centralJobContext } from '../../common/agentCentralConclusion.js';
 import { centralWorkers } from '../../common/agentCentralLimits.js';
 import { AgentCentralProgress } from '../../common/agentCentralProgress.js';
@@ -25,6 +26,12 @@ suite('AI-07 the job of an answer: what the plan is told, its steps and its sett
 			centralJobContext(history, undefined),
 			centralJobContext([], undefined)
 		], [`${said}\n\nWhat the last answer worked on:\n- Page 1: done\n- Page 2: NOT finished`, said, said, undefined]);
+	});
+
+	test('a title that was saved without a protected name: the plan of the next message is not told that something is protected', () => {
+		const last = timeline('done', 'failed');
+		last.items[1] = { ...last.items[1], title: `Copy the income from ${PROTECTED_IN_TEXT} into the report` };
+		assert.strictEqual(centralJobContext([], last), 'What the last answer worked on:\n- Page 1: done\n- Copy the income from a file the user allowed into the report: NOT finished');
 	});
 
 	test('concurrent tasks: the number of the setting, however large; 2 for anything else', () => {
