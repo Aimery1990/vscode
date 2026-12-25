@@ -3,7 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { generateUuid } from '../../../../base/common/uuid.js';
-import { isInOrAt, IWriteLimit, mayWrite, mergeWriteLimits, runsLater, withAllowedFolders } from '../../../../platform/git/common/writeLimit.js';
+import { posix } from '../../../../base/common/path.js';
+import { blockedPathsInOutput, IBlockedAction, isInOrAt, IWriteLimit, mayWrite, mergeWriteLimits, runsLater, withAllowedFolders } from '../../../../platform/git/common/writeLimit.js';
 import { outermostFolders } from '../common/aiAgentAccessRefusal.js';
 import { buildLimitRequest, changeWords, gitPlaces, IAiRunLimit, ILimitedEnd, ILimitedResult, ILimitedRun, ILimitGrants, limitDeniedNote, limitHint, NO_GRANTS, outsideNeeds, tooWide, writeRulesOf } from '../common/aiRunLimit.js';
 import { IProtectedPathHit } from '../common/codingTools.js';
@@ -133,7 +134,8 @@ export class AiRunLimit implements IAiRunLimit {
 		return end;
 	}
 
-	private async settleOnce(run: ILimitedRun, result: ILimitedResult, grants: ILimitGrants, last: boolean): Promise<{ readonly again?: ILimitGrants; readonly note?: string; readonly denied?: boolean }> {
+	private async settleOnce(run: ILimitedRun, ended: ILimitedResult, grants: ILimitGrants, last: boolean): Promise<{ readonly again?: ILimitGrants; readonly note?: string; readonly denied?: boolean }> {
+		const result = ended.readWords && !ended.blocked?.length ? { ...ended, blocked: await this.namedInWords(run, ended, grants) } : ended;
 		if (!this.deps.enforced) {
 			return {};
 		}
@@ -184,6 +186,23 @@ export class AiRunLimit implements IAiRunLimit {
 			return denied(needs.outside.join(' and to '), whyNot(a));
 		}
 		return { again: { ...grants, unlimited: true } };
+	}
+
+	/** The system's reports are sometimes lost: the files outside that the error of a step names. */
+	private async namedInWords(run: ILimitedRun, result: ILimitedResult, grants: ILimitGrants): Promise<IBlockedAction[]> {
+		const limit = await this.limitFor(run, grants);
+		const out: IBlockedAction[] = [];
+		if (this.deps.enforced && limit) {
+			const { rules } = await this.withRealPaths(limit);
+			for (const b of blockedPathsInOutput(result.stderr, p => posix.resolve(run.cwd ?? '/', p), p => isInOrAt(p, '/tmp') || isInOrAt(p, '/private/tmp'))) {
+				const folder = await this.deps.realpath(posix.dirname(b.path!));
+				const path = await this.deps.realpath(b.path!) ?? (folder ? posix.join(folder, posix.basename(b.path!)) : b.path!);
+				if ((!mayWrite(rules, path) || runsLater(path)) && ![...limit.places ?? [], ...limit.own ?? []].some(p => isInOrAt(path, p))) {
+					out.push({ ...b, path });
+				}
+			}
+		}
+		return out;
 	}
 
 	async askFirst(run: ILimitedRun, paths: readonly string[]): Promise<IAskingRun | { readonly approved: readonly string[] }> {

@@ -232,6 +232,14 @@ suite('CI-276: the limit of an AI run', () => {
 		assert.deepStrictEqual(grantFor(ctx, { kind: 'project', missing: 'commands.run', command: 'git commit', project: '/w/notes', tool: 'anyagent_run_command' }, {}).changeOnce, ['/w/notes']);
 	});
 
+	test('a Python step whose report was lost: the file its error names is asked for', async () => {
+		const { limit, asked } = limitOf(['once']);
+		const settle = (stderr: string) => limit.settle(run, { exitCode: 1, stdout: '', stderr, blocked: [], readWords: true }, { folders: [], places: [], unlimited: false });
+		assert.deepStrictEqual((await settle(`PermissionError: [Errno 1] Operation not permitted: '/u/me/other/x.txt'`)).again?.folders, ['/u/me/other']);
+		await settle(`PermissionError: [Errno 1] Operation not permitted: 'inside.txt'`);
+		assert.strictEqual(asked.length, 1);
+	});
+
 	test('limits by key', async () => {
 		const { limit } = limitOf([]);
 		const k = new LimitsByKey(2);

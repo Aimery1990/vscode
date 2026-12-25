@@ -7998,7 +7998,7 @@ finally:
 			const blocked = await this._kernelBlocked(kernel?.terminal);
 			const end = !kernel || asked >= 8 || (!blocked.length && !error) ? {} : await limit.settle(
 				{ ...this._kernelProgram(run, stepIndex >= 0 ? `node "${node.label || node.id}", step ${stepIndex + 1}` : `node "${node.label || node.id}"`, code), cwd: kernel.cwd },
-				{ exitCode: error ? 1 : 0, stdout: '', stderr: error?.message ?? '', blocked }, kernel.grants ?? NO_GRANTS);
+				{ exitCode: error ? 1 : 0, stdout: '', stderr: error?.message ?? '', blocked, readWords: true }, kernel.grants ?? NO_GRANTS);
 			if (end.again && kernel) {
 				for (const [name, before] of undo) {
 					if (before === undefined) {

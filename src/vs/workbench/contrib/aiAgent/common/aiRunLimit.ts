@@ -42,6 +42,8 @@ export interface ILimitedResult {
 	readonly stderr: string;
 	readonly blocked?: readonly IBlockedAction[];
 	readonly limitFailed?: string;
+	/** Nobody looked at its words yet (a step of a Python that goes on running): the files its error names count too. */
+	readonly readWords?: boolean;
 }
 
 export interface ILimitedEnd<T> {

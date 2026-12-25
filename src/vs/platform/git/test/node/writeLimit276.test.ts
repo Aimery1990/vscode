@@ -53,7 +53,8 @@ suite('CI-276 write limit on real programs', () => {
 	test('a program that goes on running tells what was stopped so far', async function () {
 		this.timeout(20_000);
 		const place = join(root, 'outside', 'so-far.txt');
-		const run = service.execShell('long276', { shell: 'zsh', script: `/usr/bin/touch '${place}'; sleep 4`, cwd: join(root, 'work'), env: { TMPDIR: join(root, 'tmp') }, limit });
+		const code = ['import time', 'try:', `    open('${place}', 'w')`, 'except OSError:', '    pass', 'time.sleep(4)'].join('\n');
+		const run = service.execShell('long276', { shell: 'zsh', script: `exec python3 -c "${code}"`, cwd: join(root, 'work'), env: { TMPDIR: join(root, 'tmp') }, limit });
 		let seen: readonly string[] = [];
 		for (let i = 0; i < 30 && !seen.length; i++) {
 			await new Promise(r => setTimeout(r, 100));
