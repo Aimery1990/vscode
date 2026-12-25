@@ -22,6 +22,8 @@ import type { IReachPolicy, IReachState } from './modelReach.js';
 
 /** CI-167: the AI Agent card's tool for saying that the goal cannot be reached. */
 export const GOAL_NOT_REACHED_TOOL = 'report_goal_not_reached';
+/** CI-141: the AI Agent card's tool that gives a JSON answer. */
+export const SUBMIT_FINAL_ANSWER_TOOL = 'submit_final_answer';
 
 /** Reasoning strength of a run: `default` sends nothing (the model's own default). */
 export type AgentEffort = 'default' | 'low' | 'medium' | 'high';

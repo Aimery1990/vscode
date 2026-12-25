@@ -12,6 +12,8 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { IRunLogLine, newestRunLog, parseRunLogLines, readableEveryMs, RUN_LOG_CAPS, RUN_LOG_FOLDER, RUN_LOG_READABLE_MS, RUN_LOG_SMALL_AFTER, RUN_LOG_SMALL_CAPS, runLogFiles, runLogLineText, runLogStem, runLogsToRemove, RunLogState, RunLogView } from '../common/aiAgentRunLog.js';
 import { IRunLogRaw, RUN_LOG_STEP_FIELDS } from '../common/aiAgentRunRecorder.js';
 import { RunLogRounds } from '../common/aiAgentRunRounds.js';
+import { JOB_LINE, ownJobWords } from '../common/orchestration/jobLog.js';
+import { PROTECTED_NOT_RECORDED } from '../common/protectedRecord.js';
 import { RunLogProtection } from './runLogProtection.js';
 
 /** Lines wait this long for others, so a step is in the file about a second after it ended. */
@@ -49,6 +51,18 @@ async function readView(fileService: IFileService, file: URI): Promise<{ view: R
 		}
 	}
 	return { view, size: buffer.byteLength, ...(last ? { last } : {}) };
+}
+
+/** The newest lines, at most WAITING_MAX. AI-07: the lines of a job all stay: Continue makes the job from them (they are in the memory of the run anyway). */
+function newestWaiting(raws: IRunLogRaw[]): IRunLogRaw[] {
+	let over = raws.length > WAITING_MAX ? raws.filter(r => r.line.t !== JOB_LINE).length - WAITING_MAX : 0;
+	return over > 0 ? raws.filter(r => r.line.t === JOB_LINE || over-- <= 0) : raws;
+}
+
+/** AI-07: the masks may take the ids of a job ("T1/S2") for a path; and what a call was made on is hidden with the call. */
+function withJobWords(masked: IRunLogLine, raw: IRunLogLine): IRunLogLine {
+	const own = ownJobWords(raw);
+	return Object.keys(own).length ? { ...masked, ...own, ...(masked.target !== undefined && masked.call === PROTECTED_NOT_RECORDED ? { target: PROTECTED_NOT_RECORDED } : {}) } : masked;
 }
 
 async function writeReadable(fileService: IFileService, file: URI, text: string): Promise<void> {
@@ -111,9 +125,9 @@ export class AiAgentRunLogWriter {
 			raw.call.granted = true;
 		}
 		this.waiting.push(raw);
-		if (this.waiting.length > WAITING_MAX) {
-			this.lost += this.waiting.splice(0, this.waiting.length - WAITING_MAX).length;
-		}
+		const kept = newestWaiting(this.waiting);
+		this.lost += this.waiting.length - kept.length;
+		this.waiting = kept;
 		this.timer ??= setTimeout(() => { this.timer = undefined; void this.flush(); }, this.delays.write);
 	}
 
@@ -141,10 +155,12 @@ export class AiAgentRunLogWriter {
 		const started = performance.now();
 		let lines: IRunLogLine[];
 		try {
-			lines = await this.protection.clean(raws);
+			lines = (await this.protection.clean(raws)).map((l, i) => withJobWords(l, raws[i].line));
 		} catch (err) {
-			// (not written without the check)
-			this.lost += raws.length;
+			// (not written without the check; what the job needs is checked again with the next lines)
+			const job = raws.filter(r => r.line.t === JOB_LINE);
+			this.lost += raws.length - job.length;
+			this.waiting = [...job, ...this.waiting];
 			throw err;
 		}
 		try {
@@ -173,7 +189,7 @@ export class AiAgentRunLogWriter {
 			this.readableTimer ??= setTimeout(() => { this.readableTimer = undefined; void this.makeReadable(); }, this.shown < 0 ? 0 : readableEveryMs(this.readableBytes, this.delays.readable));
 		} catch (err) {
 			// tried again with the next lines
-			this.waiting = [...raws, ...this.waiting].slice(-WAITING_MAX);
+			this.waiting = newestWaiting([...raws, ...this.waiting]);
 			if (!this.ended) {
 				this.timer ??= setTimeout(() => { this.timer = undefined; void this.flush(); }, 10_000);
 			}
@@ -211,7 +227,8 @@ export class AiAgentRunLogWriter {
 	}
 
 	private shift(l: IRunLogLine): IRunLogLine {
-		if (!this.offset) {
+		// (a line of a job has no step, and its `round` is the round of the job)
+		if (!this.offset || l.t === JOB_LINE) {
 			return l;
 		}
 		const moved: Record<string, unknown> = {};

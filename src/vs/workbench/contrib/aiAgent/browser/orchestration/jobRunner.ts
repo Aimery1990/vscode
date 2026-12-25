@@ -1,0 +1,334 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { DeferredPromise } from '../../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { isWindows } from '../../../../../base/common/platform.js';
+import { AgentStopReason, describeStopReason, IAgentLoopResult } from '../../common/agentLoop.js';
+import { JobFacts } from '../../common/orchestration/jobFacts.js';
+import { checkIntake, conditionsDue, fallbackIntake, IIntake, intakeEvents, needEvents, nextTasks, readIntake, stateEvents } from '../../common/orchestration/jobGraph.js';
+import { childrenOf, IJobTask, isEnded, JobEnd, JobStore, leafTasks, planSteps, taskOf } from '../../common/orchestration/jobModel.js';
+import { conditionRequest, IJobSource, intakeRequest, readCondition } from '../../common/orchestration/jobPrompts.js';
+import { isNotNeeded, openPoints } from '../../common/orchestration/jobText.js';
+import { CONDITION_PROMPT, INTAKE_PROMPT } from '../../common/orchestration/rolePrompts.js';
+import { Acceptance } from './acceptance.js';
+import { FinalAnswer } from './finalAnswer.js';
+import { JobBudget } from './jobBudget.js';
+import { IJobHost, IJobResult, RunJob } from './jobHost.js';
+import { SlottedTransport } from './modelSlots.js';
+import { RoleCalls } from './roleCalls.js';
+import { IJobEngine, TaskWorker, WorkStart } from './taskWorker.js';
+import { Verification } from './verification.js';
+import { WriteGate } from './writeGate.js';
+
+/*
+ * AI-07: runs a whole job: the plan, the tasks (several at the same time where nothing stands against it), the check of
+ * everything at the end, and the answer. Who may start when is decided by jobGraph.ts from the needs of the tasks; how
+ * one task is done, checked and judged is taskWorker.ts.
+ */
+
+/** Requests at once: a worker sends one at a time, and the checks of the others go beside it. */
+const SPARE_REQUESTS = 2;
+
+/** The events after which another task may be able to start while the running ones go on. */
+const NEWS = new Set(['artifact', 'result', 'reply']);
+
+export const runJob: RunJob = async (host, store, token) => {
+	const runner = new JobRunner(host, store, token);
+	try {
+		return await runner.run();
+	} finally {
+		runner.dispose();
+	}
+};
+
+class JobRunner extends Disposable implements IJobEngine {
+	readonly roles: RoleCalls;
+	readonly checks: Verification;
+	readonly facts = new JobFacts(isWindows);
+	readonly budget: JobBudget;
+	readonly gate = new WriteGate();
+	readonly transport: SlottedTransport;
+	known: readonly IJobSource[] = [];
+	/** Stops every worker and every role call: Stop of the user, a limit, a model that cannot be used. */
+	private readonly cts: CancellationTokenSource;
+	private answer: { readonly value: unknown } | undefined;
+	private stopped: { readonly reason: AgentStopReason; readonly error?: string; readonly unreachable?: boolean } | undefined;
+	private calls: number;
+	/** The calls of the rounds before. */
+	private readonly callsBefore: number;
+	private readonly running = new Map<string, Promise<void>>();
+	/** How the worker of a task begins, when it is not simply the first or the next time. */
+	private readonly starts = new Map<string, WorkStart>();
+	/** The tasks that had their second round. */
+	private readonly takenUp = new Set<string>();
+	private news = new DeferredPromise<void>();
+
+	constructor(readonly host: IJobHost, readonly store: JobStore, private readonly userToken: CancellationToken) {
+		super();
+		this.cts = this._register(new CancellationTokenSource(userToken));
+		this.transport = new SlottedTransport(host.transport, host.options.maxWorkers + SPARE_REQUESTS);
+		this.budget = new JobBudget(host.limits);
+		this.roles = new RoleCalls(host, store, this.budget, this.transport);
+		this.checks = new Verification(this);
+		// (the numbers go on over the rounds: a number is one call of the whole job)
+		this.callsBefore = this.calls = Math.max(0, ...store.job.tasks.flatMap(t => t.steps.flatMap(s => s.attempts.flatMap(a => a.actions.map(x => x.no)))));
+		this._register(store.onDidAdd(ev => {
+			if (NEWS.has(ev.e)) {
+				const news = this.news;
+				this.news = new DeferredPromise<void>();
+				void news.complete();
+			}
+		}));
+	}
+
+	single(): boolean {
+		return this.store.job.tasks.length === 1;
+	}
+
+	get token(): CancellationToken {
+		return this.cts.token;
+	}
+
+	setAnswer(value: unknown): void {
+		this.answer = { value };
+	}
+
+	nextCall(): number {
+		return ++this.calls;
+	}
+
+	stop(reason: AgentStopReason, error?: string, unreachable?: boolean): void {
+		if (!this.stopped) {
+			this.stopped = { reason, ...(error ? { error } : {}), ...(unreachable ? { unreachable } : {}) };
+			this.cts.cancel();
+		}
+	}
+
+	async run(): Promise<IJobResult> {
+		const { host, store } = this;
+		const { job } = store;
+		const goesOn = job.tasks.length > 0;
+		store.add({ e: 'start', id: job.id, round: goesOn ? job.round + 1 : 1, request: host.request, model: host.provider.model });
+		let text = '';
+		try {
+			this.known = await host.gather(this.cts.token).catch(() => []);
+			if (goesOn) {
+				this.facts.earlier(job, tool => host.readTools.some(t => t.name === tool));
+				this.takeUp();
+			} else {
+				await this.plan();
+			}
+			await this.work();
+			const acceptance = new Acceptance(this);
+			while (!this.ends() && await acceptance.findsWork()) {
+				await this.work();
+			}
+			this.ends();
+			text = await new FinalAnswer(this).give(this.stopReason());
+		} catch (err) {
+			// a defect of the engine: the run ends, and what is done stays
+			this.stop('error', err instanceof Error ? err.message : String(err));
+			store.add({ e: 'note', text: `The run stopped because of an error in AnyAgent: ${err instanceof Error ? err.stack ?? err.message : String(err)}` });
+			await Promise.all(this.running.values());
+		}
+		return this.result(text);
+	}
+
+	ends(): boolean {
+		if (this.stopped || this.userToken.isCancellationRequested) {
+			return true;
+		}
+		const limit = this.budget.reached();
+		// (the last model turn the user allows has begun: whoever has it finishes it, and what it reports is still checked)
+		if (limit && (limit !== 'max_steps' || !this.running.size)) {
+			this.stop(limit);
+		}
+		return !!limit;
+	}
+
+	/** Why the work ended before it was finished; undefined: it ended by itself. */
+	private stopReason(): AgentStopReason | undefined {
+		return this.userToken.isCancellationRequested ? 'cancelled' : this.stopped?.reason;
+	}
+
+	// ----- the plan -----
+
+	private async plan(): Promise<void> {
+		const { host, store } = this;
+		store.add({ e: 'phase', phase: 'planning' });
+		let last: ReturnType<typeof checkIntake> | undefined;
+		const reply = await this.roles.ask<IIntake>({
+			role: 'planner', what: 'plan the job', system: INTAKE_PROMPT,
+			user: intakeRequest({ request: host.request, rules: host.rules, context: host.context, known: this.known, language: host.language }),
+			read: json => {
+				last = checkIntake(readIntake(json), host.request, [host.rules ?? '', ...this.known.map(k => `${k.name}\n${k.text}`)].join('\n'));
+				return last.problems.length ? last.problems.join('\n') : last.intake;
+			}
+		}, this.cts.token);
+		if (this.ends()) {
+			return;
+		}
+		if (!reply.value) {
+			store.add({ e: 'note', text: `The request could not be split into tasks, so it is one task. ${reply.error ?? ''}`.trim() });
+		}
+		last?.notes.forEach(text => store.add({ e: 'note', text }));
+		intakeEvents(reply.value ?? fallbackIntake(host.request)).forEach(ev => store.add(ev));
+	}
+
+	/** Continue: what is done or was not needed stays; the rest is opened again (what it needs follows from the graph). */
+	private takeUp(): void {
+		const { store } = this;
+		const { job } = store;
+		for (const t of job.tasks) {
+			if (t.state === 'completed' || isNotNeeded(t) || this.asksUser(t)) {
+				continue;
+			}
+			if (t.blocker) {
+				store.add({ e: 'unblocked', task: t.id, why: 'Taken up again' });
+			}
+			if (!childrenOf(job, t.id).length) {
+				this.starts.set(t.id, t.state === 'failed' ? 'again' : t.steps.length ? 'resume' : 'first');
+			}
+			if (isEnded(t)) {
+				store.add({ e: 'task_state', task: t.id, state: 'draft', why: 'Taken up again' });
+			}
+		}
+	}
+
+	/** It waits for an answer of the user that is not there yet. */
+	private asksUser(t: IJobTask): boolean {
+		return t.blocker?.kind === 'user' && this.store.job.questions.find(q => q.id === t.blocker!.question)?.answer === undefined;
+	}
+
+	/** It, a part of it, or a task it waits for asks the user. */
+	private waitsForUser(t: IJobTask, seen = new Set<string>()): boolean {
+		const { job } = this.store;
+		seen.add(t.id);
+		return this.asksUser(t) || [...t.needs.filter(n => n.state === 'open').map(n => taskOf(job, n.on)), ...childrenOf(job, t.id)]
+			.some(o => !!o && !isEnded(o) && !seen.has(o.id) && this.waitsForUser(o, seen));
+	}
+
+	// ----- the work -----
+
+	private async work(): Promise<void> {
+		const { store, host } = this;
+		store.add({ e: 'phase', phase: 'working' });
+		for (; ;) {
+			const news = this.news.p;
+			if (!this.ends()) {
+				await this.askConditions();
+				this.refresh();
+				for (const t of nextTasks(store.job, new Set(this.running.keys()), host.options.maxWorkers)) {
+					this.begin(t);
+				}
+				this.refresh();
+			}
+			if (this.running.size) {
+				await Promise.race([...this.running.values(), news]);
+			} else if (this.ends() || !this.secondRound()) {
+				break;
+			}
+		}
+		this.close();
+	}
+
+	private begin(t: IJobTask): void {
+		const start = this.starts.get(t.id) ?? (childrenOf(this.store.job, t.id).length ? 'join' : t.steps.length ? 'resume' : 'first');
+		this.starts.delete(t.id);
+		this.running.set(t.id, new TaskWorker(this, t, start).run(this.cts.token).catch(err => {
+			this.store.add({ e: 'task_state', task: t.id, state: 'failed', why: `An error in AnyAgent: ${err instanceof Error ? err.message : String(err)}` });
+		}).finally(() => this.running.delete(t.id)));
+	}
+
+	/** Brings needs and states up to date: answers of the user, results that are there, parts that are done. */
+	private refresh(): void {
+		const { store } = this;
+		const { job } = store;
+		for (const t of job.tasks) {
+			if (t.blocker?.kind === 'user' && !this.asksUser(t)) {
+				store.add({ e: 'unblocked', task: t.id, why: 'The user answered' });
+				this.starts.set(t.id, 'resume');
+			}
+		}
+		needEvents(job).forEach(ev => store.add(ev));
+		stateEvents(job, new Set(this.running.keys()), this.host.options.maxWorkers).forEach(ev => store.add(ev));
+	}
+
+	/** "Only when ...": the other task is done, now its result says whether this one is needed. */
+	private async askConditions(): Promise<void> {
+		for (const { task, need } of conditionsDue(this.store.job)) {
+			const reply = await this.roles.ask<{ readonly holds?: boolean; readonly why: string }>({
+				role: 'judge', what: 'decide a condition', task: task.id, system: CONDITION_PROMPT, user: conditionRequest(need, taskOf(this.store.job, need.on)!, this.host.language), read: readCondition
+			}, this.cts.token);
+			if (this.ends()) {
+				return;
+			}
+			// (nobody can tell: rather do the work than leave it out)
+			const holds = reply.value?.holds ?? true;
+			this.store.add({ e: 'need', task: task.id, on: need.on, kind: need.kind, what: need.what, when: need.when, state: holds ? 'met' : 'not_met', why: reply.value?.why || reply.error });
+		}
+	}
+
+	/** Nothing else can run: every task that was set aside is tried once more in another way. */
+	private secondRound(): boolean {
+		const { store } = this;
+		let any = false;
+		for (const t of leafTasks(store.job)) {
+			if (t.state === 'blocked' && t.blocker && t.blocker.kind !== 'user' && !this.takenUp.has(t.id)) {
+				this.takenUp.add(t.id);
+				this.starts.set(t.id, 'again');
+				store.add({ e: 'unblocked', task: t.id, why: 'The other tasks are finished: it is tried once more' });
+				any = true;
+			}
+		}
+		return any;
+	}
+
+	/** The work ended: what is still open gets the state it really has. */
+	private close(): void {
+		const { store } = this;
+		const reason = this.stopReason();
+		for (const t of store.job.tasks) {
+			if (isEnded(t) || (!reason && this.waitsForUser(t))) {
+				continue;
+			}
+			if (reason) {
+				store.add({ e: 'task_state', task: t.id, state: 'cancelled', why: describeStopReason(reason, this.stopped?.error) });
+			} else {
+				store.add({ e: 'task_state', task: t.id, state: 'failed', why: t.blocker?.what ?? t.stateWhy ?? 'It could not be finished' });
+			}
+		}
+	}
+
+	// ----- the end -----
+
+	private result(finalText: string): IJobResult {
+		const { store } = this;
+		const { job } = store;
+		const reason = this.stopReason();
+		const open = openPoints(job);
+		const state: JobEnd = reason === 'error' ? 'error' : reason ? 'stopped' : open.length ? 'not_done' : 'done';
+		store.add({ e: 'end', state, ...(reason ? { why: describeStopReason(reason, this.stopped?.error) } : open.length ? { why: open[0] } : {}) });
+		const only = this.single() ? job.tasks[0] : undefined;
+		const lastJudged = only && planSteps(only).at(-1)?.attempts.at(-1);
+		const use = this.budget.total();
+		const loop: IAgentLoopResult = {
+			finalText,
+			stopReason: reason ?? (state === 'not_done' ? 'no_progress' : 'done'),
+			steps: use.turns, toolCalls: this.calls - this.callsBefore,
+			usage: use.usage, usageByModel: use.byModel,
+			notices: job.notes.map(n => n.text),
+			...(this.stopped?.error ? { error: this.stopped.error } : {}),
+			...(this.stopped?.unreachable ? { unreachable: true } : {}),
+			...(state !== 'done' ? { progress: { recent: this.host.mask(job.goal) } } : {})
+		};
+		return {
+			...loop, job, open,
+			...(only?.state === 'failed' && lastJudged?.report?.by === 'blocked' ? { notReached: lastJudged.report.text } : {}),
+			...(this.answer ? { answer: this.answer.value } : {})
+		};
+	}
+}

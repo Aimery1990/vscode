@@ -35,6 +35,7 @@ import { PROTECTED_NOT_RECORDED } from '../../common/protectedRecord.js';
 import { REFERENCE_CHECK } from '../../common/referenceCheck.js';
 import { RESTORE_POINTS_TOOL } from '../../common/restorePoints.js';
 import { FakeLlmTransport, IRecordedRequest, ScriptedReply } from './fakeLlmTransport.js';
+import { IJobPlace } from '../../browser/orchestration/jobHost.js';
 
 /*
  * AI-07: a run of an AI Agent card can have several conversations (openCardRun, makeWorker). Two of them take turns here in
@@ -512,12 +513,13 @@ suite('AI-07 two conversations in one run of an AI Agent card', () => {
 
 	test('the screen: the text of the conversation that answers, the tokens of both, the number of the newest turn', async () => {
 		const { a, b, live } = await open();
-		const answers = { answers: true };
+		const answers: IJobPlace = { role: 'executor', answers: true };
+		const other: IJobPlace = { role: 'executor' };
 		const usage = (input: number, output: number, all: number, cached?: number): AgentLoopEvent => ({ kind: 'usage', step: 1, usage: { input, output, ...(cached ? { cached } : {}) }, total: { input: all, output: all } });
 		a.onEvent({ kind: 'step_start', step: 1 }, answers);
 		a.onEvent({ kind: 'text_delta', step: 1, text: 'The ' }, answers);
-		b.onEvent({ kind: 'step_start', step: 1 }, {});
-		b.onEvent({ kind: 'text_delta', step: 1, text: 'work' }, {});
+		b.onEvent({ kind: 'step_start', step: 1 }, other);
+		b.onEvent({ kind: 'text_delta', step: 1, text: 'work' }, other);
 		a.onEvent({ kind: 'text_delta', step: 1, text: 'answer' }, answers);
 		assert.deepStrictEqual([live.text, live.step], ['The answer', 2]);
 		a.onEvent(usage(100, 10, 110));
@@ -525,7 +527,7 @@ suite('AI-07 two conversations in one run of an AI Agent card', () => {
 		a.onEvent(usage(200, 20, 330));
 		assert.deepStrictEqual([live.tokens, live.cached], [385, 20]);
 		// what the other one wrote is in the steps
-		b.onEvent({ kind: 'tool_call', step: 1, call: read('a.ts') }, {});
+		b.onEvent({ kind: 'tool_call', step: 1, call: read('a.ts') }, other);
 		assert.deepStrictEqual([live.text, live.trace.map(t => [t.step, t.text])], ['The answer', [[2, 'work']]]);
 		// its answer is sent back while the other one works: it stays in the steps, the card begins a new one
 		a.onAnswerSentBack();

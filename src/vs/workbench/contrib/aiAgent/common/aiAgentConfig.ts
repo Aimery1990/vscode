@@ -7,7 +7,7 @@ import { IIntentTimeline, readIntentTimeline } from './intentPlan.js';
 import { AgentEffort, AgentStopReason, describeStopReason, IAgentUsage } from './agentLoop.js';
 import { IAiAgentChange } from './aiAgentChanges.js';
 import { INotRun } from './notRun.js';
-import { IAiAgentProgress, IAiAgentRoundTotals, pickAiAgentProgress, pickTotals, progressOfRecord } from './aiAgentProgress.js';
+import { IAiAgentProgress, IAiAgentRoundTotals, IJobRecord, pickAiAgentProgress, pickJobRecord, pickTotals, progressOfRecord } from './aiAgentProgress.js';
 import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, hasCodingPermission, normalizePermissions } from './aiAgentToolGroups.js';
 
 /*
@@ -18,11 +18,16 @@ import { AI_AGENT_PERMISSION_IDS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSI
 
 export type AiAgentScope = 'ticket' | 'children' | 'workspace';
 export type AiAgentAnswerFormat = 'text' | 'json';
+/** AI-07: how many tasks of a run may be worked on at the same time (aiAgentWorkers). */
+export type AiAgentParallel = 'one' | 'balanced' | 'fast';
 
 export const AI_AGENT_SCOPES: readonly AiAgentScope[] = ['ticket', 'children', 'workspace'];
 /** The words of each "Tickets the agent may change" choice (the card panel, the problem texts and AnyAgent Web). */
 export const AI_AGENT_SCOPE_LABELS: Readonly<Record<AiAgentScope, string>> = { ticket: 'This ticket', children: 'This ticket and its children', workspace: 'Whole workspace' };
 export const AI_AGENT_ANSWER_FORMATS: readonly AiAgentAnswerFormat[] = ['text', 'json'];
+export const AI_AGENT_PARALLEL: readonly AiAgentParallel[] = ['one', 'balanced', 'fast'];
+/** AI-07: the words of each "Tasks at the same time" choice. */
+export const AI_AGENT_PARALLEL_LABELS: Readonly<Record<AiAgentParallel, string>> = { one: 'One after the other', balanced: 'Up to 2 (recommended)', fast: 'Up to 4 (faster, uses more of the model server)' };
 
 export const AI_AGENT_DEFAULTS = {
 	agentEffort: 'medium' as AgentEffort,
@@ -34,8 +39,16 @@ export const AI_AGENT_DEFAULTS = {
 	agentMaxSteps: 0,
 	agentTimeLimitSec: 1200,
 	agentMaxTokens: 0,
-	agentAnswerFormat: 'text' as AiAgentAnswerFormat
+	agentAnswerFormat: 'text' as AiAgentAnswerFormat,
+	agentParallel: 'balanced' as AiAgentParallel
 } as const;
+
+const WORKERS: Readonly<Record<AiAgentParallel, number>> = { one: 1, balanced: 2, fast: 4 };
+
+/** AI-07: the tasks a run works on at the same time at most (IJobOptions.maxWorkers). */
+export function aiAgentWorkers(parallel: AiAgentParallel): number {
+	return WORKERS[parallel];
+}
 
 /** CI-191: the value of a limit that is set to "No limit". */
 export const AI_AGENT_NO_LIMIT = 0;
@@ -100,12 +113,21 @@ export const AI_AGENT_CONFIG_KEYS = [
 	// CI-276: those of the folders that may only be read (the others can be changed)
 	'agentFolders', 'agentReadOnlyFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv',
 	// CI-193: "Choose the model automatically by task" (default on)
-	'agentAutoModel'
+	'agentAutoModel',
+	// AI-07: "Tasks at the same time"
+	'agentParallel'
 ] as const;
 export type AiAgentConfigKey = typeof AI_AGENT_CONFIG_KEYS[number];
 
 /** The keys a run writes into the ticket value. */
 export const AI_AGENT_RUN_KEYS = ['output', 'trace', 'usage', 'stopReason', 'notices', 'lastExecuted', 'error', 'steps', 'toolCalls', 'durationMs', 'model', 'provider', 'changes'] as const;
+/**
+ * AI-07: the other keys of its record. An AI that writes a value back as it read it has them too; they are not described
+ * to it. (A key of the record that is in neither list is a compile error.)
+ */
+export const AI_AGENT_OTHER_RUN_KEYS: readonly string[] = Object.keys({
+	usedSettings: true, goalNotReached: true, fullRun: true, trimmed: true, progress: true, round: true, allRounds: true, whatWasDone: true, wrappedUp: true, intent: true, job: true, protectedLeftOut: true
+} satisfies Record<Exclude<keyof IAiAgentRunRecord, typeof AI_AGENT_RUN_KEYS[number]>, true>);
 
 export interface IAiAgentConfig {
 	agentGoal?: string;
@@ -147,6 +169,8 @@ export interface IAiAgentConfig {
 	agentKeepEnv?: string[];
 	/** CI-193: "Choose the model automatically by task" (default true): look-ups and summaries use the key's Fast model. */
 	agentAutoModel?: boolean;
+	/** AI-07: "Tasks at the same time" (default balanced). */
+	agentParallel?: AiAgentParallel;
 }
 
 /**
@@ -410,6 +434,7 @@ export interface IResolvedAiAgentConfig {
 	readonly agentKeepEnv: readonly string[];
 	/** CI-193 */
 	readonly agentAutoModel: boolean;
+	readonly agentParallel: AiAgentParallel;
 }
 
 /** CI-188: the folders a run may use: the workspace folder (unless turned off) and the added folders, without repeats. */
@@ -507,6 +532,8 @@ export interface IAiAgentRunRecord {
 	readonly wrappedUp?: string;
 	/** UI-188: how the agent worked on its Goal: the items it understood, their order and the steps per item. */
 	readonly intent?: IIntentTimeline;
+	/** AI-07: the job of the run; all of it is in the run log (browser/orchestration/savedJob.ts). Undefined: a run from before the agent engine. */
+	readonly job?: IJobRecord;
 	/** CI-272: what came from protected locations was left out when this was saved (results from before CI-264 have no such mark). */
 	readonly protectedLeftOut?: boolean;
 }
@@ -573,6 +600,8 @@ export function pickAiAgentConfig(source: unknown): IAiAgentConfig {
 	if (typeof source.agentUseWorkspaceFolder === 'boolean' || source.agentUseWorkspaceFolder === 'true' || source.agentUseWorkspaceFolder === 'false') { out.agentUseWorkspaceFolder = source.agentUseWorkspaceFolder === true || source.agentUseWorkspaceFolder === 'true'; }
 	if (source.agentKeepEnv !== undefined && source.agentKeepEnv !== null) { out.agentKeepEnv = list(source.agentKeepEnv); }
 	if (typeof source.agentAutoModel === 'boolean' || source.agentAutoModel === 'true' || source.agentAutoModel === 'false') { out.agentAutoModel = source.agentAutoModel === true || source.agentAutoModel === 'true'; }
+	const parallel = enumOf(source.agentParallel, AI_AGENT_PARALLEL);
+	if (parallel) { out.agentParallel = parallel; }
 	return out;
 }
 
@@ -1033,7 +1062,8 @@ export function effectiveAiAgentConfig(template0: IAiAgentConfig, ticket0: IAiAg
 		agentUseWorkspaceFolder: pick('agentUseWorkspaceFolder') ?? true,
 		agentKeepEnv: pick('agentKeepEnv') ?? [],
 		// CI-193: on unless the card (or its template) turned it off
-		agentAutoModel: pick('agentAutoModel') ?? true
+		agentAutoModel: pick('agentAutoModel') ?? true,
+		agentParallel: pick('agentParallel') ?? AI_AGENT_DEFAULTS.agentParallel
 	};
 }
 
@@ -1242,6 +1272,7 @@ export function pickAiAgentRunRecord(value: unknown): IAiAgentRunRecord | undefi
 		...(typeof obj.wrappedUp === 'string' && obj.wrappedUp ? { wrappedUp: obj.wrappedUp } : {}),
 		// UI-188: how the agent worked on its Goal (the timeline of the run view)
 		...(readIntentTimeline(obj.intent) ? { intent: readIntentTimeline(obj.intent) } : {}),
+		...(pickJobRecord(obj.job) ? { job: pickJobRecord(obj.job) } : {}),
 		...(obj.protectedLeftOut === true ? { protectedLeftOut: true } : {})
 	};
 	// CI-247: also a run from before that gave up an item can be continued

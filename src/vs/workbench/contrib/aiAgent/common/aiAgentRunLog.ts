@@ -4,6 +4,9 @@
 
 import { AI_AGENT_NODE_RUNS_DIR } from './aiAgentOutput.js';
 import { RunLogRounds } from './aiAgentRunRounds.js';
+import { JOB_LINE, JobLogReader, jobMarkdown } from './orchestration/jobLog.js';
+import { JOB_ROLES, totalUse } from './orchestration/jobModel.js';
+import { historyLine, ROLE_LABELS, stepName } from './orchestration/jobText.js';
 
 /*
  * CI-254 (ANYAG-1035): the log of an AI Agent run, written while it runs, so a person or another AI can check a long run
@@ -11,6 +14,9 @@ import { RunLogRounds } from './aiAgentRunRounds.js';
  * - `<card>.<YYYYMMDD-HHMMSS>.log.jsonl`: the record: one JSON object per line, only ever added to;
  * - `<card>.<YYYYMMDD-HHMMSS>.log.md`: the same run to read, the steps in time order, each with its plan item, made again from the record.
  * This file is pure: names, the lines, reading them back, the readable version, which old logs go.
+ *
+ * AI-07: a run of the agent engine is a job: what happens in it are the `job` lines (orchestration/jobLog.ts) between the
+ * other ones, and the readable version shows its tasks instead of a plan.
  */
 
 /** One line: `t` is its type, `at` the time it happened (ISO). */
@@ -126,8 +132,38 @@ export function headAndTail(text: string, limit: number): string {
 
 const LONG_FIELDS: Readonly<Record<string, keyof IRunLogCaps>> = { call: 'call', result: 'result', text: 'text', answer: 'text', goal: 'text', why: 'text', expected: 'text', error: 'text' };
 
+/**
+ * A line of the job: the job is made again from it, so it is whole as long as it fits. Else its texts get shorter, and its
+ * lists too: as many entries as fit, each entry its start and end (the path of a file is never cut).
+ */
+function jobLineText(line: IRunLogLine): string {
+	let text = JSON.stringify(line);
+	for (let limit = RUN_LOG_LINE_MAX; text.length > RUN_LOG_LINE_MAX && limit > 20; limit = Math.floor(limit * 0.7)) {
+		const out: Record<string, unknown> = {};
+		for (const [k, v] of Object.entries(line)) {
+			let short = v;
+			if (typeof v === 'string') {
+				short = headAndTail(v, limit);
+			} else if (Array.isArray(v)) {
+				let left = limit;
+				const entries = v.map(x => typeof x === 'string' ? headAndTail(x, Math.floor(limit / 12)) : x);
+				short = entries.filter(x => (left -= JSON.stringify(x).length) >= 0);
+			}
+			out[k] = short;
+			if (JSON.stringify(short) !== JSON.stringify(v)) {
+				out[`${k}_cut`] = { kept: Array.isArray(short) ? short.length : limit, of: Array.isArray(v) || typeof v === 'string' ? v.length : 0 };
+			}
+		}
+		text = JSON.stringify(out);
+	}
+	return text.length <= RUN_LOG_LINE_MAX ? text : JSON.stringify({ t: line.t, at: line.at, too_long: text.length });
+}
+
 /** The line as it is written: long texts cut, each cut said in `<field>_cut` with the original length; never longer than RUN_LOG_LINE_MAX. */
 export function runLogLineText(line: IRunLogLine, caps: IRunLogCaps = RUN_LOG_CAPS): string {
+	if (line.t === JOB_LINE) {
+		return jobLineText(line);
+	}
 	let scale = 1;
 	for (; ;) {
 		const out: Record<string, unknown> = {};
@@ -198,10 +234,19 @@ interface IViewStep {
 	readonly item?: number;
 	/** The title its item had then. */
 	readonly itemTitle: string;
+	/** AI-07: the number of the call in the job, and where it belongs ("Verifier, T2, step 1, attempt 2"). */
+	readonly no?: number;
+	readonly place?: () => string;
 }
 
-/** What the page shows below the plan, in time order: a step, or one line about what happened between two steps. */
-type ViewEntry = IViewStep | string;
+/** "step 4, 5"; AI-07: "call 4, 5" (a step of a job is more than one tool call). */
+function stepNumbers(steps: readonly IViewStep[], after = ''): string {
+	const calls = steps.every(s => s.no !== undefined);
+	return `${calls ? 'call' : 'step'}${after} ${steps.map(s => calls ? s.no : s.n).join(', ')}`;
+}
+
+/** What the page shows below the plan, in time order: a step, or one line about what happened between two steps (of a job: in the words of the job as it is when the page is made). */
+type ViewEntry = IViewStep | string | (() => string | undefined);
 
 interface IViewItem {
 	readonly n: number;
@@ -219,6 +264,8 @@ const STATE_WORDS: Readonly<Record<string, string>> = {
 const str = (v: unknown) => typeof v === 'string' ? v : '';
 const num = (v: unknown) => typeof v === 'number' && isFinite(v) ? v : undefined;
 const nums = (v: unknown) => Array.isArray(v) ? v.filter((x): x is number => typeof x === 'number') : [];
+/** AI-07: which worker of a job a line belongs to (a run without a job has one). */
+const workerOf = (l: IRunLogLine) => `${str(l.role)} ${str(l.task)}`;
 
 function oneLine(text: string, limit: number): string {
 	const t = text.replace(/\s+/g, ' ').trim();
@@ -305,8 +352,11 @@ export class RunLogView {
 	/** UI-211: the short record of the rounds before this log. */
 	private kept = '';
 	private head: IRunLogLine | undefined;
-	private said: string | undefined;
+	/** What was said last, for the next step (AI-07: of the same worker). */
+	private readonly said = new Map<string, string>();
 	private waiting: string | undefined;
+	/** AI-07: the job of the run. */
+	private readonly jobLines = new JobLogReader();
 	private hasPlan = false;
 	/** The last line said the run ended. */
 	ended = false;
@@ -333,6 +383,17 @@ export class RunLogView {
 			this.tokens.push({ input: 0, output: 0 });
 		}
 		const round = this.tokens[this.tokens.length - 1];
+		for (const ev of this.jobLines.add(l)) {
+			const job = this.jobLines.job;
+			// (a call is a step of the page, and that a round begins is said already)
+			if (job && ev.e !== 'action' && ev.e !== 'start') {
+				this.day(ev.at);
+				this.timeline.push(() => {
+					const h = historyLine(job, ev);
+					return h && `${clock(ev.at)} ${plain(h.text, 500)}`;
+				});
+			}
+		}
 		switch (l.t) {
 			case 'continue':
 				this.line(l, `Continued by the user (round ${num(l.round) ?? '?'}).`);
@@ -406,7 +467,7 @@ export class RunLogView {
 				break;
 			}
 			case 'text':
-				this.said = oneLine(str(l.text), 300);
+				this.said.set(workerOf(l), oneLine(str(l.text), 300));
 				break;
 			case 'notice':
 			case 'sent_back':
@@ -418,7 +479,8 @@ export class RunLogView {
 					this.waiting = str(l.asks);
 				} else {
 					this.waiting = undefined;
-					this.line(l, `Waited ${runLogDuration(num(l.waited_ms) ?? 0)} for permission${num(l.during_step) ? ` in step ${l.during_step}` : ''} (${plain(str(l.asks), 200)}): ${plain(str(l.answer), 200)}`);
+					const during = this.steps.get(num(l.during_step) ?? 0);
+					this.line(l, `Waited ${runLogDuration(num(l.waited_ms) ?? 0)} for permission${num(l.during_step) ? ` in ${during ? stepNumbers([during]) : `step ${l.during_step}`}` : ''} (${plain(str(l.asks), 200)}): ${plain(str(l.answer), 200)}`);
 				}
 				break;
 			case 'run_end':
@@ -471,7 +533,7 @@ export class RunLogView {
 		let s = this.steps.get(n);
 		if (!s) {
 			const item = num(l.item);
-			s = { n, tool: str(l.tool), at: l.at, status: 'running', subs: 0, ...(item !== undefined ? { item } : {}), itemTitle: str(l.item_title) };
+			s = { n, tool: str(l.tool), at: l.at, status: 'running', subs: 0, ...(item !== undefined ? { item } : {}), itemTitle: str(l.item_title), ...(num(l.no) !== undefined ? { no: num(l.no), place: this.placeOf(l) } : {}) };
 			this.steps.set(n, s);
 			this.lastStep = Math.max(this.lastStep, n);
 			const of = item !== undefined ? this.item(item, s.itemTitle) : undefined;
@@ -487,10 +549,8 @@ export class RunLogView {
 			of?.steps.push(s);
 			this.day(l.at);
 			this.timeline.push(s);
-			if (this.said) {
-				s.said = this.said;
-				this.said = undefined;
-			}
+			s.said = this.said.get(workerOf(l));
+			this.said.delete(workerOf(l));
 		}
 		s.at = str(l.started_at) || s.at;
 		s.turn = num(l.turn) ?? s.turn;
@@ -500,6 +560,14 @@ export class RunLogView {
 		s.expected = oneLine(str(l.expected), 300) || s.expected;
 		s.call = oneLine(str(l.call), 300) || s.call;
 		return s;
+	}
+
+	/** AI-07: "T2, step 1, attempt 2", for another role than the Executor with its name in front. */
+	private placeOf(l: IRunLogLine): () => string {
+		const job = this.jobLines.job;
+		const role = JOB_ROLES.find(r => r === l.role);
+		const attempt = num(l.n) ?? 1;
+		return () => [role ? ROLE_LABELS[role] : '', (job && str(l.on) ? stepName(job, str(l.on)) : '') || str(l.task), attempt > 1 ? `attempt ${attempt}` : ''].filter(Boolean).join(', ');
 	}
 
 	private planChange(l: IRunLogLine): void {
@@ -586,7 +654,7 @@ export class RunLogView {
 		if (last) {
 			const item = items.find(i => i.steps.includes(last));
 			const cur = running[0] ?? last;
-			out.push(`- ${running.length ? `Running now: step ${running.map(s => s.n).join(', ')}, ${code(cur.tool, 80)} since ${clock(cur.at)} (${runLogDuration(Math.max(0, now - Date.parse(cur.at)))})` : `Last step: ${last.n}, ${code(last.tool, 80)} at ${clock(last.at)}`}${item ? `, item ${item.n}` : ''}`);
+			out.push(`- ${running.length ? `Running now: ${stepNumbers(running)}, ${code(cur.tool, 80)} since ${clock(cur.at)} (${runLogDuration(Math.max(0, now - Date.parse(cur.at)))})` : `Last ${stepNumbers([last], ':')}, ${code(last.tool, 80)} at ${clock(last.at)}`}${item ? `, item ${item.n}` : cur.place?.() ? `, ${cur.place()}` : ''}`);
 		} else {
 			out.push('- No step has run yet');
 		}
@@ -598,22 +666,28 @@ export class RunLogView {
 		} else if (earlier || this.kept) {
 			out.push(`- Earlier rounds: ${[earlier ? `${earlier.rounds} round${earlier.rounds === 1 ? '' : 's'}` : '', earlier?.steps !== undefined ? `${earlier.steps} steps` : '', earlier?.ms !== undefined ? runLogDuration(earlier.ms) : ''].filter(Boolean).join(', ') || 'yes'}. They have no full log${this.kept ? '; what was kept of them is under "Earlier rounds"' : ''}`);
 		}
-		const input = this.tokens.reduce((a, r) => a + r.input, 0);
-		const output = this.tokens.reduce((a, r) => a + r.output, 0);
+		const job = this.jobLines.job;
+		// (while a job runs, only its own record has the calls of every role)
+		const use = job && totalUse(job);
+		const input = Math.max(use?.input ?? 0, this.tokens.reduce((a, r) => a + r.input, 0));
+		const output = Math.max(use?.output ?? 0, this.tokens.reduce((a, r) => a + r.output, 0));
 		out.push(`- Tokens so far: ${input.toLocaleString('en-US')} in, ${output.toLocaleString('en-US')} out; model: ${plain(str(h?.model) || '-', 80)}`);
 		if (h?.goal) {
 			out.push(`- Goal: ${plain(str(h.goal), 500)}`);
 		}
-		out.push(`- Full record: ${code(logName, 200)} in the same folder, one JSON object per line. Look up a step there by its number, for example ${code(`"step":${last?.n ?? 1},`, 40)}. Texts are shortened here; protected content is left out of both files.`, '');
+		out.push(`- Full record: ${code(logName, 200)} in the same folder, one JSON object per line. Look up a ${job ? 'call' : 'step'} there by its number, for example ${code(job ? `"no":${last?.no ?? 1},` : `"step":${last?.n ?? 1},`, 40)}. Texts are shortened here; protected content is left out of both files.`, '');
 
-		out.push('## Plan', '');
+		out.push(...(job ? jobMarkdown(job) : []));
+		if (!job || items.length) {
+			out.push('## Plan', '');
+		}
 		if (items.length) {
 			out.push('| Item | First title | Title now | State | Steps | Step numbers | Time spent | Failed calls | Last activity |', '|---|---|---|---|---|---|---|---|---|');
 			for (const i of items) {
 				const lastStep = i.steps[i.steps.length - 1];
 				out.push(`| ${i.n} | ${plain(i.first, 160)} | ${i.title === i.first ? 'same' : plain(i.title, 160)} | ${this.stateOf(i)} | ${i.steps.length} | ${stepRanges(i.steps.map(s => s.n))} | ${runLogDuration(i.steps.reduce((a, s) => a + this.spent(s, now), 0))} | ${i.steps.filter(s => s.status === 'failed' || s.status === 'blocked').length} | ${lastStep ? `${clock(lastStep.at)} (step ${lastStep.n})` : '-'} |`);
 			}
-		} else {
+		} else if (!job) {
 			out.push(this.hasPlan ? 'The plan has no items.' : 'The agent has not made a plan yet.');
 		}
 		if (this.kept) {
@@ -623,10 +697,11 @@ export class RunLogView {
 		if (!this.timeline.length) {
 			out.push('Nothing so far.', '');
 		}
-		for (const e of this.timeline) {
+		for (const entry of this.timeline) {
+			const e = typeof entry === 'function' ? entry() : entry;
 			if (typeof e === 'string') {
 				out.push(`> ${e}`, '');
-			} else {
+			} else if (e) {
 				this.renderStep(out, e, now);
 			}
 		}
@@ -646,8 +721,9 @@ export class RunLogView {
 	}
 
 	private renderStep(out: string[], s: IViewStep, now: number): void {
-		const card = s.card !== undefined && s.card !== s.n ? ` (${s.round && s.round > 1 ? `round ${s.round}, ` : ''}step ${s.card} on the card)` : '';
-		out.push(`**Step ${s.n}**${card} · ${s.item !== undefined ? `item ${s.item}${s.itemTitle ? `: ${plain(s.itemTitle, 100)}` : ''}` : 'no item'} · ${clock(s.at)} · ${s.status === 'running' ? `running for ${runLogDuration(Math.max(0, now - Date.parse(s.at)))}` : runLogDuration(s.ms ?? 0)} · ${code(s.tool, 80)} · ${s.status}`);
+		const card = s.no === undefined && s.card !== undefined && s.card !== s.n ? ` (${s.round && s.round > 1 ? `round ${s.round}, ` : ''}step ${s.card} on the card)` : '';
+		const place = s.item !== undefined ? `item ${s.item}${s.itemTitle ? `: ${plain(s.itemTitle, 100)}` : ''}` : s.place?.() ?? 'no item';
+		out.push(`**${s.no !== undefined ? `Call ${s.no}` : `Step ${s.n}`}**${card} · ${place} · ${clock(s.at)} · ${s.status === 'running' ? `running for ${runLogDuration(Math.max(0, now - Date.parse(s.at)))}` : runLogDuration(s.ms ?? 0)} · ${code(s.tool, 80)} · ${s.status}`);
 		if (s.said) {
 			out.push(`- Said before: ${plain(s.said, 300)}`);
 		}

@@ -1,0 +1,421 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { allowedDecisions, caseNamed, correctedLines, fallbackJudgment, gainOf, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment, sameApproach, triedApproaches } from '../../../common/orchestration/jobControl.js';
+import { applyJobEvent, AttemptStart, BlockedKind, CaseHow, CaseResult, currentAttempt, Decision, IJobTask, JobEvent, JobEventInput, newJob, ReportBy, stepOf, taskOf } from '../../../common/orchestration/jobModel.js';
+
+const AT = '2026-01-05T00:00:00.000Z';
+const RESULTS: Readonly<Record<string, CaseResult>> = { pass: 'pass', fail: 'fail', open: 'unclear', no: 'not_run' };
+
+interface ITry {
+	/** The results of the cases in their order: "pass fail:Expected_2 open no -" (`-`: nothing was run; after the colon: what shows it). */
+	readonly got?: string;
+	/** Results of cases of the step before, which ran again: "S1/C1 fail". */
+	readonly again?: string;
+	readonly by?: ReportBy;
+	readonly kind?: BlockedKind;
+	readonly start?: AttemptStart;
+	/** What was decided after it; the last one waits for its decision. `null`: it was interrupted. */
+	readonly decision?: Decision | null;
+	readonly next?: string;
+}
+
+/** A step (T1/S2) with its cases and the attempts on it. `cases`: how each is checked; a `+` says that it passed before the work. */
+function played(tries: readonly (string | ITry)[], o: { readonly cases?: string; readonly output?: IJobTask['output']; readonly more?: readonly JobEventInput[] } = {}) {
+	const job = newJob('job1', AT, 'Make the list of seats. The names must be sorted. Commit when you are done.');
+	const add = (...events: readonly JobEventInput[]) => events.forEach(ev => assert.ok(applyJobEvent(job, { ...ev, at: AT } as JobEvent), JSON.stringify(ev)));
+	const cases = (o.cases ?? 'command command').split(' ').filter(how => how);
+	add({ e: 'req', id: 'R1', title: 'A list', quote: 'copy the plan of the hall', doneWhen: ['every seat has a name'] }, { e: 'req', id: 'R2', title: 'Other', doneWhen: ['a line of nobody here'] },
+		{ e: 'goal', goal: 'g', constraints: ['No new packages'] },
+		{ e: 'task', id: 'T1', title: 'Write the list', serves: ['R1'], output: o.output ?? 'change', doneWhen: ['list.md is there'], size: 'large', by: 'plan' },
+		{ e: 'plan', task: 'T1', v: 1, by: 'planner' },
+		{ e: 'step', id: 'T1/S1', title: 'Read the seats', expected: ['the seats are known'] }, { e: 'case', id: 'T1/S1/C1', covers: 'the seats are known', what: 'seats', how: 'command', kind: 'new', by: 'verifier' }, { e: 'step_state', id: 'T1/S1', state: 'accepted' },
+		{ e: 'step', id: 'T1/S2', title: 'Write the names into list.md', expected: ['the names are in list.md', 'they stand in rows'] },
+		...cases.flatMap((how, i): JobEventInput[] => [
+			{ e: 'case', id: `T1/S2/C${i + 1}`, covers: 'the names are in list.md', what: `case ${i + 1}`, how: how.replace('+', '') as CaseHow, kind: how.endsWith('+') ? 'still' : 'new', by: 'verifier' },
+			...(how.endsWith('+') ? [{ e: 'case_before' as const, id: `T1/S2/C${i + 1}`, got: 'pass' as const }] : [])
+		]), ...(o.more ?? []));
+	tries.forEach((t, i) => {
+		const a: ITry = typeof t === 'string' ? { got: t } : t;
+		const at = { on: 'T1/S2', n: i + 1 };
+		add({ e: 'attempt', ...at, start: a.start ?? (i ? 'retry' : 'first') }, { e: 'report', ...at, by: a.by ?? 'tool', text: 'done', ...(a.kind ? { kind: a.kind } : {}) }, { e: 'checking', ...at });
+		(a.got ?? '').split(' ').forEach((r, c) => {
+			const [word, evidence] = r.split(':');
+			if (RESULTS[word]) {
+				add({ e: 'got', ...at, id: `T1/S2/C${c + 1}`, got: RESULTS[word], ...(evidence ? { evidence } : {}) });
+			}
+		});
+		if (a.again) {
+			const [id, word] = a.again.split(' ');
+			add({ e: 'got', ...at, id: `T1/${id}`, got: RESULTS[word] });
+		}
+		if (i < tries.length - 1 && a.decision !== null) {
+			add({ e: 'judge', ...at, by: 'judge', progress: 'none', decision: a.decision ?? 'retry', why: 'w', ...(a.next ? { next: a.next } : {}) });
+		}
+	});
+	const step = stepOf(job, 'T1/S2')!;
+	return { job, add, task: taskOf(job, 'T1')!, step, attempt: currentAttempt(step)! };
+}
+
+/** The next plan of the task, with one step more. */
+const replaced = (v: number, title: string, accepted = false): JobEventInput[] => [
+	{ e: 'plan', task: 'T1', v, by: 'planner', keeps: Array.from({ length: v }, (_, i) => `T1/S${i + 1}`), differs: `way ${v}` }, { e: 'step', id: `T1/S${v + 1}`, title, expected: ['x'] },
+	...(accepted ? [{ e: 'step_state' as const, id: `T1/S${v + 1}`, state: 'accepted' as const }] : [])
+];
+
+suite('AI-07 jobControl: what the tests say', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('what an attempt brought: newly passed, broken, the same again', () => {
+		const gain = (tries: readonly (string | ITry)[], cases?: string, more?: readonly JobEventInput[]) => {
+			const { step, attempt } = played(tries, { cases, more });
+			const { passed, broken, same, best, closer } = gainOf(step, attempt);
+			return [passed, broken, same].map(ids => ids.map(id => id.replace('T1/S2/', '')).join(' ')).join(' | ') + ` | ${best} ${closer}`;
+		};
+		assert.deepStrictEqual({
+			first: gain(['pass fail:a']),
+			passedBefore: gain(['pass fail'], 'command+ command+'),
+			moreNow: gain(['fail:a fail:b', 'pass fail:b']),
+			broken: gain(['pass fail:a', 'fail:c fail:b']),
+			// the end of the same output: only the white space differs
+			same: gain(['fail:a no', 'fail:a fail:b']),
+			comparedWithTheLastLook: [gain(['fail:a', 'fail:b', 'fail:a'], 'command'), gain(['fail:b', 'fail:a', '', 'fail:a'], 'command')],
+			// each passed at some time, never both
+			bothAtOnce: gain(['pass fail', 'fail pass', 'pass pass']),
+			passedLongAgo: gain(['pass fail', 'fail fail', 'pass fail']),
+			ofTheStepBefore: [gain([{ got: 'pass pass', again: 'S1/C1 fail' }]), gain([{ got: 'pass fail', again: 'S1/C1 pass' }])],
+			// what the program looks at in a text is no result of the work
+			auto: gain(['fail pass', 'fail:x fail'], 'command auto'),
+			autoAlone: gain(['fail pass'], 'command auto'),
+			takenOut: gain(['pass fail', 'no fail'], undefined, [{ e: 'case_out', id: 'T1/S2/C1', why: 'wrong' }])
+		}, {
+			first: 'C1 |  |  | undefined true',
+			passedBefore: ' | C2 |  | undefined false',
+			moreNow: 'C1 |  | C2 | 0 true',
+			broken: ' | C1 |  | 1 false',
+			same: ' |  | C1 | 0 false',
+			comparedWithTheLastLook: [' |  |  | 0 false', ' |  | C1 | 0 false'],
+			bothAtOnce: ' |  |  | 1 true',
+			passedLongAgo: ' |  | C2 | 1 false',
+			ofTheStepBefore: ['C1 C2 | T1/S1/C1 |  | undefined true', 'C1 |  |  | undefined true'],
+			auto: ' |  |  | 0 false',
+			autoAlone: ' |  |  | undefined false',
+			takenOut: ' |  | C2 | 0 false'
+		});
+	});
+
+	test('progress is counted, not guessed', () => {
+		const progress = (...tries: readonly (string | ITry)[]) => {
+			const { step, attempt } = played(tries);
+			return progressOf(step, attempt);
+		};
+		const none = played([''], { cases: '' });
+		assert.deepStrictEqual({
+			all: progress('pass pass'),
+			allButOneOpen: progress('pass open'),
+			blocked: progress({ got: 'pass pass', by: 'blocked' }),
+			nothing: progress('fail fail'),
+			nothingAgain: progress('fail fail', 'fail fail'),
+			notTested: progress({}),
+			noCases: progressOf(none.step, none.attempt),
+			some: progress('fail fail', 'pass fail'),
+			oneForTheOther: progress('pass fail', 'fail pass'),
+			noMoreThanBefore: progress('pass fail', 'pass fail'),
+			twiceNoMore: progress('pass fail', 'pass fail', 'pass fail'),
+			// a corrected test is no try, an interrupted attempt neither; Continue counts anew
+			checkedAgain: progress('fail fail', { got: 'fail fail', start: 'recheck' }),
+			interrupted: progress({ got: 'fail fail', decision: null }, 'fail fail'),
+			continued: progress('fail fail', 'fail fail', { got: 'fail fail', start: 'resume' })
+		}, {
+			all: 'progress', allButOneOpen: 'partial', blocked: 'blocked', nothing: 'none', nothingAgain: 'stagnation', notTested: 'none', noCases: 'none', some: 'partial', oneForTheOther: 'regression',
+			noMoreThanBefore: 'none', twiceNoMore: 'stagnation', checkedAgain: 'none', interrupted: 'none', continued: 'none'
+		});
+	});
+
+	test('the program decides alone only when nothing failed and something was looked at', () => {
+		const rule = (t: string | ITry, cases?: string) => {
+			const { step, attempt } = played([t], { cases });
+			const r = ruleJudgment(step, attempt);
+			return r && [r.decision, r.progress, r.why, ...r.unproven].join(' | ');
+		};
+		assert.deepStrictEqual({
+			all: rule('pass pass'),
+			one: rule('pass', 'command'),
+			withTheStepBefore: rule({ got: 'pass pass', again: 'S1/C1 pass' }),
+			partlyOpen: rule('pass no:x', 'command look'),
+			verifierSilent: rule('no no', 'look answer'),
+			checkpoint: rule({ got: 'pass pass', by: 'checkpoint' }),
+			// from here on the Judge is asked
+			failed: rule('pass fail'),
+			failedBefore: rule({ got: 'pass pass', again: 'S1/C1 fail' }),
+			blocked: rule({ got: 'pass pass', by: 'blocked' }),
+			onlyOpen: rule('open open', 'look look'),
+			commandDidNotRun: rule('no no', 'look command'),
+			noCases: rule('', ''),
+			// (an answer has nothing to test before it is written: a stall there would go on for ever)
+			nothingWasTried: rule({ by: 'stall' }, 'answer answer')
+		}, {
+			all: 'continue | progress | All 2 tests passed',
+			one: 'continue | progress | The test passed',
+			withTheStepBefore: 'continue | progress | All 3 tests passed',
+			partlyOpen: 'continue | partial | 1 of 2 tests passed, none failed | case 2',
+			verifierSilent: 'continue | none | The tests could not run | case 1 | case 2',
+			checkpoint: 'continue | progress | All 2 tests passed',
+			failed: undefined, failedBefore: undefined, blocked: undefined, onlyOpen: undefined, commandDidNotRun: undefined, noCases: undefined, nothingWasTried: undefined
+		});
+	});
+
+	test('only the reading of the Verifier speaks against an answer', () => {
+		const doubts = (t: string | ITry, output: IJobTask['output'], cases: string) => {
+			const { task, step, attempt } = played([t], { cases, output });
+			return onlyDoubts(task, step, attempt);
+		};
+		assert.deepStrictEqual([
+			doubts('fail pass', 'answer', 'answer look'), doubts('fail pass', 'change', 'answer look'), doubts('pass fail', 'answer', 'answer command'),
+			doubts('pass fail', 'answer', 'answer auto'), doubts({ got: 'fail', by: 'blocked' }, 'answer', 'answer'), doubts({ got: 'fail', again: 'S1/C1 fail' }, 'answer', 'answer')
+		], [true, false, false, false, false, false]);
+	});
+});
+
+suite('AI-07 jobControl: which decisions are open', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const allowed = (tries: readonly (string | ITry)[], more: readonly JobEventInput[] = [], o: { readonly cases?: string; readonly output?: IJobTask['output'] } = {}) => {
+		const { job, task, step, attempt } = played(tries, { ...o, more });
+		return allowedDecisions(job, task, step, attempt).join(' ');
+	};
+
+	test('used-up attempts, corrections and plans', () => {
+		const twice: readonly ITry[] = [{ got: 'fail fail', decision: 'revise' }, { got: 'fail fail', start: 'recheck', decision: 'revise' }];
+		assert.deepStrictEqual({
+			first: allowed(['fail fail']),
+			nothingFailed: allowed(['open open']),
+			twoWithoutGain: allowed(['fail fail', 'fail fail']),
+			twoButCloser: allowed(['fail fail', 'pass fail']),
+			afterACloserOne: allowed(['fail fail', 'pass fail', 'pass fail']),
+			revisedOnce: allowed([twice[0], { got: 'fail fail', start: 'recheck' }]),
+			revisedTwice: allowed([...twice, { got: 'fail fail', start: 'recheck' }]),
+			nothingLeft: allowed([...twice, 'fail fail', 'fail fail'], [...replaced(2, 'b'), ...replaced(3, 'c'), ...replaced(4, 'd')]),
+			impossible: allowed([{ by: 'blocked', kind: 'impossible' }]),
+			blocked: allowed([{ by: 'blocked', kind: 'environment' }]),
+			// an answer never fails for a doubt
+			answer: allowed(['fail fail', 'fail fail'], replaced(2, 'b'), { output: 'answer', cases: 'answer answer' }),
+			answerWithAFact: allowed(['fail fail', 'fail fail'], replaced(2, 'b'), { output: 'answer', cases: 'answer command' })
+		}, {
+			first: 'retry revise replan block',
+			nothingFailed: 'continue retry revise replan block',
+			twoWithoutGain: 'revise replan block',
+			twoButCloser: 'retry revise replan block',
+			afterACloserOne: 'retry revise replan block',
+			revisedOnce: 'retry revise replan block',
+			revisedTwice: 'retry replan block',
+			nothingLeft: 'block abort',
+			impossible: 'retry revise replan block abort',
+			blocked: 'retry revise replan block',
+			answer: 'revise replan block',
+			answerWithAFact: 'revise replan block abort'
+		});
+	});
+
+	test('a new plan only while plans bring something, or the user wants it to go on', () => {
+		const plans = (...more: readonly JobEventInput[]) => {
+			// (in the first plan no step was finished)
+			const { job, add, task, step, attempt } = played(['fail fail']);
+			add({ e: 'step_state', id: 'T1/S1', state: 'waiting' }, ...more);
+			return allowedDecisions(job, task, step, attempt).includes('replan');
+		};
+		const resumed: JobEventInput = { e: 'attempt', on: 'T1/S4', n: 1, start: 'resume' };
+		assert.deepStrictEqual([
+			plans(), plans(...replaced(2, 'b')), plans(...replaced(2, 'b'), ...replaced(3, 'c')), plans(...replaced(2, 'b', true), ...replaced(3, 'c')),
+			plans(...replaced(2, 'b'), ...replaced(3, 'c', true), ...replaced(4, 'd'), ...replaced(5, 'e'), ...replaced(6, 'f')), plans(...replaced(2, 'b'), ...replaced(3, 'c', true), ...replaced(4, 'd')), plans(...replaced(2, 'b'), ...replaced(3, 'c'), resumed)
+		], [true, true, false, true, false, true, true]);
+	});
+
+	test('at a look at the work: it goes on while something moves, a stall never as it is', () => {
+		const look = (got: string, by: ReportBy = 'checkpoint'): ITry => ({ got, by, decision: 'continue', start: 'more' });
+		assert.deepStrictEqual({
+			first: allowed([look('fail:a fail:b')]),
+			other: allowed([look('fail:a fail:b'), look('fail:a fail:c')]),
+			same: allowed([look('fail:a fail:b'), look('fail:a fail:b')]),
+			notTested: allowed([1, 2, 3, 4].map(() => look(''))),
+			notTestedFiveTimes: allowed([1, 2, 3, 4, 5].map(() => look(''))),
+			stall: allowed([look('open open', 'stall')])
+		}, {
+			first: 'continue retry revise replan block',
+			other: 'continue revise replan block',
+			same: 'revise replan block',
+			notTested: 'continue revise replan block',
+			notTestedFiveTimes: 'revise replan block',
+			stall: 'retry revise replan block'
+		});
+	});
+
+	test('no way is tried for ever: when nothing gets better only block and abort are left, whatever is decided', () => {
+		const longest: number[] = [];
+		for (let seed = 1; seed <= 200; seed++) {
+			let state = seed * 7919 + 1;
+			const chance = (n: number) => (state = state * 48271 % 2147483647) % n;
+			const { job, add, task } = played([]);
+			let tries = 0;
+			for (let step = 'T1/S2', start: AttemptStart = 'first', v = 1; tries < 100; tries++) {
+				const at = { on: step, n: stepOf(job, step)!.attempts.length + 1 };
+				const looks = chance(3) === 0;
+				add({ e: 'attempt', ...at, start }, { e: 'report', ...at, by: looks ? 'checkpoint' : 'text', text: 't' });
+				if (!looks) {
+					add({ e: 'got', ...at, id: `${step}/C1`, got: 'fail', evidence: `another one each time: ${tries}` });
+				}
+				const s = stepOf(job, step)!;
+				const open = allowedDecisions(job, task, s, currentAttempt(s)!).filter(d => d !== 'block' && d !== 'abort');
+				if (!open.length) {
+					break;
+				}
+				const decision = open[chance(open.length)];
+				add({ e: 'judge', ...at, by: 'judge', progress: 'none', decision, why: 'w' });
+				start = decision === 'revise' ? 'recheck' : decision === 'retry' ? 'retry' : 'more';
+				if (decision === 'replan') {
+					step = `T1/S${++v + 1}`;
+					start = 'first';
+					add({ e: 'plan', task: 'T1', v, by: 'planner', keeps: ['T1/S1'] }, { e: 'step', id: step, title: 't', expected: ['x'] }, { e: 'case', id: `${step}/C1`, covers: 'x', what: 'x', how: 'command', kind: 'new', by: 'verifier' });
+				}
+			}
+			longest.push(tries);
+		}
+		// (the first plan finished a step, so there are at most four: up to 5 attempts and 2 corrected tests each)
+		assert.ok(Math.max(...longest) <= 4 * 7, `${Math.max(...longest)} attempts`);
+	});
+});
+
+suite('AI-07 jobControl: the reply of the Judge', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const REPLY: IJudgeReply = { causes: [{ cause: 'executor', why: 'C2 fails' }], progress: 'none', decision: 'retry', why: 'The names are missing', evidence: ['C2'], next: 'Write the names', wrongCases: [], keep: true, question: '' };
+	const wrong = (id: string, quote: string) => ({ id, why: 'w', quote });
+
+	test('every reason to refuse it', () => {
+		const p = played([{ got: 'pass fail', next: 'Copy the names from the seating plan into the table', decision: 'retry' }, 'no fail:Expected_2 fail:SyntaxError no'], { cases: 'command command command look' });
+		const problems = (reply: Partial<IJudgeReply>, allow: readonly Decision[] = ['retry', 'revise', 'replan', 'block', 'abort'], rules?: string) => judgeProblems({ ...REPLY, ...reply }, p.job, p.task, p.step, p.attempt, allow, rules);
+		const noQuote = (id: string) => `${id}: the quote is not in the request or in Expected. A test case is wrong only when their words show it; else take it out of "wrong_cases".`;
+		assert.deepStrictEqual({
+			good: problems({}),
+			notAllowed: problems({ decision: 'continue', why: '' }),
+			noWhy: problems({ why: '' }),
+			retryWithoutNext: problems({ next: '' }),
+			replanWithoutNext: problems({ decision: 'replan', next: '' }),
+			triedByThePlan: problems({ decision: 'replan', next: 'write the NAMES into list.md!' }),
+			triedAfterARetry: problems({ decision: 'replan', next: 'Copy the names from the seating plan into the new table' }),
+			// (saying the same once more is what RETRY is for)
+			sameRetry: problems({ next: 'Copy the names from the seating plan into the table' }),
+			noSuchCase: problems({ decision: 'revise', wrongCases: [wrong('C9', 'The names must be sorted')] }),
+			notInTheRequest: problems({ decision: 'revise', wrongCases: [wrong('C2', 'a line of nobody here')] }),
+			tooShort: problems({ decision: 'revise', wrongCases: [wrong('C2', 'the')] }),
+			quoted: ['the names must be sorted', 'No new packages', 'Copy the plan of the hall', 'every seat has a name', 'list.md is there', 'they stand in rows', 'Rows of ten'].map(quote => problems({ decision: 'revise', wrongCases: [wrong('C2', quote)] }, undefined, 'The rule of the house: rows of ten.').length),
+			// a test that did not run, or that is broken itself, needs no words of the request
+			cannotRun: ['C1', 'C3', 'C4'].map(id => problems({ decision: 'revise', wrongCases: [wrong(id, '')] })),
+			reviseWhat: problems({ decision: 'revise' }),
+			sameExpected: problems({ decision: 'revise', expected: ['The names are in list.md.', 'they stand in rows'] }),
+			newExpected: problems({ decision: 'revise', expected: ['The names are sorted'] }),
+			newExpectedOnlyFromExpected: problems({ decision: 'revise', expected: ['The names are sorted'], wrongCases: [wrong('C2', 'they stand in rows')] }),
+			newExpectedQuoted: problems({ decision: 'revise', expected: ['The names are sorted'], wrongCases: [wrong('C2', 'must be sorted')] }),
+			abort: problems({ decision: 'abort', evidence: [] }),
+			block: problems({ decision: 'block', next: '' })
+		}, {
+			good: [],
+			notAllowed: ['"decision" must be one of: retry, revise, replan, block, abort.'],
+			noWhy: ['"why" is missing: say why you decide so.'],
+			retryWithoutNext: ['"next" is missing: say what must be done now.'],
+			replanWithoutNext: ['"next" is missing: say what must be done now.'],
+			triedByThePlan: ['"next" is nearly the same as what was tried already: "Read the seats; Write the names into list.md". Name a way of another kind, or take another decision.'],
+			triedAfterARetry: ['"next" is nearly the same as what was tried already: "Copy the names from the seating plan into the table". Name a way of another kind, or take another decision.'],
+			sameRetry: [],
+			noSuchCase: ['There is no test case C9.'],
+			notInTheRequest: [noQuote('C2')],
+			tooShort: [noQuote('C2')],
+			quoted: [0, 0, 0, 0, 0, 0, 0],
+			cannotRun: [[], [], [noQuote('C4')]],
+			reviseWhat: ['Name the wrong test case in "wrong_cases", or take another decision.'],
+			sameExpected: ['Name the wrong test case in "wrong_cases", or take another decision.'],
+			newExpected: ['"expected" changes what the step asks for: this needs a quote of the request that shows it, in "wrong_cases".'],
+			newExpectedOnlyFromExpected: ['"expected" changes what the step asks for: this needs a quote of the request that shows it, in "wrong_cases".'],
+			newExpectedQuoted: [],
+			abort: ['"evidence" is missing: name what proves that it cannot be done.'],
+			block: []
+		});
+		const user = played([{ by: 'blocked', kind: 'user' }]);
+		const ask = (question: string) => judgeProblems({ ...REPLY, decision: 'block', question }, user.job, user.task, user.step, user.attempt, ['block']);
+		assert.deepStrictEqual([ask(''), ask('Which hall?')], [['"question" is missing: ask the user what must be decided.'], []]);
+	});
+
+	test('the case and the lines it means', () => {
+		const { task, step, add } = played(['fail fail']);
+		add({ e: 'case_out', id: 'T1/S2/C2', why: 'w' });
+		assert.deepStrictEqual({
+			cases: ['C1', 'c1', 'S2/C1', 'T1/S2/C1', 'S1/C1', 'T1/S1/C1 (seats)', 'test case C1:', 'C2', 'C3', 'the first one'].map(name => caseNamed(task, step, name)?.id),
+			lines: correctedLines({ expected: ['THE names are in list.md', 'They are sorted', ' - '] }, step), none: correctedLines({}, step)
+		}, {
+			cases: ['T1/S2/C1', 'T1/S2/C1', 'T1/S2/C1', 'T1/S2/C1', 'T1/S1/C1', 'T1/S1/C1', 'T1/S2/C1', undefined, undefined, undefined],
+			lines: ['They are sorted'], none: []
+		});
+	});
+
+	test('what counts: the tests correct the progress, files go back only where a copy is', () => {
+		const files: JobEventInput = { e: 'changed', on: 'T1/S2', n: 2, files: [{ path: 'list.md', change: 'changed' }] };
+		const judged = (reply: Partial<IJudgeReply>, tries: readonly (string | ITry)[], ...more: readonly JobEventInput[]) => {
+			const { step, attempt, add } = played(tries);
+			add(...more);
+			return judgmentOf({ ...REPLY, ...reply }, step, attempt);
+		};
+		const base = { by: 'judge', decision: 'retry', why: 'The names are missing', causes: ['executor'], evidence: ['C2 fails', 'C2'], next: 'Write the names' };
+		const stagnation = ['fail fail', 'fail fail'];
+		assert.deepStrictEqual({
+			agrees: judged({}, ['fail fail']),
+			again: judged({ causes: [{ cause: 'executor', why: '' }, { cause: 'executor', why: 'x' }, { cause: 'context', why: 'x' }], evidence: ['', 'x'], next: '' }, stagnation),
+			disagrees: judged({ progress: 'progress', causes: [], evidence: [] }, stagnation),
+			nothingSaid: judged({ progress: undefined }, ['pass fail']).corrected,
+			saysBlocked: judged({ progress: 'blocked' }, ['pass fail']).corrected,
+			isBlocked: judged({ progress: 'partial' }, [{ by: 'blocked' }]).corrected,
+			back: judged({ keep: false }, stagnation, files, { e: 'before', on: 'T1/S2', n: 2, ref: 'p1' }).keep,
+			noCopy: judged({ keep: false }, stagnation, files),
+			nothingToPutBack: judged({ keep: false }, stagnation, { e: 'before', on: 'T1/S2', n: 2, ref: 'p1' }).keep,
+			goesOn: judged({ keep: false, decision: 'continue' }, stagnation, files, { e: 'before', on: 'T1/S2', n: 2, ref: 'p1' }).keep
+		}, {
+			agrees: { ...base, progress: 'none' },
+			again: { by: 'judge', progress: 'stagnation', decision: 'retry', why: 'The names are missing', causes: ['executor', 'context'], evidence: ['x'] },
+			disagrees: { ...base, progress: 'stagnation', causes: [], evidence: ['T1/S2/C1', 'T1/S2/C2'], corrected: 'the Judge said "Progress", the tests show "No progress, again"' },
+			nothingSaid: undefined, saysBlocked: undefined, isBlocked: undefined,
+			back: false,
+			noCopy: { ...base, progress: 'stagnation', corrected: 'the Judge wanted the files put back, but there is no copy of them from before this try' },
+			nothingToPutBack: undefined, goesOn: undefined
+		});
+	});
+
+	test('no usable reply: the program takes the first way that is open', () => {
+		const { step, attempt } = played(['pass fail open'], { cases: 'command command look' });
+		const of = (...allowed: readonly Decision[]) => fallbackJudgment(step, attempt, allowed, 'It gave no answer');
+		const base = { by: 'program', progress: 'partial', why: 'It gave no answer', causes: [], evidence: ['T1/S2/C2', 'T1/S2/C3'] };
+		const stalled = played([{ by: 'stall' }]);
+		assert.strictEqual(fallbackJudgment(stalled.step, stalled.attempt, ['retry'], 'w').next, 'Finish the step in another way than before');
+		assert.deepStrictEqual([of('continue', 'retry', 'replan', 'block'), of('revise', 'replan', 'block', 'abort'), of('block', 'abort'), of('abort'), of()], [
+			{ ...base, decision: 'retry', next: 'Correct what the failed tests show' }, { ...base, decision: 'replan', next: 'Take another way than before' }, { ...base, decision: 'block' }, { ...base, decision: 'abort' }, { ...base, decision: 'block' }
+		]);
+	});
+
+	test('the ways that were tried, and whether one is the same again', () => {
+		const { task, add } = played([]);
+		add(...replaced(2, 'b'), { e: 'plan', task: 'T1', v: 3, by: 'program' });
+		assert.deepStrictEqual({
+			tried: triedApproaches(task),
+			same: [
+				['Read the file with a parser', 'read the FILE, with a parser.'], ['Copy the names from the seating plan into the table', 'Copy the names from the seating plan into the new table'], ['\u7528\u811a\u672c\u6392\u5e8f\u540d\u5b57', '\u7528\u4e00\u4e2a\u811a\u672c\u6392\u5e8f\u540d\u5b57'], ['do it', 'Do it!']
+			].map(([a, b]) => sameApproach(a, b)),
+			other: [
+				['Read the file with a parser', 'Read the names by hand'], ['Write the names', 'Write the names of the people in both halls into another table'], ['\u7528\u811a\u672c\u6392\u5e8f\u540d\u5b57', '\u624b\u5de5\u5199\u5165\u8868\u683c'], ['do it', 'or so'], ['Write the names', '']
+			].map(([a, b]) => sameApproach(a, b))
+		}, {
+			tried: ['Read the seats; Write the names into list.md', 'way 2', 'Write the list'],
+			same: [true, true, true, true], other: [false, false, false, false, false]
+		});
+	});
+});

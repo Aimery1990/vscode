@@ -4,12 +4,12 @@
 
 import { parseThinkingStrength } from './thinkingLevels.js';
 import { AGENT_EFFORTS } from './agentLoop.js';
-import { AI_AGENT_ANSWER_FORMATS, AI_AGENT_NO_LIMIT, AI_AGENT_SCOPES } from './aiAgentConfig.js';
+import { AI_AGENT_ANSWER_FORMATS, AI_AGENT_NO_LIMIT, AI_AGENT_PARALLEL, AI_AGENT_SCOPES } from './aiAgentConfig.js';
 import { AI_AGENT_PERMISSIONS } from './aiAgentToolGroups.js';
 
 /*
  * ANYAG-0882: the settings of an AI Agent card as an AI gives them to anyagent_edit_components, in plain names (goal,
- * rules, tools, folders, read_only_folders (those of the folders it may only read), model, thinking, auto_model, max_steps, max_tokens, time_limit_sec, answer_format) or in the
+ * rules, tools, folders, read_only_folders (those of the folders it may only read), model, thinking, auto_model, max_steps, max_tokens, time_limit_sec, parallel, answer_format) or in the
  * stored names (agentGoal ...). Turned into the stored names; "No limit" (or 0 / null / "none") is 0. Every name the
  * card does not know is an error (nothing is changed), so a typo never silently drops a setting.
  */
@@ -23,13 +23,16 @@ const ALIASES: Readonly<Record<string, string>> = {
 	auto_model: 'agentAutoModel', choose_model_automatically: 'agentAutoModel',
 	max_steps: 'agentMaxSteps', max_tokens: 'agentMaxTokens', token_limit: 'agentMaxTokens',
 	time_limit_sec: 'agentTimeLimitSec', time_limit: 'agentTimeLimitSec',
+	parallel: 'agentParallel', tasks_at_the_same_time: 'agentParallel',
 	answer_format: 'agentAnswerFormat', answer_schema: 'agentAnswerSchema',
 	// CI-209: context_cards is no longer offered; one still sent is turned into {card title} references in the goal by
 	// anyagent_edit_components (componentEditTool.ts mapAgentOps), which says so in its result
 	scope: 'agentScope', context_cards: 'agentContextCards'
 };
 
-const KNOWN = new Set(['agentGoal', 'agentInstructions', 'agentContextCards', 'targetProvider', 'targetModel', 'targetCredentialId', 'agentEffort', 'agentTools', 'agentScope', 'agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens', 'agentAnswerFormat', 'agentAnswerSchema', 'agentFolders', 'agentReadOnlyFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv', 'agentAutoModel', 'outputVariableName', 'disabled', 'ignoreError']);
+const KNOWN = new Set(['agentGoal', 'agentInstructions', 'agentContextCards', 'targetProvider', 'targetModel', 'targetCredentialId', 'agentEffort', 'agentTools', 'agentScope', 'agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens', 'agentAnswerFormat', 'agentAnswerSchema', 'agentFolders', 'agentReadOnlyFolders', 'agentUseWorkspaceFolder', 'agentKeepEnv', 'agentAutoModel', 'agentParallel', 'outputVariableName', 'disabled', 'ignoreError']);
+/** The settings that are one of a few words. */
+const CHOICES: Readonly<Record<string, readonly string[]>> = { agentAnswerFormat: AI_AGENT_ANSWER_FORMATS, agentScope: AI_AGENT_SCOPES, agentParallel: AI_AGENT_PARALLEL };
 const LIMITS = new Set(['agentMaxSteps', 'agentMaxTokens', 'agentTimeLimitSec']);
 
 /** CI-208: the stored name of an AI Agent setting named in plain words ("goal" -> agentGoal); unknown names unchanged. */
@@ -39,7 +42,7 @@ export function aiAgentStoredSettingName(name: string): string {
 }
 
 /** The plain names an AI may use (for the tool description). */
-export const AI_AGENT_SETTING_NAMES = 'goal, rules, tools (permission IDs or their labels, e.g. "Read files"), folders, model, provider, thinking (quick / standard / deep; also low / medium / high / default), auto_model, max_steps, max_tokens, time_limit_sec ("No limit" or 0 = no limit), answer_format (text / json), scope';
+export const AI_AGENT_SETTING_NAMES = 'goal, rules, tools (permission IDs or their labels, e.g. "Read files"), folders, model, provider, thinking (quick / standard / deep; also low / medium / high / default), auto_model, max_steps, max_tokens, time_limit_sec ("No limit" or 0 = no limit), parallel (tasks at the same time: one / balanced = up to 2 / fast = up to 4), answer_format (text / json), scope';
 
 function limitValue(key: string, v: unknown): number | undefined {
 	if (v === null || v === undefined) {
@@ -114,11 +117,10 @@ export function aiAgentSettingsFromAi(raw: Readonly<Record<string, unknown>>): {
 			}
 			continue;
 		}
-		if (k === 'agentAnswerFormat' || k === 'agentScope') {
+		if (Object.hasOwn(CHOICES, k)) {
 			const e = String(v ?? '').trim().toLowerCase();
-			const allowed: readonly string[] = k === 'agentAnswerFormat' ? AI_AGENT_ANSWER_FORMATS : AI_AGENT_SCOPES;
-			if (!allowed.includes(e)) {
-				problems.push(`'${k0}' must be one of ${allowed.join(', ')}`);
+			if (!CHOICES[k].includes(e)) {
+				problems.push(`'${k0}' must be one of ${CHOICES[k].join(', ')}`);
 			} else {
 				out[k] = e;
 			}

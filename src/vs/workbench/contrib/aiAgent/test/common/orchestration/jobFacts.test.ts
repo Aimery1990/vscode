@@ -1,0 +1,191 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { IAgentToolOutcome } from '../../../common/agentLoop.js';
+import { claimState } from '../../../common/orchestration/checkText.js';
+import { callWords, diffsText, JobFacts } from '../../../common/orchestration/jobFacts.js';
+import { jobOfEvents } from '../../../common/orchestration/jobModel.js';
+import { jobEventsOf } from '../../../common/orchestration/jobLog.js';
+import { edit, PlayedJob, read, run } from './jobSamples.js';
+
+suite('Agent engine: what the calls of a job really did', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	const READ = 'anyagent_read_file';
+	const EDIT = 'anyagent_edit_file';
+	const RUN = 'anyagent_run_command';
+
+	/** Our tools answer with JSON over several lines. */
+	const json = (o: Record<string, unknown>) => JSON.stringify(o, undefined, 2);
+	/** The calls of tasks, numbered in their order. */
+	class Calls {
+		private no = 0;
+		constructor(readonly facts = new JobFacts()) { }
+		add(tool: string, args: Record<string, unknown>, outcome: IAgentToolOutcome, task = 'T1'): this {
+			const no = ++this.no;
+			this.facts.add(task, { id: `call-${no}`, name: tool, args }, outcome, no, tool !== EDIT && tool !== RUN);
+			return this;
+		}
+		read(path: string, content: string, task?: string) {
+			return this.add(READ, { path }, { text: json({ success: true, path, content }) }, task);
+		}
+		edit(path: string, task?: string) {
+			return this.add(EDIT, { path, old_text: 'a', new_text: 'b' }, { text: json({ success: true, path }), realChange: true, made: [path.split(/[\\/]/).pop()!], changedFiles: [`/p/${path}`] }, task);
+		}
+		run(command: string, exit: number, stdout = '', more: Partial<IAgentToolOutcome> = {}, task?: string) {
+			return this.add(RUN, { command }, { text: json({ success: true, status: exit ? 'failed (exit code)' : 'succeeded', exit_code: exit, stdout }), ...(exit ? { commandFailed: true } : {}), ...more }, task);
+		}
+	}
+	const calls = (windows = false) => new Calls(new JobFacts(windows));
+
+	test('what a call was made on, in a few words', () => {
+		const table: [Record<string, unknown>, string][] = [
+			[{ command: ' npm test ' }, 'npm test'], [{ cmd: 'dir', path: 'C:\\work' }, 'dir'],
+			[{ path: 'src/a.ts' }, 'src/a.ts'], [{ file_path: 'C:\\work\\a.ts', start_line: 10, end_line: 20 }, 'C:\\work\\a.ts lines 10-20'], [{ path: 'a.ts', start_line: 10 }, 'a.ts lines 10-end'],
+			[{ path: 'a.ts', end_line: 5 }, 'a.ts lines 1-5'], [{ path: 'a.ts', symbol: 'run' }, 'a.ts run'],
+			[{ query: 'days' }, '"days"'], [{ query: 'days', folder: 'src' }, '"days" in src'], [{ query: 'days', path: 'src/a.ts' }, '"days" in src/a.ts'],
+			[{ path: 'a.ts', content: 'the whole file' }, 'a.ts'], [{ ticket_id: 'SHOP-7', fields: { Status: 'Done', Owner: 'me' }, text: 'x'.repeat(81), note: 'two\nlines' }, 'SHOP-7, Status, Owner'], [{}, '']
+		];
+		assert.deepStrictEqual(table.map(([args]) => callWords({ args })), table.map(([, words]) => words));
+	});
+
+	test('what each call did: the exit code, the changed files, why one failed; a skipped repeat is no call', () => {
+		const c = calls().read('src/a.ts', '1: let a;').edit('src/a.ts').run('npm test', 1, '2 failing').run('npm run build', 0, 'done', { made: ['out.js', 'out.css'], changedFiles: ['/p/out.js', '/p/out.css'], passed: 'npm run build' })
+			.add(READ, { path: 'src/b.ts' }, { text: json({ success: false, error: 'There is no file src/b.ts' }) })
+			.add(EDIT, { path: 'src/a.ts' }, { text: 'The user did not allow it', blocked: 'denied', isError: true, notRun: { by: 'user' } })
+			.add(READ, { path: 'src/a.ts' }, { text: 'You have this already', notRun: { by: 'skipped' } })
+			.add(RUN, { command: 'npm start' }, { text: json({ success: true, status: 'stopped after 120 s', exit_code: -1, stdout: 'listening on 8086' }), commandFailed: true })
+			.add('anyagent_update_ticket', { ticket_id: 'SHOP-7' }, { text: json({ success: true }), realChange: true });
+		const did = [
+			'1. read_file src/a.ts -> ok', '2. edit_file src/a.ts -> ok, changed: a.ts', '3. run_command npm test -> exit code 1', '4. run_command npm run build -> exit code 0, changed: out.js, out.css',
+			'5. read_file src/b.ts -> FAILED, nothing changed: There is no file src/b.ts', '6. edit_file src/a.ts -> FAILED, nothing changed: The user did not allow it',
+			'8. run_command npm start -> stopped after 120 s', '9. update_ticket SHOP-7 -> ok, changed: SHOP-7'
+		];
+		assert.strictEqual(c.facts.did('T1', 10_000), did.join('\n'));
+		assert.deepStrictEqual(c.facts.of('T1').map(f => [f.no, f.ok, f.readOnly, f.passed]), [
+			[1, true, true, undefined], [2, true, false, undefined], [3, false, false, undefined], [4, true, false, 'npm run build'], [5, false, true, undefined], [6, false, false, undefined], [8, false, false, undefined], [9, true, true, undefined]
+		]);
+		assert.deepStrictEqual(c.facts.changedPaths(), ['/p/src/a.ts', '/p/out.js', '/p/out.css']);
+		assert.deepStrictEqual(c.facts.last('T1', 4), [
+			'6. edit_file src/a.ts -> FAILED: The user did not allow it', '7. read_file src/a.ts -> not run again: the same was read before', '8. run_command npm start -> FAILED: stopped after 120 s; listening on 8086', '9. CHANGED SHOP-7 with update_ticket -> ok'
+		]);
+	});
+
+	test('what the calls gave: the newest first, the text out of the JSON, a change only as its diff', () => {
+		const c = calls().read('src/a.ts', '1: let a = "x";\n2: let b;').read('src/b.ts', '1: b').edit('src/a.ts').run('npm test', 1, '2 failing\n').run('npm test', 1, '2 failing\n')
+			.add('anyagent_search_files', { query: 'days' }, { text: json({ success: true, matches: ['a.ts:1: days', { file: 'b.ts' }] }) }).add('anyagent_search_files', { query: 'weeks' }, { text: json({ success: true, matches: [] }) })
+			.add('plain', {}, { text: 'just text' });
+		assert.strictEqual(c.facts.gave('T1', 10_000), [
+			'--- 8. plain\njust text', '--- 7. search_files "weeks"\n(nothing found)', '--- 6. search_files "days"\na.ts:1: days\n{"file":"b.ts"}',
+			'--- 5. run_command npm test\nexit code 1\n2 failing', '--- 2. read_file src/b.ts\n1: b', '--- 1. read_file src/a.ts (before it was changed)\n1: let a = "x";\n2: let b;'
+		].join('\n'));
+		assert.deepStrictEqual([new JobFacts().gave('T1', 1000), new JobFacts().did('T1', 1000), new JobFacts().last('T1', 5)], ['(nothing)', 'Nothing: no tool was called and nothing was changed.', []]);
+	});
+
+	test('each task has its own calls, but a file is old when any task changed it', () => {
+		assert.strictEqual(calls().edit('src/a.ts').read('src/a.ts', 'let b').facts.gave('T1', 1000), '--- 2. read_file src/a.ts\nlet b', 'it was read after the change');
+		const c = calls().read('src/a.ts', 'let a', 'T1').edit('src/a.ts', 'T2');
+		assert.deepStrictEqual([c.facts.did('T1', 1000), c.facts.did('T2', 1000), c.facts.of().length, c.facts.changedPaths('T1'), c.facts.changedPaths('T2'), c.facts.gave('T1', 1000), c.facts.gave('T2', 1000), c.facts.shows('T2', 'let a = anything')], [
+			'1. read_file src/a.ts -> ok', '2. edit_file src/a.ts -> ok, changed: a.ts', 2, [], ['/p/src/a.ts'], '--- 1. read_file src/a.ts (before it was changed)\nlet a', '(nothing)', false
+		]);
+	});
+
+	test('the texts stay below their size, whatever the calls were; the newest calls and the changes stay', () => {
+		const c = calls();
+		for (let i = 1; i <= 300; i++) {
+			c.read(`src/file${i}.ts`, `start ${i} ${'x'.repeat(i % 7 ? 50 : 30_000)} end ${i}`);
+			if (i % 3 === 0) {
+				c.run(`node test/${i}.mjs ${'y'.repeat(i % 5 ? 0 : 900)}`, i % 2, `result ${i}\n`.repeat(i));
+			}
+			if (i % 10 === 0) {
+				c.edit(`src/file${i}.ts`);
+			}
+		}
+		const sizes = [1000, 3000, 7000, 24_000, 100_000];
+		const tooLong = sizes.flatMap(max => [c.facts.did('T1', max).length, c.facts.gave('T1', max).length].filter(n => n > max));
+		assert.deepStrictEqual(tooLong, []);
+		const did = c.facts.did('T1', 3000).split('\n');
+		const gave = c.facts.gave('T1', 24_000);
+		assert.deepStrictEqual([did.at(0)?.replace(/\d+/, 'n'), did.at(-2), did.at(-1), did.filter(l => l.includes('read_file')).length], ['[cut: n earlier calls]', '430. edit_file src/file300.ts -> ok, changed: file300.ts', '(300 calls that only read are not listed)', 0]);
+		assert.ok(gave.length > 20_000, 'the room is used');
+		assert.deepStrictEqual([gave.startsWith('--- 429. run_command node test/300.mjs yyy'), /start 299 x+ end 299/.test(gave), /start 294 x+\n\[cut: \d+ more characters\]\nx+ end 294/.test(gave), /\n\[cut: \d+ earlier results\]$/.test(gave)], [true, true, true, true]);
+		assert.strictEqual(c.facts.did('T1', 1_000_000).split('\n').length, 430);
+	});
+
+	test('proof: the words must be in what a call gave or did, or in the other texts', () => {
+		const { facts } = calls().read('src/save.ts', '12: export function saveDay(day: string) {\n13: \treturn write("data/days.json", day);\n14: }')
+			.run('npm test', 0, 'PASS test/save.test.ts\n  saves the day (12 ms)\nTests: 3 passed').add('http', { url: 'http://localhost:8086/x' }, { text: '{"main":"Rain","port":8086}' }).add('doc', {}, { text: '页面显示今天的天气' }).edit('src/other.ts').read('b.ts', '1: let a\n2: let b');
+		const others = ['+ const days = readDays();'];
+		const shows = (words: string) => facts.shows('T1', words, others);
+		assert.deepStrictEqual([
+			'export function saveDay(day: string)', '12: export function saveDay(day: string) {', 'EXPORT  function savEday (day:string)', 'Tests: 3 passed', '"saves the day" ... "Tests: 3 passed"', 'exit code 0', 'run_command npm test -> exit code 0',
+			'saves the day; that was all I needed', 'const days = readDays()', '显示今天的天气', '8086', 'Rain, 8086', 'changed: other.ts', 'let a let b'
+		].filter(w => !shows(w)), [], 'these are there');
+		assert.deepStrictEqual([
+			'export function dropDays(count: number)', 'Tests: 4 passed', 'exit code 1', '', ' ... ', '808', '086', 'Rain, 8087', 'main2', '显示明天的天气', 'I looked at everything and it is right'
+		].filter(w => shows(w)), [], 'these are nowhere');
+	});
+
+	test('a claim about a change that no call shows, on macOS and Windows', () => {
+		const claims = (c: Calls, ...texts: string[]) => texts.map(t => claimState(t, t, c.facts.calls()));
+		const nothing = calls().read('src/a.ts', 'a').run('git status', 0).run('ls -la', 0);
+		assert.deepStrictEqual([nothing.facts.calls().succeeded, nothing.facts.calls().ran, ...claims(nothing, 'I changed src/a.ts', 'I sent the mail.')], [0, 0, 'untrue', 'untrue'], 'it only read');
+		const some = calls().edit('src/a.ts').add(EDIT, { path: 'src/b.ts' }, { text: json({ success: false, error: 'not found' }), isError: true });
+		assert.deepStrictEqual([some.facts.calls().failed, ...claims(some, 'I changed src/a.ts', 'I changed src/b.ts', 'I changed src/c.ts')], [1, undefined, 'untrue', 'untrue']);
+		assert.deepStrictEqual([some.edit('src/b.ts').facts.calls().failed, ...claims(some, 'I changed src/b.ts')], [0, undefined], 'done later');
+
+		const lines: [string, boolean, 'read' | 'ran'][] = [['cat src/a.ts | grep x', false, 'read'], ['python3 send.py', false, 'ran'], ['type src\\a.ts', true, 'read'], ['dir "C:\\my work\\"', true, 'read'], ['type src\\a.ts | findstr x', true, 'read'], ['del src\\a.ts', true, 'ran'], ['cat src/a.ts > b.ts', false, 'ran'], ['python send.py', true, 'ran']];
+		assert.deepStrictEqual(lines.map(([command, windows]) => calls(windows).run(command, 0).facts.calls().ran ? 'ran' : 'read'), lines.map(l => l[2]));
+	});
+
+	test('files with Windows paths: the name, and what was read before the change', () => {
+		const c = calls(true).add(READ, { path: 'src\\a.ts' }, { text: 'let a' }).add(EDIT, { path: 'src\\a.ts' }, { text: json({ success: true }), made: ['a.ts'], changedFiles: ['C:\\p\\src\\a.ts'] });
+		assert.deepStrictEqual([c.facts.gave('T1', 1000), c.facts.changedPaths(), claimState('I changed src\\a.ts', 'I changed src\\a.ts', c.facts.calls())], ['--- 1. read_file src\\a.ts (before it was changed)\nlet a', ['C:\\p\\src\\a.ts'], undefined]);
+	});
+
+	test('the diffs of the changed files within their size', () => {
+		const many = Array.from({ length: 20 }, (_, i) => ({ path: `/p/f${i}.ts`, before: i ? 'a\n' : undefined, after: `${'b\n'.repeat(i * 200)}c\n` }));
+		assert.deepStrictEqual([diffsText([], 1000), diffsText([{ path: 'a.ts', before: 'a', after: 'a' }], 1000)], ['', '']);
+		const small = diffsText([{ path: '/p/new.ts', after: 'one\n' }, { path: '/p/gone.ts', before: 'two\n' }, { path: '/p/a.ts', before: 'x\n', after: 'y\n' }], 1000);
+		assert.deepStrictEqual([/new\.ts \(new file\)[^]*\+one/, /gone\.ts \(deleted\)[^]*-two/, /a\.ts \(changed\)[^]*-x\n\+y/].filter(r => !r.test(small)), [], small);
+		assert.ok(diffsText(many, 12_000).length < 14_000 && many.every(f => diffsText(many, 12_000).includes(f.path)), 'every file is named');
+	});
+
+	/** A job of two tasks whose first round was stopped; `again`: it was read from the log. */
+	function firstRound(again: boolean) {
+		const j = store.add(new PlayedJob('Do it'));
+		for (const id of ['T1', 'T2']) {
+			j.add({ e: 'task', id, title: id, serves: [], output: 'change', doneWhen: [], size: 'small', by: 'plan' }, { e: 'plan', task: id, v: 1, by: 'program' }, { e: 'step', id: `${id}/S1`, title: 'Do it', expected: ['x'] });
+		}
+		const moved = (command: string) => ({ ...run(command), outcome: { ...run(command).outcome, made: ['a.ts', 'c.ts'], changedFiles: ['/p/src/a.ts', '/p/lib/c.ts'] } });
+		j.attempt('T1/S1', 1, { calls: [read('src/a.ts'), edit('src/a.ts'), run('npm test', 'failed'), { ...edit('src/b.ts'), state: 'failed', outcome: {} }, { ...edit('x.ts'), state: 'blocked', outcome: {} }], files: [{ path: '/p/src/a.ts', change: 'changed' }], judge: ['judge', 'none', 'retry', 'no'] });
+		j.attempt('T1/S1', 2, { calls: [moved('node move.mjs')], files: [{ path: '/p/src/a.ts', change: 'changed' }, { path: '/p/lib/c.ts', change: 'created' }] });
+		j.attempt('T2/S1', 1, { calls: [edit('lib/a.ts')], files: [{ path: '/p/lib/a.ts', change: 'changed' }] });
+		j.begin('T2/S1', 1, run('npm start'));
+		j.add({ e: 'end', state: 'stopped' });
+		// (while the program is open the events have the paths beside the names)
+		const live = j.events.map(ev => ev.e === 'action' && ev.changed ? { ...ev, changed: [ev.on.startsWith('T1') ? '/p/src/a.ts' : '/p/lib/a.ts', ...(ev.changed.length > 1 ? ['/p/lib/c.ts'] : []), ...ev.changed] } : ev);
+		const facts = new JobFacts();
+		facts.earlier(jobOfEvents(again ? jobEventsOf(j.lines()) : live)!, tool => tool === READ);
+		return facts;
+	}
+
+	test('Continue: what the round before did, also when the job was read from its log', () => {
+		for (const facts of [firstRound(false), firstRound(true)]) {
+			assert.deepStrictEqual([facts.did('T1', 5000).split('\n'), facts.did('T2', 5000).split('\n')], [[
+				'1. read_file src/a.ts -> ok', '2. edit_file src/a.ts -> ok, changed: a.ts', '3. run_command npm test -> failed', '4. edit_file src/b.ts -> failed', '5. edit_file x.ts -> not run', '6. run_command node move.mjs -> ok, changed: a.ts, c.ts'
+			], ['7. edit_file lib/a.ts -> ok, changed: a.ts', '8. run_command npm start -> interrupted']]);
+			assert.deepStrictEqual([facts.changedPaths('T1'), facts.changedPaths('T2')], [['/p/src/a.ts', '/p/lib/c.ts'], ['/p/lib/a.ts']], 'the paths, not only the names');
+			assert.deepStrictEqual(facts.last('T1', 3), ['4. edit_file src/b.ts -> failed', '5. edit_file x.ts -> not run', '6. CHANGED a.ts, c.ts with run_command node move.mjs -> ok']);
+			assert.strictEqual(facts.gave('T1', 1000), '[what 5 calls of earlier rounds gave is not known any more]');
+			assert.deepStrictEqual([facts.calls().succeeded, facts.calls().failed, facts.calls().changedNames], [3, 4, ['a.ts', 'c.ts']]);
+			// this round goes on: what failed before is done now
+			facts.add('T1', { id: 'c9', name: EDIT, args: { path: 'src/b.ts' } }, { text: json({ success: true }), made: ['b.ts'], changedFiles: ['/p/src/b.ts'] }, 9, false);
+			facts.add('T1', { id: 'c10', name: RUN, args: { command: 'npm test' } }, { text: json({ success: true, exit_code: 0, stdout: 'ok' }) }, 10, false);
+			assert.deepStrictEqual([facts.calls().failed, facts.gave('T1', 1000)], [2, '--- 10. run_command npm test\nexit code 0\nok\n[what 5 calls of earlier rounds gave is not known any more]']);
+		}
+	});
+});

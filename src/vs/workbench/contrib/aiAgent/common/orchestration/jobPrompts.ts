@@ -1,0 +1,488 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { gainOf, IJudgeReply } from './jobControl.js';
+import { JobFacts } from './jobFacts.js';
+import { CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, taskOf, taskOfId } from './jobModel.js';
+import { isNotNeeded, openPoints, uncheckedPoints } from './jobText.js';
+import { bullets, cutMiddle, cutStart, oneLine, said, saidList, saidObjects, section, textKey, wordsOf } from './textParts.js';
+
+/*
+ * AI-07: what the Planner, the Verifier, the Judge and the Writer read, and how their replies are read (their prompts are
+ * in rolePrompts.ts). The headings, their order and the lengths were measured on a mid-size model (jobs repository,
+ * docs/agent_engine/tools/*_accuracy.py): measure again when one of them changes.
+ */
+
+const LIMITS = {
+	context: 3_000, request: 12_000, rules: 4_000, known: 40_000, documents: 24_000, document: 40_000, answer: 12_000, diff: 12_000,
+	did: 3_000, gave: 24_000, claim: 4_000, output: 1_500, test: 700, result: 8_000, lastCalls: 20,
+	/** acceptance: what a task says, and one of its tests */
+	taskSays: 2_000, taskTest: 600,
+	/** the answer: the results of all tasks together */
+	results: 40_000
+};
+
+/** A text the program read before the plan. */
+export interface IJobSource {
+	readonly kind: 'ticket' | 'file' | 'project';
+	/** `SHOP-7 "Weather service" (Todo)`, the path of the file, or "The project". */
+	readonly name: string;
+	readonly text: string;
+}
+
+const ask = (parts: readonly string[], last: string) => [...parts.filter(p => p), last].join('\n\n');
+const write = (fields: string, language: string | undefined) => language ? ` Write ${fields} in ${language}.` : '';
+const theRequest = (job: IJob) => section('THE REQUEST', cutMiddle(job.request, LIMITS.request));
+const theRules = (job: IJob) => section('THE RULES (how to work; they are no tasks)', cutMiddle(bullets(job.constraints), LIMITS.rules));
+
+// ----- the plan of the job -----
+
+export function intakeRequest(o: { readonly request: string; readonly rules?: string; readonly context?: string; readonly known: readonly IJobSource[]; readonly language?: string }): string {
+	const known = o.known.map(k => `--- ${k.kind === 'ticket' ? 'Ticket ' : k.kind === 'file' ? 'File ' : ''}${k.name} ---\n${k.text.trim()}`).join('\n\n');
+	return ask([
+		section('THE CONVERSATION BEFORE (short)', cutMiddle(o.context ?? '', LIMITS.context)),
+		section('THE REQUEST', cutMiddle(o.request, LIMITS.request)),
+		section('THE RULES (how to work; they are no tasks)', cutMiddle(o.rules ?? '', LIMITS.rules)),
+		section('WHAT IS KNOWN', cutMiddle(known, LIMITS.known))
+	], `Plan it now (JSON only).${o.language ? ` Answer in ${o.language} (the user's language).` : ''}`);
+}
+
+// ----- the test cases -----
+
+/** What the test cases of a step are written from: facts the program read, never words of the Executor. */
+export interface IMaterial {
+	/** What the request rests on: the tickets and documents it names. */
+	readonly documents: readonly { readonly name: string; readonly text: string }[];
+	/** The step's files and what belongs to them, as they are now. */
+	readonly files: readonly { readonly path: string; readonly text: string }[];
+	/** Files of the step that are not there yet. */
+	readonly missing: readonly string[];
+	/** The test commands of the project. */
+	readonly commands: readonly string[];
+	/** How commands run here ("bash on macOS"); undefined: this run may not run commands. */
+	readonly shell?: string;
+	/** The programs a command can use, with their versions. */
+	readonly programs?: string;
+}
+
+/** A test case as the Verifier wrote it. */
+export interface ICaseDraft {
+	readonly covers: string;
+	readonly what: string;
+	readonly how: CaseHow;
+	readonly kind: CaseKind;
+	readonly command?: string;
+	readonly file?: string;
+	readonly contains?: string;
+	/** The id of the case it stands for. */
+	readonly replaces?: string;
+}
+
+function casesParts(job: IJob, t: IJobTask, step: IJobStep, m: IMaterial): string[] {
+	const alone = leafTasks(job).length === 1 && planSteps(t).length <= 1;
+	let room = LIMITS.documents;
+	const documents = m.documents.map(d => {
+		const text = room > 0 ? cutMiddle(d.text, room) : '';
+		room -= text.length;
+		return section(d.name, text);
+	});
+	return [
+		theRequest(job), theRules(job), ...documents,
+		alone ? '' : section('THE TASK (the step is one part of it)', `${t.title}\nWhy: ${t.why}\nDone when:\n${bullets(t.doneWhen)}`),
+		section('THE STEP', [step.title, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, step.files.length ? `Files: ${step.files.join(', ')}` : ''].filter(x => x).join('\n')),
+		...m.files.map(f => section(`FILE ${f.path} (as it is now)`, f.text)),
+		...m.missing.map(f => section(`FILE ${f} (as it is now)`, '(not there yet)')),
+		section('WHAT YOU MAY USE', [
+			m.shell ? `command, file, look\nCommands run in the project folder with ${m.shell}.${m.programs ? ` There are: ${m.programs}` : ''}` : 'file, look (no commands here)',
+			m.commands.length ? `Tests of the project: ${m.commands.join(', ')}` : ''
+		].filter(x => x).join('\n'))
+	];
+}
+
+export function casesRequest(job: IJob, t: IJobTask, step: IJobStep, m: IMaterial, language?: string): string {
+	return ask(casesParts(job, t, step, m), `Write the test cases now (JSON only).${write('"what" and "look"', language)}`);
+}
+
+const testOf = (c: IJobCase) => c.how === 'command' ? `command: ${c.command}` : c.how === 'file' ? `file: ${c.file}${c.contains ? ` contains: ${c.contains}` : ' is there'}` : 'somebody reads it';
+
+/** The cases that could not run when they were tried before the work. */
+export function repairRequest(job: IJob, t: IJobTask, step: IJobStep, broken: readonly { readonly c: IJobCase; readonly r: ICaseOutcome }[], m: IMaterial, language?: string): string {
+	const tried = broken.map(({ c, r }) => [
+		`${caseRef(step, c.id)} (${c.kind}): ${c.what}`, `  ${testOf(c)}`,
+		'  It could not run as it is written.',
+		`  What came out: ${cutStart(r.evidence || r.why || '(nothing)', LIMITS.output)}`
+	].join('\n')).join('\n');
+	return ask([...casesParts(job, t, step, m), section('YOUR TEST CASES WERE TRIED BEFORE THE WORK', tried)],
+		`Correct what is wrong with them: reply with the corrected cases only, each with "replaces":"<its id>" (JSON only). {"cases":[]} when they are right as they are, for example because the step will make the file that is missing.${write('"what" and "look"', language)}`);
+}
+
+/** The cases the Judge found wrong. */
+export function correctionRequest(job: IJob, t: IJobTask, step: IJobStep, wrong: readonly { readonly c: IJobCase; readonly r?: ICaseOutcome; readonly why: string; readonly quote: string }[], m: IMaterial, language?: string): string {
+	const told = wrong.map(({ c, r, why, quote }) => [
+		`${caseRef(step, c.id)}: ${c.what}`, `  It has to show: ${c.covers}`, `  ${testOf(c)}`,
+		r ? `  What came out: ${cutStart(r.evidence || r.why || '(nothing)', LIMITS.output)}` : '', `  Why it is wrong: ${why}`, quote ? `  The words that show it: "${quote}"` : ''
+	].filter(x => x).join('\n')).join('\n');
+	return ask([...casesParts(job, t, step, m), section('THESE TEST CASES ARE WRONG', told)],
+		`Reply with one corrected case for each of them, with "replaces":"<its id>" (JSON only).${write('"what" and "look"', language)}`);
+}
+
+/** More would only repeat each other. */
+const MOST_CASES = 8;
+
+/** Reads the cases of a reply; a text: why it cannot be used. `step`: its lines are what the cases cover. */
+export function readCases(json: Record<string, unknown>, step: Pick<IJobStep, 'id' | 'expected'>, o: { readonly commands: boolean; readonly mayBeEmpty?: boolean }): readonly ICaseDraft[] | string {
+	if (!Array.isArray(json.cases)) {
+		return 'it has no "cases" list.';
+	}
+	const cases: ICaseDraft[] = [];
+	const dropped: string[] = [];
+	for (const raw of saidObjects(json.cases, 'what')) {
+		const command = said(raw.command);
+		const file = said(raw.file).replace(/^\.\//, '');
+		const how: CaseHow = raw.how === 'command' || raw.how === 'file' || raw.how === 'look' ? raw.how : command ? 'command' : file ? 'file' : 'look';
+		if ((how === 'command' && !command) || (how === 'file' && !file) || (how === 'command' && !o.commands)) {
+			dropped.push(how === 'command' && command ? 'no commands can run here' : `a ${how} case without its ${how}`);
+			continue;
+		}
+		const covers = nearestLine(said(raw.covers), said(raw.what), step.expected);
+		const replaces = said(raw.replaces);
+		cases.push({
+			covers, what: oneLine(said(raw.what) || said(raw.look)) || covers, how, kind: raw.kind === 'still' ? 'still' : 'new',
+			...(how === 'command' ? { command } : {}), ...(how === 'file' ? { file, contains: said(raw.contains) } : {}), ...(replaces ? { replaces: caseOfRef(step.id, replaces) } : {})
+		});
+	}
+	return cases.length || o.mayBeEmpty && !dropped.length ? cases.slice(0, MOST_CASES) : `no case can be used${dropped.length ? ` (${[...new Set(dropped)].join('; ')})` : ''}.`;
+}
+
+/** The line of Expected a case means: its number, the same words, else the one it shares the most words with, else the first. */
+function nearestLine(covers: string, what: string, expected: readonly string[]): string {
+	const n = Number(/^(?:line\s*)?(\d+)\.?$/i.exec(covers)?.[1]);
+	const same = expected.find(e => textKey(e) === textKey(covers));
+	if (same || n >= 1 && n <= expected.length) {
+		return same ?? expected[n - 1];
+	}
+	const own = wordsOf(`${covers} ${what}`);
+	const score = expected.map(e => {
+		const line = wordsOf(e);
+		return [...line].filter(w => own.has(w)).length / (line.size || 1);
+	});
+	return expected[Math.max(0, score.indexOf(Math.max(...score)))];
+}
+
+// ----- the short names of the test cases -----
+
+/** "C2" for a case of this step, "S1/C2" for one of an earlier step. */
+export function caseRef(step: Pick<IJobStep, 'id'>, id: string): string {
+	return id.startsWith(`${step.id}/`) ? id.slice(step.id.length + 1) : id.slice(taskOfId(id).length + 1);
+}
+
+/** The whole id again, whatever part of it a model wrote. */
+export function caseOfRef(step: string, ref: string): string {
+	const [, s, c] = /(?:(S\d+)\s*\/\s*)?(C\d+)/i.exec(ref) ?? [undefined, undefined, ref];
+	return s ? `${taskOfId(step)}/${s.toUpperCase()}/${c.toUpperCase()}` : `${step}/${c.toUpperCase()}`;
+}
+
+// ----- the check of what has to be read -----
+
+export interface ICheckReply {
+	/** By the whole id of the case. */
+	readonly results: readonly ICaseOutcome[];
+	/** A sentence of the text that says something was done which was not. */
+	readonly falseClaim: string;
+	readonly wrongLanguage: boolean;
+}
+
+export interface ICheckMaterial {
+	/** The text to check; undefined: the work itself is looked at. */
+	readonly text?: string;
+	readonly facts: JobFacts;
+	/** What the step changed. */
+	readonly diff?: string;
+	readonly known: readonly IJobSource[];
+	readonly language?: string;
+}
+
+/** `task` undefined: a text about the whole job. */
+export function checkRequest(job: IJob, t: IJobTask | undefined, step: IJobStep | undefined, cases: readonly IJobCase[], o: ICheckMaterial): string {
+	const points = cases.map(c => `${step ? caseRef(step, c.id) : c.id}: ${c.what}${textKey(c.what) === textKey(c.covers) ? '' : `\n  It has to show: ${c.covers}`}`).join('\n');
+	const known = o.known.filter(k => k.kind !== 'project').map(k => `--- ${k.name} ---\n${k.text.trim()}`).join('\n\n');
+	return ask([
+		theRequest(job), theRules(job), section('WHAT IS KNOWN', cutMiddle(known, LIMITS.documents)),
+		section('THE POINTS (fixed before the work began)', points || '(none: only look for a false claim and at the language)'),
+		section('WHAT THE RUN REALLY DID', o.facts.did(t?.id, LIMITS.did) || 'Nothing: no tool was called and nothing was changed.'),
+		section('WHAT ITS TOOLS GAVE (the newest first)', o.facts.gave(t?.id, LIMITS.gave)),
+		section('WHAT IS CHANGED', cutMiddle(o.diff ?? '', LIMITS.diff)),
+		o.text !== undefined && o.language ? section('ANSWER LANGUAGE', `${o.language} (the user's language)`) : '',
+		section('THE ANSWER', cutMiddle(o.text ?? '', LIMITS.answer))
+	], `Check every point now (JSON only).${write('"why"', o.language)}`);
+}
+
+const RESULTS: readonly CaseResult[] = ['pass', 'fail', 'unclear'];
+
+export function readCheck(json: Record<string, unknown>, step: Pick<IJobStep, 'id'> | undefined): ICheckReply {
+	const results = new Map<string, ICaseOutcome>();
+	const list = saidObjects(json.results, 'id');
+	for (const r of list) {
+		const got = RESULTS.find(x => x === said(r.got).toLowerCase());
+		const id = step ? caseOfRef(step.id, said(r.id)) : said(r.id);
+		if (got && !results.has(id)) {
+			results.set(id, { id, got, ...(said(r.why) ? { why: said(r.why) } : {}), ...(said(r.evidence) ? { evidence: said(r.evidence) } : {}) });
+		}
+	}
+	// (a bracket that is missing puts these two into the last entry of the list)
+	const top = [json, ...list].find(x => x.false_claim !== undefined || x.wrong_language !== undefined) ?? {};
+	return { results: [...results.values()], falseClaim: said(top.false_claim), wrongLanguage: top.wrong_language === true || said(top.wrong_language) === 'true' };
+}
+
+// ----- the decision -----
+
+const DECISION_MEANS: Readonly<Record<Decision, string>> = {
+	continue: 'go on working in the same way', retry: 'the way is right, something must be corrected', revise: 'a test case is wrong, or the step asks for the wrong thing',
+	replan: 'this way does not work, take another one', block: 'it cannot go on now: the user must decide or do something, or something outside is missing', abort: 'it cannot be done at all, and the evidence proves it'
+};
+const GOT: Readonly<Record<CaseResult, string>> = { pass: 'PASS', fail: 'FAIL', unclear: 'UNCLEAR', not_run: 'NOT RUN' };
+
+export interface IJudgeMaterial {
+	readonly allowed: readonly Decision[];
+	readonly facts: JobFacts;
+	/** What the step changed so far, over all its attempts. */
+	readonly diff: string;
+	readonly language?: string;
+}
+
+export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAttempt, o: IJudgeMaterial): string {
+	const plan = planSteps(t);
+	const files = [...new Map(step.attempts.flatMap(x => x.files).map(f => [f.path, f])).values()];
+	return ask([
+		theRequest(job), section('THE RULES', bullets(job.constraints)),
+		section('THE TASK AND THE STEP', [
+			`Task ${t.id}: ${t.title}`, `Why: ${t.why}`, `Done when:\n${bullets(t.doneWhen)}`, ...t.needs.map(n => needLine(job, n)),
+			`Step ${plan.indexOf(step) + 1} of ${plan.length}: ${step.title}`, `Why: ${step.why}`, `Expected:\n${bullets(step.expected)}`, step.files.length ? `Files: ${step.files.join(', ')}` : ''
+		].filter(x => x).join('\n')),
+		section('WHAT THE WORKER SAYS (a claim, no proof)', claimOf(a.report)),
+		section('WHAT REALLY CHANGED', [...files.map(f => `${f.path} (${f.change})`), cutMiddle(o.diff, LIMITS.diff)].filter(x => x).join('\n') || 'Nothing.'),
+		section('WHAT THE RUN DID (the last calls)', o.facts.last(t.id, LIMITS.lastCalls).join('\n')),
+		section('THE TEST REPORT', reportLines(step, a) || 'No test case was run.'),
+		section('EARLIER ATTEMPTS', attemptLines(t, step, a) || 'None, this is the first attempt.'),
+		section('WHERE WE ARE', whereWeAre(job, t, step, a)),
+		section('DECISIONS YOU MAY TAKE', bullets(o.allowed.map(d => `${d}: ${DECISION_MEANS[d]}`)))
+	], `Decide now (JSON only).${write('"why", "next" and "question"', o.language)}`);
+}
+
+function needLine(job: IJob, n: IJobNeed): string {
+	const on = taskOf(job, n.on);
+	const text = on?.artifacts.find(x => x.name === n.what)?.text ?? on?.result ?? '';
+	return on ? `It uses the result of ${on.id} "${n.what || on.title}" (${on.state}): ${oneLine(text, 400)}` : '';
+}
+
+function claimOf(r: IJobReport | undefined): string {
+	if (!r) {
+		return '(no report)';
+	}
+	if (r.by === 'stall') {
+		return `(no report: the work was stopped because the last calls only repeated what was already there)\n${r.text}`;
+	}
+	if (r.by === 'checkpoint') {
+		return '(no report yet: the work goes on for a long time, so it is looked at now)';
+	}
+	return [
+		r.by === 'blocked' ? `It says that it cannot go on (${r.kind ?? 'environment'}).` : '', cutMiddle(r.text, LIMITS.claim),
+		r.selfTest.length ? `Its own tests:\n${bullets(r.selfTest)}` : '', r.problems.length ? `Problems it names:\n${bullets(r.problems)}` : ''
+	].filter(x => x).join('\n');
+}
+
+/** Every case with what it gave before the work and now; for a failed one the end of its output. */
+function reportLines(step: IJobStep, a: IJobAttempt): string {
+	const off = a.report?.by === 'blocked';
+	const earlier = a.check.filter(r => !step.cases.some(c => c.id === r.id) && r.got === 'fail');
+	const lines = countedCases(step).map(c => {
+		const r = outcomeOf(a, c.id);
+		return [
+			`${caseRef(step, c.id)} (${c.kind}): ${c.what}`, `  test: ${oneLine(testOf(c), LIMITS.test)}`,
+			off || !r ? '' : `  ${c.before ? `before the work: ${GOT[c.before.got]}, now: ` : 'now: '}${GOT[r.got]}${r.why ? ` (${r.why})` : ''}`,
+			!off && r?.got === 'fail' && r.evidence ? `  the end of its output:\n${indented(r.evidence.slice(-LIMITS.output))}` : ''
+		].filter(x => x).join('\n');
+	});
+	return [
+		off && lines.length ? '(The program did not run the test cases, because the worker says that it cannot go on.)' : '', ...lines,
+		...earlier.map(r => `${caseRef(step, r.id)} (a test of an earlier step, it passed then)\n  now: FAIL${r.why ? ` (${r.why})` : ''}${r.evidence ? `\n  the end of its output:\n${indented(r.evidence.slice(-LIMITS.output))}` : ''}`)
+	].filter(x => x).join('\n');
+}
+
+const indented = (text: string) => text.split('\n').map(l => `    ${l}`).join('\n');
+
+/** What was tried on this task before: the ways that were given up, and the attempts on this step. */
+function attemptLines(t: IJobTask, step: IJobStep, now: IJobAttempt): string {
+	const plan = currentPlan(t);
+	const lines: string[] = [];
+	for (const p of t.plans) {
+		const next = t.plans.find(q => q.v === p.v + 1);
+		const steps = planSteps(t, p);
+		lines.push(`Plan ${p.v}: ${steps.map(s => s.title).join('; ')}${next?.why ? `. Given up: ${next.why}` : ''}`);
+		for (const s of p === plan ? [step] : steps) {
+			for (const a of s.attempts.filter(x => x !== now && x.judgment)) {
+				const failed = a.check.filter(r => r.got === 'fail');
+				const what = (id: string) => p === plan ? caseRef(s, id) : s.cases.find(c => c.id === id)?.what ?? caseRef(s, id);
+				const passed = a.check.filter(r => r.got === 'pass').map(r => r.id);
+				lines.push(`- Attempt ${a.n}: ${p === plan ? `passed ${passed.map(what).join(', ') || 'nothing'}` : `${passed.length} of ${a.check.length} test cases passed`}${failed.length ? `; failed ${failed.map(r => `${what(r.id)} (${oneLine(r.evidence || r.why || '', 200)})`).join('; ')}` : ''}. Decision: ${a.judgment!.decision}${a.judgment!.next ? `: ${a.judgment!.next}` : ''}`);
+			}
+		}
+	}
+	return lines.length > 1 ? lines.join('\n') : '';
+}
+
+/** What the other tasks that are worked on now changed since this attempt began: half of a change can break a test here. */
+function othersNow(job: IJob, t: IJobTask, since: string): string {
+	const others = leafTasks(job).filter(x => x !== t && x.state === 'running').map(x => {
+		const changed = new Set(x.steps.flatMap(s => s.attempts).filter(o => !o.endedAt || o.endedAt > since).flatMap(o => o.actions.flatMap(c => c.changed ?? [])));
+		return changed.size ? `${x.id} "${x.title}" (changes ${[...changed].slice(0, 6).join(', ')})` : '';
+	}).filter(x => x);
+	return others.length ? `Other tasks are being worked on at the same time and are not finished: ${others.join('; ')}.` : '';
+}
+
+function whereWeAre(job: IJob, t: IJobTask, step: IJobStep, a: IJobAttempt): string {
+	const passed = a.check.filter(r => r.got === 'pass').length;
+	const c = gainOf(step, a);
+	const names = (ids: readonly string[]) => ids.map(id => caseRef(step, id)).join(', ');
+	const ran = a.report?.by !== 'blocked' && a.check.length > 0;
+	return [
+		`Attempt ${a.n}, plan ${currentPlan(t)?.v ?? 1}.${a.check.length ? ` ${passed} of ${a.check.length} test cases pass${c.best !== undefined ? `, ${c.best} in the best attempt before` : ''}.` : ''}`,
+		ran ? `Newly passed: ${names(c.passed) || 'none'}.` : '',
+		ran && c.broken.length ? `Worked before and fails now: ${names(c.broken)}.` : '',
+		ran && c.same.length ? `Exactly the same failure as in the attempt before: ${names(c.same)}.` : '',
+		a.files.length ? a.before ? 'The files of this attempt can be put back to what they were before it.' : 'The files cannot be put back.' : '',
+		othersNow(job, t, a.at),
+		`Tokens used for this task: ${(t.use.input + t.use.output).toLocaleString('en-US')}.`
+	].filter(x => x).join('\n');
+}
+
+const PROGRESS: readonly ProgressClass[] = ['progress', 'partial', 'none', 'stagnation', 'regression', 'blocked'];
+
+/** The reply as it was meant; whether it may be used is decided by judgeProblems(). */
+export function readJudgeReply(json: Record<string, unknown>, step: Pick<IJobStep, 'id'>): IJudgeReply {
+	const word = (v: unknown) => said(v).toLowerCase().split(/\s/)[0].replace(/^["'.,:]+|["'.,:]+$/g, '');
+	// "executor: what shows it", or the same as an object
+	const causes = saidObjects(json.causes, 'cause').map(c => {
+		const [, name, why] = /^\s*(\w+)\s*:\s*([\s\S]*)$/.exec(said(c.cause)) ?? [undefined, said(c.cause), ''];
+		return { cause: FAILURE_CAUSES.find(x => x === word(name)), why: said(c.why) || why.trim() };
+	});
+	return {
+		causes: causes.filter((c): c is IJudgeReply['causes'][number] => !!c.cause),
+		progress: PROGRESS.find(p => p === word(json.progress)),
+		// (not one of them: judgeProblems() says so)
+		decision: DECISIONS.find(d => d === word(json.decision)) ?? said(json.decision) as Decision,
+		why: oneLine(said(json.why)), evidence: saidList(json.evidence), next: said(json.next),
+		wrongCases: saidObjects(json.wrong_cases, 'id').filter(w => said(w.id)).map(w => ({ id: caseOfRef(step.id, said(w.id)), why: said(w.why), quote: said(w.quote) })),
+		expected: saidList(json.expected),
+		keep: json.keep !== false && said(json.keep).toLowerCase() !== 'false', question: said(json.question)
+	};
+}
+
+// ----- a condition -----
+
+export function conditionRequest(need: IJobNeed, on: IJobTask, language?: string): string {
+	return ask([section('THE CONDITION', need.when ?? ''), section(`THE RESULT OF ${on.id} "${on.title}"`, cutMiddle(on.result ?? '', LIMITS.result))], `Does the condition hold? (JSON only)${write('"why"', language)}`);
+}
+
+/** `holds` undefined: the result does not say it. */
+export function readCondition(json: Record<string, unknown>): { readonly holds?: boolean; readonly why: string } | string {
+	const word = typeof json.holds === 'boolean' ? String(json.holds) : said(json.holds).toLowerCase();
+	if (!word) {
+		return 'it has no "holds": true, false or "unclear".';
+	}
+	const holds = word === 'true' || word === 'yes' ? true : word === 'false' || word === 'no' ? false : undefined;
+	return { ...(holds === undefined ? {} : { holds }), why: said(json.why) };
+}
+
+// ----- the whole job against the request -----
+
+export interface IAcceptReply {
+	/** `missing`: what of it is not there; `untested`: what nobody tried by running it. */
+	readonly requirements: readonly { readonly id: string; readonly state: RequirementState; readonly missing: string; readonly untested: string }[];
+	/** Asked for, and not there: each with the words of the request or a document (the caller looks whether they are there). */
+	readonly leftOut: readonly { readonly what: string; readonly quote: string }[];
+}
+
+export interface IAcceptMaterial {
+	/** The changes of the whole job. */
+	readonly diff: string;
+	readonly known: readonly IJobSource[];
+	/** The tests of the project that name a changed file, and how they ran. */
+	readonly tests: readonly { readonly file: string; readonly ran: string }[];
+}
+
+const RAN: Readonly<Record<CaseResult, string>> = { pass: 'passed', fail: 'failed', unclear: 'not checked', not_run: 'not checked' };
+const under = (text: string) => text.replace(/\n/g, '\n   ');
+
+/** The tasks with what they say and how each of their tests ended. */
+function tasksText(job: IJob): string {
+	return leafTasks(job).map(t => {
+		const tested = planSteps(t).flatMap(s => countedCases(s).map(c => ({ c, r: outcomeOf(s.attempts[s.attempts.length - 1], c.id) }))).filter(x => x.r && x.c.how !== 'auto');
+		return [
+			`${t.id} (for ${t.serves.join(', ') || 'nothing named'}): ${t.title} - ${t.state}${t.state !== 'completed' && t.stateWhy ? `: ${t.stateWhy}` : ''}`,
+			t.result ? `   result: ${under(cutMiddle(t.result, LIMITS.taskSays))}` : '',
+			...tested.map(({ c, r }) => `   ${RAN[r!.got]}: ${under(cutMiddle(c.what, LIMITS.taskTest))}`),
+			t.state === 'completed' && !tested.length && t.output === 'change' ? '   (nothing was tested)' : ''
+		].filter(x => x).join('\n');
+	}).join('\n');
+}
+
+export function acceptRequest(job: IJob, o: IAcceptMaterial): string {
+	return ask([
+		theRequest(job), section('THE RULES', cutMiddle(bullets(job.constraints), LIMITS.rules)),
+		...o.known.filter(k => k.kind !== 'project').map(k => section(`DOCUMENT ${k.name}`, cutMiddle(k.text, LIMITS.document))),
+		section('THE REQUIREMENTS', job.requirements.map(r => [`${r.id}: ${r.title}`, ...r.doneWhen.map(d => `   done when: ${d}`)].join('\n')).join('\n')),
+		section('THE TASKS, WHAT THEY GAVE AND HOW THEY WERE TESTED', tasksText(job)),
+		section('EXISTING TESTS THAT NAME A CHANGED FILE', bullets(o.tests.map(t => `${t.file}: ${t.ran}`))),
+		section('THE CHANGES', o.diff || '(no file was changed)')
+	], 'Check it now (JSON only).');
+}
+
+export function readAccept(json: Record<string, unknown>, job: IJob): IAcceptReply | string {
+	if (!Array.isArray(json.requirements)) {
+		return 'it has no "requirements" list.';
+	}
+	const states: readonly RequirementState[] = ['met', 'partly', 'not_met'];
+	const requirements = saidObjects(json.requirements, 'id').map(r => ({ id: said(r.id), state: states.find(s => s === said(r.state)), missing: said(r.missing), untested: said(r.untested) }))
+		.filter((r): r is IAcceptReply['requirements'][number] => !!r.state && job.requirements.some(x => x.id === r.id));
+	return { requirements, leftOut: saidObjects(json.left_out, 'what').map(l => ({ what: said(l.what), quote: said(l.quote) })).filter(l => l.what && l.quote) };
+}
+
+// ----- the answer -----
+
+/** How much of each text is shown: the short ones whole, the long ones share the rest. */
+function shares(sizes: readonly number[], max: number): number[] {
+	const out: number[] = [];
+	let left = max;
+	sizes.map((size, i) => ({ size, i })).sort((a, b) => a.size - b.size).forEach(({ size, i }, k) => {
+		out[i] = Math.min(size, Math.floor(left / (sizes.length - k)));
+		left -= out[i];
+	});
+	return out;
+}
+
+const STANDS: Readonly<Record<RequirementState, string>> = { met: 'done', partly: 'partly', not_met: 'not done', open: 'not done', dropped: 'not needed' };
+
+export function writerRequest(job: IJob, o: { readonly rules?: string; readonly language?: string; readonly answerTool?: string }): string {
+	const tasks = leafTasks(job).filter(t => !isNotNeeded(t));
+	const room = shares(tasks.map(t => (t.result ?? '').length), LIMITS.results);
+	const done = tasks.map((t, i) => {
+		const tested = planSteps(t).flatMap(s => countedCases(s).filter(c => c.how !== 'auto' && outcomeOf(s.attempts[s.attempts.length - 1], c.id)?.got === 'pass')).map(c => c.what);
+		return [
+			`--- ${t.title} (${t.state === 'completed' ? 'done' : 'not done'})`, t.state !== 'completed' && t.stateWhy ? `why: ${t.stateWhy}` : '',
+			t.result ? cutMiddle(t.result, room[i]) : '', t.files.length ? `files: ${t.files.map(f => f.path).join(', ')}` : '', tested.length ? `tested: ${tested.join('; ')}` : ''
+		].filter(x => x).join('\n');
+	}).join('\n\n');
+	const assumed = job.questions.filter(q => q.assume && q.answer === undefined).map(q => `${q.question} ${q.assume}`);
+	const back = tasks.filter(t => t.state !== 'completed').flatMap(t => t.steps.flatMap(s => s.attempts)).filter(a => a.judgment?.keep === false).flatMap(a => a.files.map(f => f.path));
+	return ask([
+		theRequest(job), section('THE RULES', cutMiddle(o.rules ?? '', LIMITS.rules)),
+		section('WHAT WAS ASKED FOR, AND HOW IT STANDS', bullets(job.requirements.map(r => `${r.title}: ${STANDS[r.state]}${r.missing ? ` (${r.missing})` : ''}`))),
+		section('WHAT WAS DONE', done),
+		section('NOT DONE', bullets(openPoints(job))), section('COULD NOT BE TESTED', bullets(uncheckedPoints(job))),
+		section('ASSUMED, BECAUSE NOBODY SAID IT', bullets(assumed)), section('PUT BACK AS IT WAS', bullets([...new Set(back)])),
+		section('QUESTIONS TO THE USER', bullets(openQuestions(job, true).map(q => q.question))),
+		o.language ? section('ANSWER LANGUAGE', o.language) : ''
+	], `Write the answer now${o.answerTool ? `: give it with ${o.answerTool}` : ''}.`);
+}

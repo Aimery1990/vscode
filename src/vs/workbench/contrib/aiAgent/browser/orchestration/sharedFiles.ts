@@ -1,0 +1,163 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { DeferredPromise, raceCancellation } from '../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { getOrSet } from '../../../../../base/common/map.js';
+import { isLinux, isWindows } from '../../../../../base/common/platform.js';
+import { normalizeLocation, pathFlavor } from '../../common/agentProtection.js';
+
+/*
+ * AI-07: several workers in the same folders. Their file tools change a file one after the other, nobody replaces or
+ * deletes a file as it was before another worker changed it, and a command does not claim the files others wrote while
+ * it ran. With one worker nothing waits and nothing is refused.
+ */
+
+const CHANGED_SINCE = 'This file was changed by another task since you read it. Read it again, then change it.';
+const NEVER_READ = 'Another task wrote this file and you have not read it. Read it, then change it.';
+const STOPPED = 'Not run: the run was stopped.';
+
+interface IChangeCall {
+	readonly worker: string;
+	readonly files: ReadonlySet<string>;
+	readonly over: DeferredPromise<void>;
+	/** It has its files and works on them. */
+	running: boolean;
+}
+
+export class SharedFiles {
+	/** Counts the changes. (Two of them can have the same time of day.) */
+	private count = 0;
+	/** File -> worker -> its last change. */
+	private readonly changed = new Map<string, Map<string, number>>();
+	/** File -> worker -> up to which change it knows what is in the file: it read it, or wrote all of it. */
+	private readonly known = new Map<string, Map<string, number>>();
+	/** The calls that change files now or wait for one, in the order they came. */
+	private calls: IChangeCall[] = [];
+
+	/** `folder`: where a relative path begins, as for the file tools: the first folder of the run. */
+	constructor(
+		private readonly folder: () => string | undefined,
+		// (~ stays as it is: the file tools do not know it either)
+		private readonly flavor = pathFlavor(isWindows ? 'windows' : isLinux ? 'linux' : 'mac', '~')
+	) { }
+
+	/** The changes so far, see `noteRead`. */
+	get now(): number {
+		return this.count;
+	}
+
+	/**
+	 * Runs a call that changes files, one after the other per path. `whole`: it replaces or deletes them; that is refused
+	 * for a file somebody else changed after this worker read it (an edit by old and new text fails by itself when the
+	 * text is gone). What `run` changed is noted here, unless its result is an error. Stop: a call that still waits is not
+	 * run.
+	 */
+	async change<T>(worker: string, paths: readonly string[], whole: boolean, run: () => Promise<T>, token = CancellationToken.None): Promise<T | { readonly refused: string }> {
+		const files = new Set(paths.map(p => this.key(p)));
+		const call: IChangeCall = { worker, files, over: new DeferredPromise<void>(), running: false };
+		// it takes its place for all its files at once and waits only for calls that came before: no two wait for each other
+		const before = this.calls.filter(c => c.worker !== worker && [...files].some(f => c.files.has(f)));
+		this.calls.push(call);
+		try {
+			if (before.length) {
+				await raceCancellation(Promise.all(before.map(c => c.over.p)), token);
+			}
+			if (token.isCancellationRequested) {
+				return { refused: STOPPED };
+			}
+			const refused = whole ? this.outdated(worker, paths) : undefined;
+			if (refused) {
+				return { refused };
+			}
+			call.running = true;
+			const result = await run().catch(err => {
+				// nobody knows how far it came
+				this.note(worker, files, false);
+				throw err;
+			});
+			if (!didNothing(result)) {
+				this.note(worker, files, whole);
+			}
+			return result;
+		} finally {
+			this.calls = this.calls.filter(c => c !== call);
+			void call.over.complete();
+		}
+	}
+
+	/**
+	 * The worker read the file, or was told that it is not there (it could never write a deleted one again otherwise). A
+	 * part counts too. `at`: `now` before the read began, since what another worker changed meanwhile may be missing in it.
+	 */
+	noteRead(worker: string, path: string, at = this.count): void {
+		const file = this.key(path);
+		this.setLast(this.known, file, worker, Math.max(at, this.known.get(file)?.get(worker) ?? 0));
+	}
+
+	/** Files a worker changed by a command, and the real path of a file it named another way (a link). */
+	noteChanged(worker: string, paths: readonly string[]): void {
+		this.note(worker, paths.map(p => this.key(p)), false);
+	}
+
+	/**
+	 * A command runs from now on: which of the files that changed meanwhile are its own, not written by another worker.
+	 * Of two commands that run at the same time, the one that is noted first gets a file both report.
+	 */
+	start(worker: string): { own(paths: readonly string[]): string[] } {
+		const from = this.count;
+		return {
+			own: paths => paths.filter(p => {
+				const file = this.key(p);
+				// (a call that still runs may have written the file already)
+				return !this.changedByOthers(worker, file, from) && !this.calls.some(c => c.running && c.worker !== worker && c.files.has(file));
+			})
+		};
+	}
+
+	private note(worker: string, files: Iterable<string>, whole: boolean): void {
+		this.count++;
+		for (const file of files) {
+			this.setLast(this.changed, file, worker, this.count);
+			if (whole) {
+				this.setLast(this.known, file, worker, this.count);
+			}
+		}
+	}
+
+	private setLast(map: Map<string, Map<string, number>>, file: string, worker: string, at: number): void {
+		getOrSet(map, file, new Map<string, number>()).set(worker, at);
+	}
+
+	private changedByOthers(worker: string, file: string, since: number): boolean {
+		return [...this.changed.get(file) ?? []].some(([w, at]) => w !== worker && at > since);
+	}
+
+	/** Why the worker may not replace or delete these files. */
+	private outdated(worker: string, paths: readonly string[]): string | undefined {
+		const lines = paths.flatMap(p => {
+			const known = this.known.get(this.key(p))?.get(worker);
+			if (!this.changedByOthers(worker, this.key(p), known ?? 0)) {
+				return [];
+			}
+			const why = known === undefined ? NEVER_READ : CHANGED_SINCE;
+			return [paths.length > 1 ? `${p}: ${why}` : why];
+		});
+		return lines.join('\n') || undefined;
+	}
+
+	/** One name for one file, however a call or a result writes its path. */
+	private key(path: string): string {
+		return (normalizeLocation(path, this.flavor, this.folder()) ?? String(path).trim())
+			// macOS: /tmp and /var are links into /private, and a result names the real path
+			.replace(/^\/private(?=\/(?:tmp|var)\/)/, '')
+			.normalize('NFC');
+	}
+}
+
+/** The result of a tool call that failed, was refused or was not run. */
+function didNothing(result: unknown): boolean {
+	const r = result as { readonly isError?: boolean; readonly blocked?: unknown; readonly notRun?: unknown } | undefined;
+	return !!(r?.isError || r?.blocked || r?.notRun);
+}

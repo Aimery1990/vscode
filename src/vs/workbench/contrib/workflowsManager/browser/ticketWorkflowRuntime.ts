@@ -88,6 +88,8 @@ import { IAgentMemoryService } from '../../centeredChat/common/agentMemory.js';
 import { aiAgentLiveRuns } from '../../aiAgent/browser/aiAgentLiveRuns.js';
 import { AiAgentProgressSaver, readInterruptedRun } from '../../aiAgent/browser/aiAgentProgressSaver.js';
 import { AiAgentRunLogWriter, runLogFolderOfWorkflow } from '../../aiAgent/browser/aiAgentRunLogWriter.js';
+import { mayRunCommands } from '../../aiAgent/browser/orchestration/checkCommand.js';
+import { savedJobOfRun } from '../../aiAgent/browser/orchestration/savedJob.js';
 import { RunLogProtection } from '../../aiAgent/browser/runLogProtection.js';
 import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
 import { runLogBase } from '../../aiAgent/common/aiAgentRunLog.js';
@@ -7014,6 +7016,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				overview: () => codingService.projectOverview(context),
 				// CI-259: restore points of the files the card changes
 				restorePoints: (key, id) => codingService.restorePoints(key, id, () => context),
+				// AI-07: the agent engine tests the work with commands only where the card may run some
+				mayRunCommands: () => mayRunCommands(context, permissions),
 				suggestFolder: folder => codingService.suggestFolder(folder),
 				// CI-201: the paths and names of the final answer and the documents it wrote are looked up (no model call)
 				checkReferences: query => codingService.checkReferences(context, query),
@@ -7158,8 +7162,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				// CI-264: what came from protected locations is not saved with the card
 				...(logProtection ? { protection: logProtection } : {}),
 				...(where.saver ? { onStepDone: make => where.saver!.stepDone(make) } : {}),
+				// AI-07: Continue goes on with the tasks of the round before (they are in the log of the run)
+				...(logPlace ? { jobOf: async ref => { const folder = await logPlace.folder(); return folder && (await savedJobOfRun(this.fileService, folder, ref))?.events; } } : {}),
 				...(runLog ? {
-					runLog: { add: raw => runLog.add(raw), setSecret: apiKey => { runLog.protection.secret = apiKey; } },
+					runLog: { add: raw => runLog.add(raw), setSecret: apiKey => { runLog.protection.secret = apiKey; }, name: () => runLog.file },
 					onLogProblem: err => this.logService.warn(`[TicketWorkflowRuntime] The log of AI Agent '${fieldLabel}' misses an entry: ${err instanceof Error ? err.message : String(err)}`)
 				} : {})
 			});

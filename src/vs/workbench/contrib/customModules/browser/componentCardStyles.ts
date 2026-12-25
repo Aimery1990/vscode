@@ -19,7 +19,7 @@
  *   accField(label, control)                            a label above a full-width input / select
  *   accSelectWrap(select)                               a native select drawn like the other fields, with a chevron
  * Small controls
- *   accPill(text, variant?, icon?)                      status pill: 'neutral' | 'accent' | 'warning' | 'success' | 'mono'
+ *   accPill(text, variant?, icon?)                      status pill: 'neutral' | 'accent' | 'warning' | 'error' | 'success' | 'mono'
  *   accChip(text, attrs?) / accChipRow(chips)           "+ {Title}" insert chips and their wrapping row
  *   accFilterPill(text, pressed, attrs?)                a filter choice of a wrapping filter row ('acc-filter-row'; UI-84)
  *   accButton(label, 'primary' | 'secondary', { icon, small, attrs })
@@ -49,7 +49,7 @@ export const ACC_HIDDEN_CLASS = 'acc-hidden';
 
 type Attrs = Record<string, string | undefined>;
 
-export type AccPillVariant = 'neutral' | 'accent' | 'warning' | 'success' | 'mono';
+export type AccPillVariant = 'neutral' | 'accent' | 'warning' | 'error' | 'success' | 'mono';
 
 const iconEl = (icon: ThemeIcon) => $(`span${ThemeIcon.asCSSSelector(icon)}`, { 'aria-hidden': 'true' });
 

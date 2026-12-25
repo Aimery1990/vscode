@@ -1,0 +1,995 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { $, addDisposableListener, append, EventType, getWindow, isHTMLElement, scheduleAtNextAnimationFrame, WindowIntervalTimer } from '../../../../../base/browser/dom.js';
+import { disposableTimeout } from '../../../../../base/common/async.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
+import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { accButton, accFilterPill, accLink, accPill, AccPillVariant } from '../../../customModules/browser/componentCardStyles.js';
+import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
+import { formatTokens } from '../../common/aiAgentConfig.js';
+import { barRuns } from '../../common/intentPlan.js';
+import { childrenOf, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobAction, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, planSteps, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from '../../common/orchestration/jobModel.js';
+import { historyLine, IHistoryLine, IWords, jobPlainText, jobStateWords, jobSummaryLine, needWords, requirementWords, ROLE_LABELS, TASK_STATE_LABELS, taskStateWords } from '../../common/orchestration/jobText.js';
+import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
+import { JobGraphView } from './jobGraphView.js';
+import { IJobVisual, jobIcon, JobTone, REQUIREMENT_VISUALS, taskVisual, toneClass } from './jobIcons.js';
+import { activityWords, callKey, callRow, copyButton, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, linked, linkedPart, listPart, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, wayToCall, wayToCase } from './jobStepView.js';
+
+/*
+ * AI-07: the view of a job: its goal, the questions for the user, how far it is, its tasks (as a tree, a graph or a list)
+ * with all their steps, the models it used and what happened. The AI Agent card, the node settings, an answer of Agent
+ * Central and a tab of its own show the same view.
+ *
+ * - Everything comes from the job and its events: what did not happen is not shown.
+ * - A drawing makes only what is new (liveDraw.ts), a long list in several frames, and waits while the mouse is pressed.
+ * - What the user opened, typed or chose belongs to the job, not to the elements: it is still there when the run has
+ *   ended and when the page is opened again.
+ */
+
+/** What the view reads at every drawing. */
+export interface IJobViewSource {
+	readonly job: IJob;
+	readonly events: readonly JobEvent[];
+	/** Grows with every event. */
+	readonly version: number;
+	/** The run goes on now. */
+	readonly running: boolean;
+}
+
+export interface IJobViewHost extends IJobStepHost {
+	readonly place: 'card' | 'node' | 'chat' | 'tab';
+	openTab?(): void;
+	/** The answer of the user goes to the job (and Continue starts when it had ended). */
+	reply?(question: IJobQuestion, text: string): Promise<void>;
+}
+
+// ----- what the user did with a view -----
+
+interface IAnswer {
+	/** What is typed and not sent yet. */
+	text: string;
+	sending?: boolean;
+	/** What became of it. */
+	said?: string;
+}
+
+interface IJobViewState {
+	/** The rows that are not as they were at the start. */
+	readonly turned: Set<string>;
+	/** By question. */
+	readonly answers: Map<string, IAnswer>;
+	/** Only tasks in this state. */
+	filter?: TaskState;
+	/** The task picked in the graph. */
+	selected?: string;
+}
+
+const states = new Map<string, IJobViewState>();
+const MAX_STATES = 50;
+
+function stateOf(place: string, job: string): IJobViewState {
+	const key = `${place} ${job}`;
+	const state = states.get(key) ?? { turned: new Set(), answers: new Map() };
+	// the one used last stands at the end; the one at the front goes when there are too many
+	states.delete(key);
+	states.set(key, state);
+	if (states.size > MAX_STATES) {
+		states.delete([...states.keys()][0]);
+	}
+	return state;
+}
+
+type Mode = 'tree' | 'graph' | 'list';
+const MODES: readonly (readonly [Mode, string])[] = [['tree', 'Tree'], ['graph', 'Graph'], ['list', 'List']];
+/** How the tasks are shown: one choice for all jobs of the window. */
+let chosen: Mode = 'tree';
+
+// ----- what only the events say -----
+
+/** Which model worked where, how long a task was really worked on, and how many lines the history has. Reads each event once. */
+class EventFacts {
+	private first: JobEvent | undefined;
+	private read = 0;
+	/** The time of the last event. */
+	private last = 0;
+	/** By "<role> <step or task>", the newest. */
+	private readonly models = new Map<string, string>();
+	private readonly roleModels = new Map<JobRole, Set<string>>();
+	/** Since when a task is at work. */
+	private readonly active = new Map<string, number>();
+	/** How long it was at work before. */
+	private readonly worked = new Map<string, number>();
+	lines = 0;
+
+	update(job: IJob, events: readonly JobEvent[]): void {
+		if (events[0] !== this.first || events.length < this.read) {
+			this.first = events[0];
+			this.read = this.last = this.lines = 0;
+			[this.models, this.roleModels, this.active, this.worked].forEach(m => m.clear());
+		}
+		for (; this.read < events.length; this.read++) {
+			const ev = events[this.read];
+			this.lines += historyLine(job, ev) ? 1 : 0;
+			this.add(ev);
+		}
+	}
+
+	private add(ev: JobEvent): void {
+		if (ev.e === 'start') {
+			// (a run that was cut off has no end: it was at work until its last event)
+			this.rest([...this.active.keys()]);
+		}
+		this.last = Date.parse(ev.at) || this.last;
+		if (ev.e === 'end') {
+			this.rest([...this.active.keys()]);
+		} else if (ev.e === 'task_state') {
+			if (ev.state !== 'running' && ev.state !== 'analyzing') {
+				this.rest([ev.task]);
+			} else if (!this.active.has(ev.task)) {
+				this.active.set(ev.task, this.last);
+			}
+		} else if (ev.e === 'use' && ev.model) {
+			for (const place of [ev.on, ev.task]) {
+				if (place !== undefined) {
+					this.models.set(`${ev.role} ${place}`, ev.model);
+				}
+			}
+			this.roleModels.set(ev.role, (this.roleModels.get(ev.role) ?? new Set()).add(ev.model));
+		}
+	}
+
+	private rest(tasks: readonly string[]): void {
+		for (const task of tasks) {
+			this.worked.set(task, this.time(task, false).ms);
+			this.active.delete(task);
+		}
+	}
+
+	/** The model that worked as this role on a step or a task. */
+	model(role: JobRole, place: string): string | undefined {
+		return this.models.get(`${role} ${place}`);
+	}
+
+	/** All models of a role. */
+	modelsOf(role: JobRole): readonly string[] {
+		return [...this.roleModels.get(role) ?? []];
+	}
+
+	/** Without the pauses between two rounds. `since`: it is at work now, and this is when it would have begun without a pause. */
+	time(task: string, live: boolean): { readonly ms: number; readonly since?: number } {
+		const worked = this.worked.get(task) ?? 0;
+		const since = this.active.get(task);
+		return since === undefined ? { ms: worked } : { ms: worked + this.last - since, ...(live ? { since: since - worked } : {}) };
+	}
+}
+
+// ----- the view -----
+
+/** The rows a drawing makes; the others follow in the next frames. */
+const ROWS_PER_DRAW = 60;
+const NEWEST_LINES = 200;
+const TARGET_MS = 2000;
+
+const WORKS: IJobVisual = { icon: Codicon.loading, tone: 'run', spin: true };
+const INTERRUPTED: IJobVisual = { icon: Codicon.warning, tone: 'warn' };
+const ENDS: Readonly<Record<JobEnd, readonly [IJobVisual, AccPillVariant]>> = {
+	done: [{ icon: Codicon.passFilled, tone: 'ok' }, 'success'],
+	not_done: [{ icon: Codicon.warning, tone: 'warn' }, 'warning'],
+	stopped: [{ icon: Codicon.stopCircle, tone: 'muted' }, 'neutral'],
+	error: [{ icon: Codicon.error, tone: 'bad' }, 'error']
+};
+/** The order of the groups of the list, and of the blocks of a bar with many tasks. */
+const POOL: readonly TaskState[] = ['running', 'analyzing', 'ready', 'queued', 'blocked', 'draft', 'failed', 'completed', 'cancelled'];
+const NOT_LIVE = 'Interrupted';
+const HISTORY_VISUALS: Readonly<Record<IHistoryLine['kind'], IJobVisual>> = {
+	plan: { icon: Codicon.listTree, tone: 'muted' },
+	state: { icon: Codicon.circleSmallFilled, tone: 'muted' },
+	test: { icon: Codicon.beaker, tone: 'verifier' },
+	decision: { icon: Codicon.law, tone: 'judge' },
+	work: { icon: Codicon.tools, tone: 'executor' },
+	note: { icon: Codicon.info, tone: 'muted' }
+};
+
+const works = (t: IJobTask) => t.state === 'running' || t.state === 'analyzing';
+const tokenWords = (u: ITokenUse) => `${plural(u.calls, 'call')}, ${formatTokens(u.input + u.output)} tokens`;
+const taskKey = (id: string) => `t:${id}`;
+const requirementKey = (id: string) => `r:${id}`;
+const planKey = (task: string, v: number) => `v:${task}/${v}`;
+const plansKey = (task: string) => `v:${task}`;
+const ownCallsKey = (task: string, before: boolean) => `l:${task}:${before ? 'before' : 'other'}`;
+const detailKey = (task: string) => `d:${task}`;
+/** The rows to open for a place, from outside to inside, and the row it is (undefined: the view itself). */
+interface IWay {
+	readonly open: readonly string[];
+	readonly at?: string;
+}
+
+export class JobView extends Disposable {
+	private readonly root: HTMLElement;
+	private readonly screen: IJobScreen;
+	private readonly seen = new EventFacts();
+	private readonly graph = this._register(new MutableDisposable<JobGraphView>());
+	private readonly nextFrame = this._register(new MutableDisposable());
+	private readonly target = this._register(new MutableDisposable());
+	private readonly press = this._register(new MutableDisposable<DisposableStore>());
+	private readonly ticker: WindowIntervalTimer;
+	/** The running times on the screen, and since when they run. */
+	private readonly clocks = new Map<HTMLElement, number>();
+
+	private source: IJobViewSource | undefined;
+	private state: IJobViewState = { turned: new Set(), answers: new Map() };
+	/** What was drawn last. */
+	private drawn = '';
+
+	constructor(parent: HTMLElement, private readonly host: IJobViewHost) {
+		super();
+		this.root = append(parent, $('div.job-view', { 'data-place': host.place }));
+		this._register(toDisposable(() => this.root.remove()));
+		this.ticker = this._register(new WindowIntervalTimer(parent));
+		this._register(addDisposableListener(this.root, EventType.POINTER_DOWN, () => this.hold(), true));
+		this.screen = {
+			job: newJob('', '', ''), live: false, budget: new DrawBudget(), host,
+			isOpen: key => this.state.turned.has(key) !== key.startsWith('r:'),
+			setOpen: (key, open) => {
+				this.turn(key, open);
+				this.paint();
+			},
+			reveal: id => { this.reveal(id); },
+			modelOf: (role, step) => this.seen.model(role, step) ?? this.seen.model(role, taskOfId(step)) ?? (role === 'executor' ? this.screen.job.model : undefined)
+		};
+	}
+
+	/** Cheap to call often: draws only what changed. */
+	draw(source: IJobViewSource): void {
+		this.source = source;
+		if (!this.press.value && this.drawn !== drawingOf(source)) {
+			this.paint();
+		}
+	}
+
+	/** Opens a requirement, task, step or test case with everything above it, and scrolls to it. */
+	reveal(id: string): boolean {
+		const job = this.source?.job;
+		const t = job && taskOf(job, taskOfId(id));
+		if (!t) {
+			return !!job?.requirements.some(r => r.id === id) && this.goTo(this.wayToRequirement(id));
+		}
+		if (id === t.id) {
+			return this.goTo(this.wayToTask(t));
+		}
+		const plan = t.plans.find(p => id === `${t.id}/p${p.v}`);
+		if (plan) {
+			return this.goTo(this.wayToPlan(t, plan));
+		}
+		const step = stepOf(job, stepOfId(id));
+		return !!step && (id === step.id || step.cases.some(c => c.id === id)) && this.goTo(this.wayToStep(t, step, id === step.id ? [] : wayToCase(step, id)));
+	}
+
+	/** The same for a tool call. */
+	revealCall(no: number): boolean {
+		for (const t of this.source?.job.tasks ?? []) {
+			const step = t.steps.find(x => wayToCall(x, no).length);
+			if (step) {
+				return this.goTo(this.wayToStep(t, step, wayToCall(step, no)));
+			}
+			const { before, other } = ownCalls(t);
+			if ([...before, ...other].some(a => a.no === no)) {
+				return this.goTo(inside(this.wayToTask(t), [ownCallsKey(t.id, before.some(a => a.no === no)), callKey(no)]));
+			}
+		}
+		return false;
+	}
+
+	// ----- drawing -----
+
+	private paint(budget = new DrawBudget(this.root.isConnected ? ROWS_PER_DRAW : undefined)): void {
+		const source = this.source;
+		if (!source) {
+			return;
+		}
+		const { job, running } = source;
+		this.drawn = drawingOf(source);
+		this.state = stateOf(this.host.place, job.id);
+		this.screen.job = job;
+		this.screen.live = running && !job.end;
+		this.screen.budget = budget;
+		this.seen.update(job, source.events);
+		setAttrs(this.root, { 'data-job': job.id, 'data-phase': job.phase, 'data-end': job.end?.state ?? '' });
+		// (named by the job: nothing of one job, such as a half typed answer, stays in the view of another one)
+		drawKeyed(this.root, [group(`job ${job.id}`, 'job-parts', this.parts())]);
+		this.nextFrame.value = budget.more ? scheduleAtNextAnimationFrame(getWindow(this.root), () => this.paint()) : undefined;
+	}
+
+	/** A drawing between the press and the click of the mouse could take the pressed element away. */
+	private hold(): void {
+		const win = getWindow(this.root);
+		const store = this.press.value = new DisposableStore();
+		const release = () => {
+			store.clear();
+			// after the click of this press
+			store.add(disposableTimeout(() => {
+				this.press.clear();
+				if (this.source) {
+					this.draw(this.source);
+				}
+			}, 0));
+		};
+		store.add(addDisposableListener(win, EventType.POINTER_UP, release, true));
+		store.add(addDisposableListener(win, 'pointercancel', release, true));
+		// (a press that ends outside of the window)
+		store.add(disposableTimeout(release, 3000));
+	}
+
+	private turn(key: string, open: boolean): void {
+		if (open !== this.screen.isOpen(key) && !this.state.turned.delete(key)) {
+			this.state.turned.add(key);
+		}
+	}
+
+	/** A time that runs: "1:12". */
+	private clock(since: number): HTMLElement {
+		const el = $('span.job-clock', undefined, clockWords(Date.now() - since));
+		if (!this.clocks.size) {
+			this.ticker.cancelAndSet(() => this.tick(), 1000);
+		}
+		this.clocks.set(el, since);
+		return el;
+	}
+
+	private tick(): void {
+		const seen = isDrawable(this.root);
+		for (const [el, since] of this.clocks) {
+			if (!this.root.contains(el)) {
+				this.clocks.delete(el);
+			} else if (seen) {
+				el.textContent = clockWords(Date.now() - since);
+			}
+		}
+		if (!this.clocks.size) {
+			this.ticker.cancel();
+		}
+	}
+
+	private parts(): IKeyedPart[] {
+		const { job } = this.screen;
+		const leaves = leafTasks(job);
+		const several = leaves.length > 1;
+		if (!several || chosen !== 'graph') {
+			this.graph.clear();
+		}
+		return [
+			...this.head(leaves),
+			...openQuestions(job, true).map(q => this.question(q)),
+			...(several ? [this.progress(leaves), this.tools(leaves)] : []),
+			...(several && chosen !== 'tree' ? [chosen === 'graph' ? this.graphArea() : this.pool(leaves)] : [this.tree(leaves)]),
+			...this.use(),
+			...this.history()
+		];
+	}
+
+	// ----- the head -----
+
+	private head(leaves: readonly IJobTask[]): IKeyedPart[] {
+		const { job, live } = this.screen;
+		const { label, why } = jobStateWords(job);
+		const [visual, variant]: readonly [IJobVisual, AccPillVariant] = job.end ? ENDS[job.end.state] : live ? [WORKS, 'accent'] : [INTERRUPTED, 'warning'];
+		const state = job.end || live ? label : NOT_LIVE;
+		const goal = job.goal || job.request;
+		const { openTab } = this.host;
+		return [
+			{
+				key: 'head', sig: sigOf(goal, state, variant),
+				create: () => $('div.job-head', undefined, jobIcon(visual), $('div.job-goal', undefined, `Goal: ${goal}`),
+					named('job-state', accPill(state, variant)), copyButton(this.screen, 'job', 'Copy everything about this work', () => jobPlainText(this.screen.job)))
+			},
+			...(why && job.end?.state !== 'done' ? [linkedPart(this.screen, 'end', 'job-end-why', why)] : []),
+			...(openTab && this.host.place !== 'tab' ? [{ key: 'tab', sig: '', create: () => $('div.job-open-tab', undefined, accLink('Open full view', () => this.host.openTab?.(), 'Open this in a tab of its own')) }] : []),
+			fold(this.screen, { key: 'asked', cls: 'job-asked', sig: '', row: () => [rowWords(['What you asked for'])], body: () => this.asked(leaves) }),
+			// (the first model call says nothing until it is ready)
+			...(live && !job.tasks.length ? [{ key: 'planning', sig: '', create: () => $('div.job-now', undefined, $('div.job-now-line', undefined, jobIcon(WORKS), $('span.job-now-text', undefined, 'Planning the work'), this.clock(Date.parse(job.at)))) }] : [])
+		];
+	}
+
+	private asked(leaves: readonly IJobTask[]): IKeyedPart[] {
+		const s = this.screen;
+		const { job } = s;
+		const only = leaves.length === 1 ? leaves[0] : undefined;
+		const said = new Set(job.requirements.flatMap(r => r.doneWhen));
+		const assumed = openQuestions(job).filter(q => q.assume);
+		const answered = job.questions.filter(q => q.answer !== undefined);
+		return [
+			...job.requirements.map(r => group(`r ${r.id}`, 'job-asked-one', [
+				this.requirementHead(r),
+				...textFact(s, 'quote', 'Your words', r.quote && `"${r.quote}"`),
+				...fact('done', 'Done when', listPart(s, 'lines', r.doneWhen)),
+				...this.requirementWhy(r)
+			])),
+			...(only ? [group('only', 'job-asked-one', [
+				...textFact(s, 'why', 'Why', only.why),
+				...fact('done', 'Done when', listPart(s, 'lines', only.doneWhen.filter(l => !said.has(l))))
+			])] : []),
+			...fact('rules', 'Rules', listPart(s, 'lines', [...job.constraints, ...(commits(job) ? ['The changes are committed to git'] : [])])),
+			...fact('assumed', 'Taken for granted, because it was not said', listPart(s, 'lines', assumed.map(q => `${q.question} ${q.assume}`))),
+			...fact('answered', 'Your answers', listPart(s, 'lines', answered.map(q => `${q.question} ${q.answer}`))),
+			...fact('request', 'Request', [textPart('text', 'job-text.job-request', job.request)])
+		];
+	}
+
+	// ----- questions -----
+
+	private question(q: IJobQuestion): IKeyedPart {
+		const { job, live } = this.screen;
+		const t = job.tasks.length > 1 ? taskOf(job, q.task ?? '') : undefined;
+		const answer = this.state.answers.get(q.id) ?? { text: '' };
+		this.state.answers.set(q.id, answer);
+		const field: IKeyedPart = {
+			key: 'field', sig: '',
+			create: () => {
+				const el = $<HTMLTextAreaElement>('textarea.job-answer', { rows: '2', placeholder: 'Your answer', 'aria-label': `Your answer to: ${q.question}` });
+				el.value = answer.text;
+				el.oninput = () => answer.text = el.value;
+				el.onkeydown = e => {
+					if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+						e.preventDefault();
+						e.stopPropagation();
+						this.send(q, answer);
+					}
+				};
+				return el;
+			},
+			update: el => {
+				const area = el as HTMLTextAreaElement;
+				area.disabled = !!answer.sending;
+				if (area.value !== answer.text) {
+					area.value = answer.text;
+				}
+			}
+		};
+		return group(`question ${q.id}`, 'job-question', [
+			{
+				key: 'text', sig: sigOf(t?.title, q.question),
+				create: () => $('div.job-question-head', undefined, jobIcon({ icon: Codicon.question, tone: 'warn' }), $('div.job-question-words', undefined,
+					$('div.job-question-who', undefined, ...(t ? [...linked(this.screen, t.id), ` ${t.title} waits for your answer`] : ['The work waits for your answer'])),
+					$('div.job-text', undefined, q.question)))
+			},
+			...(this.host.reply ? [
+				field,
+				...(answer.said ? [{ key: 'said', sig: answer.said, create: () => $('div.job-small.job-answer-said', { role: 'status' }, answer.said!) }] : []),
+				{
+					key: 'send', sig: sigOf(live, answer.sending),
+					create: () => {
+						const el = accButton(live ? 'Send answer' : 'Answer and continue', 'primary', { small: true, attrs: { title: 'Cmd+Enter or Ctrl+Enter' } });
+						el.disabled = !!answer.sending;
+						el.onclick = () => this.send(q, answer);
+						return el;
+					}
+				}
+			] : [])
+		], { 'data-question': q.id });
+	}
+
+	private async send(q: IJobQuestion, answer: IAnswer): Promise<void> {
+		if (answer.sending || !answer.text.trim()) {
+			return;
+		}
+		answer.sending = true;
+		answer.said = 'Sending...';
+		this.paint();
+		try {
+			await this.host.reply!(q, answer.text.trim());
+			answer.text = '';
+			answer.said = 'Your answer was sent.';
+		} catch (e) {
+			// (what is typed stays)
+			answer.said = `The answer could not be sent. ${e instanceof Error ? e.message : e}`;
+		}
+		answer.sending = false;
+		if (!this._store.isDisposed) {
+			this.paint();
+		}
+	}
+
+	// ----- how far it is -----
+
+	private progress(leaves: readonly IJobTask[]): IKeyedPart {
+		const { job, live } = this.screen;
+		const line = live ? jobSummaryLine(job) : jobSummaryLine(job).replace(/ (running|analyzing)\b/g, ' interrupted');
+		// (one block per task; more than there is room for: one block per state)
+		const tones = (of: readonly IJobTask[]) => barRuns(of.map(t => taskVisual(t, live).tone));
+		const { dense, runs } = tones(leaves).dense ? tones(POOL.flatMap(state => leaves.filter(t => t.state === state))) : tones(leaves);
+		const now = live ? job.tasks.filter(t => works(t) && (!childrenOf(job, t.id).length || planSteps(t).length)) : [];
+		return group('progress', 'job-progress-part', [
+			group('line', 'job-progress-line', [
+				{
+					key: 'bar', sig: sigOf(runs, line),
+					create: () => $(`div.job-bar${dense ? '.job-bar-dense' : ''}`, { role: 'img', 'aria-label': line },
+						...runs.map(r => $(`span.job-seg.${toneClass(r.cls as JobTone)}`, { style: `flex-grow: ${r.n}` })))
+				},
+				// (one element whose words change: a screen reader says the new ones)
+				{ key: 'words', sig: '', create: () => $('div.job-progress-text', { role: 'status', 'aria-live': 'polite' }), update: el => { if (el.textContent !== line) { el.textContent = line; } } }
+			]),
+			group('now', 'job-now', now.map(t => this.nowLine(t)))
+		]);
+	}
+
+	private nowLine(t: IJobTask): IKeyedPart {
+		const step = currentStep(t);
+		const steps = planSteps(t);
+		const place = step ? `step ${steps.indexOf(step) + 1} of ${steps.length}${steps.length > 1 ? `, ${step.title}` : ''} ` : '';
+		const doing = `(${t.state === 'analyzing' || !step ? 'planning' : activityWords(t, step)})`;
+		const { since } = this.seen.time(t.id, true);
+		return {
+			key: t.id, sig: sigOf(t.title, place, doing, since),
+			create: () => {
+				const el = $<HTMLButtonElement>('button.job-now-line', { type: 'button', 'data-task': t.id }, jobIcon(WORKS),
+					$('span.job-now-text', undefined, idWords(t.id), ` ${t.title}: ${place}${doing}`), ...(since !== undefined ? [this.clock(since)] : []));
+				el.onclick = () => this.reveal(currentStep(t)?.id ?? t.id);
+				return el;
+			}
+		};
+	}
+
+	private tools(leaves: readonly IJobTask[]): IKeyedPart {
+		const count = (state: TaskState) => leaves.filter(t => t.state === state).length;
+		const pill = (state: TaskState | undefined, words: string): IKeyedPart => ({
+			key: state ?? 'all', sig: '',
+			create: () => {
+				const el = named('job-filter', accFilterPill('', false, { 'data-state': state ?? '' }));
+				el.onclick = () => {
+					this.state.filter = this.state.filter === state ? undefined : state;
+					this.paint();
+				};
+				return el;
+			},
+			update: el => {
+				el.textContent = words;
+				el.setAttribute('aria-pressed', String(this.state.filter === state));
+			}
+		});
+		return group('tools', 'job-tools', [
+			group('mode', 'acc-segment.job-mode', MODES.map(([name, words]): IKeyedPart => ({
+				key: name, sig: '',
+				create: () => {
+					const el = $<HTMLButtonElement>('button', { type: 'button', 'data-mode': name }, words);
+					el.onclick = () => {
+						chosen = name;
+						this.paint();
+					};
+					return el;
+				},
+				update: el => el.setAttribute('aria-pressed', String(chosen === name))
+			})), { role: 'group', 'aria-label': 'How the tasks are shown' }),
+			group('filter', 'acc-filter-row', [
+				pill(undefined, `All ${leaves.length}`),
+				...POOL.filter(state => count(state) || this.state.filter === state).map(state => pill(state, `${this.stateLabel(state)} ${count(state)}`))
+			], { role: 'group', 'aria-label': 'Only tasks that are' })
+		]);
+	}
+
+	private stateLabel(state: TaskState): string {
+		return !this.screen.live && (state === 'running' || state === 'analyzing') ? NOT_LIVE : TASK_STATE_LABELS[state];
+	}
+
+	private taskWords(t: IJobTask): IWords {
+		const words = taskStateWords(t);
+		return !this.screen.live && works(t) ? { ...words, label: NOT_LIVE } : words;
+	}
+
+	/** Said when the chosen state has no task any more: the choice of the user stays. */
+	private nothingInFilter(leaves: readonly IJobTask[]): IKeyedPart[] {
+		const { filter } = this.state;
+		return filter && !leaves.some(t => t.state === filter) ? [textPart('nothing', 'job-none', `No task is in the state "${this.stateLabel(filter)}" now.`)] : [];
+	}
+
+	// ----- the tree -----
+
+	private tree(leaves: readonly IJobTask[]): IKeyedPart {
+		const { job } = this.screen;
+		const wanted = job.requirements.length > 1 ? job.requirements : [];
+		if (leaves.length < 2) {
+			const only = leaves[0];
+			const why = only && this.taskWords(only).why;
+			return group('tree', 'job-tree', [
+				...wanted.map(r => group(`r ${r.id}`, 'job-req', [this.requirementHead(r), ...this.requirementWhy(r)], { 'data-req': r.id, 'data-state': r.state })),
+				...(why ? [linkedPart(this.screen, 'why', 'job-small', why)] : []),
+				...(only ? this.work(only) : [])
+			]);
+		}
+		const { filter } = this.state;
+		const shown = (t: IJobTask): boolean => !filter || (childrenOf(job, t.id).length ? childrenOf(job, t.id).some(shown) : t.state === filter);
+		const top = job.tasks.filter(t => t.parent === undefined && shown(t));
+		const first = (t: IJobTask) => wanted.find(r => t.serves.includes(r.id));
+		return group('tree', 'job-tree', [
+			...this.nothingInFilter(leaves),
+			...wanted.flatMap(r => {
+				const rows = top.filter(t => t.serves.includes(r.id)).map(t => first(t) === r ? this.taskRow(t) : this.taskLink(t, `see ${first(t)!.id}`));
+				return rows.length || !filter ? [this.requirementRow(r, rows)] : [];
+			}),
+			...top.filter(t => !first(t)).map(t => this.taskRow(t))
+		]);
+	}
+
+	private requirementRow(r: IJobRequirement, rows: readonly IKeyedPart[]): IKeyedPart {
+		const { job } = this.screen;
+		const visual = REQUIREMENT_VISUALS[r.state];
+		const mine = leafTasks(job).filter(t => t.serves.includes(r.id));
+		const stands = r.state !== 'open' || !mine.length ? requirementWords(r).label : `${mine.filter(t => t.state === 'completed').length} of ${plural(mine.length, 'task')}`;
+		return fold(this.screen, {
+			key: requirementKey(r.id), cls: 'job-req', attrs: { 'data-req': r.id, 'data-state': r.state }, sig: sigOf(r.title, r.state, stands),
+			row: () => [jobIcon(visual), rowWords([idWords(r.id), ` ${r.title}`], [stands])],
+			body: () => [...this.requirementWhy(r), ...rows]
+		});
+	}
+
+	private requirementHead(r: IJobRequirement): IKeyedPart {
+		const { label } = requirementWords(r);
+		const name = this.screen.job.requirements.length > 1 ? [idWords(r.id), ` ${r.title}`] : [r.title];
+		return { key: 'head', sig: sigOf(name.length, r.title, r.state), create: () => $('div.job-asked-head', undefined, jobIcon(REQUIREMENT_VISUALS[r.state]), rowWords(name, [label])) };
+	}
+
+	private requirementWhy(r: IJobRequirement): IKeyedPart[] {
+		return [
+			...(r.why ? [linkedPart(this.screen, 'why', 'job-small', r.why)] : []),
+			...(r.missing ? [linkedPart(this.screen, 'missing', 'job-small.job-missing', `Missing: ${r.missing}`)] : [])
+		];
+	}
+
+	private taskLink(t: IJobTask, where: string): IKeyedPart {
+		const visual = taskVisual(t, this.screen.live);
+		return {
+			key: `see ${t.id}`, sig: sigOf(t.title, visual, where), row: true,
+			create: () => $('div.job-task-link', undefined, jobIcon(visual), rowWords([idWords(t.id), ` ${t.title} (`, accLink(where, () => this.reveal(t.id)), ')']))
+		};
+	}
+
+	private taskRow(t: IJobTask): IKeyedPart {
+		const visual = taskVisual(t, this.screen.live);
+		const { label, why } = this.taskWords(t);
+		const steps = planSteps(t);
+		const step = currentStep(t);
+		const parts = childrenOf(this.screen.job, t.id);
+		const at = !works(t) ? '' : step && steps.length > 1 ? `step ${steps.indexOf(step) + 1} of ${steps.length}`
+			: parts.length ? `${parts.filter(p => p.state === 'completed').length} of ${parts.length} parts done` : '';
+		const stands: Toned | string = visual.tone === 'warn' || visual.tone === 'bad' ? [label, visual.tone] : label;
+		return fold(this.screen, {
+			key: taskKey(t.id), cls: 'job-task', attrs: { 'data-task': t.id, 'data-state': t.state }, sig: sigOf(t.title, visual, stands, why, at),
+			row: () => [jobIcon(visual), rowWords([idWords(t.id), ` ${t.title}`], at ? [stands, at] : [stands], why ? linked(this.screen, why) : [])],
+			body: () => this.taskBody(t)
+		});
+	}
+
+	// ----- a task, opened -----
+
+	private taskBody(t: IJobTask): IKeyedPart[] {
+		return [group('facts', 'job-facts', this.taskFacts(t)), ...this.work(t)];
+	}
+
+	private taskFacts(t: IJobTask): IKeyedPart[] {
+		const s = this.screen;
+		const waiting = s.job.tasks.filter(x => x.needs.some(n => n.on === t.id && n.state === 'open')).map(x => x.id);
+		const time = this.time(t);
+		return [
+			...textFact(s, 'why', 'Why', t.why),
+			...fact('done', 'Done when', listPart(s, 'lines', t.doneWhen)),
+			// (what it really changed, as soon as that is known)
+			...fact('files', 'Files', t.files.length ? filesPart(s, t.files) : listPart(s, 'lines', t.changes.map(c => c === 'unknown' ? 'Not known yet' : c))),
+			...fact('needs', 'Needs', listPart(s, 'lines', t.needs.map(n => `${needWords(n)}: ${{ met: 'there', open: 'not yet', not_met: 'not there' }[n.state]}${n.why ? ` (${n.why})` : ''}`))),
+			...fact('gives', 'Gives', listPart(s, 'lines', t.gives.map(g => `${g}: ${t.artifacts.some(a => a.name === g) ? 'there' : 'not yet'}`))),
+			...textFact(s, 'priority', 'Priority', waiting.length ? `${waiting.length === 1 ? '1 task waits' : `${waiting.length} tasks wait`} for this one: ${waiting.join(', ')}` : undefined),
+			...fact('time', 'Time', time ? [{ key: 'time', ...time }] : []),
+			...textFact(s, 'use', 'Model use', t.use.calls ? tokenWords(t.use) : undefined)
+		];
+	}
+
+	private time(t: IJobTask): { readonly sig: string; create(): HTMLElement } | undefined {
+		const { ms, since } = this.seen.time(t.id, this.screen.live);
+		return since !== undefined ? { sig: `since ${since}`, create: () => this.clock(since) } : ms ? { sig: String(ms), create: () => $('span', undefined, formatRunDuration(ms)) } : undefined;
+	}
+
+	/** What was done for a task: its steps, what was tried before, its parts and its result. */
+	private work(t: IJobTask): IKeyedPart[] {
+		const s = this.screen;
+		const { job, live } = s;
+		const plan = currentPlan(t);
+		const earlier = t.plans.filter(p => p !== plan);
+		const parts = childrenOf(job, t.id);
+		const { before, other } = ownCalls(t);
+		const calls = (first: boolean, title: string, of: readonly IJobAction[]) => of.length ? [fold(s, {
+			key: ownCallsKey(t.id, first), cls: 'job-own-calls', sig: String(of.length), row: () => [rowWords([`${title} (${of.length})`])], body: () => of.map(a => callRow(s, a))
+		})] : [];
+		// (the result of a single step is its report, which stands there already)
+		const result = t.result?.trim() && !(planSteps(t).length === 1 && planSteps(t)[0].attempts.at(-1)?.report?.text.trim() === t.result.trim()) ? t.result : '';
+		return [
+			...calls(true, 'Looked at before planning', before),
+			...(plan ? [group(`plan ${plan.v}`, 'job-plan', [
+				...(earlier.length ? [linkedPart(s, 'head', 'job-plan-head', `Plan ${plan.v}${plan.differs ? `: ${plan.differs}` : ''}`)] : []),
+				...planSteps(t, plan).map((x, i) => stepRow(s, t, x, `Step ${i + 1}`))
+			], { 'data-v': String(plan.v), 'data-row': planKey(t.id, plan.v) })] : parts.length ? [] : [textPart('no plan', 'job-none', live && t.state === 'analyzing' ? 'The steps are being planned' : 'No steps yet')]),
+			...calls(false, 'Other calls, outside the steps', other),
+			...(earlier.length ? [fold(s, {
+				key: plansKey(t.id), cls: 'job-plans', sig: String(earlier.length), row: () => [rowWords([`Earlier plans (${earlier.length})`])],
+				body: () => earlier.map(p => this.earlierPlan(t, p))
+			})] : []),
+			...parts.map(p => this.taskRow(p)),
+			...(result ? [fold(s, {
+				key: `o:${t.id}`, cls: 'job-result', sig: '',
+				row: () => [rowWords(['Result'], [copyButton(s, `result ${t.id}`, 'Copy the whole result', () => t.result)])],
+				body: () => [textPart('text', 'job-text.job-result-text', result)]
+			})] : [])
+		];
+	}
+
+	private earlierPlan(t: IJobTask, p: IJobPlan): IKeyedPart {
+		const s = this.screen;
+		const next = t.plans.find(x => x.v > p.v);
+		const steps = planSteps(t, p);
+		return fold(s, {
+			key: planKey(t.id, p.v), cls: 'job-plan', attrs: { 'data-v': String(p.v) }, sig: sigOf(steps.length, next?.why),
+			row: () => [rowWords([idWords(`Plan ${p.v}`)], [plural(steps.length, 'step'), formatClockTime(Date.parse(p.at))], next?.why ? linked(s, `Given up: ${next.why}`) : [])],
+			body: () => [
+				...textFact(s, 'differs', 'Different', next?.differs),
+				...textFact(s, 'basis', 'Rests on', next?.basis),
+				...steps.map((x, i) => {
+					// a finished step that a later plan kept is shown there, with everything in it
+					const later = t.plans.some(q => q.v > p.v && q.steps.includes(x.id));
+					return later ? {
+						key: x.id, sig: x.title,
+						create: () => $('div.job-task-link', undefined, rowWords([idWords(`Step ${i + 1}`), ` ${x.title}`], [accLink('kept in the next plan', () => this.reveal(x.id))]))
+					} : stepRow(s, t, x, `Step ${i + 1}`);
+				})
+			]
+		});
+	}
+
+	// ----- the list -----
+
+	private pool(leaves: readonly IJobTask[]): IKeyedPart {
+		const { filter } = this.state;
+		return group('list', 'job-pool', [
+			{ key: 'columns', sig: '', create: () => $('div.job-pool-columns', { 'aria-hidden': 'true' }, $('div.job-words', undefined, ...['Task', 'Waiting', 'Steps', 'Time', 'Tokens', 'Results'].map(c => $('span', undefined, c)))) },
+			...this.nothingInFilter(leaves),
+			...POOL.filter(state => !filter || filter === state).flatMap(state => {
+				const tasks = leaves.filter(t => t.state === state);
+				return tasks.length ? [group(state, 'job-pool-group', [
+					textPart('head', 'job-pool-head', `${this.stateLabel(state)} (${tasks.length})`),
+					...tasks.map(t => this.poolRow(t))
+				], { 'data-state': state })] : [];
+			})
+		]);
+	}
+
+	private poolRow(t: IJobTask): IKeyedPart {
+		const { job, live } = this.screen;
+		const visual = taskVisual(t, live);
+		const steps = planSteps(t);
+		const needs = isEnded(t) ? [] : openNeeds(t).map(n => n.on);
+		const waiting = job.tasks.filter(x => x.needs.some(n => n.on === t.id && n.state === 'open')).length;
+		const { why } = this.taskWords(t);
+		const time = this.time(t);
+		const waits = needs.length ? `waits for ${needs.join(', ')}` : t.blocker?.kind === 'user' ? 'waits for you' : waiting ? waiting === 1 ? '1 task waits for it' : `${waiting} tasks wait for it` : '';
+		const done = steps.length ? `${steps.filter(x => FINISHED_STEPS.includes(x.state)).length} of ${steps.length}` : '';
+		const tokens = t.use.calls ? formatTokens(t.use.input + t.use.output) : '';
+		const results = t.artifacts.length ? String(t.artifacts.length) : '';
+		// (the words around a number are only needed where no column says them)
+		const cell = (name: string, value: string | HTMLElement, unit = '') => $(`span.job-cell`, { 'data-cell': name }, value, ...(unit && value ? [$('span.job-unit', undefined, unit)] : []));
+		return fold(this.screen, {
+			key: taskKey(t.id), cls: 'job-task', attrs: { 'data-task': t.id, 'data-state': t.state }, sig: sigOf(t.title, visual, waits, done, time?.sig, tokens, results),
+			row: () => [jobIcon(visual), $('div.job-words', undefined,
+				$('span.job-title', undefined, idWords(t.id), ` ${t.title}`),
+				cell('waits', waits), cell('steps', done, steps.length === 1 ? ' step done' : ' steps done'), cell('time', time?.create() ?? ''), cell('tokens', tokens, ' tokens'), cell('results', results, results === '1' ? ' result' : ' results'))],
+			body: () => [...(why ? [linkedPart(this.screen, 'why', 'job-small', why)] : []), ...this.taskBody(t)]
+		});
+	}
+
+	// ----- the graph -----
+
+	private graphArea(): IKeyedPart {
+		const { job, live } = this.screen;
+		const picked = this.state.selected !== undefined ? taskOf(job, this.state.selected) : undefined;
+		return group('graph', 'job-graph-area', [
+			{
+				key: 'graph', sig: '',
+				create: () => {
+					const el = $('div.job-graph-host');
+					this.graph.value = new JobGraphView(el, {
+						compact: this.host.place !== 'tab',
+						onSelect: id => {
+							this.state.selected = id;
+							this.paint();
+						}
+					});
+					return el;
+				},
+				update: () => this.graph.value?.draw(job, { selected: picked?.id, filter: this.state.filter, running: live })
+			},
+			...(picked ? [group(`d ${picked.id}`, 'job-detail', [this.detailHead(picked), ...this.taskBody(picked)], { 'data-row': detailKey(picked.id) })] : [])
+		]);
+	}
+
+	private detailHead(t: IJobTask): IKeyedPart {
+		const visual = taskVisual(t, this.screen.live);
+		const { label, why } = this.taskWords(t);
+		return { key: 'head', sig: sigOf(t.title, visual, label, why), create: () => $('div.job-detail-head', undefined, jobIcon(visual), rowWords([idWords(t.id), ` ${t.title}`], [label], why ? linked(this.screen, why) : [])) };
+	}
+
+	// ----- model use, history -----
+
+	private use(): IKeyedPart[] {
+		const { job } = this.screen;
+		const all = totalUse(job);
+		if (!all.calls) {
+			return [];
+		}
+		const rows = JOB_ROLES.filter(r => job.use[r].calls).map((r): readonly [string, string, ITokenUse] => [ROLE_LABELS[r], this.seen.modelsOf(r).join(', ') || (job.model ?? ''), job.use[r]]);
+		const lines = [...rows, ...(rows.length > 1 ? [['Together', '', all] as const] : [])];
+		return [fold(this.screen, {
+			key: 'use', cls: 'job-use', sig: sigOf(all), row: () => [rowWords(['Model use'], [tokenWords(all)])],
+			body: () => [{
+				key: 'table', sig: sigOf(lines),
+				create: () => $('table.job-use-table', undefined,
+					$('thead', undefined, $('tr', undefined, ...['Role', 'Model', 'Calls', 'Tokens in', 'Tokens out', 'Time'].map(h => $('th', { scope: 'col' }, h)))),
+					$('tbody', undefined, ...lines.map(([role, model, u]) => $('tr', undefined, $('th', { scope: 'row' }, role), $('td', undefined, model),
+						...[String(u.calls), formatTokens(u.input), formatTokens(u.output), formatRunDuration(u.ms)].map(v => $('td.job-number', undefined, v))))))
+			}]
+		})];
+	}
+
+	private history(): IKeyedPart[] {
+		const { lines } = this.seen;
+		return lines ? [fold(this.screen, {
+			key: 'history', cls: 'job-history', sig: String(lines), row: () => [rowWords(['History'], [`${lines} ${lines === 1 ? 'entry' : 'entries'}`])], body: () => this.historyLines()
+		})] : [];
+	}
+
+	private historyLines(): IKeyedPart[] {
+		const { job } = this.screen;
+		const { events } = this.source!;
+		const all = this.screen.isOpen('history:all');
+		const lines: IKeyedPart[] = [];
+		for (let i = events.length - 1; i >= 0 && (all || lines.length < NEWEST_LINES); i--) {
+			const ev = events[i];
+			const line = historyLine(job, ev);
+			if (line) {
+				lines.push({ key: String(i), sig: sigOf(line), row: true, create: () => this.historyLine(ev, line) });
+			}
+		}
+		const earlier = this.seen.lines - lines.length;
+		return [
+			...(earlier > 0 ? [{ key: 'earlier', sig: String(earlier), create: () => accLink(`Show the ${earlier} earlier ones`, () => this.screen.setOpen('history:all', true)) }] : []),
+			...lines.reverse()
+		];
+	}
+
+	private historyLine(ev: JobEvent, line: IHistoryLine): HTMLElement {
+		const place = placeOf(ev);
+		const words = [$('span.job-history-time', { title: formatAbsoluteRunTime(ev.at) }, formatClockTime(Date.parse(ev.at))), jobIcon(HISTORY_VISUALS[line.kind]), $('span.job-history-text', undefined, line.text)];
+		if (!place) {
+			return $('div.job-history-line', { 'data-kind': line.kind }, ...words);
+		}
+		const el = $<HTMLButtonElement>('button.job-history-line', { type: 'button', 'data-kind': line.kind }, ...words);
+		el.onclick = () => this.reveal(place);
+		return el;
+	}
+
+	// ----- going to a place -----
+
+	private goTo({ open, at }: IWay): boolean {
+		open.forEach(key => this.turn(key, true));
+		this.paint(new DrawBudget());
+		if (at === undefined) {
+			this.root.scrollIntoView({ block: 'nearest' });
+			return true;
+		}
+		const el = findRow(this.root, at);
+		if (!el) {
+			return false;
+		}
+		// (its row, not its middle: an open one can be higher than the window)
+		(isHTMLElement(el.firstElementChild) ? el.firstElementChild : el).scrollIntoView({ block: 'center' });
+		const store = this.target.value = new DisposableStore();
+		el.classList.add('job-target');
+		store.add(toDisposable(() => el.classList.remove('job-target')));
+		store.add(disposableTimeout(() => this.target.clear(), TARGET_MS));
+		return true;
+	}
+
+	private wayToRequirement(id: string): IWay {
+		const { job } = this.source!;
+		if (job.requirements.length < 2 || leafTasks(job).length < 2) {
+			return { open: ['asked'], at: 'asked' };
+		}
+		chosen = 'tree';
+		this.state.filter = undefined;
+		return { open: [requirementKey(id)], at: requirementKey(id) };
+	}
+
+	/** Makes the task seen in the way the tasks are shown now; the tree has all of them. */
+	private wayToTask(t: IJobTask): IWay {
+		const { job } = this.source!;
+		if (leafTasks(job).length < 2) {
+			return { open: [] };
+		}
+		const leaf = !childrenOf(job, t.id).length;
+		if (!leaf || t.state !== this.state.filter) {
+			this.state.filter = undefined;
+		}
+		if (chosen === 'graph' && (leaf || t.join)) {
+			this.state.selected = t.id;
+			return { open: [], at: detailKey(t.id) };
+		}
+		if (chosen === 'list' && leaf) {
+			return { open: [taskKey(t.id)], at: taskKey(t.id) };
+		}
+		chosen = 'tree';
+		const line = [t];
+		for (let up = taskOf(job, t.parent ?? ''); up; up = taskOf(job, up.parent ?? '')) {
+			line.unshift(up);
+		}
+		const wanted = job.requirements.find(r => line[0].serves.includes(r.id));
+		return { open: [...(wanted ? [requirementKey(wanted.id)] : []), ...line.map(x => taskKey(x.id))], at: taskKey(t.id) };
+	}
+
+	private wayToPlan(t: IJobTask, plan: IJobPlan): IWay {
+		const key = planKey(t.id, plan.v);
+		return inside(this.wayToTask(t), plan === currentPlan(t) ? [] : [plansKey(t.id), key], key);
+	}
+
+	/** `more`: the rows inside of the step. */
+	private wayToStep(t: IJobTask, step: IJobStep, more: readonly string[]): IWay {
+		const plan = t.plans.filter(p => p.steps.includes(step.id)).at(-1);
+		return inside(plan ? this.wayToPlan(t, plan) : this.wayToTask(t), [stepKey(step.id), ...more]);
+	}
+}
+
+/** The way to a place inside of another one. */
+function inside(way: IWay, open: readonly string[], at = open[open.length - 1]): IWay {
+	return { open: [...way.open, ...open], at };
+}
+
+const drawingOf = (s: IJobViewSource) => `${objectSig(s.job)} ${s.version} ${s.running} ${chosen}`;
+
+function named<T extends HTMLElement>(cls: string, el: T): T {
+	el.classList.add(cls);
+	return el;
+}
+
+/** "0:08", "12:40", "1:02:03" */
+function clockWords(ms: number): string {
+	const s = Math.max(0, Math.floor(ms / 1000));
+	const two = (n: number) => String(n).padStart(2, '0');
+	return s < 3600 ? `${Math.floor(s / 60)}:${two(s % 60)}` : `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+}
+
+const commits = (job: IJob & { readonly commits?: boolean }) => !!job.commits;
+
+/** The calls of a task that belong to no step: looking around before there was a plan, a commit at the end. */
+function ownCalls(t: IJobTask & { readonly actions?: readonly IJobAction[] }): { readonly before: readonly IJobAction[]; readonly other: readonly IJobAction[] } {
+	const own = t.actions ?? [];
+	const first = Math.min(...t.steps.flatMap(s => s.attempts.flatMap(a => a.actions.map(x => x.no))));
+	return { before: own.filter(a => a.no < first), other: own.filter(a => a.no > first) };
+}
+
+/** The task, step or requirement an event is about. */
+function placeOf(ev: JobEvent): string | undefined {
+	switch (ev.e) {
+		case 'req': case 'req_state': case 'task': case 'step': case 'step_state': return ev.id;
+		case 'task_state': case 'split': case 'need': case 'blocker': case 'unblocked': case 'plan': case 'artifact': case 'result': case 'question': return ev.task;
+		case 'case': case 'case_before': case 'case_out': return stepOfId(ev.id);
+		case 'attempt': case 'report': case 'changed': case 'checking': case 'got': case 'judge': return ev.on;
+		case 'use': return ev.on ?? ev.task;
+		default: return undefined;
+	}
+}
+
+/** The row with this name, as it is on the screen now. */
+function findRow(in_: Element, key: string): HTMLElement | undefined {
+	for (const el of in_.children) {
+		const found = isHTMLElement(el) && el.dataset.row === key ? el : findRow(el, key);
+		if (found) {
+			return found;
+		}
+	}
+	return undefined;
+}

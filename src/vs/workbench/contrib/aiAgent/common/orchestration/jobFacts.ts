@@ -1,0 +1,335 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
+import { IAgentToolCall, IAgentToolOutcome } from '../agentLoop.js';
+import { fileChangeItem, IAiAgentChange } from '../aiAgentChanges.js';
+import { READ_FILE_TOOL, RUN_COMMAND_TOOL, unifiedDiff } from '../codingTools.js';
+import { callWorked, changesText } from '../deliveryCheck.js';
+import { IFileBeforeAfter, isSameFile } from '../fileProgress.js';
+import { someNames } from '../restorePoints.js';
+import { IChangeCalls, RunEvidence } from '../runEvidence.js';
+import { compactBlobsForAi, prepareToolResultForModel } from '../toolResultFit.js';
+import { IJob, IJobAction } from './jobModel.js';
+import { changedNames as names } from './jobText.js';
+
+/*
+ * AI-07: what the tool calls of a job really did and gave, per task, kept while the job runs. The Verifier and the Judge
+ * read this instead of what the Executor says, and the words they give as proof are looked up in it.
+ *
+ * The form of the texts was measured with our own model (jobs repository, docs/agent_engine/tools/check_accuracy.py):
+ * change it only together with a new measurement.
+ */
+
+export interface IJobFact {
+	/** The number of the call in the job. */
+	readonly no: number;
+	readonly tool: string;
+	/** What it was made on (callWords). */
+	readonly call: string;
+	/** What it gave, to be read. */
+	readonly text: string;
+	readonly ok: boolean;
+	readonly readOnly: boolean;
+	/** The names of the files, tickets, commits ... that are new or have a new content. */
+	readonly changed: readonly string[];
+	/** The command or ticket run that passed. */
+	readonly passed?: string;
+}
+
+interface IFact extends IJobFact {
+	readonly task: string;
+	/** How a command ended ("exit code 1"), or a call of an earlier round that did not work. */
+	readonly ended?: string;
+	/** Of an earlier round: what it gave is not known any more. */
+	readonly earlier?: boolean;
+	/** The file a read tool was called on. */
+	readonly read?: string;
+	/** It was not run: the model has the same result already. */
+	readonly repeat: boolean;
+	/** The paths of the changed files. */
+	readonly files: readonly string[];
+	/** The text as quotes are looked up in it (made once: a run may have thousands of calls). */
+	readonly keys: readonly string[];
+}
+
+const oneLine = (t: string) => t.replace(/\s+/g, ' ').trim();
+const clip = (t: string, max: number) => t.length > max ? `${t.slice(0, max - 3)}...` : t;
+const shortName = (tool: string) => tool.replace(/^anyagent_/, '');
+
+// ----- what a call was made on, and what it gave -----
+
+/** What a call was made on, in a few words: the command, the file and its lines, what was looked for, the ticket. Never all of its arguments. */
+export function callWords(call: Pick<IAgentToolCall, 'args'>): string {
+	const args = call.args ?? {};
+	const word = (v: unknown) => typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '';
+	const first = (...names: readonly string[]) => names.map(n => word(args[n])).find(w => w) ?? '';
+	const command = first('command', 'cmd');
+	const path = first('path', 'file_path', 'file');
+	const query = first('query');
+	if (command) {
+		return command;
+	}
+	if (query) {
+		const where = first('folder') || path;
+		return `"${query}"${where ? ` in ${where}` : ''}`;
+	}
+	if (path) {
+		const from = first('start_line');
+		const to = first('end_line');
+		return [path, first('symbol') || (from || to ? `lines ${from || 1}-${to || 'end'}` : '')].filter(Boolean).join(' ');
+	}
+	// (a long value is a text the call writes)
+	const values = Object.values(args).map(v => v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v).join(', ') : word(v));
+	return clip(values.filter(w => w && w.length <= 80 && !w.includes('\n')).join(', '), 200);
+}
+
+const unescaped = (json: string) => json.replace(/\\([\\"n])/g, (_, c) => c === 'n' ? '\n' : c);
+
+/** The result of a call to be read. Our tools answer with JSON, whose escapes (\n, \") would glue words together, so its texts are taken out. */
+function readable(raw: string): { readonly text: string; readonly ended?: string } {
+	let json: unknown;
+	try {
+		json = JSON.parse(raw);
+	} catch { /* plain text, or the start of a long JSON */ }
+	if (!json || typeof json !== 'object' || Array.isArray(json)) {
+		const text = prepareToolResultForModel(raw).text.trim();
+		return { text: !json && text.startsWith('{') ? unescaped(text) : text };
+	}
+	const { success: _success, ...o } = compactBlobsForAi(json as Record<string, unknown>);
+	const status = typeof o.status === 'string' ? o.status : '';
+	// (a command that was stopped has no exit code of its own)
+	const ended = typeof o.exit_code !== 'number' ? undefined : !status || /^(?:succeeded|failed)/.test(status) ? `exit code ${o.exit_code}` : status;
+	const texts = ['error', 'content', 'text', 'stdout', 'stderr'].map(k => o[k]).filter((t): t is string => typeof t === 'string' && !!t.trim()).map(t => t.trimEnd());
+	const lists = ['matches', 'entries'].map(k => o[k]).filter(l => Array.isArray(l)).map(l => l.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join('\n') || '(nothing found)');
+	const parts = [...(ended ? [ended] : []), ...texts, ...lists];
+	return { text: prepareToolResultForModel(parts.length ? parts.join('\n') : unescaped(JSON.stringify(o, undefined, 1))).text, ...(ended ? { ended } : {}) };
+}
+
+// ----- the texts -----
+
+/** The start and the end of a long text. */
+function cut(text: string, max: number): string {
+	const t = text.trim();
+	return t.length <= max ? t : `${t.slice(0, Math.floor(max * 0.6))}\n[cut: ${t.length - max} more characters]\n${t.slice(t.length - Math.floor(max * 0.4))}`;
+}
+const CUT_MARK = 45;
+
+/** How much of each text is shown: the short ones whole, the long ones share the rest. */
+function shares(sizes: readonly number[], max: number): number[] {
+	const out: number[] = [];
+	let left = max;
+	sizes.map((size, i) => ({ size, i })).sort((a, b) => a.size - b.size).forEach(({ size, i }, k) => {
+		out[i] = Math.max(0, Math.min(size, Math.floor(left / (sizes.length - k))));
+		left -= out[i];
+	});
+	return out;
+}
+
+/** So many of the newest entries fit (at least one). */
+function newestThatFit(sizes: readonly number[], max: number): number {
+	let count = 0;
+	for (let left = max; count < sizes.length && (left -= sizes[sizes.length - 1 - count]) >= 0; count++) { /* the next one */ }
+	return Math.max(1, count);
+}
+
+const headOf = (f: IFact) => `${shortName(f.tool)} ${clip(oneLine(f.call), 400)}`.trim();
+const NAMES = 12;
+
+function didLine(f: IFact): string {
+	const changed = f.changed.length ? `changed: ${someNames(f.changed, NAMES)}` : '';
+	return `${f.no}. ${headOf(f)} -> ${f.ok || f.ended ? [f.ended ?? 'ok', changed].filter(Boolean).join(', ') : `FAILED, ${changed || 'nothing changed'}: ${oneLine(f.text).slice(0, 200)}`}`;
+}
+
+/** The same with what the call gave: the start and the end, where the output of a program says how it went. */
+function lastLine(f: IFact): string {
+	const own = f.changed.length > 0 && f.tool !== RUN_COMMAND_TOOL;
+	const head = `${f.no}. ${f.changed.length ? `CHANGED ${someNames(f.changed, NAMES)} with ` : ''}${own ? shortName(f.tool) : headOf(f)}`;
+	if (f.repeat) {
+		return `${head} -> not run again: the same was read before`;
+	}
+	const gave = own && f.ok ? '' : f.text.replace(/^exit code 0(?:\n|$)/, '').split('\n').map(oneLine).filter(Boolean).join('; ');
+	const words = gave.length > 300 ? `${gave.slice(0, 120)} ... ${gave.slice(-175)}` : gave;
+	return `${head} -> ${f.earlier ? f.ended ?? 'ok' : `${f.ok ? 'ok' : 'FAILED'}${words ? `: ${words}` : ''}`}`;
+}
+
+/** The changed files with their diffs (`files`: IJobPoints.since), within `max`; empty: nothing differs. */
+export function diffsText(files: readonly IFileBeforeAfter[], max: number): string {
+	const items = files.map(f => fileChangeItem(f.path, f.before, f.after, '', unifiedDiff(f.path, f.before, f.after), f.path)).filter((x): x is IAiAgentChange => !!x);
+	return items.length ? changesText(items, max).text : '';
+}
+
+// ----- are these words really there? -----
+
+/** Letters and digits only: a quote may differ in spaces, marks and capitals. */
+const key = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+/** A read file has line numbers, which a quote may leave out. */
+const unnumbered = (t: string) => t.replace(/^[ \t]*\d+: /gm, '');
+const keysOf = (t: string) => [...new Set([key(unnumbered(t)), key(t)])];
+/** Long enough to be there only when it was copied: 8 letters or digits; a Chinese character says about as much as 3 of them. */
+const isLong = (k: string) => [...k].reduce((n, c) => n + (c >= '\u3400' && c <= '\u9fff' ? 3 : 1), 0) >= 8;
+/** What stands between several quotes that a model wrote as one. */
+const BETWEEN = /\.{3}|\u2026|\n|\s\/\s|[;\uff1b|\u2192\u3002\uff1a]|->|["\u201c\u201d\u300c\u300d`()\uff08\uff09]|,\s|[\u3001\uff0c]|\s\d+\.\s/;
+
+interface ISource {
+	readonly text: string;
+	readonly keys: readonly string[];
+}
+
+/** One long piece of the words is enough; when all are short ("8086"), each must be there as a word of its own. */
+function isShown(words: string, sources: readonly ISource[]): boolean {
+	const said = unnumbered(words);
+	const has = (k: string) => isLong(k) && sources.some(s => s.keys.some(x => x.includes(k)));
+	if (has(key(said))) {
+		return true;
+	}
+	const pieces = said.split(BETWEEN).map(p => p.trim()).filter(p => key(p));
+	if (pieces.some(p => isLong(key(p)))) {
+		return pieces.some(p => has(key(p)));
+	}
+	const texts = sources.map(s => unnumbered(s.text).toLowerCase());
+	return pieces.length > 0 && pieces.every(p => {
+		const word = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExpCharacters(p.toLowerCase())}(?![\\p{L}\\p{N}_])`, 'u');
+		return texts.some(t => word.test(t));
+	});
+}
+
+// ----- the facts of a job -----
+
+const lastPart = (path: string) => path.split(/[\\/]/).pop() ?? path;
+
+/** How a call of an earlier round ended, when it did not work: more is not known. */
+const ENDED: Readonly<Record<IJobAction['state'], string | undefined>> = { ok: undefined, failed: 'failed', blocked: 'not run', running: 'interrupted' };
+
+/** At least so much of a result is shown, else it is left out. */
+const LEAST = 400;
+
+export class JobFacts {
+	private readonly facts: IFact[] = [];
+	private readonly evidence: RunEvidence;
+
+	constructor(windows = false) {
+		this.evidence = new RunEvidence(windows);
+	}
+
+	/** Continue: what the rounds before did, as the job knows it (what the calls gave is not in it). `readOnly`: whether a tool only reads. */
+	earlier(job: IJob, readOnly: (tool: string) => boolean): void {
+		for (const task of job.tasks) {
+			const attempts = task.steps.flatMap(s => s.attempts);
+			const paths = [...new Set(attempts.flatMap(a => a.files.map(f => f.path)))];
+			for (const a of attempts.flatMap(x => x.actions)) {
+				const changed = a.changed ?? [];
+				// (a job that was read again has the names of the changed files only: the lists of the attempts have the paths)
+				const files = [...new Set(changed.flatMap(name => {
+					const known = paths.filter(p => isSameFile(p, name));
+					return known.length || lastPart(name) === name ? known : [name];
+				}))];
+				const reads = !changed.length && readOnly(a.tool);
+				const ended = ENDED[a.state];
+				this.facts.push({ task: task.id, no: a.no, tool: a.tool, call: a.on, text: '', readOnly: reads, ok: a.state === 'ok', changed: names(changed), files, repeat: false, keys: [], earlier: true, ...(ended ? { ended } : {}) });
+				this.evidence.record({ tool: a.tool, args: a.tool === RUN_COMMAND_TOOL ? { command: a.on } : { path: a.on }, text: '', failed: a.state !== 'ok', readOnly: reads, files: files.length ? files : changed });
+			}
+		}
+	}
+
+	/** What was changed, what failed and was not done again: to tell whether a sentence about the work is true. */
+	calls(): IChangeCalls {
+		return this.evidence.calls();
+	}
+
+	/** A call of an Executor and what came back. A call that was refused or failed is a fact too. */
+	add(task: string, call: IAgentToolCall, outcome: IAgentToolOutcome, no: number, readOnly: boolean): void {
+		const { text, ended } = readable(outcome.text);
+		const files = outcome.changedFiles ?? [];
+		const words = callWords(call);
+		const read = call.args?.path;
+		this.evidence.record({ tool: call.name, args: call.args ?? {}, text: outcome.text, failed: !!outcome.isError || !!outcome.blocked || !!outcome.notRun, readOnly, files, commits: outcome.commits });
+		this.facts.push({
+			task, no, tool: call.name, call: words, text, readOnly,
+			ok: callWorked(outcome.text, !!outcome.isError) && !outcome.blocked && !outcome.notRun && !outcome.commandFailed && !call.argsProblem,
+			changed: outcome.made?.length ? outcome.made : files.length ? files : outcome.realChange ? [words || shortName(call.name)] : [],
+			files, repeat: outcome.notRun?.by === 'skipped', keys: keysOf(text),
+			...(ended ? { ended } : {}), ...(call.name === READ_FILE_TOOL && typeof read === 'string' ? { read } : {}), ...(outcome.passed ? { passed: outcome.passed } : {})
+		});
+	}
+
+	/** In the order of the calls (undefined: of all tasks). */
+	of(task?: string): readonly IJobFact[] {
+		return this.list(task);
+	}
+
+	private list(task: string | undefined, repeats = false): IFact[] {
+		return this.facts.filter(f => (task === undefined || f.task === task) && (repeats || !f.repeat)).sort((a, b) => a.no - b.no);
+	}
+
+	/** "What the run did", one line a call. Too long: the calls that only read are counted, then the oldest go. */
+	did(task: string | undefined, max: number): string {
+		const all = this.list(task);
+		if (!all.length) {
+			return 'Nothing: no tool was called and nothing was changed.';
+		}
+		const whole = all.map(didLine).join('\n');
+		if (whole.length <= max) {
+			return whole;
+		}
+		const work = all.filter(f => !f.readOnly);
+		const lines = (work.length ? work : all).map(didLine);
+		const count = newestThatFit(lines.map(l => l.length + 1), max - 80);
+		return [
+			...(count < lines.length ? [`[cut: ${lines.length - count} earlier calls]`] : []), ...lines.slice(-count),
+			...(lines.length < all.length ? [`(${all.length - lines.length} calls that only read are not listed)`] : [])
+		].join('\n');
+	}
+
+	/** What the calls gave, the newest first. (What a change answers says nothing: its diff shows it.) */
+	gave(task: string | undefined, max: number): string {
+		const calls = this.list(task).filter(f => !(f.changed.length && f.ok && f.tool !== RUN_COMMAND_TOOL));
+		const all = calls.filter(f => !f.earlier);
+		const lost = calls.length - all.length;
+		const lostLine = lost ? [`[what ${lost} ${lost === 1 ? 'call' : 'calls'} of earlier rounds gave is not known any more]`] : [];
+		// the same call with the same result: the newest one says it
+		const newest = new Map(all.map(f => [`${f.tool}\n${f.call}\n${f.text}`, f]));
+		const got = all.filter(f => newest.get(`${f.tool}\n${f.call}\n${f.text}`) === f);
+		if (!got.length) {
+			return lostLine[0] ?? '(nothing)';
+		}
+		const most = max - 40 - (lost ? 80 : 0);
+		const heads = got.map(f => `--- ${f.no}. ${headOf(f)}${this.isOld(f) ? ' (before it was changed)' : ''}`);
+		const count = newestThatFit(got.map((f, i) => heads[i].length + CUT_MARK + Math.min(f.text.length, LEAST)), most);
+		const shown = got.slice(-count);
+		const shownHeads = heads.slice(-count);
+		const room = shares(shown.map(f => f.text.length), most - shownHeads.reduce((n, h) => n + h.length + CUT_MARK, 0));
+		return [
+			...shown.map((f, i) => `${shownHeads[i]}\n${cut(f.text, room[i])}`).reverse(),
+			...(count < got.length ? [`[cut: ${got.length - count} earlier results]`] : []), ...lostLine
+		].join('\n');
+	}
+
+	/** A file that was read, and changed later (also by another task). */
+	private isOld(f: IFact): boolean {
+		const { read } = f;
+		const name = read && lastPart(read);
+		return !!read && !!name && this.facts.some(x => x.no > f.no && [...x.files, ...x.changed].some(c => c.endsWith(name) && isSameFile(c, read)));
+	}
+
+	/** The last calls with what they gave in a few words, one line each (for the Judge). */
+	last(task: string | undefined, count: number): string[] {
+		return this.list(task, true).slice(-count).map(lastLine);
+	}
+
+	/** The paths of the files its calls changed (also by a command). */
+	changedPaths(task?: string): string[] {
+		return [...new Set(this.list(task).flatMap(f => f.files))];
+	}
+
+	/**
+	 * Whether these words are really in what the calls did and gave, or in one of the `others` (the changes, the files, the
+	 * answer, what the Verifier read itself): words that are nowhere prove nothing.
+	 */
+	shows(task: string | undefined, words: string, others: readonly string[] = []): boolean {
+		const facts = this.list(task);
+		const texts = [facts.map(didLine).join('\n'), ...others];
+		return isShown(words, [...facts, ...texts.map(text => ({ text, keys: keysOf(text) }))]);
+	}
+}

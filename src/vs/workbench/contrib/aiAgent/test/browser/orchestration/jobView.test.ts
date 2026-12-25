@@ -1,0 +1,201 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { applyJobEvent, IJob, JobEvent, JobEventInput, newJob } from '../../../common/orchestration/jobModel.js';
+
+/** A job made of events with a clock of its own, as the engine makes them. */
+export class JobScript {
+	readonly job: IJob;
+	readonly events: JobEvent[] = [];
+
+	constructor(id: string, request: string, private at = Date.UTC(2026, 11, 25, 8, 0, 0)) {
+		this.job = newJob(id, new Date(at).toISOString(), request);
+		this.add(0, { e: 'start', id, round: 1, request, model: 'gpu-llm' });
+	}
+
+	/** `seconds` later all of this happens. */
+	add(seconds: number, ...events: JobEventInput[]): this {
+		this.at += seconds * 1000;
+		for (const input of events) {
+			const ev = { ...input, at: new Date(this.at).toISOString() } as JobEvent;
+			this.events.push(ev);
+			applyJobEvent(this.job, ev);
+		}
+		return this;
+	}
+
+	source(running = true) {
+		return { job: this.job, events: this.events, version: this.events.length, running };
+	}
+}
+
+/** One requirement, one task, one step: tested and taken. */
+export function smallJob(start?: number, id = 'small'): JobScript {
+	const on = 'T1/S1';
+	return new JobScript(id, 'Give the button on the start page a blue background', start)
+		.add(6,
+			{ e: 'use', role: 'planner', what: 'plan', model: 'gpu-llm', calls: 1, input: 4200, output: 310, ms: 5800 },
+			{ e: 'goal', goal: 'Give the button on the start page a blue background', constraints: [] },
+			{ e: 'req', id: 'R1', title: 'The button is blue', quote: 'Give the button on the start page a blue background', doneWhen: ['The button "Start" has the background #0066cc'] },
+			{ e: 'task', id: 'T1', title: 'Make the button blue', why: 'One rule in one style file: nothing to split.', serves: ['R1'], output: 'change', doneWhen: ['The button "Start" has the background #0066cc', 'The words on it can still be read'], changes: ['src/start.css'], size: 'small', by: 'plan' },
+			{ e: 'phase', phase: 'working' },
+			{ e: 'task_state', task: 'T1', state: 'running' },
+			{ e: 'plan', task: 'T1', v: 1, by: 'program' },
+			{ e: 'step', id: on, title: 'Make the button blue', why: 'One rule in one style file: nothing to split.', expected: ['The button "Start" has the background #0066cc', 'The words on it can still be read'], files: ['src/start.css'] },
+			{ e: 'step_state', id: on, state: 'running' },
+			{ e: 'attempt', on, n: 1, start: 'first' })
+		.add(4, { e: 'action', on, n: 1, no: 1, tool: 'anyagent_read_file', target: 'src/start.css', why: 'To see the present rule', state: 'ok', ms: 38 })
+		.add(5,
+			{ e: 'use', role: 'verifier', what: 'cases', task: 'T1', on, model: 'gpu-llm', calls: 1, input: 6100, output: 420, ms: 4100 },
+			{ e: 'case', id: `${on}/C1`, covers: 'The button "Start" has the background #0066cc', what: 'The rule of the button has the new colour', how: 'file', kind: 'new', file: 'src/start.css', contains: 'background: #0066cc', by: 'verifier' },
+			{ e: 'case', id: `${on}/C2`, covers: 'The words on it can still be read', what: 'The words are white on the blue ground', how: 'look', kind: 'new', by: 'verifier' },
+			{ e: 'case_before', id: `${on}/C1`, got: 'fail' })
+		.add(3, { e: 'action', on, n: 1, no: 2, tool: 'anyagent_edit_file', target: 'src/start.css', why: 'The new colour', state: 'ok', ms: 52, changed: ['src/start.css'] })
+		.add(6,
+			{ e: 'use', role: 'executor', what: 'work', task: 'T1', on, model: 'gpu-llm', calls: 3, input: 21400, output: 900, ms: 11200 },
+			{ e: 'report', on, n: 1, by: 'text', text: 'The button has a blue background now (#0066cc) and white words.', selfTest: ['Read the file again: the rule is there'] },
+			{ e: 'changed', on, n: 1, files: [{ path: 'src/start.css', change: 'changed' }] },
+			{ e: 'checking', on, n: 1 },
+			{ e: 'got', on, n: 1, id: `${on}/C1`, got: 'pass', evidence: 'background: #0066cc;', ms: 4 })
+		.add(5,
+			{ e: 'use', role: 'verifier', what: 'look', task: 'T1', on, model: 'gpu-llm', calls: 1, input: 7300, output: 150, ms: 3900 },
+			{ e: 'got', on, n: 1, id: `${on}/C2`, got: 'pass', why: 'The words are #ffffff on #0066cc', evidence: 'color: #ffffff;' },
+			{ e: 'judge', on, n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'All 2 tests passed' },
+			{ e: 'step_state', id: on, state: 'accepted' },
+			{ e: 'result', task: 'T1', text: 'The button has a blue background now (#0066cc) and white words.', files: [{ path: 'src/start.css', change: 'changed' }] },
+			{ e: 'task_state', task: 'T1', state: 'completed' },
+			{ e: 'req_state', id: 'R1', state: 'met' },
+			{ e: 'end', state: 'done' });
+}
+
+const LONG_WORD = 'Verbindungsaufbaufehlermeldungsuebersetzungstabelle_with_a_name_that_never_ends_0123456789';
+
+/**
+ * Three requirements, seven tasks: one is split, one has its second plan, one waits for the user. There is a retry, a
+ * corrected test, a corrected step, a late test, long words and Chinese text.
+ */
+export function bigJob(start?: number, id = 'big'): JobScript {
+	const s = new JobScript(id, 'Add a login page to the shop and connect it to the server. \u5bc6\u7801\u9519\u8bef\u65f6\u8981\u663e\u793a\u4e2d\u6587\u63d0\u793a\uff0c\u767b\u5f55\u540e\u56de\u5230\u539f\u6765\u7684\u9875\u9762\u3002 Also write a short note for the team about how it works.', start);
+	let no = 0;
+	const call = (on: string, n: number, tool: string, target: string, o: { state?: 'ok' | 'failed' | 'blocked' | 'running'; ms?: number; why?: string; changed?: string[] } = {}): JobEventInput =>
+		({ e: 'action', on, n, no: ++no, tool: `anyagent_${tool}`, target, state: o.state ?? 'ok', ms: o.state === 'running' ? undefined : o.ms ?? 40, why: o.why, changed: o.changed });
+	const used = (role: 'planner' | 'executor' | 'verifier' | 'judge', task: string | undefined, on: string | undefined, calls: number, input: number, output: number, ms: number): JobEventInput =>
+		({ e: 'use', role, what: role, task, on, model: role === 'judge' ? 'qwen3.7-max-2026-05-20' : 'gpu-llm', calls, input, output, ms });
+
+	s.add(9,
+		used('planner', undefined, undefined, 1, 18400, 1900, 8700),
+		{ e: 'goal', goal: 'Add a login page to the shop, connect it to the server, show wrong passwords in Chinese, and explain it to the team', constraints: ['Do not change the look of the start page', '\u4e0d\u8981\u5f15\u5165\u65b0\u7684\u4f9d\u8d56'] },
+		{ e: 'question', id: 'Q1', question: 'Which port does the server use?', assume: '8080, as in config/server.json' },
+		{ e: 'req', id: 'R1', title: 'The user can log in', quote: 'Add a login page to the shop', doneWhen: ['The page /login has fields for name and password', 'After the login the page from before is shown'] },
+		{ e: 'req', id: 'R2', title: 'The server checks the password', quote: 'connect it to the server', doneWhen: ['A wrong password gives the status 401'] },
+		{ e: 'req', id: 'R3', title: '\u5bc6\u7801\u9519\u8bef\u65f6\u663e\u793a\u4e2d\u6587\u63d0\u793a', quote: '\u5bc6\u7801\u9519\u8bef\u65f6\u8981\u663e\u793a\u4e2d\u6587\u63d0\u793a', doneWhen: ['\u9875\u9762\u4e0a\u51fa\u73b0\u201c\u7528\u6237\u540d\u6216\u5bc6\u7801\u9519\u8bef\u201d'] },
+		{ e: 'task', id: 'T1', title: 'User table', why: 'The page and the server both need to know where the users are.', serves: ['R1', 'R2'], output: 'change', doneWhen: ['The table users has name and hash'], gives: ['the user table'], changes: ['db/users.sql'], size: 'small', by: 'plan' },
+		{ e: 'task', id: 'T2', title: 'Login page', why: 'What the user sees.', serves: ['R1', 'R3'], output: 'change', doneWhen: ['The page /login shows the form'], gives: ['the page'], changes: ['src/login/'], size: 'large', by: 'plan' },
+		{ e: 'task', id: 'T3', title: 'Server route', why: 'The page needs somebody who checks the password.', serves: ['R2'], output: 'change', doneWhen: ['POST /api/login gives 200 or 401'], gives: ['the route'], changes: ['server/routes/login.js'], size: 'large', by: 'plan' },
+		{ e: 'task', id: 'T4', title: 'Reset e-mail', why: 'Who forgot the password cannot log in.', serves: ['R1'], output: 'change', doneWhen: ['A mail with a link is sent'], changes: ['unknown'], size: 'small', by: 'plan' },
+		{ e: 'task', id: 'T5', title: `Note for the team about ${LONG_WORD}`, why: 'You asked for it.', serves: [], output: 'answer', doneWhen: ['It says how the login works in at most 20 lines'], size: 'small', by: 'plan' },
+		{ e: 'need', task: 'T2', on: 'T1', kind: 'data', what: 'the user table', state: 'open' },
+		{ e: 'need', task: 'T3', on: 'T1', kind: 'data', what: 'the user table', state: 'open' },
+		{ e: 'need', task: 'T5', on: 'T2', kind: 'completion', state: 'open' },
+		{ e: 'need', task: 'T5', on: 'T3', kind: 'completion', state: 'open' },
+		{ e: 'phase', phase: 'working' },
+		{ e: 'task_state', task: 'T1', state: 'running' },
+		{ e: 'task_state', task: 'T2', state: 'blocked', why: 'Needs the user table from T1' },
+		{ e: 'task_state', task: 'T3', state: 'blocked', why: 'Needs the user table from T1' },
+		{ e: 'task_state', task: 'T4', state: 'ready' },
+		{ e: 'task_state', task: 'T5', state: 'blocked', why: 'Needs T2 and T3 to be finished' });
+
+	// T1: one step, all well
+	s.add(2,
+		{ e: 'plan', task: 'T1', v: 1, by: 'program' },
+		{ e: 'step', id: 'T1/S1', title: 'User table', why: 'The page and the server both need to know where the users are.', expected: ['The table users has name and hash'], files: ['db/users.sql'], gives: ['the user table'] },
+		{ e: 'step_state', id: 'T1/S1', state: 'running' }, { e: 'attempt', on: 'T1/S1', n: 1, start: 'first' })
+		.add(8, call('T1/S1', 1, 'list_folder', 'db'), used('verifier', 'T1', 'T1/S1', 1, 8100, 500, 4000),
+			{ e: 'case', id: 'T1/S1/C1', covers: 'The table users has name and hash', what: 'The table can be made in an empty database', how: 'command', kind: 'new', command: 'sqlite3 :memory: < db/users.sql', by: 'verifier' },
+			{ e: 'case_before', id: 'T1/S1/C1', got: 'fail', why: 'db/users.sql: no such file' }, call('T1/S1', 1, 'write_file', 'db/users.sql', { changed: ['db/users.sql'] }))
+		.add(12, used('executor', 'T1', 'T1/S1', 4, 31000, 1200, 15000), { e: 'report', on: 'T1/S1', n: 1, by: 'text', text: 'The table is in db/users.sql.' }, { e: 'changed', on: 'T1/S1', n: 1, files: [{ path: 'db/users.sql', change: 'created' }] },
+			{ e: 'checking', on: 'T1/S1', n: 1 }, { e: 'got', on: 'T1/S1', n: 1, id: 'T1/S1/C1', got: 'pass', ms: 110, evidence: '(exit code 0, no output)' },
+			{ e: 'judge', on: 'T1/S1', n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'All 1 tests passed' }, { e: 'step_state', id: 'T1/S1', state: 'accepted' },
+			{ e: 'artifact', task: 'T1', name: 'the user table', from: 'T1/S1', text: 'users(name TEXT PRIMARY KEY, hash TEXT NOT NULL)' },
+			{ e: 'result', task: 'T1', text: 'The table is in db/users.sql: users(name TEXT PRIMARY KEY, hash TEXT NOT NULL).', files: [{ path: 'db/users.sql', change: 'created' }] }, { e: 'task_state', task: 'T1', state: 'completed' },
+			{ e: 'need', task: 'T2', on: 'T1', kind: 'data', what: 'the user table', state: 'met' }, { e: 'need', task: 'T3', on: 'T1', kind: 'data', what: 'the user table', state: 'met' });
+
+	// T4: only the user knows
+	s.add(3, { e: 'task_state', task: 'T4', state: 'running' }, { e: 'plan', task: 'T4', v: 1, by: 'program' },
+		{ e: 'step', id: 'T4/S1', title: 'Reset e-mail', why: 'Who forgot the password cannot log in.', expected: ['A mail with a link is sent'] }, { e: 'step_state', id: 'T4/S1', state: 'running' }, { e: 'attempt', on: 'T4/S1', n: 1, start: 'first' },
+		call('T4/S1', 1, 'search_files', 'smtp OR mailer', { why: 'Is there a way to send mails already?' }))
+		.add(5, { e: 'report', on: 'T4/S1', n: 1, by: 'blocked', kind: 'user', text: 'Nothing in the project says which provider sends the mails, and each one needs its own key.' },
+			used('judge', 'T4', 'T4/S1', 1, 5100, 300, 3300),
+			{ e: 'judge', on: 'T4/S1', n: 1, by: 'judge', progress: 'blocked', decision: 'block', why: 'Only you know which provider has an account.', causes: ['context'], next: 'Go on when the provider is known' },
+			{ e: 'question', id: 'Q2', question: 'Which e-mail provider should send the reset mails? (For example the one that sends the invoices.)', task: 'T4' },
+			{ e: 'blocker', task: 'T4', kind: 'user', what: 'Which e-mail provider should be used?', question: 'Q2' }, { e: 'task_state', task: 'T4', state: 'blocked', why: 'Waits for your answer' });
+
+	// T2: looks around, then two parts
+	s.add(1, { e: 'task_state', task: 'T2', state: 'analyzing' }, { e: 'task_state', task: 'T3', state: 'analyzing' })
+		.add(20, used('planner', 'T2', undefined, 5, 61000, 2100, 19000), { e: 'split', task: 'T2', join: 'Put the form and its messages together' },
+			{ e: 'task', id: 'T2.1', parent: 'T2', title: 'The form', why: 'The fields and the button.', serves: ['R1', 'R3'], output: 'change', doneWhen: ['The form sends name and password'], gives: ['the form'], changes: ['src/login/form.html'], size: 'large', by: 'split' },
+			{ e: 'task', id: 'T2.2', parent: 'T2', title: '\u4e2d\u6587\u9519\u8bef\u63d0\u793a', why: '\u7528\u6237\u8981\u6c42\u7528\u4e2d\u6587\u663e\u793a\u9519\u8bef\u3002', serves: ['R3'], output: 'change', doneWhen: ['\u9875\u9762\u4e0a\u51fa\u73b0\u201c\u7528\u6237\u540d\u6216\u5bc6\u7801\u9519\u8bef\u201d'], changes: ['src/login/messages.json'], size: 'small', by: 'split' },
+			{ e: 'need', task: 'T2.2', on: 'T2.1', kind: 'logical', state: 'open' }, { e: 'task_state', task: 'T2', state: 'running' }, { e: 'task_state', task: 'T2.1', state: 'analyzing' }, { e: 'task_state', task: 'T2.2', state: 'blocked', why: 'After T2.1, both change the same page' });
+
+	// T3: a plan that did not work out
+	const route = (step: string, n: number, title: string, expected: string[]): JobEventInput[] => [{ e: 'step', id: `T3/S${step}`, title, why: n === 1 ? 'Everything else calls it.' : 'The page asks the server.', expected, files: ['server/routes/login.js'] }];
+	s.add(4, used('planner', 'T3', undefined, 4, 52000, 1500, 16000), { e: 'plan', task: 'T3', v: 1, by: 'planner' },
+		...route('1', 1, 'Compare the password with the hash', ['The right password gives true', 'A wrong password gives false']),
+		...route('2', 2, 'Answer POST /api/login with the session library', ['200 and a cookie for the right password', '401 for a wrong one']),
+		{ e: 'task_state', task: 'T3', state: 'running' }, { e: 'step_state', id: 'T3/S1', state: 'running' }, { e: 'attempt', on: 'T3/S1', n: 1, start: 'first' })
+		.add(15, call('T3/S1', 1, 'read_file', 'server/index.js'), { e: 'case', id: 'T3/S1/C1', covers: 'The right password gives true', what: 'verify("a", hash("a")) is true', how: 'command', kind: 'new', command: 'node --test test/verify.test.js', by: 'verifier' }, { e: 'case_before', id: 'T3/S1/C1', got: 'fail' },
+			call('T3/S1', 1, 'write_file', 'server/verify.js', { changed: ['server/verify.js'] }), { e: 'report', on: 'T3/S1', n: 1, by: 'tool', text: 'server/verify.js compares with bcrypt.compare.' }, { e: 'changed', on: 'T3/S1', n: 1, files: [{ path: 'server/verify.js', change: 'created' }] },
+			{ e: 'checking', on: 'T3/S1', n: 1 }, { e: 'got', on: 'T3/S1', n: 1, id: 'T3/S1/C1', got: 'pass', ms: 820 }, { e: 'judge', on: 'T3/S1', n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'All 1 tests passed' }, { e: 'step_state', id: 'T3/S1', state: 'accepted' })
+		.add(2, { e: 'step_state', id: 'T3/S2', state: 'running' }, { e: 'attempt', on: 'T3/S2', n: 1, start: 'first' }, used('verifier', 'T3', 'T3/S2', 1, 12000, 700, 5200),
+			{ e: 'case', id: 'T3/S2/C1', covers: '200 and a cookie for the right password', what: 'The right password gives 200 and a cookie', how: 'command', kind: 'new', command: 'node --test test/route.test.js', by: 'verifier' },
+			{ e: 'case', id: 'T3/S2/C2', covers: '401 for a wrong one', what: 'A wrong password gives 401', how: 'command', kind: 'new', command: 'node --test test/route401.test.js', by: 'verifier' },
+			{ e: 'case_before', id: 'T3/S2/C1', got: 'fail' }, { e: 'case_before', id: 'T3/S2/C2', got: 'fail' })
+		.add(30, call('T3/S2', 1, 'run_command', 'npm ls express-session', { state: 'failed', ms: 900, why: 'Is the library there?' }), call('T3/S2', 1, 'write_file', 'server/routes/login.js', { changed: ['server/routes/login.js'] }), call('T3/S2', 1, 'run_command', 'npm install express-session', { state: 'blocked', ms: 3 }),
+			{ e: 'report', on: 'T3/S2', n: 1, by: 'tool', text: 'The route answers, but there is no cookie: the library is not installed.', problems: ['express-session is not in package.json'] }, { e: 'changed', on: 'T3/S2', n: 1, files: [{ path: 'server/routes/login.js', change: 'created' }] },
+			{ e: 'checking', on: 'T3/S2', n: 1 }, { e: 'got', on: 'T3/S2', n: 1, id: 'T3/S2/C1', got: 'fail', why: 'exit code 1', evidence: 'Error: Cannot find module \'express-session\'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1225:15)', ms: 640 }, { e: 'got', on: 'T3/S2', n: 1, id: 'T3/S2/C2', got: 'fail', why: 'exit code 1', evidence: 'Error: Cannot find module \'express-session\'', ms: 610 },
+			used('judge', 'T3', 'T3/S2', 1, 9800, 420, 6100), { e: 'judge', on: 'T3/S2', n: 1, by: 'judge', progress: 'none', decision: 'retry', why: 'The library is missing; the route itself looks right.', causes: ['environment', 'executor'], evidence: ['T3/S2/C1'], next: 'Use a library that is already in package.json' })
+		.add(1, { e: 'attempt', on: 'T3/S2', n: 2, start: 'retry' })
+		.add(25, call('T3/S2', 2, 'edit_file', 'server/routes/login.js', { changed: ['server/routes/login.js'] }), { e: 'report', on: 'T3/S2', n: 2, by: 'stall', text: '' }, { e: 'changed', on: 'T3/S2', n: 2, files: [{ path: 'server/routes/login.js', change: 'changed' }] },
+			{ e: 'checking', on: 'T3/S2', n: 2 }, { e: 'got', on: 'T3/S2', n: 2, id: 'T3/S2/C1', got: 'fail', why: 'exit code 1', evidence: 'AssertionError: no cookie' }, { e: 'got', on: 'T3/S2', n: 2, id: 'T3/S2/C2', got: 'pass' },
+			{ e: 'judge', on: 'T3/S2', n: 2, by: 'judge', progress: 'partial', decision: 'replan', why: 'No session library may be added, so this way does not lead to the goal.', causes: ['planning'], evidence: ['T3/S2/C1'], next: 'Sign the cookie with the crypto module of Node', keep: false },
+			{ e: 'plan', task: 'T3', v: 2, by: 'planner', why: 'No session library may be added.', differs: 'The cookie is signed with the crypto module of Node instead of a session library.', basis: 'The rule "no new dependencies" and the test that found no library.', keeps: ['T3/S1'] },
+			{ e: 'step', id: 'T3/S3', title: 'Sign a cookie with crypto', why: 'The page must know who is logged in.', expected: ['A changed cookie is not taken'], files: ['server/cookie.js'] },
+			{ e: 'step', id: 'T3/S4', title: 'Answer POST /api/login', why: 'The page asks the server.', expected: ['200 and a cookie for the right password', '401 for a wrong one'], files: ['server/routes/login.js'] },
+			{ e: 'step_state', id: 'T3/S3', state: 'running' }, { e: 'attempt', on: 'T3/S3', n: 1, start: 'first' })
+		.add(18, call('T3/S3', 1, 'write_file', 'server/cookie.js', { changed: ['server/cookie.js'] }),
+			{ e: 'case', id: 'T3/S3/C1', covers: 'A changed cookie is not taken', what: 'A cookie with another name in it is refused', how: 'command', kind: 'new', command: 'node --test test/cookie.test.js', by: 'verifier' },
+			{ e: 'case', id: 'T3/S3/C2', covers: 'A changed cookie is not taken', what: 'The cookie ends after one hour', how: 'command', kind: 'new', command: 'node --test test/expiry.test.js', by: 'verifier' },
+			{ e: 'report', on: 'T3/S3', n: 1, by: 'tool', text: 'server/cookie.js signs and checks.' }, { e: 'changed', on: 'T3/S3', n: 1, files: [{ path: 'server/cookie.js', change: 'created' }] },
+			{ e: 'checking', on: 'T3/S3', n: 1 }, { e: 'got', on: 'T3/S3', n: 1, id: 'T3/S3/C1', got: 'pass', ms: 300 }, { e: 'got', on: 'T3/S3', n: 1, id: 'T3/S3/C2', got: 'fail', why: 'exit code 1' },
+			{ e: 'judge', on: 'T3/S3', n: 1, by: 'judge', progress: 'partial', decision: 'revise', why: 'Nobody asked for an end after one hour.', causes: ['verifier'], evidence: ['T3/S3/C2'] },
+			{ e: 'case_out', id: 'T3/S3/C2', why: 'It asks for something the request does not ask for', quote: 'connect it to the server' },
+			{ e: 'case', id: 'T3/S3/C3', covers: 'A changed cookie is not taken', what: 'A cookie without a signature is refused', how: 'command', kind: 'new', command: 'node --test test/unsigned.test.js', by: 'verifier', late: true, replaces: 'T3/S3/C2' },
+			{ e: 'attempt', on: 'T3/S3', n: 2, start: 'recheck' }, { e: 'checking', on: 'T3/S3', n: 2 }, { e: 'got', on: 'T3/S3', n: 2, id: 'T3/S3/C1', got: 'pass', ms: 290 });
+
+	// T2.1: a plan of four steps, at work in the second one
+	s.add(3, { e: 'plan', task: 'T2.1', v: 1, by: 'planner' },
+		{ e: 'step', id: 'T2.1/S1', title: 'Look at the pages there are', why: 'The new page has to look like the others.', expected: ['The styles to reuse are known'] },
+		{ e: 'step', id: 'T2.1/S2', title: 'Write the form', why: 'The page needs a form that sends name and password.', expected: ['The form has the fields name and password', 'An empty field shows a message'], files: ['src/login/form.html'] },
+		{ e: 'step', id: 'T2.1/S3', title: 'Send it to the server', why: 'Without it nothing happens.', expected: ['A click sends POST /api/login'] },
+		{ e: 'step', id: 'T2.1/S4', title: 'Go back to the page from before', why: 'You asked for it.', expected: ['After the login the page from before is shown'] },
+		{ e: 'task_state', task: 'T2.1', state: 'running' }, { e: 'step_state', id: 'T2.1/S1', state: 'running' }, { e: 'attempt', on: 'T2.1/S1', n: 1, start: 'first' }, call('T2.1/S1', 1, 'read_file', 'src/start/index.html'),
+		{ e: 'case', id: 'T2.1/S1/C1', covers: 'The styles to reuse are known', what: 'The answer names the style files', how: 'answer', kind: 'new', by: 'criteria' }, { e: 'case', id: 'T2.1/S1/C2', covers: 'The styles to reuse are known', what: 'The page looks the same in Safari', how: 'look', kind: 'new', by: 'verifier' },
+		{ e: 'report', on: 'T2.1/S1', n: 1, by: 'text', text: 'The pages use src/shared/base.css and src/shared/forms.css.' }, { e: 'checking', on: 'T2.1/S1', n: 1 }, { e: 'got', on: 'T2.1/S1', n: 1, id: 'T2.1/S1/C1', got: 'pass' }, { e: 'got', on: 'T2.1/S1', n: 1, id: 'T2.1/S1/C2', got: 'not_run', why: 'There is no Safari here' },
+		{ e: 'judge', on: 'T2.1/S1', n: 1, by: 'rule', progress: 'progress', decision: 'continue', why: 'Nothing failed, 1 of 2 tests could not be run' }, { e: 'step_state', id: 'T2.1/S1', state: 'unproven', why: 'The page looks the same in Safari' })
+		.add(2, { e: 'step', id: 'T2.1/S2', title: 'Write the form with its messages', why: 'The page needs a form that sends name and password.', expected: ['The form has the fields name and password', 'An empty field shows a message under it'], files: ['src/login/form.html'], revised: 'The message was not said where it has to be' },
+			{ e: 'step_state', id: 'T2.1/S2', state: 'running' }, { e: 'attempt', on: 'T2.1/S2', n: 1, start: 'first' }, used('executor', 'T2.1', 'T2.1/S2', 9, 122000, 4100, 41000),
+			call('T2.1/S2', 1, 'read_file', 'src/shared/forms.css', { why: 'The fields have to look like the others' }), call('T2.1/S2', 1, 'write_file', 'src/login/form.html', { why: 'The form with both fields', changed: ['src/login/form.html'] }),
+			call('T2.1/S2', 1, 'run_command', `npm test -- --grep "login form" --reporter ${LONG_WORD}`, { state: 'running', why: 'Does it still build?' }));
+	return s;
+}
+
+/** The big job when it is over: something was not finished. */
+export function endedJob(start?: number, id = 'ended'): JobScript {
+	return bigJob(start, id).add(60,
+		{ e: 'task_state', task: 'T2.1', state: 'completed' }, { e: 'task_state', task: 'T2.2', state: 'cancelled', why: 'Not needed: the server sends the words' }, { e: 'task_state', task: 'T2', state: 'completed' },
+		{ e: 'task_state', task: 'T3', state: 'failed', why: 'The cookie could not be checked after 3 plans' }, { e: 'task_state', task: 'T5', state: 'completed' },
+		{ e: 'result', task: 'T5', text: 'How the login works:\n1. The page sends name and password.\n2. The server compares the hash.\n3. A signed cookie says who it is.\n4. The page goes back.', files: [] },
+		{ e: 'req_state', id: 'R1', state: 'partly', why: 'The login works, the reset mail does not.', missing: 'the mail with the link' }, { e: 'req_state', id: 'R2', state: 'not_met', missing: 'the route' }, { e: 'req_state', id: 'R3', state: 'met' },
+		{ e: 'end', state: 'not_done', why: 'One task waits for your answer and one could not be finished.' });
+}

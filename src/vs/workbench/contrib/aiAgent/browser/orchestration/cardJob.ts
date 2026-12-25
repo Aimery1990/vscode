@@ -1,0 +1,202 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { isMacintosh, isWindows } from '../../../../../base/common/platform.js';
+import { generateUuid } from '../../../../../base/common/uuid.js';
+import { GOAL_NOT_REACHED_TOOL, IAgentLoopProgress, IAgentUsage, SUBMIT_FINAL_ANSWER_TOOL } from '../../common/agentLoop.js';
+import { AI_AGENT_TOOL_RESULT_LIMIT, aiAgentWorkers } from '../../common/aiAgentConfig.js';
+import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP } from '../../common/agentLongRun.js';
+import { IJobRef } from '../../common/aiAgentProgress.js';
+import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
+import { EXPLORE_MAX_PARALLEL, EXPLORE_TOOL } from '../../common/exploreTool.js';
+import { IIntentTimeline } from '../../common/intentPlan.js';
+import { CARD_REACH } from '../../common/modelReach.js';
+import { JobEvent, JobStore } from '../../common/orchestration/jobModel.js';
+import { timelineOfJob } from '../../common/orchestration/jobTimeline.js';
+import type { IAiAgentCardDeps, IAiAgentCardRunInput, ICardRun } from '../aiAgentCardRunner.js';
+import { IAiAgentLiveRun } from '../aiAgentLiveRuns.js';
+import { maskToolText } from '../runLogProtection.js';
+import { changesOf } from './callChanges.js';
+import { checkRunner, ICheckCommandDeps } from './checkCommand.js';
+import { IJobHost, IJobResult } from './jobHost.js';
+import { jobKnowledge } from './jobKnowledge.js';
+import { runJob } from './jobRunner.js';
+import { tasksLeft } from './savedJob.js';
+
+/*
+ * AI-07: the run of an AI Agent card as a job of the agent engine (jobRunner.ts). The card keeps everything it had: its
+ * model, tools, permissions and questions, protected locations, restore points, steps, log. This file only says to the
+ * engine where each of them is (IJobHost).
+ */
+
+/** What Continue goes on with: the events of the rounds before, and what each open task was left in. */
+export interface IEarlierJob {
+	readonly events: readonly JobEvent[];
+	readonly left: Readonly<Record<string, string>>;
+}
+
+export interface ICardJob {
+	readonly store: JobStore;
+	readonly result: IJobResult;
+	/** The conversations of the tasks that are not done, for Continue (IAiAgentProgress.tasks). */
+	left(): Record<string, string>;
+}
+
+const GET_TICKET_DATA_TOOL = 'anyagent_get_ticket_data';
+/** The name of the worker the commands of the test cases run for, where files are shared. */
+const CHECKS = 'checks';
+/** Asked once per window: what a test command can use. */
+const PROGRAMS = ['node', 'python3', 'git', 'jq', 'curl'];
+let programs: Promise<string | undefined> | undefined;
+
+/** The job Continue goes on with. Undefined: there is none (an older run, its log is gone), or the user wants something else by now. */
+export async function earlierJob(input: Pick<IAiAgentCardRunInput, 'goal' | 'resume' | 'jobOf'>): Promise<IEarlierJob | undefined> {
+	const ref = input.resume?.job;
+	const events = ref && await input.jobOf?.(ref).catch(() => undefined);
+	const request = events?.filter(ev => ev.e === 'start').at(-1);
+	return events && request?.e === 'start' && request.request === input.goal ? { events, left: input.resume!.tasks ?? {} } : undefined;
+}
+
+/** The job as Continue finds it again. */
+export function jobRefOf(store: JobStore, log: string | undefined): IJobRef {
+	return { id: store.job.id, ...(log ? { log } : {}) };
+}
+
+export async function runCardJob(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, live: IAiAgentLiveRun, run: ICardRun, o: {
+	readonly contextTokens?: number;
+	readonly earlier?: IEarlierJob;
+	/** A model turn ended: the progress can be saved (after a crash, Continue goes on from there). */
+	saved(now: () => ICardJobProgress): void;
+}, token: CancellationToken): Promise<ICardJob> {
+	const { earlier } = o;
+	const disposables = new DisposableStore();
+	const store = new JobStore(generateUuid(), input.goal, earlier?.events);
+	try {
+		live.job = store;
+		showAsTimeline(live, store);
+		const usage = { input: 0, output: 0 };
+		disposables.add(store.onDidAdd(ev => {
+			if (ev.e === 'use') {
+				usage.input += ev.input;
+				usage.output += ev.output;
+			}
+			run.log(r => r.job(ev));
+			run.changed();
+		}));
+		const lefts = new Map<string, () => string>();
+		const left = () => tasksLeft(store.job, lefts, earlier?.left);
+		const host = await cardJobHost(deps, input, run, {
+			...o, onProgress: (task, now) => {
+				lefts.set(task, now);
+				o.saved(() => ({ steps: live.step, toolCalls: live.toolCalls, usage: { ...usage }, progress: { recent: '' }, job: jobRefOf(store, input.runLog?.name?.()), tasks: left() }));
+			}
+		});
+		const result = await runJob(host, store, token);
+		return { store, result, left };
+	} finally {
+		disposables.dispose();
+	}
+}
+
+/** The state of a run that goes on, as it is saved (Continue after a crash). */
+export interface ICardJobProgress {
+	readonly steps: number;
+	readonly toolCalls: number;
+	readonly usage: IAgentUsage;
+	readonly progress: IAgentLoopProgress;
+	readonly job: IJobRef;
+	readonly tasks: Readonly<Record<string, string>>;
+}
+
+/** Everything that draws or sends the plan of a run (the card, the website, the phone) reads the timeline: made when it is read. */
+function showAsTimeline(live: IAiAgentLiveRun, store: JobStore): void {
+	let made: { readonly version: number; readonly timeline: IIntentTimeline } | undefined;
+	Object.defineProperty(live, 'intent', {
+		configurable: true, enumerable: true,
+		get: () => {
+			if (made?.version !== store.version) {
+				made = { version: store.version, timeline: timelineOfJob(store.job) };
+			}
+			return made.timeline;
+		}
+	});
+}
+
+async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, run: ICardRun, o: { readonly contextTokens?: number; readonly earlier?: IEarlierJob; onProgress(task: string, left: () => string): void }): Promise<IJobHost> {
+	const { c, model, json, allowed, tools, routing, restore, protection, languageRule, shared } = run;
+	const coding = deps.coding;
+	const context = () => ({ ...coding!.context, protectedWaitMs: 0 });
+	const files: Pick<ICheckCommandDeps, 'run' | 'context'> | undefined = coding && c.agentTools.includes('files.read') ? { run: (tool, args, ctx, t) => coding.run(tool, args, t, ctx), context } : undefined;
+	const commands: ICheckCommandDeps | undefined = coding && (coding.mayRunCommands?.() ?? c.agentTools.includes('commands.run')) ? {
+		context,
+		// a test that changes files is undone by the engine: the copies are taken like for a command of the Executor
+		run: async (tool, args, ctx, t) => {
+			const kept = restore?.begin(CHECKS);
+			const r = await coding.run(tool, args, t, { ...ctx, watchedFiles: run.watchedFiles(), ...(kept ? { restore: kept } : {}) });
+			await kept?.after(r.commandFiles ?? []);
+			return r;
+		},
+		start: () => shared.start(CHECKS)
+	} : undefined;
+	const knowledge = jobKnowledge({
+		request: input.goal, rules: input.instructions, values: input.contextCards, files,
+		...(allowed.has(GET_TICKET_DATA_TOOL) ? { readTicket: (args, t) => run.readQuietly({ id: generateUuid(), name: GET_TICKET_DATA_TOOL, args: { ...args } }, t) } : {}),
+		...(coding?.overview ? { overview: () => coding.overview!() } : {}),
+		...(coding?.checkReferences ? { findFiles: query => coding.checkReferences!(query) } : {})
+	});
+	const readTools = tools.filter(t => t.name !== EXPLORE_TOOL && run.onlyReads(t.name));
+	return {
+		...knowledge,
+		transport: deps.transport, provider: model.provider,
+		loop: {
+			systemPrompt: run.systemPrompt, tools, toolGroups: run.toolGroups, effort: c.agentEffort, reach: CARD_REACH, toolResultLimit: AI_AGENT_TOOL_RESULT_LIMIT,
+			...(languageRule ? { languageRule } : {}),
+			longRun: { stubs: AGENT_LONG_RUN_STUBS, foldAtChars: AGENT_FOLD_AT_CHARS, ...(o.contextTokens ? { contextTokens: o.contextTokens } : {}), wrapUp: AGENT_WRAP_UP },
+			...(routing.active ? { systemProvider: routing.providerFor('agent.notes'), parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {})
+		},
+		limits: { maxSteps: c.agentMaxSteps ?? Number.POSITIVE_INFINITY, timeLimitMs: c.agentTimeLimitSec ? c.agentTimeLimitSec * 1000 : undefined, maxTotalTokens: c.agentMaxTokens },
+		options: { maxWorkers: aiAgentWorkers(c.agentParallel), verifyAnswersByReading: false, cannotTool: GOAL_NOT_REACHED_TOOL, ...(json ? { answerTool: SUBMIT_FINAL_ANSWER_TOOL } : {}) },
+		request: input.goal, userMessage: run.baseUserMessage, language: run.cardLanguage,
+		rules: [input.instructions, input.instructionFiles].filter(x => x?.trim()).join('\n\n') || undefined,
+		...(o.earlier ? { earlier: o.earlier.events, leftAt: task => o.earlier!.left[task] } : {}),
+		worker: (name, role) => {
+			const w = run.makeWorker(name, role, true);
+			return {
+				invokeTool: w.invokeTool, onEvent: (event, place) => w.onEvent(event, place), takeToolExchanges: w.takeToolExchanges,
+				...(input.protection ? { maskSaved: (text: string) => protection.maskSeen(text) } : {}),
+				repeated: w.noProgress.repeated, approachChanged: w.noProgress.restart, bind: w.noProgress.bind,
+				readLast: w.filesRead, checkText: (text, t) => w.checkText(text, t), dispose: () => { w.end(); }
+			};
+		},
+		changes: call => changesOf(call),
+		readTools, read: (call, t) => run.readQuietly(call, t),
+		...(commands ? { runCheck: checkRunner(commands), shell: isWindows ? 'cmd on Windows' : `bash on ${isMacintosh ? 'macOS (no "timeout", no GNU options)' : 'Linux'}`, programs: await programsHere(commands) } : {}),
+		...(restore ? { points: restore.forJob(files => run.filesPutBack(files)) } : {}),
+		...(restore && commands ? { notCommitted: () => restore.notCommitted() } : {}),
+		mask: text => protection.maskSeen(maskToolText(text)),
+		onProgress: o.onProgress
+	};
+}
+
+/** "node 24.1.0, Python 3.14.0, git 2.50": a test that needs something else could not run. */
+function programsHere(commands: ICheckCommandDeps): Promise<string | undefined> {
+	return programs ??= (async () => {
+		const line = PROGRAMS.map(p => `${p} --version`).join('; ');
+		const r = await commands.run(RUN_COMMAND_TOOL, { command: line, timeout_sec: 10 }, commands.context(), CancellationToken.None);
+		const printed = String((JSON.parse(r.text) as { stdout?: unknown }).stdout ?? '');
+		const found = PROGRAMS.flatMap(p => {
+			const said = printed.split('\n').find(l => l.trim() && (p === 'node' ? /^v\d/.test(l) : l.toLowerCase().includes(p === 'python3' ? 'python 3' : p)));
+			const version = said && /\d+(?:\.\d+)+/.exec(said)?.[0];
+			return version ? [`${p} ${version}`] : [];
+		});
+		return found.join(', ') || undefined;
+	})().catch(() => undefined);
+}
+
+/** For the tests: forgets what programs there are. */
+export function forgetPrograms(): void {
+	programs = undefined;
+}

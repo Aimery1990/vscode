@@ -1,0 +1,266 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
+import { bufferToStream, VSBuffer } from '../../../../../../base/common/buffer.js';
+import { runJob } from '../../../browser/orchestration/jobRunner.js';
+import { IJobHost, IJobPlace, IJobResult } from '../../../browser/orchestration/jobHost.js';
+import { AgentLoopEvent, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome } from '../../../common/agentLoop.js';
+import { JobEvent, JobStore } from '../../../common/orchestration/jobModel.js';
+import { ACCEPT_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
+import { openAiChatBody, ScriptedReply } from '../fakeLlmTransport.js';
+
+/*
+ * AI-07: a small world for the tests of the engine. The files are in memory, every role of the model answers by a script,
+ * and the commands of the test cases really look at the files:
+ *   has a.txt red     the file is there and has the word (else it fails and prints what is in the file)
+ *   lacks a.txt red   the file does not have the word
+ *   none a.txt        there is no such file
+ *   spoil a.txt       a bad test: it changes the file itself
+ *   nonsense ...      a program that is not there
+ * Joined with " && ".
+ */
+
+type Args = Record<string, unknown>;
+/** One turn of an Executor: a text, tool calls, or both. */
+export interface IWorkTurn { readonly text?: string; readonly tools?: readonly { readonly name: string; readonly args: Args }[] }
+/** `read` is the newest message of the conversation, `first` its beginning. */
+export type WorkTurn = IWorkTurn | ((read: string, first: string) => IWorkTurn);
+/** What a role answers: JSON, a text as it is, or an error of the server. `n`: the how many-th call of this role. */
+type RoleReply = (user: string, n: number) => object | string;
+
+export interface IScript {
+	readonly planner?: RoleReply;
+	readonly cases?: RoleReply;
+	readonly check?: RoleReply;
+	readonly judge?: RoleReply;
+	readonly condition?: RoleReply;
+	readonly accept?: RoleReply;
+	readonly writer?: RoleReply;
+	/** The turns of the Executor of each task, over all its conversations. */
+	readonly work: Readonly<Record<string, readonly WorkTurn[]>>;
+}
+
+export const write = (path: string, content: string) => ({ name: 'write_file', args: { path, content } });
+export const read = (path: string) => ({ name: 'read_file', args: { path } });
+export const act = (...tools: { readonly name: string; readonly args: Args }[]): IWorkTurn => ({ tools });
+export const say = (text: string): IWorkTurn => ({ text });
+/** A test case as the Verifier writes it. */
+export const proof = (covers: string, command: string, more: Args = {}) => ({ covers, what: `${covers} (${command})`, kind: 'new', how: 'command', command, ...more });
+
+/** The plan of a job: `tasks` in the form of the Planner's reply, with everything that is usual filled in. */
+export function planOf(tasks: readonly Args[], more: Args = {}): object {
+	const all = tasks.map((t, i) => ({ id: `T${i + 1}`, for: ['R1'], why: 'It is needed', output: 'change', changes: ['unknown'], gives: [], needs: [], size: 'small', ...t }));
+	return {
+		goal: 'The goal', constraints: [], commits: false, unclear: [], tasks: all,
+		requirements: [{ id: 'R1', title: 'What the user wants', quote: '', done_when: all.flatMap(t => (t as Args).done_when as string[]) }], ...more
+	};
+}
+
+const nameOf = (t: string) => ({ [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer' }[t] as Exclude<keyof IScript, 'work'> | undefined);
+const tool = (name: string): IAgentLoopTool => ({ name, description: name, inputSchema: { type: 'object', properties: {} } });
+
+const PASS = { results: [], false_claim: '', wrong_language: false };
+
+export class EngineBench {
+	readonly files = new Map<string, string>();
+	/** What each role (and each task's Executor) read, in the order of the calls. */
+	readonly asked: { readonly by: string; readonly text: string }[] = [];
+	readonly commands: string[] = [];
+	readonly store: JobStore;
+	readonly stop = new CancellationTokenSource();
+	readonly events: { readonly event: AgentLoopEvent; readonly place: IJobPlace }[] = [];
+	private readonly counts = new Map<string, number>();
+	private readonly kept: Map<string, string>[] = [];
+	/** The calls that run now, and the most that ever ran at once, per kind of thing. */
+	readonly most = { requests: 0 };
+	private now = 0;
+
+	constructor(files: Readonly<Record<string, string>>, private readonly script: IScript, private readonly over: Partial<IJobHost> = {}, earlier: readonly JobEvent[] = []) {
+		Object.entries(files).forEach(([p, t]) => this.files.set(p, t));
+		this.store = new JobStore('job1', over.request ?? 'Make it red', earlier);
+	}
+
+	dispose(): void {
+		this.store.dispose();
+		this.stop.dispose();
+	}
+
+	run(): Promise<IJobResult> {
+		return runJob(this.host(), this.store, this.stop.token);
+	}
+
+	/** What a role read, all calls together or the n-th. */
+	readBy(by: string, n?: number): string {
+		const all = this.asked.filter(a => a.by === by).map(a => a.text);
+		return n === undefined ? all.join('\n#####\n') : all[n] ?? '(no such call)';
+	}
+
+	count(by: string): number {
+		return this.counts.get(by) ?? 0;
+	}
+
+	/** What happened, one short line per event that matters, in order. */
+	story(...kinds: string[]): string[] {
+		const on = (id: string) => id;
+		return this.store.events.flatMap(e => {
+			const line = ((): string | undefined => {
+				switch (e.e) {
+					case 'task': return `task ${e.id} by ${e.by}: ${e.title}`;
+					case 'task_state': return `${e.task} ${e.state}${e.why ? `: ${e.why}` : ''}`;
+					case 'plan': return `plan ${e.v} of ${e.task} by ${e.by}`;
+					case 'step': return `step ${e.id}${e.revised !== undefined ? ' corrected' : ''}: ${e.expected.join(' / ')}`;
+					case 'step_state': return `${e.id} ${e.state}`;
+					case 'case': return `case ${on(e.id)} ${e.kind} ${e.how} by ${e.by}${e.late ? ' late' : ''}`;
+					case 'case_before': return `before ${e.id} ${e.got}`;
+					case 'case_out': return `out ${e.id}`;
+					case 'attempt': return `attempt ${e.on}#${e.n} ${e.start}`;
+					case 'before': return `kept for ${e.on}#${e.n}`;
+					case 'action': return e.state === 'running' ? undefined : `${e.tool} ${e.state}`;
+					case 'report': return `report ${e.by}`;
+					case 'got': return `got ${e.id} ${e.got}`;
+					case 'judge': return `${e.by}: ${e.decision}, ${e.progress}`;
+					case 'req_state': return `${e.id} ${e.state}${e.missing ? `: ${e.missing}` : ''}`;
+					case 'need': return `need ${e.task} of ${e.on} ${e.state}`;
+					case 'question': return `question ${e.id}: ${e.question}`;
+					case 'note': return `note: ${e.text}`;
+					case 'end': return `end ${e.state}`;
+				}
+				return undefined;
+			})();
+			return line === undefined || (kinds.length && !kinds.includes(e.e)) ? [] : [line];
+		});
+	}
+
+	// ----- the model -----
+
+	private reply(system: string, messages: readonly { readonly role: string; readonly content: string }[]): ScriptedReply {
+		const first = messages.find(m => m.role === 'user')!.content;
+		const last = messages[messages.length - 1].content;
+		const role = nameOf(system);
+		const by = role ?? /YOUR TASK \((T[\d.]+)[,:]/.exec(first)?.[1] ?? 'T1';
+		this.asked.push({ by, text: last });
+		const n = this.counts.get(by) ?? 0;
+		this.counts.set(by, n + 1);
+		const usage = { input: 100, output: 10 };
+		if (!role) {
+			const turn = this.script.work[by]?.[n];
+			const now = typeof turn === 'function' ? turn(last, first) : turn;
+			if (!now) {
+				throw new Error(`The script of ${by} has no turn ${n + 1}. It read: ${last.slice(0, 600)}`);
+			}
+			return { text: now.text, tools: now.tools?.map((t, i) => ({ ...t, id: `c${n}_${i}` })), usage };
+		}
+		const said = this.script[role]?.(last, n) ?? this.usual(role, last);
+		return { text: typeof said === 'string' ? said : JSON.stringify(said), usage };
+	}
+
+	/** What a role says when the test does not care. */
+	private usual(role: string, user: string): object | string {
+		switch (role) {
+			case 'planner': return planOf([{ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }]);
+			case 'cases': return { cases: [proof('a.txt says red', 'has a.txt red')] };
+			case 'check': return { ...PASS, results: [...user.matchAll(/^(C\d+): /gm)].map(m => ({ id: m[1], got: 'pass', why: 'It is so', evidence: 'It is there' })) };
+			case 'accept': return { requirements: [{ id: 'R1', state: 'met', why: 'All is there', missing: '', untested: '' }], left_out: [] };
+			case 'writer': return 'Everything is done.';
+			case 'condition': return { holds: true, why: 'It says so' };
+		}
+		throw new Error(`Nobody expected a call of the ${role}: ${user.slice(-1500)}`);
+	}
+
+	private readonly transport: IJobHost['transport'] = {
+		request: async options => {
+			this.most.requests = Math.max(this.most.requests, ++this.now);
+			// (the others get their turn, as with a real server)
+			await new Promise<void>(done => setTimeout(done, 1));
+			this.now--;
+			const body = JSON.parse(options.data as string) as { messages: { role: string; content: string }[] };
+			const [system, ...messages] = body.messages;
+			const by = nameOf(system.content);
+			const said = this.reply(by ? system.content : '', messages.map(m => ({ role: m.role, content: String(m.content ?? '') })));
+			if (typeof (said as { status?: number }).status === 'number') {
+				const { status, error } = said as { status: number; error: string };
+				return { res: { statusCode: status, headers: {} }, stream: bufferToStream(VSBuffer.fromString(error)) };
+			}
+			return { res: { statusCode: 200, headers: {} }, stream: bufferToStream(VSBuffer.fromString(openAiChatBody(said as Exclude<ScriptedReply, { status: number }>))) };
+		}
+	};
+
+	// ----- the files and the commands -----
+
+	private runCommand(line: string): { exitCode: number; output: string; changed: string[] } {
+		for (const part of line.split(' && ')) {
+			const [verb, file, ...rest] = part.trim().split(/\s+/);
+			const word = rest.join(' ');
+			const text = this.files.get(file);
+			if (verb === 'spoil') {
+				this.files.set(file, 'SPOILED');
+				return { exitCode: 0, output: '', changed: [file] };
+			}
+			if (!['has', 'lacks', 'none'].includes(verb)) {
+				return { exitCode: 127, output: `bash: ${verb}: command not found`, changed: [] };
+			}
+			const ok = verb === 'none' ? text === undefined : text !== undefined && text.includes(word) === (verb === 'has');
+			if (!ok) {
+				return { exitCode: 1, output: text === undefined ? `there is no file ${file}` : `${file} says: ${text}`, changed: [] };
+			}
+		}
+		return { exitCode: 0, output: 'ok', changed: [] };
+	}
+
+	invoke(call: IAgentToolCall): IAgentToolOutcome {
+		const { path, content } = call.args as { path: string; content: string };
+		switch (call.name) {
+			case 'read_file': return this.files.has(path) ? { text: this.files.get(path)! } : { text: `Error: ${path} does not exist`, isError: true };
+			case 'write_file': {
+				const same = this.files.get(path) === content;
+				this.files.set(path, content);
+				return { text: 'Written.', ...(same ? {} : { changedFiles: [path], made: [path], realChange: true }) };
+			}
+			case 'answer': return typeof call.args.answer === 'object' ? { text: 'Taken.', final: true } : { text: 'The answer must be an object.', isError: true };
+		}
+		return { text: `Error: there is no tool ${call.name}`, isError: true };
+	}
+
+	private host(): IJobHost {
+		const { files, kept } = this;
+		return {
+			transport: this.transport,
+			provider: { providerId: 'custom-openai', model: 'fake', apiKey: 'none', baseUrl: 'http://127.0.0.1:1/v1' },
+			loop: { systemPrompt: 'THE WORKER', effort: 'default', tools: ['read_file', 'write_file', ...(this.over.options?.answerTool ? ['answer'] : [])].map(tool) },
+			limits: { maxSteps: Infinity }, options: { maxWorkers: 1, verifyAnswersByReading: false },
+			request: 'Make it red', userMessage: this.over.request ?? 'Make it red',
+			gather: async () => [],
+			worker: () => ({
+				invokeTool: async call => this.invoke(call),
+				onEvent: (event, place) => { this.events.push({ event, place }); },
+				repeated: () => undefined, approachChanged: () => { }, bind: () => { }, readLast: () => [], dispose: () => { }
+			}),
+			changes: call => call.name === 'write_file' ? 'files' : undefined,
+			readFile: async path => files.get(path),
+			testsOf: async () => ({ files: [], commands: [] }),
+			shell: 'bash',
+			runCheck: async command => { this.commands.push(command); return { ...this.runCommand(command), ms: 1 }; },
+			readTools: [tool('read_file')],
+			read: async call => this.invoke(call),
+			points: {
+				keep: async () => String(kept.push(new Map(files))),
+				since: async (point, paths) => paths.map(path => ({ path, before: kept[Number(point) - 1].get(path), after: files.get(path) })).filter(f => f.before !== f.after),
+				putBack: async (point, paths) => {
+					for (const p of paths) {
+						const was = kept[Number(point) - 1].get(p);
+						if (was === undefined) {
+							files.delete(p);
+						} else {
+							files.set(p, was);
+						}
+					}
+					return undefined;
+				}
+			},
+			mask: text => text,
+			...this.over
+		};
+	}
+}

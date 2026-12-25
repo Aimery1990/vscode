@@ -233,6 +233,11 @@
 	background: color-mix(in srgb, var(--acc-warning) 12%, transparent);
 	border-color: color-mix(in srgb, var(--acc-warning) 55%, transparent);
 }
+.acc-pill-error {
+	color: var(--vscode-errorForeground);
+	background: color-mix(in srgb, var(--vscode-errorForeground) 12%, transparent);
+	border-color: color-mix(in srgb, var(--vscode-errorForeground) 55%, transparent);
+}
 .acc-pill-success {
 	color: var(--acc-success);
 	background: color-mix(in srgb, var(--acc-success) 14%, transparent);

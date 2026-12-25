@@ -16,16 +16,16 @@ import { env as processEnv } from '../../../../base/common/process.js';
 import { AGENT_WORK_GUIDE, isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
 import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools/languageModelToolsService.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
-import { AgentLoopEvent, AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentUsage, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolExchange, IAgentToolOutcome, INoProgressHost, redactSecret, GOAL_NOT_REACHED_TOOL } from '../common/agentLoop.js';
+import { AgentLoopEvent, AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentUsage, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolExchange, IAgentToolOutcome, INoProgressHost, redactSecret, GOAL_NOT_REACHED_TOOL, IAgentLoopProgress, IAgentLoopResult, SUBMIT_FINAL_ANSWER_TOOL } from '../common/agentLoop.js';
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
 import { AI_AGENT_TOOL_RESULT_LIMIT, aiAgentRunStartLine, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer, withOwnServerLimits } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, IAiAgentChange, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
-import { CODING_TOOL_DEFS, codingGuidance, ICodingToolContext, EDIT_FILE_TOOL, isCodingTool, READ_FILE_TOOL, RUN_COMMAND_TOOL, unifiedDiff } from '../common/codingTools.js';
+import { CODING_TOOL_DEFS, codingGuidance, DELETE_FILE_TOOL, ICodingToolContext, EDIT_FILE_TOOL, isCodingTool, READ_FILE_TOOL, RUN_COMMAND_TOOL, unifiedDiff, WRITE_FILE_TOOL } from '../common/codingTools.js';
 import { chatMessageText, COPY_GUIDE, CopyRead, copiedWords, ICopySeenText, isCopyError, prepareCopyArgs, TicketCopySource, withCopyNotes } from '../common/copyValue.js';
 import { isProjectMapTool } from '../common/projectMapTools.js';
 import { AGENT_FOLD_AT_CHARS, AGENT_LONG_RUN_STUBS, AGENT_WRAP_UP, CARD_CONCLUSION_SYSTEM_PROMPT, cardConclusionRequest, tokensTowardLimit } from '../common/agentLongRun.js';
 import { IAiAgentRunInProgress } from '../common/aiAgentRunInProgress.js';
-import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
+import { addTotals, buildAiAgentProgress, buildContinueMessage, IAiAgentProgress, IAiAgentRoundTotals, IJobRef, partialAnswerWithSummary, stoppedRunError, tokenLimitDetail, whatWasDone } from '../common/aiAgentProgress.js';
 import { ICodingToolRun, requestForAsk } from './codingToolsService.js';
 import { limitsOfToolCalls, runNoting } from '../common/aiRunLimit.js';
 import { fillRequestWords } from './requestWordsRunner.js';
@@ -72,14 +72,24 @@ import { webAnsweredRequests } from '../../centeredChat/common/webAnsweredReques
 import { WORKFLOW_BUILD_GUIDANCE } from '../../workflowsManager/common/workflowAiCanvas.js';
 import { AI_BUTTON_PRESS_RULE, AI_CALLER_PARAM } from '../../workflowsManager/common/humanDecision.js';
 import { withAiAgentTemplatePermission } from '../../workflowsManager/common/workflowTemplateInputs.js';
+import { JobEvent } from '../common/orchestration/jobModel.js';
+import { timelineOfJob } from '../common/orchestration/jobTimeline.js';
+import { AskQueue } from './orchestration/askQueue.js';
+import { earlierJob, jobRefOf, runCardJob } from './orchestration/cardJob.js';
+import { IJobPlace } from './orchestration/jobHost.js';
+import { jobRecordOf } from './orchestration/savedJob.js';
+import { SharedFiles } from './orchestration/sharedFiles.js';
 
 /*
  * CI-140: one run of an AI Agent card (ticket run, the card's Run, a workflow node). Builds the card's own system
  * prompt, gives the model only the tools of the ticked groups, checks every call again (aiAgentGuard.ts), masks
  * secrets in tool results, records the steps and returns the run record that is stored on the ticket.
- * AI-07: a run can have several conversations (today it has one): openCardRun has what they share, its makeWorker what
- * belongs to one of them.
+ * AI-07: the agent engine works on the goal (orchestration/cardJob.ts): it plans tasks, has them done, tested and judged.
+ * Its workers are conversations of one run: openCardRun has what they share, its makeWorker what belongs to one of them.
  */
+
+/** AI-07: 'old' runs a card without the agent engine, to compare the two (test builds only). */
+const ANYAGENT_AUTOTEST_AGENT_ENGINE_ENV = 'ANYAGENT_AUTOTEST_AGENT_ENGINE';
 
 /** The tools service calls the runner needs. */
 export interface IAiAgentToolHost {
@@ -123,6 +133,8 @@ export interface IAiAgentCardDeps {
 		run(toolId: string, args: Record<string, unknown>, token: CancellationToken, ctx?: ICodingToolContext): Promise<ICodingToolRun>;
 		/** CI-257: the run is over: closes what its commands left running; what was closed, in one sentence. */
 		endCommands?(): Promise<string | undefined>;
+		/** AI-07: whether commands run without a question (the card's permission, or what the user always allows in the project). */
+		mayRunCommands?(): boolean;
 		/** CI-192: the PROJECT OVERVIEW of the card's folders for the system prompt. */
 		overview?(): Promise<string>;
 		/** CI-202: the folder to offer for a refused path (its git project root, else the folder itself). */
@@ -181,14 +193,11 @@ export const ITEMS_LEFT_NOTICE = 'Not every item of the plan is finished. The pr
 
 export const PROGRESS_SAVED_NOTICE = 'The progress of this run was saved: press Continue to go on from where it stopped, or Run to start over.';
 
-/** CI-141: the tool a JSON-format AI Agent gives its final answer with. */
-export const SUBMIT_FINAL_ANSWER_TOOL = 'submit_final_answer';
-
 /**
  * CI-167: the tool every AI Agent ends a run with when it could not reach its goal (a tool it needs is missing or
  * refused, the data is not there ...). The card then FAILS with the reason; the agent's own answer is kept.
  */
-export { GOAL_NOT_REACHED_TOOL };
+export { GOAL_NOT_REACHED_TOOL, SUBMIT_FINAL_ANSWER_TOOL };
 
 /** CI-167: the plain sentence of a run whose agent said it could not reach the goal. */
 export function goalNotReachedSentence(reason: string): string {
@@ -240,7 +249,9 @@ export interface IAiAgentCardRunInput {
 	/** CI-248: a step ended: `make` gives what is saved of the running run (AiAgentProgressSaver calls it when it writes). */
 	onStepDone?(make: () => Promise<IAiAgentRunInProgress>): void;
 	/** CI-254: the log of this run (aiAgentRunLogWriter.ts): takes a line at once, never throws. `apiKey`: masked in it. */
-	readonly runLog?: { add(raw: IRunLogRaw): void; setSecret(apiKey: string | undefined): void };
+	readonly runLog?: { add(raw: IRunLogRaw): void; setSecret(apiKey: string | undefined): void; /** Its name (known after its first line). */ name?(): string | undefined };
+	/** AI-07: the events of a job in the log of an earlier run (Continue goes on with it). */
+	jobOf?(ref: IJobRef): Promise<readonly JobEvent[] | undefined>;
 	onLogProblem?(err: unknown): void;
 	/** CI-264: keeps what came from protected locations out of the steps, the answer and the progress that are saved. */
 	readonly protection?: RunLogProtection;
@@ -426,7 +437,7 @@ export interface ICardWorker {
 	/** Runs a tool call with every check of the card. */
 	invokeTool(call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome>;
 	/** Everything the loop reports, for the screen and the log. `place.answers`: its text is the answer the user reads (without a place it is). */
-	onEvent(event: AgentLoopEvent, place?: { readonly answers?: boolean }): void;
+	onEvent(event: AgentLoopEvent, place?: IJobPlace): void;
 	takeToolExchanges(): readonly IAgentToolExchange[];
 	readonly noProgress: Required<Omit<INoProgressHost, 'once'>>;
 	/**
@@ -607,10 +618,11 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		limits: { steps: c.agentMaxSteps, seconds: c.agentTimeLimitSec, tokens: c.agentMaxTokens }, round,
 		...(input.resume ? { earlier: { rounds: input.resume.rounds, steps: input.resume.totals.steps, durationMs: input.resume.totals.durationMs, savedAt: input.resume.savedAt, text: input.resume.text } } : {})
 	}));
-	const changed = () => {
-		log(r => r.sync(trace));
+	const changedAt = (place?: IJobPlace) => {
+		log(r => r.sync(trace, place));
 		aiAgentLiveRuns.changed(input.cardKey);
 	};
+	const changed = () => changedAt();
 	/** CI-188: each file's content before this run first touched it (undefined: it did not exist). */
 	const filesBefore = new Map<string, string | undefined>();
 	/** CI-252: the files commands changed: the text before the run's first change, and now. */
@@ -637,12 +649,22 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const wordsUsage: { readonly model: string; readonly usage: IAgentUsage }[] = [];
 	/** CI-217: "Don't ask again in this run" on the 10 s card. */
 	let noWait = false;
+	/** AI-07: the card shows one question at a time; the tasks of a job can ask at the same time. */
+	const asks = new AskQueue();
+	/** AI-07: the files the tasks of a job read and change at the same time. */
+	const shared = new SharedFiles(() => firstFolder);
+	/** UI-187 (ANYAG-0915): the tools that only read (a failed one is not a failed change). */
+	const readOnlyTools = new Set(AI_AGENT_PERMISSIONS.filter(p => !p.changes).flatMap(p => p.tools));
+	/** AI-07: what one task of a job saw and changed is known to all: the next task and the answer are built on it. */
+	const seenInJob = new SeenInToolResults();
+	const changedInJob = new ChangeEvidence();
+	const refusedInJob = new AccessRefusalTracker();
 	/**
 	 * CI-202: shows a permission request on the card ("Waiting for your permission") and waits for the click. `turn`: of
-	 * the call that asks (not known: the newest). Every question of the run comes through here, and the card shows one at a
-	 * time: conversations that can ask at the same time need a queue in this place.
+	 * the call that asks (not known: the newest). Every question of the run comes through here.
 	 */
-	const askOnCard = async (request: IPermissionRequest, token: CancellationToken, why?: string, turn?: number): Promise<IPermissionAnswer> => {
+	const askOnCard = (request: IPermissionRequest, token: CancellationToken, why?: string, turn?: number, place?: IJobPlace): Promise<IPermissionAnswer> => asks.ask(request, token, () => showOnCard(request, token, why, turn, place));
+	const showOnCard = async (request: IPermissionRequest, token: CancellationToken, why?: string, turn?: number, place?: IJobPlace): Promise<IPermissionAnswer> => {
 		live.permissionRequest = request;
 		if (deps.askPermission) {
 			// UI-210: the AI's own sentence for the user, filled into the request while it is shown (it waits for nothing)
@@ -654,7 +676,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				}
 			});
 		}
-		log(r => r.waitStart(request));
+		log(r => r.waitStart(request, place));
 		input.onProgress?.(`Step ${turn ?? live.step} · Waiting for your permission`);
 		changed();
 		let a: IPermissionAnswer = { answer: 'cancelled' };
@@ -666,12 +688,12 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			if (request.kind === 'wait') {
 				// CI-217: the 10 s card leaves no note (the AI is not told about it)
 				noWait ||= !!a.noWaitAgain;
-				log(r => a.marks?.length ? r.waitEnd('Allowed for this call', undefined, true) : r.waitEnd('Ran with the protected items left out'));
+				log(r => a.marks?.length ? r.waitEnd('Allowed for this call', undefined, true, place) : r.waitEnd('Ran with the protected items left out', undefined, undefined, place));
 			} else {
 				// CI-216: a protected location is told like any path outside the folders (the steps go back to the model on Continue)
 				// UI-209: " Answered on AnyAgent Web." when the click came from there
 				const note = `Permission: ${permissionNoteText(request, a)}${webAnsweredRequests.suffix(request.id)}`;
-				log(r => r.waitEnd(`${permissionAnswerWords(a)}${webAnsweredRequests.suffix(request.id)}`, note));
+				log(r => r.waitEnd(`${permissionAnswerWords(a)}${webAnsweredRequests.suffix(request.id)}`, note, undefined, place));
 				live.notices.push(note);
 				trace.push({ step: turn ?? live.step, kind: 'notice', text: note });
 			}
@@ -700,8 +722,68 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const reads = new Set<RepeatedFileReads>();
 	/** Each loop counts its turns from 1; in the run (the steps, the log, the screen) every turn has its own number. */
 	let turns = 0;
-	/** A conversation of this run. `name`: its own ('' for the only one). */
-	const makeWorker = (name: string, role: string): ICardWorker => {
+	/** The files a command may change: those the run read or changed. */
+	const watchedFiles = () => [...new Set([...readFiles, ...filesAfter.keys()])].slice(-WATCHED_FILES_MAX);
+	/** AI-07: a read for the plan or the Verifier: with the checks of the card, and nobody is asked. */
+	const readQuietly = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
+		const done = async (r: { readonly text: string; readonly isError?: boolean }, args: Record<string, unknown>): Promise<IAgentToolOutcome> => {
+			const text = maskToolText(r.text);
+			return { text, isError: r.isError, ...(input.protection ? { protected: await protection.judge({ tool: call.name, args, result: text }) } : {}) };
+		};
+		if (isCodingTool(call.name) || isProjectMapTool(call.name)) {
+			return deps.coding ? done(await deps.coding.run(call.name, call.args, token, { ...deps.coding.context, protectedWaitMs: 0 }), call.args) : { text: 'Files cannot be read here.', isError: true };
+		}
+		const args = withOwnWorkspace(guardCtx, call.name, call.args, schemaProps.get(call.name) ?? []);
+		const refused = readOnlyTools.has(call.name) ? await checkAiAgentToolCall(guardCtx, call.name, args) : notAllowedToolText(call.name);
+		if (refused) {
+			return { text: refused, isError: true, notRun: { by: 'setting' } };
+		}
+		try {
+			return await done(toolResultText(await deps.tools.invokeTool({ callId: call.id, toolId: call.name, parameters: args, context: undefined }, async () => 0, token)), args);
+		} catch (err) {
+			return { text: `Tool execution error: ${maskToolText(err instanceof Error ? err.message : String(err))}`, isError: true };
+		}
+	};
+	/** A file was written, or put back to an earlier content (`back`): the list of changes shows what is different since the run began. */
+	const fileChanged = async (file: IFileBeforeAfter, tool: string, back: boolean, change: (add: (list: readonly IAiAgentChange[]) => readonly IAiAgentChange[]) => void) => {
+		if (!filesBefore.has(file.path)) {
+			const first = back ? commandChanged.get(file.path)?.before : undefined;
+			filesBefore.set(file.path, first !== undefined && !TEXT_NOT_KNOWN.some(t => first.startsWith(t)) ? first : file.before);
+		}
+		const before = filesBefore.get(file.path);
+		filesAfter.set(file.path, file.after);
+		const item = fileChangeItem(file.path, before, file.after, tool, unifiedDiff(shownPath(file.path), before, file.after), shownPath(file.path));
+		if (input.protection && await protection.holds(file.path)) {
+			const id = protectedFiles.get(file.path) ?? `protected-${protectedFiles.size + 1}`;
+			protectedFiles.set(file.path, id);
+			change(list => setFileChange(list, id, item && { kind: item.kind, id, title: PROTECTED_NOT_RECORDED, open: item.open, target: '', tool: item.tool, what: item.what }));
+		} else {
+			change(list => setFileChange(list, file.path, item));
+		}
+		if (back && commandChanged.has(file.path)) {
+			commandChanged.set(file.path, { ...commandChanged.get(file.path)!, after: file.after });
+		}
+	};
+	/** AI-07: the engine put these files back to a restore point (nobody has read them as they are now). */
+	const filesPutBack = async (files: readonly IFileBeforeAfter[]) => {
+		shared.noteChanged('', files.map(f => f.path));
+		reads.forEach(r => r.record(RESTORE_POINTS_TOOL, {}, '', 0, false, false));
+		for (const file of files) {
+			await fileChanged(file, RESTORE_POINTS_TOOL, true, add => { live.changes = add(live.changes); });
+		}
+		changed();
+	};
+	/**
+	 * A conversation of this run. `name`: its own ('' for the only one). `inJob` (AI-07): a worker of the agent engine; its
+	 * call ids are unique already, and the engine checks its work and its answer.
+	 */
+	const makeWorker = (name: string, role: string, inJob = false): ICardWorker => {
+		/** The Planner, the Verifier, the Judge: their turns are no steps of the work, and their text is for the engine. */
+		const beside = inJob && role !== 'executor';
+		/** Where its last event belongs in the job, and its calls that run. */
+		let here: IJobPlace | undefined;
+		const placeOf = new Map<string, IJobPlace>();
+		const changed = () => changedAt(here);
 		/** The turn that runs now: its number in this conversation (the one the model knows) and in the run. */
 		let step = 0;
 		let turn = 0;
@@ -715,7 +797,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			}
 		};
 		/** The id of a call where all conversations meet (their models give the same ids). */
-		const idInRun = (id: string) => name ? `${name}/${id}` : id;
+		const idInRun = (id: string) => name && !inJob ? `${name}/${id}` : id;
 		const inRun = <E extends AgentLoopEvent>(e: E): E => {
 			const { step, call } = e as { readonly step?: number; readonly call?: IAgentToolCall };
 			return { ...e, ...(step === undefined ? {} : { step: turn }), ...(call ? { call: { ...call, id: idInRun(call.id) } } : {}) };
@@ -794,10 +876,10 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
 			// CI-217: the 10 s card only where it can be shown (and not after "Don't ask again in this run")
 			// CI-247: a command may change the files the run read or changed
-			const watched = call.name === RUN_COMMAND_TOOL ? { watchedFiles: [...new Set([...readFiles, ...filesAfter.keys()])].slice(-WATCHED_FILES_MAX) } : {};
+			const watched = call.name === RUN_COMMAND_TOOL ? { watchedFiles: watchedFiles() } : {};
 			const kept = restore?.begin(name || undefined);
 			const codingContext = () => ({ ...coding.context, ...watched, ...(kept ? { restore: kept } : {}), ...(ask && !noWait ? {} : { protectedWaitMs: 0 }) });
-			const r: Partial<ICodingToolRun> & IAskingRun = ask ? await runAskingPermission({
+			const runIt = async (): Promise<Partial<ICodingToolRun> & IAskingRun> => ask ? runAskingPermission({
 				tool: call.name, args: call.args,
 				context: codingContext,
 				run: ctx => coding.run(call.name, call.args, token, ctx),
@@ -813,7 +895,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 					id: generateUuid(), key: input.cardKey, asker: 'card', who, refusal, tool: call.name, args: call.args, why: call.why,
 					folders: await foldersToOffer(refusal, folder => coding.suggestFolder?.(folder) ?? Promise.resolve(undefined))
 				}),
-				ask: request => askOnCard(request, token, call.why, turn),
+				ask: request => askOnCard(request, token, call.why, turn, placeOf.get(call.id)),
 				confirm: async (request, a) => coding.confirmAnswer ? coding.confirmAnswer(request, a, who) : request.kind !== 'protected',
 				onAnswer: (request, a) => {
 					if (request.kind === 'protected' || a.marks?.length) {
@@ -829,7 +911,19 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 						await deps.persistGrant?.(request);
 					}
 				}
-			}) : await coding.run(call.name, call.args, token, codingContext());
+			}) : coding.run(call.name, call.args, token, codingContext());
+			// AI-07: other tasks may read and change files at the same time
+			const file = typeof call.args.path === 'string' ? call.args.path : undefined;
+			const readFrom = shared.now;
+			const own = shared.start(name);
+			const turnTaken = file !== undefined && [WRITE_FILE_TOOL, EDIT_FILE_TOOL, DELETE_FILE_TOOL].includes(call.name) ? await shared.change(name, [file], call.name !== EDIT_FILE_TOOL, runIt, token) : await runIt();
+			const { refused } = turnTaken as { readonly refused?: string };
+			if (refused !== undefined) {
+				return { text: JSON.stringify({ success: false, error: refused }), isError: true, notRun: { by: 'rule' } };
+			}
+			const ran = turnTaken as Partial<ICodingToolRun> & IAskingRun;
+			const r = ran.commandFiles ? { ...ran, commandFiles: ran.commandFiles.filter(f => own.own([f.path]).length) } : ran;
+			shared.noteChanged(name, [...(r.commandFiles ?? []).filter(f => f.before !== f.after), ...(r.restored?.files ?? []), ...(r.file ? [r.file] : [])].map(f => f.path));
 			if (r.leftOut?.length && ask) {
 				// CI-217: protected items were left out: the card offers the user "Allow access…" and "Run again"
 				live.leftOut = [...(live.leftOut ?? []), registerLeftOut({
@@ -842,7 +936,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 						}
 						const base = codingContext();
 						const again = await coding.run(call.name, call.args, CancellationToken.None, { ...base, restore: undefined, protectedWaitMs: 0, approvedProtected: [...(base.approvedProtected ?? []), ...once] });
-						log(r => r.ranAgain(call.name, call.args, again.text));
+						log(r => r.ranAgain(call.name, call.args, again.text, placeOf.get(call.id)));
 						await protection.judge({ tool: call.name, args: call.args, result: maskToolText(again.text), protected: true });
 						exchanges.push({ name: call.name, args: call.args, text: maskToolText(again.text), protected: true, ...(again.isError ? { isError: true } : {}) });
 						return 'Ran again. The AI gets the new result in its next step.';
@@ -859,27 +953,12 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				// CI-208: a file the AI read (the safety net compares long retyped texts with it)
 				readFiles.add(call.args.path);
 				read.push(call.args.path);
+				shared.noteRead(name, call.args.path, readFrom);
 			}
 			const touched = await judge(call, call.args, maskToolText(r.text), !!r.notRun || !!r.ask);
 			for (const file of r.file ? [r.file] : r.restored?.files ?? []) {
-				if (!filesBefore.has(file.path)) {
-					const first = r.restored ? commandChanged.get(file.path)?.before : undefined;
-					filesBefore.set(file.path, first !== undefined && !TEXT_NOT_KNOWN.some(t => first.startsWith(t)) ? first : file.before);
-				}
-				const before = filesBefore.get(file.path);
-				filesAfter.set(file.path, file.after);
 				wrote.add(file.path);
-				const item = fileChangeItem(file.path, before, file.after, call.name, unifiedDiff(shownPath(file.path), before, file.after), shownPath(file.path));
-				if (input.protection && await protection.holds(file.path)) {
-					const id = protectedFiles.get(file.path) ?? `protected-${protectedFiles.size + 1}`;
-					protectedFiles.set(file.path, id);
-					change(list => setFileChange(list, id, item && { kind: item.kind, id, title: PROTECTED_NOT_RECORDED, open: item.open, target: '', tool: item.tool, what: item.what }));
-				} else {
-					change(list => setFileChange(list, file.path, item));
-				}
-				if (r.restored && commandChanged.has(file.path)) {
-					commandChanged.set(file.path, { ...commandChanged.get(file.path)!, after: file.after });
-				}
+				await fileChanged(file, call.name, !!r.restored, change);
 			}
 			await kept?.after([...(r.file ? [r.file] : []), ...(r.commandFiles ?? [])]);
 			const restoreProblem = restore?.takeProblem();
@@ -943,7 +1022,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		let refSentBack = 0;
 		const refIgnored = new Set<string>([...tools.map(t => t.name), ...AGENT_TOOLS.map(t => t.id), ...codeWordsOf([input.goal, input.instructions, ...input.contextCards.map(x => x.value)].join('\n'))]);
 		// CI-214 (ANYAG-0920): names and paths the run's tool results showed (ticket values, settings, listings, files) are real
-		const refSeen = new SeenInToolResults();
+		const refSeen = inJob ? seenInJob : new SeenInToolResults();
 		const checkReferences = async (answerText: string, budget: IAgentToolBudget | undefined, token: CancellationToken, callId?: string): Promise<string | undefined> => {
 			const lookUp = deps.coding?.checkReferences;
 			if (!lookUp || !c.agentTools.includes('files.read') || notReached !== undefined || token.isCancellationRequested) {
@@ -998,7 +1077,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		};
 		// CI-215 (ANYAG-0926): files claimed as done need a commit / diff / file change of this run's tool results, and an
 		// estimate must add up (no model call; sent back at most ANSWER_ACCURACY_ROUNDS times, then a note)
-		const changeEvidence = new ChangeEvidence();
+		const changeEvidence = inJob ? changedInJob : new ChangeEvidence();
 		let accChecks = 0;
 		let accSentBack = 0;
 		const checkAccuracy = (answerText: string, budget: IAgentToolBudget | undefined, callId?: string): string | undefined => {
@@ -1038,8 +1117,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		const checkText = async (answerText: string, token: CancellationToken, budget?: IAgentToolBudget, callId?: string): Promise<string | undefined> => {
 			return await checkReferences(answerText, budget, token, callId) ?? checkAccuracy(answerText, budget, callId);
 		};
-		// UI-187 (ANYAG-0915): the tools that only read (a failed one is not a failed change); at most one correction round
-		const readOnlyTools = new Set(AI_AGENT_PERMISSIONS.filter(p => !p.changes).flatMap(p => p.tools));
+		// UI-187 (ANYAG-0915): at most one correction round for an untrue claim
 		let claimRounds = 0;
 		// CI-251: what the calls really changed, and the failures that were not done again
 		const evidence = new RunEvidence(isWindows);
@@ -1156,7 +1234,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			mask: maskToolText
 		});
 		/** CI-190: the access refusals of this run (a folder outside the allowed ones, a permission not ticked). */
-		const access = new AccessRefusalTracker();
+		const access = inJob ? refusedInJob : new AccessRefusalTracker();
 		let accessStopped = false;
 		// UI-187 (ANYAG-0915): a file range inside one already read (or the same list / search) is not run again (it is
 		// when the model no longer has the earlier result in full); calls in a row that bring nothing new get a note, then the loop changes the
@@ -1202,7 +1280,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			// CI-202: with asking, a refusal is answered by the user (the run goes on); without it (no window) the old stop
 			// (a note added to the text above does not hide the refusal)
 			const refusal: IAccessRefusal | undefined = deps.askPermission ? undefined : parseAccessRefusal(said);
-			if (access.record(turn, refusal)) {
+			if (access.record(turn, refusal) && !inJob) {
 				// the refusals repeat, or the agent goes on after it was told to stop: the run ends (goal not reached)
 				accessStopped = true;
 				return { ...outcome, final: true };
@@ -1229,7 +1307,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
 				for (const grant of grants) {
 					const request = guardGrantRequest(grant, { id: generateUuid(), key: input.cardKey, who, tool: call.name, args: call.args, error: refused, workspace: input.workspace?.code });
-					const a = await askOnCard(request, token, call.why, turn);
+					const a = await askOnCard(request, token, call.why, turn, placeOf.get(call.id));
 					if (!isAllowAnswer(a)) {
 						return { ok: false, outcome: refusedRun(request, a) };
 					}
@@ -1344,6 +1422,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				if (problem) {
 					return { text: `Not accepted: the answer does not match the JSON Schema: ${problem}. Fix it and call ${SUBMIT_FINAL_ANSWER_TOOL} again.`, isError: true };
 				}
+				if (inJob) {
+					return { text: 'Answer accepted.', final: true };
+				}
 				// CI-196: the format is right; is the work done (by meaning)?
 				const check = await checkAnswer(JSON.stringify(call.args.answer, null, 2), budget, token, call.id);
 				if (check.retry) {
@@ -1412,7 +1493,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				sentParameters.set(call.id, parameters);
 				const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
 				// CI-203 (B5): an AI-written Shell script in a ticket this agent runs asks a person's Confirm on the card
-				const askShell = deps.askPermission ? async (shell: IShellConfirmAsk) => askOnCard(buildShellConfirmRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, shell }), token, call.why, turn) : undefined;
+				const askShell = deps.askPermission ? async (shell: IShellConfirmAsk) => askOnCard(buildShellConfirmRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, shell }), token, call.why, turn, placeOf.get(call.id)) : undefined;
 				const invokeOnce = async (params: Record<string, unknown>) => {
 					const invocation = { callId: idInRun(call.id || generateUuid()), toolId: call.name, parameters: params, context: undefined };
 					return toolResultText(await (deps.invokeWithCallChain?.(call.name, params, token, askShell) ?? runNoting(deps.coding?.context.limit, limit => limitsOfToolCalls.during(invocation.callId, limit, () => deps.tools.invokeTool(invocation, async t => Math.ceil(t.length / 4), token)))));
@@ -1422,7 +1503,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				const invokeAsking = (params: Record<string, unknown>) => deps.askPermission ? runAskingToolApproval({
 					args: params, run: invokeOnce,
 					ask: async need => {
-						const a = await askOnCard(toolApprovalRequest(need, { id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: params }), token, call.why, turn);
+						const a = await askOnCard(toolApprovalRequest(need, { id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: params }), token, call.why, turn, placeOf.get(call.id));
 						return a.answer === 'cancelled' ? 'cancelled' : isAllowAnswer(a) ? 'allow' : 'deny';
 					}
 				}) : invokeOnce(params);
@@ -1439,7 +1520,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 					// CI-216: a file to attach in a protected location asks with the identity check
 					special: async result => requestForAsk(result as Partial<ICodingToolRun> & { text: string }, { id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, args: parameters, why: call.why, protectedWaitMs: coding.context.protectedWaitMs }),
 					confirm: async (request, a) => coding.confirmAnswer ? coding.confirmAnswer(request, a, who) : request.kind !== 'protected',
-					ask: request => askOnCard(request, token, call.why, turn),
+					ask: request => askOnCard(request, token, call.why, turn, placeOf.get(call.id)),
 					onAnswer: request => {
 						if (request.kind === 'protected') {
 							askedProtected.add(call.id);
@@ -1529,18 +1610,27 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			},
 			onEvent: (e, place) => {
 				answers = !place || !!place.answers;
+				here = place;
 				if (e.kind === 'step_start') {
 					step = e.step;
-					turn = ++turns;
+					turn = beside ? turns : ++turns;
+				} else if (e.kind === 'tool_call' && place) {
+					placeOf.set(e.call.id, place);
 				}
-				if (e.kind !== 'tool_call') {
-					log(r => r.event(inRun(e), e.kind === 'tool_result' ? sentParameters.get(e.call.id) : undefined));
+				if (e.kind !== 'tool_call' || beside) {
+					log(r => r.event(inRun(e), e.kind === 'tool_result' ? sentParameters.get(e.call.id) : undefined, place));
+				}
+				if (beside && ['thinking', 'tool_call', 'tool_result', 'notice'].includes(e.kind)) {
+					// (what they look up is in the log; what they found is an event of the job)
+					return;
 				}
 				switch (e.kind) {
 					case 'step_start':
-						live.step = turn;
 						setTurnText('');
-						input.onProgress?.(`Step ${turn}${c.agentMaxSteps ? ` of ${c.agentMaxSteps}` : ''}`);
+						if (!beside) {
+							live.step = turn;
+							input.onProgress?.(`Step ${turn}${c.agentMaxSteps ? ` of ${c.agentMaxSteps}` : ''}${place?.task ? ` · ${place.step ?? place.task}` : ''}`);
+						}
 						break;
 					case 'text_delta':
 						setTurnText(turnText + e.text);
@@ -1559,7 +1649,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 							setTurnText('');
 						}
 						// (what it thought and said comes before the call)
-						log(r => { r.sync(trace); r.event(inRun(e)); });
+						log(r => { r.sync(trace, place); r.event(inRun(e), undefined, place); });
 						input.onProgress?.(`Step ${turn}${c.agentMaxSteps ? ` of ${c.agentMaxSteps}` : ''} · ${e.call.name}`);
 						break;
 					}
@@ -1590,6 +1680,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 						// CI-196: the completion check of a submitted answer
 						trace.push(...(checkStepsOf.get(e.call.id) ?? []));
 						checkStepsOf.delete(e.call.id);
+						placeOf.delete(e.call.id);
 						break;
 					case 'notice':
 						live.notices.push(e.text);
@@ -1627,9 +1718,13 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	};
 	return {
 		c, model, json, allowed, tools, toolGroups, routing, restore, withPoints, systemPrompt, baseUserMessage, userMessage, cardLanguage, languageRule, round, startLine,
-		protection, trace, changed, firstFolder, outsideReads, wordsUsage, checkNotices, touchedIds, log, lastThinking, makeWorker
+		protection, trace, changed, firstFolder, outsideReads, wordsUsage, checkNotices, touchedIds, log, lastThinking, makeWorker,
+		shared, refusedInJob, watchedFiles, readQuietly, filesPutBack, onlyReads: (tool: string) => readOnlyTools.has(tool)
 	};
 }
+
+/** What all conversations of a run share, see openCardRun. */
+export type ICardRun = Exclude<Awaited<ReturnType<typeof openCardRun>>, { readonly failed: IAiAgentRunRecord }>;
 
 /**
  * Runs the card. Never throws: a problem is a record with `stopReason` other than `done` and an `error` (the caller
@@ -1664,57 +1759,69 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		} = run;
 		logged = run.log;
 		lastThinking = run.lastThinking;
-		const worker = run.makeWorker('', 'executor');
 		// CI-247: a model on the user's own server folds its steps into notes only near its real context size
 		const contextTokens = isOwnServerKey(model.credential) ? await serverContextTokens(deps.transport, model.provider, cts.token) : undefined;
-		const result = await runAgentLoop(deps.transport, {
-			provider: model.provider,
-			systemPrompt,
-			userMessage,
-			tools,
-			toolGroups,
-			effort: c.agentEffort,
-			// CI-191: a limit set to No limit is not passed (the run goes on until done, Stop or an error)
-			// UI-212: a model that restarts does not fail the run: it waits and tries again
-			reach: CARD_REACH,
-			maxSteps: c.agentMaxSteps ?? Number.POSITIVE_INFINITY,
-			timeLimitMs: c.agentTimeLimitSec ? c.agentTimeLimitSec * 1000 : undefined,
-			maxTotalTokens: c.agentMaxTokens,
-			toolResultLimit: AI_AGENT_TOOL_RESULT_LIMIT,
-			// UI-187: the wrap-up, tools-off and nudge messages name the answer language (from the Goal and Rules)
-			...(languageRule ? { languageRule } : {}),
-			// UI-188: the items the Goal asks for and their order first; every tool call says its item, why and the last verdict
-			// CI-247: Continue goes on with the plan of the earlier round
-			intent: { request: input.goal, rules: input.instructions, ...(input.resume?.plan ? { resume: input.resume.plan } : {}) },
-			endTools: [SUBMIT_FINAL_ANSWER_TOOL, GOAL_NOT_REACHED_TOOL],
-			// CI-191: older tool results become stubs (in batches, so the provider cache keeps hitting), a long
-			// conversation is folded into notes, and close to a limit the AI is told to deliver what it has
-			longRun: { stubs: AGENT_LONG_RUN_STUBS, foldAtChars: AGENT_FOLD_AT_CHARS, ...(contextTokens ? { contextTokens } : {}), wrapUp: AGENT_WRAP_UP, baseUserMessage, ...(input.resume?.notes ? { priorNotes: input.resume.notes } : {}) },
-			// CI-193: the run's own notes are written by the Fast model; several explore calls of a step run together
-			...(routing.active ? { systemProvider: routing.providerFor('agent.notes'), parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {})
-		}, {
-			invokeTool: worker.invokeTool,
-			takeToolExchanges: worker.takeToolExchanges,
-			noProgress: worker.noProgress,
-			// CI-259: a restore point after each finished item; the reminder when the task asks for commits
-			...(restore ? { onItemFinished: async (item: string) => restore.keep((await protection.masker())(item)), ...(allowed.has(RUN_COMMAND_TOOL) ? { notCommitted: () => restore.notCommitted() } : {}) } : {}),
-			// CI-248: the progress is saved while the run goes on, so a crash or restart does not lose it
-			// CI-264: without what came from protected locations
-			...(input.protection ? { maskSaved: (text: string) => protection.maskSeen(text) } : {}),
-			onStepDone: input.onStepDone ? state => input.onStepDone!(async () => {
-				const s = state();
-				const done = whatWasDone(trace, live.changes, firstFolder);
-				const totals: IAiAgentRoundTotals = { steps: s.steps, toolCalls: s.toolCalls, input: s.usage.input, output: s.usage.output, cached: s.usage.cached ?? 0, durationMs: Date.now() - startedAt };
-				const progress = withPoints(buildAiAgentProgress({ loop: s.progress, partialAnswer: '', whatWasDone: done, rounds: round, totals: input.resume ? addTotals(input.resume.totals, totals) : totals, apiKey: model.provider.apiKey, earlier: input.resume }));
-				const saved: IAiAgentRunInProgress = { version: 1, startedAt: new Date(startedAt).toISOString(), savedAt: progress.savedAt, steps: s.steps, toolCalls: s.toolCalls, model: model.provider.model, provider: model.provider.providerId, whatWasDone: maskSecretsInTextForWeb(redactSecret(done, model.provider.apiKey)), progress };
-				return mapRecordTexts(saved, await protection.masker());
-			}) : undefined,
-			onAnswerSentBack: worker.onAnswerSentBack,
-			delivery: worker.delivery,
-			onAnswer: worker.onAnswer,
-			onEvent: worker.onEvent
-		}, cts.token);
-		const { notReached, jsonAnswer, schemaProblem, access, accessStopped } = worker.end();
+		/** CI-248: the progress is saved while the run goes on, so a crash or restart does not lose it. */
+		const savedNow = (state: () => { readonly steps: number; readonly toolCalls: number; readonly usage: IAgentUsage; readonly progress: IAgentLoopProgress; readonly job?: IJobRef; readonly tasks?: Readonly<Record<string, string>> }) => input.onStepDone?.(async () => {
+			const s = state();
+			const done = whatWasDone(trace, live.changes, firstFolder);
+			const totals: IAiAgentRoundTotals = { steps: s.steps, toolCalls: s.toolCalls, input: s.usage.input, output: s.usage.output, cached: s.usage.cached ?? 0, durationMs: Date.now() - startedAt };
+			const progress = withPoints(buildAiAgentProgress({ loop: s.progress, partialAnswer: '', whatWasDone: done, rounds: round, totals: input.resume ? addTotals(input.resume.totals, totals) : totals, apiKey: model.provider.apiKey, earlier: input.resume, job: s.job, tasks: s.tasks }));
+			const saved: IAiAgentRunInProgress = { version: 1, startedAt: new Date(startedAt).toISOString(), savedAt: progress.savedAt, steps: s.steps, toolCalls: s.toolCalls, model: model.provider.model, provider: model.provider.providerId, whatWasDone: maskSecretsInTextForWeb(redactSecret(done, model.provider.apiKey)), progress };
+			return mapRecordTexts(saved, await protection.masker());
+		});
+		// AI-07: the agent engine does the work. The way before it stays until both were compared on real work (test builds only).
+		const oldWay = !!processEnv['VSCODE_DEV'] && processEnv[ANYAGENT_AUTOTEST_AGENT_ENGINE_ENV] === 'old';
+		const job = oldWay ? undefined : await runCardJob(deps, input, live, run, { contextTokens, earlier: await earlierJob(input), saved: now => savedNow(now) }, cts.token);
+		const inOneLoop = async (): Promise<{ readonly result: IAgentLoopResult; readonly end: ICardWorkerEnd }> => {
+			const worker = run.makeWorker('', 'executor');
+			const result = await runAgentLoop(deps.transport, {
+				provider: model.provider,
+				systemPrompt,
+				userMessage,
+				tools,
+				toolGroups,
+				effort: c.agentEffort,
+				// CI-191: a limit set to No limit is not passed (the run goes on until done, Stop or an error)
+				// UI-212: a model that restarts does not fail the run: it waits and tries again
+				reach: CARD_REACH,
+				maxSteps: c.agentMaxSteps ?? Number.POSITIVE_INFINITY,
+				timeLimitMs: c.agentTimeLimitSec ? c.agentTimeLimitSec * 1000 : undefined,
+				maxTotalTokens: c.agentMaxTokens,
+				toolResultLimit: AI_AGENT_TOOL_RESULT_LIMIT,
+				// UI-187: the wrap-up, tools-off and nudge messages name the answer language (from the Goal and Rules)
+				...(languageRule ? { languageRule } : {}),
+				// UI-188: the items the Goal asks for and their order first; every tool call says its item, why and the last verdict
+				// CI-247: Continue goes on with the plan of the earlier round
+				intent: { request: input.goal, rules: input.instructions, ...(input.resume?.plan ? { resume: input.resume.plan } : {}) },
+				endTools: [SUBMIT_FINAL_ANSWER_TOOL, GOAL_NOT_REACHED_TOOL],
+				// CI-191: older tool results become stubs (in batches, so the provider cache keeps hitting), a long
+				// conversation is folded into notes, and close to a limit the AI is told to deliver what it has
+				longRun: { stubs: AGENT_LONG_RUN_STUBS, foldAtChars: AGENT_FOLD_AT_CHARS, ...(contextTokens ? { contextTokens } : {}), wrapUp: AGENT_WRAP_UP, baseUserMessage, ...(input.resume?.notes ? { priorNotes: input.resume.notes } : {}) },
+				// CI-193: the run's own notes are written by the Fast model; several explore calls of a step run together
+				...(routing.active ? { systemProvider: routing.providerFor('agent.notes'), parallelTools: [EXPLORE_TOOL], maxParallel: EXPLORE_MAX_PARALLEL } : {})
+			}, {
+				invokeTool: worker.invokeTool,
+				takeToolExchanges: worker.takeToolExchanges,
+				noProgress: worker.noProgress,
+				// CI-259: a restore point after each finished item; the reminder when the task asks for commits
+				...(restore ? { onItemFinished: async (item: string) => restore.keep((await protection.masker())(item)), ...(allowed.has(RUN_COMMAND_TOOL) ? { notCommitted: () => restore.notCommitted() } : {}) } : {}),
+				// CI-248: the progress is saved while the run goes on, so a crash or restart does not lose it
+				// CI-264: without what came from protected locations
+				...(input.protection ? { maskSaved: (text: string) => protection.maskSeen(text) } : {}),
+				onStepDone: input.onStepDone ? state => savedNow(state) : undefined,
+				onAnswerSentBack: worker.onAnswerSentBack,
+				delivery: worker.delivery,
+				onAnswer: worker.onAnswer,
+				onEvent: worker.onEvent
+			}, cts.token);
+			return { result, end: worker.end() };
+		};
+		const { result, end } = job ? { result: job.result as IAgentLoopResult, end: { notReached: job.result.notReached, ...(job.result.answer !== undefined ? { jsonAnswer: { value: job.result.answer } } : {}), schemaProblem: undefined, access: run.refusedInJob, accessStopped: false } } : await inOneLoop();
+		const { notReached, jsonAnswer, schemaProblem, access, accessStopped } = end;
+		const intent = job ? timelineOfJob(job.store.job) : result.intent;
+		/** AI-07: what Continue finds the job again with. */
+		const jobLeft = () => job ? { job: jobRefOf(job.store, input.runLog?.name?.()), tasks: job.left() } : {};
 
 		if (accessStopped) {
 			trace.push({ step: result.steps, kind: 'notice', text: `Stopped: the agent was refused access in ${access.refusedSteps} step${access.refusedSteps === 1 ? '' : 's'}${access.callsAfterRefusal ? ` and made ${access.callsAfterRefusal} more tool call${access.callsAfterRefusal === 1 ? '' : 's'} after it was told to stop` : ''}.` });
@@ -1742,7 +1849,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		// CI-247: every change of approach was used and something is not done (the agent's own report counts first)
 		const noFurther = result.stopReason === 'no_progress' && notReached === undefined;
 		const loopStop: AgentStopReason = result.stopReason === 'no_progress' && !noFurther ? 'done' : result.stopReason;
-		const notDone = noFurther ? notDoneItems(result.intent) : [];
+		const notDone = job ? job.result.open : noFurther ? notDoneItems(result.intent) : [];
 		// UI-188: the conclusion call answers the items that were worked on
 		let concluded = false;
 		if (result.stalled && !json && notReached === undefined && !accessStopped && (result.endedAskingTools || !finalText.trim()) && !cts.token.isCancellationRequested) {
@@ -1770,7 +1877,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 		if (open && !json && finalText.trim()) {
 			finalText = `${finalText.trim()}\n\n${open}`;
 		}
-		if (noFurther && !json) {
+		if (noFurther && !json && !job) {
 			// CI-247: always said, whatever the model wrote
 			finalText = `${finalText.trim()}\n\n${notFinishedText(notDone)}`.trim();
 		}
@@ -1852,7 +1959,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				output = partialAnswerWithSummary(noFurther ? finalText : result.finalText, doneSummary);
 			}
 			if (input.ticket) {
-				progress = result.steps > 0 ? buildAiAgentProgress({ loop: result.progress, partialAnswer: result.finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume }) : input.resume;
+				progress = result.steps > 0 ? buildAiAgentProgress({ loop: result.progress, partialAnswer: result.finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume, ...jobLeft() }) : input.resume;
 			}
 			if (stopReason !== 'error' && stopReason !== 'done') {
 				const original = stopReason === 'token_budget' ? tokenLimitDetail(towardLimit, c.agentMaxTokens ?? 0, result.usage.cached ?? 0) : (error ?? describeStopReason(stopReason));
@@ -1865,21 +1972,21 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			// not a failure of its own (only the agent's own report makes it "goal not reached"); Continue goes on
 			if (input.ticket) {
 				doneSummary = whatThisRunDid();
-				progress = buildAiAgentProgress({ loop: result.progress, partialAnswer: finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume });
+				progress = buildAiAgentProgress({ loop: result.progress, partialAnswer: finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume, ...jobLeft() });
 			}
 			notices.push(progress ? STALLED_NOTICE : STALLED_NOTICE.split('.')[0] + '.');
 		} else if (result.progress && !result.wrappedUp && input.ticket && !accessStopped && stopReason === 'done') {
 			// CI-247: it ended by itself with an item not finished: Continue goes on with that item (not when the agent itself
 			// reported that the goal cannot be reached)
 			doneSummary = whatThisRunDid();
-			progress = buildAiAgentProgress({ loop: result.progress, partialAnswer: finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume });
+			progress = buildAiAgentProgress({ loop: result.progress, partialAnswer: finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume, ...jobLeft() });
 			notices.push(ITEMS_LEFT_NOTICE);
 		} else if (result.wrappedUp && input.ticket && !accessStopped && (stopReason === 'done' || goalNotReached)) {
 			// the AI was told to finish early (close to a limit) and answered with what it had: Continue goes on.
 			// CI-211 (ANYAG-0903): also when it then said the goal is not reached (it was stopped, not finished: DEMOW-0116
 			// showed only Run, which starts over)
 			doneSummary = whatThisRunDid();
-			progress = buildAiAgentProgress({ loop: result.progress, partialAnswer: result.finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume });
+			progress = buildAiAgentProgress({ loop: result.progress, partialAnswer: result.finalText, whatWasDone: doneSummary, rounds: round, totals: allRounds, apiKey: model.provider.apiKey, earlier: input.resume, ...jobLeft() });
 			notices.push(goalNotReached ? WRAPPED_UP_NOT_REACHED_NOTICE : WRAPPED_UP_NOTICE);
 		}
 		// CI-141: an answer that names tickets this run never touched and that do not exist gets a visible warning
@@ -1915,7 +2022,8 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			...(round > 1 ? { round, allRounds } : {}),
 			...(doneSummary ? { whatWasDone: doneSummary } : {}),
 			...(result.wrappedUp ? { wrappedUp: result.wrappedUp } : {}),
-			...(result.intent ? { intent: concluded && !noFurther ? answeredByConclusion(result.intent) : result.intent } : {})
+			...(intent ? { intent: concluded && !noFurther ? answeredByConclusion(intent) : intent } : {}),
+			...(job ? { job: jobRecordOf(job.store.job, input.runLog?.name?.()) } : {})
 		};
 		record = await protection.record(record);
 		return record;
@@ -1928,6 +2036,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 				steps: end.steps, toolCalls: end.toolCalls, durationMs: end.durationMs, input: end.usage.input, output: end.usage.output, cached: end.usage.cached, notices: end.notices
 			}, lastThinking?.());
 		});
+		live.job?.dispose();
 		aiAgentLiveRuns.finish(input.cardKey, record ?? emptyRecord('error', 'The run ended unexpectedly.', startedAt));
 		cts.dispose();
 	}

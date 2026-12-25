@@ -1,0 +1,227 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/* AI-07: the tasks of a job as a graph (jobGraphView.ts). The places come from common/orchestration/jobGraphLayout.ts. */
+.job-graph {
+	/* the highest the graph gets: in a card, in a tab */
+	--job-graph-max: 420px;
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+	font-size: 12px;
+	color: var(--acc-fg);
+}
+
+.job-graph[data-compact='false'] {
+	--job-graph-max: max(420px, 70vh);
+}
+
+/* shows nothing and takes no room: its child is as large as the graph may get */
+.job-graph-room {
+	position: absolute;
+	left: 0;
+	right: 0;
+	height: 0;
+	overflow: hidden;
+	visibility: hidden;
+}
+
+.job-graph-room > div {
+	height: var(--job-graph-max);
+}
+
+.job-graph-tools {
+	display: flex;
+	justify-content: flex-end;
+	align-items: center;
+	gap: 2px;
+}
+
+/* moved by scrolling or by dragging the background */
+.job-graph-scroll {
+	display: flex;
+	box-sizing: content-box;
+	overflow: auto;
+	max-height: var(--job-graph-max);
+	border: 1px solid var(--acc-border);
+	border-radius: var(--acc-radius-sm);
+	background: var(--acc-field-bg);
+	cursor: grab;
+}
+
+.job-graph-scroll.job-graph-moving {
+	cursor: grabbing;
+}
+
+/* in the middle of the room it does not need */
+.job-graph-sizer {
+	position: relative;
+	flex: none;
+	margin: auto;
+	overflow: hidden;
+}
+
+.job-graph-layer {
+	position: absolute;
+	transform-origin: 0 0;
+}
+
+/* ---------------- lines ---------------- */
+.job-graph-lines {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 100%;
+	height: 100%;
+	pointer-events: none;
+}
+
+.job-edge {
+	--job-line: var(--acc-muted);
+	fill: none;
+	stroke: var(--job-line);
+	stroke-width: 1.2;
+}
+
+.job-edge[data-state='met'] {
+	--job-line: var(--acc-success);
+}
+
+.job-edge[data-state='not_met'] {
+	--job-line: var(--vscode-errorForeground);
+}
+
+.job-edge[data-kind='logical'] {
+	stroke-dasharray: 5 4;
+}
+
+.job-edge.job-edge-slow {
+	stroke-width: 2.6;
+}
+
+/* a colour, not a transparency: lines that lie on each other would add up to a strong one, and shine through a condition */
+.job-edge.job-dim {
+	stroke: color-mix(in srgb, var(--job-line) 30%, var(--acc-field-bg));
+}
+
+.job-graph-arrow {
+	fill: context-stroke;
+	stroke: none;
+}
+
+/* in front of the box, on its lines; the room for the heads of the arrows stays free */
+.job-condition {
+	position: absolute;
+	display: flex;
+	align-items: flex-end;
+	justify-content: center;
+	box-sizing: border-box;
+	padding-bottom: 10px;
+	pointer-events: none;
+}
+
+.job-graph[data-direction='right'] .job-condition {
+	align-items: center;
+	justify-content: flex-end;
+	padding: 0 10px 0 0;
+}
+
+.job-condition-text {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+	padding: 1px 6px;
+	border: 1px solid var(--acc-border);
+	border-radius: var(--acc-radius-sm);
+	background: var(--acc-bg);
+	color: var(--acc-muted);
+	font-size: 11px;
+	line-height: 13px;
+	pointer-events: auto;
+	cursor: default;
+}
+
+.job-condition.job-dim > .job-condition-text {
+	border-color: color-mix(in srgb, var(--acc-border) 30%, var(--acc-bg));
+	color: color-mix(in srgb, var(--acc-muted) 40%, var(--acc-bg));
+}
+
+/* ---------------- boxes ---------------- */
+.job-graph .job-node {
+	position: absolute;
+	display: flex;
+	flex-direction: column;
+	justify-content: space-between;
+	box-sizing: border-box;
+	margin: 0;
+	padding: 6px 8px;
+	border: 1px solid color-mix(in srgb, var(--job-tone) 80%, transparent);
+	border-radius: var(--acc-radius);
+	background: var(--acc-bg);
+	color: var(--acc-fg);
+	font-family: inherit;
+	font-size: 12px;
+	line-height: 16px;
+	text-align: left;
+	cursor: pointer;
+}
+
+/* nothing happens there now */
+.job-graph .job-node.job-tone-muted {
+	border-color: color-mix(in srgb, var(--job-tone) 45%, transparent);
+}
+
+/* the places where somebody works */
+.job-graph .job-node.job-tone-run {
+	border-color: var(--acc-accent);
+	background: color-mix(in srgb, var(--acc-accent) 14%, var(--acc-bg));
+}
+
+.job-graph .job-node:hover {
+	background: color-mix(in srgb, var(--acc-fg) 8%, var(--acc-bg));
+}
+
+.job-graph .job-node:focus-visible {
+	outline: 1px solid var(--acc-focus);
+	outline-offset: 1px;
+}
+
+.job-graph .job-node[aria-pressed='true'] {
+	border-color: var(--acc-focus);
+	box-shadow: 0 0 0 1px var(--acc-focus);
+}
+
+.job-node-title {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+}
+
+.job-node-title > .job-icon {
+	margin-right: 4px;
+	vertical-align: -2px;
+}
+
+.job-node-id {
+	font-weight: 600;
+}
+
+.job-node-state {
+	overflow: hidden;
+	color: var(--acc-muted);
+	font-size: 11px;
+	line-height: 14px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* a filter is on, and this is none of its tasks */
+.job-graph .job-node.job-dim {
+	opacity: 0.35;
+}

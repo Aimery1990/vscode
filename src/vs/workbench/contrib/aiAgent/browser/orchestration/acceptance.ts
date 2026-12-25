@@ -1,0 +1,153 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { diffsText } from '../../common/orchestration/jobFacts.js';
+import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
+import { nextTaskId, quotedIn } from '../../common/orchestration/jobGraph.js';
+import { countedCases, IJobCase, IJobRequirement, IJobTask, leafTasks, planSteps, RequirementState } from '../../common/orchestration/jobModel.js';
+import { acceptRequest, IAcceptReply, readAccept } from '../../common/orchestration/jobPrompts.js';
+import { ACCEPT_PROMPT } from '../../common/orchestration/rolePrompts.js';
+import { wordsOf } from '../../common/orchestration/textParts.js';
+import { IJobEngine } from './taskWorker.js';
+
+/*
+ * AI-07: is everything the user asked for really there? Asked when no task can go on any more:
+ * 1. the tests of all finished tasks run once more (a later task may have broken what an earlier one made);
+ * 2. the Verifier goes through the request and its documents, one demand at a time, and looks for each in the work.
+ * What is missing becomes a new task, and the work goes on, as long as each round finishes something.
+ */
+
+const ACCEPT_TURNS = 12;
+/** What the Verifier gets of the changes at once (it can read the files itself). */
+const DIFF_CHARS = 70_000;
+
+/** So many of the words of an open point stand in a task that failed: it is the same point. */
+const SAME_POINT = 0.6;
+
+export class Acceptance {
+	/** Tasks finished when it was asked the last time: a round that finished nothing new is the last one. */
+	private finished = -1;
+
+	constructor(private readonly e: IJobEngine) { }
+
+	/** Sets the state of every requirement. True: there are new tasks. */
+	async findsWork(): Promise<boolean> {
+		const { store } = this.e;
+		const { job } = store;
+		const leaves = leafTasks(job);
+		const done = leaves.filter(t => t.state === 'completed');
+		if (leaves.length <= 1 && leaves.every(t => planSteps(t).length <= 1)) {
+			// one step: its own check was the acceptance
+			this.fromTasks();
+			return false;
+		}
+		if (done.length <= this.finished) {
+			this.fromTasks();
+			return false;
+		}
+		this.finished = done.length;
+		store.add({ e: 'phase', phase: 'accepting' });
+		const broken = await this.runAgain(done);
+		const reply = await this.review();
+		if (this.e.token.isCancellationRequested) {
+			this.fromTasks();
+			return false;
+		}
+		const missing = [...(reply?.requirements ?? []).filter(r => r.state !== 'met' && r.missing).map(r => ({ what: r.missing, requirement: r.id })), ...(reply?.leftOut ?? [])];
+		const added = [...broken.map(b => this.addRepair(b.t, b.c, b.why)), ...missing.filter(m => !this.covered(m.what)).map(m => this.addMissing(m))];
+		this.fromTasks(reply);
+		return added.length > 0;
+	}
+
+	/** Every test of the finished work, when several tasks changed files. */
+	private async runAgain(done: readonly IJobTask[]): Promise<{ t: IJobTask; c: IJobCase; why: string }[]> {
+		const changed = done.filter(t => t.output === 'change' && t.files.length);
+		if (changed.length < 2) {
+			return [];
+		}
+		const of = new Map<IJobCase, IJobTask>();
+		changed.forEach(t => planSteps(t).flatMap(countedCases).filter(c => c.how === 'command' || c.how === 'file').forEach(c => of.set(c, t)));
+		return (await this.e.checks.again([...of.keys()], this.e.token)).map(({ c, r }) => ({ t: of.get(c)!, c, why: [r.why, r.evidence].filter(x => !!x).join('\n') }));
+	}
+
+	private async review(): Promise<IAcceptReply | undefined> {
+		const { store, roles, facts, host, known, token } = this.e;
+		const { job } = store;
+		const paths = [...new Set([...job.tasks.flatMap(t => t.files.map(f => f.path)), ...facts.changedPaths()])];
+		// (the files as they were before anybody changed one)
+		const start = job.tasks.flatMap(t => t.steps.flatMap(s => s.attempts)).filter(a => a.before !== undefined).sort((a, b) => a.at < b.at ? -1 : 1)[0]?.before;
+		const diff = start !== undefined && host.points && paths.length ? diffsText(await host.points.since(start, paths), DIFF_CHARS) : '';
+		const tests = paths.length ? (await host.testsOf(paths, token)).files.map(file => ({ file, ran: this.howItRan(file) })) : [];
+		const reply = await roles.look<IAcceptReply>({
+			role: 'verifier', what: 'check the finished work against the request', system: ACCEPT_PROMPT,
+			user: acceptRequest(job, { diff, known, tests }),
+			read: json => readAccept(json, job), maxTurns: ACCEPT_TURNS
+		}, token);
+		if (!reply.value) {
+			if (!token.isCancellationRequested) {
+				store.add({ e: 'note', text: `The finished work could not be checked against the whole request. ${reply.error ?? ''}`.trim() });
+			}
+			return undefined;
+		}
+		// asked for is only what the user, or a document of the request, really says
+		const asked = [job.request, host.rules ?? '', ...known.map(k => k.text), ...(reply.seen ?? [])].join('\n');
+		return { ...reply.value, leftOut: reply.value.leftOut.filter(l => quotedIn(l.quote, asked)) };
+	}
+
+	/** Whether a test of the project ran after the last change, and how it ended. */
+	private howItRan(file: string): string {
+		const name = file.split('/').pop()!;
+		const calls = this.e.facts.of();
+		const ran = calls.filter(f => f.tool === RUN_COMMAND_TOOL && (f.call.includes(name) || f.text.includes(name))).at(-1);
+		if (!ran) {
+			return 'not run';
+		}
+		const late = calls.some(f => f.no > ran.no && f.changed.length);
+		return `ran ${late ? 'before' : 'after'} the last change, ${ran.ok ? 'passed' : 'failed'}`;
+	}
+
+	private addRepair(t: IJobTask, c: IJobCase, why: string): string {
+		return this.addTask({ title: `Repair: ${c.what}`, why: `It worked when ${t.id} was finished and does not any more:\n${why}`.slice(0, 1500), serves: t.serves, doneWhen: [c.covers || c.what], changes: t.files.map(f => f.path), repairs: t.id });
+	}
+
+	private addMissing(m: { readonly what: string; readonly quote?: string; readonly requirement?: string }): string {
+		return this.addTask({ title: m.what, why: `It was asked for and is not there yet${m.quote ? `: "${m.quote}"` : ''}`, serves: m.requirement ? [m.requirement] : [], doneWhen: [m.what], changes: ['unknown'] });
+	}
+
+	private addTask(t: Pick<IJobTask, 'title' | 'why' | 'serves' | 'doneWhen' | 'changes' | 'repairs'>): string {
+		const { store } = this.e;
+		const id = nextTaskId(store.job);
+		store.add({ e: 'task', id, ...t, output: 'change', size: 'small', by: 'acceptance' });
+		return id;
+	}
+
+	/** An open point that a task that failed already names needs no second task. */
+	private covered(what: string): boolean {
+		const words = [...wordsOf(what)];
+		// (a.txt is not c.txt, and page 3 is not page 4, however much of the rest is the same)
+		const names = words.filter(w => /[\d./_]/.test(w));
+		return leafTasks(this.e.store.job).some(t => {
+			const has = t.state === 'completed' ? new Set<string>() : wordsOf([t.title, ...t.doneWhen].join('\n'));
+			return names.every(w => has.has(w)) && words.filter(w => has.has(w)).length >= Math.max(1, words.length * SAME_POINT);
+		});
+	}
+
+	/** A requirement whose tasks are not all done is not met, whatever anybody says (stateEvents() says so already). */
+	private fromTasks(reply?: IAcceptReply): void {
+		const { job } = this.e.store;
+		for (const r of job.requirements) {
+			const mine = job.tasks.filter(t => t.serves.includes(r.id));
+			if (r.state !== 'dropped' && mine.every(t => t.state === 'completed' || t.state === 'cancelled') && mine.some(t => t.state === 'completed')) {
+				const said = reply?.requirements.find(x => x.id === r.id);
+				this.set(r, said?.state ?? 'met', said?.missing);
+			}
+		}
+	}
+
+	private set(r: IJobRequirement, state: RequirementState, missing?: string): void {
+		if (r.state !== state || r.missing !== missing) {
+			this.e.store.add({ e: 'req_state', id: r.id, state, ...(missing ? { missing } : {}) });
+		}
+	}
+}

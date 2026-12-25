@@ -1,0 +1,304 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { IAgentLoopTool } from '../agentLoop.js';
+import { commitReminder } from '../restorePoints.js';
+import { sameApproach, triedApproaches } from './jobControl.js';
+import { BlockedKind, childrenOf, countedCases, currentPlan, FINISHED_STEPS, IJob, IJobAttempt, IJobStep, IJobTask, isEnded, leafTasks, outcomeOf, planSteps, taskOf } from './jobModel.js';
+import { bullets, cutStart, paragraphs, said, saidList, saidObjects, section, textKey } from './textParts.js';
+
+/*
+ * AI-07: what the Executor of a task reads from the engine: its task, its steps, what the check gave and what has to be
+ * done now; and the tools it answers with (its plan, the result of a step, "I cannot go on"). Short and plain: a
+ * mid-size model reads it. It never says which tests there are before one of them failed.
+ */
+
+export const SUBMIT_PLAN_TOOL = 'submit_plan';
+export const SUBMIT_STEP_TOOL = 'submit_step_result';
+export const SPLIT_TASK_TOOL = 'split_task';
+export const REPORT_BLOCKED_TOOL = 'report_blocked';
+
+export const PLAN_FIRST = `There is no plan yet. Look at what you still need to know, then call ${SUBMIT_PLAN_TOOL} with your steps.`;
+export const NOT_BEFORE_PLAN = `Not run yet: this changes something, and there is no plan. First call ${SUBMIT_PLAN_TOOL} with your steps.`;
+
+export const PLAN_NOW = `Stop looking: the last calls brought nothing new, or you have read for a long time. Call ${SUBMIT_PLAN_TOOL} now with what you know; what is still open is part of the steps.`;
+export const PLANNED_BY_PROGRAM = 'You gave no plan, so the whole task is one step now. Do the work with what you have read. When it is done, say in a few sentences what you did.';
+
+/** Steps a plan may have: more are a sign that the task should be split, or that looking things up was planned. */
+const MOST_STEPS = 15;
+
+const LIMITS = { result: 4_000, artifact: 2_000, output: 1_200, ownResult: 1_500, answerSteps: 12_000, others: 30 };
+
+const cut = (text: string, max: number) => text.length <= max ? text : `${text.slice(0, max)}\n[... ${text.length - max} more characters]`;
+
+// ----- the tools -----
+
+const text = (description: string) => ({ type: 'string', description });
+const lines = (description: string) => ({ type: 'array', items: { type: 'string' }, description });
+const tool = (name: string, description: string, properties: Record<string, object>, required: readonly string[]): IAgentLoopTool => ({ name, description, inputSchema: { type: 'object', properties, required } });
+
+/**
+ * The tools of the engine a worker gets beside those of the host. `plans`: it has to plan the task first (`again`: a plan of
+ * it was given up; `maySplit`); `steps`: the plan is its own, so it reports step by step. A task that is one step has neither:
+ * its reply is the report.
+ */
+export function workerTools(o: { readonly plans: boolean; readonly again: boolean; readonly maySplit: boolean; readonly steps: boolean; readonly cannotTool: boolean }): IAgentLoopTool[] {
+	const out: IAgentLoopTool[] = [];
+	if (o.plans) {
+		out.push(tool(SUBMIT_PLAN_TOOL, 'Gives your plan for this task. Call it once: after you looked at what you need to know, before you change anything. A step is one result that can be tested on its own; the steps are done in this order. Looking things up and running tests are no steps.', {
+			steps: {
+				type: 'array', items: {
+					type: 'object', required: ['title', 'why', 'expected', 'files'], properties: {
+						title: text('What is done in this step, short.'),
+						why: text('Why it is needed.'),
+						expected: lines('What can be tested when the step is done: each line one fact, with an input and what comes out, e.g. "find(\'ABC\') gives the entry abc".'),
+						files: lines('The files it creates or changes.'),
+						gives: lines('Only when other tasks wait for a result of yours: the names of the results that are there after this step.')
+					}
+				}
+			},
+			...(o.again ? { differs: text('What is different from the way that was given up.') } : {})
+		}, ['steps', ...(o.again ? ['differs'] : [])]));
+	}
+	if (o.steps) {
+		out.push(tool(SUBMIT_STEP_TOOL, 'Says that the current step is done. Somebody else tests it now; you get back what came out and the next step.', {
+			result: text('What is there now, in plain words.'),
+			self_test: lines('What you tested yourself and what came out.'),
+			problems: lines('What does not work or is still open; [] when nothing.')
+		}, ['result', 'self_test']));
+	}
+	if (o.plans && o.maySplit) {
+		out.push(tool(SPLIT_TASK_TOOL, `Instead of ${SUBMIT_PLAN_TOOL}, only when you see that this task is really several tasks: parts that can be done and tested on their own, at least two of them at the same time. Then others do the parts, each with its own look at the files. When the parts build on each other, make a plan with steps instead.`, {
+			parts: {
+				type: 'array', items: {
+					type: 'object', required: ['title', 'why', 'done_when', 'changes'], properties: {
+						title: text('The work of this part, short.'),
+						why: text('Why it is needed.'),
+						done_when: lines('What can be tested when the part is done.'),
+						changes: lines('The files it creates or changes.'),
+						gives: lines('The names of results another part uses.'),
+						needs: { type: 'array', items: { type: 'number' }, description: 'The numbers of the parts whose result it needs (the first part is 1).' },
+						size: { type: 'string', enum: ['small', 'large'], description: 'large: it needs a plan of its own.' }
+					}
+				}
+			},
+			join: text('What has to be put together when all parts are done; empty when nothing.')
+		}, ['parts']));
+	}
+	if (!o.cannotTool) {
+		out.push(tool(REPORT_BLOCKED_TOOL, 'Only when you cannot go on with this task: the user must decide something, or a right, a program or a result of another task is missing, or it is impossible.', {
+			kind: { type: 'string', enum: ['user', 'dependency', 'environment', 'impossible'] },
+			why: text('What stops you, with what you saw.'),
+			needs: text('What has to be decided, given or repaired, in one sentence.')
+		}, ['kind', 'why', 'needs']));
+	}
+	return out;
+}
+
+export interface IPlannedStep {
+	readonly title: string;
+	readonly why: string;
+	readonly expected: readonly string[];
+	readonly files: readonly string[];
+	readonly gives: readonly string[];
+}
+
+/** Reads the arguments of submit_plan. `problems` go back to the worker. */
+export function readPlan(args: Record<string, unknown>, task: IJobTask, again: boolean): { readonly steps: readonly IPlannedStep[]; readonly differs: string; readonly problems: readonly string[] } {
+	const raw = Array.isArray(args.steps) ? saidObjects(args.steps, 'title') : [];
+	const steps = raw.map(s => ({ title: said(s.title), why: said(s.why), expected: saidList(s.expected), files: saidList(s.files), gives: saidList(s.gives).filter(g => task.gives.includes(g)) }));
+	const differs = said(args.differs);
+	const problems = steps.flatMap((s, i) => [...(s.title ? [] : ['title']), ...(s.why ? [] : ['why']), ...(s.expected.length ? [] : ['expected'])].map(f => `Step ${i + 1} has no "${f}".`));
+	if (!steps.length || steps.length > MOST_STEPS) {
+		problems.push(`A plan has 1 to ${MOST_STEPS} steps.`);
+	}
+	if (again && steps.length) {
+		const before = triedApproaches(task);
+		if (!differs) {
+			problems.push('"differs" is empty: say what is different from the way that was given up.');
+		} else if (before.some(b => sameApproach(b, approachOf(steps, differs)))) {
+			problems.push('This is nearly the same way as one that was given up. Take another one, or call the tool that says you cannot go on.');
+		}
+	}
+	const last = steps[steps.length - 1];
+	if (last) {
+		// nothing the task has to reach may get lost: what no step names is asked of the last one
+		const have = new Set(steps.flatMap(s => s.expected).map(textKey));
+		last.expected.push(...task.doneWhen.filter(l => !have.has(textKey(l))));
+		last.gives.push(...task.gives.filter(g => !steps.some(s => s.gives.includes(g))));
+	}
+	return { steps, differs, problems };
+}
+
+/** The way of a plan in words, as it is compared with the ways tried before (jobControl.ts). */
+export function approachOf(steps: readonly { readonly title: string }[], differs = ''): string {
+	return [differs, ...steps.map(s => s.title)].filter(x => x).join('; ');
+}
+
+/** The arguments of submit_step_result; a text: what is wrong with them. */
+export function stepArgs(args: Record<string, unknown>): { readonly text: string; readonly selfTest: readonly string[]; readonly problems: readonly string[] } | string {
+	const result = said(args.result);
+	return result ? { text: result, selfTest: saidList(args.self_test), problems: saidList(args.problems) } : 'Not taken: "result" is empty. Say what is there now.';
+}
+
+const BLOCKED_KINDS: readonly BlockedKind[] = ['user', 'dependency', 'environment', 'impossible'];
+
+/** The arguments of report_blocked; a text: what is wrong with them. */
+export function blockedArgs(args: Record<string, unknown>): { readonly kind: BlockedKind; readonly text: string } | string {
+	const why = said(args.why);
+	const needs = said(args.needs);
+	const kind = BLOCKED_KINDS.find(k => k === said(args.kind)) ?? 'environment';
+	return why ? { kind, text: [why, needs && `Needed: ${needs}`].filter(x => x).join('\n') } : 'Not taken: "why" is empty. Say what stops you.';
+}
+
+// ----- the task -----
+
+/** What comes after the host's first message: the task, what others made, what was tried before. `gone`: the plan in use was given up, the worker makes a new one. */
+export function taskMessage(job: IJob, t: IJobTask, o: { readonly single: boolean; readonly left?: string; readonly gone?: { readonly why: string; readonly next: string } }): string {
+	const children = childrenOf(job, t.id);
+	const own = t.size === 'large' && !children.length;
+	const earlier = earlierWork(job, t, o.left, o.gone);
+	const rules = section('RULES FOR ALL THE WORK', bullets(job.constraints));
+	const assumed = section('TAKEN FOR GRANTED, BECAUSE NOBODY SAID IT', bullets(job.questions.filter(q => q.assume && q.answer === undefined).map(q => `${q.question} We take: ${q.assume}`)));
+	const answers = section('THE USER ANSWERED', bullets(job.questions.filter(q => q.answer !== undefined).map(q => `${q.question} Answer: ${q.answer}`)));
+	const first = own && o.gone ? `Change nothing yet. Call ${SUBMIT_PLAN_TOOL} with steps for the new way, and say in "differs" what is different this time.`
+		: own && !currentPlan(t) ? `First look at what you need to know and change nothing yet, then call ${SUBMIT_PLAN_TOOL}.` : children.length ? `What is left for you: ${t.join || 'put the parts together'}. See that every line of "It is done when" holds for the whole, and correct what does not fit together.` : '';
+	if (o.single && !own && !earlier) {
+		return paragraphs(`It is done when:\n${bullets(t.doneWhen)}\nSomebody else tests your work against these lines.`, rules, assumed, answers);
+	}
+	const of = leafTasks(job).length;
+	const body = [
+		t.title, t.why && `Why: ${t.why}`, `It is done when:\n${bullets(t.doneWhen)}`,
+		t.changes.length && !t.changes.includes('unknown') ? `Files: ${t.changes.join(', ')}` : '',
+		t.gives.length ? `Other tasks wait for: ${t.gives.join(', ')}` : ''
+	].filter(x => x).join('\n');
+	return paragraphs(
+		section(o.single ? 'YOUR TASK' : children.length ? `YOUR TASK (${t.id}: its parts were done by others)` : `YOUR TASK (${t.id}, one of ${of}; the others are done by others: do only yours)`, body),
+		section('OTHER TASKS OF THIS REQUEST (somebody else does them: leave their work to them)', bullets(othersWork(job, t))),
+		rules, assumed, answers, gifts(job, t), section('EARLIER WORK ON THIS TASK', earlier), first
+	);
+}
+
+/** What is still to be done by others. A worker sees the whole request: without this it does their work too. */
+function othersWork(job: IJob, t: IJobTask): string[] {
+	return leafTasks(job).filter(x => x !== t && !isEnded(x) && !x.id.startsWith(`${t.id}.`)).slice(0, LIMITS.others)
+		.map(x => `${x.id} ${x.title}${x.changes.length && !x.changes.includes('unknown') ? ` (${x.changes.join(', ')})` : ''}`);
+}
+
+/** What the tasks before this one gave, or the parts it has to put together. */
+function gifts(job: IJob, t: IJobTask): string {
+	const children = childrenOf(job, t.id);
+	const from = children.length ? children : t.needs.filter(n => n.state === 'met').map(n => taskOf(job, n.on)).filter((x): x is IJobTask => !!x);
+	const text = [...new Set(from)].filter(x => x.result || x.artifacts.length).map(x => [
+		`${x.id} ${x.title}`,
+		x.result ? cut(x.result, LIMITS.result) : x.artifacts.map(a => `${a.name}: ${cut(a.text ?? '', LIMITS.artifact)}`).join('\n'),
+		x.files.length ? `Files: ${x.files.map(f => `${f.path} (${f.change})`).join(', ')}` : ''
+	].filter(l => l).join('\n')).join('\n\n');
+	return section(children.length ? 'THE PARTS ARE DONE, EACH TESTED ON ITS OWN' : 'WHAT YOU GET FROM OTHER TASKS', text);
+}
+
+/** The ways that were given up, the steps that are done, and where the work was left. */
+function earlierWork(job: IJob, t: IJobTask, left: string | undefined, gone: { readonly why: string; readonly next: string } | undefined): string {
+	const given = t.plans.filter((p, i) => gone || p.replaced || i < t.plans.length - 1);
+	const now = gone ? undefined : currentPlan(t);
+	const done = t.steps.filter(s => FINISHED_STEPS.includes(s.state));
+	const open = planSteps(t).find(s => !FINISHED_STEPS.includes(s.state) && s.attempts.length);
+	return [
+		given.length ? `${given.length === 1 ? 'One way was' : `${given.length} ways were`} tried and given up. Do not go the same way again.` : '',
+		...given.map(p => {
+			const why = t.plans.find(q => q.v === p.v + 1)?.why ?? gone?.why;
+			return `Way ${p.v}: ${planSteps(t, p).map(s => s.title).join('; ')}${why ? `\n  Given up because: ${why}` : ''}`;
+		}),
+		now?.differs || gone?.next ? `The new way: ${now?.differs || gone?.next}` : '',
+		done.length ? `These steps are done and stay:\n${bullets(done.map(s => s.title))}` : '',
+		open ? failedNow(open) : '',
+		left ? `Where the work was left:\n${left}` : ''
+	].filter(x => x).join('\n');
+}
+
+/** What the last check of a step gave, for somebody who takes it over. */
+function failedNow(step: IJobStep): string {
+	const last = [...step.attempts].reverse().find(a => a.check.length);
+	const failed = last ? failedLines(step, last) : [];
+	return failed.length ? `The last test of "${step.title}" failed:\n${failed.join('\n')}` : '';
+}
+
+/** A step of the plan now. */
+export function stepMessage(t: IJobTask, step: IJobStep): string {
+	const plan = planSteps(t);
+	return paragraphs(
+		[
+			plan.length > 1 ? `STEP ${plan.indexOf(step) + 1} of ${plan.length}: ${step.title}` : step.title, step.why && `Why: ${step.why}`,
+			`Expected (this is tested):\n${bullets(step.expected)}`, step.files.length ? `Files: ${step.files.join(', ')}` : ''
+		].filter(x => x).join('\n'),
+		`Do only this step now. When all of it is there and you tried it, call ${SUBMIT_STEP_TOOL}.`
+	);
+}
+
+// ----- what a decision says -----
+
+export function planAcceptedMessage(t: IJobTask, first: IJobStep): string {
+	return paragraphs('The plan is taken.', stepMessage(t, first));
+}
+
+export function acceptedMessage(t: IJobTask, step: IJobStep, next: IJobStep, notCommitted: readonly string[]): string {
+	const n = planSteps(t).indexOf(step) + 1;
+	return paragraphs(`STEP ${n} IS ACCEPTED${step.state === 'accepted' ? ': its tests passed' : ''}.`, notCommitted.length ? commitReminder(notCommitted) : '', stepMessage(t, next));
+}
+
+function failedLines(step: IJobStep, attempt: IJobAttempt): string[] {
+	return attempt.check.filter(r => r.got === 'fail').map(r => {
+		// (a test of an earlier step may fail now: it is not one of this step)
+		const c = step.cases.find(x => x.id === r.id);
+		return [
+			`- ${c?.what ?? `A test of an earlier step (${r.id})`}`,
+			c?.covers && textKey(c.covers) !== textKey(c.what) ? `  It has to show: ${c.covers}` : '',
+			c?.how === 'command' ? `  Command: ${c.command}` : c?.how === 'file' ? `  File: ${c.file}${c.contains ? ` must contain: ${c.contains}` : ' must be there'}` : '',
+			r.evidence ? `  What came out: ${cutStart(r.evidence, LIMITS.output)}` : '',
+			r.why && !(c?.how === 'command' && r.evidence) ? `  ${r.why}` : ''
+		].filter(x => x).join('\n');
+	});
+}
+
+const reportAgain = (t: IJobTask) => currentPlan(t)?.by === 'planner' ? `call ${SUBMIT_STEP_TOOL} again` : 'reply with the result';
+
+const takenBack = (attempt: IJobAttempt) => attempt.judgment?.keep === false && attempt.files.length ? `Your last changes were taken back: ${attempt.files.map(f => f.path).join(', ')} ${attempt.files.length > 1 ? 'are' : 'is'} as before this attempt.` : '';
+
+/** RETRY: what failed and what has to be done now. */
+export function sentBackMessage(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string {
+	const failed = failedLines(step, attempt);
+	const passed = attempt.check.filter(r => r.got === 'pass').length;
+	return paragraphs(
+		step.revisions.length ? `THE STEP WAS CORRECTED. Expected now:\n${bullets(step.expected)}` : '',
+		failed.length ? `NOT DONE YET. ${passed} of ${attempt.check.length} tests passed. These failed:\n${failed.join('\n')}` : 'NOT DONE YET.',
+		attempt.judgment?.next && `What to do now: ${attempt.judgment.next}`, takenBack(attempt),
+		`Correct it, try it yourself, then ${reportAgain(t)}.`
+	);
+}
+
+/** Looked at in between: the work goes on. */
+export function goOnMessage(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string {
+	const counted = countedCases(step);
+	const all = counted.length > 0 && counted.every(c => outcomeOf(attempt, c.id)?.got === 'pass');
+	return all
+		? `Your work was tested in between: all tests of this step pass. Finish the step now: ${reportAgain(t).replace(' again', '')}.`
+		: paragraphs('Your work was looked at in between. Go on with this step.', attempt.judgment?.next && `What to do now: ${attempt.judgment.next}`);
+}
+
+/** Everything is accepted; what is left is a commit, or the text the user reads. */
+export function closingMessage(t: IJobTask, o: { readonly commit: readonly string[]; readonly final: boolean; readonly answerTool?: string }): string {
+	return paragraphs(
+		'EVERYTHING IS ACCEPTED. Change nothing any more.',
+		o.commit.length ? commitReminder(o.commit) : '',
+		!o.final ? 'Then reply with one sentence.'
+			: `${o.commit.length ? 'Then give' : 'Give'} the final answer for the user${o.answerTool ? ` with ${o.answerTool}` : ''}: the result of the whole task, not only of the last step. What was done:\n${cut(resultText(t), LIMITS.answerSteps)}`
+	);
+}
+
+/** What the other tasks and the final answer get from a task: the reports of its accepted steps. */
+export function resultText(t: IJobTask): string {
+	const steps = planSteps(t).filter(s => FINISHED_STEPS.includes(s.state));
+	const reports = steps.map(s => ({ s, text: [...s.attempts].reverse().find(a => a.report && a.judgment?.decision === 'continue')?.report?.text ?? '' }));
+	return reports.length === 1 ? reports[0].text : reports.map(({ s, text }) => `${s.title}: ${cut(text, LIMITS.ownResult)}`).join('\n');
+}

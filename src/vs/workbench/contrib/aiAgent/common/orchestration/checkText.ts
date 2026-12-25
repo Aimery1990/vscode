@@ -1,0 +1,63 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { quoteInAnswer } from '../completionCheck.js';
+import { IChangeCalls } from '../runEvidence.js';
+import { BROKEN_TEST } from './jobControl.js';
+import { CaseResult, IJobCase } from './jobModel.js';
+import { oneLine } from './textParts.js';
+
+/*
+ * AI-07: the parts of a check that need no model: whether a text is in a file, whether an output says that the TEST is
+ * broken and not the work, whether a sentence claims more than the run did.
+ */
+
+/** The result of a file case: the file is there, and the text is in it (white space counts as one space). */
+export function fileCaseResult(text: string | undefined, c: Pick<IJobCase, 'file' | 'contains'>): { readonly got: CaseResult; readonly why?: string; readonly evidence?: string } {
+	if (text === undefined) {
+		return { got: 'fail', why: `${c.file} is not there` };
+	}
+	const wanted = oneLine(c.contains ?? '');
+	if (!wanted) {
+		return { got: 'pass', evidence: `${c.file} is there` };
+	}
+	return oneLine(text).includes(wanted) ? { got: 'pass', evidence: wanted.slice(0, 300) } : { got: 'fail', why: `This text is not in ${c.file}: ${wanted.slice(0, 300)}` };
+}
+
+/**
+ * The output of a test that could not test anything: it is written wrongly, or something it needs is not there. Before the
+ * work a missing file may be right (the step makes it), so this is a reason to ask, never to decide.
+ */
+export function looksBroken(output: string, exitCode: number): boolean {
+	return exitCode === 126 || exitCode === 127 || BROKEN_TEST.test(output);
+}
+
+/** The files, tickets and commits a sentence names. */
+const NAMED = /[\w@.\-]*(?:[/\\][\w@.\-]+)+|[\w\-]+\.[A-Za-z]\w{0,9}\b|\b[A-Z][A-Z0-9]+-\d+\b|\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/g;
+
+/**
+ * What a sentence is worth that the Verifier calls a false claim. A change that worked backs only a sentence that names
+ * nothing else than what was changed: "I also updated docs/setup.md" stays false when only README.md was changed.
+ * unsure: something was done, but whether it is this cannot be told. Undefined: it is right, or not in the text at all.
+ */
+export function claimState(claim: string, text: string, calls: IChangeCalls): 'untrue' | 'unsure' | undefined {
+	if (!claim || !quoteInAnswer(claim, text)) {
+		return undefined;
+	}
+	const last = (name: string) => (name.split(/[\\/]/).pop() ?? name).toLowerCase();
+	const named = (claim.match(NAMED) ?? []).map(last);
+	const changed = new Set(calls.changedNames?.map(last));
+	const failed = new Set(calls.failedNames?.map(last));
+	if (named.length && named.every(n => changed.has(n) && !failed.has(n))) {
+		return undefined;
+	}
+	const nothingDone = !calls.succeeded && !calls.ran;
+	const notDone = named.some(n => failed.has(n) && !changed.has(n)) || (named.length > 0 && !calls.ran && !named.some(n => changed.has(n)));
+	return nothingDone || notDone ? 'untrue' : 'unsure';
+}
+
+/** What goes back to whoever wrote a text that is not right. */
+export function answerWrongMessage(wrong: string): string {
+	return `Your answer cannot be given like this: ${wrong}\n\nWrite the whole answer again, corrected. Say only what was really done and what came out.`;
+}

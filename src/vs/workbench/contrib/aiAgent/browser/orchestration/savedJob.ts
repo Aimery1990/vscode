@@ -1,0 +1,180 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { timeout } from '../../../../../base/common/async.js';
+import { streamToBuffer } from '../../../../../base/common/buffer.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { IJobRecord, IJobRef } from '../../common/aiAgentProgress.js';
+import { IRunLogLine, parseRunLogLines, parseRunLogName, RUN_LOG_FOLDER, runLogFiles } from '../../common/aiAgentRunLog.js';
+import { JOB_LINE, jobEventsOf } from '../../common/orchestration/jobLog.js';
+import { IJob, jobCounts, JobEvent, jobOfEvents } from '../../common/orchestration/jobModel.js';
+import { PROTECTED_NOT_RECORDED } from '../../common/protectedRecord.js';
+
+/*
+ * AI-07: the job of a run that is over. The record of a run (IAiAgentRunRecord) and the progress of a stopped one
+ * (IAiAgentProgress) only name it; all of it is in the log of the run and is read from there when somebody opens the job
+ * or Continue goes on with it.
+ */
+
+/** A job read from its log. Everyone who asks for it gets the same one: never change it. */
+export interface ISavedJob {
+	readonly job: IJob;
+	/** What happened in it, the oldest first (IJobHost.earlier). */
+	readonly events: readonly JobEvent[];
+	/** The arguments and the result of a tool call, by its number in the job, as the log has them. Undefined: it touched a protected place. */
+	callText(no: number): Promise<string | undefined>;
+}
+
+// ----- what is saved outside the log -----
+
+/** What the record of a run keeps of its job. `log`: the name of the log without its ending (AiAgentRunLogWriter.file). */
+export function jobRecordOf(job: IJob, log: string | undefined): IJobRecord {
+	const { tasks, completed } = jobCounts(job);
+	return { id: job.id, tasks, done: completed, ...(log ? { log } : {}) };
+}
+
+/**
+ * IAiAgentProgress.tasks: what each task that is not done was left in. `now`: what IJobHost.onProgress gave in this round;
+ * a task nobody worked on in it keeps the text of the round before.
+ */
+export function tasksLeft(job: IJob, now: ReadonlyMap<string, () => string>, before: Readonly<Record<string, string>> = {}): Record<string, string> {
+	const left = job.tasks.filter(t => t.state !== 'completed').map((t): [string, string] => [t.id, now.get(t.id)?.() ?? before[t.id] ?? '']);
+	return Object.fromEntries(left.filter(([, text]) => text.trim()));
+}
+
+// ----- reading -----
+
+const KEPT = 5;
+/** The jobs read last. A log only grows, so one of the same size is the same. */
+const cache = new Map<string, { readonly size: number; readonly saved: Promise<ISavedJob | undefined> }>();
+
+/** The job a saved run names; `folder` holds `.agents` (the ticket's folder; a workflow's: runLogFolderOfWorkflow). Undefined: it has none, or its log is gone or damaged. */
+export async function savedJobOfRun(fileService: IFileService, folder: URI, ref: IJobRef | undefined): Promise<ISavedJob | undefined> {
+	const name = runLogFiles(ref?.log ?? '').log;
+	// (the name comes from a ticket: it must not lead to a file somewhere else)
+	return ref && parseRunLogName(name) ? savedJobOfFile(fileService, URI.joinPath(folder, ...RUN_LOG_FOLDER, name), ref.id) : undefined;
+}
+
+/** The job `id` in a log (undefined: the newest one). */
+export async function savedJobOfFile(fileService: IFileService, file: URI, id?: string): Promise<ISavedJob | undefined> {
+	let size: number;
+	try {
+		size = (await fileService.stat(file)).size;
+	} catch {
+		return undefined;
+	}
+	const key = `${file.toString()} ${id ?? ''}`;
+	const had = cache.get(key);
+	const entry = had?.size === size ? had : { size, saved: readJob(fileService, file, id).catch(() => undefined) };
+	cache.delete(key);
+	cache.set(key, entry);
+	if (cache.size > KEPT) {
+		cache.delete(cache.keys().next().value!);
+	}
+	const saved = await entry.saved;
+	if (!saved && cache.get(key) === entry) {
+		cache.delete(key);
+	}
+	return saved;
+}
+
+/** So many bytes of a log at once: a long one does not hold the window. */
+const PART = 512 * 1024;
+
+interface IPlace {
+	readonly file: URI;
+	readonly position: number;
+	readonly length: number;
+}
+
+interface IPlacedLine {
+	readonly line: IRunLogLine;
+	readonly place: IPlace;
+}
+
+async function linesOf(fileService: IFileService, file: URI): Promise<IPlacedLine[]> {
+	const { value } = await fileService.readFile(file);
+	const lines: IPlacedLine[] = [];
+	for (let position = 0, pause = PART; position < value.byteLength;) {
+		const end = value.buffer.indexOf(10, position);
+		const length = (end < 0 ? value.byteLength : end) - position;
+		const line = parseRunLogLines(value.slice(position, position + length).toString())[0];
+		if (line) {
+			lines.push({ line, place: { file, position, length } });
+		}
+		position += length + 1;
+		if (position > pause) {
+			pause = position + PART;
+			await timeout(0);
+		}
+	}
+	return lines;
+}
+
+const isStart = ({ line }: IPlacedLine) => line.t === JOB_LINE && line.e === 'start';
+
+/**
+ * The lines of one job. A log that was too long goes on in a new file, which names the one before it. Without the line it
+ * begins with there are none: half of a job looks like all of it, and Continue would lose the rest.
+ */
+async function linesOfJob(fileService: IFileService, newest: URI, wanted: string | undefined): Promise<IPlacedLine[]> {
+	let id: unknown = wanted;
+	let lines: IPlacedLine[] = [];
+	const seen = new Set<string>();
+	for (let file: URI | undefined = newest; file && !seen.has(file.path);) {
+		seen.add(file.path);
+		const here = await linesOf(fileService, file);
+		id ??= here.findLast(isStart)?.line.id;
+		const first = here.findLastIndex(l => isStart(l) && l.line.id === id && l.line.round === 1);
+		lines = [...here.slice(Math.max(0, first)), ...lines];
+		if (first >= 0) {
+			const next = lines.findIndex(l => isStart(l) && l.line.id !== id);
+			return next < 0 ? lines : lines.slice(0, next);
+		}
+		const before: unknown = here.find(l => l.line.t === 'run_start')?.line.continued_from;
+		// (only another log of this folder)
+		file = typeof before === 'string' && parseRunLogName(before) ? URI.joinPath(file, '..', before) : undefined;
+	}
+	return [];
+}
+
+async function readJob(fileService: IFileService, file: URI, id: string | undefined): Promise<ISavedJob | undefined> {
+	const lines = await linesOfJob(fileService, file, id);
+	const events = jobEventsOf(lines.map(l => l.line));
+	const job = jobOfEvents(events);
+	if (!job) {
+		return undefined;
+	}
+	// (only where the calls are: their texts are most of a log)
+	const calls = new Map<unknown, IPlace>();
+	for (const { line, place } of lines) {
+		if ((line.t === 'step_started' || line.t === 'step') && line.no !== undefined) {
+			calls.set(line.no, place);
+		}
+	}
+	return { job, events, callText: no => callTextAt(fileService, calls.get(no), no) };
+}
+
+async function callTextAt(fileService: IFileService, place: IPlace | undefined, no: number): Promise<string | undefined> {
+	try {
+		const part = place && await fileService.readFileStream(place.file, { position: place.position, length: place.length });
+		const line = part && parseRunLogLines((await streamToBuffer(part.value)).toString())[0];
+		if (line?.no === no) {
+			return callTextOf(line);
+		}
+	} catch { /* removed since then: only the newest logs of a card stay */ }
+	return 'This call is not in the log of the run any more.';
+}
+
+/** The same words as in a copied step of a card (formatAiAgentStep). */
+function callTextOf(l: IRunLogLine): string | undefined {
+	if (l.call === PROTECTED_NOT_RECORDED) {
+		return undefined;
+	}
+	const answer = l.t === 'step_started' ? ['No result was saved: the call had not ended.']
+		: l.status === 'blocked' ? ['Why the call was not run:', l.not_run, l.result]
+			: [l.status === 'failed' ? 'Error:' : 'Result:', l.result];
+	return [`Arguments: ${l.call ?? ''}`, ...answer].filter(x => typeof x === 'string').join('\n');
+}

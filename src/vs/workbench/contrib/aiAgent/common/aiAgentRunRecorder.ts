@@ -7,11 +7,16 @@ import { IAiAgentTraceEntry } from './aiAgentConfig.js';
 import { IRunLogLine } from './aiAgentRunLog.js';
 import { IIntentStepEntry, IIntentTimeline } from './intentPlan.js';
 import { notRunHead, notRunReason } from './notRun.js';
+import { jobEventLine } from './orchestration/jobLog.js';
+import { JobEvent, JobRole } from './orchestration/jobModel.js';
 
 /*
  * CI-254: turns what happens in a run into the lines of its log (common/aiAgentRunLog.ts). Pure and cheap: it only
  * collects; the writer (browser/aiAgentRunLogWriter.ts) masks, cuts and writes. Step numbers count the calls of this
  * round from 1; the writer adds the steps of the earlier rounds of the same log.
+ *
+ * AI-07: in a job several workers record at the same time. Steps, turns and tokens are counted over all of them; what
+ * belongs to one conversation is kept per worker, and each line says where it belongs (IRunLogPlace).
  */
 
 /** A tool call of a line: the writer decides whether it may be shown (protected locations) and adds `call` / `result`. */
@@ -68,6 +73,29 @@ export interface IRunLogEnd {
 	readonly notices: readonly string[];
 }
 
+/** AI-07: the worker of a job, and the place of its work in it (the fields are those of IJobPlace, browser/orchestration/jobHost.ts). */
+export interface IRunLogPlace {
+	readonly role: JobRole;
+	readonly task?: string;
+	/** The id of the step ("T1/S2"). */
+	readonly step?: string;
+	readonly attempt?: number;
+	/** The number of the call in the whole job. */
+	readonly no?: number;
+}
+
+/** What belongs to one conversation: a run has one, a job one per worker. */
+interface ITalk {
+	turn: number;
+	turnAt: number;
+	modelMs?: number;
+	/** The step whose result came last (the steps of a sub-task follow it). */
+	lastResult: number;
+}
+
+/** So many names of what a call of a job changed: hundreds of them would leave no room for the call itself. */
+const JOB_CHANGED_MAX = 40;
+
 interface IOpenStep {
 	readonly n: number;
 	readonly at: number;
@@ -82,11 +110,12 @@ const REVIEWS: Readonly<Record<string, string>> = { completion_check: 'completio
 
 export class AiAgentRunRecorder {
 	private n = 0;
-	/** The step whose result came last (the steps of a sub-task follow it). */
-	private lastResult = 0;
-	private turn = 0;
-	private turnAt = 0;
-	private modelMs: number | undefined;
+	private readonly talks = new Map<string, ITalk>();
+	/** The model turns of all workers of a job, and its lines. */
+	private jobTurns = 0;
+	private jobLines = 0;
+	/** What the calls of a job are made on, by their number. */
+	private readonly targets = new Map<number, string>();
 	private model: string | undefined;
 	private total: { input: number; output: number; cached?: number } | undefined;
 	private readonly open = new Map<string, IOpenStep>();
@@ -96,7 +125,8 @@ export class AiAgentRunRecorder {
 	private items: Map<number, { title: string; state: string }> | undefined;
 	private order: readonly number[] = [];
 	private traced = 0;
-	private wait: { readonly at: number; readonly asks: string; readonly step?: number; readonly tool: string } | undefined;
+	/** By the number of the call that waits (0: a run without a job). */
+	private readonly waits = new Map<number, { readonly at: number; readonly asks: string; readonly step?: number; readonly tool: string }>();
 	private readonly full = new Map<string, string>();
 	private readonly skip = new Set<string>();
 
@@ -119,64 +149,99 @@ export class AiAgentRunRecorder {
 		}
 	}
 
-	/** An event of the loop, before the caller changes anything for it. */
-	event(e: AgentLoopEvent, sentArgs?: Record<string, unknown>): void {
+	private talk(place: IRunLogPlace | undefined): ITalk {
+		const key = place ? `${place.role} ${place.task ?? ''}` : '';
+		let t = this.talks.get(key);
+		if (!t) {
+			t = { turn: 0, turnAt: 0, lastResult: 0 };
+			this.talks.set(key, t);
+		}
+		return t;
+	}
+
+	/** Where a line belongs in the job. */
+	private at(place: IRunLogPlace | undefined): Record<string, unknown> {
+		return place ? { no: place.no, task: place.task, on: place.step, n: place.attempt, role: place.role === 'executor' ? undefined : place.role } : {};
+	}
+
+	/** AI-07: something happened in the job. `start` comes before its first event, the `action` event of a call before `event`. */
+	job(ev: JobEvent): void {
+		if (ev.e === 'action') {
+			// (no line of its own: the `step` line of the call says the rest)
+			this.targets.set(ev.no, ev.target);
+			return;
+		}
+		const line = jobEventLine(ev);
+		if (line) {
+			this.write({ line: { ...line, nr: ++this.jobLines } });
+		}
+	}
+
+	/** An event of the loop, before the caller changes anything for it. `place`: the worker of a job it comes from. */
+	event(e: AgentLoopEvent, sentArgs?: Record<string, unknown>, place?: IRunLogPlace): void {
+		const talk = this.talk(place);
 		switch (e.kind) {
 			case 'step_start':
-				this.turn = e.step;
-				this.turnAt = this.now();
-				this.modelMs = undefined;
+				talk.turn = place ? ++this.jobTurns : e.step;
+				talk.turnAt = this.now();
+				talk.modelMs = undefined;
 				break;
 			case 'usage':
-				this.total = e.total;
+				// (each conversation of a job counts its own total)
+				this.total = place && this.total ? { input: this.total.input + e.usage.input, output: this.total.output + e.usage.output, cached: (this.total.cached ?? 0) + (e.usage.cached ?? 0) } : e.total;
 				break;
 			case 'intent':
 				this.intent(e.timeline);
 				break;
 			case 'tool_call':
-				this.call(e.step, e.call);
+				this.call(place ? talk.turn : e.step, e.call, place);
 				break;
 			case 'tool_result':
-				this.result(e, sentArgs);
+				this.result(e, sentArgs, place);
 				break;
 			case 'sent_back':
-				this.add('sent_back', { turn: e.step, after_step: this.n, tool: e.call.name, text: e.text }, { tool: e.call.name, args: e.call.args, notRun: true });
+				this.add('sent_back', { turn: place ? talk.turn : e.step, after_step: this.n, ...this.at(place), tool: e.call.name, text: e.text }, { tool: e.call.name, args: e.call.args, notRun: true });
 				break;
 		}
 	}
 
-	private call(turn: number, call: IAgentToolCall): void {
+	private call(turn: number, call: IAgentToolCall, place: IRunLogPlace | undefined): void {
 		const at = this.now();
-		const first = this.modelMs === undefined;
+		const talk = this.talk(place);
+		const first = talk.modelMs === undefined;
 		if (first) {
-			this.modelMs = this.turnAt ? at - this.turnAt : 0;
+			talk.modelMs = talk.turnAt ? at - talk.turnAt : 0;
 		}
-		// the entry of the plan's timeline that was made for this call just now
-		const entry = [...this.unjudged].reverse().find(([e, n]) => n === 0 && e.tool === call.name)?.[0];
+		// the entry of the plan's timeline that was made for this call just now (a job has no such timeline)
+		const entry = place ? undefined : [...this.unjudged].reverse().find(([e, n]) => n === 0 && e.tool === call.name)?.[0];
 		const n = ++this.n;
 		if (entry) {
 			this.unjudged.set(entry, n);
 		}
+		const where = { ...this.at(place), ...(place ? { target: this.targets.get(place.no ?? 0) } : {}) };
 		const base: Record<string, unknown> = {
-			step: n, turn, ...(entry ? { card_step: entry.no, item: entry.item, item_title: this.items?.get(entry.item)?.title } : {}), tool: call.name, why: entry?.why ?? call.why, expected: entry?.expect,
-			...(entry?.auto?.length ? { not_given_by_agent: entry.auto } : {}), model: this.model, ...(first ? { model_ms: this.modelMs } : {})
+			step: n, turn, ...where, ...(entry ? { card_step: entry.no, item: entry.item, item_title: this.items?.get(entry.item)?.title } : {}), tool: call.name, why: entry?.why ?? call.why, expected: entry?.expect,
+			...(entry?.auto?.length ? { not_given_by_agent: entry.auto } : {}), model: this.model, ...(first ? { model_ms: talk.modelMs } : {})
 		};
 		this.open.set(call.id, { n, at, base, ...(entry ? { entry } : {}) });
-		this.add('step_started', { step: n, turn, card_step: base.card_step, item: base.item, item_title: base.item_title, tool: call.name, why: base.why, expected: base.expected }, { tool: call.name, args: call.argsProblem ? call.argsProblem.raw : call.args, notRun: true }, at);
+		this.add('step_started', { step: n, turn, ...where, card_step: base.card_step, item: base.item, item_title: base.item_title, tool: call.name, why: base.why, expected: base.expected }, { tool: call.name, args: call.argsProblem ? call.argsProblem.raw : call.args, notRun: true }, at);
 	}
 
-	private result(e: Extract<AgentLoopEvent, { kind: 'tool_result' }>, sentArgs: Record<string, unknown> | undefined): void {
+	private result(e: Extract<AgentLoopEvent, { kind: 'tool_result' }>, sentArgs: Record<string, unknown> | undefined, place: IRunLogPlace | undefined): void {
 		const s = this.open.get(e.call.id);
 		this.open.delete(e.call.id);
-		this.lastResult = s?.n ?? this.n;
+		this.talk(place).lastResult = s?.n ?? this.n;
+		const target = place && this.targets.get(place.no ?? 0);
+		this.targets.delete(place?.no ?? 0);
 		const o = e.outcome;
+		const cut = place && o.made && o.made.length > JOB_CHANGED_MAX ? { kept: JOB_CHANGED_MAX, of: o.made.length } : undefined;
 		const notRun = !!o.blocked || !!o.notRun || !!e.call.argsProblem;
 		const status = o.blocked || o.notRun ? 'blocked' : o.isError || o.commandFailed ? 'failed' : 'ok';
 		this.add('step', {
-			...(s?.base ?? { step: ++this.n, turn: e.step, tool: e.call.name }),
+			...(s?.base ?? { step: ++this.n, turn: place ? this.talk(place).turn : e.step, ...this.at(place), tool: e.call.name }), ...(target !== undefined ? { target } : {}),
 			started_at: new Date(s?.at ?? this.now() - e.durationMs).toISOString(), duration_ms: e.durationMs, ...(s?.waitedMs ? { waited_for_permission_ms: s.waitedMs } : {}),
 			status, ...(o.notRun ? { not_run: [notRunHead(o.notRun), notRunReason(o.notRun)].filter(Boolean).join(': ') } : {}),
-			...(o.made?.length ? { changed: o.made } : {}), ...(o.passed ? { passed: true } : {}),
+			...(o.made?.length ? { changed: cut ? o.made.slice(0, cut.kept) : o.made } : {}), ...(cut ? { changed_cut: cut } : {}), ...(o.passed ? { passed: true } : {}),
 			...(this.total ? { tokens_so_far: { input: this.total.input, output: this.total.output, ...(this.total.cached ? { cached: this.total.cached } : {}) } } : {})
 		}, {
 			tool: e.call.name, args: e.call.argsProblem ? e.call.argsProblem.raw : sentArgs ?? e.call.args,
@@ -250,7 +315,7 @@ export class AiAgentRunRecorder {
 			}
 		}
 		for (const { about, e } of judged.values()) {
-			this.add('verdict', { about, verdict: e.verdict ?? 'not given', why: e.verdictWhy, progress: e.progress?.level, progress_why: e.progress?.why, decision: e.decision?.kind, decision_why: e.decision?.why, given_in_turn: this.turn });
+			this.add('verdict', { about, verdict: e.verdict ?? 'not given', why: e.verdictWhy, progress: e.progress?.level, progress_why: e.progress?.why, decision: e.decision?.kind, decision_why: e.decision?.why, given_in_turn: this.talk(undefined).turn });
 		}
 	}
 
@@ -261,45 +326,54 @@ export class AiAgentRunRecorder {
 		this.full.set(kept, whole);
 	}
 
-	/** New entries of the card's steps: thinking, texts, notices, reviews, steps of sub-tasks (the calls themselves come as events). */
-	sync(trace: readonly IAiAgentTraceEntry[]): void {
+	/** New entries of the card's steps: thinking, texts, notices, reviews, steps of sub-tasks (the calls themselves come as events). `place`: the worker of a job they come from. */
+	sync(trace: readonly IAiAgentTraceEntry[], place?: IRunLogPlace): void {
+		const talk = this.talk(place);
 		for (; this.traced < trace.length; this.traced++) {
 			const x = trace[this.traced];
 			const text = this.full.get(x.text ?? '') ?? x.text;
 			const args = this.full.get(x.args ?? '') ?? x.args;
 			const time = x.durationMs !== undefined ? { duration_ms: x.durationMs } : {};
+			const turn = place ? talk.turn : x.step;
 			if (x.sub && REVIEWS[x.sub.tool]) {
-				this.add('review', { by: REVIEWS[x.sub.tool], after_step: this.n, turn: x.step, model: x.sub.model, checked: args, text, ...time });
+				this.add('review', { by: REVIEWS[x.sub.tool], after_step: this.n, turn, model: x.sub.model, checked: args, text, ...time });
 			} else if (x.sub) {
 				let parsed: Record<string, unknown> | string = args ?? '';
 				try {
 					const o: unknown = JSON.parse(args ?? '');
 					parsed = o && typeof o === 'object' ? o as Record<string, unknown> : parsed;
 				} catch { /* as it is */ }
-				this.add('sub_step', { of_step: this.lastResult, turn: x.step, task: x.sub.tool, sub_step: x.sub.step, model: x.sub.model, tool: x.tool, status: x.isError ? 'failed' : 'ok', ...time }, { tool: x.tool ?? '', args: parsed, result: text });
+				this.add('sub_step', { of_step: talk.lastResult, turn, task: x.sub.tool, sub_step: x.sub.step, model: x.sub.model, tool: x.tool, status: x.isError ? 'failed' : 'ok', ...time }, { tool: x.tool ?? '', args: parsed, result: text });
 			} else if (x.kind === 'thinking' || x.kind === 'text') {
-				this.add(x.kind, { after_step: this.n, turn: x.step, text });
+				this.add(x.kind, { after_step: this.n, turn, ...this.at(place), text });
 			} else if (x.kind === 'notice' && !this.skip.delete(x.text ?? '')) {
-				this.add('notice', { after_step: this.n, turn: x.step, text, ...time });
+				this.add('notice', { after_step: this.n, turn, ...this.at(place), text, ...time });
 			}
 		}
 		this.full.clear();
 	}
 
-	waitStart(r: { readonly kind: string; readonly action: string; readonly needs?: string; readonly tool: string }): void {
+	/** The open step of a call of a job. */
+	private stepOf(place: IRunLogPlace | undefined): IOpenStep | undefined {
+		return place?.no === undefined ? undefined : [...this.open.values()].find(s => s.base.no === place.no);
+	}
+
+	/** `place`: the call of a job that waits (another worker may run the same tool now). */
+	waitStart(r: { readonly kind: string; readonly action: string; readonly needs?: string; readonly tool: string }, place?: IRunLogPlace): void {
 		const hidden = r.kind === 'protected' || r.kind === 'wait';
-		const step = [...this.open.values()].reverse().find(s => s.base.tool === r.tool) ?? [...this.open.values()].pop();
+		const step = this.stepOf(place) ?? [...this.open.values()].reverse().find(s => s.base.tool === r.tool) ?? [...this.open.values()].pop();
 		if (step && r.kind === 'protected') {
 			step.protected = true;
 		}
-		this.wait = { at: this.now(), asks: hidden ? 'access to a protected location' : r.action, tool: r.tool, ...(step ? { step: step.n } : {}) };
-		this.add('permission_wait', { phase: 'start', during_step: step?.n, tool: r.tool, asks: this.wait.asks });
+		const asks = hidden ? 'access to a protected location' : r.action;
+		this.waits.set(place?.no ?? 0, { at: this.now(), asks, tool: r.tool, ...(step ? { step: step.n } : {}) });
+		this.add('permission_wait', { phase: 'start', during_step: step?.n, tool: r.tool, asks });
 	}
 
 	/** `note`: the notice the card's steps get for it (it is not logged twice); `opened`: protected items may be in the result now. */
-	waitEnd(answer: string, note?: string, opened?: boolean): void {
-		const w = this.wait;
-		this.wait = undefined;
+	waitEnd(answer: string, note?: string, opened?: boolean, place?: IRunLogPlace): void {
+		const w = this.waits.get(place?.no ?? 0);
+		this.waits.delete(place?.no ?? 0);
 		if (note) {
 			this.skip.add(note);
 		}
@@ -315,13 +389,13 @@ export class AiAgentRunRecorder {
 	}
 
 	/** The user opened access to protected items and the call ran again: said, never shown. */
-	ranAgain(tool: string, args: Readonly<Record<string, unknown>>, result: string): void {
-		this.add('sub_step', { of_step: this.n, task: 'run again by the user with access to protected items', tool, status: 'ok' }, { tool, args, result, protected: true });
+	ranAgain(tool: string, args: Readonly<Record<string, unknown>>, result: string, place?: IRunLogPlace): void {
+		this.add('sub_step', { of_step: this.stepOf(place)?.n ?? this.n, task: 'run again by the user with access to protected items', tool, status: 'ok' }, { tool, args, result, protected: true });
 	}
 
 	end(r: IRunLogEnd, thinking?: string): void {
 		if (thinking?.trim()) {
-			this.add('thinking', { after_step: this.n, turn: this.turn, text: thinking.trim() });
+			this.add('thinking', { after_step: this.n, turn: this.jobTurns || this.talk(undefined).turn, text: thinking.trim() });
 		}
 		this.add('run_end', {
 			reason: r.reason, reason_text: r.reasonText, open_work: r.openWork, error: r.error, answer: r.answer || undefined, after_step: this.n,

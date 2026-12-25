@@ -9,6 +9,7 @@ import { IAiAgentRunRecord, IAiAgentTraceEntry } from '../common/aiAgentConfig.j
 import { IPermissionRequest } from '../common/permissionRequest.js';
 import { IReachState } from '../common/modelReach.js';
 import { IIntentTimeline } from '../common/intentPlan.js';
+import { JobStore } from '../common/orchestration/jobModel.js';
 
 /*
  * CI-140: the AI Agent cards running in this window, whatever started them (the card's Run, a ticket run, a workflow
@@ -46,6 +47,8 @@ export interface IAiAgentLiveRun {
 	reach?: IReachState;
 	/** UI-188: the plan of the run and its timeline so far. */
 	intent?: IIntentTimeline;
+	/** AI-07: the job of the run: its tasks, steps, tests and decisions as they happen (`intent` is made from it). */
+	job?: JobStore;
 	/** UI-218: a card of a workflow node: the folder of its workflow (node ids repeat in other workflows). */
 	workflow?: string;
 	/** CI-264: masks what came from protected locations in the texts above, for whoever sends or saves them (`result` has none). */

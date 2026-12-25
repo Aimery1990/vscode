@@ -1,0 +1,830 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { Disposable } from '../../../../../base/common/lifecycle.js';
+
+/*
+ * AI-07: the job model of the agent engine. A JOB is one run of an AI Agent card or one answer of Agent Central:
+ *
+ *   job -> requirements (WHAT the user wants) -> tasks (the WORK, a graph) -> plans (versions) -> steps -> attempts
+ *
+ * Everything that happens is an EVENT (JobEvent). applyJobEvent() is the only place that changes a job, so the screen,
+ * the run log, Continue and the tests all read the same thing: a job is the sum of its events. The events are saved in the
+ * run log of the run, one line each (common/orchestration/jobLog.ts); reading the lines again gives the same job.
+ *
+ * Every step has the eight fields the user asked for: Reason (`why`), Step (`title`), Expected (`expected`), Action (the
+ * tool calls of its attempts), Result (`report`), Check (`check`), Progress and Decision (`judgment`).
+ *
+ * The values of the word types below are saved: never rename one, only add.
+ */
+
+// ----- the words -----
+
+export type TaskState = 'draft' | 'analyzing' | 'blocked' | 'ready' | 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+export const TASK_STATES: readonly TaskState[] = ['draft', 'analyzing', 'blocked', 'ready', 'queued', 'running', 'completed', 'failed', 'cancelled'];
+/** No worker will touch the task again, unless it is opened again (Continue, a finding of the acceptance). */
+export const ENDED_STATES: readonly TaskState[] = ['completed', 'failed', 'cancelled'];
+
+/** `partly` and `not_met` are the verdict of the acceptance or follow from the tasks; `dropped`: the user took it back. */
+export type RequirementState = 'open' | 'met' | 'partly' | 'not_met' | 'dropped';
+
+/**
+ * data: the task uses a result (`what`) of the other one, and may start as soon as that result is there and checked;
+ * completion: the other task must be finished; logical: only the order matters (both change the same file), it may also
+ * start when the other one failed; condition: it is done only when `if` is true of the other one's result.
+ */
+export type NeedKind = 'data' | 'logical' | 'completion' | 'condition';
+export type NeedState = 'open' | 'met' | 'not_met';
+
+export type StepState = 'waiting' | 'running' | 'checking' | 'accepted' | 'unproven' | 'failed' | 'replaced';
+/** The step counts as finished (`unproven`: taken, but something of it could not be checked). */
+export const FINISHED_STEPS: readonly StepState[] = ['accepted', 'unproven'];
+
+/** new: fails before the work and passes after it; still: works before the work and must go on working. */
+export type CaseKind = 'new' | 'still';
+/** command: exit code 0; file: a text is in a file (or the file is there); look: the Verifier reads; answer: read in the text the Executor gave; auto: a fact the program knows. */
+export type CaseHow = 'command' | 'file' | 'look' | 'answer' | 'auto';
+export type CaseResult = 'pass' | 'fail' | 'unclear' | 'not_run';
+
+/** partial: closer than before, not all of it; none: nothing new passed; stagnation: none several times in a row; regression: something that worked is broken. */
+export type ProgressClass = 'progress' | 'partial' | 'none' | 'stagnation' | 'regression' | 'blocked';
+export type Decision = 'continue' | 'retry' | 'revise' | 'replan' | 'block' | 'abort';
+export const DECISIONS: readonly Decision[] = ['continue', 'retry', 'revise', 'replan', 'block', 'abort'];
+export type FailureCause = 'executor' | 'verifier' | 'planning' | 'context' | 'dependency' | 'environment';
+export const FAILURE_CAUSES: readonly FailureCause[] = ['executor', 'verifier', 'planning', 'context', 'dependency', 'environment'];
+
+export type JobRole = 'planner' | 'executor' | 'verifier' | 'judge' | 'writer';
+export const JOB_ROLES: readonly JobRole[] = ['planner', 'executor', 'verifier', 'judge', 'writer'];
+export type JobPhase = 'planning' | 'working' | 'accepting' | 'writing' | 'ended';
+/** done: every requirement is met; not_done: it ended by itself with something open; stopped: by the user or a limit the user set. */
+export type JobEnd = 'done' | 'not_done' | 'stopped' | 'error';
+
+/** user: only the user can decide or do it; aside: everything was tried for now, one more round after the other tasks. */
+export type BlockerKind = 'user' | 'dependency' | 'environment' | 'aside';
+
+/** How an attempt began: the first one, after RETRY, after more time was given, only a new check (a test case was corrected), after an interruption. */
+export type AttemptStart = 'first' | 'retry' | 'more' | 'recheck' | 'resume';
+/** How the attempt's report came: the Executor's text or tool call; the program asked for a check because of a stall, a checkpoint; the Executor said that it cannot go on. */
+export type ReportBy = 'text' | 'tool' | 'stall' | 'checkpoint' | 'blocked';
+/** by `blocked`: what is missing, as the Executor says it. impossible: nothing can help (only then may the work be given up at once). */
+export type BlockedKind = 'user' | 'dependency' | 'environment' | 'impossible';
+/** rule: every case passed, no model call was needed; judge: a model call; program: the Judge's decision could not be used. */
+export type JudgedBy = 'rule' | 'judge' | 'program';
+
+// ----- the job -----
+
+export interface ITokenUse {
+	calls: number;
+	input: number;
+	output: number;
+	ms: number;
+}
+
+export interface IJobRequirement {
+	readonly id: string;
+	title: string;
+	/** The user's own words it comes from (found in the request by the program). */
+	quote?: string;
+	doneWhen: readonly string[];
+	state: RequirementState;
+	why?: string;
+	missing?: string;
+}
+
+export interface IJobNeed {
+	/** The task whose result is needed. */
+	readonly on: string;
+	kind: NeedKind;
+	/** The name of the result (one of `gives` of the other task). */
+	what?: string;
+	/** kind condition: when this is true of the other task's result, the task is done; else it is cancelled. */
+	when?: string;
+	state: NeedState;
+	why?: string;
+}
+
+export interface IJobCase {
+	/** `<step>/C<n>` */
+	readonly id: string;
+	/** The line of `expected` it proves. */
+	covers: string;
+	what: string;
+	how: CaseHow;
+	kind: CaseKind;
+	command?: string;
+	file?: string;
+	contains?: string;
+	/** verifier: written by the Verifier; criteria: the plan's own "done when" line; program: added by the program. */
+	by: 'verifier' | 'criteria' | 'program';
+	at: string;
+	/** It was written after the work had begun (a corrected case, a checkpoint without a change): shown to the user. */
+	late?: boolean;
+	replaces?: string;
+	before?: { readonly got: CaseResult; readonly why?: string };
+	/** It counts no more: why, and the words of the request that show it. */
+	out?: { readonly why: string; readonly quote?: string };
+}
+
+/** One tool call of the Executor (its arguments and result are the run log's `step` line with the same number). */
+export interface IJobAction {
+	/** The number of the call in the whole run. */
+	readonly no: number;
+	readonly tool: string;
+	/** What it was made on, in a few words. */
+	readonly on: string;
+	readonly why?: string;
+	state: 'running' | 'ok' | 'failed' | 'blocked';
+	ms?: number;
+	/** The files, tickets ... it gave a new content. */
+	changed?: readonly string[];
+}
+
+export interface IJobFile {
+	readonly path: string;
+	readonly change: 'created' | 'changed' | 'deleted';
+}
+
+export interface IJobReport {
+	readonly by: ReportBy;
+	readonly kind?: BlockedKind;
+	readonly text: string;
+	readonly selfTest: readonly string[];
+	readonly problems: readonly string[];
+	readonly at: string;
+}
+
+export interface ICaseOutcome {
+	/** The id of the case. */
+	readonly id: string;
+	readonly got: CaseResult;
+	readonly why?: string;
+	/** What shows it: the end of an output, words copied from a file. */
+	readonly evidence?: string;
+	readonly ms?: number;
+}
+
+export interface IJudgment {
+	readonly by: JudgedBy;
+	readonly progress: ProgressClass;
+	readonly decision: Decision;
+	readonly why: string;
+	readonly causes: readonly FailureCause[];
+	/** The cases (ids) and facts it rests on. */
+	readonly evidence: readonly string[];
+	/** What has to be done now. */
+	readonly next?: string;
+	/** false: the files were put back to what they were before the attempt. */
+	readonly keep?: boolean;
+	/** The program corrected something the Judge said, and why. */
+	readonly corrected?: string;
+	readonly at: string;
+}
+
+export interface IJobAttempt {
+	readonly n: number;
+	readonly start: AttemptStart;
+	readonly at: string;
+	endedAt?: string;
+	readonly actions: IJobAction[];
+	report?: IJobReport;
+	/** The files that differ from the beginning of the attempt. */
+	files: readonly IJobFile[];
+	/** The restore point kept before its first change. */
+	before?: string;
+	check: ICaseOutcome[];
+	/** The cases are being run now. */
+	checking?: boolean;
+	judgment?: IJudgment;
+}
+
+export interface IJobStep {
+	/** `<task>/S<n>`: counts on over the plan versions, so an id is never used twice. */
+	readonly id: string;
+	/** The plan version it came with. */
+	readonly v: number;
+	title: string;
+	/** Reason: why this step is needed. */
+	why: string;
+	expected: readonly string[];
+	/** The files it will change. */
+	files: readonly string[];
+	/** The names of the results other tasks may use as soon as the step is accepted. */
+	gives: readonly string[];
+	state: StepState;
+	stateWhy?: string;
+	readonly cases: IJobCase[];
+	readonly attempts: IJobAttempt[];
+	/** Why its text was changed (REVISE), oldest first. */
+	readonly revisions: { readonly at: string; readonly why: string; readonly title: string; readonly expected: readonly string[] }[];
+}
+
+export interface IJobPlan {
+	readonly v: number;
+	readonly at: string;
+	/** planner: the task's own plan; program: a small task is one step, taken from the task. */
+	readonly by: 'planner' | 'program';
+	/** From version 2: why the plan before was given up, how this one differs, what it rests on. */
+	readonly why?: string;
+	readonly differs?: string;
+	readonly basis?: string;
+	/** The ids of its steps in order; the finished ones of the plan before come first. */
+	readonly steps: string[];
+	replaced?: boolean;
+}
+
+export interface IJobBlocker {
+	readonly kind: BlockerKind;
+	readonly what: string;
+	/** The question the user has to answer (IJob.questions). */
+	readonly question?: string;
+	readonly at: string;
+}
+
+export interface IJobTask {
+	readonly id: string;
+	readonly parent?: string;
+	title: string;
+	/** Reason: why this work is needed and why it is one task. */
+	why: string;
+	/** The requirements it serves. */
+	serves: readonly string[];
+	output: 'change' | 'answer';
+	doneWhen: readonly string[];
+	gives: readonly string[];
+	/** The files or folders it creates or edits; "unknown": cannot be told yet. */
+	changes: readonly string[];
+	size: 'small' | 'large';
+	/** plan: made at the start; split: a part of a larger task; acceptance: something was missing at the end; repair: another task cannot use the result of `repairs`. */
+	by: 'plan' | 'split' | 'acceptance' | 'repair';
+	/** The finished task whose result it corrects. */
+	readonly repairs?: string;
+	/** Split: what has to be put together when the parts are done; empty: nothing. */
+	join?: string;
+	needs: IJobNeed[];
+	state: TaskState;
+	stateWhy?: string;
+	readonly at: string;
+	startedAt?: string;
+	endedAt?: string;
+	blocker?: IJobBlocker;
+	readonly plans: IJobPlan[];
+	readonly steps: IJobStep[];
+	/** What the other tasks and the final answer get from it. */
+	result?: string;
+	files: readonly IJobFile[];
+	/** The results that are there and checked. */
+	readonly artifacts: { readonly name: string; readonly from: string; readonly text?: string }[];
+	readonly use: ITokenUse;
+}
+
+/** Something only the user can decide: what was taken instead, or the answer. */
+export interface IJobQuestion {
+	readonly id: string;
+	readonly question: string;
+	/** What the work goes on with when nobody answers. */
+	assume?: string;
+	/** The task that waits for the answer. */
+	readonly task?: string;
+	answer?: string;
+}
+
+export interface IJob {
+	/** The trace id: `<id>/<task>/<step>/a<attempt>` names every attempt of every job. */
+	readonly id: string;
+	readonly at: string;
+	round: number;
+	request: string;
+	model?: string;
+	phase: JobPhase;
+	end?: { readonly state: JobEnd; readonly why?: string; readonly at: string };
+	goal: string;
+	constraints: readonly string[];
+	/** The request asks for commits. */
+	commits?: boolean;
+	readonly questions: IJobQuestion[];
+	readonly requirements: IJobRequirement[];
+	/** In the order they were made; a parent before its parts. */
+	readonly tasks: IJobTask[];
+	readonly use: Record<JobRole, ITokenUse>;
+	readonly notes: { readonly at: string; readonly text: string }[];
+}
+
+// ----- the events -----
+
+interface IJobEvents {
+	/** A new job, or the next round of one (Continue: round 2 and up). */
+	start: { id: string; round: number; request: string; model?: string };
+	phase: { phase: JobPhase };
+	goal: { goal: string; constraints: readonly string[]; commits?: boolean };
+	question: { id: string; question: string; assume?: string; task?: string };
+	/** The user answered a question. */
+	reply: { id: string; reply: string };
+	/** A requirement is added or said anew. */
+	req: { id: string; title: string; quote?: string; doneWhen: readonly string[] };
+	req_state: { id: string; state: RequirementState; why?: string; missing?: string };
+	/** A task is added or said anew (its needs come as `need` events). */
+	task: { id: string; parent?: string; title: string; why?: string; serves: readonly string[]; output: 'change' | 'answer'; doneWhen: readonly string[]; gives?: readonly string[]; changes?: readonly string[]; size: 'small' | 'large'; by: IJobTask['by']; repairs?: string };
+	task_state: { task: string; state: TaskState; why?: string };
+	/** The task was split into its parts. */
+	split: { task: string; join?: string };
+	need: { task: string; on: string; kind: NeedKind; what?: string; when?: string; state: NeedState; why?: string };
+	blocker: { task: string; kind: BlockerKind; what: string; question?: string };
+	unblocked: { task: string; why?: string };
+	/** A plan version; its new steps follow as `step` events. `keeps`: the finished steps of the plan before. */
+	plan: { task: string; v: number; by: IJobPlan['by']; why?: string; differs?: string; basis?: string; keeps?: readonly string[] };
+	/** A step is added to the newest plan of its task, or said anew (`revised`: why). */
+	step: { id: string; title: string; why?: string; expected: readonly string[]; files?: readonly string[]; gives?: readonly string[]; revised?: string };
+	step_state: { id: string; state: StepState; why?: string };
+	case: { id: string; covers: string; what: string; how: CaseHow; kind: CaseKind; command?: string; file?: string; contains?: string; by: IJobCase['by']; late?: boolean; replaces?: string };
+	case_before: { id: string; got: CaseResult; why?: string };
+	/** A case counts no more. */
+	case_out: { id: string; why: string; quote?: string };
+	attempt: { on: string; n: number; start: AttemptStart };
+	/** A tool call of the Executor began or ended (the log has it as its `step` line: jobLog.ts). */
+	action: { on: string; n: number; no: number; tool: string; target: string; why?: string; state: IJobAction['state']; ms?: number; changed?: readonly string[] };
+	report: { on: string; n: number; by: ReportBy; kind?: BlockedKind; text: string; selfTest?: readonly string[]; problems?: readonly string[] };
+	/** The restore point kept before the first change of the attempt. */
+	before: { on: string; n: number; ref: string };
+	/** What differs from the beginning of the attempt. */
+	changed: { on: string; n: number; files: readonly IJobFile[] };
+	/** The cases begin to run. */
+	checking: { on: string; n: number };
+	got: { on: string; n: number; id: string; got: CaseResult; why?: string; evidence?: string; ms?: number };
+	judge: { on: string; n: number; by: JudgedBy; progress: ProgressClass; decision: Decision; why: string; causes?: readonly FailureCause[]; evidence?: readonly string[]; next?: string; keep?: boolean; corrected?: string };
+	artifact: { task: string; name: string; from: string; text?: string };
+	/** What the task gives (it is finished). */
+	result: { task: string; text: string; files: readonly IJobFile[] };
+	/** The tokens of model calls. */
+	use: { role: JobRole; what: string; task?: string; on?: string; model?: string; calls: number; input: number; output: number; ms: number; error?: string };
+	note: { text: string };
+	end: { state: JobEnd; why?: string };
+}
+
+export type JobEventKind = keyof IJobEvents;
+/** One thing that happened: `e` says what, `at` when (ISO time). */
+export type JobEvent = { [K in JobEventKind]: { readonly e: K; readonly at: string } & Readonly<IJobEvents[K]> }[JobEventKind];
+/** An event without its time (JobStore.add fills it in). */
+export type JobEventInput = { [K in JobEventKind]: { readonly e: K } & Readonly<IJobEvents[K]> }[JobEventKind];
+
+// ----- ids -----
+
+export function stepId(task: string, n: number): string {
+	return `${task}/S${n}`;
+}
+
+export function caseId(step: string, n: number): string {
+	return `${step}/C${n}`;
+}
+
+/** The task a step or case id belongs to. */
+export function taskOfId(id: string): string {
+	return id.split('/')[0];
+}
+
+/** The step a case id belongs to. */
+export function stepOfId(id: string): string {
+	return id.split('/').slice(0, 2).join('/');
+}
+
+/** The name of an attempt in every record: `<job>/<task>/<step>/a<n>`. */
+export function traceId(job: IJob, step: string, attempt: number): string {
+	return `${job.id}/${step}/a${attempt}`;
+}
+
+// ----- reading a job -----
+
+const NO_USE = (): ITokenUse => ({ calls: 0, input: 0, output: 0, ms: 0 });
+
+export function newJob(id: string, at: string, request: string): IJob {
+	return {
+		id, at, round: 1, request, phase: 'planning', goal: '', constraints: [], questions: [], requirements: [], tasks: [],
+		use: { planner: NO_USE(), executor: NO_USE(), verifier: NO_USE(), judge: NO_USE(), writer: NO_USE() }, notes: []
+	};
+}
+
+export function taskOf(job: IJob, id: string): IJobTask | undefined {
+	return job.tasks.find(t => t.id === id);
+}
+
+export function stepOf(job: IJob, id: string): IJobStep | undefined {
+	return taskOf(job, taskOfId(id))?.steps.find(s => s.id === id);
+}
+
+export function childrenOf(job: IJob, id: string): IJobTask[] {
+	return job.tasks.filter(t => t.parent === id);
+}
+
+/** The tasks that are worked on themselves (a split one is done by its parts). */
+export function leafTasks(job: IJob): IJobTask[] {
+	const parents = new Set(job.tasks.map(t => t.parent));
+	return job.tasks.filter(t => !parents.has(t.id));
+}
+
+/** 0 for a task of the plan, 1 for its parts, and so on. */
+export function depthOf(job: IJob, id: string): number {
+	let depth = 0;
+	for (let t = taskOf(job, id); t?.parent && depth < 20; t = taskOf(job, t.parent)) {
+		depth++;
+	}
+	return depth;
+}
+
+export function currentPlan(t: IJobTask): IJobPlan | undefined {
+	const p = t.plans[t.plans.length - 1];
+	return p?.replaced ? undefined : p;
+}
+
+/** The steps of the task's plan, in order. */
+export function planSteps(t: IJobTask, plan = currentPlan(t)): IJobStep[] {
+	return (plan?.steps ?? []).map(id => t.steps.find(s => s.id === id)).filter((s): s is IJobStep => !!s);
+}
+
+/** The step the work is at: the first one of the plan that is not finished. */
+export function currentStep(t: IJobTask): IJobStep | undefined {
+	return planSteps(t).find(s => !FINISHED_STEPS.includes(s.state));
+}
+
+export function currentAttempt(s: IJobStep | undefined): IJobAttempt | undefined {
+	return s?.attempts[s.attempts.length - 1];
+}
+
+/** The cases that count (a withdrawn one does not). */
+export function countedCases(s: IJobStep): IJobCase[] {
+	return s.cases.filter(c => !c.out);
+}
+
+export function outcomeOf(a: IJobAttempt | undefined, id: string): ICaseOutcome | undefined {
+	return a?.check.find(r => r.id === id);
+}
+
+export function openNeeds(t: IJobTask): IJobNeed[] {
+	return t.needs.filter(n => n.state === 'open');
+}
+
+export function isEnded(t: IJobTask): boolean {
+	return ENDED_STATES.includes(t.state);
+}
+
+/** The questions nobody answered; `blocking`: only those a task waits for. */
+export function openQuestions(job: IJob, blocking = false): IJobQuestion[] {
+	return job.questions.filter(q => q.answer === undefined && (!blocking || (q.task !== undefined && taskOf(job, q.task)?.blocker?.question === q.id)));
+}
+
+export interface IJobCounts {
+	readonly states: Readonly<Record<TaskState, number>>;
+	readonly tasks: number;
+	readonly completed: number;
+	readonly requirements: number;
+	readonly met: number;
+	/** 0 to 1: the finished steps of the finished and current plans; a task without a plan counts as one step. */
+	readonly share: number;
+}
+
+export function jobCounts(job: IJob): IJobCounts {
+	const states = Object.fromEntries(TASK_STATES.map(s => [s, 0])) as Record<TaskState, number>;
+	const leaves = leafTasks(job);
+	let share = 0;
+	for (const t of leaves) {
+		states[t.state]++;
+		const steps = planSteps(t);
+		share += t.state === 'completed' ? 1 : steps.length ? steps.filter(s => FINISHED_STEPS.includes(s.state)).length / (steps.length + 1) : 0;
+	}
+	const wanted = job.requirements.filter(r => r.state !== 'dropped');
+	return {
+		states, tasks: leaves.length, completed: states.completed,
+		requirements: wanted.length, met: wanted.filter(r => r.state === 'met').length,
+		share: leaves.length ? share / leaves.length : 0
+	};
+}
+
+/** Everything the model calls of the job used. */
+export function totalUse(job: IJob): ITokenUse {
+	return JOB_ROLES.reduce((sum, r) => addUse(sum, job.use[r]), NO_USE());
+}
+
+function addUse(to: ITokenUse, u: Partial<ITokenUse>): ITokenUse {
+	to.calls += u.calls ?? 0;
+	to.input += u.input ?? 0;
+	to.output += u.output ?? 0;
+	to.ms += u.ms ?? 0;
+	return to;
+}
+
+// ----- the one place that changes a job -----
+
+/**
+ * Applies one event. An event that does not fit (an unknown task, a cut line of an old log) changes nothing: a damaged
+ * log still gives the rest of the job. Returns whether anything changed.
+ */
+export function applyJobEvent(job: IJob, ev: JobEvent): boolean {
+	switch (ev.e) {
+		case 'start':
+			job.round = Math.max(job.round, ev.round);
+			job.request = ev.request || job.request;
+			job.model = ev.model ?? job.model;
+			job.end = undefined;
+			job.phase = job.tasks.length ? 'working' : 'planning';
+			endAttempts(job, ev.at);
+			return true;
+		case 'phase':
+			job.phase = ev.phase;
+			return true;
+		case 'goal':
+			job.goal = ev.goal;
+			job.constraints = ev.constraints;
+			job.commits = ev.commits;
+			return true;
+		case 'question':
+			if (job.questions.some(q => q.id === ev.id)) {
+				return false;
+			}
+			job.questions.push({ id: ev.id, question: ev.question, assume: ev.assume, task: ev.task });
+			return true;
+		case 'reply': {
+			const q = job.questions.find(x => x.id === ev.id);
+			if (q) {
+				q.answer = ev.reply;
+			}
+			return !!q;
+		}
+		case 'req': {
+			const had = job.requirements.find(r => r.id === ev.id);
+			if (had) {
+				Object.assign(had, { title: ev.title, quote: ev.quote ?? had.quote, doneWhen: ev.doneWhen });
+			} else {
+				job.requirements.push({ id: ev.id, title: ev.title, quote: ev.quote, doneWhen: ev.doneWhen, state: 'open' });
+			}
+			return true;
+		}
+		case 'req_state': {
+			const r = job.requirements.find(x => x.id === ev.id);
+			if (r) {
+				Object.assign(r, { state: ev.state, why: ev.why, missing: ev.missing });
+			}
+			return !!r;
+		}
+		case 'task': {
+			const had = taskOf(job, ev.id);
+			const said = { title: ev.title, why: ev.why ?? had?.why ?? '', serves: ev.serves, output: ev.output, doneWhen: ev.doneWhen, gives: ev.gives ?? had?.gives ?? [], changes: ev.changes ?? had?.changes ?? [], size: ev.size };
+			if (had) {
+				Object.assign(had, said);
+			} else {
+				// (a part whose parent is not there, a lost line of a log, is a task of its own: nobody would ever show or do it)
+				const parent = ev.parent !== undefined && taskOf(job, ev.parent) ? ev.parent : undefined;
+				job.tasks.push({ id: ev.id, parent, by: ev.by, repairs: ev.repairs, ...said, needs: [], state: 'draft', at: ev.at, plans: [], steps: [], files: [], artifacts: [], use: NO_USE() });
+			}
+			return true;
+		}
+		case 'use': {
+			if (!job.use[ev.role]) {
+				// a role of a newer version
+				return false;
+			}
+			addUse(job.use[ev.role], ev);
+			const t = ev.task !== undefined ? taskOf(job, ev.task) : undefined;
+			if (t) {
+				addUse(t.use, ev);
+			}
+			return true;
+		}
+		case 'note':
+			job.notes.push({ at: ev.at, text: ev.text });
+			return true;
+		case 'end':
+			job.end = { state: ev.state, why: ev.why, at: ev.at };
+			job.phase = 'ended';
+			endAttempts(job, ev.at);
+			return true;
+		case 'task_state': case 'split': case 'need': case 'blocker': case 'unblocked': case 'plan': case 'artifact': case 'result': {
+			const t = taskOf(job, ev.task);
+			return !!t && applyToTask(t, ev);
+		}
+		case 'step': {
+			const t = taskOf(job, taskOfId(ev.id));
+			const plan = t?.plans[t.plans.length - 1];
+			const had = t?.steps.find(s => s.id === ev.id);
+			if (had) {
+				had.revisions.push({ at: ev.at, why: ev.revised ?? '', title: had.title, expected: had.expected });
+				Object.assign(had, { title: ev.title, why: ev.why ?? had.why, expected: ev.expected, files: ev.files ?? had.files, gives: ev.gives ?? had.gives });
+			} else if (t && plan) {
+				t.steps.push({ id: ev.id, v: plan.v, title: ev.title, why: ev.why ?? '', expected: ev.expected, files: ev.files ?? [], gives: ev.gives ?? [], state: 'waiting', cases: [], attempts: [], revisions: [] });
+				plan.steps.push(ev.id);
+			}
+			return !!had || !!plan;
+		}
+		case 'step_state': {
+			const s = stepOf(job, ev.id);
+			if (s) {
+				s.state = ev.state;
+				s.stateWhy = ev.why;
+			}
+			return !!s;
+		}
+		case 'case': case 'case_before': case 'case_out': {
+			const s = stepOf(job, stepOfId(ev.id));
+			return !!s && applyToCases(s, ev);
+		}
+		case 'attempt': {
+			const s = stepOf(job, ev.on);
+			if (!s || s.attempts.some(a => a.n === ev.n)) {
+				return false;
+			}
+			endAttempt(currentAttempt(s), ev.at);
+			s.attempts.push({ n: ev.n, start: ev.start, at: ev.at, actions: [], files: [], check: [] });
+			return true;
+		}
+		case 'action': case 'report': case 'before': case 'changed': case 'checking': case 'got': case 'judge': {
+			const a = stepOf(job, ev.on)?.attempts.find(x => x.n === ev.n);
+			return !!a && applyToAttempt(a, ev);
+		}
+		default:
+			// a kind of a newer version, read from a log
+			return false;
+	}
+}
+
+/** Work that was interrupted is over: it must not look as if it still ran or was still being tested. */
+function endAttempt(a: IJobAttempt | undefined, at: string): void {
+	if (a) {
+		a.endedAt ??= at;
+		a.checking = false;
+	}
+}
+
+/** Stop, a crash, the next round: no attempt goes on (its task gets a new one). */
+function endAttempts(job: IJob, at: string): void {
+	job.tasks.forEach(t => t.steps.forEach(s => endAttempt(currentAttempt(s), at)));
+}
+
+type EventOf<K extends JobEventKind> = Extract<JobEvent, { readonly e: K }>;
+
+function applyToTask(t: IJobTask, ev: EventOf<'task_state' | 'split' | 'need' | 'blocker' | 'unblocked' | 'plan' | 'artifact' | 'result'>): boolean {
+	switch (ev.e) {
+		case 'task_state':
+			t.state = ev.state;
+			t.stateWhy = ev.why;
+			if (ev.state === 'analyzing' || ev.state === 'running') {
+				t.startedAt ??= ev.at;
+			}
+			t.endedAt = isEnded(t) ? ev.at : undefined;
+			return true;
+		case 'split':
+			t.join = ev.join ?? '';
+			return true;
+		case 'need': {
+			const had = t.needs.find(n => n.on === ev.on && n.kind === ev.kind && n.what === ev.what);
+			if (had) {
+				Object.assign(had, { state: ev.state, why: ev.why, when: ev.when ?? had.when });
+			} else {
+				t.needs.push({ on: ev.on, kind: ev.kind, what: ev.what, when: ev.when, state: ev.state, why: ev.why });
+			}
+			return true;
+		}
+		case 'blocker':
+			t.blocker = { kind: ev.kind, what: ev.what, question: ev.question, at: ev.at };
+			return true;
+		case 'unblocked':
+			t.blocker = undefined;
+			return true;
+		case 'plan': {
+			if (t.plans.some(p => p.v === ev.v)) {
+				return false;
+			}
+			const before = t.plans[t.plans.length - 1];
+			const keeps = (ev.keeps ?? []).filter(id => t.steps.some(s => s.id === id));
+			if (before) {
+				before.replaced = true;
+				for (const s of planSteps(t, before)) {
+					if (!keeps.includes(s.id)) {
+						s.state = 'replaced';
+						s.stateWhy = ev.why;
+					}
+				}
+			}
+			t.plans.push({ v: ev.v, at: ev.at, by: ev.by, why: ev.why, differs: ev.differs, basis: ev.basis, steps: keeps });
+			return true;
+		}
+		case 'artifact': {
+			// (a later step that gives it again: its newer text counts)
+			const had = t.artifacts.findIndex(a => a.name === ev.name);
+			t.artifacts.splice(had < 0 ? t.artifacts.length : had, 1, { name: ev.name, from: ev.from, text: ev.text });
+			return true;
+		}
+		case 'result':
+			t.result = ev.text;
+			t.files = ev.files;
+			return true;
+	}
+}
+
+function applyToCases(s: IJobStep, ev: EventOf<'case' | 'case_before' | 'case_out'>): boolean {
+	const had = s.cases.find(c => c.id === ev.id);
+	if (ev.e === 'case') {
+		if (had) {
+			return false;
+		}
+		const { e: _e, ...c } = ev;
+		s.cases.push({ ...c });
+		return true;
+	}
+	if (!had) {
+		return false;
+	}
+	if (ev.e === 'case_before') {
+		had.before = { got: ev.got, why: ev.why };
+	} else {
+		had.out = { why: ev.why, quote: ev.quote };
+	}
+	return true;
+}
+
+function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'before' | 'changed' | 'checking' | 'got' | 'judge'>): boolean {
+	switch (ev.e) {
+		case 'action': {
+			const had = a.actions.find(x => x.no === ev.no);
+			if (had) {
+				Object.assign(had, { state: ev.state, ms: ev.ms, changed: ev.changed });
+			} else {
+				a.actions.push({ no: ev.no, tool: ev.tool, on: ev.target, why: ev.why, state: ev.state, ms: ev.ms, changed: ev.changed });
+			}
+			return true;
+		}
+		case 'report':
+			a.report = { by: ev.by, kind: ev.kind, text: ev.text, selfTest: ev.selfTest ?? [], problems: ev.problems ?? [], at: ev.at };
+			return true;
+		case 'before':
+			a.before = ev.ref;
+			return true;
+		case 'changed':
+			a.files = ev.files;
+			return true;
+		case 'checking':
+			a.checking = true;
+			a.check.length = 0;
+			return true;
+		case 'got': {
+			const r: ICaseOutcome = { id: ev.id, got: ev.got, why: ev.why, evidence: ev.evidence, ms: ev.ms };
+			const i = a.check.findIndex(x => x.id === ev.id);
+			if (i >= 0) {
+				a.check[i] = r;
+			} else {
+				a.check.push(r);
+			}
+			return true;
+		}
+		case 'judge':
+			a.checking = false;
+			a.endedAt = ev.at;
+			a.judgment = { by: ev.by, progress: ev.progress, decision: ev.decision, why: ev.why, causes: ev.causes ?? [], evidence: ev.evidence ?? [], next: ev.next, keep: ev.keep, corrected: ev.corrected, at: ev.at };
+			return true;
+	}
+}
+
+// ----- the job while it runs -----
+
+/** The job of a run with its events: the engine adds, the log writer and the screen listen. */
+export class JobStore extends Disposable {
+	private readonly _onDidAdd = this._register(new Emitter<JobEvent>());
+	/** Fires for every event, after it was applied. */
+	readonly onDidAdd: Event<JobEvent> = this._onDidAdd.event;
+	private readonly _events: JobEvent[] = [];
+	/** Counts the events: what is on the screen is up to date when it has seen this number. */
+	get version(): number { return this._events.length; }
+	get events(): readonly JobEvent[] { return this._events; }
+	readonly job: IJob;
+
+	/** `earlier`: the events of the rounds before (Continue). */
+	constructor(id: string, request: string, earlier: readonly JobEvent[] = [], private readonly now: () => Date = () => new Date()) {
+		super();
+		const first = earlier.find(ev => ev.e === 'start');
+		this.job = newJob(first?.e === 'start' ? first.id : id, first?.at ?? this.now().toISOString(), request);
+		for (const ev of earlier) {
+			this._events.push(ev);
+			applyJobEvent(this.job, ev);
+		}
+	}
+
+	add(input: JobEventInput): JobEvent {
+		const at = this.now().toISOString();
+		const ev: JobEvent = { ...input, at };
+		this._events.push(ev);
+		applyJobEvent(this.job, ev);
+		this._onDidAdd.fire(ev);
+		return ev;
+	}
+}
+
+/** The job of saved events. */
+export function jobOfEvents(events: readonly JobEvent[]): IJob | undefined {
+	const first = events.find(ev => ev.e === 'start');
+	if (first?.e !== 'start') {
+		return undefined;
+	}
+	const job = newJob(first.id, first.at, first.request);
+	for (const ev of events) {
+		applyJobEvent(job, ev);
+	}
+	return job;
+}

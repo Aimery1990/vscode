@@ -1,0 +1,307 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { plain, quotedIn } from './jobGraph.js';
+import { countedCases, Decision, DECISIONS, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobStep, IJobTask, IJudgment, outcomeOf, ProgressClass, stepOfId } from './jobModel.js';
+import { progressWords } from './jobText.js';
+
+/*
+ * AI-07: how the work on a step goes on (section 9 of the specification). What the tests can say is never asked from a
+ * model: how far an attempt came, whether the step can be taken without the Judge, which decisions are open (so that no way
+ * is tried for ever), whether the reply of the Judge can be used, and what counts when it cannot.
+ */
+
+export const CONTROL = {
+	/** retry: only with fewer attempts in a row without a newly passed case (the one that is judged included). */
+	attemptsWithoutGain: 2,
+	/** replan: only with fewer plan versions in a row without a finished step. */
+	plansWithoutGain: 3,
+	revisionsPerStep: 2,
+	/** A look at the work after so many model turns, or input tokens, of one attempt; no limit, the work goes on. */
+	checkpointTurns: 40,
+	checkpointTokens: 1_500_000,
+	/** continue at a checkpoint: at most so many attempts in a row without a newly passed case. */
+	checkpointsWithoutGain: 4
+} as const;
+
+// ----- what the tests say -----
+
+/** The results of an attempt: each case of the step that counts, and the cases of earlier steps that ran again with the last one. */
+function resultsOf(step: IJobStep, attempt: IJobAttempt): ICaseOutcome[] {
+	return [
+		...countedCases(step).map((c): ICaseOutcome => outcomeOf(attempt, c.id) ?? { id: c.id, got: 'not_run' }),
+		...attempt.check.filter(r => stepOfId(r.id) !== step.id)
+	];
+}
+
+/** What an attempt brought, by the ids of the cases. */
+export interface IAttemptGain {
+	/** They pass now and never did before. */
+	readonly passed: readonly string[];
+	/** They worked before and fail now. */
+	readonly broken: readonly string[];
+	/** They fail exactly as at the look before. */
+	readonly same: readonly string[];
+	/** The most cases of the step that passed at an earlier look; undefined: this is the first one. */
+	readonly best?: number;
+	/** Something passes that never did, or more passes at once than at any look before. */
+	readonly closer: boolean;
+}
+
+const shown = (r: ICaseOutcome) => (r.evidence || r.why || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+
+export function gainOf(step: IJobStep, attempt: IJobAttempt): IAttemptGain {
+	// (a text that claims nothing false is no result of the work: it neither counts as a gain nor as something broken)
+	const auto = new Set(step.cases.filter(c => c.how === 'auto').map(c => c.id));
+	const cases = countedCases(step).filter(c => !auto.has(c.id));
+	const earlier = step.attempts.filter(a => a.n < attempt.n && a.check.length);
+	const worked = new Set([...cases.filter(c => c.before?.got === 'pass').map(c => c.id), ...earlier.flatMap(a => a.check.filter(r => r.got === 'pass').map(r => r.id))]);
+	const now = resultsOf(step, attempt);
+	const failed = now.filter(r => r.got === 'fail');
+	const ofStep = (r: ICaseOutcome) => stepOfId(r.id) === step.id;
+	const ids = (list: readonly ICaseOutcome[]) => list.map(r => r.id);
+	const passing = ids(now.filter(r => r.got === 'pass' && ofStep(r) && !auto.has(r.id)));
+	const passed = passing.filter(id => !worked.has(id));
+	const best = earlier.length ? Math.max(...earlier.map(a => cases.filter(c => outcomeOf(a, c.id)?.got === 'pass').length)) : undefined;
+	return {
+		passed,
+		// (the step a case of before belongs to was accepted with it)
+		broken: ids(failed.filter(r => !auto.has(r.id) && (worked.has(r.id) || !ofStep(r)))),
+		same: ids(failed.filter(r => {
+			const was = outcomeOf(earlier[earlier.length - 1], r.id);
+			return was?.got === 'fail' && shown(was) === shown(r);
+		})),
+		...(best !== undefined ? { best } : {}),
+		closer: passed.length > 0 || (best !== undefined && passing.length > best)
+	};
+}
+
+/** The attempts in a row, up to this one, that came no closer. */
+function withoutGain(step: IJobStep, attempt: IJobAttempt): number {
+	let row = 0;
+	for (const a of step.attempts.filter(x => x.n <= attempt.n)) {
+		const { closer } = gainOf(step, a);
+		// (Continue: the user wants it to go on, so the count begins anew)
+		if (closer || a.start === 'resume') {
+			row = 0;
+		}
+		// (a new check alone is no try, and neither is an attempt that was interrupted)
+		if (!closer && a.start !== 'recheck' && (a.judgment || a.n === attempt.n)) {
+			row++;
+		}
+	}
+	return row;
+}
+
+export function progressOf(step: IJobStep, attempt: IJobAttempt): ProgressClass {
+	if (attempt.report?.by === 'blocked') {
+		return 'blocked';
+	}
+	const now = resultsOf(step, attempt);
+	if (now.length && now.every(r => r.got === 'pass')) {
+		return 'progress';
+	}
+	const gain = gainOf(step, attempt);
+	return gain.broken.length ? 'regression' : gain.closer ? 'partial' : withoutGain(step, attempt) > 1 ? 'stagnation' : 'none';
+}
+
+const isRead = (c: IJobCase | undefined) => c?.how === 'look' || c?.how === 'answer';
+
+/**
+ * Section 9.1; undefined: the Judge is asked. `unproven`: what could not be checked (the step is taken all the same). At a
+ * checkpoint or a stall `continue` means that the Executor finishes the step, it is not taken yet.
+ */
+export function ruleJudgment(step: IJobStep, attempt: IJobAttempt): { readonly progress: ProgressClass; readonly decision: 'continue'; readonly why: string; readonly unproven: readonly string[] } | undefined {
+	const now = resultsOf(step, attempt);
+	const passed = now.filter(r => r.got === 'pass').length;
+	const open = now.filter(r => r.got !== 'pass');
+	// (only the Verifier could look, it was asked and gave no answer; a command that did not run, or a look at the work in
+	// which nothing was tested, is for the Judge: else who only repeats himself would be told to go on for ever)
+	const noVerifier = attempt.check.length > 0 && now.every(r => r.got === 'not_run' && isRead(step.cases.find(c => c.id === r.id)));
+	if (attempt.report?.by === 'blocked' || now.some(r => r.got === 'fail') || (!passed && !noVerifier)) {
+		return undefined;
+	}
+	const why = !open.length ? now.length > 1 ? `All ${now.length} tests passed` : 'The test passed'
+		: passed ? `${passed} of ${now.length} tests passed, none failed` : `The tests could not run${open[0].why ? `: ${open[0].why}` : ''}`;
+	return { progress: progressOf(step, attempt), decision: 'continue', why, unproven: open.map(r => `${step.cases.find(c => c.id === r.id)?.what ?? r.id}${r.why ? ` (${r.why})` : ''}`) };
+}
+
+/**
+ * Nothing but the reading of the Verifier speaks against an answer. Such a task never fails: it is completed as `unproven`
+ * with the open point (section 9.5).
+ */
+export function onlyDoubts(task: IJobTask, step: IJobStep, attempt: IJobAttempt): boolean {
+	return task.output === 'answer' && attempt.report?.by !== 'blocked' && resultsOf(step, attempt).every(r => r.got !== 'fail' || isRead(step.cases.find(c => c.id === r.id)));
+}
+
+// ----- which decisions are open -----
+
+/** The plan versions in a row, the newest included, of which no step was finished. */
+function plansWithoutGain(task: IJobTask): number {
+	let row = 0;
+	for (const { v } of task.plans) {
+		const own = task.steps.filter(s => s.v === v);
+		const resumed = own.some(s => s.attempts.some(a => a.start === 'resume'));
+		row = own.some(s => FINISHED_STEPS.includes(s.state)) ? 0 : resumed ? 1 : row + 1;
+	}
+	return row;
+}
+
+export function allowedDecisions(_job: IJob, task: IJobTask, step: IJobStep, attempt: IJobAttempt): Decision[] {
+	const by = attempt.report?.by;
+	const failed = resultsOf(step, attempt).filter(r => r.got === 'fail').length;
+	const row = withoutGain(step, attempt);
+	// a checkpoint goes on while something moves; who only repeats itself (a stall) never goes on as it is
+	const moves = row <= CONTROL.checkpointsWithoutGain && (!failed || gainOf(step, attempt).same.length < failed);
+	const open: Readonly<Record<Decision, boolean>> = {
+		continue: by === 'checkpoint' ? moves : by !== 'stall' && by !== 'blocked' && !failed,
+		retry: row < CONTROL.attemptsWithoutGain,
+		revise: step.attempts.filter(a => a.judgment?.decision === 'revise').length < CONTROL.revisionsPerStep,
+		replan: plansWithoutGain(task) < CONTROL.plansWithoutGain,
+		block: true,
+		abort: (task.plans.length > 1 || attempt.report?.kind === 'impossible') && !onlyDoubts(task, step, attempt)
+	};
+	return DECISIONS.filter(d => open[d]);
+}
+
+// ----- the reply of the Judge -----
+
+export interface IJudgeReply {
+	readonly causes: readonly { readonly cause: FailureCause; readonly why: string }[];
+	readonly progress?: ProgressClass;
+	readonly decision: Decision;
+	readonly why: string;
+	readonly evidence: readonly string[];
+	readonly next: string;
+	readonly wrongCases: readonly { readonly id: string; readonly why: string; readonly quote: string }[];
+	/** revise: all lines of Expected as they must be, when Expected itself contradicts the request. */
+	readonly expected?: readonly string[];
+	readonly keep: boolean;
+	readonly question: string;
+}
+
+/** The lines of Expected that the Judge writes anew (the same line said again is none): they need new test cases. */
+export function correctedLines(reply: Pick<IJudgeReply, 'expected'>, step: IJobStep): string[] {
+	const had = new Set(step.expected.map(plain));
+	return (reply.expected ?? []).filter(e => plain(e) && !had.has(plain(e)));
+}
+
+/** The case a reply means with "C2", "S1/C2" or the whole id: one of this step, else one of an earlier step that ran again. */
+export function caseNamed(task: IJobTask, step: IJobStep, name: string): IJobCase | undefined {
+	const said = /\b(?:[\w.]+\/)*C\d+\b/i.exec(name)?.[0].toUpperCase();
+	const cases = [step, ...task.steps].flatMap(countedCases);
+	return said === undefined ? undefined : cases.find(c => c.id === said) ?? cases.find(c => c.id.endsWith(`/${said}`));
+}
+
+/** The output of a command says that the test itself is broken, not the work. */
+export const BROKEN_TEST = /SyntaxError|syntax error|unexpected (?:token|EOF|end)|parse error|unmatched ['"(]|command not found|No such file or directory|can't open file|Cannot find (?:module|package)|mktemp: |mkdtemp failed|ModuleNotFoundError|ERR_MODULE_NOT_FOUND/i;
+
+function cannotRun(c: IJobCase, r: ICaseOutcome | undefined): boolean {
+	return !isRead(c) && !!r && (r.got === 'not_run' || (r.got === 'fail' && BROKEN_TEST.test(`${r.why ?? ''}\n${r.evidence ?? ''}`)));
+}
+
+/** So few letters stand in every text. */
+const SHORTEST_QUOTE = 4;
+
+/** What is wrong with a reply (empty: usable), for the model. `rules`: the rules of the host, a quote may come from there. */
+export function judgeProblems(reply: IJudgeReply, job: IJob, task: IJobTask, step: IJobStep, attempt: IJobAttempt, allowed: readonly Decision[], rules = ''): string[] {
+	if (!allowed.includes(reply.decision)) {
+		return [`"decision" must be one of: ${allowed.join(', ')}.`];
+	}
+	const problems = reply.why ? [] : ['"why" is missing: say why you decide so.'];
+	const asked = [job.request, rules, ...job.constraints, ...job.requirements.filter(r => task.serves.includes(r.id)).flatMap(r => [r.quote ?? '', ...r.doneWhen]), ...task.doneWhen].join('\n');
+	const says = (text: string, quote: string) => plain(quote).length >= SHORTEST_QUOTE && quotedIn(quote, text);
+	for (const { id, quote } of reply.wrongCases) {
+		const c = caseNamed(task, step, id);
+		if (!c) {
+			problems.push(`There is no test case ${id}.`);
+		} else if (!cannotRun(c, outcomeOf(attempt, c.id)) && !says([asked, ...step.expected].join('\n'), quote)) {
+			problems.push(`${id}: the quote is not in the request or in Expected. A test case is wrong only when their words show it; else take it out of "wrong_cases".`);
+		}
+	}
+	const { decision, next } = reply;
+	const tried = decision === 'replan' && [...triedApproaches(task), ...task.steps.flatMap(s => s.attempts.map(a => a.judgment?.next ?? ''))].find(a => a && sameApproach(a, next));
+	if ((decision === 'retry' || decision === 'replan') && !next) {
+		problems.push('"next" is missing: say what must be done now.');
+	} else if (tried) {
+		problems.push(`"next" is nearly the same as what was tried already: "${tried}". Name a way of another kind, or take another decision.`);
+	}
+	if (decision === 'revise') {
+		const corrected = correctedLines(reply, step).length > 0;
+		if (corrected && !reply.wrongCases.some(w => says(asked, w.quote))) {
+			problems.push('"expected" changes what the step asks for: this needs a quote of the request that shows it, in "wrong_cases".');
+		} else if (!corrected && !reply.wrongCases.length) {
+			problems.push('Name the wrong test case in "wrong_cases", or take another decision.');
+		}
+	}
+	if (decision === 'block' && attempt.report?.kind === 'user' && !reply.question) {
+		problems.push('"question" is missing: ask the user what must be decided.');
+	}
+	if (decision === 'abort' && !reply.evidence.length) {
+		problems.push('"evidence" is missing: name what proves that it cannot be done.');
+	}
+	return problems;
+}
+
+type JudgmentText = Pick<IJudgment, 'by' | 'progress' | 'decision' | 'why' | 'causes' | 'evidence' | 'next' | 'keep' | 'corrected'>;
+
+const openIds = (step: IJobStep, attempt: IJobAttempt) => resultsOf(step, attempt).filter(r => r.got !== 'pass').map(r => r.id);
+
+/** The judgment that counts: the tests correct the progress, and files are only put back when that is possible. */
+export function judgmentOf(reply: IJudgeReply, step: IJobStep, attempt: IJobAttempt): JudgmentText {
+	const progress = progressOf(step, attempt);
+	const corrected: string[] = [];
+	// ("no progress, again" is what the program counts, and whether the work can go on no test says)
+	const measured = (p: ProgressClass) => p === 'stagnation' ? 'none' : p;
+	if (reply.progress && reply.progress !== 'blocked' && progress !== 'blocked' && measured(reply.progress) !== measured(progress)) {
+		corrected.push(`the Judge said "${progressWords(reply.progress)}", the tests show "${progressWords(progress)}"`);
+	}
+	const back = !reply.keep && reply.decision !== 'continue' && attempt.files.length > 0;
+	if (back && attempt.before === undefined) {
+		corrected.push('the Judge wanted the files put back, but there is no copy of them from before this try');
+	}
+	const evidence = [...new Set([...reply.causes.map(c => c.why), ...reply.evidence].filter(e => e))];
+	return {
+		by: 'judge', progress, decision: reply.decision, why: reply.why, causes: [...new Set(reply.causes.map(c => c.cause))],
+		evidence: evidence.length ? evidence : openIds(step, attempt),
+		...(reply.next ? { next: reply.next } : {}),
+		...(back && attempt.before !== undefined ? { keep: false } : {}),
+		...(corrected.length ? { corrected: corrected.join('; ') } : {})
+	};
+}
+
+/** What counts when the Judge gave no usable reply twice. `problem`: what was wrong, in a sentence. */
+export function fallbackJudgment(step: IJobStep, attempt: IJobAttempt, allowed: readonly Decision[], problem: string): JudgmentText {
+	const decision = (['retry', 'replan', 'block', 'abort'] as const).find(d => allowed.includes(d)) ?? 'block';
+	const failed = resultsOf(step, attempt).some(r => r.got === 'fail');
+	const next = { retry: failed ? 'Correct what the failed tests show' : 'Finish the step in another way than before', replan: 'Take another way than before', block: '', abort: '' }[decision];
+	return { by: 'program', progress: progressOf(step, attempt), decision, why: problem, causes: [], evidence: openIds(step, attempt), ...(next ? { next } : {}) };
+}
+
+// ----- the ways that were tried -----
+
+/** The approaches of a task so far, oldest first, in words: what a plan did differently, the first one by its steps. */
+export function triedApproaches(task: IJobTask): string[] {
+	return task.plans.map(p => p.differs || task.steps.filter(s => s.v === p.v).map(s => s.title).join('; ') || task.title);
+}
+
+/** The words that say something: longer than 3 letters; of a script without spaces each pair of characters. */
+function wordsOf(text: string): Set<string> {
+	const t = text.normalize('NFKC').toLowerCase();
+	const runs = (t.match(/(?:(?![\x00-\x7f])[\p{L}\p{N}])+/gu) ?? []).map(run => [...run]);
+	return new Set([...(t.match(/[a-z0-9_]{4,}/g) ?? []), ...runs.flatMap(run => run.slice(1).map((c, i) => run[i] + c))]);
+}
+
+/**
+ * Nearly the same words. Measured on replies of the Judge: the same way said again shares 0.13 to 0.86 of the words of the
+ * longer text, really different ways for one step up to 0.46. So only a copy can be told by its words; that a way is not
+ * tried for ever is what plansWithoutGain is for.
+ */
+const SAME_WORDS = 0.6;
+
+export function sameApproach(a: string, b: string): boolean {
+	const [x, y] = [wordsOf(a), wordsOf(b)];
+	const both = [...x].filter(w => y.has(w)).length;
+	return plain(a) === plain(b) || both > 0 && both / Math.max(x.size, y.size) >= SAME_WORDS;
+}

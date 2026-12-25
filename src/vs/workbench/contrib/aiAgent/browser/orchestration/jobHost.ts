@@ -7,7 +7,7 @@ import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { AgentLoopEvent, IAgentLoopCallbacks, IAgentLoopProvider, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { IFileBeforeAfter } from '../../common/fileProgress.js';
 import { IJob, JobEvent, JobRole, JobStore } from '../../common/orchestration/jobModel.js';
-import { IChangeCalls } from '../../common/runEvidence.js';
+import { IJobSource } from '../../common/orchestration/jobPrompts.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
 
 /*
@@ -46,8 +46,6 @@ export interface IJobWorkerHost extends IDisposable {
 	bind(holds: (resultText: string) => boolean): void;
 	/** The files this worker read last, the newest first (the paths as the host shows them). */
 	readLast(): readonly string[];
-	/** What the worker really did since it was made, for the check of its text. */
-	did(): { readonly list: string; readonly calls: IChangeCalls };
 	/** The checks of an answer that need no model call (names that do not exist, files called done without a change, sums). A text: what is wrong. */
 	checkText?(text: string, token: CancellationToken): Promise<string | undefined>;
 }
@@ -72,14 +70,6 @@ export interface ICheckCommandResult {
 	/** The files it changed (a check must not change the work). */
 	readonly changed: readonly string[];
 	readonly ms: number;
-}
-
-/** A text the program read before the plan; the Planner, the Verifier and the final check get it. */
-export interface IJobSource {
-	readonly kind: 'ticket' | 'file' | 'project';
-	/** `SHOP-7 "Weather service" (Todo)`, the path of the file, or "The project". */
-	readonly name: string;
-	readonly text: string;
 }
 
 /** The limits the user set, for the whole job (undefined / Infinity: none). The engine sets none of its own. */
@@ -136,8 +126,10 @@ export interface IJobHost {
 	readFile(path: string, token: CancellationToken): Promise<string | undefined>;
 	/** The tests that name one of these files, and the test commands the project has. No model call. */
 	testsOf(paths: readonly string[], token: CancellationToken): Promise<{ readonly files: readonly string[]; readonly commands: readonly string[] }>;
-	/** How commands run here, for whoever writes one: "zsh on macOS". */
+	/** How the commands of test cases run here, for whoever writes one: "bash on macOS (no "timeout", no GNU options)". */
 	readonly shell?: string;
+	/** The programs they can use: "node 24, python3 3.14, curl". */
+	readonly programs?: string;
 	/** Runs the command of a test case with the limits of the run; never asks the user. Undefined: this run may not run commands. */
 	readonly runCheck?: (command: string, timeoutSec: number, token: CancellationToken) => Promise<ICheckCommandResult>;
 	/** The tools that only read, for the Verifier; calls of them never ask the user. */

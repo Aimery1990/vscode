@@ -1,0 +1,820 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+/*
+ * AI-07: the view of a job (jobView.ts, jobStepView.ts). It has the look of the AI Agent card (componentCard.css) and of
+ * the timeline of older runs (intentTimeline.css); the colours of states and roles come from jobIcons.css.
+ *
+ * It stands in a card, a side panel, a chat answer and a tab, so what fits depends on its own width, not on the window.
+ * Everything wraps: only the graph scrolls sideways.
+ */
+.job-view {
+	container-type: inline-size;
+	min-width: 0;
+	color: var(--acc-fg);
+	font-size: 12px;
+	line-height: 18px;
+	overflow-wrap: anywhere;
+}
+
+/* a chat answer is as wide as its content, and a container says nothing about its own content */
+.job-view[data-place='chat'] {
+	contain-intrinsic-inline-size: 640px;
+}
+
+.job-parts {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+
+.job-tree,
+.job-pool,
+.job-pool-group,
+.job-plan,
+.job-cases,
+.job-facts,
+.job-now {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.job-parts > :empty,
+.job-tree:empty,
+.job-facts:empty,
+.job-now:empty {
+	display: none;
+}
+
+/* ---------------- words ---------------- */
+.job-text {
+	min-width: 0;
+	white-space: pre-wrap;
+}
+
+.job-none {
+	color: var(--acc-muted);
+}
+
+.job-small,
+.job-note {
+	color: var(--acc-muted);
+	font-size: 11px;
+	line-height: 16px;
+	white-space: pre-wrap;
+}
+
+.job-small.job-missing {
+	color: var(--acc-warning);
+}
+
+.job-id {
+	font-weight: 600;
+}
+
+.job-toned {
+	color: var(--job-tone);
+}
+
+.job-list {
+	margin: 0;
+	padding: 0 0 0 14px;
+	list-style: disc;
+}
+
+.job-list > li {
+	white-space: pre-wrap;
+}
+
+.job-list > li:only-child {
+	margin-left: -14px;
+	list-style: none;
+}
+
+.job-view .acc-link {
+	font-size: inherit;
+	line-height: inherit;
+	text-align: left;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+.job-view .acc-link:focus-visible {
+	outline: 1px solid var(--acc-focus);
+	outline-offset: 1px;
+}
+
+/* the words of a state or a decision, not the capitals of a component's type */
+.job-view .acc-pill-accent {
+	font-size: 11px;
+	font-weight: 500;
+	letter-spacing: normal;
+	text-transform: none;
+}
+
+.job-view .acc-pill {
+	flex: none;
+	height: 18px;
+	padding: 0 6px;
+	line-height: 16px;
+}
+
+/* ---------------- a row that opens ---------------- */
+.job-fold {
+	min-width: 0;
+}
+
+.job-fold > summary {
+	border-radius: var(--acc-radius-sm);
+	list-style: none;
+	cursor: pointer;
+}
+
+.job-fold > summary::-webkit-details-marker {
+	display: none;
+}
+
+.job-fold > summary:hover {
+	background: color-mix(in srgb, var(--acc-fg) 5%, transparent);
+}
+
+.job-fold > summary:focus-visible {
+	outline: 1px solid var(--acc-focus);
+	outline-offset: -1px;
+}
+
+.job-row,
+.job-asked-head,
+.job-task-link,
+.job-detail-head,
+.job-role-head,
+.job-last-call {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	min-width: 0;
+	padding: 1px 4px 1px 0;
+}
+
+.job-row > .job-icon,
+.job-asked-head > .job-icon,
+.job-task-link > .job-icon,
+.job-detail-head > .job-icon,
+.job-role-head > .job-icon,
+.job-last-call > .job-icon,
+.job-head > .job-icon,
+.job-question-head > .job-icon,
+.job-now-line > .job-icon,
+.job-history-line > .job-icon {
+	margin-top: 2px;
+}
+
+.monaco-workbench .job-view .codicon.job-chevron {
+	flex: none;
+	margin-top: 3px;
+	color: var(--acc-muted);
+	font-size: 12px;
+	transition: transform 0.1s ease;
+}
+
+.job-fold[open] > summary > .job-row > .job-chevron {
+	transform: rotate(90deg);
+}
+
+/* (where the others have a chevron) */
+.job-task-link {
+	padding-left: 18px;
+}
+
+/* what it is, at the right how it stands (below when there is no room), under both what is to say about that */
+.job-words {
+	display: flex;
+	flex: 1 1 auto;
+	flex-wrap: wrap;
+	align-items: baseline;
+	justify-content: space-between;
+	column-gap: 10px;
+	min-width: 0;
+}
+
+.job-title {
+	flex: 1 1 150px;
+	min-width: 0;
+}
+
+.job-aside {
+	display: flex;
+	flex: 0 1 auto;
+	flex-wrap: wrap;
+	column-gap: 8px;
+	min-width: 0;
+	color: var(--acc-muted);
+	font-size: 11px;
+}
+
+.job-note {
+	flex: 1 0 100%;
+}
+
+.job-body {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+	padding: 2px 0 6px 18px;
+}
+
+/* ---------------- a word at the left, what it says at the right ---------------- */
+.job-line {
+	display: flex;
+	gap: 8px;
+	min-width: 0;
+}
+
+.job-label {
+	flex: 0 0 60px;
+	color: var(--acc-muted);
+	font-size: 11px;
+	overflow-wrap: normal;
+}
+
+.job-value {
+	display: flex;
+	flex: 1 1 0;
+	flex-direction: column;
+	align-items: stretch;
+	gap: 2px;
+	min-width: 0;
+}
+
+.job-value > .acc-link {
+	align-self: flex-start;
+}
+
+/* ---------------- a text of a program ---------------- */
+.job-box {
+	display: flex;
+	align-items: flex-start;
+	gap: 4px;
+	min-width: 0;
+}
+
+.job-box-main {
+	flex: 1 1 0;
+	min-width: 0;
+}
+
+.job-view .job-box-text {
+	max-height: 240px;
+	margin: 0;
+	padding: 4px 6px;
+	overflow: auto;
+	border: none;
+	border-radius: var(--acc-radius-sm);
+	background: var(--vscode-textCodeBlock-background);
+	color: var(--acc-fg);
+	font-family: var(--monaco-monospace-font, monospace);
+	font-size: 11px;
+	line-height: 16px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.job-view .job-box-text:focus-visible {
+	outline: 1px solid var(--acc-focus);
+	outline-offset: -1px;
+}
+
+.job-view .job-box-empty .job-box-text {
+	background: none;
+	padding: 0;
+	color: var(--acc-muted);
+	font-family: inherit;
+}
+
+.job-box-empty > .job-copy {
+	display: none;
+}
+
+.job-view .job-copy {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 18px;
+	padding: 0;
+	border: none;
+	border-radius: var(--acc-radius-sm);
+	background: transparent;
+	color: var(--acc-icon);
+	cursor: pointer;
+}
+
+.job-view .job-copy:hover {
+	background: var(--acc-hover);
+}
+
+.job-view .job-copy:focus-visible {
+	outline: 1px solid var(--acc-focus);
+}
+
+.monaco-workbench .job-view .job-copy > .codicon {
+	font-size: 13px;
+}
+
+/* ---------------- the head ---------------- */
+.job-head {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	min-width: 0;
+}
+
+.job-goal {
+	display: -webkit-box;
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	font-weight: 600;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+}
+
+.job-end-why,
+.job-open-tab {
+	padding-left: 20px;
+}
+
+.job-end-why {
+	color: var(--acc-muted);
+	white-space: pre-wrap;
+}
+
+.job-asked > .job-body {
+	gap: 8px;
+}
+
+.job-asked-one {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+/* (a long heading stands above its lines) */
+.job-line[data-fact='assumed'] {
+	flex-wrap: wrap;
+	gap: 0;
+}
+
+.job-line[data-fact='assumed'] > .job-label,
+.job-line[data-fact='assumed'] > .job-value {
+	flex: 1 0 100%;
+}
+
+.job-request {
+	max-height: 240px;
+	overflow: auto;
+}
+
+/* ---------------- questions ---------------- */
+.job-question {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+	padding: 8px 10px;
+	border: 1px solid color-mix(in srgb, var(--acc-warning) 45%, transparent);
+	border-radius: var(--acc-radius);
+	background: color-mix(in srgb, var(--acc-warning) 8%, transparent);
+}
+
+.job-question-head {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	min-width: 0;
+}
+
+.job-question-words {
+	min-width: 0;
+}
+
+.job-question-who {
+	font-weight: 600;
+}
+
+.job-view .job-answer {
+	box-sizing: border-box;
+	width: 100%;
+	min-height: 44px;
+	max-height: 240px;
+	padding: 5px 8px;
+	resize: vertical;
+	field-sizing: content;
+	border: 1px solid var(--acc-field-border);
+	border-radius: var(--acc-radius-sm);
+	background: var(--acc-field-bg);
+	color: var(--vscode-input-foreground, var(--acc-fg));
+	font-family: inherit;
+	font-size: 12px;
+	line-height: 18px;
+}
+
+.job-view .job-answer:focus {
+	outline: none;
+	border-color: var(--acc-focus);
+}
+
+.job-view .job-answer::placeholder {
+	color: var(--vscode-input-placeholderForeground, var(--acc-muted));
+}
+
+.job-question > .acc-btn {
+	align-self: flex-start;
+	min-width: 0;
+}
+
+/* ---------------- how far it is ---------------- */
+.job-progress-part {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+
+.job-progress-line {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 2px 10px;
+	min-width: 0;
+}
+
+.job-bar {
+	display: flex;
+	flex: 0 1 160px;
+	gap: 2px;
+	min-width: 60px;
+	overflow: hidden;
+	border-radius: 2px;
+}
+
+.job-bar.job-bar-dense {
+	gap: 0;
+}
+
+.job-seg {
+	flex: 1 1 0;
+	min-width: 1px;
+	height: 6px;
+	background: var(--job-tone);
+}
+
+.job-bar:not(.job-bar-dense) > .job-seg {
+	border-radius: 2px;
+}
+
+/* (what has not begun is the empty part of the bar) */
+.job-seg.job-tone-muted {
+	background: color-mix(in srgb, var(--acc-fg) 18%, transparent);
+}
+
+.job-progress-text {
+	flex: 1 1 180px;
+	min-width: 0;
+}
+
+.job-view .job-now-line,
+.job-view .job-history-line {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	box-sizing: border-box;
+	width: 100%;
+	min-width: 0;
+	margin: 0;
+	padding: 1px 4px 1px 0;
+	border: none;
+	border-radius: var(--acc-radius-sm);
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+}
+
+.job-view button.job-now-line,
+.job-view button.job-history-line {
+	cursor: pointer;
+}
+
+.job-view button.job-now-line:hover,
+.job-view button.job-history-line:hover {
+	background: color-mix(in srgb, var(--acc-fg) 5%, transparent);
+}
+
+.job-view button.job-now-line:focus-visible,
+.job-view button.job-history-line:focus-visible {
+	outline: 1px solid var(--acc-focus);
+	outline-offset: -1px;
+}
+
+.job-now-text,
+.job-history-text {
+	flex: 1 1 0;
+	min-width: 0;
+}
+
+.job-clock {
+	flex: none;
+	font-variant-numeric: tabular-nums;
+}
+
+.job-now-line > .job-clock {
+	color: var(--acc-muted);
+	font-size: 11px;
+}
+
+.job-tools {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+	min-width: 0;
+}
+
+/* (the look of a pressed filter: the background of a pressed segment cannot be seen in every theme) */
+.job-view .job-mode > button[aria-pressed='true'] {
+	background: color-mix(in srgb, var(--acc-accent) 16%, transparent) !important;
+	color: var(--acc-accent) !important;
+}
+
+.job-mode > button:focus-visible {
+	outline: 1px solid var(--acc-focus);
+	outline-offset: 1px;
+}
+
+/* ---------------- a step ---------------- */
+.job-attempt:not(.job-fold),
+.job-roles {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+
+.job-attempt:not(.job-fold) {
+	gap: 4px;
+	margin-top: 4px;
+}
+
+.job-role {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+	padding-left: 8px;
+	border-left: 2px solid var(--job-tone);
+}
+
+.job-does {
+	color: var(--acc-muted);
+	font-size: 11px;
+}
+
+.job-tool {
+	font-weight: 500;
+}
+
+.job-files {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.job-file {
+	display: flex;
+	gap: 8px;
+	min-width: 0;
+}
+
+.job-file-change {
+	flex: 0 0 48px;
+	color: var(--acc-muted);
+	font-size: 11px;
+}
+
+.job-case-out {
+	min-width: 0;
+}
+
+.job-progress {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.job-decision > .acc-pill {
+	margin-right: 6px;
+	vertical-align: top;
+}
+
+.job-plan-head {
+	font-weight: 600;
+}
+
+.job-result-text {
+	max-height: 280px;
+	overflow: auto;
+}
+
+.job-result > summary .job-aside {
+	align-self: center;
+}
+
+/* ---------------- the list ---------------- */
+.job-pool {
+	gap: 8px;
+}
+
+.job-pool-head {
+	color: var(--acc-muted);
+	font-size: 11px;
+	font-weight: 600;
+}
+
+.job-pool-columns {
+	display: none;
+}
+
+.job-cell {
+	color: var(--acc-muted);
+	font-size: 11px;
+}
+
+.job-cell:empty {
+	display: none;
+}
+
+.job-pool .job-task > summary > .job-row > .job-words {
+	justify-content: flex-start;
+}
+
+.job-pool .job-task > summary > .job-row > .job-words > .job-title {
+	flex: 1 0 100%;
+}
+
+/* ---------------- the graph ---------------- */
+.job-graph-area {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+
+.job-graph-host,
+.job-detail {
+	min-width: 0;
+}
+
+.job-detail {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 8px 10px;
+	border: 1px solid var(--acc-border);
+	border-radius: var(--acc-radius);
+}
+
+/* ---------------- model use, history ---------------- */
+.job-use-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 11px;
+	line-height: 16px;
+}
+
+.job-use-table th,
+.job-use-table td {
+	padding: 2px 8px 2px 0;
+	font-weight: 400;
+	text-align: left;
+	vertical-align: top;
+}
+
+.job-use-table thead th {
+	color: var(--acc-muted);
+	overflow-wrap: normal;
+}
+
+.job-use-table tbody th {
+	overflow-wrap: normal;
+}
+
+.job-use-table .job-number,
+.job-use-table thead th:nth-child(n + 3) {
+	text-align: right;
+}
+
+.job-use-table .job-number {
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.job-use-table tbody tr:last-child:not(:first-child) > * {
+	border-top: 1px solid var(--acc-border);
+	font-weight: 600;
+}
+
+.job-history > .job-body {
+	gap: 0;
+	max-height: 360px;
+	overflow: auto;
+}
+
+.job-view[data-place='tab'] .job-history > .job-body {
+	max-height: none;
+}
+
+.job-history-time {
+	flex: none;
+	color: var(--acc-muted);
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+}
+
+/* ---------------- the place a link led to ---------------- */
+.job-target > summary,
+.job-target:not(.job-fold) {
+	border-radius: var(--acc-radius-sm);
+	background: var(--vscode-editor-findMatchHighlightBackground);
+}
+
+/* ---------------- by the width of the view ---------------- */
+@container (width < 400px) {
+	.job-body {
+		padding-left: 12px;
+	}
+
+	.job-line {
+		flex-direction: column;
+		gap: 0;
+	}
+
+	.job-label,
+	.job-value {
+		flex: none;
+	}
+}
+
+@container (width >= 640px) {
+	.job-pool-columns {
+		display: flex;
+		padding: 0 4px 0 38px;
+		color: var(--acc-muted);
+		font-size: 11px;
+	}
+
+	.job-pool .job-task > summary > .job-row > .job-words,
+	.job-pool-columns > .job-words {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 150px 56px 76px 56px 52px;
+	}
+
+	.job-pool .job-cell:empty {
+		display: inline;
+	}
+
+	.job-unit {
+		display: none;
+	}
+}
+
+@container (width >= 860px) {
+	.job-roles {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 14px;
+	}
+
+	.job-roles .job-line {
+		flex-direction: column;
+		gap: 0;
+	}
+
+	.job-roles .job-line > .job-label,
+	.job-roles .job-line > .job-value {
+		flex: none;
+	}
+
+	.job-view[data-place='tab'] .job-graph-area:has(> .job-detail) {
+		display: grid;
+		grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+		align-items: start;
+	}
+}

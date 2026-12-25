@@ -48,7 +48,6 @@ suite('AI-07 RoleCalls', () => {
 					invokeTool: async () => { throw new Error('a role never uses the tools of the work'); },
 					onEvent: (event, place) => { w.events.push({ event, place }); },
 					repeated: () => undefined, approachChanged: () => { }, bind: () => { },
-					did: () => ({ list: '', calls: { changes: [], commands: [] } as unknown as ReturnType<ReturnType<IJobHost['worker']>['did']>['calls'] }),
 					readLast: () => [],
 					dispose: () => { w.disposed++; }
 				};

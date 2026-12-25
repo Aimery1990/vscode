@@ -1,0 +1,564 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
+import { someNames } from '../restorePoints.js';
+import { AttemptStart, BlockedKind, CaseResult, childrenOf, countedCases, currentAttempt, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobNeed, IJobPlan, IJobRequirement, IJobStep, IJobTask, IJudgment, isEnded, JOB_ROLES, jobCounts, JobEnd, JobEvent, JobPhase, JobRole, leafTasks, outcomeOf, planSteps, ProgressClass, RequirementState, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from './jobModel.js';
+
+/*
+ * AI-07: every word the user reads about a job: the names of states, results and decisions, the eight fields of a step,
+ * one line per event for the history, what is still open, and the whole job as plain text (Copy). The screen, the readable
+ * run log, the timeline of the older readers and the final answer take their words from here, so a thing has one name
+ * everywhere. Every fact in a sentence comes from the job; what is not there yet is said, never guessed.
+ */
+
+// ----- names -----
+
+export const TASK_STATE_LABELS: Readonly<Record<TaskState, string>> = {
+	draft: 'Planned', analyzing: 'Analyzing', blocked: 'Waiting', ready: 'Ready', queued: 'In line', running: 'Running', completed: 'Done', failed: 'Not done', cancelled: 'Cancelled'
+};
+
+export const CASE_RESULT_LABELS: Readonly<Record<CaseResult, string>> = { pass: 'Passed', fail: 'Failed', unclear: 'Not clear', not_run: 'Not tested' };
+
+export const ROLE_LABELS: Readonly<Record<JobRole, string>> = { planner: 'Planner', executor: 'Executor', verifier: 'Verifier', judge: 'Judge', writer: 'Writer' };
+
+/** How an attempt began. */
+export const ATTEMPT_LABELS: Readonly<Record<AttemptStart, string>> = {
+	first: 'First try', retry: 'Tried again', more: 'Went on working', recheck: 'Only tested again', resume: 'Taken up again'
+};
+
+export const CAUSE_LABELS: Readonly<Record<FailureCause, string>> = {
+	executor: 'the work is wrong or not finished', verifier: 'a test was wrong', planning: 'the plan did not lead to the goal', context: 'something was not known',
+	dependency: 'something of another task is missing', environment: 'something outside is missing (a program, a right, a service)'
+};
+
+/** The Executor says that it cannot go on. */
+const BLOCKED_WORDS: Readonly<Record<BlockedKind, string>> = {
+	user: 'It cannot go on without you', dependency: 'It cannot go on without another task', environment: 'It cannot go on, something outside is missing', impossible: 'It says that this cannot be done'
+};
+const REQUIREMENT_LABELS: Readonly<Record<RequirementState, string>> = { open: 'Open', met: 'Met', partly: 'Partly met', not_met: 'Not met', dropped: 'No longer wanted' };
+const PROGRESS_LABELS: Readonly<Record<ProgressClass, string>> = {
+	progress: 'Progress', partial: 'Some progress', none: 'No progress', stagnation: 'No progress, again', regression: 'Something that worked is broken now', blocked: 'Cannot go on'
+};
+const PHASE_LABELS: Readonly<Record<JobPhase, string>> = { planning: 'Planning', working: 'Working', accepting: 'Final check', writing: 'Writing the answer', ended: 'Ended' };
+const END_LABELS: Readonly<Record<JobEnd, string>> = { done: 'Done', not_done: 'Not finished', stopped: 'Stopped', error: 'Failed' };
+
+const oneLine = (t: string) => t.replace(/\s+/g, ' ').trim();
+const clip = (t: string, max: number) => t.length > max ? `${t.slice(0, max - 3)}...` : t;
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+/** With a mark at its end, so that another sentence can follow. */
+const sentence = (t: string) => /[.!?\u3002\uff01\uff1f]["')]?$/.test(oneLine(t)) ? oneLine(t) : `${oneLine(t)}.`;
+const sentences = (...parts: readonly (string | undefined)[]) => parts.filter((p): p is string => !!p?.trim()).map(sentence).join(' ');
+
+export interface IWords {
+	readonly label: string;
+	readonly why?: string;
+}
+
+const words = (label: string, why: string | undefined): IWords => why?.trim() ? { label, why } : { label };
+
+export function jobStateWords(job: IJob): IWords {
+	return job.end ? words(END_LABELS[job.end.state], job.end.why) : { label: PHASE_LABELS[job.phase] };
+}
+
+export function requirementWords(r: IJobRequirement): IWords {
+	return words(REQUIREMENT_LABELS[r.state], sentences(r.why, r.missing && `Missing: ${r.missing}`));
+}
+
+const NOT_NEEDED = /^not needed\b[:.,\s]*/i;
+
+export function taskStateWords(t: IJobTask): IWords {
+	const why = wholeIds(t, decidedLast(t), t.stateWhy || (t.state === 'blocked' ? t.blocker?.what : undefined) || '');
+	const unchecked = t.state === 'completed' ? planSteps(t).flatMap(notChecked) : [];
+	if (unchecked.length) {
+		return words('Done, not all checked', unchecked.join('; '));
+	}
+	return isNotNeeded(t) ? words('Not needed', why.replace(NOT_NEEDED, '')) : words(TASK_STATE_LABELS[t.state], why);
+}
+
+/** The condition for the task does not hold, so nothing is missing without it. */
+export function isNotNeeded(t: IJobTask): boolean {
+	return t.state === 'cancelled' && NOT_NEEDED.test(t.stateWhy ?? '');
+}
+
+/** The reason of a state as a line ("Waits for T2" says the state itself). */
+export function stateLine(w: IWords): string[] {
+	return w.why ? [/^waits\b/i.test(w.why) ? w.why : `${w.label}: ${w.why}`] : [];
+}
+
+export function progressWords(p: ProgressClass): string {
+	return PROGRESS_LABELS[p];
+}
+
+export function decisionWords(j: IJudgment): { readonly label: string; readonly by: string } {
+	const label = {
+		continue: 'Go on', retry: 'Try again', revise: j.causes.includes('verifier') ? 'Correct the test' : 'Correct the step', replan: 'New plan', block: 'Wait', abort: 'Give up'
+	}[j.decision];
+	return { label, by: j.by === 'rule' ? 'Decided by rule' : j.by === 'judge' ? 'Decided by the Judge' : 'Decided by the program' };
+}
+
+/** "T2, step 3": the place of a step in its plan; as short as it can be: empty when the job has one task of one step. */
+export function stepName(job: IJob, id: string): string {
+	const plan = taskOf(job, taskOfId(id))?.plans.filter(p => p.steps.includes(id)).at(-1);
+	const step = plan && (plan.steps.length > 1 || plan.replaced) ? `step ${plan.steps.indexOf(id) + 1}${plan.replaced ? ` of plan ${plan.v}` : ''}` : '';
+	return job.tasks.length > 1 ? [taskOfId(id), step].filter(Boolean).join(', ') : step.replace(/^s/, 'S');
+}
+
+/** The step the newest decision of a task is about (`until`: the newest one up to this time). */
+function decidedLast(t: IJobTask, until?: string): string | undefined {
+	const decided = t.steps.flatMap(s => s.attempts.map(a => ({ id: s.id, at: a.judgment?.at ?? '' }))).filter(x => x.at && (until === undefined || x.at <= until));
+	return decided.sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0).at(-1)?.id;
+}
+
+/** The Judge says "C2" or "S1/C2" for a test of the step `on` it decides about: with its whole id everybody can look up its name (withNames). */
+export function wholeIds(t: IJobTask | undefined, on: string | undefined, text: string): string {
+	return !t || !on ? text : text.replace(/(?<![\w./])(?:S\d+\/)?C\d+\b/g, id => {
+		const whole = `${id.startsWith('S') ? t.id : on}/${id}`;
+		return t.steps.some(s => s.cases.some(c => c.id === whole)) ? whole : id;
+	});
+}
+
+/** Why a new plan was made, what is different in it and what it rests on (empty: not said). */
+export function planWords(t: IJobTask, p: Pick<IJobPlan, 'at' | 'why' | 'differs' | 'basis'>): { readonly why: string; readonly differs: string; readonly basis: string } {
+	const say = (text: string | undefined) => wholeIds(t, decidedLast(t, p.at), text ?? '');
+	return { why: say(p.why), differs: say(p.differs), basis: say(p.basis) };
+}
+
+const IDS = /\bT\d+(?:\.\d+)*(?:\/S\d+(?:\/C\d+)?)?\b/g;
+
+/** The text with the names of the steps and tests it means by their ids; `tasks`: also those of the tasks, for a text that is read without the list of them. */
+export function withNames(job: IJob, text: string, tasks = job.tasks.length === 1): string {
+	const named = text.replace(IDS, id => {
+		if (!id.includes('/')) {
+			return tasks && taskOf(job, id) ? `"${taskOf(job, id)!.title}"` : id;
+		}
+		const c = caseOf(job, id);
+		return c ? `"${c.what}"` : stepOf(job, id)?.id === id ? stepName(job, id) || 'the step' : id;
+	});
+	// (some reasons have the name already: "Needs T2 (Read the file)")
+	return tasks ? job.tasks.reduce((t, { title }) => t.replaceAll(`"${title}" (${title})`, `"${title}"`), named) : named;
+}
+
+/** A split task, then its parts. */
+export function tasksInOrder(job: IJob, parent?: string): IJobTask[] {
+	return job.tasks.filter(t => t.parent === parent).flatMap(t => [t, ...tasksInOrder(job, t.id)]);
+}
+
+/** What a task gets from another one, in words. */
+export function needWords(n: IJobNeed): string {
+	switch (n.kind) {
+		case 'data': return `${n.what ? `"${n.what}"` : 'the result'} from ${n.on}`;
+		case 'logical': return `after ${n.on}, because of the order only`;
+		case 'condition': return `only if ${n.when || 'the result allows it'} (${n.on} shows it)`;
+		case 'completion': return `${n.on} finished`;
+	}
+}
+
+export function needStateWords(n: IJobNeed): string {
+	const words = n.kind === 'condition' ? { open: 'not known yet', met: 'it is so', not_met: 'it is not so' } : { open: 'not yet', met: 'there', not_met: 'not there' };
+	return `${words[n.state]}${n.why ? `: ${n.why}` : ''}`;
+}
+
+// ----- a step -----
+
+/** How a test case looks at the work: the command, the file, or who reads. */
+export function caseHowWords(c: IJobCase): string {
+	switch (c.how) {
+		case 'command': return c.command ? `command: ${c.command}` : 'a command that is not in the record';
+		case 'file': return !c.file ? 'a file that is not in the record' : c.contains ? `${c.file} has "${c.contains}"` : `${c.file} is there`;
+		case 'look': return 'the Verifier looks at it';
+		case 'answer': return 'the Verifier reads the answer';
+		case 'auto': return 'checked by AnyAgent';
+	}
+}
+
+/** What a test case gave before the work, and whether that is as it should be. */
+export function caseBeforeWords(c: IJobCase): string | undefined {
+	switch (c.before?.got) {
+		case undefined: return undefined;
+		case 'fail': return c.kind === 'new' ? 'failed before the work, as it should' : 'failed before the work already';
+		case 'pass': return c.kind === 'still' ? 'passed before the work and has to go on passing' : 'passed before the work already, so it only shows that this still works';
+		default: return `could not be tried before the work${c.before?.why ? `: ${oneLine(c.before.why)}` : ''}`;
+	}
+}
+
+function caseOf(job: IJob, id: string): IJobCase | undefined {
+	return stepOf(job, stepOfId(id))?.cases.find(c => c.id === id);
+}
+
+/** "Not checked: ..." after words that say so already. */
+const withoutHead = (why: string | undefined) => (why ?? '').replace(/^not checked:\s*/i, '');
+
+/** What of a finished step could not be checked, each in a few words (empty: everything was). */
+export function notChecked(s: IJobStep): string[] {
+	if (s.state !== 'unproven') {
+		return [];
+	}
+	const checked = s.attempts.filter(a => a.check.length).at(-1);
+	const open = countedCases(s).map(c => ({ c, r: outcomeOf(checked, c.id) })).filter(x => x.r?.got !== 'pass')
+		.map(({ c, r }) => `${oneLine(c.what)}${r?.why ? ` (${oneLine(r.why).replace(/[.\s]+$/, '')})` : ''}`);
+	return open.length ? open : [withoutHead(s.stateWhy) || 'the check could not run'];
+}
+
+/** How many tests a check runs: those of the step; with the last step of the plan also what a program can test of the steps before it. */
+function testsToRun(job: IJob, step: IJobStep): number {
+	const t = taskOf(job, taskOfId(step.id));
+	const plan = t ? planSteps(t) : [];
+	const before = plan.at(-1) === step ? plan.slice(0, -1).flatMap(countedCases).filter(c => c.how === 'command' || c.how === 'file') : [];
+	return countedCases(step).length + before.length;
+}
+
+/** "3 of 4 tests passed, 1 not clear" */
+function checkSummary(a: IJobAttempt): string {
+	const n = (got: CaseResult) => a.check.filter(r => r.got === got).length;
+	const rest = [n('fail') ? `${n('fail')} failed` : '', n('unclear') ? `${n('unclear')} not clear` : '', n('not_run') ? `${n('not_run')} not tested` : ''].filter(Boolean);
+	return `${n('pass')} of ${plural(a.check.length, 'test')} passed${rest.length ? `, ${rest.join(', ')}` : ''}`;
+}
+
+function resultLine(job: IJob, r: ICaseOutcome): string {
+	const c = caseOf(job, r.id);
+	return `${CASE_RESULT_LABELS[r.got]}: ${sentence(`${c ? `${c.what} (${caseHowWords(c)})` : r.id}${r.why ? `: ${r.why}` : ''}`)}${r.evidence ? ` What shows it: ${r.evidence.trim()}` : ''}`;
+}
+
+/** "edit file src/a.ts" */
+export const actionWords = (a: IJobAction) => `${a.tool.replace(/^anyagent_/, '').replace(/_+/g, ' ')}${a.on ? ` ${oneLine(a.on)}` : ''}`;
+/** The names of what a call changed: a file may stand there with its path and with its name, and once is enough. */
+export function changedNames(changed: readonly string[]): string[] {
+	const nameOf = (path: string) => path.split(/[\\/]/).pop() ?? path;
+	return [...new Set(changed.filter(c => nameOf(c) === c || !changed.includes(nameOf(c))))];
+}
+const ACTION_STATES: Readonly<Record<IJobAction['state'], string>> = { running: 'running', ok: 'ok', failed: 'failed', blocked: 'not run' };
+
+function actionLine(a: IJobAction): string {
+	return `${a.no}. ${actionWords(a)} (${[ACTION_STATES[a.state], a.ms !== undefined ? formatRunDuration(a.ms) : ''].filter(Boolean).join(', ')})${a.why ? `: ${oneLine(a.why)}` : ''}`;
+}
+
+function reportFields(a: IJobAttempt): { text?: string; lines: string[] } {
+	const r = a.report;
+	if (!r) {
+		return { lines: [] };
+	}
+	const how = r.by === 'blocked' ? BLOCKED_WORDS[r.kind ?? 'environment'] : { text: '', tool: '', stall: 'Tested in between, because nothing new happened', checkpoint: 'Tested in between, after a long stretch of work' }[r.by];
+	return { text: [how, r.text].filter(Boolean).join(': '), lines: [...r.selfTest.map(t => `Its own test: ${t}`), ...r.problems.map(t => `A problem it named: ${t}`)] };
+}
+
+/** The decision about the step `on` with who took it, why, and what comes next. */
+function decisionFields(job: IJob, on: string, j: IJudgment): { text: string; lines: string[] } {
+	const { label, by } = decisionWords(j);
+	const say = (text: string) => wholeIds(taskOf(job, taskOfId(on)), on, text);
+	// (the reason of a rule is a text of the program: "All 4 tests passed")
+	const why = j.by === 'rule' ? j.why.charAt(0).toLowerCase() + j.why.slice(1) : say(j.why);
+	return {
+		text: `${label}. ${sentence(`${by}${why ? `: ${why}` : ''}`)}`,
+		lines: [
+			...(j.next ? [`Next: ${say(j.next)}`] : []),
+			...(j.causes.length ? [`Cause: ${j.causes.map(c => CAUSE_LABELS[c]).join('; ')}`] : []),
+			...(j.evidence.length ? [`It rests on: ${j.evidence.map(say).join('; ')}`] : []),
+			...(j.keep === false ? ['The files were put back to what they were before this attempt'] : []),
+			...(j.corrected ? [`Corrected by the program: ${j.corrected}`] : [])
+		]
+	};
+}
+
+export interface IStepField {
+	readonly label: 'Reason' | 'Step' | 'Expected' | 'Action' | 'Result' | 'Check' | 'Progress' | 'Decision';
+	readonly text?: string;
+	readonly lines?: readonly string[];
+	/** Why there is nothing here yet. */
+	readonly none?: string;
+}
+
+/** The eight fields of a step with its newest (or the given) attempt; a field without a text says in `none` why. */
+export function stepFields(job: IJob, step: IJobStep, attempt: IJobAttempt | undefined = currentAttempt(step)): readonly IStepField[] {
+	const field = (label: IStepField['label'], text: string | undefined, lines: readonly string[] = [], none = 'Not given'): IStepField =>
+		text || lines.length ? { label, ...(text ? { text } : {}), ...(lines.length ? { lines } : {}) } : { label, none };
+	const j = attempt?.judgment;
+	const idle = step.state === 'replaced' ? 'Not done: the plan was changed before' : 'Not started';
+	const files = attempt?.files.length ? plural(attempt.files.length, 'file') : '';
+	const action = attempt?.actions.length ? `${plural(attempt.actions.length, 'tool call')}${files ? `, ${files} changed` : ''}` : files && `${files} changed`;
+	const report = attempt ? reportFields(attempt) : { lines: [] };
+	const decision = j && decisionFields(job, step.id, j);
+	const ready = countedCases(step).length;
+	const done = attempt?.check.length ?? 0;
+	const all = Math.max(done, testsToRun(job, step));
+	const interrupted = !j && !!attempt?.endedAt;
+	const check = attempt?.checking ? `Being tested: ${done} of ${plural(all, 'test')} done` : !attempt || !done ? undefined : interrupted ? `Interrupted after ${plural(done, 'test')}` : checkSummary(attempt);
+	const waits = !attempt ? idle : interrupted ? 'It was interrupted' : attempt.checking && done && done === all ? 'Comes next: every test is done' : 'Waits for the check';
+	return [
+		field('Reason', step.why),
+		field('Step', step.title, step.revisions.map(r => `Corrected: ${sentence(r.why || 'no reason given')} Before: ${r.title}`)),
+		field('Expected', undefined, step.expected),
+		field('Action', action, attempt?.actions.map(actionLine), !attempt ? idle : attempt.start === 'recheck' ? 'None: only the tests ran again' : attempt.report || interrupted ? 'No tool was used' : 'No tool was used yet'),
+		field('Result', report.text, report.lines, !attempt ? idle : attempt.start === 'recheck' ? 'As before: only the tests ran again' : attempt.report ? 'It said nothing about the result' : interrupted ? 'It was interrupted' : 'The work goes on'),
+		field('Check', check, attempt?.check.map(r => resultLine(job, r)), !attempt ? idle : j ? 'No test was run' : interrupted ? 'It was interrupted' : ready ? `${plural(ready, 'test')} ready, not run yet` : 'No tests yet'),
+		field('Progress', j && progressWords(j.progress), [], waits),
+		field('Decision', decision?.text, decision?.lines, waits)
+	];
+}
+
+// ----- the history -----
+
+export interface IHistoryLine {
+	readonly text: string;
+	readonly kind: 'plan' | 'state' | 'test' | 'decision' | 'work' | 'note';
+}
+
+const HISTORY_CHARS = 500;
+
+/** One line for an event, in the words of the job as it is now; undefined: too small to show (or it did not fit into the job). */
+export function historyLine(job: IJob, ev: JobEvent): IHistoryLine | undefined {
+	// (a single phrase ends without a full stop)
+	const line = (kind: IHistoryLine['kind'], text: string): IHistoryLine => ({ kind, text: clip(oneLine(withNames(job, text)).replace(/^(?!.*[.!?] )(.*)\.$/, '$1'), HISTORY_CHARS) });
+	/** What happened to a task or in a step, with its name in front when there are several. */
+	const of = (kind: IHistoryLine['kind'], id: string, text: string): IHistoryLine | undefined => {
+		const step = id.includes('/');
+		if (step ? !stepOf(job, id) : !taskOf(job, id)) {
+			return undefined;
+		}
+		const name = step ? stepName(job, id) : job.tasks.length > 1 ? id : '';
+		return line(kind, name ? `${name}: ${text}` : text.charAt(0).toUpperCase() + text.slice(1));
+	};
+	/** A reason that may come from the Judge. */
+	const judged = (id: string, text: string | undefined) => {
+		const t = taskOf(job, taskOfId(id));
+		return t && wholeIds(t, id.includes('/') ? id : decidedLast(t, ev.at), text ?? '');
+	};
+	switch (ev.e) {
+		case 'start':
+			return line('note', ev.round > 1 ? `Round ${ev.round}: the work goes on` : 'The work begins');
+		case 'phase':
+			return ev.phase === 'accepting' ? line('test', 'The final check of everything begins') : ev.phase === 'writing' ? line('work', 'The answer is being written') : undefined;
+		case 'goal':
+			return ev.goal ? line('plan', `Goal: ${ev.goal}`) : undefined;
+		case 'question':
+			return line('note', `${ev.task ? `${ev.task} asks you` : 'Not said in the request'}: ${sentences(ev.question, ev.assume && `Taken for now: ${ev.assume}`)}`);
+		case 'reply': {
+			const asked = job.questions.find(q => q.id === ev.id);
+			return asked && line('note', `You answered "${asked.question}": ${ev.reply}`);
+		}
+		case 'req':
+			return line('plan', `You asked for: ${ev.title} (${ev.id})`);
+		case 'req_state': {
+			const r = job.requirements.find(x => x.id === ev.id);
+			return r && ev.state !== 'open' ? line('test', `${r.id} ${r.title}: ${sentences(REQUIREMENT_LABELS[ev.state], ev.missing ? `Missing: ${ev.missing}` : ev.why)}`) : undefined;
+		}
+		case 'task':
+			return line('plan', `Task ${ev.id}${ev.parent ? `, a part of ${ev.parent}` : ev.by === 'acceptance' ? ', added by the final check' : ev.by === 'repair' ? `, added because the result of ${ev.repairs ?? 'another task'} was not enough` : ''}: ${ev.title}`);
+		case 'task_state': {
+			const small = ev.state === 'draft' || (ev.state === 'ready' && !ev.why);
+			// ("Waits for T2", "Not needed: ..." say the state themselves)
+			return small ? undefined : of('state', ev.task, sentences(/^(?:waits|not needed)\b/i.test(ev.why ?? '') ? '' : TASK_STATE_LABELS[ev.state], judged(ev.task, ev.why)));
+		}
+		case 'split': {
+			const parts = childrenOf(job, ev.task).map(t => t.id);
+			return of('plan', ev.task, `split into ${parts.length ? parts.join(', ') : 'parts'}${ev.join ? `; put together at the end: ${ev.join}` : ''}`);
+		}
+		case 'need':
+			return ev.state === 'open' ? of('plan', ev.task, ev.kind === 'data' ? `needs ${needWords(ev)}` : ev.kind === 'completion' ? `begins when ${ev.on} is finished` : needWords(ev))
+				: ev.kind === 'condition' ? of('decision', ev.task, sentence(`the condition "${ev.when || ev.on}" ${ev.state === 'met' ? 'holds' : 'does not hold'}${ev.why ? `: ${ev.why}` : ''}`))
+					: ev.state === 'not_met' ? of('state', ev.task, sentences(`does not get ${needWords(ev)}`, ev.why)) : undefined;
+		case 'blocker':
+			// (the question is a line of its own)
+			return ev.question ? undefined : of('state', ev.task, `${ev.kind === 'aside' ? 'set aside until the other tasks are done' : ev.kind === 'user' ? 'waits for you' : ev.kind === 'dependency' ? 'waits for another task' : 'cannot go on here'}: ${judged(ev.task, ev.what)}`);
+		case 'unblocked':
+			return of('state', ev.task, `goes on${ev.why ? `: ${ev.why}` : ''}`);
+		case 'plan': {
+			const t = taskOf(job, ev.task);
+			const steps = t?.plans.find(p => p.v === ev.v)?.steps.map(id => stepOf(job, id)?.title).filter(x => !!x) ?? [];
+			if (ev.v <= 1) {
+				// (a small task is one step with the title of the task)
+				return ev.by === 'program' ? undefined : of('plan', ev.task, `plan with ${plural(steps.length, 'step')}: ${steps.map((t, i) => `${i + 1}. ${t}`).join('; ')}`);
+			}
+			const said = t && planWords(t, ev);
+			return said && of('plan', ev.task, sentences(`new plan (version ${ev.v})`, said.why && `Why: ${said.why}`, said.differs && `What is different: ${said.differs}`, said.basis && `It rests on: ${said.basis}`));
+		}
+		case 'step':
+			return ev.revised !== undefined ? of('plan', ev.id, sentences(`the step was corrected${ev.revised ? `: ${judged(ev.id, ev.revised)}` : ''}`)) : undefined;
+		case 'step_state':
+			return ev.state === 'unproven' ? of('test', ev.id, `taken, but not everything could be checked${withoutHead(ev.why) ? `: ${withoutHead(ev.why)}` : ''}`)
+				: ev.state === 'failed' ? of('state', ev.id, `not finished${ev.why ? `: ${judged(ev.id, ev.why)}` : ''}`) : undefined;
+		case 'case':
+			return of('test', stepOfId(ev.id), `${ev.replaces ? 'test corrected' : ev.late ? 'test added after the work had begun' : 'test written before the work'}: ${ev.what}`);
+		case 'case_before': {
+			const c = caseOf(job, ev.id);
+			const asItShould = c && ev.got === (c.kind === 'new' ? 'fail' : 'pass');
+			return c && !asItShould ? of('test', stepOfId(ev.id), `test "${c.what}" ${caseBeforeWords({ ...c, before: { got: ev.got, why: ev.why } })}`) : undefined;
+		}
+		case 'case_out': {
+			const c = caseOf(job, ev.id);
+			return c && of('test', stepOfId(ev.id), sentences(`test taken out: ${c.what}`, `Why: ${ev.why}`, ev.quote && `The request says: "${ev.quote}"`));
+		}
+		case 'attempt':
+			return of('work', ev.on, ev.start === 'first' ? 'the work begins' : ev.start === 'retry' ? `tried again (attempt ${ev.n})` : ev.start === 'more' ? 'the work goes on' : ev.start === 'recheck' ? 'only the tests run again' : 'taken up again');
+		case 'report': {
+			const at = stepOf(job, ev.on)?.attempts.find(a => a.n === ev.n);
+			const text = at && reportFields({ ...at, report: { by: ev.by, kind: ev.kind, text: ev.text, selfTest: [], problems: [], at: ev.at } }).text;
+			return text ? of('work', ev.on, `${ev.by === 'text' || ev.by === 'tool' ? 'the Executor says: ' : ''}${text}`) : undefined;
+		}
+		case 'changed':
+			return ev.files.length ? of('work', ev.on, `changed ${someNames(ev.files.map(f => f.path))}`) : undefined;
+		case 'got': {
+			const c = caseOf(job, ev.id);
+			return c && ev.got !== 'pass' ? of('test', ev.on, `${ev.got === 'fail' ? 'test failed' : ev.got === 'unclear' ? 'test not clear' : 'not tested'}: ${c.what}${ev.why ? ` (${oneLine(ev.why)})` : ''}`) : undefined;
+		}
+		case 'judge': {
+			const a = stepOf(job, ev.on)?.attempts.find(x => x.n === ev.n);
+			const said = decisionFields(job, ev.on, { by: ev.by, progress: ev.progress, decision: ev.decision, why: ev.why, causes: ev.causes ?? [], evidence: [], next: ev.next, keep: ev.keep, at: ev.at });
+			return a && of('decision', ev.on, sentences(said.text, a.check.length && ev.by !== 'rule' ? checkSummary(a) : '', ...said.lines.filter(l => !l.startsWith('Cause'))));
+		}
+		case 'artifact':
+			return of('work', ev.task, `the result "${ev.name}" is ready`);
+		case 'use':
+			return ev.error ? line('note', `A call of the model failed (${ROLE_LABELS[ev.role]}): ${ev.error}`) : undefined;
+		case 'note':
+			return line('note', ev.text);
+		case 'end':
+			return line('state', `The work ended: ${sentences(END_LABELS[ev.state], ev.why)}`);
+		case 'action': case 'before': case 'checking': case 'result':
+			return undefined;
+		default:
+			// a kind of a newer version
+			return undefined;
+	}
+}
+
+// ----- the whole job -----
+
+/** "2 of 5 tasks done, 2 running, 1 waiting"; with one task: "Running, 1 of 3 steps done". */
+export function jobSummaryLine(job: IJob): string {
+	const leaves = leafTasks(job);
+	if (!leaves.length) {
+		return jobStateWords(job).label;
+	}
+	if (leaves.length === 1) {
+		const steps = planSteps(leaves[0]);
+		return `${taskStateWords(leaves[0]).label}${steps.length > 1 ? `, ${steps.filter(s => FINISHED_STEPS.includes(s.state)).length} of ${steps.length} steps done` : ''}`;
+	}
+	const { states, tasks, completed } = jobCounts(job);
+	const notNeeded = leaves.filter(isNotNeeded).length;
+	const unchecked = leaves.filter(t => t.state === 'completed' && planSteps(t).some(s => notChecked(s).length)).length;
+	const rest = (['running', 'analyzing', 'ready', 'queued', 'blocked', 'draft', 'failed', 'cancelled'] as const)
+		.map(s => ({ n: states[s] - (s === 'cancelled' ? notNeeded : 0), label: TASK_STATE_LABELS[s].toLowerCase() })).filter(x => x.n > 0).map(x => `${x.n} ${x.label}`);
+	return [`${completed} of ${tasks} tasks done${unchecked ? ` (${unchecked} not all checked)` : ''}`, ...rest, ...(notNeeded ? [`${notNeeded} not needed`] : [])].join(', ');
+}
+
+/** What is not done, each in one sentence (empty: everything is). What is done but could not be checked is in uncheckedPoints(). */
+export function openPoints(job: IJob): string[] {
+	const missing = (t: IJobTask) => t.state !== 'completed' && !isNotNeeded(t);
+	// (a split task is open because of its parts, unless they are done)
+	const open = job.tasks.filter(t => missing(t) && !childrenOf(job, t.id).some(missing));
+	const out = open.map(t => {
+		const why = withNames(job, taskStateWords(t).why ?? '', true);
+		const asked = job.questions.find(q => q.id === t.blocker?.question && q.answer === undefined);
+		return sentence(`"${t.title}" ${asked ? `waits for your answer: ${asked.question}` : /^waits\b/i.test(why) ? `w${why.slice(1)}` : `${isEnded(t) || t.startedAt || why ? 'is not finished' : 'was not started'}${why ? `: ${why}` : ''}`}`);
+	});
+	for (const r of job.requirements) {
+		if ((r.state === 'partly' || r.state === 'not_met') && (r.missing || !open.some(t => t.serves.includes(r.id)))) {
+			const why = withNames(job, r.missing || r.why || '', true);
+			out.push(sentence(`"${r.title}" is ${REQUIREMENT_LABELS[r.state].toLowerCase()}${why ? `: ${why}` : ''}`));
+		}
+	}
+	if (!job.tasks.length && job.end && job.end.state !== 'done') {
+		out.push(sentence(`The work did not begin${job.end.why ? `: ${job.end.why}` : ''}`));
+	}
+	return out;
+}
+
+/** What is done but could not be checked, each in one sentence. */
+export function uncheckedPoints(job: IJob): string[] {
+	return job.tasks.filter(t => t.state === 'completed').flatMap(t => planSteps(t).flatMap(s => notChecked(s).map(x => sentence(`"${s.title}" could not be checked completely: ${x}`))));
+}
+
+const bullets = (lines: readonly string[]) => lines.map(l => `- ${l}`);
+const indented = (lines: readonly string[], by = '  ') => lines.flatMap(l => l.split('\n')).map(l => l && `${by}${l}`);
+
+function stepText(job: IJob, s: IJobStep, title: string): string[] {
+	const print = (fields: readonly IStepField[]) => fields.flatMap(f => [`${f.label}: ${f.text ?? f.none ?? ''}`.trimEnd(), ...indented(bullets(f.lines ?? []))]);
+	const tests = s.cases.map(c => [
+		`${c.what} (${caseHowWords(c)})`, c.late ? 'written after the work had begun' : 'written before the work', caseBeforeWords(c),
+		c.out ? `taken out: ${c.out.why}${c.out.quote ? ` (the request says: "${c.out.quote}")` : ''}` : ''
+	].filter(Boolean).join('; '));
+	return [
+		title,
+		...indented([
+			...print(stepFields(job, s).slice(0, 3)),
+			...(tests.length ? ['Tests:', ...indented(bullets(tests))] : []),
+			...(s.attempts.length ? s.attempts.flatMap(a => [
+				`Attempt ${a.n} (${formatClockTime(Date.parse(a.at))}, ${ATTEMPT_LABELS[a.start].toLowerCase()})`,
+				...indented([...print(stepFields(job, s, a).slice(3)), ...(a.files.length ? ['Files:', ...indented(bullets(a.files.map(f => `${f.path} (${f.change})`)))] : [])])
+			]) : [s.state === 'replaced' ? 'Not done: the plan was changed before' : 'Not started'])
+		])
+	];
+}
+
+function taskText(job: IJob, t: IJobTask): string[] {
+	const state = taskStateWords(t);
+	const list = (label: string, items: readonly string[]) => items.length ? [`${label}:`, ...indented(bullets(items))] : [];
+	const ms = t.startedAt && t.endedAt ? Date.parse(t.endedAt) - Date.parse(t.startedAt) : undefined;
+	return [
+		`${t.id} ${t.title} [${state.label}]`,
+		...indented([
+			...stateLine(state),
+			...(t.why ? [`Why: ${t.why}`] : []),
+			...(t.serves.length ? [`For: ${t.serves.join(', ')}`] : []),
+			...list('Done when', t.doneWhen),
+			...(t.changes.length ? [`Files: ${t.changes.join(', ')}`] : []),
+			...list('Needs', t.needs.map(n => `${needWords(n)} (${needStateWords(n)})`)),
+			...(t.gives.length ? [`Gives: ${t.gives.map(g => `${g} (${t.artifacts.some(a => a.name === g) ? 'there' : 'not yet'})`).join(', ')}`] : []),
+			...(ms !== undefined ? [`Time: ${formatRunDuration(ms)}`] : []),
+			...(t.use.calls ? [`Model use: ${useWords(t.use)}`] : []),
+			...t.plans.flatMap(p => {
+				const { why, differs, basis } = planWords(t, p);
+				return [
+					...(t.plans.length > 1 ? [`Plan ${p.v}${p.replaced ? ' (given up)' : ''}`, ...indented([...(why ? [`Why it was made: ${why}`] : []), ...(differs ? [`What is different: ${differs}`] : []), ...(basis ? [`It rests on: ${basis}`] : [])])] : []),
+					...p.steps.flatMap((id, i) => {
+						const s = t.steps.find(x => x.id === id);
+						const later = t.plans.find(q => q.v > p.v && q.steps.includes(id));
+						return !s ? [] : later ? [`Step ${i + 1}: ${s.title} (kept in plan ${later.v})`] : stepText(job, s, `Step ${i + 1}`);
+					})
+				];
+			}),
+			...(t.result ? ['Result:', ...indented([t.result])] : []),
+			...(t.files.length ? list('Changed files', t.files.map(f => `${f.path} (${f.change})`)) : [])
+		])
+	];
+}
+
+const useWords = (u: { readonly calls: number; readonly input: number; readonly output: number; readonly ms: number }) =>
+	`${plural(u.calls, 'call')}, ${u.input.toLocaleString('en-US')} tokens in, ${u.output.toLocaleString('en-US')} out${u.ms ? `, ${formatRunDuration(u.ms)}` : ''}`;
+
+/** The tokens per role, the last line all of them (empty: no model was called). */
+export function useLines(job: IJob): string[] {
+	const used = JOB_ROLES.filter(r => job.use[r].calls);
+	return used.length ? [...used.map(r => `${ROLE_LABELS[r]}: ${useWords(job.use[r])}`), ...(used.length > 1 ? [`Together: ${useWords(totalUse(job))}`] : [])] : [];
+}
+
+/** The questions of the job with what was taken instead or answered. */
+export function questionLines(job: IJob): string[] {
+	return job.questions.map(q => sentences(q.question, q.answer !== undefined ? `Your answer: ${q.answer}` : q.assume ? `Not said, so this was taken: ${q.assume}` : 'Not answered yet'));
+}
+
+/** Everything of the job, nothing shortened (Copy). */
+export function jobPlainText(job: IJob): string {
+	const state = jobStateWords(job);
+	const summary = jobSummaryLine(job);
+	const part = (title: string, lines: readonly string[]) => lines.length ? ['', title, ...lines] : [];
+	return withNames(job, [
+		`Goal: ${job.goal || job.request}`,
+		`State: ${sentences(summary.startsWith(state.label) ? '' : state.label, state.why, summary)}`,
+		`Started: ${formatAbsoluteRunTime(job.at)}${job.round > 1 ? `, round ${job.round}` : ''}${job.model ? `, model: ${job.model}` : ''}`,
+		...part('Request', job.goal ? indented([job.request]) : []),
+		...part('Rules for all the work', bullets(job.constraints)),
+		...part('Questions', bullets(questionLines(job))),
+		...part('What you asked for', job.requirements.flatMap(r => {
+			const w = requirementWords(r);
+			return [`${r.id} ${r.title} [${w.label}]`, ...indented([...(w.why ? [w.why] : []), ...(r.quote ? [`Your words: "${r.quote}"`] : []), ...(r.doneWhen.length ? ['Done when:', ...indented(bullets(r.doneWhen))] : [])])];
+		})),
+		...part('Tasks', tasksInOrder(job).flatMap((t, i) => [...(i ? [''] : []), ...taskText(job, t)])),
+		...part('Not finished', bullets(openPoints(job))),
+		...part('Not checked', bullets(uncheckedPoints(job))),
+		...part('Model use', useLines(job)),
+		...part('Notes', bullets(job.notes.map(n => n.text)))
+	].join('\n'), false);
+}

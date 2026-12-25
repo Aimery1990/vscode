@@ -18,7 +18,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { bindThinkingSelect } from '../../aiAgent/browser/thinkingSelect.js';
 import { IThinkingTarget, thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
-import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, describeLimitsRecord, explainAiAgentError, insertCardReference, allRoundsSteps, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_DEFAULTS, AI_AGENT_PARALLEL, AI_AGENT_PARALLEL_LABELS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentParallel, AiAgentScope, describeLimitsRecord, explainAiAgentError, insertCardReference, allRoundsSteps, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { AI_AGENT_GRID_COLUMNS, AI_AGENT_GRID_ROWS, AI_AGENT_PERMISSIONS, AiAgentPermissionId, hasCodingPermission, permissionAt, permissionById, summarizePermissions } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { AI_AGENT_CHANGE_GROUPS, AiAgentChangeKind, IAiAgentChange, isFileChange } from '../../aiAgent/common/aiAgentChanges.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
@@ -47,7 +47,7 @@ import { attachVoiceInput } from '../../voiceModels/browser/textAreaVoiceInput.j
 /*
  * CI-140: DOM of the AI Agent component, shared by the template designer and the ticket card:
  * - the settings form (goal, rules, cards the agent can read, model, thinking strength, tools (CI-143: a dropdown with
- *   the permission grid), change scope, limits, answer format);
+ *   the permission grid), change scope, limits, tasks at the same time, answer format);
  * - the run view (CI-152: first the Answer section like the AI Prompt card's output, with the run status, Copy and a failed
  *   run's error; then notices, what the agent changed (CI-141: from the successful tool calls, each item opens what
  *   it names), the steps (collapsed, expandable)).
@@ -75,6 +75,13 @@ const LIMITS_EXPLAINED: readonly string[] = [
 	'Close to a limit the AI is told to finish and give its result so far.',
 	'When a limit is reached, the run stops, keeps its partial answer and saves its progress, so Continue can go on from there.',
 	'With no limits, the run goes on until the goal is done or you press Stop.'
+];
+const PARALLEL_EXPLAINED: readonly string[] = [
+	'A larger goal is split into tasks. Tasks that do not wait for each other can be worked on at the same time.',
+	'Tasks that change the same files are done one after the other.',
+	'A small goal is one task: this setting changes nothing for it.',
+	'The limits above count for the whole run.',
+	'"Up to 4" is only faster when the model server answers several requests at once.'
 ];
 const FORMAT_EXPLAINED: readonly AccInfoLine[] = [
 	'The answer is what later cards get from {variable}. The agent does the real work with its tools; the card lists what they changed.',
@@ -902,6 +909,14 @@ export function renderAiAgentConfigForm(parent: HTMLElement, initial: IAiAgentCo
 		return [...LIMITS_EXPLAINED, rangeText, ...(setBy ? [setBy] : [])];
 	};
 	refreshCoding();
+
+	// 6b. AI-07: how many tasks of the run may be worked on at the same time
+	const parallelBox = field(root, 'Tasks at the same time', undefined, { label: 'About tasks at the same time', role: 'ai-agent-parallel-info', lines: () => PARALLEL_EXPLAINED });
+	const parallelSelect = select(parallelBox, 'ai-agent-parallel-select', 'Tasks at the same time');
+	AI_AGENT_PARALLEL.forEach(p => append(parallelSelect, $('option', { value: p }, AI_AGENT_PARALLEL_LABELS[p])));
+	parallelSelect.value = config.agentParallel ?? fb.agentParallel ?? AI_AGENT_DEFAULTS.agentParallel;
+	parallelSelect.disabled = ro;
+	parallelSelect.onchange = () => { config.agentParallel = parallelSelect.value as AiAgentParallel; emit('agentParallel'); };
 
 	// 7. Answer format (CI-143: the app's select)
 	const formatBox = field(root, 'Answer format', undefined, { label: 'About the answer format', role: 'ai-agent-format-info', lines: () => FORMAT_EXPLAINED });

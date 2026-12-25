@@ -25,9 +25,13 @@ const FIXED: ReadonlySet<string> = new Set([
 /**
  * A copy of a saved run (or a part of it) with `text` applied to its texts. A step of the plan's timeline that touched a
  * protected location keeps its number, item, tool, state and reason; what it did and what came back are the marker.
+ * AI-07: `job` stays as it is: an id, counts and the name of a log, and with a mask in that name the job is not found.
  */
 export function mapRecordTexts<T>(value: T, text: (t: string) => string, key = ''): T {
 	const map = (v: unknown, k: string): unknown => {
+		if (k === 'job') {
+			return v;
+		}
 		if (typeof v === 'string') {
 			return FIXED.has(k) ? v : text(v);
 		}
