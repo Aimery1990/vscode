@@ -140,6 +140,8 @@ async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreStep
 	const stayed = byPath(await points.since(before, one.changed));
 	// (somebody saved it since the first run, and the second one may write over it)
 	const between = stayed.size ? await keep(`between the two runs of the test ${id}`) : undefined;
+	// (asked of the points: the texts here may have a password masked, and two of them look the same then)
+	const sinceFirst = byPath(await points.since(after, [...stayed.keys()]));
 	if (between !== undefined) {
 		await tryOut(between, [...stayed.keys()]);
 	}
@@ -205,7 +207,7 @@ async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreStep
 	}
 	if (mixed.length) {
 		note(`${someNames(mixed)} changed each time the test ${id} ran. Nobody can tell whether only the test wrote that, so it stays as it is now.${notBack ? ` ${notBack}` : ''}${await copies(
-			[after, 'after the first run', mixed], [between, 'between the two runs', mixed.filter(p => stayed.get(p)!.after !== first.get(p)?.after)])}`);
+			[after, 'after the first run', mixed], [between, 'between the two runs', mixed.filter(p => sinceFirst.has(p))])}`);
 	}
 	const once = token.isCancellationRequested ? 'and then the run was stopped' : 'and not when it ran once more';
 	if (deleted.length) {

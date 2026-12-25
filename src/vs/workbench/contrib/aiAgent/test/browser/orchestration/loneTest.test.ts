@@ -234,6 +234,16 @@ suite('AI-07 a test must not touch the work', () => {
 		assert.deepStrictEqual(await inPoints(t, 'notes.md'), ['the first text', 'the second text']);
 	});
 
+	test('the two texts differ in a password only, which is masked where they are compared: both points are named', async () => {
+		const t = await lone({ 'app.yml': 'port: 80' }, (disk, n) => { disk['app.yml'] = n === 1 ? 'login: first-Pass-111' : 'port: 81'; });
+		whenPutBack(t, () => t.write('app.yml', 'login: second-Pass-222'));
+		const since = t.points.since;
+		const mask = (text: string | undefined) => text?.replace(/login: \S+/, 'login: ***');
+		t.points.since = async (...args) => (await since(...args)).map(f => ({ path: f.path, before: mask(f.before), after: mask(f.after) }));
+		await t.run();
+		assert.deepStrictEqual([await t.disk(), await inPoints(t, 'app.yml')], [{ 'app.yml': 'port: 81' }, ['login: first-Pass-111', 'login: second-Pass-222']], t.notes.join('\n'));
+	});
+
 	test('the command names the file it writes, and the user saves it between the two runs: his text is in a point that is named', async () => {
 		const t = await lone({ 'data.json': '{}' }, disk => { disk['data.json'] = '{"run":true}'; }, { command: 'node gen.js > data.json' });
 		whenPutBack(t, () => t.write('data.json', '{"by":"the user"}'));
