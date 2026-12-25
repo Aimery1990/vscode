@@ -67,8 +67,8 @@ const MARKERS = new RegExp(`(${escapeRegExpCharacters(PROTECTED_IN_TEXT)})(?:(?:
 export interface IRunLogProtectionSources {
 	readonly permissions: IAgentPermissionsService;
 	readonly fileService: IFileService;
-	/** The run's folders and grants now. */
-	readonly context: () => ICodingToolContext;
+	/** The run's folders and grants now. Undefined: it has not looked at them yet (an answer without tools never does). */
+	readonly context: () => ICodingToolContext | undefined;
 	readonly mayShowProtected: (tool: string, args: Record<string, unknown>, ctx: ICodingToolContext) => Promise<boolean>;
 }
 
@@ -287,7 +287,7 @@ export class RunLogProtection {
 		}
 		const flavor = s.permissions.flavor();
 		const ctx = s.context();
-		const bases = [...new Set([...ctx.allowedFolders, ...ctx.readFolders ?? [], ...(ctx.workspaceFolder ? [ctx.workspaceFolder] : [])])];
+		const bases = ctx ? [...new Set([...ctx.allowedFolders, ...ctx.readFolders ?? [], ...(ctx.workspaceFolder ? [ctx.workspaceFolder] : [])])] : [];
 		let look: IProtectedLookup;
 		try {
 			const root = flavor.windows ? flavor.home.slice(0, 3) : '/';
@@ -405,7 +405,8 @@ export class RunLogProtection {
 			touched = c.tool !== READ_FILE_TOOL && this.showsLinesOf(c.result, batch);
 			if (!touched && isCodingTool(c.tool) && typeof c.args !== 'string') {
 				try {
-					touched = await s.mayShowProtected(c.tool, args, s.context());
+					const ctx = s.context();
+					touched = !ctx || await s.mayShowProtected(c.tool, args, ctx);
 				} catch {
 					touched = true;
 				}

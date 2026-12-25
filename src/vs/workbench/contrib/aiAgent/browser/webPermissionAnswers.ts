@@ -11,7 +11,7 @@
  */
 
 import { webAnsweredRequests } from '../../centeredChat/common/webAnsweredRequests.js';
-import { answeredNote, answeredOnText, IWebAccessPanel, IWebPermissionAnswered, IWebPermissionState, parseWebAccessChoice, parseWebPrivateChoice, webRequestWithoutCall, WEB_ACCESS_DURATIONS, WEB_ANSWERED_ON_COMPUTER, WEB_ANSWERED_ON_WEB, WEB_PRIVATE_DURATIONS, WEB_SET_PIN_FIRST, webPermissionAnswer, webPermissionRequest, webPin } from '../../centeredChat/common/agentCentralWebPermission.js';
+import { answeredNote, answeredOnText, IWebAccessPanel, IWebPermissionAnswered, IWebPermissionState, mayAnswerWithoutCall, parseWebAccessChoice, parseWebPrivateChoice, webRequestWithoutCall, WEB_ACCESS_DURATIONS, WEB_ANSWERED_ON_COMPUTER, WEB_ANSWERED_ON_WEB, WEB_PRIVATE_DURATIONS, WEB_SET_PIN_FIRST, webPermissionAnswer, webPermissionRequest, webPin } from '../../centeredChat/common/agentCentralWebPermission.js';
 import { webHideHomeFolder, webSafeText } from '../../centeredChat/common/agentCentralWebChat.js';
 import { onceMark, ProtectedGrantLength } from '../common/agentProtection.js';
 import { ILeftOutCall, leftOutCallOf } from '../common/leftOutCalls.js';
@@ -32,6 +32,8 @@ class WebPermissionAnswers {
 	private readonly answered = new Map<string, IWebPermissionAnswered>();
 	/** CI-246: the requests nobody answered in time, with what happened then. */
 	private readonly endedNotes = new Map<string, string>();
+	/** AI-07: the waiting requests the website got without their call: not every answer may come from there. */
+	private readonly withoutCall = new Set<string>();
 	/** The left-out calls (CI-217 step note) of each chat's latest answers (a card has them on its live run). */
 	private readonly leftOut = new Map<string, string[]>();
 	/**
@@ -49,6 +51,7 @@ class WebPermissionAnswers {
 			}
 			const note = this.endedNotes.get(r.id);
 			this.endedNotes.delete(r.id);
+			this.withoutCall.delete(r.id);
 			this.answered.delete(r.key);
 			this.answered.set(r.key, { id: r.id, by: webAnsweredRequests.has(r.id) ? WEB_ANSWERED_ON_WEB : WEB_ANSWERED_ON_COMPUTER, ...(note ? { note } : {}) });
 			if (this.answered.size > ANSWERED_KEPT) {
@@ -105,6 +108,9 @@ class WebPermissionAnswers {
 		// (the masker leaves a file that is protected by its name, .env, until the run used it)
 		const paths = request && await run?.isNamedIn(request) ? await run!.pathMasker() : undefined;
 		const { permission, ...state } = this.state(key, home, t => mask(paths ? paths(t) : t));
+		if (request && paths && permissionRequests.isWaiting(request.id)) {
+			this.withoutCall.add(request.id);
+		}
 		// (another one that came meanwhile was not looked at: the next poll has it)
 		return !permission || permission.id !== request?.id ? state : { ...state, permission: paths ? webRequestWithoutCall(permission, request) : permission };
 	}
@@ -134,7 +140,7 @@ class WebPermissionAnswers {
 			permissionRequests.holdCountdown(r.id);
 			return { paused: true };
 		}
-		const a = webPermissionAnswer(r, action);
+		const a = this.withoutCall.has(r.id) && !mayAnswerWithoutCall(r, action) ? undefined : webPermissionAnswer(r, action);
 		if (!a) {
 			throw new Error('This request has no such button.');
 		}
