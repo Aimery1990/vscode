@@ -377,6 +377,13 @@ suite('Agent engine: the view of a job', () => {
 		assert.deepStrictEqual([v.texts('.job-state'), v.texts('.job-progress-text'), v.texts('.job-filter').slice(0, 2), v.all('.job-now-line').length, v.all('.codicon-modifier-spin').length], [['Interrupted'], ['1 of 6 tasks done, 2 interrupted, 3 waiting'], ['All 6', 'Interrupted 2'], 0, 0]);
 	});
 
+	test('a job that ended with a question: only the box asks it; the words of the states are those of the tasks; the attempt before is one click away', () => {
+		const v = show(played(samples.bigJob()));
+		assert.deepStrictEqual([v.texts('.job-state'), v.all('.job-question').length, v.all('.job-end-why').length, v.texts('.job-filter')], [['Not finished'], 1, 0, ['All 7', 'Waiting 2', 'Done 4', 'Not needed 1']]);
+		v.view.reveal('T1/S1');
+		assert.deepStrictEqual(v.texts('.job-target .job-attempt > summary').map(t => t.replace(/ at [\d:]{8}/, ' ')), ['Attempt 1 First try 1 of 2 tests passedTry again']);
+	});
+
 	test('only the tasks in one state; the graph and the list show the same tasks', () => {
 		const v = show(bigJob(undefined, id()).source());
 		try {

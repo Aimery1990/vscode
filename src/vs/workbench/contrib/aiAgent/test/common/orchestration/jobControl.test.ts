@@ -386,7 +386,7 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 		}, {
 			agrees: { ...base, progress: 'none' },
 			again: { by: 'judge', progress: 'stagnation', decision: 'retry', why: 'The names are missing', causes: ['executor', 'context'], evidence: ['x'] },
-			disagrees: { ...base, progress: 'stagnation', causes: [], evidence: ['T1/S2/C1', 'T1/S2/C2'], corrected: 'the Judge said "Progress", the tests show "No progress, again"' },
+			disagrees: { ...base, progress: 'stagnation', causes: [], evidence: ['T1/S2/C1', 'T1/S2/C2'], corrected: 'the Judge said "Good progress", the tests show "No progress, again"' },
 			nothingSaid: undefined, saysBlocked: undefined, isBlocked: undefined,
 			back: false,
 			noCopy: { ...base, progress: 'stagnation', corrected: 'the Judge wanted the files put back, but there is no copy of them from before this try' },

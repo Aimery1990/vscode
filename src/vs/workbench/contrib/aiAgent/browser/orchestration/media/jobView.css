@@ -10,6 +10,7 @@
  * Everything wraps: only the graph scrolls sideways.
  */
 .job-view {
+	--acc-success: var(--vscode-charts-green);
 	container-type: inline-size;
 	min-width: 0;
 	color: var(--acc-fg);
@@ -681,7 +682,9 @@
 	min-width: 0;
 }
 
+/* (it is narrower than the view when it stands beside the graph) */
 .job-detail {
+	container-type: inline-size;
 	display: flex;
 	flex-direction: column;
 	gap: 4px;
@@ -783,6 +786,20 @@
 }
 
 /* ---------------- by the width of the view ---------------- */
+@container (width < 320px) {
+	.job-head {
+		flex-wrap: wrap;
+	}
+
+	.job-goal {
+		flex: 1 1 calc(100% - 20px);
+	}
+
+	.job-head > .job-state {
+		margin-left: 20px;
+	}
+}
+
 @container (width < 400px) {
 	.job-body {
 		padding-left: 12px;

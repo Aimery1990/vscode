@@ -13,7 +13,7 @@ import { FileService } from '../../../../../../platform/files/common/fileService
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
-import { ITicketRunResult, ITicketRunOptions, ITicketWorkflowRuntimeService } from '../../../../workflowsManager/browser/ticketWorkflowRuntime.js';
+import { ITicketGetResult, ITicketRunResult, ITicketRunOptions, ITicketWorkflowRuntimeService } from '../../../../workflowsManager/browser/ticketWorkflowRuntime.js';
 import { IWorkspacesExplorerService } from '../../../../workspacesExplorer/common/workspacesExplorer.js';
 import { aiAgentLiveRuns } from '../../../browser/aiAgentLiveRuns.js';
 import { AiAgentRunLogWriter } from '../../../browser/aiAgentRunLogWriter.js';
@@ -21,6 +21,7 @@ import { JobEditorInput, JobEditorInputSerializer, JobWindow } from '../../../br
 import { IJobPlaceNow, JobPanel, JobPanelState, shownPathOf } from '../../../browser/orchestration/jobPanel.js';
 import { IAiAgentChange } from '../../../common/aiAgentChanges.js';
 import { failedAiAgentRunRecord } from '../../../common/aiAgentConfig.js';
+import { runInProgressPath } from '../../../common/aiAgentRunInProgress.js';
 import { RUN_LOG_FOLDER } from '../../../common/aiAgentRunLog.js';
 import { JobEvent, JobStore } from '../../../common/orchestration/jobModel.js';
 import { bigJob, PlayedJob, secondRound, smallJob } from '../../common/orchestration/jobSamples.js';
@@ -105,7 +106,7 @@ suite('Agent engine: the job of a run on the screen', () => {
 	});
 
 	test('the tab is there again after a restart, and one job has one tab', () => {
-		const tab = { id: 'job-1', folder: URI.file('/ws/T-1'), log: LOG, title: 'SHOP-0012 Builder' };
+		const tab = { id: 'job-1', folder: URI.file('/ws/T-1'), log: LOG, title: 'SHOP-0012 Builder', card: 'agent_1' };
 		const input = store.add(new JobEditorInput(tab));
 		const serializer = new JobEditorInputSerializer();
 		const again = store.add(serializer.deserialize(undefined!, serializer.serialize(input)!)!);
@@ -118,20 +119,25 @@ suite('Agent engine: the job of a run on the screen', () => {
 		const folder = URI.file('/ws/SHOP-0012');
 		const events = () => play(bigJob()).events;
 
-		/** `begin`: the run as the ticket runtime starts it. */
-		function answer(key: string, begin: (options: ITicketRunOptions) => Promise<string | undefined>) {
+		/** `begin`: the run as the ticket runtime starts it. `saved`: the job of the progress that is saved for the card; `cutOff`: of a run after it that was cut off. */
+		function answer(card: string, begin: (options: ITicketRunOptions) => Promise<string | undefined>, saved = 'job-1', cutOff?: string) {
 			const services = store.add(new TestInstantiationService());
 			const asked: ITicketRunOptions[] = [];
 			services.stub(IWorkspacesExplorerService, { findWorkspaceRootUri: async () => URI.file('/ws') });
+			const { files } = ticket();
+			const at = '2026-12-25T10:00:00.000Z';
+			const progressOf = (id: string) => ({ version: 1, rounds: 1, text: 'x', totals: { steps: 1, toolCalls: 1, input: 1, output: 1, cached: 0, durationMs: 1 }, savedAt: at, job: { id, log: LOG } });
+			const written = cutOff && files.writeFile(URI.joinPath(folder, ...runInProgressPath(card)), VSBuffer.fromString(JSON.stringify({ version: 1, startedAt: at, savedAt: at, steps: 3, toolCalls: 2, whatWasDone: '', progress: progressOf(cutOff) })));
 			services.stub(ITicketWorkflowRuntimeService, {
+				getTicket: async () => ({ success: true, customMetadata: { Notes: 'x', Builder: JSON.stringify({ ...failedAiAgentRunRecord('x'), progress: progressOf(saved) }) } }) as unknown as ITicketGetResult,
 				runTicket: async options => {
 					asked.push(options);
 					const error = await begin(options);
 					return { success: error === undefined, error, stepResults: [], ticketId: 'SHOP-0012', durationMs: 1 } as unknown as ITicketRunResult;
 				}
 			});
-			const jobs = store.add(new JobWindow(undefined!, undefined!, services));
-			return { asked, given: jobs.goOn({ key, folder, card: 'agent_1', job: 'job-1' }, 'Q2', 'The one in the south').then(() => 'given', err => err.message) };
+			const jobs = store.add(new JobWindow(files, undefined!, services));
+			return { asked, given: Promise.resolve(written).then(() => jobs.goOn({ folder, card, job: 'job-1' }, 'Q2', 'The one in the south')).then(() => 'given', err => err.message) };
 		}
 		/** What runAiAgentCard does up to the point where the tasks are taken up again. */
 		function round(key: string, id: string, before: readonly JobEvent[]): JobStore {
@@ -148,7 +154,7 @@ suite('Agent engine: the job of a run on the screen', () => {
 			round(key, 'job-1', events());
 			aiAgentLiveRuns.finish(key, failedAiAgentRunRecord('x'));
 			let seen: unknown;
-			const { asked, given } = answer(key, async () => {
+			const { asked, given } = answer('agent_1', async () => {
 				await timeout(0);
 				const job = round(key, 'job-1', events());
 				seen = [job.job.questions.map(q => q.answer), job.events.slice(-2).map(ev => ev.e), aiAgentLiveRuns.isStarting(key)];
@@ -159,13 +165,21 @@ suite('Agent engine: the job of a run on the screen', () => {
 			assert.deepStrictEqual(asked.map(o => ({ ...o, workspaceUri: o.workspaceUri.toString() })), [{ workspaceUri: 'file:///ws', ticketIdOrPath: 'file:///ws/SHOP-0012', onlyFieldId: 'agent_1', runBy: 'User', aiAgentContinue: true }]);
 		});
 
+		test('a run that was cut off: its job is in the progress saved while it ran', async () => {
+			const key = aiAgentLiveRuns.cardKey(folder.fsPath, 'e');
+			const { given } = answer('e', async () => { round(key, 'job-1', events()); aiAgentLiveRuns.finish(key, failedAiAgentRunRecord('x')); return undefined; }, 'job-0', 'job-1');
+			assert.strictEqual(await given, 'given');
+		});
+
 		test('when it cannot be given the reason is said', async () => {
 			const key = (card: string) => aiAgentLiveRuns.cardKey(folder.fsPath, card);
-			const other = answer(key('b'), async () => { round(key('b'), 'job-9', []); aiAgentLiveRuns.finish(key('b'), failedAiAgentRunRecord('x')); return undefined; });
-			const fails = answer(key('c'), async () => 'The model key is not valid.');
-			const again = answer(key('c'), async () => undefined);
-			assert.deepStrictEqual([await other.given, await again.given, await fails.given], [
-				'The goal of the card was changed after the question was asked, so the work begins anew and does not know the question.', 'The card is running already.', 'The model key is not valid.'
+			const other = answer('b', async () => { round(key('b'), 'job-9', []); aiAgentLiveRuns.finish(key('b'), failedAiAgentRunRecord('x')); return undefined; });
+			const fails = answer('c', async () => 'The model key is not valid.');
+			const again = answer('c', async () => undefined);
+			const older = answer('d', async () => undefined, 'job-2');
+			assert.deepStrictEqual([await other.given, await again.given, await fails.given, await older.given, older.asked], [
+				'The goal of the card was changed after the question was asked, so the work begins anew and does not know the question.', 'The card is running already.', 'The model key is not valid.',
+				'The card has no saved progress of this work any more: it was run anew, or its result was removed.', []
 			]);
 			assert.deepStrictEqual([aiAgentLiveRuns.startOf(key('c'))?.error, aiAgentLiveRuns.isStarting(key('c')), again.asked], ['The model key is not valid.', false, []]);
 		});

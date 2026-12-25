@@ -517,9 +517,13 @@ export function stepRow(s: IJobScreen, task: IJobTask, step: IJobStep, name: str
 	});
 }
 
+/** So many earlier attempts stand below the newest one, more in a row of their own. */
+const FEW_ATTEMPTS = 3;
+
 function stepBody(s: IJobScreen, task: IJobTask, step: IJobStep): IKeyedPart[] {
 	const [reason, title, expected] = stepFields(s.job, step);
 	const earlier = step.attempts.slice(0, -1);
+	const attempts = () => earlier.map(a => earlierAttempt(s, task, step, a));
 	return [
 		field('reason', reason, reason.text ? [linkedPart(s, 'text', 'job-text', reason.text)] : []),
 		field('step', title, [textPart('text', 'job-text', step.title), ...step.revisions.flatMap((r, i) => [
@@ -528,10 +532,7 @@ function stepBody(s: IJobScreen, task: IJobTask, step: IJobStep): IKeyedPart[] {
 		])]),
 		field('expected', expected, listPart(s, 'lines', expected.lines ?? [])),
 		newestAttempt(s, task, step),
-		...(earlier.length ? [fold(s, {
-			key: earlierKey(step), cls: 'job-earlier', sig: String(earlier.length), row: () => [rowWords([`Earlier attempts (${earlier.length})`])],
-			body: () => earlier.map(a => earlierAttempt(s, task, step, a))
-		})] : [])
+		...(earlier.length > FEW_ATTEMPTS ? [fold(s, { key: earlierKey(step), cls: 'job-earlier', sig: String(earlier.length), row: () => [rowWords([`Earlier attempts (${earlier.length})`])], body: attempts })] : attempts())
 	];
 }
 

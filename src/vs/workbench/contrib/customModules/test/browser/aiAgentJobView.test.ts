@@ -92,7 +92,7 @@ suite('AI Agent run view: the job of a run', () => {
 		assert.deepStrictEqual(Array.from(el.querySelectorAll<HTMLElement>('.job-target')).map(t => t.dataset.no), ['2']);
 		click('.job-open-tab .acc-link');
 		await timeout(0);
-		assert.deepStrictEqual(tabs.map(t => ({ ...t, folder: t.folder.toString() })), [{ id: 'job-1', folder: folder.toString(), log: LOG, title: 'Builder' }]);
+		assert.deepStrictEqual(tabs.map(t => ({ ...t, folder: t.folder.toString() })), [{ id: 'job-1', folder: folder.toString(), log: LOG, title: 'Builder', card: undefined }]);
 		// (nothing was saved to go on from: the question, but no field)
 		assert.deepStrictEqual([texts('.job-question-who'), el.querySelectorAll('.job-answer').length], [['T2 Show the weather on the page waits for your answer'], 0]);
 	});
@@ -101,7 +101,10 @@ suite('AI Agent run view: the job of a run', () => {
 		const { key, draw, parts, texts } = card();
 		draw({ record: record(played()), viewKey: key });
 		await timeout(20);
-		assert.deepStrictEqual([parts(), texts('.ai-agent-job-note')], [['ai-agent-answer-box', 'ai-agent-job-note', 'ai-agent-intent', 'ai-agent-notice', 'ai-agent-changes', 'ai-agent-steps'], [LEFT(' (4 of 7 tasks were done)')]]);
+		assert.deepStrictEqual([parts(), texts('.ai-agent-job-note')], [['ai-agent-answer-box', 'ai-agent-job-note', 'ai-agent-intent', 'ai-agent-notice', 'ai-agent-changes', 'ai-agent-steps'], [LEFT('')]]);
+		// (nothing else says how much was done)
+		draw({ record: record(played(), { intent: undefined }), viewKey: key });
+		assert.deepStrictEqual(texts('.ai-agent-job-note'), [LEFT(': 4 of 7 tasks were done')]);
 	});
 
 	test('a run from before the agent engine looks as before', () => {
@@ -123,7 +126,7 @@ suite('AI Agent run view: the job of a run', () => {
 	});
 
 	test('a run that was cut off: its own job, not the one of the run before', async () => {
-		const { key, draw, parts, texts, writeLog } = card();
+		const { key, draw, parts, texts, writeLog, click, tabs } = card();
 		await writeLog(played());
 		const interrupted: IAiAgentRunInProgress = {
 			version: 1, startedAt: '', savedAt: '2026-12-25T11:00:00.000Z', steps: 3, toolCalls: 2, whatWasDone: '1. Something',
@@ -131,6 +134,8 @@ suite('AI Agent run view: the job of a run', () => {
 		};
 		draw({ interrupted, viewKey: key });
 		await timeout(20);
-		assert.deepStrictEqual([parts(), texts('.ai-agent-interrupted summary'), texts('.job-question .acc-btn')], [['ai-agent-interrupted', 'ai-agent-answer-box', 'ai-agent-job'], [], ['Answer and continue']]);
+		click('.job-open-tab .acc-link');
+		await timeout(0);
+		assert.deepStrictEqual([parts(), texts('.ai-agent-interrupted summary'), texts('.job-question .acc-btn'), tabs.map(t => t.card)], [['ai-agent-interrupted', 'ai-agent-answer-box', 'ai-agent-job'], [], ['Answer and continue'], ['agent_1']]);
 	});
 });

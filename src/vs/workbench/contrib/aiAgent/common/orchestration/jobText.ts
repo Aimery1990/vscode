@@ -39,7 +39,7 @@ const BLOCKED_WORDS: Readonly<Record<BlockedKind, string>> = {
 };
 const REQUIREMENT_LABELS: Readonly<Record<RequirementState, string>> = { open: 'Open', met: 'Met', partly: 'Partly met', not_met: 'Not met', dropped: 'No longer wanted' };
 const PROGRESS_LABELS: Readonly<Record<ProgressClass, string>> = {
-	progress: 'Progress', partial: 'Some progress', none: 'No progress', stagnation: 'No progress, again', regression: 'Something that worked is broken now', blocked: 'Cannot go on'
+	progress: 'Good progress', partial: 'Some progress', none: 'No progress', stagnation: 'No progress, again', regression: 'Something that worked is broken now', blocked: 'Cannot go on'
 };
 const PHASE_LABELS: Readonly<Record<JobPhase, string>> = { planning: 'Planning', working: 'Working', accepting: 'Final check', writing: 'Writing the answer', ended: 'Ended' };
 const END_LABELS: Readonly<Record<JobEnd, string>> = { done: 'Done', not_done: 'Not finished', stopped: 'Stopped', error: 'Failed' };
@@ -522,7 +522,7 @@ function taskText(job: IJob, t: IJobTask): string[] {
 			...list('Done when', t.doneWhen),
 			...(t.changes.length ? [`Files: ${t.changes.join(', ')}`] : []),
 			...list('Needs', t.needs.map(n => `${needWords(n)} (${needStateWords(n)})`)),
-			...(t.gives.length ? [`Gives: ${t.gives.map(g => `${g} (${t.artifacts.some(a => a.name === g) ? 'there' : 'not yet'})`).join(', ')}`] : []),
+			...(t.gives.length ? [`Gives: ${t.gives.map(g => `${g} (${t.artifacts.some(a => a.name === g) ? 'done' : 'not yet'})`).join(', ')}`] : []),
 			...(ms !== undefined ? [`Time: ${formatRunDuration(ms)}`] : []),
 			...(t.use.calls ? [`Model use: ${useWords(t.use)}`] : []),
 			...t.plans.flatMap(p => {
