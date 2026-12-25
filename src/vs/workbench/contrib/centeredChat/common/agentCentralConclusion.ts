@@ -4,6 +4,7 @@
 
 import { AgentStopReason, IAgentHistoryMessage, IAgentLongRunOptions, IAgentLoopProgress } from '../../aiAgent/common/agentLoop.js';
 import { AGENT_WRAP_UP, ITranscriptOptions, IWrapUpOptions, NO_PROGRESS_TOOLS_OFF_NOTICE, TOOLS_OFF_NOTICE, wrapUpNotice } from '../../aiAgent/common/agentLongRun.js';
+import { IIntentItem, IIntentTimeline } from '../../aiAgent/common/intentPlan.js';
 import { isMostlyChineseText } from '../../aiAgent/common/answerLanguage.js';
 import { ESTIMATE_RULE, EVIDENCE_RULE } from '../../aiAgent/common/answerAccuracy.js';
 import { labelledSummary } from './agentCentralSummaryTurn.js';
@@ -170,4 +171,12 @@ export function intentContextOf(history: readonly IAgentHistoryMessage[] | undef
 		const t = String(m.text).replace(/\s+/g, ' ').trim();
 		return `${m.role === 'user' ? 'User' : 'AI'}: ${t.length > 500 ? `${t.slice(0, 500)}...` : t}`;
 	})].join('\n');
+}
+
+/** AI-07: the conversation before a message for the plan of its job, with what the last answer did not finish ("continue" goes on with that). */
+export function centralJobContext(history: readonly IAgentHistoryMessage[] | undefined, last: IIntentTimeline | undefined): string | undefined {
+	const isDone = (i: IIntentItem) => i.state === 'done' || i.state === 'answered';
+	const items = last?.items ?? [];
+	const open = items.some(i => !isDone(i)) ? `What the last answer worked on:\n${items.map(i => `- ${i.title}: ${isDone(i) ? 'done' : 'NOT finished'}`).join('\n')}` : undefined;
+	return [intentContextOf(history), open].filter(Boolean).join('\n\n') || undefined;
 }

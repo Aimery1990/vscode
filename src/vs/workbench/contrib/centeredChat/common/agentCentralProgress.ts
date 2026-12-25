@@ -7,6 +7,7 @@ import { formatUsageByModel } from '../../aiAgent/common/modelRouting.js';
 import { toolArgsProblemSummary } from '../../aiAgent/common/toolArgs.js';
 import { notRunRowReason, SKIPPED_READ_WORDS } from '../../aiAgent/common/notRun.js';
 import { IReachState, reachStatusText, reachStepText } from '../../aiAgent/common/modelReach.js';
+import { REPORT_BLOCKED_TOOL, SPLIT_TASK_TOOL, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL } from '../../aiAgent/common/orchestration/workerText.js';
 import { AgentCentralThinking, parseThinking, thinkingSummaryLabel } from './agentCentralThinking.js';
 
 /*
@@ -81,9 +82,17 @@ export const AGENT_CENTRAL_TOOL_PLAIN_NAMES: Readonly<Record<string, string>> = 
 	GET_PRIMITIVES_CATALOG: 'Reading the card types',
 };
 
+/** AI-07: how the AI talks to the engine that runs its job: rows like the others, but nothing it did for the user (no tool call that counts). */
+const ENGINE_TOOL_PLAIN_NAMES: ReadonlyMap<string, string> = new Map([
+	[SUBMIT_PLAN_TOOL, 'Planning the steps'],
+	[SUBMIT_STEP_TOOL, 'Handing in a step'],
+	[SPLIT_TASK_TOOL, 'Splitting the task into parts'],
+	[REPORT_BLOCKED_TOOL, 'Saying why it cannot go on']
+]);
+
 /** The plain name of a tool; a tool without one keeps its id. */
 export function plainToolName(toolId: string): string {
-	return Object.prototype.hasOwnProperty.call(AGENT_CENTRAL_TOOL_PLAIN_NAMES, toolId) ? AGENT_CENTRAL_TOOL_PLAIN_NAMES[toolId] : toolId;
+	return Object.prototype.hasOwnProperty.call(AGENT_CENTRAL_TOOL_PLAIN_NAMES, toolId) ? AGENT_CENTRAL_TOOL_PLAIN_NAMES[toolId] : ENGINE_TOOL_PLAIN_NAMES.get(toolId) ?? toolId;
 }
 
 export type AgentProgressActivity = 'waiting' | 'thinking' | 'writing' | 'tool' | 'done';
@@ -294,6 +303,10 @@ export class AgentCentralProgress {
 	byModel: Readonly<Record<string, IAgentUsage>> = {};
 	/** UI-196: the Thinking level the answer used (first in the summary line). */
 	level: AgentCentralThinking | undefined;
+	/** AI-07: the task and the step the work is at now ("Login page, step 2 of 4"); '': the answer has only one of them. */
+	private where = '';
+	/** AI-07: what goes on beside the work now ("Checking the answer"). */
+	private beside: string | undefined;
 
 	constructor(stepLimit: number, private readonly now: () => number = Date.now, startedAt?: number) {
 		this.stepLimit = stepLimit;
@@ -321,9 +334,14 @@ export class AgentCentralProgress {
 		return Math.max(0, this.now() - this.startedAt);
 	}
 
-	handle(e: AgentLoopEvent): void {
+	/** `where`: the task and step of a job the event belongs to. */
+	handle(e: AgentLoopEvent, where = ''): void {
 		if (this.done) {
 			return;
+		}
+		if (e.kind !== 'reach') {
+			this.where = where;
+			this.beside = undefined;
 		}
 		switch (e.kind) {
 			case 'step_start':
@@ -375,11 +393,7 @@ export class AgentCentralProgress {
 				break;
 			}
 			case 'usage': {
-				this.tokens = e.total.input + e.total.output;
-				this.estimated = this.estimated || !!e.total.estimated;
-				if (e.byModel) {
-					this.byModel = e.byModel;
-				}
+				this.countTokens(e);
 				const row = this.modelRow(e.step);
 				if (row && row.state === 'running') {
 					row.state = 'ok';
@@ -409,7 +423,9 @@ export class AgentCentralProgress {
 				break;
 			}
 			case 'tool_result': {
-				this.toolCalls++;
+				if (!ENGINE_TOOL_PLAIN_NAMES.has(e.call.name)) {
+					this.toolCalls++;
+				}
 				let row: IAgentStepRow | undefined;
 				for (let i = this.rows.length - 1; i >= 0; i--) {
 					if (this.rows[i].kind === 'tool' && this.rows[i].state === 'running' && this.rows[i].tool === e.call.name && this.rows[i].call === e.call.id) {
@@ -437,6 +453,34 @@ export class AgentCentralProgress {
 				this.currentTool = undefined;
 				break;
 			}
+		}
+	}
+
+	/**
+	 * AI-07: an event of a model call beside the work of a job: its plan, its tests, their check, a decision. It is no step
+	 * and has no row (addJobRow says what came out); its tokens count. `doing`: "Checking the answer".
+	 */
+	handleBeside(e: AgentLoopEvent, doing: string): void {
+		if (this.done) {
+			return;
+		}
+		if (e.kind === 'reach') {
+			this.handle(e);
+			return;
+		}
+		// (the work itself is where it was: the tests are prepared while its first change waits)
+		this.beside = doing;
+		if (e.kind === 'usage') {
+			this.countTokens(e);
+			this.beside = undefined;
+		}
+	}
+
+	private countTokens(e: Extract<AgentLoopEvent, { readonly kind: 'usage' }>): void {
+		this.tokens = e.total.input + e.total.output;
+		this.estimated = this.estimated || !!e.total.estimated;
+		if (e.byModel) {
+			this.byModel = e.byModel;
 		}
 	}
 
@@ -470,11 +514,16 @@ export class AgentCentralProgress {
 		if (this.reach && !this.done) {
 			return reachStatusText(this.reach, this.now());
 		}
+		if (this.beside && !this.done) {
+			return `${this.beside}…`;
+		}
+		const at = this.where ? `${this.where} · ` : '';
 		switch (this.activity) {
-			case 'waiting': return 'Waiting for the model…';
-			case 'thinking': return 'Thinking…';
-			case 'writing': return 'Writing the answer…';
-			case 'tool': return `Running: ${plainToolName(this.currentTool || '')}…`;
+			case 'waiting': return `${at}Waiting for the model…`;
+			case 'thinking': return `${at}Thinking…`;
+			// (with several tasks the words of one of them are not the answer)
+			case 'writing': return at ? `${at}Writing…` : 'Writing the answer…';
+			case 'tool': return `${at}Running: ${plainToolName(this.currentTool || '')}…`;
 			default: return '';
 		}
 	}
@@ -507,6 +556,14 @@ export class AgentCentralProgress {
 			return;
 		}
 		this.rows.push({ kind: 'tool', step: this.step, at: Math.max(0, this.elapsedAt() - ms), state: failed ? 'failed' : 'ok', ms, label: `Explore helper (${model}): ${what}` });
+	}
+
+	/** AI-07: something the job of the answer decided: the plan, a check of the work. `detail`: the whole of it (the row's Copy). */
+	addJobRow(label: string, detail: string, ms: number, state: 'ok' | 'failed' | 'warning' = 'ok'): void {
+		if (this.done) {
+			return;
+		}
+		this.rows.push({ kind: 'tool', step: this.step, at: Math.max(0, this.elapsedAt() - ms), state, ms, label, detail });
 	}
 
 	/** CI-196: a finished completion check of the answer, labelled with the model that made it. */

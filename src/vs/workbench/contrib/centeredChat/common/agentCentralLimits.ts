@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { AI_AGENT_DEFAULTS, AI_AGENT_PARALLEL, aiAgentWorkers } from '../../aiAgent/common/aiAgentConfig.js';
 import { AGENT_CENTRAL_CODING_MAX_STEPS, AGENT_CENTRAL_MAX_STEPS } from './agentCentralTools.js';
 
 /*
@@ -26,6 +27,14 @@ export const AGENT_CENTRAL_OWN_SERVER_TIME_LIMIT_MS = 60 * 60_000;
  * Read by the Agent Central widget; ignored in a built app.
  */
 export const ANYAGENT_AUTOTEST_CENTRAL_TIME_LIMIT_ENV = 'ANYAGENT_AUTOTEST_CENTRAL_TIME_LIMIT_SEC';
+
+/** AI-07: how many tasks of one answer are worked on at the same time (AI_AGENT_PARALLEL, as for an AI Agent card). */
+export const CENTRAL_TASKS_AT_THE_SAME_TIME_SETTING = 'anyagent.agentCentral.tasksAtTheSameTime';
+
+/** The number for a value of the setting (the recommended one when it is none of them). */
+export function centralWorkers(value: unknown): number {
+	return aiAgentWorkers(AI_AGENT_PARALLEL.find(v => v === value) ?? AI_AGENT_DEFAULTS.agentParallel);
+}
 
 export interface IAgentCentralLimits {
 	/** Model calls of the answer (Infinity: no step limit). */
