@@ -405,6 +405,8 @@ export interface IAcceptReply {
 	readonly requirements: readonly { readonly id: string; readonly state: RequirementState; readonly missing: string; readonly untested: string }[];
 	/** Asked for, and not there: each with the words of the request or a document (the caller looks whether they are there). */
 	readonly leftOut: readonly { readonly what: string; readonly quote: string }[];
+	/** Works in another way now, or is gone, though nobody asked for it; `was`: the old line (the caller looks whether it stood there). */
+	readonly changed: readonly { readonly what: string; readonly was: string }[];
 }
 
 export interface IAcceptMaterial {
@@ -449,7 +451,7 @@ export function readAccept(json: Record<string, unknown>, job: IJob): IAcceptRep
 	const states: readonly RequirementState[] = ['met', 'partly', 'not_met'];
 	const requirements = saidObjects(json.requirements, 'id').map(r => ({ id: said(r.id), state: states.find(s => s === said(r.state)), missing: said(r.missing), untested: said(r.untested) }))
 		.filter((r): r is IAcceptReply['requirements'][number] => !!r.state && job.requirements.some(x => x.id === r.id));
-	return { requirements, leftOut: saidObjects(json.left_out, 'what').map(l => ({ what: said(l.what), quote: said(l.quote) })).filter(l => l.what && l.quote) };
+	return { requirements, leftOut: saidObjects(json.left_out, 'what').map(l => ({ what: said(l.what), quote: said(l.quote) })).filter(l => l.what && l.quote), changed: saidObjects(json.changed, 'what').map(c => ({ what: said(c.what), was: said(c.was) })).filter(c => c.what && c.was) };
 }
 
 // ----- the answer -----

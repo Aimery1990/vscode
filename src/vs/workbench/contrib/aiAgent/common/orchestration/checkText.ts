@@ -5,6 +5,7 @@
 import { quoteInAnswer } from '../completionCheck.js';
 import { IChangeCalls } from '../runEvidence.js';
 import { BROKEN_TEST } from './jobControl.js';
+import { plain } from './jobGraph.js';
 import { CaseResult, IJobCase } from './jobModel.js';
 import { oneLine } from './textParts.js';
 
@@ -58,6 +59,13 @@ export function withLastQuote(command: string): string {
 /** What the shell said when it could not even read the command of a test: nothing of it ran, so it says nothing about the work. */
 export function unreadableCommand(output: string): string | undefined {
 	return /^\S*(?:sh: -c: line \d+|zsh:\d+): ((?:unexpected EOF|syntax error|parse error|unmatched).*)$/m.exec(output)?.[1];
+}
+
+/** Whether these words stood in a file before the work and stand there no more. `was`: a line of a diff, or a part of one. */
+export function tookOut(was: string, file: { readonly before?: string; readonly after?: string }): boolean {
+	const said = plain(was.replace(/^\s*-/, ''));
+	const now = new Set((file.after ?? '').split('\n').map(plain));
+	return said.length >= 4 && (file.before ?? '').split('\n').map(plain).some(l => !!l && !now.has(l) && (l.includes(said) || (l.length >= 8 && said.includes(l))));
 }
 
 /** The files, tickets and commits a sentence names. */

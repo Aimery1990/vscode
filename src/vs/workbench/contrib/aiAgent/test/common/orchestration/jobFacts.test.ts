@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentToolOutcome } from '../../../common/agentLoop.js';
-import { claimState, unreadableCommand, withLastQuote } from '../../../common/orchestration/checkText.js';
+import { claimState, tookOut, unreadableCommand, withLastQuote } from '../../../common/orchestration/checkText.js';
 import { callWords, diffsText, JobFacts } from '../../../common/orchestration/jobFacts.js';
 import { jobOfEvents } from '../../../common/orchestration/jobModel.js';
 import { jobEventsOf } from '../../../common/orchestration/jobLog.js';
@@ -140,6 +140,12 @@ suite('Agent engine: what the calls of a job really did', () => {
 
 		const lines: [string, boolean, 'read' | 'ran'][] = [['cat src/a.ts | grep x', false, 'read'], ['python3 send.py', false, 'ran'], ['type src\\a.ts', true, 'read'], ['dir "C:\\my work\\"', true, 'read'], ['type src\\a.ts | findstr x', true, 'read'], ['del src\\a.ts', true, 'ran'], ['cat src/a.ts > b.ts', false, 'ran'], ['python send.py', true, 'ran']];
 		assert.deepStrictEqual(lines.map(([command, windows]) => calls(windows).run(command, 0).facts.calls().ran ? 'ran' : 'read'), lines.map(l => l[2]));
+	});
+
+	test('a line that was taken out of a file: a part of it, with the mark of the diff; not one that only moved or never was there', () => {
+		const file = { before: 'const PAGE = 20;\nlet a = 1;\nshow(a);', after: 'show(a);\nconst PAGE = 50;' };
+		assert.deepStrictEqual(['-const PAGE = 20;', 'PAGE = 20', '-\tlet a = 1; // one', 'show(a);', 'const PAGE = 50;', 'x', '} );'].map(was => tookOut(was, file)), [true, true, false, false, false, false, false]);
+		assert.deepStrictEqual([tookOut('let a = 1;', { before: 'let a = 1;' }), tookOut('let a = 1;', { after: 'let a = 1;' })], [true, false], 'a deleted file, and a new one');
 	});
 
 	test('a test command whose last quote is missing gets it; what the shell could not read is told from a test that failed', () => {
