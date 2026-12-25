@@ -1,0 +1,206 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { describeStopReason, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IMAGES_NOT_SUPPORTED_NOTICE } from '../../common/agentLoop.js';
+import { jsonObjectIn } from '../../common/intentPlan.js';
+import { currentAttempt, JobRole, JobStore, stepOf, stepOfId } from '../../common/orchestration/jobModel.js';
+import { runAgentLoop } from '../agentLoopEngine.js';
+import { JobBudget } from './jobBudget.js';
+import { IJobHost, IJobPlace } from './jobHost.js';
+
+/*
+ * AI-07: the calls of the roles beside the Executor (Planner, Verifier, Judge), each a conversation of its own whose
+ * answer is one JSON object. They run in the same loop as the work, so a model that cannot be reached, the user's images,
+ * Stop, the limits and the log behave as they do there. They count tokens, not turns: the user's step limit is for the work.
+ */
+
+export interface IRoleAsk<T> {
+	readonly role: JobRole;
+	/** What the call is for, in a few words (the `use` event). */
+	readonly what: string;
+	readonly task?: string;
+	/** The step or case it is about. */
+	readonly on?: string;
+	readonly system: string;
+	readonly user: string;
+	/** Turns the JSON into the value. A text: what is wrong with it; the model reads exactly that and answers once more. */
+	read(json: Record<string, unknown>, text: string): T | string;
+}
+
+export interface IRoleReply<T> {
+	readonly value?: T;
+	/** Why there is no value: 'stopped' (by the user), or a sentence. */
+	readonly error?: string;
+	/** The last answer as the model wrote it (empty: it gave none). */
+	readonly text: string;
+	/** look(): what its tool calls gave, as the model read it (a quote is checked against it). */
+	readonly seen?: readonly string[];
+	/** The model could not be reached: no other call will get an answer now (IAgentLoopResult.unreachable). */
+	readonly unreachable?: boolean;
+}
+
+export const ROLE_STOPPED = 'stopped';
+const NOT_A_READ_TOOL = 'Not run: only the read tools can be used here.';
+const JSON_ONLY = 'Reply with the JSON only, as described at the start.';
+
+export class RoleCalls {
+	private made = 0;
+	private readonly callIds = new Set<string>();
+	/** The model refused the user's images: it would refuse them with every call. */
+	private noImages = false;
+
+	constructor(private readonly host: IJobHost, private readonly store: JobStore, private readonly budget: JobBudget) { }
+
+	/** One call without tools. An answer that cannot be used is asked for once more, with what is wrong. Never throws. */
+	ask<T>(o: IRoleAsk<T>, token: CancellationToken): Promise<IRoleReply<T>> {
+		return this.run(o, [], 1, token);
+	}
+
+	/** The same with the host's read tools. `maxTurns`: model turns until the answer (the last one is without tools). */
+	look<T>(o: IRoleAsk<T> & { readonly maxTurns: number }, token: CancellationToken): Promise<IRoleReply<T>> {
+		return this.run(o, this.host.readTools, o.maxTurns, token);
+	}
+
+	private async run<T>(o: IRoleAsk<T>, tools: readonly IAgentLoopTool[], maxTurns: number, token: CancellationToken): Promise<IRoleReply<T>> {
+		if (token.isCancellationRequested) {
+			return { error: ROLE_STOPPED, text: '' };
+		}
+		const limit = this.budget.reached();
+		if (limit === 'token_budget' || limit === 'timeout') {
+			return { error: describeStopReason(limit), text: '' };
+		}
+		try {
+			return await this.converse(o, tools, maxTurns, token);
+		} catch (err) {
+			// the loop never throws: something of the host failed
+			return { error: errorText(err), text: '' };
+		}
+	}
+
+	private async converse<T>(o: IRoleAsk<T>, tools: readonly IAgentLoopTool[], maxTurns: number, token: CancellationToken): Promise<IRoleReply<T>> {
+		const { host, budget, store } = this;
+		const { loop, provider } = host;
+		const step = o.on !== undefined ? stepOf(store.job, stepOfId(o.on)) : undefined;
+		const place: IJobPlace = { role: o.role, task: o.task, step: step?.id, attempt: currentAttempt(step)?.n };
+		const name = `${o.task ?? 'job'}-${o.role === 'verifier' ? 'check' : o.role}`;
+		const inBudget = `${name}#${++this.made}`;
+		const startedAt = Date.now();
+
+		const seen: string[] = [];
+		let value: T | undefined;
+		let text = '';
+		let problem: string | undefined;
+		/** Answers that could not be used. */
+		let refused = 0;
+
+		// the ids of a provider are only unique in one answer of one conversation
+		const inJob = new Map<IAgentToolCall, IAgentToolCall>();
+		const callInJob = (call: IAgentToolCall): IAgentToolCall => {
+			let c = inJob.get(call);
+			if (!c) {
+				inJob.set(call, c = { ...call, id: this.newCallId(name, call.id) });
+			}
+			return c;
+		};
+
+		const screen = host.worker(name, o.role);
+		let r: IAgentLoopResult;
+		try {
+			r = await runAgentLoop(host.transport, {
+				provider, systemPrompt: o.system, userMessage: o.user, tools, effort: 'default', reach: loop.reach,
+				userImages: this.noImages ? undefined : loop.userImages,
+				maxSteps: maxTurns, timeLimitMs: budget.timeLeftMs(),
+				maxInputChars: loop.maxInputChars, toolResultLimit: loop.toolResultLimit,
+				longRun: { contextTokens: loop.longRun?.contextTokens, ...(tools.length ? { wrapUp: { fraction: 0.85, reserveSteps: 1, toolsOffAtStepsLeft: 1 } } : {}) },
+				// what the loop says itself (close to the limit, tools off) asks for a "final answer"
+				languageRule: JSON_ONLY
+			}, {
+				// one more turn for the corrected answer; when that cannot be used either, it is over
+				stepLimit: () => refused < 2 ? maxTurns + refused : 0,
+				tokenLimit: () => budget.tokenLimitFor(inBudget),
+				invokeTool: async (call, tk) => tools.some(t => t.name === call.name) ? host.read(callInJob(call), tk) : { text: NOT_A_READ_TOOL, isError: true, blocked: NOT_A_READ_TOOL },
+				onEvent: e => {
+					if (e.kind === 'usage') {
+						budget.addTokens(e.usage, inBudget);
+					} else if (e.kind === 'tool_result') {
+						seen.push(e.outcome.text);
+					}
+					screen.onEvent(e.kind === 'tool_call' || e.kind === 'tool_result' ? { ...e, call: callInJob(e.call) } : e, place);
+				},
+				onAnswer: (answer, left) => {
+					text = answer;
+					const got = readReply(o, answer);
+					value = got.value;
+					problem = got.problem;
+					if (problem === undefined) {
+						return undefined;
+					}
+					refused++;
+					return left.tokensLeft !== 0 ? `Your reply could not be used: ${problem}\n\nReply again with the whole corrected JSON only.` : undefined;
+				}
+			}, token);
+		} finally {
+			screen.dispose();
+		}
+		this.noImages ||= r.notices.includes(IMAGES_NOT_SUPPORTED_NOTICE);
+
+		const error = token.isCancellationRequested ? ROLE_STOPPED : value !== undefined ? undefined : whyNoValue(r, problem);
+		store.add({ e: 'use', role: o.role, what: o.what, task: o.task, on: o.on, model: provider.model, calls: r.steps, input: r.usage.input, output: r.usage.output, ms: Date.now() - startedAt, ...(error !== undefined ? { error } : {}) });
+		return { ...(error !== undefined ? { error } : { value }), text, ...(seen.length ? { seen } : {}), ...(r.unreachable ? { unreachable: true } : {}) };
+	}
+
+	/** `<worker>/<id of the model>`; with a counter when the job had it already. */
+	private newCallId(worker: string, id: string): string {
+		let own = `${worker}/${id}`;
+		for (let n = 2; this.callIds.has(own); n++) {
+			own = `${worker}/${id}#${n}`;
+		}
+		this.callIds.add(own);
+		return own;
+	}
+}
+
+/** The value of an answer, or what is wrong with it. */
+function readReply<T>(o: IRoleAsk<T>, text: string): { readonly value?: T; readonly problem?: string } {
+	const json = jsonObjectIn(text);
+	if (!json) {
+		return { problem: whyNoJson(text) };
+	}
+	try {
+		const got = o.read(json, text);
+		return typeof got === 'string' ? { problem: got } : { value: got };
+	} catch (err) {
+		// a field of a kind the reader did not expect
+		return { problem: `it does not have the fields as described (${errorText(err)}).` };
+	}
+}
+
+/** What the model must know to write it right: jsonObjectIn() only says that there is none. */
+function whyNoJson(text: string): string {
+	const said = text.replace(/<think>[\s\S]*?<\/think>/gi, '');
+	const start = said.indexOf('{');
+	if (start < 0) {
+		return said.trim() ? 'there is no JSON object in it.' : 'it was empty.';
+	}
+	try {
+		JSON.parse(said.slice(start, said.lastIndexOf('}') + 1));
+	} catch (err) {
+		return `it is not valid JSON (${errorText(err)}).`;
+	}
+	return 'it is not one JSON object.';
+}
+
+function whyNoValue(r: IAgentLoopResult, problem: string | undefined): string {
+	switch (r.stopReason) {
+		case 'error': return r.error || describeStopReason('error');
+		case 'done':
+		case 'max_steps': return problem !== undefined ? `The reply could not be used: ${problem}` : `No reply after ${r.steps} turns.`;
+		default: return describeStopReason(r.stopReason);
+	}
+}
+
+function errorText(err: unknown): string {
+	return err instanceof Error ? err.message : String(err);
+}

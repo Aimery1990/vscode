@@ -357,6 +357,16 @@ export interface IAgentAnswerReply {
 	readonly falseClaim?: string;
 }
 
+/** AI-07: what the caller says after the tool calls of a turn (`onTurnEnd`). */
+export interface IAgentTurnEnd {
+	/** A text for the model, read with its next turn. */
+	readonly say?: string;
+	/** The loop ends now, with `done` (`say` is not used then: nobody would read it). */
+	readonly stop?: boolean;
+	/** Tokens of model calls the caller made meanwhile, counted toward the run like a tool's sub-tasks. */
+	readonly subUsage?: Readonly<Record<string, IAgentUsage>>;
+}
+
 /** CI-247: the caller's count of calls that brought nothing new (NoProgressTracker, RepeatedFileReads). */
 export interface INoProgressHost {
 	/** Checked after every step: the repeated calls when they are a stall, else undefined. */
@@ -390,6 +400,8 @@ export interface IAgentLoopCallbacks {
 	 * builds a workflow.
 	 */
 	stepLimit?(): number | undefined;
+	/** AI-07: the token limit now, when several loops share one (asked wherever the limit is looked at); undefined: `maxTotalTokens`. */
+	tokenLimit?(): number | undefined;
 	/** CI-247: the caller counts the calls that bring nothing new; the loop then changes the approach. */
 	readonly noProgress?: INoProgressHost;
 	/**
@@ -408,6 +420,12 @@ export interface IAgentLoopCallbacks {
 	onItemFinished?(item: string): Promise<IRestoreKept | undefined>;
 	/** CI-259: the files the run changed that are not committed; asked only when the task asks for commits. */
 	notCommitted?(): Promise<readonly string[]>;
+	/**
+	 * AI-07: the tool calls of a turn ended (also when all of them were refused), their results are in the conversation and
+	 * the run goes on: not after a final outcome, a used up token limit or Stop. Before `onStepDone`. When it fails, the
+	 * run goes on with a notice.
+	 */
+	onTurnEnd?(turn: number, token: CancellationToken): Promise<IAgentTurnEnd | undefined>;
 	/** CI-248: a step ended (its tool calls ran) and the run goes on. `state` gives, when called, what a run that stops now would leave. */
 	onStepDone?(state: () => IAgentLoopState): void;
 	/** CI-264: masks a text of the conversation for what is saved (`recentSaved`); undefined: nothing is masked. */

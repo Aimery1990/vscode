@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, GOAL_NOT_REACHED_TOOL, IAgentLoopCallbacks, IAgentLoopProgress, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IAgentUsage, redactSecret } from '../common/agentLoop.js';
+import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, GOAL_NOT_REACHED_TOOL, IAgentLoopCallbacks, IAgentLoopProgress, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IAgentTurnEnd, IAgentUsage, redactSecret } from '../common/agentLoop.js';
 import { timeout } from '../../../../base/common/async.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { applyDelivery } from '../common/deliveryState.js';
@@ -160,6 +160,13 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	const total = (): IAgentUsage => ({ input, output, ...(cached ? { cached } : {}), ...(estimated ? { estimated: true } : {}) });
 	/** CI-191: the tokens that count toward the limit (cached input counts less, see tokensTowardLimit). */
 	const counted = () => tokensTowardLimit({ input, output, cached });
+	/** AI-07: loops that share a token limit ask for it anew every time: the others use it up meanwhile. */
+	const maxTokens = (): number | undefined => callbacks.tokenLimit?.() ?? request.maxTotalTokens;
+	/** What is left of the token limit now (undefined: no limit). */
+	const tokensLeft = (): number | undefined => {
+		const max = maxTokens();
+		return max !== undefined ? Math.max(0, max - counted()) : undefined;
+	};
 	// CI-148: the request size limit of this model and the tool result cap
 	// CI-247: they follow the context size of a model on the user's own server, when it is known
 	const contextTokens = long?.contextTokens;
@@ -530,7 +537,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		switch (limit) {
 			case 'steps': return `${Math.max(0, maxSteps - steps - subSteps)} steps`;
 			case 'tokens': {
-				const left = Math.max(0, (request.maxTotalTokens ?? 0) - counted());
+				const left = tokensLeft() ?? 0;
 				return `about ${left >= 1000000 ? `${(left / 1000000).toFixed(1)}M` : left >= 1000 ? `${Math.round(left / 1000)}k` : left} tokens`;
 			}
 			case 'time': return `${Math.max(0, Math.round(((request.timeLimitMs ?? 0) - (Date.now() - startedAt)) / 1000))} seconds`;
@@ -561,7 +568,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			if (long?.wrapUp && !wrappedUp && steps > 0) {
 				// CI-191: close to a limit: the model is told to stop investigating and deliver what it has
 				const elapsedMs = Date.now() - startedAt;
-				const limit = wrapUpDue({ steps: steps + subSteps, maxSteps, tokens: counted(), maxTokens: request.maxTotalTokens, lastStepTokens, elapsedMs, timeLimitMs: request.timeLimitMs, avgStepMs: elapsedMs / steps }, long.wrapUp);
+				const limit = wrapUpDue({ steps: steps + subSteps, maxSteps, tokens: counted(), maxTokens: maxTokens(), lastStepTokens, elapsedMs, timeLimitMs: request.timeLimitMs, avgStepMs: elapsedMs / steps }, long.wrapUp);
 				if (limit) {
 					wrappedUp = limit;
 					wrapUpText = lang(wrapUpMessage(limit, leftOf(limit, maxSteps), long.wrapUp.extra));
@@ -699,8 +706,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					try {
 						// CI-247: nothing is left to try: the checks may note what is missing, not send it back to work
 						const stepsLeft = nothingLeft ? 0 : Number.isFinite(maxSteps) ? Math.max(0, maxSteps - steps - subSteps) : undefined;
-						const tokensLeft = request.maxTotalTokens !== undefined ? Math.max(0, request.maxTotalTokens - counted()) : undefined;
-						const r = await callbacks.onAnswer(answerText, { ...(stepsLeft !== undefined ? { stepsLeft } : {}), ...(tokensLeft !== undefined ? { tokensLeft } : {}) }, cts.token);
+						const tokens = tokensLeft();
+						const r = await callbacks.onAnswer(answerText, { ...(stepsLeft !== undefined ? { stepsLeft } : {}), ...(tokens !== undefined ? { tokensLeft: tokens } : {}) }, cts.token);
 						reply = typeof r === 'string' ? { retry: r } : (r ?? {});
 					} catch {
 						reply = {};
@@ -815,8 +822,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					try {
 						// CI-193: what is left of the limits (a sub-task stays inside them)
 						const stepsLeft = Number.isFinite(maxSteps) ? Math.max(0, Math.floor((maxSteps - steps - subSteps) / share)) : undefined;
-						const tokensLeft = request.maxTotalTokens !== undefined ? Math.max(0, Math.floor((request.maxTotalTokens - counted()) / share)) : undefined;
-						outcome = await callbacks.invokeTool(call, cts.token, { ...(stepsLeft !== undefined ? { stepsLeft } : {}), ...(tokensLeft !== undefined ? { tokensLeft } : {}) });
+						const tokens = tokensLeft();
+						outcome = await callbacks.invokeTool(call, cts.token, { ...(stepsLeft !== undefined ? { stepsLeft } : {}), ...(tokens !== undefined ? { tokensLeft: Math.floor(tokens / share) } : {}) });
 					} catch (err) {
 						outcome = { text: `Tool execution error: ${err instanceof Error ? err.message : String(err)}`, isError: true };
 					}
@@ -918,9 +925,36 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				stopReason = stoppedReason();
 				break;
 			}
-			if (request.maxTotalTokens !== undefined && counted() >= request.maxTotalTokens) {
+			if (tokensLeft() === 0) {
 				stopReason = 'token_budget';
 				break;
+			}
+			if (callbacks.onTurnEnd) {
+				let end: IAgentTurnEnd | undefined;
+				try {
+					end = await callbacks.onTurnEnd(step, cts.token);
+				} catch (err) {
+					if (!cts.token.isCancellationRequested) {
+						notice(`The check after a step failed, so the work goes on without it.\n\nOriginal error: ${errorText(err)}`);
+					}
+				}
+				addSubUsage(end?.subUsage, step);
+				if (cts.token.isCancellationRequested) {
+					stopReason = stoppedReason();
+					break;
+				}
+				if (end?.stop) {
+					stopReason = 'done';
+					break;
+				}
+				if (end?.say) {
+					addUserMessage(end.say);
+				}
+				if (tokensLeft() === 0) {
+					// its own model calls, or loops that share the limit, used up the rest meanwhile
+					stopReason = 'token_budget';
+					break;
+				}
 			}
 			callbacks.onStepDone?.(() => ({ progress: progressNow(rounds ? tracker?.resumeState(saveAs) : undefined), steps, toolCalls, usage: total() }));
 		}
