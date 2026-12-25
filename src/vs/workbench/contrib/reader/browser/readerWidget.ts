@@ -263,6 +263,15 @@ export class ReaderWidget extends Disposable {
 		}
 		this.audioPlayers = [];
 		this.chatHostWidget.dispose();
+		// take this card out of the dev-handle list so a closed Reader does not stay referenced in
+		// memory (ticket DEMOW-0132 item 2); the list only ever holds the cards that are open
+		const w = mainWindow as Window & { __readerWidgets?: ReaderWidget[] };
+		if (w.__readerWidgets) {
+			const idx = w.__readerWidgets.indexOf(this);
+			if (idx >= 0) {
+				w.__readerWidgets.splice(idx, 1);
+			}
+		}
 		super.dispose();
 	}
 
