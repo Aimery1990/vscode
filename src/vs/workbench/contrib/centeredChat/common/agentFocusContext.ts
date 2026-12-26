@@ -168,6 +168,8 @@ export function describeSelectionChip(sel: IAgentFocusSelection, ticketId: strin
 	return parts.join(' + ');
 }
 
+const FOCUS_CONTEXT_HEAD = '[Focus context: what the user is looking at (the chips above the input)]';
+
 /**
  * The structured context sent with a message (after the user's words): the tab and the selection as JSON. Undefined
  * when there is neither.
@@ -203,7 +205,18 @@ export function buildFocusContextBlock(tab: IAgentTabFocus | undefined, sel: IAg
 			ctx.selection = { kind: 'board', tickets: sel.tickets.map(t => ({ ticket_id: t.id, ...(t.title ? { title: t.title } : {}) })) };
 		}
 	}
-	return `[Focus context: what the user is looking at (the chips above the input)]\n${JSON.stringify(ctx)}`;
+	return `${FOCUS_CONTEXT_HEAD}\n${JSON.stringify(ctx)}`;
+}
+
+/** UI-232: a message as the user wrote it: without the block above, which is for the AI only (the chips say it in words). */
+export function withoutFocusContext(content: string): string {
+	const at = content.lastIndexOf(`${FOCUS_CONTEXT_HEAD}\n{"`);
+	if (at < 0) {
+		return content;
+	}
+	// (its JSON is one line; what follows it is kept)
+	const end = content.indexOf('\n', at + FOCUS_CONTEXT_HEAD.length + 1);
+	return content.slice(0, at).trimEnd() + (end < 0 ? '' : content.slice(end));
 }
 
 /**
