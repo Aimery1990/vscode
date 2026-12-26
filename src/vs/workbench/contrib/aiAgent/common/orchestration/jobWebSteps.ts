@@ -78,7 +78,7 @@ function nowOf({ job, events, startedAt }: IWebJob, at: number): IWebNow[] {
 		const text = place ? `${place}: ${words}` : words.charAt(0).toUpperCase() + words.slice(1);
 		return { text, ...(since === undefined ? {} : { ms: Math.max(0, at - since) }), ...(what ? { what } : {}) };
 	};
-	const whole = beginningNow(job, events, startedAt) ?? jobNow(job);
+	const whole = beginningNow(job, events, startedAt) ?? jobNow(job, events);
 	const replies = repliesOf(job);
 	const several = job.tasks.length > 1;
 	const planning = job.tasks.filter(t => t.state === 'analyzing' && !childrenOf(job, t.id).length)
