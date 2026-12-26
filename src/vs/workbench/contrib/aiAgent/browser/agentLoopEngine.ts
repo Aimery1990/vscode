@@ -18,7 +18,7 @@ import { buildPlanRequest, buildReplanRequest, IIntentResume, IntentTracker, isC
 import { commitReminder } from '../common/restorePoints.js';
 import { buildStepCheckRequest, parseStepCheckReply, STEP_CHECK_SYSTEM_PROMPT } from '../common/stepCheck.js';
 import { AGENT_TOOL_RESULT_MAX_CHARS, agentInputCharLimit, INPUT_TOO_LONG_MESSAGE, isInputTooLongError, prepareToolResultForModel } from '../common/toolResultFit.js';
-import { isModelUnreachable, IReachState, ModelUnreachableError, nextReachWait, unreachableSentence, unreachableWhat } from '../common/modelReach.js';
+import { isModelUnreachable, IReachState, ModelUnreachableError, nextReachWait, SilentModelError, unreachableSentence, unreachableWhat } from '../common/modelReach.js';
 import { createLlmAdapter } from './llmProviders/createLlmAdapter.js';
 import { ILlmAdapter, ILlmTransport, IModelTurn, ITurnContext, LlmHttpError } from './llmProviders/llmHttp.js';
 
@@ -37,6 +37,9 @@ class InputTooLongError extends Error {
 		super(INPUT_TOO_LONG_MESSAGE);
 	}
 }
+
+/** AI-37: a wait that took so much longer than it was set to: the computer slept. */
+const ASLEEP_MS = 30_000;
 
 /** Rough token count of a text (when a provider reports none). */
 function estimateTokens(text: string): number {
@@ -157,6 +160,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	let emptyAnswer = false;
 	/** AI-37: the reply before this one went round and round and was ended. */
 	let wentRound = false;
+	/** AI-37: after such a reply it was told once more to go on (each time replies go round again anew). */
+	let toldToGoOn = false;
 	let stopReason: AgentStopReason | undefined;
 	let unreachable = false;
 	let error: string | undefined;
@@ -290,10 +295,11 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	};
 
 	/**
-	 * UI-212: one model call; a model that cannot be reached is tried again (request.reach) while nothing of its answer
-	 * has arrived. Only this call is made again: its tools have not run yet. Without a policy the error is thrown as it is.
+	 * UI-212: one model call; a model that cannot be reached is tried again (request.reach). Only this call is made again:
+	 * its tools have not run yet, and what came of a reply that broke off is dropped (AI-37). Without a policy the error is
+	 * thrown as it is.
 	 */
-	const callModel = async (to: ILlmAdapter, ctx: Omit<ITurnContext, 'token'>): Promise<IModelTurn> => {
+	const callModel = async (to: ILlmAdapter, ctx: Omit<ITurnContext, 'token'> & { onDropped?(): void }): Promise<IModelTurn> => {
 		let failed = 0;
 		let since = 0;
 		let what = '';
@@ -304,24 +310,31 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		for (; ;) {
 			let began = false;
 			let thought = false;
+			let away = failed > 0;
+			/** It answers again: said with the first piece of the reply, for it may be written for minutes. */
+			const isThere = () => {
+				if (away) {
+					away = false;
+					report('reached');
+				}
+			};
 			try {
 				const turn = await to.runTurn({
 					token: cts.token,
-					onText: t => { began = true; ctx.onText(t); },
+					onText: t => { began = true; isThere(); ctx.onText(t); },
 					// (thoughts are no part of the answer yet: when they used up its room, the same step is asked for once more)
-					onThinking: t => { ctx.onThinking(lost ? `\n\n${t}` : t); lost = false; thought = true; },
+					onThinking: t => { isThere(); ctx.onThinking(lost ? `\n\n${t}` : t); lost = false; thought = true; },
 					onNotice: t => ctx.onNotice(t),
-					onWriting: (part, chars) => { began ||= part !== 'thinking'; ctx.onWriting?.(part, chars); }
+					onWriting: (part, chars) => { began ||= part !== 'thinking'; isThere(); ctx.onWriting?.(part, chars); }
 				});
-				if (failed) {
-					report('reached');
-				}
+				isThere();
 				return turn;
 			} catch (err) {
-				const status = err instanceof LlmHttpError ? err.status : undefined;
-				if (!request.reach || cts.token.isCancellationRequested || !isModelUnreachable(err instanceof Error ? err.message : String(err), status)) {
-					if (failed && !cts.token.isCancellationRequested) {
-						report('reached');
+				const silent = err instanceof SilentModelError;
+				const status = err instanceof LlmHttpError ? err.status : silent ? 0 : undefined;
+				if (!request.reach || cts.token.isCancellationRequested || !silent && !isModelUnreachable(err instanceof Error ? err.message : String(err), status)) {
+					if (!cts.token.isCancellationRequested) {
+						isThere();
 					}
 					throw err;
 				}
@@ -330,13 +343,20 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				lost ||= thought;
 				what = unreachableWhat(request.provider, status);
 				original = errorText(err);
-				const wait = began ? undefined : nextReachWait(request.reach, failed, Date.now() - since);
+				const wait = nextReachWait(request.reach, failed, Date.now() - since);
 				if (wait === undefined) {
 					report('gave_up');
 					throw new ModelUnreachableError(unreachableSentence(what, status), original);
 				}
-				report('waiting', Date.now() + wait);
+				if (began) {
+					ctx.onDropped?.();
+				}
+				const next = Date.now() + wait;
+				report('waiting', next);
 				await timeout(wait, cts.token);
+				// (the computer slept meanwhile: that is no time in which it was tried)
+				const asleep = Date.now() - next;
+				since += asleep > ASLEEP_MS ? asleep : 0;
 				report('trying', Date.now());
 			}
 		}
@@ -665,7 +685,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				onText: (text: string) => emit({ kind: 'text_delta', step, text }),
 				onThinking: (text: string) => emit({ kind: 'thinking', step, text }),
 				onNotice: notice,
-				onWriting: reply.came
+				onWriting: reply.came,
+				onDropped: () => emit({ kind: 'reply_dropped', step })
 			};
 			let turn: IModelTurn;
 			try {
@@ -713,18 +734,22 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			countFor(request.provider.model, stepUsage);
 			emit({ kind: 'usage', step, usage: stepUsage, total: total(), model: request.provider.model, byModel: { ...byModel } });
 			if (turn.endless) {
-				// AI-37: it is asked for once more, with a word about it; the second time in a row it is a reply that says nothing
-				const text = endlessReplyNotice(wentRound);
+				// AI-37: it is asked for once more, with a word about it; the second time in a row it says no more than what came before it
+				const { part, chars, says, before } = turn.endless;
+				// (a run that used tools is told once more to go on; when nothing more follows, what it said has to do)
+				const kept = wentRound && (toolCalls === 0 || toolsOff || toldToGoOn) ? before?.trim() : undefined;
+				const text = endlessReplyNotice(wentRound, !!kept);
+				emit({ kind: 'reply_dropped', step, because: text, ...(kept ? { kept } : {}) });
 				notices.push(...notices.includes(text) ? [] : [text]);
-				const { part, chars, says } = turn.endless;
 				emit({ kind: 'notice', text, repeats: { part, chars, says } });
 				if (!wentRound) {
 					wentRound = true;
-					addUserMessage(lang(endlessReplyMessage(turn.endless.says)));
+					addUserMessage(lang(endlessReplyMessage(says)));
 					continue;
 				}
+				turn = kept ? { ...turn, text: kept } : turn;
 			} else {
-				wentRound = false;
+				wentRound = toldToGoOn = false;
 			}
 			const asked: { name: string; args: unknown; running?: boolean; protected?: boolean }[] = turn.toolCalls.map(c => ({ name: c.name, args: c.argsProblem ? c.argsProblem.raw : c.args, running: true }));
 			if (turn.text || turn.toolCalls.length > 0) {
@@ -792,8 +817,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					// CI-165: a reply with no text and no tool call after the run used tools is not an answer (the model
 					// stopped mid-task): it is told once to go on; a second empty reply ends the run, and the caller says so
 					if (!turn.text.trim() && toolCalls > 0) {
-						if (!nudged) {
+						if (!nudged || wentRound && !toldToGoOn) {
 							nudged = true;
+							toldToGoOn = wentRound;
 							addUserMessage(lang(EMPTY_ANSWER_NUDGE));
 							continue;
 						}
@@ -807,6 +833,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				// CI-214: sent back to work with tools and a plan: the message also says to keep filling the step fields
 				// CI-247: answers sent back again and again are a stall like any other
 				const change = await nextApproach();
+				toldToGoOn = wentRound;
 				addUserMessage([tracker && reply.backToTools ? `${retry}\n\n${tracker.fieldsReminder()}` : retry, change].filter(t => !!t).join('\n\n'));
 				continue;
 			}

@@ -9,6 +9,7 @@ import { listenStream } from '../../../../../base/common/stream.js';
 import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
 import { AgentRequestEffort, IAgentHistoryMessage, IAgentImage, IAgentLoopProvider, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, imagesChars } from '../../common/agentLoop.js';
 import { EndlessReply, IRepeats, ReplyPart } from '../../common/endlessReply.js';
+import { SilentModelError } from '../../common/modelReach.js';
 import { mostPictures, PICTURE_REFUSED_NOTICE, pictureGone, pictureNotTaken, pictureRefused, PICTURES_IN_TALK } from '../../common/pictures.js';
 import { parseToolArguments } from '../../common/toolArgs.js';
 import { ICompactOlderToolResults, IShrinkableText, IShrinkReport, sentLength, shrinkToFit } from '../../common/toolResultFit.js';
@@ -42,11 +43,13 @@ export class LlmHttpError extends Error {
 export function readBody(response: IRequestContext, token: CancellationToken, onChunk?: (text: string) => void): Promise<string> {
 	return new Promise<string>((resolve, reject) => {
 		let body = '';
+		// (a letter can be cut between two pieces)
+		const decoder = new TextDecoder();
 		const store = new DisposableStore();
 		store.add(token.onCancellationRequested(() => { store.dispose(); resolve(body); }));
 		listenStream(response.stream, {
 			onData: (chunk: VSBuffer) => {
-				const text = chunk.toString();
+				const text = decoder.decode(chunk.buffer, { stream: true });
 				body += text;
 				try { onChunk?.(text); } catch { /* a listener problem never breaks the read */ }
 			},
@@ -113,6 +116,26 @@ export function errorMessageFromBody(status: number | undefined, body: string, p
 		}
 	}
 	return detailed ? `HTTP ${status} Error from ${providerName}: ${detailed}` : `HTTP ${status} Error from ${providerName}.`;
+}
+
+/** The words of an error that says the request is wrong or is refused: asked again it gets the same answer. */
+const REFUSED = /invalid_request|bad_?request|context_length|inspection|content_(?:filter|policy)|insufficient_quota|authentication|permission|not_found/i;
+
+/**
+ * AI-37: an error inside a reply that had begun: the rest of it does not come. It is asked for again, but for a request that
+ * is wrong or refused. Undefined: it says nothing (some servers send the field with every piece, empty).
+ */
+export function errorInReply(error: unknown, providerName: string): Error | undefined {
+	const e: Record<string, unknown> = error && typeof error === 'object' ? error as Record<string, unknown> : { message: error };
+	if (!Object.values(e).some(v => typeof v === 'string' ? v.trim() : v)) {
+		return undefined;
+	}
+	const status = Number(e.code || undefined);
+	const text = typeof e.message === 'string' && e.message.trim() ? e.message : JSON.stringify(error);
+	if (status >= 400 && status < 500) {
+		return new LlmHttpError(status, `HTTP ${status} Error from ${providerName}: ${text}`);
+	}
+	return Number.isNaN(status) && REFUSED.test(`${e.code} ${e.type}`) ? new LlmHttpError(undefined, `Error from ${providerName}: ${text}`) : new SilentModelError(`The reply broke off: ${text}`);
 }
 
 export function isHttpOk(response: IRequestContext): boolean {

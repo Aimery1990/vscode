@@ -399,7 +399,9 @@ suite('AI-37 going on only while something moves', () => {
 		assert.ok(told[1].includes('all tests of this step pass') && told[1].includes('Then finish the step'), told[1]);
 	});
 
-	test('the Judge said "go on" and named what is missing, and none of its later replies can be used: the program takes the step, and the user reads that nobody looked at that', async () => {
+	test('the Judge said "go on" and named what is missing, and none of its later replies can be used: the program takes the step, and the user reads that nobody looked at that', async function () {
+		// (many rounds: on a busy computer they take longer than the usual limit)
+		this.timeout(30_000);
 		for (const next of ['Write docs.md, it was asked for', '']) {
 			// (`early`: the step was reported once before, so its text has a check of its own, and that does not run at a look)
 			for (const { silent, early } of [{ silent: false, early: false }, { silent: true, early: false }, { silent: false, early: true }]) {

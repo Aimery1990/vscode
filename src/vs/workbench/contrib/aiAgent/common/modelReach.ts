@@ -10,9 +10,9 @@ import { IAgentLoopProvider } from './agentLoop.js';
  * card says so, and when that does not help the error is one plain sentence (which model, where) followed by the
  * original error, unchanged.
  *
- * Only the model call that failed is made again, and only while nothing of its answer has arrived: the tools run after
- * a whole answer, so no tool action is ever repeated and no text is shown twice. (Thoughts are no answer yet: those of a try
- * that was cut off stay, and the next ones begin after an empty line.)
+ * Only the model call that failed is made again: the tools run after a whole answer, so no tool action is ever repeated.
+ * AI-37: also when its answer had begun: what came of it is dropped (AgentLoopEvent `reply_dropped`). (Thoughts are no
+ * answer: those of a try that was cut off stay, and the next ones begin after an empty line.)
  */
 
 /** How long a run keeps trying a model it cannot reach. */
@@ -60,6 +60,9 @@ const NOT_REACHED = new RegExp([
 /** HTTP answers of a proxy or a server whose model is not ready (restarting, still loading, too many requests at the moment). */
 const NOT_READY_STATUS: readonly (number | undefined)[] = [429, 502, 503, 504];
 
+/** AI-37: a request was ended because no sign of life came: its server is not there any more, or its reply stopped in the middle. */
+export class SilentModelError extends Error { }
+
 /** Whether the model could not be reached (`status`: the HTTP answer, when there was one). */
 export function isModelUnreachable(message: string, status?: number): boolean {
 	return status !== undefined ? NOT_READY_STATUS.includes(status) : NOT_REACHED.test(message);
@@ -71,7 +74,7 @@ export function modelAddress(provider: Pick<IAgentLoopProvider, 'providerId' | '
 	return url.trim().replace(/^(\w+:\/\/)[^/?#]*@/, '$1').replace(/[?#].*$/, '').replace(/\/+$/, '');
 }
 
-/** "Could not reach the model "x" (http://...)" */
+/** "Could not reach the model "x" (http://...)"; with a status (0: it fell silent): "No answer from ..." */
 export function unreachableWhat(provider: Pick<IAgentLoopProvider, 'providerId' | 'baseUrl' | 'model'>, status?: number): string {
 	return `${status !== undefined ? 'No answer from' : 'Could not reach'} the model "${provider.model}" (${modelAddress(provider)})`;
 }
@@ -95,6 +98,9 @@ export function unreachableFrom(result: { readonly unreachable?: boolean; readon
 	const at = result.unreachable && result.error ? result.error.indexOf(ORIGINAL) : -1;
 	return at < 0 ? undefined : new ModelUnreachableError(result.error!.slice(0, at), result.error!.slice(at + ORIGINAL.length));
 }
+
+/** AI-37: said in a chat after the words of an answer that broke off; the answer that is written again follows. */
+export const REPLY_BROKE_OFF = 'The connection to the model was lost here. The answer begins again below.';
 
 const TAKEN_AFTER_MS = 5000;
 const pauseWords = (ms: number) => `${Math.max(1, Math.ceil(ms / 1000))} s`;

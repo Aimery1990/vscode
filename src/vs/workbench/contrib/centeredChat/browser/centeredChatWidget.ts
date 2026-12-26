@@ -18,8 +18,6 @@ import { AccountManagementDialog } from '../../../contrib/accountManagement/brow
 import { renderMarkdown } from '../../../../base/browser/markdownRenderer.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
-import { IRequestService } from '../../../../platform/request/common/request.js';
-import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { disposableTimeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
@@ -29,6 +27,7 @@ import { centralToolGroups, groupsOfTools, slimAgentTool } from '../../aiAgent/c
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { agentCentralChatTools, ANYAGENT_AUTOTEST_BUILD_MODE_ENV, BUILD_WORKFLOWS_BY, BuildWorkflowsBy, effectiveBuildMode, promptForBuildMode, WORKFLOW_CODE_TOOL_ID } from '../common/agentCentralBuildMode.js';
 import { AGENT_CODING_COMPACTION, codingGuidance, codingToolsFor, DELETE_FILE_TOOL, EDIT_FILE_TOOL, ICodingToolContext, isCodingTool, READ_FILE_TOOL, RUN_COMMAND_TOOL, WRITE_FILE_TOOL } from '../../aiAgent/common/codingTools.js';
+import { withBlockClosed } from '../../aiAgent/common/codeBlock.js';
 import { WATCHED_FILES_MAX } from '../../aiAgent/common/fileProgress.js';
 import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { ASK_PERMISSION_GUIDANCE, countdownText, countsDown, decidedAloneLine, decidedAloneSummary, withCountdown, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, foldersToOffer, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, IAskingRun, refusedRun } from '../../aiAgent/common/permissionRequest.js';
@@ -68,6 +67,9 @@ import { SavedJobView } from './agentCentralJobView.js';
 import { AskQueue } from '../../aiAgent/browser/orchestration/askQueue.js';
 import { mayRunCommands } from '../../aiAgent/browser/orchestration/checkCommand.js';
 import { IJobViewHost, JobView } from '../../aiAgent/browser/orchestration/jobView.js';
+import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
+import { modelTransport } from '../../aiAgent/browser/llmProviders/modelTransport.js';
+import { otherWindows } from '../../aiAgent/browser/llmProviders/otherWindows.js';
 import { savedJobOfFile } from '../../aiAgent/browser/orchestration/savedJob.js';
 import { mayWriteFiles, notRunOfRefused, SharedFiles } from '../../aiAgent/browser/orchestration/sharedFiles.js';
 import { startNow } from '../../aiAgent/common/orchestration/jobGraph.js';
@@ -92,7 +94,7 @@ import { AI_BUTTON_PRESS_RULE } from '../../workflowsManager/common/humanDecisio
 import { AGENT_CENTRAL_SUMMARY_DIVIDER_TEXT, AGENT_CENTRAL_SUMMARY_FAILED_TEXT, coveredCount, IChatSummary, IChatSummaryFailure, prepareAgentCentralHistory } from '../common/agentCentralCompression.js';
 import { AgentCentralProgress, IAgentProgressRecord } from '../common/agentCentralProgress.js';
 import { AgentCentralProgressView, IAgentProgressRowCopy } from './agentCentralProgressView.js';
-import { AGENT_CENTRAL_WEB_PROMPT, PROTECTED_CALL_LINE, PROTECTED_TEXT_LINE, quotedLines, webWithoutProtected, IWebChatMemoryLocation, IWebMemoryList, webFolderPath, webMemorySource, IWebChatImageResult, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webFitMessages, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, progressRowCopyTexts, webToolBlockTexts } from '../common/agentCentralWebChat.js';
+import { AGENT_CENTRAL_WEB_PROMPT, PROTECTED_CALL_LINE, PROTECTED_TEXT_LINE, quotedLines, webWithoutProtected, IWebChatMemoryLocation, IWebMemoryList, webFolderPath, webMemorySource, IWebChatImageResult, IWebChatListResult, IWebChatMessage, IWebChatOpenResult, IWebChatPollResult, IWebChatSendResult, webChatCopyText, webChatList, webChatMessagesAfter, webChatSummary, webChatText, webChatWindow, webFitMessages, webImagePlaceholders, webMemoryChangeLines, webMessageId, webProgressWithFullTexts, webSafeText, progressRowCopyTexts, webToolBlockTexts, withoutOpenWord } from '../common/agentCentralWebChat.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { LRUCache } from '../../../../base/common/map.js';
 import { CHAT_REACH, ModelUnreachableError, unreachableFrom } from '../../aiAgent/common/modelReach.js';
@@ -802,7 +804,8 @@ export class CenteredChatWidget extends Disposable {
 	private sentAt = 0;
 	private readonly stopShown = this._register(new MutableDisposable());
 	private activeCts: CancellationTokenSource | null = null;
-	private readonly requestService: IRequestService;
+	/** For requests to a model, through the main process (no CORS there). AI-37: the reply comes while it is written. */
+	private readonly modelRequests: ILlmTransport;
 
 	private activeAttachments: IAttachment[] = [];
 	/** UI-162: the long blocks (by their place in the answer) the user opened with "Show all N lines", per answer */
@@ -883,8 +886,7 @@ export class CenteredChatWidget extends Disposable {
 			this.syncAccessGate();
 		}));
 
-		// Use RequestChannelClient to route all network requests via Electron main process (bypasses browser CORS completely!)
-		this.requestService = new RequestChannelClient(this.mainProcessService.getChannel('request'));
+		this.modelRequests = modelTransport(this.mainProcessService.getChannel('request'), otherWindows());
 
 		// Listen to credential changes to update provider/model options dynamically
 		this._register(this.agentCredentialService.onDidChangeCredentials(() => {
@@ -3789,7 +3791,7 @@ export class CenteredChatWidget extends Disposable {
 				} else {
 					endReason = 'error';
 					failed = err;
-					reply.text += chatErrorText(err);
+					reply.text = withBlockClosed(reply.text) + chatErrorText(err);
 				}
 			} finally {
 				cts.dispose();
@@ -4167,7 +4169,7 @@ export class CenteredChatWidget extends Disposable {
 				messages.pop(); // UI-212: the failed answer it takes the place of
 			}
 			// UI-154: what the computer is doing right now (status line, step rows); UI-160: the rows' whole texts so far
-			messages.push({ id: reply.messageId, role: 'assistant', text: webChatText('assistant', reply.text, home), done: false, progress: webProgressWithFullTexts(reply.progress.toWeb(), reply.text, reply.fullTexts, safe), ...stepCount(reply.intent(), reply.job()?.calls) });
+			messages.push({ id: reply.messageId, role: 'assistant', text: webChatText('assistant', withoutOpenWord(reply.text), home), done: false, progress: webProgressWithFullTexts(reply.progress.toWeb(), reply.text, reply.fullTexts, safe), ...stepCount(reply.intent(), reply.job()?.calls) });
 		}
 		// CI-160: a failed compression is shown on the web above the answer it concerns (the saved answer is not changed)
 		const failure = session.summaryFailure;
@@ -6249,7 +6251,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				endReason = 'error';
 				console.error('Streaming request error:', err);
 				failed = err;
-				fullResponseText += chatErrorText(err);
+				fullResponseText = withBlockClosed(fullResponseText) + chatErrorText(err);
 			}
 		} finally {
 			finished = true;
@@ -6398,7 +6400,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const sayWhy = (request: IPermissionRequest, askToken: CancellationToken) => {
 			if (extras?.wordsProvider) {
 				const task = maskToolText(extras.userWords ?? '');
-				void fillRequestWords(this.requestService, extras.wordsProvider, { request, task, why: maskToolText(request.why ?? outcome?.why ?? ''), language: answerLanguageOf(task) }, askToken);
+				void fillRequestWords(this.modelRequests, extras.wordsProvider, { request, task, why: maskToolText(request.why ?? outcome?.why ?? ''), language: answerLanguageOf(task) }, askToken);
 			}
 		};
 		// CI-222: the memory tools know the chat: where its memory goes, its linked workspace, and how to ask for private ones
@@ -6990,7 +6992,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (!model) {
 			throw new Error('No AI model is set up in Agent Central.');
 		}
-		const result = await runAgentLoop(this.requestService, {
+		const result = await runAgentLoop(this.modelRequests, {
 			// CI-193: a light task: the key's Fast model when the model is chosen automatically
 			provider: this.taskProvider('memory.cleanup', model.cred, chatLoopProvider(model.cred.providerId, model.modelId, model.apiKey || '', model.cred.customUrl)),
 			systemPrompt,
@@ -7776,7 +7778,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			try { exploreFolders = (await this.centralCodingContext(options.chatSessionId)).allowedFolders; } catch { /* no folders */ }
 		}
 		const explore: ICentralAnswerHost['explore'] = routing && think.tools ? {
-			transport: this.requestService,
+			transport: this.modelRequests,
 			routing,
 			tools: allTools,
 			allowedFolders: exploreFolders,
@@ -7894,7 +7896,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				if (!text.trim() || token.isCancellationRequested) {
 					return {};
 				}
-				const run = await runCompletionCheck(this.requestService, routing?.providerFor('agent.check') ?? mainProvider, { goal: prompt, rules: centralCheckContext(options.history), answer: text, did: claimGuard.didList(), ...(language ? { language } : {}) }, token);
+				const run = await runCompletionCheck(this.modelRequests, routing?.providerFor('agent.check') ?? mainProvider, { goal: prompt, rules: centralCheckContext(options.history), answer: text, did: claimGuard.didList(), ...(language ? { language } : {}) }, token);
 				const confirmed = run.verdict ? confirmFalseClaim(run.verdict, text, claimGuard.changeCalls()) : undefined;
 				const verdict = confirmed?.verdict;
 				options.progress?.addCheckRow(run.model, `${completionStepText(verdict, run.error).split('\n')[0]}${confirmed?.ignored ? ` (${FALSE_CLAIM_IGNORED})` : ''}`, !!run.error, run.durationMs);
@@ -7931,7 +7933,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				onToken(`\n\n${centralCheckMissingLine(verdict)}`);
 				return subUsage;
 			};
-			const result = await runAgentLoop(this.requestService, {
+			const result = await runAgentLoop(this.modelRequests, {
 				...loop,
 				provider: mainProvider,
 				userMessage: prompt,
@@ -7980,7 +7982,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					options.extras.job = job;
 				}
 				const { result, unwritten } = await runCentralJob({
-					transport: this.requestService, provider: mainProvider, answer, loop,
+					transport: this.modelRequests, provider: mainProvider, answer, loop,
 					maxSteps: centralMaxSteps,
 					maxWorkers: centralWorkers(this.instantiationService.invokeFunction(a => a.get(IConfigurationService)).getValue<unknown>(CENTRAL_CONCURRENT_TASKS_SETTING)),
 					verifyAnswersByReading: think.plan === 'full',
@@ -8121,7 +8123,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		let text: string | undefined;
 		let error: string | undefined;
 		try {
-			const result = await runAgentLoop(this.requestService, {
+			const result = await runAgentLoop(this.modelRequests, {
 				provider,
 				systemPrompt: CONCLUSION_SYSTEM_PROMPT,
 				userMessage: buildConclusionRequest(question, steps, languageRule),
@@ -8148,7 +8150,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		let text: string | undefined;
 		let error: string | undefined;
 		try {
-			const result = await runAgentLoop(this.requestService, {
+			const result = await runAgentLoop(this.modelRequests, {
 				provider,
 				systemPrompt: rewriteSystemPrompt(lang),
 				userMessage: rewriteRequest(lang, question, answer),
@@ -8182,7 +8184,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const earlier = session.messages.slice(0, question ?? -1);
 		const prepared = await prepareAgentCentralHistory(earlier, session.summary, async (systemPrompt, userMessage, t) => {
 			onSummarizing?.();
-			const result = await runAgentLoop(this.requestService, {
+			const result = await runAgentLoop(this.modelRequests, {
 				provider,
 				systemPrompt,
 				userMessage,

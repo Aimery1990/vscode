@@ -100,6 +100,8 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { AiAgentPermissionId } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from './aiAgentRunTools.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
+import { modelTransport } from '../../aiAgent/browser/llmProviders/modelTransport.js';
+import { otherWindows } from '../../aiAgent/browser/llmProviders/otherWindows.js';
 import { aiAgentValueForGoal, unresolvedCardTitles } from '../../aiAgent/common/aiAgentGoalValues.js';
 import { ISubWorkflowInvocationResult, IWorkflowExecutionService } from '../common/workflowExecutionService.js';
 import { mainWindow } from '../../../../base/browser/window.js';
@@ -6842,7 +6844,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		}
 		return this.instantiationService.invokeFunction(accessor => {
 			try {
-				return new RequestChannelClient(accessor.get(IMainProcessService).getChannel('request'));
+				return modelTransport(accessor.get(IMainProcessService).getChannel('request'), otherWindows());
 			} catch {
 				return accessor.get(IRequestService);
 			}
@@ -7131,11 +7133,12 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		void checkPermissionHint({ credentials: services.credentials, transport: this._aiAgentTransport(), priceOf }, {
 			goal: config.agentGoal, rules: config.agentInstructions, tools: config.agentTools,
 			credentialId: config.targetCredentialId, providerId: config.targetProvider, modelId: config.targetModel, auto: config.agentAutoModel
-		});
+		}, cts.token);
 		// CI-254: every step goes into a log file next to the ticket (or the workflow) while the card runs
 		const logPlace = this._aiAgentRunLogPlace(field.id || fieldLabel, where);
 		const runLog = logPlace && !aiAgentLiveRuns.isRunning(where.cardKey) ? new AiAgentRunLogWriter(logPlace.base, logPlace.folder, !!resume, this.fileService, this.logService, logProtection) : undefined;
 		let record: IAiAgentRunRecord;
+		let stopped = false;
 		try {
 			record = await runAiAgentCard({
 				credentials: services.credentials,
@@ -7228,9 +7231,11 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					onLogProblem: err => this.logService.warn(`[TicketWorkflowRuntime] The log of AI Agent '${fieldLabel}' misses an entry: ${err instanceof Error ? err.message : String(err)}`)
 				} : {})
 			});
+			stopped = record.stopReason === 'cancelled';
 		} finally {
 			mainWindow.clearInterval(poll);
-			cts.dispose();
+			// (Stop on the card ends the run itself: what goes on beside it, like the check above, ends with it)
+			cts.dispose(stopped);
 			// CI-257: also when the run failed before its end (nothing to do after a normal end)
 			await coding?.endCommands?.();
 			await runLog?.end();

@@ -301,6 +301,12 @@ export type AgentLoopEvent =
 	| { readonly kind: 'notice'; readonly text: string; /** AI-37: it is about a reply that was ended, for it went round */ readonly repeats?: IRepeats }
 	/** UI-212: the model cannot be reached; the same call is tried again (IReachPolicy), or it answers again. */
 	| { readonly kind: 'reach'; readonly step: number; readonly reach: IReachState }
+	/**
+	 * AI-37: what came of the reply of this step so far is no part of the run. The connection was lost while it came, and the
+	 * same request is sent again; or (`because`, for the user) it was ended, for it went round. `kept`: what it said before
+	 * that is the reply now.
+	 */
+	| { readonly kind: 'reply_dropped'; readonly step: number; readonly because?: string; readonly kept?: string }
 	/** CI-254: a call that was not taken (its step fields are missing, items are left): the model gets `text`; no step of the run */
 	| { readonly kind: 'sent_back'; readonly step: number; readonly call: IAgentToolCall; readonly text: string }
 	/** UI-188: the plan and its timeline changed (a copy of it) */
@@ -347,11 +353,11 @@ export interface IAgentLoopResult {
 export const EMPTY_ANSWER_NUDGE = 'You stopped without giving an answer. Continue the task: call the tools you still need, or give your final answer to the user now.';
 
 /** AI-37: said to a model whose last reply went round and round and was ended. */
-export const endlessReplyMessage = (says: string) => `Your last reply was stopped, for it only said the same again and again${says ? `, at the end: "${says}"` : ''}. Nothing of it was used. Go on from where you were before it, and come to the point in few words. When a file really needs many lines like that, let a program write them.`;
+export const endlessReplyMessage = (says: string) => `Your last reply was stopped, for it only said the same again and again${says ? `: "${says}"` : ''}. Nothing of it was used. Go on from where you were before it, and come to the point in few words. When a file really needs many lines like that, let a program write them.`;
 
 /** The same for the user. */
-export const endlessReplyNotice = (again: boolean) => again
-	? 'The reply of the AI repeated itself without end once more. It was stopped and counts as no reply.'
+export const endlessReplyNotice = (again: boolean, kept?: boolean) => again
+	? `The reply of the AI repeated itself without end once more. It was stopped${kept ? ', and what it said before that is its answer.' : ' and counts as no reply.'}`
 	: 'The reply of the AI repeated itself without end. It was stopped and asked for once more.';
 
 /** CI-165: the notice of a run that ended with an empty answer twice. */

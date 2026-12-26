@@ -316,4 +316,51 @@ suite('AI-07 two conversations in one answer of Agent Central', () => {
 		assert.deepStrictEqual([splitAnswerAndSteps(shown.text).answer.trim(), fullTexts.map(t => t.full), progress.step, done.map(d => d.name)], ['The answer.', [broken.argsProblem!.raw], 3, ['anyagent_read_file']]);
 		assert.strictEqual(only.did().list, '1. Read with anyagent_read_file: succeeded\n2. Read with anyagent_read_file: succeeded\n3. Called anyagent_edit_file: not run (nothing changed): Not run');
 	});
+
+	test('AI-37: a reply that went round is not in the answer, the sentence about it only as long as nothing follows; one that broke off stays until the whole one is there', () => {
+		const ROUND = 'I will check the window again. '.repeat(700);
+		const start = (place?: { readonly answers?: boolean }) => {
+			const w = open();
+			const send = (e: AgentLoopEvent) => w.a.onEvent(e, place);
+			return { ...w, send, saved: () => w.claimGuard.finishAnswer(w.shown.text) };
+		};
+		const once = start();
+		says(once.a, 1, ROUND);
+		once.send({ kind: 'reply_dropped', step: 1, because: 'It repeated itself.' });
+		assert.strictEqual(once.shown.text, '\n\n*It repeated itself.*\n\n');
+		says(once.a, 2, 'All is there.');
+		assert.strictEqual(once.saved(), '\n\nAll is there.'.trimStart());
+
+		// twice: what it said before that is the answer, with the sentence under it; nothing at all: the sentence alone
+		for (const [kept, saved] of [['All is there.', 'All is there.\n\n*Once more.*'], [undefined, '*Once more.*']] as const) {
+			const twice = start();
+			for (const because of ['It repeated itself.', 'Once more.']) {
+				says(twice.a, 1, kept ? ROUND : '');
+				twice.send({ kind: 'reply_dropped', step: 1, because, ...(because === 'Once more.' && kept ? { kept } : {}) });
+			}
+			assert.strictEqual(twice.saved().trim(), saved);
+		}
+
+		// (what it kept ends inside a block of code: the sentence is no code)
+		const code = start();
+		says(code.a, 1, '```html\n<table>\n');
+		code.send({ kind: 'reply_dropped', step: 1, because: 'Once more.', kept: '```html\n<table>' });
+		assert.strictEqual(code.shown.text, '```html\n<table>\n```\n\n*Once more.*\n\n');
+
+		// in a job its view says why; what it kept is the answer that is replaced by the next one
+		const job = start({ answers: true });
+		says(job.a, 1, ROUND, { answers: true });
+		job.send({ kind: 'reply_dropped', step: 1, because: 'It repeated itself.', kept: 'Half of it is there.' });
+		assert.strictEqual(job.shown.text, 'Half of it is there.');
+		says(job.a, 2, 'All is there.', { answers: true });
+		assert.strictEqual(job.saved(), 'All is there.');
+
+		// the connection broke inside a block of code: what is under it is no code
+		const broke = start();
+		says(broke.a, 1, 'Look:\n```js\nlet a;');
+		broke.send({ kind: 'reply_dropped', step: 1 });
+		assert.ok(/^Look:\n```js\nlet a;\n```\n\n\*[^`]+\*\n\n$/.test(broke.shown.text), broke.shown.text);
+		broke.send({ kind: 'text_delta', step: 1, text: 'Look:\n```js\nlet a = 1;\n```\n' });
+		assert.strictEqual(broke.saved(), 'Look:\n```js\nlet a = 1;\n```\n');
+	});
 });

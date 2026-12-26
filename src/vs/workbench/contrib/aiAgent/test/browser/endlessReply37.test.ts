@@ -63,9 +63,39 @@ suite('AI-37 endless replies in a run', () => {
 		// (a run that used tools is told once that it said nothing)
 		assert.deepStrictEqual([twice.result.finalText, twice.result.notices, twice.sent.length], ['All is there.', [endlessReplyNotice(false), endlessReplyNotice(true)], 4]);
 		const first = await run([{ text: ROUND }, { text: ROUND }, { text: 'Nobody asks for this one.' }]);
-		assert.deepStrictEqual([first.result.finalText, first.result.stopReason, first.sent.length], ['', 'done', 2]);
+		assert.deepStrictEqual([first.result.finalText, first.result.stopReason, first.sent.length], ['I will check the window again.', 'done', 2]);
 		const apart = await run([{ text: ROUND }, { tools: [{ name: 'write_file', args: { path: 'a' } }] }, { text: ROUND }, { text: 'All is there.' }]);
 		assert.deepStrictEqual([apart.result.finalText, apart.result.notices, apart.events.filter(e => e.kind === 'notice').length], ['All is there.', [endlessReplyNotice(false)], 2]);
+	});
+
+	test('a right answer that never stops: the first time it is asked for once more, the second time what it said is the answer, and the user is told', async () => {
+		const ANSWER = 'All three files are there: a.txt, b.txt and c.txt.', reply = { text: `${ANSWER}${'<|im_end|>\n'.repeat(9000)}` };
+		const kept = `${ANSWER}<|im_end|>`;
+		const { result, events } = await run([reply, reply]);
+		assert.deepStrictEqual([result.finalText, result.stopReason, result.notices], [kept, 'done', [endlessReplyNotice(false), endlessReplyNotice(true, true)]]);
+		assert.deepStrictEqual(events.filter(e => e.kind === 'reply_dropped').map(e => [e.because, e.kept]), [[endlessReplyNotice(false), undefined], [endlessReplyNotice(true, true), kept]]);
+		// a run that used tools is told to go on first: these words may only announce the next step
+		const worked = await run([{ tools: [{ name: 'write_file', args: { path: 'a' } }] }, reply, reply, reply]);
+		assert.deepStrictEqual([worked.result.finalText, worked.result.emptyAnswer, worked.sent.length], [kept, undefined, 4]);
+		// (told to go on for another reason, long before: that does not count)
+		const next = { text: 'Now I will write the second file. '.repeat(3000) }, call = { tools: [{ name: 'write_file', args: { path: 'a' } }] };
+		const later = await run([call, { text: '' }, call, next, next, call, { text: 'Finished all.' }]);
+		assert.deepStrictEqual([later.result.finalText, later.ran.length, later.sent.length], ['Finished all.', 3, 7]);
+		// (without its tools it cannot go on: what it said is the answer at once)
+		const last = await run([call, call, reply, reply], chat, { maxSteps: 4, longRun: { wrapUp: { fraction: 0.5, reserveSteps: 2, toolsOffAtStepsLeft: 2 } } });
+		assert.deepStrictEqual([last.result.finalText, last.result.stopReason, last.sent.length], [kept, 'done', 4]);
+		// what it only thought is no answer
+		const thought = await run([{ thinking: ROUND }, { thinking: ROUND }]);
+		assert.deepStrictEqual([thought.result.finalText, thought.result.notices.at(-1)], ['', endlessReplyNotice(true)]);
+	});
+
+	test('an answer that is checked and sent back for being empty: that is a word to go on too', async () => {
+		const reply = { text: `{"ok": true}${'<|im_end|>\n'.repeat(9000)}` };
+		const transport = new FakeLlmTransport([{ tools: [{ name: 'read_file', args: { path: 'a' } }] }, reply, reply, reply, { text: 'Nobody asks for this one.' }], { live: true });
+		const result = await runAgentLoop(transport, { provider: chat, systemPrompt: 'SYS', userMessage: 'GOAL', tools, effort: 'default', maxSteps: 10 }, {
+			invokeTool: async () => ({ text: 'ok' }), onAnswer: async text => text ? {} : { retry: 'It was empty.' }
+		}, CancellationToken.None);
+		assert.deepStrictEqual([result.finalText, transport.requests.length], ['{"ok": true}<|im_end|>', 4]);
 	});
 
 	/** A server that writes on and on until the request is ended. `field`: where it puts what the model thinks. */

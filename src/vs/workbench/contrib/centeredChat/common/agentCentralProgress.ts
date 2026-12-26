@@ -334,6 +334,13 @@ export class AgentCentralProgress {
 		return this.savedSteps ?? this.step;
 	}
 
+	/** A whole reply came after it could not be reached: the next time it is away has a row of its own. */
+	private modelIsBack(): void {
+		if (this.reachRow?.state === 'ok') {
+			this.reachRow = undefined;
+		}
+	}
+
 	private modelRow(step: number): IAgentStepRow | undefined {
 		for (let i = this.rows.length - 1; i >= 0; i--) {
 			if (this.rows[i].kind === 'model' && this.rows[i].step === step) {
@@ -362,6 +369,7 @@ export class AgentCentralProgress {
 				this.activity = 'waiting';
 				this.currentTool = undefined;
 				this.rows.push({ kind: 'model', step: e.step, at: this.elapsedAt(), state: 'running' });
+				this.modelIsBack();
 				break;
 			case 'thinking': {
 				if (!e.text) {
@@ -372,6 +380,16 @@ export class AgentCentralProgress {
 				const row = this.modelRow(e.step);
 				if (row) {
 					row.thought = true;
+				}
+				break;
+			}
+			case 'reply_dropped': {
+				this.activity = 'waiting';
+				this.thinking.delete(e.step);
+				const row = this.modelRow(e.step);
+				if (row) {
+					row.thought = undefined;
+					row.wrote = e.kept ? true : undefined;
 				}
 				break;
 			}
@@ -387,7 +405,7 @@ export class AgentCentralProgress {
 				break;
 			}
 			case 'reach': {
-				// one row for the whole time the model is away; its Copy has the original error
+				// one row for the whole time the model is away, also when its replies break off again (AI-37); its Copy has the original error
 				const r = e.reach;
 				const over = r.state === 'reached' || r.state === 'gave_up';
 				if (!this.reachRow) {
@@ -397,15 +415,20 @@ export class AgentCentralProgress {
 				const row = this.reachRow;
 				row.label = reachStepText(r, this.now());
 				row.detail = `${row.label}\n\nOriginal error: ${r.error}`;
+				row.state = !over ? 'running' : r.state === 'reached' ? 'ok' : 'failed';
 				if (over) {
-					row.state = r.state === 'reached' ? 'ok' : 'failed';
 					row.ms = this.elapsedAt() - row.at;
+				} else {
+					delete row.ms;
+				}
+				if (r.state === 'gave_up') {
 					this.reachRow = undefined;
 				}
 				this.reach = over ? undefined : r;
 				break;
 			}
 			case 'usage': {
+				this.modelIsBack();
 				this.countTokens(e);
 				const row = this.modelRow(e.step);
 				if (row && row.state === 'running') {

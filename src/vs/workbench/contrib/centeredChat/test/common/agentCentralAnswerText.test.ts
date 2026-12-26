@@ -45,4 +45,20 @@ suite('AI-07 the text of an answer', () => {
 		assert.deepStrictEqual(originals.map(o => o.full), ['whole a1', 'whole a2', 'whole b1', 'whole b2']);
 		assert.strictEqual(expandFullTexts(text.text, originals), 'a1: whole a1\na2: whole a2\nb1: whole b1\nb2: whole b2\n');
 	});
+
+	test('AI-37: what a model said is taken back at its place; what was written after it stays, and more can follow at both', () => {
+		const text = new AgentCentralAnswerText(() => { });
+		const [a, b] = [text.place(), text.place()];
+		a.write('A1 ');
+		b.write('B1 ');
+		a.write('again again ');
+		a.takeBack('again again '.length);
+		assert.strictEqual(text.text, 'A1 B1 ');
+		a.write('A2 ');
+		b.write('B2 ');
+		a.takeBack(0);
+		assert.strictEqual(text.text, 'A1 A2 B1 B2 ');
+		a.takeBack(1000);
+		assert.strictEqual(text.text, 'B1 B2 ');
+	});
 });

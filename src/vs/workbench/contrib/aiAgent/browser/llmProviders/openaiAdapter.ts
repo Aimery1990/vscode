@@ -8,7 +8,7 @@ import { ThinkingSession } from '../../common/agentEffort.js';
 import { isToolConflictText } from '../../common/thinkingLevels.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
 import { aliyunExplicitCacheModel, CACHE_CONTROL, toolLabel } from '../../common/agentLongRun.js';
-import { errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, IWatchedContext, LlmHttpError, newCallId, readBody, toolCallFromText, SseParser, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
+import { errorInReply, errorMessageFromBody, fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, isHttpOk, ITurnContext, IWatchedContext, LlmHttpError, newCallId, readBody, toolCallFromText, SseParser, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: OpenAI-protocol providers: openai, aliyun (Alibaba Cloud Model Studio), custom-openai and any other
@@ -479,9 +479,15 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		// CI-175: "length": the reply was cut off at the output limit (tool arguments may end early)
 		let cutOff = false;
 		let thinkingName: typeof THINKING_NAMES[number] | undefined;
+		/** The server broke off while it wrote, and says so in the reply. */
+		let brokeOff: Error | undefined;
+		/** The server said that the reply is whole (what goes wrong after it, its count for example, takes nothing away). */
+		let isWhole = false;
 		const parser = new SseParser(json => {
+			brokeOff ??= isWhole ? undefined : errorInReply(json.error, name);
 			const choice = (json.choices as { finish_reason?: string | null; delta?: { content?: string; reasoning_content?: string; reasoning?: string; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[] | undefined)?.[0];
 			const delta = choice?.delta;
+			isWhole ||= !!choice?.finish_reason && choice.finish_reason !== 'error' && !brokeOff;
 			if (choice?.finish_reason === 'length') {
 				cutOff = true;
 			}
@@ -517,6 +523,9 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		await readBody(response, ctx.token, chunk => parser.push(chunk));
 		ctx.whole();
 		parser.end();
+		if (brokeOff && !ctx.token.isCancellationRequested) {
+			throw brokeOff;
+		}
 
 		// CI-175: arguments that are not valid JSON are kept in the call (not run) and replayed as {} (never resent)
 		const parsedCalls = Array.from(toolCallsMap.values()).map(tc => toolCallFromText(tc.id || newCallId(), tc.name, tc.arguments, cutOff));
