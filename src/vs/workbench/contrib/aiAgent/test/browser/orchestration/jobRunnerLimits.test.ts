@@ -357,18 +357,44 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		assert.deepStrictEqual([tool.includes('Then call submit_step_result again.'), text.includes('Then give your report again.'), looked.includes('src/list.js uses'), looked.includes('src/other.js uses')], [true, true, false, true]);
 	});
 
-	test('AI-34: a test builds the program and the build stops in the middle: the other tests come after it and say so, the Judge reads it, and it is built before the next test', async () => {
-		// `npm run build` makes out/a.js of a.js, and that is what the tests try
-		const line = 'npm run build && has out/a.js red';
-		const build = { name: RUN_COMMAND_TOOL, args: { command: 'npm run build' } };
-		let builds = 0;
+	/** A project that is built: `npm run build` copies a.js to out/a.js, and that is what the tests try. */
+	const built = (work: readonly WorkTurn[], script: Partial<IScript> = {}, over: Partial<IJobHost> = {}) => {
+		const tools = ['read_file', 'write_file', RUN_COMMAND_TOOL].map(tool);
 		const b = bench({ 'a.js': 'blue', 'out/a.js': 'blue' }, {
+			planner: () => planOf([{ title: 'Make it red', done_when: ['it is red'], changes: ['a.js'] }]), cases: () => ({ cases: [proof('it is red', 'has out/a.js red')] }), ...script, work: { T1: work }
+		}, { loop: { systemPrompt: 'THE WORKER', effort: 'default', tools }, changes: call => call.name === 'write_file' || call.name === RUN_COMMAND_TOOL ? 'files' : undefined, ...over });
+		const { invoke } = b;
+		b.invoke = call => {
+			if (call.name !== RUN_COMMAND_TOOL) {
+				return invoke.call(b, call);
+			}
+			b.save('out/a.js', b.files.get('a.js'));
+			return { text: JSON.stringify({ success: true, status: 'succeeded', exit_code: 0, stdout: 'done' }) };
+		};
+		return b;
+	};
+	const build = { name: RUN_COMMAND_TOOL, args: { command: 'npm run build' } };
+
+	test('AI-28: a report about work that is newer than the built program: it is built first, and only then tested (once: it may be right that nothing has to be built)', async () => {
+		const b = built([act(build), act(write('a.js', 'red')), say('It is red.'), act(build), say('It is red.')]);
+		await b.run();
+		assert.match(b.readBy('T1', 3), /You changed a\.js after the program was built the last time \(npm run build\)[^]* Then give your report again\.$/);
+		assert.deepStrictEqual([b.store.job.end?.state, b.story('attempt', 'judge'), b.commands], ['done', ['attempt T1/S1#1 first', 'rule: continue, progress'], ['has out/a.js red', 'has out/a.js red']]);
+
+		// (it does not build: then it is tested as it is, and the Judge knows that the old program failed)
+		const c = built([act(build), act(write('a.js', 'red')), say('It is red.'), say('It is red.'), act(build), say('It is red.')], { judge: () => judged('retry', { next: 'Build it' }) });
+		await c.run();
+		assert.match(c.readBy('judge'), /=== THE BUILT PROGRAM IS NOT THE WORK AS IT IS NOW ===\na\.js changed after the last build \(npm run build\)\./);
+		assert.deepStrictEqual([c.store.job.end?.state, c.count('T1'), c.count('judge')], ['done', 6, 1]);
+	});
+
+	test('AI-34: a test builds the program and the build stops in the middle: the other tests come after it and say so, the Judge reads it, and it is built before the next test', async () => {
+		const line = 'npm run build && has out/a.js red';
+		let builds = 0;
+		const b = built([act(write('a.js', 'red')), say('It is red.'), say('It is red now.'), act(build), say('It is built.')], {
 			planner: () => planOf([{ title: 'Make it red', done_when: ['it is red', 'it is there'], changes: ['a.js'] }]),
-			cases: () => ({ cases: [proof('it is there', 'has out/a.js e'), proof('it is there', 'grep -q e out/a.js'), proof('it is red', line)] }), judge: () => judged('retry', { next: 'Look at the build' }),
-			work: { T1: [act(write('a.js', 'red')), say('It is red.'), say('It is red now.'), act(build), say('It is built.')] }
+			cases: () => ({ cases: [proof('it is there', 'has out/a.js e'), proof('it is there', 'grep -q e out/a.js'), proof('it is red', line)] }), judge: () => judged('retry', { next: 'Look at the build' })
 		}, {
-			loop: { systemPrompt: 'THE WORKER', effort: 'default', tools: ['read_file', 'write_file', RUN_COMMAND_TOOL].map(tool) },
-			changes: call => call.name === 'write_file' || call.name === RUN_COMMAND_TOOL ? 'files' : undefined,
 			runCheck: async command => {
 				b.commands.push(command);
 				if (command !== line) {
@@ -379,17 +405,9 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 				return { exitCode: b.files.get('out/a.js') === 'red' ? 0 : 1, output: done ? 'done' : 'killed', changed: [], built: ['out/a.js'], build: done ? 'done' : 'half', ms: 1 };
 			}
 		});
-		const { invoke } = b;
-		b.invoke = call => {
-			if (call.name !== RUN_COMMAND_TOOL) {
-				return invoke.call(b, call);
-			}
-			b.save('out/a.js', b.files.get('a.js'));
-			return { text: JSON.stringify({ success: true, status: 'succeeded', exit_code: 0, stdout: 'done' }) };
-		};
 		await b.run();
 		assert.deepStrictEqual([b.store.job.end?.state, b.commands.slice(3), b.files.get('out/a.js')], ['done', [line, 'has out/a.js e', 'grep -q e out/a.js', line, 'has out/a.js e', 'grep -q e out/a.js'], 'red'], b.story().join('\n'));
-		assert.match(b.readBy('judge'), /=== THE BUILT PROGRAM MAY BE PART OLD, PART NEW ===\nThe last build was in a test \(npm run build && has out\/a\.js red\) and did not surely run to its end/);
+		assert.match(b.readBy('judge'), /=== THE BUILT PROGRAM IS NOT THE WORK AS IT IS NOW ===\nThe last build was in a test \(npm run build && has out\/a\.js red\) and did not surely run to its end/);
 		assert.strictEqual(b.readBy('judge').split('when this one uses the built program, that may be part old, part new').length, 3, 'also a test that only reads');
 		assert.match(b.readBy('T1', 3), /^The last build was in a test .* Build it now and make sure that the build ends without an error/);
 	});

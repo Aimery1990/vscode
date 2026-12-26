@@ -49,7 +49,7 @@ export const runJob: RunJob = async (host, store, token) => {
 class JobRunner extends Disposable implements IJobEngine {
 	readonly roles: RoleCalls;
 	readonly checks: Verification;
-	readonly facts = new JobFacts(isWindows);
+	readonly facts = new JobFacts(isWindows, () => this.host.folders?.() ?? []);
 	readonly budget: JobBudget;
 	readonly gate = new WriteGate();
 	readonly transport: SlottedTransport;

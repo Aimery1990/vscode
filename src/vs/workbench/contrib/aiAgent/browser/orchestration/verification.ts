@@ -657,9 +657,9 @@ export class Verification {
 		};
 		const reads = classifyCommand(c.command!, isWindows).kind === 'read';
 		// (one that only reads does not wait for the others: what the last build left is known when it begins)
-		let mixed = this.e.facts.halfBuilt()?.command;
+		let mixed = this.e.facts.halfBuilt();
 		const r = await (reads ? alone() : this.oneByOne.queue(async () => {
-			mixed = this.e.facts.halfBuilt()?.command;
+			mixed = this.e.facts.halfBuilt();
 			const ran = await alone();
 			if (ran.build) {
 				this.e.facts.builtByTest(c.command!, ran.build === 'done');

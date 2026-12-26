@@ -10,6 +10,7 @@ import { claimState, looksBroken, tookOut, unreadableCommand, withLastQuote } fr
 import { asideText, callWords, diffsText, JobFacts } from '../../../common/orchestration/jobFacts.js';
 import { jobOfEvents } from '../../../common/orchestration/jobModel.js';
 import { jobEventsOf } from '../../../common/orchestration/jobLog.js';
+import { buildFirstMessage } from '../../../common/orchestration/workerText.js';
 import { edit, PlayedJob, read, run } from './jobSamples.js';
 
 suite('Agent engine: what the calls of a job really did', () => {
@@ -72,22 +73,47 @@ suite('Agent engine: what the calls of a job really did', () => {
 		assert.deepStrictEqual(table.map(([c, code, out]) => buildEnded(c, code, out)), table.map(x => x[3]));
 	});
 
-	test('AI-34: a build in a test that may have stopped in the middle is remembered until the next one that worked', () => {
-		const c = calls().run('npm run build', 0).edit('src/a.ts');
-		const half = () => c.facts.halfBuilt()?.command;
+	test('AI-28: code that is newer than the built program', () => {
+		const c = calls().edit('src/a.ts').edit('README.md').edit('test/a.test.ts');
+		const now = (task = 'T1') => c.facts.oldBuild(task);
+		// (no build was seen: nobody knows whether there is one)
+		assert.strictEqual(now(), undefined);
+		c.run('npm run build', 0, 'done', { changedFiles: ['/p/out/a.js'] });
+		assert.strictEqual(now(), undefined);
+		c.edit('src/b.ts').read('src/b.ts', 'x').edit('README.md').add(EDIT, { path: '/tmp/try.mjs' }, { text: '{}', changedFiles: ['/tmp/try.mjs'], realChange: true });
+		assert.deepStrictEqual(now(), { files: ['/p/src/b.ts'], command: 'npm run build', no: 5 });
+		// a build that failed is none; what another task built counts, what it changed does not
+		c.run('npm run build', 2).edit('src/c.ts', 'T2');
+		assert.deepStrictEqual([now()?.files, now('T2')?.files], [['/p/src/b.ts'], ['/p/src/c.ts']]);
+		c.run('make', 0, '', {}, 'T2');
+		assert.deepStrictEqual([now(), now('T2')], [undefined, undefined]);
+		c.run('sed -i s/a/b/ src/a.ts', 0, '', { changedFiles: ['/p/src/a.ts'] });
+		assert.deepStrictEqual(now(), { files: ['/p/src/a.ts'], command: 'make', no: 12 });
+		// a project in the temporary folder has code like every other
+		const inTemp = (folders: string[]) => { const x = new Calls(new JobFacts(false, () => folders)); x.run('make', 0).add(EDIT, { path: 'a.ts' }, { text: '{}', changedFiles: ['/private/tmp/shop/a.ts'], realChange: true }); return x.facts.oldBuild('T1')?.files; };
+		assert.deepStrictEqual([inTemp(['/tmp/shop']), inTemp(['/p'])], [['/private/tmp/shop/a.ts'], undefined]);
+	});
+
+	test('AI-34: the build of a test counts as a build, and one that may have stopped in the middle is remembered until the next one', () => {
+		const c = calls().run('npm run build', 0).edit('src/a.ts').edit('src/b.ts', 'T2');
+		const now = (task = 'T1') => c.facts.oldBuild(task);
 		c.facts.builtByTest('npm run build && node t.js', true);
-		assert.strictEqual(half(), undefined);
+		assert.deepStrictEqual([now(), now('T2'), c.facts.halfBuilt()], [undefined, undefined, undefined]);
+		c.edit('src/c.ts');
+		assert.deepStrictEqual(now(), { files: ['/p/src/c.ts'], command: 'npm run build && node t.js', no: 4 });
 		c.facts.builtByTest('make && node t.js', false);
-		const told = c.facts.halfBuilt();
+		assert.deepStrictEqual([now(), now('T2'), c.facts.halfBuilt()], [{ files: ['/p/src/c.ts'], command: 'make && node t.js', no: 4, half: true }, { files: [], command: 'make && node t.js', no: 4, half: true }, 'make && node t.js']);
+		assert.match(buildFirstMessage(now()!), /did not surely run to its end, so the built program may be part old, part new\. You also changed \/p\/src\/c\.ts since/);
+		assert.ok(!buildFirstMessage(now('T2')!).includes('You also changed'));
 		// (a build of a call that failed changes nothing, and no other command does)
 		c.run('make', 2).run('npm test', 0);
-		assert.deepStrictEqual([half(), c.facts.halfBuilt() === told], ['make && node t.js', true]);
+		assert.strictEqual(c.facts.halfBuilt(), 'make && node t.js');
 		c.run('make', 0);
-		assert.strictEqual(half(), undefined);
-		c.facts.builtByTest('make && node t.js', false);
-		assert.deepStrictEqual([half(), c.facts.halfBuilt() === told], ['make && node t.js', false]);
-		c.facts.builtByTest('make', true);
-		assert.strictEqual(half(), undefined);
+		assert.deepStrictEqual([now(), c.facts.halfBuilt()], [undefined, undefined]);
+		// no build of a call was ever seen
+		const d = calls().edit('src/a.ts');
+		d.facts.builtByTest('make', false);
+		assert.deepStrictEqual(d.facts.oldBuild('T1'), { files: [], command: 'make', no: 1, half: true });
 	});
 
 	test('AI-34: what is only temporary, and what a build may have made', () => {

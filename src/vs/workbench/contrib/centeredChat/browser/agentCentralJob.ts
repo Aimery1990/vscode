@@ -279,6 +279,7 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 			const allowed = () => ctx.allowedFolders.length ? ctx.allowedFolders.some(f => d.mayRunCommands({ ...ctx, allowedFolders: [f, ...ctx.allowedFolders.filter(x => x !== f)] })) : d.mayRunCommands(ctx);
 			return check && allowed() ? async (command: string, timeoutSec: number, token: CancellationToken) => { await now(token); return check(command, timeoutSec, token); } : undefined;
 		},
+		folders: () => ctx.allowedFolders,
 		shell: SHELL_OF_TESTS,
 		// (what runs a component is among the tools that only read because of the components that do: it can run a command too)
 		readTools: d.loop.tools.filter(t => isAgentCentralReadTool(t.name) && t.name !== EXPLORE_TOOL && t.name !== RUN_COMPONENT_TOOL),

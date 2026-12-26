@@ -14,7 +14,7 @@ import { isPictureName, isThatPicture } from '../pictures.js';
 import { someNames } from '../restorePoints.js';
 import { IChangeCalls, RunEvidence } from '../runEvidence.js';
 import { compactBlobsForAi, prepareToolResultForModel } from '../toolResultFit.js';
-import { buildsProgram } from './builtProgram.js';
+import { buildsProgram, isTemporary } from './builtProgram.js';
 import { IJob, IJobAction } from './jobModel.js';
 import { changedNames as names } from './jobText.js';
 import { isOwnCode } from './usedElsewhere.js';
@@ -229,6 +229,18 @@ export const asideText = (a: IAside) => a.shared
 /** What a tool changes by the way because that is its work: the lists of package managers, what test runners and builds keep. */
 const KEPT_BY_TOOLS = /(?:^|\/)(?:package\.json|[\w.-]*lock(?:file)?(?:\.\w+)?|npm-shrinkwrap\.json|pyproject\.toml|Cargo\.toml|go\.(?:mod|sum)|Gemfile|composer\.json|requirements[\w.-]*\.txt|[\w.-]+\.(?:snap|tsbuildinfo|log|map|pyc)|\.coverage)$|(?:^|\/)(?:node_modules|dist|build|out|target|coverage|__pycache__|__snapshots__|\.[\w-]+)\//i;
 
+/** Why the built program is not the work as it is now (JobFacts.oldBuild). */
+export interface IOldBuild {
+	/** The code that is newer than the last build that ran to its end. */
+	readonly files: readonly string[];
+	/** The last build. */
+	readonly command: string;
+	/** The call of the newest change, or after which the build ran. */
+	readonly no: number;
+	/** The last build was in a test and may have stopped in the middle: the program is part old, part new, also when no code is newer. */
+	readonly half?: true;
+}
+
 /** At least so much of a result is shown, else it is left out. */
 const LEAST = 400;
 
@@ -239,10 +251,11 @@ export class JobFacts {
 	private readonly undone = new Set<string>();
 	/** What the commands in the background work on by name (background_id). */
 	private readonly background = new Map<string, IsNamed>();
-	/** The last build in the command of a test: after which call it ran, and whether it surely ran to its end. */
-	private testBuild: { readonly no: number; readonly command: string; readonly done: boolean } | undefined;
+	/** The builds in the commands of tests: after which call, and whether each surely ran to its end. */
+	private readonly testBuilds: { readonly no: number; readonly command: string; readonly done: boolean }[] = [];
 
-	constructor(windows = false) {
+	/** `folders`: those the run works in. */
+	constructor(windows = false, private readonly folders: () => readonly string[] = () => []) {
 		this.evidence = new RunEvidence(windows);
 	}
 
@@ -420,13 +433,37 @@ export class JobFacts {
 
 	/** AI-34: a test built the program. `done`: the build surely ran to its end. */
 	builtByTest(command: string, done: boolean): void {
-		this.testBuild = { no: Math.max(0, ...this.facts.map(f => f.no)), command: oneLine(command), done };
+		this.testBuilds.push({ no: Math.max(0, ...this.facts.map(f => f.no)), command: oneLine(command), done });
 	}
 
-	/** The last build, when it was in a test and may have stopped in the middle: the built program is part old, part new. (A new object for each such build.) */
-	halfBuilt(): { readonly command: string } | undefined {
-		const b = this.testBuild;
-		return b && !b.done && !this.facts.some(f => f.no > b.no && f.tool === RUN_COMMAND_TOOL && f.ok && buildsProgram(f.call)) ? b : undefined;
+	/** The last build that ran to its end, of a call or of a test, and one of a test after it that may have stopped in the middle. */
+	private builds(): { readonly done?: { readonly no: number; readonly command: string }; readonly half?: { readonly no: number; readonly command: string } } {
+		const call = this.facts.findLast(f => f.tool === RUN_COMMAND_TOOL && f.ok && buildsProgram(f.call));
+		const since = this.testBuilds.filter(b => b.no >= (call?.no ?? 0));
+		const last = since.at(-1);
+		return { done: since.findLast(b => b.done) ?? (call && { no: call.no, command: call.call }), ...(last && !last.done ? { half: last } : {}) };
+	}
+
+	/** The command of a test whose build may have stopped in the middle, as long as nothing was built after it. */
+	halfBuilt(): string | undefined {
+		return this.builds().half?.command;
+	}
+
+	/** The code of the program a call wrote. (What a build makes is no code of its own.) */
+	private codeOf(f: IFact): string[] {
+		return f.tool === RUN_COMMAND_TOOL && buildsProgram(f.call) ? [] : f.files.filter(p => isOwnCode(p) && !isTemporary(p, this.folders()));
+	}
+
+	/**
+	 * Why the built program is not the work of a task as it is now: code it changed after the last build (of any task or
+	 * test), or a build that may have stopped in the middle. Undefined: nothing is newer, or no build was seen.
+	 */
+	oldBuild(task: string): IOldBuild | undefined {
+		const { done, half } = this.builds();
+		const newer = done ? this.list(task).filter(f => f.no > done.no && this.codeOf(f).length) : [];
+		const files = [...new Set(newer.flatMap(f => this.codeOf(f)))];
+		const build = half ?? (files.length ? done : undefined);
+		return build && { files, command: build.command, no: Math.max(newer.at(-1)?.no ?? 0, half?.no ?? 0), ...(half ? { half: true } : {}) };
 	}
 
 	/** Whether a file was written by a tool that is given its content, not by a command. */

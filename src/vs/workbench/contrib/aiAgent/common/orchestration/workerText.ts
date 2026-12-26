@@ -4,9 +4,10 @@
 
 import { IAgentLoopTool } from '../agentLoop.js';
 import { withReadAgain } from '../protectedRecord.js';
-import { commitReminder } from '../restorePoints.js';
+import { commitReminder, someNames } from '../restorePoints.js';
 import { calledLines, callsBefore } from './howCalled.js';
 import { sameApproach, triedApproaches } from './jobControl.js';
+import type { IOldBuild } from './jobFacts.js';
 import { plain } from './jobGraph.js';
 import { allOf, BlockedKind, childrenOf, countedCases, currentPlan, FINISHED_STEPS, IJob, IJobAttempt, IJobStep, IJobTask, isEnded, leafTasks, outcomeOf, planSteps, taskOf, whole } from './jobModel.js';
 import { bullets, cutStart, oneLine, paragraphs, said, saidList, saidObjects, section } from './textParts.js';
@@ -26,8 +27,10 @@ export const PLAN_FIRST = `There is no plan yet. Look at what you still need to 
 export const NOT_BEFORE_PLAN = `Not run yet: this changes something, and there is no plan. First call ${SUBMIT_PLAN_TOOL} with your steps.`;
 
 export const PLAN_NOW = `Stop looking: the last calls brought nothing new, or you have read for a long time. Call ${SUBMIT_PLAN_TOOL} now with what you know; what is still open is part of the steps.`;
-/** AI-34. (How it goes on is said by whoever sends it.) */
-export const buildAgainMessage = (command: string) => `The last build was in a test (${oneLine(command, 200)}) and did not surely run to its end, so the built program may be part old, part new. Build it now and make sure that the build ends without an error; only when nothing uses the built program, leave it as it is.`;
+/** AI-28, AI-34. (How it goes on is said by whoever sends it.) */
+export const buildFirstMessage = (old: IOldBuild) => old.half
+	? `The last build was in a test (${oneLine(old.command, 200)}) and did not surely run to its end, so the built program may be part old, part new.${old.files.length ? ` You also changed ${someNames(old.files, 6)} since the last build that did.` : ''} Build it now and make sure that the build ends without an error; only when nothing uses the built program, leave it as it is.`
+	: `You changed ${someNames(old.files, 6)} after the program was built the last time (${oneLine(old.command, 200)}). A test that uses the built program would still try the old one. Build it now; only when nothing built uses ${old.files.length > 1 ? 'these files' : 'this file'}, leave it as it is.`;
 export const PLANNED_BY_PROGRAM = 'You gave no plan, so the whole task is one step now. Do the work with what you have read. When it is done, say in a few sentences what you did.';
 
 /** Steps a plan may have: more are a sign that the task should be split, or that looking things up was planned. */

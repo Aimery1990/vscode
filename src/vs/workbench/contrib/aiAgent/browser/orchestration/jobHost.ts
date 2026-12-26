@@ -161,6 +161,8 @@ export interface IJobHost {
 	testsOf(paths: readonly string[], token: CancellationToken): Promise<{ readonly files: readonly string[]; readonly commands: readonly string[]; readonly folder?: string }>;
 	/** The code files that import one of these, no tests (a search for its name in the import lines). No model call. */
 	usersOf?(paths: readonly string[], token: CancellationToken): Promise<readonly string[]>;
+	/** The folders the work is done in, with their full paths. */
+	folders?(): readonly string[];
 	/** Where the commands of test cases run when they do not say it themselves; undefined: that can change, so they always say it. */
 	readonly commandsRunIn?: string;
 	/** How the commands of test cases run here, for whoever writes one: "bash on macOS (no "timeout", no GNU options)". */

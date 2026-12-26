@@ -411,7 +411,7 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 		section('WHAT THE WORKER SAYS (a claim, no proof)', claimOf(a.report)),
 		section('WHAT REALLY CHANGED', [...files.map(f => `${f.path} (${f.change}${byItself(f.path)})`), cutMiddle(o.diff, LIMITS.judgeDiff)].filter(x => x).join('\n') || 'Nothing.'),
 		section('WHAT THE RUN DID (the last calls)', o.facts.last(t.id, LIMITS.lastCalls).join('\n')),
-		section('THE BUILT PROGRAM MAY BE PART OLD, PART NEW', halfBuilt(o.facts)),
+		section('THE BUILT PROGRAM IS NOT THE WORK AS IT IS NOW', oldBuild(o.facts, t.id)),
 		section('THE TEST REPORT', reportLines(step, a) || 'No test case was run.'),
 		section('EARLIER ATTEMPTS', attemptLines(t, step, a) || 'None, this is the first attempt.'),
 		section('WHERE WE ARE', whereWeAre(job, t, step, a)),
@@ -419,10 +419,16 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 	], `Decide now (JSON only).${write('"why", "next" and "question"', o.language)}`);
 }
 
-/** AI-34: the build in a test may have stopped in the middle, and nothing was built after it. */
-function halfBuilt(facts: JobFacts): string {
-	const build = facts.halfBuilt();
-	return build ? `The last build was in a test (${oneLine(build.command, 200)}) and did not surely run to its end. What a test says that uses the built program may be wrong. Then the program is built first.` : '';
+/** AI-28, AI-34: the tests tried a program that is older than the work, or part old, part new. (Seen in a real run: the Judge had a change thrown away that never ran.) */
+function oldBuild(facts: JobFacts, task: string): string {
+	const old = facts.oldBuild(task);
+	if (!old) {
+		return '';
+	}
+	const build = oneLine(old.command, 200);
+	return old.half
+		? `The last build was in a test (${build}) and did not surely run to its end${old.files.length ? `, and ${someNames(old.files, 6)} changed since the last one that did` : ''}. What a test says that uses the built program may be wrong. Then the program is built first.`
+		: `${someNames(old.files, 6)} changed after the last build (${build}). A test that uses the built program tried the old one: that it fails, or fails as before, says nothing about this change. Then the program is built first, and nothing of the change is taken back.`;
 }
 
 function needLine(job: IJob, n: IJobNeed): string {

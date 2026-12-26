@@ -10,6 +10,7 @@ import { withLanguageRule } from '../../common/answerLanguage.js';
 import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { isSameFile } from '../../common/fileProgress.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
+import { buildsProgram } from '../../common/orchestration/builtProgram.js';
 import { allowedDecisions, CONTROL, fallbackJudgment, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
@@ -20,7 +21,7 @@ import { JUDGE_PROMPT, WORKER_RULES } from '../../common/orchestration/rolePromp
 import { inOneLine } from '../../common/orchestration/textParts.js';
 import { importedFiles, isOwnCode, notImported, openPlaces, usersOfChanges } from '../../common/orchestration/usedElsewhere.js';
 import { notRunHead } from '../../common/notRun.js';
-import { acceptedMessage, acceptedText, blockedArgs, buildAgainMessage, closingMessage, goOnMessage, IPlannedStep, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
+import { acceptedMessage, acceptedText, blockedArgs, buildFirstMessage, closingMessage, goOnMessage, IPlannedStep, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
 import { JobBudget } from './jobBudget.js';
@@ -134,8 +135,8 @@ export class TaskWorker {
 	private turns = 0;
 	private tokens = 0;
 	private turnStart = 0;
-	/** The build of a test the worker was told about. */
-	private toldToBuild: object | undefined;
+	/** The newest change, or build of a test, the worker was told about (IOldBuild.no). */
+	private toldToBuild = -1;
 	/** The files changed in the attempt so far, and since the last check. */
 	private changedNow = new Set<string>();
 	private changedSinceCheck = false;
@@ -383,11 +384,13 @@ export class TaskWorker {
 
 	/** What the program sees before anything is tested: the worker does this first and reports again. */
 	private async notReady(token: CancellationToken): Promise<string | undefined> {
-		const half = this.e.facts.halfBuilt();
-		if (half && half !== this.toldToBuild) {
-			// (once for each such build: it may be right that nothing has to be built)
-			this.toldToBuild = half;
-			return buildAgainMessage(half.command);
+		const old = this.e.facts.oldBuild(this.task.id);
+		// (a test that builds runs first, so the others try the new program)
+		const testsBuild = () => planSteps(this.task).flatMap(countedCases).some(c => !!c.command && buildsProgram(c.command));
+		if (old && old.no > this.toldToBuild && (old.half || !testsBuild())) {
+			// (of each change once: it may be right that nothing has to be built)
+			this.toldToBuild = old.no;
+			return buildFirstMessage(old);
 		}
 		return this.openPlaces(token);
 	}
