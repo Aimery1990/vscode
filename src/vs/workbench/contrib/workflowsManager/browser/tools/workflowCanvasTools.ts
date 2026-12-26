@@ -25,6 +25,7 @@ import { SubWorkflowCallGraphRoot } from '../../common/subWorkflowCallGraph.js';
 import { buildWorkflowContextForAi, IWorkflowContextCredentialNames } from '../../common/workflowAiContext.js';
 import { guardCanvasWrite, reportBlockedCanvasWrite, setCanvasLockFile } from '../workflowCanvasLockGuard.js';
 import { canAskUser, takeToolApproval, toolApprovalNeededResult } from '../../../aiAgent/common/toolApproval.js';
+import { provenUserSaid, userWordsOf } from '../../../aiAgent/common/userSaid.js';
 import { addedCardTypesOfWorkflowOps, ensureComponentsInstalled, installedComponentsSentence } from '../../../market/common/marketInstalled.js';
 import { WORKFLOW_ICON } from '../../common/workflowIcon.js';
 import { serializeFlowchart } from '../../common/workflowTransientFields.js';
@@ -519,7 +520,8 @@ export class EditWorkflowTool implements IToolImpl {
 			if (!plan.ok) {
 				return toolError(plan.error, { ticket_id: target.ticketId });
 			}
-			params = { ...params, operations: plan.operations };
+			// CI-283: a user_said the user did not type is taken out
+			params = { ...params, operations: provenUserSaid(plan.operations, userWordsOf(params)) };
 			let ticketTypes: readonly ITicketTypeTemplate[] | undefined;
 			try {
 				ticketTypes = await this.deps.listTicketTypes?.(target.workspaceUri);

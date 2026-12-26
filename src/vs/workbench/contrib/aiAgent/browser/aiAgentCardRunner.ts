@@ -36,6 +36,7 @@ import { TEXT_NOT_KNOWN } from './repoEvidence.js';
 import { RestorePointRun } from './restorePointRun.js';
 import { isRestoreLookup, RESTORE_POINTS_TOOL, RESTORE_POINTS_TOOL_DEF } from '../common/restorePoints.js';
 import { runAskingToolApproval } from '../common/toolApproval.js';
+import { withUserWords } from '../common/userSaid.js';
 import { aiAgentStartProblem, checkAiAgentToolCall, GuardGrant, guardGrantsNeeded, IAiAgentGuardContext, otherWorkspaceNamed, withGuardGrant, withOwnWorkspace, withRealWorkspace } from '../common/aiAgentGuard.js';
 import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
 import { AI_AGENT_PERMISSIONS, allowedToolIds, permissionById, isTemplateChangeTool, notAllowedToolText, permissionsChangeThings, permissionsOfTool } from '../common/aiAgentToolGroups.js';
@@ -246,6 +247,8 @@ export interface IAiAgentCardRunInput {
 	/** Goal and rules with {variables} filled in. */
 	readonly goal: string;
 	readonly instructions: string;
+	/** CI-283: what the user wrote as Goal and Rules, without the values of the {variables} (tickets, files and answers are not his words). */
+	readonly userWords?: readonly string[];
 	/**
 	 * The values of the cards the agent is shown (secrets already masked). CI-209: the card run passes none (card values
 	 * come in through {card title} in the goal); kept for other hosts.
@@ -1573,11 +1576,11 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
 				// CI-203 (B5): an AI-written Shell script in a ticket this agent runs asks a person's Confirm on the card
 				const askShell = deps.askPermission ? async (shell: IShellConfirmAsk) => askOnCard(buildShellConfirmRequest({ id: generateUuid(), key: input.cardKey, asker: 'card', who, tool: call.name, shell }), token, call.why, turn, placeOf.get(call.id)) : undefined;
-				const invokeOnce = async (params: Record<string, unknown>) => {
+				const invokeOnce = (args: Record<string, unknown>) => withUserWords(args, input.userWords ?? [], async params => {
 					// (its own id: another card at work can have a call with the same one, and the limit of a call is found by it)
 					const invocation = { callId: generateUuid(), toolId: call.name, parameters: params, context: undefined };
 					return toolResultText(await (deps.invokeWithCallChain?.(call.name, params, token, askShell) ?? runNoting(deps.coding?.context.limit, limit => limitsOfToolCalls.during(invocation.callId, limit, () => deps.tools.invokeTool(invocation, async t => Math.ceil(t.length / 4), token)))));
-				};
+				});
 				// CI-203 (D3 / D5): a tool that needs the user's OK (unlock a canvas, high-risk card permissions) asks on the card
 				// and the same call goes on
 				const invokeAsking = (params: Record<string, unknown>) => deps.askPermission ? runAskingToolApproval({

@@ -7168,6 +7168,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				workspace: { folder: wsFolder, code: wsCode },
 				goal,
 				instructions,
+				// CI-283: (a card an AI set up can have a goal the AI wrote)
+				userWords: [templateConfig, ticketConfig].some(c => c.agentToolsGrantedBy?.length || c.limitsSetBy) ? [] : [config.agentGoal ?? '', config.agentInstructions ?? ''],
 				// CI-209: card values come in through {card title} in the goal (effectiveAiAgentConfig turns an old list into those)
 				contextCards: [],
 				// CI-197: "Read memory" ticked: the memory list of the user and the workspace (the Agent Central block)

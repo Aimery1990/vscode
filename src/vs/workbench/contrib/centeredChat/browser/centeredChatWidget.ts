@@ -34,6 +34,7 @@ import { parseAccessRefusal } from '../../aiAgent/common/aiAgentAccessRefusal.js
 import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, buildOnceRequest, buildPermissionRequest, buildShellConfirmRequest, foldersToOffer, IPermissionAnswer, IPermissionRequest, isAllowAnswer, IShellConfirmAsk, outsideReadLine, outsideReadsSummary, permissionNoteText, runAskingPermission, toolApprovalRequest, IAskingRun, refusedRun } from '../../aiAgent/common/permissionRequest.js';
 import { INotRun } from '../../aiAgent/common/notRun.js';
 import { runAskingToolApproval, withoutToolApproval } from '../../aiAgent/common/toolApproval.js';
+import { typedPart, withUserWords } from '../../aiAgent/common/userSaid.js';
 import { DELETE_TICKET_TOOL, userAskedToDelete } from '../common/agentCentralDeleteAsk.js';
 import { permissionRequests, registerLeftOut, renderPermissionRequest, SECONDARY_BUTTON_STYLE } from '../../aiAgent/browser/permissionRequests.js';
 import { fillRequestWords } from '../../aiAgent/browser/requestWordsRunner.js';
@@ -500,6 +501,8 @@ export interface IChatMessageRecord {
 	intent?: IIntentTimeline;
 	/** AI-07: the job of this answer: all of it is in its file beside the pictures of the chat (agentCentralJobFile.ts) */
 	job?: IJobRecord;
+	/** CI-283: a message of the user: what he typed himself (without filled-in texts, the context, files); none in older chats */
+	typed?: string;
 	/** UI-212: the answer ended because its model could not be reached: it has Try again (while it is the last message) */
 	tryAgain?: TryAgainMark;
 }
@@ -707,6 +710,8 @@ export class CenteredChatWidget extends Disposable {
 	private lastIdentityState: AnyAgentIdentityState | undefined;
 	private readonly signedInHold = this._register(new SignedInSuccessHold());
 	private inputField: HTMLTextAreaElement | undefined;
+	/** CI-283: what the program put into the input for the message that is written now: the user did not type it. */
+	private filledIn: string[] = [];
 	private attachmentsContainer: HTMLElement | undefined;
 	private micBtn: HTMLElement | undefined;
 	private recordingIndicator: HTMLElement | undefined;
@@ -2896,7 +2901,7 @@ export class CenteredChatWidget extends Disposable {
 					});
 				}
 				if (initialContext.prompt !== undefined && this.inputField) {
-					this.inputField.value = initialContext.prompt;
+					this.fillInput(initialContext.prompt);
 				}
 				if (initialContext.autoSend) {
 					setTimeout(() => {
@@ -3287,7 +3292,7 @@ export class CenteredChatWidget extends Disposable {
 				});
 			}
 			if (initialContext.prompt && this.inputField) {
-				this.inputField.value = initialContext.prompt;
+				this.fillInput(initialContext.prompt);
 			}
 			if (initialContext.autoSend) {
 				setTimeout(() => {
@@ -3387,7 +3392,7 @@ export class CenteredChatWidget extends Disposable {
 					});
 				}
 				if (initialContext.prompt !== undefined && this.inputField) {
-					this.inputField.value = initialContext.prompt;
+					this.fillInput(initialContext.prompt);
 				}
 				if (initialContext.autoSend) {
 					setTimeout(() => {
@@ -3731,7 +3736,7 @@ export class CenteredChatWidget extends Disposable {
 			throw new Error('The computer is still answering the last message. Wait for the answer first.');
 		}
 		const content = forModel?.block ? (clean ? `${clean}\n\n${forModel.block}` : forModel.block) : clean;
-		const userMessage: IChatMessageRecord = { id: generateUuid(), role: 'user', content, timestamp: time(), locatorTag: 'AnyAgent Web', ...(keptImages.length ? { images: keptImages } : {}) };
+		const userMessage: IChatMessageRecord = { id: generateUuid(), role: 'user', content, ...(clean ? { typed: clean } : {}), timestamp: time(), locatorTag: 'AnyAgent Web', ...(keptImages.length ? { images: keptImages } : {}) };
 		this.appendMessageToSession(session.id, userMessage);
 		if (session.messages.length === 1 && session.source === 'web' && sent.length) {
 			// the chat is named after the user's words (or its first file), never after the "Attached files:" part
@@ -4756,12 +4761,13 @@ export class CenteredChatWidget extends Disposable {
 				const job = running();
 				if (job) {
 					job.store.add({ e: 'reply', id: question.id, reply: text });
+					this.noteTyped(sessionId, text);
 				} else if (this.inputField && !this.isStreaming && !this.isSending && sessionId === this.currentSessionId) {
 					if (this.hasDraft) {
 						throw new Error('Your message box is not empty. Send or remove what is in it first.');
 					}
 					// (the job is over: the answer of the user is the next message of the chat)
-					this.inputField.value = `${question.question}\n${text}`;
+					this.fillInput(question.question, `\n${text}`);
 					await this.sendMessage();
 				} else {
 					throw new Error('Agent Central is answering another message. Send your answer when it is done.');
@@ -5580,6 +5586,28 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 	}
 
+	/** Puts a text of the program into the input, and what the user typed in another place after it. */
+	private fillInput(text: string, typed = ''): void {
+		if (this.inputField) {
+			this.filledIn.push(text);
+			this.inputField.value = text + typed;
+		}
+	}
+
+	/** CI-283: an answer the user typed into a question of the running answer belongs to his newest message. */
+	private noteTyped(sessionId: string, text: string): void {
+		const session = this.sessions.find(s => s.id === sessionId);
+		const message = session?.messages.filter(m => m.role === 'user').at(-1);
+		if (message) {
+			message.typed = [message.typed, text].filter(Boolean).join('\n');
+		}
+	}
+
+	/** CI-283: what the user typed in a chat, oldest first. */
+	private typedIn(sessionId: string | undefined): readonly string[] {
+		return this.sessions.find(s => s.id === sessionId)?.messages.flatMap(m => m.role === 'user' && m.typed ? [m.typed] : []) ?? [];
+	}
+
 	/** The user is preparing a message: one that the program sends for him now would take its place, and its files along. */
 	private get hasDraft(): boolean {
 		return !!this.inputField?.value.trim() || this.activeAttachments.length > 0 || this.isRecording || this.isTranscribing;
@@ -5644,6 +5672,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const userBadge = append(userHeader, $('.centered-chat-msg-user-badge'));
 		userBadge.textContent = 'You';
 
+		const typed = typedPart(text, this.filledIn);
+		this.filledIn = [];
 		let fullPrompt = text;
 		let displayText = text;
 		let locatorSummary = '';
@@ -5969,6 +5999,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		this.appendMessageToCurrentSession({
 			role: 'user',
 			content: fullPrompt,
+			...(typed ? { typed } : {}),
 			timestamp: userTimeFormatted,
 			locatorTag: locatorSummary || undefined,
 			...(keptImages.length ? { images: keptImages } : {})
@@ -6406,7 +6437,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				copyNotes = prepared.notes;
 				args = prepared.args;
 			}
-			const result = isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, ask, undefined, undefined, caller) : await this.runCentralAskingTool(callId, toolId, args, token, ask, extras?.userWords);
+			const result = isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, ask, undefined, undefined, caller) : await this.runCentralAskingTool(callId, toolId, args, token, ask, extras?.userWords, this.typedIn(chatSessionId));
 			const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
 			const error = result.toolResultError ? (typeof result.toolResultError === 'string' ? result.toolResultError : 'The tool failed.') : undefined;
 			let resultContent = result.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') || toolMsg || (error ? `Error: ${error}` : 'Success');
@@ -7159,7 +7190,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * 4. B5: an AI-written Shell script of a ticket it runs: the Confirm request.
 	 * On the user's OK the SAME call runs; Don't allow: the model reads that the user said no and goes on.
 	 */
-	private async runCentralAskingTool(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, ask: ICentralAsk | undefined, userWords: string | undefined): Promise<IToolResult> {
+	private async runCentralAskingTool(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken, ask: ICentralAsk | undefined, userWords: string | undefined, typed: readonly string[]): Promise<IToolResult> {
 		let last: IToolResult | undefined;
 		const asText = (r: IToolResult) => {
 			const text = r.content?.map(c => c.kind === 'text' ? c.value : '').join('\n') ?? '';
@@ -7168,11 +7199,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const key = ask ? `central:${ask.sessionId}` : '';
 		const askShell = ask ? (shell: IShellConfirmAsk) => this.askInChat(ask, buildShellConfirmRequest({ id: generateUuid(), key, asker: 'central', who: 'Agent Central', tool: toolId, shell }), token) : undefined;
 		const limit = await this.centralLimit(token, ask, ask?.sessionId);
-		const invokeOnce = async (params: Record<string, unknown>) => {
+		const invokeOnce = (given: Record<string, unknown>) => withUserWords(given, typed, async params => {
 			last = await (this.centralRunTicket(toolId, params, token, limit, askShell) ?? runNoting(limit, l => limitsOfToolCalls.during(callId, l,
 				() => this.languageModelToolsService.invokeTool({ callId, toolId, parameters: params, context: undefined }, async t => Math.ceil(t.length / 4), token))));
 			return asText(last);
-		};
+		});
 		if (!ask) {
 			const place = await this.centralPlace(toolId, args);
 			const no = place.refused ?? (place.folder ? NOT_IN_A_WORKSPACE : undefined);
@@ -7508,7 +7539,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			return 'Ran again. The AI gets the new result in its next step.';
 		}
 		if (this.inputField && !this.isStreaming && !this.isSending && !this.hasDraft) {
-			this.inputField.value = 'Go on with the result of the call I ran again.';
+			this.fillInput('Go on with the result of the call I ran again.');
 			void this.sendMessage();
 			return 'Ran again. The AI goes on with the new result.';
 		}
