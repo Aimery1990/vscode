@@ -158,7 +158,7 @@ export class OpenAiResponsesAdapter implements ILlmAdapter {
 	}
 
 	async runTurn(ctx: ITurnContext): Promise<IModelTurn> {
-		return withRoomForAnswer(() => untilItGoesRound(ctx, c => this.runOnce(c)), () => this.thinking.lower(), t => ctx.onNotice(t));
+		return withRoomForAnswer(() => untilItGoesRound(ctx, this.options.transport, c => this.runOnce(c)), () => this.thinking.lower(), t => ctx.onNotice(t));
 	}
 
 	private async runOnce(ctx: IWatchedContext): Promise<IModelTurn> {
@@ -361,7 +361,7 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		if (this.responses) {
 			return this.responses.runTurn(ctx);
 		}
-		return withRoomForAnswer(() => untilItGoesRound(ctx, c => this.runOnce(c)), () => this.thinking.lower(), t => ctx.onNotice(t));
+		return withRoomForAnswer(() => untilItGoesRound(ctx, this.options.transport, c => this.runOnce(c)), () => this.thinking.lower(), t => ctx.onNotice(t));
 	}
 
 	/** Goes on with the Responses API for the rest of the conversation. */

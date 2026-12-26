@@ -192,6 +192,8 @@ export function usualRoleReply(role: FakeRole, read: string): ScriptedReply {
 }
 
 export interface IFakeLlmOptions {
+	/** AI-37: as over a transport that hands on the pieces of a reply while they are written. */
+	readonly live?: boolean;
 	/**
 	 * UI-188: the replies of the plan / re-plan calls. Default: they are answered with DEFAULT_PLAN_REPLY /
 	 * DEFAULT_REPLAN_REPLY and recorded in `planRequests` only (so the script and `requests` of older tests stay as they
@@ -231,6 +233,7 @@ function withStepParts(reply: ScriptedReply, req: IRecordedRequest): ScriptedRep
 
 /** A scripted transport: `replies[n]` answers request n (in the format of the request's URL). */
 export class FakeLlmTransport implements ILlmTransport {
+	readonly live = this.options.live;
 	readonly requests: IRecordedRequest[] = [];
 	/** UI-188: the plan and re-plan calls (unless `plan: 'script'`). */
 	readonly planRequests: IRecordedRequest[] = [];

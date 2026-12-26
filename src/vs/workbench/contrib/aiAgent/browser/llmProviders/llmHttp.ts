@@ -22,6 +22,12 @@ import { IStubOlderToolResults, stubOlderToolResults } from '../../common/agentL
 
 /** The part of IRequestService the loop uses. */
 export interface ILlmTransport {
+	/**
+	 * AI-37: it hands on each piece of a reply while the model writes it, and the end of a request reaches the server. The
+	 * request service of the window does not: the main process gathers the whole reply first. There nothing is won by ending
+	 * a reply that goes round: it is written already, and what is useful in it would be lost.
+	 */
+	readonly live?: boolean;
 	request(options: IRequestOptions, token: CancellationToken): Promise<IRequestContext>;
 }
 
@@ -161,10 +167,10 @@ export interface IModelTurn {
 class EndlessReplyError extends Error { }
 
 /**
- * AI-37: one request. A reply that goes round and round is ended (see endlessReply.ts): what comes back is a turn that says
- * nothing, and the conversation is as it was before the request.
+ * AI-37: one request. Over a live transport a reply that goes round and round is ended (see endlessReply.ts): what comes back
+ * is a turn that says nothing, and the conversation is as it was before the request. Over any other its pieces are only told.
  */
-export async function untilItGoesRound(ctx: ITurnContext, run: (ctx: IWatchedContext) => Promise<IModelTurn>): Promise<IModelTurn> {
+export async function untilItGoesRound(ctx: ITurnContext, transport: Pick<ILlmTransport, 'live'>, run: (ctx: IWatchedContext) => Promise<IModelTurn>): Promise<IModelTurn> {
 	const stop = new CancellationTokenSource();
 	// (let go of at the cancel, not only at the end: a request that never answers and does not hear the cancel has no end)
 	const end = () => { stop.cancel(); asked.dispose(); };
@@ -172,15 +178,17 @@ export async function untilItGoesRound(ctx: ITurnContext, run: (ctx: IWatchedCon
 	if (ctx.token.isCancellationRequested) {
 		end();
 	}
-	const reply = new EndlessReply();
+	const reply = transport.live ? new EndlessReply() : undefined;
+	let chars = 0;
 	const watch = (part: ReplyPart, text: string) => {
-		if (reply.push(part, text)) {
+		chars += text.length;
+		if (reply?.push(part, text)) {
 			end();
 		}
-		ctx.onWriting?.(part, reply.chars);
+		ctx.onWriting?.(part, chars);
 	};
 	// (also when the user stops it at that moment: nobody wants to read those words as the answer)
-	const ended = () => reply.repeats !== undefined;
+	const ended = () => reply?.repeats !== undefined;
 	try {
 		return await run({
 			token: stop.token,
@@ -199,7 +207,7 @@ export async function untilItGoesRound(ctx: ITurnContext, run: (ctx: IWatchedCon
 		if (!ended()) {
 			throw err;
 		}
-		return { text: '', toolCalls: [], endless: { ...reply.repeats!, tokens: Math.ceil(reply.chars / 4) } };
+		return { text: '', toolCalls: [], endless: { ...reply!.repeats!, tokens: Math.ceil(chars / 4) } };
 	} finally {
 		asked.dispose();
 		stop.dispose();

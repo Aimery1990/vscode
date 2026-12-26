@@ -20,8 +20,8 @@ suite('AI-37 endless replies in a run', () => {
 	const ROUND = 'I will check the window again. '.repeat(3000);
 	const chat: IAgentLoopProvider = { providerId: 'custom-openai', model: 'gpu-llm', apiKey: 'sk-test-1234567890', baseUrl: 'http://127.0.0.1:1/v1' };
 	const tools = [{ name: 'write_file', description: 'write', inputSchema: { type: 'object', properties: {} } }];
-	const run = async (replies: ScriptedReply[], provider = chat, over: Partial<IAgentLoopRequest> = {}) => {
-		const transport = new FakeLlmTransport(replies);
+	const run = async (replies: ScriptedReply[], provider = chat, over: Partial<IAgentLoopRequest> = {}, live = true) => {
+		const transport = new FakeLlmTransport(replies, { live });
 		const events: AgentLoopEvent[] = [];
 		const ran: string[] = [];
 		const result = await runAgentLoop(transport, { provider, systemPrompt: 'SYS', userMessage: 'GOAL', tools, effort: 'default', maxSteps: 10, ...over }, {
@@ -40,6 +40,14 @@ suite('AI-37 endless replies in a run', () => {
 			assert.ok(sent[1].includes(WORD) && !sent[1].includes('again. I will check the window again. I will check the window again. I will check the window again. I will check the window again. I'), `${kind}: ${sent[1].slice(0, 900)}`);
 			assert.deepStrictEqual(events.filter(e => e.kind === 'notice').length, 1, kind);
 			assert.ok(result.usage.output > 3000, `${kind}: what it wrote counts, ${result.usage.output}`);
+		}
+	});
+
+	test('over a transport that brings the reply only as a whole nothing is ended: it is written already, and what is in it is used', async () => {
+		const providers: IAgentLoopProvider[] = [chat, ...(['anthropic', 'gemini'] as const).map(providerId => ({ providerId, model: providerId === 'gemini' ? 'gemini-3-pro' : 'claude-sonnet-5-6', apiKey: 'sk-test-1234567890' }))];
+		for (const provider of providers) {
+			const { result, sent, ran } = await run([{ tools: [{ name: 'write_file', args: { path: 'a.txt', content: ROUND } }] }, { text: ROUND }], provider, {}, false);
+			assert.deepStrictEqual([result.finalText, result.stopReason, result.notices, ran, sent.length], [ROUND, 'done', [], ['write_file'], 2], provider.providerId);
 		}
 	});
 
@@ -65,6 +73,7 @@ suite('AI-37 endless replies in a run', () => {
 		const seen = { ended: 0, pieces: 0 };
 		const whole = new FakeLlmTransport([last]);
 		const transport: ILlmTransport = {
+			live: true,
 			async request(options, token) {
 				if (seen.ended) {
 					return whole.request(options, token);
@@ -124,7 +133,7 @@ suite('AI-37 endless replies in a run', () => {
 			if (before) {
 				stop.cancel();
 			}
-			void untilItGoesRound({ token: stop.token, onText: () => { }, onThinking: () => { }, onNotice: () => { } }, async c => { await silent.request({ callSite: 'test' }, c.token); return { text: '', toolCalls: [] }; });
+			void untilItGoesRound({ token: stop.token, onText: () => { }, onThinking: () => { }, onNotice: () => { } }, { live: true }, async c => { await silent.request({ callSite: 'test' }, c.token); return { text: '', toolCalls: [] }; });
 			assert.strictEqual(seen.at(-1)!.isCancellationRequested, before);
 			stop.cancel();
 			assert.strictEqual(seen.at(-1)!.isCancellationRequested, true);

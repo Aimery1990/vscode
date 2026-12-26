@@ -141,7 +141,7 @@ export class AnthropicAdapter implements ILlmAdapter {
 	}
 
 	async runTurn(ctx: ITurnContext): Promise<IModelTurn> {
-		return withRoomForAnswer(() => untilItGoesRound(ctx, c => this.runOnce(c)), () => this.thinking.lower(), t => ctx.onNotice(t));
+		return withRoomForAnswer(() => untilItGoesRound(ctx, this.options.transport, c => this.runOnce(c)), () => this.thinking.lower(), t => ctx.onNotice(t));
 	}
 
 	private async runOnce(ctx: IWatchedContext): Promise<IModelTurn> {

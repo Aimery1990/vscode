@@ -13,7 +13,7 @@ suite('AI-37 endless replies in a job', () => {
 	const ROUND = 'I will check the window again. '.repeat(3000);
 	const WORD = endlessReplyMessage('').slice(0, 40);
 	const run = async (script: IScript) => {
-		const b: EngineBench = disposables.add(new EngineBench({ 'a.txt': 'white' }, script));
+		const b: EngineBench = disposables.add(new EngineBench({ 'a.txt': 'white' }, script, { transport: { live: true, request: (o, t) => b.server.request(o, t) } }));
 		return { b, r: await b.run() };
 	};
 
