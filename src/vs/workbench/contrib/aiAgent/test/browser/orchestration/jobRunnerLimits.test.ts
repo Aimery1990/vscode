@@ -438,7 +438,7 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		assert.deepStrictEqual([b.store.job.end?.state, b.files.get('a.js'), b.store.job.tasks[0].plans.length], ['done', 'red', 2]);
 	});
 
-	test('AI-31: what a look for the cause changed goes back also when it was stopped, or ran in the background', async () => {
+	test('AI-31: what a look for the cause changed goes back also when it was stopped, or ran in the background, looked at or not', async () => {
 		const step = (title: string) => ({ title, why: 'It is needed', expected: ['it is red'], files: ['a.js'], called_like: [] });
 		const look = async (calls: readonly IAgentToolCall['args'][], stopAt?: string) => {
 			const b = built([
@@ -447,6 +447,7 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 			], { planner: () => planOf([{ title: 'Make it red', done_when: ['it is red'], changes: ['a.js'], size: 'large' }]), judge: () => judged('replan', { next: 'Write it anew', why: 'Painting does not work' }) });
 			const { invoke } = b;
 			const seen: (string | undefined)[] = [];
+			const ended: string[] = [];
 			b.invoke = call => {
 				const { command, background, background_id: id } = call.args;
 				if (command !== 'node paint.js' && !id) {
@@ -456,16 +457,27 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 				if (stopAt !== undefined && command === stopAt) {
 					b.stop.cancel();
 				}
-				return { text: JSON.stringify({ success: true, status: background ? 'running' : 'succeeded', ...(background ? { background_id: 'bg1' } : {}), stdout: 'it paints pink' }, undefined, 2), ...(background ? {} : { changedFiles: ['a.js'] }) };
+				if (id) {
+					ended.push(`${id} ${call.args.stop ? 'stopped' : 'looked at'}`);
+				}
+				return { text: JSON.stringify({ success: true, status: background ? 'running' : 'succeeded', ...(background ? { background_id: 'bg1' } : { exit_code: 0 }), stdout: 'it paints pink' }, undefined, 2), ...(background ? {} : { changedFiles: ['a.js'] }) };
 			};
 			disposables.add(b.store.onDidAdd(e => { if (e.e === 'plan') { seen.push(b.files.get('a.js')); } }));
 			await b.run();
-			return [b.store.job.end?.state, b.files.get('a.js'), ...seen];
+			told.push(b.readBy('T1').includes('What still ran in the background to find the cause was stopped (bg1), and what it changed was put back (a.js).'));
+			return [b.store.job.end?.state, b.files.get('a.js'), ...seen, ...ended];
 		};
+		const told: boolean[] = [];
 		assert.deepStrictEqual({
 			stopped: await look([{ command: 'node paint.js' }], 'node paint.js'),
-			inBackground: await look([{ command: 'node paint.js', background: true }, { background_id: 'bg1' }])
-		}, { stopped: ['stopped', 'green', 'blue'], inBackground: ['done', 'red', 'blue', 'green'] });
+			inBackground: await look([{ command: 'node paint.js', background: true }, { background_id: 'bg1' }]),
+			neverLookedAt: await look([{ command: 'node paint.js', background: true }]),
+			stoppedInBackground: await look([{ command: 'node paint.js', background: true }], 'node paint.js')
+		}, {
+			stopped: ['stopped', 'green', 'blue'], inBackground: ['done', 'red', 'blue', 'green', 'bg1 looked at'],
+			neverLookedAt: ['done', 'red', 'blue', 'green', 'bg1 stopped'], stoppedInBackground: ['stopped', 'green', 'blue', 'bg1 stopped']
+		});
+		assert.deepStrictEqual(told, [false, false, true, false]);
 	});
 
 	test('a plan that makes new code and does not say how it is called comes back once', async () => {

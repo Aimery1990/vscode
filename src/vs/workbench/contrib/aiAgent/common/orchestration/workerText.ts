@@ -29,6 +29,9 @@ export const NOT_BEFORE_PLAN = `Not run yet: this changes something, and there i
 /** AI-31: a command that was run to find out why the old way failed. */
 export const putBackBeforePlan = (back: readonly string[], left: readonly string[], problem: string | undefined) => `This changed ${someNames([...back, ...left], 6)}. There is no plan yet, so nothing is changed: ${left.length ? `${someNames(left, 6)} could not be put back (${problem}): say in the plan what happens to that` : 'it was put back'}. To try something that has to be built, build and run it in one command.`;
 
+/** AI-31: commands in the background that were still looking when the plan came. */
+export const looksEnded = (ids: readonly string[], back: readonly string[]) => `What still ran in the background to find the cause was stopped (${ids.join(', ')})${back.length ? `, and what it changed was put back (${someNames(back, 6)})` : ''}. Start again what the work needs.`;
+
 export const PLAN_NOW = `Stop looking: the last calls brought nothing new, or you have read for a long time. Call ${SUBMIT_PLAN_TOOL} now with what you know; what is still open is part of the steps.`;
 /** AI-28, AI-34. (How it goes on is said by whoever sends it.) */
 export const buildFirstMessage = (old: IOldBuild) => old.half

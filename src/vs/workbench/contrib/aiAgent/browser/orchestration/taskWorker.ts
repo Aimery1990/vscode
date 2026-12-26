@@ -18,10 +18,10 @@ import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../
 import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, outcomeOf, planSteps, ReportBy, SILENT, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
 import { IJobSource, judgeRequest, partOfRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
 import { JUDGE_PROMPT, WORKER_RULES } from '../../common/orchestration/rolePrompts.js';
-import { inOneLine } from '../../common/orchestration/textParts.js';
+import { inOneLine, paragraphs } from '../../common/orchestration/textParts.js';
 import { importedFiles, isOwnCode, notImported, openPlaces, usersOfChanges } from '../../common/orchestration/usedElsewhere.js';
 import { notRunHead } from '../../common/notRun.js';
-import { acceptedMessage, acceptedText, blockedArgs, buildFirstMessage, closingMessage, goOnMessage, IPlannedStep, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, putBackBeforePlan, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
+import { acceptedMessage, acceptedText, blockedArgs, buildFirstMessage, closingMessage, goOnMessage, IPlannedStep, looksEnded, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, putBackBeforePlan, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
 import { JobBudget } from './jobBudget.js';
@@ -108,6 +108,9 @@ interface IWentBack {
 	readonly problem: string | undefined;
 }
 
+/** Whether the answer to a look at a command in the background says that it is over. */
+const hasEnded = (text: string) => /"exit_code":/.test(text);
+
 const NOT_AFTER_THE_END = 'Not run: everything is accepted and tested, so nothing is changed any more. Reply with your final text.';
 
 const allPass = (step: IJobStep, attempt: IJobAttempt | undefined) => !!attempt?.check.length && countedCases(step).every(c => outcomeOf(attempt, c.id)?.got === 'pass') && attempt.check.every(r => r.got === 'pass' || !!step.cases.find(c => c.id === r.id)?.out);
@@ -191,6 +194,7 @@ export class TaskWorker {
 				}
 			}
 		} finally {
+			await this.endLooks();
 			this.worker.dispose();
 		}
 	}
@@ -534,8 +538,35 @@ export class TaskWorker {
 		const id = changes ? backgroundIdOf(call.args, outcome.text) : undefined;
 		if (id) {
 			this.lookedFrom.set(id, from!);
+		} else if (!changes && hasEnded(outcome.text)) {
+			this.lookedFrom.delete(String(call.args.background_id));
 		}
 		return { outcome, ...(from !== undefined && outcome.changedFiles?.length ? { back: await this.goBack(from, outcome.changedFiles) } : {}) };
+	}
+
+	/**
+	 * AI-31: what still looks for the cause in the background ends with the looking: a new plan is there, or the work is over
+	 * (Stop too). What it changed goes back, for nobody has asked for it. The words for the worker; undefined: nothing was left.
+	 */
+	private async endLooks(): Promise<string | undefined> {
+		const open = [...this.lookedFrom].reverse();
+		this.lookedFrom.clear();
+		const changed = new Set<string>();
+		for (const [id, from] of open) {
+			try {
+				const outcome = await this.worker.invokeTool({ id: `${this.task.id}/end of ${id}`, name: RUN_COMMAND_TOOL, args: { background_id: id, stop: true } }, CancellationToken.None);
+				const files = outcome.changedFiles ?? [];
+				// (no test of another task sees the files half way)
+				const back = files.length ? await this.e.gate.write(this.task.id, () => this.goBack(from, files), CancellationToken.None) : undefined;
+				files.forEach(f => changed.add(f));
+				if (back?.left.length) {
+					this.store.add({ e: 'note', text: `A command that looked for the cause of a failure changed ${back.left.join(', ')}, and that could not be put back: ${back.problem}` });
+				}
+			} catch (err) {
+				this.store.add({ e: 'note', text: `What a command in the background changed while it looked for the cause of a failure may still be there: ${err instanceof Error ? err.message : String(err)}` });
+			}
+		}
+		return open.length ? looksEnded(open.map(([id]) => id).reverse(), [...changed]) : undefined;
 	}
 
 	/** These files go back to what they were at the point: which did, and why not all of them. */
@@ -677,11 +708,12 @@ export class TaskWorker {
 				return { text: `Not accepted:\n${silent.flatMap((files, i) => files.length ? [`- Step ${i + 1} makes ${files.join(', ')}, and its "called_like" is empty.`] : []).join('\n')}\nThe tests are written now, from "called_like": say there how what is new is called and what comes back, with example values. [] is right only when nothing else calls it. Then call ${SUBMIT_PLAN_TOOL} again with all steps.`, isError: true };
 			}
 		}
+		const ended = await this.endLooks();
 		this.addPlan('planner', steps, differs || this.givenUp?.next);
 		const first = this.step!;
 		this.beginAttempt(first, 'first');
 		this.setState('running');
-		return { text: this.inLanguage(planAcceptedMessage(this.task, first))! };
+		return { text: this.inLanguage(paragraphs(ended, planAcceptedMessage(this.task, first)))! };
 	}
 
 	private async split(args: Record<string, unknown>, token: CancellationToken): Promise<IAgentToolOutcome> {
