@@ -444,6 +444,30 @@ suite('Agent engine: the view of a job', () => {
 		]);
 	});
 
+	test('the attempts of a step stand from the newest to the oldest, also in the row of many; what is open stays with its attempt', () => {
+		const on = 'T1/S1';
+		const s = new JobScript(id(), 'Make it red')
+			.add(1, { e: 'goal', goal: 'It is red', constraints: [] }, { e: 'task', id: 'T1', title: 'Make it red', serves: [], output: 'change', doneWhen: [], size: 'small', by: 'plan' }, { e: 'plan', task: 'T1', v: 1, by: 'program' }, { e: 'step', id: on, title: 'Make it red', expected: ['it is red'] });
+		const attempt = (n: number) => s.add(1, { e: 'attempt', on, n, start: n === 1 ? 'first' : 'retry' });
+		[1, 2, 3].forEach(attempt);
+		const v = show(s.source());
+		v.view.reveal(on);
+		const shown = () => v.all('.job-attempt').map(el => el.dataset.n);
+		const open = () => v.all('details.job-attempt[open]').map(el => el.dataset.n);
+		const few = [shown(), v.all('.job-earlier').length];
+		v.click('details.job-attempt[data-n="1"] > summary');
+		attempt(4);
+		v.view.draw(s.source());
+		const four = [shown(), open()];
+		[5, 6].forEach(attempt);
+		v.view.draw(s.source());
+		const closed = [shown(), v.texts('.job-earlier > summary')];
+		v.click('.job-earlier > summary');
+		assert.deepStrictEqual([few, four, closed, [shown(), open()]], [
+			[['3', '2', '1'], 0], [['4', '3', '2', '1'], ['1']], [['6'], ['Earlier attempts (5)']], [['6', '5', '4', '3', '2', '1'], ['1']]
+		]);
+	});
+
 	test('a job that ended with a question: only the box asks it; the words of the states are those of the tasks; the attempt before is one click away', () => {
 		const v = show(played(samples.bigJob()));
 		assert.deepStrictEqual([v.texts('.job-state'), v.all('.job-question').length, v.all('.job-end-why').length, v.texts('.job-filter')], [['Not finished'], 1, 0, ['All 7', 'Waiting 2', 'Done 4', 'Not needed 1']]);

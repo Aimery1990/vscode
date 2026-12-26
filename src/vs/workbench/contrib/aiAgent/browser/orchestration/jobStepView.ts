@@ -542,12 +542,12 @@ export function stepRow(s: IJobScreen, task: IJobTask, step: IJobStep, name: str
 	});
 }
 
-/** So many earlier attempts stand below the newest one, more in a row of their own. */
+/** So many earlier attempts stand below the newest one (the one before it first), more in a row of their own. */
 const FEW_ATTEMPTS = 3;
 
 function stepBody(s: IJobScreen, task: IJobTask, step: IJobStep): IKeyedPart[] {
 	const [reason, title, expected] = stepFields(s.job, step);
-	const earlier = step.attempts.slice(0, -1);
+	const earlier = step.attempts.slice(0, -1).reverse();
 	const attempts = () => earlier.map(a => earlierAttempt(s, task, step, a));
 	return [
 		field('reason', reason, reason.text ? [linkedPart(s, 'text', 'job-text', reason.text)] : []),
