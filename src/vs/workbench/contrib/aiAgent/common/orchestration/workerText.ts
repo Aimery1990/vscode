@@ -322,10 +322,16 @@ export function sentBackMessage(t: IJobTask, step: IJobStep, attempt: IJobAttemp
 }
 
 /** Looked at in between: the work goes on. */
-export function goOnMessage(t: IJobTask, step: IJobStep, attempt: IJobAttempt): string {
-	return allPassed(step, attempt)
-		? `Your work was tested in between: all tests of this step pass. Finish the step now: ${reportAgain(t).replace(' again', '')}.`
-		: paragraphs('Your work was looked at in between. Go on with this step.', attempt.judgment?.next && `What to do now: ${attempt.judgment.next}`);
+export function goOnMessage(t: IJobTask, step: IJobStep, attempt: IJobAttempt, build?: string): string {
+	const next = attempt.judgment?.next;
+	const now = next && `What to do now: ${next}`;
+	if (!allPassed(step, attempt)) {
+		return paragraphs('Your work was looked at in between. Go on with this step.', build, now);
+	}
+	// (the tests do not see all that was asked for: what the Judge named comes first)
+	const finish = `${reportAgain(t).replace(' again', '')}.`;
+	const passed = 'Your work was tested in between: all tests of this step pass.';
+	return build || now ? paragraphs(passed, build, now, `Then finish the step: ${finish}`) : `${passed} Finish the step now: ${finish}`;
 }
 
 /** Everything is accepted; what is left is a commit, or the text the user reads. */

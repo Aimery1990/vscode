@@ -7,7 +7,7 @@ import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { someNames } from '../restorePoints.js';
 import { withLastQuote } from './checkText.js';
 import { callsBefore, callsOf } from './howCalled.js';
-import { allPassedTwice, atOdds, gainOf, IJudgeReply, isLook, noResultAgain, sameAgain, takesAsItIs } from './jobControl.js';
+import { allPassedTwice, atOdds, gainOf, IJudgeReply, isLook, lookBefore, noResultAgain, sameAgain, takesAsItIs } from './jobControl.js';
 import { asideText, IAside, JobFacts } from './jobFacts.js';
 import { plain } from './jobGraph.js';
 import { allOf, CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobRequirement, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, SILENT, taskOf, taskOfId, whole } from './jobModel.js';
@@ -414,7 +414,7 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 		section('WHAT REALLY CHANGED', [...files.map(f => `${f.path} (${f.change}${byItself(f.path)})`), cutMiddle(o.diff, LIMITS.judgeDiff)].filter(x => x).join('\n') || 'Nothing.'),
 		section('WHAT THE RUN DID (the last calls)', o.facts.last(t.id, LIMITS.lastCalls).join('\n')),
 		section('THE BUILT PROGRAM IS NOT THE WORK AS IT IS NOW', oldBuild(o.facts, t.id)),
-		section('THE TEST REPORT', reportLines(step, a) || 'No test case was run.'),
+		section('THE TEST REPORT', testReport(step, a) || 'No test case was run.'),
 		section('EARLIER ATTEMPTS', attemptLines(t, step, a) || 'None, this is the first attempt.'),
 		section('WHERE WE ARE', whereWeAre(job, t, step, a, { oldBuild: !!o.facts.oldBuild(t.id), allowed: o.allowed })),
 		section('DECISIONS YOU MAY TAKE', bullets(o.allowed.map(d => `${d}: ${d === 'continue' && takesAsItIs(t, step, a) ? TAKEN_AS_IT_IS : DECISION_MEANS[d]}`)))
@@ -458,10 +458,16 @@ function claimOf(r: IJobReport | undefined): string {
 	].filter(x => x).join('\n');
 }
 
+/** AI-37: at a look at which nothing had changed no test ran again: what they gave the last time still counts. */
+function testReport(step: IJobStep, a: IJobAttempt): string {
+	const last = isLook(a) && !a.check.length ? lookBefore(step, a) : undefined;
+	return last ? `(No file was changed since attempt ${last.n}, so the tests did not run again. This is what they gave then.)\n${reportLines(step, last)}` : reportLines(step, a);
+}
+
 /** Every case with what it gave before the work and now; for a failed one the end of its output. */
 function reportLines(step: IJobStep, a: IJobAttempt): string {
 	const off = a.report?.by === 'blocked';
-	const earlier = a.check.filter(r => !step.cases.some(c => c.id === r.id) && r.got === 'fail').map(whole);
+	const earlier = a.check.filter(r => !step.cases.some(c => c.id === r.id) && (r.got === 'fail' || r.worked)).map(whole);
 	const lines = countedCases(step).map(c => {
 		const had = outcomeOf(a, c.id);
 		const r = had && whole(had);
@@ -473,7 +479,7 @@ function reportLines(step: IJobStep, a: IJobAttempt): string {
 	});
 	return [
 		off && lines.length ? '(The program did not run the test cases, because the worker says that it cannot go on.)' : '', ...lines,
-		...earlier.map(r => `${caseRef(step, r.id)} (a test of an earlier step, it passed then)\n  now: FAIL${r.why ? ` (${r.why})` : ''}${r.evidence ? `\n  the end of its output:\n${indented(r.evidence.slice(-LIMITS.output))}` : ''}`)
+		...earlier.map(r => `${caseRef(step, r.id)} (a test of an earlier step, it passed then)\n  now: ${GOT[r.got]}${r.why ? ` (${r.why})` : ''}${r.evidence ? `\n  the end of its output:\n${indented(r.evidence.slice(-LIMITS.output))}` : ''}`)
 	].filter(x => x).join('\n');
 }
 
@@ -509,14 +515,14 @@ function othersNow(job: IJob, t: IJobTask, since: string): string {
 }
 
 /** AI-37: at a look in between nothing is new: everything passes once more, or tests give no result again and again. Only decisions that are open are named. */
-function nothingNew(t: IJobTask, step: IJobStep, a: IJobAttempt, allowed: readonly Decision[]): string {
+function nothingNew(t: IJobTask, step: IJobStep, a: IJobAttempt, { allowed, oldBuild }: { readonly oldBuild: boolean; readonly allowed: readonly Decision[] }): string {
 	const again = noResultAgain(step, a);
 	const can = (d: Decision) => allowed.includes(d);
 	if (!isLook(a)) {
 		return '';
 	}
 	if (allPassedTwice(step, a) && takesAsItIs(t, step, a)) {
-		return `Everything passes, and at the look before it did too. The worker was told to finish the step and to report it, and it goes on all the same. The work is finished: continue; the step is taken now.${can('retry') ? ' Something that was asked for is missing: retry, "next" names it.' : ''}`;
+		return oldBuild ? `Everything passes, and at the look before it did too, but the program that was tested is older than the work.${can('retry') ? ' Does a test use the built program: retry, "next" says that it is built first.' : ''} Does nothing that is built use the files that changed, and is the work finished: continue; the step is taken now.` : `Everything passes, and at the look before it did too. The worker was told to finish the step and to report it, and it goes on all the same. The work is finished: continue; the step is taken now.${can('retry') ? ' Something that was asked for is missing: retry, "next" names it.' : ''}`;
 	}
 	// (measured with gpu-llm, 100 replies each: without "no reason to block" it stopped finished work in 8 of 40 cases to ask the user for a printer or a phone)
 	const untestable = 'The work is finished and only its test cannot run here, for a device, an account or a program is missing for it: no reason to block, but';
@@ -539,7 +545,7 @@ function whereWeAre(job: IJob, t: IJobTask, step: IJobStep, a: IJobAttempt, o: {
 		ran ? `Newly passed: ${names(c.passed) || 'none'}.` : '',
 		ran && c.broken.length ? `Worked before and fails now: ${names(c.broken)}.` : '',
 		ran && c.same.length ? `Exactly the same failure as in the attempt before: ${names(c.same)}.` : '',
-		ran ? nothingNew(t, step, a, o.allowed) : '',
+		ran ? nothingNew(t, step, a, o) : '',
 		...(ran ? atOdds(step, a) : []).slice(0, 2).map(p => `${caseRef(step, p.passed)} and ${caseRef(step, p.failed)} were never passed together: attempt ${p.at} passed ${caseRef(step, p.passed)} and failed ${caseRef(step, p.failed)}, and when that was corrected ${caseRef(step, p.passed)} failed. Perhaps they contradict each other, and no work can pass both. Work out from the words of the request, one step after the other, which of them is right. If one is wrong: revise. Do not send the worker back to what was there before.`),
 		ran && sameAgain(step, a) && !o.oldBuild ? 'It was sent back for this before, and every failing test fails exactly as then: what was taken for the cause is not the cause. Say what it is now, with what shows it: the test is wrong (revise), the work is wrong at another place than was thought or this way cannot work (replan). When nothing you see shows it, take replan, and "next" begins with what has to be measured or read to find it.' : '',
 		ran ? a.files.length ? `Changed in this attempt: ${someNames(a.files.map(f => f.path), 8)}.` : 'Nothing was changed in this attempt.' : '',

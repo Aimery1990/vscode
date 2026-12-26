@@ -419,7 +419,8 @@ export class Verification {
 		const owed = before.filter(c => c.how === 'look' && c.late && !task.steps.some(s => s.attempts.some(a => outcomeOf(a, c.id)?.got === 'pass')));
 		let failed = false;
 		const told = (r: Got) => {
-			add(r);
+			const worked = r.got !== 'pass' && r.got !== 'fail' && earlier.some(c => c.id === r.id) && task.steps.some(s => s.attempts.some(a => outcomeOf(a, r.id)?.got === 'pass'));
+			add(worked ? { ...r, worked } : r);
 			failed ||= r.got === 'fail';
 		};
 		/** What did not pass while the second look still goes on: it may be the test. */

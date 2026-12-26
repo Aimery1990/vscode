@@ -71,7 +71,7 @@ const FIELDS: { readonly [K in Exclude<JobEventKind, 'action'>]: Fields<K> } = {
 	changed: { on: 'id', n: 'number', files: 'files' },
 	checking: { on: 'id', n: 'number' },
 	trying: { on: 'id', n: 'number', id: 'id?', as: 'trying?', for: 'ids?' },
-	got: { on: 'id', n: 'number', id: 'id', got: RESULTS, why: 'text?', evidence: 'text?', ms: 'number?' },
+	got: { on: 'id', n: 'number', id: 'id', got: RESULTS, why: 'text?', evidence: 'text?', ms: 'number?', worked: 'flag?' },
 	judge: { on: 'id', n: 'number', by: wordsOf<JudgedBy>({ rule: true, judge: true, program: true }), progress: wordsOf<ProgressClass>({ progress: true, partial: true, none: true, stagnation: true, regression: true, blocked: true }), decision: DECISIONS, why: 'text', causes: 'causes?', evidence: 'texts?', next: 'text?', keep: 'flag?', corrected: 'text?' },
 	artifact: { task: 'id', name: 'text', from: 'id', text: 'text?' },
 	result: { task: 'id', text: 'text', files: 'files' },

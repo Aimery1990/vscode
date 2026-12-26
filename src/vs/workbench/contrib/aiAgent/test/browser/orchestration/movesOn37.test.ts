@@ -7,7 +7,7 @@ import { bufferToStream, VSBuffer } from '../../../../../../base/common/buffer.j
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IJobHost } from '../../../browser/orchestration/jobHost.js';
 import { openAiChatBody } from '../fakeLlmTransport.js';
-import { act, EngineBench, IScript, planOf, proof, read, say, WorkTurn, write } from './engineBench.js';
+import { act, EngineBench, IScript, planOf, proof, read, say, tool, WorkTurn, write } from './engineBench.js';
 
 /*
  * AI-37: "go on" is only said while something moves. (Seen in a real run: three tests of a step ran out of time at eleven
@@ -250,7 +250,7 @@ suite('AI-37 going on only while something moves', () => {
 		assert.deepStrictEqual([story, ends(b), b.files.get('a.txt')], [['rule: continue, progress', 'rule: continue, none', 'program: continue, stagnation', 'program: retry, stagnation', 'program: retry, stagnation', 'rule: continue, progress'], ['completed', 'T1/S1 accepted 1', 'T1/S2 accepted 5'], 'good'], b.story().join('\n'));
 	});
 
-	test('a test of a step before is not left out at the look at which the step may be taken: it would fail now', async () => {
+	test('a test of a step before that passed then and gives no result now is as open as one of the step itself: only a report takes the step, and that runs it', async () => {
 		const RED = 'b.txt says red';
 		const steps = [{ title: 'A', why: 'x', expected: [SEEN], files: ['a.txt'] }, { title: 'B', why: 'x', expected: [RED], files: ['b.txt'] }];
 		const look = (...changes: ReturnType<typeof write>[]) => [...changes.map(c => act(c)), ...reads(40 - changes.length)];
@@ -262,7 +262,7 @@ suite('AI-37 going on only while something moves', () => {
 			cases: user => ({ cases: [/=== THE STEP ===[^=]*Expected:\n- b\.txt/.test(user) ? proof(RED, 'has b.txt red') : proof(SEEN, 'win a.txt')] })
 		});
 		assert.deepStrictEqual([ends(b)[0], b.files.get('a.txt'), story.at(-1)], ['completed', 'good', 'rule: continue, progress'], b.story().join('\n'));
-		assert.deepStrictEqual(got(b, 'C1').slice(0, 5), ['pass', 'not_run', 'not_run', 'not_run', 'fail'], b.story().join('\n'));
+		assert.deepStrictEqual(got(b, 'C1'), ['pass', 'not_run', 'not_run', 'not_run', 'left', 'pass'], b.story().join('\n'));
 	});
 
 	test('the first look at which everything passes says so, also after a report was sent back', async () => {
@@ -333,5 +333,102 @@ suite('AI-37 going on only while something moves', () => {
 	test('a change is one line in the history, not one at the change and one at the report', async () => {
 		const { b } = await run([act(write('a.txt', 'red')), act(read('a.txt')), say('It is red.')], { planner: only, cases: () => ({ cases: [proof(DONE, 'has a.txt red')] }) });
 		assert.deepStrictEqual(b.store.events.flatMap(e => e.e === 'changed' ? [e.files.map(f => f.path)] : []), [['a.txt']]);
+	});
+
+	// ----- what a third independent look found -----
+
+	test('the code changed after the last build: everything that passed twice passed with the old program, so nothing is taken for that', async () => {
+		const command = (c: string) => ({ name: 'anyagent_run_command', args: { command: c } });
+		for (const usable of [true, false]) {
+			const asked: string[] = [], told: string[] = [];
+			const work: WorkTurn[] = [act(write('src/a.ts', 'red')), act(command('npm run compile')), act(write('src/a.ts', 'red, and broken')), ...Array.from({ length: 37 }, () => act(read('src/a.ts'))),
+			last => { told.push(last); return act(read('src/a.ts')); }, ...Array.from({ length: 39 }, () => act(read('src/a.ts'))), act(write('src/a.ts', 'red again')), act(command('npm run compile')), say('It is red.'), say('It is red.')];
+			const b: EngineBench = b0 = disposables.add(new EngineBench({ 'src/a.ts': 'white', 'out/a.js': 'white' }, {
+				planner: only, cases: () => ({ cases: [proof(DONE, 'has out/a.js red')] }), judge: user => { asked.push(user); return usable ? judge(/The work is finished: continue/.test(user) ? 'continue' : 'retry') : 'I cannot say.'; }, work: { T1: work }
+			}, {
+				loop: { systemPrompt: 'THE WORKER', effort: 'default', tools: ['read_file', 'write_file', 'anyagent_run_command'].map(tool) },
+				changes: c => c.name === 'write_file' ? 'files' : c.name === 'anyagent_run_command' ? 'other' : undefined,
+				worker: () => ({
+					invokeTool: async c => {
+						if (c.name !== 'anyagent_run_command') {
+							return b.invoke(c);
+						}
+						b.files.set('out/a.js', b.files.get('src/a.ts')!);
+						return { text: '{"exit_code":0}', changedFiles: ['out/a.js'] };
+					},
+					onEvent: () => { }, repeated: () => undefined, approachChanged: () => { }, bind: () => { }, readLast: () => [], dispose: () => { }
+				})
+			}));
+			await b.run();
+			assert.deepStrictEqual([b.story('judge')[1], ends(b), b.files.get('out/a.js')], [usable ? 'judge: retry, progress' : 'program: retry, progress', ['completed', 'T1/S1 accepted 3'], 'red again'], b.story().join('\n'));
+			assert.ok(told[0].includes('src/a.ts changed after the program was built the last time') && told[0].includes('Then finish the step'), told[0]);
+			assert.ok(asked[0].includes('the program that was tested is older than the work') && !asked[0].includes('The work is finished: continue'), asked[0]);
+		}
+	});
+
+	test('a test of a step before that passed then and hangs now: the Judge reads it, and no look takes the step without it', async () => {
+		const RED = 'b.txt says red';
+		const steps = [{ title: 'A', why: 'x', expected: [SEEN], files: ['a.txt'] }, { title: 'B', why: 'x', expected: [RED], files: ['b.txt'] }];
+		for (const usable of [true, false]) {
+			const asked: string[] = [];
+			const { b } = await window([
+				act({ name: 'submit_plan', args: { steps } }), act(write('a.txt', 'good')), act({ name: 'submit_step_result', args: { result: 'a is there' } }),
+				act(write('b.txt', 'red')), act(write('a.txt', 'half')), ...reads(78), act(write('a.txt', 'good')), say('b is red.'), say('Both are done.')
+			], {
+				planner: () => planOf([{ title: 'Both', done_when: [SEEN, RED], size: 'large' }]), judge: user => { asked.push(user); return usable ? judge('retry', { next: 'The window does not open any more' }) : 'I cannot say.'; },
+				cases: user => ({ cases: [/=== THE STEP ===[^=]*Expected:\n- b\.txt/.test(user) ? proof(RED, 'has b.txt red') : proof(SEEN, 'win a.txt')] })
+			});
+			assert.deepStrictEqual([b.story('judge').slice(1, 3), ends(b), b.files.get('a.txt')], [['rule: continue, partial', usable ? 'judge: retry, none' : 'program: retry, none'], ['completed', 'T1/S1 accepted 1', 'T1/S2 accepted 3'], 'good'], b.story().join('\n'));
+			assert.ok(/did not run again\. This is what they gave then\.\)\n[^]*\(a test of an earlier step, it passed then\)\n {2}now: NOT RUN \(It was stopped after 120 seconds\)/.test(asked[0]) && !asked[0].includes('Everything passes'), asked[0]);
+		}
+	});
+
+	test('the Judge said what no test sees: at the next look it is asked whether that is there now, and the worker reads that first', async () => {
+		const asked: string[] = [], told: string[] = [];
+		const hear: WorkTurn = last => { told.push(last); return act(read('a.txt')); };
+		const { b, story } = await run([act(write('a.txt', 'red')), ...reads(79), hear, act(write('a.txt', 'red, 4 of 10')), ...reads(38), hear, act(write('a.txt', 'red, 10 of 10')), say('All ten are there.')], {
+			cases: easy, judge: user => { asked.push(user); return judge(asked.length > 1 ? 'continue' : 'retry', { next: 'Write all ten' }); }
+		});
+		assert.deepStrictEqual([story, b.files.get('a.txt')], [['rule: continue, progress', 'judge: retry, progress', 'judge: continue, progress', 'rule: continue, progress'], 'red, 10 of 10'], b.story().join('\n'));
+		assert.deepStrictEqual(told.map(t => t.includes('Write all ten')), [true, true], told.join('\n---\n'));
+		assert.ok(told[1].includes('all tests of this step pass') && told[1].includes('Then finish the step'), told[1]);
+	});
+
+	test('the Judge says "not finished" and forgets to say why: that counts, and the program does not take the step in its place', async () => {
+		for (const more of [{ causes: [{ cause: 'executor', why: 'Chapters 5 to 12 are missing' }], next: 'Write chapters 5 to 12' }, { causes: [], next: '' }]) {
+			const { b, story } = await run([act(write('a.txt', 'red')), ...reads(79), act(write('a.txt', 'red, all of it')), say('It is red.')], { cases: easy, judge: () => judge('retry', { ...more, why: '' }) });
+			assert.deepStrictEqual([story[1], ends(b), b.files.get('a.txt')], [more.next ? 'judge: retry, progress' : 'program: retry, progress', ['completed', 'T1/S1 accepted 3'], 'red, all of it'], b.story().join('\n'));
+		}
+	});
+
+	test('a task that gives an answer, in its second round: "it cannot go on" of the Judge at a look ends it, and is no "go on" of the program', async () => {
+		const b = disposables.add(new EngineBench({ 'a.txt': 'white' }, {
+			planner: () => planOf([{ title: 'Find the port', done_when: ['the port is named'], output: 'answer', changes: [] }, { title: 'Make it red', done_when: [DONE], changes: ['a.txt'] }]),
+			cases: () => ({ cases: [proof(DONE, 'has a.txt red')] }), judge: () => judge('block', { causes: ['environment: the server does not answer'], next: '' }),
+			work: { T1: [act({ name: 'report_blocked', args: { kind: 'environment', why: 'The server does not answer', needs: 'the server' } }), ...reads(200)], T2: [act(write('a.txt', 'red')), say('It is red.')] }
+		}));
+		const r = await b.run();
+		assert.deepStrictEqual([r.stopReason, b.count('T1') < 60, b.story('judge').filter(l => l.startsWith('rule')).length], ['no_progress', true, 1], b.story().join('\n'));
+	});
+
+	test('the limit of the user is reached while a test of a step before gives no result: the step stays open', async () => {
+		const RED = 'b.txt says red';
+		const steps = [{ title: 'A', why: 'x', expected: [SEEN], files: ['a.txt'] }, { title: 'B', why: 'x', expected: [RED], files: ['b.txt'] }];
+		const limits = { maxSteps: Infinity, maxTotalTokens: 1e9 };
+		const { b, r } = await window([
+			act({ name: 'submit_plan', args: { steps } }), act(write('a.txt', 'good')), act({ name: 'submit_step_result', args: { result: 'a is there' } }),
+			act(write('b.txt', 'red')), act(write('a.txt', 'half')), act({ name: 'submit_step_result', args: { result: 'b is red' } })
+		], {
+			planner: () => planOf([{ title: 'Both', done_when: [SEEN, RED], size: 'large' }]), judge: () => judge('retry'),
+			cases: user => ({ cases: [/=== THE STEP ===[^=]*Expected:\n- b\.txt/.test(user) ? proof(RED, 'has b.txt red') : proof(SEEN, 'win a.txt')] })
+		}, {
+			limits, runCheck: async command => {
+				if (b0.files.get('a.txt') === 'half') {
+					limits.maxTotalTokens = 1;
+				}
+				return windowTest.runCheck!(command, undefined!, undefined!);
+			}
+		});
+		assert.deepStrictEqual([r.stopReason, b.store.job.tasks[0].steps.map(s => s.state)], ['token_budget', ['accepted', 'checking']], b.story().join('\n'));
 	});
 });

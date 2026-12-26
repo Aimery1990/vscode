@@ -49,7 +49,7 @@ const EVERY: { readonly [K in Exclude<JobEventKind, 'action'>]: IParts<K> } = {
 	checking: { has: { on: 'T1/S2', n: 3 }, may: {} },
 	trying: { has: { on: 'T1/S2', n: 3 }, may: { id: 'T1/S2/C1', as: 'waits', for: ['T2', 'T3.1'] } },
 	asks: { has: { role: 'judge', what: 'decide' }, may: { task: 'T1', on: 'T1/S2' } },
-	got: { has: { on: 'T1/S2', n: 3, id: 'T1/S2/C1', got: 'unclear' }, may: { why: 'exit code 1', evidence: 'expected 1\n  got 2', ms: 0 } },
+	got: { has: { on: 'T1/S2', n: 3, id: 'T1/S2/C1', got: 'unclear' }, may: { why: 'exit code 1', evidence: 'expected 1\n  got 2', ms: 0, worked: true } },
 	judge: { has: { on: 'T1/S2', n: 3, by: 'judge', progress: 'stagnation', decision: 'replan', why: 'no way' }, may: { causes: ['planning', 'context'], evidence: ['C1: got 2'], next: 'another way', keep: false, corrected: 'no copy' } },
 	artifact: { has: { task: 'T1', name: 'page', from: 'T1/S2' }, may: { text: 'src/a.ts' } },
 	result: { has: { task: 'T1', text: 'It is there', files: [{ path: 'src/a.ts', change: 'changed' }] }, may: {} },

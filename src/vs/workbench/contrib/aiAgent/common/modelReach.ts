@@ -11,7 +11,8 @@ import { IAgentLoopProvider } from './agentLoop.js';
  * original error, unchanged.
  *
  * Only the model call that failed is made again, and only while nothing of its answer has arrived: the tools run after
- * a whole answer, so no tool action is ever repeated and no text is shown twice.
+ * a whole answer, so no tool action is ever repeated and no text is shown twice. (Thoughts are no answer yet: those of a try
+ * that was cut off stay, and the next ones begin after an empty line.)
  */
 
 /** How long a run keeps trying a model it cannot reach. */

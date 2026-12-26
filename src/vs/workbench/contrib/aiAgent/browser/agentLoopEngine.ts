@@ -298,15 +298,18 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 		let since = 0;
 		let what = '';
 		let original = '';
+		/** The line was lost in the middle of its thoughts: those of the next try begin after an empty line. */
+		let lost = false;
 		const report = (state: IReachState['state'], nextAt?: number) => emit({ kind: 'reach', step: steps, reach: { state, what, error: original, failed, since, ...(nextAt ? { nextAt } : {}) } });
 		for (; ;) {
 			let began = false;
+			let thought = false;
 			try {
 				const turn = await to.runTurn({
 					token: cts.token,
 					onText: t => { began = true; ctx.onText(t); },
 					// (thoughts are no part of the answer yet: when they used up its room, the same step is asked for once more)
-					onThinking: t => ctx.onThinking(t),
+					onThinking: t => { ctx.onThinking(lost ? `\n\n${t}` : t); lost = false; thought = true; },
 					onNotice: t => ctx.onNotice(t),
 					onWriting: (part, chars) => { began ||= part !== 'thinking'; ctx.onWriting?.(part, chars); }
 				});
@@ -324,6 +327,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				}
 				since ||= Date.now();
 				failed++;
+				lost ||= thought;
 				what = unreachableWhat(request.provider, status);
 				original = errorText(err);
 				const wait = began ? undefined : nextReachWait(request.reach, failed, Date.now() - since);

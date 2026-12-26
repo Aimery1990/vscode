@@ -409,6 +409,10 @@ export class TaskWorker {
 
 	/** What the program sees before anything is tested: the worker does this first and reports again. */
 	private async notReady(token: CancellationToken): Promise<string | undefined> {
+		return this.buildFirst() ?? this.openPlaces(token);
+	}
+
+	private buildFirst(): string | undefined {
 		const old = this.e.facts.oldBuild(this.task.id);
 		// (a test that builds runs first, so the others try the new program)
 		const testsBuild = () => planSteps(this.task).flatMap(countedCases).some(c => !!c.command && buildsProgram(c.command));
@@ -417,7 +421,7 @@ export class TaskWorker {
 			this.toldToBuild = old.no;
 			return buildFirstMessage(old);
 		}
-		return this.openPlaces(token);
+		return undefined;
 	}
 
 	/** What goes to the model says which language the user reads: a mid-size model answers in the language of the last message. */
@@ -807,7 +811,7 @@ export class TaskWorker {
 				this.changedSinceCheck = false;
 			}
 			// (tokens or time ran out: what nobody could check or judge stays open, Continue goes on from here)
-			if (token.isCancellationRequested || (!allPassed(step, attempt) && this.e.spent())) {
+			if (token.isCancellationRequested || (!(allPassed(step, attempt) && attempt.check.every(r => r.got === 'pass' || stepOfId(r.id) === step.id)) && this.e.spent())) {
 				return undefined;
 			}
 			const { reply, ...judgment } = await this.decide(step, attempt, report, token);
@@ -824,7 +828,7 @@ export class TaskWorker {
 						return this.accept(step, attempt, { by: report.by, text: acceptedText(attempt) });
 					}
 					this.beginAttempt(step, 'more');
-					return goOnMessage(this.task, step, attempt);
+					return goOnMessage(this.task, step, attempt, this.buildFirst());
 				case 'retry':
 					await this.putBack(step, attempt, judgment.keep);
 					if (reply?.wrongCases.length) {
@@ -885,13 +889,16 @@ export class TaskWorker {
 				return problems.length ? problems.join('\n') : r;
 			}
 		}, token);
-		if (reply.value?.decision === 'block' && !reply.value.question && this.start === 'again' && report.by !== 'blocked' && onlyDoubts(this.task, step, attempt)) {
+		if (reply.value?.decision === 'block' && !reply.value.question && this.start === 'again' && (report.by === 'text' || report.by === 'tool') && onlyDoubts(this.task, step, attempt)) {
 			return { by: 'rule', progress: progressOf(step, attempt), decision: 'continue', why: `Nobody can make this answer better, so it is given together with the doubt. The Judge: ${reply.value.why}`, causes: [], evidence: [] };
 		}
+		// (what the program may do without a Judge: a step is only taken when everything passed twice, with the program as it is now, and when the Judge did not say something else)
+		const asTheTests = allPassedTwice(step, attempt) && !this.e.facts.oldBuild(this.task.id) && (!said || said.decision === 'continue');
+		const open = takesAsItIs(this.task, step, attempt) && !asTheTests ? allowed.filter(d => d !== 'continue') : allowed;
 		return reply.value
 			? { ...judgmentOf(reply.value, step, attempt), reply: reply.value }
 			: said && !token.isCancellationRequested && heldTo(said, step, attempt, allowed)
-			|| fallbackJudgment(step, attempt, takesAsItIs(this.task, step, attempt) && !allPassedTwice(step, attempt) ? allowed.filter(d => d !== 'continue') : allowed, `The Judge gave no usable answer: ${reply.error ?? 'no reply'}`);
+			|| fallbackJudgment(step, attempt, open, `The Judge gave no usable answer: ${reply.error ?? 'no reply'}`);
 	}
 
 	/** The step is done: its results are there for the others, and the next step begins. */

@@ -182,6 +182,8 @@ export interface ICaseOutcome {
 	/** What shows it: the end of an output, words copied from a file. */
 	readonly evidence?: string;
 	readonly ms?: number;
+	/** A test of an earlier step that gives no result now, and passed before: what was done since then can be the reason (AI-37). */
+	readonly worked?: boolean;
 	/** `why` and `evidence` whole, as long as the run goes on (ISaid). Not there: nothing was left out. */
 	readonly inFull?: ICaseTexts;
 }
@@ -417,7 +419,7 @@ interface IJobEvents {
 	checking: { on: string; n: number };
 	/** One test begins, or waits. Without `id`: none runs any more, and the last one has no result yet. (`got`, `case_before` and `case_out` say that it is over, too.) */
 	trying: { on: string; n: number; id?: string; as?: TryingAs; for?: readonly string[] };
-	got: { on: string; n: number; id: string; got: CaseResult; why?: string; evidence?: string; ms?: number };
+	got: { on: string; n: number; id: string; got: CaseResult; why?: string; evidence?: string; ms?: number; worked?: boolean };
 	judge: { on: string; n: number; by: JudgedBy; progress: ProgressClass; decision: Decision; why: string; causes?: readonly FailureCause[]; evidence?: readonly string[]; next?: string; keep?: boolean; corrected?: string };
 	artifact: { task: string; name: string; from: string; text?: string };
 	/** What the task gives (it is finished). */
@@ -899,7 +901,7 @@ function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'befor
 			a.check.length = 0;
 			return true;
 		case 'got': {
-			const r: ICaseOutcome = { id: ev.id, got: ev.got, why: ev.why, evidence: ev.evidence, ms: ev.ms, ...(typeof inFull === 'object' ? { inFull } : {}) };
+			const r: ICaseOutcome = { id: ev.id, got: ev.got, why: ev.why, evidence: ev.evidence, ms: ev.ms, ...(ev.worked ? { worked: true } : {}), ...(typeof inFull === 'object' ? { inFull } : {}) };
 			const i = a.check.findIndex(x => x.id === ev.id);
 			if (i >= 0) {
 				a.check[i] = r;

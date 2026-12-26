@@ -215,7 +215,7 @@ suite('AI-07 jobControl: what the tests say', () => {
 			continuedAfterAll: rule(three, 'pass pass pass', { got: 'pass pass pass', start: 'resume' }),
 			// a look at which nothing was tested lies between them
 			emptyBetween: rule(three, 'pass pass pass', '', 'pass pass pass'),
-			// it was sent back although everything passed: that it passes at the next look is what a first look says
+			// it was sent back although everything passed: whether what was missing is there now, no test says
 			sentBackBetween: rule(three, { got: 'pass pass pass', by: 'tool', decision: 'retry' }, { got: 'pass pass pass', start: 'retry' }),
 			sentBackThenLooked: rule(three, { got: 'pass pass pass', by: 'tool', decision: 'retry' }, { got: '', start: 'retry' }, 'pass pass pass'),
 			// what is only checked in the text of a report is no open test at a look
@@ -227,7 +227,7 @@ suite('AI-07 jobControl: what the tests say', () => {
 			first: 'continue, partial: 1 of 3 tests passed, none failed', again: undefined, newlyPassed: 'continue, partial: 2 of 3 tests passed, none failed', passedLongAgo: undefined, unclear: undefined, stall: undefined, corrected: undefined,
 			all: undefined, allForTheFirstTime: 'continue, progress: All 3 tests passed', continued: 'continue, none: 1 of 3 tests passed, none failed', reported: 'continue, none: 1 of 3 tests passed, none failed',
 			nothingRan: undefined, continuedAfterAll: 'continue, progress: All 3 tests passed', emptyBetween: undefined,
-			sentBackBetween: 'continue, progress: All 3 tests passed', sentBackThenLooked: 'continue, progress: All 3 tests passed',
+			sentBackBetween: undefined, sentBackThenLooked: undefined,
 			onlyTheTextIsOpen: undefined, earlierOpen: undefined, earlierFails: undefined
 		});
 	});
@@ -703,12 +703,14 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 			detail: held({ decision: 'replan' }, stuck),
 			whichTest: held({ decision: 'revise' }, stuck),
 			whichTestAgain: held({ decision: 'revise' }, [...stuck, 'fail fail']),
-			noReason: held({ why: '' }, stuck)
+			// (what it names as the cause, or as the next thing to do, is a reason too)
+			noWhy: held({ why: '' }, stuck)?.slice(0, 2),
+			noReason: held({ why: '', causes: [], next: '' }, stuck)
 		}, {
 			oneMore: says('retry', more), failedTheSame: says('replan', other('retry')), failedTheSameNoPlanLeft: says('retry', more), hadIt: says('replan', other('retry')), lookedAtInBetween: says('retry', more), lookedAtAndHadIt: says('replan', other('retry')), saidBefore: says('replan', other('retry')), nothingToDo: says('replan', other('retry'), 'Take another way than before'),
 			goesOn: says('replan', other('continue')), onlyWait: says('retry', other('continue')), waited: says('block', other('continue')),
 			detail: says('replan', 'something was missing in the reply of the Judge, what it found counts'), whichTest: says('retry', 'the Judge said "revise", but not what that needs, so it is "retry": what it found counts'),
-			whichTestAgain: says('replan', 'the Judge said "revise", but not what that needs, so it is "replan": what it found counts'), noReason: undefined
+			whichTestAgain: says('replan', 'the Judge said "revise", but not what that needs, so it is "replan": what it found counts'), noWhy: ['judge', 'retry'], noReason: undefined
 		});
 		const refused = (tries: readonly string[]) => { const { job, task, step, attempt } = played(tries); return judgeProblems(REPLY, job, task, step, attempt, ['revise', 'replan']); };
 		const why = (text: string) => [`"decision" must be one of: revise, replan. "retry" is not open any more: ${text}. What you found still counts: put it into "why" and "next" of the decision you take.`];
