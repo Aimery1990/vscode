@@ -7,6 +7,7 @@ import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { IWebStepResult, IWebStepRow, IWebSteps, IWebStepsRequest, MAX_PART_CHARS, MAX_ROW_TEXT, MAX_ROWS, WebResultState } from '../webSteps.js';
 import { callPlaceWords, IPlacedCall, JobCalls } from './jobCalls.js';
 import { IJob, IJobAttempt, JobEvent } from './jobModel.js';
+import { changeOf } from './attemptChange.js';
 import { actionWords, changedNames, checkSummary, decisionWords, stepName, taskNow } from './jobText.js';
 
 /*
@@ -53,13 +54,14 @@ function resultsOf({ job, events }: IWebJob, over: boolean): IWebStepResult[] {
 			if (!a.judgment && !a.endedAt && !over) {
 				continue;
 			}
+			const change = changeOf(s, a);
 			const name = [stepName(job, s.id), `"${s.title}"`].filter(x => x).join(' ');
 			// (the newest one says what the task does now)
 			const now = a.judgment && a === newest && (t.state === 'blocked' || t.state === 'failed') ? taskNow(job, t) : undefined;
 			const next = now ? now.group === 'retry' || now.group === 'failed' ? now.second : now.label : a.judgment && `Next: ${decisionWords(a.judgment).label}`;
 			out.push({
 				at: a.judgment?.at ?? a.endedAt ?? '',
-				result: { id: `${s.id}/a${a.n}`, after, state: now?.group === 'failed' ? 'given_up' : now?.group === 'retry' ? 'retry' : resultState(a), ...(s.state === 'unproven' && a === s.attempts.at(-1) ? { conditional: true as const } : {}), text: `${name}, attempt ${a.n}: ${[a.check.length ? checkSummary(a) : 'no test was run', next].filter(x => x).join('. ')}` }
+				result: { id: `${s.id}/a${a.n}`, after, state: now?.group === 'failed' ? 'given_up' : now?.group === 'retry' ? 'retry' : resultState(a), ...(s.state === 'unproven' && a === s.attempts.at(-1) ? { conditional: true as const } : {}), ...(change ? { change: change.line } : {}), text: `${name}, attempt ${a.n}: ${[a.check.length ? checkSummary(a) : 'no test was run', next].filter(x => x).join('. ')}` }
 			});
 		}
 	}

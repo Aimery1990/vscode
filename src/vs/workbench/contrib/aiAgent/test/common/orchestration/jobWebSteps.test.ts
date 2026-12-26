@@ -92,10 +92,10 @@ suite('UI-223: all steps of a job for the phone', () => {
 		j.attempt('T1/S1', 3, { calls, report: 'done', got: { 1: 'pass' }, judge: ['rule', 'progress', 'continue', 'The test passed'] });
 		const got = await webStepsOfJob(of(j), {}, same);
 		assert.deepStrictEqual(got.rows!.map(r => [r.no, r.state, r.check, r.mark]), [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => [n, n % 3 === 2 ? 'failed' : 'ok', undefined, undefined]));
-		assert.deepStrictEqual(got.results!.map(r => [r.after, r.state, r.text]), [
+		assert.deepStrictEqual(got.results!.map(r => [r.after, r.state, r.text, ...(r.change ? [r.change] : [])]), [
 			[3, 'unfinished', '"Write the colour", attempt 1: no test was run. Next: Try again'],
 			[6, 'failed', '"Write the colour", attempt 2: 0 of 1 test passed, 1 failed. Next: Try again'],
-			[9, 'done', '"Write the colour", attempt 3: 1 of 1 test passed. Next: Go on']
+			[9, 'done', '"Write the colour", attempt 3: 1 of 1 test passed. Next: Go on', '1 newly passed']
 		]);
 		assert.ok(got.rows!.every(r => /^Read file [abc]\.ts$/.test(r.text)), 'a row says what was called');
 		// the short timeline, when the log is gone
