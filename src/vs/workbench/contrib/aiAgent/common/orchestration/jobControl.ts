@@ -181,14 +181,42 @@ function testedSince(step: IJobStep, attempt: IJobAttempt): IJobAttempt[] {
  * AI-37: the cases that gave no result at this check and at the ones before it, and how many times in a row. (Seen in a real
  * run: three tests gave no result at eleven looks, and because nothing failed it was told to go on each time.)
  */
-export function noResultAgain(step: IJobStep, attempt: IJobAttempt): { readonly id: string; readonly times: number; readonly why?: string }[] {
+export function noResultAgain(step: IJobStep, attempt: IJobAttempt): { readonly id: string; readonly times: number; readonly why?: string; readonly left?: boolean }[] {
 	const checks = testedSince(step, attempt).reverse();
 	const open = (r: ICaseOutcome | undefined) => r?.got === 'not_run' || r?.got === 'unclear';
 	return checks[0] !== attempt ? [] : countedCases(step).flatMap(({ id }) => {
-		const end = checks.findIndex(a => !open(outcomeOf(a, id)));
-		const times = end < 0 ? checks.length : end;
-		return times > 1 ? [{ id, times, why: outcomeOf(attempt, id)?.why }] : [];
+		// (one that was not run again is no try of it: what the last one gave counts)
+		const tried = checks.map(a => outcomeOf(a, id)).filter(r => !isLeft(r));
+		const end = tried.findIndex(r => !open(r));
+		const times = end < 0 ? tried.length : end;
+		return times > 1 ? [{ id, times, why: tried[0]?.why, ...(isLeft(outcomeOf(attempt, id)) ? { left: true } : {}) }] : [];
 	});
+}
+
+const NOT_AGAIN = 'Not run again at this look';
+const isLeft = (r: ICaseOutcome | undefined) => r?.got === 'not_run' && !!r.why?.startsWith(NOT_AGAIN);
+/** Why a test gave no result, without the files, numbers and names in it. */
+const kindOf = (r: ICaseOutcome) => (r.why ?? '').replace(/\([^()]*\)/g, '').replace(/\d+/g, '#');
+
+/**
+ * AI-37: why a look in between does not run this test again; undefined: it runs. Its last two runs since Continue gave no
+ * result, for the same reason, and one of them came after the work was last sent back (so a correction is seen). A report
+ * of the step runs everything, and so does a check after a test was corrected. (Seen in a real run: three such tests took
+ * 11 of the 12 minutes of each look.) Not for a test that builds the program: the others would try the old one.
+ */
+export function notAgain(step: IJobStep, attempt: IJobAttempt, id: string): string | undefined {
+	if (attempt.start === 'recheck' || (attempt.report?.by !== 'checkpoint' && attempt.report?.by !== 'stall')) {
+		return undefined;
+	}
+	const since = testedSince(step, attempt).filter(a => a !== attempt);
+	const runs = since.filter(a => outcomeOf(a, id) && !isLeft(outcomeOf(a, id))).reverse();
+	const [last, before] = runs.map(a => outcomeOf(a, id)!);
+	const sent = since.findLast(a => a.judgment && a.judgment.decision !== 'continue');
+	if (last?.got !== 'not_run' || before?.got !== 'not_run' || kindOf(last) !== kindOf(before) || (sent && runs[0].n <= sent.n)) {
+		return undefined;
+	}
+	const end = runs.findIndex(a => outcomeOf(a, id)!.got !== 'not_run');
+	return `${NOT_AGAIN}: it gave no result ${end < 0 ? runs.length : end} times in a row${last.why ? ` (${last.why})` : ''}. It runs when the step is reported`;
 }
 
 /** Every test of the step passed at the attempt before, and since then nothing was changed (so nothing was tested now). */

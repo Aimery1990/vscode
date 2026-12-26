@@ -18,7 +18,7 @@ import { documentsNamedIn, isNamedFile } from '../../common/deliveryCheck.js';
 import { answerNotIn, AnswerLanguage } from '../../common/answerLanguage.js';
 import { buildsProgram } from '../../common/orchestration/builtProgram.js';
 import { answerWrongMessage, claimState, fileCaseResult, looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
-import { brokenLine, caseNamed, correctedLines, IJudgeReply, newExpected } from '../../common/orchestration/jobControl.js';
+import { brokenLine, caseNamed, correctedLines, IJudgeReply, newExpected, notAgain } from '../../common/orchestration/jobControl.js';
 import { nextCaseId } from '../../common/orchestration/jobGraph.js';
 import { countedCases, currentAttempt, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, TryingAs } from '../../common/orchestration/jobModel.js';
 import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckPictures, ICheckReply, IMaterial, INamedText, IWrongCase, partOfRequest, quotable, readCases, readCasesAgain, readCheck, repairRequest, sharedLines, termsOf } from '../../common/orchestration/jobPrompts.js';
@@ -403,7 +403,7 @@ export class Verification {
 
 	/** Runs the cases on the work as it is now; every result is an event of the attempt. `text`: what the Executor gave. */
 	async check(task: IJobTask, step: IJobStep, attempt: IJobAttempt, o: { readonly text?: string; readonly answers: boolean; diff(): Promise<string> }, worker: IJobWorkerHost, token: CancellationToken): Promise<void> {
-		const { store } = this.e;
+		const { store, host } = this.e;
 		store.add({ e: 'checking', on: step.id, n: attempt.n });
 		const add = (r: Got) => store.add({ e: 'got', on: step.id, n: attempt.n, ...r });
 		const plan = planSteps(task, currentPlan(task));
@@ -449,8 +449,15 @@ export class Verification {
 		// (what builds the program comes first: the others have to try the new one)
 		const builds = (c: IJobCase) => Number(!!c.command && buildsProgram(c.command));
 		const runs = (cases: readonly IJobCase[]) => cases.filter(x => x.how === 'command' || x.how === 'file').sort((a, b) => builds(b) - builds(a));
+		/** AI-37: what a look in between does not run again, and why. */
+		const left = new Map<IJobCase, string>();
 		for (const c of runs([...own, ...earlier])) {
-			await tryIt(c);
+			const why = host.runCheck && c.how === 'command' && !builds(c) ? notAgain(step, attempt, c.id) : undefined;
+			if (why) {
+				left.set(c, why);
+			} else {
+				await tryIt(c);
+			}
 		}
 		if (held.length && look && !token.isCancellationRequested) {
 			// (only these matter now: a look at them alone is often there before the look at all of them)
@@ -471,6 +478,8 @@ export class Verification {
 		if (token.isCancellationRequested) {
 			return;
 		}
+		// (after those that ran: a check that is stopped before has nothing but real results)
+		left.forEach((why, c) => c.out ? undefined : add({ id: c.id, got: 'not_run', why }));
 		this.coverAll(task, step, true);
 		own = countedCases(step);
 		const toRead = [...own.filter(c => c.how === 'look'), ...owed];

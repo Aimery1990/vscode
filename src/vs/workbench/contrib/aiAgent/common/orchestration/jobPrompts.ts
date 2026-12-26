@@ -509,7 +509,7 @@ function othersNow(job: IJob, t: IJobTask, since: string): string {
 /** AI-37: tests that give no result again and again. That nothing failed is no reason to go on. */
 function noResult(step: IJobStep, a: IJobAttempt): string {
 	const again = noResultAgain(step, a);
-	return again.length ? `No result again: ${again.map(r => `${caseRef(step, r.id)}, ${r.times} times in a row${r.why ? ` (${oneLine(r.why, 160)})` : ''}`).join('; ')}. The same way gives no result once more, so find out why. `
+	return again.length ? `No result again: ${again.map(r => `${caseRef(step, r.id)}, ${r.times} times in a row${r.why ? ` (${oneLine(r.why, 160)})` : ''}${r.left ? ', so it was not run at this look' : ''}`).join('; ')}. The same way gives no result once more, so find out why. `
 		+ `The work hangs, or something the test needs is missing in it: retry, "next" names the place. The test cannot give a result as it is written, or takes too long: revise, with the test in "wrong_cases" and in "next" how to see the same in another way. `
 		+ `Nobody can test it here: retry, and "next" says what is still missing and that the step is reported then; it is taken, and the user reads what was not checked.` : '';
 }

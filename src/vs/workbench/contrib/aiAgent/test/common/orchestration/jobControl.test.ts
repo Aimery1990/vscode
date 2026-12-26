@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { allowedDecisions, atOdds, caseNamed, correctedLines, failureText, fallbackJudgment, gainOf, heldTo, IJudgeReply, judgeProblems, judgmentOf, noResultAgain, onlyDoubts, progressOf, ruleJudgment, sameAgain, sameApproach, triedApproaches } from '../../../common/orchestration/jobControl.js';
+import { allowedDecisions, atOdds, caseNamed, correctedLines, failureText, fallbackJudgment, gainOf, heldTo, IJudgeReply, judgeProblems, judgmentOf, noResultAgain, notAgain, onlyDoubts, progressOf, ruleJudgment, sameAgain, sameApproach, triedApproaches } from '../../../common/orchestration/jobControl.js';
 import { applyJobEvent, AttemptStart, BlockedKind, CaseHow, CaseResult, currentAttempt, Decision, IJobTask, JobEvent, JobEventInput, newJob, ReportBy, stepOf, taskOf } from '../../../common/orchestration/jobModel.js';
 
 const AT = '2026-01-05T00:00:00.000Z';
@@ -21,6 +21,8 @@ interface ITry {
 	/** What was decided after it; the last one waits for its decision. `null`: it was interrupted. */
 	readonly decision?: Decision | null;
 	readonly next?: string;
+	/** Why the tests that were not run gave no result. */
+	readonly why?: string;
 }
 
 /** A step (T1/S2) with its cases and the attempts on it. `cases`: how each is checked; a `+` says that it passed before the work. */
@@ -45,7 +47,7 @@ function played(tries: readonly (string | ITry)[], o: { readonly cases?: string;
 		(a.got ?? '').split(' ').forEach((r, c) => {
 			const [word, evidence] = r.split(':');
 			if (RESULTS[word]) {
-				add({ e: 'got', ...at, id: `T1/S2/C${c + 1}`, got: RESULTS[word], ...(evidence ? { evidence } : {}) });
+				add({ e: 'got', ...at, id: `T1/S2/C${c + 1}`, got: RESULTS[word], ...(evidence ? { evidence } : {}), ...(word === 'no' && a.why ? { why: a.why } : {}) });
 			}
 		});
 		if (a.again) {
@@ -223,6 +225,39 @@ suite('AI-07 jobControl: what the tests say', () => {
 			// nothing was tested in between or now; Continue; a test that is out
 			again('pass no pass', '', 'pass no pass'), again('pass no pass', 'pass no pass', ''), again('pass no pass', { got: 'pass no pass', start: 'resume' })
 		], ['', 'C2 2, C3 2', 'C2 3, C3 2', 'C3 3', 'C2 2', '', '']);
+	});
+
+	test('AI-37: a look in between does not run a test again that gave no result twice for the same reason', () => {
+		const late = 'It was stopped after 120 seconds';
+		const look = (got: string, o: ITry = {}): ITry => ({ got, by: 'checkpoint', start: 'more', decision: 'continue', why: late, ...o });
+		const said = (tries: readonly ITry[], now: ITry = {}, id = 'T1/S2/C2') => { const { step, attempt } = played([...tries, look('', now)]); return notAgain(step, attempt, id); };
+		const left = (tries: readonly ITry[], now: ITry = {}, id?: string) => said(tries, now, id) !== undefined;
+		const twice = [look('pass no', { start: 'first' }), look('pass no')];
+		const why = 'Not run again at this look: it gave no result 2 times in a row (It was stopped after 120 seconds). It runs when the step is reported';
+		assert.strictEqual(said(twice), why);
+		// (a look that did not run it is no run: the number stays, and so does the reason)
+		assert.strictEqual(said([...twice, look('pass no', { why })]), why);
+		assert.deepStrictEqual({
+			first: left([]), once: left(twice.slice(1)), other: left(twice, {}, 'T1/S2/C1'), stall: left(twice, { by: 'stall' }), tool: left(twice, { by: 'tool' }), text: left(twice, { by: 'text' }), recheck: left(twice, { start: 'recheck' }),
+			// it said something in between, or failed, or could not be read
+			passedBetween: left([look('pass no', { start: 'first' }), look('pass pass'), look('pass no')]), failedLast: left([...twice, look('pass fail')]), unclear: left([look('pass open', { start: 'first' }), look('pass open')]),
+			// another reason; the same one with other files and numbers
+			otherReason: left([twice[0], look('pass no', { why: 'The test itself changed files (a.txt), so it does not count' })]),
+			otherFiles: left([look('pass no', { start: 'first', why: 'The test itself changed files (a1.png, facts.json), so it does not count' }), look('pass no', { why: 'The test itself changed files (b.png), so it does not count' })]),
+			// the check in between was stopped before it came to this test
+			stopped: left([twice[0], look('pass'), look('pass no')]),
+			// Continue begins anew
+			resumed: left([...twice, look('pass no', { start: 'resume' })]), resumedNow: left(twice, { start: 'resume' }), resumedTwice: left([...twice, look('pass no', { start: 'resume' }), look('pass no')]),
+			// after it was sent back it runs once, and when that gave nothing either, not again
+			sentBack: left([twice[0], look('pass no', { decision: 'retry' })], { start: 'retry' }), sentBackAndLeft: left([...twice, look('pass no', { why, decision: 'retry' })], { start: 'retry' }),
+			ranSince: left([twice[0], look('pass no', { decision: 'retry' }), look('pass no', { start: 'retry' })])
+		}, {
+			first: false, once: false, other: false, stall: true, tool: false, text: false, recheck: false, passedBetween: false, failedLast: false, unclear: false, otherReason: false, otherFiles: true,
+			stopped: true, resumed: false, resumedNow: false, resumedTwice: true, sentBack: false, sentBackAndLeft: false, ranSince: true
+		});
+		// the Judge reads how often it really ran, and that it did not now
+		const { step, attempt } = played([...twice, look('pass no', { why })]);
+		assert.deepStrictEqual(noResultAgain(step, attempt), [{ id: 'T1/S2/C2', times: 2, why: late, left: true }]);
 	});
 
 	test('only the reading of the Verifier speaks against an answer', () => {
