@@ -319,6 +319,7 @@ suite('Agent engine: the words about a job', () => {
 		assert.deepStrictEqual(taskNow(j.job, j.job.tasks[0]), { label: 'Done conditionally', group: 'conditional', detail: '0 of 1 check passed. 1 could not be judged:', open: ['File 1 is there (no disk)'] });
 		assert.ok(jobPlainText(j.job).includes('[Done conditionally]\n  0 of 1 check passed. 1 could not be judged:\n  - File 1 is there (no disk)\n'), jobPlainText(j.job));
 		assert.deepStrictEqual([undefined, 'Not checked: the model was not there'].map(why => notChecked(step(unproven(why, { 1: 'pass' })))), [['the check could not run'], ['the model was not there']]);
+		assert.deepStrictEqual(notChecked(step(unproven('Not checked: File 1 is there (no disk); What the Judge named last: Write 2.txt; and 3.txt', { 1: ['not_run', 'no disk.'] }))), ['File 1 is there (no disk)', 'What the Judge named last: Write 2.txt; and 3.txt']);
 		assert.deepStrictEqual(notChecked(step(begun())), []);
 	});
 

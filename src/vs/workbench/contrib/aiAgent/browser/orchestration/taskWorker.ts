@@ -17,6 +17,7 @@ import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js
 import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
 import { AttemptStart, BlockedKind, childrenOf, countedCases, currentAttempt, currentPlan, currentStep, depthOf, FINISHED_STEPS, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, IJudgment, isEnded, JobStore, outcomeOf, planSteps, ReportBy, SILENT, stepOfId, taskOf, TaskState } from '../../common/orchestration/jobModel.js';
 import { IJobSource, judgeRequest, partOfRequest, readJudgeReply } from '../../common/orchestration/jobPrompts.js';
+import { JUDGE_NAMED } from '../../common/orchestration/jobText.js';
 import { JUDGE_PROMPT, WORKER_RULES } from '../../common/orchestration/rolePrompts.js';
 import { inOneLine, paragraphs } from '../../common/orchestration/textParts.js';
 import { importedFiles, isOwnCode, notImported, openPlaces, usersOfChanges } from '../../common/orchestration/usedElsewhere.js';
@@ -910,7 +911,7 @@ export class TaskWorker {
 		// (the program took it because the Judge could not be used: nobody looked whether what the Judge had named since the look before is there now)
 		const first = attempt.judgment?.by === 'program' ? lookBefore(step, attempt) : undefined;
 		const named = first && step.attempts.findLast(a => a.n >= first.n && a.n < attempt.n && a.judgment?.next)?.judgment?.next;
-		unproven.push(...(named ? [`What the Judge named last: ${named}`] : []));
+		unproven.push(...(named ? [JUDGE_NAMED + named] : []));
 		this.store.add({ e: 'step_state', id: step.id, state: unproven.length ? 'unproven' : 'accepted', ...(unproven.length ? { why: `Not checked: ${inOneLine(unproven)}` } : {}) });
 		for (const name of step.gives) {
 			this.store.add({ e: 'artifact', task: t.id, name, from: step.id, ...this.said(report.text, 2000) });
