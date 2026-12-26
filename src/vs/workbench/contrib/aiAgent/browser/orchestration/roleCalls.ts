@@ -103,11 +103,15 @@ export class RoleCalls {
 		if (limit === 'token_budget' || limit === 'timeout') {
 			return { error: describeStopReason(limit), text: '' };
 		}
+		const { role, what, task, on } = o;
+		this.store.add({ e: 'asks', role, what, task, on });
 		try {
 			return await this.converse(o, tools, maxTurns, token);
 		} catch (err) {
 			// the loop never throws: something of the host failed
-			return { error: errorText(err), text: '' };
+			const error = errorText(err);
+			this.store.add({ e: 'use', role, what, task, on, calls: 0, input: 0, output: 0, ms: 0, error: this.host.mask(error) });
+			return { error, text: '' };
 		}
 	}
 

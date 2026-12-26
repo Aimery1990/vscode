@@ -400,6 +400,8 @@ suite('Agent engine: the words about a job', () => {
 			not_back: [[{ e: 'not_back', on, n: 1, paths: ['a.ts'] }, undefined]],
 			changed: [[{ e: 'changed', on, n: 1, files: ['a', 'b', 'c', 'd', 'e'].map(path => ({ path, change: 'changed' as const })) }, 'work: T1, step 1: changed a, b, c, d and 1 more'], [{ e: 'changed', on, n: 1, files: [] }, undefined]],
 			checking: [[{ e: 'checking', on, n: 1 }, undefined]],
+			trying: [[{ e: 'trying', on, n: 1, id: `${on}/C1` }, undefined]],
+			asks: [[{ e: 'asks', role: 'judge', what: 'decide' }, undefined]],
 			got: [
 				[{ e: 'got', on, n: 1, id: `${on}/C1`, got: 'pass' }, undefined], [{ e: 'got', on, n: 1, id: `${on}/C1`, got: 'fail', why: 'exit\ncode 1' }, 'test: T1, step 1: test failed: File 1 is there (exit code 1)'],
 				[{ e: 'got', on, n: 1, id: `${on}/C1`, got: 'unclear' }, 'test: T1, step 1: test not clear: File 1 is there'], [{ e: 'got', on, n: 1, id: `${on}/C1`, got: 'not_run' }, 'test: T1, step 1: not tested: File 1 is there']
