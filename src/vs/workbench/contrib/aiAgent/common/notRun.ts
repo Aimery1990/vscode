@@ -11,9 +11,10 @@
 /**
  * skipped: the same read was already done in this run; user: the user said no; no_answer: a request ended with no answer;
  * setting: a permission or setting is off; protected: a protected location, and nobody could be asked; rule: a fixed rule
- * of AnyAgent (e.g. an agent cannot delete its own ticket).
+ * of AnyAgent (e.g. an agent cannot delete its own ticket); read_first (AI-07): it would replace or delete a file whose
+ * present content the agent has not read: it reads the file and goes on.
  */
-export type NotRunBy = 'skipped' | 'user' | 'no_answer' | 'setting' | 'protected' | 'rule';
+export type NotRunBy = 'skipped' | 'user' | 'no_answer' | 'setting' | 'protected' | 'rule' | 'read_first';
 
 export interface INotRun {
 	readonly by: NotRunBy;
@@ -41,6 +42,9 @@ export function notRunHead(n: INotRun | undefined): string {
 	if (n?.by === 'skipped') {
 		return SKIPPED_READ_WORDS;
 	}
+	if (n?.by === 'read_first') {
+		return 'Not run yet (the AI reads the file first)';
+	}
 	const words = n?.by === 'no_answer' ? noAnswerWords(n.sec) : '';
 	return words ? `Not allowed (${words.charAt(0).toLowerCase()}${words.slice(1)})` : 'Not allowed';
 }
@@ -54,6 +58,7 @@ export function notRunReason(n: INotRun | undefined): string | undefined {
 		case 'setting': return 'A setting does not allow it.';
 		case 'protected': return 'It needs a protected location, and you could not be asked.';
 		case 'rule': return 'A fixed rule of AnyAgent does not allow it.';
+		case 'read_first': return 'The AI has not read what is in the file now. It reads the file first, so that no change of yours or of another task is lost.';
 		default: return undefined;
 	}
 }
@@ -65,6 +70,7 @@ export function notRunRowReason(n: INotRun): string {
 		case 'no_answer': return n.sec ? `no answer in ${n.sec} s` : 'the wait for an answer is 0 s in Settings';
 		case 'protected': return 'it needs a protected location';
 		case 'setting': return 'a setting does not allow it';
+		case 'read_first': return 'the AI reads the file first';
 		default: return 'AnyAgent does not allow it';
 	}
 }

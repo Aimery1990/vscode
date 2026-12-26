@@ -195,7 +195,8 @@ async function onceMore(points: IJobPoints, { keep, tryOut, run }: IOnceMoreStep
 	};
 	const lost = others.length ? await points.putBack(after, others, true) : undefined;
 	if (ofTest.length) {
-		const maybe = ofTest.filter(p => !named(p) && !twins.has(p));
+		// (a file the command names is the test's own, unless its text was another one the second time)
+		const maybe = ofTest.filter(p => !twins.has(p) && (!named(p) || other.has(p)));
 		const another = maybe.filter(p => other.has(p));
 		// (AnyAgent ends before the user was told of it: the text of the second run is named too)
 		if (last !== undefined) {

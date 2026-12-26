@@ -43,6 +43,8 @@ export interface IRestoreHost {
 	mayChange(path: string): Promise<boolean>;
 	/** Makes a file a program again (macOS, Linux). False: it could not be done. */
 	makeProgram(path: string): Promise<boolean>;
+	/** AI-07: these files went back to an earlier content (`bytes` undefined: deleted). */
+	wentBack?(files: readonly { readonly path: string; readonly bytes?: VSBuffer }[]): Promise<void>;
 	/** Waits until nobody else in any window tries something out in this record; the caller has it until it calls the result. A window that is gone holds nothing. */
 	hold?(id: string): Promise<() => void>;
 }
@@ -958,6 +960,7 @@ export class RestorePointRun {
 			}
 		}
 		await this.save().catch(() => undefined);
+		await this.host.wentBack?.(todo.filter(f => done.some(d => d.path === f.path)));
 		return { done, left, mixed, undo };
 	}
 }

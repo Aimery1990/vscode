@@ -11,9 +11,10 @@ import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '
 import { forgetPrograms } from '../../../browser/orchestration/cardJob.js';
 import { savedJobOfRun } from '../../../browser/orchestration/savedJob.js';
 import { IAiAgentProgress } from '../../../common/aiAgentProgress.js';
+import { formatAiAgentStep } from '../../../common/aiAgentOutput.js';
 import { limitsOfToolCalls } from '../../../common/aiRunLimit.js';
 import { jsonReply, ScriptedReply } from '../fakeLlmTransport.js';
-import { act, Card, cases, command, Computer, decide, edit, ICardWorld, IHeld, plan, read, say, taskOf, write } from './cardOnComputer.js';
+import { act, Card, cases, command, Computer, decide, edit, ICardWorld, IHeld, plan, read, rewrite, say, taskOf, write } from './cardOnComputer.js';
 
 suite('AI-07 the card and the computer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -52,7 +53,7 @@ suite('AI-07 the card and the computer', () => {
 				goal: 'Do two things.', roles: two('has a.txt red && has made.txt it', 'hold testing && has b.txt blue'),
 				work: {
 					T1: [async () => { await wrote.p; return act(command(line, { background })); }, ...(background ? [act(['anyagent_run_command', { background_id: 'bg1', wait_sec: 10 }])] : []), say('It is built.')],
-					T2: [act(write('b.txt', 'blue')), async () => {
+					T2: [act(...rewrite('b.txt', 'blue')), async () => {
 						// (its test begins before the command writes, and ends while it runs)
 						const testing = on.hold('testing');
 						void testing.there.p.then(async () => {
@@ -86,8 +87,8 @@ suite('AI-07 the card and the computer', () => {
 		const r = await card.run({
 			goal: 'Do two things.', roles: { ...two('has a.txt red && has made.txt it', 'has b.txt blue'), judge: () => decide('retry', { keep: false }) },
 			work: {
-				T1: [act(write('a.txt', 'gray')), async () => { void begun.complete(); await second.there.p; return act(command('put a.txt red && put made.txt it && hold building')); }, say('It is built.')],
-				T2: [act(write('c.txt', 'mine')), async () => { await begun.p; return act(command('hold second && put b.txt gray')); }, say('It is blue.'), act(read('b.txt')), act(write('b.txt', 'blue')), say('Now it is blue.')]
+				T1: [act(...rewrite('a.txt', 'gray')), async () => { void begun.complete(); await second.there.p; return act(command('put a.txt red && put made.txt it && hold building')); }, say('It is built.')],
+				T2: [act(write('c.txt', 'mine')), async () => { await begun.p; return act(command('hold second && put b.txt gray')); }, say('It is blue.'), act(read('b.txt')), act(...rewrite('b.txt', 'blue')), say('Now it is blue.')]
 			}
 		});
 		assert.deepStrictEqual([await stateOf(on, r.stopReason), card.results()], [READY, ['T2/S1 T2/S1/C1 fail: Exit code 1', 'T1/S1 T1/S1/C1 pass', 'T2/S1 T2/S1/C1 pass']]);
@@ -102,9 +103,9 @@ suite('AI-07 the card and the computer', () => {
 		const r = await card.run({
 			goal: 'Do two things.', roles: { ...two('has a.txt red', 'hold testing && has b.txt blue'), judge: () => decide('retry', { keep: false }) },
 			work: {
-				T1: [act(write('c.txt', 'mine')), async () => { void wrote.complete(); await testing.p; return act(write('a.txt', 'gray')); }, async () => { void (await testing.p).goOn.complete(); return say('It is red.'); },
-				async () => { back.push(await on.text('a.txt'), await on.text('c.txt')); return act(write('a.txt', 'red')); }, say('Now it is red.')],
-				T2: [act(write('b.txt', 'blue')), async () => {
+				T1: [act(write('c.txt', 'mine')), async () => { void wrote.complete(); await testing.p; return act(...rewrite('a.txt', 'gray')); }, async () => { void (await testing.p).goOn.complete(); return say('It is red.'); },
+				async () => { back.push(await on.text('a.txt'), await on.text('c.txt')); return act(...rewrite('a.txt', 'red')); }, say('Now it is red.')],
+				T2: [act(...rewrite('b.txt', 'blue')), async () => {
 					await wrote.p;
 					const held = on.hold('testing');
 					void held.there.p.then(() => testing.complete(held));
@@ -128,7 +129,7 @@ suite('AI-07 the card and the computer', () => {
 			const byTest = what === 'test';
 			const r = await card.run({
 				roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', `${byTest ? 'hold busy && ' : ''}has a.txt red`]), judge: () => decide('retry', { keep: false }) },
-				work: { T1: [act(byTest ? write('a.txt', 'red') : command('hold busy && put a.txt gray && put c.txt x')), say('It is red.'), act(write('a.txt', 'red')), say('It is red.')] }
+				work: { T1: [act(...byTest ? rewrite('a.txt', 'red') : [command('hold busy && put a.txt gray && put c.txt x')]), say('It is red.'), act(...rewrite('a.txt', 'red')), say('It is red.')] }
 			});
 			assert.deepStrictEqual([await stateOf(on, r.stopReason), await on.text('c.txt'), card.results()[0]], [['done', 'red', 'mine too', 'mine'], undefined, `T1/S1 T1/S1/C1 ${byTest ? 'pass' : 'fail: Exit code 1'}`]);
 		});
@@ -147,7 +148,7 @@ suite('AI-07 the card and the computer', () => {
 			const judged: string[] = [];
 			const r = await card.run({
 				roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', 'has a.txt red']), judge: read => { judged.push(read); return decide('retry'); } },
-				work: { T1: [act(write('a.txt', 'blue')), act(command('hold trying')), say('It is red.'), ...(isBack ? [act(write('books.json', '[1, 2, 3]')), say('It is red.')] : [say('I leave it.')]), act(write('a.txt', 'red')), say('It is red now.')] }
+				work: { T1: [act(...rewrite('a.txt', 'blue')), act(command('hold trying')), say('It is red.'), ...(isBack ? [act(...rewrite('books.json', '[1, 2, 3]')), say('It is red.')] : [say('I leave it.')]), act(...rewrite('a.txt', 'red')), say('It is red now.')] }
 			});
 			assert.match(card.readBy('T1', 3), /^Not taken yet\.[^]*\/p\/books\.json was there before, and you did not write it: it changed while this ran: hold trying\n[^]*Then give your report again\./);
 			assert.deepStrictEqual([r.stopReason, await on.text('a.txt'), await on.text('books.json'), card.results().filter(x => x.includes('/C1 '))], ['done', 'red', isBack ? '[1, 2, 3]' : '[1, 2, "borrowed"]', ['T1/S1 T1/S1/C1 fail: Exit code 1', 'T1/S1 T1/S1/C1 pass']]);
@@ -173,8 +174,8 @@ suite('AI-07 the card and the computer', () => {
 			const r = await card.run({
 				goal: 'Do two things.', roles: { ...two('has a.txt red', `has b.txt blue${named ? ' && has prices.csv apple,2' : ''}`), judge: read => { judged.push(read); return decide('retry'); } },
 				work: {
-					T1: [act(write('a.txt', 'red')), act(command('hold trying')), say('It is red.')],
-					T2: [act(write('b.txt', 'blue')), act(command(named ? 'put prices.csv apple,2 && hold building' : 'hold building')), say('It is blue.')]
+					T1: [act(...rewrite('a.txt', 'red')), act(command('hold trying')), say('It is red.')],
+					T2: [act(...rewrite('b.txt', 'blue')), act(command(named ? 'put prices.csv apple,2 && hold building' : 'hold building')), say('It is blue.')]
 				}
 			});
 			assert.deepStrictEqual([await stateOf(on, r.stopReason), await on.text('prices.csv'), judged], [['done', 'red', undefined, 'blue'], 'apple,2', []]);
@@ -191,7 +192,7 @@ suite('AI-07 the card and the computer', () => {
 		});
 		void building.there.p.then(() => testing.goOn.complete());
 		const ended = await Promise.all([
-			cards[0].run(job('a.txt', 'red', 'hold testing && ', act(write('a.txt', 'red')))).finally(() => building.goOn.complete()),
+			cards[0].run(job('a.txt', 'red', 'hold testing && ', act(...rewrite('a.txt', 'red')))).finally(() => building.goOn.complete()),
 			cards[1].run(job('b.txt', 'blue', '', async () => { await testing.there.p; return act(command('put b.txt blue && put made.txt it && hold building')); }))
 		]);
 		assert.deepStrictEqual([ended[1].stopReason, await stateOf(on, ended[0].stopReason)], ['done', READY]);
@@ -207,8 +208,8 @@ suite('AI-07 the card and the computer', () => {
 		return {
 			goal: 'Do two things.', roles: two('has a.txt red', 'has b.txt blue'),
 			work: {
-				T1: [act(write('a.txt', 'red')), act(command(`hold first && put ${a} red`)), say('It is red.')],
-				T2: [act(write('b.txt', 'blue')), act(command(`hold second && put ${b} blue`)), say('It is blue.')]
+				T1: [act(...rewrite('a.txt', 'red')), act(command(`hold first && put ${a} red`)), say('It is red.')],
+				T2: [act(...rewrite('b.txt', 'blue')), act(command(`hold second && put ${b} blue`)), say('It is blue.')]
 			}
 		};
 	};
@@ -245,7 +246,7 @@ suite('AI-07 the card and the computer', () => {
 		const card = store.add(new Card(on));
 		const r = await card.run({
 			roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'] }), cases: () => cases(['a.txt says red', 'put /work/out/t.txt x && has a.txt red'], ['a.txt says red', 'has a.txt red']) },
-			answer: () => ({ answer: 'once' }), work: { T1: [act(write('a.txt', 'red')), say('It is red.')] }
+			answer: () => ({ answer: 'once' }), work: { T1: [act(...rewrite('a.txt', 'red')), say('It is red.')] }
 		});
 		assert.deepStrictEqual([r.stopReason, card.asked.length, await on.text('/work/out/t.txt'), card.results()], ['done', 0, undefined, ['T1/S1 T1/S1/C2 pass', 'T1/S1 T1/S1/C3 pass']]);
 	});
@@ -259,11 +260,34 @@ suite('AI-07 the card and the computer', () => {
 				planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => jsonReply({ cases: [{ covers: 'a.txt says red', what: 'It is red', kind: 'new', how: 'look' }] }),
 				check: (_read, n) => n ? undefined : act(read('.env'), read('/work/out/x.txt'), write('b.txt', 'no'), command('put b.txt no'), read('a.txt'))
 			},
-			answer: () => ({ answer: 'once' }), work: { T1: [act(write('a.txt', 'red')), say('It is red.')] }
+			answer: () => ({ answer: 'once' }), work: { T1: [act(...rewrite('a.txt', 'red')), say('It is red.')] }
 		});
 		const got = card.transport.roleRequests.filter(q => q.role === 'check').flatMap(q => q.req.body.messages as { role: string; content: string }[]).filter(m => m.role === 'tool').map(m => /"error": "Refused|only the read tools|1: red/.exec(m.content)?.[0]);
 		assert.deepStrictEqual([r.stopReason, card.asked.length, await on.text('b.txt'), got], ['done', 0, undefined, ['"error": "Refused', '"error": "Refused', 'only the read tools', 'only the read tools', '1: red']]);
 	});
+
+	for (const oneLoop of [false, true]) {
+		test(`the user saves a file between the AI's reading and its writing (${oneLoop ? 'one conversation' : 'the engine'}): it reads the file again, and his words stay`, async () => {
+			const on = await computer({ 'a.txt': 'green', 'b.txt': 'green' });
+			const card = store.add(new Card(on));
+			const read1: string[] = [];
+			const r = await card.run({
+				oneLoop, goal: 'Make a.txt red.',
+				roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', 'has a.txt red']) },
+				work: {
+					T1: [act(read('a.txt')), async () => { await on.put('a.txt', 'green\nwords of the user'); return act(write('a.txt', 'red')); },
+					() => { read1.push(JSON.stringify(card.transport.requests.at(-1)!.body.messages)); return act(read('a.txt')); },
+					() => { read1.push(JSON.stringify(card.transport.requests.at(-1)!.body.messages)); return act(write('a.txt', 'red\nwords of the user')); }, say('a.txt says red. The words of the user are still in it.')]
+				}
+			});
+			assert.deepStrictEqual([r.stopReason, await on.text('a.txt')], ['done', 'red\nwords of the user'], r.error ?? JSON.stringify(r.trace.map(t => [t.kind, t.tool, t.text?.slice(0, 300)]), undefined, 1));
+			assert.match(read1[0], /Not written: [\\"]+a\.txt[\\"]+ is not as you last read or wrote it/);
+			assert.match(read1[1], /words of the user/, 'reading the same lines again is no repetition');
+			const calls = r.trace.filter(t => t.tool === 'anyagent_write_file' || t.tool === 'anyagent_read_file');
+			assert.deepStrictEqual(calls.map(t => [t.kind, t.isError, t.notRun?.by]), [['tool', undefined, undefined], ['blocked', undefined, 'read_first'], ['tool', undefined, undefined], ['tool', undefined, undefined]]);
+			assert.match(formatAiAgentStep(calls[1]), /Not run yet \(the AI reads the file first\): anyagent_write_file\n[^]*so that no change of yours or of another task is lost\./);
+		});
+	}
 
 	test('Stop while a question is open: the run ends, and the command does not run', async () => {
 		const on = await computer();
@@ -329,7 +353,7 @@ suite('AI-07 the card and the computer', () => {
 				return say(`${name} says ${word}.`);
 			}
 			worked.push(task);
-			return act(task === 'T2' ? command(`put ${name} ${word}`) : write(name, word));
+			return act(...task === 'T2' ? [command(`put ${name} ${word}`)] : rewrite(name, word));
 		}
 	});
 	const all = async (on: Computer) => [await on.text('a.txt'), await on.text('b.txt'), await on.text('c.txt')];
@@ -457,7 +481,7 @@ suite('AI-07 the card and the computer', () => {
 				cases: r => cases(r.includes('b.txt says red') && !r.includes('a.txt says red') ? ['b.txt says red', 'has b.txt red'] : ['a.txt says red', 'has a.txt red']),
 				writer: () => writer(turns++), ...(check ? { check: () => turns ? check() : undefined } : {})
 			},
-			work: { T1: [act(write('a.txt', 'red')), say('a is red')], T2: [act(write('b.txt', 'red')), say('b is red')] }
+			work: { T1: [act(...rewrite('a.txt', 'red')), say('a is red')], T2: [act(...rewrite('b.txt', 'red')), say('b is red')] }
 		};
 		return { r: await card.run(world), card, world };
 	}
@@ -514,7 +538,7 @@ suite('AI-07 the card and the computer', () => {
 					accept: () => jsonReply({ requirements: [{ id: 'R1', state: 'met', missing: '', quote: '', untested: '' }, { id: 'R2', state: 'partly', missing: 'ANSWER: b.txt was changed too', quote: 'Tell me which files were changed', untested: '' }], left_out: [], changed: [] }),
 					writer: () => { turns++; return say(text); }, check: () => turns ? check() : undefined
 				},
-				work: { T1: [act(write('a.txt', 'red')), say('a is red')], T2: [say('a.txt was changed.')], T3: [say('a.txt was changed.')] }
+				work: { T1: [act(...rewrite('a.txt', 'red')), say('a is red')], T2: [say('a.txt was changed.')], T3: [say('a.txt was changed.')] }
 			});
 			assert.deepStrictEqual([r.stopReason, turns, r.output], ['done', 1, unread ? `${text}\n\nNot checked:\n- Nobody checked whether this answer says it: "Say which files were changed".` : text], r.error);
 			assert.strictEqual(r.notices.some(n => n.startsWith('The check of the answer was not finished: ')), unread);
@@ -565,7 +589,7 @@ suite('AI-07 the card and the computer', () => {
 				cases: read => read.includes('- a.txt says red') ? cases(['a.txt says red', 'put made.txt it && hold one && has made.txt it && erase made.txt && has a.txt red']) : cases(['b.txt says blue', 'has b.txt blue']),
 				judge: () => { judged++; return decide('retry'); }
 			},
-			work: { T1: [act(write('a.txt', 'red')), say('It is red.')], T2: [act(write('b.txt', 'blue')), say('It is blue.')] }
+			work: { T1: [act(...rewrite('a.txt', 'red')), say('It is red.')], T2: [act(...rewrite('b.txt', 'blue')), say('It is blue.')] }
 		});
 		assert.deepStrictEqual([r.stopReason, judged, meanwhile, await on.text('made.txt'), r.notices.filter(n => n.includes('.txt'))], ['done', 0, 0, undefined, []], r.error);
 	});
@@ -617,7 +641,7 @@ suite('AI-07 the card and the computer', () => {
 		});
 		const r = await card.run({
 			roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', 'hold busy && has a.txt red']) },
-			work: { T1: [act(write('a.txt', 'red')), say('It is red.')] }
+			work: { T1: [act(...rewrite('a.txt', 'red')), say('It is red.')] }
 		});
 		assert.deepStrictEqual(await stateOf(on, r.stopReason), ['done', 'red', 'theirs too', 'theirs']);
 	});
@@ -636,8 +660,8 @@ suite('AI-07 the card and the computer', () => {
 		const r = await card.run({
 			roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', 'has a.txt red']), judge: () => decide('retry', { keep: false }) },
 			work: {
-				T1: [act(write('a.txt', 'blue')), act(command('put made.txt it && hold busy')), say('It is red.'), say('Somebody else saved b.txt, I leave it.'),
-				async () => { back.push(await on.text('a.txt'), await on.text('b.txt'), await on.text('made.txt')); return act(read('a.txt')); }, act(write('a.txt', 'red')), say('It is red.')]
+				T1: [act(...rewrite('a.txt', 'blue')), act(command('put made.txt it && hold busy')), say('It is red.'), say('Somebody else saved b.txt, I leave it.'),
+				async () => { back.push(await on.text('a.txt'), await on.text('b.txt'), await on.text('made.txt')); return act(read('a.txt')); }, act(...rewrite('a.txt', 'red')), say('It is red.')]
 			}
 		});
 		assert.deepStrictEqual([r.stopReason, back, await on.text('b.txt')], ['done', ['blue, and theirs', 'theirs', undefined], 'theirs']);
@@ -653,8 +677,8 @@ suite('AI-07 the card and the computer', () => {
 			roles: { planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', 'has a.txt red']), judge: () => decide('retry', { keep: false }) },
 			answer: () => ({ answer: 'once' }),
 			work: {
-				T1: [act(write('a.txt', 'blue')), act(command('put /work/out/n.txt note')), say('It is red.'),
-				async () => { back.push(await on.text('a.txt'), await on.text('/work/out/n.txt')); return act(write('a.txt', 'red')); }, say('It is red.')]
+				T1: [act(...rewrite('a.txt', 'blue')), act(command('put /work/out/n.txt note')), say('It is red.'),
+				async () => { back.push(await on.text('a.txt'), await on.text('/work/out/n.txt')); return act(...rewrite('a.txt', 'red')); }, say('It is red.')]
 			}
 		});
 		assert.deepStrictEqual([r.stopReason, card.asked.length, back, await on.text('/work/out/n.txt')], ['done', 1, ['green', 'note'], 'note']);

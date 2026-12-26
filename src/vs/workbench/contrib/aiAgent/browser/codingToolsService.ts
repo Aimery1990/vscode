@@ -7,10 +7,12 @@ import { raceCancellation, raceTimeout, timeout } from '../../../../base/common/
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import * as glob from '../../../../base/common/glob.js';
+import { hashAsync } from '../../../../base/common/hash.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { IPath, posix, win32 } from '../../../../base/common/path.js';
 import { isLinux, isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { env as processEnv } from '../../../../base/common/process.js';
+import { commonPrefixLength } from '../../../../base/common/strings.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -29,6 +31,7 @@ import { filesOfCommand } from '../common/commandFiles.js';
 import { classifyCommand, CommandKind, ICommandClass, RiskKind } from '../common/commandKind.js';
 import { tellingWhereItFails } from '../common/failedCommand.js';
 import { IFileBeforeAfter } from '../common/fileProgress.js';
+import { INotRun } from '../common/notRun.js';
 import { GIT_HEAD_LOG_ARGS, GIT_STATE_ARGS, ICommitMade, IGitState, newCommits, parseGitState } from '../common/runEvidence.js';
 import { filesOfNewCommits, GitRead, LARGE_FILE_TEXT, NOT_KNOWN_BEFORE, notCommittedFiles, sameText, textInCommit } from './repoEvidence.js';
 import { endInterruptedTries, IBroughtBack, IRestoreHost, RestorePointRun } from './restorePointRun.js';
@@ -53,6 +56,7 @@ import { attachmentPathsOf, permissionActionText, buildPermissionRequest, buildP
 import { parseMemoryFile, WORKSPACE_MEMORY_SUBPATH } from '../../centeredChat/common/agentMemory.js';
 import { runComponentToolById } from './componentToolsRun.js';
 import { IWriteTarget, OwnWrites, writeTargetsOf } from './ownWrites.js';
+import { IFileNow, ILinesRead, KnownFiles } from './knownFiles.js';
 import { CENTRAL_ALSO_ALLOWED_SETTING, CENTRAL_CODING_FOLDERS_SETTING, CENTRAL_CODING_SETTING, CENTRAL_READ_ONLY_FOLDERS_SETTING, CENTRAL_SSH_SETTING, CENTRAL_WEB_SETTING, centralAlsoAllowedOf, CentralCodingMode, centralCodingPermissionsOf, centralModeOf } from '../common/agentCentralSettings.js';
 import { formatOutline, outlineOf } from '../../../../platform/projectMap/common/projectOutline.js';
 import { symbolsNamed } from '../../../../platform/projectMap/common/projectMapIndex.js';
@@ -96,6 +100,8 @@ export interface ICodingToolRun {
 	readonly component?: { readonly type: string; readonly label: string; readonly status: string; readonly durationMs: number };
 	/** CI-216: what the window should ask the user before the call can run (never part of `text`). */
 	readonly ask?: ICodingAsk;
+	/** AI-07: why the call was not run, for its step (the user's own answers are added by runAskingPermission). */
+	readonly notRun?: INotRun;
 	/** CI-216: a short note for the step ("Read-only command, allowed automatically"); not part of `text`. */
 	readonly note?: string;
 	/**
@@ -427,6 +433,8 @@ const MAX_OUTPUT_FILES = 50;
 const REDIRECT_END_BYTES = 6000;
 /** CI-267: the runs and chats whose own files are remembered. */
 const MAX_RUNS_WRITES = 60;
+/** AI-07: of how many conversations it is kept what they know of the files. */
+const MAX_READERS = 300;
 
 /** CI-192: a large file read without a range: its outline (at most this much) and a first part of this size. */
 const BIG_FILE_OUTLINE_LINES = 150;
@@ -522,6 +530,59 @@ export class CodingToolsService implements ICodingToolsService {
 			}
 		}
 		return own;
+	}
+
+	/** AI-07: what the conversations of the runs and chats know of the files (ICodingToolContext.reader), the last used at the end. */
+	private readonly knownFiles = new Map<string, KnownFiles>();
+
+	private knownFilesOf(ctx: ICodingToolContext): KnownFiles | undefined {
+		if (ctx.reader === undefined) {
+			return undefined;
+		}
+		const key = `${CodingToolsService.runKey(ctx)}|${ctx.reader}`;
+		const known = this.knownFiles.get(key) ?? new KnownFiles();
+		this.knownFiles.delete(key);
+		this.knownFiles.set(key, known);
+		if (this.knownFiles.size > MAX_READERS) {
+			this.knownFiles.delete(this.knownFiles.keys().next().value!);
+		}
+		return known;
+	}
+
+	/** AI-07: files went back to a restore point of this run: the conversations that knew them so go on with them. */
+	private async filesWentBack(ctx: ICodingToolContext, files: readonly { readonly path: string; readonly bytes?: VSBuffer }[]): Promise<void> {
+		const run = [...this.knownFiles].filter(([key]) => key.startsWith(`${CodingToolsService.runKey(ctx)}|`));
+		for (const { path, bytes } of run.length ? files : []) {
+			const stamp = bytes && await hashAsync(bytes);
+			run.forEach(([, known]) => known.wentBack(path, stamp));
+		}
+	}
+
+	/** What is in a file now; undefined: there is no such file. */
+	private async fileNow(path: string): Promise<IFileNow | undefined> {
+		const uri = URI.file(path);
+		if (!(await this.fileService.exists(uri))) {
+			return undefined;
+		}
+		const stat = await this.fileService.resolve(uri, { resolveMetadata: true });
+		if (stat.size > CODING_LIMITS.readHardMaxBytes) {
+			return { stamp: `${stat.size} ${stat.mtime}`, empty: false, huge: true };
+		}
+		const { value } = await this.fileService.readFile(uri);
+		return { stamp: await hashAsync(value), empty: value.byteLength === 0, ...(value.byteLength > MAX_DIFF_SOURCE_BYTES || looksBinary(value.buffer) ? { huge: true } : {}) };
+	}
+
+	/** AI-07: a file is not replaced or deleted as it was before somebody changed it (knownFiles.ts). `content`: the new text; undefined: it is deleted. */
+	private async readFirst(ctx: ICodingToolContext, path: string, name: string, content?: string): Promise<ICodingToolRun | undefined> {
+		const known = this.knownFilesOf(ctx);
+		const now = known && await this.fileNow(path).catch(() => 'closed' as const);
+		if (!known || now === 'closed') {
+			return undefined; // (nobody can read it)
+		}
+		// (a file with secrets that the user allowed to write is not read for it; an agent that may not read cannot)
+		const mayBeBlind = !ctx.permissions.includes('files.read') || isLikelySecretPath(path) || !!ctx.approvedProtected?.length;
+		const why = known.readFirst(path, name, now, content === undefined ? undefined : await hashAsync(VSBuffer.fromString(content)), mayBeBlind);
+		return why === undefined ? undefined : { ...fail(why), notRun: { by: 'read_first' } };
 	}
 
 	/** CI-267: `ctx` with what the run wrote itself readable. */
@@ -960,6 +1021,8 @@ export class CodingToolsService implements ICodingToolsService {
 		if (r.file?.after !== undefined) {
 			await this.ownWritesOf(ctx).wrote(r.file.path);
 		}
+		// AI-07: (what one of its own commands deleted is no surprise)
+		r.commandFiles?.filter(f => f.after === undefined).forEach(f => this.knownFilesOf(ctx)?.gone(f.path));
 		// CI-217: the request of a protected location knows the run's workspace (the "This workspace" scope)
 		const asked = r.ask?.kind === 'protected' && ctxIn.workspaceCode ? { ...r, ask: { ...r.ask, workspace: ctxIn.workspaceCode } } : r;
 		return r.isError ? { ...asked, place: await this.placeOf(args, ctx, r.ask) } : asked;
@@ -1431,7 +1494,7 @@ export class CodingToolsService implements ICodingToolsService {
 
 	// ----- read_file -----
 
-	private async readText(path: string): Promise<{ text: string } | { error: string; binary?: boolean }> {
+	private async readText(path: string): Promise<{ text: string; bytes: VSBuffer } | { error: string; binary?: boolean }> {
 		const uri = URI.file(path);
 		const stat = await this.fileService.resolve(uri, { resolveMetadata: true });
 		if (stat.isDirectory) {
@@ -1444,7 +1507,7 @@ export class CodingToolsService implements ICodingToolsService {
 		if (looksBinary(content.value.buffer)) {
 			return { error: `It is a binary file (${stat.size} bytes), not text, so it cannot be read as lines.`, binary: true };
 		}
-		return { text: content.value.toString() };
+		return { text: content.value.toString(), bytes: content.value };
 	}
 
 	private async readFile(args: Record<string, unknown>, ctx: ICodingToolContext): Promise<ICodingToolRun> {
@@ -1452,13 +1515,21 @@ export class CodingToolsService implements ICodingToolsService {
 		if (isRun(g)) {
 			return g;
 		}
+		const known = this.knownFilesOf(ctx);
 		if (!(await this.fileService.exists(URI.file(g.real)))) {
+			known?.gone(g.real);
 			return fail(`The file "${String(args.path)}" does not exist.`);
 		}
 		const r = await this.readText(g.real);
 		if (isError(r)) {
+			// (it cannot learn more about this file)
+			const now = known && await this.fileNow(g.real).catch(() => undefined);
+			if (now?.huge) {
+				known!.read(g.real, now, { from: 1, to: 1, total: 1 });
+			}
 			return fail(`Not read: "${String(args.path)}": ${r.error}`);
 		}
+		const seen = async (lines: ILinesRead) => known?.read(g.real, { stamp: await hashAsync(r.bytes), empty: false, huge: r.bytes.byteLength > MAX_DIFF_SOURCE_BYTES }, lines);
 		if (args.whole_text === true) {
 			// ANYAG-0882: a {"from_file": ...} value of another tool: the whole text, verbatim (the same read rules)
 			return ok({ path: g.real, text: r.text });
@@ -1474,6 +1545,7 @@ export class CodingToolsService implements ICodingToolsService {
 			}
 			const s = found[0];
 			const part = numberedLines(r.text, s[2], s[3]);
+			await seen(part);
 			return ok({
 				path: g.real, symbol: `${s[1]} ${s[5] && s[1] !== 'impl' ? `${s[5]}.` : ''}${s[0]}`, lines: `${part.from}-${part.to} of ${part.total}`, content: part.text,
 				...(part.note ? { note: part.note } : {}),
@@ -1505,6 +1577,7 @@ export class CodingToolsService implements ICodingToolsService {
 					chars += line.length + 1;
 				}
 				const to = n.from + kept.length - 1;
+				await seen({ ...n, to });
 				return ok({
 					path: g.real, lines: `${n.from}-${to} of ${n.total}`,
 					outline: `${shown.join('\n')}${lines.length > shown.length ? `\n(${lines.length - shown.length} more: ${FILE_OUTLINE_TOOL} lists all)` : ''}`,
@@ -1513,6 +1586,7 @@ export class CodingToolsService implements ICodingToolsService {
 				});
 			}
 		}
+		await seen(n);
 		return ok({ path: g.real, lines: `${n.from}-${n.to} of ${n.total}`, content: n.text, ...(n.note ? { note: n.note } : {}) });
 	}
 
@@ -1710,6 +1784,7 @@ export class CodingToolsService implements ICodingToolsService {
 			},
 			// (what the user allowed for one call is not in the context of the run)
 			mayChange: async path => !isRun(await this.guard(ctx(), path, 'path', 'change')),
+			wentBack: files => this.filesWentBack(ctx(), files),
 			makeProgram: async path => {
 				try {
 					const r = await this.instantiationService.invokeFunction(a => a.get(ILocalGitService)).execShell(generateUuid(), { shell: 'sh', script: `chmod +x '${path.replace(/'/g, `'\\''`)}'`, timeoutMs: 5000, ...insideLimit(ctx()) });
@@ -1827,6 +1902,11 @@ export class CodingToolsService implements ICodingToolsService {
 		if (exists && (await this.fileService.resolve(uri)).isDirectory) {
 			return fail(`"${String(args.path)}" is a folder.`);
 		}
+		// (before the user is asked for a permission: the call would come again)
+		const readFirst = await this.readFirst(ctx, g.real, String(args.path), args.content);
+		if (readFirst) {
+			return readFirst;
+		}
 		const need = writePermissionFor(exists);
 		if (!ctx.permissions.includes(need)) {
 			return refusePermission(ctx, need, exists
@@ -1843,7 +1923,9 @@ export class CodingToolsService implements ICodingToolsService {
 			ctx.restore?.hold(g.real, undefined);
 		}
 		await ctx.restore?.aboutToChange(g.real);
-		await this.fileService.writeFile(uri, VSBuffer.fromString(args.content));
+		const bytes = VSBuffer.fromString(args.content);
+		await this.fileService.writeFile(uri, bytes);
+		this.knownFilesOf(ctx)?.wrote(g.real, await hashAsync(bytes));
 		const feedback = await this.feedbackOn(g.real, before, args.content, exists, ctx);
 		return { ...ok({ path: g.real, action: exists ? 'replaced' : 'created', characters: args.content.length, lines: args.content === '' ? 0 : args.content.split('\n').length, ...feedback }), file: { path: g.real, before, after: args.content } };
 	}
@@ -1872,7 +1954,10 @@ export class CodingToolsService implements ICodingToolsService {
 			await this.contentForDiff(g.real, ctx);
 			await ctx.restore.aboutToChange(g.real);
 		}
-		await this.fileService.writeFile(uri, VSBuffer.fromString(edit.content));
+		const bytes = VSBuffer.fromString(edit.content);
+		await this.fileService.writeFile(uri, bytes);
+		const same = commonPrefixLength(r.text, edit.content);
+		this.knownFilesOf(ctx)?.edited(g.real, await hashAsync(r.bytes), await hashAsync(bytes), r.text.slice(0, same).split('\n').length - 1, numberedLines(edit.content).total);
 		return { ...ok({ path: g.real, replaced: edit.replaced, ...await this.feedbackOn(g.real, r.text, edit.content, false, ctx) }), file: { path: g.real, before: r.text, after: edit.content } };
 	}
 
@@ -1896,9 +1981,14 @@ export class CodingToolsService implements ICodingToolsService {
 			await this.fileService.del(uri, { recursive: false, useTrash: false });
 			return ok({ path: g.real, action: 'deleted the empty folder' });
 		}
+		const readFirst = await this.readFirst(ctx, g.real, String(args.path));
+		if (readFirst) {
+			return readFirst;
+		}
 		const before = await this.contentForDiff(g.real, ctx);
 		await ctx.restore?.aboutToChange(g.real);
 		await this.fileService.del(uri, { recursive: false, useTrash: false });
+		this.knownFilesOf(ctx)?.gone(g.real);
 		return { ...ok({ path: g.real, action: 'deleted' }), file: { path: g.real, before, after: undefined } };
 	}
 

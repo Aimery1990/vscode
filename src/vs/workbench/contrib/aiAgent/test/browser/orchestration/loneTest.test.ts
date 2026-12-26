@@ -252,6 +252,13 @@ suite('AI-07 a test must not touch the work', () => {
 		assert.deepStrictEqual(await inPoints(t, 'data.json'), ['{"by":"the user"}']);
 	});
 
+	test('the command names the file it writes, and the user saves it while the test runs the first time: his text is in a point that is named', async () => {
+		const t = await lone({ 'data.json': '{}' }, (disk, n) => { disk['data.json'] = n === 1 ? '{"by":"the user"}' : '{"fixed":true}'; }, { command: 'node fix.js data.json' });
+		assert.deepStrictEqual([t.changed(await t.run()), await t.disk()], [['data.json'], { 'data.json': '{}' }]);
+		assert.match(t.notes.join('\n'), /^The test C1 itself changed data\.json\. It was put back to what it was before the test\. Should somebody else have saved it just then: what data\.json was after the first run is in restore point \d+; what data\.json was after the second run is in restore point \d+\.$/);
+		assert.deepStrictEqual(await inPoints(t, 'data.json'), ['{"by":"the user"}', '{"fixed":true}']);
+	});
+
 	test('what cannot be put back for another reason: nobody saved it, and nothing says so', async () => {
 		const large = await lone({ 'big.csv': 'x'.repeat(RESTORE_LIMITS.fileBytes + 1) }, disk => { disk['big.csv'] = 'short'; }, { command: 'node gen.js > big.csv' });
 		assert.deepStrictEqual([large.changed(await large.run()), await large.disk()], [['big.csv'], { 'big.csv': 'short' }]);

@@ -36,7 +36,6 @@ import { AiAgentRunLogWriter } from '../../../browser/aiAgentRunLogWriter.js';
 import { AiRunLimit, ILimitMemory } from '../../../browser/aiRunLimit.js';
 import { CodingToolsService } from '../../../browser/codingToolsService.js';
 import { savedJobOfRun } from '../../../browser/orchestration/savedJob.js';
-import { RestorePointRun } from '../../../browser/restorePointRun.js';
 import { RunLogProtection } from '../../../browser/runLogProtection.js';
 import { effectiveAiAgentConfig, IAiAgentConfig, IAiAgentRunRecord } from '../../../common/aiAgentConfig.js';
 import { IAiAgentProgress } from '../../../common/aiAgentProgress.js';
@@ -64,6 +63,8 @@ export const say = (text: string): ScriptedReply => ({ text, usage: USE });
 export const act = (...tools: readonly [string, Args][]): ScriptedReply => ({ tools: tools.map(([name, args], i) => ({ name, args, id: `call_${i}` })), usage: USE });
 export const write = (path: string, content: string): [string, Args] => ['anyagent_write_file', { path, content }];
 export const read = (path: string): [string, Args] => ['anyagent_read_file', { path }];
+/** A file that is there is read before all of it is replaced. */
+export const rewrite = (path: string, content: string): [string, Args][] => [read(path), write(path, content)];
 export const edit = (path: string, old_text: string, new_text: string): [string, Args] => ['anyagent_edit_file', { path, old_text, new_text }];
 export const command = (line: string, more: Args = {}): [string, Args] => ['anyagent_run_command', { command: line, ...more }];
 
@@ -253,6 +254,8 @@ export interface ICardWorld {
 	/** The user's answer to a question; undefined: nobody can be asked. */
 	readonly answer?: (r: IPermissionRequest, card: Card) => IPermissionAnswer | Promise<IPermissionAnswer>;
 	readonly resume?: IAiAgentProgress;
+	/** Without the agent engine: one conversation does everything. */
+	readonly oneLoop?: boolean;
 	/** The folders it may change (default: /p). */
 	readonly folders?: readonly string[];
 	/** The tools that are not files or commands. */
@@ -325,7 +328,7 @@ export class Card extends Disposable {
 				throw new Error(`The script of ${task} has no turn ${n + 1}. It read: ${JSON.stringify(r.body.messages).slice(-800)}`);
 			}
 			return typeof turn === 'function' ? turn() : turn;
-		}, { roles: w.roles, words: () => say('I want to see it.'), stepFields: 'as-is' });
+		}, { roles: w.roles, words: () => say('I want to see it.'), stepFields: w.oneLoop ? 'fill' : 'as-is' });
 		let askLimit: ((request: IPermissionRequest, stopped?: () => boolean) => Promise<IPermissionAnswer>) | undefined;
 		const limit = this.limit = new AiRunLimit({
 			asker: 'card', key, who: 'AI Agent "Builder"', folders: () => ({ allowed: context.allowedFolders }), memory: this.memory, ...(w.outer ? { outer: w.outer } : {}),
@@ -341,7 +344,7 @@ export class Card extends Disposable {
 		let calls = 0;
 		try {
 			return await runAiAgentCard({
-				credentials,
+				credentials, oneLoop: w.oneLoop,
 				transport: {
 					request: async (options, token) => {
 						const wrong = options.type === 'GET' ? undefined : await w.onCall?.(++calls);
@@ -357,7 +360,7 @@ export class Card extends Disposable {
 					get context() { return context; },
 					endCommands: () => coding.endCommandRun(context.commandRunId!),
 					setLimitAsker: ask => { askLimit = ask; },
-					restorePoints: (k, id) => RestorePointRun.open({ files, root: URI.file('/points'), isProtected: async () => false, shown: p => p.replace('/p/', ''), notCommitted: async () => [], mayChange: path => limit.mayChange(path), makeProgram: async () => true }, k, id),
+					restorePoints: (k, id) => coding.restorePoints(k, id, () => context),
 					run: (tool, args, token, ctx) => coding.run(tool, args, ctx ?? context, token)
 				},
 				...(w.answer ? {

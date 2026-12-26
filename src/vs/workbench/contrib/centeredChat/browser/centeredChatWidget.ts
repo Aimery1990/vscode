@@ -66,7 +66,7 @@ import { AskQueue } from '../../aiAgent/browser/orchestration/askQueue.js';
 import { mayRunCommands } from '../../aiAgent/browser/orchestration/checkCommand.js';
 import { IJobViewHost, JobView } from '../../aiAgent/browser/orchestration/jobView.js';
 import { savedJobOfFile } from '../../aiAgent/browser/orchestration/savedJob.js';
-import { mayWriteFiles, SharedFiles } from '../../aiAgent/browser/orchestration/sharedFiles.js';
+import { mayWriteFiles, notRunOfRefused, SharedFiles } from '../../aiAgent/browser/orchestration/sharedFiles.js';
 import { JobStore } from '../../aiAgent/common/orchestration/jobModel.js';
 import { IJobRecord, pickJobRecord } from '../../aiAgent/common/aiAgentProgress.js';
 import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
@@ -540,6 +540,8 @@ interface ICentralAsk {
 /** AI-07: what the tasks of an answer share, and the one a call is made for. */
 interface ICentralCaller {
 	readonly worker: string;
+	/** ICodingToolContext.reader: what a conversation of an earlier answer read is not known any more. */
+	readonly reader: string;
 	readonly files: SharedFiles;
 	readonly asks: AskQueue;
 	/** CI-264: whether a call that ended touched something protected; texts that repeat it are masked from then on. */
@@ -7327,7 +7329,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			context: async () => {
 				// CI-251: what a command changes is seen from the files and git (the files read in this chat are compared)
 				const watched = toolId === RUN_COMMAND_TOOL ? { watchedFiles: [...(sessionId ? this.copyReadFiles.get(sessionId) ?? [] : [])].slice(-WATCHED_FILES_MAX) } : {};
-				const ctx = { ...(await this.centralCodingContext(sessionId)), ...watched, limit, ...(ask ? {} : { protectedWaitMs: 0 }) };
+				const ctx = { ...(await this.centralCodingContext(sessionId)), ...watched, limit, ...(caller ? { reader: caller.reader } : {}), ...(ask ? {} : { protectedWaitMs: 0 }) };
 				return allowOnce?.length ? { ...ctx, approvedProtected: [...(ctx.approvedProtected ?? []), ...allowOnce] } : ctx;
 			},
 			run: ctx => service.run(toolId, args, ctx, token),
@@ -7377,7 +7379,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			const turn = shared && path !== undefined && [WRITE_FILE_TOOL, EDIT_FILE_TOOL, DELETE_FILE_TOOL].includes(toolId) ? await shared.change(worker, [path], toolId !== EDIT_FILE_TOOL, runIt, token) : await runIt();
 			const { refused } = turn as { readonly refused?: string };
 			if (refused !== undefined) {
-				ask?.onNotRun?.({ by: 'rule' });
+				ask?.onNotRun?.(notRunOfRefused(refused));
 				return { content: [{ kind: 'text', value: JSON.stringify({ success: false, error: refused }) }], toolResultError: refused };
 			}
 			const ran = turn as Partial<ICodingToolRun> & IAskingRun;
@@ -7599,6 +7601,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// AI-07: the tasks of an answer ask one after the other, and know what another one changed
 		const asks = new AskQueue();
 		const files = new SharedFiles(() => access?.allowedFolders[0]);
+		const answerKey = generateUuid();
 		// AI-07: what belongs to one conversation with the model is in agentCentralConversation.ts
 		const answer = new AgentCentralAnswer({
 			shown,
@@ -7621,11 +7624,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				folders: () => refFolders,
 				ignore: [...allTools.map(t => t.name), ...codeWordsOf([prompt, ...(options.history ?? []).filter(m => m.role === 'user').map(m => m.text)].join('\n'))]
 			},
-			runTool: (call, token, block, outcome, name) => {
+			runTool: (call, token, block, outcome, name, conversation) => {
 				// CI-218: a tool used in this chat keeps its group sent in the chat's next answers
 				rememberGroups(groupsOfTools([call.name]));
 				// (the ids of the model's calls are its own: a call of another chat, or of another answer, can have the same one)
-				return this._runChatToolCall({ worker: name, files, asks, judge, protection }, generateUuid(), call.name, call.args, token, block, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
+				return this._runChatToolCall({ worker: name, reader: `${answerKey}/${conversation}`, files, asks, judge, protection }, generateUuid(), call.name, call.args, token, block, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
 			},
 			// CI-217: calls the user ran again after opening access reach the AI as normal tool results
 			keepToolExchanges: exchanges => {

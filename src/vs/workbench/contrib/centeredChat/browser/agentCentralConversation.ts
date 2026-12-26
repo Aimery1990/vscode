@@ -106,7 +106,7 @@ export interface ICentralAnswerHost {
 	/** CI-205: how the reference check looks names up; undefined: no answer checks (UI-196: Quick). */
 	readonly references?: Pick<ICentralReferenceCheckDeps, 'lookUp' | 'folders' | 'ignore'>;
 	/** Runs a tool call of the conversation `worker` with every check of Agent Central and writes its block at `block`; `call.id` is unique in the answer. */
-	runTool(call: IAgentToolCall, token: CancellationToken, block: IAnswerPlace, outcome: IChatToolOutcome, worker: string): Promise<string>;
+	runTool(call: IAgentToolCall, token: CancellationToken, block: IAnswerPlace, outcome: IChatToolOutcome, worker: string, conversation: string): Promise<string>;
 	/** CI-217: calls of earlier answers of the chat the user ran again, and what "Try again" goes on with (UI-212): who asks first gets them. */
 	takeToolExchanges(): readonly IAgentToolExchange[];
 	/** CI-217: a conversation ended before it took these: they go to the next answer of the chat. */
@@ -264,6 +264,8 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 	/** The turn that runs now: its number in this conversation (the one the model knows) and in the answer. */
 	let step = 0;
 	let turn = 0;
+	/** What it read is not in the next one (ICodingToolContext.reader). */
+	let conversation = 0;
 	/** A conversation can be several loops one after the other (a new plan): each counts its turns and tokens anew. */
 	let loop = {};
 	/** The id of a call where all conversations meet (their models give the same ids; the ids of a job are its own already). */
@@ -399,7 +401,7 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 				}
 			};
 			place = host.shown.place();
-			const text = await host.runTool({ ...call, id: idInAnswer(call.id) }, token, { write, fullTexts: place.fullTexts }, outcome, name);
+			const text = await host.runTool({ ...call, id: idInAnswer(call.id) }, token, { write, fullTexts: place.fullTexts }, outcome, name, `${name}/${conversation}`);
 			repeats.ran(call.name, call.args, text, step, !!outcome.failed);
 			answer.ran(call.name, repeats);
 			if (call.name === READ_FILE_TOOL && !outcome.failed && typeof call.args.path === 'string') {
@@ -486,7 +488,7 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 		noProgress: {
 			repeated: () => repeats.repeated,
 			restart: () => repeats.approachChanged(),
-			bind: holds => repeats.bind(holds)
+			bind: holds => { repeats.bind(holds); conversation++; }
 		},
 		did: () => ({ list: facts().calls.didList(), calls: facts().calls.changeCalls() }),
 		checkText: async (text, token, budget) => {

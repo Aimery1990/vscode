@@ -551,6 +551,8 @@ suite('CI-259 restore points of the files a run changed', () => {
 	const parts = { step_why: 'w', step_expect: 'e', last_result: 'met: ok', last_progress: 'half: going well', last_decision: 'continue: ok' };
 	const tool = (name: string, args: Record<string, unknown>): ScriptedReply => ({ tools: [{ name, args: { ...parts, ...args } }] });
 	const write = (path: string, content: string, more: Record<string, unknown> = {}) => tool('anyagent_write_file', { path, content, overwrite: true, ...more });
+	/** A file that is there is read before all of it is replaced. */
+	const rewrite = (path: string, content: string, more: Record<string, unknown> = {}): ScriptedReply => ({ tools: [{ name: 'anyagent_read_file', args: { ...parts, path, ...more } }, { name: 'anyagent_write_file', args: { ...parts, path, content, overwrite: true, ...more } }] });
 	const back = (point: number, more: Record<string, unknown> = {}) => tool(RESTORE_POINTS_TOOL, { action: 'restore', point, ...more });
 
 	async function card(d: D, o: { replies: (r: IRecordedRequest, n: number) => ScriptedReply; commits?: boolean; instructions?: string; resume?: IAiAgentProgress; agentTools?: IAiAgentConfig['agentTools']; git?: (g: IFakeGit) => void }) {
@@ -603,7 +605,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 		const run = await card(d, {
 			git: g => { g.state = [{ rel: 'page.ts' }]; },
 			replies: (_r, n) => [
-				write('/proj/page.ts', 'works', { plan_item: 1 }),
+				rewrite('/proj/page.ts', 'works', { plan_item: 1 }),
 				write('/proj/notes.md', 'half', { plan_item: 2, item_done: '1: page.ts is written' }),
 				write('/proj/page.ts', 'broken', { plan_item: 2 }),
 				back(2, { plan_item: 2 }),
@@ -639,7 +641,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 	test('Stop, then Continue: the saved progress knows the points, and the agent goes back to one of the first round', async () => {
 		const d = disk();
 		await d.write('/proj/page.ts', 'v0');
-		const first = await card(d, { replies: (_r, n) => n === 0 ? write('/proj/page.ts', 'v1', { plan_item: 1 }) : { status: 400, error: 'gone' } });
+		const first = await card(d, { replies: (_r, n) => n === 0 ? rewrite('/proj/page.ts', 'v1', { plan_item: 1 }) : { status: 400, error: 'gone' } });
 		const progress = pickAiAgentProgress(JSON.parse(JSON.stringify(first.record.progress)))!;
 		assert.ok(progress.restorePoints, JSON.stringify(first.record.error));
 		const second = await card(d, { resume: progress, replies: (_r, n) => n === 0 ? back(1, { plan_item: 1 }) : { text: 'Went back; nothing else to do.' } });

@@ -8,6 +8,7 @@ import { getOrSet } from '../../../../../base/common/map.js';
 import { isLinux, isWindows } from '../../../../../base/common/platform.js';
 import { normalizeLocation, pathFlavor } from '../../common/agentProtection.js';
 import { classifyCommand } from '../../common/commandKind.js';
+import { INotRun } from '../../common/notRun.js';
 import { ANOTHER_RUN, backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { RUN_COMPONENT_TOOL } from '../../common/componentTools.js';
 
@@ -20,6 +21,11 @@ import { RUN_COMPONENT_TOOL } from '../../common/componentTools.js';
 const CHANGED_SINCE = 'This file was changed by another task since you read it. Read it again, then change it.';
 const NEVER_READ = 'Another task wrote this file and you have not read it. Read it, then change it.';
 const STOPPED = 'Not run: the run was stopped.';
+
+/** Why a call that SharedFiles.change refused was not run, for its step. */
+export function notRunOfRefused(refused: string): INotRun {
+	return { by: refused === STOPPED ? 'rule' : 'read_first' };
+}
 
 interface IChangeCall {
 	readonly worker: string;

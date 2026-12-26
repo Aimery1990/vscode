@@ -123,7 +123,7 @@ export const CODING_TOOL_DEFS: readonly ICodingToolDef[] = [
 	},
 	{
 		id: WRITE_FILE_TOOL, displayName: 'Write File', permissions: ['files.create', 'files.change'], changes: true,
-		description: 'Writes the whole content of a file: creates it (and its missing parent folders) or replaces an existing file completely. A new file needs the "Create files" permission, replacing one "Change files". To change part of a file use anyagent_edit_file. Names new syntax errors. Text that already exists elsewhere (another file, a section of one, a ticket field, a chat message): content {"copy": {...}} pastes it verbatim (see the COPY rule).',
+		description: 'Writes the whole content of a file: creates it (and its missing parent folders) or replaces an existing file completely (read all of it first: a file you have not read as it is now is not replaced). A new file needs the "Create files" permission, replacing one "Change files". To change part of a file use anyagent_edit_file. Names new syntax errors. Text that already exists elsewhere (another file, a section of one, a ticket field, a chat message): content {"copy": {...}} pastes it verbatim (see the COPY rule).',
 		use: 'Create a file or replace a file\'s whole content (creates parent folders).',
 		inputSchema: {
 			type: 'object',
@@ -259,6 +259,11 @@ export interface ICodingToolContext {
 	readonly commandRunId?: string;
 	/** CI-267: Agent Central: the chat the call belongs to (what it wrote counts for this chat only). */
 	readonly chatId?: string;
+	/**
+	 * AI-07: the conversation the call belongs to, unique in its run or chat. It replaces a whole file only when it has read
+	 * what is in it now, so that nobody's change is lost (browser/knownFiles.ts). Undefined: nothing is checked.
+	 */
+	readonly reader?: string;
 	/**
 	 * CI-267: the file or folder this run wrote itself that a real path is (in), set by the coding tools service: it may
 	 * be read like the allowed folders.

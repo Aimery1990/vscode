@@ -79,7 +79,7 @@ import { AskQueue } from './orchestration/askQueue.js';
 import { earlierJob, jobRefOf, runCardJob } from './orchestration/cardJob.js';
 import { IJobPlace } from './orchestration/jobHost.js';
 import { jobRecordOf } from './orchestration/savedJob.js';
-import { IOwnFiles, mayWriteFiles, SharedFiles } from './orchestration/sharedFiles.js';
+import { IOwnFiles, mayWriteFiles, notRunOfRefused, SharedFiles } from './orchestration/sharedFiles.js';
 
 /*
  * CI-140: one run of an AI Agent card (ticket run, the card's Run, a workflow node). Builds the card's own system
@@ -812,6 +812,8 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const makeWorker = (name: string, role: string, inJob = false): ICardWorker => {
 		/** The Planner, the Verifier, the Judge: their turns are no steps of the work, and their text is for the engine. */
 		const beside = inJob && role !== 'executor';
+		/** AI-07: a task may begin a new conversation: what it read in the one before is not in it (ICodingToolContext.reader). */
+		let conversation = 0;
 		/** Where its last event belongs in the job, and its calls that run. */
 		let here: IJobPlace | undefined;
 		const placeOf = new Map<string, IJobPlace>();
@@ -919,7 +921,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			// CI-247: a command may change the files the run read or changed
 			const watched = call.name === RUN_COMMAND_TOOL ? { watchedFiles: watchedFiles() } : {};
 			const kept = restore?.begin(name || undefined);
-			const codingContext = () => ({ ...coding.context, ...watched, ...(kept ? { restore: kept } : {}), ...(ask && !noWait ? {} : { protectedWaitMs: 0 }) });
+			const codingContext = () => ({ ...coding.context, reader: `${name}/${conversation}`, ...watched, ...(kept ? { restore: kept } : {}), ...(ask && !noWait ? {} : { protectedWaitMs: 0 }) });
 			const runIt = async (): Promise<Partial<ICodingToolRun> & IAskingRun> => ask ? runAskingPermission({
 				tool: call.name, args: call.args,
 				context: codingContext,
@@ -958,7 +960,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			const turnTaken = file !== undefined && [WRITE_FILE_TOOL, EDIT_FILE_TOOL, DELETE_FILE_TOOL].includes(call.name) ? await shared.change(name, [file], call.name !== EDIT_FILE_TOOL, runIt, token) : await runIt();
 			const { refused } = turnTaken as { readonly refused?: string };
 			if (refused !== undefined) {
-				return { text: JSON.stringify({ success: false, error: refused }), isError: true, notRun: { by: 'rule' } };
+				return { text: JSON.stringify({ success: false, error: refused }), isError: true, notRun: notRunOfRefused(refused) };
 			}
 			const ran = turnTaken as Partial<ICodingToolRun> & IAskingRun;
 			const r = ran.commandFiles ? { ...ran, commandFiles: ran.commandFiles.filter(f => own.own([f.path]).length) } : ran;
@@ -1644,7 +1646,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				repeated: () => noProgress.repeated,
 				restart: () => { noProgress.restart(); fileReads.approachChanged(); },
 				repeating: () => noProgress.repeatsInARow > 0,
-				bind: holds => { fileReads.bind(holds); noProgress.bind(holds); }
+				bind: holds => { fileReads.bind(holds); noProgress.bind(holds); conversation++; }
 			},
 			// UI-190: the loop asked the agent to fix a wrong change first: the answer it had written stays in the steps
 			onAnswerSentBack: () => {
