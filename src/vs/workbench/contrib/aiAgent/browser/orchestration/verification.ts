@@ -11,10 +11,12 @@ import { isLinux, isWindows } from '../../../../../base/common/platform.js';
 import { IAgentImage, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { LOOK_AT_IMAGE_TOOL } from '../../common/codingTools.js';
 import { classifyCommand } from '../../common/commandKind.js';
+import { isSameFile } from '../../common/fileProgress.js';
 import { isPictureName, isThatPicture, picturesNamedIn } from '../../common/pictures.js';
 import { unsureClaimSentence } from '../../common/completionCheck.js';
 import { documentsNamedIn, isNamedFile } from '../../common/deliveryCheck.js';
 import { answerNotIn, AnswerLanguage } from '../../common/answerLanguage.js';
+import { buildsProgram } from '../../common/orchestration/builtProgram.js';
 import { answerWrongMessage, claimState, fileCaseResult, looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
 import { brokenLine, caseNamed, correctedLines, IJudgeReply, newExpected } from '../../common/orchestration/jobControl.js';
 import { nextCaseId } from '../../common/orchestration/jobGraph.js';
@@ -38,6 +40,8 @@ import type { IJobEngine } from './taskWorker.js';
 const CASE_TIMEOUT_SEC = 120;
 /** The end of its output that is kept as evidence. */
 const EVIDENCE_CHARS = 1_500;
+/** AI-34: said with the result of a test that may have tried a mix. */
+const HALF_BUILT = (command: string) => `The build in another test did not surely run to its end before (${command.slice(0, 200)}): when this one uses the built program, that may be part old, part new`;
 /** Lines of Node's own code in a stack: they say nothing about the work, and take the place of other tests that failed. */
 const NODE_FRAMES = /^[ \t]+at .*\bnode:(?:internal|async_hooks|test)\b.*\r?\n?/gm;
 /** What the Verifier gets of one file, and of all files together. */
@@ -422,7 +426,9 @@ export class Verification {
 				told(unreadable ? { ...r, got: 'fail' } : r);
 			}
 		};
-		const runs = (cases: readonly IJobCase[]) => cases.filter(x => x.how === 'command' || x.how === 'file');
+		// (what builds the program comes first: the others have to try the new one)
+		const builds = (c: IJobCase) => Number(!!c.command && buildsProgram(c.command));
+		const runs = (cases: readonly IJobCase[]) => cases.filter(x => x.how === 'command' || x.how === 'file').sort((a, b) => builds(b) - builds(a));
 		for (const c of runs([...own, ...earlier])) {
 			await tryIt(c);
 		}
@@ -647,12 +653,22 @@ export class Verification {
 		const { runCheck } = host;
 		const alone = () => {
 			began = Date.now();
-			return runTestAlone(host, runCheck, { id: c.id, command: c.command!, timeoutSec: CASE_TIMEOUT_SEC, note: text => this.e.store.add({ e: 'note', text }), toldBeside: this.toldBeside }, token);
+			return runTestAlone(host, runCheck, { id: c.id, command: c.command!, timeoutSec: CASE_TIMEOUT_SEC, note: text => this.e.store.add({ e: 'note', text }), toldBeside: this.toldBeside, isWork: (path, as) => this.isWork(path, as) }, token);
 		};
-		const r = await (classifyCommand(c.command!, isWindows).kind === 'read' ? alone() : this.oneByOne.queue(alone));
+		const reads = classifyCommand(c.command!, isWindows).kind === 'read';
+		let mixed: string | undefined;
+		const r = await (reads ? alone() : this.oneByOne.queue(async () => {
+			mixed = this.e.facts.halfBuilt()?.command;
+			const ran = await alone();
+			if (ran.build) {
+				this.e.facts.builtByTest(c.command!, ran.build === 'done');
+			}
+			return ran;
+		}));
 		const evidence = r.output.replace(NODE_FRAMES, '').trim().slice(-EVIDENCE_CHARS);
 		/** (the same run works on with the whole text: two failures that look the same once they are masked are not the same) */
-		const result = (got: Got['got'], why?: string): Got => {
+		const result = (got: Got['got'], says?: string): Got => {
+			const why = [says, mixed && !r.build ? HALF_BUILT(mixed) : ''].filter(x => x).join('. ') || undefined;
 			const texts = (hide: (text: string) => string) => ({ ...(why ? { why: hide(why) } : {}), evidence: hide(evidence) });
 			const [masked, inFull] = [texts(host.mask), texts(host.maskSecrets)];
 			return { id: c.id, got, ...masked, ms: r.ms, ...(masked.why !== inFull.why || masked.evidence !== inFull.evidence ? { inFull } : {}) };
@@ -666,6 +682,15 @@ export class Verification {
 			return { r: result('not_run', `The shell cannot read the command of this test: ${unreadable}`), broken: true, unreadable: true, began };
 		}
 		return { r: r.exitCode ? result('fail', [`Exit code ${r.exitCode}`, brokenLine(r.output) ?? ''].filter(x => x).join(': ')) : result('pass'), broken: r.exitCode !== 0 && looksBroken(r.output, r.exitCode), began };
+	}
+
+	/**
+	 * AI-34: a log or the output of a build that a tool of a worker wrote, and a log a step has to deliver: a test that makes
+	 * it itself cannot show that it is there. (What a build makes stays, so it is there.)
+	 */
+	private isWork(path: string, as: 'own' | 'built'): boolean {
+		const { store, facts } = this.e;
+		return facts.writtenByTool(path) || (as === 'own' && store.job.tasks.some(t => [...t.changes, ...t.steps.flatMap(s => s.files)].some(f => isSameFile(path, f))));
 	}
 
 	// ----- what has to be read -----

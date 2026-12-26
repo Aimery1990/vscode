@@ -254,7 +254,7 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 		run: async (tool, args, c, t) => {
 			const own = shared.start(CHECKS, mayWriteFiles(tool, args));
 			try {
-				return withItsOwnFiles(await files.run(tool, args, c, t), own);
+				return withItsOwnFiles(await files.run(tool, args, c, t), own, c.allowedFolders);
 			} finally {
 				own.end();
 			}

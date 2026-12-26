@@ -173,7 +173,7 @@ async function cardJobHost(deps: IAiAgentCardDeps, input: IAiAgentCardRunInput, 
 			try {
 				// (whether a change is the test's own is tried out: Verification.runAlone)
 				const r = await coding.run(tool, args, t, { ...ctx, watchedFiles: run.watchedFiles(), ...(kept ? { restore: { ...kept, names: () => { } } } : {}) });
-				const done = withItsOwnFiles(r, own);
+				const done = withItsOwnFiles(r, own, ctx.allowedFolders);
 				await kept?.after(done.commandFiles ?? []);
 				done.commandFiles?.forEach(f => byTests.add(f.path));
 				return seen(tool, args, done);

@@ -20,7 +20,7 @@ import { JUDGE_PROMPT, WORKER_RULES } from '../../common/orchestration/rolePromp
 import { inOneLine } from '../../common/orchestration/textParts.js';
 import { importedFiles, isOwnCode, notImported, openPlaces, usersOfChanges } from '../../common/orchestration/usedElsewhere.js';
 import { notRunHead } from '../../common/notRun.js';
-import { acceptedMessage, acceptedText, blockedArgs, closingMessage, goOnMessage, IPlannedStep, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
+import { acceptedMessage, acceptedText, blockedArgs, buildAgainMessage, closingMessage, goOnMessage, IPlannedStep, NOT_BEFORE_PLAN, PLAN_FIRST, PLAN_NOW, planAcceptedMessage, PLANNED_BY_PROGRAM, readPlan, REPORT_BLOCKED_TOOL, resultText, sentBackMessage, SPLIT_TASK_TOOL, stepArgs, stepMessage, SUBMIT_PLAN_TOOL, SUBMIT_STEP_TOOL, taskMessage, workerTools } from '../../common/orchestration/workerText.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
 import { JobBudget } from './jobBudget.js';
@@ -134,6 +134,8 @@ export class TaskWorker {
 	private turns = 0;
 	private tokens = 0;
 	private turnStart = 0;
+	/** The build of a test the worker was told about. */
+	private toldToBuild: object | undefined;
 	/** The files changed in the attempt so far, and since the last check. */
 	private changedNow = new Set<string>();
 	private changedSinceCheck = false;
@@ -379,6 +381,17 @@ export class TaskWorker {
 		return say === undefined ? { stop: true } : { say: this.inLanguage(say) };
 	}
 
+	/** What the program sees before anything is tested: the worker does this first and reports again. */
+	private async notReady(token: CancellationToken): Promise<string | undefined> {
+		const half = this.e.facts.halfBuilt();
+		if (half && half !== this.toldToBuild) {
+			// (once for each such build: it may be right that nothing has to be built)
+			this.toldToBuild = half;
+			return buildAgainMessage(half.command);
+		}
+		return this.openPlaces(token);
+	}
+
 	/** What goes to the model says which language the user reads: a mid-size model answers in the language of the last message. */
 	private inLanguage(say: string | undefined): string | undefined {
 		return say === undefined ? undefined : withLanguageRule(say, this.host.loop.languageRule);
@@ -404,7 +417,7 @@ export class TaskWorker {
 		if (this.closing) {
 			return this.closed(formed?.text ?? text, token, formed?.answer);
 		}
-		const open = await this.openPlaces(token);
+		const open = await this.notReady(token);
 		return open ? `${open} Then give your report again.` : this.settle(formed?.answer ? { by: 'tool', text: formed.text!, answer: formed.answer } : { by: 'text', text }, token);
 	}
 
@@ -519,7 +532,7 @@ export class TaskWorker {
 				if (typeof r === 'string') {
 					return { text: r, isError: true };
 				}
-				const open = await this.openPlaces(token);
+				const open = await this.notReady(token);
 				return open ? { text: `${open} Then call ${SUBMIT_STEP_TOOL} again.`, isError: true } : reply({ by: 'tool', ...r });
 			}
 			case REPORT_BLOCKED_TOOL: {
@@ -536,7 +549,7 @@ export class TaskWorker {
 			return reply({ by: 'blocked', kind: 'impossible', text: String(call.args.reason ?? '').trim() || 'No reason was given.' });
 		}
 		if (options.answerTool && call.name === options.answerTool) {
-			const open = this.closing ? undefined : await this.openPlaces(token);
+			const open = this.closing ? undefined : await this.notReady(token);
 			if (open) {
 				return { text: `${open} Then give the answer again.`, isError: true };
 			}

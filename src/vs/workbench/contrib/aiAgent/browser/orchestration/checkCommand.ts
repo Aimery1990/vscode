@@ -10,7 +10,9 @@ import { IWriteLimit } from '../../../../../platform/git/common/writeLimit.js';
 import { parseAccessRefusal } from '../../common/aiAgentAccessRefusal.js';
 import { changeWords, IAiRunLimit, ILimitedEnd, ILimitedResult, ILimitedRun, ILimitGrants, limitHint, NO_GRANTS, outsideNeeds } from '../../common/aiRunLimit.js';
 import { ICodingToolContext, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
+import { filesOfCommand } from '../../common/commandFiles.js';
 import { classifyCommand } from '../../common/commandKind.js';
+import { buildEnded, isOwnLog, isTemporary, maybeBuilt } from '../../common/orchestration/builtProgram.js';
 import { IAskingRun } from '../../common/permissionRequest.js';
 import { IAgentPermissionsService } from '../agentPermissionsService.js';
 import { ICodingToolRun } from '../codingToolsService.js';
@@ -69,10 +71,45 @@ export function mayRunCommands(ctx: ICodingToolContext, permissions: Pick<IAgent
 	return ctx.permissions.includes('commands.run') || (!!project && permissions.hasProjectGrant(project, 'change'));
 }
 
-/** The result of a test with the files that are surely its own: what a worker or its command wrote meanwhile, or may have written, is its work and stays. */
-export function withItsOwnFiles(r: ICodingToolRun, own: Pick<IOwnFiles, 'sure'>): ICodingToolRun {
+/**
+ * The result of a test with the files that are surely its own: what a worker or its command wrote meanwhile, or may have
+ * written, is its work and stays. (A temporary file that the test names is its own, whatever ran beside it.)
+ */
+export function withItsOwnFiles(r: ICodingToolRun, own: Pick<IOwnFiles, 'sure'>, folders: readonly string[] = []): ICodingToolRun {
 	const files = r.commandFiles ?? [];
-	return r.beside && files.length ? { ...r, commandFiles: [], besideFiles: files.map(f => f.path) } : { ...r, commandFiles: files.filter(f => own.sure([f.path]).length) };
+	if (!r.beside || !files.length) {
+		return { ...r, commandFiles: files.filter(f => own.sure([f.path]).length) };
+	}
+	const named = r.command && filesOfCommand(r.command.command, undefined, r.command.cwd);
+	const isOwn = (path: string) => !!named?.(path) && isTemporary(path, folders);
+	return { ...r, commandFiles: files.filter(f => isOwn(f.path)), besideFiles: files.map(f => f.path).filter(p => !isOwn(p)) };
+}
+
+/**
+ * AI-34: what of the changes of a test is no change of the work. A test writes its output into a log and reads it, and one
+ * that builds the program first makes its files anew. (Seen in a real run: in a third of the tests that did not count
+ * nothing else had changed, each ran twice, and what it had built was thrown away, so the next one tried the old program.)
+ * `ignored`: which of these files git ignores in the folder; undefined: that is no repository; 'unknown': git did not say.
+ */
+async function sortedChanges(changed: readonly string[], command: string, cwd: string, folders: readonly string[], ignored: (paths: readonly string[], cwd: string) => Promise<readonly string[] | undefined | 'unknown'>): Promise<Pick<ICheckCommandResult, 'changed' | 'own' | 'built'>> {
+	const named = filesOfCommand(command, undefined, cwd);
+	const own = changed.filter(p => isTemporary(p, folders) || isOwnLog(p, named(p), folders));
+	const places = new Map<string, { readonly path: string; readonly sure: boolean }[]>();
+	for (const path of changed.filter(p => !own.includes(p))) {
+		const maybe = maybeBuilt(path, command, folders);
+		if (maybe) {
+			places.set(maybe.cwd, [...(places.get(maybe.cwd) ?? []), { path, sure: maybe.folder && maybe.builds }]);
+		}
+	}
+	const built: string[] = [];
+	for (const [folder, files] of [...places].slice(0, 5)) {
+		const known = await ignored(files.map(f => f.path), folder);
+		built.push(...files.filter(f => known === undefined ? f.sure : known !== 'unknown' && known.includes(f.path)).map(f => f.path));
+	}
+	return {
+		changed: changed.filter(p => !own.includes(p) && !built.includes(p)),
+		...(own.length ? { own } : {}), ...(built.length ? { built } : {})
+	};
 }
 
 export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runCheck']> {
@@ -109,12 +146,16 @@ export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runC
 			await deps.run(RUN_COMMAND_TOOL, { command: `kill ${left}; sleep 1`, cwd, timeout_sec: 10 }, ctx, token).catch(() => undefined);
 		}
 		const ofWork = (f: string) => !KEPT_BY_TOOLS.some(k => k.test(f));
-		const beside = (run.besideFiles ?? []).filter(ofWork);
+		const beside = (run.besideFiles ?? []).filter(f => ofWork(f) && !isTemporary(f, base.allowedFolders));
+		const output = outputOf(data, limit?.note);
+		const files = await sortedChanges((run.commandFiles ?? []).map(f => f.path).filter(ofWork), command, cwd, base.allowedFolders,
+			(paths, folder) => ignoredByGit(deps, { ...ctx, limit: base.limit && new SilentLimit(base.limit) }, paths, folder, token));
+		const ended = status.startsWith('stopped') || limit?.stopped ? buildEnded(command, 1, '') : exitCode === -1 ? undefined : buildEnded(command, exitCode, output);
 		const result: ICheckCommandResult = {
-			exitCode, output: outputOf(data, limit?.note),
+			exitCode, output, ...files,
 			// (a commit is a change that no copy of a file puts back)
-			changed: [...(run.commandFiles ?? []).map(f => f.path).filter(ofWork), ...(run.commits?.length ? [`${cwd}/.git`] : [])],
-			...(beside.length ? { beside } : {}),
+			changed: [...files.changed, ...(run.commits?.length ? [`${cwd}/.git`] : [])],
+			...(beside.length ? { beside } : {}), ...(ended ? { build: ended } : {}),
 			ms: typeof data.duration_ms === 'number' ? data.duration_ms : Date.now() - started
 		};
 		if (/^stopped after the time limit/.test(status)) {
@@ -125,6 +166,17 @@ export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runC
 				: exitCode !== 0 ? missingProgram(`${textOf(data.stderr)}\n${textOf(data.stdout)}`, command) : undefined);
 		return why ? { ...result, notRun: why } : result;
 	};
+}
+
+/** Which of these files git ignores (a file in the repository is never one of them); undefined: the folder is in no repository. */
+async function ignoredByGit(deps: ICheckCommandDeps, ctx: ICodingToolContext, paths: readonly string[], cwd: string, token: CancellationToken): Promise<readonly string[] | undefined | 'unknown'> {
+	const r = await deps.run(RUN_COMMAND_TOOL, { command: `git -c core.quotePath=false check-ignore -- ${paths.map(quoted).join(' ')}`, cwd, timeout_sec: 10 }, ctx, token).catch(() => undefined);
+	const data = r && !r.isError ? jsonOf(r.text) : {};
+	const { exitCode } = r?.command ?? { exitCode: -1 };
+	if (exitCode === 0) {
+		return textOf(data.stdout).split(/\r?\n/).filter(Boolean);
+	}
+	return exitCode === 1 ? [] : /not a git repository/i.test(`${textOf(data.stderr)}\n${textOf(data.stdout)}`) ? undefined : 'unknown';
 }
 
 /** The tool says once when such a command took longer in this run than the time it is given, and which time is enough. */

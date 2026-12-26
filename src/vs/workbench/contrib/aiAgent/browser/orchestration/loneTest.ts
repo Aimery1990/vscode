@@ -20,6 +20,9 @@ import { ICheckCommandResult, IJobHost, IJobPoints } from './jobHost.js';
  *   began (somebody saved it between the two). It stays as it is now, and the test does not count.
  * Everything of it is said.
  *
+ * AI-34: its own log, and what the build in it made, are no work: it runs once and counts. The log goes back, or the next
+ * run would read what this one left (`test -s run.log || node check.js > run.log`); what was built stays.
+ *
  * An editor may save the same text again when its file goes back, and then it looks like the test. So what goes back and
  * is not named by the command stays in a restore point, and the user is told which one (not of new files with another
  * number in their name each time: these are reports). While the test runs the second
@@ -39,6 +42,8 @@ export interface ILoneTest {
 	readonly note: (text: string) => void;
 	/** The files that were said to change beside a program in the background (a log of a server changes in every test). */
 	readonly toldBeside: Set<string>;
+	/** AI-34: whether a file is part of the work all the same, though it looks like the test's own, or like the output of a build. */
+	readonly isWork?: (path: string, as: 'own' | 'built') => boolean;
 }
 
 export async function runTestAlone(host: Pick<IJobHost, 'points'>, runCheck: NonNullable<IJobHost['runCheck']>, test: ILoneTest, token: CancellationToken): Promise<ICheckCommandResult> {
@@ -61,9 +66,16 @@ export async function runTestAlone(host: Pick<IJobHost, 'points'>, runCheck: Non
 	}
 }
 
-async function runAlone(points: IJobPoints | undefined, keep: (title: string) => Promise<string | undefined>, runCheck: NonNullable<IJobHost['runCheck']>, { id, command, timeoutSec, note, toldBeside }: ILoneTest, token: CancellationToken): Promise<ICheckCommandResult> {
+async function runAlone(points: IJobPoints | undefined, keep: (title: string) => Promise<string | undefined>, runCheck: NonNullable<IJobHost['runCheck']>, { id, command, timeoutSec, note, toldBeside, isWork = () => false }: ILoneTest, token: CancellationToken): Promise<ICheckCommandResult> {
+	const before = await keep(`before the test ${id}`);
 	const run = async () => {
-		const r = await runCheck(command, timeoutSec, token);
+		const done = await runCheck(command, timeoutSec, token);
+		const own = (done.own ?? []).filter(p => !isWork(p, 'own'));
+		const r = { ...done, changed: [...done.changed, ...(done.own ?? []).filter(p => !own.includes(p)), ...(done.built ?? []).filter(p => isWork(p, 'built'))] };
+		if (before !== undefined && own.length) {
+			// (one that it does not name may be somebody else's)
+			await points?.putBack(before, own.filter(p => filesOfCommand(command)(p)), true);
+		}
 		const beside = (r.beside ?? []).filter(p => !toldBeside.has(p));
 		if (beside.length) {
 			beside.forEach(p => toldBeside.add(p));
@@ -71,7 +83,6 @@ async function runAlone(points: IJobPoints | undefined, keep: (title: string) =>
 		}
 		return r;
 	};
-	const before = await keep(`before the test ${id}`);
 	const one = await run();
 	if (!one.changed.length) {
 		return one;

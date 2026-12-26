@@ -32,6 +32,9 @@ export function tellingWhereItFails(script: string): string {
 	return `${SAYS_IT(slow.every(name => /^[\w./-]+$/.test(name)) ? slow : ['$(', '`'])}${NOTES_THE_FAILED_ONE}\n${script}`;
 }
 
+/** The command of the line it named as the one that failed; undefined: it named none. */
+export const failedAt = (output: string): string | undefined => [...output.matchAll(/^It failed at: (.+)$/gm)].at(-1)?.[1];
+
 /*
  * Bash runs this before every command: "$?" is then what the command before gave. What only prints, sets a variable or
  * ends the script does not hide the one that failed (`... || { echo "$out"; exit 1; }`); every other one that works does.

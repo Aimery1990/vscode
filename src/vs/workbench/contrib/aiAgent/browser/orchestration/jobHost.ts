@@ -88,6 +88,12 @@ export interface ICheckCommandResult {
 	readonly notRun?: string;
 	/** The files it changed (a check must not change the work). */
 	readonly changed: readonly string[];
+	/** AI-34: files it changed that are its own: a log it was told to write, something in the temporary folder. */
+	readonly own?: readonly string[];
+	/** AI-34: what the build in it made and git ignores. It stays: the next test has to try the new program too. */
+	readonly built?: readonly string[];
+	/** AI-34: there is a build in the command, and it surely ran to its end, or it may have stopped in the middle. */
+	readonly build?: 'done' | 'half';
 	/** Files that changed meanwhile, while a program of the run worked in the background: nobody can tell which of the two it was. */
 	readonly beside?: readonly string[];
 	readonly ms: number;

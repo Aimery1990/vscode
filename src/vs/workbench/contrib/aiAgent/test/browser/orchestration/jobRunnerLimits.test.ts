@@ -7,6 +7,7 @@ import { bufferToStream, VSBuffer } from '../../../../../../base/common/buffer.j
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IJobHost } from '../../../browser/orchestration/jobHost.js';
 import { wrapUpNotice } from '../../../common/agentLongRun.js';
+import { RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
 import { JobEvent } from '../../../common/orchestration/jobModel.js';
 import { act, EngineBench, IScript, planOf, proof, read, say, tool, WorkTurn, write } from './engineBench.js';
 
@@ -354,6 +355,43 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		const [tool, text, looked] = [await run(act({ name: 'submit_step_result', args: { result: 'red', self_test: [] } })), await run(say('It is red.')), await run(say('It is red.'), act(read('src/list.js')))];
 		assert.deepStrictEqual([tool, text].map(t => [t.includes(lacks), t.includes(uses('list.js', 'show(days(1));')), t.includes(uses('other.js', 'days(2);'))]), [[true, true, true], [true, true, true]], tool);
 		assert.deepStrictEqual([tool.includes('Then call submit_step_result again.'), text.includes('Then give your report again.'), looked.includes('src/list.js uses'), looked.includes('src/other.js uses')], [true, true, false, true]);
+	});
+
+	test('AI-34: a test builds the program and the build stops in the middle: the other tests come after it and say so, the Judge reads it, and it is built before the next test', async () => {
+		// `npm run build` makes out/a.js of a.js, and that is what the tests try
+		const line = 'npm run build && has out/a.js red';
+		const build = { name: RUN_COMMAND_TOOL, args: { command: 'npm run build' } };
+		let builds = 0;
+		const b = bench({ 'a.js': 'blue', 'out/a.js': 'blue' }, {
+			planner: () => planOf([{ title: 'Make it red', done_when: ['it is red', 'it is there'], changes: ['a.js'] }]),
+			cases: () => ({ cases: [proof('it is there', 'has out/a.js e'), proof('it is red', line)] }), judge: () => judged('retry', { next: 'Look at the build' }),
+			work: { T1: [act(write('a.js', 'red')), say('It is red.'), say('It is red now.'), act(build), say('It is built.')] }
+		}, {
+			loop: { systemPrompt: 'THE WORKER', effort: 'default', tools: ['read_file', 'write_file', RUN_COMMAND_TOOL].map(tool) },
+			changes: call => call.name === 'write_file' || call.name === RUN_COMMAND_TOOL ? 'files' : undefined,
+			runCheck: async command => {
+				b.commands.push(command);
+				if (command !== line) {
+					return { exitCode: 0, output: 'ok', changed: [], ms: 1 };
+				}
+				const done = b.files.get('a.js') !== 'red' || ++builds > 1;
+				b.save('out/a.js', done ? b.files.get('a.js') : 'half');
+				return { exitCode: b.files.get('out/a.js') === 'red' ? 0 : 1, output: done ? 'done' : 'killed', changed: [], built: ['out/a.js'], build: done ? 'done' : 'half', ms: 1 };
+			}
+		});
+		const { invoke } = b;
+		b.invoke = call => {
+			if (call.name !== RUN_COMMAND_TOOL) {
+				return invoke.call(b, call);
+			}
+			b.save('out/a.js', b.files.get('a.js'));
+			return { text: JSON.stringify({ success: true, status: 'succeeded', exit_code: 0, stdout: 'done' }) };
+		};
+		await b.run();
+		assert.deepStrictEqual([b.store.job.end?.state, b.commands.slice(2), b.files.get('out/a.js')], ['done', [line, 'has out/a.js e', line, 'has out/a.js e'], 'red'], b.story().join('\n'));
+		assert.match(b.readBy('judge'), /=== THE BUILT PROGRAM MAY BE PART OLD, PART NEW ===\nThe last build was in a test \(npm run build && has out\/a\.js red\) and did not surely run to its end/);
+		assert.match(b.readBy('judge'), /when this one uses the built program, that may be part old, part new/);
+		assert.match(b.readBy('T1', 3), /^The last build was in a test .* Build it now and make sure that the build ends without an error/);
 	});
 
 	test('a plan that makes new code and does not say how it is called comes back once', async () => {

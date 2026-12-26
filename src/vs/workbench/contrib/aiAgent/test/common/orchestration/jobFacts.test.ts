@@ -5,6 +5,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentToolOutcome } from '../../../common/agentLoop.js';
+import { buildEnded, buildsProgram, isTemporary, maybeBuilt } from '../../../common/orchestration/builtProgram.js';
 import { claimState, looksBroken, tookOut, unreadableCommand, withLastQuote } from '../../../common/orchestration/checkText.js';
 import { asideText, callWords, diffsText, JobFacts } from '../../../common/orchestration/jobFacts.js';
 import { jobOfEvents } from '../../../common/orchestration/jobModel.js';
@@ -50,6 +51,55 @@ suite('Agent engine: what the calls of a job really did', () => {
 			[{ path: 'a.ts', content: 'the whole file' }, 'a.ts'], [{ ticket_id: 'SHOP-7', fields: { Status: 'Done', Owner: 'me' }, text: 'x'.repeat(81), note: 'two\nlines' }, 'SHOP-7, Status, Owner'], [{}, '']
 		];
 		assert.deepStrictEqual(table.map(([args]) => callWords({ args })), table.map(([, words]) => words));
+	});
+
+	test('AI-34: which command builds the program', () => {
+		const yes = ['npm run build', 'cd web && npm run -s transpile-client', 'yarn compile', 'make', 'make -j4 app', 'cargo build --release', 'go build ./...', 'npx tsc -p src', 'node_modules/.bin/tsc', './gradlew assembleDebug', 'mvn package', 'dotnet build', 'python3 setup.py build', 'npm run build:web 2>&1 | tail -5', 'gcc -o app app.c', 'xcodebuild -scheme App', 'npm test; npm run bundle', 'node build.js'];
+		const no = ['npm test', 'npx tsc --noEmit', 'npm run build-check', 'npm run compile:watch', 'grep -rn build src', 'cat build/index.html', 'ls dist', 'echo "npm run build"', 'git commit -m "build it"', 'python3 -m py_compile a.py', 'make --version', 'pip install build', 'cat > a.md <<\'EOF\'\nnpm run build\nEOF', 'rm -rf build', 'cd build'];
+		assert.deepStrictEqual([yes.filter(c => !buildsProgram(c)), no.filter(buildsProgram)], [[], []]);
+	});
+
+	test('AI-34: whether the build in a test surely ran to its end', () => {
+		const at = (command: string) => `out of memory\nIt failed at: ${command}\n  with its values: [ 1 = 2 ]`;
+		const table: [string, number, string, string | undefined][] = [
+			['npm test', 1, '', undefined], ['npm run build', 0, '', 'done'], ['npm run build && node t.js', 0, '', 'done'],
+			['npm run build', 2, '', 'half'], ['npm run build && node t.js', 1, at('npm run build'), 'half'], ['npm run build && node t.js', 1, 'no word of where', 'half'],
+			['cd web && npm run build > "$D/log" && node t.js | grep -q ok', 1, at('grep -q ok'), 'done'],
+			// (what stands behind these runs also when the build failed)
+			['npm run build; node t.js', 1, at('node t.js'), 'half'], ['npm run build | tee log && node t.js', 1, at('node t.js'), 'half'], ['npm run build && node a.js; node t.js', 1, at('node t.js'), 'half'],
+			['node gen.js && make && node t.js', 1, at('node gen.js'), 'done'], ['npm run build && npm run build:css && node t.js', 1, at('node t.js'), 'done']
+		];
+		assert.deepStrictEqual(table.map(([c, code, out]) => buildEnded(c, code, out)), table.map(x => x[3]));
+	});
+
+	test('AI-34: a build in a test that may have stopped in the middle is remembered until the next one that worked', () => {
+		const c = calls().run('npm run build', 0).edit('src/a.ts');
+		const half = () => c.facts.halfBuilt()?.command;
+		c.facts.builtByTest('npm run build && node t.js', true);
+		assert.strictEqual(half(), undefined);
+		c.facts.builtByTest('make && node t.js', false);
+		const told = c.facts.halfBuilt();
+		// (a build of a call that failed changes nothing, and no other command does)
+		c.run('make', 2).run('npm test', 0);
+		assert.deepStrictEqual([half(), c.facts.halfBuilt() === told], ['make && node t.js', true]);
+		c.run('make', 0);
+		assert.strictEqual(half(), undefined);
+		c.facts.builtByTest('make && node t.js', false);
+		assert.deepStrictEqual([half(), c.facts.halfBuilt() === told], ['make && node t.js', false]);
+		c.facts.builtByTest('make', true);
+		assert.strictEqual(half(), undefined);
+	});
+
+	test('AI-34: what is only temporary, and what a build may have made', () => {
+		const temp = ['/tmp/a.log', '/private/tmp/x/a.json', '/var/folders/89/abc/T/a.txt', 'C:\\Users\\me\\AppData\\Local\\Temp\\a.log', '/p/tmp/a.txt'];
+		assert.deepStrictEqual([temp.filter(p => !isTemporary(p, ['/p', '/private/tmp'])), ['/p/src/a.ts', '/p/template/a.ts', '/home/me/a.log'].filter(p => isTemporary(p, ['/p']))], [[], []]);
+		// a project that lies in the temporary folder is a project
+		const inTemp = ['/private/tmp/shop', '/var/folders/89/abc/T/engine1'];
+		assert.deepStrictEqual(['/tmp/shop/src/a.ts', '/private/var/folders/89/abc/T/engine1/a.js', '/tmp/shop/tmp/a.ts', '/tmp/shop2/a.ts'].map(p => isTemporary(p, inTemp)), [false, false, true, true]);
+		const may = (path: string, command = 'npm run build', folders = ['/p', '/x/build/app']) => { const r = maybeBuilt(path, command, folders); return r && [r.cwd, r.folder, r.builds].join(' '); };
+		assert.deepStrictEqual([may('/p/out/a/b.js'), may('/p/web/dist/data.json'), may('/p/out-build/a.js', 'npm test'), may('/p/src/a.js'), may('/x/build/app/src/a.js'), may('/private/tmp/shop/out/a.js', 'make', inTemp)],
+			['/p true true', '/p/web true true', '/p true false', '/p/src false true', '/x/build/app/src false true', '/private/tmp/shop true true']);
+		assert.deepStrictEqual([may('/p/src/a.ts'), may('/p/.env'), may('/p/data.sqlite'), may('/p/src/a.js', 'npm test'), may('/x/build/app/a.ts'), may('/other/out/a.js')], Array(6).fill(undefined));
 	});
 
 	test('files that a command changed by the way: there before, not named by it, no code, nothing a tool keeps, and nobody of the job wrote them before', () => {

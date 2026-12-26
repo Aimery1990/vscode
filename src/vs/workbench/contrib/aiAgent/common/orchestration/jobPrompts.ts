@@ -411,11 +411,18 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 		section('WHAT THE WORKER SAYS (a claim, no proof)', claimOf(a.report)),
 		section('WHAT REALLY CHANGED', [...files.map(f => `${f.path} (${f.change}${byItself(f.path)})`), cutMiddle(o.diff, LIMITS.judgeDiff)].filter(x => x).join('\n') || 'Nothing.'),
 		section('WHAT THE RUN DID (the last calls)', o.facts.last(t.id, LIMITS.lastCalls).join('\n')),
+		section('THE BUILT PROGRAM MAY BE PART OLD, PART NEW', halfBuilt(o.facts)),
 		section('THE TEST REPORT', reportLines(step, a) || 'No test case was run.'),
 		section('EARLIER ATTEMPTS', attemptLines(t, step, a) || 'None, this is the first attempt.'),
 		section('WHERE WE ARE', whereWeAre(job, t, step, a)),
 		section('DECISIONS YOU MAY TAKE', bullets(o.allowed.map(d => `${d}: ${DECISION_MEANS[d]}`)))
 	], `Decide now (JSON only).${write('"why", "next" and "question"', o.language)}`);
+}
+
+/** AI-34: the build in a test may have stopped in the middle, and nothing was built after it. */
+function halfBuilt(facts: JobFacts): string {
+	const build = facts.halfBuilt();
+	return build ? `The last build was in a test (${oneLine(build.command, 200)}) and did not surely run to its end. What a test says that uses the built program may be wrong. Then the program is built first.` : '';
 }
 
 function needLine(job: IJob, n: IJobNeed): string {
