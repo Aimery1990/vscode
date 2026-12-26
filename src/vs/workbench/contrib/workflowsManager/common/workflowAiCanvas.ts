@@ -22,6 +22,7 @@
 import { isMarkerNode } from './workflowFlowShape.js';
 import { getComponentSpec, getAiConfigProps, IComponentConfigProp } from '../../customModules/common/componentRegistry.js';
 import { coerceComponentConfigValue, validateComponentConfig } from '../../customModules/common/componentConfigSchema.js';
+import { pythonLocalNames, variableKey } from '../../customModules/common/selfContainedInputs.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { canonicalTicketType, findTicketTypeTemplate, isVariableTicketType, ITicketTypeTemplate } from '../../customModules/common/ticketTypeChoice.js';
 import { generateSmartPythonVarName, normalizeLegacyFieldTypes } from '../../entityPersistence/common/entityPersistence.js';
@@ -191,7 +192,7 @@ export interface IAiWorkflowLink {
 }
 
 export interface IAiWorkflowWarning {
-	readonly problem: 'no_start' | 'several_starts' | 'unreachable' | 'dead_end' | 'loop_without_exit' | 'loop_without_condition' | 'dangling_link' | 'person_step_without_buttons' | 'decision_without_conditions' | 'missing_setting' | 'duplicate_variable' | 'empty_step' | 'multiple_outputs' | 'unclear_input' | 'sub_workflow_cycle' | 'agent_missing_permission' | 'bad_condition';
+	readonly problem: 'no_start' | 'several_starts' | 'unreachable' | 'dead_end' | 'loop_without_exit' | 'loop_without_condition' | 'dangling_link' | 'person_step_without_buttons' | 'decision_without_conditions' | 'missing_setting' | 'duplicate_variable' | 'empty_step' | 'multiple_outputs' | 'unclear_input' | 'sub_workflow_cycle' | 'agent_missing_permission' | 'bad_condition' | 'unknown_variable';
 	readonly message: string;
 	readonly node?: string;
 	readonly link?: string;
@@ -488,6 +489,24 @@ export function checkWorkflowGraph(raw: unknown): IAiWorkflowWarning[] {
 	}
 	// CI-174: a condition a run cannot work out stops the run there (NameError / SyntaxError)
 	const known = workflowVariableKeys(data);
+	// AI-24: a Display card is Python too: a name nothing sets stops the run there (NameError). All Python of a run shares
+	// its names: functions, imports and loop names of a Python card count, and so do the names every run starts with.
+	const python = new Set(['context', 'ticket_context', 'any_agent_context']);
+	for (const step of data.nodes.flatMap(n => Array.isArray(n.pipeline) ? n.pipeline : []).filter(isRecord)) {
+		const code = isRecord(step.component) && step.component.type === 'python' ? String(step.component.pythonCode ?? step.component.defaultContent ?? '') : '';
+		pythonLocalNames(`${String(step.expression ?? '')}\n${code}`).forEach(name => python.add(name));
+	}
+	for (const n of data.nodes) {
+		const cards = (Array.isArray(n.pipeline) ? n.pipeline : []).filter(isRecord).filter(s => s.disabled !== true && isRecord(s.component) && s.component.disabled !== true);
+		for (const step of cards) {
+			const comp = step.component as Json;
+			const wrong = String(comp.type) === 'display' ? displayVariables(String(comp.wfDisplayValue ?? '')).filter(v => !known.has(variableKey(v)) && !python.has(variableKey(v))) : [];
+			if (wrong.length) {
+				const here = cards.filter(s => s !== step).map(s => cardOfStep(s)?.variable).filter(v => !!v).map(v => `{${v}}`);
+				warnings.push({ problem: 'unknown_variable', node: String(n.id), message: `Card '${String(comp.label || '')}' in node ${title(String(n.id))} shows ${wrong.map(v => `{${v}}`).join(', ')}, but nothing in this workflow sets ${wrong.length > 1 ? 'them' : 'it'}: a run stops at this card. Correct the name (update_card, wfDisplayValue).${here.length ? ` The cards of this node set ${here.join(', ')}.` : ''}` });
+			}
+		}
+	}
 	for (const l of data.links) {
 		const cond = String(l.label ?? '').trim();
 		const bad = cond && byId.has(String(l.from)) ? checkLinkCondition(cond, known) : undefined;
@@ -825,6 +844,23 @@ export function displayExpression(value: string): string {
 		words.lastIndex = m.index + m[1].length;
 	}
 	return text ? `f${JSON.stringify(raw)}` : bare;
+}
+
+/**
+ * AI-24: the variables a Display card reads for certain: {x}, {x.y}, {x[0]}, {x:.2f} in its text, or a name alone. What is
+ * worked out in another way (a call, a comprehension with names of its own) is left to the run.
+ */
+export function displayVariables(value: string): string[] {
+	const expression = displayExpression(value);
+	if (/^[A-Za-z_]\w*$/.test(expression)) {
+		return PY_WORDS.has(expression) ? [] : [expression];
+	}
+	if (!/^f/i.test(expression) && /^\w?["']/.test(expression)) {
+		// a plain text: nothing is filled in
+		return [];
+	}
+	const text = (/^f["']/i.test(expression) ? expression : value).replace(/\{\{|\}\}/g, '');
+	return [...new Set([...text.matchAll(/\{\s*([A-Za-z_]\w*)\s*(?:[.[:!][^{}]*)?\}/g)].map(m => m[1]))];
 }
 
 /** The step fields the canvas derives from its card (`_syncComponentStepMetadata`). */
