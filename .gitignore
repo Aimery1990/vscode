@@ -49,3 +49,6 @@ dist
 .github/prompts/*.local.prompt.md
 .agents/skills/.local/
 .github/skills/.local/
+
+# Reader check output (facts.json and screenshots written by scripts/reader/reader_t*_check.mjs)
+results/reader_review/

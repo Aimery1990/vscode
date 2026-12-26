@@ -3,6 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+// first: under a bare `node --test` there is no `window`, and the reader browser code reads it (see the shim)
+import './nodeWindowShim.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -12,6 +14,27 @@ import { IQuickNotesConversionService, ITextTicketOptions } from '../../../quick
 import { IFileService, IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IReaderAudioClip } from '../../common/reader.js';
+
+// A bare `node --test` has no `window` and no tdd globals, while the compiled readerTts.js reads
+// `base/browser/window.js` (which does `const mainWindow = window`) and calls the tdd `suite` / `test`.
+// Both are filled in here, before the imports run, so the same file runs under a bare node and under the
+// project's mocha (which already provides them and keeps its own). A browser test page already has the
+// real `window`, so the guard below leaves it alone.
+try {
+	const g = globalThis as Record<string, unknown>;
+	if (typeof g['window'] !== 'object' || g['window'] === null) {
+		g['window'] = g; // mainWindow = window, so globalThis stands in for the window object
+	}
+	const nodeTest = await import('node:test');
+	g['suite'] ??= (name: string, body: () => void): void => { nodeTest.describe(name, body); };
+	g['test'] ??= (name: string, body: () => void | Promise<void>): void => { void nodeTest.test(name, body); };
+	g['setup'] ??= (body: () => void | Promise<void>): void => { nodeTest.before(body); };
+	g['suiteSetup'] ??= (body: () => void | Promise<void>): void => { nodeTest.before(body); };
+	g['suiteTeardown'] ??= (body: () => void | Promise<void>): void => { nodeTest.after(body); };
+	g['teardown'] ??= (body: () => void | Promise<void>): void => { nodeTest.afterEach(body); };
+} catch {
+	// no `node:test` here (a browser test page): the runner's own globals and the real window are used
+}
 
 /**
  * Unit tests of the Reader "Read aloud" (B4, DEMOW-0123 / 0129 / 0131) with fake services:

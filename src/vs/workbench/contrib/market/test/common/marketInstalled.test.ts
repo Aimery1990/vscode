@@ -25,12 +25,15 @@ suite('marketInstalled (UI-153: every component is an App)', () => {
 		setMarketInstaller(undefined);
 	});
 
-	test('26 default components (CI-179: Schedule, CI-220: Quiz) + 13 in the Market = every registry component', () => {
-		assert.strictEqual(DEFAULT_INSTALLED_COMPONENTS.length, 26);
-		assert.strictEqual(new Set(DEFAULT_INSTALLED_COMPONENTS).size, 26);
+	test('the default components (CI-179: Schedule, CI-220: Quiz, UI-178: Reader) + the Market ones = every registry component', () => {
+		// the count follows the real list: the Reader component (UI-178) is installed by default, so the
+		// number is read from DEFAULT_INSTALLED_COMPONENTS instead of being hard-coded
+		assert.ok(DEFAULT_INSTALLED_COMPONENTS.includes('reader'), 'the Reader component is installed by default');
+		assert.strictEqual(DEFAULT_INSTALLED_COMPONENTS.length, 27);
+		assert.strictEqual(new Set(DEFAULT_INSTALLED_COMPONENTS).size, DEFAULT_INSTALLED_COMPONENTS.length);
 		const all = allComponentIds();
 		assert.strictEqual(all.length, getAllComponentSpecs().length);
-		assert.strictEqual(all.length, 39);
+		assert.strictEqual(all.length, 40);
 		assert.ok(DEFAULT_INSTALLED_COMPONENTS.every(t => all.includes(t)));
 		const market = all.filter(t => !(DEFAULT_INSTALLED_COMPONENTS as readonly string[]).includes(t)).sort();
 		assert.deepStrictEqual(market, ['browser', 'datetime', 'datetime_range', 'get_outputs', 'get_ticket', 'get_tickets', 'git', 'media_player', 'ssh', 'time', 'time_range', 'tts', 'voice_note']);
@@ -118,8 +121,8 @@ suite('marketInstalled (UI-153: every component is an App)', () => {
 		assert.ok(!state.isComponentInstalled('browser'));
 		assert.ok(state.isComponentInstalled('PYTHON '), 'type ids are matched like the registry does');
 		assert.ok(state.isComponentInstalled('no_such_type'), 'unknown types are never hidden');
-		assert.strictEqual(state.installedComponents().length, 26);
-		assert.strictEqual(state.notInstalledComponents().length, 13);
+		assert.strictEqual(state.installedComponents().length, DEFAULT_INSTALLED_COMPONENTS.length);
+		assert.strictEqual(state.notInstalledComponents().length, allComponentIds().length - DEFAULT_INSTALLED_COMPONENTS.length);
 		state.set(fileOf(DEFAULT_INSTALLED_COMPONENTS));
 		assert.strictEqual(fired, 1, 'the same list again is no change');
 		l.dispose();

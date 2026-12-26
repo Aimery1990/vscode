@@ -216,6 +216,8 @@ export class ReaderAudioPlayer extends Disposable {
 	private loadToken = 0;
 	/** True while the browser voice reads this clip (a clip without an audio file). */
 	private speaking = false;
+	/** How many times the play button of this row started a playback (a real, app-recorded fact for a check). */
+	private plays = 0;
 
 	constructor(parent: HTMLElement, private readonly clip: IReaderAudioClip, private readonly fileService: IFileService) {
 		super();
@@ -262,6 +264,8 @@ export class ReaderAudioPlayer extends Disposable {
 		this.statusLine.textContent = clip.browserVoice ? 'Browser voice (no audio file saved)' : clip.fileName;
 
 		this._register(addDisposableListener(this.playButton, EventType.CLICK, () => {
+			this.plays += 1; // the row records that this press started a playback (a real check reads it)
+			this.element.setAttribute('data-reader-audio-plays', String(this.plays));
 			if (this.clip.browserVoice) {
 				// No audio file: the browser's own voice (Web Speech API) reads the text. Pressing the
 				// button again stops the reading, so the icon always shows what the next press does.
@@ -360,6 +364,9 @@ export class ReaderAudioPlayer extends Disposable {
 		// the repo's codicon set has `play` and `debugPause` but no `pause` (DEMOW-0129)
 		this.playIcon.className = ThemeIcon.asClassName(playing ? Codicon.debugPause : Codicon.play);
 		this.playButton.title = playing ? 'Pause the read aloud audio' : `Play the read aloud audio (${this.clip.fileName || 'browser voice'})`;
+		// the row states its own playback on itself, so a real check in the running app can read it (B4):
+		// the browser voice has no audio element to watch, and this attribute is the same for both paths
+		this.element.setAttribute('data-reader-audio-playing', playing ? 'true' : 'false');
 		// highlight the words being read while playing, so the user sees the text that is spoken
 		this.audioText.style.background = playing ? 'var(--vscode-editor-hoverHighlightBackground, rgba(148, 163, 184, 0.25))' : 'transparent';
 		this.audioText.style.borderRadius = playing ? '3px' : '0';
