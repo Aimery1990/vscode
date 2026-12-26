@@ -96,8 +96,6 @@ export interface ICheckCommandResult {
 /** The limits the user set, for the whole job (undefined / Infinity: none). The engine sets none of its own. */
 export interface IJobLimits {
 	readonly maxSteps: number;
-	/** The step limit now (Agent Central raises it while it builds). */
-	stepLimit?(): number | undefined;
 	readonly timeLimitMs?: number;
 	readonly maxTotalTokens?: number;
 }

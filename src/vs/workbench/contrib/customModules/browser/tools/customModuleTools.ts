@@ -487,8 +487,8 @@ export interface IGenerateCustomModuleFieldParameter {
 }
 
 /**
- * CI-176 (ANYAG-0781): the AI Agent limits an AI sets on a template card: below the defaults only when the card's
- * user_said quotes the user (floorAiSetAgentLimits); recorded on the card (limitsSetBy) with limits_reason.
+ * CI-176 (ANYAG-0781): the AI Agent limits an AI sets on a template card: only when the card's user_said quotes the user
+ * (floorAiSetAgentLimits); recorded on the card (limitsSetBy) with limits_reason.
  */
 function floorTemplateAgentLimits(field: ICustomField, merged: Record<string, unknown>, given: Record<string, unknown>, existing: ICustomField | undefined, adjustedOut: (IAiLimitAdjustment & { card: string })[]): void {
 	const target = field as unknown as Record<string, unknown>;
@@ -501,13 +501,17 @@ function floorTemplateAgentLimits(field: ICustomField, merged: Record<string, un
 	const userSaid = text(given.user_said);
 	const reason = text(given.limits_reason);
 	const floor = floorAiSetAgentLimits(target, keys, { userSaid, before, howToKeep: 'give "user_said" on this card quoting the user' });
+	adjustedOut.push(...floor.adjusted.map(a => ({ card: String(field.label || field.id), ...a })));
+	const set = keys.filter(k => !floor.leftOut.includes(k));
+	if (set.length === 0) {
+		return;
+	}
 	const values: Record<string, number> = {};
-	for (const k of keys) {
+	for (const k of set) {
 		values[k] = target[k] as number;
 	}
-	const adjusted = floor.adjusted.map(a => ({ field: a.field, asked: a.asked, now: a.now }));
+	const adjusted = floor.adjusted.filter(a => set.some(k => k === a.field)).map(a => ({ field: a.field, asked: a.asked, now: a.now }));
 	target.limitsSetBy = { by: 'AI', because: reason || (floor.userAsked.length ? `the user said "${userSaid}"` : NO_LIMITS_REASON), at: new Date().toISOString(), values, ...(adjusted.length ? { adjusted } : {}) };
-	adjustedOut.push(...floor.adjusted.map(a => ({ card: String(field.label || field.id), ...a })));
 }
 
 /** ANYAG-0371: the field keys generateCustomModule reads for a type, besides the type's `config` settings. */
@@ -521,7 +525,7 @@ function handledFieldKeys(type: string): string[] {
 		case 'table': keys.push('tableColumns', 'tableDbPath', 'tableDbTableName', 'tableRows'); break;
 		case 'parameters': keys.push('parameters'); break;
 		case 'output': keys.push('outputSpecs'); break;
-		// CI-176: the user's words for limits below the defaults, and why the limits were set
+		// CI-176: the user's words for a limit, and why the limits were set
 		case 'ai_agent': keys.push('user_said', 'limits_reason'); break;
 	}
 	return keys;

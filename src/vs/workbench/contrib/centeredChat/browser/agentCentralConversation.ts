@@ -187,7 +187,7 @@ export class AgentCentralAnswer {
 
 	/** A conversation of this answer. `name`: its own ('' for the only one). */
 	makeWorker(name: string, role: string): ICentralWorker {
-		// CI-167: a repeated read is not run again; building raises the step limit. UI-187: also file ranges inside one
+		// CI-167: a repeated read is not run again. UI-187: also file ranges inside one
 		// already read (one re-read when the earlier result was shortened), and calls that bring nothing new end the reading
 		const repeats = new AgentCentralRepeatedReads(this.host.shortened, this.host.languageRule);
 		this.repeats.push(repeats);
@@ -197,11 +197,6 @@ export class AgentCentralAnswer {
 	/** CI-167: a conversation builds a workflow or template. */
 	get isBuilding(): boolean {
 		return this.repeats.some(r => r.isBuilding);
-	}
-
-	/** The step limit now. */
-	stepLimit(): number {
-		return Math.max(this.host.maxSteps, ...this.repeats.map(r => r.stepLimit(this.host.maxSteps)));
 	}
 
 	/** The number of a conversation that begins now: what one read is not in another one, also of the same task (ICodingToolContext.reader). */
@@ -456,8 +451,7 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 				return;
 			}
 			if (host.progress) {
-				// UI-154: the limit grows while the answer builds (CI-167)
-				host.progress.stepLimit = answer.stepLimit();
+				host.progress.stepLimit = host.maxSteps;
 				host.progress.handle(inAnswer(e), at?.where);
 				host.onProgress?.();
 			}

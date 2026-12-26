@@ -30,9 +30,11 @@ export const AI_AGENT_DEFAULTS = {
 	agentScope: 'children' as AiAgentScope,
 	// CI-170 (ANYAG-0752): 20 / 600 s / 400000 -> 40 / 1200 s / 800000 (cards that store their own values keep them).
 	// CI-191 (ANYAG-0842): every limit is the user's choice; 0 = No limit. Steps and tokens: No limit by default (a card
-	// that never set them now has none); the time limit keeps 1200 s by default and may be cleared to No limit.
+	// that never set them now has none).
+	// AI-18 (ANYAG-1125): the time limit of a card that sets none is 2 hours on a paid model (it was 1200 s: a run ended
+	// before it had a result), and none on the user's own server (withOwnServerLimits). A new card stores no number.
 	agentMaxSteps: 0,
-	agentTimeLimitSec: 1200,
+	agentTimeLimitSec: 7200,
 	agentMaxTokens: 0,
 	agentAnswerFormat: 'text' as AiAgentAnswerFormat,
 	agentConcurrentTasks: 2 as number
@@ -201,14 +203,14 @@ export function normalizeLimitsRecord(value: unknown): ILimitsRecord | undefined
 	};
 }
 
-/** CI-176 (ANYAG-0781): the AI Agent limits; an AI may not set them below AI_AGENT_DEFAULTS unless the user asked. */
+/** CI-176 (ANYAG-0781): the AI Agent limits; an AI may set them only when the user asked (floorAiSetAgentLimits). */
 export const AI_AGENT_LIMIT_KEYS = ['agentMaxSteps', 'agentTimeLimitSec', 'agentMaxTokens'] as const;
 export type AiAgentLimitKey = typeof AI_AGENT_LIMIT_KEYS[number];
 
 /** CI-176: the reason recorded when the AI set limits without saying why. */
 export const NO_LIMITS_REASON = 'no reason given';
 
-/** CI-176: one limit an AI asked for below the default; the default was kept. */
+/** CI-176: one limit an AI asked for and the user did not: it is not used. `now`: what counts instead. */
 export interface IAiLimitAdjustment {
 	readonly field: string;
 	readonly asked: number;
@@ -248,14 +250,17 @@ export function userAskedForLimit(userSaid: string | undefined, key: string, val
 }
 
 /**
- * CI-176 (ANYAG-0781): the floor for AI Agent limits an AI writes. Each of `keys` that is an AI Agent limit, holds a
- * number below its default (AI_AGENT_DEFAULTS), and is not the value it had before (`before`; re-sending a person's
- * own value is not lowering it), is raised to the default unless `userSaid` quotes the user asking for it. Changes
- * `target` in place; returns what was raised and which lower values the user asked for.
+ * CI-176 (ANYAG-0781): the AI Agent limits an AI writes. A limit is the user's choice (CI-191; AI-18: the time too): each
+ * of `keys` that is an AI Agent limit and not the value it had before (`before`; re-sending a person's own value sets
+ * nothing) is only kept when `userSaid` quotes the user asking for it. Else steps and tokens have no limit, and the time
+ * is what it was before; a card that had none stores none, so that the built-in rule counts (AI_AGENT_DEFAULTS, and no
+ * limit on the user's own server). Changes `target` in place; returns what was not used, which values the user asked
+ * for, and the keys that hold nothing the AI set (`leftOut`).
  */
-export function floorAiSetAgentLimits(target: Record<string, unknown>, keys: readonly string[], options: { userSaid?: string; before?: Record<string, unknown>; howToKeep?: string } = {}): { adjusted: IAiLimitAdjustment[]; userAsked: string[] } {
+export function floorAiSetAgentLimits(target: Record<string, unknown>, keys: readonly string[], options: { userSaid?: string; before?: Record<string, unknown>; howToKeep?: string } = {}): { adjusted: IAiLimitAdjustment[]; userAsked: string[]; leftOut: string[] } {
 	const adjusted: IAiLimitAdjustment[] = [];
 	const userAsked: string[] = [];
+	const leftOut: string[] = [];
 	for (const key of keys) {
 		if (!(AI_AGENT_LIMIT_KEYS as readonly string[]).includes(key)) {
 			continue;
@@ -266,33 +271,31 @@ export function floorAiSetAgentLimits(target: Record<string, unknown>, keys: rea
 			continue;
 		}
 		const keep = options.howToKeep ?? 'give user_said quoting the user';
-		if (key === 'agentTimeLimitSec') {
-			// CI-191: the AI sets a time limit that fits the task (at least the default); No limit only with the user's words
-			const floor = AI_AGENT_DEFAULTS.agentTimeLimitSec;
-			if (asked !== AI_AGENT_NO_LIMIT && asked >= floor) {
-				continue;
-			}
-			if (userAskedForLimit(options.userSaid, key, asked)) {
-				userAsked.push(key);
-				continue;
-			}
-			const now = options.before && limitNumber(options.before[key]) !== undefined && limitNumber(options.before[key])! >= floor ? limitNumber(options.before[key])! : floor;
-			target[key] = now;
-			adjusted.push({ field: key, asked, now, why: asked === AI_AGENT_NO_LIMIT ? `no time limit, and the user did not ask for that (to keep it, ${keep})` : `below the default ${floor} and the user did not ask for less (to keep ${asked}, ${keep})` });
-			continue;
-		}
-		// CI-191: steps and tokens have No limit unless the user asks for a number (a limit stops the run before it is done)
-		if (asked === AI_AGENT_NO_LIMIT) {
+		if (key !== 'agentTimeLimitSec' && asked === AI_AGENT_NO_LIMIT) {
 			continue;
 		}
 		if (userAskedForLimit(options.userSaid, key, asked)) {
 			userAsked.push(key);
 			continue;
 		}
+		if (key === 'agentTimeLimitSec') {
+			const before = limitNumber(options.before?.[key]);
+			if (before === undefined) {
+				delete target[key];
+			} else {
+				target[key] = before;
+			}
+			leftOut.push(key);
+			adjusted.push({
+				field: key, asked, now: before ?? AI_AGENT_DEFAULTS.agentTimeLimitSec,
+				why: `the time limit is the user's choice, and the user did not ask for ${asked === AI_AGENT_NO_LIMIT ? 'no limit' : 'one'}: ${before === undefined ? 'none is stored, so a run has none on the user\'s own server and 2 hours on a paid model' : 'the card keeps the one it had'} (to set it, ${keep})`
+			});
+			continue;
+		}
 		target[key] = AI_AGENT_NO_LIMIT;
 		adjusted.push({ field: key, asked, now: AI_AGENT_NO_LIMIT, why: `steps and tokens have no limit unless the user asks for one (to keep ${asked}, ${keep})` });
 	}
-	return { adjusted, userAsked };
+	return { adjusted, userAsked, leftOut };
 }
 
 /**
@@ -329,12 +332,13 @@ export function floorAiAgentCardValue(value: unknown, stored: unknown): { value:
 	const before = parse(stored) ?? {};
 	const given = AI_AGENT_LIMIT_KEYS.filter(k => limitNumber(obj[k]) !== undefined && limitNumber(obj[k]) !== limitNumber(before[k]));
 	const floor = floorAiSetAgentLimits(obj, given, { userSaid, before, howToKeep: 'add "user_said" with the user\'s words to the card value' });
-	if (given.length > 0) {
+	const set = given.filter(k => !floor.leftOut.includes(k));
+	if (set.length > 0) {
 		const values: Record<string, number> = {};
-		for (const k of given) {
+		for (const k of set) {
 			values[k] = limitNumber(obj[k])!;
 		}
-		const adjusted = floor.adjusted.map(a => ({ field: a.field, asked: a.asked, now: a.now }));
+		const adjusted = floor.adjusted.filter(a => set.some(k => k === a.field)).map(a => ({ field: a.field, asked: a.asked, now: a.now }));
 		obj.limitsSetBy = { by: 'AI', because: reason || (floor.userAsked.length ? `the user said "${userSaid}"` : NO_LIMITS_REASON), at: new Date().toISOString(), values, ...(adjusted.length ? { adjusted } : {}) };
 	}
 	if (given.length === 0 && !hadExtra) {
@@ -1069,30 +1073,31 @@ export function shownAiAgentMaxSteps(template: IAiAgentConfig, ticket: IAiAgentC
 	return effectiveAiAgentConfig(template, ticket).agentMaxSteps ?? AI_AGENT_NO_LIMIT;
 }
 
-/**
- * CI-212: the step and token limits a card (or its template) holds as numbers (undefined: none set; 0: "No limit").
- * The ticket's own value wins over the template's, as in {@link effectiveAiAgentConfig}.
- */
-export function aiAgentLimitsSetByCard(template: IAiAgentConfig, ticket: IAiAgentConfig): { readonly agentMaxSteps?: number; readonly agentMaxTokens?: number } {
-	const pick = (key: 'agentMaxSteps' | 'agentMaxTokens') => {
+/** CI-212: the limits a card (or its template) holds as numbers (undefined: none set; 0: "No limit"). */
+export type IAiAgentLimitsSetByCard = Pick<IResolvedAiAgentConfig, AiAgentLimitKey>;
+
+/** CI-212: see {@link IAiAgentLimitsSetByCard}. The ticket's own value wins over the template's, as in {@link effectiveAiAgentConfig}. */
+export function aiAgentLimitsSetByCard(template: IAiAgentConfig, ticket: IAiAgentConfig): IAiAgentLimitsSetByCard {
+	const pick = (key: AiAgentLimitKey) => {
 		const v = ticket[key] ?? template[key];
 		return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 	};
-	return { agentMaxSteps: pick('agentMaxSteps'), agentMaxTokens: pick('agentMaxTokens') };
+	return { agentMaxSteps: pick('agentMaxSteps'), agentTimeLimitSec: pick('agentTimeLimitSec'), agentMaxTokens: pick('agentMaxTokens') };
 }
 
 /**
- * CI-212 (ANYAG-0904): the limits of a card run whose model runs on the user's own server (no per-token cost): a step
- * or token limit the card did not set is No limit (undefined), whatever the default; a number the user typed stays.
- * The time limit, the wrap-up near it and the loop reminders are unchanged.
+ * CI-212 (ANYAG-0904): the limits of a card run whose model runs on the user's own server (no per-token cost): a limit
+ * the card did not set is No limit (undefined), whatever the default; a number the user typed stays. AI-18: the time
+ * limit too.
  */
-export function withOwnServerLimits<T extends Pick<IResolvedAiAgentConfig, 'agentMaxSteps' | 'agentMaxTokens'>>(config: T, setByCard: { readonly agentMaxSteps?: number; readonly agentMaxTokens?: number } | undefined, ownServer: boolean): T {
+export function withOwnServerLimits<T extends IAiAgentLimitsSetByCard>(config: T, setByCard: IAiAgentLimitsSetByCard | undefined, ownServer: boolean): T {
 	if (!ownServer) {
 		return config;
 	}
 	return {
 		...config,
 		agentMaxSteps: setByCard?.agentMaxSteps === undefined ? undefined : config.agentMaxSteps,
+		agentTimeLimitSec: setByCard?.agentTimeLimitSec === undefined ? undefined : config.agentTimeLimitSec,
 		agentMaxTokens: setByCard?.agentMaxTokens === undefined ? undefined : config.agentMaxTokens
 	};
 }

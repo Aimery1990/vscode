@@ -121,9 +121,9 @@ suite('CI-140 AI Agent rules', () => {
 		assert.strictEqual(checkSubWorkflowCall(frames, { kind: 'ai_agent', key: '/ws/T-1#agent', label: 'AI Agent' }), undefined);
 	});
 
-	test('settings: defaults (Medium, CI-171 tickets.read + create + run + templates.read, children, CI-191 no step limit / 1200 s / no token limit, text); ticket wins; limits clamped', () => {
+	test('settings: defaults (Medium, CI-171 tickets.read + create + run + templates.read, children, CI-191 no step limit / AI-18 2 hours / no token limit, text); ticket wins; limits clamped', () => {
 		const d = effectiveAiAgentConfig({}, {});
-		assert.deepStrictEqual([d.agentEffort, [...d.agentTools], d.agentScope, d.agentMaxSteps, d.agentTimeLimitSec, d.agentMaxTokens, d.agentAnswerFormat], ['medium', ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read', 'files.read', 'memory.read'], 'children', undefined, 1200, undefined, 'text']);
+		assert.deepStrictEqual([d.agentEffort, [...d.agentTools], d.agentScope, d.agentMaxSteps, d.agentTimeLimitSec, d.agentMaxTokens, d.agentAnswerFormat], ['medium', ['tickets.read', 'tickets.create', 'tickets.run', 'templates.read', 'files.read', 'memory.read'], 'children', undefined, 7200, undefined, 'text']);
 		const t = effectiveAiAgentConfig(pickAiAgentConfig({ agentGoal: 'T', agentEffort: 'low', agentMaxSteps: 199, targetModel: 'm1', targetProvider: 'openai' }), pickAiAgentConfig({ agentGoal: 'mine', agentEffort: 'HIGH', agentTools: ['tickets.read', 'tickets.change', 'bogus'], agentMaxSteps: '5', targetCredentialId: 'c2' }));
 		// CI-197: a list saved before CI-197 (no agentToolsVersion) gets Read memory from the old switch (unset = on)
 		assert.deepStrictEqual([t.agentGoal, t.agentEffort, [...t.agentTools], t.agentMaxSteps], ['mine', 'high', ['tickets.read', 'tickets.change', 'memory.read'], 5]);

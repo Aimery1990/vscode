@@ -96,7 +96,7 @@ suite('CI-169 / CI-170 / CI-171 the workflow builder sets AI Agent permissions a
 		const newId = (p: string) => `${p}_${++n}`;
 		const base = { nodes: [{ id: 'start', type: 'circle', label: 'Start', x: 0, y: 0, width: 64, height: 64 }], links: [] };
 		const r = applyWorkflowEdits(base, [
-			{ op: 'add_node', id: 'make', title: 'Make doc', cards: [{ type: 'ai_agent', title: 'Make Doc', settings: { agentGoal: 'Create a doc ticket of type X, then change its status to Done.', agentTools: [...DEFAULT_AI_AGENT_PERMISSIONS, 'tickets.change'], agentTimeLimitSec: 3600 }, limits_reason: 'the goal creates and changes 8 tickets' }] },
+			{ op: 'add_node', id: 'make', title: 'Make doc', cards: [{ type: 'ai_agent', title: 'Make Doc', settings: { agentGoal: 'Create a doc ticket of type X, then change its status to Done.', agentTools: [...DEFAULT_AI_AGENT_PERMISSIONS, 'tickets.change'], agentTimeLimitSec: 3600 }, limits_reason: 'the goal creates and changes 8 tickets', user_said: 'an hour at most: 3600 seconds' }] },
 			{ op: 'add_link', from: 'start', to: 'make' },
 			{ op: 'add_node', id: 'clean', title: 'Clean up' },
 			{ op: 'add_link', from: 'make', to: 'clean' },

@@ -10,14 +10,11 @@ import { FILE_READ_TOOLS, FileReadCheck, IShortenedResults, NO_PROGRESS_NOTE, NO
  * the steps by reading the same things again (anyagent_list_custom_modules 8 times) and stopped half-built. So:
  * - a READ call with exactly the same arguments as an earlier one of the same answer, with no change call in between,
  *   is not run again: the model is told to use the earlier result (a third identical call runs, in case it really needs it);
- * - once the answer is building (anyagent_edit_workflow / anyagent_generate_custom_module was called), the step limit
- *   is AGENT_CENTRAL_BUILD_MAX_STEPS, and the limit message says what was saved and to say "continue".
+ * - once the answer is building (anyagent_edit_workflow / anyagent_generate_custom_module was called), the limit message
+ *   says what was saved and to say "continue".
  */
 
-/** CI-167: the step limit of an Agent Central answer that is building a workflow or template. */
-export const AGENT_CENTRAL_BUILD_MAX_STEPS = 60; // CI-170: was 30
-
-/** The tools that build: a call to one of them raises the step limit of the answer. */
+/** The tools that build. */
 export const AGENT_CENTRAL_BUILD_TOOLS: readonly string[] = ['anyagent_edit_workflow', 'anyagent_generate_custom_module', 'anyagent_workflow_code'];
 
 const READ_TOOLS = new Set<string>([
@@ -212,7 +209,7 @@ export class AgentCentralRepeatedReads {
 		}
 	}
 
-	/** After a call ran: a change call makes every earlier read stale; a build call raises the step limit. */
+	/** After a call ran: a change call makes every earlier read stale. */
 	done(toolId: string): void {
 		if (!isAgentCentralReadTool(toolId)) {
 			this.seen.clear();
@@ -232,10 +229,5 @@ export class AgentCentralRepeatedReads {
 	/** Whether this answer is building a workflow or template (it called a build tool). */
 	get isBuilding(): boolean {
 		return this.building;
-	}
-
-	/** The step limit now: `base`, or AGENT_CENTRAL_BUILD_MAX_STEPS while building. */
-	stepLimit(base: number): number {
-		return this.building ? Math.max(base, AGENT_CENTRAL_BUILD_MAX_STEPS) : base;
 	}
 }

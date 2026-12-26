@@ -16,7 +16,6 @@ import { AgentCentralClaimGuard } from '../../common/agentCentralClaimGuard.js';
 import { splitAnswerAndSteps } from '../../common/agentCentralConclusion.js';
 import { cutHeadForChat, IChatFullText, shownText } from '../../common/agentCentralFullText.js';
 import { AgentCentralProgress } from '../../common/agentCentralProgress.js';
-import { AGENT_CENTRAL_BUILD_MAX_STEPS } from '../../common/agentCentralRepeatReads.js';
 import { progressRowCopyTexts } from '../../common/agentCentralWebChat.js';
 
 /*
@@ -274,12 +273,12 @@ suite('AI-07 two conversations in one answer of Agent Central', () => {
 		assert.deepStrictEqual(ofChat, [late]);
 	});
 
-	test('the step limit grows for the answer when one of them builds', async () => {
+	test('the answer builds when one of them does; the step limit stays the same', async () => {
 		const { a, b, answer, progress } = open();
 		await turn(b, 1, read('b.ts'));
-		assert.deepStrictEqual([answer.isBuilding, answer.stepLimit(), progress.stepLimit], [false, 20, 20]);
+		assert.deepStrictEqual([answer.isBuilding, progress.stepLimit], [false, 20]);
 		await turn(a, 1, call('anyagent_edit_workflow', {}));
-		assert.deepStrictEqual([answer.isBuilding, answer.stepLimit(), progress.stepLimit], [true, AGENT_CENTRAL_BUILD_MAX_STEPS, AGENT_CENTRAL_BUILD_MAX_STEPS]);
+		assert.deepStrictEqual([answer.isBuilding, progress.stepLimit], [true, 20]);
 	});
 
 	test('explore helper: a question that failed in one may be asked in the other; its block stands where the call began', async () => {

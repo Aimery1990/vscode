@@ -371,9 +371,9 @@ suite('CI-191 long agent runs', () => {
 	// limits are the user's choice (No limit)
 	// ---------------------------------------------------------------------------------------------------------
 
-	test('limits: unset steps / tokens = no limit, time 1200 s by default; explicit numbers kept; 0 = no limit; time up to 24 h', () => {
+	test('limits: unset steps / tokens = no limit, time 2 hours by default; explicit numbers kept; 0 = no limit; time up to 24 h', () => {
 		const d = effectiveAiAgentConfig({}, {});
-		assert.deepStrictEqual([d.agentMaxSteps, d.agentTimeLimitSec, d.agentMaxTokens], [undefined, 1200, undefined]);
+		assert.deepStrictEqual([d.agentMaxSteps, d.agentTimeLimitSec, d.agentMaxTokens], [undefined, 7200, undefined]);
 		const own = effectiveAiAgentConfig({}, pickAiAgentConfig({ agentMaxSteps: 30, agentTimeLimitSec: 600, agentMaxTokens: 500000 }));
 		assert.deepStrictEqual([own.agentMaxSteps, own.agentTimeLimitSec, own.agentMaxTokens], [30, 600, 500000]);
 		const none = effectiveAiAgentConfig(pickAiAgentConfig({ agentMaxSteps: 50, agentTimeLimitSec: 600 }), pickAiAgentConfig({ agentMaxSteps: 0, agentTimeLimitSec: 0, agentMaxTokens: 0 }));

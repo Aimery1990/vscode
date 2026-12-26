@@ -54,7 +54,6 @@ export interface ICentralJobDeps {
 	/** What every conversation gets: system prompt, tools, thinking, history, pictures ... */
 	readonly loop: IJobHost['loop'];
 	readonly maxSteps: number;
-	readonly timeLimitMs?: number;
 	/** How many tasks at the same time (the setting). */
 	readonly maxWorkers: number;
 	/** Deep: the Verifier looks the facts of an answer up itself. */
@@ -203,7 +202,7 @@ function isStoppedByLimit(reason: AgentStopReason): boolean {
 }
 
 export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProgress?: IJobHost['onProgress']): Promise<IJobHost> {
-	const { answer, coding, protection, shared } = d;
+	const { coding, protection, shared } = d;
 	// what the calls of the program itself may do is asked anew before they run: the user allows things while the answer runs
 	let ctx: ICodingToolContext = await d.access(CancellationToken.None);
 	const now = async (token: CancellationToken) => { ctx = await d.access(token); };
@@ -239,7 +238,7 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 	});
 	return {
 		transport: d.transport, provider: d.provider, loop: d.loop,
-		limits: { maxSteps: d.maxSteps, stepLimit: () => answer.stepLimit(), timeLimitMs: d.timeLimitMs },
+		limits: { maxSteps: d.maxSteps },
 		options: { maxWorkers: d.maxWorkers, verifyAnswersByReading: d.verifyAnswersByReading, writesStuckAnswer: true },
 		request: d.request, userMessage: d.userMessage, rules: d.rules, context: d.context, language: d.language,
 		gather: async token => {
