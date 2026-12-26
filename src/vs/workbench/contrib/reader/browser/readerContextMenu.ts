@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Action, Separator } from '../../../../base/common/actions.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -70,19 +71,23 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 	/** The menu of one selection; `host` is the widget that owns the menu. */
 	show(context: IReaderSelectionContext, host: IReaderMenuHost, x: number, y: number): void {
 		const text = context.text;
+		// the actions of this menu are Disposables; the store keeps them so they are disposed when the
+		// menu closes (DEMOW-0134: an action left undisposed is reported as a leaked disposable by the
+		// disposable tracker, which shows up as a console warning on every right-click)
+		const menuStore = new DisposableStore();
 		const items: Array<Action | Separator> = [
-			new Action('reader.askAi', 'Ask AI', ThemeIcon.asClassName(Codicon.sparkle), true, async () => {
+			menuStore.add(new Action('reader.askAi', 'Ask AI', ThemeIcon.asClassName(Codicon.sparkle), true, async () => {
 				host.chatHost.askAi(buildAskAiPrompt(text, context.fileName, context.page));
-			}),
+			})),
 			new Separator(),
-			new Action('reader.makeNote', 'Make note', ThemeIcon.asClassName(Codicon.note), true, async () => {
+			menuStore.add(new Action('reader.makeNote', 'Make note', ThemeIcon.asClassName(Codicon.note), true, async () => {
 				await this.makeNote(context, host.ticketFolder, text, host);
-			}),
-			new Action('reader.readAloud', 'Read aloud', ThemeIcon.asClassName(Codicon.play), true, async () => {
+			})),
+			menuStore.add(new Action('reader.readAloud', 'Read aloud', ThemeIcon.asClassName(Codicon.play), true, async () => {
 				// B4: the page comes with the selection, so the audio row and the note it makes say where the
 				// passage was read from (a PDF page when the document is a PDF)
 				await host.tts.readAloud(text, context.fileName, context.page);
-			})
+			}))
 		];
 		// B6 / DEMOW-0128 item 2: a selection in the chat can also append the chat answer to ONE existing note. The
 		// item is there for every chat selection, also while the chat has no answer yet (then the selected text is
@@ -90,17 +95,19 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 		if (context.place === 'chat') {
 			const answer = host.latestChatAnswer?.() || text;
 			items.push(new Separator());
-			items.push(new Action('reader.addToNote', 'Add to note', ThemeIcon.asClassName(Codicon.add), true, async () => {
+			items.push(menuStore.add(new Action('reader.addToNote', 'Add to note', ThemeIcon.asClassName(Codicon.add), true, async () => {
 				await this.addToNote(context, host, text, answer);
-			}));
+			})));
 		}
 		items.push(new Separator());
-		items.push(new Action('reader.makeTicket', 'Make ticket...', ThemeIcon.asClassName(Codicon.newFile), true, async () => {
+		items.push(menuStore.add(new Action('reader.makeTicket', 'Make ticket...', ThemeIcon.asClassName(Codicon.newFile), true, async () => {
 			await this.makeTicket(context, host.ticketFolder, text);
-		}));
+		})));
 		this.contextMenuService.showContextMenu({
 			getAnchor: () => ({ x, y }),
-			getActions: () => items
+			getActions: () => items,
+			// the menu is over: dispose its actions so none is left behind (DEMOW-0134)
+			onHide: () => menuStore.dispose()
 		});
 	}
 

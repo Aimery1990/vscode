@@ -59,11 +59,13 @@ export interface IPdfJsLib {
 	 *  probes for it before use and falls back to its own layout when a bundle does not export it. */
 	renderTextLayer?(parameters: {
 		/** The page's text content, as returned by `IPdfPage.getTextContent()`. */
-		textContentSource: { items: ReadonlyArray<{ str?: string; transform?: number[]; height?: number; width?: number; fontName?: string; dir?: string }> };
+		textContentSource: { items: ReadonlyArray<{ str?: string; transform?: number[]; height?: number; width?: number; fontName?: string; dir?: string; hasEOL?: boolean }> };
 		/** The container element the layer is built into; it must carry `--scale-factor` equal to viewport.scale. */
 		container: HTMLElement;
-		/** The page viewport (scale + rawDims), used to size and place the layer. */
-		viewport: { width: number; height: number; scale: number; rawDims?: { pageWidth: number; pageHeight: number; pageX: number; pageY: number } };
+		/** The page viewport used to place the words. The Reader passes one whose `convertToViewportPoint`
+		 *  already returns DISPLAYED pixels, so `scale` is the ratio of the displayed size over the PDF page
+		 *  size (the column width over the PDF page width at the current zoom, DEMOW-0125 / DEMOW-0134). */
+		viewport: { width: number; height: number; scale: number; rawDims?: { pageWidth: number; pageHeight: number; pageX: number; pageY: number }; convertToViewportPoint?: (x: number, y: number) => number[] };
 	}): { promise: Promise<void>; cancel?: () => void };
 }
 
@@ -75,9 +77,9 @@ export interface IPdfDocument {
 
 /** One page of a loaded PDF (the parts of a PDFPageProxy the Reader uses). */
 export interface IPdfPage {
-	getViewport(options: { scale: number }): { width: number; height: number; scale: number; rawDims: { pageWidth: number; pageHeight: number; pageX: number; pageY: number } };
+	getViewport(options: { scale: number }): { width: number; height: number; scale: number; rawDims: { pageWidth: number; pageHeight: number; pageX: number; pageY: number }; convertToViewportPoint: (x: number, y: number) => number[] };
 	render(parameters: { canvasContext: CanvasRenderingContext2D | null; viewport: { width: number; height: number } }): { promise: Promise<void> };
-	getTextContent(): Promise<{ items: ReadonlyArray<{ str?: string; transform?: number[]; height?: number; width?: number; fontName?: string; dir?: string }> }>;
+	getTextContent(): Promise<{ items: ReadonlyArray<{ str?: string; transform?: number[]; height?: number; width?: number; fontName?: string; dir?: string; hasEOL?: boolean }> }>;
 }
 
 /** The globals the UMD bundles put the library and the worker on. */
