@@ -233,12 +233,15 @@ export const AGENT_WORK_GUIDE = [
  * mid-size model spoke of a workflow. It says how things are, not what to do. The second line is there because without it
  * half of the plans for code ("make an import flow for the web page", "write a pipeline that reads orders.csv") got a
  * Workflow ticket nobody had asked for. Measure both kinds again when a sentence changes (flow_words.mjs, intake_accuracy.py).
+ * AI-19: the last line. Nearly every plan of a flow asked that it "can be run", and whoever tested or judged the work then
+ * wanted a real run: the AI started the user's flow, and waited at a button that only a person can press.
  */
 export const ANYAGENT_TERMS = [
-	'- A workspace holds tickets. A flow or process of work (steps that people or AIs go through in order, or that the user will repeat) is a Workflow ticket: its steps stand on a canvas and it can be run. It is no document, unless the user asks for a document.',
+	'- A workspace holds tickets. A flow or process of work (steps that people or AIs go through in order, or that the user will repeat) is a Workflow ticket: its steps stand on a canvas, and the user starts it when it is needed. It is no document, unless the user asks for a document.',
 	'- A flow or pipeline that is part of a program (pages of a website, a script, a job of a server) is code of the project: it needs no ticket.',
 	'- A form, report or document of a step is a ticket made from a template when the flow runs.',
-	'- What a ticket holds (title, fields, cards, canvas) is read, changed and checked with the ticket tools. The files in its folder .agents belong to the program: no result, no test and no list of changes names one of them.'
+	'- What a ticket holds (title, fields, cards, canvas) is read, changed and checked with the ticket tools. The files in its folder .agents belong to the program: no result, no test and no list of changes names one of them.',
+	'- A flow is finished when its canvas is: every step has its cards, and there are no warnings. A run of it makes tickets, uses the model and waits for people at its buttons. So nobody runs it to try it, and no result, test or decision asks for a run, unless the request itself asks to run or try it. That it was not run yet is no fault; the user is told so. A button for a person is never changed to get a run through.'
 ].join('\n');
 
 /** The terms for a run with these tools: one that can make no ticket and no flow has no use for them. */
