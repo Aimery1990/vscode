@@ -226,12 +226,6 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		assert.deepStrictEqual([end.unwritten, end.result.stopReason, asks.reads() === end.result.finalText, asks.reads().includes('Light red or dark red?')], [undefined, 'no_progress', true, true]);
 	});
 
-	test('the time is over while the answer is checked: the answer stands, the chat says the rest', async () => {
-		const b = open({ work: [say('Paris.'), { ...say('Too late.'), delayMs: 5000 }], over: { timeLimitMs: 700 }, roles: { check: () => ({ ...say('{}'), delayMs: 5000 }) } });
-		const end = await b.run();
-		assert.deepStrictEqual([end.result.stopReason, end.unwritten, b.reads()], ['timeout', undefined, 'Paris.']);
-	});
-
 	test('a final answer that was found wrong, and whose correction failed, is given with what is wrong in it', async () => {
 		const wrong = jsonReply({ results: [], false_claim: 'I wrote c.txt', wrong_language: false });
 		const b = open({

@@ -18,7 +18,7 @@ import { IToolData, IToolInvocation, IToolResult } from '../../chat/common/tools
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AgentLoopEvent, AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentUsage, IAgentLoopTool, IAgentToolBudget, IAgentToolCall, IAgentToolExchange, IAgentToolOutcome, INoProgressHost, redactSecret, GOAL_NOT_REACHED_TOOL, IAgentLoopProgress, IAgentLoopResult, SUBMIT_FINAL_ANSWER_TOOL } from '../common/agentLoop.js';
 import { toolArgsProblemSummary } from '../common/toolArgs.js';
-import { AI_AGENT_TOOL_RESULT_LIMIT, aiAgentRunStartLine, AiAgentScope, cutText, traceTextLimit, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer, withOwnServerLimits } from '../common/aiAgentConfig.js';
+import { AI_AGENT_TOOL_RESULT_LIMIT, aiAgentRunStartLine, AiAgentScope, cutText, traceTextLimit, IAiAgentLimitsSetByCard, IAiAgentRunRecord, IAiAgentTraceEntry, IResolvedAiAgentConfig, parseJsonAnswer, withOwnServerLimits } from '../common/aiAgentConfig.js';
 import { answerIdWarning, changesFromToolResult, commandChangeItem, componentChangeItem, fileChangeItem, findUntouchedMissingIds, IAiAgentChange, mergeAiAgentChanges, setFileChange, ticketIdsInText } from '../common/aiAgentChanges.js';
 import { CODING_TOOL_DEFS, codingGuidance, DELETE_FILE_TOOL, ICodingToolContext, EDIT_FILE_TOOL, isCodingTool, READ_FILE_TOOL, RUN_COMMAND_TOOL, unifiedDiff, WRITE_FILE_TOOL } from '../common/codingTools.js';
 import { chatMessageText, COPY_GUIDE, CopyRead, copiedWords, ICopySeenText, isCopyError, prepareCopyArgs, TicketCopySource, withCopyNotes } from '../common/copyValue.js';
@@ -254,10 +254,10 @@ export interface IAiAgentCardRunInput {
 	/** CI-191: "Continue": the saved progress of the stopped run to go on from (a fresh budget for this round). */
 	readonly resume?: IAiAgentProgress;
 	/**
-	 * CI-212: the step and token limits the card (or its template) holds as numbers (aiAgentLimitsSetByCard). With a key
-	 * that runs on the user's own server, a limit not set here is No limit. Undefined: the config's numbers are kept.
+	 * CI-212: the limits the card (or its template) holds as numbers (aiAgentLimitsSetByCard). With a key that runs on the
+	 * user's own server, a limit not set here is No limit. Undefined: the config's numbers are kept.
 	 */
-	readonly limitsSetByCard?: { readonly agentMaxSteps?: number; readonly agentMaxTokens?: number };
+	readonly limitsSetByCard?: IAiAgentLimitsSetByCard;
 	/** A short progress line for the ticket run (step messages). */
 	onProgress?(message: string): void;
 	/** CI-248: a step ended: `make` gives what is saved of the running run (AiAgentProgressSaver calls it when it writes). */
@@ -489,8 +489,8 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	} catch (err) {
 		return { failed: emptyRecord('error', err instanceof Error ? err.message : String(err), startedAt, c.targetModel, c.targetProvider) };
 	}
-	// CI-212: a model on the user's own server costs nothing per token: steps and tokens have no limit unless the card set
-	// one (a host that does not say what the card set keeps the config's numbers)
+	// CI-212, AI-18: a model on the user's own server costs nothing per token: there is no limit unless the card set one (a
+	// host that does not say what the card set keeps the config's numbers)
 	if (input.limitsSetByCard && isOwnServerKey(model.credential)) {
 		c = withOwnServerLimits(c, input.limitsSetByCard, true);
 		live.maxSteps = c.agentMaxSteps ?? 0;

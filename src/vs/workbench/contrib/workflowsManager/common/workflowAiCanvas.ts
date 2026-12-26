@@ -555,7 +555,7 @@ export interface IWorkflowEditResult {
 	readonly limitsAdjusted?: IWorkflowLimitAdjustment[];
 }
 
-/** CI-176: one AI Agent limit raised to its default (see floorAiSetAgentLimits). */
+/** CI-176: one AI Agent limit the AI set and the user did not ask for: it is not used (see floorAiSetAgentLimits). */
 export interface IWorkflowLimitAdjustment extends IAiLimitAdjustment {
 	readonly node: string;
 	readonly card: string;
@@ -598,9 +598,9 @@ export const CARD_LIMIT_SETTINGS = ['agentMaxSteps', 'agentTimeLimitSec', 'agent
 
 /**
  * CI-170: the AI gave limits in `settings` (and its reason in op.limits_reason): record them on the card (limitsSetBy,
- * shown on the AI Agent card while the values stay) and list them in the result. CI-176: on an AI Agent card a limit
- * below the default is raised to the default unless op.user_said quotes the user asking for it (floorAiSetAgentLimits);
- * `before` holds the card's values before this operation (a value sent again unchanged is not lowered by the AI).
+ * shown on the AI Agent card while the values stay) and list them in the result. CI-176: on an AI Agent card a limit is
+ * only kept when op.user_said quotes the user asking for it (floorAiSetAgentLimits); `before` holds the card's values
+ * before this operation (a value sent again unchanged is not set by the AI).
  */
 function recordCardLimits(node: Json, comp: Json, op: Json, before: Record<string, unknown> = {}): void {
 	const given = isRecord(op.settings) ? Object.keys(op.settings).filter(k => CARD_LIMIT_SETTINGS.includes(k)) : [];
@@ -612,24 +612,24 @@ function recordCardLimits(node: Json, comp: Json, op: Json, before: Record<strin
 		return;
 	}
 	const userSaid = op.user_said === undefined || op.user_said === null ? '' : String(op.user_said).replace(/\s+/g, ' ').trim();
-	const floor = String(comp.type) === 'ai_agent' ? floorAiSetAgentLimits(comp, given, { userSaid, before }) : { adjusted: [], userAsked: [] };
+	const floor = String(comp.type) === 'ai_agent' ? floorAiSetAgentLimits(comp, given, { userSaid, before }) : { adjusted: [], userAsked: [], leftOut: [] };
+	const where = { node: String(node.id), card: String(comp.label || comp.id) };
+	for (const a of floor.adjusted) {
+		currentGrants?.limitsAdjusted.push({ ...where, ...a });
+	}
 	const values: Record<string, number> = {};
 	for (const k of given) {
-		if (typeof comp[k] === 'number' && Number.isFinite(comp[k])) {
+		if (!floor.leftOut.includes(k) && typeof comp[k] === 'number' && Number.isFinite(comp[k])) {
 			values[k] = comp[k] as number;
 		}
 	}
 	if (Object.keys(values).length === 0) {
 		return;
 	}
-	const where = { node: String(node.id), card: String(comp.label || comp.id) };
-	for (const a of floor.adjusted) {
-		currentGrants?.limitsAdjusted.push({ ...where, ...a });
-	}
 	const oldRec = isRecord(comp.limitsSetBy) ? comp.limitsSetBy : {};
 	const old = isRecord(oldRec.values) ? oldRec.values as Record<string, number> : {};
 	const oldAdjusted = Array.isArray(oldRec.adjusted) ? (oldRec.adjusted as Json[]).filter(a => isRecord(a) && !given.includes(String(a.field))) : [];
-	const adjusted = [...oldAdjusted, ...floor.adjusted.map(a => ({ field: a.field, asked: a.asked, now: a.now }))];
+	const adjusted = [...oldAdjusted, ...floor.adjusted.filter(a => values[a.field] !== undefined).map(a => ({ field: a.field, asked: a.asked, now: a.now }))];
 	const because = reason || (floor.userAsked.length ? `the user said "${userSaid}"` : NO_LIMITS_REASON);
 	comp.limitsSetBy = { by: 'AI (workflow builder)', because, at: new Date().toISOString(), values: { ...old, ...values }, ...(adjusted.length ? { adjusted } : {}) };
 	currentGrants?.limitsSet.push({ ...where, values, because });
@@ -2554,7 +2554,7 @@ export const WORKFLOW_BUILD_GUIDE = [
 	'DOCUMENTS FROM A TEMPLATE: an AI Prompt card writes the text ({"type": "prompt", "title": "Write Spec", "variable": "spec_text", "settings": {"defaultContent": "Write the requirement spec of {project}"}}), then a Create Tickets card in the same step creates the ticket: {"type": "create_tickets", "title": "Create Spec Ticket", "settings": {"wfTicketType": "<template id>", "wfTicketTitle": "...", "wfTicketParams": {"<template input>": "{spec_text}"}}}. When no existing template fits, create one first with anyagent_generate_custom_module (with an Inputs card for the values a ticket needs and an Output card for its result), then use its id. A ticket made this way must run on its own: after each save, the {variables} its template\'s runnable cards use but do not define are added to that template\'s Inputs (templates_updated / tell_the_user say so); give their values in wfTicketParams or as workflow variables of the same name.',
 	PREFER_FIXED_CARDS_GUIDE,
 	'AI AGENT CARDS (type ai_agent): only for steps that need open-ended multi-step judgement, or when the user asks for one. It gets only the tools of its permissions: settings agentTools (a new card has ["tickets.read", "tickets.create", "tickets.run", "templates.read", "memory.read"]; memory.read gives it the saved memories list and the tools to read them, leave it out for a card that must not use memory) and agentScope (in a workflow node, without agentScope it works on the whole workspace). Decide what each card must read, create, change, delete or run and set agentTools in the same add_card / add_node / update_card. When the user\'s message asks for or allows an action ("create templates or tickets as needed", "delete ..."), tick that permission and give "user_said" with their words quoted. Low-risk needs (tickets.change, templates.create, templates.change) are ticked for you with the reason (permissions_granted). Deleting tickets or templates without the user\'s words: not ticked (permissions_not_granted): ask the user. Other workspaces or adding workspaces without the user\'s words: STOP and ask the user before you go on (stop_and_ask_the_user). A card that writes code needs files.read, files.create, files.change (files.delete) and commands.run (high-risk: only with user_said) and agentFolders = the project folder (a folder it only looks things up in also goes into agentReadOnlyFolders); running components directly needs components.run (+ commands.run / ssh.run / web.request by type).',
-	'LIMITS: on AI Agent cards set agentTimeLimitSec to fit the task (default 1200 s, up to 86400) and leave agentMaxSteps and agentMaxTokens out: they have no limit by default (a step or token limit only stops the run before it is done). A step or token number, a time below 1200 or a time of 0 (no limit) only with user_said quoting the user. On other cards set shellTimeoutSec, pythonTimeoutSec, httpTimeoutMs. Give "limits_reason" on that card with your estimate (e.g. "the test run takes about 15 min, so 1800 s"). The aim is a usable result, not a run that ends with nothing produced.',
+	'LIMITS: on AI Agent cards leave agentTimeLimitSec, agentMaxSteps and agentMaxTokens out: a limit only stops the run before it is done, and AnyAgent has its own rule for the time (none on the user\'s own server, 2 hours on a paid model). Set one only with user_said quoting the user. On other cards set shellTimeoutSec, pythonTimeoutSec, httpTimeoutMs, with "limits_reason" on that card: your estimate (e.g. "the test run takes about 15 min, so 1800 s"). The aim is a usable result, not a run that ends with nothing produced.',
 	'CARD SETTINGS TO GET RIGHT: Inputs (parameters) {"parameters": [{"name": "project", "default_value": "My Site"}]}; Output (output) {"outputSpecs": [{"name": "summary", "value": "{summary_text}"}]}; Display (display) wfDisplayValue is a Python expression: show text with an f-string, e.g. f"Created {spec_ticket}", never plain words. A later node reads a card\'s result as {variable}. AI Prompt and AI Agent cards: leave targetProvider / targetModel out (the card then uses the user\'s own model); on an AI Agent card they are kept only when user_said quotes the user naming that model (a person can pick another model on the card).',
 	'COVER WHAT THE USER DID NOT SAY, where it fits: a failure branch (a link with condition "fail" to a step that reports the error), a check for empty input, retries with a limit (counter + "attempt < 3" back / "attempt >= 3" out), an exit for every loop, a person approving risky or irreversible steps (an Action Buttons card: {"buttons": [{"label": "Approve"}, {"label": "Reject"}], "waitingPrompt": "..."} and links @review == \'Approve\'), timeouts on long steps, telling the user the result at the end, and steps that are safe to run again. Whether the AI may press Action Buttons is the user\'s setting on the card ("Let the AI press these buttons", default off); you cannot turn it on.',
 	`IN THE ANSWER, under "${WHAT_I_ADDED_HEADING}": every AI Prompt / AI Agent card you used and why a fixed card could not do it, every permission ticked on an AI Agent card (permissions_granted: card, permission, why) and every limit you set (limits_set, with why); permissions_not_granted go in a separate sentence that asks the user.`
