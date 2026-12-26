@@ -8,6 +8,7 @@ import { LOOK_AT_IMAGE_TOOL } from '../../common/codingTools.js';
 import { pathOfPicture, PICTURE_REFUSED_NOTICE, pictureRefused } from '../../common/pictures.js';
 import { currentAttempt, JobRole, JobStore, stepOf, stepOfId, ROLE_STOPPED } from '../../common/orchestration/jobModel.js';
 import { roleJsonIn } from '../../common/orchestration/roleJson.js';
+import { cutMiddle } from '../../common/orchestration/textParts.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
 import { ILlmTransport } from '../llmProviders/llmHttp.js';
 import { JobBudget } from './jobBudget.js';
@@ -59,6 +60,8 @@ const NO_PICTURES: readonly string[] = [IMAGES_NOT_SUPPORTED_NOTICE, PICTURE_REF
 const pathsOf = (images: readonly IAgentImage[] = []) => images.flatMap(i => [pathOfPicture(i.name), ...(i.path ? [i.path] : [])]);
 
 const JSON_ONLY = 'Reply with the JSON only, as described at the start.';
+/** How much the log keeps of a reply that could not be used. */
+const SAID_CHARS = 6000;
 
 export class RoleCalls {
 	private made = 0;
@@ -120,8 +123,9 @@ export class RoleCalls {
 		let value: T | undefined;
 		let text = '';
 		let problem: string | undefined;
-		/** Answers that could not be used. */
+		/** Answers that could not be used, and how many end it. */
 		let refused = 0;
+		let most = 2;
 
 		// the ids of a provider are only unique in one answer of one conversation
 		const inJob = new Map<IAgentToolCall, IAgentToolCall>();
@@ -145,8 +149,8 @@ export class RoleCalls {
 				// what the loop says itself (close to the limit, tools off) asks for a "final answer"
 				languageRule: JSON_ONLY
 			}, {
-				// one more turn for the corrected answer; when that cannot be used either, it is over
-				stepLimit: () => refused < 2 ? maxTurns + refused : 0,
+				// one more turn for the corrected answer (two when it was no JSON: that is only a slip of the pen); then it is over
+				stepLimit: () => refused < most ? maxTurns + refused : 0,
 				tokenLimit: () => budget.tokenLimitFor(inBudget),
 				invokeTool: async (call, tk) => {
 					if (!tools.some(t => t.name === call.name)) {
@@ -178,6 +182,7 @@ export class RoleCalls {
 						return undefined;
 					}
 					refused++;
+					most = answer.trim() && !roleJsonIn(answer) ? 3 : 2;
 					return left.tokensLeft !== 0 ? `Your reply could not be used: ${problem}\n\nReply again with the whole corrected JSON only.` : undefined;
 				}
 			}, token);
@@ -187,7 +192,7 @@ export class RoleCalls {
 		this.noImages ||= NO_PICTURES.some(n => r.notices.includes(n));
 
 		const error = token.isCancellationRequested ? ROLE_STOPPED : value !== undefined ? undefined : this.host.mask(whyNoValue(r, problem));
-		store.add({ e: 'use', role: o.role, what: o.what, task: o.task, on: o.on, model: provider.model, calls: r.steps, input: r.usage.input, output: r.usage.output, ms: Date.now() - startedAt, ...(error !== undefined ? { error } : {}) });
+		store.add({ e: 'use', role: o.role, what: o.what, task: o.task, on: o.on, model: provider.model, calls: r.steps, input: r.usage.input, output: r.usage.output, ms: Date.now() - startedAt, ...(error !== undefined ? { error, ...(problem !== undefined && text ? { said: host.mask(cutMiddle(text, SAID_CHARS)) } : {}) } : {}) });
 		return { ...(error !== undefined ? { error } : { value }), text, ...(seen.length ? { seen } : {}), ...(pictures.length && !this.noImages ? { pictures } : {}), ...(error !== undefined && r.stopReason === 'error' ? { failed: true } : {}), ...(r.unreachable ? { unreachable: true } : {}) };
 	}
 

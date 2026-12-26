@@ -51,7 +51,7 @@ const EVERY: { readonly [K in Exclude<JobEventKind, 'action'>]: IParts<K> } = {
 	judge: { has: { on: 'T1/S2', n: 3, by: 'judge', progress: 'stagnation', decision: 'replan', why: 'no way' }, may: { causes: ['planning', 'context'], evidence: ['C1: got 2'], next: 'another way', keep: false, corrected: 'no copy' } },
 	artifact: { has: { task: 'T1', name: 'page', from: 'T1/S2' }, may: { text: 'src/a.ts' } },
 	result: { has: { task: 'T1', text: 'It is there', files: [{ path: 'src/a.ts', change: 'changed' }] }, may: {} },
-	use: { has: { role: 'verifier', what: 'cases', calls: 1, input: 100, output: 10, ms: 5 }, may: { task: 'T1', on: 'T1/S2', model: 'gpu-llm', error: 'timeout' } },
+	use: { has: { role: 'verifier', what: 'cases', calls: 1, input: 100, output: 10, ms: 5 }, may: { task: 'T1', on: 'T1/S2', model: 'gpu-llm', error: 'timeout', said: 'Hm, not good.' } },
 	reading: { has: { of: 'rules.md', points: 12, wrong: ['3. Two places'], why: ['it has one'] }, may: {} },
 	note: { has: { text: 'So it is' }, may: {} },
 	end: { has: { state: 'stopped' }, may: { why: 'Stopped by you' } }

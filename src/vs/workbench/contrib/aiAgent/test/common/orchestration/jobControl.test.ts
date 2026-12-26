@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { allowedDecisions, atOdds, caseNamed, correctedLines, fallbackJudgment, gainOf, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment, sameApproach, triedApproaches } from '../../../common/orchestration/jobControl.js';
+import { allowedDecisions, atOdds, caseNamed, correctedLines, fallbackJudgment, gainOf, heldTo, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment, sameApproach, triedApproaches } from '../../../common/orchestration/jobControl.js';
 import { applyJobEvent, AttemptStart, BlockedKind, CaseHow, CaseResult, currentAttempt, Decision, IJobTask, JobEvent, JobEventInput, newJob, ReportBy, stepOf, taskOf } from '../../../common/orchestration/jobModel.js';
 
 const AT = '2026-01-05T00:00:00.000Z';
@@ -435,6 +435,35 @@ suite('AI-07 jobControl: the reply of the Judge', () => {
 		assert.strictEqual(fallbackJudgment(stalled.step, stalled.attempt, ['retry'], 'w').next, 'Finish the step in another way than before');
 		assert.deepStrictEqual([of('continue', 'retry', 'replan', 'block'), of('revise', 'replan', 'block', 'abort'), of('block', 'abort'), of('abort'), of()], [
 			{ ...base, decision: 'retry', next: 'Correct what the failed tests show' }, { ...base, decision: 'replan', next: 'Take another way than before' }, { ...base, decision: 'block' }, { ...base, decision: 'abort' }, { ...base, decision: 'block' }
+		]);
+	});
+
+	test('the Judge stays with a decision that is not open: what it found counts, and "retry" gets one more try', () => {
+		const held = (reply: Partial<IJudgeReply>, tries: readonly (string | ITry)[], ...allowed: readonly Decision[]) => {
+			const { step, attempt } = played(tries);
+			const h = heldTo({ ...REPLY, ...reply }, step, attempt, allowed.length ? allowed : ['revise', 'replan', 'block']);
+			return h && [h.by, h.decision, h.why, h.next, h.corrected];
+		};
+		const stuck = ['fail fail', 'fail fail'];
+		const says = (decision: Decision, corrected: string, next: string | undefined = 'Write the names') => ['judge', decision, 'The names are missing', next, corrected];
+		const more = 'the Judge stayed with "retry" after it was told that nothing new had passed: the step gets this one more try';
+		const other = (decision: Decision) => `the Judge stayed with "${decision}", which is not open here`;
+		assert.deepStrictEqual({
+			oneMore: held({}, stuck),
+			hadIt: held({}, [...stuck, 'fail fail']),
+			saidBefore: held({}, [{ got: 'fail fail', next: 'Write the names' }, 'fail fail']),
+			nothingToDo: held({ next: '' }, stuck),
+			goesOn: held({ decision: 'continue' }, stuck),
+			onlyWait: held({ decision: 'continue' }, stuck, 'block'),
+			open: held({ decision: 'replan' }, stuck),
+			noReason: held({ why: '' }, stuck)
+		}, {
+			oneMore: says('retry', more), hadIt: says('replan', other('retry')), saidBefore: says('replan', other('retry')), nothingToDo: ['judge', 'replan', 'The names are missing', undefined, other('retry')],
+			goesOn: says('replan', other('continue')), onlyWait: says('block', other('continue')), open: undefined, noReason: undefined
+		});
+		const { job, task, step, attempt } = played(stuck);
+		assert.deepStrictEqual(judgeProblems(REPLY, job, task, step, attempt, ['revise', 'replan']), [
+			'"decision" must be one of: revise, replan. "retry" is not open any more: 2 attempts in a row passed no new test. What you found still counts: put it into "why" and "next" of the decision you take.'
 		]);
 	});
 

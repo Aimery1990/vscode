@@ -410,7 +410,7 @@ interface IJobEvents {
 	/** What the task gives (it is finished). */
 	result: { task: string; text: string; files: readonly IJobFile[] };
 	/** The tokens of model calls. */
-	use: { role: JobRole; what: string; task?: string; on?: string; model?: string; calls: number; input: number; output: number; ms: number; error?: string };
+	use: { role: JobRole; what: string; task?: string; on?: string; model?: string; calls: number; input: number; output: number; ms: number; error?: string; /** The last reply, when it could not be used. */ said?: string };
 	/** The finished work was read against the numbered points of a document (IJobReading). */
 	reading: { of: string; points: number; wrong: readonly string[]; why: readonly string[] };
 	note: { text: string };

@@ -250,10 +250,13 @@ function cannotRun(c: IJobCase, r: ICaseOutcome | undefined): boolean {
 /** So few letters stand in every text. */
 const SHORTEST_QUOTE = 4;
 
+/** Why the way that was gone cannot be gone once more, for the model. */
+const noRetry = (step: IJobStep, attempt: IJobAttempt) => ` "retry" is not open any more: ${withoutGain(step, attempt, false)} attempts in a row passed no new test. What you found still counts: put it into "why" and "next" of the decision you take.`;
+
 /** What is wrong with a reply (empty: usable), for the model. `rules`: the rules of the host, a quote may come from there. */
 export function judgeProblems(reply: IJudgeReply, job: IJob, task: IJobTask, step: IJobStep, attempt: IJobAttempt, allowed: readonly Decision[], rules = ''): string[] {
 	if (!allowed.includes(reply.decision)) {
-		return [`"decision" must be one of: ${allowed.join(', ')}.`];
+		return [`"decision" must be one of: ${allowed.join(', ')}.${reply.decision === 'retry' ? noRetry(step, attempt) : ''}`];
 	}
 	const problems = reply.why ? [] : ['"why" is missing: say why you decide so.'];
 	const asked = [job.request, rules, ...job.constraints, ...job.requirements.filter(r => task.serves.includes(r.id)).flatMap(r => [r.quote ?? '', ...r.doneWhen]), ...task.doneWhen].join('\n');
@@ -316,6 +319,29 @@ export function judgmentOf(reply: IJudgeReply, step: IJobStep, attempt: IJobAtte
 		...(back && attempt.before !== undefined ? { keep: false } : {}),
 		...(corrected.length ? { corrected: corrected.join('; ') } : {})
 	};
+}
+
+/** The same way once more although it had brought nothing (heldTo): a step gets this once. */
+function hadOneMore(step: IJobStep): boolean {
+	return step.attempts.some(a => a.judgment?.decision === 'retry' && withoutGain(step, a, false) >= CONTROL.attemptsWithoutGain);
+}
+
+/**
+ * What counts when the Judge, asked again, still takes a decision that is not open (undefined: that is not what was wrong).
+ * It knows something the counting does not, so what it found is never lost. It wants the work corrected once more and names
+ * what was not tried: it gets this one try. Else another plan is made, from its reasons. (Seen in a real run: twice "retry"
+ * with what was missing, and the program made a new plan with the words "The Judge gave no usable answer".)
+ */
+export function heldTo(reply: IJudgeReply, step: IJobStep, attempt: IJobAttempt, allowed: readonly Decision[]): JudgmentText | undefined {
+	if (!reply.why || allowed.includes(reply.decision)) {
+		return undefined;
+	}
+	const said = step.attempts.some(a => a.judgment?.next && sameApproach(a.judgment.next, reply.next));
+	const oneMore = reply.decision === 'retry' && !!reply.next && !said && !hadOneMore(step);
+	const decision = oneMore ? 'retry' : fallbackJudgment(step, attempt, allowed, '').decision;
+	const own = judgmentOf({ ...reply, decision }, step, attempt);
+	const why = oneMore ? 'the Judge stayed with "retry" after it was told that nothing new had passed: the step gets this one more try' : `the Judge stayed with "${reply.decision}", which is not open here`;
+	return { ...own, corrected: [own.corrected, why].filter(x => x).join('; ') };
 }
 
 /** What counts when the Judge gave no usable reply twice. `problem`: what was wrong, in a sentence. */

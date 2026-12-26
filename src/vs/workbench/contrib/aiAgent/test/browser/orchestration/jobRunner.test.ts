@@ -48,6 +48,27 @@ suite('AI-07 the closed loop', () => {
 		assert.strictEqual(r.finalText, 'It is red now.');
 	});
 
+	test('the Judge stays with RETRY where it is not open: one more try with what it found; the second time another way, made from its reasons', async () => {
+		const run = async (third: string) => {
+			const b = bench({ 'a.txt': 'blue' }, {
+				judge: (_user, n) => judged('retry', { why: `Reason ${n}`, next: ['Write red into a.txt', 'Look into the file first', 'Take away the green word', 'Ask nobody', 'Use one more tool'][Math.min(n, 4)] }),
+				work: { T1: [act(write('a.txt', 'green')), say('Done.'), act(write('a.txt', 'greener')), say('Done.'), act(write('a.txt', third)), say('Done now.'), act(write('a.txt', 'red')), say('It is red now.')] }
+			});
+			await b.run();
+			return b;
+		};
+		const good = await run('red');
+		assert.deepStrictEqual([good.story('attempt', 'judge', 'end'), good.count('judge')], [
+			['attempt T1/S1#1 first', 'judge: retry, none', 'attempt T1/S1#2 retry', 'judge: retry, stagnation', 'attempt T1/S1#3 retry', 'rule: continue, progress', 'end done'], 3
+		]);
+		assert.ok(good.readBy('T1', 4).includes('What to do now: Take away the green word'), good.readBy('T1', 4));
+		const bad = await run('the greenest');
+		assert.deepStrictEqual(bad.story('judge').slice(0, 3), ['judge: retry, none', 'judge: retry, stagnation', 'judge: replan, stagnation']);
+		// (whoever makes the new plan reads what the Judge found, not that its answer could not be used)
+		assert.deepStrictEqual(bad.asked.filter(a => /Reason 4/.test(a.text) && /Use one more tool/.test(a.text)).map(a => a.by).slice(0, 1), ['T1']);
+		assert.ok(!bad.asked.some(a => a.text.includes('gave no usable answer')));
+	});
+
 	test('RETRY with a wrong test beside the wrong work: the test is out at once, its new form is fixed before the next change', async () => {
 		const long = [...Array.from({ length: 60 }, () => 'has a.txt red'), 'lacks a.txt end-of-the-test'].join(' && \n');
 		const b = bench({ 'a.txt': 'blue' }, {

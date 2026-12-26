@@ -158,10 +158,10 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 		assert.ok(second.store.job.tasks[1].plans.length > first.store.job.tasks[1].plans.length, 'a new plan');
 	});
 
-	test('a Planner nobody can read, twice: the request is one task, and that is said', async () => {
+	test('a Planner nobody can read, three times: the request is one task, and that is said', async () => {
 		const b = bench({ 'a.txt': 'blue' }, { planner: () => 'I would do this first and then that.', work: { T1: [act(write('a.txt', 'red')), say('It is red.')] }, cases: () => ({ cases: [proof('', 'has a.txt red')] }) });
 		const r = await b.run();
-		assert.deepStrictEqual([b.count('planner'), b.store.job.tasks.length, r.stopReason, r.finalText], [2, 1, 'done', 'It is red.']);
+		assert.deepStrictEqual([b.count('planner'), b.store.job.tasks.length, r.stopReason, r.finalText], [3, 1, 'done', 'It is red.']);
 		assert.ok(r.notices.some(n => n.startsWith('The request could not be split into tasks, so it is one task.')), r.notices.join('\n'));
 	});
 
@@ -175,7 +175,7 @@ suite('AI-07 the closed loop: limits, Stop, Continue, replies nobody can use', (
 	test('a Judge nobody can read: the program decides by the facts, and the work goes on', async () => {
 		const b = bench({ 'a.txt': 'blue' }, { judge: () => 'Hm, not good.', work: { T1: [act(write('a.txt', 'green')), say('Done.'), act(write('a.txt', 'red')), say('It is red.')] } });
 		const r = await b.run();
-		assert.deepStrictEqual([b.count('judge'), r.stopReason, b.store.job.tasks[0].steps[0].attempts.map(a => [a.judgment!.by, a.judgment!.decision])], [2, 'done', [['program', 'retry'], ['rule', 'continue']]]);
+		assert.deepStrictEqual([b.count('judge'), r.stopReason, b.store.job.tasks[0].steps[0].attempts.map(a => [a.judgment!.by, a.judgment!.decision])], [3, 'done', [['program', 'retry'], ['rule', 'continue']]]);
 		assert.ok(b.readBy('T1', 2).includes('a.txt says: green'));
 	});
 

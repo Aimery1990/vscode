@@ -11,7 +11,7 @@ import { RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { isSameFile } from '../../common/fileProgress.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
 import { buildsProgram } from '../../common/orchestration/builtProgram.js';
-import { allowedDecisions, CONTROL, fallbackJudgment, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment } from '../../common/orchestration/jobControl.js';
+import { allowedDecisions, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
 import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
@@ -787,11 +787,12 @@ export class TaskWorker {
 		}
 		// what the tickets and documents of the request say is as good as the request
 		const rules = [host.rules ?? '', ...partOfRequest(known).map(k => k.text)].join('\n');
+		let said: IJudgeReply | undefined;
 		const reply = await this.e.roles.ask<IJudgeReply>({
 			role: 'judge', what: 'decide', task: this.task.id, on: step.id, system: JUDGE_PROMPT,
 			user: judgeRequest(job, this.task, step, attempt, { allowed, facts: this.e.facts, diff: await this.diffOf(step), known, language: this.host.language }),
 			read: json => {
-				const r = readJudgeReply(json, step);
+				const r = said = readJudgeReply(json, step);
 				const problems = judgeProblems(r, job, this.task, step, attempt, allowed, rules);
 				return problems.length ? problems.join('\n') : r;
 			}
@@ -801,7 +802,7 @@ export class TaskWorker {
 		}
 		return reply.value
 			? { ...judgmentOf(reply.value, step, attempt), reply: reply.value }
-			: fallbackJudgment(step, attempt, allowed, `The Judge gave no usable answer: ${reply.error ?? 'no reply'}`);
+			: said && !token.isCancellationRequested && heldTo(said, step, attempt, allowed) || fallbackJudgment(step, attempt, allowed, `The Judge gave no usable answer: ${reply.error ?? 'no reply'}`);
 	}
 
 	/** The step is done: its results are there for the others, and the next step begins. */

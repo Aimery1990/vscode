@@ -138,7 +138,17 @@ suite('AI-07 RoleCalls', () => {
 			const r = await s.roles.ask(question, CancellationToken.None);
 			assert.deepStrictEqual(r, { error: 'The reply could not be used: The field "ok" must be true or false.', text: '{"ok": 1}' });
 			assert.strictEqual(s.transport.requests.length, 2);
-			assert.deepStrictEqual(uses(s.store).map(u => [u.calls, u.error]), [[2, r.error]]);
+			// (the log keeps what it said: nobody has to guess it later)
+			assert.deepStrictEqual(uses(s.store).map(u => [u.calls, u.error, u.said]), [[2, r.error, '{"ok": 1}']]);
+		});
+
+		test('no JSON twice is a slip of the pen: it is asked for a third time, and then it is over', async () => {
+			const broken = ['{"ok": true, "why": "because', '{"ok": tru'];
+			const s = setUp([...broken.map(text => ({ text })), { text: '{"ok": true}' }]);
+			assert.deepStrictEqual([(await s.roles.ask(question, CancellationToken.None)).value, uses(s.store).map(u => [u.calls, u.said])], [{ ok: true }, [[3, undefined]]]);
+			const never = setUp([...broken, '{"ok": t', '{"ok": true}'].map(text => ({ text })));
+			assert.match((await never.roles.ask(question, CancellationToken.None)).error!, /it is not valid JSON/);
+			assert.strictEqual(never.transport.requests.length, 3);
 		});
 
 		test('an answer that cannot be read: the model is told what is wrong with it', async () => {
