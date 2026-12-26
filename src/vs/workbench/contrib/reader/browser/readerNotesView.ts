@@ -4,6 +4,8 @@
 
 import { $, addDisposableListener, append, clearNode, EventType } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { MarkdownString } from '../../../../base/common/htmlContent.js';
+import { renderMarkdown } from '../../../../base/browser/markdownRenderer.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
@@ -56,6 +58,8 @@ export interface IReaderNotesViewOptions {
 	readonly fileService: IFileService;
 	/** A note was opened: jump the document to its page when it has one. */
 	readonly onSelect?: (note: IReaderNoteEntry, page?: number) => void;
+	/** "Open note": the widget opens the note's own ticket page in the editor (DEMOW-0128 item 3). */
+	readonly onOpenNote?: (note: IReaderNoteEntry) => void;
 	/** A right-click in the note detail with the selection context (B8: the same Reader menu). */
 	readonly onContextMenu?: (context: IReaderSelectionContext, x: number, y: number) => void;
 }
@@ -176,6 +180,15 @@ export class ReaderNotesView extends Disposable {
 				page.style.opacity = '0.7';
 				page.style.whiteSpace = 'nowrap';
 			}
+			// DEMOW-0128 item 1: the row shows where the quote came from (the note's own source), not only its title
+			if (note.source) {
+				const from = append(titleRow, $('div.reader-note-row-source', undefined, `From ${note.source}`));
+				from.style.fontSize = '10px';
+				from.style.opacity = '0.7';
+				from.style.whiteSpace = 'nowrap';
+				from.style.overflow = 'hidden';
+				from.style.textOverflow = 'ellipsis';
+			}
 			if (note.excerpt) {
 				const excerpt = append(row, $('div.reader-note-row-excerpt', undefined, note.excerpt));
 				excerpt.style.fontSize = '11px';
@@ -184,6 +197,7 @@ export class ReaderNotesView extends Disposable {
 				excerpt.style.overflow = 'hidden';
 				excerpt.style.textOverflow = 'ellipsis';
 			}
+			// DEMOW-0128 item 3: a click opens the note (its ticket page in the editor) and shows its text below
 			this._register(addDisposableListener(row, EventType.CLICK, () => { void this.showNote(note); }));
 		}
 	}
@@ -197,9 +211,7 @@ export class ReaderNotesView extends Disposable {
 		titleEl.style.fontWeight = '700';
 		this.detailHost.appendChild(titleEl);
 		const body = document.createElement('div');
-		body.className = 'reader-note-detail-body';
-		body.style.whiteSpace = 'pre-wrap';
-		body.style.fontSize = '12px';
+		body.className = 'reader-note-detail-body reader-doc-markdown';
 		body.textContent = 'Loading...';
 		this.detailHost.appendChild(body);
 		if (note.page) {
@@ -210,9 +222,20 @@ export class ReaderNotesView extends Disposable {
 			this.detailHost.appendChild(jump);
 			this._register(addDisposableListener(jump, EventType.CLICK, () => this.options.onSelect?.(note, note.page)));
 		}
+		// DEMOW-0128 item 3: "Open" the note itself (its ticket page), so a click does more than select a row
+		const open = document.createElement('button');
+		open.type = 'button';
+		open.className = 'reader-note-open';
+		open.textContent = 'Open note';
+		this.detailHost.appendChild(open);
+		this._register(addDisposableListener(open, EventType.CLICK, () => this.options.onOpenNote?.(note)));
 		try {
 			const text = await readNoteBodyText(note, this.options.fileService);
-			body.textContent = text || note.excerpt || '(empty note)';
+			// DEMOW-0128 item 1: the note text is a note description written in Markdown (quote lines, headings),
+			// so it is rendered like the document view instead of shown as raw source
+			const rendered = renderMarkdown(new MarkdownString(text || note.excerpt || '(empty note)'));
+			clearNode(body);
+			body.appendChild(rendered.element);
 		} catch {
 			body.textContent = note.excerpt || '(note text could not be read)';
 		}

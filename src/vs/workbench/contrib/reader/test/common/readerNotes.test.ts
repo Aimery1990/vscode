@@ -263,4 +263,76 @@ suite('UI-178 Reader notes from real ticket files', () => {
 		assert.strictEqual(entry.source, 'a.txt', 'the source comes from the real (Source: a.txt) line');
 		assert.strictEqual(entry.page, undefined, 'no page in this body');
 	});
+
+	// --------------------------------------------------------------------------------------------
+	// The two fixtures below are the VERBATIM files of the note ticket the real app wrote (probe run,
+	// workspace code `RDR`, note `RDR-0002`): `.agents/README.md` and `.agents/ticket.md` exactly as
+	// they came out of the app, with the Ego MDs Paths lines the app adds. Nothing is invented here:
+	// a note is a folder whose real ticket file carries `- **Ticket Type**: note`.
+	// --------------------------------------------------------------------------------------------
+
+	test('readNoteMeta reads the verbatim README.md and ticket.md the app wrote for a note', async () => {
+		const note = URI.file('/tmp/reader-test/workspace/RDR-0002');
+		const files = new InMemoryNoteFileService({
+			// verbatim `.agents/README.md` of the note the app created (the Title the user typed, the
+			// Description on one line with `<br>` tokens, the Ego MDs Paths block the app adds)
+			[note.path + '/.agents/README.md']: [
+				'# RDR-0002', '',
+				'- **Workspace ID**: RDR-0000',
+				'- **Ticket ID**: RDR-0002',
+				'- **Ticket Path**: RDR-0001/RDR-0002',
+				'- **Ticket Type**: note',
+				'- **Title**: My own note title',
+				'- **Description**: > Line 1: the quick brown<br>(Source: a.txt)<br><br>## My notes',
+				'- **Ego MDs Paths**:',
+				'  - [instruction.md](RDR-0001/RDR-0002/.agents/instruction.md)',
+				'  - [README.md](RDR-0001/RDR-0002/.agents/README.md)',
+				'  - [ticket.md](RDR-0001/RDR-0002/.agents/ticket.md)',
+				'  - [worklog.md](RDR-0001/RDR-0002/.agents/worklog.md)', ''
+			].join('\n'),
+			// verbatim `.agents/ticket.md` of the same note (the app writes Overview + Profile Data there)
+			[note.path + '/.agents/ticket.md']: [
+				'# RDR-0002', '', '## Overview', '',
+				'- **Workspace ID**: RDR-0000',
+				'- **Ticket ID**: RDR-0002',
+				'- **Ticket Path**: RDR-0001/RDR-0002',
+				'- **Ticket Type**: note',
+				'- **Type Definition**: A Note stores unstructured research, memos, and knowledge-base items.',
+				'', '### Profile Data',
+				'- **Created By**: User',
+				'- **Owner Account**: autotest',
+				'- **Created At**: 2026-12-26 04:52',
+				'- **Ticket Code**: RDR',
+				'- **Last Updated At**: 2026-12-26 04:52',
+				'- **Last Updated By**: User',
+				'', '### Self Defined Data (If any)',
+				'- **Self Defined Data Structure**: None',
+				'- **Self Defined Data Value**: None',
+				'', '- **Current AI Agent**: None',
+				'- **Status**: Todo',
+				'- **Priority**: Medium',
+				'- **Ego MDs Paths**:',
+				'  - [instruction.md](RDR-0001/RDR-0002/.agents/instruction.md)',
+				'  - [README.md](RDR-0001/RDR-0002/.agents/README.md)',
+				'  - [ticket.md](RDR-0001/RDR-0002/.agents/ticket.md)',
+				'  - [worklog.md](RDR-0001/RDR-0002/.agents/worklog.md)',
+				'', '### Link',
+				'- **Link To**: None',
+				'- **Linked By**: None', ''
+			].join('\n')
+		});
+
+		const meta = await readNoteMeta(note, files);
+		assert.ok(meta, 'the verbatim note folder is read as a note');
+		assert.strictEqual(meta!.id, 'RDR-0002');
+		assert.strictEqual(meta!.title, 'My own note title', 'the title is the real - **Title**: field of the README');
+		assert.strictEqual(meta!.excerpt, 'Line 1: the quick brown', 'the excerpt is the first quote line of the real Description');
+		assert.strictEqual(meta!.source, 'a.txt', 'the source is read from the real (Source: a.txt) line');
+
+		// the body of that note, read from the real Description field of the real README
+		const body = await readNoteBodyText(meta!, files);
+		assert.ok(body.startsWith('> Line 1: the quick brown'), 'the body starts with the quote the note holds');
+		assert.ok(body.includes('## My notes'), 'the body keeps the My notes section the app wrote');
+		assert.ok(!body.includes('# RDR-0002'), 'the heading of the ticket file is not part of the body');
+	});
 });

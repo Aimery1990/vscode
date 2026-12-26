@@ -26,7 +26,7 @@ export interface IReaderChatHostOptions {
 
 /** The minimal shape of the chat widget's session records "Add to note" reads (the widget keeps them private). */
 type ChatSessionShape = {
-	sessions?: Array<{ id: string; messages: Array<{ role: string; content: string }> }>;
+	sessions?: Array<{ id: string; updatedAt?: number; messages: Array<{ role: string; content: string }> }>;
 	currentSessionId?: string;
 };
 
@@ -41,13 +41,22 @@ export class ReaderChatHost extends Disposable {
 		this.host = append(parent, $('div.reader-chat-docked'));
 		this.host.style.display = 'flex';
 		this.host.style.flexDirection = 'column';
+		// DEMOW-0128 item 5: the docked chat has to fill its box and give the height to the messages, so the card's
+		// chat is readable instead of a thin strip. `flex: 1` + `min-height: 0` let it take the room the right column
+		// has, and `overflow: hidden` keeps the widget's own scrolling inside it.
+		this.host.style.flex = '1';
+		this.host.style.minHeight = '0';
 		this.host.style.height = '100%';
+		this.host.style.overflow = 'hidden';
 		this.widget = this._register(options.instantiationService.createInstance(CenteredChatWidget));
 		this.widget.attachDocked(this.host);
 		this.widget.show();
 		this._register(this.store);
-		// a right-click on a chat selection opens the Reader menu (Make note / Read aloud); the chat's own
-		// UI-177 "Make ticket..." menu still shows next to it
+		// a right-click on a chat selection opens the Reader menu (Ask AI / Make note / Read aloud / Make ticket...
+		// plus Add to note). The chat widget attaches its own UI-177 menu (Copy, Make ticket...) to its messages
+		// container and calls preventDefault there (centeredChatWidget.ts), so the Reader menu is registered on the
+		// CAPTURE phase of the host: it runs before the chat's own handler and stops the event from reaching it, so
+		// the four Reader actions (with the chat answer available for Add to note) are the ones the user sees.
 		const onContextMenu = options.onContextMenu;
 		this._register(this.store.add(addDisposableListener(this.host, EventType.CONTEXT_MENU, e => {
 			if (!onContextMenu) {
@@ -60,7 +69,7 @@ export class ReaderChatHost extends Disposable {
 			e.preventDefault();
 			e.stopPropagation();
 			onContextMenu({ place: 'chat', text: selection }, (e as MouseEvent).clientX, (e as MouseEvent).clientY);
-		})));
+		}, true)));
 	}
 
 	get domNode(): HTMLElement {
@@ -81,7 +90,11 @@ export class ReaderChatHost extends Disposable {
 			// through `unknown` (a plain cross type would collapse to never). The old getLatestResponse()
 			// did not exist on the widget, so "Add to note" never got an answer (ticket DEMOW-0122).
 			const w = this.widget as unknown as ChatSessionShape;
-			const session = w.sessions?.find(s => s.id === w.currentSessionId);
+			const all = w.sessions ?? [];
+			// the current session first; when it is not open yet (a chat that has not been shown), the session that
+			// was updated last carries the latest answer, so "Add to note" still finds something to add
+			const session = all.find(s => s.id === w.currentSessionId)
+				?? [...all].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0];
 			const messages = session?.messages ?? [];
 			for (let i = messages.length - 1; i >= 0; i--) {
 				const m = messages[i];

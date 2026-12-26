@@ -12,6 +12,8 @@ import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.
 import { IInstantiationService, createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
+import { IEditorService } from '../../../../workbench/services/editor/common/editorService.js';
+import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
 import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNotesConversionService.js';
@@ -170,6 +172,8 @@ export class ReaderWidget extends Disposable {
 			ticketFolder: options.ticketFolder,
 			fileService: options.fileService,
 			onSelect: (note, page) => this.onNoteSelected(note, page),
+			// DEMOW-0128 item 3: the "Open note" button opens the note's own ticket page in the editor
+			onOpenNote: note => this.openTicketPage(note.uri, note.title),
 			onContextMenu: (ctx, x, y) => this.onSelectionMenu(ctx, x, y) // B8: the same menu in the note detail
 		});
 		this.chatHostWidget = new ReaderChatHost(this.chatHost, {
@@ -315,6 +319,18 @@ export class ReaderWidget extends Disposable {
 		if (page && page > 0) {
 			this.documentView.scrollToPage?.(page);
 		}
+	}
+
+	/**
+	 * DEMOW-0128 item 3: opens one ticket's own page in the editor (the same input the notification's Open button
+	 * uses), so a note in the list can be opened and not only selected in the tree.
+	 */
+	private openTicketPage(folder: URI, name?: string): void {
+		const label = (name ?? '').trim() || folder.path.split('/').pop() || 'Ticket';
+		this.options.instantiationService.invokeFunction(accessor => {
+			const editorService = accessor.get(IEditorService);
+			void editorService.openEditor(new EntityDetailEditorInput(folder, label), { pinned: true });
+		});
 	}
 
 	private addAudioClip(clip: IReaderAudioClip): void {

@@ -13,6 +13,8 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IViewsService } from '../../../../workbench/services/views/common/viewsService.js';
+import { IEditorService } from '../../../../workbench/services/editor/common/editorService.js';
+import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
 import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNotesConversionService.js';
 import { orderSelectionTicketTypes } from '../../quickNotes/common/selectionTicket.js';
 import { revealResourceInPane } from '../../workspacesExplorer/browser/workspaceRevealInPane.js';
@@ -60,7 +62,8 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IQuickNotesConversionService private readonly conversionService: IQuickNotesConversionService,
-		@IViewsService private readonly viewsService: IViewsService
+		@IViewsService private readonly viewsService: IViewsService,
+		@IEditorService private readonly editorService: IEditorService
 	) { }
 
 	/** The menu of one selection; `host` is the widget that owns the menu. */
@@ -78,12 +81,14 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 				await host.tts.readAloud(text, context.fileName);
 			})
 		];
-		// B6: a chat selection can also append the latest chat answer to one note
-		const latestAnswer = host.latestChatAnswer?.();
-		if (context.place === 'chat' && latestAnswer) {
+		// B6 / DEMOW-0128 item 2: a selection in the chat can also append the chat answer to ONE existing note. The
+		// item is there for every chat selection, also while the chat has no answer yet (then the selected text is
+		// the answer), so the action is always reachable from the chat.
+		if (context.place === 'chat') {
+			const answer = host.latestChatAnswer?.() || text;
 			items.push(new Separator());
 			items.push(new Action('reader.addToNote', 'Add to note', ThemeIcon.asClassName(Codicon.add), true, async () => {
-				await this.addToNote(context, host, text, latestAnswer);
+				await this.addToNote(context, host, text, answer);
 			}));
 		}
 		items.push(new Separator());
@@ -97,21 +102,26 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 	}
 
 	/**
-	 * Makes a Note child ticket of the current ticket from the selection (B5). The note is made with
-	 * the suggested title right away (Esc on the title input keeps that title, so nothing is lost),
-	 * and the notes list refreshes right after the note exists.
+	 * Makes a Note child ticket of the current ticket from the selection (B5). The title input opens with the
+	 * suggested title so it can be changed before the note is made; **Esc cancels the whole action** (nothing is
+	 * made, the same rule as the ticket type picker); the notes list refreshes right after the note exists.
 	 */
 	private async makeNote(context: IReaderSelectionContext, ticketFolder: URI, text: string, host: IReaderMenuHost): Promise<void> {
 		try {
 			const suggested = makeNoteTitle(text);
-			// the title can be changed before the note is made (B5); Esc keeps the suggested title
+			// the title can be changed before the note is made (B5)
 			const edited = await this.quickInputService.input({
 				value: suggested,
 				prompt: 'Title of the new note (edit if you like, or press Enter to keep it):',
 				title: 'Make note',
 				placeHolder: suggested
 			});
-			const title = (edited ?? '').trim() || suggested;
+			// A4 / DEMOW-0122 item 3 and DEMOW-0128 item 4: Esc (the input resolves to undefined) cancels the whole
+			// action - no note is made at all, so the notes list stays as it was
+			if (edited === undefined) {
+				return;
+			}
+			const title = edited.trim() || suggested;
 			const types = await this.conversionService.getTicketTypes(undefined).catch(() => []);
 			const noteType = types.find(t => t.id.toLowerCase() === 'note') ?? types[0];
 			const result = await this.conversionService.createTicketFromText({
@@ -124,22 +134,26 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 				parentLabel: basename(ticketFolder)
 			});
 			host.refreshNotes?.(); // B5: the notes list shows the new note right away
-			this.notifyOpenedTicket(`Note ${result.ticketId} created under this ticket.`, result.folder);
+			this.notifyOpenedTicket(`Note ${result.ticketId} created under this ticket.`, result.folder, result.ticketId);
 		} catch (err) {
 			this.notificationService.error(`Could not make the note. Original error: ${(err as Error | undefined)?.message || String(err)}`);
 		}
 	}
 
 	/**
-	 * B6: appends a chat answer to ONE existing note: a quick pick of the notes of this ticket (the real
-	 * Note child tickets, read with readNoteChildren) plus a "New note" entry when the ticket has no note
-	 * yet. The answer goes under a `## Answer from the chat` section of the chosen note's description, so the
-	 * note keeps its quote and the user's own notes and gains the answer. Resolves to the note's ticket id.
+	 * B6: appends a chat answer to ONE existing note. With exactly one note of this ticket the answer goes straight
+	 * into it (no extra question: the ticket asks for "add to one note"); with more than one note a quick pick asks
+	 * which one; with none a new note is made. The answer goes under a `## Answer from the chat` section of the
+	 * chosen note's description, so the note keeps its quote and the user's own notes and gains the answer.
+	 * Resolves to the note's ticket id.
 	 */
 	private async addToNote(context: IReaderSelectionContext, host: IReaderMenuHost, selectedText: string, answer: string): Promise<string | undefined> {
 		try {
 			const notes = await readNoteChildren(host.ticketFolder, host.fileService);
-			const target = await this.pickNoteTarget(notes);
+			// one note: append to it right away; several notes: ask which one; no note: make one
+			const target = notes.length === 1
+				? { kind: 'existing' as const, note: notes[0] }
+				: await this.pickNoteTarget(notes);
 			if (!target) {
 				return undefined; // the picker was cancelled: nothing is made (A4 the same way)
 			}
@@ -277,20 +291,32 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 				sourceLabel: `the Reader document${context.fileName ? ` "${context.fileName}"` : ''}`,
 				parentLabel: basename(ticketFolder)
 			});
-			// B7: the notification carries a button that opens the new ticket
-			this.notifyOpenedTicket(`Ticket ${result.ticketId} created under this ticket.`, result.folder);
+			// B7: the notification carries a button that OPENS the new ticket
+			this.notifyOpenedTicket(`Ticket ${result.ticketId} created under this ticket.`, result.folder, result.ticketId);
 		} catch (err) {
 			this.notificationService.error(`Could not make the ticket. Original error: ${(err as Error | undefined)?.message || String(err)}`);
 		}
 	}
 
-	/** A notification with an Open button that reveals the new ticket in the Workspaces tree (B7). */
-	private notifyOpenedTicket(message: string, folder: URI): void {
+	/**
+	 * A notification with an Open button that OPENS the new ticket (B7 / DEMOW-0128 item 3): the ticket page is opened
+	 * in the editor (`EntityDetailEditorInput`, the same input UI-177 uses) and the folder is revealed in the
+	 * Workspaces tree, so clicking Open really lands on the new ticket instead of only selecting it in the tree.
+	 */
+	private notifyOpenedTicket(message: string, folder: URI, ticketId?: string): void {
 		this.notificationService.notify({
 			severity: Severity.Info,
 			message,
 			actions: {
 				primary: [new Action('reader.openTicket', 'Open', ThemeIcon.asClassName(Codicon.book), true, async () => {
+					// the new ticket's own folder and id (what createTicketFromText returned), not the attachments folder
+					const name = (ticketId ?? basename(folder)).trim() || basename(folder);
+					try {
+						await this.editorService.openEditor(new EntityDetailEditorInput(folder, name), { pinned: true });
+					} catch (err) {
+						// one plain sentence first, then the original error (the UI rules)
+						this.notificationService.error(`The new ticket page did not open. Original error: ${(err as Error | undefined)?.message || String(err)}`);
+					}
 					await revealResourceInPane(this.viewsService, folder);
 				})]
 			}
