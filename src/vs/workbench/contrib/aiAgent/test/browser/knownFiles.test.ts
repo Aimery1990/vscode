@@ -154,6 +154,12 @@ suite('AI-07 a whole file is only replaced by who has read it as it is now', () 
 		assert.deepStrictEqual([await call(write('a.md', '{}')), await call(read('a.md')), await call(write('a.md', '{}')), await on.text('a.md')], [CHANGED, 'ok', CUT, `${long.slice(0, -1)},"of_the_user":1}`]);
 		assert.strictEqual(await call(edit('a.md', '{"a":"x', '{"a":"y')), 'ok');
 		assert.deepStrictEqual([await call(write('a.md', '{}')), await call(read('a.md')), await call(write('a.md', '{}')), await on.text('a.md')], [CUT, 'ok', 'ok', '{}'], 'its own change of a part shows nothing more of it');
+		// it reads the other lines after that one
+		await on.put('b.md', `${long}\nsecond`);
+		for (const start_line of [1, 2]) {
+			await call(['anyagent_read_file', { path: 'b.md', start_line }]);
+		}
+		assert.strictEqual(await call(write('b.md', '{}')), CUT.replace('a.md', 'b.md'));
 	});
 
 	test('it cannot read the file somebody changed: it is told so, and there is a way on', async () => {

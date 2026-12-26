@@ -324,6 +324,22 @@ suite('AI-07 the card and the computer', () => {
 		assert.match(card.readBy('T1', 3), /Not written: .*a\.txt.* exists and you have not read it/);
 	});
 
+	test('a new plan is a new conversation: what it read for the old plan is not in it, so it reads the file again', async () => {
+		const on = await computer({ 'a.txt': 'green\nwords of the user' });
+		const card = store.add(new Card(on));
+		const newPlan: [string, Record<string, unknown>] = ['submit_plan', { steps: [{ title: 'Write a.txt anew', why: 'The other way did not work', expected: ['a.txt says red'], files: ['a.txt'] }], differs: 'It is written anew' }];
+		const r = await card.run({
+			goal: 'Make a.txt red.',
+			roles: {
+				planner: () => plan({ title: 'Make it red', done_when: ['a.txt says red'], changes: ['a.txt'] }), cases: () => cases(['a.txt says red', 'has a.txt red']),
+				judge: () => decide('replan', { next: 'Write the file anew', keep: false })
+			},
+			work: { T1: [act(read('a.txt')), act(edit('a.txt', 'green', 'pink')), say('It is pink.'), act(newPlan), act(write('a.txt', 'red')), act(read('a.txt')), act(write('a.txt', 'red\nwords of the user')), say('It is red.')] }
+		});
+		assert.deepStrictEqual([r.stopReason, await on.text('a.txt')], ['done', 'red\nwords of the user'], r.error);
+		assert.match(card.readBy('T1', 5), /Not written: .*a\.txt.* exists and you have not read it/);
+	});
+
 	test('Stop while a question is open: the run ends, and the command does not run', async () => {
 		const on = await computer();
 		const card = store.add(new Card(on));

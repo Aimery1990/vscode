@@ -321,6 +321,14 @@ suite('CI-192 project map tools and notes', () => {
 		assert.match(String(big.note), /Read the rest with start_line \d+\. The file is large: "outline" lists what it holds/);
 		const part = await t.run('anyagent_read_file', { path: 'src/big.ts', start_line: 1, end_line: 3 });
 		assert.ok(part.outline === undefined && part.lines === '1-3 of 2399', 'a range is answered as before');
+		// AI-07: quotes and tabs take two characters in a result; a first line that is too long for a place beside the outline gets the room for itself
+		const code = `\nexport const quotes = '${'"'.repeat(150)}';`.repeat(150);
+		await t.files.writeFile(URI.file('/p/src/quotes.ts'), VSBuffer.fromString(code));
+		const quotes = await t.run('anyagent_read_file', { path: 'src/quotes.ts' });
+		assert.ok(quotes.outline && JSON.stringify(quotes, undefined, 2).length < 19000 && String(quotes.content).split('\n').length > 20);
+		await t.files.writeFile(URI.file('/p/src/long.ts'), VSBuffer.fromString(`// ${'x'.repeat(15000)}${code}`));
+		const long = await t.run('anyagent_read_file', { path: 'src/long.ts' });
+		assert.deepStrictEqual([long.outline, String(long.content).split('\n')[0].length, String(long.lines).startsWith('1-')], [undefined, 15006, true]);
 		const small = await t.run('anyagent_read_file', { path: 'src/cart.ts' });
 		assert.deepStrictEqual(Object.keys(small).sort(), ['content', 'isError', 'lines', 'path', 'success']);
 		const sym = await t.run('anyagent_read_file', { path: 'src/big.ts', symbol: 'helper250' });
