@@ -500,6 +500,14 @@ suite('CI-259 restore points of the files a run changed', () => {
 					const z = '0'.repeat(40);
 					return done([`# branch.oid ${oid}`, '# branch.head main', ...git.state.map(f => f.line ? `${f.line.replaceAll('OID', z)}` : f.isNew ? `? ${f.rel}` : `1 .M N... 100644 100644 100644 ${z} ${z} ${f.rel}`)].join('\0') + '\0');
 				}
+				if (args[0] === 'check-attr') {
+					const at = args.indexOf('--');
+					return done([...args.slice(at + 1).flatMap(f => args.slice(2, at).flatMap(n => [f, n, 'unspecified'])), ''].join('\0'));
+				}
+				if (args.includes('ls-tree')) {
+					const name = args.at(-1)!;
+					return done(Object.hasOwn(git.head, name) ? `100644 blob ${oid}\t${name}\0` : '');
+				}
 				const shown = args.find(a => a.startsWith(`${oid}:`))?.slice(oid.length + 1);
 				return shown !== undefined && Object.hasOwn(git.head, shown) ? done(git.head[shown]) : done('', 1);
 			},
@@ -553,7 +561,7 @@ suite('CI-259 restore points of the files a run changed', () => {
 		assert.deepStrictEqual(await snapshot(d, '/proj/.git'), gitBefore);
 		assert.deepStrictEqual(await restore.notCommitted(), ['dirty.ts', 'clean.ts', 'made.ts']);
 		const verbs = new Set(git.asked.map(a => a.filter((x, i) => !x.startsWith('-') && a[i - 1] !== '-c')[0]));
-		assert.ok([...verbs].every(v => ['status', 'show', 'rev-parse', 'reflog', 'log', 'diff-tree'].includes(v)), [...verbs].join());
+		assert.ok([...verbs].every(v => ['status', 'show', 'rev-parse', 'reflog', 'log', 'diff-tree', 'cat-file', 'check-attr', 'ls-tree'].includes(v)), [...verbs].join());
 		assert.ok(git.asked.filter(a => a.includes('status')).every(a => a.includes('--no-optional-locks')));
 	});
 
