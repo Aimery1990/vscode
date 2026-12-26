@@ -3,7 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, GOAL_NOT_REACHED_TOOL, IAgentLoopCallbacks, IAgentLoopProgress, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IAgentTurnEnd, IAgentUsage, redactSecret } from '../common/agentLoop.js';
+import { AgentLoopEvent, AgentStopReason, IAgentAnswerReply, EMPTY_ANSWER_NOTICE, EMPTY_ANSWER_NUDGE, endlessReplyMessage, endlessReplyNotice, GOAL_NOT_REACHED_TOOL, IAgentLoopCallbacks, IAgentLoopProgress, IAgentLoopRequest, IAgentLoopResult, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IAgentTurnEnd, IAgentUsage, redactSecret } from '../common/agentLoop.js';
+import { ReplyPart } from '../common/endlessReply.js';
 import { timeout } from '../../../../base/common/async.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { applyDelivery } from '../common/deliveryState.js';
@@ -154,6 +155,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	// CI-165: an empty answer after tool calls gets one nudge; a second one ends the run with emptyAnswer
 	let nudged = false;
 	let emptyAnswer = false;
+	/** AI-37: the reply before this one went round and round and was ended. */
+	let wentRound = false;
 	let stopReason: AgentStopReason | undefined;
 	let unreachable = false;
 	let error: string | undefined;
@@ -290,7 +293,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	 * UI-212: one model call; a model that cannot be reached is tried again (request.reach) while nothing of its answer
 	 * has arrived. Only this call is made again: its tools have not run yet. Without a policy the error is thrown as it is.
 	 */
-	const callModel = async (to: ILlmAdapter, ctx: Pick<ITurnContext, 'onText' | 'onThinking' | 'onNotice'>): Promise<IModelTurn> => {
+	const callModel = async (to: ILlmAdapter, ctx: Omit<ITurnContext, 'token'>): Promise<IModelTurn> => {
 		let failed = 0;
 		let since = 0;
 		let what = '';
@@ -303,7 +306,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					token: cts.token,
 					onText: t => { began = true; ctx.onText(t); },
 					onThinking: t => { began = true; ctx.onThinking(t); },
-					onNotice: t => ctx.onNotice(t)
+					onNotice: t => ctx.onNotice(t),
+					onWriting: (part, chars) => { began = true; ctx.onWriting?.(part, chars); }
 				});
 				if (failed) {
 					report('reached');
@@ -331,6 +335,32 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				report('trying', Date.now());
 			}
 		}
+	};
+
+	/** AI-37: tells the caller how far the reply of this step is, at most once a second. */
+	const writing = (step: number) => {
+		let since = 0;
+		let told = 0;
+		let last: ReplyPart = 'text';
+		const tell = (chars: number) => {
+			try { callbacks.onWriting?.({ step, part: last, chars, since }); } catch { /* a listener problem never breaks the run */ }
+		};
+		return {
+			came: (part: ReplyPart, chars: number) => {
+				const now = Date.now();
+				since ||= now;
+				last = part;
+				if (now - told >= 1000) {
+					told = now;
+					tell(chars);
+				}
+			},
+			done: () => {
+				if (since) {
+					tell(0);
+				}
+			}
+		};
 	};
 
 	/** UI-188: a call without tools (the plan, a re-plan): its reply text; its tokens count toward the run. */
@@ -625,10 +655,12 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				adapter.addToolExchange(call, outcome);
 				log.push({ kind: 'tool', name: call.name, args: call.args, text: outcome.text, ...(outcome.isError ? { isError: true } : {}), ...(x.protected ? { protected: true } : {}) });
 			}
+			const reply = writing(step);
 			const turnContext = {
 				onText: (text: string) => emit({ kind: 'text_delta', step, text }),
 				onThinking: (text: string) => emit({ kind: 'thinking', step, text }),
-				onNotice: notice
+				onNotice: notice,
+				onWriting: reply.came
 			};
 			let turn: IModelTurn;
 			try {
@@ -650,6 +682,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					}
 					throw again;
 				}
+			} finally {
+				reply.done();
 			}
 			if (cts.token.isCancellationRequested) {
 				if (turn.text) {
@@ -665,7 +699,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			} else {
 				// CI-191: estimated from the request as it was sent (after the shortening), not from all text ever sent
 				estimated = true;
-				stepUsage = { input: Math.ceil(fitted.after / 4), output: estimateTokens(turn.text + JSON.stringify(turn.toolCalls)), estimated: true };
+				stepUsage = { input: Math.ceil(fitted.after / 4), output: turn.endless?.tokens ?? estimateTokens(turn.text + JSON.stringify(turn.toolCalls)), estimated: true };
 			}
 			input += stepUsage.input;
 			output += stepUsage.output;
@@ -673,6 +707,20 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 			lastStepTokens = tokensTowardLimit(stepUsage);
 			countFor(request.provider.model, stepUsage);
 			emit({ kind: 'usage', step, usage: stepUsage, total: total(), model: request.provider.model, byModel: { ...byModel } });
+			if (turn.endless) {
+				// AI-37: it is asked for once more, with a word about it; the second time in a row it is a reply that says nothing
+				const text = endlessReplyNotice(wentRound);
+				notices.push(...notices.includes(text) ? [] : [text]);
+				const { part, chars, says } = turn.endless;
+				emit({ kind: 'notice', text, repeats: { part, chars, says } });
+				if (!wentRound) {
+					wentRound = true;
+					addUserMessage(lang(endlessReplyMessage(turn.endless.says)));
+					continue;
+				}
+			} else {
+				wentRound = false;
+			}
 			const asked: { name: string; args: unknown; running?: boolean; protected?: boolean }[] = turn.toolCalls.map(c => ({ name: c.name, args: c.argsProblem ? c.argsProblem.raw : c.args, running: true }));
 			if (turn.text || turn.toolCalls.length > 0) {
 				log.push({ kind: 'assistant', text: turn.text, calls: asked });

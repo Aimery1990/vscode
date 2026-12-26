@@ -273,7 +273,8 @@ export class TaskWorker {
 				const p = state().progress;
 				return [p.notes, p.recentSaved ?? p.recent].filter(x => !!x).join('\n\n');
 			}) : undefined,
-			onEvent: ev => this.onEvent(ev)
+			onEvent: ev => this.onEvent(ev),
+			onWriting: reply => this.worker.onWriting?.(reply, this.place())
 		}, token);
 		this.e.told(result.notices, result.wrappedUp);
 		await this.ended(result, token);

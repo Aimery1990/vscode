@@ -6,7 +6,7 @@ import { IRequestContext } from '../../../../../base/parts/request/common/reques
 import { conversationTurns, IAgentImage, IAgentLoopTool, IAgentToolCall, IAgentToolOutcome, IMAGES_NOT_SUPPORTED_NOTICE, isImageRejection } from '../../common/agentLoop.js';
 import { ThinkingSession } from '../../common/agentEffort.js';
 import { IShrinkableText, IShrinkReport } from '../../common/toolResultFit.js';
-import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, LlmHttpError, newCallId, postJson, readBody, SseParser, ToolPictures, ToolResultCompaction, withRoomForAnswer } from './llmHttp.js';
+import { fitRequestBody, ILlmAdapter, ILlmAdapterOptions, IModelTurn, ITurnContext, IWatchedContext, LlmHttpError, newCallId, postJson, readBody, SseParser, ToolPictures, ToolResultCompaction, untilItGoesRound, withRoomForAnswer } from './llmHttp.js';
 
 /*
  * CI-140: Gemini generateContent (streamed, SSE). The API key goes in the `x-goog-api-key` header, never in the URL
@@ -107,10 +107,10 @@ export class GeminiAdapter implements ILlmAdapter {
 	}
 
 	async runTurn(ctx: ITurnContext): Promise<IModelTurn> {
-		return withRoomForAnswer(() => this.runOnce(ctx), () => this.thinking.lower(), t => ctx.onNotice(t));
+		return withRoomForAnswer(() => untilItGoesRound(ctx, c => this.runOnce(c)), () => this.thinking.lower(), t => ctx.onNotice(t));
 	}
 
-	private async runOnce(ctx: ITurnContext): Promise<IModelTurn> {
+	private async runOnce(ctx: IWatchedContext): Promise<IModelTurn> {
 		const url = geminiStreamUrl(this.options.provider.model);
 		const headers = { 'Content-Type': 'application/json', 'x-goog-api-key': this.options.provider.apiKey };
 		let response: IRequestContext | undefined;
@@ -193,6 +193,7 @@ export class GeminiAdapter implements ILlmAdapter {
 			}
 		});
 		await readBody(response, ctx.token, chunk => parser.push(chunk));
+		ctx.whole();
 		parser.end();
 		if (parts.length > 0 && !(cutOff && !text.trim() && !calls.length)) {
 			this.contents.push({ role: 'model', parts });
