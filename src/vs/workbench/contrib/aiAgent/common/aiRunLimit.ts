@@ -87,7 +87,8 @@ export interface IAiRunLimit {
 	run<T extends ILimitedResult>(run: ILimitedRun, start: (limit: IWriteLimit | undefined) => Promise<T>): Promise<ILimitedEnd<T>>;
 	/** The parts of `run`, for a program in the background: its limit, and what to ask once it ended. */
 	limitFor(run: ILimitedRun, grants: ILimitGrants): Promise<IWriteLimit | undefined>;
-	settle(run: ILimitedRun, result: ILimitedResult, grants: ILimitGrants): Promise<{ readonly again?: ILimitGrants; readonly note?: string; readonly denied?: boolean }>;
+	/** `last`: nobody is asked any more. */
+	settle(run: ILimitedRun, result: ILimitedResult, grants: ILimitGrants, last?: boolean): Promise<{ readonly again?: ILimitGrants; readonly note?: string; readonly denied?: boolean }>;
 	/** Asks before a program runs for files it names (real paths). Undefined: allowed; else the result of the call. */
 	askFirst(run: ILimitedRun, paths: readonly string[]): Promise<IAskingRun | { readonly approved: readonly string[] }>;
 }

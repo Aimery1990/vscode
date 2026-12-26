@@ -52,7 +52,7 @@ import { injectExcludes, isContentSource } from '../common/commandInjection.js';
 import { commandShape, ICommandShape, shapeShowsName, shapeShowsText } from '../common/leftOutCheck.js';
 import { IAgentPermissionsService, IProtectedLookup } from './agentPermissionsService.js';
 import { AiRunLimit, IAiRunLimitHost, ILimitMemory } from './aiRunLimit.js';
-import { IAiRunLimit, ILimitedRun, ILimitGrants, NO_GRANTS, ownSandboxHint, writeRulesOf } from '../common/aiRunLimit.js';
+import { changeWords, IAiRunLimit, ILimitedRun, ILimitGrants, NO_GRANTS, ownSandboxHint, writeRulesOf } from '../common/aiRunLimit.js';
 import { isInOrAt, IWriteLimit, mayWrite } from '../../../../platform/git/common/writeLimit.js';
 import { isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
 import { foldersAfterAlways } from '../common/aiAgentConfig.js';
@@ -3263,14 +3263,15 @@ export class CodingToolsService implements ICodingToolsService {
 		return fresh;
 	}
 
-	/** CI-276: a command in the background that was stopped outside the folders of the run: asked for now; allowed, it runs again under its number. */
-	private async askForJob(job: ICommandJob): Promise<void> {
+	/** CI-276: a command in the background that was stopped outside the folders of the run: asked for now; allowed, it runs again under its number. Nobody is asked for one that is to be stopped. */
+	private async askForJob(job: ICommandJob, stop: boolean): Promise<void> {
 		const limit = job.ctx.limit?.plus(job.ctx.changeOnce);
 		if (!limit || !job.limited || !job.start || !job.result) {
 			return;
 		}
-		const end = await limit.settle(job.limited, job.result, job.grants);
-		job.limitNote = end.note;
+		const end = await limit.settle(job.limited, job.result, job.grants, stop);
+		const blocked = stop ? [...new Set(job.result.blocked?.flatMap(b => b.path ? [b.path] : []))] : [];
+		job.limitNote = [blocked.length ? `It wanted to ${changeWords(blocked)}, and that is outside the folders this run may change. The user was not asked, for it was to be stopped.` : '', end.note].filter(Boolean).join(' ') || undefined;
 		if (end.again) {
 			job.grants = end.again;
 			job.result = undefined;
@@ -3282,9 +3283,9 @@ export class CodingToolsService implements ICodingToolsService {
 	}
 
 	/** A look at a command in the background: its result when it ended, else what it printed since the last look. */
-	private async jobResult(job: ICommandJob): Promise<ICodingToolRun> {
+	private async jobResult(job: ICommandJob, stop = false): Promise<ICodingToolRun> {
 		if (job.result && !job.told) {
-			await this.askForJob(job);
+			await this.askForJob(job, stop);
 		}
 		if (job.result) {
 			return this.commandResult(job, false);
@@ -3316,8 +3317,9 @@ export class CodingToolsService implements ICodingToolsService {
 		if (!job) {
 			return fail(`No command "${String(args.background_id)}" runs in the background. ${jobs?.size ? `Known: ${[...jobs.keys()].join(', ')}.` : 'Start one with command and background: true.'}`);
 		}
+		const stop = args.stop === true || args.stop === 'true';
 		if (!job.result) {
-			if (args.stop === true || args.stop === 'true') {
+			if (stop) {
 				await job.svc.cancel(job.opId);
 				await raceTimeout(job.finished, STOP_WAIT_MS);
 			} else {
@@ -3325,7 +3327,7 @@ export class CodingToolsService implements ICodingToolsService {
 				await raceCancellation(raceTimeout(job.finished, wait * 1000), token);
 			}
 		}
-		return this.jobResult(job);
+		return this.jobResult(job, stop);
 	}
 
 	/**

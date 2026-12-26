@@ -246,20 +246,25 @@ suite('AI-07 jobControl: which decisions are open', () => {
 			same: [
 				same('/var/folders/89/x/T/tmp.p4PAdH7Vhw/run.mjs:2:31 failed', '/var/folders/89/x/T/tmp.Ylyua2B8PK/run.mjs:7:3 failed'), same('see /private/tmp/249.log', 'see /private/tmp/262.log'), same('all of it: /logs/249.log', 'all of it: /logs/262.log'),
 				same('src/a.ts(79,5): error TS1070', 'src/a.ts(81,5): error TS1070'), same('1) opens the note (12ms)', '1) opens the note (1.3 s)'), same('cache (60K) removed', 'cache (48K)  removed'), same('3 failed in 1.24s', '3 failed in 0.98s'),
+				same('FAIL the title\n  \u2716 opens (4.1ms)\n# duration_ms 12.3', 'FAIL the title\n  \u2716 opens (3.9ms)\n# duration_ms 14'), same('Ran 3 tests in 0.001s\n\nFAILED', 'Ran 3 tests in 0.002s\n\nFAILED'), same('== 1 failed, 2 passed in 62.10s (0:01:02) ==', '== 1 failed, 2 passed in 61.00s (0:01:01) =='),
+				same('--- FAIL: TestRead (0.01s)\nTime:        1.2 s, estimated 2 s', '--- FAIL: TestRead (0.03s)\nTime:        1.5 s'), same('FAIL src/a.test.ts (5.2 s)\n   Start at  10:02:03', 'FAIL src/a.test.ts (4 s)\n   Start at  10:05:41'),
 				same('2026-12-26T01:02:03.123Z error [01:02:03] no page', '2026-12-26 02:12:43 error [02:12:43] no page')
 			],
 			different: [
 				same(`${long}\nFAIL the title\nFAIL the date`, `${long}\nok the title\nFAIL the date`), same('seen after 4.9 s, allowed 0.5 s', 'seen after 2.1 s, allowed 0.5 s'), same('shown: 09:05:7', 'shown: 09:15:7'),
-				same('expected 4, got 3', 'expected 4, got 5'), same('2 of 7 lines', '3 of 7 lines'), same('page 3.5 of 4', 'page 3.7 of 4')
+				same('expected 4, got 3', 'expected 4, got 5'), same('2 of 7 lines', '3 of 7 lines'), same('page 3.5 of 4', 'page 3.7 of 4'),
+				// what a test counted or measured is no time of its own
+				same('the text was found in 3 files', 'the text was found in 5 files'), same('expected in 2 places', 'expected in 1 places'), same('3 errors in 2 files', '3 errors in 1 files'), same('3 tests failed in 4 suites', '3 tests failed in 2 suites'), same('it took 7 tries', 'it took 4 tries'), same('retry time: 5', 'retry time: 3'),
+				same('the page was there in 4.9 s, allowed 0.5 s', 'the page was there in 0.9 s, allowed 0.5 s'), same('built in 4.9 s, allowed 2', 'built in 2.1 s, allowed 2'), same('opening took 4.9 s', 'opening took 2.1 s'), same('too slow (4900 ms)', 'too slow (900 ms)'), same('FAIL: too slow (4900 ms)', 'FAIL: too slow (900 ms)')
 			]
-		}, { same: Array(8).fill(true), different: Array(6).fill(false) });
+		}, { same: Array(13).fill(true), different: Array(17).fill(false) });
 	});
 
 	test('AI-31: exactly the same failed after the work was sent back', () => {
 		const same = (...tries: readonly (string | ITry)[]) => { const { step, attempt } = played(tries); return sameAgain(step, attempt); };
 		const look = (got: string, decision: Decision = 'continue'): ITry => ({ got, by: 'checkpoint', decision, start: 'more' });
 		assert.deepStrictEqual({
-			yes: [same('fail:a fail:b', 'fail:a fail:b'), same('pass fail:b', 'pass fail:b'), same('fail:a fail:b', look('fail:a fail:b'), 'fail:a fail:b'), same('fail:at_/T/tmp.x1/run.mjs(12ms)', 'fail:at_/T/tmp.y2/run.mjs(7ms)')],
+			yes: [same('fail:a fail:b', 'fail:a fail:b'), same('pass fail:b', 'pass fail:b'), same('fail:a fail:b', look('fail:a fail:b'), 'fail:a fail:b'), same('fail:1)_at_/T/tmp.x1/run.mjs(12ms)', 'fail:1)_at_/T/tmp.y2/run.mjs(7ms)')],
 			first: [same(''), same('fail:a fail:b')],
 			anotherFailure: [same('fail:a fail:b', 'fail:a fail:c'), same('fail:a', 'fail:a fail:b')],
 			closer: [same('fail:a fail:b', 'pass fail:b'), same('fail:a fail:b', look('pass fail:b'), 'fail:a fail:b')],

@@ -49,16 +49,28 @@ export interface IAttemptGain {
 	readonly closer: boolean;
 }
 
+/** How long something ran, and when, as test runners and builds write it. */
+const RUNNER_TIMES: readonly RegExp[] = [
+	// 1) opens the note (12ms) · ok 3 - reads (2 ms) · --- FAIL: TestRead (0.01s) · FAIL src/a.test.ts (5.2 s) · 3 passing (20s)
+	/^([^\S\n]*(?:[\u2713-\u2718\u00d7\u25cb\u25cf\u221a]|\d+[.)]|\d+ (?:passing|failing|passed|failed|flaky)\b|(?:not )?ok \d|--- (?:FAIL|PASS|SKIP):|(?:PASS|FAIL)\s+\S+\.\w+)[^\n]*)\(\d+(?:[.,]\d+)? ?m?s\)(?=[^\S\n]*$)/gm,
+	// 3 failed, 2 passed in 1.24s · Ran 3 tests in 0.001s · compiled successfully in 340 ms
+	/(\b(?:tests?|passed|failed|skipped|errors?|warnings?|successfully|finished|done|built|compiled|completed)\b[^\n]*? in) \d+(?:\.\d+)? ?m?s\b(?: \([\d:]+\))?(?=[^\S\n]*[.=]*[^\S\n]*$)/gim,
+	// Time: 1.2 s, estimated 2 s · Duration 1.2s (tests 30ms) · duration_ms 12.3 · Start at 10:02:03
+	/^([^\S\n]*(?:Time|Duration):?)[^\S\n]+\d+(?:\.\d+)? ?m?s(?:, estimated [^\n]*| \([^\n]*\))?(?=[^\S\n]*$)/gm,
+	/\b(duration_ms:?|Start at)[^\S\n]+\d[\d.:]*/g
+];
+
 /**
  * What a failure says, without what is different in every run: the name of a temporary folder, the number of a log file, the
  * line of a file, how long a test ran, when it ran, the size of a folder. All of the text counts: one of several failures
  * inside a test can be gone while its beginning is the same. (AI-31, seen in a real run: 27 of 30 were longer than the 200
- * characters that were compared.) A number the test itself measured ("seen after 4.9 s") stays: another one is news.
+ * characters that were compared.) A number the test itself measured ("seen in 4.9 s", "found in 3 files") stays: another one
+ * is news. So a time only goes where a test runner writes it; in doubt two failures are different.
  */
-export const failureText = (text: string) => text
+export const failureText = (text: string) => RUNNER_TIMES.reduce((t, r) => t.replace(r, '$1'), text)
 	.replace(/(\/(?:T|tmp)\/)[^\s/'":]+/g, '$1').replace(/\/\d+(\.(?:log|txt|out)\b)/g, '/$1')
 	.replace(/(\.[a-z]\w{0,4})(?::\d+(?::\d+)?|\(\d+,\d+\))/gi, '$1')
-	.replace(/\(\d+(?:[.,]\d+)? ?(?:m?s|[KMG]i?B?)\)/g, '').replace(/\b(in|took|duration(?:_ms)?:?|time:) \d+(?:\.\d+)?(?: ?m?s\b)?/gi, '$1')
+	.replace(/\(\d+(?:[.,]\d+)? ?[KMG]i?B?\)/g, '')
 	.replace(/\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?Z?/g, '').replace(/\[\d\d:\d\d:\d\d(?:[.,]\d+)?\]/g, '')
 	.replace(/\s+/g, ' ').trim();
 const shown = (r: ICaseOutcome) => failureText(whole(r).evidence || whole(r).why || '');

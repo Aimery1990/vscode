@@ -44,6 +44,8 @@ suite('CI-267 a run reads what it wrote itself without a request', () => {
 
 	/** what the stub shell does for a script */
 	let doing: (script: string, write: (path: string, text: string) => Promise<unknown>) => Promise<Partial<IGitExecResult> | void> = async () => { };
+	/** Called when a program that still runs is stopped. */
+	let onCancel = () => { };
 
 	async function setup() {
 		setCurrentAnyAgentAccount('aaaaaaaaaaaaaaaa');
@@ -68,7 +70,7 @@ suite('CI-267 a run reads what it wrote itself without a request', () => {
 		inst.stub(IEnvironmentService, { userRoamingDataHome: URI.file('/home/u/appdata/User') } as unknown as IEnvironmentService);
 		inst.stub(ILocalGitService, {
 			execShell: async (_id: string, req: IShellExecRequest): Promise<IGitExecResult> => { ran.push(req.script); return { exitCode: 0, stdout: '', stderr: '', durationMs: 1, timedOut: false, ...await doing(req.script, write) }; },
-			cancel: async () => { }, runningPrograms: async () => [], endCommandRun: async () => ({ closed: [], stillRunning: [] })
+			cancel: async () => onCancel(), commandOutput: async () => undefined, runningPrograms: async () => [], endCommandRun: async () => ({ closed: [], stillRunning: [] })
 		} as unknown as ILocalGitService);
 		const svc = store.add(inst.createInstance(AgentPermissionsService));
 		inst.stub(IAgentPermissionsService, svc);
@@ -179,6 +181,36 @@ suite('CI-267 a run reads what it wrote itself without a request', () => {
 		const shown = r.data.output_in_files['/tmp/long.txt'] as string;
 		assert.ok(shown.startsWith('… [only its end] …') && /case 7 failed/.test(shown) && !/sk-very/.test(shown) && shown.length < 7000, shown);
 		assert.match(r.data.advice, /^Its output went to the file in output_in_files\./);
+	});
+
+	test('AI-31: nobody is asked for a command in the background that is being stopped, and it does not start again', async function () {
+		// (a command in the background is waited for a second and a half before the call ends)
+		this.timeout(10_000);
+		const t = await setup();
+		const asked: (boolean | undefined)[] = [];
+		let ran = 0;
+		const limit: IAiRunLimit = {
+			plus: () => limit, noting: () => limit, allow: () => { }, writeLimit: () => ({ rules: [] }), mayChange: async () => true, limitFor: async () => undefined, askFirst: async () => ({ approved: [] }),
+			settle: async (_run, _result, _grants, last) => { asked.push(last); return last ? {} : { again: { folders: ['/other'], places: [], unlimited: false } }; },
+			run: async (_run, start) => ({ result: await start(undefined), waitedMs: 0 })
+		};
+		doing = async () => {
+			if (++ran === 2) {
+				return { stdout: 'done' };
+			}
+			if (ran === 3) {
+				await new Promise<void>(end => onCancel = end);
+			}
+			return { exitCode: 1, stderr: 'not permitted', blocked: [{ kind: 'write', path: '/other/x.txt', program: 'node' }] };
+		};
+		const look = async (args: Record<string, unknown>) => {
+			const started = await t.call('run_command', { command: 'node look.js', background: true }, t.ctx({ limit }));
+			return started.data.exit_code === undefined ? await t.call('run_command', { background_id: started.data.background_id, ...args }, t.ctx({ limit })) : started;
+		};
+		assert.strictEqual((await look({ wait_sec: 1 })).data.exit_code, 0, 'looked at: allowed, it runs again');
+		const stopped = await look({ stop: true });
+		assert.deepStrictEqual([asked, ran, stopped.data.exit_code], [[false, true], 3, 1]);
+		assert.match(stopped.data.folder_limit, /^It wanted to change \/other\/x\.txt, and that is outside the folders this run may change\. The user was not asked, for it was to be stopped\.$/);
 	});
 
 	test('CI-285: a crash of a program that has its own sandbox is explained, also when only log files tell of it and the exit code is 0', async () => {
