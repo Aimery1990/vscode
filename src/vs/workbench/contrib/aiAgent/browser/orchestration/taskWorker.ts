@@ -893,10 +893,8 @@ export class TaskWorker {
 		if (reply.value?.decision === 'block' && !reply.value.question && this.start === 'again' && (report.by === 'text' || report.by === 'tool') && onlyDoubts(this.task, step, attempt)) {
 			return { by: 'rule', progress: progressOf(step, attempt), decision: 'continue', why: `Nobody can make this answer better, so it is given together with the doubt. The Judge: ${reply.value.why}`, causes: [], evidence: [] };
 		}
-		// (what the program may do without a Judge: a step is only taken when everything passed twice, with the program as it is now, and when the Judge did not say something else, now or since the first of the two)
-		const first = lookBefore(step, attempt);
-		const named = !!first && step.attempts.some(a => a.n >= first.n && a.n < attempt.n && !!a.judgment?.next);
-		const asTheTests = allPassedTwice(step, attempt) && !named && !this.e.facts.oldBuild(this.task.id) && (!said || said.decision === 'continue');
+		// (what the program may do without a Judge: a step is only taken when everything passed twice, with the program as it is now, and when the Judge did not say something else)
+		const asTheTests = allPassedTwice(step, attempt) && !this.e.facts.oldBuild(this.task.id) && (!said || said.decision === 'continue');
 		const open = takesAsItIs(this.task, step, attempt) && !asTheTests ? allowed.filter(d => d !== 'continue') : allowed;
 		return reply.value
 			? { ...judgmentOf(reply.value, step, attempt), reply: reply.value }
@@ -909,6 +907,10 @@ export class TaskWorker {
 		const t = this.task;
 		const later = attempt.check.filter(r => stepOfId(r.id) !== step.id).map(r => t.steps.flatMap(s => s.cases).find(c => c.id === r.id)).filter((c): c is IJobCase => !!c);
 		const unproven = [...countedCases(step), ...later].map(c => ({ c, r: outcomeOf(attempt, c.id) })).filter(({ c, r }) => r ? r.got !== 'pass' : c.how !== 'auto').map(({ c, r }) => `${c.what}${r?.why ? ` (${r.why})` : ''}`);
+		// (the program took it because the Judge could not be used: nobody looked whether what the Judge had named since the look before is there now)
+		const first = attempt.judgment?.by === 'program' ? lookBefore(step, attempt) : undefined;
+		const named = first && step.attempts.findLast(a => a.n >= first.n && a.n < attempt.n && a.judgment?.next)?.judgment?.next;
+		unproven.push(...(named ? [`What the Judge named last: ${named}`] : []));
 		this.store.add({ e: 'step_state', id: step.id, state: unproven.length ? 'unproven' : 'accepted', ...(unproven.length ? { why: `Not checked: ${inOneLine(unproven)}` } : {}) });
 		for (const name of step.gives) {
 			this.store.add({ e: 'artifact', task: t.id, name, from: step.id, ...this.said(report.text, 2000) });

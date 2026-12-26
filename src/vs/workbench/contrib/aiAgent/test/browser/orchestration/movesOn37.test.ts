@@ -398,15 +398,17 @@ suite('AI-37 going on only while something moves', () => {
 		assert.ok(told[1].includes('all tests of this step pass') && told[1].includes('Then finish the step'), told[1]);
 	});
 
-	test('the Judge said "go on" and named what is missing, and its next reply cannot be used: the program does not take the step in its place', async () => {
-		// (the second look: everything passes again, the last word of the Judge is still open)
-		for (const silent of [false, true]) {
-			let asked = 0;
-			const last = silent ? [act(write('a.txt', 'red ok')), ...reads(3), say(''), say('')] : [act(write('a.txt', 'red ok')), ...reads(39)];
-			const { b, story } = await run([act(write('a.txt', 'red')), ...reads(39), act(write('a.txt', 'half')), ...reads(39), ...last, ...reads(40), say('Both are there.')], {
-				cases: easy, judge: () => ++asked === 1 ? judge('continue', { next: '' }) : asked === 2 ? judge('continue', { next: 'Write docs.md, it was asked for' }) : 'I cannot say.'
-			});
-			assert.deepStrictEqual(story.slice(0, 4), ['rule: continue, progress', 'judge: continue, regression', 'judge: continue, progress', 'program: retry, progress'], b.story().join('\n'));
+	test('the Judge said "go on" and named what is missing, and none of its later replies can be used: the program takes the step, and the user reads that nobody looked at that', async () => {
+		for (const next of ['Write docs.md, it was asked for', '']) {
+			for (const silent of [false, true]) {
+				let asked = 0;
+				const last = [act(write('a.txt', 'red ok')), ...(silent ? [...reads(3), say(''), say('')] : reads(39))];
+				const { b, story } = await run([act(write('a.txt', 'red')), ...reads(39), act(write('a.txt', 'half')), ...reads(39), ...last, act(write('docs.md', 'the docs')), ...(silent ? [say(''), say('')] : reads(39)), say('Both are there.')], {
+					cases: easy, judge: () => ++asked === 1 ? judge('continue', { next: '' }) : asked === 2 ? judge('continue', { next }) : 'I cannot say.'
+				});
+				assert.deepStrictEqual([story.at(-1), ends(b)], ['program: continue, progress', ['completed', `T1/S1 ${next ? 'unproven' : 'accepted'} 4`]], b.story().join('\n'));
+				assert.strictEqual(b.store.events.flatMap(e => e.e === 'step_state' && e.state === 'unproven' ? [e.why] : [])[0], next ? `Not checked: What the Judge named last: ${next}` : undefined);
+			}
 		}
 	});
 
