@@ -239,6 +239,35 @@ suite('AI-07 the command of a test case', () => {
 		await files.del(URI.file('/p/out'), { recursive: true });
 	});
 
+	test('AI-34: what git knows is part of the project, also in a folder called "tmp" and with the name of a log', async () => {
+		const { check, played, write, disk, ran } = await setup();
+		const files = ['/p/tmp/kept.json', '/p/tmp/new.json', '/p/check.log', '/tmp/run.log'];
+		let git: Partial<IGitExecResult> = { exitCode: 0, stdout: 'tmp/kept.json\n' };
+		played.shell = async req => {
+			if (req.script.includes('ls-files')) {
+				return git;
+			}
+			await Promise.all(files.map(f => write(f, 'new', disk)));
+			return { stdout: 'ok' };
+		};
+		const all = async () => {
+			for (const f of files) {
+				await write(f, 'old');
+			}
+			ran.length = 0;
+			const r = await check('node t.js > /tmp/run.log && node t.js > check.log', { watchedFiles: files, allowedFolders: ['/p', '/tmp'] });
+			return [r.changed, r.own?.slice().sort()];
+		};
+		assert.deepStrictEqual(await all(), [['/p/tmp/kept.json'], ['/p/check.log', '/p/tmp/new.json', '/tmp/run.log']]);
+		assert.deepStrictEqual(ran.filter(x => x.script.includes('ls-files')).map(x => x.cwd), ['/p'], 'nobody asks about the temporary folder itself');
+		git = { exitCode: 0, stdout: 'check.log\n' };
+		assert.deepStrictEqual((await all())[0], ['/p/check.log']);
+		git = { exitCode: 128, stderr: 'fatal: not a git repository (or any of the parent directories): .git' };
+		assert.deepStrictEqual((await all())[0], []);
+		git = { exitCode: 128, stderr: 'fatal: something else' };
+		assert.deepStrictEqual([(await all())[0]?.length, (await all())[1]], [3, ['/tmp/run.log']], 'git gives no answer: a change of the work');
+	});
+
 	test('AI-34: stopped in the middle of a build', async () => {
 		const { check } = await setup(() => ({ exitCode: 124, timedOut: true }));
 		assert.deepStrictEqual([(await check('npm run build && node t.js')).build, (await check('node t.js')).build], ['half', undefined]);

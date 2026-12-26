@@ -59,6 +59,12 @@ export function isTemporary(path: string, folders: readonly string[] = []): bool
 	return /(?:^|\/)te?mp\/|^\/var\/folders\//i.test(found && !TEMP_FOLDER.test(found.folder) ? found.rest : plain(path));
 }
 
+/** The folder of the run a file lies in, written as in its path. */
+export function projectOf(path: string, folders: readonly string[]): string | undefined {
+	const found = inFolder(path, folders);
+	return found && !TEMP_FOLDER.test(found.folder) ? path.replaceAll('\\', '/').slice(0, -found.rest.length - 1) : undefined;
+}
+
 /** A log in the project. (`named`: the command writes it.) */
 export const isOwnLog = (path: string, named: boolean, folders: readonly string[]) => named && /\.log$/i.test(path) && !!inFolder(path, folders);
 

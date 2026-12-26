@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { groupByMap } from '../../../../../base/common/collections.js';
 import { isMacintosh, isWindows } from '../../../../../base/common/platform.js';
 import { env as processEnv } from '../../../../../base/common/process.js';
 import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
@@ -12,7 +13,7 @@ import { changeWords, IAiRunLimit, ILimitedEnd, ILimitedResult, ILimitedRun, ILi
 import { ICodingToolContext, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { filesOfCommand } from '../../common/commandFiles.js';
 import { classifyCommand } from '../../common/commandKind.js';
-import { buildEnded, isOwnLog, isTemporary, maybeBuilt } from '../../common/orchestration/builtProgram.js';
+import { buildEnded, isOwnLog, isTemporary, maybeBuilt, projectOf } from '../../common/orchestration/builtProgram.js';
 import { IAskingRun } from '../../common/permissionRequest.js';
 import { IAgentPermissionsService } from '../agentPermissionsService.js';
 import { ICodingToolRun } from '../codingToolsService.js';
@@ -89,11 +90,16 @@ export function withItsOwnFiles(r: ICodingToolRun, own: Pick<IOwnFiles, 'sure'>,
  * AI-34: what of the changes of a test is no change of the work. A test writes its output into a log and reads it, and one
  * that builds the program first makes its files anew. (Seen in a real run: in a third of the tests that did not count
  * nothing else had changed, each ran twice, and what it had built was thrown away, so the next one tried the old program.)
- * `ignored`: which of these files git ignores in the folder; undefined: that is no repository; 'unknown': git did not say.
+ * `ask`: which of these files git ignores, or knows, in the folder; undefined: that is no repository; 'unknown': git did not say.
  */
-async function sortedChanges(changed: readonly string[], command: string, cwd: string, folders: readonly string[], ignored: (paths: readonly string[], cwd: string) => Promise<readonly string[] | undefined | 'unknown'>): Promise<Pick<ICheckCommandResult, 'changed' | 'own' | 'built'>> {
+async function sortedChanges(changed: readonly string[], command: string, cwd: string, folders: readonly string[], ask: (what: 'ignores' | 'knows', paths: readonly string[], cwd: string) => Promise<readonly string[] | undefined | 'unknown'>): Promise<Pick<ICheckCommandResult, 'changed' | 'own' | 'built'>> {
 	const named = filesOfCommand(command, undefined, cwd);
-	const own = changed.filter(p => isTemporary(p, folders) || isOwnLog(p, named(p), folders));
+	let own = changed.filter(p => isTemporary(p, folders) || isOwnLog(p, named(p), folders));
+	// (what git knows is part of the project, also in a folder that is called "tmp")
+	for (const [project, paths] of groupByMap(own, p => projectOf(p, folders))) {
+		const known = project === undefined ? undefined : await ask('knows', paths, project);
+		own = known ? own.filter(p => !paths.includes(p) || (known !== 'unknown' && !known.includes(p))) : own;
+	}
 	const places = new Map<string, { readonly path: string; readonly sure: boolean }[]>();
 	for (const path of changed.filter(p => !own.includes(p))) {
 		const maybe = maybeBuilt(path, command, folders);
@@ -103,7 +109,7 @@ async function sortedChanges(changed: readonly string[], command: string, cwd: s
 	}
 	const built: string[] = [];
 	for (const [folder, files] of [...places].slice(0, 5)) {
-		const known = await ignored(files.map(f => f.path), folder);
+		const known = await ask('ignores', files.map(f => f.path), folder);
 		built.push(...files.filter(f => known === undefined ? f.sure : known !== 'unknown' && known.includes(f.path)).map(f => f.path));
 	}
 	return {
@@ -149,7 +155,7 @@ export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runC
 		const beside = (run.besideFiles ?? []).filter(f => ofWork(f) && !isTemporary(f, base.allowedFolders));
 		const output = outputOf(data, limit?.note);
 		const files = await sortedChanges((run.commandFiles ?? []).map(f => f.path).filter(ofWork), command, cwd, base.allowedFolders,
-			(paths, folder) => ignoredByGit(deps, { ...ctx, limit: base.limit && new SilentLimit(base.limit) }, paths, folder, token));
+			(what, paths, folder) => askGit(deps, { ...ctx, limit: base.limit && new SilentLimit(base.limit) }, what, paths, folder, token));
 		const ended = status.startsWith('stopped') || limit?.stopped ? buildEnded(command, 1, '') : exitCode === -1 ? undefined : buildEnded(command, exitCode, output);
 		const result: ICheckCommandResult = {
 			exitCode, output, ...files,
@@ -168,13 +174,14 @@ export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runC
 	};
 }
 
-/** Which of these files git ignores (a file in the repository is never one of them); undefined: the folder is in no repository. */
-async function ignoredByGit(deps: ICheckCommandDeps, ctx: ICodingToolContext, paths: readonly string[], cwd: string, token: CancellationToken): Promise<readonly string[] | undefined | 'unknown'> {
-	const r = await deps.run(RUN_COMMAND_TOOL, { command: `git -c core.quotePath=false check-ignore -- ${paths.map(quoted).join(' ')}`, cwd, timeout_sec: 10 }, ctx, token).catch(() => undefined);
+/** Which of these files git ignores (never one that is in the repository), or which are in the repository; undefined: the folder is in none. */
+async function askGit(deps: ICheckCommandDeps, ctx: ICodingToolContext, what: 'ignores' | 'knows', paths: readonly string[], cwd: string, token: CancellationToken): Promise<readonly string[] | undefined | 'unknown'> {
+	const r = await deps.run(RUN_COMMAND_TOOL, { command: `git -c core.quotePath=false ${what === 'ignores' ? 'check-ignore' : 'ls-files'} -- ${paths.map(quoted).join(' ')}`, cwd, timeout_sec: 10 }, ctx, token).catch(() => undefined);
 	const data = r && !r.isError ? jsonOf(r.text) : {};
 	const { exitCode } = r?.command ?? { exitCode: -1 };
 	if (exitCode === 0) {
-		return textOf(data.stdout).split(/\r?\n/).filter(Boolean);
+		// (it says the files it knows as seen from the folder)
+		return textOf(data.stdout).split(/\r?\n/).filter(Boolean).map(f => what === 'ignores' ? f : `${cwd}/${f}`);
 	}
 	return exitCode === 1 ? [] : /not a git repository/i.test(`${textOf(data.stderr)}\n${textOf(data.stdout)}`) ? undefined : 'unknown';
 }
