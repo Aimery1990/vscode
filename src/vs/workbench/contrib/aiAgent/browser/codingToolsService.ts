@@ -49,7 +49,7 @@ import { injectExcludes, isContentSource } from '../common/commandInjection.js';
 import { commandShape, ICommandShape, shapeShowsName, shapeShowsText } from '../common/leftOutCheck.js';
 import { IAgentPermissionsService, IProtectedLookup } from './agentPermissionsService.js';
 import { AiRunLimit, IAiRunLimitHost, ILimitMemory } from './aiRunLimit.js';
-import { IAiRunLimit, ILimitedRun, ILimitGrants, NO_GRANTS, writeRulesOf } from '../common/aiRunLimit.js';
+import { IAiRunLimit, ILimitedRun, ILimitGrants, NO_GRANTS, ownSandboxHint, writeRulesOf } from '../common/aiRunLimit.js';
 import { isInOrAt, IWriteLimit, mayWrite } from '../../../../platform/git/common/writeLimit.js';
 import { isComponentTool, RUN_COMPONENT_TOOL } from '../common/componentTools.js';
 import { foldersAfterAlways } from '../common/aiAgentConfig.js';
@@ -2957,10 +2957,10 @@ export class CodingToolsService implements ICodingToolsService {
 	}
 
 	/** CI-267: the end of the files the output of a command goes to: nothing else shows what it did when it was stopped or still runs. */
-	private async redirectedOutput(job: ICommandJob): Promise<Record<string, string> | undefined> {
+	private async redirectedOutput(job: ICommandJob, most = 3): Promise<Record<string, string> | undefined> {
 		const ctx = this.withOwnWrites(this.protect(job.ctx));
 		const out: Record<string, string> = {};
-		for (const file of [...new Set(job.redirects)].slice(0, 3)) {
+		for (const file of [...new Set(job.redirects)].slice(0, most)) {
 			try {
 				const r = await resolveAllowedPath(this.path, ctx, file, p => this.realpath(p));
 				if (isError(r) || isLikelySecretPath(r.real)) {
@@ -2979,6 +2979,14 @@ export class CodingToolsService implements ICodingToolsService {
 			} catch { /* not written yet, or not readable */ }
 		}
 		return Object.keys(out).length ? out : undefined;
+	}
+
+	/** CI-276: what the AI is told about the limit; CI-285: also about a crash its output or the end of the files it wrote to tells of. */
+	private async limitNoteOf(job: ICommandJob, output: string): Promise<{ readonly folder_limit?: string }> {
+		const files = job.limited && job.redirects.length ? Object.values(await this.redirectedOutput(job, 8) ?? {}) : [];
+		const hint = job.limited ? ownSandboxHint([output, ...files].join('\n'), job.result?.exitCode ?? 0) : undefined;
+		const note = [job.limitNote, hint && !job.limitNote?.includes(hint) ? hint : undefined].filter(Boolean).join(' ');
+		return note ? { folder_limit: note } : {};
 	}
 
 	/** CI-267: said once per run: writing the output to a temporary file is not needed. */
@@ -3064,7 +3072,7 @@ export class CodingToolsService implements ICodingToolsService {
 			...(r.timedOut ? { advice: timeLimitAdvice(r, !!redirected) } : {}),
 			...(job.edited.size ? { changed_meanwhile: `While it ran you changed ${[...job.edited].slice(-5).join(', ')}: it may have used the older version.` } : {}),
 			...(job.waited ? { waited: job.waited } : {}),
-			...(job.limitNote ? { folder_limit: job.limitNote } : {}),
+			...await this.limitNoteOf(job, `${stdout}\n${stderr}`),
 			...(job.closedNote ? { closed_programs: job.closedNote } : {}),
 			...(processes ? { processes } : {}),
 			// CI-263: memory and CPU of its programs when they stand out, a crash, a stop to protect this computer
@@ -3179,7 +3187,7 @@ export class CodingToolsService implements ICodingToolsService {
 			...(file || job.protectedOutput ? { output_file: file ?? PROTECTED_NOT_RECORDED } : {}),
 			...this.freshOutput(job, stdout, stderr),
 			...(redirected ? { output_in_files: redirected } : {}),
-			...(job.limitNote ? { folder_limit: job.limitNote } : {}),
+			...await this.limitNoteOf(job, `${stdout}\n${stderr}`),
 			next: `Go on with other work. Later: background_id "${job.id}" with wait_sec waits for its end, with stop: true stops it. ${job.ctx.commandRunId ? 'It is stopped when this run ends.' : 'It is stopped at its time limit or when this window closes.'}`
 		});
 		return leftOut.size ? { ...run, leftOut: [...leftOut] } : run;

@@ -26,6 +26,7 @@ import { IPathService } from '../../../../services/path/common/pathService.js';
 import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 import { IAnyAgentIdentityChange, IAnyAgentIdentityService } from '../../../accountManagement/common/anyagentIdentity.js';
 import { resetCurrentAnyAgentAccountForTests, setCurrentAnyAgentAccount } from '../../../customModules/common/anyagentAccountData.js';
+import { IAiRunLimit } from '../../common/aiRunLimit.js';
 import { ICodingToolContext } from '../../common/codingTools.js';
 import { classifyCommand } from '../../common/commandKind.js';
 import { AgentPermissionsService, IAgentPermissionsService } from '../../browser/agentPermissionsService.js';
@@ -178,5 +179,29 @@ suite('CI-267 a run reads what it wrote itself without a request', () => {
 		const shown = r.data.output_in_files['/tmp/long.txt'] as string;
 		assert.ok(shown.startsWith('… [only its end] …') && /case 7 failed/.test(shown) && !/sk-very/.test(shown) && shown.length < 7000, shown);
 		assert.match(r.data.advice, /^Its output went to the file in output_in_files\./);
+	});
+
+	test('CI-285: a crash of a program that has its own sandbox is explained, also when only log files tell of it and the exit code is 0', async () => {
+		const t = await setup();
+		const limit: IAiRunLimit = {
+			plus: () => limit, noting: () => limit, allow: () => { }, writeLimit: () => ({ rules: [] }), mayChange: async () => true, limitFor: async () => undefined, askFirst: async () => ({ approved: [] }), settle: async () => ({}),
+			run: async (_run, start) => ({ result: await start(undefined), waitedMs: 0 })
+		};
+		const crash = `${'x'.repeat(99)}\n`.repeat(200) + '[1:ERROR] GPU process exited: exit_code=6\nsandbox initialization failed: Operation not permitted\nFailed to initialize sandbox.[1:FATAL] Goodbye.\nEXIT=133\n';
+		const command = './app-a > /tmp/a.log 2>&1; ./app-b > /tmp/b.log 2>&1; ./app-c > /tmp/c.log 2>&1; ./app-d > /tmp/d.log 2>&1; echo ALLDONE';
+		doing = async (_s, write) => { for (const n of ['a', 'b', 'c']) { await write(`/tmp/${n}.log`, 'fine\n'); } await write('/tmp/d.log', crash); return { stdout: 'ALLDONE\n' }; };
+		const inFile = await t.command(command, t.ctx({ limit }));
+		assert.match(inFile.data.folder_limit, /could not start a sandbox of its own[\s\S]*--no-sandbox[\s\S]*ANYAGENT_INSIDE_LIMIT=1/);
+		assert.ok(!/AnyAgent Test|test\.sh|Reader/.test(inFile.data.folder_limit), 'nothing about one project');
+		const background = await t.call('run_command', { command, background: true }, t.ctx({ limit }));
+		const later = background.data.exit_code === undefined ? await t.call('run_command', { background_id: background.data.background_id, wait_sec: 1 }, t.ctx({ limit })) : background;
+		assert.match(later.data.folder_limit, /--no-sandbox/);
+		doing = async () => ({ stdout: 'sandbox initialization failed: Operation not permitted\n' });
+		assert.match((await t.command('./app; echo EXIT=$?', t.ctx({ limit }))).data.folder_limit, /--no-sandbox/);
+		// a text that only speaks of a sandbox, and a program without the limit
+		doing = async () => ({ stdout: 'docs: sandbox_init is called first\n' });
+		assert.strictEqual((await t.command('./app', t.ctx({ limit }))).data.folder_limit, undefined);
+		doing = async () => ({ stdout: crash });
+		assert.strictEqual((await t.command('./app')).data.folder_limit, undefined);
 	});
 });

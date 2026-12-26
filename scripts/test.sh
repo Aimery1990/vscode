@@ -38,6 +38,11 @@ if [[ -z "${VSCODE_SKIP_PRELAUNCH}" ]]; then
 	fi
 fi
 
+# Inside the limit of an AI run of AnyAgent, Electron cannot start a sandbox of its own (it would crash); that limit holds it.
+if [[ "$ANYAGENT_INSIDE_LIMIT" == "1" ]]; then
+	set -- --no-sandbox "$@"
+fi
+
 # Unit Tests
 if [[ "$OSTYPE" == "darwin"* ]]; then
 	cd $ROOT ; ulimit -n 4096 ; \

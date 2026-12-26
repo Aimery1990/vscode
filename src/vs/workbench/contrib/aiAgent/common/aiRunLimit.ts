@@ -269,6 +269,16 @@ export function changeWords(paths: readonly string[]): string {
 	return `change ${listed(paths)}`;
 }
 
+/**
+ * CI-285: a program that could not start its own sandbox inside the limit, by its words (Electron and Chrome crash then).
+ * Also when the command as a whole says 0: the words were "> log; echo $?" or came from one of several programs.
+ */
+export function ownSandboxHint(text: string, exitCode: number): string | undefined {
+	return /sandbox(?:_apply|_init| initialization failed)[^\n]{0,120}operation not permitted|^Failed to initialize sandbox/im.test(text) || (exitCode !== 0 && /sandbox_apply|sandbox_init|sandbox initialization failed|Failed to initialize sandbox|sandbox-exec: /i.test(text))
+		? 'A program in it could not start a sandbox of its own: AnyAgent already limits what it can change, and there cannot be two. Start it without its own sandbox (Electron and Chrome: --no-sandbox); AnyAgent\'s limit still holds it. ANYAGENT_INSIDE_LIMIT=1 is set for every program inside the limit, so a script can check it.'
+		: undefined;
+}
+
 /** A hint when a program failed because of the limit without a place to ask for. */
 export function limitHint(result: ILimitedResult, needs: IOutsideNeeds): string | undefined {
 	const out: string[] = [];
@@ -276,8 +286,9 @@ export function limitHint(result: ILimitedResult, needs: IOutsideNeeds): string 
 	if (needs.never.length) {
 		out.push(`AnyAgent stopped it from changing ${listed(needs.never)}: this is AnyAgent's own data, which programs of an AI never change.`);
 	}
-	if (result.exitCode !== 0 && /sandbox_apply|sandbox_init|sandbox initialization failed|Failed to initialize sandbox|sandbox-exec: /i.test(text)) {
-		out.push('A program in it could not start a sandbox of its own: AnyAgent already limits what it can change, and there cannot be two. Start it without its own sandbox (Electron and Chrome: --no-sandbox); AnyAgent\'s limit still holds it. ANYAGENT_INSIDE_LIMIT=1 is set for every program inside the limit, so a script can check it.');
+	const sandbox = ownSandboxHint(text, result.exitCode);
+	if (sandbox) {
+		out.push(sandbox);
 	} else if (result.exitCode !== 0 && !needs.files.length && !needs.git.length && !needs.never.length && !needs.outside.length && /operation not permitted|\bEPERM\b/i.test(text)) {
 		out.push('"Operation not permitted" can come from AnyAgent: programs of this run can only change files in the folders it may change and in the temporary folder. AnyAgent could not see which file it was.');
 	}
