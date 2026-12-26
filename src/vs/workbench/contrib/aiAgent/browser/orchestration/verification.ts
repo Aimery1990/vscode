@@ -738,7 +738,7 @@ export class Verification {
 		const all = await this.readAll([...paths, ...facts.readPaths()], FINISHED_FILE_CHARS, FINISHED_CHARS, token);
 		const full = all.reduce((n, f) => n + f.text.length, 0) >= FINISHED_CHARS;
 		return {
-			files: this.notTold(all), documents: partOfRequest(known).map(k => ({ name: k.name, text: k.text })),
+			files: this.notTold(all), terms: termsOf(known), documents: partOfRequest(known).map(k => ({ name: k.name, text: k.text })),
 			missing: paths.filter(p => { const f = all.find(x => x.path === p); return f ? CUT.test(f.text) : full; }),
 			commands: [], ...this.whereCommandsRun((await host.testsOf(paths, token).catch(() => undefined))?.folder), shell: host.shell ?? 'the shell of this computer', programs: host.programs
 		};

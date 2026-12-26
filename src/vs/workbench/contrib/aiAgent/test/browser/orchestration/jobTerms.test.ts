@@ -5,8 +5,9 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { AGENT_WORK_GUIDE, ANYAGENT_TERMS, anyAgentTermsFor } from '../../../common/componentTools.js';
-import { IJobSource } from '../../../common/orchestration/jobPrompts.js';
-import { act, EngineBench, IScript, planOf, proof, say, write } from './engineBench.js';
+import { limitsOfUser } from '../../../common/orchestration/jobGraph.js';
+import { IJobSource, intakeRequest } from '../../../common/orchestration/jobPrompts.js';
+import { act, EngineBench, IScript, planOf, pointsOf, proof, say, write } from './engineBench.js';
 
 /*
  * AI-13: who plans and checks knows what things are called in AnyAgent. "Design me a flow" was planned, tested and accepted
@@ -35,8 +36,7 @@ suite('AI-13 what things are called in AnyAgent', () => {
 		const b = bench(SCRIPT, [TERMS]);
 		const r = await b.run();
 		assert.deepStrictEqual([r.stopReason, b.files.get('a.txt'), b.files.get('b.txt')], ['done', 'red', 'blue']);
-		assert.ok(b.readBy('planner', 0).includes(`--- Where the work is done: AnyAgent ---\n${ANYAGENT_TERMS}`), b.readBy('planner', 0));
-		for (const role of ['cases', 'judge', 'accept']) {
+		for (const role of ['planner', 'cases', 'judge', 'accept']) {
 			assert.ok(b.count(role) > 0, role);
 			assert.ok(b.readBy(role, 0).includes(`${HEADING}\n${ANYAGENT_TERMS}`), `${role}: ${b.readBy(role, 0)}`);
 		}
@@ -62,6 +62,32 @@ suite('AI-13 what things are called in AnyAgent', () => {
 		const b = bench(readOnly('red', { work: { T1: [act(write('a.txt', 'red')), say('It is red.')] } }), [TERMS], 'Make a.txt red');
 		assert.strictEqual((await b.run()).stopReason, 'done');
 		assert.ok(b.readBy('check', 0).includes(`${HEADING}\n${ANYAGENT_TERMS}`), b.readBy('check', 0));
+	});
+
+	test('who reads the finished work against numbered points is told too', async () => {
+		const wishes = Array.from({ length: 8 }, (_, i) => `${i + 1}. a.txt says word${i}`);
+		const b = bench({
+			points: (user, n) => ({ points: pointsOf(user).map(p => p === 1 && n === 0 ? { n: p, state: 'wrong', why: 'Not there', example: '', command: 'has a.txt word0' } : { n: p, state: 'right', why: 'It is there' }) }),
+			work: { T1: [act(write('a.txt', 'red word0')), say('It is red.')] }
+		}, [TERMS], `Write a.txt:\n${wishes.join('\n')}`);
+		assert.strictEqual((await b.run()).stopReason, 'done');
+		const read = b.asked.filter(a => a.by === 'points').map(a => a.text);
+		assert.ok(read.length > 2 && read.some(t => t.includes('NOT SHOWN YET')) && read.every(t => t.includes(`${HEADING}\n${ANYAGENT_TERMS}`)), read.join('\n#####\n'));
+	});
+
+	test('a long text beside the request does not push it out of what the Planner reads', () => {
+		const long = (name: string, n: number): IJobSource => ({ kind: 'file', name, text: 'x '.repeat(n / 2) });
+		assert.ok(intakeRequest({ request: 'Do it', known: [long('attached', 30_000), TERMS, long('a.md', 24_000), long('b.md', 24_000)] }).includes(`${HEADING}\n${ANYAGENT_TERMS}`));
+	});
+
+	test('which limits are the user\'s', () => {
+		const text = '- A flow is a Workflow ticket. It is no document, unless the user asks for a document.\n- The files in its folder .agents belong to the program: no test names one of them.';
+		const own = (limit: string, said = '') => limitsOfUser([limit], text, said).length === 1;
+		// (a short one that only happens to have the same words, also when he said it in the conversation before or in other words)
+		assert.deepStrictEqual(['No document', 'No test', 'Do not touch a.txt'].map(l => own(l)), [true, true, true]);
+		// (copied; in other words; translated)
+		assert.deepStrictEqual(['The files in its folder .agents belong to the program', 'No result names a file in .agents', '.agents \u91cc\u7684\u6587\u4ef6\u5c5e\u4e8e\u7a0b\u5e8f'].map(l => own(l)), [false, false, false]);
+		assert.deepStrictEqual([own('Leave .agents alone', 'Please leave .agents alone.'), own('Nothing in .agents changes', 'Hands off .agents')], [true, true]);
 	});
 
 	test('a sentence of it is no limit and no wish of the user; what the user said himself stays', async () => {

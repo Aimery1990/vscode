@@ -309,7 +309,7 @@ suite('AI-07 an AI Agent card with the agent engine', () => {
 		const planned = async (config: IAiAgentConfig) => {
 			const b = bench();
 			await b.run({ goal: 'What does a.txt say?', files: { 'a.txt': 'green' }, work: { T1: [act(read('a.txt')), say('It says green.')] }, config });
-			return b.transport.roleRequests[0].read.includes(`--- Where the work is done: AnyAgent ---\n${ANYAGENT_TERMS}`);
+			return b.transport.roleRequests[0].read.includes(`=== WHAT THINGS ARE CALLED HERE (it asks for nothing) ===\n${ANYAGENT_TERMS}`);
 		};
 		assert.deepStrictEqual([await planned({}), await planned({ agentTools: ['files.read', 'files.create', 'files.change', 'commands.run', 'tickets.create'] })], [false, true]);
 	});

@@ -177,7 +177,7 @@ suite('AI-07 an answer of Agent Central as a job', () => {
 		const planned = async (tools: readonly string[]) => {
 			const b = open({ work: [say('Paris.')], over: { loop: { systemPrompt: 'You are Agent Central.', tools: tools.map(tool), effort: 'default' } } });
 			await b.run();
-			return b.transport.roleRequests[0].read.includes(`--- Where the work is done: AnyAgent ---\n${ANYAGENT_TERMS}`);
+			return b.transport.roleRequests[0].read.includes(`=== WHAT THINGS ARE CALLED HERE (it asks for nothing) ===\n${ANYAGENT_TERMS}`);
 		};
 		assert.deepStrictEqual([await planned([READ, 'anyagent_create_ticket']), await planned([READ, WRITE, COMMAND, TICKET])], [true, false]);
 	});

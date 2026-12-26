@@ -55,11 +55,12 @@ const theRules = (job: IJob) => section('THE RULES (how to work; they are no tas
 // ----- the plan of the job -----
 
 export function intakeRequest(o: { readonly request: string; readonly rules?: string; readonly context?: string; readonly known: readonly IJobSource[]; readonly language?: string }): string {
-	const known = o.known.map(k => `--- ${k.kind === 'ticket' ? 'Ticket ' : k.kind === 'file' ? 'File ' : ''}${k.name} ---\n${k.text.trim()}`).join('\n\n');
+	const known = quotable(o.known).map(k => `--- ${k.kind === 'ticket' ? 'Ticket ' : k.kind === 'file' ? 'File ' : ''}${k.name} ---\n${k.text.trim()}`).join('\n\n');
 	return ask([
 		section('THE CONVERSATION BEFORE (short)', cutMiddle(o.context ?? '', LIMITS.context)),
 		section('THE REQUEST', cutMiddle(o.request, LIMITS.request)),
 		section('THE RULES (how to work; they are no tasks)', cutMiddle(o.rules ?? '', LIMITS.rules)),
+		theTerms(termsOf(o.known)),
 		section('WHAT IS KNOWN (to look things up; it sets no constraints)', cutMiddle(known, LIMITS.known))
 	], `Plan it now (JSON only).${o.language ? ` Answer in ${o.language} (the user's language).` : ''}`);
 }
@@ -534,7 +535,7 @@ export interface IClaim extends IPointReply { readonly came?: string }
 /** `m.missing`: files of the work that did not fit in here. What several calls share stands first. */
 function pointCheckParts(job: IJob, document: string, points: readonly string[], m: IMaterial): string[] {
 	return [
-		theRequest(job), theRules(job), ...documentParts(m.documents, 'DOCUMENT '),
+		theRequest(job), theRules(job), ...documentParts(m.documents, 'DOCUMENT '), theTerms(m.terms),
 		...m.files.map(f => section(`FILE ${f.path} (as it is now)`, f.text)),
 		section('MORE FILES OF THE WORK (read them when a point needs them)', m.missing.join('\n')),
 		section('WHERE COMMANDS RUN', `${m.folder ?? 'The project folder'}, with ${m.shell}.${m.programs ? ` There are: ${m.programs}` : ''}`),

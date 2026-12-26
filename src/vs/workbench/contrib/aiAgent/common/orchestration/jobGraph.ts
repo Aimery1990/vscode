@@ -55,6 +55,18 @@ export function quotedIn(quote: string, text: string): boolean {
 	return pieces.length > 0 && pieces.every(piece => plain(text).includes(piece));
 }
 
+/** So many letters are no chance: a shorter limit ("No document") is the user's, also when the terms have the same words. */
+const COPIED = 25;
+
+/**
+ * The limits without those a model took from what it was told about AnyAgent (`terms`): a sentence copied from there, or one
+ * in other words about a thing only the terms name (.agents). `said`: everything the user said and what belongs to it.
+ */
+export function limitsOfUser(limits: readonly string[], terms: string, said: string): string[] {
+	const names = (terms.match(/(?<![\w.])\.\w+/g) ?? []).filter(n => !said.includes(n));
+	return limits.filter(l => quotedIn(l, said) || !names.some(n => l.includes(n)) && !(plain(l).length >= COPIED && quotedIn(l, terms)));
+}
+
 /** "T1, T2 and T3" */
 const listed = (names: readonly string[]) => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 
