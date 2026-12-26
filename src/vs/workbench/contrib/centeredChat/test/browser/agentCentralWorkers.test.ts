@@ -341,6 +341,12 @@ suite('AI-07 two conversations in one answer of Agent Central', () => {
 			assert.strictEqual(twice.saved().trim(), saved);
 		}
 
+		// (what it kept ends inside a block of code: the sentence is no code)
+		const code = start();
+		says(code.a, 1, '```html\n<table>\n');
+		code.send({ kind: 'reply_dropped', step: 1, because: 'Once more.', kept: '```html\n<table>' });
+		assert.strictEqual(code.shown.text, '```html\n<table>\n```\n\n*Once more.*\n\n');
+
 		// in a job its view says why; what it kept is the answer that is replaced by the next one
 		const job = start({ answers: true });
 		says(job.a, 1, ROUND, { answers: true });

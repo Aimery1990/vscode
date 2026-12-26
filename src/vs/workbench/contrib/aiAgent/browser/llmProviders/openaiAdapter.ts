@@ -481,10 +481,13 @@ export class OpenAiChatAdapter implements ILlmAdapter {
 		let thinkingName: typeof THINKING_NAMES[number] | undefined;
 		/** The server broke off while it wrote, and says so in the reply. */
 		let brokeOff: Error | undefined;
+		/** The server said that the reply is whole (what goes wrong after it, its count for example, takes nothing away). */
+		let isWhole = false;
 		const parser = new SseParser(json => {
-			brokeOff ??= json.error ? errorInReply(json.error, name) : undefined;
+			brokeOff ??= isWhole ? undefined : errorInReply(json.error, name);
 			const choice = (json.choices as { finish_reason?: string | null; delta?: { content?: string; reasoning_content?: string; reasoning?: string; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[] | undefined)?.[0];
 			const delta = choice?.delta;
+			isWhole ||= !!choice?.finish_reason && choice.finish_reason !== 'error' && !brokeOff;
 			if (choice?.finish_reason === 'length') {
 				cutOff = true;
 			}

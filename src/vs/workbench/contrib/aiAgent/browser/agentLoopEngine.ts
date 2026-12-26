@@ -160,6 +160,8 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 	let emptyAnswer = false;
 	/** AI-37: the reply before this one went round and round and was ended. */
 	let wentRound = false;
+	/** AI-37: after such a reply it was told once more to go on (each time replies go round again anew). */
+	let toldToGoOn = false;
 	let stopReason: AgentStopReason | undefined;
 	let unreachable = false;
 	let error: string | undefined;
@@ -735,7 +737,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				// AI-37: it is asked for once more, with a word about it; the second time in a row it says no more than what came before it
 				const { part, chars, says, before } = turn.endless;
 				// (a run that used tools is told once more to go on; when nothing more follows, what it said has to do)
-				const kept = wentRound && (toolCalls === 0 || nudged) ? before?.trim() : undefined;
+				const kept = wentRound && (toolCalls === 0 || toolsOff || toldToGoOn) ? before?.trim() : undefined;
 				const text = endlessReplyNotice(wentRound, !!kept);
 				emit({ kind: 'reply_dropped', step, because: text, ...(kept ? { kept } : {}) });
 				notices.push(...notices.includes(text) ? [] : [text]);
@@ -747,7 +749,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				}
 				turn = kept ? { ...turn, text: kept } : turn;
 			} else {
-				wentRound = false;
+				wentRound = toldToGoOn = false;
 			}
 			const asked: { name: string; args: unknown; running?: boolean; protected?: boolean }[] = turn.toolCalls.map(c => ({ name: c.name, args: c.argsProblem ? c.argsProblem.raw : c.args, running: true }));
 			if (turn.text || turn.toolCalls.length > 0) {
@@ -815,8 +817,9 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 					// CI-165: a reply with no text and no tool call after the run used tools is not an answer (the model
 					// stopped mid-task): it is told once to go on; a second empty reply ends the run, and the caller says so
 					if (!turn.text.trim() && toolCalls > 0) {
-						if (!nudged) {
+						if (!nudged || wentRound && !toldToGoOn) {
 							nudged = true;
+							toldToGoOn = wentRound;
 							addUserMessage(lang(EMPTY_ANSWER_NUDGE));
 							continue;
 						}
@@ -830,6 +833,7 @@ export async function runAgentLoop(transport: ILlmTransport, request: IAgentLoop
 				// CI-214: sent back to work with tools and a plan: the message also says to keep filling the step fields
 				// CI-247: answers sent back again and again are a stall like any other
 				const change = await nextApproach();
+				toldToGoOn = wentRound;
 				addUserMessage([tracker && reply.backToTools ? `${retry}\n\n${tracker.fieldsReminder()}` : retry, change].filter(t => !!t).join('\n\n'));
 				continue;
 			}

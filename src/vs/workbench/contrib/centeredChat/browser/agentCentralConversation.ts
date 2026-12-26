@@ -482,7 +482,7 @@ function createWorker(answer: AgentCentralAnswer, repeats: AgentCentralRepeatedR
 					place?.takeBack(stepText.length);
 					stepText = '';
 					says(e.kept ?? '');
-					onCheckLine(`\n\n*${e.because}*\n\n`);
+					onCheckLine(`${withBlockClosed(stepText).slice(stepText.length)}\n\n*${e.because}*\n\n`);
 				} else if (stepText.trim()) {
 					// (the user may have read it: it stays until the whole answer is there)
 					write(`${withBlockClosed(stepText).slice(stepText.length)}\n\n*${REPLY_BROKE_OFF}*\n\n`);

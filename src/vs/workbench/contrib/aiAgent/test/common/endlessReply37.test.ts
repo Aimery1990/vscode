@@ -44,6 +44,13 @@ suite('AI-37 endless replies', () => {
 		within('a'.repeat(300_000), 16_000, 150_000);
 		within('ab-'.repeat(100_000), 16_000, 30_000);
 		within('ab-'.repeat(100_000), 64_000, 80_000, 'arguments');
+		// (however few letters come at a time: a model often writes one digit after the other)
+		for (const word of [`It is 0.${'0'.repeat(200_000)}`, '142857'.repeat(30_000), 'a'.repeat(200_000), '_'.repeat(200_000)]) {
+			for (const size of [1, 4, 16, 64]) {
+				const at = noticed(word, 'text', () => size) ?? Infinity;
+				assert.ok(at >= 16_000 && at <= 18_000, `${word.slice(0, 20)} in pieces of ${size}: ${at}`);
+			}
+		}
 	});
 
 	test('a loop with a slip now and then is one too', () => {
@@ -141,6 +148,29 @@ suite('AI-37 endless replies', () => {
 		// (it only counts on: there is no round to leave out)
 		assert.ok(before(of(30_000, i => `Line ${i} is fine. `))!.startsWith('Line 0 is fine. Line 1 is fine.'));
 		assert.strictEqual(before('I will check the window again. '.repeat(3000), 'thinking'), undefined);
+	});
+
+	test('nothing of a right answer is cut where the same words stand in it twice', () => {
+		const before = (text: string) => {
+			const reply = new EndlessReply();
+			for (let i = 0; i < text.length && !reply.push('text', text.slice(i, i + 7)); i += 7) { }
+			return reply.repeats?.before;
+		};
+		// only blanks follow: it was whole
+		const steps = ['dev', 'test', 'staging', 'production'].map(e => `Then ${e}:\n\`\`\`bash\nexport ENV=${e}\n${'npm ci && npm run build && npm test && npm run deploy\n'.repeat(5)}\`\`\`\n`).join('');
+		assert.strictEqual(before(`${steps}${'\n'.repeat(20_000)}`), steps.trimEnd());
+		const verdict = JSON.stringify({ rows: Array.from({ length: 14 }, (_, i) => ({ id: `C${i}`, seen: 'The page opens, its title is right, and nothing is written into the console of the window. '.repeat(3) })) });
+		assert.strictEqual(before(`${verdict}${' '.repeat(20_000)}`), verdict);
+		// what it repeats at its end stands far above it once too
+		const line = '='.repeat(220), text = `Title\n${line}\n${texts(900)}\n`;
+		const kept = before(`${text}${'='.repeat(40_000)}`)!;
+		assert.ok(kept.startsWith(text) && kept.length < text.length + 400, `${kept.length} of ${text.length}`);
+		// a line of signs within what it repeats is not all it repeats
+		const page = `${texts(300)}\n${'-'.repeat(300)}\n`;
+		assert.strictEqual(before(page.repeat(60)), page.trimEnd());
+		// and the same words may stand in it more than once
+		const all = `The page opens. ${steps}The page opens. ${steps}That is all.\n\n`;
+		assert.strictEqual(before(all.repeat(40)), all.trimEnd());
 	});
 
 	test('blanks and empty lines without end; not those between two parts of a file', () => {

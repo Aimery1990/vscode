@@ -5,6 +5,8 @@
 import { newWriteableBufferStream } from '../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { listenStream } from '../../../../../base/common/stream.js';
+import { Event } from '../../../../../base/common/event.js';
+import { markAsSingleton } from '../../../../../base/common/lifecycle.js';
 import { IChannel } from '../../../../../base/parts/ipc/common/ipc.js';
 import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
 import { LiveRequestClient } from '../../../../../platform/request/common/liveRequest.js';
@@ -41,8 +43,20 @@ export interface IPatience {
 
 const PATIENCE: IPatience = { quietMs: 60_000, answerMs: 20_000, away: 3, unanswered: 15, stopped: 60 };
 
-/** When something of a reply came last, for each server. */
+/** When something of a reply came last, for each server (also to another window of this computer). */
 const heard = new Map<string, number>();
+/** This server writes now, to whatever window. */
+export const hears = (server: string) => {
+	heard.set(server, Date.now());
+};
+
+/** AI-37: how the windows tell each other which server writes to them now (its address). */
+export interface IOtherWindows {
+	readonly onDidReceiveData: Event<string>;
+	postData(server: string): void;
+}
+/** They are told at most so often. */
+const TELL_MS = 5000;
 
 /** What a proxy says when the server behind it is not there. */
 const NOBODY_BEHIND: readonly (number | undefined)[] = [502, 503, 504];
@@ -53,7 +67,9 @@ export function listAddress(url: string): string {
 }
 
 export class PatientTransport implements ILlmTransport {
-	constructor(private readonly inner: ILlmTransport, private readonly patience: IPatience = PATIENCE) { }
+	private told = 0;
+
+	constructor(private readonly inner: ILlmTransport, private readonly patience: IPatience = PATIENCE, private readonly others?: IOtherWindows) { }
 
 	get live(): boolean | undefined {
 		return this.inner.live;
@@ -109,7 +125,8 @@ export class PatientTransport implements ILlmTransport {
 				onData: piece => {
 					signs++;
 					began = true;
-					heard.set(server, Date.now());
+					hears(server);
+					this.tell(server);
 					reply.write(piece);
 				},
 				onError: err => {
@@ -125,6 +142,14 @@ export class PatientTransport implements ILlmTransport {
 		} catch (err) {
 			end();
 			throw lost ?? err;
+		}
+	}
+
+	/** A request of another window that only waits its turn there knows then why it is quiet. */
+	private tell(server: string): void {
+		if (this.others && Date.now() - this.told >= TELL_MS) {
+			this.told = Date.now();
+			this.others.postData(server);
 		}
 	}
 
@@ -149,7 +174,13 @@ export class PatientTransport implements ILlmTransport {
 	}
 }
 
+let listens = false;
+
 /** The transport for requests to a model, over the request channel of the main process. */
-export function modelTransport(requests: IChannel): ILlmTransport {
-	return new PatientTransport(new LiveRequestClient(requests));
+export function modelTransport(requests: IChannel, others: IOtherWindows): ILlmTransport {
+	if (!listens) {
+		listens = true;
+		markAsSingleton(others.onDidReceiveData(hears));
+	}
+	return new PatientTransport(new LiveRequestClient(requests), PATIENCE, others);
 }

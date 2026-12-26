@@ -628,6 +628,8 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		templateExists: deps.templateExists ? (moduleId: string) => deps.templateExists!(moduleId) : undefined
 	};
 	const trace: IAiAgentTraceEntry[] = live.trace;
+	/** The last line that the model answers again. */
+	let reachNotice: IAiAgentTraceEntry | undefined;
 	/** UI-173: step texts are kept whole (as the model saw them) up to the trace budget, so Copy copies them whole. */
 	let traceChars = 0;
 	const keep = (text: string) => {
@@ -1879,7 +1881,8 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 						const over = e.reach.state === 'reached' || e.reach.state === 'gave_up';
 						live.reach = over ? undefined : e.reach;
 						if (over) {
-							trace.push({ step: Math.max(1, turn), kind: 'notice', text: `${reachStepText(e.reach, Date.now())}\nOriginal error: ${e.reach.error}` });
+							// (its replies may break off again and again: one line for the same step, it says how many tries it were)
+							trace.splice(trace.at(-1) === reachNotice && reachNotice?.step === Math.max(1, turn) ? trace.length - 1 : trace.length, 1, reachNotice = { step: Math.max(1, turn), kind: 'notice', text: `${reachStepText(e.reach, Date.now())}\nOriginal error: ${e.reach.error}` });
 						}
 						input.onProgress?.(over ? `Step ${Math.max(1, turn)}` : reachStatusText(e.reach, Date.now()));
 						break;

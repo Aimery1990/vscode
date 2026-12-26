@@ -69,6 +69,7 @@ import { mayRunCommands } from '../../aiAgent/browser/orchestration/checkCommand
 import { IJobViewHost, JobView } from '../../aiAgent/browser/orchestration/jobView.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { modelTransport } from '../../aiAgent/browser/llmProviders/modelTransport.js';
+import { otherWindows } from '../../aiAgent/browser/llmProviders/otherWindows.js';
 import { savedJobOfFile } from '../../aiAgent/browser/orchestration/savedJob.js';
 import { mayWriteFiles, notRunOfRefused, SharedFiles } from '../../aiAgent/browser/orchestration/sharedFiles.js';
 import { startNow } from '../../aiAgent/common/orchestration/jobGraph.js';
@@ -885,7 +886,7 @@ export class CenteredChatWidget extends Disposable {
 			this.syncAccessGate();
 		}));
 
-		this.modelRequests = modelTransport(this.mainProcessService.getChannel('request'));
+		this.modelRequests = modelTransport(this.mainProcessService.getChannel('request'), otherWindows());
 
 		// Listen to credential changes to update provider/model options dynamically
 		this._register(this.agentCredentialService.onDidChangeCredentials(() => {

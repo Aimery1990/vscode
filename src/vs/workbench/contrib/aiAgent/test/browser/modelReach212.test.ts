@@ -147,13 +147,27 @@ suite('UI-212 a model that cannot be reached', () => {
 			[{ providerId: 'gemini', model: 'gemini', apiKey: KEY }, { candidates: [{ content: { parts: [{ text: 'Half an ans' }] } }] }, { candidates: [{ content: { parts: [{ text: 'Whole.' }] } }] }]
 		];
 		for (const [of, half, whole] of kinds) {
-			for (const [error, tries] of [[{ message: 'EngineCore died', code: 500 }, 2], ['EngineCore died', 2], [{ message: 'EngineCore died', code: 400 }, 1]] as const) {
+			for (const [error, tries] of [[{ message: 'EngineCore died', code: 500 }, 2], ['EngineCore died', 2], [{ message: 'EngineCore died', code: 400 }, 1],
+			[{ message: 'EngineCore died', code: 'server_error', type: 'server_error' }, 2], [{ message: 'EngineCore died', type: 'invalid_request_error', code: '' }, 1], [{ message: 'EngineCore died', code: 'data_inspection_failed' }, 1], [{ message: 'EngineCore died', code: 'context_length_exceeded' }, 1]] as const) {
 				let asked = 0;
 				const { result, events } = await run({ request: async () => ({ res: { statusCode: 200, headers: {} }, stream: bufferToStream(VSBuffer.fromString((++asked === 1 ? [half, { error }] : [whole]).map(e => `data: ${JSON.stringify(e)}\n\n`).join('') + 'data: [DONE]\n\n')) }) }, { provider: of });
 				assert.deepStrictEqual([asked, events.filter(e => e.kind === 'reply_dropped').length], [tries, tries - 1], of.providerId);
 				assert.ok(tries === 1 ? result.error?.includes('EngineCore died') && result.stopReason === 'error' : result.finalText === 'Whole.', JSON.stringify([result.error, result.finalText]));
 			}
 		}
+	});
+
+	test('AI-37: a field for errors that says nothing, and an error after the end of the reply: it is whole', async () => {
+		const says = async (...parts: object[]) => {
+			let asked = 0;
+			const { result } = await run({ request: async () => ({ res: { statusCode: 200, headers: {} }, stream: bufferToStream(VSBuffer.fromString((asked++, parts).map(e => `data: ${JSON.stringify(e)}\n\n`).join('') + 'data: [DONE]\n\n')) }) });
+			return [result.finalText, asked];
+		};
+		for (const error of [{}, null, '', ' ', { message: '', type: '', param: '', code: null }, { code: 0, message: '' }]) {
+			assert.deepStrictEqual(await says({ ...chat({ content: 'Whole' }), error }, { ...chat({ content: '.' }, 'stop'), error }), ['Whole.', 1], JSON.stringify(error));
+		}
+		assert.deepStrictEqual(await says(chat({ content: 'Whole.' }, 'stop'), { error: { message: 'No count of the tokens', code: 500 } }), ['Whole.', 1]);
+		assert.deepStrictEqual(await says(chat({ content: 'Half' }), { ...chat({ content: '' }, 'error'), error: { message: 'The provider is gone', code: 502 } }), ['', 4]);
 	});
 
 	test('AI-37: the plan broke off: nothing of a step is dropped', async () => {
@@ -245,6 +259,13 @@ suite('UI-212 a model that cannot be reached', () => {
 		assert.deepStrictEqual([p.toWeb().rows.length, row.state, row.label], [2, 'ok', 'Could not reach the model "m" (http://x) at first. It answers again (after 1 try, 19 s).']);
 		assert.ok(row.full_text?.endsWith(`Original error: ${RESET}`));
 		assert.strictEqual(p.activityText(), 'Waiting for the model…');
+		// AI-37: its replies break off again and again: the same row; once a reply was whole, the next time has its own
+		p.handle(reach('waiting', 25_000));
+		assert.deepStrictEqual([p.toWeb().rows.length, p.toWeb().rows[1].state], [2, 'running']);
+		p.handle(reach('reached'));
+		p.handle({ kind: 'usage', step: 1, usage: { input: 1, output: 1 }, total: { input: 1, output: 1 }, model: 'm', byModel: {} });
+		p.handle(reach('waiting', 25_000));
+		assert.deepStrictEqual(p.toWeb().rows.map(r => r.state), ['ok', 'ok', 'running']);
 	});
 
 	test('the phone shows a waiting card', () => {

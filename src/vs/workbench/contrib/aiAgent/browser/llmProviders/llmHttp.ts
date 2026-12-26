@@ -118,12 +118,24 @@ export function errorMessageFromBody(status: number | undefined, body: string, p
 	return detailed ? `HTTP ${status} Error from ${providerName}: ${detailed}` : `HTTP ${status} Error from ${providerName}.`;
 }
 
-/** AI-37: an error inside a reply that had begun: the rest of it does not come. It is asked for again, but for a request that is wrong (4xx). */
-export function errorInReply(error: unknown, providerName: string): Error {
-	const { code, message } = error && typeof error === 'object' ? error as { readonly code?: unknown; readonly message?: unknown } : { code: undefined, message: error };
-	const status = Number(code);
-	const text = typeof message === 'string' && message ? message : JSON.stringify(error);
-	return status >= 400 && status < 500 ? new LlmHttpError(status, `HTTP ${status} Error from ${providerName}: ${text}`) : new SilentModelError(`The reply broke off: ${text}`);
+/** The words of an error that says the request is wrong or is refused: asked again it gets the same answer. */
+const REFUSED = /invalid_request|bad_?request|context_length|inspection|content_(?:filter|policy)|insufficient_quota|authentication|permission|not_found/i;
+
+/**
+ * AI-37: an error inside a reply that had begun: the rest of it does not come. It is asked for again, but for a request that
+ * is wrong or refused. Undefined: it says nothing (some servers send the field with every piece, empty).
+ */
+export function errorInReply(error: unknown, providerName: string): Error | undefined {
+	const e: Record<string, unknown> = error && typeof error === 'object' ? error as Record<string, unknown> : { message: error };
+	if (!Object.values(e).some(v => typeof v === 'string' ? v.trim() : v)) {
+		return undefined;
+	}
+	const status = Number(e.code || undefined);
+	const text = typeof e.message === 'string' && e.message.trim() ? e.message : JSON.stringify(error);
+	if (status >= 400 && status < 500) {
+		return new LlmHttpError(status, `HTTP ${status} Error from ${providerName}: ${text}`);
+	}
+	return Number.isNaN(status) && REFUSED.test(`${e.code} ${e.type}`) ? new LlmHttpError(undefined, `Error from ${providerName}: ${text}`) : new SilentModelError(`The reply broke off: ${text}`);
 }
 
 export function isHttpOk(response: IRequestContext): boolean {

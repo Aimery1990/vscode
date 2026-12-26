@@ -13,7 +13,14 @@ suite('AI-37 a text that broke off inside a block of code', () => {
 		const added = (text: string) => withBlockClosed(text).slice(text.length);
 		assert.deepStrictEqual([
 			'', 'Words only.', 'Look:\n```js\nlet a;', 'Look:\r\n```js\r\nlet a;\r\n```\r\nDone.', '```js\nlet a;\n```\nThen:\n~~~~\ntext', '````md\n```js\nlet a;\n```\nmore',
-			'  ```\nx', 'Call ```x``` first.', '```x``` first.', '```\nx\n``` y', '> ```json\n> {}'
+			'```x\n  ```js\n', 'Call ```x``` first.', '```x``` first.', '```\nx\n``` y', '> ```json\n> {}'
 		].map(added), ['', '', '\n```', '', '\n~~~~', '\n````', '\n```', '', '', '\n```', '']);
+	});
+
+	test('one that stands in a list ends with the list: a mark under it would begin a new one', () => {
+		for (const text of ['1. Install it:\n   ```bash\n   npm install\n   npm run bui', '- Look:\n  ```js\n  let a;', '- ```js\n  let a;\n  ```\n\nDone. And no', '1. ```js\n   let a;\n   ```\n2. Now th']) {
+			assert.strictEqual(withBlockClosed(text), text);
+		}
+		assert.strictEqual(withBlockClosed('1. One:\n   ```js\n   let a;\n   ```\n\nThen:\n```js\nlet b;').slice(-4), '\n```');
 	});
 });

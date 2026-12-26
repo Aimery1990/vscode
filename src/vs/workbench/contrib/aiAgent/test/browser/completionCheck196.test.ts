@@ -3,7 +3,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { timeout } from '../../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IAgentCredential, IAgentCredentialService } from '../../../agentsManager/common/agentsManager.js';
 import { IToolData, IToolResult, ToolDataSource } from '../../../chat/common/tools/languageModelToolsService.js';
@@ -262,6 +263,15 @@ suite('CI-196 completion check, JSON resubmit, model ceiling, permission hint', 
 		// a failing check gives no hint and never throws
 		const failing = { ...deps, transport: new FakeLlmTransport([{ status: 500, error: 'down' }]) };
 		assert.strictEqual(await checkPermissionHint(failing, { ...card, goal: 'other goal' }), undefined);
+		// AI-37: the run it belongs to is stopped: nobody waits for it at the server
+		const stop = new CancellationTokenSource();
+		let ended = false;
+		const silent = { ...deps, transport: { request: (_o: unknown, token: CancellationToken) => new Promise<never>((_, reject) => { const l = token.onCancellationRequested(() => { l.dispose(); ended = true; reject(new Error('Canceled')); }); }) } };
+		const asked = checkPermissionHint(silent, { ...card, goal: 'one more goal' }, stop.token);
+		await timeout(5);
+		stop.cancel();
+		assert.deepStrictEqual([await asked, ended], [undefined, true]);
+		stop.dispose();
 		clearPermissionHintCache();
 	});
 });

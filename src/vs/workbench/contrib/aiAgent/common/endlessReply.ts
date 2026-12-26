@@ -53,6 +53,13 @@ const STRETCH: IStretch = { words: 4000, chars: 16_000 };
 const LONG_STRETCH: IStretch = { words: 4000, chars: 64_000 };
 /** So many blanks and empty lines in a row, with nothing in between. */
 const MOST_BLANKS = 16_000;
+/** At most so many rounds in a row that all have a slip. */
+const ROUNDS_HIDDEN = 8;
+/** So many characters are looked for to find the round before. */
+const WORDS_COMPARED = 60;
+/** So many of the places where they stand are looked at, and so many characters around each. */
+const PLACES = 100;
+const SAME_ENOUGH = 8000;
 /** One number in so many may be another one than a list that counts on would have. */
 const NUMBERS_OFF = 200;
 /** At most so many numbers come before the same place in the next round. */
@@ -64,6 +71,8 @@ const NUMBER = /^\p{N}/u;
 const LETTER = /^(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])[\p{L}\p{M}_]/u;
 /** A word (or a piece of a long one) that may go on in the next piece of the reply. */
 const goesOn = (word: string) => [...word].length < (NUMBER.test(word) ? 16 : LETTER.test(word) ? 32 : 0);
+/** A whole piece of a word without an end counts for as many words as it is long. */
+const wordsIn = (word: string) => goesOn(word) ? 1 : Math.max(1, word.length / 4);
 const BLANK = /^\s*$/;
 const BLANK_END = /\s*$/;
 /** What it repeats is shown from the end of the reply. */
@@ -95,16 +104,16 @@ function sampleOf(last: string): string {
 class Stretch {
 	private readonly seen = new Map<number, number>();
 	private readonly row: number[] = [];
-	/** For each word its characters; less than 0: it was new. */
-	private last: number[] = [];
+	private last: { readonly words: number; readonly chars: number; readonly isNew: boolean }[] = [];
 	private start = 0;
 	private fresh = 0;
+	private words = 0;
 	private chars = 0;
 
 	constructor(private readonly least: IStretch, private readonly compared: ICompared) { }
 
-	/** Whether nothing was new for the whole stretch, this word included. */
-	add(word: number, chars: number): boolean {
+	/** Whether nothing was new for the whole stretch, this word included; `words`: for how many it counts. */
+	add(word: number, chars: number, words: number): boolean {
 		this.row.push(word);
 		if (this.row.length > this.compared.inARow) {
 			this.row.shift();
@@ -113,24 +122,25 @@ class Stretch {
 		const before = this.seen.get(key) ?? 0;
 		this.seen.set(key, before + 1);
 		const isNew = before < TIMES_BEFORE;
-		this.last.push(isNew ? -chars : chars);
-		this.fresh += Number(isNew);
+		this.last.push({ words, chars, isNew });
+		this.fresh += isNew ? words : 0;
+		this.words += words;
 		this.chars += chars;
 		for (; ;) {
 			const oldest = this.last[this.start];
-			if (this.last.length - this.start <= this.least.words || this.chars - Math.abs(oldest) < this.least.chars) {
+			if (this.words - oldest.words < this.least.words || this.chars - oldest.chars < this.least.chars) {
 				break;
 			}
-			this.fresh -= Number(oldest < 0);
-			this.chars -= Math.abs(oldest);
+			this.fresh -= oldest.isNew ? oldest.words : 0;
+			this.words -= oldest.words;
+			this.chars -= oldest.chars;
 			this.start++;
 		}
 		if (this.start > 50_000) {
 			this.last = this.last.slice(this.start);
 			this.start = 0;
 		}
-		const words = this.last.length - this.start;
-		return words >= this.least.words && this.chars >= this.least.chars && this.fresh * this.compared.mostly <= words;
+		return this.words >= this.least.words && this.chars >= this.least.chars && this.fresh * this.compared.mostly <= this.words;
 	}
 }
 
@@ -180,10 +190,11 @@ class Part {
 				this.numbers.push(Number(word));
 			}
 			const says = hashOf(word);
-			round = !this.block && !!this.soon?.add(says, word.length) || round;
-			round = this.late.add(says, word.length) || round;
+			const words = wordsIn(word);
+			round = !this.block && !!this.soon?.add(says, word.length, words) || round;
+			round = this.late.add(says, word.length, words) || round;
 			// (to look at the numbers takes a moment: now and then is enough)
-			round = this.counting.add(isNumber ? 0 : says, word.length) && ++this.words % 500 === 0 && this.countsOn() || round;
+			round = this.counting.add(isNumber ? 0 : says, word.length, words) && ++this.words % 500 === 0 && this.countsOn() || round;
 		}
 		if (text.endsWith('\n')) {
 			this.block = blockAfter(this.line.trimEnd(), this.block);
@@ -208,22 +219,59 @@ class Part {
 	}
 }
 
-/** What a text said before it went round, with its round only once. A list that only counts on has no round: it stays as it is. */
+/**
+ * What a text said before it went round, with its round only once. A list that only counts on has no round: it stays as it
+ * is, and so does a text that only blanks followed: it was whole.
+ */
 function saidOnce(text: string): string {
 	const all = text.trimEnd();
-	// (a slip in its last words, and they are nowhere else)
-	for (let end = all.length; end > all.length / 2; end -= 500) {
-		const last = all.slice(Math.max(0, end - 200), end);
-		let from = all.indexOf(last);
-		const round = all.indexOf(last, from + 1) - from;
-		if (round > 0) {
-			while (from > 0 && all[from - 1] === all[from - 1 + round]) {
-				from--;
-			}
-			return all.slice(0, from + round).trimEnd();
+	if (text.length - all.length >= MOST_BLANKS) {
+		return all;
+	}
+	// (its last words may have a slip: a few places near its end are tried, and the one with the shortest round tells)
+	let found: { readonly round: number; readonly from: number } | undefined;
+	for (let end = all.length, tries = 0; end > all.length / 2 && tries < 8; end -= 500, tries++) {
+		const last = all.slice(Math.max(0, end - WORDS_COMPARED), end);
+		const round = roundAt(all, end - last.length, last, -1);
+		let from = end - last.length;
+		// (from its end: the same words may also stand far above it, in what is right. A slip may hide a few rounds)
+		for (let before = all.lastIndexOf(last, from - 1); from > 0 && before >= 0 && from - before <= ROUNDS_HIDDEN * round; before = all.lastIndexOf(last, from - 1)) {
+			from = before;
+		}
+		// (less than that: only a part of the round)
+		if (end - from >= STRETCH.chars / 2 && (!found || round < found.round || round === found.round && from < found.from)) {
+			found = { round, from };
 		}
 	}
-	return all;
+	if (!found) {
+		return all;
+	}
+	let from = found.from;
+	const first = roundAt(all, from, all.slice(from, from + WORDS_COMPARED), 1);
+	// (a slip in the first one)
+	const round = first > 2 * found.round ? found.round : first;
+	while (from > 0 && all[from - 1] === all[from - 1 + round]) {
+		from--;
+	}
+	return all.slice(0, from + round).trimEnd();
+}
+
+/**
+ * How long the round is at this place, where these words are: they may stand in it more than once, so it is the nearest
+ * place around which about as much is the same as anywhere. 0: they are nowhere else on that side.
+ */
+function roundAt(all: string, at: number, words: string, side: 1 | -1): number {
+	const next = (from: number) => side > 0 ? all.indexOf(words, from + 1) : from > 0 ? all.lastIndexOf(words, from - 1) : -1;
+	const places: { readonly round: number; readonly same: number }[] = [];
+	for (let other = next(at); other >= 0 && places.length < PLACES && (places.at(-1)?.same ?? 0) < SAME_ENOUGH; other = next(other)) {
+		let same = 0;
+		while (same < SAME_ENOUGH && all[at + side * same] !== undefined && all[at + side * same] === all[other + side * same]) {
+			same++;
+		}
+		places.push({ round: Math.abs(other - at), same });
+	}
+	const most = Math.max(...places.map(p => p.same));
+	return places.find(p => p.same * 3 >= most)?.round ?? 0;
 }
 
 /** Watches one reply of the model while it is written. */

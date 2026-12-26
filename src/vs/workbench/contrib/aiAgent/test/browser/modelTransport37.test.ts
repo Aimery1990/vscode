@@ -7,12 +7,13 @@ import { timeout } from '../../../../../base/common/async.js';
 import { bufferToStream, newWriteableBufferStream, VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../../base/common/errors.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AgentLoopEvent } from '../../common/agentLoop.js';
 import { runAgentLoop } from '../../browser/agentLoopEngine.js';
 import { ILlmTransport, readBody } from '../../browser/llmProviders/llmHttp.js';
-import { listAddress, PatientTransport } from '../../browser/llmProviders/modelTransport.js';
+import { hears, listAddress, PatientTransport } from '../../browser/llmProviders/modelTransport.js';
 
 const URL = 'http://127.0.0.1:1/v1/chat/completions';
 const KEY = 'sk-test-secret-key-1234567890';
@@ -65,7 +66,7 @@ suite('AI-37 a model that gives no sign of life', () => {
 				}, ++seen.requests);
 			})
 		};
-		return { seen, transport: new PatientTransport(inner, PATIENCE) };
+		return { seen, inner, transport: new PatientTransport(inner, PATIENCE) };
 	};
 	const read = async (transport: ILlmTransport, token: CancellationToken = CancellationToken.None) => readBody(await transport.request({ type: 'POST', url: URL, headers: { Authorization: `Bearer ${KEY}` }, data: '{}', callSite: 'test' }, token), token);
 
@@ -113,6 +114,36 @@ suite('AI-37 a model that gives no sign of life', () => {
 		}, () => undefined);
 		const both = await Promise.all([read(transport), read(transport)]);
 		assert.deepStrictEqual([both.every(t => t.endsWith(words('Done.', true))), seen.ended, seen.asks > PATIENCE.unanswered], [true, 0, true], `${seen.asks} questions`);
+	});
+
+	test('the windows tell each other which server writes to them, now and then: a request of another window that waits its turn there goes on', async () => {
+		const told: string[] = [];
+		const { inner } = serverOf(async write => {
+			for (let i = 0; i < 20; i++) {
+				await timeout(2);
+				write(words(`${i} `));
+			}
+			write(words('Done.', true), true);
+		}, () => undefined);
+		await read(new PatientTransport(inner, PATIENCE, { onDidReceiveData: Event.None, postData: server => told.push(server) }));
+		assert.deepStrictEqual(told, ['http://127.0.0.1:1/v1/models']);
+		// (what the other window hears; its own requests get nothing meanwhile)
+		await timeout(PATIENCE.quietMs + PATIENCE.answerMs);
+		const waits = serverOf(async write => { await timeout(250); write(words('Done.', true), true); }, () => undefined);
+		const others = new Emitter<string>();
+		const heard = others.event(hears);
+		let over = false;
+		const tells = (async () => {
+			for (; !over; await timeout(5)) {
+				others.fire(told[0]);
+			}
+		})();
+		assert.strictEqual(await read(waits.transport), words('Done.', true));
+		over = true;
+		await tells;
+		heard.dispose();
+		others.dispose();
+		assert.ok(waits.seen.asks > PATIENCE.unanswered && !waits.seen.ended, `${waits.seen.asks} questions`);
 	});
 
 	test('a reply that had begun and does not go on, though the server is there: it ends, but only after much longer', async () => {

@@ -22,8 +22,8 @@ export function blockAfter(line: string, open: string): string {
 	return mark.startsWith('`') && rest.includes('`') ? '' : mark;
 }
 
-/** The text with its last block of code closed. */
+/** The text with its last block of code closed. One that is not at the beginning of its line stands in a list, and ends with it: a mark under it would open a new one. */
 export function withBlockClosed(text: string): string {
-	const open = text.split(/\r?\n/).reduce((before, line) => blockAfter(line, before), '');
+	const open = text.split(/\r?\n/).reduce((before, line) => !before && line.startsWith(' ') ? '' : blockAfter(line, before), '');
 	return open ? `${text}\n${open}` : text;
 }

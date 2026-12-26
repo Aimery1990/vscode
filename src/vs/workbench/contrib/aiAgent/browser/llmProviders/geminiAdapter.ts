@@ -151,7 +151,7 @@ export class GeminiAdapter implements ILlmAdapter {
 		/** The server broke off while it wrote, and says so in the reply. */
 		let brokeOff: Error | undefined;
 		const parser = new SseParser(json => {
-			brokeOff ??= json.error ? errorInReply(json.error, 'GEMINI API') : undefined;
+			brokeOff ??= errorInReply(json.error, 'GEMINI API');
 			const usage = json.usageMetadata as { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number; cachedContentTokenCount?: number } | undefined;
 			if (usage) {
 				input = usage.promptTokenCount ?? input;

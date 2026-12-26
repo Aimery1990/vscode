@@ -101,6 +101,7 @@ import { AiAgentPermissionId } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { createAiAgentRunToolInvoker, getAiAgentRunToolHost } from './aiAgentRunTools.js';
 import { ILlmTransport } from '../../aiAgent/browser/llmProviders/llmHttp.js';
 import { modelTransport } from '../../aiAgent/browser/llmProviders/modelTransport.js';
+import { otherWindows } from '../../aiAgent/browser/llmProviders/otherWindows.js';
 import { aiAgentValueForGoal, unresolvedCardTitles } from '../../aiAgent/common/aiAgentGoalValues.js';
 import { ISubWorkflowInvocationResult, IWorkflowExecutionService } from '../common/workflowExecutionService.js';
 import { mainWindow } from '../../../../base/browser/window.js';
@@ -6843,7 +6844,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		}
 		return this.instantiationService.invokeFunction(accessor => {
 			try {
-				return modelTransport(accessor.get(IMainProcessService).getChannel('request'));
+				return modelTransport(accessor.get(IMainProcessService).getChannel('request'), otherWindows());
 			} catch {
 				return accessor.get(IRequestService);
 			}
@@ -7132,7 +7133,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		void checkPermissionHint({ credentials: services.credentials, transport: this._aiAgentTransport(), priceOf }, {
 			goal: config.agentGoal, rules: config.agentInstructions, tools: config.agentTools,
 			credentialId: config.targetCredentialId, providerId: config.targetProvider, modelId: config.targetModel, auto: config.agentAutoModel
-		});
+		}, cts.token);
 		// CI-254: every step goes into a log file next to the ticket (or the workflow) while the card runs
 		const logPlace = this._aiAgentRunLogPlace(field.id || fieldLabel, where);
 		const runLog = logPlace && !aiAgentLiveRuns.isRunning(where.cardKey) ? new AiAgentRunLogWriter(logPlace.base, logPlace.folder, !!resume, this.fileService, this.logService, logProtection) : undefined;
