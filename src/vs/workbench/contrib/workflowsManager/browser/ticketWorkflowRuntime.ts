@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { hasKey } from '../../../../base/common/types.js';
 import type { CopyRead, TicketCopySource } from '../../aiAgent/common/copyValue.js';
 import { PROTECTED_WAIT_SETTING, protectedWaitMsOf } from '../../aiAgent/common/agentProtection.js';
 import { notRunHead, notRunOf } from '../../aiAgent/common/notRun.js';
@@ -75,7 +76,8 @@ import { ITerminalService } from '../../terminal/browser/terminal.js';
 import { ISubWorkflowDefinition, hasWorkflowProperty, isWorkflowRecord } from '../common/workflowExecutionModel.js';
 import { buildDynamicListContextValue } from '../common/dynamicListValue.js';
 import { publishStoredComponentResults, ticketRunDescription, ticketRunOriginOf, ticketRunTitle } from '../common/ticketRunContext.js';
-import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain, withAiRunLimit } from '../common/subWorkflowCallGraph.js';
+import { describeRunWait, endedOrWaiting, noteCallersOfRun, runWaitMessage, waitsOfAiCall } from '../common/runWaits.js';
+import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain, aiOnlyCallChain, gateOwnersOf, withAiCall, withAiRunLimit } from '../common/subWorkflowCallGraph.js';
 import { IRunTerminal, LimitedTerminal, ONLY_OWN_FILES } from './limitedTerminal.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
 import { AI_AGENT_TOOLS_VERSION, foldersAfterAlways, aiAgentAllowedFolders, aiAgentReadFolders, aiAgentLimitsSetByCard, aiAgentValueAfterRun, effectiveAiAgentConfig, aiAgentRunSettingsMismatch, aiAgentRunSettingsOf, cardAiAgentConfig, failedAiAgentRunRecord, freestyleAiAgentSettings, hasCredentialReference, IAiAgentConfig, IAiAgentRunRecord, IAiAgentRunSettings, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
@@ -506,6 +508,8 @@ export interface IPythonScriptRunOptions {
 	readonly token?: CancellationToken;
 	/** CI-276: an AI started the run: the script runs inside its limit. */
 	readonly ai?: ILimitedStart;
+	/** CI-278: the run the script belongs to: a button in a ticket the script runs holds that run up. */
+	readonly startedBy?: Pick<ISubWorkflowCallChain, 'aiCallId' | 'runIds'>;
 }
 
 export interface IVirtualEnvResult {
@@ -2051,6 +2055,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					});
 					// CI-276: tickets that run after this one keep its limit (ticketAutoRunner.ts)
 					limitsOfTicketRuns.set(activityRunId, options.callChain?.aiLimit);
+					noteCallersOfRun(activityRunId, options.callChain); // CI-278
 				} catch (err) {
 					this.logService.warn('[TicketWorkflowRuntime] could not report the run start', err);
 				}
@@ -2930,7 +2935,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							this.logService.info(`[TicketWorkflowRuntime] Executing Python primitive '${fieldLabel}'...`);
 							const execResult = await this.executePythonScript(wsUri, ticketUri, pythonPath, interpolatedCode, contextVariables, externalScripts, runOrigin, {
 								timeLimitSec: pickPythonTimeLimitSetting(ticketTimeLimit, field.pythonTimeoutSec),
-								ai: limitedStart(options.callChain?.aiLimit, `Run the Python script "${fieldLabel}" of ticket ${ticketResult.ticketId}`)
+								ai: limitedStart(options.callChain?.aiLimit, `Run the Python script "${fieldLabel}" of ticket ${ticketResult.ticketId}`),
+								startedBy: options.callChain
 							});
 
 							// CI-72: the output is OUTPUT (or set_output / RESULT), None (null) when the script does not set it;
@@ -3147,6 +3153,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 								workflowRunId: options.humanDecisionContext?.workflowRunId,
 								workflowNodeId: options.humanDecisionContext?.workflowNodeId,
 								workflowNodeLabel: options.humanDecisionContext?.workflowNodeLabel,
+								...gateOwnersOf(options.callChain),
+								...(activityRunId ? { runRecordId: activityRunId } : {}),
 								// CI-145: the card's "Let the AI press these buttons" (default off)
 								allowAiPress: field.allowAiPress === true,
 								waitingPrompt: resolveWaitingPrompt(field.waitingPrompt, text => this._interpolateVariables(text, contextVariables))
@@ -3546,6 +3554,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 										workflowRunId: options.humanDecisionContext?.workflowRunId,
 										workflowNodeId: options.humanDecisionContext?.workflowNodeId,
 										workflowNodeLabel: options.humanDecisionContext?.workflowNodeLabel,
+										...gateOwnersOf(options.callChain),
+										...(activityRunId ? { runRecordId: activityRunId } : {}),
 										waitingPrompt,
 										detailLines: dbWritePlan.statements
 									}, isCancelled, this._stopRunAtGate(options.humanDecisionContext));
@@ -4693,7 +4703,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				case 'python': {
 					const rawCode = field.pythonCode || field.defaultValue || field.defaultContent || '';
 					const interpolatedCode = this._interpolateVariables(rawCode, contextVariables);
-					const pyRes = await this.executePythonScript(wsUri, workUri, field.pythonPath || '', interpolatedCode, contextVariables, field.externalScripts, { by: 'Workflow' }, { timeLimitSec: field.pythonTimeoutSec, ...(runFolderUri ? { runFolderUri } : {}), ...(aiOptions?.token ? { token: aiOptions.token } : {}), ai: ai(`Run the Python script "${fieldLabel}"`) });
+					const pyRes = await this.executePythonScript(wsUri, workUri, field.pythonPath || '', interpolatedCode, contextVariables, field.externalScripts, { by: 'Workflow' }, { timeLimitSec: field.pythonTimeoutSec, ...(runFolderUri ? { runFolderUri } : {}), ...(aiOptions?.token ? { token: aiOptions.token } : {}), ai: ai(`Run the Python script "${fieldLabel}"`), startedBy: callChain });
 					// CI-153: keep the full output (shortened only for display)
 					const fullPyOutput = pyRes.output || '(Script pipeline completed with no stdout/stderr output)';
 					field.pythonOutput = fullPyOutput;
@@ -4744,6 +4754,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							workflowRunId: humanDecisionContext?.workflowRunId,
 							workflowNodeId: humanDecisionContext?.workflowNodeId,
 							workflowNodeLabel: humanDecisionContext?.workflowNodeLabel,
+							...gateOwnersOf(callChain),
 							waitingPrompt: tableDbWriteWaitingPrompt(nodeDbWritePlan.summary),
 							detailLines: nodeDbWritePlan.statements
 						}, () => this._cancelEpoch !== startEpoch, this._stopRunAtGate(humanDecisionContext));
@@ -5156,6 +5167,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						workflowRunId: humanDecisionContext?.workflowRunId,
 						workflowNodeId: humanDecisionContext?.workflowNodeId,
 						workflowNodeLabel: humanDecisionContext?.workflowNodeLabel,
+						...gateOwnersOf(callChain),
 						// CI-145: the card's "Let the AI press these buttons" (default off)
 						allowAiPress: field.allowAiPress === true,
 						waitingPrompt: resolveWaitingPrompt(field.waitingPrompt, text => this._interpolateVariables(text, contextVariables))
@@ -5387,8 +5399,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						workspaceUri: wsUri,
 						ticketIdOrPath: String(resolvedTarget || ''),
 						inputParams: resolvedParams,
-						// CI-276: the ticket keeps the limit of the AI that started this run
-						...(callChain?.aiLimit ? { callChain: withAiRunLimit(createSubWorkflowCallChain(), callChain.aiLimit) } : {}),
+						// CI-276 / CI-278: the ticket keeps the limit and the call of the AI that started this run
+						...(aiOnlyCallChain(callChain) ? { callChain: aiOnlyCallChain(callChain) } : {}),
+						// CI-278: a button in that ticket shows on this node, like for the other ways a node runs a ticket
+						...(humanDecisionContext ? { humanDecisionContext } : {}),
 						runBy: 'Workflow'
 					});
 					stepOutput = runTicketRes;
@@ -6948,7 +6962,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			label: `AI Agent '${fieldLabel}'${where.ticket ? ` of ${where.ticket.id}` : ''}`
 		});
 		const host = getAiAgentRunToolHost();
-		const runTools = (chain: ISubWorkflowCallChain) => host ? createAiAgentRunToolInvoker({ runtime: this, executionService: host.executionService, resolver: host.resolver, runWithChildren: host.runWithChildren }, chain, config.agentTools.includes('commands.run')) : undefined;
+		const runTools = (chain: ISubWorkflowCallChain) => host ? createAiAgentRunToolInvoker({ runtime: this, executionService: host.executionService, resolver: host.resolver, runWithChildren: host.runWithChildren, waits: host.waits }, chain, config.agentTools.includes('commands.run')) : undefined;
 		// CI-167: the workspace code also for a workflow node (no ticket): the agent stays in its own workspace
 		let wsCode = where.ticket ? where.ticket.id.replace(/-\d+$/, '') : undefined;
 		if (!wsCode && wsUri) {
@@ -8538,7 +8552,17 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const workDir = URI.file(request.workDir || request.workspaceFolder || '/');
 		const ws = request.workspaceFolder ? URI.file(request.workspaceFolder) : workDir;
 		const contextVariables: Record<string, unknown> = { ...request.inputs };
-		const res = await this.executeNodeComponent(ws, workDir, field, contextVariables, undefined, request.limit ? withAiRunLimit(createSubWorkflowCallChain(), request.limit) : undefined, undefined, { aiApprovedShell: true, token: request.token });
+		// CI-278: a ticket the component runs (Run Tickets, Python RUN_TICKETS) may stop at a button only a person presses
+		const callId = generateUuid();
+		const waits = this._getHumanDecisionService();
+		const startedAt = Date.now();
+		const running = this.executeNodeComponent(ws, workDir, field, contextVariables, undefined, withAiCall(withAiRunLimit(createSubWorkflowCallChain(), request.limit), callId), undefined, { aiApprovedShell: true, token: request.token });
+		const first = waits ? await endedOrWaiting(running, waits, () => waitsOfAiCall(waits, callId)) : { ended: await running };
+		if (hasKey(first, { waiting: true })) {
+			const waitingFor = first.waiting.map(describeRunWait);
+			return { status: 'success', output: { finished: false, message: runWaitMessage(`the ticket run of '${request.label}'`, waitingFor), waitingFor }, durationMs: Date.now() - startedAt };
+		}
+		const res = first.ended;
 		const details = res.details ? { ...res.details } : undefined;
 		const log = typeof field.lastExecutionLog === 'string' ? field.lastExecutionLog : (typeof details?.logs === 'string' ? details.logs : (typeof details?.commandLogs === 'string' ? details.commandLogs : undefined));
 		return { status: res.status, output: res.output, error: res.error, durationMs: res.durationMs, ...(log ? { log } : {}), ...(details ? { details } : {}) };
@@ -9671,7 +9695,8 @@ atexit.register(_anyagent_capture_exit_output)
 			let rpcPollTimer: number | null = null;
 			let rpcInFlight = false;
 			// CI-276: tickets the script runs keep the limit of the AI that started it
-			const aiChain = options?.ai ? { callChain: withAiRunLimit(createSubWorkflowCallChain(), options.ai.limit) } : {};
+			const aiCallChain = aiOnlyCallChain({ ...options?.startedBy, aiLimit: options?.ai?.limit });
+			const aiChain = aiCallChain ? { callChain: aiCallChain } : {};
 			if (needsHostRpc) {
 				rpcPollTimer = mainWindow.setInterval(async () => {
 					if (rpcInFlight || finished) {

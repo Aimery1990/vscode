@@ -7,6 +7,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { ILanguageModelToolsService, IToolData, IToolImpl } from '../../../chat/common/tools/languageModelToolsService.js';
 import { IWorkflowExecutionService } from '../../common/workflowExecutionService.js';
+import { IHumanDecisionService } from '../../common/humanDecision.js';
 import { ITicketWorkflowRuntimeService } from '../ticketWorkflowRuntime.js';
 import { TicketDataEngine } from '../../../workspacesExplorer/browser/tools/ticketDataEngine.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
@@ -44,12 +45,13 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
 		@IWorkflowExecutionService executionService: IWorkflowExecutionService,
 		@ITicketWorkflowRuntimeService ticketRuntimeService: ITicketWorkflowRuntimeService,
-		@IInstantiationService instantiationService: IInstantiationService
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IHumanDecisionService humanDecisionService: IHumanDecisionService
 	) {
 		super();
 
-		const executeTool = new ExecuteWorkflowTool(executionService);
-		const stateTool = new GetWorkflowStateTool(executionService);
+		const executeTool = new ExecuteWorkflowTool(executionService, humanDecisionService);
+		const stateTool = new GetWorkflowStateTool(executionService, humanDecisionService);
 		const resumeTool = new ResumeWorkflowStepTool(executionService);
 		const stopTool = new StopWorkflowTool(executionService);
 
@@ -63,18 +65,19 @@ export class WorkflowToolsContribution extends Disposable implements IWorkbenchC
 			workspacesExplorerService: accessor.get(IWorkspacesExplorerService),
 			customModulesService: accessor.get(ICustomModulesService),
 			logService: accessor.get(ILogService)
-		}, { workspaceUri: args.workspaceUri, folder: args.folder, runBy: 'AI Agent', runByName: args.runByName, rootInputParams: args.inputParams })));
+		}, { workspaceUri: args.workspaceUri, folder: args.folder, runBy: 'AI Agent', runByName: args.runByName, rootInputParams: args.inputParams, ...(args.aiCallId ? { ai: { callId: args.aiCallId, waits: humanDecisionService } } : {}) })), humanDecisionService);
 		// CI-141: an AI Agent card's run tools: the same tools, with the agent's call chain on every run they start
 		const ticketEngine = instantiationService.createInstance(TicketDataEngine);
 		this._register(setAiAgentRunToolHost({
 			executionService,
 			resolver: ticketEngine,
+			waits: humanDecisionService,
 			runWithChildren: chainedRuntime => args => instantiationService.invokeFunction(accessor => runTicketWithChildren(chainedRuntime, {
 				fileService: accessor.get(IFileService),
 				workspacesExplorerService: accessor.get(IWorkspacesExplorerService),
 				customModulesService: accessor.get(ICustomModulesService),
 				logService: accessor.get(ILogService)
-			}, { workspaceUri: args.workspaceUri, folder: args.folder, runBy: 'AI Agent', runByName: args.runByName, rootInputParams: args.inputParams }))
+			}, { workspaceUri: args.workspaceUri, folder: args.folder, runBy: 'AI Agent', runByName: args.runByName, rootInputParams: args.inputParams, ...(args.aiCallId ? { ai: { callId: args.aiCallId, waits: humanDecisionService } } : {}) }))
 		}));
 		const getCatalogTool = new GetPrimitivesCatalogTool(ticketRuntimeService);
 		const getTicketsTool = new GetTicketsTool(ticketRuntimeService);

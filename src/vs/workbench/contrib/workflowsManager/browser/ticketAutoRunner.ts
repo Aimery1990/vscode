@@ -9,6 +9,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IAiRunLimit, limitsOfTicketRuns } from '../../aiAgent/common/aiRunLimit.js';
+import { takeCallersOfRun } from '../common/runWaits.js';
 import { createSubWorkflowCallChain, withAiRunLimit } from '../common/subWorkflowCallGraph.js';
 import { IWorkspaceTicket, TicketRelationOps } from '../../workspacesExplorer/browser/ticketRelationOps.js';
 import { autoRunByName, decideAutoRun, IAutoRunGroup, IAutoRunMember, readRunAfterChildren, readRunAfterDependencies } from '../../workspacesExplorer/common/ticketAutoRun.js';
@@ -61,12 +62,13 @@ export class TicketAutoRunner extends Disposable implements IWorkbenchContributi
 			// CI-276: the limit of this very run; the same ticket may run more than once at the same time, or have moved
 			const limit = limitsOfTicketRuns.get(e.run.runId);
 			limitsOfTicketRuns.set(e.run.runId, undefined);
+			const callers = takeCallersOfRun(e.run.runId);
 			const round = this._rounds.get(key) ?? [e.run.ticketId.toUpperCase()];
 			this._rounds.delete(key);
 			if (e.outcome !== 'succeeded') {
 				return;
 			}
-			this._queue = this._queue.then(() => this._onPassed(e, round, limit)).catch(err => this._log.warn('[TicketAutoRun] Failed to check the tickets waiting on a run:', err));
+			this._queue = this._queue.then(() => this._onPassed(e, round, limit, callers)).catch(err => this._log.warn('[TicketAutoRun] Failed to check the tickets waiting on a run:', err));
 		}));
 	}
 
@@ -75,7 +77,7 @@ export class TicketAutoRunner extends Disposable implements IWorkbenchContributi
 		return this._queue;
 	}
 
-	private async _onPassed(e: ITicketRunStateChange, round: readonly string[], limit: IAiRunLimit | undefined): Promise<void> {
+	private async _onPassed(e: ITicketRunStateChange, ownRound: readonly string[], limit: IAiRunLimit | undefined, callers: readonly string[]): Promise<void> {
 		const folder = URI.parse(ticketRunKey(e.ticketUri));
 		const root = await this._ops.workspaceRootOf(folder);
 		if (!root) {
@@ -87,6 +89,10 @@ export class TicketAutoRunner extends Disposable implements IWorkbenchContributi
 		if (!source || source.isWorkspaceRoot) {
 			return;
 		}
+		// CI-278: the tickets whose AI started this run belong to its round: their AI ended while the run waited for a person,
+		// and starting them again would start this run again
+		const callerIds = all.filter(t => callers.includes(t.id.toUpperCase()) || callers.includes(ticketRunKey(t.folderUri))).map(t => t.id.toUpperCase());
+		const round = [...callerIds.filter(id => !ownRound.includes(id)), ...ownRound];
 		const resolver = (from: IWorkspaceTicket) => {
 			const local = all.filter(t => isEqual(t.workspaceRoot, from.workspaceRoot));
 			const others = all.filter(t => !isEqual(t.workspaceRoot, from.workspaceRoot));

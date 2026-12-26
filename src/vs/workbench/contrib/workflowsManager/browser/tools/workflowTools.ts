@@ -2,16 +2,22 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { hasKey } from '../../../../../base/common/types.js';
+import { disposableTimeout, IntervalTimer, raceCancellation, raceTimeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
 import { IWorkflowExecutionService } from '../../common/workflowExecutionService.js';
 import { IWorkflowExecutionRun } from '../../common/workflowExecutionModel.js';
-import { AI_CALLER_PARAM } from '../../common/humanDecision.js';
+import { AI_CALLER_PARAM, IPendingHumanDecision } from '../../common/humanDecision.js';
+import { describeRunWait, endedOrWaiting, IHumanWaits, IRunWait, runWaitMessage, waitsOfAiCall, waitsOfWorkflowRun } from '../../common/runWaits.js';
+import { createSubWorkflowCallChain, withAiCall } from '../../common/subWorkflowCallGraph.js';
 import { ITicketGetResult, ITicketWorkflowRuntimeService } from '../ticketWorkflowRuntime.js';
 import { describeRunWithChildrenSummary, IRunWithChildrenSummary } from '../../common/ticketRunWithChildren.js';
+import { WORKFLOW_NODE_STEP_TYPE } from '../../common/workflowTicketRun.js';
 import { countStepOutcomes, describeStepCounts, stepSkipReason } from '../../common/stepOutcome.js';
 import { removedParentPathError } from '../../../workspacesExplorer/common/ticketRelations.js';
 import { GET_TICKET_TOP_LEVEL_FIELDS, GET_TICKETS_NO_FILTER_ERROR, pickTicketField, ticketFieldItem, unknownTicketFieldError } from '../../common/ticketFieldPick.js';
@@ -92,7 +98,8 @@ export function normalizeWorkflowUri(raw: unknown): { readonly ok: true; readonl
 export class ExecuteWorkflowTool implements IToolImpl {
 	constructor(
 		// CI-141: only these two (an AI Agent card passes a wrapper that adds its call chain)
-		private readonly executionService: Pick<IWorkflowExecutionService, 'executeWorkflow' | 'getActiveRun'>
+		private readonly executionService: Pick<IWorkflowExecutionService, 'executeWorkflow' | 'getActiveRun'>,
+		private readonly waits?: IHumanWaits
 	) { }
 
 	getToolData(): IToolData {
@@ -103,7 +110,7 @@ export class ExecuteWorkflowTool implements IToolImpl {
 			userDescription: localize('workflow.tool.execute.userDescription', "Start running an AnyAgent flowchart workflow"),
 			modelDescription: 'Start a run of a visual flowchart workflow (from its Start / entry node, like the Run button of the workflow editor). '
 				+ `workflow_uri: ${WORKFLOW_URI_FORMS}; a workflow name or a workspace-relative path is an error (find the folder with GET_TICKETS ticket_type "workflow" and use its entityUri). `
-				+ 'It RETURNS AS SOON AS THE RUN HAS STARTED, in every mode; it never waits for the end. The returned status is normally "running"; poll anyagent_get_workflow_state with the returned runId for progress and the final status (completed, failed, stopped, waiting_human, paused). '
+				+ 'It RETURNS AS SOON AS THE RUN HAS STARTED, in every mode; it never waits for the end. The returned status is normally "running"; call anyagent_get_workflow_state with the returned runId: that tool waits by itself until the run ends or needs a person. A run that waits for a person stays open: tell the user which button to press, do not start it again. '
 				+ 'Modes: standard = run once from start to end; daemon = run the whole flow again every 10 seconds until anyagent_stop_workflow; step = pause (status "paused") before each node, continue with anyagent_resume_workflow_step. Any other mode is an error. '
 				+ 'If the workflow already has a run that is running or waiting for a person, NO new run starts: that run is returned with startedNewRun: false (mode and initial_inputs are not applied).',
 			source: ToolDataSource.Internal,
@@ -160,6 +167,8 @@ export class ExecuteWorkflowTool implements IToolImpl {
 				initialInputs: initial_inputs ?? undefined
 			});
 			const startedNewRun = !(before && before.runId === run.runId);
+			// CI-278: a run in progress that waits for a person: who has to press what
+			const waitingFor = this.waits ? waitsOfWorkflowRun(this.waits, run.runId).map(describeRunWait) : [];
 
 			return toolResult({
 				runId: run.runId,
@@ -173,8 +182,9 @@ export class ExecuteWorkflowTool implements IToolImpl {
 				...(run.runFolderUri ? { runFolder: URI.parse(run.runFolderUri).fsPath } : {}),
 				visitedNodeIds: run.visitedNodeIds,
 				contextVariables: run.contextVariables,
+				...(waitingFor.length ? { waitingFor, message: runWaitMessage(`the workflow run ${run.runId}`, waitingFor) } : {}),
 				note: startedNewRun
-					? 'The run has started and goes on in the background; call anyagent_get_workflow_state with this runId for its progress and final status.'
+					? 'The run has started and goes on in the background; call anyagent_get_workflow_state with this runId: it waits by itself until the run ends or needs a person.'
 					: `The workflow already had a run in progress (status ${run.status}); no new run was started, and mode / initial_inputs were not applied. Stop it with anyagent_stop_workflow first to start a new one.`
 			}, startedNewRun
 				? `Workflow '${run.workflowName}' started with Run ID: ${run.runId} (Status: ${run.status})`
@@ -188,10 +198,66 @@ export class ExecuteWorkflowTool implements IToolImpl {
 // -------------------------------------------------------------
 // 2. anyagent_get_workflow_state
 // -------------------------------------------------------------
+
+/** CI-278: how long anyagent_get_workflow_state waits for a run that is still going (seconds). */
+export const WORKFLOW_STATE_WAIT_DEFAULT_SECONDS = 120;
+export const WORKFLOW_STATE_WAIT_MAX_SECONDS = 600;
+/** A run that was reset or removed fires no event for its ID: it is looked at again this often. */
+const WORKFLOW_STATE_LOOK_AGAIN_MS = 2000;
+/** The end of a run (its Status change, its saved state) follows its last status at once; never waited for longer. */
+const WORKFLOW_STATE_END_MS = 5000;
+
+/** CI-278: the wait_seconds of a call: the default when it is left out, at most the maximum; undefined = not a number. */
+export function workflowStateWaitSeconds(raw: unknown): number | undefined {
+	if (raw === undefined || raw === null || raw === '') {
+		return WORKFLOW_STATE_WAIT_DEFAULT_SECONDS;
+	}
+	const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : NaN;
+	return Number.isFinite(n) && n >= 0 ? Math.min(n, WORKFLOW_STATE_WAIT_MAX_SECONDS) : undefined;
+}
+
 export class GetWorkflowStateTool implements IToolImpl {
 	constructor(
-		private readonly executionService: IWorkflowExecutionService
+		private readonly executionService: IWorkflowExecutionService,
+		private readonly waits?: IHumanWaits
 	) { }
+
+	private waitsOf(run: IWorkflowExecutionRun): readonly IPendingHumanDecision[] {
+		return this.waits ? waitsOfWorkflowRun(this.waits, run.runId) : [];
+	}
+
+	/** Waits while the run goes on by itself: until it ends, stops, is paused, needs a person, `seconds` passed or Stop. */
+	private async waitWhileRunning(run: IWorkflowExecutionRun, seconds: number, token: CancellationToken): Promise<IWorkflowExecutionRun> {
+		const now = () => this.executionService.getRun(run.runId);
+		const goesOn = () => now()?.status === 'running' && !this.waitsOf(run).length;
+		if (seconds > 0 && goesOn() && !token.isCancellationRequested) {
+			const store = new DisposableStore();
+			try {
+				await new Promise<void>(resolve => {
+					const look = () => {
+						if (!goesOn()) {
+							resolve();
+						}
+					};
+					store.add(this.executionService.onDidChangeRunState(look));
+					if (this.waits) {
+						store.add(this.waits.onDidChange(look));
+					}
+					store.add(token.onCancellationRequested(() => resolve()));
+					store.add(disposableTimeout(() => resolve(), seconds * 1000));
+					const again = store.add(new IntervalTimer());
+					again.cancelAndSet(look, WORKFLOW_STATE_LOOK_AGAIN_MS);
+				});
+			} finally {
+				store.dispose();
+			}
+			const status = now()?.status;
+			if (status === 'completed' || status === 'failed' || status === 'stopped') {
+				await raceCancellation(raceTimeout(this.executionService.whenRunEnded(run.runId), WORKFLOW_STATE_END_MS), token);
+			}
+		}
+		return now() ?? run;
+	}
 
 	getToolData(): IToolData {
 		return {
@@ -199,7 +265,10 @@ export class GetWorkflowStateTool implements IToolImpl {
 			toolReferenceName: 'getWorkflowState',
 			displayName: localize('workflow.tool.state.displayName', "Get Workflow State"),
 			userDescription: localize('workflow.tool.state.userDescription', "Get execution state, current node, logs, and human approval prompts of a workflow"),
-			modelDescription: 'Retrieve the status, current node, node states, visited nodes, the last 15 log lines and the variables of ONE workflow run. Give run_id (from anyagent_execute_workflow) or workflow_uri, or both. '
+			modelDescription: `While the run is going, this tool waits by itself: it returns as soon as the run ends, fails, is stopped or paused, or waits for a person, and after wait_seconds at the latest (default ${WORKFLOW_STATE_WAIT_DEFAULT_SECONDS}, at most ${WORKFLOW_STATE_WAIT_MAX_SECONDS}; 0 = the state right now). To wait for a long run, call it with a large wait_seconds instead of asking again and again. `
+				+ 'When the run waits for a person, the result has waitingFor (node, card, buttons) and message: tell the user, and do not keep asking; the run goes on when the button is pressed. '
+				+ 'When it is still running after the wait, you get its progress only (no node states or variables; wait_seconds 0 gives everything). '
+				+ 'Retrieve the status, current node, node states, visited nodes, the last 15 log lines and the variables of ONE workflow run. Give run_id (from anyagent_execute_workflow) or workflow_uri, or both. '
 				+ 'run_id given: exactly that run; an unknown run_id is an error (it never falls back to another run). Both given: the run must belong to that workflow, otherwise it is an error. '
 				+ 'Only workflow_uri: the workflow\'s latest run (the one its editor shows: the most recently started run, also after an app restart), whatever its status (running, paused, waiting_human, completed, failed or stopped); no run at all is an error. '
 				+ `workflow_uri accepts ${WORKFLOW_URI_FORMS}, like anyagent_execute_workflow.`,
@@ -216,6 +285,10 @@ export class GetWorkflowStateTool implements IToolImpl {
 					workflow_uri: {
 						type: 'string',
 						description: 'The workflow (file:// URI or absolute path). Alone: its latest run. With run_id: a check that the run belongs to this workflow (a mismatch is an error).'
+					},
+					wait_seconds: {
+						type: 'number',
+						description: `How long to wait at most while the run is going, in seconds. Default ${WORKFLOW_STATE_WAIT_DEFAULT_SECONDS}, at most ${WORKFLOW_STATE_WAIT_MAX_SECONDS} (a larger number counts as ${WORKFLOW_STATE_WAIT_MAX_SECONDS}). 0: do not wait, return the state now (use it when the user only asks how the run is going).`
 					}
 				}
 			}
@@ -229,9 +302,13 @@ export class GetWorkflowStateTool implements IToolImpl {
 		};
 	}
 
-	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
+	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, token: CancellationToken): Promise<IToolResult> {
 		try {
-			const { run_id, workflow_uri } = invocation.parameters || {};
+			const { run_id, workflow_uri, wait_seconds } = invocation.parameters || {};
+			const waitSeconds = workflowStateWaitSeconds(wait_seconds);
+			if (waitSeconds === undefined) {
+				return toolError(`'wait_seconds' must be a number of seconds from 0 to ${WORKFLOW_STATE_WAIT_MAX_SECONDS}, not '${String(wait_seconds)}'.`);
+			}
 			const runId = typeof run_id === 'string' ? run_id.trim() : '';
 			const hasUri = typeof workflow_uri === 'string' && workflow_uri.trim() !== '';
 			if (!runId && !hasUri) {
@@ -271,22 +348,41 @@ export class GetWorkflowStateTool implements IToolImpl {
 				}
 			}
 
+			const waitedFrom = Date.now();
+			run = await this.waitWhileRunning(run, waitSeconds, token);
+			const waitedSeconds = Math.round((Date.now() - waitedFrom) / 1000);
+			if (token.isCancellationRequested) {
+				return toolError(`Stopped waiting for run ${run.runId} (status ${run.status}); the run itself was not stopped.`);
+			}
+			const waitingFor = this.waitsOf(run).map(describeRunWait);
+			// CI-278: still going after a wait: its progress only (the variables and node outputs of a run can be very long)
+			const stillRunning = run.status === 'running' && !waitingFor.length && waitSeconds > 0;
+			const states = Object.values(run.nodeStates || {}).filter(st => !!st);
+
 			return toolResult({
 				runId: run.runId,
 				workflowUri: run.workflowUri,
 				workflowName: run.workflowName,
 				status: run.status,
+				...(waitingFor.length ? { finished: false, message: runWaitMessage(`the workflow run ${run.runId}`, waitingFor), waitingFor } : {}),
+				...(stillRunning ? { note: `Still running after ${waitedSeconds} s of waiting. Call this tool again to go on waiting (wait_seconds up to ${WORKFLOW_STATE_WAIT_MAX_SECONDS}). This is its progress only; wait_seconds 0 also gives the node states and the variables.` } : {}),
 				mode: run.mode,
 				startedAt: run.startedAt,
 				...(run.completedAt ? { completedAt: run.completedAt } : {}),
 				...(run.error ? { error: run.error } : {}),
 				...(run.runFolderUri ? { runFolder: URI.parse(run.runFolderUri).fsPath } : {}),
 				currentNodeId: run.currentNodeId,
-				visitedNodeIds: run.visitedNodeIds,
-				nodeStates: run.nodeStates,
-				recentLogs: run.logs.slice(-15),
-				contextVariables: run.contextVariables
-			}, `Retrieved state for run ${run.runId} (${run.status})`);
+				...(stillRunning ? {
+					currentNode: run.currentNodeId ? run.nodeStates?.[run.currentNodeId]?.nodeLabel : undefined,
+					nodesDone: `${states.filter(st => st.status === 'success' || st.status === 'failed' || st.status === 'skipped').length} of ${states.length}`,
+					recentLogs: run.logs.slice(-15).map(l => ({ timestamp: l.timestamp, level: l.level, nodeId: l.nodeId, message: truncateForTool(l.message) }))
+				} : {
+					visitedNodeIds: run.visitedNodeIds,
+					nodeStates: run.nodeStates,
+					recentLogs: run.logs.slice(-15),
+					contextVariables: run.contextVariables
+				})
+			}, waitingFor.length ? `Run ${run.runId} waits for a person` : `Retrieved state for run ${run.runId} (${run.status})`);
 		} catch (err) {
 			return toolError(err.message || String(err));
 		}
@@ -838,6 +934,35 @@ export function summarizeTicketRunForTool(result: IRunTicketResultLike, runBy: s
 	return summary;
 }
 
+/** CI-278: what anyagent_run_ticket returns when the run waits for a person: the call went well, the run is not finished. */
+export interface IWaitingTicketRunSummary extends Omit<IRunTicketToolSummary, 'failedStep'> {
+	readonly finished: false;
+	readonly message: string;
+	readonly waitingFor: readonly IRunWait[];
+	readonly only_card?: string;
+}
+
+export function summarizeWaitingTicketRun(waiting: readonly IPendingHumanDecision[], run: { readonly ticketId: string; readonly runBy: string; readonly durationMs: number; readonly stepResults: IRunTicketResultLike['stepResults']; readonly onlyCard?: string }): IWaitingTicketRunSummary {
+	const waitingFor = waiting.map(describeRunWait);
+	// the outermost run: the one to look at, to stop, and that goes on
+	const runId = waiting[0].workflowRunIds?.[0] ?? waiting[0].workflowRunId;
+	const steps = run.stepResults ?? [];
+	const isWorkflow = steps.some(s => s.fieldType === WORKFLOW_NODE_STEP_TYPE);
+	const { failedStep: _failed, success: _success, ticketId, ...rest } = summarizeTicketRunForTool({ success: true, ticketId: run.ticketId, durationMs: run.durationMs, stepResults: steps, status: 'waiting', ...(isWorkflow ? { kind: 'workflow' as const } : {}) }, run.runBy);
+	return {
+		success: true,
+		finished: false,
+		outcome: 'waiting',
+		message: runWaitMessage(`the run of ticket ${ticketId}${runId ? ` (run ${runId})` : ''}`, waitingFor),
+		ticketId,
+		...(runId ? { runId } : {}),
+		waitingAt: waitingFor[0].node ?? waitingFor[0].card,
+		waitingFor,
+		...(run.onlyCard ? { only_card: run.onlyCard } : {}),
+		...rest
+	};
+}
+
 /** One line for the chat: "Ticket X passed …" / "Ticket X failed at 'Y': reason". */
 export function describeTicketRunForTool(summary: IRunTicketToolSummary): string {
 	if (summary.kind === 'workflow') {
@@ -867,14 +992,15 @@ export function describeTicketRunForTool(summary: IRunTicketToolSummary): string
 }
 
 /** CI-75: runs a ticket and its children (post-order) as the AI Agent; see runTicketWithChildren.ts. */
-export type RunTicketWithChildrenRunner = (args: { readonly workspaceUri: URI; readonly folder: URI; readonly runByName?: string; readonly inputParams?: Record<string, unknown> }) => Promise<IRunWithChildrenSummary>;
+export type RunTicketWithChildrenRunner = (args: { readonly workspaceUri: URI; readonly folder: URI; readonly runByName?: string; readonly inputParams?: Record<string, unknown>; readonly aiCallId?: string }) => Promise<IRunWithChildrenSummary>;
 
 export class RunTicketTool implements IToolImpl {
 	constructor(
 		// CI-141: only these two (an AI Agent card passes a wrapper that adds its call chain)
 		private readonly ticketRuntimeService: Pick<ITicketWorkflowRuntimeService, 'runTicket' | 'getTicket'>,
 		private readonly resolver: IRunTicketTargetResolver,
-		private readonly runWithChildren?: RunTicketWithChildrenRunner
+		private readonly runWithChildren?: RunTicketWithChildrenRunner,
+		private readonly waits?: IHumanWaits
 	) { }
 
 	getToolData(): IToolData {
@@ -883,7 +1009,7 @@ export class RunTicketTool implements IToolImpl {
 			toolReferenceName: RunTicketToolReferenceName,
 			displayName: localize('workflow.tool.runTicket.displayName', "Run Ticket"),
 			userDescription: localize('workflow.tool.runTicket.userDescription', "Run a ticket exactly like its Run button"),
-			modelDescription: 'Run ONE ticket exactly like the Run button on its ticket page (or, with only_card, only one of its cards): its components run from top to bottom, the run is recorded in the ticket\'s last run record (last_run.json, with runBy "AI Agent"), Check cards are judged the same way (a Check that does not pass fails the run), and the "After a run" status setting changes the ticket\'s Status the same way. A run may have real effects (shell, git, HTTP, AI prompts): only run a ticket when the user asked for it. Returns: success, failedStep (the first failed card and the reason), checks (each Check and whether it passed), ignoredFailures (cards that failed with "Ignore error" on, which do not fail the run), steps (each card\'s status and its output, truncated), stepCounts (e.g. "7 steps: 5 succeeded, 2 skipped (disabled)"), and statusAfterRun. A step with status "skipped" (reason "disabled": the card is disabled) did NOT run: it produced no output and had no effect, it is neither a success nor a failure, and it does not fail the run; never tell the user a skipped card ran or executed normally. A workflow ticket (type workflow) runs its flowchart exactly like the Run button of the workflow editor: the result then has kind "workflow", nodes (each node that ran, in order, listed like steps) instead of steps, failedStep (the node that failed and why: a failing component or a Check in that node), outcome (success, failed, waiting: a node waits for a person (Button Group / review) and the run goes on after the decision, or stopped) and runId (the workflow run, for anyagent_get_workflow_state and anyagent_stop_workflow). With include_children: true it runs the ticket\'s descendant tickets first, deepest first, then the ticket itself (like "Run Ticket and Its Children" in the Workspaces tree): every descendant ticket runs (a ticket without runnable cards runs too, with nothing to do), plus the tickets they depend on outside the tree (transitively), children before parents and dependencies before the tickets that depend on them (a ticket in a cycle may run twice); Removed ones are skipped, a failing ticket does not stop the others, a ticket waiting for a person (Button Group) is left waiting; it returns the plan (the numbered run order with notes) and each run\'s outcome (succeeded / failed / waiting; for a ticket with Check cards also its Check result) and the ticket\'s Status at the end. input_params apply only to the named ticket\'s run, never to its descendants or dependencies.',
+			modelDescription: 'Run ONE ticket exactly like the Run button on its ticket page (or, with only_card, only one of its cards): its components run from top to bottom, the run is recorded in the ticket\'s last run record (last_run.json, with runBy "AI Agent"), Check cards are judged the same way (a Check that does not pass fails the run), and the "After a run" status setting changes the ticket\'s Status the same way. A run may have real effects (shell, git, HTTP, AI prompts): only run a ticket when the user asked for it. Returns: success, failedStep (the first failed card and the reason), checks (each Check and whether it passed), ignoredFailures (cards that failed with "Ignore error" on, which do not fail the run), steps (each card\'s status and its output, truncated), stepCounts (e.g. "7 steps: 5 succeeded, 2 skipped (disabled)"), and statusAfterRun. A step with status "skipped" (reason "disabled": the card is disabled) did NOT run: it produced no output and had no effect, it is neither a success nor a failure, and it does not fail the run; never tell the user a skipped card ran or executed normally. A workflow ticket (type workflow) runs its flowchart exactly like the Run button of the workflow editor: the result then has kind "workflow", nodes (each node that ran, in order, listed like steps) instead of steps, failedStep (the node that failed and why: a failing component or a Check in that node), outcome (success, failed or stopped) and runId (the workflow run, for anyagent_get_workflow_state and anyagent_stop_workflow). When the run comes to a button only a person presses (an Action Buttons card, the database confirmation of a Data Table; also inside a child ticket or a Sub-Workflow), this tool returns at once with finished: false, outcome "waiting", waitingFor (node, card, buttons) and message: the run is not finished, it stays open and goes on when the button is pressed. Tell the user which button to press; do not run the ticket again. With include_children: true it runs the ticket\'s descendant tickets first, deepest first, then the ticket itself (like "Run Ticket and Its Children" in the Workspaces tree): every descendant ticket runs (a ticket without runnable cards runs too, with nothing to do), plus the tickets they depend on outside the tree (transitively), children before parents and dependencies before the tickets that depend on them (a ticket in a cycle may run twice); Removed ones are skipped, a failing ticket does not stop the others, a ticket waiting for a person is left waiting and the others go on; it returns the plan (the numbered run order with notes) and each run\'s outcome (succeeded / failed / waiting; for a ticket with Check cards also its Check result) and the ticket\'s Status at the end. input_params apply only to the named ticket\'s run, never to its descendants or dependencies.',
 			source: ToolDataSource.Internal,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.playCircle,
@@ -962,18 +1088,33 @@ export class RunTicketTool implements IToolImpl {
 					return toolError('Running a ticket with its children is not available here.');
 				}
 				// ANYAG-0349: input_params go to the named ticket's run only (not to its descendants or dependencies)
-				const summary = await this.runWithChildren({ workspaceUri: wsUri, folder: paths.folderUri, runByName: agentName, inputParams });
+				const summary = await this.runWithChildren({ workspaceUri: wsUri, folder: paths.folderUri, runByName: agentName, inputParams, ...(this.waits ? { aiCallId: invocation.callId } : {}) });
+				const waitingFor = summary.items.flatMap(i => i.waitingFor ?? []);
+				if (waitingFor.length) {
+					return toolResult({ success: true, finished: false, message: runWaitMessage(`the run of ${summary.rootId} and its children`, waitingFor), waitingFor, ...summary }, describeRunWithChildrenSummary(summary));
+				}
 				return toolResult(summary, describeRunWithChildrenSummary(summary));
 			}
-			const res = await this.ticketRuntimeService.runTicket({
+			const waits = this.waits;
+			const stepsSoFar: NonNullable<IRunTicketResultLike['stepResults']>[number][] = [];
+			const startedAt = Date.now();
+			const running = this.ticketRuntimeService.runTicket({
 				workspaceUri: wsUri,
 				// the resolved folder: the runtime runs exactly this ticket
 				ticketIdOrPath: paths.folderUri.toString(),
 				inputParams,
 				runBy: 'AI Agent',
 				runByName: agentName,
-				onlyFieldId: onlyCard
+				onlyFieldId: onlyCard,
+				...(waits ? { callChain: withAiCall(createSubWorkflowCallChain(), invocation.callId), onStepProgress: step => { stepsSoFar.push(step); } } : {})
 			});
+			// CI-278: a button only a person presses: the AI gets its answer now, the run stays open
+			const first = waits ? await endedOrWaiting(running, waits, () => waitsOfAiCall(waits, invocation.callId)) : { ended: await running };
+			if (hasKey(first, { waiting: true })) {
+				const waiting = summarizeWaitingTicketRun(first.waiting, { ticketId: paths.ticketId, runBy: agentName ? `AI Agent (${agentName})` : 'AI Agent', durationMs: Date.now() - startedAt, stepResults: [...stepsSoFar], onlyCard });
+				return toolResult(waiting, waiting.message);
+			}
+			const res = first.ended;
 			let statusAfterRun: string | undefined;
 			try {
 				const after = await this.ticketRuntimeService.getTicket(wsUri, paths.folderUri.toString());

@@ -7008,7 +7008,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			return undefined;
 		}
 		const runtime = this.instantiationService.invokeFunction(a => a.get(ITicketWorkflowRuntimeService));
-		return createAiAgentRunToolInvoker({ runtime, executionService: host.executionService, resolver: host.resolver, runWithChildren: host.runWithChildren }, withAiRunLimit(createSubWorkflowCallChain(), limit), commands)(toolId, args, token, askShellConfirm);
+		return createAiAgentRunToolInvoker({ runtime, executionService: host.executionService, resolver: host.resolver, runWithChildren: host.runWithChildren, waits: host.waits }, withAiRunLimit(createSubWorkflowCallChain(), limit), commands)(toolId, args, token, askShellConfirm);
 	}
 
 	/** CI-202 / CI-203: shows a permission request in this answer and waits for the user's click. */

@@ -15,6 +15,8 @@ import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IAiRunLimit, limitsOfTicketRuns } from '../../../aiAgent/common/aiRunLimit.js';
 import { DEFAULT_TICKET_STATUS_INFO } from '../../../workspacesExplorer/common/templateStatuses.js';
 import { IWorkspacesExplorerService } from '../../../workspacesExplorer/common/workspacesExplorer.js';
+import { noteCallersOfRun } from '../../common/runWaits.js';
+import { createSubWorkflowCallChain, extendSubWorkflowCallChain, withAiCall } from '../../common/subWorkflowCallGraph.js';
 import { ILiveTicketRun, ITicketRunActivityService, ITicketRunStateChange, markPlannedInBatch, ticketRunKey } from '../../common/ticketRunActivity.js';
 import { TicketAutoRunner } from '../../browser/ticketAutoRunner.js';
 import { ITicketRunOptions, ITicketWorkflowRuntimeService } from '../../browser/ticketWorkflowRuntime.js';
@@ -111,6 +113,23 @@ suite('TicketAutoRunner (CI-132)', () => {
 		await passed(wsA, 'AAA-0001', '2026-12-06T10:02:00.000Z', 'succeeded', 'run of the user');
 		assert.strictEqual(limitOfLast(), undefined);
 		assert.deepStrictEqual([limitsOfTicketRuns.get('run one'), limitsOfTicketRuns.get('run two')], [undefined, undefined], 'nothing is kept of a run that ended');
+	});
+
+	test('CI-278: a run an AI started, that ends after the AI (a person pressed its button), does not start the ticket of that AI again', async () => {
+		await ticket(wsA, 'AAA-0001');
+		await ticket(wsA, 'AAA-0001/AAA-0002');
+		await ticket(wsA, 'AAA-0003', [], 'Todo', 'workflow');
+		await ticket(wsA, 'AAA-0003/AAA-0004');
+		const ofTicket = withAiCall(extendSubWorkflowCallChain(createSubWorkflowCallChain({ kind: 'ticket', key: 'AAA-0001', label: 'AAA-0001' }), { kind: 'ai_agent', key: 'k', label: 'AI Agent' }), 'call');
+		noteCallersOfRun('of the ticket', ofTicket);
+		await passed(wsA, 'AAA-0001/AAA-0002', '2026-12-06T10:00:00.000Z', 'succeeded', 'of the ticket');
+		assert.deepStrictEqual(startedIds(), []);
+		noteCallersOfRun('of the workflow', withAiCall(createSubWorkflowCallChain({ kind: 'workflow', key: folder(wsA, 'AAA-0003').toString(), label: 'Flow' }), 'call'));
+		await passed(wsA, 'AAA-0003/AAA-0004', '2026-12-06T10:00:10.000Z', 'succeeded', 'of the workflow');
+		assert.deepStrictEqual(startedIds(), []);
+		// run by the user: the parent runs after it as always
+		await passed(wsA, 'AAA-0001/AAA-0002', '2026-12-06T10:01:00.000Z');
+		assert.deepStrictEqual(startedIds(), ['AAA-0001']);
 	});
 
 	test('a failed run starts nothing; a dependency not passed yet holds the dependent', async () => {

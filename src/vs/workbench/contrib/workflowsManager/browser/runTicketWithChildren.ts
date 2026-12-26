@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { hasKey } from '../../../../base/common/types.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { URI } from '../../../../base/common/uri.js';
 import { readDependsOn } from '../../workspacesExplorer/common/ticketDependencies.js';
@@ -9,6 +10,8 @@ import { hasCheckComponent, TicketRunBy } from '../../workspacesExplorer/common/
 import { readIndependentFromParent } from '../../workspacesExplorer/common/ticketFollowChildren.js';
 import { readTicketLabels, readTicketStatus, readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
 import { ITicketStatusInfo } from '../../workspacesExplorer/common/templateStatuses.js';
+import { describeRunWait, endedOrWaiting, IHumanWaits, waitsOfAiCall } from '../common/runWaits.js';
+import { createSubWorkflowCallChain, withAiCall } from '../common/subWorkflowCallGraph.js';
 import { markPlannedInBatch } from '../common/ticketRunActivity.js';
 import { allTreeNodes, IExternalTicket, IRunPlan, IRunTreeNode, IRunCheckResult, IRunWithChildrenItem, IRunWithChildrenSummary, RunWithChildrenSelection, summarizeRunChecks, summarizeRunWithChildren } from '../common/ticketRunWithChildren.js';
 import { countStepOutcomes } from '../common/stepOutcome.js';
@@ -195,6 +198,8 @@ export interface IRunWithChildrenArgs {
 	readonly isCancelled?: () => boolean;
 	/** UI-51: the batch id recorded with every run of this plan (default: a new one per call). */
 	readonly batchId?: string;
+	/** CI-278: an AI's tool call runs the plan: also a button deep inside a ticket (Sub-Workflow, database) leaves it waiting. */
+	readonly ai?: { readonly callId: string; readonly waits: IHumanWaits };
 }
 
 /**
@@ -255,6 +260,7 @@ export async function executeRunPlan(runtime: Pick<ITicketWorkflowRuntimeService
 					onWaiting?.();
 				}
 			};
+			const aiCallId = args.ai ? `${args.ai.callId}#${i + 1}` : undefined;
 			const run = runtime.runTicket({
 				workspaceUri: args.workspaceUri,
 				ticketIdOrPath: entry.folder,
@@ -264,8 +270,17 @@ export async function executeRunPlan(runtime: Pick<ITicketWorkflowRuntimeService
 				runBatchId: batchId,
 				runBatchRootId: rootId,
 				isCancelled: args.isCancelled,
-				onStepMessage: markWaiting
+				...(aiCallId ? { callChain: withAiCall(createSubWorkflowCallChain(), aiCallId) } : { onStepMessage: markWaiting })
 			});
+			if (args.ai && aiCallId) {
+				const { waits } = args.ai;
+				const first = await endedOrWaiting(run.catch(() => undefined), waits, () => waitsOfAiCall(waits, aiCallId));
+				if (hasKey(first, { waiting: true })) {
+					const waitingFor = first.waiting.map(describeRunWait);
+					record(i, { ...base, outcome: 'waiting', waitingAt: waitingFor[0].node ?? waitingFor[0].card, waitingFor, statusAfter: await readStatus(URI.parse(entry.folder)) });
+					continue;
+				}
+			}
 			const ended: { readonly kind: 'ended'; readonly result: ITicketRunResult | undefined } | { readonly kind: 'waiting' } = await Promise.race([
 				run.then(r => ({ kind: 'ended' as const, result: r }), () => ({ kind: 'ended' as const, result: undefined })),
 				waiting.then(() => ({ kind: 'waiting' as const }))
