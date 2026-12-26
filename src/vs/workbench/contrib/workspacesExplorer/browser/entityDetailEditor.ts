@@ -26,6 +26,7 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { EntityDetailEditorInput, IEntityPreviewModule } from './entityDetailEditorInput.js';
+import { IPagePlace, PagePlaceHolder, placeFromText, placeOf, placeToText } from './pagePlace.js';
 import { TicketBoardController } from './ticketBoardView.js';
 import { TicketCardSelectionTracker } from './ticketCardSelection.js';
 import { isWorkflowTicketType, TICKET_ACTION_ICON_BTN_STYLE, TICKET_ACTION_PLAIN_BTN_STYLE, TICKET_VIEW_SWITCH_CSS } from './ticketViewSwitch.js';
@@ -1403,7 +1404,10 @@ export class EntityDetailEditor extends EditorPane {
 	/** CI-163: whether the user opened the Summary section, for the ticket shown (kept across re-renders). */
 	private _ticketSummaryExpanded: { key: string; expanded: boolean } | undefined;
 	private _currentScrollKey: string = '';
-	private _isRestoringScroll: boolean = false;
+	/** UI-224: brings the page back to the card it showed, while its cards are being filled. */
+	private readonly _placeHolder = this._register(new MutableDisposable<PagePlaceHolder>());
+	/** The page is being drawn: where it stands now is not where the user left it. */
+	private _isDrawingPage: boolean = false;
 	private _userHasScrolledSinceRender: boolean = false;
 	private _isAttributesCollapsed: boolean = (() => {
 		try {
@@ -1412,7 +1416,7 @@ export class EntityDetailEditor extends EditorPane {
 			return false;
 		}
 	})();
-	private static readonly _savedScrollByKey = new Map<string, number>();
+	private static readonly _savedScrollByKey = new Map<string, IPagePlace>();
 	private static _copiedTicketJsonCache: string = '';
 	/** The open "Paste Ticket JSON" dialog / "View Sent Prompt" inspector (at most one of each at a time). */
 	private static _pasteTicketJsonModalOverlay: HTMLElement | undefined;
@@ -2046,55 +2050,46 @@ export class EntityDetailEditor extends EditorPane {
 		return '';
 	}
 
+	/** The cards of the page by a name that is the same after it was drawn anew. */
+	private _cardsByName(): ReadonlyMap<string, HTMLElement> {
+		const cards = new Map<string, HTMLElement>();
+		for (const card of [...(this._pageParts.sectionCards ?? []), ...(this._pageParts.customFieldCards ?? [])]) {
+			const name = card.getAttribute('data-field-id') || card.getAttribute('data-field-key') || card.getAttribute('data-field-label');
+			if (name && !cards.has(name)) {
+				cards.set(name, card);
+			}
+		}
+		return cards;
+	}
+
 	private _saveCurrentScrollPosition(): void {
-		if (!this._container || this._isRestoringScroll || !this._currentScrollKey || this._container.clientHeight <= 0) {
+		if (!this._container || this._isDrawingPage || this._placeHolder.value?.holding || !this._currentScrollKey || this._container.clientHeight <= 0 || !this._container.childElementCount) {
 			return;
 		}
-		const top = this._container.scrollTop;
-		EntityDetailEditor._savedScrollByKey.set(this._currentScrollKey, top);
+		const place = placeOf(this._container, this._cardsByName());
+		EntityDetailEditor._savedScrollByKey.set(this._currentScrollKey, place);
 		try {
-			this._storageService.store(`entityDetailEditor.scroll.${this._currentScrollKey}`, String(top), StorageScope.PROFILE, StorageTarget.MACHINE);
+			this._storageService.store(`entityDetailEditor.scroll.${this._currentScrollKey}`, placeToText(place), StorageScope.PROFILE, StorageTarget.MACHINE);
 		} catch { }
 	}
 
-	private _getSavedScrollTop(key: string): number {
-		if (!key) {
-			return 0;
-		}
-		const cached = EntityDetailEditor._savedScrollByKey.get(key);
-		if (typeof cached === 'number') {
-			return cached;
-		}
-		try {
-			const raw = this._storageService.get(`entityDetailEditor.scroll.${key}`, StorageScope.PROFILE);
-			if (raw !== undefined) {
-				const parsed = Number(raw);
-				if (!isNaN(parsed) && parsed >= 0) {
-					EntityDetailEditor._savedScrollByKey.set(key, parsed);
-					return parsed;
-				}
-			}
-		} catch { }
-		return 0;
+	private _getSavedPlace(key: string): IPagePlace {
+		return EntityDetailEditor._savedScrollByKey.get(key) ?? placeFromText(this._storageService.get(`entityDetailEditor.scroll.${key}`, StorageScope.PROFILE)) ?? { top: 0 };
 	}
 
 	private _applySavedScrollPosition(key: string): void {
+		this._isDrawingPage = false;
 		if (!this._container || this._userHasScrolledSinceRender || this._currentScrollKey !== key) {
-			this._isRestoringScroll = false;
 			return;
 		}
-		const targetTop = this._getSavedScrollTop(key);
-		if (targetTop > 0) {
-			this._isRestoringScroll = true;
-			this._container.scrollTop = targetTop;
-			mainWindow.requestAnimationFrame(() => {
-				if (this._container && !this._userHasScrolledSinceRender && this._currentScrollKey === key) {
-					this._container.scrollTop = targetTop;
-				}
-				this._isRestoringScroll = false;
-			});
-		} else {
-			this._isRestoringScroll = false;
+		if (this._placeHolder.value?.holding) {
+			this._placeHolder.value.put();
+			return;
+		}
+		const place = this._getSavedPlace(key);
+		if (place.top > 0) {
+			this._placeHolder.value ??= new PagePlaceHolder(this._container, () => this._cardsByName());
+			this._placeHolder.value.restore(place);
 		}
 	}
 
@@ -2136,6 +2131,9 @@ export class EntityDetailEditor extends EditorPane {
 
 	override clearInput(): void {
 		this._saveCurrentScrollPosition();
+		this._placeHolder.value?.release();
+		// (an empty page has no place)
+		this._currentScrollKey = '';
 		this._disposeMediaCleanupFns();
 		if (this._container) {
 			clearNode(this._container);
@@ -4283,12 +4281,13 @@ export class EntityDetailEditor extends EditorPane {
 		const workLogContent = this._previewWorkLog || `## ${worklogHeading(new Date(), 'Template Preview Initialized')}\n\n- **Template**: \`${mod.name || mod.id}\`\n- **Fields Configured**: ${Array.isArray(mod.fields) ? mod.fields.length : 0}\n- **Status Stages**: ${Array.isArray(mod.statuses) ? mod.statuses.map(s => s.label || s.id).join(' -> ') : 'Default'}\n`;
 
 		const scrollKey = this._getScrollStateKey();
-		if (this._currentScrollKey === scrollKey && this._container.clientHeight > 0 && !this._isRestoringScroll) {
+		if (this._currentScrollKey === scrollKey && this._container.clientHeight > 0) {
 			this._saveCurrentScrollPosition();
 		}
 		this._currentScrollKey = scrollKey;
 		this._userHasScrolledSinceRender = false;
-		this._isRestoringScroll = true;
+		this._placeHolder.value?.release();
+		this._isDrawingPage = true;
 
 		this._freestyleSchema = undefined;
 		const { result: content, parts } = collectParts(() => this._buildContent(this._lastParsedData!, workLogContent, [], mod, allTickets));
@@ -4602,12 +4601,13 @@ export class EntityDetailEditor extends EditorPane {
 
 			// 3. Render directly into this._container as native high-performance DOM
 			const scrollKey = this._getScrollStateKey();
-			if (this._currentScrollKey === scrollKey && this._container.clientHeight > 0 && !this._isRestoringScroll) {
+			if (this._currentScrollKey === scrollKey && this._container.clientHeight > 0) {
 				this._saveCurrentScrollPosition();
 			}
 			this._currentScrollKey = scrollKey;
 			this._userHasScrolledSinceRender = false;
-			this._isRestoringScroll = true;
+			this._placeHolder.value?.release();
+			this._isDrawingPage = true;
 
 			const { result: content, parts } = collectParts(() => this._buildContent(parsed, workLogContent, attachments, customModule, allTickets));
 			this._disposeMediaCleanupFns();
@@ -4802,22 +4802,14 @@ export class EntityDetailEditor extends EditorPane {
 
 		const markUserManualScroll = () => {
 			this._userHasScrolledSinceRender = true;
-			this._isRestoringScroll = false;
+			this._placeHolder.value?.release();
 		};
 		for (const evtName of ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const) {
 			this._container.addEventListener(evtName, markUserManualScroll, { passive: true });
 		}
 		this._container.addEventListener('scroll', () => {
-			if (this._isRestoringScroll || !this._container || this._container.clientHeight <= 0) {
-				return;
-			}
-			const key = this._currentScrollKey || this._getScrollStateKey();
-			if (key) {
-				const top = this._container.scrollTop;
-				EntityDetailEditor._savedScrollByKey.set(key, top);
-				try {
-					this._storageService.store(`entityDetailEditor.scroll.${key}`, String(top), StorageScope.PROFILE, StorageTarget.MACHINE);
-				} catch { }
+			if (this._placeHolder.value?.scrolled() ?? true) {
+				this._saveCurrentScrollPosition();
 			}
 		}, { passive: true });
 
