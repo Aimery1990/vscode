@@ -75,7 +75,7 @@ suite('CI-202 read files by default, ask and go on', () => {
 		assert.match(read.args, /"path": "\/a\/b\.md"/);
 		assert.strictEqual(read.offerAll, false, 'CI-216: Allow all is in Settings');
 		const folder = buildPermissionRequest({ ...base, refusal: refusal('folder', '/repo/docs'), tool: 'anyagent_read_file', args: { path: '/repo/docs/p.md' }, folder: '/repo' });
-		assert.strictEqual(folder.alwaysLabel, 'Always allow: add folder /repo (read and change)');
+		assert.strictEqual(folder.alwaysLabel, 'Always allow looking at files in /repo');
 		assert.match(folder.sentence, /needs the folder \/repo\.$/);
 		const write = buildPermissionRequest({ ...base, refusal: refusal('permission', 'files.change', 'Change files'), tool: 'anyagent_write_file', args: { path: 'a.ts' } });
 		assert.strictEqual(write.alwaysLabel, 'Always allow changing files');

@@ -131,7 +131,8 @@ function question(r: IPermissionRequest): string {
 /** Each call stores what it was allowed itself, so `next` must not ask for more than the user has just seen. */
 function sameAllowed(next: IPermissionRequest, asked: IPermissionRequest): boolean {
 	switch (next.kind) {
-		case 'folder': return sameFolders(next, asked);
+		// (CI-281: "Always allow" for looking says nothing about changing)
+		case 'folder': return sameFolders(next, asked) && (!asked.looks || !!next.looks);
 		case 'permission': return next.missing === asked.missing && !(next.missing === 'files.read' && next.tool === RUN_COMPONENT_TOOL);
 		case 'scope': return true;
 		case 'project': return !!next.project && next.project === asked.project;

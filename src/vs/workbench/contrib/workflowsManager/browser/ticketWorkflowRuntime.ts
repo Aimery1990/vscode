@@ -14,7 +14,7 @@ import { IPermissionAnswer, IPermissionRequest, IShellConfirmAsk, requestFolders
 import { readCanvasLock } from '../common/workflowCanvasLock.js';
 import { CARD_FOLDERS_WHERE, CARD_PERMISSIONS_WHERE, CARD_REFUSAL_ADVICE } from '../../aiAgent/common/aiAgentAccessRefusal.js';
 import { URI } from '../../../../base/common/uri.js';
-import { basename as resourceBasename, relativePath } from '../../../../base/common/resources.js';
+import { basename as resourceBasename, isEqualOrParent, relativePath } from '../../../../base/common/resources.js';
 import { mediaSubtitlesFileName, pickMediaSubtitlesState, resolveMediaSubtitlesConfig } from '../../voiceModels/common/subtitleConfig.js';
 import { ISubtitleDocument, matchSubtitleDocument, toTimedText } from '../../voiceModels/common/subtitles.js';
 import { IVoiceModelService } from '../../voiceModels/common/voiceModel.js';
@@ -6998,7 +6998,14 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			}, () => context);
 			context = { ...context, limit };
 			agentChain = withAiRunLimit(agentChain, limit);
-			const allowFolders = (added: readonly string[]) => {
+			const allowFolders = (request: IPermissionRequest) => {
+				const added = requestFolders(request);
+				if (request.looks) {
+					// CI-281: only looking was allowed: "Read only", also for the programs of the run
+					const f = foldersAfterAlways({ agentFolders: [...context.allowedFolders], agentReadOnlyFolders: [...context.readOnlyFolders ?? []] }, added, true);
+					context = { ...context, allowedFolders: f.agentFolders ?? [], ...(f.agentReadOnlyFolders ? { readOnlyFolders: f.agentReadOnlyFolders } : {}) };
+					return;
+				}
 				context = {
 					...context, allowedFolders: [...new Set([...context.allowedFolders, ...added])],
 					...(context.readOnlyFolders ? { readOnlyFolders: foldersAfterAlways({ agentReadOnlyFolders: [...context.readOnlyFolders] }, added).agentReadOnlyFolders } : {})
@@ -7042,11 +7049,11 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					// (shown on the card afterwards); the run goes on with it right away
 					const f = where.node.field as IRuntimeCustomField & { agentFolders?: string[]; agentTools?: AiAgentPermissionId[]; agentToolsVersion?: number };
 					const patch: Record<string, unknown> = request.kind === 'folder'
-						? { ...foldersAfterAlways({ agentFolders: Array.isArray(f.agentFolders) ? f.agentFolders : [...config.agentFolders ?? []], agentReadOnlyFolders: [...context.readOnlyFolders ?? []] }, requestFolders(request)) }
+						? { ...foldersAfterAlways({ agentFolders: Array.isArray(f.agentFolders) ? f.agentFolders : [...config.agentFolders ?? []], agentReadOnlyFolders: [...context.readOnlyFolders ?? []] }, requestFolders(request), request.looks) }
 						: { agentTools: [...new Set([...(Array.isArray(f.agentTools) ? f.agentTools : config.agentTools), request.missing as AiAgentPermissionId])], agentToolsVersion: AI_AGENT_TOOLS_VERSION };
 					Object.assign(f, patch);
 					if (request.kind === 'folder') {
-						allowFolders(requestFolders(request));
+						allowFolders(request);
 					} else {
 						context = { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
 					}
@@ -7056,10 +7063,10 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				if (freestyleCard && where.ticket) {
 					// CI-236: a Freestyle card keeps Always allow in its structure (its one set of settings), not in the value
 					const patch: IAiAgentConfig = request.kind === 'folder'
-						? foldersAfterAlways({ agentFolders: [...pickAiAgentConfig(field).agentFolders ?? config.agentFolders ?? []], agentReadOnlyFolders: [...context.readOnlyFolders ?? []] }, requestFolders(request))
+						? foldersAfterAlways({ agentFolders: [...pickAiAgentConfig(field).agentFolders ?? config.agentFolders ?? []], agentReadOnlyFolders: [...context.readOnlyFolders ?? []] }, requestFolders(request), request.looks)
 						: { agentTools: [...new Set([...config.agentTools, request.missing as AiAgentPermissionId])], agentToolsVersion: AI_AGENT_TOOLS_VERSION };
 					if (request.kind === 'folder') {
-						allowFolders(requestFolders(request));
+						allowFolders(request);
 					} else {
 						context = { ...context, permissions: [...new Set([...context.permissions, request.missing])] };
 					}
@@ -7074,8 +7081,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					return;
 				}
 				if (request.kind === 'folder') {
-					Object.assign(ticketConfig, foldersAfterAlways({ agentFolders: [...ticketConfig.agentFolders ?? config.agentFolders ?? []], agentReadOnlyFolders: [...context.readOnlyFolders ?? []] }, requestFolders(request)));
-					allowFolders(requestFolders(request));
+					Object.assign(ticketConfig, foldersAfterAlways({ agentFolders: [...ticketConfig.agentFolders ?? config.agentFolders ?? []], agentReadOnlyFolders: [...context.readOnlyFolders ?? []] }, requestFolders(request), request.looks));
+					allowFolders(request);
 				} else {
 					ticketConfig.agentTools = [...new Set([...(ticketConfig.agentTools ?? config.agentTools), request.missing as AiAgentPermissionId])];
 					ticketConfig.agentToolsVersion = AI_AGENT_TOOLS_VERSION;
@@ -7121,6 +7128,19 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					} catch {
 						return undefined;
 					}
+				},
+				// CI-281: a folder in the own workspace given as the workspace; another workspace in words for the user
+				realpath: async path => {
+					try {
+						return (await this.fileService.realpath(URI.file(path)))?.fsPath;
+					} catch {
+						return undefined;
+					}
+				},
+				workspaceWords: async ref => {
+					const w = (await this.workspacesExplorerService.getWorkspaces()).find(x => ref.startsWith('/') || /^[A-Za-z]:/.test(ref)
+						? isEqualOrParent(URI.file(ref), x.uri) : (x.code ?? '').replace(/-0000$/i, '').toLowerCase() === ref.toLowerCase());
+					return w && `the workspace ${w.name} (${w.uri.fsPath})`;
 				},
 				resolveTicketFolder: async ref => {
 					if (!wsUri) {

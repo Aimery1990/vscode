@@ -413,6 +413,8 @@ export interface IPathRefusal {
 	readonly refusal?: IAccessRefusal;
 	/** CI-216: the path is in a protected location (the error and refusal are those of a path outside the folders). */
 	readonly protectedHit?: IProtectedPathHit;
+	/** CI-281: the real path, when the only reason is that it lies outside the folders (nothing protected, private or secret). */
+	readonly outsidePath?: string;
 }
 
 export interface IResolvedPath {
@@ -503,7 +505,7 @@ export async function resolveAllowedPath(p: IPath, ctx: ICodingToolContext, raw:
 	const own = allowed || access !== 'read' ? undefined : await ctx.ownWrites?.(final);
 	const folder = allowed ?? own;
 	if (!folder) {
-		return outside();
+		return { ...outside(), outsidePath: final };
 	}
 	if (!ctx.protectedCheck && isLikelySecretPath(final)) {
 		return { error: `Refused: "${text}" leads to a file that likely holds secrets, so ${ctx.who} never reads, writes or deletes it.` };

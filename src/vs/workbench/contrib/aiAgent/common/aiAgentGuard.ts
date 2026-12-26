@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { posix } from '../../../../base/common/path.js';
 import { AiAgentScope } from './aiAgentConfig.js';
 import { worksOnAllowedFolders } from './agentToolRegistry.js';
 import { EDIT_COMPONENTS_TOOL } from './componentTools.js';
@@ -45,6 +46,8 @@ export interface IAiAgentGuardContext {
 	readonly otherWorkspaceAllowed?: boolean;
 	/** CI-203: the user allowed this call to continue / stop a workflow run the agent did not start (one call). */
 	readonly otherRunAllowed?: boolean;
+	/** CI-281: the real path (links resolved) of something that exists, or undefined. */
+	realpath?(path: string): Promise<string | undefined>;
 }
 
 /**
@@ -61,6 +64,7 @@ export async function checkAiAgentToolCall(ctx: IAiAgentGuardContext, toolId: st
 	if (effectiveGuardScope(ctx) !== ctx.scope) {
 		ctx = { ...ctx, scope: effectiveGuardScope(ctx) };
 	}
+	args = await withRealWorkspace(ctx, toolId, args);
 	const recursion = await recursionProblem(ctx, toolId, args);
 	if (recursion) {
 		return recursion;
@@ -174,6 +178,30 @@ export function otherWorkspaceProblem(ctx: IAiAgentGuardContext, toolId: string,
 	return undefined;
 }
 
+/** CI-281: the other workspace a call names, by its code or a folder in it; undefined: none. */
+export function otherWorkspaceNamed(ctx: IAiAgentGuardContext, args: Record<string, unknown>): string | undefined {
+	const code = ownCode(ctx);
+	const root = ctx.workspaceFolder?.replace(/[/\\]+$/, '');
+	if (workspaceArgProblem({ ...ctx, otherWorkspaceAllowed: false }, args)) {
+		const raw = texts(args.workspace_id)[0] ?? texts(args.workspace_uri)[0];
+		return plainPath(raw) ?? raw.replace(/-0000$/i, '');
+	}
+	for (const raw of [...TICKET_REF_ARGS, 'ticket_id_or_path', 'ticket', ...FOLDER_ARGS].flatMap(k => texts(args[k]))) {
+		const folder = plainPath(raw);
+		if (folder && (raw.startsWith('file:') || (root && folder.split('/').length > 2))) {
+			if (root && !isInside(folder, root)) {
+				return folder;
+			}
+			continue;
+		}
+		const other = raw.split(/[/\\]/).filter(Boolean).map(codeOfTicketId).find(c => c && code && c !== code);
+		if (other) {
+			return other.toUpperCase();
+		}
+	}
+	return undefined;
+}
+
 /**
  * CI-167: the arguments with the agent's own workspace filled in (without "Use other workspaces"): a tool that takes a
  * workspace_id gets its own workspace code when the model left it out (else the tool would use the window's current
@@ -195,6 +223,80 @@ export function withOwnWorkspace(ctx: Pick<IAiAgentGuardContext, 'permissions' |
 		out.path = ctx.workspaceFolder;
 	}
 	return out;
+}
+
+/**
+ * CI-281: a workspace argument that names a folder in the agent's own workspace (the folder of a ticket) or one of its
+ * tickets means its own workspace: the arguments with the real one. What the folder said about the place inside the
+ * workspace goes where it belongs (the parent of a new ticket, the folder tickets are looked up in). `..` and links are
+ * resolved first; a folder outside, or a link that leads outside, is left as it is (it is asked for).
+ */
+export async function withRealWorkspace(ctx: Pick<IAiAgentGuardContext, 'workspaceCode' | 'workspaceFolder' | 'realpath'>, toolId: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+	const root = ctx.workspaceFolder?.replace(/[/\\]+$/, '');
+	const code = (ctx.workspaceCode || '').replace(/-0000$/i, '');
+	if (!root) {
+		return args;
+	}
+	let out = args;
+	for (const key of ['workspace_id', 'workspace_uri']) {
+		const raw = texts(args[key])[0];
+		if (!raw || typeof args[key] !== 'string') {
+			continue;
+		}
+		const own = key === 'workspace_id' && code ? code : root;
+		if (code && codeOfTicketId(raw) === code.toLowerCase() && !/-0000$/.test(raw)) {
+			out = { ...out, [key]: own };
+			continue;
+		}
+		const inner = await innerFolder(ctx, raw, root);
+		if (!inner) {
+			continue;
+		}
+		out = { ...out, [key]: own };
+		const isTicket = !!code && codeOfTicketId(lastSegment(inner)) === code.toLowerCase();
+		const text = (k: string) => typeof out[k] === 'string' ? (out[k] as string).trim() : '';
+		if (toolId === 'CREATE_TICKETS') {
+			// (the tool takes it from the workspace, also with a "/" in front)
+			const target = posix.normalize(`${inner}/${text('target_path').replace(/^[/\\]+/, '')}`).replace(/\/+$/, '');
+			if (target === '..' || target.startsWith('../')) {
+				return args;
+			}
+			out = { ...out, target_path: target };
+		} else if (toolId === 'GET_TICKETS' && !plainPath(text('path'))) {
+			const folder = posix.normalize(`${root}/${inner}/${text('path')}`).replace(/\/+$/, '');
+			if (!isInside(folder, root)) {
+				return args;
+			}
+			out = { ...out, path: folder };
+		} else if (toolId === 'anyagent_create_ticket' && isTicket && ['', '/'].includes(text('parent_ticket'))) {
+			out = { ...out, parent_ticket: inner };
+		} else if (toolId === 'anyagent_query_workspace_tree' && isTicket && ['', '/', '.', 'root'].includes(text('parent_ticket_id'))) {
+			out = { ...out, parent_ticket_id: inner };
+		}
+	}
+	return out;
+}
+
+/** Where a folder lies in the workspace ("DEMO-0001/DEMO-0003"), with `..` and links resolved; undefined: not in it, or the workspace itself. */
+async function innerFolder(ctx: Pick<IAiAgentGuardContext, 'realpath'>, raw: string, root: string): Promise<string | undefined> {
+	const plain = plainPath(raw);
+	const p = plain && !plain.includes('\\') ? posix.normalize(plain).replace(/\/+$/, '') : undefined;
+	if (!p || !ctx.realpath || plain === root) {
+		return undefined;
+	}
+	const realRoot = await ctx.realpath(root) ?? root;
+	const rest: string[] = [];
+	for (let cur = p; ; cur = posix.dirname(cur)) {
+		const real = await ctx.realpath(cur);
+		if (real !== undefined) {
+			const full = posix.join(real, ...rest);
+			return isInside(full, realRoot) ? full.slice(realRoot.length + 1) || '.' : undefined;
+		}
+		if (posix.dirname(cur) === cur) {
+			return undefined;
+		}
+		rest.unshift(posix.basename(cur));
+	}
 }
 
 /** CI-143: anyagent_generate_custom_module creates a new template (templates.create) or changes one (templates.change). */

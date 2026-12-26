@@ -161,7 +161,7 @@ suite('AI-07 permission questions of several tasks', () => {
 		['another folder', folder('/x/a.md', '/x'), folder('/y/a.md', '/y'), false, false],
 		['a folder inside it: it may be "Read only"', folder('/x/a.md', '/x'), folder('/x/in/a.md', '/x/in'), false, false],
 		['the folder around it', folder('/x/in/a.md', '/x/in'), folder('/x/a.md', '/x'), false, false],
-		['read, then change', folder('/x/a.md', '/x'), folder('/x/a.md', '/x', WRITE), false, true],
+		['read, then change', folder('/x/a.md', '/x'), folder('/x/a.md', '/x', WRITE), false, false],
 		['change, then read', folder('/x/a.md', '/x', WRITE), folder('/x/a.md', '/x'), false, true],
 		['the same two folders', folder('x', ['/x', '/y'], RUN), folder('y', ['/y', '/x'], RUN), true, true],
 		['one of two folders', folder('x', ['/x', '/y'], RUN), folder('y', '/y', RUN), false, false],

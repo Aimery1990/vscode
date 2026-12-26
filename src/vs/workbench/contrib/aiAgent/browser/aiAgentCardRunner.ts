@@ -36,7 +36,7 @@ import { TEXT_NOT_KNOWN } from './repoEvidence.js';
 import { RestorePointRun } from './restorePointRun.js';
 import { isRestoreLookup, RESTORE_POINTS_TOOL, RESTORE_POINTS_TOOL_DEF } from '../common/restorePoints.js';
 import { runAskingToolApproval } from '../common/toolApproval.js';
-import { aiAgentStartProblem, checkAiAgentToolCall, GuardGrant, guardGrantsNeeded, IAiAgentGuardContext, withGuardGrant, withOwnWorkspace } from '../common/aiAgentGuard.js';
+import { aiAgentStartProblem, checkAiAgentToolCall, GuardGrant, guardGrantsNeeded, IAiAgentGuardContext, otherWorkspaceNamed, withGuardGrant, withOwnWorkspace, withRealWorkspace } from '../common/aiAgentGuard.js';
 import { checkJsonSchema, parseJsonSchemaText } from '../common/jsonSchemaCheck.js';
 import { AI_AGENT_PERMISSIONS, allowedToolIds, permissionById, isTemplateChangeTool, notAllowedToolText, permissionsChangeThings, permissionsOfTool } from '../common/aiAgentToolGroups.js';
 import { ASK_PERMISSION_GUIDANCE, attachmentPathsOf, toolApprovalRequest, buildOnceRequest, buildPermissionRequest, buildScopeRequest, buildShellConfirmRequest, foldersToOffer, IShellConfirmAsk, IAskingRun, IPermissionAnswer, IPermissionRequest, isAllowAnswer, outsideReadLine, outsideReadsSummary, permissionAnswerWords, permissionNoteText, refusedRun, runAskingPermission } from '../common/permissionRequest.js';
@@ -111,6 +111,10 @@ export interface IAiAgentCardDeps {
 	 * code). Used to warn about an answer that names tickets that do not exist.
 	 */
 	ticketExists?(id: string): Promise<boolean | undefined>;
+	/** CI-281: the real path (links resolved) of something that exists. */
+	realpath?(path: string): Promise<string | undefined>;
+	/** CI-281: another workspace in words for the user ("the workspace Shop (/w/shop)"), by its code or a folder in it. */
+	workspaceWords?(ref: string): Promise<string | undefined>;
 	/**
 	 * CI-141: runs anyagent_run_ticket / anyagent_execute_workflow with this agent on the call chain (so the runs it
 	 * starts know who started them: recursion and nesting guard). Undefined for other tools (they go to `tools`).
@@ -413,18 +417,18 @@ function emptyRecord(stopReason: AgentStopReason, error: string, startedAt: numb
  * permission and the change scope have Always allow (ticked on the card); another workspace and a workflow run the agent
  * did not start are for this one call only.
  */
-export function guardGrantRequest(grant: GuardGrant, o: { readonly id: string; readonly key: string; readonly who: string; readonly tool: string; readonly args: Record<string, unknown>; readonly error: string; readonly workspace?: string }): IPermissionRequest {
+export function guardGrantRequest(grant: GuardGrant, o: { readonly id: string; readonly key: string; readonly who: string; readonly tool: string; readonly args: Record<string, unknown>; readonly error: string; readonly workspace?: string; readonly otherWorkspace?: string }): IPermissionRequest {
 	switch (grant.kind) {
 		case 'scope':
 			return buildScopeRequest({ id: o.id, key: o.key, who: o.who, tool: o.tool, args: o.args, error: o.error });
 		case 'otherWorkspace': {
 			const own = o.workspace ? ` (${o.workspace.replace(/-0000$/i, '')})` : '';
-			return buildOnceRequest({ id: o.id, key: o.key, asker: 'card', who: o.who, tool: o.tool, args: o.args, why: `This is in another workspace, not the one this card works in${own}, so it needs your OK for this one call. (${o.error})`, needs: 'your OK to work in another workspace (this call only)' });
+			return buildOnceRequest({ id: o.id, key: o.key, asker: 'card', who: o.who, tool: o.tool, args: o.args, ...(o.otherWorkspace ? { workspace: o.otherWorkspace } : {}), why: `This is in another workspace, not the one this card works in${own}, so it needs your OK for this one call. (${o.error})`, needs: 'your OK to work in another workspace (this call only)' });
 		}
 		case 'otherRun':
 			return buildOnceRequest({ id: o.id, key: o.key, asker: 'card', who: o.who, tool: o.tool, args: o.args, action: `${o.tool === 'anyagent_stop_workflow' ? 'Stop' : 'Continue'} the workflow run ${typeof o.args.run_id === 'string' ? o.args.run_id : ''}`.trim(), why: `This run was not started by this agent, so it needs your OK for this one call. (${o.error})`, needs: 'your OK to act on a workflow run it did not start (this call only)' });
 		default:
-			return buildPermissionRequest({ id: o.id, key: o.key, asker: 'card', who: o.who, tool: o.tool, args: o.args, refusal: { kind: 'permission', missing: grant.permission, label: permissionById(grant.permission)?.label, whereToAdd: CARD_PERMISSIONS_WHERE, error: o.error } });
+			return buildPermissionRequest({ id: o.id, key: o.key, asker: 'card', who: o.who, tool: o.tool, args: o.args, ...(o.otherWorkspace ? { workspace: o.otherWorkspace } : {}), refusal: { kind: 'permission', missing: grant.permission, label: permissionById(grant.permission)?.label, whereToAdd: CARD_PERMISSIONS_WHERE, error: o.error } });
 	}
 }
 
@@ -597,6 +601,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		chainTicketIds: input.chainTicketIds,
 		startedWorkflowRunIds,
 		resolveTicketFolder: (ref: string) => deps.resolveTicketFolder(ref),
+		...(deps.realpath ? { realpath: (path: string) => deps.realpath!(path) } : {}),
 		templateExists: deps.templateExists ? (moduleId: string) => deps.templateExists!(moduleId) : undefined
 	};
 	const trace: IAiAgentTraceEntry[] = live.trace;
@@ -757,7 +762,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 		if (isCodingTool(call.name) || isProjectMapTool(call.name)) {
 			return deps.coding ? done(await deps.coding.run(call.name, call.args, token, { ...deps.coding.context, protectedWaitMs: 0 }), call.args) : { text: 'Files cannot be read here.', isError: true };
 		}
-		const args = withOwnWorkspace(guardCtx, call.name, call.args, schemaProps.get(call.name) ?? []);
+		const args = withOwnWorkspace(guardCtx, call.name, await withRealWorkspace(guardCtx, call.name, call.args), schemaProps.get(call.name) ?? []);
 		const refused = readOnlyTools.has(call.name) ? await checkAiAgentToolCall(guardCtx, call.name, args) : notAllowedToolText(call.name);
 		if (refused) {
 			return { text: refused, isError: true, notRun: { by: 'setting' } };
@@ -1365,8 +1370,12 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			const grants = refused && deps.askPermission ? await guardGrantsNeeded(guardCtx, call.name, call.args) : undefined;
 			if (refused && grants && deps.askPermission) {
 				const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
+				const other = otherWorkspaceNamed(guardCtx, call.args);
+				const otherWorkspace = other ? await deps.workspaceWords?.(other) ?? `the workspace ${other}` : undefined;
+				// (a folder of its own workspace given as the workspace is not called a workspace in the request either)
+				const args = await withRealWorkspace(guardCtx, call.name, call.args);
 				for (const grant of grants) {
-					const request = guardGrantRequest(grant, { id: generateUuid(), key: input.cardKey, who, tool: call.name, args: call.args, error: refused, workspace: input.workspace?.code });
+					const request = guardGrantRequest(grant, { id: generateUuid(), key: input.cardKey, who, tool: call.name, args, error: refused, workspace: input.workspace?.code, ...(otherWorkspace ? { otherWorkspace } : {}) });
 					const a = await askOnCard(request, token, call.why, turn, placeOf.get(call.id));
 					if (!isAllowAnswer(a)) {
 						return { ok: false, outcome: refusedRun(request, a) };
@@ -1418,7 +1427,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 						// a card run has one message: its task (the goal and the card values it was given)
 						return chatMessageText([{ role: 'user', content: baseUserMessage }], src.message);
 					}
-					const readArgs = withOwnWorkspace(guardCtx, GET_TICKET_DATA_TOOL, { ticket_id: src.ticket_id, ...(src.workspace_id ? { workspace_id: src.workspace_id } : {}) }, schemaProps.get(GET_TICKET_DATA_TOOL) ?? ['workspace_id', 'ticket_id']);
+					const readArgs = withOwnWorkspace(guardCtx, GET_TICKET_DATA_TOOL, await withRealWorkspace(guardCtx, GET_TICKET_DATA_TOOL, { ticket_id: src.ticket_id, ...(src.workspace_id ? { workspace_id: src.workspace_id } : {}) }), schemaProps.get(GET_TICKET_DATA_TOOL) ?? ['workspace_id', 'ticket_id']);
 					const g = await guardCall({ id, name: GET_TICKET_DATA_TOOL, args: readArgs }, token);
 					if (!g.ok) {
 						let why = g.outcome.text;
@@ -1542,7 +1551,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			}
 			const callArgs = call.args;
 			// CI-167: its own workspace when the model left it out (without "Use other workspaces")
-			let parameters = withOwnWorkspace(callCtx, call.name, callArgs, schemaProps.get(call.name) ?? []);
+			let parameters = withOwnWorkspace(callCtx, call.name, await withRealWorkspace(callCtx, call.name, callArgs), schemaProps.get(call.name) ?? []);
 			if (call.name === 'anyagent_resume_workflow_step') {
 				// CI-145: a button press is written to the Work Log as this agent's
 				parameters = { ...parameters, [AI_CALLER_PARAM]: `AI Agent "${input.cardLabel || 'AI Agent'}"` };

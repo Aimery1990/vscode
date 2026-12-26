@@ -71,6 +71,9 @@ export function runsLater(path: string): boolean {
 	return new RegExp(GIT_RUNS_LATER).test(path);
 }
 
+/** The lock a git command holds while it changes the index of a repository, submodule or worktree. */
+const GIT_INDEX_LOCK = '/\\.[gG][iI][tT]/(.+/)?index\\.lock$';
+
 /** Whether `path` is `folder` or in it. */
 export function isInOrAt(path: string, folder: string): boolean {
 	return path === folder || path.startsWith(folder.endsWith('/') ? folder : `${folder}/`);
@@ -140,7 +143,13 @@ export function writeLimitProfile(limit: IResolvedWriteLimit, tag: string): stri
 	const lit = (p: string) => `(literal ${q(p)})`;
 	const msg = `(with message ${q(tag)})`;
 	const out: string[] = ['(version 1)', '(allow default)'];
-	const allow = (filters: readonly string[]) => { if (filters.length) { out.push(`(allow file-write* ${filters.join(' ')})`); } };
+	// CI-281: a git lock made or taken away where that is allowed is reported too (so one that is left can be told from others)
+	const lock = `(regex ${q(GIT_INDEX_LOCK)})`;
+	const allow = (filters: readonly string[]) => {
+		if (filters.length) {
+			out.push(`(allow file-write* ${filters.join(' ')})`, `(allow file-write-create file-write-unlink (require-all (require-any ${filters.join(' ')}) ${lock}) (with report) ${msg})`);
+		}
+	};
 	const deny = (filters: readonly string[], op = 'file-write*') => { if (filters.length) { out.push(`(deny ${op} ${filters.join(' ')} ${msg})`); } };
 
 	out.push(`(deny file-write* ${msg})`);
@@ -193,6 +202,23 @@ export function writeLimitProfile(limit: IResolvedWriteLimit, tag: string): stri
 }
 
 const REPORT = /^(?:\d+ duplicate reports? for )?Sandbox: (.+?)\((\d+)\) deny\(\d+\) (\S+)(?: ([\s\S]*))?$/;
+
+const LOCK_REPORT = /^Sandbox: (.+?)\((\d+)\) allow file-write-(create|unlink) (\/[\s\S]*\/index\.lock)$/;
+
+/** CI-281: a git command made this lock, or took it away (also by renaming it to the index). */
+export interface IGitLockStep {
+	readonly made: boolean;
+	readonly path: string;
+	readonly program: string;
+	readonly pid: number;
+}
+
+/** What one of the system's reports says about a git lock (undefined: it is about something else). */
+export function readLockReport(message: string): IGitLockStep | undefined {
+	const at = message.lastIndexOf('\n');
+	const m = LOCK_REPORT.exec(at < 0 ? message : message.slice(0, at));
+	return m && /^git(-|$)/.test(m[1]) ? { made: m[3] === 'create', path: m[4], program: m[1], pid: Number(m[2]) } : undefined;
+}
 
 /** The tag of one of the system's reports. */
 export function tagOfReport(message: string, prefix: string): string | undefined {

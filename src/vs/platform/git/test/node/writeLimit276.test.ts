@@ -11,7 +11,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { NullLogService } from '../../../log/common/log.js';
 import { IGitExecResult } from '../../common/localGitService.js';
 import { IWriteLimit } from '../../common/writeLimit.js';
-import { gitPlacesOf, LimitedPrograms, resolveWriteLimit } from '../../node/limitedPrograms.js';
+import { gitPlacesOf, LimitedPrograms, removeOwnLock, resolveWriteLimit } from '../../node/limitedPrograms.js';
 import { LocalGitService } from '../../node/localGitService.js';
 
 /*
@@ -203,6 +203,52 @@ suite('CI-276 write limit on real programs', () => {
 			const a = await sh(`mv '${from}' '${to}'`, { ...limit, rules: [{ path: main, write: true }] }, main);
 			assert.ok(a.exitCode !== 0 && fs.existsSync(join(main, from)), from);
 		}
+	});
+
+	/** A hook that is stopped at a file outside and then ends git at once, so git cannot take its lock away. */
+	const cutOff = (after: string) => {
+		const hook = join(root, 'work/.git/hooks/pre-commit');
+		fs.writeFileSync(hook, `#!/bin/sh\necho x > '${root}/outside/new.txt'\n${after}kill -9 $PPID\n`, { mode: 0o755 });
+	};
+	const lock = () => join(root, 'work/.git/index.lock');
+
+	test('CI-281: the lock a stopped git command left is removed, and the next one can run', async () => {
+		cutOff('');
+		const r = await sh('echo a > a; git add a; git commit -am x');
+		assert.ok(blockedPaths(r).includes(join(root, 'outside/new.txt')));
+		assert.deepStrictEqual([r.gitLocks, fs.existsSync(lock())], [[{ path: lock(), removed: true }], false]);
+		fs.rmSync(join(root, 'work/.git/hooks/pre-commit'));
+		assert.strictEqual((await sh('git commit -qam x')).exitCode, 0);
+	});
+
+	test('CI-281: a lock that was there before, or that another program made, stays and is told', async () => {
+		fs.writeFileSync(lock(), '');
+		const before = await sh(`echo a > a; git add a; echo x > '${root}/outside/new.txt'`);
+		assert.ok(before.blocked?.length);
+		assert.deepStrictEqual([before.gitLocks, fs.existsSync(lock())], [undefined, true]);
+		fs.rmSync(lock());
+		// made meanwhile by a program outside
+		const run = sh(`sleep 1.5; echo x > '${root}/outside/new.txt'`);
+		await new Promise(r => setTimeout(r, 900));
+		fs.writeFileSync(lock(), '');
+		const other = await run;
+		assert.deepStrictEqual([other.gitLocks?.filter(l => l.removed) ?? [], fs.existsSync(lock())], [[], true]);
+		fs.rmSync(lock());
+	});
+
+	test('CI-281: a lock is only removed when it is certainly the own one', async () => {
+		fs.writeFileSync(lock(), '');
+		const at = fs.lstatSync(lock()).birthtimeMs;
+		const gone = { made: true, path: lock(), program: 'git', pid: 99_999_999 };
+		assert.strictEqual(await removeOwnLock({ ...gone, at: at - 5000 }), false, 'another moment');
+		assert.strictEqual(await removeOwnLock({ ...gone, pid: process.pid, at }), false, 'its git still runs');
+		const fd = fs.openSync(lock(), 'r');
+		assert.strictEqual(await removeOwnLock({ ...gone, at }), false, 'a program has it open');
+		fs.closeSync(fd);
+		assert.strictEqual(await removeOwnLock({ ...gone, at: NaN }), false, 'no time known');
+		assert.ok(fs.existsSync(lock()));
+		assert.strictEqual(await removeOwnLock({ ...gone, at }), true);
+		assert.ok(!fs.existsSync(lock()));
 	});
 
 	test('a made-up .git file opens nothing', async () => {

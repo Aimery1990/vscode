@@ -2,7 +2,9 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { IGitLockLeft } from '../../../../platform/git/common/localGitService.js';
 import { IBlockedAction, isInOrAt, IWriteLimit, IWriteRule, mayWrite, runsLater } from '../../../../platform/git/common/writeLimit.js';
+import { IGitRecords } from './gitRecords.js';
 import { IAskingRun, IPermissionRequest, PermissionAsker } from './permissionRequest.js';
 
 /*
@@ -42,6 +44,8 @@ export interface ILimitedResult {
 	readonly stderr: string;
 	readonly blocked?: readonly IBlockedAction[];
 	readonly limitFailed?: string;
+	/** CI-281: git locks a stopped command left (removed by AnyAgent, or still there). */
+	readonly gitLocks?: readonly IGitLockLeft[];
 	/** Nobody looked at its words yet (a step of a Python that goes on running): the files its error names count too. */
 	readonly readWords?: boolean;
 }
@@ -62,6 +66,8 @@ export interface ILimitGrants {
 	/** Exactly these (also Git hooks and settings). */
 	readonly places: readonly string[];
 	readonly unlimited: boolean;
+	/** CI-281: git locks that are still there (the program can fail because of them when it runs again). */
+	readonly locksLeft?: readonly IGitLockLeft[];
 }
 
 export const NO_GRANTS: ILimitGrants = { folders: [], places: [], unlimited: false };
@@ -170,7 +176,11 @@ export function tooWide(folder: string, home: string | undefined): boolean {
 export interface ILimitRequest {
 	/** The files (or what it wanted to do). */
 	readonly paths: readonly string[];
-	readonly what: 'files' | 'git' | 'outside' | 'failed';
+	readonly what: 'files' | 'git' | 'records' | 'outside' | 'failed';
+	/** CI-281 'records': the repository whose records git wants to change, and what it does, in everyday words. */
+	readonly records?: IGitRecords & { readonly words: string };
+	/** CI-281: what happened to the git lock of the stopped command. */
+	readonly locks?: string;
 	/** It ran until it was stopped; false: it did not run yet. */
 	readonly ran: boolean;
 	/** The program, as the request names it. */
@@ -185,15 +195,15 @@ const listed = (paths: readonly string[], most = 5) => `${paths.slice(0, most).j
 /** The request for what the system stopped. `folders`: the folders to allow; none: exactly these places, this one time. */
 export function buildLimitRequest(o: {
 	readonly id: string; readonly key: string; readonly asker: PermissionAsker; readonly who: string;
-	readonly run: ILimitedRun; readonly what: ILimitRequest['what']; readonly paths: readonly string[]; readonly folders?: readonly string[]; readonly ran: boolean; readonly failed?: string;
+	readonly run: ILimitedRun; readonly what: ILimitRequest['what']; readonly paths: readonly string[]; readonly folders?: readonly string[]; readonly ran: boolean; readonly failed?: string; readonly records?: ILimitRequest['records']; readonly locks?: string;
 }): IPermissionRequest {
 	const { run, paths } = o;
 	const cut = run.action.length > 260 ? `${run.action.slice(0, 257)}...` : run.action;
-	const again = o.ran ? ' AnyAgent stopped it there. If you allow it, it runs again from the start.' : '';
+	const again = (o.ran ? ' AnyAgent stopped it there. If you allow it, it runs again from the start.' : '') + (o.locks ? ` ${o.locks}` : '');
 	const base = {
 		id: o.id, key: o.key, asker: o.asker, who: o.who, action: cut, tool: run.tool ?? 'anyagent_run_component',
 		args: JSON.stringify(run.args ?? { run: run.text, ...(run.cwd ? { in: run.cwd } : {}) }, undefined, 2),
-		offerAll: false, limit: { paths, what: o.what, ran: o.ran, action: cut, ...(o.failed ? { error: o.failed.slice(0, 400) } : {}) } satisfies ILimitRequest,
+		offerAll: false, limit: { paths, what: o.what, ran: o.ran, action: cut, ...(o.failed ? { error: o.failed.slice(0, 400) } : {}), ...(o.records ? { records: o.records } : {}), ...(o.locks ? { locks: o.locks } : {}) } satisfies ILimitRequest,
 		...(run.cwd ? { place: { cwd: run.cwd } } : {}), ...(run.why?.trim() ? { why: run.why.trim().slice(0, 400) } : {})
 	};
 	if (o.what === 'files' && o.folders?.length) {
@@ -211,6 +221,15 @@ export function buildLimitRequest(o: {
 			return { ...once, label: `your OK to change ${listed(paths)}`, heading: 'Outside the folders it may change', sentence: `${o.who} wants to ${lower(cut)}. This changes ${listed(paths)}, which is outside the folders it may change.${again}` };
 		case 'git':
 			return { ...once, label: 'your OK to change git hooks or settings', heading: 'Git hooks and settings', sentence: `${o.who} wants to ${lower(cut)}. This changes ${listed(paths)}. What is written there can start programs later by itself, so it needs your OK each time.${again}` };
+		case 'records': {
+			// (no Always allow: it would open the whole records of the project, also for programs that are not git)
+			const { words, repository, folder } = o.records!;
+			return {
+				...once, action: `${words.charAt(0).toUpperCase()}${words.slice(1)} in ${repository}`, label: `your OK to change the git records of ${repository}`, heading: 'Outside the folders it may change',
+				sentence: `${o.who} wants to ${words} in ${repository}. Git writes this into its own records (${folder}), which are outside the folders it may change. Git hooks and settings stay closed.${again}`,
+				details: { summary: 'The files git wanted to change', text: paths.join('\n') }
+			};
+		}
 		case 'outside':
 			return { ...once, label: 'your OK to run it without the folder limit', heading: 'Leaves its folders', onceLabel: 'Allow once', sentence: `${o.who} wants to ${lower(cut)}. It wants to ${paths.join(' and to ')}, which cannot be kept to its folders. If you allow it, this one program runs without the folder limit and can change any of your files.${o.ran ? ' It then runs again from the start.' : ''}` };
 		case 'failed':

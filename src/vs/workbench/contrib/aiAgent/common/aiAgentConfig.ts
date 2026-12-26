@@ -1399,13 +1399,20 @@ export function explainAiAgentError(stopReason: AgentStopReason, error: string |
 	return plain ? { sentence: raw } : { sentence: 'The run failed. The original error below says why.', original: raw };
 }
 
-/** CI-276: the folder settings of a card after "Always allow" for `added`: they can be changed from now on. */
-export function foldersAfterAlways(before: Pick<IAiAgentConfig, 'agentFolders' | 'agentReadOnlyFolders'>, added: readonly string[]): Pick<IAiAgentConfig, 'agentFolders' | 'agentReadOnlyFolders'> {
+/**
+ * CI-276: the folder settings of a card after "Always allow" for `added`: they can be changed from now on. CI-281: `looks`:
+ * the user allowed only looking at files there, so new folders are "Read only"; folders on the list stay as they are.
+ */
+export function foldersAfterAlways(before: Pick<IAiAgentConfig, 'agentFolders' | 'agentReadOnlyFolders'>, added: readonly string[], looks = false): Pick<IAiAgentConfig, 'agentFolders' | 'agentReadOnlyFolders'> {
 	const key = (f: string) => f.trim().replace(/[\\/]+$/, '') || f;
 	const had = before.agentFolders ?? [];
 	const closed = before.agentReadOnlyFolders ?? [];
+	const fresh = [...new Set(added.filter(f => !had.some(h => key(h) === key(f))))];
+	if (looks) {
+		return { agentFolders: [...had, ...fresh], ...(closed.length || fresh.length ? { agentReadOnlyFolders: [...closed, ...fresh.filter(f => !closed.some(c => key(c) === key(f)))] } : {}) };
+	}
 	return {
-		agentFolders: [...had, ...new Set(added.filter(f => !had.some(h => key(h) === key(f))))],
+		agentFolders: [...had, ...fresh],
 		...(closed.length ? { agentReadOnlyFolders: closed.filter(f => !added.some(x => key(x) === key(f))) } : {})
 	};
 }

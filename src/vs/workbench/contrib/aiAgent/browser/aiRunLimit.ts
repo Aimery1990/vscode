@@ -6,6 +6,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { posix } from '../../../../base/common/path.js';
 import { blockedPathsInOutput, IBlockedAction, isInOrAt, IWriteLimit, mayWrite, mergeWriteLimits, runsLater, withAllowedFolders } from '../../../../platform/git/common/writeLimit.js';
 import { outermostFolders } from '../common/aiAgentAccessRefusal.js';
+import { gitRecordsOf, gitWords, IGitRecords, lockWords } from '../common/gitRecords.js';
 import { buildLimitRequest, changeWords, gitPlaces, IAiRunLimit, ILimitedEnd, ILimitedResult, ILimitedRun, ILimitGrants, limitDeniedNote, limitHint, NO_GRANTS, outsideNeeds, tooWide, writeRulesOf } from '../common/aiRunLimit.js';
 import { IProtectedPathHit } from '../common/codingTools.js';
 import { buildProtectedRequest, IAskingRun, IPermissionAnswer, IPermissionRequest, isAllowAnswer, PermissionAsker, refusedRun } from '../common/permissionRequest.js';
@@ -140,29 +141,34 @@ export class AiRunLimit implements IAiRunLimit {
 			return {};
 		}
 		if (grants.unlimited || (!result.blocked?.length && !result.limitFailed && result.exitCode === 0)) {
-			return allowedNote(grants);
+			return allowedNote(result.exitCode === 0 ? { ...grants, locksLeft: [] } : grants);
 		}
+		const locks = result.gitLocks?.length ? lockWords(result.gitLocks) : undefined;
+		const next: ILimitGrants = { ...grants, locksLeft: [...grants.locksLeft ?? [], ...(result.gitLocks ?? []).filter(l => !l.removed && !grants.locksLeft?.some(o => o.path === l.path))] };
 		const limit = await this.limitFor(run, grants);
 		const real = limit && await this.withRealPaths(limit);
 		const needs = outsideNeeds(result, real, this.deps.home);
 		const hint = limitHint(result, needs);
 		if (last || (!needs.files.length && !needs.git.length && !needs.outside.length && !needs.failed)) {
-			const note = [allowedNote(grants).note, hint].filter(Boolean).join(' ');
+			const note = [allowedNote(next).note, result.gitLocks?.some(l => l.removed) ? lockWords(result.gitLocks.filter(l => l.removed)) : '', hint].filter(Boolean).join(' ');
 			return note ? { note } : {};
 		}
 		const ran = !needs.failed;
-		const denied = (what: string, reason: 'deny' | 'cancelled' | 'nobody' | 'before') => ({ denied: true, note: [limitDeniedNote(what, reason, ran), hint].filter(Boolean).join(' ') });
+		const denied = (what: string, reason: 'deny' | 'cancelled' | 'nobody' | 'before') => ({ denied: true, note: [limitDeniedNote(what, reason, ran), locks, hint].filter(Boolean).join(' ') });
 		if (needs.failed) {
 			const a = await this.ask(buildLimitRequest({ ...this.base(run), what: 'failed', paths: [], ran: false, failed: needs.failed }), run);
-			return isAllowAnswer(a) ? { again: { ...grants, unlimited: true } }
+			return isAllowAnswer(a) ? { again: { ...next, unlimited: true } }
 				: { denied: true, note: `Not run: AnyAgent could not limit this program to the folders this run may change${a.answer === 'deny' ? ', and the user did not allow it to run without the limit' : ''}. ${GO_ON_SHORT} Original error: ${needs.failed}` };
 		}
 		if (needs.files.length) {
-			const r = await this.askFiles(run, needs.files, true);
+			// (which of them git itself wanted: a guess, read from the words of the program, counts when the line runs git)
+			const gitText = /\bgit\b/.test(run.text);
+			const byGit = needs.files.filter(f => result.blocked?.some(b => b.path === f && (/^git(-|$)/.test(b.program) || (b.guessed && gitText))));
+			const r = await this.askFiles(run, needs.files, true, byGit, locks);
 			if (r.no) {
-				return denied(changeWords(r.paths), r.no);
+				return denied(r.words ?? changeWords(r.paths), r.no);
 			}
-			return { again: { ...grants, folders: [...grants.folders, ...r.folders], places: [...grants.places, ...r.places] } };
+			return { again: { ...next, folders: [...grants.folders, ...r.folders], places: [...grants.places, ...r.places] } };
 		}
 		if (needs.git.length) {
 			const places = gitPlaces(needs.git);
@@ -172,20 +178,20 @@ export class AiRunLimit implements IAiRunLimit {
 			if (this.wasDenied(places)) {
 				return denied(changeWords(needs.git), 'before');
 			}
-			const a = await this.ask(buildLimitRequest({ ...this.base(run), what: 'git', paths: needs.git, ran }), run, places);
+			const a = await this.ask(buildLimitRequest({ ...this.base(run), what: 'git', paths: needs.git, ran, ...(locks ? { locks } : {}) }), run, places);
 			if (!isAllowAnswer(a)) {
 				return denied(changeWords(needs.git), whyNot(a));
 			}
-			return { again: { ...grants, places: [...grants.places, ...places] } };
+			return { again: { ...next, places: [...grants.places, ...places] } };
 		}
 		if (this.wasDenied(needs.outside)) {
 			return denied(needs.outside.join(' and to '), 'before');
 		}
-		const a = await this.ask(buildLimitRequest({ ...this.base(run), what: 'outside', paths: needs.outside, ran }), run, needs.outside);
+		const a = await this.ask(buildLimitRequest({ ...this.base(run), what: 'outside', paths: needs.outside, ran, ...(locks ? { locks } : {}) }), run, needs.outside);
 		if (!isAllowAnswer(a)) {
 			return denied(needs.outside.join(' and to '), whyNot(a));
 		}
-		return { again: { ...grants, unlimited: true } };
+		return { again: { ...next, unlimited: true } };
 	}
 
 	/** The system's reports are sometimes lost: the files outside that the error of a step names. */
@@ -219,15 +225,28 @@ export class AiRunLimit implements IAiRunLimit {
 		return { id: generateUuid(), key: this.host.key, asker: this.host.asker, who: this.host.who, run };
 	}
 
-	/** The folders (or exact files) to allow for files outside, after the user's answer. */
-	private async askFiles(run: ILimitedRun, files: readonly string[], ran: boolean): Promise<{ readonly folders: readonly string[]; readonly places: readonly string[]; readonly paths: readonly string[]; readonly no?: 'deny' | 'cancelled' | 'nobody' | 'before'; readonly request?: IPermissionRequest; readonly answer?: IPermissionAnswer }> {
+	/** The folders (or exact files) to allow for files outside, after the user's answer. `byGit`: those git itself wanted. */
+	private async askFiles(run: ILimitedRun, files: readonly string[], ran: boolean, byGit: readonly string[] = [], locks?: string): Promise<{ readonly words?: string; readonly folders: readonly string[]; readonly places: readonly string[]; readonly paths: readonly string[]; readonly no?: 'deny' | 'cancelled' | 'nobody' | 'before'; readonly request?: IPermissionRequest; readonly answer?: IPermissionAnswer }> {
+		const told = locks ? { locks } : {};
+		// CI-281: the records of a repository, by their folder
+		const records = new Map<string, { readonly of: IGitRecords; readonly files: string[] }>();
+		for (const f of byGit) {
+			const of = await gitRecordsOf(f, async p => !!(await this.deps.realpath(p)));
+			if (of) {
+				records.set(of.folder, { of, files: [...records.get(of.folder)?.files ?? [], f] });
+			}
+		}
 		const denied = files.filter(f => this.wasDenied([f]));
 		if (denied.length) {
+			const known = [...records.values()].find(r => denied.every(f => r.files.includes(f) && !runsLater(f)));
+			if (known) {
+				return { folders: [], places: [], paths: denied, no: 'before', words: recordWords(run, known.of) };
+			}
 			return { folders: [], places: [], paths: denied, no: 'before' };
 		}
 		// protected locations first: each needs the identity check
 		const places: string[] = [];
-		const rest: string[] = [];
+		let rest: string[] = [];
 		for (const f of files) {
 			const hit = places.some(p => isInOrAt(f, p)) ? undefined : await this.deps.protectedHit(f);
 			if (!hit) {
@@ -238,7 +257,7 @@ export class AiRunLimit implements IAiRunLimit {
 				...buildProtectedRequest({
 					...this.base(run), tool: run.tool ?? 'anyagent_run_component', args: run.args ?? { run: run.text }, hit: { ...hit, access: 'change' }, neutralFolder: '',
 					...(this.deps.protectedWaitMs !== undefined ? { waitMs: this.deps.protectedWaitMs } : {}), ...(run.why ? { why: run.why } : {})
-				}), limit: { paths: [f], what: 'files', ran, action: run.action }
+				}), limit: { paths: [f], what: 'files', ran, action: run.action, ...told }
 			};
 			let a = await this.ask(request, run);
 			if (isAllowAnswer(a) && !(await this.deps.confirm(request, a))) {
@@ -253,6 +272,31 @@ export class AiRunLimit implements IAiRunLimit {
 		if (!rest.length) {
 			return { folders: [], places, paths: files };
 		}
+		const opened: string[] = [];
+		for (const r of records.values()) {
+			// (only git's records themselves; hooks and settings in them stay closed, unless they are what git wants)
+			const inside = r.files.filter(f => rest.includes(f));
+			const plain = inside.filter(f => !runsLater(f));
+			const hooks = inside.filter(runsLater);
+			if (plain.length) {
+				const request = buildLimitRequest({ ...this.base(run), what: 'records', paths: plain, ran, records: { ...r.of, words: gitWords(run.text) }, ...told });
+				const a = await this.ask(request, run, [r.of.folder]);
+				if (!isAllowAnswer(a)) {
+					return { folders: [], places: [], paths: plain, no: whyNot(a), request, answer: a, words: recordWords(run, r.of) };
+				}
+				opened.push(r.of.folder);
+			}
+			if (hooks.length) {
+				const exactly = gitPlaces(hooks);
+				const request = buildLimitRequest({ ...this.base(run), what: 'git', paths: hooks, ran, ...told });
+				const a = await this.ask(request, run, exactly);
+				if (!isAllowAnswer(a)) {
+					return { folders: [], places: [], paths: hooks, no: whyNot(a), request, answer: a };
+				}
+				places.push(...exactly);
+			}
+			rest = rest.filter(f => !inside.includes(f));
+		}
 		const folders: string[] = [];
 		const exact: string[] = [];
 		for (const f of rest) {
@@ -265,7 +309,7 @@ export class AiRunLimit implements IAiRunLimit {
 		}
 		const outer = outermostFolders(folders);
 		if (outer.length) {
-			const request = buildLimitRequest({ ...this.base(run), what: 'files', paths: rest.filter(f => outer.some(o => isInOrAt(f, o))), folders: outer, ran });
+			const request = buildLimitRequest({ ...this.base(run), what: 'files', paths: rest.filter(f => outer.some(o => isInOrAt(f, o))), folders: outer, ran, ...told });
 			const a = await this.ask(request, run, outer);
 			if (!isAllowAnswer(a)) {
 				return { folders: [], places: [], paths: request.limit!.paths, no: whyNot(a), request, answer: a };
@@ -273,13 +317,13 @@ export class AiRunLimit implements IAiRunLimit {
 		}
 		if (exact.length) {
 			const named = rest.filter(f => !outer.some(o => isInOrAt(f, o)));
-			const request = buildLimitRequest({ ...this.base(run), what: 'files', paths: named, ran });
+			const request = buildLimitRequest({ ...this.base(run), what: 'files', paths: named, ran, ...told });
 			const a = await this.ask(request, run, named);
 			if (!isAllowAnswer(a)) {
 				return { folders: [], places: [], paths: named, no: whyNot(a), request, answer: a };
 			}
 		}
-		return { folders: outer, places: [...places, ...exact], paths: files };
+		return { folders: [...opened, ...outer], places: [...places, ...exact], paths: files };
 	}
 
 	/** The folder to offer for a file: its project; in a folder that may be changed: the "Read only" folder it is in. Undefined: too wide. */
@@ -310,7 +354,7 @@ export class AiRunLimit implements IAiRunLimit {
 		if (!ask) {
 			return { answer: 'timeout', waitedSec: 0 };
 		}
-		const allowed = async () => request.kind === 'folder' && (await Promise.all(what.map(f => this.mayChange(f)))).every(may => may);
+		const allowed = async () => (request.kind === 'folder' || request.limit?.what === 'records') && (await Promise.all(what.map(f => this.mayChange(f)))).every(may => may);
 		const before = await allowed();
 		const turn = this.turn.last.then(async () => {
 			if (run.stopped?.()) {
@@ -348,9 +392,18 @@ function whyNot(a: IPermissionAnswer): 'deny' | 'cancelled' | 'nobody' {
 	return a.answer === 'deny' ? 'deny' : a.answer === 'cancelled' ? 'cancelled' : 'nobody';
 }
 
-/** What the AI should know of what the user allowed. */
+function recordWords(run: ILimitedRun, of: IGitRecords): string {
+	return `${gitWords(run.text)} in ${of.repository}`;
+}
+
+/** What the AI should know of what the user allowed, and of a git lock that is still there. */
 function allowedNote(grants: ILimitGrants): { readonly note?: string } {
+	const note = [allowedWords(grants), grants.locksLeft?.length ? lockWords(grants.locksLeft) : ''].filter(Boolean).join(' ');
+	return note ? { note } : {};
+}
+
+function allowedWords(grants: ILimitGrants): string {
 	const what = [...grants.folders, ...grants.places.filter(p => !p.endsWith('.lock'))];
-	return grants.unlimited ? { note: 'The user allowed it to run without the folder limit this one time.' }
-		: what.length ? { note: `The user allowed it to ${changeWords(what)}, so it ran again from the start.` } : {};
+	return grants.unlimited ? 'The user allowed it to run without the folder limit this one time.'
+		: what.length ? `The user allowed it to ${changeWords(what)}, so it ran again from the start.` : '';
 }
