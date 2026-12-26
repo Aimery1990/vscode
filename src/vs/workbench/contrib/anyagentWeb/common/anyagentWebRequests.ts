@@ -437,7 +437,7 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 			if ([from, step].some(n => n !== undefined && (!Number.isInteger(n) || n < 0))) {
 				return { kind: 'error', error: 'from and step must be whole numbers.' };
 			}
-			return { kind: 'agentSteps', of, request: { ...(from !== undefined ? { from } : {}), ...(step !== undefined ? { step } : {}), ...(p.full === true ? { full: true } : {}) } };
+			return { kind: 'agentSteps', of, request: { ...(from !== undefined ? { from } : {}), ...(step !== undefined ? { step } : {}), ...(p.full === true ? { full: true } : {}), ...(p.now === true ? { now: true } : {}) } };
 		}
 		case 'agent.runs':
 		case 'agent.runLog': {

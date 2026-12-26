@@ -8,9 +8,11 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { copyIconButton, showCopied } from '../../../../browser/copyIconButton.js';
 import { accLink, accPill, accShortenedHint, setShortenedText } from '../../../customModules/browser/componentCardStyles.js';
 import { formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
-import { CaseHow, countedCases, currentAttempt, Decision, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, JobRole, outcomeOf, planSteps, stepOfId } from '../../common/orchestration/jobModel.js';
-import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, IStepField, isOfText, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, testsToRun, wholeIds } from '../../common/orchestration/jobText.js';
+import { CaseHow, countedCases, currentAttempt, Decision, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobFile, IJobStep, IJobTask, JobRole, outcomeOf, planSteps, stepOfId } from '../../common/orchestration/jobModel.js';
+import { ATTEMPT_LABELS, CASE_RESULT_LABELS, caseBeforeWords, caseHowWords, decisionWords, IStepField, isOfText, JOB_IDS, judgmentFields, notChecked, onlyTestedAgain, placeName, progressWords, ROLE_LABELS, stepFields, wholeIds } from '../../common/orchestration/jobText.js';
+import { decidingNow, IAtWork, readingNow, replyWords, stepNow, testNow, verifierNow } from '../../common/orchestration/atWork.js';
 import { changeOf } from '../../common/orchestration/attemptChange.js';
+import { RepliesNow } from '../../common/orchestration/repliesNow.js';
 import { inOneLine } from '../../common/orchestration/textParts.js';
 import { DrawBudget, drawKeyed, IKeyedPart } from '../liveDraw.js';
 import { ACTION_VISUALS, CASE_VISUALS, DECISION_PILLS, IJobVisual, jobIcon, JobTone, PROGRESS_VISUALS, ROLE_VISUALS, stepVisual, toneClass } from './jobIcons.js';
@@ -52,6 +54,12 @@ export interface IJobScreen {
 	reveal(id: string): void;
 	/** The model that did the part of this role in the step (undefined: not known). */
 	modelOf(role: JobRole, step: string): string | undefined;
+	/** A time that counts up from here ("1:11"). */
+	clock(since: number): HTMLElement;
+	/** Since when a tool call runs. */
+	callSince(no: number): number | undefined;
+	/** The replies the conversations wait for. */
+	readonly replies: RepliesNow;
 }
 
 // ----- the small parts -----
@@ -186,7 +194,10 @@ export function rowWords(title: Words, aside: readonly (HTMLElement | string | T
 		...(note.length ? [$('span.job-note', undefined, ...note)] : []));
 }
 
+const isAtWork = (x: string | Toned | IAtWork): x is IAtWork => typeof x === 'object' && !Array.isArray(x);
 export const idWords = (id: string) => $('span.job-id', undefined, id);
+/** What goes on now, with the time since it began. */
+export const nowParts = (s: IJobScreen, now: IAtWork): (HTMLElement | string)[] => now.since === undefined ? [now.words] : [now.words, s.clock(now.since)];
 const toned = ([words, tone]: Toned) => $(`span.job-toned.${toneClass(tone)}`, undefined, words);
 
 /** The text with the tasks, steps and test cases it names as links; the id of a step or a case is replaced by words a reader knows. */
@@ -365,16 +376,22 @@ function actionParts(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined, 
 
 /** What it does now is seen without opening anything. */
 export function lastCall(s: IJobScreen, a: IJobAction): IKeyedPart[] {
-	return s.live ? [{ key: 'last', sig: callSig(s, a), create: () => $('div.job-last-call', undefined, callIcon(s, a), rowWords(callWords(a))) }] : [];
+	const since = a.state === 'running' ? s.callSince(a.no) : undefined;
+	return s.live ? [{ key: 'last', sig: sigOf(callSig(s, a), since), create: () => $('div.job-last-call', undefined, callIcon(s, a), rowWords(callWords(a), since === undefined ? [] : [s.clock(since)])) }] : [];
 }
 
 function resultParts(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined, f: IStepField): IKeyedPart[] {
 	return [...(f.text ? longText(s, `p:${nameOf(step, a)}:result`, f.text) : []), ...listPart(s, 'lines', f.lines ?? [])];
 }
 
-function executorState(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined): string {
+function executorState(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined): string | IAtWork {
 	if (a && onlyTestedAgain(step, a)) {
 		return '';
+	}
+	// (its words for a check in between and at the end are written after its report)
+	const reply = s.live && a && !a.endedAt && !a.report && a === currentAttempt(step) ? s.replies.of('executor', step.id) : undefined;
+	if (reply) {
+		return { words: replyWords(reply, true), since: reply.since };
 	}
 	switch (a?.report?.by) {
 		case 'text': case 'tool': return 'done';
@@ -387,6 +404,9 @@ function executorState(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined
 // ----- the Verifier: test cases -----
 
 const HOW_WORDS: Readonly<Record<CaseHow, string>> = { command: 'command', file: 'file', look: 'read', answer: 'answer', auto: 'automatic' };
+/** UI-234: the test that runs now. */
+const TESTED_NOW: IJobVisual = { icon: Codicon.loading, tone: 'run', spin: true };
+const WAITS: IJobVisual = { icon: Codicon.clock, tone: 'muted' };
 const NOT_TESTED: IJobVisual = { icon: Codicon.circleLargeOutline, tone: 'muted' };
 
 const NONE: ReadonlySet<string> = new Set();
@@ -419,6 +439,7 @@ function sameWords(a: IJobAttempt, same: readonly IJobCase[]): string {
 
 function caseRow(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttempt | undefined, c: IJobCase): IKeyedPart {
 	const got = outcomeOf(a, c.id);
+	const now = testAt(s, step, a, c, !!got);
 	const from = stepOfId(c.id) === step.id ? 0 : planSteps(task).findIndex(x => x.id === stepOfId(c.id)) + 1;
 	const words = said(from ? `from step ${from}` : '', c.out && a !== currentAttempt(step) ? 'taken out later' : '', HOW_WORDS[c.how]);
 	const old = c.replaces ? caseIn(task, c.replaces) : undefined;
@@ -426,10 +447,23 @@ function caseRow(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttempt |
 	const reason = (text: string) => wholeIds(task, step.id, text);
 	const late = !c.late ? '' : old ? `Added later instead of "${old.what}"${old.out ? `: ${reason(old.out.why)}` : ''}` : 'Added later: the work had begun already';
 	return fold(s, {
-		key: caseKey(step, a, c.id), cls: 'job-case', attrs: { 'data-case': c.id, 'data-got': got?.got ?? '' }, sig: sigOf(c.what, got?.got, words, late),
-		row: () => [jobIcon(got ? CASE_VISUALS[got.got] : NOT_TESTED), rowWords([c.what], words, linked(s, late))],
+		key: caseKey(step, a, c.id), cls: 'job-case', attrs: { 'data-case': c.id, 'data-got': got?.got ?? '' }, sig: sigOf(c.what, got?.got, words, late, now),
+		row: () => [jobIcon(now ? now.waits ? WAITS : TESTED_NOW : got ? CASE_VISUALS[got.got] : NOT_TESTED), rowWords([c.what], [...(now ? nowParts(s, now) : []), ...words], linked(s, late))],
 		body: () => caseFacts(s, c, got && { ...got, why: got.why && reason(got.why) })
 	});
+}
+
+/** What is done with this test now. A test nobody can run is done while the Verifier reads the work. */
+function testAt(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined, c: IJobCase, isDone: boolean): (IAtWork & { readonly waits: boolean }) | undefined {
+	if (!s.live || a !== currentAttempt(step)) {
+		return undefined;
+	}
+	const now = testNow(s.job, step);
+	if (now) {
+		return now.id === c.id ? { words: now.short, since: now.since, waits: now.waits } : undefined;
+	}
+	// (all of them are read together: the time stands above)
+	return c.how === 'look' && !isDone && readingNow(s.job, step) ? { words: 'being read', waits: false } : undefined;
 }
 
 function caseFacts(s: IJobScreen, c: IJobCase, got: ICaseOutcome | undefined): IKeyedPart[] {
@@ -451,6 +485,7 @@ function caseFacts(s: IJobScreen, c: IJobCase, got: ICaseOutcome | undefined): I
 
 function checkParts(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttempt | undefined, f: IStepField): IKeyedPart[] {
 	const newest = a === currentAttempt(step);
+	const now = s.live && newest ? testNow(s.job, step) ?? readingNow(s.job, step) : undefined;
 	const cases = casesOf(task, step, a);
 	const same = cases.filter(c => sameAsBefore(step, a).has(c.id));
 	const failed = cases.filter(c => outcomeOf(a, c.id)?.got === 'fail');
@@ -459,7 +494,10 @@ function checkParts(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttemp
 	const out = newest ? step.cases.filter(c => c.out) : [];
 	return [
 		// (the results themselves are the rows, their sum stands in the head of the panel)
-		...(a?.checking && f.text ? [textPart('words', 'job-text', f.text)] : a?.check.length ? [] : [textPart('words', 'job-none', f.none ?? '')]),
+		...(now ? [{
+			key: 'words', sig: sigOf(now),
+			create: () => $('div.job-text.job-at-work', undefined, ...nowParts(s, now))
+		}] : a?.checking && f.text ? [textPart('words', 'job-text', f.text)] : a?.check.length ? [] : [textPart('words', 'job-none', f.none ?? '')]),
 		// (a row never changes its place: a case that failed goes to the group above the others)
 		...rows('failed', failed),
 		...rows('cases', cases.filter(c => !failed.includes(c) && !same.includes(c))),
@@ -476,8 +514,14 @@ function checkParts(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttemp
 	];
 }
 
-function verifierState(s: IJobScreen, a: IJobAttempt | undefined): string {
-	return a?.checking && s.live ? 'testing' : a?.check.length ? `${passedWords(a)} passed` : '';
+function verifierState(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined): string | IAtWork {
+	const now = s.live && a === currentAttempt(step) ? verifierNow(s.job, step) : undefined;
+	const reply = now && s.replies.of('verifier', step.id);
+	if (now) {
+		// (while a test runs its row has the time)
+		return testNow(s.job, step) ? now.words : reply?.part ? { ...now, words: `${now.words}, ${replyWords(reply, true)}` } : now;
+	}
+	return a?.checking && s.live && !decidingNow(s.job, step) ? 'testing' : a?.check.length ? `${passedWords(a)} passed` : '';
 }
 
 // ----- the Judge -----
@@ -504,40 +548,29 @@ function decisionParts(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAtt
 	];
 }
 
-/** The Judge is at it: everything is tested, or the Executor said that it cannot go on. */
-function judging(job: IJob, step: IJobStep, a: IJobAttempt | undefined): boolean {
-	return !!a && !a.judgment && !a.endedAt && (a.checking ? a.check.length >= testsToRun(job, step) : a.report?.by === 'blocked');
-}
-
-function judgeState(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined): string {
-	return a?.judgment ? { rule: 'by rule', judge: '', program: 'by the program' }[a.judgment.by] : s.live && judging(s.job, step, a) ? 'deciding' : '';
+function judgeState(s: IJobScreen, step: IJobStep, a: IJobAttempt | undefined): string | IAtWork {
+	if (a?.judgment) {
+		return { rule: 'by rule', judge: '', program: 'by the program' }[a.judgment.by];
+	}
+	const now = s.live && a === currentAttempt(step) ? decidingNow(s.job, step) : undefined;
+	const reply = now && s.replies.of('judge', step.id);
+	return now ? { words: reply?.part ? `deciding, ${replyWords(reply, true)}` : 'deciding', since: now.since } : '';
 }
 
 // ----- a step -----
 
-/** What is going on in a step that runs: "working", "testing, 1 of 4 done", "the Judge decides". */
-export function activityWords(job: IJob, step: IJobStep): string {
-	const a = currentAttempt(step);
-	if (!a || a.judgment) {
-		return 'working';
-	}
-	if (judging(job, step, a)) {
-		return 'the Judge decides';
-	}
-	if (a.checking) {
-		return `testing, ${a.check.length} of ${Math.max(a.check.length, testsToRun(job, step))} done`;
-	}
-	return a.report || a.start === 'recheck' ? 'the check begins' : 'working';
-}
-
 /** How a step stands, for the right side of its row. */
-function standing(s: IJobScreen, step: IJobStep, waits: boolean): (string | Toned)[] {
+function standing(s: IJobScreen, step: IJobStep, waits: boolean): (string | Toned | IAtWork)[] {
 	const a = currentAttempt(step);
 	const tries = a && step.attempts.length > 1 ? `attempt ${a.n}` : '';
 	const tests = testsWords(a);
 	const decision = decisionToned(a);
+	// (at the end the tests of finished steps run once more)
+	if (s.live && testNow(s.job, step) && FINISHED_STEPS.includes(step.state)) {
+		return [stepNow(s.job, step), ...said(tries)];
+	}
 	switch (step.state) {
-		case 'running': case 'checking': return said<string | Toned>(waits ? 'not finished' : s.live ? activityWords(s.job, step) : 'interrupted', tries);
+		case 'running': case 'checking': return [waits ? 'not finished' : s.live ? stepNow(s.job, step, s.replies) : 'interrupted', ...said(tries)];
 		case 'unproven': return said<string | Toned>(tests, 'done conditionally', tries);
 		case 'failed': return said<string | Toned>(tests, decision || ['not finished', 'bad'], tries);
 		default: return said<string | Toned>(tests, decision, a ? tries : 'not started');
@@ -557,7 +590,7 @@ export function stepRow(s: IJobScreen, task: IJobTask, step: IJobStep, name: str
 	return fold(s, {
 		key: stepKey(step.id), cls: 'job-step', attrs: { 'data-step': step.id, 'data-state': step.state },
 		sig: sigOf(name, step.title, visual.icon.id, visual.tone, stands, note),
-		row: () => [jobIcon(visual), rowWords([idWords(name), ` ${step.title}`], stands, linked(s, note))],
+		row: () => [jobIcon(visual), rowWords([idWords(name), ` ${step.title}`], stands.flatMap((x): (HTMLElement | string | Toned)[] => isAtWork(x) ? nowParts(s, x) : [x]), linked(s, note))],
 		body: () => stepBody(s, task, step)
 	});
 }
@@ -606,15 +639,15 @@ function earlierAttempt(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAt
 
 /** The three panels: who does the work, who tests it, who decides. */
 function rolePanels(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttempt | undefined): IKeyedPart {
-	const [, , , action, result, check, progress, decision] = stepFields(s.job, step, a);
+	const [, , , action, result, check, progress, decision] = stepFields(s.job, step, a, s.live);
 	const j = a?.judgment;
-	const panel = (role: JobRole, does: string, asked: boolean, state: string, fields: readonly IKeyedPart[]): IKeyedPart => {
-		const words = said(asked ? s.modelOf(role, step.id) ?? '' : '', state);
+	const panel = (role: JobRole, does: string, asked: boolean, state: string | IAtWork, fields: readonly IKeyedPart[]): IKeyedPart => {
+		const words = [...said(asked ? s.modelOf(role, step.id) ?? '' : ''), ...(state === '' ? [] : [state])];
 		return {
 			key: role, sig: '',
 			create: () => $(`div.job-role.${toneClass(ROLE_VISUALS[role].tone)}`, { 'data-role': role, role: 'group', 'aria-label': `${ROLE_LABELS[role]}, ${does}` }),
 			update: el => drawKeyed(el, [
-				{ key: 'head', sig: sigOf(words), create: () => $('div.job-role-head', undefined, jobIcon(ROLE_VISUALS[role]), rowWords([idWords(ROLE_LABELS[role]), $('span.job-does', undefined, ` ${does}`)], words)) },
+				{ key: 'head', sig: sigOf(words), create: () => $('div.job-role-head', undefined, jobIcon(ROLE_VISUALS[role]), rowWords([idWords(ROLE_LABELS[role]), $('span.job-does', undefined, ` ${does}`)], words.flatMap(x => typeof x === 'string' ? [x] : nowParts(s, x)))) },
 				...fields
 			])
 		};
@@ -624,7 +657,7 @@ function rolePanels(s: IJobScreen, task: IJobTask, step: IJobStep, a: IJobAttemp
 			field('action', action, actionParts(s, step, a, action)),
 			field('result', result, resultParts(s, step, a, result))
 		]),
-		panel('verifier', 'tests it', step.cases.length > 0, verifierState(s, a), [
+		panel('verifier', 'tests it', step.cases.length > 0, verifierState(s, step, a), [
 			field('check', check, checkParts(s, task, step, a, check))
 		]),
 		panel('judge', 'decides', !!j && j.by !== 'rule', judgeState(s, step, a), [

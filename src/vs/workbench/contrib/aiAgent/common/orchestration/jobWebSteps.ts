@@ -4,9 +4,11 @@
 
 import { formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
-import { IWebStepResult, IWebStepRow, IWebSteps, IWebStepsRequest, MAX_PART_CHARS, MAX_ROW_TEXT, MAX_ROWS, WebResultState } from '../webSteps.js';
+import { IWebNow, IWebStepResult, IWebStepRow, IWebSteps, IWebStepsRequest, MAX_PART_CHARS, MAX_ROW_TEXT, MAX_ROWS, WebResultState } from '../webSteps.js';
 import { callPlaceWords, IPlacedCall, JobCalls } from './jobCalls.js';
-import { IJob, IJobAttempt, JobEvent } from './jobModel.js';
+import { jobNow, replyWords, stepNow, stepsAtWork, testNow } from './atWork.js';
+import { childrenOf, IJob, IJobAttempt, IJobStep, JobEvent, stepOf, stepOfId } from './jobModel.js';
+import { repliesOf } from './repliesNow.js';
 import { changeOf } from './attemptChange.js';
 import { actionWords, changedNames, checkSummary, decisionWords, stepName, taskNow } from './jobText.js';
 
@@ -68,6 +70,38 @@ function resultsOf({ job, events }: IWebJob, over: boolean): IWebStepResult[] {
 	return out.sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0).map(x => x.result);
 }
 
+/** UI-234: what goes on now, a line for each step that is worked on. */
+function nowOf({ job, events }: IWebJob, at: number): IWebNow[] {
+	const line = (place: string, words: string, since: number | undefined, what?: string): IWebNow => {
+		const text = place ? `${place}: ${words}` : words.charAt(0).toUpperCase() + words.slice(1);
+		return { text, ...(since === undefined ? {} : { ms: Math.max(0, at - since) }), ...(what ? { what } : {}) };
+	};
+	const whole = jobNow(job) ?? (job.tasks.length ? undefined : { words: 'Planning the work', since: Date.parse(job.at) });
+	const replies = repliesOf(job);
+	const several = job.tasks.length > 1;
+	const planning = job.tasks.filter(t => t.state === 'analyzing' && !childrenOf(job, t.id).length)
+		.map(t => line(several ? t.id : '', 'planning', Date.parse(events.findLast(e => e.e === 'task_state' && e.task === t.id)?.at ?? t.at)));
+	return [
+		...(whole ? [line('', whole.words, whole.since)] : []),
+		...planning,
+		...stepsAtWork(job).map(({ step }) => {
+			const test = testNow(job, step);
+			const now = stepNow(job, step, replies);
+			const reply = now.words === 'working' || test ? undefined : replies.of('executor', step.id);
+			return line(stepName(job, step.id), reply && now.since === reply.since ? replyWords(reply, true) : now.words, now.since ?? callSince(step, events), test && caseWords(job, test.id));
+		})
+	];
+}
+
+/** Since when the call runs that a step waits for. */
+function callSince(step: IJobStep, events: readonly JobEvent[]): number | undefined {
+	const open = step.attempts.at(-1)?.actions.find(c => c.state === 'running');
+	const began = open && events.findLast(e => e.e === 'action' && e.no === open.no);
+	return began && Date.parse(began.at);
+}
+
+const caseWords = (job: IJob, id: string) => stepOf(job, stepOfId(id))?.cases.find(c => c.id === id)?.what;
+
 /** UI-225: the title of a call on a file: on a narrow screen a whole path hides the name of the file (the opened step has all of it). Only takes away, so it is for text that was made safe. */
 export function shortTitle(text: string, tool: string): string {
 	return /(_|^)(file|folder)$/.test(tool) ? text.replace(/ (?:\/|[A-Za-z]:[\\/])[^\n]*?([^\\/\n]+[\\/][^\\/\n]+[\\/]?)$/, ' .../$1') : text;
@@ -78,8 +112,12 @@ export async function webStepsOfJob(w: IWebJob, request: IWebStepsRequest, safe:
 	const all = new JobCalls();
 	w.events.forEach(ev => all.add(ev));
 	const calls = all.all();
-	const base = { total: calls.length, running: w.running };
 	const over = !w.running || !!w.job.end;
+	const now = over || request.full || request.step !== undefined ? undefined : await Promise.all(nowOf(w, Date.now()).map(async n => ({ ...n, text: await safe(n.text), ...(n.what ? { what: await safe(n.what) } : {}) })));
+	const base = { total: calls.length, running: w.running, ...(now ? { now } : {}) };
+	if (request.now) {
+		return base;
+	}
 	const stateOf = ({ call }: IPlacedCall) => call.state === 'running' && over ? 'failed' : call.state;
 	const words = ({ call }: IPlacedCall) => {
 		const on = w.protectedCalls.has(call.no) ? PROTECTED_NOT_RECORDED : w.hideOpen && call.state === 'running' ? '' : call.on;
