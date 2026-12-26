@@ -7,6 +7,7 @@ import { aiAgentConfigProblems } from '../../aiAgent/common/aiAgentConfig.js';
 import { findPlaintextBrowserCredentials, normalizeBrowserCredentials } from './browserCredentials.js';
 import { ConfigPropRole, IComponentConfigProp, getComponentProps, getComponentSpec } from './componentRegistry.js';
 import { IGitComponentConfig, validateGitConfig } from './gitComponent.js';
+import { pythonCodeProblem } from './pythonCardCode.js';
 import { scheduleConfigProblems } from './scheduleComponent.js';
 import { quizConfigProblems } from './quizComponent.js';
 import { IShellComponentConfig, validateShellConfig } from './shellComponent.js';
@@ -168,6 +169,14 @@ export function validateComponentConfig(type: string, config: Readonly<Record<st
 			if (!errors.some(e => e.prop === problem.prop)) {
 				errors.push({ code: 'invalidValue', prop: problem.prop, message: `'${label}.${problem.prop}': ${problem.message}` });
 			}
+		}
+	}
+
+	if (spec.type === 'python' && options.aiWrite && typeof config.pythonCode === 'string' && !errors.some(e => e.prop === 'pythonCode')) {
+		// AI-16: a script that cannot start is told when it is written, not when the flow runs
+		const problem = pythonCodeProblem(config.pythonCode);
+		if (problem) {
+			errors.push({ code: 'invalidValue', prop: 'pythonCode', message: `'${label}.pythonCode': ${problem}.` });
 		}
 	}
 
