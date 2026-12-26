@@ -24,6 +24,7 @@ import { FolderSign, JobFolders, workInFolders } from '../../aiAgent/browser/orc
 import { IJobHost, IJobPlace, IJobResult } from '../../aiAgent/browser/orchestration/jobHost.js';
 import { jobKnowledge } from '../../aiAgent/browser/orchestration/jobKnowledge.js';
 import { runJob } from '../../aiAgent/browser/orchestration/jobRunner.js';
+import { watchReplies } from '../../aiAgent/browser/orchestration/replyWatch.js';
 import { jobRecordOf } from '../../aiAgent/browser/orchestration/savedJob.js';
 import { mayWriteFiles, SharedFiles } from '../../aiAgent/browser/orchestration/sharedFiles.js';
 import { maskToolText } from '../../aiAgent/browser/runLogProtection.js';
@@ -272,7 +273,7 @@ export async function centralJobHost(d: ICentralJobDeps, store: JobStore, onProg
 		readFile: async (path, token) => { await now(token); return work.readFile(path, token); },
 		testsOf: async (paths, token) => { await now(token); return work.testsOf(paths, token); },
 		usersOf: async (paths, token) => { await now(token); return work.usersOf(paths, token); },
-		worker: name => centralWorkerHost(d, store, name, folders),
+		worker: name => watchReplies(centralWorkerHost(d, store, name, folders), store.job, () => d.onChange?.()),
 		changes: call => changesOf(call),
 		get runCheck() {
 			// (each command is checked for the folder it runs in)

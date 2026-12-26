@@ -11,6 +11,7 @@ import { toneClass } from '../../../browser/orchestration/jobIcons.js';
 import { IJobViewHost, IJobViewSource, JobView } from '../../../browser/orchestration/jobView.js';
 import { startNow } from '../../../common/orchestration/jobGraph.js';
 import { applyJobEvent, IJob, IJobQuestion, JobEvent, JobEventInput, newJob } from '../../../common/orchestration/jobModel.js';
+import { repliesOf } from '../../../common/orchestration/repliesNow.js';
 import * as samples from '../../common/orchestration/jobSamples.js';
 
 /** A job made of events with a clock of its own, as the engine makes them. */
@@ -415,6 +416,51 @@ suite('Agent engine: the view of a job', () => {
 			const row = v.one(`.job-tree .job-task[data-task="${t}"] .job-step[data-state="running"] > summary`)!;
 			return [!!row.querySelector('.codicon-modifier-spin'), /not finished/.test(textOf(row))];
 		}), [[true, false], [false, true]]);
+	});
+
+	test('UI-234: the test that runs has the running sign and a time; the others stay as they are; so do reading and deciding', () => {
+		// (so long ago that every time has two figures for the minutes)
+		const s = bigJob(Date.now() - 1800_000, id());
+		const tested = s.job.tasks.find(t => t.id === 'T3')!.steps.find(x => x.attempts.at(-1)?.checking)!;
+		const on = tested.id;
+		const v = show(s.source(), {}, true);
+		v.openAll();
+		const step = () => v.one(`.job-step[data-step="${on}"]`)!;
+		const state = () => ({
+			row: textOf(step().querySelector('summary')!).replace(/\d\d:\d\d/g, '<time>'),
+			head: Array.from(step().querySelectorAll('.job-attempt[data-n]:first-of-type .job-role-head, :scope > .job-body > .job-attempt .job-role-head')).slice(0, 3).map(el => textOf(el).replace(/\d\d:\d\d/g, '<time>')),
+			tests: Array.from(step().querySelectorAll<HTMLElement>(':scope > .job-body > .job-attempt .job-case')).map(c => `${c.dataset.case!.split('/').pop()} ${c.querySelector('summary .codicon-modifier-spin') ? 'runs' : c.dataset.got || '-'}`),
+			now: Array.from(step().querySelectorAll('.job-at-work')).map(el => textOf(el).replace(/\d\d:\d\d/g, '<time>')),
+			judge: Array.from(step().querySelectorAll(':scope > .job-body > .job-attempt .job-none')).slice(-2).map(textOf)
+		});
+		const button = v.one('.job-now-line[data-task="T3"]')!;
+		const seen: Record<string, ReturnType<typeof state>> = {};
+		const after = (name: string, ...events: JobEventInput[]) => {
+			v.view.draw(s.add(1, ...events).source());
+			seen[name] = state();
+		};
+		const cases = tested.cases.map(c => c.id);
+		const n = tested.attempts.length;
+		after('runs', { e: 'trying', on, n, id: cases[cases.length - 1] });
+		after('waits', { e: 'trying', on, n, id: cases[cases.length - 1], as: 'waits', for: ['T2.1'] });
+		after('reads', { e: 'trying', on, n }, { e: 'asks', role: 'verifier', what: 'look at the work', task: 'T3', on });
+		after('decides', { e: 'use', role: 'verifier', what: 'look at the work', task: 'T3', on, calls: 1, input: 1, output: 1, ms: 1 }, { e: 'asks', role: 'judge', what: 'decide', task: 'T3', on });
+		assert.deepStrictEqual(Object.fromEntries(Object.entries(seen).map(([k, x]) => [k, [x.row.includes('<time>'), x.now, x.tests.filter(t => t.endsWith(' runs')).length, x.judge]])), {
+			runs: [true, ['Test 2 of 2 is running<time>'], 1, ['Waits for the check', 'Waits for the check']],
+			waits: [true, ['Test 2 of 2 waits for T2.1<time>'], 0, ['Waits for the check', 'Waits for the check']],
+			reads: [true, ['The Verifier reads the work<time>'], 0, ['Waits for the check', 'Waits for the check']],
+			decides: [true, [], 0, ['The Judge decides', 'The Judge decides']]
+		}, JSON.stringify(seen, undefined, 1));
+		assert.ok(seen.decides.head.some(h => /1 of 1 passed$/.test(h)), 'the tests are over while the Judge decides');
+		assert.strictEqual(v.one('.job-now-line[data-task="T3"]'), button, 'the line keeps its element, and so the keyboard focus');
+		assert.ok(/the Judge decides \d+:\d\d/.test(textOf(button)), textOf(button));
+		// a reply of the Executor of the other task
+		repliesOf(s.job).writing({}, { step: 1, part: 'arguments', chars: 2100, since: Date.now() - 71_000 }, { role: 'executor', task: 'T2.1', step: 'T2.1/S2' });
+		v.view.draw(s.source());
+		assert.ok(v.texts('.job-role-head').some(t => t.includes('writing a tool call, 2k characters1:11')), v.texts('.job-role-head').join('\n'));
+		// cut off: nothing looks as if it went on
+		v.view.draw(s.source(false));
+		assert.deepStrictEqual([v.all('.codicon-modifier-spin').length, v.all('.job-at-work').length, v.texts('.job-role-head').some(t => /deciding|writing/.test(t))], [0, 0, false]);
 	});
 
 	test('a task that was split: its parts come first, then the step that puts them together', () => {

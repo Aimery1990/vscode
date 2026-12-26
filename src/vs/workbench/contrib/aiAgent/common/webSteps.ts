@@ -17,6 +17,8 @@ export interface IWebStepsRequest {
 	readonly step?: number;
 	/** The texts of all steps, for Copy. */
 	readonly full?: boolean;
+	/** UI-234: only what goes on now. */
+	readonly now?: boolean;
 }
 
 export interface IWebStepRow {
@@ -49,9 +51,21 @@ export interface IWebStepResult {
 	readonly text: string;
 }
 
+/** UI-234: something that goes on now. */
+export interface IWebNow {
+	/** 'T3, step 2: test 1 of 5 is running' */
+	readonly text: string;
+	/** How long already, when it is known (no time of day: the clock of the phone may differ). */
+	readonly ms?: number;
+	/** The test that runs. */
+	readonly what?: string;
+}
+
 export interface IWebSteps {
 	readonly total: number;
 	readonly running: boolean;
+	/** UI-234: while the run goes on. */
+	readonly now?: readonly IWebNow[];
 	readonly rows?: readonly IWebStepRow[];
 	/** With `rows`: the attempts that ended among them, and the newest ones (they may belong to an earlier call). */
 	readonly results?: readonly IWebStepResult[];
@@ -72,7 +86,7 @@ export const MAX_PART_CHARS = 1_000_000;
 export function webStepsOf(t: IIntentTimeline | undefined, stepText: (index: number) => string | undefined, running: boolean, request: IWebStepsRequest, safe: (text: string) => string, ofJob = false): IWebSteps {
 	const steps = (t?.entries ?? []).map((e, index) => ({ e, index })).filter((x): x is { e: IIntentStepEntry; index: number } => x.e.k === 'step').map((x, i) => ({ ...x, no: x.e.no ?? i + 1 }));
 	const base = { total: steps.length, running };
-	if (!t) {
+	if (!t || request.now) {
 		return base;
 	}
 	const linesOf = (e: IIntentStepEntry) => !ofJob ? chainText(t, e) : stepChain(t, e).filter(l => !['check', 'progress', 'decision'].includes(l.part)).map(l => `${l.label}: ${l.text}`);

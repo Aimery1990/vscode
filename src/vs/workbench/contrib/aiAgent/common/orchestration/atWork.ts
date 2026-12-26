@@ -1,0 +1,141 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { childrenOf, countedCases, currentAttempt, currentStep, IAsking, IJob, IJobCase, IJobStep, IJobTask, ITrying, JobRole, planSteps, taskOf, taskOfId } from './jobModel.js';
+import { IReplyNow, RepliesNow } from './repliesNow.js';
+
+/*
+ * UI-234: what is being done at this moment, and since when: the same words in the card, in the full view and on the phone,
+ * so that nobody has to guess whether the work goes on or is stuck.
+ */
+
+export interface IAtWork {
+	readonly words: string;
+	/** ms; undefined: not known. */
+	readonly since?: number;
+}
+
+export interface ITestAtWork extends IAtWork {
+	/** The case. */
+	readonly id: string;
+	/** For its own row, where its name stands already: "running". */
+	readonly short: string;
+	/** It does not run yet. */
+	readonly waits: boolean;
+}
+
+export const listOf = (names: readonly string[]) => names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0] ?? '';
+
+/** The cases a step is tested with; the last step of a plan also runs again what the steps before it proved. */
+export function casesToRun(job: IJob, step: IJobStep): IJobCase[] {
+	const t = taskOf(job, taskOfId(step.id));
+	const plan = t ? planSteps(t) : [];
+	const before = plan.at(-1) === step ? plan.slice(0, -1).flatMap(countedCases).filter(c => c.how === 'command' || c.how === 'file') : [];
+	return [...countedCases(step), ...before];
+}
+
+/** The engine notes a test at the step it was written for. While the last step of a plan is checked, the tests of the steps before it belong to that check. */
+function tryingIn(job: IJob, step: IJobStep): ITrying | undefined {
+	const t = taskOf(job, taskOfId(step.id));
+	const plan = t ? planSteps(t) : [];
+	const last = plan.at(-1);
+	const checked = !!last && !!currentAttempt(last)?.checking;
+	return step === last && checked ? step.trying ?? plan.find(s => s.trying)?.trying : checked && plan.includes(step) ? undefined : step.trying;
+}
+
+/** The test that goes on in a step now. */
+export function testNow(job: IJob, step: IJobStep): ITestAtWork | undefined {
+	const now = tryingIn(job, step);
+	if (!now) {
+		return undefined;
+	}
+	const all = casesToRun(job, step);
+	const at = all.findIndex(c => c.id === now.id) + 1;
+	const name = at ? `Test ${at} of ${all.length}` : 'A test';
+	const others = listOf(now.for ?? []);
+	const short = now.as === 'waits' ? `waits for ${others || 'another test'}` : now.as === 'again' ? 'running once more' : now.as === 'before' ? 'tried before the work' : 'running';
+	return { id: now.id, short, waits: now.as === 'waits', words: `${name} ${now.as === 'waits' ? '' : 'is '}${short}`, since: Date.parse(now.at) };
+}
+
+const READS = 'look at the work';
+const CHECKS_TEXT = 'check the text';
+const DECIDES = 'decide';
+const WRITES_TESTS = 'write the test cases';
+
+const asked = (job: IJob, step: IJobStep, role: JobRole, what?: string) => job.asking.find(a => a.role === role && a.on === step.id && (what === undefined || a.what === what));
+const since = (a: IAsking) => Date.parse(a.at);
+
+/** The Verifier reads the work of a step now: that is how it does the tests nobody can run. */
+export function readingNow(job: IJob, step: IJobStep): IAtWork | undefined {
+	const a = asked(job, step, 'verifier', READS);
+	const text = a ? undefined : asked(job, step, 'verifier', CHECKS_TEXT);
+	return a ? { words: 'The Verifier reads the work', since: since(a) } : text && { words: 'The Verifier checks the text', since: since(text) };
+}
+
+export function decidingNow(job: IJob, step: IJobStep): IAtWork | undefined {
+	const a = asked(job, step, 'judge', DECIDES);
+	return a && { words: 'The Judge decides', since: since(a) };
+}
+
+/** What the Verifier does in a step now, in a word or two. */
+export function verifierNow(job: IJob, step: IJobStep): IAtWork | undefined {
+	const test = testNow(job, step);
+	if (test) {
+		return { words: test.waits ? 'waiting' : 'testing', since: test.since };
+	}
+	const reading = readingNow(job, step);
+	const a = asked(job, step, 'verifier');
+	return reading ? { ...reading, words: reading.words.replace('The Verifier reads', 'reading').replace('The Verifier checks', 'checking') }
+		: a && { words: a.what.startsWith(WRITES_TESTS) ? 'writing the tests' : a.what.startsWith('correct') ? 'correcting a test' : 'looking at the tests', since: since(a) };
+}
+
+const PARTS: Readonly<Record<NonNullable<IReplyNow['part']>, string>> = { text: 'writing a reply', thinking: 'thinking', arguments: 'writing a tool call' };
+
+/** "writing a reply"; `long`: also how long it is by now. */
+export function replyWords(r: IReplyNow, long = false): string {
+	return r.part ? `${PARTS[r.part]}${long && r.chars >= 1000 ? `, ${Math.floor(r.chars / 1000)}k characters` : ''}` : 'waiting for the model';
+}
+
+/** What goes on in a step that is worked on: "test 2 of 5 is running", "the Judge decides", "writing a reply". */
+export function stepNow(job: IJob, step: IJobStep, replies?: RepliesNow): IAtWork {
+	const small = (w: IAtWork): IAtWork => ({ ...w, words: w.words.replace(/^(Test|A|The)\b/, x => x.toLowerCase()) });
+	const checks = testNow(job, step) ?? decidingNow(job, step) ?? readingNow(job, step);
+	if (checks) {
+		return small(checks);
+	}
+	const a = currentAttempt(step);
+	if (!a || a.judgment) {
+		// (the tests are written while the work goes on; before the first attempt the work waits for them)
+		const tests = asked(job, step, 'verifier', WRITES_TESTS);
+		return tests ? { words: 'the Verifier writes the tests', since: since(tests) } : { words: 'working' };
+	}
+	const all = Math.max(a.check.length, casesToRun(job, step).length);
+	if (a.checking) {
+		return { words: a.check.length >= all ? 'the Judge decides' : `testing, ${a.check.length} of ${all} done` };
+	}
+	if (a.report?.by === 'blocked') {
+		return { words: 'the Judge decides' };
+	}
+	if (a.report || a.start === 'recheck') {
+		return { words: 'the check begins' };
+	}
+	const reply = replies?.of('executor', step.id);
+	return reply ? { words: replyWords(reply), since: reply.since } : { words: 'working' };
+}
+
+/** What goes on for the whole job, outside of its tasks. */
+export function jobNow(job: IJob): IAtWork | undefined {
+	const a = job.asking.find(x => x.task === undefined && x.on === undefined);
+	const words: Partial<Record<JobRole, string>> = { planner: 'Planning the work', verifier: 'Checking the finished work', judge: 'Deciding what to do next', writer: 'Writing the answer' };
+	return a && { words: words[a.role] ?? 'Working', since: since(a) };
+}
+
+/** The steps something goes on in now. A finished one too: at the end its tests run again. */
+export function stepsAtWork(job: IJob): { readonly t: IJobTask; readonly step: IJobStep }[] {
+	return job.tasks.flatMap(t => {
+		const works = (t.state === 'running' || t.state === 'analyzing') && (!childrenOf(job, t.id).length || planSteps(t).length > 0);
+		const step = works && t.state === 'running' ? currentStep(t) : undefined;
+		return t.steps.filter(s => s === step || !!testNow(job, s)).map(s => ({ t, step: s }));
+	});
+}

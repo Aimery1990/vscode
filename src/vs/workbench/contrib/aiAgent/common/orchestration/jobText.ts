@@ -5,6 +5,7 @@
 import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../../../workflowsManager/common/ticketRunHistory.js';
 import { someNames } from '../restorePoints.js';
 import { AttemptStart, BlockedKind, CaseResult, childrenOf, countedCases, currentAttempt, FailureCause, FINISHED_STEPS, ICaseOutcome, IJob, IJobAction, IJobAttempt, IJobCase, IJobNeed, IJobPlan, IJobRequirement, IJobStep, IJobTask, IJudgment, isEnded, JOB_ROLES, jobCounts, JobEnd, JobEvent, JobPhase, JobRole, leafTasks, outcomeOf, planSteps, ProgressClass, RequirementState, ROLE_STOPPED, stepOf, stepOfId, taskOf, taskOfId, TaskState, totalUse } from './jobModel.js';
+import { casesToRun, decidingNow, listOf, readingNow, testNow } from './atWork.js';
 import { changeOf } from './attemptChange.js';
 import { changeTheSame, mayRunTogether, tasksThatGoOn } from './jobGraph.js';
 import { inOneLine } from './textParts.js';
@@ -185,8 +186,6 @@ export function taskNow(job: IJob, t: IJobTask, live = !job.end): ITaskNow {
 /** Why a task is in its state, as a line of a text. */
 export const taskReason = (now: ITaskNow): string[] => now.open ? [now.detail!, ...now.open.map(x => `- ${x}`)] : now.detail ? [now.second ? `${now.second}. ${now.detail}` : now.detail] : stateLine(now);
 
-const listOf = (names: readonly string[]) => names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0] ?? '';
-
 /** The condition for the task does not hold, so nothing is missing without it. */
 export function isNotNeeded(t: IJobTask): boolean {
 	return t.state === 'cancelled' && NOT_NEEDED.test(t.stateWhy ?? '');
@@ -330,14 +329,6 @@ function judgedOf(t: IJobTask): { readonly passed: number; readonly open: readon
 	return { passed: steps.reduce((n, s) => n + passed(s), 0), open: steps.flatMap(notChecked) };
 }
 
-/** How many tests a check runs: those of the step; with the last step of the plan also what a program can test of the steps before it. */
-export function testsToRun(job: IJob, step: IJobStep): number {
-	const t = taskOf(job, taskOfId(step.id));
-	const plan = t ? planSteps(t) : [];
-	const before = plan.at(-1) === step ? plan.slice(0, -1).flatMap(countedCases).filter(c => c.how === 'command' || c.how === 'file') : [];
-	return countedCases(step).length + before.length;
-}
-
 /** "3 of 4 tests passed, 1 not clear" */
 export function checkSummary(a: IJobAttempt): string {
 	const n = (got: CaseResult) => a.check.filter(r => r.got === got).length;
@@ -414,8 +405,8 @@ export function onlyTestedAgain(step: IJobStep, attempt: IJobAttempt): boolean {
 /** What is expected of a step, and how what it makes is called. */
 export const expectedLines = (step: IJobStep) => [...step.expected, ...(step.calledLike ?? []).map(l => `Called like this: ${l}`)];
 
-/** The eight fields of a step with its newest (or the given) attempt; a field without a text says in `none` why. */
-export function stepFields(job: IJob, step: IJobStep, attempt: IJobAttempt | undefined = currentAttempt(step)): readonly IStepField[] {
+/** The eight fields of a step with its newest (or the given) attempt; a field without a text says in `none` why. `live`: the run goes on now. */
+export function stepFields(job: IJob, step: IJobStep, attempt: IJobAttempt | undefined = currentAttempt(step), live = !job.end): readonly IStepField[] {
 	const field = (label: IStepField['label'], text: string | undefined, lines: readonly string[] = [], none = 'Not given'): IStepField =>
 		text || lines.length ? { label, ...(text ? { text } : {}), ...(lines.length ? { lines } : {}) } : { label, none };
 	const j = attempt?.judgment;
@@ -427,10 +418,13 @@ export function stepFields(job: IJob, step: IJobStep, attempt: IJobAttempt | und
 	const decision = j && decisionFields(job, step.id, j);
 	const ready = countedCases(step).length;
 	const done = attempt?.check.length ?? 0;
-	const all = Math.max(done, testsToRun(job, step));
+	const all = Math.max(done, casesToRun(job, step).length);
+	const newest = live && attempt === currentAttempt(step);
+	const now = newest ? testNow(job, step) ?? readingNow(job, step) : undefined;
+	const decides = newest ? decidingNow(job, step) : undefined;
 	const interrupted = !j && !!attempt?.endedAt;
-	const check = attempt?.checking ? `Being tested: ${done} of ${plural(all, 'test')} done` : !attempt || !done ? undefined : interrupted ? `Interrupted after ${plural(done, 'test')}` : checkSummary(attempt);
-	const waits = !attempt ? idle : interrupted ? 'It was interrupted' : attempt.checking && done && done === all ? 'Comes next: every test is done' : 'Waits for the check';
+	const check = now ? now.words : attempt?.checking && !decides ? `Being tested: ${done} of ${plural(all, 'test')} done` : !attempt || !done ? undefined : interrupted ? `Interrupted after ${plural(done, 'test')}` : checkSummary(attempt);
+	const waits = decides ? decides.words : !attempt ? idle : interrupted ? 'It was interrupted' : attempt.checking && !now && done && done === all ? 'Comes next: every test is done' : 'Waits for the check';
 	return [
 		field('Reason', step.why),
 		field('Step', step.title, step.revisions.map(r => `Corrected: ${sentence(r.why || 'no reason given')} Before: ${r.title}`)),

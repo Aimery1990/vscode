@@ -27,6 +27,7 @@ import { FolderSign, JobFolders, workInFolders } from './jobFolders.js';
 import { IJobHost, IJobResult } from './jobHost.js';
 import { jobKnowledge } from './jobKnowledge.js';
 import { runJob } from './jobRunner.js';
+import { watchReplies } from './replyWatch.js';
 import { tasksLeft } from './savedJob.js';
 import { mayWriteFiles } from './sharedFiles.js';
 
@@ -111,12 +112,13 @@ export async function runCardJob(deps: IAiAgentCardDeps, input: IAiAgentCardRunI
 		const lefts = new Map<string, () => string>();
 		const left = () => tasksLeft(store.job, lefts, earlier?.left);
 		let schemaProblem: string | undefined;
-		const host = await cardJobHost(deps, input, run, {
+		const made = await cardJobHost(deps, input, run, {
 			contextTokens: o.contextTokens, earlier, notGoingOn: o.before.why, onWorkerEnd: end => { schemaProblem = end.schemaProblem ?? schemaProblem; }, onProgress: (task, now) => {
 				lefts.set(task, now);
 				o.saved(() => ({ steps: live.step, toolCalls: live.toolCalls, usage: { ...usage }, progress: { recent: '' }, job: jobRefOf(store, input.runLog?.name?.()), tasks: left() }));
 			}
 		});
+		const host: IJobHost = { ...made, worker: (name, role) => watchReplies(made.worker(name, role), store.job, run.changed) };
 		const result = await runJob(host, store, token);
 		return { store, result, schemaProblem, left };
 	} finally {

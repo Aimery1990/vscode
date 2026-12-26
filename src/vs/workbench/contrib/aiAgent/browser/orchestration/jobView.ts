@@ -11,13 +11,15 @@ import { formatAbsoluteRunTime, formatClockTime, formatRunDuration } from '../..
 import { formatTokens } from '../../common/aiAgentConfig.js';
 import { barRuns } from '../../common/intentPlan.js';
 import { callPlaceWords, IPlacedCall, JobCalls } from '../../common/orchestration/jobCalls.js';
+import { jobNow, stepNow, testNow } from '../../common/orchestration/atWork.js';
 import { canStartNow, IStartNow } from '../../common/orchestration/jobGraph.js';
 import { childrenOf, currentAttempt, currentPlan, currentStep, FINISHED_STEPS, IJob, IJobPlan, IJobQuestion, IJobRequirement, IJobStep, IJobTask, isEnded, ITokenUse, JOB_ROLES, JobEnd, JobEvent, JobRole, leafTasks, newJob, openNeeds, openQuestions, planSteps, stepOf, stepOfId, taskOf, taskOfId, totalUse } from '../../common/orchestration/jobModel.js';
 import { actionWords, historyLine, IHistoryLine, isNotNeeded, ITaskNow, jobPlainText, jobStateWords, jobSummaryLine, needStateWords, needWords, notPassed, planWords, requirementWords, ROLE_LABELS, TASK_GROUP_LABELS, TaskGroup, taskNow, taskOrigin } from '../../common/orchestration/jobText.js';
+import { repliesOf } from '../../common/orchestration/repliesNow.js';
 import { DrawBudget, drawKeyed, IKeyedPart, isDrawable, objectSig } from '../liveDraw.js';
 import { JobGraphView } from './jobGraphView.js';
 import { IJobVisual, jobIcon, JobTone, REQUIREMENT_VISUALS, taskVisual, toneClass, WAITS_FOR_USER } from './jobIcons.js';
-import { activityWords, CALL_NOT_SAVED, callKey, callRow, callStateWords, copyButton, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, lastCall, linked, linkedPart, listPart, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, wayToCall, wayToCase } from './jobStepView.js';
+import { CALL_NOT_SAVED, callKey, callRow, callStateWords, copyButton, fact, filesPart, fold, group, idWords, IJobScreen, IJobStepHost, lastCall, linked, linkedPart, listPart, nowParts, plural, rowWords, setAttrs, sigOf, stepKey, stepRow, textFact, textPart, Toned, wayToCall, wayToCase } from './jobStepView.js';
 
 /*
  * AI-07: the view of a job: its goal, the questions for the user, how far it is, its tasks (as a tree, a graph or a list)
@@ -112,13 +114,15 @@ class EventFacts {
 	/** How long it was at work before. */
 	private readonly worked = new Map<string, number>();
 	readonly calls = new JobCalls();
+	/** Since when a call runs. */
+	private readonly begun = new Map<number, number>();
 	lines = 0;
 
 	update(job: IJob, events: readonly JobEvent[]): void {
 		if (events[0] !== this.first || events.length < this.read) {
 			this.first = events[0];
 			this.read = this.last = this.lines = 0;
-			[this.models, this.roleModels, this.active, this.worked, this.calls].forEach(m => m.clear());
+			[this.models, this.roleModels, this.active, this.worked, this.calls, this.begun].forEach(m => m.clear());
 		}
 		for (; this.read < events.length; this.read++) {
 			const ev = events[this.read];
@@ -142,6 +146,12 @@ class EventFacts {
 			} else if (!this.active.has(ev.task)) {
 				this.active.set(ev.task, this.last);
 			}
+		} else if (ev.e === 'action') {
+			if (ev.state === 'running') {
+				this.begun.set(ev.no, this.last);
+			} else {
+				this.begun.delete(ev.no);
+			}
 		} else if (ev.e === 'use' && ev.model) {
 			for (const place of [ev.on, ev.task]) {
 				if (place !== undefined) {
@@ -157,6 +167,10 @@ class EventFacts {
 			this.worked.set(task, this.time(task, false).ms);
 			this.active.delete(task);
 		}
+	}
+
+	callSince(no: number): number | undefined {
+		return this.begun.get(no);
 	}
 
 	/** The model that worked as this role on a step or a task. */
@@ -264,6 +278,8 @@ export class JobView extends Disposable {
 				this.paint();
 			},
 			reveal: id => { this.reveal(id); },
+			get replies() { return repliesOf(this.job); },
+			clock: since => this.clock(since), callSince: no => this.seen.callSince(no),
 			modelOf: (role, step) => this.seen.model(role, step) ?? this.seen.model(role, taskOfId(step)) ?? (role === 'executor' ? this.screen.job.model : undefined)
 		};
 	}
@@ -433,6 +449,7 @@ export class JobView extends Disposable {
 		const state = job.end || live ? label : NOT_LIVE;
 		const goal = job.goal || job.request;
 		const { openTab } = this.host;
+		const whole = !live ? undefined : jobNow(job) ?? (job.tasks.length ? undefined : { words: 'Planning the work', since: Date.parse(job.at) });
 		// (the box of the question says it)
 		const asksOnly = !!why && /waits for your answer/.test(why) && openQuestions(job, true).length > 0;
 		return [
@@ -445,8 +462,8 @@ export class JobView extends Disposable {
 			...(openTab && this.host.place !== 'tab' ? [{ key: 'tab', sig: '', create: () => $('div.job-open-tab', undefined, accLink('Open full view', () => this.host.openTab?.(), 'Open this in a tab of its own')) }] : []),
 			fold(this.screen, { key: 'wrote', cls: 'job-wrote', sig: sigOf(!!job.ownRules), row: () => [rowWords([job.ownRules ? 'What you wrote: Goal and Rules' : 'What you wrote'])], body: () => this.wrote() }),
 			...(job.goal || job.tasks.length ? [fold(this.screen, { key: 'asked', cls: 'job-asked', sig: '', row: () => [rowWords(['How the AI understood it'])], body: () => this.asked(leaves) })] : []),
-			// (the first model call says nothing until it is ready)
-			...(live && !job.tasks.length ? [{ key: 'planning', sig: '', create: () => $('div.job-now', undefined, $('div.job-now-line', undefined, jobIcon(WORKS), $('span.job-now-text', undefined, 'Planning the work'), this.clock(Date.parse(job.at)))) }] : [])
+			// (the first model call says nothing until it is ready; the look at everything at the end takes long too)
+			...(whole ? [{ key: 'whole', sig: sigOf(whole), create: () => $('div.job-now', undefined, $('div.job-now-line', undefined, jobIcon(WORKS), $('span.job-now-text', undefined, whole.words), ...(whole.since === undefined ? [] : [this.clock(whole.since)]))) }] : [])
 		];
 	}
 
@@ -565,7 +582,7 @@ export class JobView extends Disposable {
 		// (one block per task; more than there is room for: one block per state)
 		const tones = (of: readonly IJobTask[]) => barRuns(of.map(t => taskVisual(job, t, live).tone));
 		const { dense, runs } = tones(leaves).dense ? tones(POOL.flatMap(state => leaves.filter(t => taskNow(job, t).group === state))) : tones(leaves);
-		const now = live ? job.tasks.filter(t => works(t) && (!childrenOf(job, t.id).length || planSteps(t).length)) : [];
+		const now = live ? job.tasks.filter(t => works(t) && (!childrenOf(job, t.id).length || planSteps(t).length) || t.steps.some(x => testNow(job, x))) : [];
 		return group('progress', 'job-progress-part', [
 			group('line', 'job-progress-line', [
 				{
@@ -581,19 +598,29 @@ export class JobView extends Disposable {
 	}
 
 	private nowLine(t: IJobTask): IKeyedPart {
-		const step = currentStep(t);
+		const { job, replies } = this.screen;
+		// (at the end a test of a finished step runs again)
+		const step = t.steps.find(x => testNow(job, x)) ?? currentStep(t);
 		const steps = planSteps(t);
 		const place = step ? `step ${steps.indexOf(step) + 1} of ${steps.length}${steps.length > 1 ? `, ${step.title}` : ''} ` : '';
-		const doing = `(${t.state === 'analyzing' || !step ? 'planning' : activityWords(this.screen.job, step)})`;
+		const doing = t.state === 'analyzing' || !step ? { words: 'planning' } : stepNow(job, step, replies);
 		const { since } = this.seen.time(t.id, true);
 		return {
-			key: t.id, sig: sigOf(t.title, place, doing, since),
+			key: t.id, sig: '',
 			create: () => {
-				const el = $<HTMLButtonElement>('button.job-now-line', { type: 'button', 'data-task': t.id }, jobIcon(WORKS),
-					$('span.job-now-text', undefined, idWords(t.id), ` ${t.title}: ${place}${doing}`), ...(since !== undefined ? [this.clock(since)] : []));
-				el.onclick = () => this.reveal(currentStep(t)?.id ?? t.id);
+				const el = $<HTMLButtonElement>('button.job-now-line', { type: 'button', 'data-task': t.id });
+				el.onclick = () => {
+					const now = taskOf(this.screen.job, t.id);
+					this.reveal(now?.steps.find(x => testNow(this.screen.job, x))?.id ?? (now && currentStep(now)?.id) ?? t.id);
+				};
 				return el;
-			}
+			},
+			// (what goes on changes often: the button stays, with the keyboard focus)
+			update: el => drawKeyed(el, [
+				{ key: 'icon', sig: '', create: () => jobIcon(WORKS) },
+				{ key: 'text', sig: sigOf(t.title, place, doing), create: () => $('span.job-now-text', undefined, idWords(t.id), ` ${t.title}: ${place}(`, ...nowParts(this.screen, doing).flatMap((x, i) => i ? [' ', x] : [x]), ')') },
+				...(since !== undefined ? [{ key: 'time', sig: String(since), create: () => this.clock(since) }] : [])
+			])
 		};
 	}
 
@@ -1138,7 +1165,7 @@ function inside(way: IWay, open: readonly string[], at = open[open.length - 1]):
 	return { open: [...way.open, ...open], at };
 }
 
-const drawingOf = (s: IJobViewSource) => `${objectSig(s.job)} ${s.version} ${s.running} ${chosen}`;
+const drawingOf = (s: IJobViewSource) => `${objectSig(s.job)} ${s.version} ${s.running} ${chosen}${s.running ? ` ${repliesOf(s.job).version}` : ''}`;
 
 function named<T extends HTMLElement>(cls: string, el: T): T {
 	el.classList.add(cls);
