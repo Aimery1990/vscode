@@ -309,15 +309,19 @@ function caseOf(job: IJob, id: string): IJobCase | undefined {
 /** "Not checked: ..." after words that say so already. */
 const withoutHead = (why: string | undefined) => (why ?? '').replace(/^not checked:\s*/i, '');
 
+/** So begins the last of the reasons why a step is not fully checked: nobody looked whether what the Judge had named is there now. */
+export const JUDGE_NAMED = 'What the Judge named last: ';
+
 /** What of a finished step could not be checked, each in a few words (empty: everything was). */
 export function notChecked(s: IJobStep): string[] {
 	if (s.state !== 'unproven') {
 		return [];
 	}
 	const checked = s.attempts.filter(a => a.check.length).at(-1);
-	const open = countedCases(s).map(c => ({ c, r: outcomeOf(checked, c.id) })).filter(x => x.r?.got !== 'pass')
+	const open = countedCases(s).map(c => ({ c, r: outcomeOf(checked, c.id) })).filter(({ c, r }) => r ? r.got !== 'pass' : c.how !== 'auto')
 		.map(({ c, r }) => `${oneLine(c.what)}${r?.why ? ` (${oneLine(r.why).replace(/[.\s]+$/, '')})` : ''}`);
-	return open.length ? open : [withoutHead(s.stateWhy) || 'the check could not run'];
+	const named = s.stateWhy?.split(JUDGE_NAMED)[1];
+	return open.length ? [...open, ...(named ? [JUDGE_NAMED + oneLine(named)] : [])] : [withoutHead(s.stateWhy) || 'the check could not run'];
 }
 
 /** UI-229: how many checks of a finished task passed, and what could not be judged. */

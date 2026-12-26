@@ -5,6 +5,7 @@
 import assert from 'assert';
 import { bufferToStream, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { notChecked } from '../../../common/orchestration/jobText.js';
 import { IJobHost } from '../../../browser/orchestration/jobHost.js';
 import { openAiChatBody } from '../fakeLlmTransport.js';
 import { act, EngineBench, IScript, planOf, proof, read, say, tool, WorkTurn, write } from './engineBench.js';
@@ -400,14 +401,17 @@ suite('AI-37 going on only while something moves', () => {
 
 	test('the Judge said "go on" and named what is missing, and none of its later replies can be used: the program takes the step, and the user reads that nobody looked at that', async () => {
 		for (const next of ['Write docs.md, it was asked for', '']) {
-			for (const silent of [false, true]) {
-				let asked = 0;
+			// (`early`: the step was reported once before, so its text has a check of its own, and that does not run at a look)
+			for (const { silent, early } of [{ silent: false, early: false }, { silent: true, early: false }, { silent: false, early: true }]) {
+				let asked = early ? -1 : 0;
 				const last = [act(write('a.txt', 'red ok')), ...(silent ? [...reads(3), say(''), say('')] : reads(39))];
-				const { b, story } = await run([act(write('a.txt', 'red')), ...reads(39), act(write('a.txt', 'half')), ...reads(39), ...last, act(write('docs.md', 'the docs')), ...(silent ? [say(''), say('')] : reads(39)), say('Both are there.')], {
-					cases: easy, judge: () => ++asked === 1 ? judge('continue', { next: '' }) : asked === 2 ? judge('continue', { next }) : 'I cannot say.'
+				const { b, story } = await run([...(early ? [act(write('a.txt', 'blue')), say('It is red.')] : []), act(write('a.txt', 'red')), ...reads(39), act(write('a.txt', 'half')), ...reads(39), ...last, act(write('docs.md', 'the docs')), ...(silent ? [say(''), say('')] : reads(39)), say('Both are there.')], {
+					cases: easy, judge: () => ++asked === 0 ? judge('retry') : asked === 1 ? judge('continue', { next: '' }) : asked === 2 ? judge('continue', { next }) : 'I cannot say.'
 				});
-				assert.deepStrictEqual([story.at(-1), ends(b)], ['program: continue, progress', ['completed', `T1/S1 ${next ? 'unproven' : 'accepted'} 4`]], b.story().join('\n'));
+				assert.deepStrictEqual([story.at(-1), ends(b)], ['program: continue, progress', ['completed', `T1/S1 ${next ? 'unproven' : 'accepted'} ${early ? 5 : 4}`]], b.story().join('\n'));
 				assert.strictEqual(b.store.events.flatMap(e => e.e === 'step_state' && e.state === 'unproven' ? [e.why] : [])[0], next ? `Not checked: What the Judge named last: ${next}` : undefined);
+				const step = b.store.job.tasks[0].steps[0];
+				assert.deepStrictEqual([step.cases.some(c => c.how === 'auto'), notChecked(step)], [early, next ? [`What the Judge named last: ${next}`] : []]);
 			}
 		}
 	});
