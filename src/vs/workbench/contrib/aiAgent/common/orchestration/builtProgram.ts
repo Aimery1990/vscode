@@ -59,10 +59,20 @@ export function isTemporary(path: string, folders: readonly string[] = []): bool
 	return /(?:^|\/)te?mp\/|^\/var\/folders\//i.test(found && !TEMP_FOLDER.test(found.folder) ? found.rest : plain(path));
 }
 
-/** The folder of the run a file lies in, written as in its path. */
-export function projectOf(path: string, folders: readonly string[]): string | undefined {
+/**
+ * Where git has to be asked whether it knows a temporary file or a log of the project: where its folder "tmp" lies, or the
+ * log itself. A repository can lie inside another one, and the outer one says about the files of the inner one only that it
+ * does not list them. (What lies below "tmp" is not asked: a repository a test makes there is the test's.)
+ */
+export function askWhere(path: string, folders: readonly string[]): string | undefined {
 	const found = inFolder(path, folders);
-	return found && !TEMP_FOLDER.test(found.folder) ? path.replaceAll('\\', '/').slice(0, -found.rest.length - 1) : undefined;
+	if (!found || TEMP_FOLDER.test(found.folder)) {
+		return undefined;
+	}
+	const file = path.replaceAll('\\', '/');
+	const above = /^(.*?\/)??te?mp\//i.exec(found.rest);
+	const inside = above ? (above[1] ?? '').length : found.rest.lastIndexOf('/') + 1;
+	return file.slice(0, file.length - found.rest.length + inside).replace(/(?<=.)\/$/, '');
 }
 
 /** A log in the project. (`named`: the command writes it.) */

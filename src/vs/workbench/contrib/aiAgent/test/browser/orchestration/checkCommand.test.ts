@@ -239,6 +239,22 @@ suite('AI-07 the command of a test case', () => {
 		await files.del(URI.file('/p/out'), { recursive: true });
 	});
 
+	test('AI-34: a repository inside the project is asked itself: the outer one only says that it does not list the file', async () => {
+		const { check, played, write, disk, ran } = await setup();
+		const files = ['/p/libs/in/tmp/kept[1].json', '/p/libs/in/tmp/repo/new.json', '/p/tmp/new.json', '/p/libs/in/logs/run.log'];
+		const knows: Record<string, string> = { '/p': '', '/p/libs/in': 'tmp/kept[1].json\n', '/p/libs/in/logs': 'run.log\n' };
+		played.shell = async req => {
+			if (req.script.includes('ls-files')) {
+				return { exitCode: 0, stdout: knows[req.cwd ?? ''] ?? '' };
+			}
+			await Promise.all(files.map(f => write(f, 'new', disk)));
+			return { stdout: 'ok' };
+		};
+		const r = await check('node t.js > libs/in/logs/run.log', { watchedFiles: files, allowedFolders: ['/p'] });
+		assert.deepStrictEqual([r.changed.slice().sort(), r.own?.slice().sort()], [['/p/libs/in/logs/run.log', '/p/libs/in/tmp/kept[1].json'], ['/p/libs/in/tmp/repo/new.json', '/p/tmp/new.json']]);
+		assert.deepStrictEqual(ran.filter(x => x.script.includes('ls-files')).map(x => x.cwd).sort(), ['/p', '/p/libs/in', '/p/libs/in/logs']);
+	});
+
 	test('AI-34: what git knows is part of the project, also in a folder called "tmp" and with the name of a log', async () => {
 		const { check, played, write, disk, ran } = await setup();
 		const files = ['/p/tmp/kept.json', '/p/tmp/new.json', '/p/check.log', '/tmp/run.log'];
@@ -260,6 +276,7 @@ suite('AI-07 the command of a test case', () => {
 		};
 		assert.deepStrictEqual(await all(), [['/p/tmp/kept.json'], ['/p/check.log', '/p/tmp/new.json', '/tmp/run.log']]);
 		assert.deepStrictEqual(ran.filter(x => x.script.includes('ls-files')).map(x => x.cwd), ['/p'], 'nobody asks about the temporary folder itself');
+		assert.ok(ran.some(x => x.script.startsWith('git --literal-pathspecs ')), 'a name with [ ] or * is that name, not a pattern');
 		git = { exitCode: 0, stdout: 'check.log\n' };
 		assert.deepStrictEqual((await all())[0], ['/p/check.log']);
 		git = { exitCode: 128, stderr: 'fatal: not a git repository (or any of the parent directories): .git' };

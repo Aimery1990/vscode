@@ -13,7 +13,7 @@ import { changeWords, IAiRunLimit, ILimitedEnd, ILimitedResult, ILimitedRun, ILi
 import { ICodingToolContext, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { filesOfCommand } from '../../common/commandFiles.js';
 import { classifyCommand } from '../../common/commandKind.js';
-import { buildEnded, isOwnLog, isTemporary, maybeBuilt, projectOf } from '../../common/orchestration/builtProgram.js';
+import { askWhere, buildEnded, isOwnLog, isTemporary, maybeBuilt } from '../../common/orchestration/builtProgram.js';
 import { IAskingRun } from '../../common/permissionRequest.js';
 import { IAgentPermissionsService } from '../agentPermissionsService.js';
 import { ICodingToolRun } from '../codingToolsService.js';
@@ -96,8 +96,8 @@ async function sortedChanges(changed: readonly string[], command: string, cwd: s
 	const named = filesOfCommand(command, undefined, cwd);
 	let own = changed.filter(p => isTemporary(p, folders) || isOwnLog(p, named(p), folders));
 	// (what git knows is part of the project, also in a folder that is called "tmp")
-	for (const [project, paths] of groupByMap(own, p => projectOf(p, folders))) {
-		const known = project === undefined ? undefined : await ask('knows', paths, project);
+	for (const [i, [folder, paths]] of [...groupByMap(own.filter(p => askWhere(p, folders) !== undefined), p => askWhere(p, folders)!)].entries()) {
+		const known = i < GIT_ASKED_MAX ? await ask('knows', paths, folder) : 'unknown';
 		own = known ? own.filter(p => !paths.includes(p) || (known !== 'unknown' && !known.includes(p))) : own;
 	}
 	const places = new Map<string, { readonly path: string; readonly sure: boolean }[]>();
@@ -108,7 +108,7 @@ async function sortedChanges(changed: readonly string[], command: string, cwd: s
 		}
 	}
 	const built: string[] = [];
-	for (const [folder, files] of [...places].slice(0, 5)) {
+	for (const [folder, files] of [...places].slice(0, GIT_ASKED_MAX)) {
 		const known = await ask('ignores', files.map(f => f.path), folder);
 		built.push(...files.filter(f => known === undefined ? f.sure : known !== 'unknown' && known.includes(f.path)).map(f => f.path));
 	}
@@ -174,13 +174,16 @@ export function checkRunner(deps: ICheckCommandDeps): NonNullable<IJobHost['runC
 	};
 }
 
+/** In so many folders at most git is asked after a test. A file in another one is a change of the work. */
+const GIT_ASKED_MAX = 5;
+
 /** Which of these files git ignores (never one that is in the repository), or which are in the repository; undefined: the folder is in none. */
 async function askGit(deps: ICheckCommandDeps, ctx: ICodingToolContext, what: 'ignores' | 'knows', paths: readonly string[], cwd: string, token: CancellationToken): Promise<readonly string[] | undefined | 'unknown'> {
-	const r = await deps.run(RUN_COMMAND_TOOL, { command: `git -c core.quotePath=false ${what === 'ignores' ? 'check-ignore' : 'ls-files'} -- ${paths.map(quoted).join(' ')}`, cwd, timeout_sec: 10 }, ctx, token).catch(() => undefined);
+	const r = await deps.run(RUN_COMMAND_TOOL, { command: `git ${what === 'ignores' ? '-c core.quotePath=false check-ignore' : '--literal-pathspecs -c core.quotePath=false ls-files'} -- ${paths.map(quoted).join(' ')}`, cwd, timeout_sec: 10 }, ctx, token).catch(() => undefined);
 	const data = r && !r.isError ? jsonOf(r.text) : {};
 	const { exitCode } = r?.command ?? { exitCode: -1 };
 	if (exitCode === 0) {
-		// (it says the files it knows as seen from the folder)
+		// (ls-files takes a name for a pattern, check-ignore does not. It says the files it knows as seen from the folder.)
 		return textOf(data.stdout).split(/\r?\n/).filter(Boolean).map(f => what === 'ignores' ? f : `${cwd}/${f}`);
 	}
 	return exitCode === 1 ? [] : /not a git repository/i.test(`${textOf(data.stderr)}\n${textOf(data.stdout)}`) ? undefined : 'unknown';
