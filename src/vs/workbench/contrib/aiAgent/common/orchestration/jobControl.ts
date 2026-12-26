@@ -31,13 +31,27 @@ export const CONTROL = {
 
 // ----- what the tests say -----
 
+/** A look in between: nobody said that the step is done. */
+const isLook = (a: IJobAttempt) => a.report?.by === 'checkpoint' || a.report?.by === 'stall';
+
 /** The results of an attempt: each case of the step that counts, and the cases of earlier steps that ran again with the last one. */
 function resultsOf(step: IJobStep, attempt: IJobAttempt): ICaseOutcome[] {
 	return [
-		...countedCases(step).map((c): ICaseOutcome => outcomeOf(attempt, c.id) ?? { id: c.id, got: 'not_run' }),
+		...countedCases(step).flatMap((c): ICaseOutcome[] => {
+			const r = outcomeOf(attempt, c.id);
+			// (at a look in between there is no text yet that could be checked: this is no open test)
+			return r ? [r] : isLook(attempt) && (c.how === 'auto' || c.how === 'answer') ? [] : [{ id: c.id, got: 'not_run' }];
+		}),
 		...attempt.check.filter(r => stepOfId(r.id) !== step.id)
 	];
 }
+
+/** It did not pass, and that matters for the step. A test of an earlier step without a result does not: that step was taken with it, and nothing done here gives it one. */
+const isMissing = (step: IJobStep, r: ICaseOutcome) => r.got === 'fail' || (r.got !== 'pass' && stepOfId(r.id) === step.id);
+const openOf = (step: IJobStep, attempt: IJobAttempt) => resultsOf(step, attempt).filter(r => isMissing(step, r));
+
+/** The tests ran at this attempt, and everything passed. */
+export const allPassed = (step: IJobStep, attempt: IJobAttempt | undefined) => !!attempt?.check.length && !openOf(step, attempt).length;
 
 /** What an attempt brought, by the ids of the cases. */
 export interface IAttemptGain {
@@ -161,8 +175,7 @@ export function progressOf(step: IJobStep, attempt: IJobAttempt): ProgressClass 
 	if (attempt.report?.by === 'blocked') {
 		return 'blocked';
 	}
-	const now = resultsOf(step, attempt);
-	if (now.length && now.every(r => r.got === 'pass')) {
+	if (resultsOf(step, attempt).length && !openOf(step, attempt).length) {
 		return 'progress';
 	}
 	const gain = gainOf(step, attempt);
@@ -170,6 +183,41 @@ export function progressOf(step: IJobStep, attempt: IJobAttempt): ProgressClass 
 }
 
 const isRead = (c: IJobCase | undefined) => c?.how === 'look' || c?.how === 'answer';
+
+// ----- the looks in between -----
+
+/** The attempt at which the tests ran last, when the work only went on since then. (One in between without a test was a look at which nothing had changed.) */
+function lookBefore(step: IJobStep, attempt: IJobAttempt): IJobAttempt | undefined {
+	const before = step.attempts.filter(a => a.n < attempt.n);
+	const at = before.findLastIndex(a => a.check.length > 0);
+	return attempt.start === 'more' && at >= 0 && before.slice(at + 1).every(a => a.start === 'more') ? before[at] : undefined;
+}
+
+/** Nothing new for so many looks that the work does not go on as it is. `soon`: it will be so at this look, unless something newly passes (its tests did not run yet). */
+function isUsedUp(step: IJobStep, attempt: IJobAttempt, soon = false): boolean {
+	const upTo = soon ? step.attempts.findLast(a => a.n < attempt.n) : attempt;
+	const row = (looks: 'none' | 'tested' | 'each') => (upTo ? withoutGain(step, upTo, looks) : 0) + Number(soon);
+	return attempt.report?.by === 'checkpoint' ? row('tested') > CONTROL.checkpointsWithoutGain || row('each') > CONTROL.looksWithoutGain
+		: attempt.report?.by === 'stall' && row('none') >= CONTROL.attemptsWithoutGain;
+}
+
+/**
+ * AI-37: the tests run at this look although no file was changed since they ran last. A step is only taken on tests that ran
+ * on the work as it is now: a command can have changed something that is no file (a server was stopped, a table was
+ * emptied). So they run once more after everything passed, and when nothing was new for so long that it ends here.
+ */
+export function testsAgain(step: IJobStep, attempt: IJobAttempt): boolean {
+	return isLook(attempt) && (allPassed(step, lookBefore(step, attempt)) || (step.attempts.some(a => a.n < attempt.n && a.check.length) && isUsedUp(step, attempt, true)));
+}
+
+/**
+ * AI-37: at this look "continue" takes the step as it is, with what could not be checked named: the looks are used up, the
+ * tests ran and none failed. Work in which nothing is wrong is not given up because a test gives no result. The Judge
+ * decides it, for a test can also give no result because the work is not finished.
+ */
+export function takesAsItIs(step: IJobStep, attempt: IJobAttempt): boolean {
+	return isLook(attempt) && attempt.check.length > 0 && !resultsOf(step, attempt).some(r => r.got === 'fail') && isUsedUp(step, attempt);
+}
 
 /** The attempts up to this one that were tested, since the user pressed Continue. */
 function testedSince(step: IJobStep, attempt: IJobAttempt): IJobAttempt[] {
@@ -184,9 +232,9 @@ function testedSince(step: IJobStep, attempt: IJobAttempt): IJobAttempt[] {
 export function noResultAgain(step: IJobStep, attempt: IJobAttempt): { readonly id: string; readonly times: number; readonly why?: string; readonly left?: boolean }[] {
 	const checks = testedSince(step, attempt).reverse();
 	const open = (r: ICaseOutcome | undefined) => r?.got === 'not_run' || r?.got === 'unclear';
-	return checks[0] !== attempt ? [] : countedCases(step).flatMap(({ id }) => {
-		// (one that was not run again is no try of it: what the last one gave counts)
-		const tried = checks.map(a => outcomeOf(a, id)).filter(r => !isLeft(r));
+	return checks[0] !== attempt ? [] : countedCases(step).filter(c => c.how !== 'auto').flatMap(({ id }) => {
+		// (one that was not run again, or that waited for the others, is no try of it: what the last one gave counts)
+		const tried = checks.map(a => outcomeOf(a, id)).filter(r => !isLeft(r) && !isSkipped(r));
 		const end = tried.findIndex(r => !open(r));
 		const times = end < 0 ? tried.length : end;
 		return times > 1 ? [{ id, times, why: tried[0]?.why, ...(isLeft(outcomeOf(attempt, id)) ? { left: true } : {}) }] : [];
@@ -195,6 +243,9 @@ export function noResultAgain(step: IJobStep, attempt: IJobAttempt): { readonly 
 
 const NOT_AGAIN = 'Not run again at this look';
 const isLeft = (r: ICaseOutcome | undefined) => r?.got === 'not_run' && !!r.why?.startsWith(NOT_AGAIN);
+/** Nobody looked, because something else has to be put right first. */
+export const SKIPPED = { look: 'Not looked at: a test that runs failed first', test: 'Not checked: a test failed first', text: 'Not checked: the text has to be corrected first' } as const;
+const isSkipped = (r: ICaseOutcome | undefined) => r?.got === 'not_run' && Object.values(SKIPPED).some(w => r.why?.startsWith(w));
 /** Why a test gave no result, without the files, numbers and names in it. */
 function kindOf(r: ICaseOutcome): string {
 	let [last, text] = ['', r.why ?? ''];
@@ -208,11 +259,12 @@ function kindOf(r: ICaseOutcome): string {
 /**
  * AI-37: why a look in between does not run this test again; undefined: it runs. Its last two runs since Continue gave no
  * result, for the same reason, and one of them came after the work was last sent back (so a correction is seen). A report
- * of the step runs everything, and so does a check after a test was corrected. (Seen in a real run: three such tests took
- * 11 of the 12 minutes of each look.) Not for a test that builds the program: the others would try the old one.
+ * of the step runs everything, and so do a check after a test was corrected and the look at which the step may be taken or
+ * be given up. (Seen in a real run: three such tests took 11 of the 12 minutes of each look.) Not for a test that builds the
+ * program: the others would try the old one.
  */
 export function notAgain(step: IJobStep, attempt: IJobAttempt, id: string): string | undefined {
-	if (attempt.start === 'recheck' || (attempt.report?.by !== 'checkpoint' && attempt.report?.by !== 'stall')) {
+	if (attempt.start === 'recheck' || !isLook(attempt) || isUsedUp(step, attempt, true)) {
 		return undefined;
 	}
 	const since = testedSince(step, attempt).filter(a => a !== attempt);
@@ -226,23 +278,16 @@ export function notAgain(step: IJobStep, attempt: IJobAttempt, id: string): stri
 	return `${NOT_AGAIN}: it gave no result ${end < 0 ? runs.length : end} times in a row${last.why ? ` (${last.why})` : ''}. It runs when the step is reported`;
 }
 
-/** Every test of the step passed at the attempt before, and since then nothing was changed (so nothing was tested now). */
-export function stillProven(step: IJobStep, attempt: IJobAttempt): IJobAttempt | undefined {
-	const last = step.attempts.find(a => a.n === attempt.n - 1);
-	return attempt.start === 'more' && !attempt.check.length && last?.check.length && resultsOf(step, last).every(r => r.got === 'pass') ? last : undefined;
-}
-
 /**
  * Section 9.1; undefined: the Judge is asked. `unproven`: what could not be checked (the step is taken all the same). At a
  * checkpoint or a stall `continue` means that the Executor finishes the step, it is not taken yet. (AI-37: there it is only
- * said while something moves. That nothing failed is not enough: a test without a result says nothing.)
+ * said while something moves. That nothing failed is not enough: a test without a result says nothing. Also when the looks
+ * are used up it is the Judge who sees whether the work is finished, see takesAsItIs.) `take`: it is taken at this look, for
+ * everything passed at two in a row: it was told to finish and goes on all the same.
  */
-export function ruleJudgment(step: IJobStep, attempt: IJobAttempt): { readonly progress: ProgressClass; readonly decision: 'continue'; readonly why: string; readonly unproven: readonly string[] } | undefined {
-	const now = resultsOf(step, attempt);
-	const looked = attempt.report?.by === 'checkpoint' || attempt.report?.by === 'stall';
-	if (looked && stillProven(step, attempt)) {
-		return { progress: 'progress', decision: 'continue', why: 'All tests passed at the look before, and nothing was changed since', unproven: [] };
-	}
+export function ruleJudgment(step: IJobStep, attempt: IJobAttempt): { readonly progress: ProgressClass; readonly decision: 'continue'; readonly why: string; readonly unproven: readonly string[]; readonly take?: true } | undefined {
+	const looked = isLook(attempt);
+	const now = resultsOf(step, attempt).filter(r => !looked || r.got === 'pass' || isMissing(step, r));
 	if (looked && now.some(r => r.got !== 'pass') && testedSince(step, attempt).length > 1 && !gainOf(step, attempt).closer) {
 		return undefined;
 	}
@@ -260,9 +305,13 @@ export function ruleJudgment(step: IJobStep, attempt: IJobAttempt): { readonly p
 	if (attempt.report?.by === 'blocked' || now.some(r => r.got === 'fail') || (!passed && !noVerifier)) {
 		return undefined;
 	}
-	const why = !open.length ? now.length > 1 ? `All ${now.length} tests passed` : 'The test passed'
+	const all = !open.length ? now.length > 1 ? `All ${now.length} tests passed` : 'The test passed'
 		: passed ? `${now.length - open.length} of ${now.length} tests passed, none failed` : `The tests could not run${open[0].why ? `: ${open[0].why}` : ''}`;
-	return { progress: progressOf(step, attempt), decision: 'continue', why, unproven: open.map(r => `${step.cases.find(c => c.id === r.id)?.what ?? r.id}${r.why ? ` (${r.why})` : ''}`) };
+	const take = looked && allPassed(step, attempt) && allPassed(step, lookBefore(step, attempt));
+	return {
+		progress: progressOf(step, attempt), decision: 'continue', why: take ? `${all}, as at the look before` : all, ...(take ? { take } : {}),
+		unproven: open.map(r => `${step.cases.find(c => c.id === r.id)?.what ?? r.id}${r.why ? ` (${r.why})` : ''}`)
+	};
 }
 
 /**
@@ -291,9 +340,9 @@ export function allowedDecisions(_job: IJob, task: IJobTask, step: IJobStep, att
 	const by = attempt.report?.by;
 	const failed = resultsOf(step, attempt).filter(r => r.got === 'fail').length;
 	// a checkpoint goes on while something moves; who only repeats itself (a stall) never goes on as it is
-	const moves = withoutGain(step, attempt) <= CONTROL.checkpointsWithoutGain && withoutGain(step, attempt, 'each') <= CONTROL.looksWithoutGain && (!failed || gainOf(step, attempt).same.length < failed);
+	const moves = !isUsedUp(step, attempt) && (!failed || gainOf(step, attempt).same.length < failed);
 	const open: Readonly<Record<Decision, boolean>> = {
-		continue: by === 'checkpoint' ? moves : by !== 'stall' && by !== 'blocked' && !failed,
+		continue: takesAsItIs(step, attempt) || (by === 'checkpoint' ? moves : by !== 'stall' && by !== 'blocked' && !failed),
 		// (with an old program once more, not for ever: perhaps nothing had to be built)
 		retry: withoutGain(step, attempt, 'none') < CONTROL.attemptsWithoutGain + (oldBuild ? 1 : 0) && (oldBuild || !sameAgain(step, attempt)),
 		revise: step.attempts.filter(a => a.judgment?.decision === 'revise').length < CONTROL.revisionsPerStep,
@@ -481,11 +530,14 @@ export function heldTo(reply: IJudgeReply, step: IJobStep, attempt: IJobAttempt,
  * puts a task aside for that alone: when nothing else is open, the step gets one more try with what was said last.
  */
 export function fallbackJudgment(step: IJobStep, attempt: IJobAttempt, allowed: readonly Decision[], problem: string): JudgmentText {
-	const open = (['retry', 'replan'] as const).find(d => allowed.includes(d));
+	const results = resultsOf(step, attempt);
+	const failed = results.some(r => r.got === 'fail');
+	// (at a look in between nobody said that it is done: what passes and nothing against it is no reason to go another way)
+	const fine = isLook(attempt) && !failed && results.some(r => r.got === 'pass');
+	const open = (['continue', 'retry', 'replan'] as const).find(d => allowed.includes(d) && (d !== 'continue' || fine));
 	const decision = open ?? (hadOneMore(step) ? allowed.includes('block') || !allowed.includes('abort') ? 'block' : 'abort' : 'retry');
-	const failed = resultsOf(step, attempt).some(r => r.got === 'fail');
 	const last = open ? undefined : step.attempts.map(a => a.judgment?.next).filter(n => n).pop();
-	const next = { retry: last ?? (failed ? 'Correct what the failed tests show' : 'Finish the step in another way than before'), replan: 'Take another way than before', block: '', abort: '' }[decision];
+	const next = { continue: '', retry: last ?? (failed ? 'Correct what the failed tests show' : fine ? 'Finish what is missing and report the step' : 'Finish the step in another way than before'), replan: 'Take another way than before', block: '', abort: '' }[decision];
 	return { by: 'program', progress: progressOf(step, attempt), decision, why: problem, causes: [], evidence: openIds(step, attempt), ...(next ? { next } : {}) };
 }
 

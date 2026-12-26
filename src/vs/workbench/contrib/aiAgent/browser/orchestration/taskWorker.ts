@@ -11,7 +11,7 @@ import { backgroundIdOf, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { isSameFile } from '../../common/fileProgress.js';
 import { withDoubt } from '../../common/orchestration/answerText.js';
 import { buildsProgram } from '../../common/orchestration/builtProgram.js';
-import { allowedDecisions, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment, stillProven } from '../../common/orchestration/jobControl.js';
+import { allowedDecisions, allPassed, CONTROL, fallbackJudgment, heldTo, IJudgeReply, judgeProblems, judgmentOf, onlyDoubts, progressOf, ruleJudgment, takesAsItIs, testsAgain } from '../../common/orchestration/jobControl.js';
 import { callWords, diffsText, IAside, JobFacts } from '../../common/orchestration/jobFacts.js';
 import { newCodeFiles, withPlans } from '../../common/orchestration/howCalled.js';
 import { checkSplit, mayWaitFor, nextStepId, nextTaskId, splitEvents } from '../../common/orchestration/jobGraph.js';
@@ -99,6 +99,8 @@ interface IReported {
 interface IDecided extends Omit<IJudgment, 'at'> {
 	/** revise: the reply of the Judge, with the wrong cases and the corrected Expected. */
 	readonly reply?: IJudgeReply;
+	/** continue at a look in between: the step is taken now. */
+	readonly take?: boolean;
 }
 
 /** What goBack could do. */
@@ -116,7 +118,6 @@ const NOTE_CHANGES_MS = 120_000;
 
 const NOT_AFTER_THE_END = 'Not run: everything is accepted and tested, so nothing is changed any more. Reply with your final text.';
 
-const allPass = (step: IJobStep, attempt: IJobAttempt | undefined) => !!attempt?.check.length && countedCases(step).every(c => outcomeOf(attempt, c.id)?.got === 'pass') && attempt.check.every(r => r.got === 'pass' || !!step.cases.find(c => c.id === r.id)?.out);
 
 export class TaskWorker {
 	private readonly host: IJobHost;
@@ -131,6 +132,8 @@ export class TaskWorker {
 	private over = false;
 	/** The plan in use was given up in this conversation: it ends, the next one begins with a new plan. */
 	private leaving = false;
+	/** What was decided when the last conversation ended without a word: the next one begins with it. */
+	private toSay: string | undefined;
 	/** The plan came back once, because it did not say how new code is called. */
 	private askedForCalls = false;
 	/** The places the worker was told about (openPlaces): each one once. */
@@ -241,9 +244,11 @@ export class TaskWorker {
 		const left = resumed ? this.host.leftAt?.(task.id) : undefined;
 		const base = () => {
 			const step = this.step;
-			return `${this.host.userMessage}\n\n${taskMessage(this.store.job, task, { single, left, gone: this.givenUp })}${step && currentPlan(task)?.by === 'planner' ? `\n\n${stepMessage(task, step)}` : ''}${closing ? `\n\n${this.closingText(closing)}` : ''}`;
+			return `${this.host.userMessage}\n\n${taskMessage(this.store.job, task, { single, left, gone: this.givenUp })}${step && currentPlan(task)?.by === 'planner' ? `\n\n${stepMessage(task, step)}` : ''}${closing ? `\n\n${this.closingText(closing)}` : toSay ? `\n\n${toSay}` : ''}`;
 		};
-		if (planned && !closing) {
+		const { toSay } = this;
+		this.toSay = undefined;
+		if (planned && !closing && toSay === undefined) {
 			// (only Continue begins the count of the tries anew: a conversation that ended without a word is no new beginning)
 			this.beginAttempt(this.step!, !resumed ? 'first' : this.loops > 1 ? 'more' : 'resume');
 		}
@@ -304,7 +309,8 @@ export class TaskWorker {
 		}
 		// it said nothing twice: what there is gets checked, and the work goes on in a new conversation
 		if (this.step) {
-			await this.settle({ by: 'stall', text: result.finalText || SILENT }, token);
+			// (the attempt that begins then is the one of the new conversation, which also reads what was decided)
+			this.toSay = await this.settle({ by: 'stall', text: result.finalText || SILENT }, token);
 		} else if (++this.planRefused > 2) {
 			this.planByProgram();
 		}
@@ -792,17 +798,17 @@ export class TaskWorker {
 			this.store.add({ e: 'report', on: step.id, n: attempt.n, by: report.by, ...(report.kind ? { kind: report.kind } : {}), ...this.said(report.text), selfTest: report.selfTest?.map(x => this.host.mask(x)), problems: report.problems?.map(x => this.host.mask(x)) });
 			await this.noteChanges(step, attempt);
 			const real = report.by === 'text' || report.by === 'tool';
-			if (real || (report.by !== 'blocked' && this.changedSinceCheck) || attempt.start === 'recheck') {
+			if (real || (report.by !== 'blocked' && this.changedSinceCheck) || attempt.start === 'recheck' || testsAgain(step, attempt)) {
 				await checks.prepare(this.task, step, undefined, this.worker, token);
 				this.store.add({ e: 'step_state', id: step.id, state: 'checking' });
 				await checks.check(this.task, step, attempt, { ...(real ? { text: report.text } : {}), answers: !!this.place().answers, diff: () => this.diffOf(step) }, this.worker, token);
 				this.changedSinceCheck = false;
 			}
 			// (tokens or time ran out: what nobody could check or judge stays open, Continue goes on from here)
-			if (token.isCancellationRequested || (!allPass(step, attempt) && this.e.spent())) {
+			if (token.isCancellationRequested || (!allPassed(step, attempt) && this.e.spent())) {
 				return undefined;
 			}
-			const { reply, ...judgment } = await this.decide(step, attempt, report, token);
+			const { reply, take, ...judgment } = await this.decide(step, attempt, report, token);
 			if (token.isCancellationRequested || (judgment.by === 'program' && this.e.spent())) {
 				return undefined;
 			}
@@ -812,10 +818,8 @@ export class TaskWorker {
 					if (real) {
 						return this.accept(step, attempt, report);
 					}
-					if (attempt.start === 'more' && allPass(step, attempt) && allPass(step, step.attempts.at(-2)) || stillProven(step, attempt)) {
-						// (it was told to finish and goes on all the same: the work is proven, so it is taken)
-						const proven = stillProven(step, attempt) ?? attempt;
-						return this.accept(step, proven, { by: report.by, text: acceptedText(proven) });
+					if (take || takesAsItIs(step, attempt)) {
+						return this.accept(step, attempt, { by: report.by, text: acceptedText(attempt) });
 					}
 					this.beginAttempt(step, 'more');
 					return goOnMessage(this.task, step, attempt);
@@ -856,7 +860,7 @@ export class TaskWorker {
 		const { host, known } = this.e;
 		const rule = ruleJudgment(step, attempt);
 		if (rule) {
-			return { by: 'rule', progress: rule.progress, decision: rule.decision, why: rule.why, causes: [], evidence: [] };
+			return { by: 'rule', progress: rule.progress, decision: rule.decision, why: rule.why, causes: [], evidence: [], take: rule.take };
 		}
 		const allowed = allowedDecisions(job, this.task, step, attempt, !!this.e.facts.oldBuild(this.task.id));
 		if (host.options.writesStuckAnswer && report.by === 'stall' && !allowed.includes('retry') && this.task.output === 'answer' && this.e.single() && !this.task.steps.some(s => s.attempts.some(a => a.files.length))) {
@@ -891,7 +895,7 @@ export class TaskWorker {
 	private async accept(step: IJobStep, attempt: IJobAttempt, report: IReported): Promise<string | undefined> {
 		const t = this.task;
 		const later = attempt.check.filter(r => stepOfId(r.id) !== step.id).map(r => t.steps.flatMap(s => s.cases).find(c => c.id === r.id)).filter((c): c is IJobCase => !!c);
-		const unproven = [...countedCases(step), ...later].map(c => ({ c, r: outcomeOf(attempt, c.id) })).filter(({ r }) => r?.got !== 'pass').map(({ c, r }) => `${c.what}${r?.why ? ` (${r.why})` : ''}`);
+		const unproven = [...countedCases(step), ...later].map(c => ({ c, r: outcomeOf(attempt, c.id) })).filter(({ c, r }) => r ? r.got !== 'pass' : c.how !== 'auto').map(({ c, r }) => `${c.what}${r?.why ? ` (${r.why})` : ''}`);
 		this.store.add({ e: 'step_state', id: step.id, state: unproven.length ? 'unproven' : 'accepted', ...(unproven.length ? { why: `Not checked: ${inOneLine(unproven)}` } : {}) });
 		for (const name of step.gives) {
 			this.store.add({ e: 'artifact', task: t.id, name, from: step.id, ...this.said(report.text, 2000) });

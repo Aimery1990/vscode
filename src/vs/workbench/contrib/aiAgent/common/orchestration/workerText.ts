@@ -343,7 +343,7 @@ export function closingMessage(t: IJobTask, o: { readonly commit: readonly strin
 /** What the Executor said about accepted work; the program's own words when it never reported. */
 export function acceptedText(a: IJobAttempt | undefined): string {
 	return !a?.report ? '' : a.report.by !== 'stall' && a.report.by !== 'checkpoint' ? allOf(a.report)!
-		: `It is done and all its tests passed. The AI gave no report of its own.${a.files.length ? ` Files: ${a.files.map(f => f.path).join(', ')}` : ''}`;
+		: `${a.check.every(r => r.got === 'pass') ? 'It is done and all its tests passed.' : 'No test of it failed, and some gave no result.'} The AI gave no report of its own.${a.files.length ? ` Files: ${a.files.map(f => f.path).join(', ')}` : ''}`;
 }
 
 /** What the other tasks and the final answer get from a task: the reports of its accepted steps. */

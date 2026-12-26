@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { allowedDecisions, atOdds, caseNamed, correctedLines, failureText, fallbackJudgment, gainOf, heldTo, IJudgeReply, judgeProblems, judgmentOf, noResultAgain, notAgain, onlyDoubts, progressOf, ruleJudgment, sameAgain, sameApproach, triedApproaches } from '../../../common/orchestration/jobControl.js';
+import { allowedDecisions, atOdds, caseNamed, correctedLines, failureText, fallbackJudgment, gainOf, heldTo, IJudgeReply, judgeProblems, judgmentOf, noResultAgain, notAgain, onlyDoubts, progressOf, ruleJudgment, sameAgain, sameApproach, SKIPPED, takesAsItIs, testsAgain, triedApproaches } from '../../../common/orchestration/jobControl.js';
 import { applyJobEvent, AttemptStart, BlockedKind, CaseHow, CaseResult, currentAttempt, Decision, IJobTask, JobEvent, JobEventInput, newJob, ReportBy, stepOf, taskOf } from '../../../common/orchestration/jobModel.js';
 
 const AT = '2026-01-05T00:00:00.000Z';
@@ -190,7 +190,7 @@ suite('AI-07 jobControl: what the tests say', () => {
 		const rule = (cases: string, ...tries: readonly (string | ITry)[]) => {
 			const { step, attempt } = played(tries.map((t): ITry => ({ by: 'checkpoint', decision: 'continue', start: 'more', ...(typeof t === 'string' ? { got: t } : t) })), { cases });
 			const r = ruleJudgment(step, attempt);
-			return r && `${r.decision}, ${r.progress}: ${r.why}`;
+			return r && `${r.decision}, ${r.progress}${r.take ? ', taken' : ''}: ${r.why}`;
 		};
 		const three = 'command command command';
 		assert.deepStrictEqual({
@@ -207,15 +207,67 @@ suite('AI-07 jobControl: what the tests say', () => {
 			continued: rule(three, 'pass no no', 'pass no no', { got: 'pass no no', start: 'resume' }),
 			// (what is reported is taken with what could not be checked: that does not go on)
 			reported: rule(three, 'pass no no', { got: 'pass no no', by: 'tool' }),
-			nothingChangedSince: rule(three, 'pass pass pass', ''),
-			nothingChangedButOneOpen: rule(three, 'pass pass no', ''),
-			// (Continue: between the two runs anybody may have changed something)
-			continuedAfterAll: rule(three, 'pass pass pass', { got: '', start: 'resume' })
+			// (without a test that ran nothing is taken, also when everything passed at the look before)
+			nothingRan: rule(three, 'pass pass pass', ''),
+			// Continue: between the two runs anybody may have changed something
+			continuedAfterAll: rule(three, 'pass pass pass', { got: 'pass pass pass', start: 'resume' }),
+			// a look at which nothing was tested lies between them
+			emptyBetween: rule(three, 'pass pass pass', '', 'pass pass pass'),
+			// it was sent back although everything passed: that it passes at the next look is what a first look says
+			sentBackBetween: rule(three, { got: 'pass pass pass', by: 'tool', decision: 'retry' }, { got: 'pass pass pass', start: 'retry' }),
+			sentBackThenLooked: rule(three, { got: 'pass pass pass', by: 'tool', decision: 'retry' }, { got: '', start: 'retry' }, 'pass pass pass'),
+			// what is only checked in the text of a report is no open test at a look
+			onlyTheTextIsOpen: rule('command auto', 'pass', 'pass'),
+			// a test of the step before, which was taken without a result
+			earlierOpen: rule('command', { got: 'pass', again: 'S1/C1 no' }, { got: 'pass', again: 'S1/C1 no' }),
+			earlierFails: rule('command', { got: 'pass', again: 'S1/C1 no' }, { got: 'pass', again: 'S1/C1 fail' })
 		}, {
 			first: 'continue, partial: 1 of 3 tests passed, none failed', again: undefined, newlyPassed: 'continue, partial: 2 of 3 tests passed, none failed', passedLongAgo: undefined, unclear: undefined, stall: undefined, corrected: undefined,
-			all: 'continue, progress: All 3 tests passed', continued: 'continue, none: 1 of 3 tests passed, none failed', reported: 'continue, none: 1 of 3 tests passed, none failed',
-			nothingChangedSince: 'continue, progress: All tests passed at the look before, and nothing was changed since', nothingChangedButOneOpen: undefined, continuedAfterAll: undefined
+			all: 'continue, progress, taken: All 3 tests passed, as at the look before', continued: 'continue, none: 1 of 3 tests passed, none failed', reported: 'continue, none: 1 of 3 tests passed, none failed',
+			nothingRan: undefined, continuedAfterAll: 'continue, progress: All 3 tests passed', emptyBetween: 'continue, progress, taken: All 3 tests passed, as at the look before',
+			sentBackBetween: 'continue, progress: All 3 tests passed', sentBackThenLooked: 'continue, progress: All 3 tests passed',
+			onlyTheTextIsOpen: 'continue, progress, taken: The test passed, as at the look before', earlierOpen: 'continue, progress, taken: The test passed, as at the look before', earlierFails: undefined
 		});
+	});
+
+	test('AI-37: when nothing is new for too long and no test failed, "go on" takes the step, and it is the Judge who says so', () => {
+		const look = (got: string, o: ITry = {}): ITry => ({ got, by: 'checkpoint', decision: 'continue', start: 'more', ...o });
+		const times = (n: number, t: ITry) => Array.from({ length: n }, () => t);
+		const at = (...tries: readonly ITry[]) => {
+			const { job, task, step, attempt } = played(tries, { cases: 'command command' });
+			const r = ruleJudgment(step, attempt);
+			return `${r ? 'the program' : 'the Judge'}: ${allowedDecisions(job, task, step, attempt).includes('continue') ? takesAsItIs(step, attempt) ? 'may take it' : 'may go on' : 'must change something'}`;
+		};
+		assert.deepStrictEqual({
+			third: at(...times(3, look('pass no'))), fourth: at(...times(4, look('pass no'))), unclear: at(...times(4, look('pass open'))),
+			// one of them did not run in between
+			stallTwice: at(look('pass no'), ...times(2, look('pass no', { by: 'stall' }))),
+			// something failed: that is never taken, and it does not go on either
+			failed: at(...times(4, look('pass fail'))),
+			nothingPassed: at(...times(4, look('no no'))),
+			// no test ran at this look
+			notTested: at(...times(4, look('pass no')), look('')),
+			// (what nobody tested says nothing about how long nothing is new)
+			sentBack: at(...times(3, look('pass no', { decision: 'retry' })), look('pass no', { start: 'retry' })), reported: at(...times(3, look('pass no')), look('pass no', { by: 'tool' })),
+			resumed: at(...times(3, look('pass no')), look('pass no', { start: 'resume' }))
+		}, {
+			third: 'the Judge: may go on', fourth: 'the Judge: may take it', unclear: 'the Judge: may take it', stallTwice: 'the Judge: may take it',
+			failed: 'the Judge: must change something', nothingPassed: 'the Judge: may take it', notTested: 'the Judge: must change something',
+			sentBack: 'the Judge: may take it', reported: 'the program: may go on', resumed: 'the program: may go on'
+		});
+	});
+
+	test('AI-37: the tests run again at a look although no file changed: after everything passed, and before it ends there', () => {
+		const look = (got: string, o: ITry = {}): ITry => ({ got, by: 'checkpoint', decision: 'continue', start: 'more', ...o });
+		const again = (tries: readonly ITry[], now: ITry = {}) => { const { step, attempt } = played([...tries, look('', now)], { cases: 'command command' }); return testsAgain(step, attempt); };
+		const [all, one] = [look('pass pass'), look('pass no')];
+		assert.deepStrictEqual({
+			first: again([]), afterAll: again([all]), afterAllAndNothing: again([all, look('')]), afterOne: again([one]), beforeTheEnd: again([one, one, one]), stall: again([one], { by: 'stall' }), secondStall: again([one, look('pass no', { by: 'stall' })], { by: 'stall' }),
+			// it was sent back, or the user pressed Continue
+			sentBack: again([all], { start: 'retry' }), resumed: again([all], { start: 'resume' }),
+			// (a report runs them in any case) nothing was ever tested: there is nothing to try
+			reported: again([all], { by: 'tool' }), neverTested: again([look(''), look(''), look(''), look(''), look('')])
+		}, { first: false, afterAll: true, afterAllAndNothing: true, afterOne: false, beforeTheEnd: true, stall: false, secondStall: true, sentBack: false, resumed: false, reported: false, neverTested: false });
 	});
 
 	test('AI-37: which tests give no result again, and how many times in a row', () => {
@@ -223,20 +275,31 @@ suite('AI-07 jobControl: what the tests say', () => {
 		assert.deepStrictEqual([
 			again('pass no open'), again('pass no open', 'pass no open'), again('no no pass', 'fail no open', 'fail open open'), again('pass no no', 'pass no no', 'pass pass no'),
 			// nothing was tested in between or now; Continue; a test that is out
-			again('pass no pass', '', 'pass no pass'), again('pass no pass', 'pass no pass', ''), again('pass no pass', { got: 'pass no pass', start: 'resume' })
-		], ['', 'C2 2, C3 2', 'C2 3, C3 2', 'C3 3', 'C2 2', '', '']);
+			again('pass no pass', '', 'pass no pass'), again('pass no pass', 'pass no pass', ''), again('pass no pass', { got: 'pass no pass', start: 'resume' }),
+			// it was not looked at because another test had failed: that says nothing about it, and it is no try either
+			again({ got: 'fail pass no', why: SKIPPED.look }, { got: 'fail pass no', why: SKIPPED.look }), again('pass pass open', { got: 'fail pass no', why: SKIPPED.look }, 'pass pass open')
+		], ['', 'C2 2, C3 2', 'C2 3, C3 2', 'C3 3', 'C2 2', '', '', '', 'C3 2']);
+		// the text of a report is not checked at a look: nobody has to find out why
+		const { step, attempt } = played([{ got: 'pass no', by: 'checkpoint' }, { got: 'pass no', by: 'checkpoint', start: 'more' }], { cases: 'command auto' });
+		assert.deepStrictEqual(noResultAgain(step, attempt), []);
 	});
 
 	test('AI-37: a look in between does not run a test again that gave no result twice for the same reason', () => {
 		const late = 'It was stopped after 120 seconds';
 		const look = (got: string, o: ITry = {}): ITry => ({ got, by: 'checkpoint', start: 'more', decision: 'continue', why: late, ...o });
-		const said = (tries: readonly ITry[], now: ITry = {}, id = 'T1/S2/C2') => { const { step, attempt } = played([...tries, look('', now)]); return notAgain(step, attempt, id); };
+		// (a third test passes at the last of them for the first time: the looks are not used up)
+		const said = (tries: readonly ITry[], now: ITry = {}, id = 'T1/S2/C2', third = 'pass') => {
+			const { step, attempt } = played([...tries.map((t, i) => ({ ...t, got: `${t.got} ${i < tries.length - 1 ? 'no' : third}` })), look('', now)], { cases: 'command command command' });
+			return notAgain(step, attempt, id);
+		};
 		const left = (tries: readonly ITry[], now: ITry = {}, id?: string) => said(tries, now, id) !== undefined;
 		const twice = [look('pass no', { start: 'first' }), look('pass no')];
 		const why = 'Not run again at this look: it gave no result 2 times in a row (It was stopped after 120 seconds). It runs when the step is reported';
 		assert.strictEqual(said(twice), why);
 		// (a look that did not run it is no run: the number stays, and so does the reason)
 		assert.strictEqual(said([...twice, look('pass no', { why })]), why);
+		// the look at which the step is taken or given up runs everything: nothing is taken on what a look before said
+		assert.deepStrictEqual([said(twice, {}, undefined, 'no'), said([...twice, look('pass no', { why })], {}, undefined, 'no'), said([twice[0], look('pass no', { by: 'stall' })], { by: 'stall' }, undefined, 'no')], [why, undefined, undefined]);
 		assert.deepStrictEqual({
 			first: left([]), once: left(twice.slice(1)), other: left(twice, {}, 'T1/S2/C1'), stall: left(twice, { by: 'stall' }), tool: left(twice, { by: 'tool' }), text: left(twice, { by: 'text' }), recheck: left(twice, { start: 'recheck' }),
 			// it said something in between, or failed, or could not be read
@@ -245,7 +308,7 @@ suite('AI-07 jobControl: what the tests say', () => {
 			otherReason: left([twice[0], look('pass no', { why: 'The test itself changed files (a.txt), so it does not count' })]),
 			otherFiles: left([look('pass no', { start: 'first', why: 'The test itself changed files (a1.png, facts.json), so it does not count' }), look('pass no', { why: 'The test itself changed files (b.png, shot (1).png), so it does not count' })]),
 			// the check in between was stopped before it came to this test
-			stopped: left([twice[0], look('pass'), look('pass no')]),
+			stopped: left([twice[0], look('pass -'), look('pass no')]),
 			// Continue begins anew
 			resumed: left([...twice, look('pass no', { start: 'resume' })]), resumedNow: left(twice, { start: 'resume' }), resumedTwice: left([...twice, look('pass no', { start: 'resume' }), look('pass no')]),
 			// after it was sent back it runs once, and when that gave nothing either, not again
@@ -396,7 +459,7 @@ suite('AI-07 jobControl: which decisions are open', () => {
 			testedTwice: 'continue retry revise replan block',
 			testedThreeTimes: 'retry revise replan block',
 			noResultTwice: 'continue retry revise replan block',
-			noResultThreeTimes: 'retry revise replan block',
+			noResultThreeTimes: 'continue retry revise replan block',
 			closerInBetween: 'continue retry revise replan block',
 			sentBackTwice: 'revise replan block',
 			stall: 'retry revise replan block'

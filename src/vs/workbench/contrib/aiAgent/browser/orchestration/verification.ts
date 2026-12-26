@@ -18,7 +18,7 @@ import { documentsNamedIn, isNamedFile } from '../../common/deliveryCheck.js';
 import { answerNotIn, AnswerLanguage } from '../../common/answerLanguage.js';
 import { buildsProgram } from '../../common/orchestration/builtProgram.js';
 import { answerWrongMessage, claimState, fileCaseResult, looksBroken, unreadableCommand } from '../../common/orchestration/checkText.js';
-import { brokenLine, caseNamed, correctedLines, IJudgeReply, newExpected, notAgain } from '../../common/orchestration/jobControl.js';
+import { brokenLine, caseNamed, correctedLines, IJudgeReply, newExpected, notAgain, SKIPPED } from '../../common/orchestration/jobControl.js';
 import { nextCaseId } from '../../common/orchestration/jobGraph.js';
 import { countedCases, currentAttempt, currentPlan, IJobAttempt, IJobCase, IJobStep, IJobTask, leafTasks, outcomeOf, planSteps, stepOf, stepOfId, taskOf, taskOfId, TryingAs } from '../../common/orchestration/jobModel.js';
 import { casesAgainRequest, casesRequest, checkRequest, correctionRequest, ICaseDraft, ICheckPictures, ICheckReply, IMaterial, INamedText, IWrongCase, partOfRequest, quotable, readCases, readCasesAgain, readCheck, repairRequest, sharedLines, termsOf } from '../../common/orchestration/jobPrompts.js';
@@ -484,7 +484,7 @@ export class Verification {
 		own = countedCases(step);
 		const toRead = [...own.filter(c => c.how === 'look'), ...owed];
 		if (failed) {
-			toRead.forEach(c => add({ id: c.id, got: 'not_run', why: 'Not looked at: a test that runs failed first' }));
+			toRead.forEach(c => add({ id: c.id, got: 'not_run', why: SKIPPED.look }));
 		}
 		const reading = failed || !toRead.length ? undefined : this.read(task, step, toRead, undefined, await o.diff(), token, last ? o.text : undefined);
 		const addLooked = async () => (await reading)?.results.forEach(add);
@@ -501,8 +501,8 @@ export class Verification {
 		if (free || failed) {
 			// (the cheap check found something, or the work itself is not right yet: no model call for the text)
 			await addLooked();
-			add({ id: auto.id, got: free ? 'fail' : 'not_run', ...(free ? { why: free } : { why: 'Not checked: a test failed first' }) });
-			answers.forEach(c => add({ id: c.id, got: 'not_run', why: free ? 'Not checked: the text has to be corrected first' : 'Not checked: a test failed first' }));
+			add({ id: auto.id, got: free ? 'fail' : 'not_run', ...(free ? { why: free } : { why: SKIPPED.test }) });
+			answers.forEach(c => add({ id: c.id, got: 'not_run', why: free ? SKIPPED.text : SKIPPED.test }));
 			return;
 		}
 		// (the work and the text are read at the same time)

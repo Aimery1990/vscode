@@ -7,7 +7,7 @@ import { PROTECTED_NOT_RECORDED } from '../protectedRecord.js';
 import { someNames } from '../restorePoints.js';
 import { withLastQuote } from './checkText.js';
 import { callsBefore, callsOf } from './howCalled.js';
-import { atOdds, gainOf, IJudgeReply, noResultAgain, sameAgain } from './jobControl.js';
+import { atOdds, gainOf, IJudgeReply, noResultAgain, sameAgain, takesAsItIs } from './jobControl.js';
 import { asideText, IAside, JobFacts } from './jobFacts.js';
 import { plain } from './jobGraph.js';
 import { allOf, CaseHow, CaseKind, CaseResult, countedCases, currentPlan, Decision, DECISIONS, FAILURE_CAUSES, FINISHED_STEPS, ICaseOutcome, IJob, IJobAttempt, IJobCase, IJobNeed, IJobReport, IJobRequirement, IJobStep, IJobTask, leafTasks, openQuestions, outcomeOf, planSteps, ProgressClass, RequirementState, SILENT, taskOf, taskOfId, whole } from './jobModel.js';
@@ -384,6 +384,8 @@ const DECISION_MEANS: Readonly<Record<Decision, string>> = {
 	continue: 'go on working in the same way', retry: 'the way is right, something must be corrected', revise: 'a test case is wrong, or the step asks for the wrong thing',
 	replan: 'this way does not work, take another one', block: 'it cannot go on now: the user must decide or do something, or something outside is missing', abort: 'it cannot be done at all, and the evidence proves it'
 };
+/** `continue` at a look in between at which the work does not go on any more. */
+const TAKEN_AS_IT_IS = 'the step is taken now as it is, and the user reads what was not checked';
 const GOT: Readonly<Record<CaseResult, string>> = { pass: 'PASS', fail: 'FAIL', unclear: 'UNCLEAR', not_run: 'NOT RUN' };
 
 export interface IJudgeMaterial {
@@ -414,8 +416,8 @@ export function judgeRequest(job: IJob, t: IJobTask, step: IJobStep, a: IJobAtte
 		section('THE BUILT PROGRAM IS NOT THE WORK AS IT IS NOW', oldBuild(o.facts, t.id)),
 		section('THE TEST REPORT', reportLines(step, a) || 'No test case was run.'),
 		section('EARLIER ATTEMPTS', attemptLines(t, step, a) || 'None, this is the first attempt.'),
-		section('WHERE WE ARE', whereWeAre(job, t, step, a, { oldBuild: !!o.facts.oldBuild(t.id) })),
-		section('DECISIONS YOU MAY TAKE', bullets(o.allowed.map(d => `${d}: ${DECISION_MEANS[d]}`)))
+		section('WHERE WE ARE', whereWeAre(job, t, step, a, { oldBuild: !!o.facts.oldBuild(t.id), allowed: o.allowed })),
+		section('DECISIONS YOU MAY TAKE', bullets(o.allowed.map(d => `${d}: ${d === 'continue' && takesAsItIs(step, a) ? TAKEN_AS_IT_IS : DECISION_MEANS[d]}`)))
 	], `Decide now (JSON only).${write('"why", "next" and "question"', o.language)}`);
 }
 
@@ -506,15 +508,20 @@ function othersNow(job: IJob, t: IJobTask, since: string): string {
 	return others.length ? `Other tasks are being worked on at the same time and are not finished: ${others.join('; ')}.` : '';
 }
 
-/** AI-37: tests that give no result again and again. That nothing failed is no reason to go on. */
-function noResult(step: IJobStep, a: IJobAttempt): string {
+/** AI-37: tests that give no result again and again. That nothing failed is no reason to go on. Only decisions that are open are named. */
+function noResult(step: IJobStep, a: IJobAttempt, allowed: readonly Decision[]): string {
 	const again = noResultAgain(step, a);
-	return again.length ? `No result again: ${again.map(r => `${caseRef(step, r.id)}, ${r.times} times in a row${r.why ? ` (${oneLine(r.why, 160)})` : ''}${r.left ? ', so it was not run at this look' : ''}`).join('; ')}. The same way gives no result once more, so find out why. `
-		+ `The work hangs, or something the test needs is missing in it: retry, "next" names the place. The test cannot give a result as it is written, or takes too long: revise, with the test in "wrong_cases" and in "next" how to see the same in another way. `
-		+ `Nobody can test it here: retry, and "next" says what is still missing and that the step is reported then; it is taken, and the user reads what was not checked.` : '';
+	const can = (d: Decision) => allowed.includes(d);
+	return again.length ? [
+		`No result again: ${again.map(r => `${caseRef(step, r.id)}, ${r.times} times in a row${r.why ? ` (${oneLine(r.why, 160)})` : ''}${r.left ? ', so it was not run at this look' : ''}`).join('; ')}. The same way gives no result once more, so find out why.`,
+		can('retry') || can('replan') ? `The work hangs, or something the test needs is missing in it: ${can('retry') ? 'retry' : 'replan'}, "next" names the place.` : '',
+		can('revise') ? 'The test cannot give a result as it is written, or takes too long: revise, with the test in "wrong_cases" and in "next" how to see the same in another way.' : '',
+		can('continue') && takesAsItIs(step, a) ? 'Nobody can test it here: continue; the step is taken now as it is, and the user reads what was not checked.'
+			: can('retry') ? 'Nobody can test it here: retry, and "next" says what is still missing and that the step is reported then; it is taken, and the user reads what was not checked.' : ''
+	].filter(x => x).join(' ') : '';
 }
 
-function whereWeAre(job: IJob, t: IJobTask, step: IJobStep, a: IJobAttempt, o: { readonly oldBuild: boolean }): string {
+function whereWeAre(job: IJob, t: IJobTask, step: IJobStep, a: IJobAttempt, o: { readonly oldBuild: boolean; readonly allowed: readonly Decision[] }): string {
 	const passed = a.check.filter(r => r.got === 'pass').length;
 	const c = gainOf(step, a);
 	const names = (ids: readonly string[]) => ids.map(id => caseRef(step, id)).join(', ');
@@ -524,7 +531,7 @@ function whereWeAre(job: IJob, t: IJobTask, step: IJobStep, a: IJobAttempt, o: {
 		ran ? `Newly passed: ${names(c.passed) || 'none'}.` : '',
 		ran && c.broken.length ? `Worked before and fails now: ${names(c.broken)}.` : '',
 		ran && c.same.length ? `Exactly the same failure as in the attempt before: ${names(c.same)}.` : '',
-		ran ? noResult(step, a) : '',
+		ran ? noResult(step, a, o.allowed) : '',
 		...(ran ? atOdds(step, a) : []).slice(0, 2).map(p => `${caseRef(step, p.passed)} and ${caseRef(step, p.failed)} were never passed together: attempt ${p.at} passed ${caseRef(step, p.passed)} and failed ${caseRef(step, p.failed)}, and when that was corrected ${caseRef(step, p.passed)} failed. Perhaps they contradict each other, and no work can pass both. Work out from the words of the request, one step after the other, which of them is right. If one is wrong: revise. Do not send the worker back to what was there before.`),
 		ran && sameAgain(step, a) && !o.oldBuild ? 'It was sent back for this before, and every failing test fails exactly as then: what was taken for the cause is not the cause. Say what it is now, with what shows it: the test is wrong (revise), the work is wrong at another place than was thought or this way cannot work (replan). When nothing you see shows it, take replan, and "next" begins with what has to be measured or read to find it.' : '',
 		ran ? a.files.length ? `Changed in this attempt: ${someNames(a.files.map(f => f.path), 8)}.` : 'Nothing was changed in this attempt.' : '',
